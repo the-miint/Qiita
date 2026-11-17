@@ -42,7 +42,11 @@ _None yet._
 ### 5. Verify
 
 - `[operator]` (#937) `make verify-deploy`'s action list shows `reference-index-register` 1.0.0 and `reference-index-activate` 1.0.0, and its compute-readiness report has a `probe/node-cache` row reading `skip` (`PATH_NODE_LOCAL` unset) or `pass`.
-- `make verify-deploy` lists `verify-data-type` in `qiita.action`. (#N)
+- `verify-data-type` is registered and enabled (expect one row, `1.0.0`, `t`):
+  ```bash
+  psql "$DATABASE_URL" -tAc "SELECT version, enabled FROM qiita.action WHERE action_id = 'verify-data-type'"
+  ```
+  (#N)
 
 ### 6. After the deploy verifies green
 
