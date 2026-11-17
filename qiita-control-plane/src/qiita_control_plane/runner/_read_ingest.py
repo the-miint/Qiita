@@ -15,6 +15,7 @@ from qiita_common.api_paths import (
 )
 from qiita_common.backend_failure import StepNoData
 from qiita_common.flight_stream import counted_doget, read_all_counted
+from qiita_common.models import ScopeTargetKind
 from qiita_common.parquet import PARQUET_COMPRESSION_INTERMEDIATE, validate_parquet_path
 from qiita_common.work_ticket_constants import ENA_RUN_ACCESSIONS_KEY
 
@@ -59,6 +60,7 @@ SAMPLE_MAP_BINDING = BCL_CONVERT_SAMPLE_MAP_KEY
 # `sample_map`. each entry carries its own barcodes_are_rc flag.
 BARCODE_MAP_BINDING = "barcode_map"
 STAGED_READS_BINDING = "reads"
+PREP_PROTOCOL_BINDING = "prep_protocol"
 # A workflow that consumes ready-for-consumption reads (assembly) declares
 # `masked_reads_fastq`; the runner STREAMS the `read_masked` pass-set for a
 # mask_idx from the data plane and writes it as gzip FASTQ (via miint's native
@@ -249,6 +251,11 @@ def _workflow_declares_input(steps: list[Any], name: str) -> bool:
         if name in names:
             return True
     return False
+
+
+def _workflow_declares_param(steps: list[Any], key: str) -> bool:
+    """True iff some entry threads action_context key `key` through its `params`."""
+    return any(key in (getattr(entry, "params", None) or {}) for entry in steps)
 
 
 def _workflow_needs_staged_reads(steps: list[Any]) -> bool:
@@ -691,6 +698,28 @@ async def _prep_sample_is_expected_empty_control(pool: asyncpg.Pool, prep_sample
     if biosample_idx is None:
         return False
     return await is_control_sample(pool, biosample_idx=biosample_idx)
+
+
+async def _resolve_prep_protocol(
+    pool: asyncpg.Pool, scope_target: dict[str, Any]
+) -> dict[str, str]:
+    """Bind `prep_protocol` to the prep_sample's protocol name. Resolved here, never
+    taken from the client, so a submitted value cannot steer a protocol-keyed verdict."""
+    if scope_target["kind"] != ScopeTargetKind.PREP_SAMPLE.value:
+        raise _submission_bad_input(
+            f"a workflow that binds prep_protocol must be prep_sample-scoped; "
+            f"got {scope_target['kind']!r}"
+        )
+    prep_sample_idx = scope_target["prep_sample_idx"]
+    name = await pool.fetchval(
+        "SELECT pp.name FROM qiita.prep_sample ps"
+        "  JOIN qiita.prep_protocol pp ON pp.idx = ps.prep_protocol_idx"
+        " WHERE ps.idx = $1",
+        prep_sample_idx,
+    )
+    if name is None:
+        raise _submission_bad_input(f"prep_sample {prep_sample_idx} has no prep_protocol")
+    return {PREP_PROTOCOL_BINDING: name}
 
 
 async def _resolve_staged_reads(
