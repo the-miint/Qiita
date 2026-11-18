@@ -23,7 +23,7 @@ _None yet._
 
 ### 3. Migrations
 
-_None yet._
+- `[operator]` (#857) Run `make migrate` — adds the `observed_feature` kind on `qiita.exported_feature` (a de-novo ASV's `QF` handle). No out-of-band setup; applies with the standard migrate step.
 
 ### 4. Deploy
 
