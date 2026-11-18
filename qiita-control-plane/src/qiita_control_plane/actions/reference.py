@@ -136,13 +136,14 @@ async def assert_reference_deletable(
     force: bool,
     hold: bool = False,
 ) -> str:
-    """Existence + work-ticket gating precheck for a reference delete.
+    """Existence + gating precheck for a reference delete.
 
     Returns the reference's current status on success. Raises
     ReferenceNotFound if it doesn't exist, or ReferenceDeleteBlocked if work
-    tickets reference it (in-flight always; terminal unless force), if any
-    alignment definition aligns against it, or if it asserts any genome derivation
-    (both always, even with force). Run this
+    tickets reference it (by `reference_idx` or an `action_context` marker key:
+    in-flight always; terminal unless force), if a data_type QC check names it
+    (unless force), if any alignment definition aligns against it, or if it asserts
+    any genome derivation (both always, even with force). Run this
     *before* any destructive step so a blocked delete touches nothing.
 
     `hold=True` locks the reference row until the caller's transaction ends, which must
