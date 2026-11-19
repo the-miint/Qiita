@@ -4,7 +4,7 @@ from typing import Any
 
 import asyncpg
 from qiita_common.models import QcCheck, QcCheckResult
-from qiita_common.qc_metrics import MARKER_REFERENCE_IDX_KEYS, DataTypeMetrics, MarkerClass
+from qiita_common.qc_metrics import DataTypeMetrics, MarkerClass
 
 from . import require_transaction
 
@@ -27,7 +27,8 @@ _METRIC_COLUMNS = (
     *(f"{c}_fraction" for c in MarkerClass),
     "unclassified_fraction",
     "dominant_class",
-    *MARKER_REFERENCE_IDX_KEYS.values(),
+    "rfam_release",
+    "model_sha256",
 )
 
 
@@ -41,7 +42,8 @@ def _data_type_metric(row: asyncpg.Record) -> dict[str, Any] | None:
             "unclassified": row["unclassified_fraction"],
         },
         "dominant_class": row["dominant_class"],
-        "marker_reference_idx": {c.value: row[MARKER_REFERENCE_IDX_KEYS[c]] for c in MarkerClass},
+        "rfam_release": row["rfam_release"],
+        "model_sha256": row["model_sha256"],
     }
 
 
@@ -124,10 +126,8 @@ async def _upsert_data_type_metric(
         **{f"{c}_fraction": getattr(metrics.fractions, c) for c in MarkerClass},
         "unclassified_fraction": metrics.fractions.unclassified,
         "dominant_class": metrics.dominant_class,
-        **{
-            MARKER_REFERENCE_IDX_KEYS[c]: getattr(metrics.marker_reference_idx, c)
-            for c in MarkerClass
-        },
+        "rfam_release": metrics.rfam_release,
+        "model_sha256": metrics.model_sha256,
     }
     names = ", ".join(columns)
     placeholders = ", ".join(f"${i}" for i in range(2, len(columns) + 2))

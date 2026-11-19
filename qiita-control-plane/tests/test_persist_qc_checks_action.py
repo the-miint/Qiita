@@ -20,10 +20,8 @@ from qiita_control_plane.repositories.prep_sample_qc_check import (
     fetch_qc_verdict_by_prep_sample_idx,
 )
 from qiita_control_plane.testing.db_seeds import (
-    cleanup_reference_graph,
     delete_action_if_created,
     seed_action_if_absent,
-    seed_bare_reference,
     seed_biosample_with_sequenced_prep_sample,
     seed_sequenced_sample_subtype,
     seed_user_principal,
@@ -39,7 +37,7 @@ pytestmark = pytest.mark.db
 _ACTION_ID = "persist-qc-checks-test"
 
 
-def _metrics(s) -> dict:
+def _metrics() -> dict:
     return {
         "n_sampled": 2000,
         "fractions": {
@@ -50,7 +48,8 @@ def _metrics(s) -> dict:
             "unclassified": 0.25,
         },
         "dominant_class": MarkerClass.MARKER_16S,
-        "marker_reference_idx": dict(zip(MarkerClass, s["refs"], strict=True)),
+        "rfam_release": "15.1",
+        "model_sha256": "b" * 64,
     }
 
 
@@ -78,7 +77,6 @@ async def seeded(postgres_pool):
         "prep_sample_idx": prep_sample_idx,
         "masks": [],
         "alignments": [],
-        "refs": [await seed_bare_reference(pool, label="pqc-marker") for _ in MarkerClass],
     }
     yield state
     await pool.execute(
@@ -99,8 +97,6 @@ async def seeded(postgres_pool):
         biosample_idxs=[biosample_idx],
         prep_sample_idxs=[prep_sample_idx],
     )
-    for reference_idx in state["refs"]:
-        await cleanup_reference_graph(pool, reference_idx=reference_idx)
     await delete_idxs(pool, "sequenced_pool", pool_idx)
     await delete_idxs(pool, "sequencing_run", run_idx)
     await delete_action_if_created(
@@ -152,7 +148,7 @@ async def _ticket(s, *, mask_idx: int | None = None, alignment_idx: int | None =
 
 def _entry(s, check=QcCheck.DATA_TYPE, severity=QcSeverity.INFO, **extra) -> dict:
     if check == QcCheck.DATA_TYPE:
-        extra = {"metrics": _metrics(s)} | extra
+        extra = {"metrics": _metrics()} | extra
     return {
         "prep_sample_idx": s["prep_sample_idx"],
         "check": str(check),
@@ -460,7 +456,7 @@ async def test_missing_expected_producer_column_rejected(seeded, tmp_path):
 async def test_data_type_metrics_are_stored_with_the_verdict(seeded, tmp_path):
     await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded)])
     (row,) = await _rows(seeded)
-    assert row["data_type_metric"] == _metrics(seeded)
+    assert row["data_type_metric"] == _metrics()
 
 
 async def test_check_without_metrics_has_no_metric_row(seeded, tmp_path):
@@ -480,10 +476,12 @@ async def test_data_type_without_metrics_rejected_and_nothing_written(seeded, tm
 
 async def test_rerun_replaces_the_metric_row(seeded, tmp_path):
     await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded)])
-    changed = _metrics(seeded) | {"n_sampled": 7}
+    changed = _metrics() | {"n_sampled": 7, "rfam_release": "15.2", "model_sha256": "c" * 64}
     await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded, metrics=changed)])
     (row,) = await _rows(seeded)
     assert row["data_type_metric"]["n_sampled"] == 7
+    assert row["data_type_metric"]["rfam_release"] == "15.2"
+    assert row["data_type_metric"]["model_sha256"] == "c" * 64
     assert (
         await seeded["pool"].fetchval(
             "SELECT count(*) FROM qiita.prep_sample_data_type_metric m"
@@ -501,12 +499,20 @@ async def test_metrics_on_another_check_rejected_and_row_untouched(seeded, tmp_p
     with pytest.raises(ValueError, match="composition: metrics are not accepted"):
         await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded), entry])
     (row,) = await _rows(seeded)
-    assert row["data_type_metric"] == _metrics(seeded)
+    assert row["data_type_metric"] == _metrics()
 
 
-async def test_metrics_failing_the_model_rejected_and_nothing_written(seeded, tmp_path):
-    bad = _metrics(seeded) | {"n_sampled": 0}
-    with pytest.raises(ValueError, match="n_sampled"):
+@pytest.mark.parametrize(
+    ("bad", "field"),
+    [
+        ({"n_sampled": 0}, "n_sampled"),
+        ({"model_sha256": "B" * 64}, "model_sha256"),
+        ({"rfam_release": "15"}, "rfam_release"),
+    ],
+)
+async def test_metrics_failing_the_model_rejected_and_nothing_written(seeded, tmp_path, bad, field):
+    bad = _metrics() | bad
+    with pytest.raises(ValueError, match=field):
         await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded, metrics=bad)])
     assert await _count(seeded) == 0
 
@@ -515,13 +521,4 @@ async def test_one_bad_metrics_entry_voids_the_good_entries(seeded, tmp_path):
     entries = [_entry(seeded), _entry(seeded, QcCheck.COMPOSITION, metrics={"k": 1})]
     with pytest.raises(ValueError, match="composition"):
         await _persist(seeded, tmp_path, await _ticket(seeded), entries)
-    assert await _count(seeded) == 0
-
-
-async def test_unknown_marker_reference_rolls_back_the_verdict(seeded, tmp_path):
-    metrics = _metrics(seeded)
-    missing = max(seeded["refs"]) + 1_000_000
-    metrics["marker_reference_idx"][MarkerClass.MARKER_18S] = missing
-    with pytest.raises(ValueError, match=rf"invalid qc_checks: .*marker_18s.*{missing}"):
-        await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded, metrics=metrics)])
     assert await _count(seeded) == 0

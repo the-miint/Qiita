@@ -16,19 +16,19 @@ CREATE TABLE qiita.prep_sample_data_type_metric (
     marker_5s_5_8s_fraction  DOUBLE PRECISION NOT NULL,
     unclassified_fraction    DOUBLE PRECISION NOT NULL,
     dominant_class           TEXT,
-    marker_16s_reference_idx     BIGINT NOT NULL
-                                     REFERENCES qiita.reference(reference_idx) ON DELETE RESTRICT,
-    marker_18s_reference_idx     BIGINT NOT NULL
-                                     REFERENCES qiita.reference(reference_idx) ON DELETE RESTRICT,
-    marker_23s_28s_reference_idx BIGINT NOT NULL
-                                     REFERENCES qiita.reference(reference_idx) ON DELETE RESTRICT,
-    marker_5s_5_8s_reference_idx BIGINT NOT NULL
-                                     REFERENCES qiita.reference(reference_idx) ON DELETE RESTRICT,
+    rfam_release             TEXT NOT NULL,
+    model_sha256             TEXT NOT NULL,
 
     CONSTRAINT prep_sample_data_type_metric_check_is_data_type CHECK ("check" = 'data_type'),
     FOREIGN KEY (qc_check_idx, "check")
         REFERENCES qiita.prep_sample_qc_check (idx, "check") ON DELETE CASCADE,
     CONSTRAINT prep_sample_data_type_metric_n_sampled_positive CHECK (n_sampled > 0),
+    CONSTRAINT prep_sample_data_type_metric_rfam_release_format CHECK (
+        rfam_release ~ '^[0-9]+\.[0-9]+$'
+    ),
+    CONSTRAINT prep_sample_data_type_metric_model_sha256_format CHECK (
+        model_sha256 ~ '^[0-9a-f]{64}$'
+    ),
     CONSTRAINT prep_sample_data_type_metric_fractions_in_range CHECK (
         marker_16s_fraction BETWEEN 0 AND 1
         AND marker_18s_fraction BETWEEN 0 AND 1
@@ -60,9 +60,9 @@ CREATE TABLE qiita.prep_sample_data_type_metric (
 );
 
 COMMENT ON TABLE qiita.prep_sample_data_type_metric IS
-    'Share of sampled reads per rRNA marker class, and the references classified against, '
-    'for a data_type QC check. Python twins: qiita_common.qc_metrics.DataTypeMetrics, '
-    'MarkerClass (dominant_class).';
+    'Share of sampled reads per rRNA marker class, and the Rfam release and model sha256 '
+    'they were classified with, for a data_type QC check. Python twins: '
+    'qiita_common.qc_metrics.DataTypeMetrics, MarkerClass (dominant_class).';
 
 -- migrate:down
 

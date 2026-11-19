@@ -10,10 +10,8 @@ from qiita_common.models import QcCheck, QcCheckState, QcSeverity, Tier, WorkTic
 from qiita_common.qc_metrics import MarkerClass
 
 from qiita_control_plane.testing.db_seeds import (
-    cleanup_reference_graph,
     delete_action_if_created,
     seed_action_if_absent,
-    seed_bare_reference,
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
     seed_data_type_metric,
@@ -92,7 +90,6 @@ async def ctx(
         "study": [],
     }
     seed_ctx = {"pool": pool, "created": created}
-    refs = [await seed_bare_reference(pool, label="qc-route-marker") for _ in MarkerClass]
 
     async def make_prep_sample(*, linked: bool = True) -> tuple[int, int, int | None]:
         bs_idx, ps_idx = await seed_biosample_with_sequenced_prep_sample(pool, owner_idx=owner_idx)
@@ -132,7 +129,6 @@ async def ctx(
             "owner_idx": owner_idx,
             "seed_ctx": seed_ctx,
             "make_prep_sample": make_prep_sample,
-            "refs": refs,
         }
 
     await pool.execute(
@@ -146,8 +142,6 @@ async def ctx(
         biosample_idxs=created["biosample"],
         prep_sample_idxs=created["prep_sample"],
     )
-    for reference_idx in refs:
-        await cleanup_reference_graph(pool, reference_idx=reference_idx)
     await delete_action_if_created(
         pool, action_id=_ACTION_ID, version=version, created=action_created
     )
@@ -228,7 +222,7 @@ async def test_data_type_metric_is_an_object_on_one_row_and_null_on_another(ctx)
     await _as_viewer(ctx, study_idx)
     pool = ctx["pool"]
     check_idx = await _add_check(pool, ticket_idx, ps_idx, QcCheck.DATA_TYPE, QcSeverity.INFO)
-    await seed_data_type_metric(pool, qc_check_idx=check_idx, reference_idxs=ctx["refs"])
+    await seed_data_type_metric(pool, qc_check_idx=check_idx)
     await _add_check(pool, ticket_idx, ps_idx, QcCheck.COMPOSITION, QcSeverity.INFO)
 
     body = (await ctx["user"].get(_url(ps_idx))).json()
@@ -244,7 +238,8 @@ async def test_data_type_metric_is_an_object_on_one_row_and_null_on_another(ctx)
             "unclassified": 0.25,
         },
         "dominant_class": MarkerClass.MARKER_16S,
-        "marker_reference_idx": dict(zip(MarkerClass, ctx["refs"], strict=True)),
+        "rfam_release": "15.1",
+        "model_sha256": "0" * 64,
     }
     assert by_check[QcCheck.COMPOSITION]["data_type_metric"] is None
 

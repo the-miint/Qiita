@@ -14,13 +14,11 @@ from qiita_common.models import (
     QcSeverity,
     WorkTicketState,
 )
-from qiita_common.qc_metrics import MarkerClass
+from qiita_common.qc_metrics import MODEL_SHA256_PATTERN, RFAM_RELEASE_PATTERN, MarkerClass
 
 from qiita_control_plane.testing.db_seeds import (
-    cleanup_reference_graph,
     delete_action_if_created,
     seed_action_if_absent,
-    seed_bare_reference,
     seed_biosample_with_sequenced_prep_sample,
     seed_data_type_metric,
     seed_user_principal,
@@ -93,7 +91,6 @@ async def seeded(postgres_pool):
         "prep_samples": [prep_sample_idx],
         "masks": [],
         "alignments": [],
-        "refs": [await seed_bare_reference(pool, label="qcchk-marker") for _ in range(4)],
     }
     yield state
     await pool.execute(
@@ -114,8 +111,6 @@ async def seeded(postgres_pool):
         biosample_idxs=state["biosamples"],
         prep_sample_idxs=state["prep_samples"],
     )
-    for reference_idx in state["refs"]:
-        await cleanup_reference_graph(pool, reference_idx=reference_idx)
     await delete_action_if_created(
         pool, action_id=_ACTION_ID, version=version, created=action_created
     )
@@ -258,7 +253,7 @@ async def test_snake_case_reason_accepted(seeded):
 
 async def _add_metric(s, check_idx: int | None = None, **set_columns):
     check_idx = check_idx or await _add(s, QcCheck.DATA_TYPE, QcSeverity.INFO)
-    await seed_data_type_metric(s["pool"], qc_check_idx=check_idx, reference_idxs=s["refs"])
+    await seed_data_type_metric(s["pool"], qc_check_idx=check_idx)
     if set_columns:
         assignments = ", ".join(f"{c} = ${i}" for i, c in enumerate(set_columns, start=2))
         await s["pool"].execute(
@@ -289,11 +284,30 @@ async def test_data_type_metric_accepts_a_valid_row_and_a_null_dominant_class(se
         ("dominant_class", "marker_99s", "dominant_class_values"),
         ("dominant_class", "marker_18s", "dominant_class_is_largest"),
         ("dominant_class", None, "dominant_class_is_largest"),
+        ("rfam_release", "15", "rfam_release_format"),
+        ("rfam_release", "15.1\n", "rfam_release_format"),
+        ("model_sha256", "A" * 64, "model_sha256_format"),
+        ("model_sha256", "a" * 63, "model_sha256_format"),
+        ("model_sha256", "a" * 64 + "\n", "model_sha256_format"),
     ],
 )
 async def test_data_type_metric_rejects_a_bad_value(seeded, column, bad, constraint):
     with pytest.raises(asyncpg.CheckViolationError, match=constraint):
         await _add_metric(seeded, **{column: bad})
+
+
+@pytest.mark.parametrize(
+    ("conname", "pattern"),
+    [
+        ("prep_sample_data_type_metric_rfam_release_format", RFAM_RELEASE_PATTERN),
+        ("prep_sample_data_type_metric_model_sha256_format", MODEL_SHA256_PATTERN),
+    ],
+)
+async def test_provenance_check_regex_matches_the_python_pattern(postgres_pool, conname, pattern):
+    definition = await postgres_pool.fetchval(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = $1", conname
+    )
+    assert re.search(r"~ '([^']*)'", definition).group(1) == pattern
 
 
 async def test_data_type_metric_rejects_a_dominant_class_when_every_fraction_is_zero(seeded):
@@ -309,9 +323,7 @@ async def test_data_type_metric_rejects_a_dominant_class_when_every_fraction_is_
 async def test_data_type_metric_rejects_a_metric_on_a_check_that_is_not_data_type(seeded):
     check_idx = await _add(seeded, QcCheck.COMPOSITION, QcSeverity.INFO)
     with pytest.raises(asyncpg.ForeignKeyViolationError):
-        await seed_data_type_metric(
-            seeded["pool"], qc_check_idx=check_idx, reference_idxs=seeded["refs"]
-        )
+        await seed_data_type_metric(seeded["pool"], qc_check_idx=check_idx)
 
 
 async def test_data_type_metric_accepts_a_sum_within_tolerance(seeded):
@@ -328,14 +340,6 @@ async def test_data_type_metric_is_deleted_with_its_check(seeded):
         )
         == 0
     )
-
-
-async def test_data_type_metric_blocks_deleting_a_reference_it_names(seeded):
-    await _add_metric(seeded)
-    with pytest.raises(asyncpg.ForeignKeyViolationError):
-        await seeded["pool"].execute(
-            "DELETE FROM qiita.reference WHERE reference_idx = $1", seeded["refs"][2]
-        )
 
 
 async def test_data_type_metric_has_one_row_per_check(seeded):

@@ -12,8 +12,6 @@ from qiita_common.backend_failure import StepNoData
 from qiita_common.models import QcCheck, QcCheckResult, QcSeverity
 from qiita_common.qc_metrics import (
     DATA_TYPE_THRESHOLD_KINDS,
-    MARKER_REF_BINDINGS,
-    MARKER_REFERENCE_IDX_KEYS,
     DataTypeMetrics,
     DataTypeThresholdKind,
     MarkerClass,
@@ -24,6 +22,9 @@ from ..read_source import bind_step_reads
 
 YAML_STEP_NAME = "verify_data_type"
 QC_CHECKS_FILENAME = "qc_checks.json"
+
+RFAM_RELEASE = "15.1"
+MODEL_SHA256 = "b6f90923d3a2c3bb805a75ca7b70547d19dbdf0d445953c22a5c64b6e7497abd"
 
 SAMPLE_SIZE = 10_000
 MIN_SAMPLED_READS = 1_000
@@ -157,7 +158,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     """Classify a subsample of the reads and write the `data_type` QC check. StepNoData
     when the prep_sample has no reads."""
     _threshold_kind(inputs.prep_protocol)
-    refs = {cls: getattr(inputs, MARKER_REF_BINDINGS[cls]) for cls in MarkerClass}
+    refs = {cls: getattr(inputs, f"{cls}_ref") for cls in MarkerClass}
     for ref in refs.values():
         if not ref.exists():
             raise FileNotFoundError(f"marker reference not found: {ref}")
@@ -193,9 +194,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 "unclassified": unclassified,
             },
             "dominant_class": dominant,
-            "marker_reference_idx": {
-                cls.value: getattr(inputs, MARKER_REFERENCE_IDX_KEYS[cls]) for cls in MarkerClass
-            },
+            "rfam_release": RFAM_RELEASE,
+            "model_sha256": MODEL_SHA256,
         }
     )
     verdict = _verdict(inputs.prep_protocol, n_sampled, counts)

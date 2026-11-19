@@ -222,7 +222,8 @@ def test_fractions_and_dominant_class_over_marker_and_random_reads(tmp_path, wri
         "marker_5s_5_8s": pytest.approx(10 / 60),
         "unclassified": pytest.approx(10 / 60),
     }
-    assert metrics["marker_reference_idx"] == {c.value: i for c, i in _REF_IDX.items()}
+    assert metrics["rfam_release"] == marker_gene_check.RFAM_RELEASE
+    assert metrics["model_sha256"] == marker_gene_check.MODEL_SHA256
     assert (entry.severity, entry.reason) == (QcSeverity.INFO, "insufficient_reads")
 
 

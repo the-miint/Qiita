@@ -140,12 +140,10 @@ from ._reference import (
     QC_ADAPTER_BINDING,
     SORTMERNA_REF_BINDING,
     _resolve_host_filter_indexes,
-    _resolve_marker_refs,
     _resolve_qc_adapters,
     _resolve_sharded_align_index_bindings,
     _resolve_sortmerna_ref,
     _resolve_syndna_index,
-    _workflow_declares_marker_refs,
     _workflow_needs_adapters,
     _workflow_needs_sharded_align_indexes,
 )
@@ -451,17 +449,6 @@ async def run_workflow(
 
         if _workflow_declares_param(action.steps, PREP_PROTOCOL_BINDING):
             bound.update(await _resolve_prep_protocol(pool, scope_target))
-
-        if _workflow_declares_marker_refs(action.steps):
-            bound.update(
-                await _resolve_marker_refs(
-                    pool,
-                    bound,
-                    data_plane_url=data_plane_url,
-                    signing_key=signing_key,
-                    workspace=workspace,
-                )
-            )
 
         # ENA run-roster binding (download-ena-study workflow's
         # `ingest_ena_reads` step): see _stage_ena_run_roster_binding for the

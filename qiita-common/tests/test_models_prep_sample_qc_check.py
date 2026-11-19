@@ -64,12 +64,8 @@ def test_check_row_carries_a_data_type_metric_or_none():
             "unclassified": 0.0,
         },
         "dominant_class": "marker_16s",
-        "marker_reference_idx": {
-            "marker_16s": 1,
-            "marker_18s": 2,
-            "marker_23s_28s": 3,
-            "marker_5s_5_8s": 4,
-        },
+        "rfam_release": "15.1",
+        "model_sha256": "0" * 64,
     }
     row = PrepSampleQcCheck.model_validate(base | {"data_type_metric": metric})
     assert row.data_type_metric.dominant_class == "marker_16s"

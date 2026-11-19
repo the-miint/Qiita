@@ -10,7 +10,6 @@ from qiita_common.qc_metrics import (
     DataTypeMetrics,
     MarkerClass,
     MarkerFractions,
-    MarkerReferenceIdx,
 )
 
 _GOOD = {
@@ -23,12 +22,8 @@ _GOOD = {
         "unclassified": 0.125,
     },
     "dominant_class": "marker_16s",
-    "marker_reference_idx": {
-        "marker_16s": 11,
-        "marker_18s": 12,
-        "marker_23s_28s": 13,
-        "marker_5s_5_8s": 14,
-    },
+    "rfam_release": "15.1",
+    "model_sha256": "b6f90923d3a2c3bb805a75ca7b70547d19dbdf0d445953c22a5c64b6e7497abd",
 }
 
 
@@ -72,8 +67,17 @@ def test_no_hit_payload_has_no_dominant_class():
         _with(["fractions", "marker_18s"], 0.25),
         _with(["n_sampled"], 0),
         _with(["n_sampled"], True),
-        _with(["marker_reference_idx", "marker_5s_5_8s"], _DROP),
-        _with(["marker_reference_idx", "marker_5s_5_8s"], 0),
+        _with(["rfam_release"], _DROP),
+        _with(["model_sha256"], _DROP),
+        _with(["rfam_release"], "15"),
+        _with(["rfam_release"], "15.1\n"),
+        _with(["rfam_release"], "v15.1"),
+        _with(["rfam_release"], 15.1),
+        _with(["model_sha256"], "B6F90923D3A2C3BB805A75CA7B70547D19DBDF0D445953C22A5C64B6E7497ABD"),
+        _with(["model_sha256"], "b6f90923"),
+        _with(["model_sha256"], "b6f9" * 16 + "0"),
+        _with(["model_sha256"], "b6f9" * 16 + "\n"),
+        _with(["marker_reference_idx"], {"marker_16s": 1}),
         _with(["dominant_class"], "marker_18s"),
         _with(["dominant_class"], None),
         _with(["dominant_class"], "marker_99s"),
@@ -87,7 +91,6 @@ def test_rejects_a_bad_payload(payload):
 def test_marker_models_carry_one_field_per_marker_class():
     classes = {c.value for c in MarkerClass}
     assert set(MarkerFractions.model_fields) - {"unclassified"} == classes
-    assert set(MarkerReferenceIdx.model_fields) == classes
 
 
 @pytest.mark.parametrize(

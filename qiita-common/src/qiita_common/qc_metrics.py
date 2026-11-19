@@ -1,6 +1,6 @@
 """The `data_type` check's metrics model (the wire shape of `qc_checks.json` and of the
-`data_type_metric` object GET /qc-check returns), the marker classes and their binding and
-action_context key names."""
+`data_type_metric` object GET /qc-check returns), the marker classes and the protocol
+thresholds."""
 
 import math
 from enum import StrEnum
@@ -35,8 +35,9 @@ DATA_TYPE_THRESHOLD_KINDS = {
     "short_read_transcriptomics": DataTypeThresholdKind.TRANSCRIPTOMIC,
 }
 
-MARKER_REF_BINDINGS = {cls: f"{cls}_ref" for cls in MarkerClass}
-MARKER_REFERENCE_IDX_KEYS = {cls: f"{cls}_reference_idx" for cls in MarkerClass}
+# Twins of the CHECKs on `prep_sample_data_type_metric.rfam_release` and `.model_sha256`.
+RFAM_RELEASE_PATTERN = r"^[0-9]+\.[0-9]+$"
+MODEL_SHA256_PATTERN = r"^[0-9a-f]{64}$"
 
 _Fraction = Annotated[float, Field(ge=0, le=1, strict=True, allow_inf_nan=False)]
 _PositiveInt = Annotated[int, Field(gt=0, strict=True)]
@@ -53,24 +54,17 @@ class MarkerFractions(BaseModel):
     unclassified: _Fraction
 
 
-class MarkerReferenceIdx(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    marker_16s: _PositiveInt
-    marker_18s: _PositiveInt
-    marker_23s_28s: _PositiveInt
-    marker_5s_5_8s: _PositiveInt
-
-
 class DataTypeMetrics(BaseModel):
-    """A `data_type` check's metrics: the share of sampled reads per marker class."""
+    """A `data_type` check's metrics: the share of sampled reads per marker class, and the
+    Rfam release and model checksum they were classified with."""
 
     model_config = ConfigDict(extra="forbid")
 
     n_sampled: _PositiveInt
     fractions: MarkerFractions
     dominant_class: MarkerClass | None
-    marker_reference_idx: MarkerReferenceIdx
+    rfam_release: Annotated[str, Field(strict=True, pattern=RFAM_RELEASE_PATTERN)]
+    model_sha256: Annotated[str, Field(strict=True, pattern=MODEL_SHA256_PATTERN)]
 
     @model_validator(mode="after")
     def _fractions_are_consistent(self) -> Self:
