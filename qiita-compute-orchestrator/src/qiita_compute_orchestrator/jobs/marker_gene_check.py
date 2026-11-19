@@ -62,17 +62,19 @@ FROM align_sortmerna_rrna('sample_subset', subject_table := '{marker_class}', nu
 WHERE aligned = 1
 """
 
-# Each read goes to its highest-scoring class, a tie to the class earlier in `refs`; coverage is
-# judged on that winning hit.
+# A tie goes to the class earlier in `_TIE_ORDER`; coverage is judged on the winning hit.
+_TIE_ORDER = list(MarkerClass)
+
 _CLASS_COUNTS_SQL = """
+WITH class_hit AS ({hits})
 SELECT marker_class, count(*) FROM (
     SELECT marker_class, coverage,
            row_number() OVER (
-               PARTITION BY read_id ORDER BY score DESC, list_position({order}, marker_class)
+               PARTITION BY read_id ORDER BY score DESC, list_position(?::VARCHAR[], marker_class)
            ) AS rn
     FROM class_hit
 )
-WHERE rn = 1 AND coverage >= {coverage}
+WHERE rn = 1 AND coverage >= ?
 GROUP BY marker_class
 """
 
@@ -141,11 +143,9 @@ def _class_counts(conn, refs: dict[MarkerClass, Path]) -> dict[MarkerClass, int]
     for marker_class, ref in refs.items():
         conn.execute(_SUBJECT_SQL.format(marker_class=marker_class.value), [str(ref)])
     hits = " UNION ALL ".join(_CLASS_HIT_SELECT_SQL.format(marker_class=c.value) for c in refs)
-    conn.execute(f"CREATE OR REPLACE TABLE class_hit AS {hits}")
-    order = [c.value for c in refs]
     counts = dict.fromkeys(refs, 0)
     for name, n in conn.execute(
-        _CLASS_COUNTS_SQL.format(order=order, coverage=_MIN_COVERAGE)
+        _CLASS_COUNTS_SQL.format(hits=hits), [[c.value for c in _TIE_ORDER], _MIN_COVERAGE]
     ).fetchall():
         counts[MarkerClass(name)] = n
     return counts

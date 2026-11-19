@@ -222,19 +222,14 @@ def test_fractions_and_dominant_class_over_marker_and_random_reads(tmp_path, wri
 
 
 @pytest.mark.parametrize(("reverse", "winner"), [(False, "marker_16s"), (True, "marker_18s")])
-def test_a_read_hitting_two_classes_with_equal_scores_goes_to_the_first(
+def test_a_read_hitting_two_classes_with_equal_scores_goes_to_the_first_in_the_tie_order(
     tmp_path, write_reads, monkeypatch, reverse, winner
 ):
     reads = _write_reads(
         write_reads, tmp_path / "reads.parquet", _marker_reads(MarkerClass.MARKER_18S, 20)
     )
     if reverse:
-        class_counts = marker_gene_check._class_counts
-
-        def reversed_counts(conn, refs):
-            return class_counts(conn, dict(reversed(refs.items())))
-
-        monkeypatch.setattr(marker_gene_check, "_class_counts", reversed_counts)
+        monkeypatch.setattr(marker_gene_check, "_TIE_ORDER", list(reversed(MarkerClass)))
     twin = _MARKERS / "marker_18s.fasta.gz"
     metrics = _entry(_run(reads, tmp_path, marker_16s_ref=twin)).metrics
     assert metrics["dominant_class"] == winner
