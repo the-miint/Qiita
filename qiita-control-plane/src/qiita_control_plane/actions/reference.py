@@ -48,9 +48,10 @@ _WORK_TICKET_TERMINAL_STATES = TERMINAL_WORK_TICKET_STATES
 
 class ReferenceDeleteBlocked(Exception):
     """Raised when a reference cannot be deleted. `alignment_definitions` and
-    `genome_derivations` and `krepp_builds` (krepp builds not yet removed) block
-    unconditionally (even with force); `in_flight` work tickets always block;
-    `terminal` work tickets block only when the caller did not pass force=True."""
+    `genome_derivations`, `krepp_builds` (krepp builds not yet removed) and
+    `data_type_metrics` block unconditionally (even with force); `in_flight` work
+    tickets always block; `terminal` work tickets block only when the caller did not
+    pass force=True."""
 
     def __init__(
         self,
@@ -61,7 +62,7 @@ class ReferenceDeleteBlocked(Exception):
         alignment_definitions: int = 0,
         genome_derivations: int = 0,
         krepp_builds: int = 0,
-        qc_checks: int = 0,
+        data_type_metrics: int = 0,
     ) -> None:
         self.reference_idx = reference_idx
         self.in_flight = in_flight
@@ -69,7 +70,7 @@ class ReferenceDeleteBlocked(Exception):
         self.alignment_definitions = alignment_definitions
         self.genome_derivations = genome_derivations
         self.krepp_builds = krepp_builds
-        self.qc_checks = qc_checks
+        self.data_type_metrics = data_type_metrics
         # Alignment definitions, genome derivations and krepp builds all block even with
         # force; alignment definitions are the one the operator most needs to act on, so
         # they are reported first when present. The DuckLake
@@ -99,22 +100,22 @@ class ReferenceDeleteBlocked(Exception):
                 "a krepp index. Force does not override this; remove each build first "
                 "(`qiita-admin krepp-index remove`)"
             )
+        elif data_type_metrics:
+            reason = (
+                f"{data_type_metrics} data_type QC metric(s) record it as a marker reference; "
+                "they are kept with their check, so it cannot be deleted, with or without force"
+            )
         elif in_flight:
             reason = (
                 f"{in_flight} in-flight work ticket(s) "
                 f"({'/'.join(_WORK_TICKET_IN_FLIGHT_STATES)}) reference it; "
                 "wait for them to finish or cancel them"
             )
-        elif terminal:
+        else:
             reason = (
                 f"{terminal} terminal work ticket(s) "
                 f"({'/'.join(_WORK_TICKET_TERMINAL_STATES)}) reference it; "
                 "re-issue with force=true to delete them too"
-            )
-        else:
-            reason = (
-                f"{qc_checks} QC check(s) record it as a marker reference; "
-                "re-issue with force=true to delete it anyway (the checks are kept)"
             )
         super().__init__(f"Reference {reference_idx} cannot be deleted: {reason}")
 
@@ -141,9 +142,9 @@ async def assert_reference_deletable(
     Returns the reference's current status on success. Raises
     ReferenceNotFound if it doesn't exist, or ReferenceDeleteBlocked if work
     tickets reference it (by `reference_idx` or an `action_context` marker key:
-    in-flight always; terminal unless force), if a data_type QC check names it
-    (unless force), if any alignment definition aligns against it, or if it asserts
-    any genome derivation (both always, even with force). Run this
+    in-flight always; terminal unless force), or if any alignment definition aligns
+    against it, it asserts any genome derivation or a data_type metric names it (all
+    always, even with force). Run this
     *before* any destructive step so a blocked delete touches nothing.
 
     `hold=True` locks the reference row until the caller's transaction ends, which must
@@ -204,19 +205,21 @@ async def assert_reference_deletable(
         INDEX_TYPE_KREPP,
         ReferenceIndexState.REMOVED.value,
     )
-    # `metrics` names the marker references a data_type check classified against (jsonb, no FK).
-    qc_checks = await conn.fetchval(
-        "SELECT count(*) FROM qiita.prep_sample_qc_check"
-        " WHERE jsonb_path_exists(metrics, '$.marker_reference_idx.* ? (@ == $idx)',"
-        "  jsonb_build_object('idx', $1::bigint))",
+    # The metric table's FKs would refuse the delete too, but only after the data plane's
+    # data is gone.
+    data_type_metrics = await conn.fetchval(
+        "SELECT count(*) FROM qiita.prep_sample_data_type_metric"
+        " WHERE $1 IN (marker_16s_reference_idx, marker_18s_reference_idx,"
+        "              marker_23s_28s_reference_idx, marker_5s_5_8s_reference_idx)",
         reference_idx,
     )
     if (
         alignment_definitions
         or genome_derivations
         or krepp_builds
+        or data_type_metrics
         or in_flight
-        or ((terminal or qc_checks) and not force)
+        or (terminal and not force)
     ):
         raise ReferenceDeleteBlocked(
             reference_idx=reference_idx,
@@ -225,7 +228,7 @@ async def assert_reference_deletable(
             alignment_definitions=alignment_definitions,
             genome_derivations=genome_derivations,
             krepp_builds=krepp_builds,
-            qc_checks=qc_checks,
+            data_type_metrics=data_type_metrics,
         )
     return status
 

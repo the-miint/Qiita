@@ -1,4 +1,5 @@
-"""Schema invariants for qiita.prep_sample_qc_check and the qiita.qc_verdict view."""
+"""Schema invariants for qiita.prep_sample_qc_check, its data_type metric table and the
+qiita.qc_verdict view."""
 
 import re
 import secrets
@@ -15,9 +16,12 @@ from qiita_common.models import (
 )
 
 from qiita_control_plane.testing.db_seeds import (
+    cleanup_reference_graph,
     delete_action_if_created,
     seed_action_if_absent,
+    seed_bare_reference,
     seed_biosample_with_sequenced_prep_sample,
+    seed_data_type_metric,
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
@@ -88,6 +92,7 @@ async def seeded(postgres_pool):
         "prep_samples": [prep_sample_idx],
         "masks": [],
         "alignments": [],
+        "refs": [await seed_bare_reference(pool, label="qcchk-marker") for _ in range(4)],
     }
     yield state
     await pool.execute(
@@ -108,6 +113,8 @@ async def seeded(postgres_pool):
         biosample_idxs=state["biosamples"],
         prep_sample_idxs=state["prep_samples"],
     )
+    for reference_idx in state["refs"]:
+        await cleanup_reference_graph(pool, reference_idx=reference_idx)
     await delete_action_if_created(
         pool, action_id=_ACTION_ID, version=version, created=action_created
     )
@@ -242,23 +249,72 @@ async def test_snake_case_reason_accepted(seeded):
     await _add(seeded, QcCheck.DATA_TYPE, QcSeverity.FAIL, reason="data_type_mismatch")
 
 
-@pytest.mark.parametrize("metrics", [None, "{}", '{"n_sampled": 5}'])
-async def test_metrics_accepts_null_and_an_object(seeded, metrics):
-    idx = await _add(seeded, QcCheck.DATA_TYPE, QcSeverity.INFO)
+async def _add_metric(s, check_idx: int | None = None, **set_columns):
+    check_idx = check_idx or await _add(s, QcCheck.DATA_TYPE, QcSeverity.INFO)
+    await seed_data_type_metric(s["pool"], qc_check_idx=check_idx, reference_idxs=s["refs"])
+    if set_columns:
+        assignments = ", ".join(f"{c} = ${i}" for i, c in enumerate(set_columns, start=2))
+        await s["pool"].execute(
+            f"UPDATE qiita.prep_sample_data_type_metric SET {assignments} WHERE qc_check_idx = $1",
+            check_idx,
+            *set_columns.values(),
+        )
+    return check_idx
+
+
+async def test_data_type_metric_accepts_a_valid_row_and_a_null_dominant_class(seeded):
+    check_idx = await _add_metric(seeded)
     await seeded["pool"].execute(
-        "UPDATE qiita.prep_sample_qc_check SET metrics = $2::jsonb WHERE idx = $1", idx, metrics
+        "UPDATE qiita.prep_sample_data_type_metric SET dominant_class = NULL,"
+        " marker_16s_fraction = 0, marker_18s_fraction = 0, unclassified_fraction = 1"
+        " WHERE qc_check_idx = $1",
+        check_idx,
     )
 
 
-@pytest.mark.parametrize("metrics", ["[1]", "3", '"x"', "null"])
-async def test_metrics_rejects_a_non_object(seeded, metrics):
-    idx = await _add(seeded, QcCheck.DATA_TYPE, QcSeverity.INFO)
-    with pytest.raises(asyncpg.CheckViolationError, match="metrics_is_object"):
-        await seeded["pool"].execute(
-            "UPDATE qiita.prep_sample_qc_check SET metrics = $2::jsonb WHERE idx = $1",
-            idx,
-            metrics,
+@pytest.mark.parametrize(
+    ("column", "bad", "constraint"),
+    [
+        ("n_sampled", 0, "n_sampled_positive"),
+        ("marker_18s_fraction", -0.25, "fractions_in_range"),
+        ("unclassified_fraction", 1.25, "fractions_in_range"),
+        ("marker_18s_fraction", 0.5, "fractions_sum_to_one"),
+        ("dominant_class", "marker_99s", "dominant_class_values"),
+    ],
+)
+async def test_data_type_metric_rejects_a_bad_value(seeded, column, bad, constraint):
+    with pytest.raises(asyncpg.CheckViolationError, match=constraint):
+        await _add_metric(seeded, **{column: bad})
+
+
+async def test_data_type_metric_accepts_a_sum_within_tolerance(seeded):
+    await _add_metric(seeded, unclassified_fraction=0.25 + 5e-7)
+
+
+async def test_data_type_metric_is_deleted_with_its_check(seeded):
+    check_idx = await _add_metric(seeded)
+    await seeded["pool"].execute("DELETE FROM qiita.prep_sample_qc_check WHERE idx = $1", check_idx)
+    assert (
+        await seeded["pool"].fetchval(
+            "SELECT count(*) FROM qiita.prep_sample_data_type_metric WHERE qc_check_idx = $1",
+            check_idx,
         )
+        == 0
+    )
+
+
+async def test_data_type_metric_blocks_deleting_a_reference_it_names(seeded):
+    await _add_metric(seeded)
+    with pytest.raises(asyncpg.ForeignKeyViolationError):
+        await seeded["pool"].execute(
+            "DELETE FROM qiita.reference WHERE reference_idx = $1", seeded["refs"][2]
+        )
+
+
+async def test_data_type_metric_has_one_row_per_check(seeded):
+    check_idx = await _add_metric(seeded)
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await _add_metric(seeded, check_idx)
 
 
 async def test_both_producers_rejected(seeded):

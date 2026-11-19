@@ -22,6 +22,7 @@ from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
     seed_action_if_absent,
     seed_biosample_with_sequenced_prep_sample,
+    seed_data_type_metric,
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
@@ -874,14 +875,14 @@ async def verify_ticket(postgres_pool):
             state,
         )
 
-    async def check(work_ticket_idx, metrics):
-        await pool.execute(
+    async def check(work_ticket_idx, reference_idxs):
+        check_idx = await pool.fetchval(
             'INSERT INTO qiita.prep_sample_qc_check (prep_sample_idx, "check", severity,'
-            " work_ticket_idx, metrics) VALUES ($1, 'data_type', 'info', $2, $3::jsonb)",
+            " work_ticket_idx) VALUES ($1, 'data_type', 'info', $2) RETURNING idx",
             prep_sample_idx,
             work_ticket_idx,
-            json.dumps(metrics),
         )
+        await seed_data_type_metric(pool, qc_check_idx=check_idx, reference_idxs=reference_idxs)
 
     yield ticket, check
     await pool.execute(
@@ -926,27 +927,23 @@ async def test_delete_reference_ignores_a_terminal_marker_ticket_and_other_refer
     assert resp.status_code == 200, resp.text
 
 
-async def test_delete_reference_named_in_qc_check_metrics_requires_force(
+async def test_delete_reference_named_by_a_data_type_metric_is_blocked_even_with_force(
     client, postgres_pool, verify_ticket
 ):
     ticket, check = verify_ticket
-    ref_idx = await _create_ref(client, f"del-marker-metrics-{uuid.uuid4()}")
-    await check(
-        await ticket("completed", {}),
-        {"marker_reference_idx": {"marker_16s": 1, "marker_18s": ref_idx}},
-    )
+    ref_idx = await _create_ref(client, f"del-marker-metric-{uuid.uuid4()}")
+    others = [await _create_ref(client, f"del-marker-other-{uuid.uuid4()}") for _ in range(3)]
+    await check(await ticket("completed", {}), [others[0], ref_idx, *others[1:]])
 
-    blocked = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
-    assert blocked.status_code == 409, blocked.text
-    assert "QC check" in blocked.json()["detail"]
+    for params in ({}, {"force": "true"}):
+        resp = await client.delete(
+            URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params=params
+        )
+        assert resp.status_code == 409, resp.text
+        assert "data_type QC metric" in resp.json()["detail"]
     assert (
         await postgres_pool.fetchval(
             "SELECT 1 FROM qiita.reference WHERE reference_idx = $1", ref_idx
         )
         == 1
     )
-
-    forced = await client.delete(
-        URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params={"force": "true"}
-    )
-    assert forced.status_code == 200, forced.text

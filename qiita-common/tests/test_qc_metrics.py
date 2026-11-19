@@ -1,19 +1,16 @@
-"""The per-check metrics registry and the data-type metrics model."""
+"""The data-type metrics model."""
 
 import copy
 
 import pytest
 from pydantic import ValidationError
 
-from qiita_common.models import QcCheck
 from qiita_common.qc_metrics import (
     _FRACTION_SUM_TOLERANCE,
-    METRIC_MODELS,
     DataTypeMetrics,
     MarkerClass,
     MarkerFractions,
     MarkerReferenceIdx,
-    validate_qc_metrics,
 )
 
 _GOOD = {
@@ -51,11 +48,6 @@ def _with(path, value):
     return payload
 
 
-def test_registry_holds_only_data_type():
-    assert set(METRIC_MODELS) == {QcCheck.DATA_TYPE}
-    assert METRIC_MODELS[QcCheck.DATA_TYPE] is DataTypeMetrics
-
-
 def test_accepts_a_json_decoded_payload():
     assert DataTypeMetrics.model_validate(_GOOD).dominant_class == "marker_16s"
 
@@ -90,22 +82,6 @@ def test_no_hit_payload_has_no_dominant_class():
 def test_rejects_a_bad_payload(payload):
     with pytest.raises(ValidationError):
         DataTypeMetrics.model_validate(payload)
-
-
-def test_helper_returns_the_canonical_dump():
-    dumped = validate_qc_metrics(QcCheck.DATA_TYPE, _GOOD)
-    assert dumped == _GOOD
-    assert type(dumped["dominant_class"]) is str
-
-
-def test_helper_rejects_a_check_without_a_model():
-    with pytest.raises(ValueError, match="composition"):
-        validate_qc_metrics(QcCheck.COMPOSITION, {"k": 1})
-
-
-def test_helper_names_the_check_of_a_failing_payload():
-    with pytest.raises(ValueError, match="data_type"):
-        validate_qc_metrics(QcCheck.DATA_TYPE, _with(["n_sampled"], 0))
 
 
 def test_marker_models_carry_one_field_per_marker_class():

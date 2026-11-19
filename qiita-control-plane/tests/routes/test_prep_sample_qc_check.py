@@ -1,6 +1,5 @@
 """Route tests for GET /qc-check/{prep_sample_idx}."""
 
-import json
 import secrets
 
 import pytest
@@ -10,10 +9,13 @@ from qiita_common.api_paths import URL_QC_CHECK_BY_PREP_SAMPLE
 from qiita_common.models import QcCheck, QcCheckState, QcSeverity, Tier, WorkTicketState
 
 from qiita_control_plane.testing.db_seeds import (
+    cleanup_reference_graph,
     delete_action_if_created,
     seed_action_if_absent,
+    seed_bare_reference,
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
+    seed_data_type_metric,
     seed_prep_sample_to_study_link,
     seed_user_principal,
 )
@@ -44,12 +46,12 @@ async def _seed_ticket(pool, *, principal_idx: int, version: str, prep_sample_id
 async def _add_check(
     pool, ticket_idx: int, prep_sample_idx: int, check: QcCheck, severity: QcSeverity, **kw
 ):
-    await pool.execute(
+    return await pool.fetchval(
         "INSERT INTO qiita.prep_sample_qc_check"
         ' (prep_sample_idx, "check", severity, reason, measured_value, threshold,'
-        "  work_ticket_idx, state, invalidated_at, invalidated_by_idx, invalidation_reason,"
-        "  metrics)"
-        " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)",
+        "  work_ticket_idx, state, invalidated_at, invalidated_by_idx, invalidation_reason)"
+        " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
+        " RETURNING idx",
         prep_sample_idx,
         check,
         severity,
@@ -61,7 +63,6 @@ async def _add_check(
         kw.get("invalidated_at"),
         kw.get("invalidated_by_idx"),
         kw.get("invalidation_reason"),
-        json.dumps(kw["metrics"]) if "metrics" in kw else None,
     )
 
 
@@ -90,6 +91,7 @@ async def ctx(
         "study": [],
     }
     seed_ctx = {"pool": pool, "created": created}
+    refs = [await seed_bare_reference(pool, label="qc-route-marker") for _ in range(4)]
 
     async def make_prep_sample(*, linked: bool = True) -> tuple[int, int, int | None]:
         bs_idx, ps_idx = await seed_biosample_with_sequenced_prep_sample(pool, owner_idx=owner_idx)
@@ -129,6 +131,7 @@ async def ctx(
             "owner_idx": owner_idx,
             "seed_ctx": seed_ctx,
             "make_prep_sample": make_prep_sample,
+            "refs": refs,
         }
 
     await pool.execute(
@@ -142,6 +145,8 @@ async def ctx(
         biosample_idxs=created["biosample"],
         prep_sample_idxs=created["prep_sample"],
     )
+    for reference_idx in refs:
+        await cleanup_reference_graph(pool, reference_idx=reference_idx)
     await delete_action_if_created(
         pool, action_id=_ACTION_ID, version=version, created=action_created
     )
@@ -217,19 +222,32 @@ async def test_viewer_reads_rows_and_verdict(ctx):
     assert "invalidated_by_idx" not in classifier
 
 
-async def test_metrics_is_an_object_on_one_row_and_null_on_another(ctx):
+async def test_data_type_metric_is_an_object_on_one_row_and_null_on_another(ctx):
     ps_idx, ticket_idx, study_idx = await ctx["make_prep_sample"]()
     await _as_viewer(ctx, study_idx)
     pool = ctx["pool"]
-    metrics = {"n_sampled": 5, "nested": {"a": 1}}
-    await _add_check(pool, ticket_idx, ps_idx, QcCheck.DATA_TYPE, QcSeverity.INFO, metrics=metrics)
+    check_idx = await _add_check(pool, ticket_idx, ps_idx, QcCheck.DATA_TYPE, QcSeverity.INFO)
+    await seed_data_type_metric(pool, qc_check_idx=check_idx, reference_idxs=ctx["refs"])
     await _add_check(pool, ticket_idx, ps_idx, QcCheck.COMPOSITION, QcSeverity.INFO)
 
     body = (await ctx["user"].get(_url(ps_idx))).json()
 
     by_check = {c["check"]: c for c in body["checks"]}
-    assert by_check[QcCheck.DATA_TYPE]["metrics"] == metrics
-    assert by_check[QcCheck.COMPOSITION]["metrics"] is None
+    assert by_check[QcCheck.DATA_TYPE]["data_type_metric"] == {
+        "n_sampled": 2000,
+        "fractions": {
+            "marker_16s": 0.5,
+            "marker_18s": 0.25,
+            "marker_23s_28s": 0.0,
+            "marker_5s_5_8s": 0.0,
+            "unclassified": 0.25,
+        },
+        "dominant_class": "marker_16s",
+        "marker_reference_idx": dict(
+            zip(["marker_16s", "marker_18s", "marker_23s_28s", "marker_5s_5_8s"], ctx["refs"])
+        ),
+    }
+    assert by_check[QcCheck.COMPOSITION]["data_type_metric"] is None
 
 
 async def test_viewer_on_prep_sample_with_no_rows_gets_empty(ctx):

@@ -48,6 +48,7 @@ from pathlib import Path
 import pytest
 from httpx import ASGITransport
 from qiita_common.api_paths import LOOPBACK_HOST
+from qiita_common.qc_metrics import MarkerClass
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 
 from _runner_helpers import LocalComputeBackendClient
@@ -324,6 +325,10 @@ async def _seed_lake_reference(
     return reference_idx, feature_idxs
 
 
+def _metric_references(row) -> dict[str, int]:
+    return {c.value: row[f"{c}_reference_idx"] for c in MarkerClass}
+
+
 async def _drop_lake_reference(
     postgres_pool, data_plane, reference_idx: int, feature_idxs: list[int]
 ) -> None:
@@ -339,6 +344,12 @@ async def _drop_lake_reference(
         )
     finally:
         lake.close()
+    await postgres_pool.execute(
+        "DELETE FROM qiita.prep_sample_data_type_metric WHERE $1 IN"
+        " (marker_16s_reference_idx, marker_18s_reference_idx,"
+        "  marker_23s_28s_reference_idx, marker_5s_5_8s_reference_idx)",
+        reference_idx,
+    )
     await postgres_pool.execute(
         "DELETE FROM qiita.reference WHERE reference_idx = $1", reference_idx
     )
@@ -659,21 +670,21 @@ async def test_golay_demux_then_verify_data_type(
 
     async def data_type_rows():
         return await postgres_pool.fetch(
-            "SELECT severity, reason, metrics::text AS metrics, work_ticket_idx"
-            " FROM qiita.prep_sample_qc_check"
-            " WHERE prep_sample_idx = $1 AND \"check\" = 'data_type'",
+            "SELECT c.severity, c.reason, c.work_ticket_idx, m.*"
+            " FROM qiita.prep_sample_qc_check c"
+            " JOIN qiita.prep_sample_data_type_metric m ON m.qc_check_idx = c.idx"
+            " WHERE c.prep_sample_idx = $1 AND c.\"check\" = 'data_type'",
             prep_sample_idx,
         )
 
     first = await verify(marker_references)
     assert await _ticket_state(postgres_pool, first) == "completed"
     (row,) = await data_type_rows()
-    metrics = json.loads(row["metrics"])
     assert (row["severity"], row["reason"]) == ("info", "insufficient_reads")
     assert row["work_ticket_idx"] == first
-    assert metrics["n_sampled"] == _READS_PER_SAMPLE
-    assert metrics["dominant_class"] == "marker_16s"
-    assert metrics["marker_reference_idx"] == marker_references
+    assert row["n_sampled"] == _READS_PER_SAMPLE
+    assert row["dominant_class"] == "marker_16s"
+    assert _metric_references(row) == marker_references
 
     swapped = marker_references | {
         "marker_18s": marker_references["marker_23s_28s"],
@@ -683,4 +694,4 @@ async def test_golay_demux_then_verify_data_type(
     assert await _ticket_state(postgres_pool, second) == "completed"
     (row,) = await data_type_rows()
     assert row["work_ticket_idx"] == second
-    assert json.loads(row["metrics"])["marker_reference_idx"] == swapped
+    assert _metric_references(row) == swapped

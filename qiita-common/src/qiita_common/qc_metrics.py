@@ -1,17 +1,17 @@
-"""Per-check metric models for `prep_sample_qc_check.metrics`, keyed by `QcCheck`, and the
-marker classes' binding and action_context key names."""
+"""The `data_type` check's metrics model (the wire shape of `qc_checks.json` and of the
+`prep_sample_data_type_metric` row), the marker classes and their binding and
+action_context key names."""
 
 import math
 from enum import StrEnum
-from typing import Annotated, Any, Self
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-
-from qiita_common.models import QcCheck
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class MarkerClass(StrEnum):
-    """An rRNA marker class; stored in jsonb, with no Postgres ENUM twin."""
+    """An rRNA marker class; mirrors the `dominant_class` CHECK on
+    `prep_sample_data_type_metric`."""
 
     MARKER_16S = "marker_16s"
     MARKER_18S = "marker_18s"
@@ -63,7 +63,7 @@ class MarkerReferenceIdx(BaseModel):
 
 
 class DataTypeMetrics(BaseModel):
-    """`metrics` of a `data_type` check: the share of sampled reads per marker class."""
+    """A `data_type` check's metrics: the share of sampled reads per marker class."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -85,17 +85,3 @@ class DataTypeMetrics(BaseModel):
         elif marker[self.dominant_class] != top or top == 0:
             raise ValueError(f"dominant_class {self.dominant_class} is not the largest fraction")
         return self
-
-
-METRIC_MODELS: dict[QcCheck, type[BaseModel]] = {QcCheck.DATA_TYPE: DataTypeMetrics}
-
-
-def validate_qc_metrics(check: QcCheck, metrics: dict[str, Any]) -> dict[str, Any]:
-    """Validate `metrics` against the model for `check` and return its canonical JSON dump."""
-    model = METRIC_MODELS.get(check)
-    if model is None:
-        raise ValueError(f"{check}: no metrics model is registered for this check")
-    try:
-        return model.model_validate(metrics).model_dump(mode="json")
-    except ValidationError as exc:
-        raise ValueError(f"{check}: invalid metrics: {exc}") from exc

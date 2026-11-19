@@ -1197,6 +1197,23 @@ async def seed_feature_genome(pool: asyncpg.Pool, *, feature_idx: int, genome_id
     )
 
 
+async def seed_data_type_metric(
+    pool: asyncpg.Pool, *, qc_check_idx: int, reference_idxs: list[int]
+) -> None:
+    """Insert a `prep_sample_data_type_metric` row for a `data_type` QC check, naming
+    `reference_idxs` as its 16S, 18S, 23S/28S and 5S/5.8S references."""
+    await pool.execute(
+        "INSERT INTO qiita.prep_sample_data_type_metric ("
+        "  qc_check_idx, n_sampled, marker_16s_fraction, marker_18s_fraction,"
+        "  marker_23s_28s_fraction, marker_5s_5_8s_fraction, unclassified_fraction,"
+        "  dominant_class, marker_16s_reference_idx, marker_18s_reference_idx,"
+        "  marker_23s_28s_reference_idx, marker_5s_5_8s_reference_idx)"
+        " VALUES ($1, 2000, 0.5, 0.25, 0, 0, 0.25, 'marker_16s', $2, $3, $4, $5)",
+        qc_check_idx,
+        *reference_idxs,
+    )
+
+
 async def cleanup_reference_graph(
     pool: asyncpg.Pool, *, reference_idx: int, feature_idxs=(), genome_idxs=()
 ) -> None:

@@ -6,6 +6,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, FiniteFloat
 
+from qiita_common.qc_metrics import DataTypeMetrics
+
 
 class QcCheck(StrEnum):
     """Mirrors the `prep_sample_qc_check_check_values` CHECK."""
@@ -64,7 +66,7 @@ class PrepSampleQcCheck(BaseModel):
     alignment_idx: int | None
     measured_value: float | None
     threshold: float | None
-    metrics: dict[str, Any] | None
+    data_type_metric: DataTypeMetrics | None
     work_ticket_idx: int
     created_at: datetime
     state: QcCheckState

@@ -14,7 +14,7 @@ import yaml
 from pydantic import TypeAdapter
 from qiita_common.backend_failure import StepNoData
 from qiita_common.models import QcCheck, QcCheckResult, QcSeverity
-from qiita_common.qc_metrics import MarkerClass, validate_qc_metrics
+from qiita_common.qc_metrics import DataTypeMetrics, MarkerClass
 
 from qiita_compute_orchestrator.jobs import verify_data_type
 from qiita_compute_orchestrator.jobs.verify_data_type import _verdict
@@ -206,7 +206,7 @@ def test_fractions_and_dominant_class_over_marker_and_random_reads(tmp_path, wri
     entry = _entry(_run(_write_reads(write_reads, tmp_path / "reads.parquet", sequences), tmp_path))
 
     assert (entry.prep_sample_idx, entry.check) == (5, QcCheck.DATA_TYPE)
-    metrics = validate_qc_metrics(QcCheck.DATA_TYPE, entry.metrics)
+    metrics = DataTypeMetrics.model_validate(entry.metrics).model_dump(mode="json")
     assert metrics["n_sampled"] == 60
     assert metrics["dominant_class"] == "marker_16s"
     assert metrics["fractions"] == {
