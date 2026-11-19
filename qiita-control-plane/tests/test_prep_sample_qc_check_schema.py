@@ -14,6 +14,7 @@ from qiita_common.models import (
     QcSeverity,
     WorkTicketState,
 )
+from qiita_common.qc_metrics import MarkerClass
 
 from qiita_control_plane.testing.db_seeds import (
     cleanup_reference_graph,
@@ -206,22 +207,28 @@ async def _verdict(s, prep_sample_idx: int | None = None):
 
 
 @pytest.mark.parametrize(
-    ("conname", "enum"),
+    ("table", "conname", "enum"),
     [
-        ("prep_sample_qc_check_check_values", QcCheck),
-        ("prep_sample_qc_check_severity_values", QcSeverity),
-        ("prep_sample_qc_check_state_values", QcCheckState),
+        ("prep_sample_qc_check", "prep_sample_qc_check_check_values", QcCheck),
+        ("prep_sample_qc_check", "prep_sample_qc_check_severity_values", QcSeverity),
+        ("prep_sample_qc_check", "prep_sample_qc_check_state_values", QcCheckState),
+        (
+            "prep_sample_data_type_metric",
+            "prep_sample_data_type_metric_dominant_class_values",
+            MarkerClass,
+        ),
     ],
 )
-async def test_strenum_matches_check_list(postgres_pool, conname, enum):
+async def test_strenum_matches_check_list(postgres_pool, table, conname, enum):
     definition = await postgres_pool.fetchval(
         "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c"
         "  JOIN pg_class t ON t.oid = c.conrelid"
         "  JOIN pg_namespace n ON n.oid = t.relnamespace"
-        " WHERE c.conname = $1 AND n.nspname = 'qiita' AND t.relname = 'prep_sample_qc_check'",
+        " WHERE c.conname = $1 AND n.nspname = 'qiita' AND t.relname = $2",
         conname,
+        table,
     )
-    assert set(re.findall(r"'([a-z_]+)'", definition)) == {e.value for e in enum}
+    assert set(re.findall(r"'([a-z0-9_]+)'", definition)) == {e.value for e in enum}
 
 
 @pytest.mark.parametrize(
@@ -280,11 +287,31 @@ async def test_data_type_metric_accepts_a_valid_row_and_a_null_dominant_class(se
         ("unclassified_fraction", 1.25, "fractions_in_range"),
         ("marker_18s_fraction", 0.5, "fractions_sum_to_one"),
         ("dominant_class", "marker_99s", "dominant_class_values"),
+        ("dominant_class", "marker_18s", "dominant_class_is_largest"),
+        ("dominant_class", None, "dominant_class_is_largest"),
     ],
 )
 async def test_data_type_metric_rejects_a_bad_value(seeded, column, bad, constraint):
     with pytest.raises(asyncpg.CheckViolationError, match=constraint):
         await _add_metric(seeded, **{column: bad})
+
+
+async def test_data_type_metric_rejects_a_dominant_class_when_every_fraction_is_zero(seeded):
+    with pytest.raises(asyncpg.CheckViolationError, match="dominant_class_is_largest"):
+        await _add_metric(
+            seeded,
+            marker_16s_fraction=0,
+            marker_18s_fraction=0,
+            unclassified_fraction=1,
+        )
+
+
+async def test_data_type_metric_rejects_a_metric_on_a_check_that_is_not_data_type(seeded):
+    check_idx = await _add(seeded, QcCheck.COMPOSITION, QcSeverity.INFO)
+    with pytest.raises(asyncpg.ForeignKeyViolationError):
+        await seed_data_type_metric(
+            seeded["pool"], qc_check_idx=check_idx, reference_idxs=seeded["refs"]
+        )
 
 
 async def test_data_type_metric_accepts_a_sum_within_tolerance(seeded):
