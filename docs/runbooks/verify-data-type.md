@@ -24,12 +24,19 @@ through `read_fastx`, so gzipped FASTA is fine; the commands below write `T` for
 SILVA releases differ because the 144 export (August 2026) has no LSU files; 138.2 is the
 latest LSU.
 
-| Class | Source | Release |
-|---|---|---|
-| 16S | the reference `amplicon` takes as `sortmerna_reference_idx` | Greengenes 13_8, `88_otus.fasta` |
-| 18S | SILVA SSURef NR99, Eukaryota | 144 |
-| 23S/28S | SILVA LSURef NR99, all domains | 138.2 |
-| 5S/5.8S | Rfam families RF00001 (5S) and RF00002 (5.8S) | 15.1 |
+| Class | Source | Release | Loaded as |
+|---|---|---|---|
+| 16S | the reference `amplicon` takes as `sortmerna_reference_idx` | Greengenes 13_8, `88_otus.fasta` | as published |
+| 18S | SILVA SSURef NR99, Eukaryota | 144 | vsearch centroids at 90% identity (51,783 of 247,096) |
+| 23S/28S | SILVA LSURef NR99, all domains | 138.2 | vsearch centroids at 90% identity (9,396 of 95,279) |
+| 5S/5.8S | Rfam families RF00001 (5S) and RF00002 (5.8S) | 15.1 | as published |
+
+The two SILVA sets are clustered before loading: SortMeRNA's time and memory grow with the
+reference, and the unclustered 18S set alone costs more than the rest of the job. For 10,000
+reads on 2 threads, 90% identity takes the four references to about 10 minutes and 6 GB peak
+RSS. At 95% (104,492 18S and 16,227 23S/28S centroids) the 18S class alone takes about 14
+minutes and 4.5 GB, so 95% does not fit. The clustered files are what gets loaded; each step
+below keeps the source file, its checksum and the clustering parameters.
 
 ### 16S
 
@@ -62,7 +69,18 @@ zcat "$f" | awk '/^>/ {keep = ($0 ~ /^>[^ ]+ Eukaryota;/)} keep' \
 ```
 
 The `.md5` beside the file is SILVA's (`ccead7bba52075f5d8ba2bfab5adc4c1` when this was
-written); no SHA-256 is published, so verify on download.
+written); no SHA-256 is published, so verify on download. The filter keeps 247,096 records.
+
+Cluster (see [Clustering SILVA](#clustering-silva)), which leaves 51,783 centroids:
+
+```bash
+vsearch --cluster_fast silva-144-ssu-nr99-18s.fasta.gz --id 0.90 --strand plus --threads 8 \
+  --centroids silva-144-ssu-nr99-18s-id90.fasta
+gzip -n silva-144-ssu-nr99-18s-id90.fasta
+```
+
+The centroid FASTA (before `gzip`) has SHA-256
+`d73b5ac3f2046ca336d7374323a39d08b6c732673ceb96f70f3517d4dbe0b0db`.
 
 ### 23S/28S
 
@@ -77,7 +95,18 @@ zcat "$f" | sed '/^>/! s/U/T/g' | gzip > silva-138.2-lsu-nr99-23s-28s.fasta.gz
 ```
 
 SILVA's `.md5` read `97bb7c30f48dcedb4ec33f1b50542426` when this was written; verify on
-download.
+download. The file holds 95,279 records.
+
+Cluster, which leaves 9,396 centroids:
+
+```bash
+vsearch --cluster_fast silva-138.2-lsu-nr99-23s-28s.fasta.gz --id 0.90 --strand plus --threads 8 \
+  --centroids silva-138.2-lsu-nr99-23s-28s-id90.fasta
+gzip -n silva-138.2-lsu-nr99-23s-28s-id90.fasta
+```
+
+The centroid FASTA (before `gzip`) has SHA-256
+`d46cf59cc9ea8c2c49e223a9786f87938252dd98cd3d887ea029bc7564c87a79`.
 
 ### 5S and 5.8S
 
@@ -94,10 +123,29 @@ EOF2
 for f in RF00001 RF00002; do zcat $f.fa.gz | sed '/^>/! s/U/T/g' | gzip > rfam-15.1-$f.fasta.gz; done
 ```
 
+### Clustering SILVA
+
+Use vsearch 2.32.0 (the same engine as miint's `cluster_sequences_vsearch`, which is a fork of
+2.30.x). `cluster_fast` sorts by length, longest first, so each centroid is the longest member
+of its cluster. Cluster the `U`-to-`T` converted files, as above. The run is a one-off: with 8
+threads it took about 19 minutes for 18S and 15 for 23S/28S.
+
+```bash
+b=https://github.com/torognes/vsearch/releases/download/v2.32.0
+curl -fLO "$b/vsearch-2.32.0-linux-x86_64.tar.gz" -O "$b/SHA256SUMS"
+grep -F ' vsearch-2.32.0-linux-x86_64.tar.gz' SHA256SUMS | sha256sum -c
+tar xzf vsearch-2.32.0-linux-x86_64.tar.gz
+export PATH="$PWD/vsearch-2.32.0-linux-x86_64/bin:$PATH"
+```
+
+Its SHA-256 is `c9d7ad4e10e942286ad84004a913e0f2f82957f6156c97a7d6d2389750dd6e41`. miint's
+`cluster_sequences_vsearch` gives the same clustering but is far slower here (it scans
+sequentially and did not finish the 18S set in 25 minutes), so use the CLI.
+
 ## Load the references
 
-A class with several files takes a manifest of absolute paths, one per line. Run on a
-host that sees the files:
+Load the clustered SILVA files, not the unclustered ones. A class with several files takes a
+manifest of absolute paths, one per line. Run on a host that sees the files:
 
 ```bash
 printf '%s\n' "$PWD/rfam-15.1-RF00001.fasta.gz" "$PWD/rfam-15.1-RF00002.fasta.gz" > 5s.manifest
@@ -105,9 +153,29 @@ qiita --base-url https://<host> reference load --local \
   --name rfam-5s-5.8s --version 15.1 --fasta-manifest "$PWD/5s.manifest"
 ```
 
-Repeat for `silva-ssu-nr99-18s` (version `144`) and `silva-lsu-nr99-23s-28s` (version `138.2`),
-each with a one-line manifest. The load watches to `active`; record each `reference_idx`, or
-find them with `qiita --base-url https://<host> reference list --active`.
+Repeat for `silva-ssu-nr99-18s` (version `144`, file `silva-144-ssu-nr99-18s-id90.fasta.gz`) and
+`silva-lsu-nr99-23s-28s` (version `138.2`, file `silva-138.2-lsu-nr99-23s-28s-id90.fasta.gz`),
+each with a one-line manifest:
+
+```bash
+printf '%s\n' "$PWD/silva-144-ssu-nr99-18s-id90.fasta.gz" > 18s.manifest
+qiita --base-url https://<host> reference load --local \
+  --name silva-ssu-nr99-18s --version 144 --fasta-manifest "$PWD/18s.manifest"
+printf '%s\n' "$PWD/silva-138.2-lsu-nr99-23s-28s-id90.fasta.gz" > 23s-28s.manifest
+qiita --base-url https://<host> reference load --local \
+  --name silva-lsu-nr99-23s-28s --version 138.2 --fasta-manifest "$PWD/23s-28s.manifest"
+```
+
+The load watches to `active`; record each `reference_idx`, or find them with
+`qiita --base-url https://<host> reference list --active`.
+
+## Resources
+
+SortMeRNA stages each reference's index under `/tmp/smr_api_*` and keeps it until the process
+ends: about 750 MB per large reference per process, 3 GB across the four. The job needs that
+much free `/tmp` on the node, and `/tmp` on a tmpfs counts against the job's memory. Measured
+for 10,000 reads on 2 threads: about 10 minutes and 6 GB peak RSS, so the workflow requests
+12 GB and 1 hour, with a 24 GB and 4 hour ceiling.
 
 ## Submit
 
