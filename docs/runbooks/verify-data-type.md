@@ -37,8 +37,16 @@ Pass the `reference_idx` the `amplicon` workflow already uses as `sortmerna_refe
 do not load a second copy. That reference is Greengenes 13_8 `88_otus.fasta` (10,544
 sequences, deblur's positive-filter set):
 `https://ftp.microbio.me/greengenes_release/gg_13_8_otus/rep_set/88_otus.fasta`, SHA-256
-`c35727b30439ea51f1ed2d7857a4cf1de6905e37fbe7ec7360681d5ed9213f71`. If it is not loaded yet,
-load that file as in [`amplicon-ingest.md`](amplicon-ingest.md).
+`c35727b30439ea51f1ed2d7857a4cf1de6905e37fbe7ec7360681d5ed9213f71`. If it is not loaded yet:
+
+```bash
+curl -fLO https://ftp.microbio.me/greengenes_release/gg_13_8_otus/rep_set/88_otus.fasta
+echo "c35727b30439ea51f1ed2d7857a4cf1de6905e37fbe7ec7360681d5ed9213f71  88_otus.fasta" \
+  | sha256sum -c
+printf '%s\n' "$PWD/88_otus.fasta" > gg.manifest
+qiita --base-url https://<host> reference load --local \
+  --name greengenes-88-otus --version 13_8 --fasta-manifest "$PWD/gg.manifest"
+```
 
 ### 18S
 
