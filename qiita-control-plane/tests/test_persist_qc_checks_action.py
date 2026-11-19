@@ -13,6 +13,7 @@ from qiita_common.models import (
     ScopeTargetKind,
     WorkTicketState,
 )
+from qiita_common.qc_metrics import MarkerClass
 
 from qiita_control_plane.actions.library import QcProducer, persist_qc_checks
 from qiita_control_plane.repositories.prep_sample_qc_check import (
@@ -37,22 +38,20 @@ from qiita_control_plane.testing.db_teardown import (
 pytestmark = pytest.mark.db
 
 _ACTION_ID = "persist-qc-checks-test"
-_MARKER_CLASSES = ("marker_16s", "marker_18s", "marker_23s_28s", "marker_5s_5_8s")
 
 
 def _metrics(s) -> dict:
-    refs = dict(zip(_MARKER_CLASSES, s["refs"], strict=True))
     return {
         "n_sampled": 2000,
         "fractions": {
-            "marker_16s": 0.5,
-            "marker_18s": 0.25,
-            "marker_23s_28s": 0.0,
-            "marker_5s_5_8s": 0.0,
+            MarkerClass.MARKER_16S: 0.5,
+            MarkerClass.MARKER_18S: 0.25,
+            MarkerClass.MARKER_23S_28S: 0.0,
+            MarkerClass.MARKER_5S_5_8S: 0.0,
             "unclassified": 0.25,
         },
-        "dominant_class": "marker_16s",
-        "marker_reference_idx": refs,
+        "dominant_class": MarkerClass.MARKER_16S,
+        "marker_reference_idx": dict(zip(MarkerClass, s["refs"], strict=True)),
     }
 
 
@@ -80,7 +79,7 @@ async def seeded(postgres_pool):
         "prep_sample_idx": prep_sample_idx,
         "masks": [],
         "alignments": [],
-        "refs": [await seed_bare_reference(pool, label="pqc-marker") for _ in _MARKER_CLASSES],
+        "refs": [await seed_bare_reference(pool, label="pqc-marker") for _ in MarkerClass],
     }
     yield state
     await pool.execute(
@@ -522,7 +521,7 @@ async def test_one_bad_metrics_entry_voids_the_good_entries(seeded, tmp_path):
 
 async def test_unknown_marker_reference_rolls_back_the_verdict(seeded, tmp_path):
     metrics = _metrics(seeded)
-    metrics["marker_reference_idx"]["marker_18s"] = max(seeded["refs"]) + 1_000_000
+    metrics["marker_reference_idx"][MarkerClass.MARKER_18S] = max(seeded["refs"]) + 1_000_000
     with pytest.raises(asyncpg.ForeignKeyViolationError):
         await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded, metrics=metrics)])
     assert await _count(seeded) == 0

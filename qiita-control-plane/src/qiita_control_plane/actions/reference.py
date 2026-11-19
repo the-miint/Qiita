@@ -209,8 +209,7 @@ async def assert_reference_deletable(
     # data is gone.
     data_type_metrics = await conn.fetchval(
         "SELECT count(*) FROM qiita.prep_sample_data_type_metric"
-        " WHERE $1 IN (marker_16s_reference_idx, marker_18s_reference_idx,"
-        "              marker_23s_28s_reference_idx, marker_5s_5_8s_reference_idx)",
+        f" WHERE $1 IN ({', '.join(MARKER_REFERENCE_IDX_KEYS.values())})",
         reference_idx,
     )
     if (

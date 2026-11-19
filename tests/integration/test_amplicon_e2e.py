@@ -48,7 +48,7 @@ from pathlib import Path
 import pytest
 from httpx import ASGITransport
 from qiita_common.api_paths import LOOPBACK_HOST
-from qiita_common.qc_metrics import MarkerClass
+from qiita_common.qc_metrics import MARKER_REFERENCE_IDX_KEYS, MarkerClass
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 
 from _runner_helpers import LocalComputeBackendClient
@@ -58,7 +58,7 @@ _REPO_ROOT = Path(__file__).parent.parent.parent
 _WORKFLOWS = _REPO_ROOT / "workflows"
 _FIXTURE = Path(__file__).parent.parent / "data" / "amplicon_e2e"
 _MARKER_FIXTURES = _REPO_ROOT / "qiita-compute-orchestrator" / "tests" / "jobs" / "data" / "markers"
-_OTHER_MARKER_CLASSES = ("marker_18s", "marker_23s_28s", "marker_5s_5_8s")
+_OTHER_MARKER_CLASSES = tuple(c for c in MarkerClass if c is not MarkerClass.MARKER_16S)
 
 # The four EMP Golay barcodes as they appear in I1 (first 12 nt); each RC is a
 # clean Golay codeword. Stored `barcodes_are_rc=True`: golay_demux RCs the map
@@ -326,7 +326,7 @@ async def _seed_lake_reference(
 
 
 def _metric_references(row) -> dict[str, int]:
-    return {c.value: row[f"{c}_reference_idx"] for c in MarkerClass}
+    return {c.value: row[MARKER_REFERENCE_IDX_KEYS[c]] for c in MarkerClass}
 
 
 async def _drop_lake_reference(
@@ -345,9 +345,8 @@ async def _drop_lake_reference(
     finally:
         lake.close()
     await postgres_pool.execute(
-        "DELETE FROM qiita.prep_sample_data_type_metric WHERE $1 IN"
-        " (marker_16s_reference_idx, marker_18s_reference_idx,"
-        "  marker_23s_28s_reference_idx, marker_5s_5_8s_reference_idx)",
+        "DELETE FROM qiita.prep_sample_data_type_metric"
+        f" WHERE $1 IN ({', '.join(MARKER_REFERENCE_IDX_KEYS.values())})",
         reference_idx,
     )
     await postgres_pool.execute(
@@ -374,7 +373,7 @@ async def marker_references(postgres_pool, human_admin_session, data_plane):
     """One ACTIVE `sequence_reference` per marker class, keyed by class: the 16S
     fixture and three tiny per-class sets."""
     sources = {
-        "marker_16s": _FIXTURE / "sortmerna_16s_ref.fasta.gz",
+        MarkerClass.MARKER_16S: _FIXTURE / "sortmerna_16s_ref.fasta.gz",
         **{cls: _MARKER_FIXTURES / f"{cls}.fasta.gz" for cls in _OTHER_MARKER_CLASSES},
     }
     seeded = {}
@@ -658,14 +657,14 @@ async def test_golay_demux_then_verify_data_type(
         prep_sample_idx,
     )
 
-    async def verify(references: dict[str, int]) -> int:
+    async def verify(references: dict[MarkerClass, int]) -> int:
         return await _run(
             postgres_pool,
             data_plane,
             action_id="verify-data-type",
             prep_sample_idx=prep_sample_idx,
             owner=owner,
-            action_context={f"{cls}_reference_idx": idx for cls, idx in references.items()},
+            action_context={MARKER_REFERENCE_IDX_KEYS[cls]: idx for cls, idx in references.items()},
         )
 
     async def data_type_rows():
@@ -683,12 +682,12 @@ async def test_golay_demux_then_verify_data_type(
     assert (row["severity"], row["reason"]) == ("info", "insufficient_reads")
     assert row["work_ticket_idx"] == first
     assert row["n_sampled"] == _READS_PER_SAMPLE
-    assert row["dominant_class"] == "marker_16s"
+    assert row["dominant_class"] == MarkerClass.MARKER_16S
     assert _metric_references(row) == marker_references
 
     swapped = marker_references | {
-        "marker_18s": marker_references["marker_23s_28s"],
-        "marker_23s_28s": marker_references["marker_18s"],
+        MarkerClass.MARKER_18S: marker_references[MarkerClass.MARKER_23S_28S],
+        MarkerClass.MARKER_23S_28S: marker_references[MarkerClass.MARKER_18S],
     }
     second = await verify(swapped)
     assert await _ticket_state(postgres_pool, second) == "completed"

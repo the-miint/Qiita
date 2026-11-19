@@ -7,6 +7,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_QC_CHECK_BY_PREP_SAMPLE
 from qiita_common.models import QcCheck, QcCheckState, QcSeverity, Tier, WorkTicketState
+from qiita_common.qc_metrics import MarkerClass
 
 from qiita_control_plane.testing.db_seeds import (
     cleanup_reference_graph,
@@ -91,7 +92,7 @@ async def ctx(
         "study": [],
     }
     seed_ctx = {"pool": pool, "created": created}
-    refs = [await seed_bare_reference(pool, label="qc-route-marker") for _ in range(4)]
+    refs = [await seed_bare_reference(pool, label="qc-route-marker") for _ in MarkerClass]
 
     async def make_prep_sample(*, linked: bool = True) -> tuple[int, int, int | None]:
         bs_idx, ps_idx = await seed_biosample_with_sequenced_prep_sample(pool, owner_idx=owner_idx)
@@ -236,16 +237,14 @@ async def test_data_type_metric_is_an_object_on_one_row_and_null_on_another(ctx)
     assert by_check[QcCheck.DATA_TYPE]["data_type_metric"] == {
         "n_sampled": 2000,
         "fractions": {
-            "marker_16s": 0.5,
-            "marker_18s": 0.25,
-            "marker_23s_28s": 0.0,
-            "marker_5s_5_8s": 0.0,
+            MarkerClass.MARKER_16S: 0.5,
+            MarkerClass.MARKER_18S: 0.25,
+            MarkerClass.MARKER_23S_28S: 0.0,
+            MarkerClass.MARKER_5S_5_8S: 0.0,
             "unclassified": 0.25,
         },
-        "dominant_class": "marker_16s",
-        "marker_reference_idx": dict(
-            zip(["marker_16s", "marker_18s", "marker_23s_28s", "marker_5s_5_8s"], ctx["refs"])
-        ),
+        "dominant_class": MarkerClass.MARKER_16S,
+        "marker_reference_idx": dict(zip(MarkerClass, ctx["refs"], strict=True)),
     }
     assert by_check[QcCheck.COMPOSITION]["data_type_metric"] is None
 
