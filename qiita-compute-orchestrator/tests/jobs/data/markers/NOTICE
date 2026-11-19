@@ -1,8 +1,8 @@
 Marker reference fixtures for test_marker_gene_check.py: the first suitable records of each
-source below, upper-cased with U written as T and headers cut to the first token.
+source below, upper-cased with U written as T and headers cut to the first token. The 16S
+class reads tests/data/amplicon_e2e/sortmerna_16s_ref.fasta.gz (Greengenes 13_8 88_otus)
+instead of a copy here.
 
-marker_16s: the amplicon fixture tests/data/amplicon_e2e/sortmerna_16s_ref.fasta.gz, records of
-Greengenes 13_8 88_otus.
 marker_18s: SILVA release 144, SSURef NR99, Eukaryota (CC BY 4.0).
 marker_23s_28s: SILVA release 138.2, LSURef NR99, one Bacteria and one Eukaryota record, no
 organelles (CC BY 4.0).

@@ -21,6 +21,13 @@ from qiita_compute_orchestrator.jobs.marker_gene_check import _verdict
 from qiita_compute_orchestrator.miint import open_miint_conn
 
 _MARKERS = Path(__file__).parent / "data" / "markers"
+_REFS = {cls: _MARKERS / f"{cls.value}.fasta.gz" for cls in MarkerClass} | {
+    MarkerClass.MARKER_16S: Path(__file__).resolve().parents[3]
+    / "tests"
+    / "data"
+    / "amplicon_e2e"
+    / "sortmerna_16s_ref.fasta.gz"
+}
 _WORKFLOW = Path(__file__).resolve().parents[3] / "workflows" / "verify-data-type" / "1.0.0.yaml"
 _REF_IDX = {cls: 100 + i for i, cls in enumerate(MarkerClass)}
 _READ_LEN = 100
@@ -150,9 +157,7 @@ def test_sample_order_is_md5_of_the_sequence_idx():
 
 def _marker_sequences(cls: MarkerClass) -> list[str]:
     with open_miint_conn() as conn:
-        rows = conn.execute(
-            "SELECT sequence1 FROM read_fastx(?)", [str(_MARKERS / f"{cls.value}.fasta.gz")]
-        ).fetchall()
+        rows = conn.execute("SELECT sequence1 FROM read_fastx(?)", [str(_REFS[cls])]).fetchall()
     return [sequence for (sequence,) in rows]
 
 
@@ -172,7 +177,7 @@ def _write_reads(write_reads, path: Path, sequences: list[str], mate2: str | Non
 
 
 def _inputs(reads: Path, protocol: str = "short_read_amplicon") -> marker_gene_check.Inputs:
-    refs = {f"{cls.value}_ref": _MARKERS / f"{cls.value}.fasta.gz" for cls in MarkerClass}
+    refs = {f"{cls.value}_ref": _REFS[cls] for cls in MarkerClass}
     idxs = {f"{cls.value}_reference_idx": str(idx) for cls, idx in _REF_IDX.items()}
     return marker_gene_check.Inputs(
         reads=reads,
@@ -230,7 +235,7 @@ def test_a_read_hitting_two_classes_with_equal_scores_goes_to_the_first_in_the_t
     )
     if reverse:
         monkeypatch.setattr(marker_gene_check, "_TIE_ORDER", list(reversed(MarkerClass)))
-    twin = _MARKERS / "marker_18s.fasta.gz"
+    twin = _REFS[MarkerClass.MARKER_18S]
     metrics = _entry(_run(reads, tmp_path, marker_16s_ref=twin)).metrics
     assert metrics["dominant_class"] == winner
     assert metrics["fractions"][winner] == 1.0
