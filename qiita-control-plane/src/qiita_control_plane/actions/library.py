@@ -66,7 +66,7 @@ from qiita_common.parquet import (
     ROW_GROUP_SIZE_BYTES,
     validate_parquet_path,
 )
-from qiita_common.qc_metrics import DataTypeMetrics
+from qiita_common.qc_metrics import DataTypeMetrics, MarkerClass
 from qiita_common.qc_reasons import load_qc_reasons
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE, genome_lineage_select_sql
 
@@ -2592,6 +2592,23 @@ async def persist_qc_checks(
                     f"{column}; the column is NULL (the definition was removed by hand mid-flight)"
                 )
             producer[column] = ticket[column]
+        if data_type_metrics is not None:
+            named = {c: getattr(data_type_metrics.marker_reference_idx, c) for c in MarkerClass}
+            existing = {
+                r["reference_idx"]
+                for r in await conn.fetch(
+                    "SELECT reference_idx FROM qiita.reference"
+                    " WHERE reference_idx = ANY($1::bigint[])",
+                    list(named.values()),
+                )
+            }
+            missing = [
+                f"{QcCheck.DATA_TYPE}: {c} reference {idx} does not exist"
+                for c, idx in named.items()
+                if idx not in existing
+            ]
+            if missing:
+                raise ValueError(f"invalid qc_checks: {'; '.join(missing)}")
         return await upsert_qc_checks(
             conn,
             work_ticket_idx=work_ticket_idx,

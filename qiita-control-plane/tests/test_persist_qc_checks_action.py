@@ -3,7 +3,6 @@
 import json
 import secrets
 
-import asyncpg
 import pytest
 import pytest_asyncio
 from qiita_common.models import (
@@ -521,7 +520,8 @@ async def test_one_bad_metrics_entry_voids_the_good_entries(seeded, tmp_path):
 
 async def test_unknown_marker_reference_rolls_back_the_verdict(seeded, tmp_path):
     metrics = _metrics(seeded)
-    metrics["marker_reference_idx"][MarkerClass.MARKER_18S] = max(seeded["refs"]) + 1_000_000
-    with pytest.raises(asyncpg.ForeignKeyViolationError):
+    missing = max(seeded["refs"]) + 1_000_000
+    metrics["marker_reference_idx"][MarkerClass.MARKER_18S] = missing
+    with pytest.raises(ValueError, match=rf"invalid qc_checks: .*marker_18s.*{missing}"):
         await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded, metrics=metrics)])
     assert await _count(seeded) == 0
