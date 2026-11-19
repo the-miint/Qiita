@@ -1,5 +1,5 @@
 """The `data_type` check's metrics model (the wire shape of `qc_checks.json` and of the
-`prep_sample_data_type_metric` row), the marker classes and their binding and
+`data_type_metric` object GET /qc-check returns), the marker classes and their binding and
 action_context key names."""
 
 import math
