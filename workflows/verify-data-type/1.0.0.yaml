@@ -52,7 +52,7 @@ steps:
     outputs: [qc_checks]
     baseline_resources:
       cpu: 2
-      mem_gb: 8
+      mem_gb: 12
       walltime: PT1H
 
   - action: persist-qc-checks
@@ -61,5 +61,5 @@ steps:
 
 action_ceiling:
   cpu: 4
-  mem_gb: 32
+  mem_gb: 24
   walltime: PT4H

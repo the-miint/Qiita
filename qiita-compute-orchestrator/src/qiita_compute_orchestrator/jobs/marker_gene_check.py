@@ -37,8 +37,10 @@ METAGENOMIC_MAX_RRNA = Fraction(1, 20)
 # Keep in step with amplicon_deblur's `coverage >= 50`.
 _MIN_COVERAGE = 50
 
-_DUCKDB_FALLBACK_MEMORY_GB = 6
+_DUCKDB_FALLBACK_MEMORY_GB = 4
 _DUCKDB_THREADS = 2
+# SortMeRNA runs in-process; the four production references peak near 6 GB RSS in all.
+_SMR_RESERVE_GB = 5
 
 # md5 is fixed across DuckDB versions; hash() is not, and the subsample must be reproducible.
 # sequence_idx is unique, so the md5 order is total.
@@ -161,7 +163,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             raise FileNotFoundError(f"marker reference not found: {ref}")
 
     workspace.mkdir(parents=True, exist_ok=True)
-    memory_gb = resolve_duckdb_memory_gb(_DUCKDB_FALLBACK_MEMORY_GB, threads=_DUCKDB_THREADS)
+    memory_gb = resolve_duckdb_memory_gb(
+        _DUCKDB_FALLBACK_MEMORY_GB, threads=_DUCKDB_THREADS, reserve_gb=_SMR_RESERVE_GB
+    )
     with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=_DUCKDB_THREADS)
         async with bind_step_reads(
