@@ -41,7 +41,7 @@ context_schema:
 steps:
   - step: verify_data_type
     step_type: singleton
-    module: qiita_compute_orchestrator.jobs.verify_data_type
+    module: qiita_compute_orchestrator.jobs.marker_gene_check
     inputs: [reads, marker_16s_ref, marker_18s_ref, marker_23s_28s_ref, marker_5s_5_8s_ref]
     params:
       prep_protocol: prep_protocol

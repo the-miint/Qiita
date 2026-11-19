@@ -4,7 +4,7 @@ For admins and operators. How to load the four rRNA marker references and submit
 samples up to 10,000 of a prep_sample's raw reads, classifies them with SortMeRNA and
 writes one `data_type` QC check. The check's `metrics` carry the share of reads per
 class, and its verdict comes from the prep_sample's protocol (thresholds below, in
-`qiita_compute_orchestrator.jobs.verify_data_type`).
+`qiita_compute_orchestrator.jobs.marker_gene_check`).
 
 | Protocol | Verdict |
 |---|---|

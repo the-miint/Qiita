@@ -1,4 +1,4 @@
-"""verify_data_type: the data-type verdict table and a real-miint run over marker reads."""
+"""marker_gene_check: the data-type verdict table and a real-miint run over marker reads."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ from qiita_common.backend_failure import StepNoData
 from qiita_common.models import QcCheck, QcCheckResult, QcSeverity
 from qiita_common.qc_metrics import DataTypeMetrics, MarkerClass
 
-from qiita_compute_orchestrator.jobs import verify_data_type
-from qiita_compute_orchestrator.jobs.verify_data_type import _verdict
+from qiita_compute_orchestrator.jobs import marker_gene_check
+from qiita_compute_orchestrator.jobs.marker_gene_check import _verdict
 from qiita_compute_orchestrator.miint import open_miint_conn
 
 _MARKERS = Path(__file__).parent / "data" / "markers"
@@ -137,7 +137,7 @@ def test_sample_order_is_md5_of_the_sequence_idx():
             "CREATE TABLE r AS SELECT i::BIGINT AS sequence_idx, 'A' AS sequence1"
             " FROM range(1, 101) t(i)"
         )
-        conn.execute(verify_data_type._SAMPLE_SQL.format(reads="r", limit=10))
+        conn.execute(marker_gene_check._SAMPLE_SQL.format(reads="r", limit=10))
         got = [
             row[0] for row in conn.execute("SELECT read_id FROM sample ORDER BY read_id").fetchall()
         ]
@@ -170,10 +170,10 @@ def _write_reads(write_reads, path: Path, sequences: list[str], mate2: str | Non
     return write_reads(path, rows)
 
 
-def _inputs(reads: Path, protocol: str = "short_read_amplicon") -> verify_data_type.Inputs:
+def _inputs(reads: Path, protocol: str = "short_read_amplicon") -> marker_gene_check.Inputs:
     refs = {f"{cls.value}_ref": _MARKERS / f"{cls.value}.fasta" for cls in MarkerClass}
     idxs = {f"{cls.value}_reference_idx": str(idx) for cls, idx in _REF_IDX.items()}
-    return verify_data_type.Inputs(
+    return marker_gene_check.Inputs(
         reads=reads,
         prep_protocol=protocol,
         prep_sample_idx=5,
@@ -185,7 +185,7 @@ def _inputs(reads: Path, protocol: str = "short_read_amplicon") -> verify_data_t
 
 def _run(reads: Path, workspace: Path, protocol: str = "short_read_amplicon", **refs) -> Path:
     inputs = _inputs(reads, protocol).model_copy(update=refs)
-    out = asyncio.run(verify_data_type.execute(inputs, workspace))
+    out = asyncio.run(marker_gene_check.execute(inputs, workspace))
     assert set(out) == {"qc_checks"}
     return out["qc_checks"]
 
@@ -228,12 +228,12 @@ def test_a_read_hitting_two_classes_with_equal_scores_goes_to_the_first(
         write_reads, tmp_path / "reads.parquet", _marker_reads(MarkerClass.MARKER_18S, 20)
     )
     if reverse:
-        class_counts = verify_data_type._class_counts
+        class_counts = marker_gene_check._class_counts
 
         def reversed_counts(conn, refs):
             return class_counts(conn, dict(reversed(refs.items())))
 
-        monkeypatch.setattr(verify_data_type, "_class_counts", reversed_counts)
+        monkeypatch.setattr(marker_gene_check, "_class_counts", reversed_counts)
     twin = _MARKERS / "marker_18s.fasta"
     metrics = _entry(_run(reads, tmp_path, marker_16s_ref=twin)).metrics
     assert metrics["dominant_class"] == winner
@@ -263,14 +263,14 @@ def test_random_reads_hit_no_class(tmp_path, write_reads):
 
 
 def test_sample_is_capped_at_sample_size(tmp_path, write_reads, monkeypatch):
-    monkeypatch.setattr(verify_data_type, "SAMPLE_SIZE", 30)
+    monkeypatch.setattr(marker_gene_check, "SAMPLE_SIZE", 30)
     sequences = _marker_reads(MarkerClass.MARKER_16S, 50)
     reads = _write_reads(write_reads, tmp_path / "reads.parquet", sequences)
     assert _entry(_run(reads, tmp_path)).metrics["n_sampled"] == 30
 
 
 def test_two_runs_write_identical_bytes(tmp_path, write_reads, monkeypatch):
-    monkeypatch.setattr(verify_data_type, "SAMPLE_SIZE", 30)
+    monkeypatch.setattr(marker_gene_check, "SAMPLE_SIZE", 30)
     sequences = _marker_reads(MarkerClass.MARKER_16S, 25) + _marker_reads(
         MarkerClass.MARKER_18S, 25
     )
@@ -314,7 +314,7 @@ def test_the_output_is_a_single_json_list(tmp_path, write_reads):
 
 
 def test_inputs_marker_fields_match_the_marker_classes_and_the_workflow():
-    fields = set(verify_data_type.Inputs.model_fields)
+    fields = set(marker_gene_check.Inputs.model_fields)
     refs = {f"{c.value}_ref" for c in MarkerClass}
     idxs = {f"{c.value}_reference_idx" for c in MarkerClass}
     assert {f for f in fields if f.startswith("marker_") and f.endswith("_ref")} == refs
@@ -331,7 +331,7 @@ def test_inputs_marker_fields_match_the_marker_classes_and_the_workflow():
 def test_amplicon_with_mostly_unclassified_reads_is_info_no_rrna_marker(
     tmp_path, write_reads, monkeypatch
 ):
-    monkeypatch.setattr(verify_data_type, "MIN_SAMPLED_READS", 10)
+    monkeypatch.setattr(marker_gene_check, "MIN_SAMPLED_READS", 10)
     sequences = _marker_reads(MarkerClass.MARKER_16S, 8) + _random_reads(32)
     reads = _write_reads(write_reads, tmp_path / "reads.parquet", sequences)
     entry = _entry(_run(reads, tmp_path))
@@ -340,7 +340,7 @@ def test_amplicon_with_mostly_unclassified_reads_is_info_no_rrna_marker(
 
 
 def test_amplicon_split_across_classes_fails(tmp_path, write_reads, monkeypatch):
-    monkeypatch.setattr(verify_data_type, "MIN_SAMPLED_READS", 10)
+    monkeypatch.setattr(marker_gene_check, "MIN_SAMPLED_READS", 10)
     sequences = _marker_reads(MarkerClass.MARKER_16S, 20) + _marker_reads(
         MarkerClass.MARKER_18S, 20
     )
