@@ -31,8 +31,9 @@ _None yet._
 ### 3. Migrations
 
 - `20261123000000_krepp_index_lifecycle` adds `state` (existing rows `active`) to `qiita.reference_index`, admits `krepp` in its `index_type` CHECK with a one-active-krepp-build-per-reference unique index and CHECKs that keep every non-krepp row `active` and every krepp row's `fs_path` relative (no existing row can fail them), and adds a nullable `reference_index_idx` to `qiita.work_ticket`; no other row changes. `dbmate` applies it. (#937)
-- `20261117000000_prep_sample_qc_check_metrics` adds the nullable `prep_sample_qc_check.metrics`
-  column with a JSON-object CHECK. `dbmate` applies it; there is nothing to backfill. (#912)
+- `20261118000100_prep_sample_data_type_metric` adds `qiita.prep_sample_data_type_metric`, empty,
+  one row per `data_type` QC check with FKs to `qiita.reference`. `dbmate` applies it; there is
+  nothing to backfill. (#912)
 
 ### 4. Deploy
 
