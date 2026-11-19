@@ -10,7 +10,6 @@ from typing import NamedTuple
 from pydantic import BaseModel, TypeAdapter
 from qiita_common.backend_failure import StepNoData
 from qiita_common.models import QcCheck, QcCheckResult, QcSeverity
-from qiita_common.parquet import validate_parquet_path
 from qiita_common.qc_metrics import (
     DATA_TYPE_THRESHOLD_KINDS,
     MARKER_REF_BINDINGS,
@@ -42,32 +41,39 @@ _DUCKDB_FALLBACK_MEMORY_GB = 6
 _DUCKDB_THREADS = 2
 
 # md5 is fixed across DuckDB versions; hash() is not, and the subsample must be reproducible.
+# sequence_idx is unique, so the md5 order is total.
 _SAMPLE_SQL = """
-CREATE OR REPLACE TABLE sample AS
+CREATE OR REPLACE TABLE sample_subset AS
 SELECT sequence_idx AS read_id, sequence1
 FROM {reads}
 WHERE length(sequence1) > 0
-ORDER BY md5(CAST(sequence_idx AS VARCHAR)), sequence_idx
+ORDER BY md5(CAST(sequence_idx AS VARCHAR))
 LIMIT {limit}
 """
 
-_CLASS_HIT_SQL = """
-INSERT INTO class_hit
-SELECT {ordinal}, read_id, score, coverage
-FROM align_sortmerna_rrna('sample', subject_table := 'marker_subject', num_alignments := 1)
+_SUBJECT_SQL = """
+CREATE OR REPLACE TABLE {marker_class} AS
+SELECT read_id, sequence1 FROM read_fastx(?)
+"""
+
+_CLASS_HIT_SELECT_SQL = """
+SELECT '{marker_class}' AS marker_class, read_id, score, coverage
+FROM align_sortmerna_rrna('sample_subset', subject_table := '{marker_class}', num_alignments := 1)
 WHERE aligned = 1
 """
 
-# Each read goes to its highest-scoring class, a tie to the first in `refs`; coverage is
+# Each read goes to its highest-scoring class, a tie to the class earlier in `refs`; coverage is
 # judged on that winning hit.
 _CLASS_COUNTS_SQL = """
-SELECT ordinal, count(*) FROM (
-    SELECT ordinal, coverage,
-           row_number() OVER (PARTITION BY read_id ORDER BY score DESC, ordinal) AS rn
+SELECT marker_class, count(*) FROM (
+    SELECT marker_class, coverage,
+           row_number() OVER (
+               PARTITION BY read_id ORDER BY score DESC, list_position({order}, marker_class)
+           ) AS rn
     FROM class_hit
 )
 WHERE rn = 1 AND coverage >= {coverage}
-GROUP BY ordinal
+GROUP BY marker_class
 """
 
 
@@ -132,20 +138,16 @@ def _graded(failed: bool, measured: Fraction, threshold: Fraction) -> Verdict:
 def _class_counts(conn, refs: dict[MarkerClass, Path]) -> dict[MarkerClass, int]:
     """Reads per class, each read assigned to its best-scoring class in SQL, not by the
     aligner's tie order; a read whose best hit covers under `_MIN_COVERAGE`% is unclassified."""
-    conn.execute(
-        "CREATE OR REPLACE TABLE class_hit "
-        "(ordinal INTEGER, read_id BIGINT, score INTEGER, coverage DOUBLE)"
-    )
-    for ordinal, ref in enumerate(refs.values()):
-        conn.execute(
-            "CREATE OR REPLACE TABLE marker_subject AS "
-            f"SELECT read_id, sequence1 FROM read_fastx('{validate_parquet_path(ref)}')"
-        )
-        conn.execute(_CLASS_HIT_SQL.format(ordinal=ordinal))
-    classes = list(refs)
+    for marker_class, ref in refs.items():
+        conn.execute(_SUBJECT_SQL.format(marker_class=marker_class.value), [str(ref)])
+    hits = " UNION ALL ".join(_CLASS_HIT_SELECT_SQL.format(marker_class=c.value) for c in refs)
+    conn.execute(f"CREATE OR REPLACE TABLE class_hit AS {hits}")
+    order = [c.value for c in refs]
     counts = dict.fromkeys(refs, 0)
-    for ordinal, n in conn.execute(_CLASS_COUNTS_SQL.format(coverage=_MIN_COVERAGE)).fetchall():
-        counts[classes[ordinal]] = n
+    for name, n in conn.execute(
+        _CLASS_COUNTS_SQL.format(order=order, coverage=_MIN_COVERAGE)
+    ).fetchall():
+        counts[MarkerClass(name)] = n
     return counts
 
 
@@ -169,7 +171,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             workspace=duckdb_tmp,
         ) as reads_rel:
             conn.execute(_SAMPLE_SQL.format(reads=reads_rel, limit=int(SAMPLE_SIZE)))
-        (n_sampled,) = conn.execute("SELECT count(*) FROM sample").fetchone()
+        (n_sampled,) = conn.execute("SELECT count(*) FROM sample_subset").fetchone()
         if n_sampled == 0:
             raise StepNoData(
                 step_name=YAML_STEP_NAME, reason="the prep_sample has no reads to classify"

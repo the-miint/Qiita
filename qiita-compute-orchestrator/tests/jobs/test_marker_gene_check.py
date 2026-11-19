@@ -139,7 +139,8 @@ def test_sample_order_is_md5_of_the_sequence_idx():
         )
         conn.execute(marker_gene_check._SAMPLE_SQL.format(reads="r", limit=10))
         got = [
-            row[0] for row in conn.execute("SELECT read_id FROM sample ORDER BY read_id").fetchall()
+            row[0]
+            for row in conn.execute("SELECT read_id FROM sample_subset ORDER BY read_id").fetchall()
         ]
     want = sorted(
         sorted(range(1, 101), key=lambda i: hashlib.md5(str(i).encode()).hexdigest())[:10]
@@ -150,7 +151,7 @@ def test_sample_order_is_md5_of_the_sequence_idx():
 def _marker_sequences(cls: MarkerClass) -> list[str]:
     with open_miint_conn() as conn:
         rows = conn.execute(
-            "SELECT sequence1 FROM read_fastx(?)", [str(_MARKERS / f"{cls.value}.fasta")]
+            "SELECT sequence1 FROM read_fastx(?)", [str(_MARKERS / f"{cls.value}.fasta.gz")]
         ).fetchall()
     return [sequence for (sequence,) in rows]
 
@@ -171,7 +172,7 @@ def _write_reads(write_reads, path: Path, sequences: list[str], mate2: str | Non
 
 
 def _inputs(reads: Path, protocol: str = "short_read_amplicon") -> marker_gene_check.Inputs:
-    refs = {f"{cls.value}_ref": _MARKERS / f"{cls.value}.fasta" for cls in MarkerClass}
+    refs = {f"{cls.value}_ref": _MARKERS / f"{cls.value}.fasta.gz" for cls in MarkerClass}
     idxs = {f"{cls.value}_reference_idx": str(idx) for cls, idx in _REF_IDX.items()}
     return marker_gene_check.Inputs(
         reads=reads,
@@ -234,7 +235,7 @@ def test_a_read_hitting_two_classes_with_equal_scores_goes_to_the_first(
             return class_counts(conn, dict(reversed(refs.items())))
 
         monkeypatch.setattr(marker_gene_check, "_class_counts", reversed_counts)
-    twin = _MARKERS / "marker_18s.fasta"
+    twin = _MARKERS / "marker_18s.fasta.gz"
     metrics = _entry(_run(reads, tmp_path, marker_16s_ref=twin)).metrics
     assert metrics["dominant_class"] == winner
     assert metrics["fractions"][winner] == 1.0

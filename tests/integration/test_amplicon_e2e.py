@@ -375,7 +375,7 @@ async def marker_references(postgres_pool, human_admin_session, data_plane):
     fixture and three tiny per-class sets."""
     sources = {
         "marker_16s": _FIXTURE / "sortmerna_16s_ref.fasta.gz",
-        **{cls: _MARKER_FIXTURES / f"{cls}.fasta" for cls in _OTHER_MARKER_CLASSES},
+        **{cls: _MARKER_FIXTURES / f"{cls}.fasta.gz" for cls in _OTHER_MARKER_CLASSES},
     }
     seeded = {}
     for cls, path in sources.items():
