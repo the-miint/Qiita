@@ -1,0 +1,105 @@
+"""marker_gene_sample: a real-miint run that writes the md5-ordered read sample as FASTA."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+from pathlib import Path
+
+import duckdb
+import pytest
+from qiita_common.backend_failure import StepNoData
+from qiita_common.qc_metrics import DATA_TYPE_THRESHOLD_KINDS
+
+from qiita_compute_orchestrator.jobs import marker_gene_sample
+from qiita_compute_orchestrator.miint import open_miint_conn
+
+
+def _inputs(reads: Path, protocol: str = "short_read_amplicon") -> marker_gene_sample.Inputs:
+    return marker_gene_sample.Inputs(reads=reads, prep_protocol=protocol, work_ticket_idx=9)
+
+
+def _run(reads: Path, workspace: Path, protocol: str = "short_read_amplicon") -> Path:
+    out = asyncio.run(marker_gene_sample.execute(_inputs(reads, protocol), workspace))
+    assert set(out) == {"marker_sample_fasta"}
+    return out["marker_sample_fasta"]
+
+
+def _records(fasta: Path) -> list[tuple[str, str]]:
+    with open_miint_conn() as conn:
+        return conn.execute(
+            "SELECT read_id, sequence1 FROM read_fastx(?) ORDER BY sequence_index", [str(fasta)]
+        ).fetchall()
+
+
+def _rows(n: int, start: int = 1) -> list[tuple[int, str, str, None]]:
+    return [(i, f"r{i}", "ACGT" * 10, None) for i in range(start, start + n)]
+
+
+def _md5_order(idxs: list[int]) -> list[int]:
+    return sorted(idxs, key=lambda i: hashlib.md5(str(i).encode()).hexdigest())
+
+
+def test_sample_sizes_cover_exactly_the_protocols_with_a_threshold():
+    assert set(marker_gene_sample.SAMPLE_SIZE) == set(DATA_TYPE_THRESHOLD_KINDS)
+
+
+@pytest.mark.parametrize(
+    ("protocol", "size"),
+    [
+        ("short_read_amplicon", 10_000),
+        ("short_read_metagenomics", 10_000),
+        ("short_read_transcriptomics", 10_000),
+        ("long_read_amplicon", 1_000),
+        ("long_read_metagenomics", 1_000),
+    ],
+)
+def test_sample_size_by_protocol(protocol, size):
+    assert marker_gene_sample.SAMPLE_SIZE[protocol] == size
+
+
+def test_header_is_the_sequence_idx_and_order_is_md5_of_it(tmp_path, write_reads):
+    reads = write_reads(tmp_path / "reads.parquet", _rows(100, start=7000))
+    got = [int(read_id) for read_id, _ in _records(_run(reads, tmp_path))]
+    assert got == _md5_order(list(range(7000, 7100)))
+
+
+def test_the_sample_is_capped_by_protocol(tmp_path, write_reads, monkeypatch):
+    monkeypatch.setitem(marker_gene_sample.SAMPLE_SIZE, "long_read_amplicon", 30)
+    reads = write_reads(tmp_path / "reads.parquet", _rows(50))
+    assert len(_records(_run(reads, tmp_path, "long_read_amplicon"))) == 30
+    assert len(_records(_run(reads, tmp_path / "b"))) == 50
+
+
+def test_the_second_mate_is_ignored(tmp_path, write_reads):
+    rows = [(i, f"r{i}", "ACGT" * 10, "TTTT" * 10) for i in range(1, 21)]
+    records = _records(_run(write_reads(tmp_path / "reads.parquet", rows), tmp_path))
+    assert {seq for _, seq in records} == {"ACGT" * 10}
+
+
+def test_empty_sequences_are_skipped(tmp_path, write_reads):
+    rows = [(1, "r1", "ACGT", None), (2, "r2", "", None), (3, "r3", "GGCC", None)]
+    records = _records(_run(write_reads(tmp_path / "reads.parquet", rows), tmp_path))
+    assert sorted(int(read_id) for read_id, _ in records) == [1, 3]
+
+
+def test_two_runs_write_identical_bytes(tmp_path, write_reads):
+    reads = write_reads(tmp_path / "reads.parquet", _rows(60))
+    assert _run(reads, tmp_path / "a").read_bytes() == _run(reads, tmp_path / "b").read_bytes()
+
+
+def test_a_sample_with_no_reads_ends_as_no_data(tmp_path):
+    reads = tmp_path / "reads.parquet"
+    with duckdb.connect(":memory:") as conn:
+        conn.execute(
+            "COPY (SELECT 1::BIGINT AS sequence_idx, 'A' AS sequence1 WHERE false)"
+            f" TO '{reads}' (FORMAT PARQUET)"
+        )
+    with pytest.raises(StepNoData):
+        _run(reads, tmp_path)
+    assert not (tmp_path / "marker_sample.fasta").exists()
+
+
+def test_an_unregistered_protocol_fails_before_any_input_is_read(tmp_path):
+    with pytest.raises(ValueError, match="made_up_protocol"):
+        _run(tmp_path / "absent.parquet", tmp_path, protocol="made_up_protocol")
