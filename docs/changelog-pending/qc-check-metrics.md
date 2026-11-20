@@ -18,8 +18,7 @@
   writes one `data_type` row: the share of reads per class, the model used, and a verdict from
   the prep_sample's protocol. It is prep_sample-scoped and admin-only and takes no context
   (`docs/runbooks/verify-data-type.md`). The nhmmer scan is a container step because miint
-  has no HMMER search yet (duckdb-miint#56, `docs/duckdb-miint.md`); it is replaced by
-  `align_hmmer` when that lands.
+  has no HMMER search yet (duckdb-miint#56, `docs/duckdb-miint.md`).
 - **The runner can bind the prep_sample's protocol (#912).** A step whose `params:` names
   `prep_protocol` gets the prep_sample's protocol name, which a submitted value cannot
   override.
