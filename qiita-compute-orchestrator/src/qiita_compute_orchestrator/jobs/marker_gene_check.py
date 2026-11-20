@@ -66,8 +66,6 @@ _TBLOUT_LINES = (
 
 _OPTION_SETTINGS_SQL = f"SELECT bool_or(regexp_matches(line, ?)) FROM {_TBLOUT_LINES}"
 
-_CLASS_VALUES = ", ".join(f"('{acc}', '{c.value}')" for acc, c in CLASS_BY_ACCESSION.items())
-
 # tblout fields: target, -, query name, query accession, hmmfrom, hmmto, alifrom, alito,
 # envfrom, envto, sq len, strand, E-value, score, bias; the description after them is free text.
 # `lo` and `hi` are 1-based inclusive.
@@ -80,7 +78,9 @@ hit AS (
     SELECT f[1]::BIGINT AS sequence_idx, f[4] AS accession, m.class,
            least(f[7]::BIGINT, f[8]::BIGINT) AS lo, greatest(f[7]::BIGINT, f[8]::BIGINT) AS hi,
            f[13]::DOUBLE AS evalue, f[14]::DOUBLE AS score
-    FROM parsed LEFT JOIN (VALUES {_CLASS_VALUES}) AS m(accession, class) ON f[4] = m.accession
+    FROM parsed LEFT JOIN (
+        SELECT unnest(?::VARCHAR[]) AS accession, unnest(?::VARCHAR[]) AS class
+    ) AS m ON f[4] = m.accession
 )
 """
 
@@ -196,7 +196,8 @@ def _check_z(conn, marker_hits: Path) -> None:
 
 def _class_counts(conn, inputs: Inputs) -> dict[MarkerClass, int]:
     hits = str(inputs.marker_hits)
-    unknown = conn.execute(_UNKNOWN_ACCESSION_SQL, [hits]).fetchone()
+    class_map = [list(CLASS_BY_ACCESSION), [c.value for c in CLASS_BY_ACCESSION.values()]]
+    unknown = conn.execute(_UNKNOWN_ACCESSION_SQL, [hits, *class_map]).fetchone()
     if unknown:
         raise ValueError(f"hit for {unknown[0]} names accession {unknown[1]}, not a known model")
     counts = dict.fromkeys(MarkerClass, 0)
@@ -204,6 +205,7 @@ def _class_counts(conn, inputs: Inputs) -> dict[MarkerClass, int]:
         _CLASS_COUNTS_SQL,
         [
             hits,
+            *class_map,
             str(inputs.marker_sample_fasta),
             _MAX_EVALUE,
             [c.value for c in _TIE_ORDER],
