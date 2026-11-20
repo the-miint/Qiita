@@ -7,9 +7,13 @@ import hashlib
 import re
 from pathlib import Path
 
+from qiita_common.qc_metrics import MarkerClass
+
 from qiita_compute_orchestrator.jobs.marker_gene_check import (
+    _MAX_EVALUE,
     CLASS_BY_ACCESSION,
     HMMER_VERSION,
+    HMMER_Z_MB,
     MODEL_SHA256,
     RFAM_RELEASE,
 )
@@ -51,14 +55,42 @@ def test_class_map_keys_are_exactly_the_models_accessions():
     assert sorted(accs) == sorted(CLASS_BY_ACCESSION)
 
 
+_CLASS_BY_NAME = {
+    "SSU_rRNA_bacteria": MarkerClass.MARKER_16S,
+    "SSU_rRNA_archaea": MarkerClass.MARKER_16S,
+    "SSU_rRNA_eukarya": MarkerClass.MARKER_18S,
+    "LSU_rRNA_bacteria": MarkerClass.MARKER_23S_28S,
+    "LSU_rRNA_archaea": MarkerClass.MARKER_23S_28S,
+    "LSU_rRNA_eukarya": MarkerClass.MARKER_23S_28S,
+    "5S_rRNA": MarkerClass.MARKER_5S_5_8S,
+    "5_8S_rRNA": MarkerClass.MARKER_5S_5_8S,
+}
+
+
+def test_each_accessions_class_follows_its_models_name():
+    pairs = re.findall(r"^NAME\s+(\S+)\s*\nACC\s+(\S+)", _model_bytes().decode(), re.MULTILINE)
+    assert {acc: _CLASS_BY_NAME[name] for name, acc in pairs} == CLASS_BY_ACCESSION
+
+
 def _spec_value(key: str) -> str:
     (value,) = re.findall(rf'^{key}="([^"]*)"$', _SPEC.read_text(), flags=re.MULTILINE)
     return value
 
 
+# `micromamba list -n hmmer hmmer` in the built image (micromamba 1.5.8).
+_REAL_LIST_OUTPUT = """\
+List of packages in environment: "/opt/conda/envs/hmmer"
+
+  Name   Version  Build       Channel
+\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+  hmmer  3.4      h7d74f8d_5  bioconda
+"""
+
+
 def test_verify_match_accepts_the_pinned_hmmer_and_no_other():
     match = _spec_value("VERIFY_MATCH")
-    assert re.search(match, f"  hmmer  {HMMER_VERSION}      h7d74f8d_5  bioconda")
+    assert HMMER_VERSION == "3.4"
+    assert re.search(match, _REAL_LIST_OUTPUT, flags=re.MULTILINE)
     assert not re.search(match, "  hmmer  3.40      h7d74f8d_5  bioconda")
     assert not re.search(match, "  hmmer  3.3.2     h1b792b2_1  bioconda")
 
@@ -67,10 +99,17 @@ def test_sif_filename_carries_the_hmmer_version_and_rfam_release():
     assert _spec_value("SIF_FILENAME") == f"hmmer-{HMMER_VERSION}-rfam-{RFAM_RELEASE}-rrna.sif"
 
 
-def test_def_installs_the_pinned_hmmer():
-    assert f"hmmer={HMMER_VERSION}" in _DEF.read_text()
+def test_def_installs_and_tests_the_pinned_hmmer():
+    text = _DEF.read_text()
+    assert f"hmmer={HMMER_VERSION}" in text
+    assert f'"HMMER {HMMER_VERSION}"*' in text
 
 
-def test_def_checks_the_model_sha_the_job_pins_at_build_and_in_its_test():
+def test_def_checks_the_model_sha_the_job_pins_at_build():
     check = f"{MODEL_SHA256}  /opt/qiita/rfam-15.1-rrna.hmm"
-    assert _DEF.read_text().count(check) == 2
+    assert _DEF.read_text().count(check) == 1
+
+
+def test_def_test_scans_with_the_jobs_z_and_e_value():
+    (e_value, z) = re.search(r"-E (\S+) -Z (\S+)", _DEF.read_text()).groups()
+    assert (float(e_value), z) == (_MAX_EVALUE, HMMER_Z_MB)

@@ -19,11 +19,12 @@ Build (HMMER 3.4, Aug 2023; Easel `esl-afetch` from the same release):
 
 `rrna.seed.sto` has sha256 6a736199f899d6a543d7f247cc493f61727e9e6e6eb9b400341b55492aeb816a.
 The decompressed model has sha256 b6f90923d3a2c3bb805a75ca7b70547d19dbdf0d445953c22a5c64b6e7497abd
-(`MODEL_SHA256` in jobs/marker_gene_check.py; a test ties the two). hmmbuild stamps a
-DATE line into each model, so a rebuild gives different bytes: the image carries this
-file and never rebuilds it. Replacing it means updating `MODEL_SHA256` and `RFAM_RELEASE`.
+(`MODEL_SHA256` in jobs/marker_gene_check.py). hmmbuild stamps a DATE line into each
+model, so a rebuild gives different bytes: the image carries this file and never rebuilds
+it. Replacing it means updating `MODEL_SHA256` and `RFAM_RELEASE` in the job, the checksum
+in Apptainer.def, and the file name.
 
-Licence: Rfam data is released under CC0 1.0. The HMMs are derived from it and carry the
+License: Rfam data is released under CC0 1.0. The HMMs are derived from it and carry the
 same terms. HMMER is BSD-3-Clause and is installed from bioconda at image build, not
 stored here.
 

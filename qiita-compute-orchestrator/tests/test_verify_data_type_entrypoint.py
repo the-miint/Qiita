@@ -31,15 +31,18 @@ _TBLOUT_HEADER = (
     "# Option settings: nhmmer -o /dev/null --tblout hits.tbl -E 1e-3 -Z 1.5\n"
 )
 
-# Drops `run -n <env>`, logs the command, and answers `nhmmer -h` and `nhmmer --tblout`.
+# Drops `run -n <env>`, logs the command, and answers `nhmmer -h` (the real first lines, as
+# nhmmer 3.4 prints them) and `nhmmer --tblout`.
 _MICROMAMBA = """#!/bin/bash
 shift 3
 printf '%s\\n' "$*" >> "${STUB_LOG}"
 if [[ "$2" == "-h" ]]; then
-    printf '# nhmmer :: stand-in\\n# HMMER 3.4 (Aug 2023); http://hmmer.org/\\n'
+    printf '# nhmmer :: search a DNA model, alignment, or sequence against a DNA database\\n'
+    printf '# HMMER 3.4 (Aug 2023); http://hmmer.org/\\n'
+    printf '# Copyright (C) 2023 Howard Hughes Medical Institute.\\n'
     exit 0
 fi
-[[ -n "${STUB_NO_OUTPUT:-}" ]] && exit 0
+[[ -n "${STUB_NHMMER_FAILS:-}" ]] && exit 1
 while [[ $# -gt 0 ]]; do
     [[ "$1" == "--tblout" ]] && { printf '%s' "${STUB_TBLOUT}" > "$2"; break; }
     shift
@@ -161,6 +164,7 @@ def test_a_missing_model_fails_before_nhmmer_runs(tmp_path):
     assert not s["log"].exists()
 
 
-def test_a_scan_that_writes_no_file_fails(tmp_path):
-    result, _ = _run(tmp_path, STUB_NO_OUTPUT="1")
-    assert result.returncode == 70
+def test_a_failed_nhmmer_fails_the_step_with_its_status(tmp_path):
+    result, s = _run(tmp_path, STUB_NHMMER_FAILS="1")
+    assert result.returncode == 1
+    assert not (s["outputs"] / "manifest.json").exists()
