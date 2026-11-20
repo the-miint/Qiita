@@ -73,7 +73,7 @@ def test_no_hit_payload_has_no_dominant_class():
         _with(["rfam_release"], "15.1\n"),
         _with(["rfam_release"], "v15.1"),
         _with(["rfam_release"], 15.1),
-        _with(["model_sha256"], "B6F90923D3A2C3BB805A75CA7B70547D19DBDF0D445953C22A5C64B6E7497ABD"),
+        _with(["model_sha256"], "A" * 64),
         _with(["model_sha256"], "a" * 8),
         _with(["model_sha256"], "b6f9" * 16 + "0"),
         _with(["model_sha256"], "b6f9" * 16 + "\n"),

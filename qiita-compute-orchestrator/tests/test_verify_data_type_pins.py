@@ -22,6 +22,7 @@ _WORKFLOW_DIR = Path(__file__).resolve().parents[2] / "workflows" / "verify-data
 _MODEL = _WORKFLOW_DIR / "rfam-15.1-rrna.hmm.gz"
 _NOTICE = _WORKFLOW_DIR / "rfam-15.1-rrna.NOTICE"
 _DEF = _WORKFLOW_DIR / "Apptainer.def"
+_ENTRYPOINT = _WORKFLOW_DIR / "entrypoint.sh"
 _SPEC = _WORKFLOW_DIR / "sif-build.env"
 
 
@@ -102,7 +103,7 @@ def test_sif_filename_carries_the_hmmer_version_and_rfam_release():
 def test_def_installs_and_tests_the_pinned_hmmer():
     text = _DEF.read_text()
     assert f"hmmer={HMMER_VERSION}" in text
-    assert f'"HMMER {HMMER_VERSION}"*' in text
+    assert f'"HMMER {HMMER_VERSION} "*' in text
 
 
 def test_def_checks_the_model_sha_the_job_pins_at_build():
@@ -113,3 +114,11 @@ def test_def_checks_the_model_sha_the_job_pins_at_build():
 def test_def_test_scans_with_the_jobs_z_and_e_value():
     (e_value, z) = re.search(r"-E (\S+) -Z (\S+)", _DEF.read_text()).groups()
     assert (float(e_value), z) == (_MAX_EVALUE, HMMER_Z_MB)
+
+
+def test_def_and_entrypoint_read_the_version_line_with_the_same_sed():
+    """%test checks the line the entrypoint will write for the verdict job."""
+    pattern = r"nhmmer -h \| sed (-n '[^']*')"
+    seds = [re.findall(pattern, f.read_text()) for f in (_DEF, _ENTRYPOINT)]
+    assert len(seds[0]) == len(seds[1]) == 1
+    assert seds[0] == seds[1]

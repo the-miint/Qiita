@@ -45,7 +45,7 @@ From: mambaorg/micromamba:1.5.8
     # `micromamba run` writes under $HOME, which is read-only in an unprivileged build.
     export HOME=/tmp MAMBA_ROOT_PREFIX=/opt/conda
     version=$(micromamba run -n hmmer nhmmer -h | sed -n '2s/^# \(HMMER [^;]*\);.*/\1/p')
-    case "${version}" in "HMMER 3.4"*) ;; *) echo "unexpected nhmmer version line: '${version}'" >&2; exit 1 ;; esac
+    case "${version}" in "HMMER 3.4 "*) ;; *) echo "unexpected nhmmer version line: '${version}'" >&2; exit 1 ;; esac
 
     # Each model's own consensus must hit that model.
     work=$(mktemp -d -p /tmp)

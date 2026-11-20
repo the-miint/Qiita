@@ -25,7 +25,7 @@ micromamba run -n hmmer nhmmer \
     "${QIITA_MARKER_MODEL}" \
     "${SAMPLE}"
 
-# Hashed here, not at build, to catch a SIF out of step with the orchestrator.
+# Written per scan so the verdict job can compare the hash and version line to its own constants.
 HMMER_VERSION_LINE="$(micromamba run -n hmmer nhmmer -h | sed -n '2s/^# \(HMMER [^;]*\);.*/\1/p')"
 jq -n \
     --arg sha "$(sha256sum "${QIITA_MARKER_MODEL}" | cut -d' ' -f1)" \
