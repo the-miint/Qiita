@@ -23,7 +23,7 @@ _GOOD = {
     },
     "dominant_class": "marker_16s",
     "rfam_release": "15.1",
-    "model_sha256": "b6f90923d3a2c3bb805a75ca7b70547d19dbdf0d445953c22a5c64b6e7497abd",
+    "model_sha256": "a" * 64,
 }
 
 
@@ -74,7 +74,7 @@ def test_no_hit_payload_has_no_dominant_class():
         _with(["rfam_release"], "v15.1"),
         _with(["rfam_release"], 15.1),
         _with(["model_sha256"], "B6F90923D3A2C3BB805A75CA7B70547D19DBDF0D445953C22A5C64B6E7497ABD"),
-        _with(["model_sha256"], "b6f90923"),
+        _with(["model_sha256"], "a" * 8),
         _with(["model_sha256"], "b6f9" * 16 + "0"),
         _with(["model_sha256"], "b6f9" * 16 + "\n"),
         _with(["marker_reference_idx"], {"marker_16s": 1}),
