@@ -1,4 +1,4 @@
-"""read_subsample_fasta: a real-miint run that writes the md5-ordered read sample as FASTA."""
+"""read_subsample_fasta: a real-miint run that writes the md5-ordered read subsample as FASTA."""
 
 from __future__ import annotations
 

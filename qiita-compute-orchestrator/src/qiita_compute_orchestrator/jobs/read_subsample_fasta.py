@@ -1,5 +1,5 @@
 """Native job: write a reproducible subsample of a prep_sample's R1 reads as FASTA, headed
-by `sequence_idx`, for the `marker_scan` container."""
+by `sequence_idx`."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ SAMPLE_SIZE = {
 _DUCKDB_FALLBACK_MEMORY_GB = 4
 _DUCKDB_THREADS = 2
 
-# md5 is fixed across DuckDB versions; hash() is not, and the subsample must be reproducible.
 # sequence_idx is unique, so the md5 order is total.
 _SAMPLE_SQL = """
 CREATE OR REPLACE TABLE sample_subset AS
