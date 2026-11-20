@@ -1,8 +1,8 @@
 nhmmer_rfam151_excerpt.tbl.gz
 =============================
 
-The `# Option settings:` line (no date, no working directory) and the hit lines of nhmmer
-3.4 --tblout output; the column headers and footer are dropped. The search is the vendored
+The column header, hit lines and footer of nhmmer 3.4 --tblout output, less the footer's
+`# Current dir:` and `# Date:` lines, with a shortened `# Option settings:` line. The search is the vendored
 Rfam 15.1 rRNA model (workflows/verify-data-type/rfam-15.1-rrna.hmm.gz) against simulated
 reads, run as
 
@@ -16,3 +16,10 @@ Reads, all of them 150 nt unless noted:
   39     1,500 nt 28S fragment, whose eukaryotic hits fall in two pieces
 
 The file holds coordinates and scores only, no sequence.
+
+nhmmer_rfam151_nohit.tbl
+========================
+
+The complete tblout, every line a `#`, of one 150 nt random read that hits no model, from the
+`hmmer-3.4-rfam-15.1-rrna.sif` image run as above (`# Option settings:` unshortened), less the
+`# Current dir:` and `# Date:` lines.

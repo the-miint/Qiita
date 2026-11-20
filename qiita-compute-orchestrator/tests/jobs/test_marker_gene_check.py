@@ -17,6 +17,7 @@ from qiita_compute_orchestrator.jobs.marker_gene_check import _verdict
 from qiita_compute_orchestrator.miint import open_miint_conn
 
 _EXCERPT = Path(__file__).parent / "data" / "nhmmer_rfam151_excerpt.tbl.gz"
+_NO_HIT = Path(__file__).parent / "data" / "nhmmer_rfam151_nohit.tbl"
 _HEADER = (
     "# Option settings: nhmmer -o /dev/null --tblout hits.tbl -E 1e-3 -Z 1.5 --cpu 2 "
     "rfam-15.1-rrna.hmm sample.fa"
@@ -40,13 +41,12 @@ def _hit(
     *,
     evalue: str = "1e-30",
     score: float = 100.0,
-    sq_len: int = _READ_LEN,
 ) -> str:
     """One plus-strand tblout line in nhmmer's fixed-width column layout."""
     name, acc = family
     return (
-        f"{read:<20} - {name:<20} {acc:<10} {1:>7} {100:>7} {lo:>7} {hi:>7} {1:>7} {sq_len:>7}"
-        f" {sq_len:>7}    + {evalue:>9} {score:>6} {0.0:>5}  -"
+        f"{read:<20} - {name:<20} {acc:<10} {1:>7} {100:>7} {lo:>7} {hi:>7} {1:>7} {_READ_LEN:>7}"
+        f" {_READ_LEN:>7}    + {evalue:>9} {score:>6} {0.0:>5}  -"
     )
 
 
@@ -221,9 +221,46 @@ def test_an_unregistered_protocol_raises_even_with_few_reads():
         _verdict("made_up_protocol", 10, _counts({}))
 
 
-def test_excerpt_header_is_the_pinned_option_line():
-    first = gzip.decompress(_EXCERPT.read_bytes()).decode().splitlines()[0]
-    assert first.rstrip() == _HEADER
+def _excerpt_text() -> str:
+    return gzip.decompress(_EXCERPT.read_bytes()).decode()
+
+
+def test_excerpt_carries_the_pinned_option_line():
+    (option,) = [ln for ln in _excerpt_text().splitlines() if ln.startswith("# Option settings")]
+    assert option.rstrip() == _HEADER
+
+
+def test_the_complete_excerpt_file_classifies_its_reads(tmp_path):
+    """Column header, hit lines and footer as nhmmer wrote them, not just the hit lines."""
+    text = _excerpt_text()
+    assert text.startswith("# target name") and text.rstrip().endswith("# [ok]")
+    reads = {5228: 150, 8037: 150, 1542: 150, 986: 150, 39: 1500}
+    inputs = _inputs(tmp_path, [], reads, header=None)
+    inputs.marker_hits.write_text(text)
+    fractions = _entry(_run(inputs, tmp_path / "out")).metrics["fractions"]
+    assert fractions["marker_16s"] == fractions["marker_18s"] == 0.2
+    assert fractions["marker_5s_5_8s"] == fractions["marker_23s_28s"] == 0.2
+    assert fractions["unclassified"] == 0.2
+
+
+def test_a_scan_that_hit_nothing_grades_every_read_unclassified(tmp_path):
+    """nhmmer's tblout for a read with no hit is all `#` lines; the grader must not raise."""
+    lines = _NO_HIT.read_text().splitlines()
+    assert lines and all(ln.startswith("#") for ln in lines)
+    inputs = _inputs(tmp_path, [], {1: _READ_LEN}, header=None)
+    inputs.marker_hits.write_text(_NO_HIT.read_text())
+    metrics = _entry(_run(inputs, tmp_path / "out")).metrics
+    assert metrics["fractions"]["unclassified"] == 1.0
+    assert metrics["dominant_class"] is None
+
+
+def test_the_no_hit_file_plus_one_hit_line_classifies_that_read(tmp_path):
+    lines = _NO_HIT.read_text().splitlines()
+    text = "\n".join(lines[:2] + [_hit(1, _BACTERIA_SSU, 1, 150)] + lines[2:]) + "\n"
+    inputs = _inputs(tmp_path, [], {1: _READ_LEN}, header=None)
+    inputs.marker_hits.write_text(text)
+    metrics = _entry(_run(inputs, tmp_path / "out")).metrics
+    assert metrics["dominant_class"] == MarkerClass.MARKER_16S
 
 
 @pytest.mark.parametrize(
@@ -273,7 +310,7 @@ def test_same_class_sibling_models_union_into_a_classification(tmp_path):
 def test_a_nested_hit_does_not_hide_the_hit_after_it(tmp_path):
     """[1,100] and [10,20] and [30,80] cover 100 of 250 nt, under half; counting each hit
     past only the one before it would give 151 and classify the read."""
-    hits = [_hit(1, _BACTERIA_SSU, lo, hi, sq_len=250) for lo, hi in [(1, 100), (10, 20), (30, 80)]]
+    hits = [_hit(1, _BACTERIA_SSU, lo, hi) for lo, hi in [(1, 100), (10, 20), (30, 80)]]
     assert _classify(tmp_path, hits, {1: 250})["dominant_class"] is None
 
 

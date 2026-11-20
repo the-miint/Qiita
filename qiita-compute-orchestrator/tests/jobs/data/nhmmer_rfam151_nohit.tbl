@@ -1,0 +1,10 @@
+# target name        accession  query name           accession  hmmfrom hmm to alifrom  ali to envfrom  env to  sq len strand   E-value  score  bias  description of target
+#------------------- ---------- -------------------- ---------- ------- ------- ------- ------- ------- ------- ------- ------ --------- ------ ----- ---------------------
+#
+# Program:         nhmmer
+# Version:         3.4 (Aug 2023)
+# Pipeline mode:   SEARCH
+# Query file:      rfam-15.1-rrna.hmm
+# Target file:     sample.fa
+# Option settings: /opt/conda/envs/hmmer/bin/nhmmer -o /dev/null --tblout hits.tbl -E 1e-3 -Z 1.5 --cpu 2 rfam-15.1-rrna.hmm sample.fa 
+# [ok]
