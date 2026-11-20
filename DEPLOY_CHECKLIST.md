@@ -31,14 +31,14 @@ _None yet._
 ### 3. Migrations
 
 - `20261123000000_krepp_index_lifecycle` adds `state` (existing rows `active`) to `qiita.reference_index`, admits `krepp` in its `index_type` CHECK with a one-active-krepp-build-per-reference unique index and CHECKs that keep every non-krepp row `active` and every krepp row's `fs_path` relative (no existing row can fail them), and adds a nullable `reference_index_idx` to `qiita.work_ticket`; no other row changes. `dbmate` applies it. (#937)
-- `20261118000100_prep_sample_data_type_metric` adds `qiita.prep_sample_data_type_metric`, empty,
-  one row per `data_type` QC check with FKs to `qiita.reference`. `dbmate` applies it; there is
-  nothing to backfill. (#912)
+- `20261119000100_prep_sample_data_type_metric` adds `qiita.prep_sample_data_type_metric`, empty,
+  one row per `data_type` QC check. `dbmate` applies it; there is nothing to backfill. (#912)
 
 ### 4. Deploy
 
 - The new `verify-data-type` 1.0.0 workflow reaches `qiita.action` through `qiita-admin actions
-  sync` in `activate.sh`. It is native-only, so no SIF is built. (#912)
+  sync` in `activate.sh`, and `deploy/build-sifs.sh` in `activate.sh` builds its
+  `hmmer-3.4-rfam-15.1-rrna.sif`. (#912)
 
 ### 5. Verify
 
@@ -51,10 +51,7 @@ _None yet._
 
 ### 6. After the deploy verifies green
 
-- `[operator]` **Load the four rRNA marker references `verify-data-type` classifies against**, and
-  keep their `reference_idx` values for the submit context. Files, versions and commands are in
-  [`docs/runbooks/verify-data-type.md`](docs/runbooks/verify-data-type.md). The deploy does not
-  depend on this; no ticket is chained to the workflow. (#912)
+_None yet._
 
 ### Notes (no host action)
 
