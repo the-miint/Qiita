@@ -38,6 +38,7 @@ from qiita_common.models import (
 from qiita_common.models import NCBI_TAXONOMY_HUMAN_TERM_ID as NCBI_TAXONOMY_HUMAN_TERM_ID
 from qiita_common.models import NCBI_TAXONOMY_METAGENOME_TERM_ID as NCBI_TAXONOMY_METAGENOME_TERM_ID
 from qiita_common.models import NCBI_TAXONOMY_NAME as NCBI_TAXONOMY_NAME
+from qiita_common.qc_metrics import MarkerClass
 
 from qiita_control_plane.miint import connect_with_miint
 from qiita_control_plane.repositories.exported_entity import EntityKind, entity_idx_column
@@ -1204,8 +1205,9 @@ async def seed_data_type_metric(pool: asyncpg.Pool, *, qc_check_idx: int) -> Non
         "  qc_check_idx, n_sampled, marker_16s_fraction, marker_18s_fraction,"
         "  marker_23s_28s_fraction, marker_5s_5_8s_fraction, unclassified_fraction,"
         "  dominant_class, rfam_release, model_sha256)"
-        " VALUES ($1, 2000, 0.5, 0.25, 0, 0, 0.25, 'marker_16s', '15.1', $2)",
+        " VALUES ($1, 2000, 0.5, 0.25, 0, 0, 0.25, $2, '15.1', $3)",
         qc_check_idx,
+        MarkerClass.MARKER_16S.value,
         "0" * 64,
     )
 
