@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
+from contextlib import contextmanager
 from pathlib import Path
 
 import duckdb
@@ -11,7 +13,7 @@ import pytest
 from qiita_common.backend_failure import StepNoData
 from qiita_common.qc_metrics import DATA_TYPE_THRESHOLD_KINDS
 
-from qiita_compute_orchestrator.jobs import read_subsample_fasta
+from qiita_compute_orchestrator.jobs import marker_gene_check, read_subsample_fasta
 from qiita_compute_orchestrator.miint import open_miint_conn
 
 
@@ -42,6 +44,11 @@ def _md5_order(idxs: list[int]) -> list[int]:
 
 def test_sample_sizes_cover_exactly_the_protocols_with_a_threshold():
     assert set(read_subsample_fasta.SAMPLE_SIZE) == set(DATA_TYPE_THRESHOLD_KINDS)
+
+
+def test_the_smallest_sample_still_meets_the_verdicts_minimum():
+    """A cap under MIN_SAMPLED_READS would grade every such prep_sample insufficient_reads."""
+    assert min(read_subsample_fasta.SAMPLE_SIZE.values()) >= marker_gene_check.MIN_SAMPLED_READS
 
 
 @pytest.mark.parametrize(
@@ -103,3 +110,34 @@ def test_a_sample_with_no_reads_ends_as_no_data(tmp_path):
 def test_an_unregistered_protocol_fails_before_any_input_is_read(tmp_path):
     with pytest.raises(ValueError, match="made_up_protocol"):
         _run(tmp_path / "absent.parquet", tmp_path, protocol="made_up_protocol")
+
+
+class _CopyFailsAfterWriting:
+    """A connection whose FASTA COPY leaves half a file behind and raises."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def execute(self, sql, *args):
+        if sql.startswith("COPY"):
+            Path(re.search(r"TO '([^']+)'", sql).group(1)).write_text(">1\nAC")
+            raise duckdb.IOException("disk full")
+        return self._conn.execute(sql, *args)
+
+
+def test_a_failed_copy_leaves_no_partial_fasta(tmp_path, write_reads, monkeypatch):
+    real = read_subsample_fasta.open_miint_conn
+
+    @contextmanager
+    def failing():
+        with real() as conn:
+            yield _CopyFailsAfterWriting(conn)
+
+    monkeypatch.setattr(read_subsample_fasta, "open_miint_conn", failing)
+    reads = write_reads(tmp_path / "reads.parquet", _rows(10))
+    with pytest.raises(duckdb.IOException):
+        _run(reads, tmp_path)
+    assert not (tmp_path / "marker_sample.fasta").exists()

@@ -1,5 +1,5 @@
-"""Native job: write a reproducible sample of a prep_sample's R1 reads as FASTA, headed by
-`sequence_idx`, for the `marker_scan` container."""
+"""Native job: write a reproducible subsample of a prep_sample's R1 reads as FASTA, headed
+by `sequence_idx`, for the `marker_scan` container."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ _DUCKDB_THREADS = 2
 # sequence_idx is unique, so the md5 order is total.
 _SAMPLE_SQL = """
 CREATE OR REPLACE TABLE sample_subset AS
-SELECT CAST(sequence_idx AS VARCHAR) AS read_id, sequence1
+SELECT sequence_idx, sequence1
 FROM {reads}
 WHERE length(sequence1) > 0
 ORDER BY md5(CAST(sequence_idx AS VARCHAR))
@@ -45,10 +45,10 @@ class Inputs(BaseModel):
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
-    """Write the sample FASTA. StepNoData when the prep_sample has no reads."""
+    """Write the subsample FASTA. StepNoData when the prep_sample has no reads."""
     limit = SAMPLE_SIZE.get(inputs.prep_protocol)
     if limit is None:
-        raise ValueError(f"no sample size for prep_protocol {inputs.prep_protocol!r}")
+        raise ValueError(f"no subsample size for prep_protocol {inputs.prep_protocol!r}")
 
     workspace.mkdir(parents=True, exist_ok=True)
     out = workspace / SAMPLE_FASTA_FILENAME
@@ -67,5 +67,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             raise StepNoData(
                 step_name=YAML_STEP_NAME, reason="the prep_sample has no reads to classify"
             )
-        conn.execute(f"COPY sample_subset TO '{validate_parquet_path(out)}' (FORMAT FASTA)")
+        try:
+            conn.execute(
+                "COPY (SELECT sequence_idx AS read_id, sequence1 FROM sample_subset)"
+                f" TO '{validate_parquet_path(out)}' (FORMAT FASTA)"
+            )
+        except Exception:
+            out.unlink(missing_ok=True)
+            raise
     return {"marker_sample_fasta": out}
