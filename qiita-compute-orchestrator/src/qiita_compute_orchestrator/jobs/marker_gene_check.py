@@ -9,6 +9,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import NamedTuple
 
+import pyarrow as pa
 from pydantic import BaseModel, TypeAdapter
 from qiita_common.models import QcCheck, QcCheckResult, QcSeverity
 from qiita_common.qc_metrics import (
@@ -63,12 +64,17 @@ _TBLOUT_FIELDS = 15
 # A tie goes to the class earlier in `_TIE_ORDER`.
 _TIE_ORDER = list(MarkerClass)
 
-_HIT_SQL = """
-CREATE TABLE hit (
-    read_id VARCHAR, class VARCHAR, lo BIGINT, hi BIGINT, sq_len BIGINT,
-    evalue DOUBLE, score DOUBLE
+_HIT_SCHEMA = pa.schema(
+    [
+        ("read_id", pa.string()),
+        ("class", pa.string()),
+        ("lo", pa.int64()),
+        ("hi", pa.int64()),
+        ("sq_len", pa.int64()),
+        ("evalue", pa.float64()),
+        ("score", pa.float64()),
+    ]
 )
-"""
 
 # Per read: the class of its best-scoring hit, then the length covered by the union of that
 # class's hit intervals (sorted by start, each adds what lies past the running maximum end).
@@ -164,9 +170,9 @@ def _check_model(marker_model: Path) -> None:
         raise ValueError(f"scan used {info.get('hmmer_version')!r}, expected HMMER {HMMER_VERSION}")
 
 
-def _parse_hits(marker_hits: Path) -> list[tuple[str, str, int, int, int, float, float]]:
-    """The tblout's hit rows as (read_id, class, lo, hi, sq_len, evalue, score); raises on a
-    scan that was not run with the pinned `-Z` or on an accession outside the class map."""
+def _parse_hits(marker_hits: Path) -> list[dict]:
+    """The tblout's hit rows, keyed as `_HIT_SCHEMA`; raises on a scan that was not run with
+    the pinned `-Z` or on an accession outside the class map."""
     lines = marker_hits.read_text().splitlines()
     options = next((ln.split() for ln in lines if ln.startswith("# Option settings:")), [])
     if ("-Z", HMMER_Z_MB) not in zip(options, options[1:]):
@@ -181,23 +187,22 @@ def _parse_hits(marker_hits: Path) -> list[tuple[str, str, int, int, int, float,
             raise ValueError(f"hit for {f[0]} names accession {f[3]}, which is not a known model")
         ali_from, ali_to = int(f[6]), int(f[7])
         rows.append(
-            (
-                f[0],
-                marker_class.value,
-                min(ali_from, ali_to),
-                max(ali_from, ali_to),
-                int(f[10]),
-                float(f[12]),
-                float(f[13]),
-            )
+            {
+                "read_id": f[0],
+                "class": marker_class.value,
+                "lo": min(ali_from, ali_to),
+                "hi": max(ali_from, ali_to),
+                "sq_len": int(f[10]),
+                "evalue": float(f[12]),
+                "score": float(f[13]),
+            }
         )
     return rows
 
 
 def _class_counts(conn, rows) -> dict[MarkerClass, int]:
-    conn.execute(_HIT_SQL)
-    if rows:
-        conn.executemany("INSERT INTO hit VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+    conn.register("hit_rows", pa.Table.from_pylist(rows, schema=_HIT_SCHEMA))
+    conn.execute("CREATE TABLE hit AS SELECT * FROM hit_rows")
     counts = dict.fromkeys(MarkerClass, 0)
     for name, n in conn.execute(
         _CLASS_COUNTS_SQL,
@@ -226,7 +231,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         }
         if not sampled:
             raise ValueError(f"{inputs.marker_sample_fasta} holds no reads")
-        unknown = {r[0] for r in rows} - sampled
+        unknown = {r["read_id"] for r in rows} - sampled
         if unknown:
             raise ValueError(
                 f"hits name {len(unknown)} read(s) not in the sample, e.g. {min(unknown)}"
