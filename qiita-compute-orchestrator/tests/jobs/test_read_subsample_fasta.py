@@ -1,4 +1,4 @@
-"""marker_gene_sample: a real-miint run that writes the md5-ordered read sample as FASTA."""
+"""read_subsample_fasta: a real-miint run that writes the md5-ordered read sample as FASTA."""
 
 from __future__ import annotations
 
@@ -11,16 +11,16 @@ import pytest
 from qiita_common.backend_failure import StepNoData
 from qiita_common.qc_metrics import DATA_TYPE_THRESHOLD_KINDS
 
-from qiita_compute_orchestrator.jobs import marker_gene_sample
+from qiita_compute_orchestrator.jobs import read_subsample_fasta
 from qiita_compute_orchestrator.miint import open_miint_conn
 
 
-def _inputs(reads: Path, protocol: str = "short_read_amplicon") -> marker_gene_sample.Inputs:
-    return marker_gene_sample.Inputs(reads=reads, prep_protocol=protocol, work_ticket_idx=9)
+def _inputs(reads: Path, protocol: str = "short_read_amplicon") -> read_subsample_fasta.Inputs:
+    return read_subsample_fasta.Inputs(reads=reads, prep_protocol=protocol, work_ticket_idx=9)
 
 
 def _run(reads: Path, workspace: Path, protocol: str = "short_read_amplicon") -> Path:
-    out = asyncio.run(marker_gene_sample.execute(_inputs(reads, protocol), workspace))
+    out = asyncio.run(read_subsample_fasta.execute(_inputs(reads, protocol), workspace))
     assert set(out) == {"marker_sample_fasta"}
     return out["marker_sample_fasta"]
 
@@ -41,7 +41,7 @@ def _md5_order(idxs: list[int]) -> list[int]:
 
 
 def test_sample_sizes_cover_exactly_the_protocols_with_a_threshold():
-    assert set(marker_gene_sample.SAMPLE_SIZE) == set(DATA_TYPE_THRESHOLD_KINDS)
+    assert set(read_subsample_fasta.SAMPLE_SIZE) == set(DATA_TYPE_THRESHOLD_KINDS)
 
 
 @pytest.mark.parametrize(
@@ -55,7 +55,7 @@ def test_sample_sizes_cover_exactly_the_protocols_with_a_threshold():
     ],
 )
 def test_sample_size_by_protocol(protocol, size):
-    assert marker_gene_sample.SAMPLE_SIZE[protocol] == size
+    assert read_subsample_fasta.SAMPLE_SIZE[protocol] == size
 
 
 def test_header_is_the_sequence_idx_and_order_is_md5_of_it(tmp_path, write_reads):
@@ -65,7 +65,7 @@ def test_header_is_the_sequence_idx_and_order_is_md5_of_it(tmp_path, write_reads
 
 
 def test_the_sample_is_capped_by_protocol(tmp_path, write_reads, monkeypatch):
-    monkeypatch.setitem(marker_gene_sample.SAMPLE_SIZE, "long_read_amplicon", 30)
+    monkeypatch.setitem(read_subsample_fasta.SAMPLE_SIZE, "long_read_amplicon", 30)
     reads = write_reads(tmp_path / "reads.parquet", _rows(50))
     assert len(_records(_run(reads, tmp_path, "long_read_amplicon"))) == 30
     assert len(_records(_run(reads, tmp_path / "b"))) == 50

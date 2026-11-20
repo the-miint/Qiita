@@ -23,7 +23,7 @@ context_schema:
 steps:
   - step: marker_sample
     step_type: singleton
-    module: qiita_compute_orchestrator.jobs.marker_gene_sample
+    module: qiita_compute_orchestrator.jobs.read_subsample_fasta
     inputs: [reads]
     params:
       prep_protocol: prep_protocol
