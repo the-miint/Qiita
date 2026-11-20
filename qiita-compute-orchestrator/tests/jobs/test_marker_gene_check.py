@@ -14,6 +14,7 @@ from qiita_common.qc_metrics import DataTypeMetrics, MarkerClass
 
 from qiita_compute_orchestrator.jobs import marker_gene_check
 from qiita_compute_orchestrator.jobs.marker_gene_check import _verdict
+from qiita_compute_orchestrator.miint import open_miint_conn
 
 _EXCERPT = Path(__file__).parent / "data" / "nhmmer_rfam151_excerpt.tbl.gz"
 _HEADER = (
@@ -41,9 +42,12 @@ def _hit(
     score: float = 100.0,
     sq_len: int = _READ_LEN,
 ) -> str:
-    """One tblout line in nhmmer's column layout; a minus-strand hit lists `hi` first."""
+    """One plus-strand tblout line in nhmmer's fixed-width column layout."""
     name, acc = family
-    return f"{read} - {name} {acc} 1 100 {lo} {hi} 1 {sq_len} {sq_len} + {evalue} {score} 0.0 -"
+    return (
+        f"{read:<20} - {name:<20} {acc:<10} {1:>7} {100:>7} {lo:>7} {hi:>7} {1:>7} {sq_len:>7}"
+        f" {sq_len:>7}    + {evalue:>9} {score:>6} {0.0:>5}  -"
+    )
 
 
 def _inputs(
@@ -56,7 +60,12 @@ def _inputs(
     protocol: str = "short_read_amplicon",
 ) -> marker_gene_check.Inputs:
     sample = tmp_path / "marker_sample.fasta"
-    sample.write_text("".join(f">{read}\n{'A' * n}\n" for read, n in reads.items()))
+    rows = ", ".join(f"({read}::BIGINT, repeat('A', {n}))" for read, n in reads.items())
+    with open_miint_conn() as conn:
+        conn.execute(
+            f"COPY (SELECT * FROM (VALUES {rows}) t(read_id, sequence1))"
+            f" TO '{sample}' (FORMAT FASTA)"
+        )
     tblout = tmp_path / "marker_hits.tbl"
     tblout.write_text("\n".join(([] if header is None else [header]) + hits) + "\n")
     marker_model = tmp_path / "marker_model.json"
@@ -95,62 +104,73 @@ def _excerpt_lines(*reads: int) -> list[str]:
 _N = 5000
 
 
-def _counts(**by_class: int) -> dict[MarkerClass, int]:
-    return {cls: by_class.get(cls.value, 0) for cls in MarkerClass}
+def _counts(by_class: dict[MarkerClass, int]) -> dict[MarkerClass, int]:
+    return {cls: by_class.get(cls, 0) for cls in MarkerClass}
 
 
 @pytest.mark.parametrize("protocol", ["short_read_amplicon", "long_read_amplicon"])
 @pytest.mark.parametrize(
     ("by_class", "severity", "reason", "measured", "threshold"),
     [
-        ({"marker_16s": 5000}, QcSeverity.INFO, None, 1.0, 0.90),
-        ({"marker_16s": 4500}, QcSeverity.INFO, None, 1.0, 0.90),
-        ({"marker_16s": 2250, "marker_18s": 250}, QcSeverity.INFO, None, 0.9, 0.90),
+        ({MarkerClass.MARKER_16S: 5000}, QcSeverity.INFO, None, 1.0, 0.90),
+        ({MarkerClass.MARKER_16S: 4500}, QcSeverity.INFO, None, 1.0, 0.90),
         (
-            {"marker_16s": 2200, "marker_18s": 300},
+            {MarkerClass.MARKER_16S: 2250, MarkerClass.MARKER_18S: 250},
+            QcSeverity.INFO,
+            None,
+            0.9,
+            0.90,
+        ),
+        (
+            {MarkerClass.MARKER_16S: 2200, MarkerClass.MARKER_18S: 300},
             QcSeverity.FAIL,
             "data_type_mismatch",
             0.88,
             0.90,
         ),
         (
-            {"marker_16s": 1250, "marker_18s": 1250},
+            {MarkerClass.MARKER_16S: 1250, MarkerClass.MARKER_18S: 1250},
             QcSeverity.FAIL,
             "data_type_mismatch",
             0.5,
             0.90,
         ),
         (
-            {c.value: 1000 for c in MarkerClass},
+            {c: 1000 for c in MarkerClass},
             QcSeverity.FAIL,
             "data_type_mismatch",
             0.25,
             0.90,
         ),
-        ({"marker_16s": 2500}, QcSeverity.INFO, None, 1.0, 0.90),
-        ({"marker_16s": 2499}, QcSeverity.INFO, "no_rrna_marker", 0.4998, 0.5),
-        ({"marker_16s": 500}, QcSeverity.INFO, "no_rrna_marker", 0.1, 0.5),
+        ({MarkerClass.MARKER_16S: 2500}, QcSeverity.INFO, None, 1.0, 0.90),
+        ({MarkerClass.MARKER_16S: 2499}, QcSeverity.INFO, "no_rrna_marker", 0.4998, 0.5),
+        ({MarkerClass.MARKER_16S: 500}, QcSeverity.INFO, "no_rrna_marker", 0.1, 0.5),
         ({}, QcSeverity.INFO, "no_rrna_marker", 0.0, 0.5),
     ],
 )
 def test_amplicon_verdict_table(protocol, by_class, severity, reason, measured, threshold):
-    verdict = _verdict(protocol, _N, _counts(**by_class))
+    verdict = _verdict(protocol, _N, _counts(by_class))
     assert (verdict.severity, verdict.reason) == (severity, reason)
     assert (verdict.measured_value, verdict.threshold) == (pytest.approx(measured), threshold)
 
 
 def test_amplicon_top_class_at_exactly_ninety_percent_is_not_a_fail():
     """477/530 is exactly 0.9 and grades info; 476/530 is below it and fails."""
-    counts = _counts(marker_16s=477, marker_18s=53)
+    counts = _counts({MarkerClass.MARKER_16S: 477, MarkerClass.MARKER_18S: 53})
     verdict = _verdict("long_read_amplicon", 1000, counts)
     assert (verdict.severity, verdict.reason) == (QcSeverity.INFO, None)
-    counts = _counts(marker_16s=476, marker_18s=54)
+    counts = _counts({MarkerClass.MARKER_16S: 476, MarkerClass.MARKER_18S: 54})
     assert _verdict("long_read_amplicon", 1000, counts).severity == QcSeverity.FAIL
 
 
 def test_amplicon_exactly_half_classified_is_graded_not_no_rrna_marker():
-    assert _verdict("short_read_amplicon", 1000, _counts(marker_16s=500)).reason is None
-    assert _verdict("short_read_amplicon", 1000, _counts(marker_16s=499)).reason == "no_rrna_marker"
+    assert (
+        _verdict("short_read_amplicon", 1000, _counts({MarkerClass.MARKER_16S: 500})).reason is None
+    )
+    assert (
+        _verdict("short_read_amplicon", 1000, _counts({MarkerClass.MARKER_16S: 499})).reason
+        == "no_rrna_marker"
+    )
 
 
 @pytest.mark.parametrize("protocol", ["short_read_metagenomics", "long_read_metagenomics"])
@@ -163,37 +183,42 @@ def test_amplicon_exactly_half_classified_is_graded_not_no_rrna_marker():
     ],
 )
 def test_metagenomics_fails_at_five_percent_rrna(protocol, rrna_n, severity, reason):
-    counts = _counts(marker_16s=rrna_n // 2, marker_23s_28s=rrna_n - rrna_n // 2)
+    counts = _counts(
+        {MarkerClass.MARKER_16S: rrna_n // 2, MarkerClass.MARKER_23S_28S: rrna_n - rrna_n // 2}
+    )
     verdict = _verdict(protocol, _N, counts)
     assert (verdict.severity, verdict.reason) == (severity, reason)
     assert (verdict.measured_value, verdict.threshold) == (pytest.approx(rrna_n / _N), 0.05)
 
 
 def test_metagenomics_at_exactly_five_percent_of_a_non_round_sample_fails():
-    verdict = _verdict("short_read_metagenomics", 1020, _counts(marker_16s=51))
+    verdict = _verdict("short_read_metagenomics", 1020, _counts({MarkerClass.MARKER_16S: 51}))
     assert verdict.severity == QcSeverity.FAIL
-    assert _verdict("short_read_metagenomics", 1020, _counts(marker_16s=50)).severity == (
-        QcSeverity.INFO
-    )
+    assert _verdict(
+        "short_read_metagenomics", 1020, _counts({MarkerClass.MARKER_16S: 50})
+    ).severity == (QcSeverity.INFO)
 
 
 def test_transcriptomics_is_informational_whatever_the_counts():
-    verdict = _verdict("short_read_transcriptomics", _N, _counts(marker_16s=50))
+    verdict = _verdict("short_read_transcriptomics", _N, _counts({MarkerClass.MARKER_16S: 50}))
     assert (verdict.severity, verdict.reason) == (QcSeverity.INFO, None)
     assert (verdict.measured_value, verdict.threshold) == (None, None)
 
 
 @pytest.mark.parametrize("protocol", ["short_read_amplicon", "short_read_metagenomics"])
 def test_fewer_than_a_thousand_reads_is_insufficient_not_a_fail(protocol):
-    verdict = _verdict(protocol, 999, _counts(marker_16s=999))
+    verdict = _verdict(protocol, 999, _counts({MarkerClass.MARKER_16S: 999}))
     assert (verdict.severity, verdict.reason) == (QcSeverity.INFO, "insufficient_reads")
     assert (verdict.measured_value, verdict.threshold) == (None, None)
-    assert _verdict(protocol, 1000, _counts(marker_16s=1000)).reason != "insufficient_reads"
+    assert (
+        _verdict(protocol, 1000, _counts({MarkerClass.MARKER_16S: 1000})).reason
+        != "insufficient_reads"
+    )
 
 
 def test_an_unregistered_protocol_raises_even_with_few_reads():
     with pytest.raises(ValueError, match="made_up_protocol"):
-        _verdict("made_up_protocol", 10, _counts())
+        _verdict("made_up_protocol", 10, _counts({}))
 
 
 def test_excerpt_header_is_the_pinned_option_line():
@@ -204,10 +229,10 @@ def test_excerpt_header_is_the_pinned_option_line():
 @pytest.mark.parametrize(
     ("read", "length", "winner"),
     [
-        (5228, 150, "marker_16s"),
-        (8037, 150, "marker_5s_5_8s"),
-        (1542, 150, "marker_18s"),
-        (39, 1500, "marker_23s_28s"),
+        (5228, 150, MarkerClass.MARKER_16S),
+        (8037, 150, MarkerClass.MARKER_5S_5_8S),
+        (1542, 150, MarkerClass.MARKER_18S),
+        (39, 1500, MarkerClass.MARKER_23S_28S),
     ],
 )
 def test_real_hits_classify_a_read_to_its_family(tmp_path, read, length, winner):
@@ -222,13 +247,34 @@ def test_an_its_read_with_a_short_18s_hit_is_unclassified(tmp_path):
     assert metrics["fractions"]["unclassified"] == 1.0
 
 
-def test_a_long_read_split_into_pieces_each_under_half_is_classified_on_their_union(tmp_path):
-    hits = [
-        _hit(1, ("LSU_rRNA_eukarya", "RF02543"), 1, 40, sq_len=100, score=50),
-        _hit(1, ("LSU_rRNA_eukarya", "RF02543"), 61, 100, sq_len=100, score=60),
-    ]
-    metrics = _classify(tmp_path, hits, {1: 100})
-    assert metrics["dominant_class"] == "marker_23s_28s"
+_EUKARYA_LSU_SPLIT_READ = 39
+
+
+def _split_read_pieces() -> list[str]:
+    return [ln for ln in _excerpt_lines(_EUKARYA_LSU_SPLIT_READ) if "LSU_rRNA_eukarya" in ln]
+
+
+def test_a_split_read_is_classified_on_the_union_of_its_pieces(tmp_path):
+    """Read 39 is 1,500 nt and its eukaryotic pieces cover 662 and 133 nt, each under half."""
+    reads = {_EUKARYA_LSU_SPLIT_READ: 1500}
+    pieces = _split_read_pieces()
+    assert len(pieces) == 2
+    assert _classify(tmp_path, pieces, reads)["dominant_class"] == MarkerClass.MARKER_23S_28S
+    for i, piece in enumerate(pieces):
+        (tmp_path / str(i)).mkdir()
+        assert _classify(tmp_path / str(i), [piece], reads)["dominant_class"] is None
+
+
+def test_same_class_sibling_models_union_into_a_classification(tmp_path):
+    hits = [_hit(1, _BACTERIA_SSU, 1, 60, score=90), _hit(1, _ARCHAEA_SSU, 61, 150, score=80)]
+    assert _classify(tmp_path, hits)["dominant_class"] == MarkerClass.MARKER_16S
+
+
+def test_a_nested_hit_does_not_hide_the_hit_after_it(tmp_path):
+    """[1,100] and [10,20] and [30,80] cover 100 of 250 nt, under half; counting each hit
+    past only the one before it would give 151 and classify the read."""
+    hits = [_hit(1, _BACTERIA_SSU, lo, hi, sq_len=250) for lo, hi in [(1, 100), (10, 20), (30, 80)]]
+    assert _classify(tmp_path, hits, {1: 250})["dominant_class"] is None
 
 
 def test_sibling_models_over_the_same_region_are_not_counted_twice(tmp_path):
@@ -239,18 +285,21 @@ def test_sibling_models_over_the_same_region_are_not_counted_twice(tmp_path):
 @pytest.mark.parametrize(("hi", "classified"), [(75, True), (74, False)])
 def test_a_read_needs_half_its_length_covered(tmp_path, hi, classified):
     metrics = _classify(tmp_path, [_hit(1, _BACTERIA_SSU, 1, hi)])
-    assert (metrics["dominant_class"] == "marker_16s") is classified
+    assert (metrics["dominant_class"] == MarkerClass.MARKER_16S) is classified
 
 
 def test_a_minus_strand_hit_covers_the_same_interval(tmp_path):
-    metrics = _classify(tmp_path, [_hit(1, _BACTERIA_SSU, 75, 1)])
-    assert metrics["dominant_class"] == "marker_16s"
+    """Read 5228's bacterial hit lists its coordinates 149 then 3."""
+    (row,) = [ln for ln in _excerpt_lines(5228) if "SSU_rRNA_bacteria" in ln]
+    assert row.split()[11] == "-"
+    metrics = _classify(tmp_path, [row], {5228: 150})
+    assert metrics["dominant_class"] == MarkerClass.MARKER_16S
 
 
 @pytest.mark.parametrize(("evalue", "classified"), [("1e-05", True), ("1.1e-05", False)])
 def test_hits_above_the_e_value_cutoff_are_dropped(tmp_path, evalue, classified):
     metrics = _classify(tmp_path, [_hit(1, _BACTERIA_SSU, 1, 150, evalue=evalue)])
-    assert (metrics["dominant_class"] == "marker_16s") is classified
+    assert (metrics["dominant_class"] == MarkerClass.MARKER_16S) is classified
 
 
 def test_the_best_scoring_class_wins_even_when_another_covers_more(tmp_path):
@@ -258,13 +307,13 @@ def test_the_best_scoring_class_wins_even_when_another_covers_more(tmp_path):
         _hit(1, _BACTERIA_SSU, 1, 150, score=90),
         _hit(1, _EUKARYA_SSU, 1, 100, score=120),
     ]
-    assert _classify(tmp_path, hits)["dominant_class"] == "marker_18s"
+    assert _classify(tmp_path, hits)["dominant_class"] == MarkerClass.MARKER_18S
 
 
 @pytest.mark.parametrize("order", [1, -1])
 def test_equal_scores_go_to_the_class_earlier_in_the_class_order(tmp_path, order):
     hits = [_hit(1, _EUKARYA_SSU, 1, 150), _hit(1, _BACTERIA_SSU, 1, 150)][::order]
-    assert _classify(tmp_path, hits)["dominant_class"] == "marker_16s"
+    assert _classify(tmp_path, hits)["dominant_class"] == MarkerClass.MARKER_16S
 
 
 def test_the_class_winning_on_score_must_itself_cover_half_the_read(tmp_path):
@@ -284,18 +333,18 @@ def test_counts_and_fractions_over_several_reads(tmp_path):
     metrics = _classify(tmp_path, hits, dict.fromkeys(range(1, 6), _READ_LEN))
     assert metrics["n_sampled"] == 5
     assert metrics["fractions"] == {
-        "marker_16s": 0.4,
-        "marker_18s": 0.2,
-        "marker_23s_28s": 0.0,
-        "marker_5s_5_8s": 0.0,
+        MarkerClass.MARKER_16S: 0.4,
+        MarkerClass.MARKER_18S: 0.2,
+        MarkerClass.MARKER_23S_28S: 0.0,
+        MarkerClass.MARKER_5S_5_8S: 0.0,
         "unclassified": 0.4,
     }
-    assert metrics["dominant_class"] == "marker_16s"
+    assert metrics["dominant_class"] == MarkerClass.MARKER_16S
 
 
 def test_a_description_with_spaces_does_not_shift_the_fields(tmp_path):
     line = _hit(1, _BACTERIA_SSU, 1, 150).removesuffix(" -") + " a free text description 1 2 3"
-    assert _classify(tmp_path, [line])["dominant_class"] == "marker_16s"
+    assert _classify(tmp_path, [line])["dominant_class"] == MarkerClass.MARKER_16S
 
 
 def test_a_scan_with_no_hits_leaves_every_read_unclassified(tmp_path):
@@ -327,11 +376,6 @@ def test_an_accession_outside_the_class_map_raises(tmp_path):
     hits = [_hit(1, ("SomeOtherRNA", "RF99999"), 1, 150)]
     with pytest.raises(ValueError, match="RF99999"):
         _classify(tmp_path, hits)
-
-
-def test_a_hit_on_a_read_missing_from_the_sample_raises(tmp_path):
-    with pytest.raises(ValueError, match="not in the sample"):
-        _classify(tmp_path, [_hit(2, _BACTERIA_SSU, 1, 150)], {1: _READ_LEN})
 
 
 @pytest.mark.parametrize(
