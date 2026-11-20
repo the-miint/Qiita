@@ -48,6 +48,7 @@ _EXPECTED_ENTRYPOINTS = {
     ("long-read-assembly", "bin_refine"),
     ("long-read-assembly", "checkm"),
     ("read-mask", "lima"),
+    ("verify-data-type", "marker_scan"),
 }
 
 # A manifest `<name>=<relpath>` pair. The output-root argument the direct

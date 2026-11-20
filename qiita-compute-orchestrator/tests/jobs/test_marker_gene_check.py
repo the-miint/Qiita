@@ -1,37 +1,95 @@
-"""marker_gene_check: the data-type verdict table and a real-miint run over marker reads."""
+"""marker_gene_check: the data-type verdict table and the hit rule over nhmmer tblout files."""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
+import gzip
 import json
-import random
 from pathlib import Path
 
-import duckdb
 import pytest
-import yaml
 from pydantic import TypeAdapter
-from qiita_common.backend_failure import StepNoData
 from qiita_common.models import QcCheck, QcCheckResult, QcSeverity
 from qiita_common.qc_metrics import DataTypeMetrics, MarkerClass
 
 from qiita_compute_orchestrator.jobs import marker_gene_check
 from qiita_compute_orchestrator.jobs.marker_gene_check import _verdict
-from qiita_compute_orchestrator.miint import open_miint_conn
 
-_MARKERS = Path(__file__).parent / "data" / "markers"
-_REFS = {cls: _MARKERS / f"{cls.value}.fasta.gz" for cls in MarkerClass} | {
-    MarkerClass.MARKER_16S: Path(__file__).resolve().parents[3]
-    / "tests"
-    / "data"
-    / "amplicon_e2e"
-    / "sortmerna_16s_ref.fasta.gz"
+_EXCERPT = Path(__file__).parent / "data" / "nhmmer_rfam151_excerpt.tbl.gz"
+_HEADER = (
+    "# Option settings: nhmmer -o /dev/null --tblout hits.tbl -E 1e-3 -Z 1.5 --cpu 2 "
+    "rfam-15.1-rrna.hmm sample.fa"
+)
+_MODEL = {
+    "model_sha256": marker_gene_check.MODEL_SHA256,
+    "hmmer_version": "HMMER 3.4 (Aug 2023)",
 }
-_WORKFLOW = Path(__file__).resolve().parents[3] / "workflows" / "verify-data-type" / "1.0.0.yaml"
-_REF_IDX = {cls: 100 + i for i, cls in enumerate(MarkerClass)}
-_READ_LEN = 100
-_RANDOM_READ_SEED = 7
+_BACTERIA_SSU = ("SSU_rRNA_bacteria", "RF00177")
+_ARCHAEA_SSU = ("SSU_rRNA_archaea", "RF01959")
+_EUKARYA_SSU = ("SSU_rRNA_eukarya", "RF01960")
+_BACTERIA_LSU = ("LSU_rRNA_bacteria", "RF02541")
+_READ_LEN = 150
+
+
+def _hit(
+    read: int,
+    family: tuple[str, str],
+    lo: int,
+    hi: int,
+    *,
+    evalue: str = "1e-30",
+    score: float = 100.0,
+    sq_len: int = _READ_LEN,
+) -> str:
+    """One tblout line in nhmmer's column layout; a minus-strand hit lists `hi` first."""
+    name, acc = family
+    return f"{read} - {name} {acc} 1 100 {lo} {hi} 1 {sq_len} {sq_len} + {evalue} {score} 0.0 -"
+
+
+def _inputs(
+    tmp_path: Path,
+    hits: list[str],
+    reads: dict[int, int],
+    *,
+    header: str | None = _HEADER,
+    model: dict | None = None,
+    protocol: str = "short_read_amplicon",
+) -> marker_gene_check.Inputs:
+    sample = tmp_path / "marker_sample.fasta"
+    sample.write_text("".join(f">{read}\n{'A' * n}\n" for read, n in reads.items()))
+    tblout = tmp_path / "marker_hits.tbl"
+    tblout.write_text("\n".join(([] if header is None else [header]) + hits) + "\n")
+    marker_model = tmp_path / "marker_model.json"
+    marker_model.write_text(json.dumps(_MODEL if model is None else model))
+    return marker_gene_check.Inputs(
+        marker_sample_fasta=sample,
+        marker_hits=tblout,
+        marker_model=marker_model,
+        prep_protocol=protocol,
+        prep_sample_idx=5,
+        work_ticket_idx=9,
+    )
+
+
+def _run(inputs: marker_gene_check.Inputs, workspace: Path) -> Path:
+    out = asyncio.run(marker_gene_check.execute(inputs, workspace))
+    assert set(out) == {"qc_checks"}
+    return out["qc_checks"]
+
+
+def _entry(path: Path) -> QcCheckResult:
+    (entry,) = TypeAdapter(list[QcCheckResult]).validate_json(path.read_bytes())
+    return entry
+
+
+def _classify(tmp_path: Path, hits: list[str], reads: dict[int, int] | None = None) -> dict:
+    inputs = _inputs(tmp_path, hits, reads or {1: _READ_LEN})
+    return _entry(_run(inputs, tmp_path / "out")).metrics
+
+
+def _excerpt_lines(*reads: int) -> list[str]:
+    lines = gzip.decompress(_EXCERPT.read_bytes()).decode().splitlines()
+    return [ln for ln in lines if not ln.startswith("#") and int(ln.split()[0]) in reads]
 
 
 _N = 5000
@@ -138,223 +196,175 @@ def test_an_unregistered_protocol_raises_even_with_few_reads():
         _verdict("made_up_protocol", 10, _counts())
 
 
-def test_sample_order_is_md5_of_the_sequence_idx():
-    with duckdb.connect(":memory:") as conn:
-        conn.execute(
-            "CREATE TABLE r AS SELECT i::BIGINT AS sequence_idx, 'A' AS sequence1"
-            " FROM range(1, 101) t(i)"
-        )
-        conn.execute(marker_gene_check._SAMPLE_SQL.format(reads="r", limit=10))
-        got = [
-            row[0]
-            for row in conn.execute("SELECT read_id FROM sample_subset ORDER BY read_id").fetchall()
-        ]
-    want = sorted(
-        sorted(range(1, 101), key=lambda i: hashlib.md5(str(i).encode()).hexdigest())[:10]
-    )
-    assert got == want
+def test_excerpt_header_is_the_pinned_option_line():
+    first = gzip.decompress(_EXCERPT.read_bytes()).decode().splitlines()[0]
+    assert first.rstrip() == _HEADER
 
 
-def _marker_sequences(cls: MarkerClass) -> list[str]:
-    with open_miint_conn() as conn:
-        rows = conn.execute("SELECT sequence1 FROM read_fastx(?)", [str(_REFS[cls])]).fetchall()
-    return [sequence for (sequence,) in rows]
-
-
-def _marker_reads(cls: MarkerClass, n: int) -> list[str]:
-    seqs = _marker_sequences(cls)
-    return [seqs[i % len(seqs)][5 * i : 5 * i + _READ_LEN] for i in range(n)]
-
-
-def _random_reads(n: int) -> list[str]:
-    rng = random.Random(_RANDOM_READ_SEED)
-    return ["".join(rng.choice("ACGT") for _ in range(_READ_LEN)) for _ in range(n)]
-
-
-def _write_reads(write_reads, path: Path, sequences: list[str], mate2: str | None = None) -> Path:
-    rows = [(i + 1, f"r{i}", s, mate2) for i, s in enumerate(sequences)]
-    return write_reads(path, rows)
-
-
-def _inputs(reads: Path, protocol: str = "short_read_amplicon") -> marker_gene_check.Inputs:
-    refs = {f"{cls.value}_ref": _REFS[cls] for cls in MarkerClass}
-    idxs = {f"{cls.value}_reference_idx": str(idx) for cls, idx in _REF_IDX.items()}
-    return marker_gene_check.Inputs(
-        reads=reads,
-        prep_protocol=protocol,
-        prep_sample_idx=5,
-        work_ticket_idx=9,
-        **refs,
-        **idxs,
-    )
-
-
-def _run(reads: Path, workspace: Path, protocol: str = "short_read_amplicon", **refs) -> Path:
-    inputs = _inputs(reads, protocol).model_copy(update=refs)
-    out = asyncio.run(marker_gene_check.execute(inputs, workspace))
-    assert set(out) == {"qc_checks"}
-    return out["qc_checks"]
-
-
-def _entry(path: Path) -> QcCheckResult:
-    (entry,) = TypeAdapter(list[QcCheckResult]).validate_json(path.read_bytes())
-    return entry
-
-
-def test_fractions_and_dominant_class_over_marker_and_random_reads(tmp_path, write_reads):
-    sequences = (
-        _marker_reads(MarkerClass.MARKER_16S, 20)
-        + _marker_reads(MarkerClass.MARKER_18S, 10)
-        + _marker_reads(MarkerClass.MARKER_23S_28S, 10)
-        + _marker_reads(MarkerClass.MARKER_5S_5_8S, 10)
-        + _random_reads(10)
-    )
-    entry = _entry(_run(_write_reads(write_reads, tmp_path / "reads.parquet", sequences), tmp_path))
-
-    assert (entry.prep_sample_idx, entry.check) == (5, QcCheck.DATA_TYPE)
-    metrics = DataTypeMetrics.model_validate(entry.metrics).model_dump(mode="json")
-    assert metrics["n_sampled"] == 60
-    assert metrics["dominant_class"] == "marker_16s"
-    assert metrics["fractions"] == {
-        "marker_16s": pytest.approx(20 / 60),
-        "marker_18s": pytest.approx(10 / 60),
-        "marker_23s_28s": pytest.approx(10 / 60),
-        "marker_5s_5_8s": pytest.approx(10 / 60),
-        "unclassified": pytest.approx(10 / 60),
-    }
-    assert metrics["rfam_release"] == marker_gene_check.RFAM_RELEASE
-    assert metrics["model_sha256"] == marker_gene_check.MODEL_SHA256
-    assert (entry.severity, entry.reason) == (QcSeverity.INFO, "insufficient_reads")
-
-
-@pytest.mark.parametrize(("reverse", "winner"), [(False, "marker_16s"), (True, "marker_18s")])
-def test_a_read_hitting_two_classes_with_equal_scores_goes_to_the_first_in_the_tie_order(
-    tmp_path, write_reads, monkeypatch, reverse, winner
-):
-    reads = _write_reads(
-        write_reads, tmp_path / "reads.parquet", _marker_reads(MarkerClass.MARKER_18S, 20)
-    )
-    if reverse:
-        monkeypatch.setattr(marker_gene_check, "_TIE_ORDER", list(reversed(MarkerClass)))
-    twin = _REFS[MarkerClass.MARKER_18S]
-    metrics = _entry(_run(reads, tmp_path, marker_16s_ref=twin)).metrics
+@pytest.mark.parametrize(
+    ("read", "length", "winner"),
+    [
+        (5228, 150, "marker_16s"),
+        (8037, 150, "marker_5s_5_8s"),
+        (1542, 150, "marker_18s"),
+        (39, 1500, "marker_23s_28s"),
+    ],
+)
+def test_real_hits_classify_a_read_to_its_family(tmp_path, read, length, winner):
+    metrics = _classify(tmp_path, _excerpt_lines(read), {read: length})
     assert metrics["dominant_class"] == winner
     assert metrics["fractions"][winner] == 1.0
 
 
-def test_a_read_goes_to_its_higher_scoring_class_whatever_the_class_order(tmp_path, write_reads):
-    degraded = tmp_path / "degraded.fasta"
-    lines = []
-    for i, seq in enumerate(_marker_sequences(MarkerClass.MARKER_18S)):
-        mutated = "".join("A" if j % 7 == 0 and base != "A" else base for j, base in enumerate(seq))
-        lines.append(f">d{i}\n{mutated}\n")
-    degraded.write_text("".join(lines))
-    reads = _write_reads(
-        write_reads, tmp_path / "reads.parquet", _marker_reads(MarkerClass.MARKER_18S, 20)
-    )
-    metrics = _entry(_run(reads, tmp_path, marker_16s_ref=degraded)).metrics
-    assert metrics["dominant_class"] == "marker_18s"
-    assert metrics["fractions"]["marker_18s"] == 1.0
-
-
-def test_random_reads_hit_no_class(tmp_path, write_reads):
-    reads = _write_reads(write_reads, tmp_path / "reads.parquet", _random_reads(40))
-    metrics = _entry(_run(reads, tmp_path)).metrics
+def test_an_its_read_with_a_short_18s_hit_is_unclassified(tmp_path):
+    metrics = _classify(tmp_path, _excerpt_lines(986), {986: 150})
     assert metrics["dominant_class"] is None
     assert metrics["fractions"]["unclassified"] == 1.0
 
 
-def test_sample_is_capped_at_sample_size(tmp_path, write_reads, monkeypatch):
-    monkeypatch.setattr(marker_gene_check, "SAMPLE_SIZE", 30)
-    sequences = _marker_reads(MarkerClass.MARKER_16S, 50)
-    reads = _write_reads(write_reads, tmp_path / "reads.parquet", sequences)
-    assert _entry(_run(reads, tmp_path)).metrics["n_sampled"] == 30
+def test_a_long_read_split_into_pieces_each_under_half_is_classified_on_their_union(tmp_path):
+    hits = [
+        _hit(1, ("LSU_rRNA_eukarya", "RF02543"), 1, 40, sq_len=100, score=50),
+        _hit(1, ("LSU_rRNA_eukarya", "RF02543"), 61, 100, sq_len=100, score=60),
+    ]
+    metrics = _classify(tmp_path, hits, {1: 100})
+    assert metrics["dominant_class"] == "marker_23s_28s"
 
 
-def test_two_runs_write_identical_bytes(tmp_path, write_reads, monkeypatch):
-    monkeypatch.setattr(marker_gene_check, "SAMPLE_SIZE", 30)
-    sequences = _marker_reads(MarkerClass.MARKER_16S, 25) + _marker_reads(
-        MarkerClass.MARKER_18S, 25
-    )
-    reads = _write_reads(write_reads, tmp_path / "reads.parquet", sequences)
-    first = _run(reads, tmp_path / "a").read_bytes()
-    second = _run(reads, tmp_path / "b").read_bytes()
-    assert first == second
+def test_sibling_models_over_the_same_region_are_not_counted_twice(tmp_path):
+    hits = [_hit(1, _BACTERIA_SSU, 1, 60, score=90), _hit(1, _ARCHAEA_SSU, 1, 60, score=80)]
+    assert _classify(tmp_path, hits)["dominant_class"] is None
 
 
-def test_the_second_mate_is_ignored(tmp_path, write_reads):
-    sequences = _marker_reads(MarkerClass.MARKER_16S, 20)
-    plain = _write_reads(write_reads, tmp_path / "plain.parquet", sequences)
-    paired = _write_reads(
-        write_reads, tmp_path / "paired.parquet", sequences, mate2=_random_reads(1)[0]
-    )
-    assert (
-        _entry(_run(plain, tmp_path / "a")).metrics == _entry(_run(paired, tmp_path / "b")).metrics
-    )
+@pytest.mark.parametrize(("hi", "classified"), [(75, True), (74, False)])
+def test_a_read_needs_half_its_length_covered(tmp_path, hi, classified):
+    metrics = _classify(tmp_path, [_hit(1, _BACTERIA_SSU, 1, hi)])
+    assert (metrics["dominant_class"] == "marker_16s") is classified
 
 
-def test_a_sample_with_no_reads_ends_as_no_data(tmp_path):
-    reads = tmp_path / "reads.parquet"
-    with duckdb.connect(":memory:") as conn:
-        conn.execute(
-            "COPY (SELECT 1::BIGINT AS sequence_idx, 'A' AS sequence1 WHERE false)"
-            f" TO '{reads}' (FORMAT PARQUET)"
-        )
-    with pytest.raises(StepNoData):
-        _run(reads, tmp_path)
-    assert not (tmp_path / "qc_checks.json").exists()
+def test_a_minus_strand_hit_covers_the_same_interval(tmp_path):
+    metrics = _classify(tmp_path, [_hit(1, _BACTERIA_SSU, 75, 1)])
+    assert metrics["dominant_class"] == "marker_16s"
+
+
+@pytest.mark.parametrize(("evalue", "classified"), [("1e-05", True), ("1.1e-05", False)])
+def test_hits_above_the_e_value_cutoff_are_dropped(tmp_path, evalue, classified):
+    metrics = _classify(tmp_path, [_hit(1, _BACTERIA_SSU, 1, 150, evalue=evalue)])
+    assert (metrics["dominant_class"] == "marker_16s") is classified
+
+
+def test_the_best_scoring_class_wins_even_when_another_covers_more(tmp_path):
+    hits = [
+        _hit(1, _BACTERIA_SSU, 1, 150, score=90),
+        _hit(1, _EUKARYA_SSU, 1, 100, score=120),
+    ]
+    assert _classify(tmp_path, hits)["dominant_class"] == "marker_18s"
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_equal_scores_go_to_the_class_earlier_in_the_class_order(tmp_path, order):
+    hits = [_hit(1, _EUKARYA_SSU, 1, 150), _hit(1, _BACTERIA_SSU, 1, 150)][::order]
+    assert _classify(tmp_path, hits)["dominant_class"] == "marker_16s"
+
+
+def test_the_class_winning_on_score_must_itself_cover_half_the_read(tmp_path):
+    hits = [
+        _hit(1, _EUKARYA_SSU, 1, 40, score=120),
+        _hit(1, _BACTERIA_SSU, 1, 150, score=90),
+    ]
+    assert _classify(tmp_path, hits)["dominant_class"] is None
+
+
+def test_counts_and_fractions_over_several_reads(tmp_path):
+    hits = [
+        _hit(1, _BACTERIA_SSU, 1, 150),
+        _hit(2, _BACTERIA_SSU, 1, 150),
+        _hit(3, _EUKARYA_SSU, 1, 150),
+    ]
+    metrics = _classify(tmp_path, hits, dict.fromkeys(range(1, 6), _READ_LEN))
+    assert metrics["n_sampled"] == 5
+    assert metrics["fractions"] == {
+        "marker_16s": 0.4,
+        "marker_18s": 0.2,
+        "marker_23s_28s": 0.0,
+        "marker_5s_5_8s": 0.0,
+        "unclassified": 0.4,
+    }
+    assert metrics["dominant_class"] == "marker_16s"
+
+
+def test_a_description_with_spaces_does_not_shift_the_fields(tmp_path):
+    line = _hit(1, _BACTERIA_SSU, 1, 150).removesuffix(" -") + " a free text description 1 2 3"
+    assert _classify(tmp_path, [line])["dominant_class"] == "marker_16s"
+
+
+def test_a_scan_with_no_hits_leaves_every_read_unclassified(tmp_path):
+    metrics = _classify(tmp_path, [], {1: _READ_LEN, 2: _READ_LEN})
+    assert metrics["dominant_class"] is None
+    assert metrics["fractions"]["unclassified"] == 1.0
+
+
+def test_the_metrics_carry_the_model_provenance(tmp_path):
+    metrics = _classify(tmp_path, [])
+    assert metrics["rfam_release"] == marker_gene_check.RFAM_RELEASE
+    assert metrics["model_sha256"] == marker_gene_check.MODEL_SHA256
+    assert DataTypeMetrics.model_validate(metrics)
+
+
+def test_the_output_is_a_single_json_list_for_the_prep_sample(tmp_path):
+    path = _run(_inputs(tmp_path, [], {1: _READ_LEN}), tmp_path / "out")
+    (entry,) = json.loads(path.read_text())
+    assert (entry["prep_sample_idx"], entry["check"]) == (5, QcCheck.DATA_TYPE)
+
+
+def test_a_sample_under_the_minimum_is_graded_insufficient_not_failed(tmp_path):
+    inputs = _inputs(tmp_path, [_hit(1, _BACTERIA_SSU, 1, 150)], {1: _READ_LEN})
+    entry = _entry(_run(inputs, tmp_path / "out"))
+    assert (entry.severity, entry.reason) == (QcSeverity.INFO, "insufficient_reads")
+
+
+def test_an_accession_outside_the_class_map_raises(tmp_path):
+    hits = [_hit(1, ("SomeOtherRNA", "RF99999"), 1, 150)]
+    with pytest.raises(ValueError, match="RF99999"):
+        _classify(tmp_path, hits)
+
+
+def test_a_hit_on_a_read_missing_from_the_sample_raises(tmp_path):
+    with pytest.raises(ValueError, match="not in the sample"):
+        _classify(tmp_path, [_hit(2, _BACTERIA_SSU, 1, 150)], {1: _READ_LEN})
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        None,
+        "# Option settings: nhmmer -o /dev/null --tblout hits.tbl -E 1e-3 --cpu 2 m.hmm s.fa",
+        "# Option settings: nhmmer -o /dev/null --tblout hits.tbl -E 1e-3 -Z 3 --cpu 2 m.hmm s.fa",
+        "# Option settings: nhmmer -o /dev/null --tblout hits.tbl -E 1e-3 -Z 1.55 m.hmm s.fa",
+    ],
+)
+def test_a_scan_not_run_with_the_pinned_z_raises(tmp_path, header):
+    inputs = _inputs(tmp_path, [_hit(1, _BACTERIA_SSU, 1, 150)], {1: _READ_LEN}, header=header)
+    with pytest.raises(ValueError, match="-Z 1.5"):
+        _run(inputs, tmp_path / "out")
+
+
+def test_a_scan_with_another_model_raises(tmp_path):
+    model = _MODEL | {"model_sha256": "0" * 64}
+    inputs = _inputs(tmp_path, [], {1: _READ_LEN}, model=model)
+    with pytest.raises(ValueError, match="model sha256"):
+        _run(inputs, tmp_path / "out")
+
+
+@pytest.mark.parametrize("version", ["HMMER 3.3.2 (Nov 2020)", "HMMER 3.40 (Aug 2030)", ""])
+def test_a_scan_with_another_hmmer_version_raises(tmp_path, version):
+    inputs = _inputs(tmp_path, [], {1: _READ_LEN}, model=_MODEL | {"hmmer_version": version})
+    with pytest.raises(ValueError, match="HMMER 3.4"):
+        _run(inputs, tmp_path / "out")
 
 
 def test_an_unregistered_protocol_fails_before_any_input_is_read(tmp_path):
+    inputs = _inputs(tmp_path, [], {1: _READ_LEN}, protocol="made_up_protocol")
+    inputs.marker_hits.unlink()
     with pytest.raises(ValueError, match="made_up_protocol"):
-        _run(tmp_path / "absent.parquet", tmp_path, protocol="made_up_protocol")
-
-
-def test_the_output_is_a_single_json_list(tmp_path, write_reads):
-    reads = _write_reads(write_reads, tmp_path / "reads.parquet", _random_reads(5))
-    assert len(json.loads(_run(reads, tmp_path).read_text())) == 1
-
-
-def test_inputs_marker_fields_match_the_marker_classes_and_the_workflow():
-    fields = set(marker_gene_check.Inputs.model_fields)
-    refs = {f"{c.value}_ref" for c in MarkerClass}
-    idxs = {f"{c.value}_reference_idx" for c in MarkerClass}
-    assert {f for f in fields if f.startswith("marker_") and f.endswith("_ref")} == refs
-    assert {f for f in fields if f.endswith("_reference_idx")} == idxs
-
-    workflow = yaml.safe_load(_WORKFLOW.read_text())
-    step = workflow["steps"][0]
-    assert set(step["inputs"]) == {"reads"} | refs
-    assert set(workflow["context_schema"]["required"]) == idxs
-    assert set(workflow["context_schema"]["properties"]) == idxs
-    assert set(step["params"].values()) >= idxs
-
-
-def test_amplicon_with_mostly_unclassified_reads_is_info_no_rrna_marker(
-    tmp_path, write_reads, monkeypatch
-):
-    monkeypatch.setattr(marker_gene_check, "MIN_SAMPLED_READS", 10)
-    sequences = _marker_reads(MarkerClass.MARKER_16S, 8) + _random_reads(32)
-    reads = _write_reads(write_reads, tmp_path / "reads.parquet", sequences)
-    entry = _entry(_run(reads, tmp_path))
-    assert (entry.severity, entry.reason) == (QcSeverity.INFO, "no_rrna_marker")
-    assert (entry.measured_value, entry.threshold) == (pytest.approx(0.2), 0.5)
-
-
-def test_amplicon_split_across_classes_fails(tmp_path, write_reads, monkeypatch):
-    monkeypatch.setattr(marker_gene_check, "MIN_SAMPLED_READS", 10)
-    sequences = _marker_reads(MarkerClass.MARKER_16S, 20) + _marker_reads(
-        MarkerClass.MARKER_18S, 20
-    )
-    reads = _write_reads(write_reads, tmp_path / "reads.parquet", sequences)
-    entry = _entry(_run(reads, tmp_path))
-    assert (entry.severity, entry.reason) == (QcSeverity.FAIL, "data_type_mismatch")
-
-
-def test_a_read_covering_under_half_a_marker_is_not_a_hit(tmp_path, write_reads):
-    marker = _marker_reads(MarkerClass.MARKER_16S, 20)
-    partial = [s[:30] + r[30:] for s, r in zip(marker[:10], _random_reads(10), strict=True)]
-    reads = _write_reads(write_reads, tmp_path / "reads.parquet", marker + partial)
-    metrics = _entry(_run(reads, tmp_path)).metrics
-    assert metrics["fractions"]["marker_16s"] == pytest.approx(20 / 30)
-    assert metrics["fractions"]["unclassified"] == pytest.approx(10 / 30)
+        _run(inputs, tmp_path / "out")

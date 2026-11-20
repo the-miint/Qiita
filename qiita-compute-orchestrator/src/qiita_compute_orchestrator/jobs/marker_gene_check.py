@@ -1,14 +1,15 @@
-"""Native job: sample a prep_sample's R1 reads, classify them against one SortMeRNA
-reference per marker class, and write the `data_type` QC check."""
+"""Native job: classify the sampled reads from nhmmer hits against the Rfam rRNA models and
+write the `data_type` QC check."""
 
 from __future__ import annotations
 
+import json
+import re
 from fractions import Fraction
 from pathlib import Path
 from typing import NamedTuple
 
 from pydantic import BaseModel, TypeAdapter
-from qiita_common.backend_failure import StepNoData
 from qiita_common.models import QcCheck, QcCheckResult, QcSeverity
 from qiita_common.qc_metrics import (
     DATA_TYPE_THRESHOLD_KINDS,
@@ -18,15 +19,28 @@ from qiita_common.qc_metrics import (
 )
 
 from ..miint import apply_duckdb_settings, duckdb_tmp_dir, open_miint_conn, resolve_duckdb_memory_gb
-from ..read_source import bind_step_reads
 
 YAML_STEP_NAME = "verify_data_type"
 QC_CHECKS_FILENAME = "qc_checks.json"
 
 RFAM_RELEASE = "15.1"
 MODEL_SHA256 = "b6f90923d3a2c3bb805a75ca7b70547d19dbdf0d445953c22a5c64b6e7497abd"
+HMMER_VERSION = "3.4"
+# Fixed so a given E-value cutoff means the same for every input; `entrypoint.sh` passes it.
+HMMER_Z_MB = "1.5"
 
-SAMPLE_SIZE = 10_000
+# One accession per Rfam model in the vendored file; a test ties the keys to its ACC lines.
+CLASS_BY_ACCESSION = {
+    "RF00177": MarkerClass.MARKER_16S,
+    "RF01959": MarkerClass.MARKER_16S,
+    "RF01960": MarkerClass.MARKER_18S,
+    "RF02541": MarkerClass.MARKER_23S_28S,
+    "RF02540": MarkerClass.MARKER_23S_28S,
+    "RF02543": MarkerClass.MARKER_23S_28S,
+    "RF00001": MarkerClass.MARKER_5S_5_8S,
+    "RF00002": MarkerClass.MARKER_5S_5_8S,
+}
+
 MIN_SAMPLED_READS = 1_000
 # Amplicon: under AMPLICON_MIN_CLASSIFIED of reads classified is no rRNA marker at all (ITS,
 # say), not a mismatch; above it the top class must hold AMPLICON_MIN_TOP of them. Exact
@@ -35,63 +49,62 @@ AMPLICON_MIN_CLASSIFIED = Fraction(1, 2)
 AMPLICON_MIN_TOP = Fraction(9, 10)
 METAGENOMIC_MAX_RRNA = Fraction(1, 20)
 
-# Keep in step with amplicon_deblur's `coverage >= 50`.
-_MIN_COVERAGE = 50
+# A read counts toward a class when that class's hits cover at least this fraction of it.
+_MIN_SPAN = Fraction(1, 2)
+_MAX_EVALUE = 1e-5
 
-_DUCKDB_FALLBACK_MEMORY_GB = 4
-_DUCKDB_THREADS = 2
-# SortMeRNA runs in-process; the four production references peak near 6 GB RSS in all.
-_SMR_RESERVE_GB = 5
+_DUCKDB_FALLBACK_MEMORY_GB = 1
+_DUCKDB_THREADS = 1
 
-# md5 is fixed across DuckDB versions; hash() is not, and the subsample must be reproducible.
-# sequence_idx is unique, so the md5 order is total.
-_SAMPLE_SQL = """
-CREATE OR REPLACE TABLE sample_subset AS
-SELECT sequence_idx AS read_id, sequence1
-FROM {reads}
-WHERE length(sequence1) > 0
-ORDER BY md5(CAST(sequence_idx AS VARCHAR))
-LIMIT {limit}
-"""
+# tblout fields: target, -, query name, query accession, hmmfrom, hmmto, alifrom, alito,
+# envfrom, envto, sq len, strand, E-value, score, bias; the description after them is free text.
+_TBLOUT_FIELDS = 15
 
-_SUBJECT_SQL = """
-CREATE OR REPLACE TABLE {marker_class} AS
-SELECT read_id, sequence1 FROM read_fastx(?)
-"""
-
-_CLASS_HIT_SELECT_SQL = """
-SELECT '{marker_class}' AS marker_class, read_id, score, coverage
-FROM align_sortmerna_rrna('sample_subset', subject_table := '{marker_class}', num_alignments := 1)
-WHERE aligned = 1
-"""
-
-# A tie goes to the class earlier in `_TIE_ORDER`; coverage is judged on the winning hit.
+# A tie goes to the class earlier in `_TIE_ORDER`.
 _TIE_ORDER = list(MarkerClass)
 
-_CLASS_COUNTS_SQL = """
-WITH class_hit AS ({hits})
-SELECT marker_class, count(*) FROM (
-    SELECT marker_class, coverage,
-           row_number() OVER (
-               PARTITION BY read_id ORDER BY score DESC, list_position(?::VARCHAR[], marker_class)
-           ) AS rn
-    FROM class_hit
+_HIT_SQL = """
+CREATE TABLE hit (
+    read_id VARCHAR, class VARCHAR, lo BIGINT, hi BIGINT, sq_len BIGINT,
+    evalue DOUBLE, score DOUBLE
 )
-WHERE rn = 1 AND coverage >= ?
-GROUP BY marker_class
+"""
+
+# Per read: the class of its best-scoring hit, then the length covered by the union of that
+# class's hit intervals (sorted by start, each adds what lies past the running maximum end).
+# `lo` and `hi` are 1-based inclusive.
+_CLASS_COUNTS_SQL = """
+WITH kept AS (SELECT * FROM hit WHERE evalue <= ?),
+winner AS (
+    SELECT read_id, class FROM (
+        SELECT read_id, class, row_number() OVER (
+            PARTITION BY read_id ORDER BY score DESC, list_position(?::VARCHAR[], class)
+        ) AS rn
+        FROM kept
+    ) WHERE rn = 1
+),
+spans AS (
+    SELECT k.read_id, k.class, k.lo, k.hi, k.sq_len,
+           max(k.hi) OVER (
+               PARTITION BY k.read_id ORDER BY k.lo, k.hi
+               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+           ) AS prev_hi
+    FROM kept k SEMI JOIN winner w ON k.read_id = w.read_id AND k.class = w.class
+)
+SELECT class, count(*) FROM (
+    SELECT read_id, class, max(sq_len) AS sq_len,
+           sum(greatest(0, hi - greatest(lo - 1, coalesce(prev_hi, 0)))) AS covered
+    FROM spans GROUP BY read_id, class
+)
+WHERE covered * ? >= sq_len * ?
+GROUP BY class
 """
 
 
 class Inputs(BaseModel):
-    reads: Path
-    marker_16s_ref: Path
-    marker_18s_ref: Path
-    marker_23s_28s_ref: Path
-    marker_5s_5_8s_ref: Path
-    marker_16s_reference_idx: int
-    marker_18s_reference_idx: int
-    marker_23s_28s_reference_idx: int
-    marker_5s_5_8s_reference_idx: int
+    marker_sample_fasta: Path
+    marker_hits: Path
+    marker_model: Path
     prep_protocol: str
     prep_sample_idx: int
     work_ticket_idx: int
@@ -140,48 +153,86 @@ def _graded(failed: bool, measured: Fraction, threshold: Fraction) -> Verdict:
     return Verdict(QcSeverity.INFO, None, float(measured), float(threshold))
 
 
-def _class_counts(conn, refs: dict[MarkerClass, Path]) -> dict[MarkerClass, int]:
-    """Reads per class, each read assigned to its best-scoring class in SQL, not by the
-    aligner's tie order; a read whose best hit covers under `_MIN_COVERAGE`% is unclassified."""
-    for marker_class, ref in refs.items():
-        conn.execute(_SUBJECT_SQL.format(marker_class=marker_class.value), [str(ref)])
-    hits = " UNION ALL ".join(_CLASS_HIT_SELECT_SQL.format(marker_class=c.value) for c in refs)
-    counts = dict.fromkeys(refs, 0)
+def _check_model(marker_model: Path) -> None:
+    """The image that ran the scan is the one the constants describe."""
+    info = json.loads(marker_model.read_text())
+    if info.get("model_sha256") != MODEL_SHA256:
+        raise ValueError(
+            f"scan used model sha256 {info.get('model_sha256')!r}, expected {MODEL_SHA256}"
+        )
+    if not re.match(rf"HMMER {re.escape(HMMER_VERSION)}( |$)", info.get("hmmer_version", "")):
+        raise ValueError(f"scan used {info.get('hmmer_version')!r}, expected HMMER {HMMER_VERSION}")
+
+
+def _parse_hits(marker_hits: Path) -> list[tuple[str, str, int, int, int, float, float]]:
+    """The tblout's hit rows as (read_id, class, lo, hi, sq_len, evalue, score); raises on a
+    scan that was not run with the pinned `-Z` or on an accession outside the class map."""
+    lines = marker_hits.read_text().splitlines()
+    options = next((ln.split() for ln in lines if ln.startswith("# Option settings:")), [])
+    if ("-Z", HMMER_Z_MB) not in zip(options, options[1:]):
+        raise ValueError(f"{marker_hits} was not produced with `-Z {HMMER_Z_MB}`")
+    rows = []
+    for line in lines:
+        if not line.strip() or line.startswith("#"):
+            continue
+        f = line.split()[:_TBLOUT_FIELDS]
+        marker_class = CLASS_BY_ACCESSION.get(f[3])
+        if marker_class is None:
+            raise ValueError(f"hit for {f[0]} names accession {f[3]}, which is not a known model")
+        ali_from, ali_to = int(f[6]), int(f[7])
+        rows.append(
+            (
+                f[0],
+                marker_class.value,
+                min(ali_from, ali_to),
+                max(ali_from, ali_to),
+                int(f[10]),
+                float(f[12]),
+                float(f[13]),
+            )
+        )
+    return rows
+
+
+def _class_counts(conn, rows) -> dict[MarkerClass, int]:
+    conn.execute(_HIT_SQL)
+    if rows:
+        conn.executemany("INSERT INTO hit VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+    counts = dict.fromkeys(MarkerClass, 0)
     for name, n in conn.execute(
-        _CLASS_COUNTS_SQL.format(hits=hits), [[c.value for c in _TIE_ORDER], _MIN_COVERAGE]
+        _CLASS_COUNTS_SQL,
+        [_MAX_EVALUE, [c.value for c in _TIE_ORDER], _MIN_SPAN.denominator, _MIN_SPAN.numerator],
     ).fetchall():
         counts[MarkerClass(name)] = n
     return counts
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
-    """Classify a subsample of the reads and write the `data_type` QC check. StepNoData
-    when the prep_sample has no reads."""
+    """Classify the scanned sample and write the `data_type` QC check. A sample under
+    `MIN_SAMPLED_READS` is scanned and graded `insufficient_reads` on purpose."""
     _threshold_kind(inputs.prep_protocol)
-    refs = {cls: getattr(inputs, f"{cls}_ref") for cls in MarkerClass}
-    for ref in refs.values():
-        if not ref.exists():
-            raise FileNotFoundError(f"marker reference not found: {ref}")
+    _check_model(inputs.marker_model)
+    rows = _parse_hits(inputs.marker_hits)
 
     workspace.mkdir(parents=True, exist_ok=True)
-    memory_gb = resolve_duckdb_memory_gb(
-        _DUCKDB_FALLBACK_MEMORY_GB, threads=_DUCKDB_THREADS, reserve_gb=_SMR_RESERVE_GB
-    )
+    memory_gb = resolve_duckdb_memory_gb(_DUCKDB_FALLBACK_MEMORY_GB, threads=_DUCKDB_THREADS)
     with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=_DUCKDB_THREADS)
-        async with bind_step_reads(
-            conn,
-            reads=inputs.reads,
-            work_ticket_idx=inputs.work_ticket_idx,
-            workspace=duckdb_tmp,
-        ) as reads_rel:
-            conn.execute(_SAMPLE_SQL.format(reads=reads_rel, limit=int(SAMPLE_SIZE)))
-        (n_sampled,) = conn.execute("SELECT count(*) FROM sample_subset").fetchone()
-        if n_sampled == 0:
-            raise StepNoData(
-                step_name=YAML_STEP_NAME, reason="the prep_sample has no reads to classify"
+        sampled = {
+            read_id
+            for (read_id,) in conn.execute(
+                "SELECT read_id FROM read_fastx(?)", [str(inputs.marker_sample_fasta)]
+            ).fetchall()
+        }
+        if not sampled:
+            raise ValueError(f"{inputs.marker_sample_fasta} holds no reads")
+        unknown = {r[0] for r in rows} - sampled
+        if unknown:
+            raise ValueError(
+                f"hits name {len(unknown)} read(s) not in the sample, e.g. {min(unknown)}"
             )
-        counts = _class_counts(conn, refs)
+        counts = _class_counts(conn, rows)
+    n_sampled = len(sampled)
 
     fractions = {cls: n / n_sampled for cls, n in counts.items()}
     unclassified = (n_sampled - sum(counts.values())) / n_sampled
