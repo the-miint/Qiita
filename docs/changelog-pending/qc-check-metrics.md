@@ -13,11 +13,13 @@
   `GET /qc-check/{prep_sample_idx}` returns the row as `data_type_metric` (null on the other
   checks). `data_type` gains the reasons `insufficient_reads` and `no_rrna_marker`.
 - **`verify-data-type` 1.0.0 checks a prep_sample's reads against its protocol (#912).** It
-  samples raw reads (10,000 short, 1,000 long), scans them with nhmmer against the Rfam 15.1
+  subsamples raw reads (10,000 short, 1,000 long), scans them with nhmmer against the Rfam 15.1
   rRNA models (16S, 18S, 23S/28S, 5S/5.8S) in the `hmmer-3.4-rfam-15.1-rrna.sif` image, and
   writes one `data_type` row: the share of reads per class, the model used, and a verdict from
   the prep_sample's protocol. It is prep_sample-scoped and admin-only and takes no context
-  (`docs/runbooks/verify-data-type.md`).
+  (`docs/runbooks/verify-data-type.md`). The nhmmer scan is a container step because miint
+  has no HMMER search yet (duckdb-miint#56, `docs/duckdb-miint.md`); it is replaced by
+  `align_hmmer` when that lands.
 - **The runner can bind the prep_sample's protocol (#912).** A step whose `params:` names
   `prep_protocol` gets the prep_sample's protocol name, which a submitted value cannot
   override.

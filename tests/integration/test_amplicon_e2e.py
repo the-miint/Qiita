@@ -207,14 +207,14 @@ steps:
     inputs: [reads]
     params: {prep_protocol: prep_protocol}
     outputs: [marker_sample_fasta]
-    baseline_resources: {cpu: 2, mem_gb: 4, walltime: PT30M}
+    baseline_resources: {cpu: 2, mem_gb: 6, walltime: PT30M}
   - step: verify_data_type
     step_type: singleton
     module: qiita_compute_orchestrator.jobs.marker_gene_check
     inputs: [marker_sample_fasta, marker_hits, marker_model]
     params: {prep_protocol: prep_protocol}
     outputs: [qc_checks]
-    baseline_resources: {cpu: 1, mem_gb: 2, walltime: PT15M}
+    baseline_resources: {cpu: 1, mem_gb: 4, walltime: PT15M}
   - action: persist-qc-checks
     inputs: [qc_checks]
     outputs: []
