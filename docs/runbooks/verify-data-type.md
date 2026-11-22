@@ -25,12 +25,14 @@ their build, checksum and license are in `workflows/verify-data-type/rfam-15.1-r
 ## Resources
 
 Requests are in `workflows/verify-data-type/1.0.0.yaml`. nhmmer on 2 CPUs, measured in the
-image on simulated reads (5% rRNA, and all rRNA as the worst case):
+image on simulated reads, with 5% of the reads rRNA and with all of them rRNA (the worst case;
+the 15,000 nt reads are rRNA models tiled end to end):
 
-| Reads | Wall time | Peak memory |
-|---|---|---|
-| 10,000 x 150 nt | 3 s, 29 s | 51 MB |
-| 1,000 x 1,500 nt | 6 s, 95 s | 305 MB |
+| Reads | Wall time, 5% rRNA | Wall time, all rRNA | Peak memory, all rRNA |
+|---|---|---|---|
+| 10,000 x 150 nt | 3 s | 30 s | 49 MB |
+| 1,000 x 1,500 nt | 7 s | 101 s | 298 MB |
+| 1,000 x 15,000 nt | 59 s | 19 min | 697 MB |
 
 ## Submit
 

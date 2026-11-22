@@ -28,7 +28,7 @@ steps:
     params:
       prep_protocol: prep_protocol
     outputs: [marker_sample_fasta]
-    # 4 GB leaves DuckDB 1 GB on SLURM, which ran out on 1M x 1.5 kb reads; 6 GB peaks at 2 GB.
+    # Measured peak 1.9 GB on 4M x 1.5 kb reads at 6 GB; 4 GB ran out.
     baseline_resources:
       cpu: 2
       mem_gb: 6
@@ -53,6 +53,7 @@ steps:
     params:
       prep_protocol: prep_protocol
     outputs: [qc_checks]
+    # Measured peak 187 MB; 4 GB is that plus DuckDB's headroom at one thread (3 GB).
     baseline_resources:
       cpu: 1
       mem_gb: 4
