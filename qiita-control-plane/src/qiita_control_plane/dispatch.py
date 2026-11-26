@@ -533,10 +533,11 @@ async def drain_running_dispatches(
     batch driver runs register_ena_study + submit_work_ticket_core directly, not
     a work_ticket / ComputeBackendClient run).
 
-    Snapshots `running` at call time. Relies on FastAPI lifespan
-    ordering — uvicorn closes the listener and finishes outstanding
-    requests before yielding to the lifespan-exit block where this runs,
-    so no new tasks register after the snapshot."""
+    Snapshots `running` at call time. uvicorn closes the listener and finishes
+    outstanding requests before the lifespan-exit block where this runs, so no
+    request registers a task after the snapshot. An ENA batch still draining can:
+    that dispatch is not waited for, and the next startup's reconcile re-drives
+    its ticket like any other undrained one."""
     if not running:
         return
     pending = list(running)
