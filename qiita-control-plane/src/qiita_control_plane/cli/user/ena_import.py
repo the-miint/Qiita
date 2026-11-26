@@ -27,7 +27,7 @@ from qiita_common.api_paths import (
 from qiita_common.ena_accession import InvalidEnaAccessionError, validate_import_accession
 from qiita_common.models.ena_import import TERMINAL_BATCH_ITEM_STATES, BatchItemState
 
-from .. import _common
+from .. import _common, _watch
 
 _FAILED_STATES = (BatchItemState.FAILED, BatchItemState.COMPLETED_PARTIAL)
 # A proxy answering in place of the control plane, which may have committed the batch.
@@ -114,39 +114,25 @@ async def _watch_ena_import_batch(
 ) -> dict:
     """Poll until every item is terminal.
 
-    A `RequestError` or 5xx response is retried until `timeout_seconds`
-    elapses, logging one stderr line per retry; any other status is fatal
-    and propagates. Raises TimeoutError naming each still-pending item's
+    A failed poll is retried until `timeout_seconds` elapses, or propagates,
+    as `_watch.poll` classifies it. Raises TimeoutError naming each still-pending item's
     last known state — from the last successful poll, or `seed_items` if none
     succeeded — otherwise returns the final status body.
     """
-    import httpx as _httpx
-
     url = URL_ENA_IMPORT_BATCH_BY_IDX.format(ena_import_batch_idx=batch_idx)
+    label = f"ena_import_batch {batch_idx}"
     deadline = time.monotonic() + timeout_seconds
     last_states: dict[int, str] = {}
     last_items = seed_items
     while True:
-        try:
-            resp = await http.get(url, headers={"Authorization": f"Bearer {token}"})
-            resp.raise_for_status()
-        except _httpx.RequestError as exc:
-            cause = repr(exc)
-        except _httpx.HTTPStatusError as exc:
-            if exc.response.status_code < 500:
-                raise
-            cause = f"http error {exc.response.status_code}"
-        else:
-            cause = None
-
+        body, cause = await _watch.poll(http, token, url)
         if cause is not None:
-            if time.monotonic() >= deadline:
-                break
-            print(f"ena_import_batch {batch_idx}: {cause}, retrying", file=sys.stderr)
-            await asyncio.sleep(max(0.0, min(poll_interval_seconds, deadline - time.monotonic())))
-            continue
+            if await _watch.wait_to_retry(
+                label, cause, poll_interval_seconds=poll_interval_seconds, deadline=deadline
+            ):
+                continue
+            break
 
-        body = resp.json()
         last_items = body["items"]
         for item in last_items:
             if last_states.get(item["idx"]) != item["state"]:
@@ -156,7 +142,7 @@ async def _watch_ena_import_batch(
             return body
         if time.monotonic() >= deadline:
             break
-        await asyncio.sleep(max(0.0, min(poll_interval_seconds, deadline - time.monotonic())))
+        await _watch.sleep_until_next_poll(poll_interval_seconds, deadline)
 
     pending = ", ".join(
         f"{_item_label(item)} (last state: {item['state']!r})"

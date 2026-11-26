@@ -100,6 +100,8 @@ from qiita_common.chunking import (
 )
 from qiita_common.models import TERMINAL_WORK_TICKET_STATES
 
+from . import _watch
+
 if TYPE_CHECKING:
     import pyarrow.flight as flight
 
@@ -495,20 +497,28 @@ async def watch_work_ticket(
     timeout_seconds: float = DEFAULT_POLL_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Poll until terminal. Returns the final work_ticket body. Raises
-    TimeoutError after `timeout_seconds`.
+    TimeoutError after `timeout_seconds`, naming the state the last successful
+    poll saw. A failed poll is retried until then, or propagates, as
+    `_watch.poll` classifies it.
 
     Terminal means all THREE terminal states — NO_DATA is one, so a ticket that
     legitimately produced nothing ends the poll rather than running out the 24 h
     ceiling and being reported as never having finished.
     """
-    import asyncio
     import time
 
     by_idx_url = URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=work_ticket_idx)
+    label = f"work_ticket {work_ticket_idx}"
     deadline = time.monotonic() + timeout_seconds
     last_state: str | None = None
     while True:
-        body = await _get(http, token, by_idx_url)
+        body, cause = await _watch.poll(http, token, by_idx_url)
+        if cause is not None:
+            if await _watch.wait_to_retry(
+                label, cause, poll_interval_seconds=poll_interval_seconds, deadline=deadline
+            ):
+                continue
+            break
         state = body.get("state")
         if state != last_state:
             _log.info("work_ticket %d state=%s", work_ticket_idx, state)
@@ -516,11 +526,13 @@ async def watch_work_ticket(
         if state in TERMINAL_WORK_TICKET_STATES:
             return body
         if time.monotonic() >= deadline:
-            raise TimeoutError(
-                f"work_ticket {work_ticket_idx} did not reach a terminal state "
-                f"within {timeout_seconds:.0f}s (last state: {state!r})"
-            )
-        await asyncio.sleep(poll_interval_seconds)
+            break
+        await _watch.sleep_until_next_poll(poll_interval_seconds, deadline)
+
+    raise TimeoutError(
+        f"{label} did not reach a terminal state "
+        f"within {timeout_seconds:.0f}s (last state: {last_state!r})"
+    )
 
 
 async def do_reference_load(

@@ -188,6 +188,32 @@ def cp_transport(upload_state, reference_state):
     return transport, calls
 
 
+def fail_first_work_ticket_poll(transport: httpx.MockTransport, failure: str) -> list[int]:
+    """Wrap `cp_transport` so the first GET /work-ticket/{idx} fails as a
+    restarting control plane would: `"503"` answers 503, `"connect"` raises
+    `ConnectError`. Every later poll goes through. Returns the list the wrapper
+    appends each poll's status to (0 for the dropped connection)."""
+    inner = transport.handler
+    polls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        is_poll = request.method == "GET" and request.url.path.startswith(
+            f"{URL_WORK_TICKET_PREFIX}/"
+        )
+        if is_poll and not polls:
+            polls.append(0 if failure == "connect" else 503)
+            if failure == "connect":
+                raise httpx.ConnectError("connection refused", request=request)
+            return httpx.Response(503, text="control plane restarting")
+        resp = inner(request)
+        if is_poll:
+            polls.append(resp.status_code)
+        return resp
+
+    transport.handler = handler
+    return polls
+
+
 def genome_map_table(entries):
     """The genome map as the client now receives it — an Arrow table read out of a
     Parquet body rather than a list of JSON entries.

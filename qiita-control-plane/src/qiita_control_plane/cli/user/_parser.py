@@ -2278,15 +2278,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_reference_load.add_argument(
         "--poll-interval",
-        type=float,
-        default=2.0,
-        help="Seconds between work_ticket polls under --watch (default: 2.0)",
+        type=_positive_seconds_arg,
+        default=DEFAULT_POLL_INTERVAL_SECONDS,
+        help="Seconds between work_ticket polls under --watch (default: %(default)s)",
     )
     p_reference_load.add_argument(
         "--timeout",
-        type=float,
-        default=24 * 3600,
-        help="Max seconds to wait for the work_ticket under --watch (default: 86400)",
+        type=_non_negative_seconds_arg,
+        default=DEFAULT_POLL_TIMEOUT_SECONDS,
+        help="Max seconds to wait for the work_ticket under --watch (default: %(default)s)",
     )
     p_reference_load.add_argument(
         "--mem-gb",
@@ -2492,15 +2492,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_submit_reads.add_argument(
         "--poll-interval-seconds",
-        type=float,
-        default=2.0,
-        help="Seconds between work_ticket polls under --watch (default: 2.0)",
+        type=_positive_seconds_arg,
+        default=DEFAULT_POLL_INTERVAL_SECONDS,
+        help="Seconds between work_ticket polls under --watch (default: %(default)s)",
     )
     p_submit_reads.add_argument(
         "--timeout-seconds",
-        type=float,
-        default=24 * 3600,
-        help="Max seconds to wait for the work_ticket under --watch (default: 86400)",
+        type=_non_negative_seconds_arg,
+        default=DEFAULT_POLL_TIMEOUT_SECONDS,
+        help="Max seconds to wait for the work_ticket under --watch (default: %(default)s)",
     )
     p_submit_reads.set_defaults(handler=_handle_submit_reads)
 
