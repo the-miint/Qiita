@@ -614,29 +614,38 @@ async def set_dispatch_cap(
     return _dispatch_cap_status(request)
 
 
-async def _fetch_visible_work_ticket(
-    pool: asyncpg.Pool, principal: Principal, work_ticket_idx: int
-) -> tuple[WorkTicket, asyncpg.Record]:
-    """The ticket and its row (with `resource_override`) for its originator or a
-    wet_lab_admin+; 404 for anyone else, as for a missing idx."""
-    if isinstance(principal, Anonymous):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="authentication required"
-        )
+async def fetch_work_ticket_for_redrive(
+    pool: asyncpg.Pool, work_ticket_idx: int
+) -> tuple[WorkTicket, asyncpg.Record] | None:
+    """The ticket and its row, which adds the `resource_override` that
+    `authorize_redrive` gates, with no caller gate. None for a missing idx."""
     row = await pool.fetchrow(
         f"SELECT {_WORK_TICKET_COLUMNS}, wt.resource_override{_WORK_TICKET_FROM}"
         " WHERE wt.work_ticket_idx = $1",
         work_ticket_idx,
     )
-    if row is None or not (
-        row["originator_principal_idx"] == principal.principal_idx
+    return None if row is None else (_row_to_work_ticket(row), row)
+
+
+async def _fetch_visible_work_ticket(
+    pool: asyncpg.Pool, principal: Principal, work_ticket_idx: int
+) -> tuple[WorkTicket, asyncpg.Record]:
+    """`fetch_work_ticket_for_redrive` for the ticket's originator or a wet_lab_admin+;
+    404 for anyone else, as for a missing idx."""
+    if isinstance(principal, Anonymous):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="authentication required"
+        )
+    fetched = await fetch_work_ticket_for_redrive(pool, work_ticket_idx)
+    if fetched is None or not (
+        fetched[0].originator_principal_idx == principal.principal_idx
         or principal.has_role_at_least(SystemRole.WET_LAB_ADMIN)
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"work_ticket {work_ticket_idx} not found",
         )
-    return _row_to_work_ticket(row), row
+    return fetched
 
 
 @router.get(

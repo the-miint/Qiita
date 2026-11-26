@@ -417,6 +417,27 @@ async def test_rerun_unknown_ticket_is_404(client, rr, dispatched):
     assert resp.json()["detail"]["reason"] == "not_found"
 
 
+async def test_rerun_runs_the_stored_ticket_through_the_submit_gates(client, rr, dispatched):
+    """A stored resource_override above the action's current mem ceiling is refused
+    by the submit gate, as `/run` refuses it, and nothing is re-armed."""
+    a = rr.samples[0]
+    block, wt = await rr.make_block([(a, 1, 100)])
+    await rr.full_steps(wt)
+    await rr.set_gate(a, "completed")
+    await rr.pool.execute(
+        "UPDATE qiita.work_ticket SET resource_override = $2::jsonb WHERE work_ticket_idx = $1",
+        wt,
+        '{"mem_gb": 100000}',
+    )
+    resp = await _assert_refused(client, rr, wt, block, "submit_gate_refused", status=422)
+    detail = resp.json()["detail"]
+    assert detail["refused"]["reason"] == (
+        "resource_override.mem_gb exceeds the action's mem ceiling"
+    )
+    assert "no longer satisfies" in detail["detail"]
+    assert dispatched == []
+
+
 async def test_rerun_refuses_a_ticket_that_is_not_align(client, rr, dispatched):
     a = rr.samples[0]
     block, wt = await rr.make_block([(a, 1, 100)], action_id=BLOCK_MASK_ACTION_ID)
