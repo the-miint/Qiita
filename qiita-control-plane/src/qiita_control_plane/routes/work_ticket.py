@@ -71,7 +71,6 @@ from qiita_common.api_paths import (
     PATH_WORK_TICKET_STEP_LOGS,
 )
 from qiita_common.auth_constants import Scope, SystemRole
-from qiita_common.log_tail import read_text_tail
 from qiita_common.models import (
     DISPATCH_MAX_INFLIGHT_CHOICES,
     NON_TERMINAL_WORK_TICKET_STATES,
@@ -139,16 +138,16 @@ from ..work_ticket_submit import (
     require_compute_backend_client_dependency,
     submit_work_ticket_core,
 )
-from ..workspace import step_attempt_dir, step_logs_dir, ticket_workspace
+from ..workspace import read_step_log_tail, step_attempt_dir, step_logs_dir, ticket_workspace
 from ._helpers import cap_rows
 
 _log = logging.getLogger(__name__)
 
 # Step-logs tail bounds. Defaults err small so a routine `qiita ticket logs`
-# stays readable; the caller can widen `tail_lines` up to the byte ceiling.
+# stays readable; the caller can widen `tail_lines` up to the byte ceiling
+# (`STEP_LOG_TAIL_MAX_BYTES`).
 _STEP_LOGS_DEFAULT_TAIL_LINES = 200
 _STEP_LOGS_MAX_TAIL_LINES = 5000
-_STEP_LOGS_MAX_TAIL_BYTES = 256 * 1024
 
 # /run applies to a PENDING ticket that was never dispatched and the redrivable
 # terminal states (REDRIVABLE_WORK_TICKET_STATES). Everything else is refused. The
@@ -838,7 +837,8 @@ async def get_work_ticket_step_logs(
 ) -> WorkTicketStepLogs:
     """Read a bounded tail of a step attempt's stdout/stderr.
 
-    The logs live in the attempt's `logs/` directory (layout: `workspace.py`). A
+    The logs live in the attempt's `logs/` directory (layout: `workspace.py`); once
+    scratch reclaim has compressed one, the tail it kept is served instead. A
     native step's logs are written by the orchestrator (owned
     `qiita-orch:qiita-pipeline`, mode 2770), which the CP reads off shared scratch
     (its service account is in `qiita-pipeline`); an in-process `action:` step's logs
@@ -911,11 +911,11 @@ async def get_work_ticket_step_logs(
             ticket_workspace(ticket_root, work_ticket_idx), chosen.step_name, chosen.attempt
         )
     )
-    stdout, stdout_truncated = read_text_tail(
-        logs_dir / STEP_STDOUT_FILENAME, max_lines=tail_lines, max_bytes=_STEP_LOGS_MAX_TAIL_BYTES
+    stdout, stdout_truncated = read_step_log_tail(
+        logs_dir / STEP_STDOUT_FILENAME, max_lines=tail_lines
     )
-    stderr, stderr_truncated = read_text_tail(
-        logs_dir / STEP_STDERR_FILENAME, max_lines=tail_lines, max_bytes=_STEP_LOGS_MAX_TAIL_BYTES
+    stderr, stderr_truncated = read_step_log_tail(
+        logs_dir / STEP_STDERR_FILENAME, max_lines=tail_lines
     )
     return WorkTicketStepLogs(
         work_ticket_idx=work_ticket_idx,

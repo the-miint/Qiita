@@ -55,6 +55,12 @@ _None yet._
   qiita-admin backfill assembly-placement             # dry run
   qiita-admin backfill assembly-placement --execute
   ```
+- `[operator]` (#<PR>) **The first `qiita-admin scratch reclaim --execute` after this deploy runs
+  for hours.** Reclaim now gzips each kept step log, keeping its end in plain text for
+  `qiita ticket logs`, and that first run compresses the logs of every eligible ticket, including
+  tickets an earlier run reclaimed: on production that is most of the 18,708 GiB the 2026-11-13
+  dry run reported as logs kept. Read its dry run's `logs to compress` column first. It is safe to
+  stop and run again: the next run finishes any log it left half done.
 
 ### Notes (no host action)
 
