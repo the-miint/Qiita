@@ -9,7 +9,7 @@ Failure modes:
 
 - If the CP restarts mid-dispatch, the ticket sits in PROCESSING with no
   live owner. `reconcile_inflight_tickets` (called from lifespan startup)
-  re-drives every non-terminal ticket through `run_workflow(resume=True)`,
+  re-drives every non-terminal ticket through `run_workflow(resume_from=...)`,
   which re-attaches to a still-running SLURM job (or finalizes one that
   succeeded while the CP was down) rather than failing live work. Deploys
   stop/start the CP without draining queues, so a restart with in-flight
@@ -20,10 +20,8 @@ Failure modes:
   FAILED. The done-callback installed here only handles task-level errors
   (asyncio cancellation, lost-pool, etc.) and logs them.
 
-State machine guard (atomic conditional UPDATE in
-`runner._atomic_transition` / `_transition_to_processing_for_resume`)
-prevents double-dispatch even if /run races with the implicit on-create
-dispatch or a startup reconcile.
+Every run starts by claiming its ticket (`runner._claim_for_dispatch`), so
+exactly one of two racing dispatches runs it.
 """
 
 from __future__ import annotations
@@ -147,7 +145,9 @@ def dispatch_semaphore(app: FastAPI) -> DispatchSemaphore:
     return semaphore
 
 
-async def _run_and_log(app: FastAPI, work_ticket_idx: int, *, resume: bool = False) -> None:
+async def _run_and_log(
+    app: FastAPI, work_ticket_idx: int, *, resume_from: datetime | None = None
+) -> None:
     """Inner task body: call `run_workflow` and log task-level errors.
 
     Workflow-level failures (a step raising) are already handled by
@@ -156,8 +156,11 @@ async def _run_and_log(app: FastAPI, work_ticket_idx: int, *, resume: bool = Fal
     machinery doesn't see an "unhandled exception in task" warning;
     the ticket state is already correct.
 
-    `resume` is forwarded to `run_workflow` — set by startup reconcile to
-    re-attach an in-flight ticket instead of requiring it be PENDING."""
+    `resume_from` is forwarded to `run_workflow` — set by startup reconcile to
+    re-attach an in-flight ticket instead of requiring it be PENDING.
+
+    A dispatch that lost the ticket's claim skips the completion hooks: the
+    dispatch that owns the ticket runs them."""
     workspace_root = app.state.settings.path_scratch_ticket
     upload_staging_root = app.state.settings.path_scratch_staging
     if workspace_root is None or upload_staging_root is None:
@@ -171,8 +174,9 @@ async def _run_and_log(app: FastAPI, work_ticket_idx: int, *, resume: bool = Fal
             f" path_scratch_staging={upload_staging_root!r};"
             " set PATH_SCRATCH or construct Settings with both"
         )
+    owned = True
     try:
-        await run_workflow(
+        owned = await run_workflow(
             work_ticket_idx,
             app.state.pool,
             app.state.compute_backend_client,
@@ -181,7 +185,7 @@ async def _run_and_log(app: FastAPI, work_ticket_idx: int, *, resume: bool = Fal
             work_ticket_workspace_root=workspace_root,
             upload_staging_root=upload_staging_root,
             default_adapter_reference_idx=app.state.settings.default_adapter_reference_idx,
-            resume=resume,
+            resume_from=resume_from,
             # A `plan-shards` action fans out one build ticket per shard; it
             # dispatches each freshly-released ticket through this callback (a
             # child `schedule_dispatch` — the same fire-and-forget path a route
@@ -192,9 +196,9 @@ async def _run_and_log(app: FastAPI, work_ticket_idx: int, *, resume: bool = Fal
         )
     except Exception:
         # run_workflow transitions the ticket to FAILED for any failure inside
-        # the workflow before re-raising; a pre-dispatch guard failure (unknown
-        # or non-PENDING ticket) re-raises without a state change. Log and
-        # swallow either way so the asyncio task completes cleanly.
+        # the workflow before re-raising; a pre-dispatch guard failure (an
+        # unknown ticket) re-raises without a state change. Log and swallow
+        # either way so the asyncio task completes cleanly.
         _log.exception("dispatch_ticket %d failed", work_ticket_idx)
     finally:
         # Completion hook: this ticket just reached a terminal state (COMPLETED /
@@ -203,8 +207,9 @@ async def _run_and_log(app: FastAPI, work_ticket_idx: int, *, resume: bool = Fal
         # held ticket(s) release. On a child FAILURE the pump fail-stops the
         # cohort (see fanout_dispatch); on success it refills. No-op for a
         # non-fan-out ticket.
-        await _pump_ticket_cohort(app, work_ticket_idx)
-        await _submit_follow_on(app, work_ticket_idx)
+        if owned:
+            await _pump_ticket_cohort(app, work_ticket_idx)
+            await _submit_follow_on(app, work_ticket_idx)
 
 
 async def _submit_follow_on(app: FastAPI, work_ticket_idx: int) -> None:
@@ -310,14 +315,16 @@ async def _wait_for_data_plane_gate(app: FastAPI, work_ticket_idx: int) -> None:
         await _clear_transient_retry(app.state.pool, work_ticket_idx)
 
 
-def schedule_dispatch(app: FastAPI, work_ticket_idx: int, *, resume: bool = False) -> asyncio.Task:
+def schedule_dispatch(
+    app: FastAPI, work_ticket_idx: int, *, resume_from: datetime | None = None
+) -> asyncio.Task:
     """Fire-and-forget dispatch of one work ticket.
 
     Caller is the route handler (fresh dispatch) or startup reconcile
-    (`resume=True`); the task runs in the background and the caller returns
-    immediately (typically with HTTP 202 Accepted). The task is registered in
-    `app.state.running_dispatches` so the GC can't drop it mid-run, and removed
-    by a done-callback when complete.
+    (`resume_from`, the ticket's `updated_at` as recovery read it); the task runs
+    in the background and the caller returns immediately (typically with HTTP 202
+    Accepted). The task is registered in `app.state.running_dispatches` so the GC
+    can't drop it mid-run, and removed by a done-callback when complete.
 
     The task body runs under `app.state.dispatch_semaphore`, the process-wide
     cap on concurrently-running dispatches (what it is sized against is in the
@@ -331,10 +338,6 @@ def schedule_dispatch(app: FastAPI, work_ticket_idx: int, *, resume: bool = Fals
     The task waits on `data_plane_gate` before it takes a slot.
 
     Pre-conditions enforced by the caller, not here:
-      * Without `resume`, the ticket must be PENDING. The runner enforces this
-        via its own atomic transition; if it's not PENDING, the runner raises
-        and the ticket stays where it was. With `resume`, the runner accepts
-        any non-terminal ticket.
       * `app.state.compute_backend_client` must be non-None. The route
         should 503 before reaching this if the orchestrator URL is unset.
     """
@@ -381,7 +384,7 @@ def schedule_dispatch(app: FastAPI, work_ticket_idx: int, *, resume: bool = Fals
                     work_ticket_idx,
                     time.monotonic() - queued_at,
                 )
-            await _run_and_log(app, work_ticket_idx, resume=resume)
+            await _run_and_log(app, work_ticket_idx, resume_from=resume_from)
 
     task = asyncio.create_task(
         _bounded_run(),
@@ -415,7 +418,7 @@ async def reconcile_inflight_tickets(app: FastAPI) -> int:
     Call from the lifespan startup hook *before* opening listeners. Any ticket
     in PENDING / QUEUED / PROCESSING is by definition orphaned — we just
     started; nothing else holds it. Each is re-dispatched through
-    `run_workflow(resume=True)`, which fast-forwards already-completed entries
+    `run_workflow(resume_from=...)`, which fast-forwards already-completed entries
     (rebuilding their outputs from the shared workspace) and resumes the first
     incomplete one — re-attaching to a live SLURM job by its persisted id,
     finalizing one that succeeded while the CP was down, or deciding a purged
@@ -435,9 +438,10 @@ async def reconcile_inflight_tickets(app: FastAPI) -> int:
     lifted; see docs/architecture/processing.md "Work Ticket Lifecycle".
 
     The resume runs in `app.state.reconcile_resume_task`, which first waits for the
-    data plane gate (`data_plane_gate`) to open, so the snapshot is compared after
-    the wait. A ticket whose row changed meanwhile (a `/run` dispatched it) is
-    skipped, not resumed on top of that run.
+    data plane gate (`data_plane_gate`) to open. Each resume dispatch carries the
+    `updated_at` read here for its claim (`runner._claim_for_dispatch`). The gate is
+    open before any resume is scheduled, so the dispatch's gate wait writes nothing
+    that would fail that claim.
 
     A failure after the wait is logged and retried with a capped backoff until it
     succeeds or the task is cancelled.
@@ -471,22 +475,11 @@ async def reconcile_inflight_tickets(app: FastAPI) -> int:
 
     async def _resume_attempt() -> None:
         await data_plane_gate(app).wait()
-        current = await _inflight_ticket_versions(app.state.pool)
         todo = [i for i in idxs if i not in scheduled]
-        resumable = [i for i in todo if current.get(i) == snapshot[i]]
-        if len(resumable) < len(todo):
-            _log.warning(
-                "not resuming work_ticket(s) that changed while waiting for the data plane: %s",
-                sorted(set(todo) - set(resumable)),
-            )
-        if resumable:
-            _log.warning(
-                "resuming %d in-flight work_ticket(s) at startup: %s",
-                len(resumable),
-                resumable,
-            )
-            for idx in resumable:
-                schedule_dispatch(app, idx, resume=True)
+        if todo:
+            _log.warning("resuming %d in-flight work_ticket(s) at startup: %s", len(todo), todo)
+            for idx in todo:
+                schedule_dispatch(app, idx, resume_from=snapshot[idx])
                 scheduled.add(idx)
         if cohorts:
             # Fail-stop + slot counting apply inside the pump, so this re-pump never

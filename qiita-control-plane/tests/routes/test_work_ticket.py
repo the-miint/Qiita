@@ -3063,8 +3063,8 @@ async def test_run_on_failed_drops_submitting_row_with_no_job_id(
     when redriving a FAILED ticket.
 
     Its only handle is the deterministic job_name, and the find-by-name orphan
-    closer that would use it runs solely under `resume=True`; /run dispatches
-    with resume=False. A kept row would therefore fall through to a fresh submit
+    closer that would use it runs solely on a startup resume; /run is a fresh
+    dispatch. A kept row would therefore fall through to a fresh submit
     writing into the SAME attempt dir a possibly-live orphan job is already
     using. Dropping it restores the advance-to-a-fresh-dir guard."""
     token, admin_idx = admin_token
@@ -3659,7 +3659,17 @@ async def test_reconcile_schedules_resume_for_non_terminal_only(
         # Every non-terminal ticket scheduled for resume.
         for s in NON_TERMINAL_WORK_TICKET_STATES:
             assert seeded[s] in scheduled_idxs
-        assert all(kw == {"resume": True} for idx, kw in scheduled if idx in seeded.values())
+        # Each from the updated_at it was seen at, which its claim compares.
+        seen = dict(
+            await postgres_pool.fetch(
+                "SELECT work_ticket_idx, updated_at FROM qiita.work_ticket"
+                " WHERE work_ticket_idx = ANY($1::bigint[])",
+                list(seeded.values()),
+            )
+        )
+        assert {idx: kw for idx, kw in scheduled if idx in seen} == {
+            idx: {"resume_from": at} for idx, at in seen.items()
+        }
         # No terminal ticket is scheduled — all THREE of them, no_data included.
         assert completed_idx not in scheduled_idxs
         assert no_data_idx not in scheduled_idxs
@@ -3679,18 +3689,19 @@ async def test_reconcile_schedules_resume_for_non_terminal_only(
             )
 
 
-async def test_reconcile_skips_a_ticket_run_while_it_waited_for_the_data_plane(
+async def test_a_resume_cannot_claim_a_ticket_run_while_it_waited_for_the_data_plane(
     wt_client, postgres_pool, admin_token, reference_action, ticket_seeder, monkeypatch
 ):
     """A ticket `/run` dispatches during the data-plane wait must not be resumed on top of it.
 
-    `/run` on a non-held PENDING ticket changes no column value; the resume's
-    `updated_at` comparison sees it only because the row is written at all.
+    `/run` on a non-held PENDING ticket changes no column value; the resume's claim
+    sees it only because the row is written at all, which moves `updated_at`.
     """
     from types import SimpleNamespace
 
     from qiita_control_plane import dispatch
     from qiita_control_plane.routes import work_ticket as work_ticket_routes
+    from qiita_control_plane.runner._db import _claim_for_dispatch
 
     token, admin_idx = admin_token
     run_by_route = await ticket_seeder.ticket(
@@ -3701,9 +3712,11 @@ async def test_reconcile_skips_a_ticket_run_while_it_waited_for_the_data_plane(
     )
 
     release = asyncio.Event()
-    resumed: list[int] = []
+    resumed: dict[int, dict] = {}
     dispatched_by_route: list[int] = []
-    monkeypatch.setattr(dispatch, "schedule_dispatch", lambda _app, idx, **_kw: resumed.append(idx))
+    monkeypatch.setattr(
+        dispatch, "schedule_dispatch", lambda _app, idx, **kw: resumed.__setitem__(idx, kw)
+    )
     monkeypatch.setattr(
         work_ticket_routes,
         "schedule_dispatch",
@@ -3729,8 +3742,8 @@ async def test_reconcile_skips_a_ticket_run_while_it_waited_for_the_data_plane(
     release.set()
     await app.state.reconcile_resume_task
 
-    assert untouched in resumed
-    assert run_by_route not in resumed
+    assert not await _claim_for_dispatch(postgres_pool, run_by_route, **resumed[run_by_route])
+    assert await _claim_for_dispatch(postgres_pool, untouched, **resumed[untouched])
 
 
 # ---------------------------------------------------------------------------

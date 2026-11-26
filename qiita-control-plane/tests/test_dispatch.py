@@ -62,6 +62,7 @@ def _fake_app(
             flight_signing_key=b"x" * 32,
             data_plane_url="grpc://unused",
             fanout_max_inflight=8,
+            default_adapter_reference_idx=None,
             # _run_and_log reads both before dispatching to run_workflow.
             # Real Paths keep the defensive None-check happy without
             # making the test reach any filesystem operation (run_workflow
@@ -424,6 +425,34 @@ async def test_run_and_log_swallows_runner_exception(monkeypatch, caplog):
     await _run_and_log(app, 17)
 
 
+@pytest.mark.parametrize("owned", [True, False])
+async def test_run_and_log_runs_the_completion_hooks_only_for_the_owning_dispatch(
+    monkeypatch, owned
+):
+    """The cohort pump and the follow-on submit belong to the dispatch that ran the
+    ticket; one that lost the claim (`run_workflow` returned False) skips them."""
+    from qiita_control_plane import dispatch as dispatch_mod
+
+    hooks: list[str] = []
+
+    async def _run_workflow(*_args, **_kwargs):
+        return owned
+
+    def _hook(name):
+        async def _record(_app, _idx):
+            hooks.append(name)
+
+        return _record
+
+    monkeypatch.setattr(dispatch_mod, "run_workflow", _run_workflow)
+    monkeypatch.setattr(dispatch_mod, "_pump_ticket_cohort", _hook("pump"))
+    monkeypatch.setattr(dispatch_mod, "_submit_follow_on", _hook("follow-on"))
+
+    await dispatch_mod._run_and_log(_fake_app(), 17)
+
+    assert hooks == (["pump", "follow-on"] if owned else [])
+
+
 # ---------------------------------------------------------------------------
 # _pump_ticket_cohort — a pump failure must not strand the cohort silently
 # ---------------------------------------------------------------------------
@@ -612,38 +641,6 @@ async def test_reconcile_waits_before_pumping_held_cohorts_with_no_tickets(
     reconcile_events.release.set()
     await _settle(app)
     assert reconcile_events.events == ["wait", "ready", "top_up"]
-
-
-async def test_reconcile_retries_a_failed_re_read_until_it_schedules_every_ticket(
-    monkeypatch, reconcile_events, caplog
-):
-    from qiita_control_plane import dispatch as dispatch_mod
-
-    reads = 0
-
-    async def flaky_versions(_pool):
-        nonlocal reads
-        reads += 1
-        if reads == 2:
-            raise OSError("connection reset")
-        return {1: 0, 2: 0}
-
-    monkeypatch.setattr(dispatch_mod, "_inflight_ticket_versions", flaky_versions)
-    monkeypatch.setattr(dispatch_mod, "held_cohorts", _async_return([]))
-    monkeypatch.setattr(dispatch_mod, "_RESUME_RETRY_BASE_SECONDS", 0)
-    reconcile_events.release.set()
-    app = _fake_app(gate=reconcile_events.release)
-
-    with caplog.at_level(logging.ERROR):
-        await reconcile_inflight_tickets(app)
-        await asyncio.wait_for(_settle(app), timeout=1)
-
-    assert "connection reset" in caplog.text
-    assert reads == 3
-    assert [e for e in reconcile_events.events if e.startswith("schedule")] == [
-        "schedule 1",
-        "schedule 2",
-    ]
 
 
 async def test_reconcile_does_not_reschedule_a_ticket_when_the_retry_follows_a_partial_run(

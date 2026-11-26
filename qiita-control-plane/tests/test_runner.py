@@ -16,6 +16,7 @@ Coverage strategy:
     test_action_library.py.
 """
 
+import asyncio
 import json
 import logging
 import uuid
@@ -418,7 +419,9 @@ async def _run(
     upload_staging_root: Path | None = None,
     default_adapter_reference_idx: int | None = None,
     resume: bool = False,
-) -> None:
+) -> bool:
+    """Run the ticket's workflow. `resume=True` resumes it as startup recovery does,
+    from the ticket's `updated_at` as it stands now."""
     from qiita_control_plane.runner import run_workflow
 
     # Tests that don't exercise upload-handle resolution still need to pass
@@ -428,7 +431,15 @@ async def _run(
         upload_staging_root if upload_staging_root is not None else workspace_root / "uploads"
     )
 
-    await run_workflow(
+    resume_from = (
+        await pool.fetchval(
+            "SELECT updated_at FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+            work_ticket_idx,
+        )
+        if resume
+        else None
+    )
+    return await run_workflow(
         work_ticket_idx,
         pool,
         backend,  # type: ignore[arg-type]  # protocol-shaped duck
@@ -440,7 +451,7 @@ async def _run(
         # 0 so any (accidental) poll loop spins instantly; the local-like
         # fakes complete synchronously at submit and never poll anyway.
         poll_interval_seconds=0,
-        resume=resume,
+        resume_from=resume_from,
     )
 
 
@@ -606,14 +617,170 @@ async def test_no_data_transitions_ticket_to_no_data(
     assert ref_status not in ("active", "failed")
 
 
-async def test_refuses_non_pending_ticket(postgres_pool, pending_work_ticket, tmp_path):
+async def test_a_dispatch_of_a_claimed_ticket_leaves_it_alone(
+    postgres_pool, pending_work_ticket, tmp_path
+):
+    """A fresh dispatch of a ticket another dispatch already holds returns False,
+    running nothing and writing nothing, rather than failing that dispatch's ticket."""
     work_ticket_idx = pending_work_ticket["work_ticket_idx"]
     await postgres_pool.execute(
         "UPDATE qiita.work_ticket SET state = 'processing' WHERE work_ticket_idx = $1",
         work_ticket_idx,
     )
-    with pytest.raises(RuntimeError, match="must be 'pending'"):
-        await _run(work_ticket_idx, postgres_pool, FakeBackendClient(), tmp_path)
+    before = await postgres_pool.fetchrow(
+        "SELECT * FROM qiita.work_ticket WHERE work_ticket_idx = $1", work_ticket_idx
+    )
+    backend = FakeBackendClient()
+
+    assert await _run(work_ticket_idx, postgres_pool, backend, tmp_path) is False
+
+    assert backend.calls == []
+    after = await postgres_pool.fetchrow(
+        "SELECT * FROM qiita.work_ticket WHERE work_ticket_idx = $1", work_ticket_idx
+    )
+    assert dict(after) == dict(before)
+
+
+async def test_a_resume_of_a_ticket_changed_since_recovery_read_it_leaves_it_alone(
+    postgres_pool, pending_work_ticket, tmp_path
+):
+    """A resume claims only a ticket whose `updated_at` is still the value recovery
+    read. Here the ticket was written since, so the resume runs nothing and writes
+    nothing."""
+    from qiita_control_plane.runner import run_workflow
+
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    seen = await postgres_pool.fetchval(
+        "SELECT updated_at FROM qiita.work_ticket WHERE work_ticket_idx = $1", work_ticket_idx
+    )
+    await postgres_pool.execute(
+        "UPDATE qiita.work_ticket SET dispatch_held = false WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    before = await postgres_pool.fetchrow(
+        "SELECT * FROM qiita.work_ticket WHERE work_ticket_idx = $1", work_ticket_idx
+    )
+    backend = FakeBackendClient()
+
+    claimed = await run_workflow(
+        work_ticket_idx,
+        postgres_pool,
+        backend,  # type: ignore[arg-type]  # protocol-shaped duck
+        signing_key=b"\x00" * 32,
+        data_plane_url="grpc://unused:0",
+        work_ticket_workspace_root=tmp_path,
+        upload_staging_root=tmp_path / "uploads",
+        poll_interval_seconds=0,
+        resume_from=seen,
+    )
+
+    assert claimed is False
+    assert backend.calls == []
+    after = await postgres_pool.fetchrow(
+        "SELECT * FROM qiita.work_ticket WHERE work_ticket_idx = $1", work_ticket_idx
+    )
+    assert dict(after) == dict(before)
+
+
+@pytest.mark.parametrize("resume", [False, True])
+async def test_a_claim_clears_a_stale_transient_reason(postgres_pool, pending_work_ticket, resume):
+    """A reason left by a wait that was cancelled before it could clear it does not
+    outlive the next claim."""
+    from qiita_control_plane.runner._db import _claim_for_dispatch
+
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    seen = await postgres_pool.fetchval(
+        "UPDATE qiita.work_ticket SET transient_reason = 'stale', transient_since = now()"
+        " WHERE work_ticket_idx = $1 RETURNING updated_at",
+        work_ticket_idx,
+    )
+
+    assert await _claim_for_dispatch(
+        postgres_pool, work_ticket_idx, resume_from=seen if resume else None
+    )
+
+    row = await postgres_pool.fetchrow(
+        "SELECT state::text, transient_reason, transient_since FROM qiita.work_ticket"
+        " WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    assert tuple(row.values()) == ("processing", None, None)
+
+
+class _HeldBackendClient(FakeBackendClient):
+    """A FakeBackendClient whose first step waits for `release`, so a test can act
+    while the run holds its ticket. `entered` is set when that step starts."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def run_step(self, **kwargs) -> dict[str, Path]:
+        if not self.calls:
+            self.entered.set()
+            await self.release.wait()
+        return await super().run_step(**kwargs)
+
+    async def find_jobs_by_name(self, job_name: str) -> list:
+        # A resume looks for an orphaned job by name before it submits; there is none.
+        return []
+
+
+async def _race(postgres_pool, work_ticket_idx: int, workspace_root: Path, *, resume_first: bool):
+    """Run a fresh dispatch and a startup resume of one PENDING ticket, the first
+    held inside its first step while the second claims. Returns each one's backend."""
+    seen = await postgres_pool.fetchval(
+        "SELECT updated_at FROM qiita.work_ticket WHERE work_ticket_idx = $1", work_ticket_idx
+    )
+    first, second = _HeldBackendClient(), FakeBackendClient()
+    _populate_step_outputs(first, workspace_root / str(work_ticket_idx))
+    _populate_step_outputs(second, workspace_root / str(work_ticket_idx))
+
+    async def _dispatch(backend, resume_from):
+        from qiita_control_plane.runner import run_workflow
+
+        return await run_workflow(
+            work_ticket_idx,
+            postgres_pool,
+            backend,  # type: ignore[arg-type]  # protocol-shaped duck
+            signing_key=b"\x00" * 32,
+            data_plane_url="grpc://unused:0",
+            work_ticket_workspace_root=workspace_root,
+            upload_staging_root=workspace_root / "uploads",
+            poll_interval_seconds=0,
+            resume_from=resume_from,
+        )
+
+    first_from, second_from = (seen, None) if resume_first else (None, seen)
+    running = asyncio.create_task(_dispatch(first, first_from))
+    await asyncio.wait_for(first.entered.wait(), timeout=10)
+    assert await _dispatch(second, second_from) is False
+    first.release.set()
+    assert await running is True
+    return first, second
+
+
+@pytest.mark.parametrize("resume_first", [False, True], ids=["run-first", "resume-first"])
+async def test_a_fresh_dispatch_and_a_resume_of_one_ticket_run_it_once(
+    postgres_pool, pending_work_ticket, library_spy, tmp_path, resume_first
+):
+    """Whichever of a fresh dispatch (`/run`) and a startup resume claims a PENDING
+    ticket first runs it; the other exits without running a step or writing to the
+    ticket, and the ticket completes once."""
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+
+    first, second = await _race(
+        postgres_pool, work_ticket_idx, tmp_path / "ws", resume_first=resume_first
+    )
+
+    assert [c[0] for c in first.calls] == ["hash", "load"]
+    assert second.calls == []
+    row = await postgres_pool.fetchrow(
+        "SELECT state, failure_reason FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    assert (row["state"], row["failure_reason"]) == ("completed", None)
 
 
 async def test_refuses_disabled_action(postgres_pool, pending_work_ticket, tmp_path):
@@ -5562,12 +5729,12 @@ async def test_local_step_records_compute_target_local(
 # =============================================================================
 #
 # On CP startup, reconcile_inflight_tickets re-drives each non-terminal ticket
-# through run_workflow(resume=True): completed entries fast-forward (outputs
+# through run_workflow(resume_from=...): completed entries fast-forward (outputs
 # rebuilt from the shared workspace, not re-run), and the first incomplete
 # entry resumes — re-attaching to a live SLURM job by its persisted id,
 # finalizing one that succeeded while the CP was down, or deciding a purged job
 # from its on-disk manifest, or from its stderr when there is none. A CO outage
-# during reconcile never fails the ticket. These drive run_workflow(resume=True)
+# during reconcile never fails the ticket. These drive a resume of run_workflow
 # directly (reconcile's selection is covered in tests/routes/test_work_ticket.py).
 
 
