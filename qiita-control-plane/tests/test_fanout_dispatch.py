@@ -46,6 +46,7 @@ from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
     seed_action_if_absent,
 )
+from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 
 # The (action_id -> version) pairs these fixtures seed. Taken from the planners
 # that actually mint these tickets, so a submitter version bump reaches the tests
@@ -404,10 +405,6 @@ async def test_a_restart_drops_overrides_asymmetrically(
         fanout_dispatch._OVERRIDES.clear()
         monkeypatch.setattr(dispatch_mod, "schedule_dispatch", lambda *_a, **_kw: None)
 
-        async def _dp_ready(*_a, **_kw):
-            return None
-
-        monkeypatch.setattr(dispatch_mod, "wait_for_data_plane", _dp_ready)
         app = SimpleNamespace(
             state=SimpleNamespace(
                 pool=postgres_pool,
@@ -417,6 +414,7 @@ async def test_a_restart_drops_overrides_asymmetrically(
                 ),
                 running_dispatches=set(),
                 reconcile_resume_task=None,
+                data_plane_gate=opened_data_plane_gate(),
             )
         )
         await dispatch_mod.reconcile_inflight_tickets(app)

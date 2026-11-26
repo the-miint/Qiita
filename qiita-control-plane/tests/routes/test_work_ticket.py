@@ -40,9 +40,14 @@ from qiita_common.models import (
     WorkTicketState,
 )
 
-from qiita_control_plane.dispatch import build_dispatch_semaphore
+from qiita_control_plane.dispatch import DATA_PLANE_GATE_REASON, build_dispatch_semaphore
 from qiita_control_plane.repositories.mask_definition import transition_mask_definition_status
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.dispatch import (
+    closed_data_plane_gate,
+    opened_data_plane_gate,
+    wait_until_gated,
+)
 
 pytestmark = pytest.mark.db
 
@@ -96,6 +101,7 @@ async def wt_client(postgres_pool, stub_compute_backend_client, ingest_root):
     app.state.compute_backend_client = stub_compute_backend_client
     app.state.running_dispatches = set()
     app.state.dispatch_semaphore = build_dispatch_semaphore()
+    app.state.data_plane_gate = opened_data_plane_gate()
 
     created_principals: list[int] = []
     created_tickets: list[int] = []
@@ -3636,10 +3642,6 @@ async def test_reconcile_schedules_resume_for_non_terminal_only(
             lambda app, idx, **kw: scheduled.append((idx, kw)),
         )
 
-        async def _dp_ready(*_a, **_kw):
-            return None
-
-        monkeypatch.setattr(dispatch, "wait_for_data_plane", _dp_ready)
         app = SimpleNamespace(
             state=SimpleNamespace(
                 pool=postgres_pool,
@@ -3647,6 +3649,7 @@ async def test_reconcile_schedules_resume_for_non_terminal_only(
                 settings=SimpleNamespace(data_plane_url="grpc://unused"),
                 running_dispatches=set(),
                 reconcile_resume_task=None,
+                data_plane_gate=opened_data_plane_gate(),
             )
         )
         count = await dispatch.reconcile_inflight_tickets(app)
@@ -3698,13 +3701,8 @@ async def test_reconcile_skips_a_ticket_run_while_it_waited_for_the_data_plane(
     )
 
     release = asyncio.Event()
-
-    async def _wait(_url):
-        await release.wait()
-
     resumed: list[int] = []
     dispatched_by_route: list[int] = []
-    monkeypatch.setattr(dispatch, "wait_for_data_plane", _wait)
     monkeypatch.setattr(dispatch, "schedule_dispatch", lambda _app, idx, **_kw: resumed.append(idx))
     monkeypatch.setattr(
         work_ticket_routes,
@@ -3718,6 +3716,7 @@ async def test_reconcile_skips_a_ticket_run_while_it_waited_for_the_data_plane(
             settings=SimpleNamespace(data_plane_url="grpc://unused"),
             running_dispatches=set(),
             reconcile_resume_task=None,
+            data_plane_gate=release,
         )
     )
     await dispatch.reconcile_inflight_tickets(app)
@@ -4953,6 +4952,85 @@ def _with_follow_on(body: dict, action_id: str, version: str, context: dict) -> 
     }
 
 
+async def _ticket_gate_state(postgres_pool, idx: int) -> tuple:
+    row = await postgres_pool.fetchrow(
+        "SELECT state::text, transient_reason FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        idx,
+    )
+    return tuple(row.values())
+
+
+def _record_runs(monkeypatch) -> list[int]:
+    """Replace the autouse no-op `_run_and_log` with one that records each ticket run."""
+    ran: list[int] = []
+
+    async def _record(_app, idx, **_kwargs):
+        ran.append(idx)
+
+    monkeypatch.setattr("qiita_control_plane.dispatch._run_and_log", _record)
+    return ran
+
+
+async def test_a_submission_before_the_data_plane_is_up_waits_for_it(
+    wt_client, postgres_pool, admin_token, reference_action, reference_idx, monkeypatch
+):
+    """A ticket submitted while the data plane gate is closed is accepted, waits
+    PENDING with a transient_reason, and runs once the gate opens."""
+    from qiita_control_plane.main import app
+
+    ran = _record_runs(monkeypatch)
+    token, _ = admin_token
+    action_id, version = reference_action
+    async with closed_data_plane_gate(app) as gate:
+        resp = await wt_client.post(
+            URL_WORK_TICKET_PREFIX,
+            json=_body(action_id, version, reference_idx),
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 202, resp.text
+        idx = resp.json()["work_ticket_idx"]
+        wt_client._created_tickets.append(idx)
+        await wait_until_gated(postgres_pool, idx)
+        assert ran == []
+        assert await _ticket_gate_state(postgres_pool, idx) == (
+            WorkTicketState.PENDING.value,
+            DATA_PLANE_GATE_REASON,
+        )
+
+        gate.set()
+        await asyncio.gather(*app.state.running_dispatches)
+    assert ran == [idx]
+    assert await _ticket_gate_state(postgres_pool, idx) == (WorkTicketState.PENDING.value, None)
+
+
+async def test_a_dispatch_cancelled_while_it_waits_for_the_data_plane_clears_its_reason(
+    wt_client, postgres_pool, admin_token, reference_action, reference_idx, monkeypatch
+):
+    """Shutdown cancels a dispatch still waiting on the gate; the ticket must not keep
+    a reason that no longer holds."""
+    from qiita_control_plane.main import app
+
+    ran = _record_runs(monkeypatch)
+    token, _ = admin_token
+    action_id, version = reference_action
+    async with closed_data_plane_gate(app):
+        resp = await wt_client.post(
+            URL_WORK_TICKET_PREFIX,
+            json=_body(action_id, version, reference_idx),
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 202, resp.text
+        idx = resp.json()["work_ticket_idx"]
+        wt_client._created_tickets.append(idx)
+        await wait_until_gated(postgres_pool, idx)
+        tasks = list(app.state.running_dispatches)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert ran == []
+    assert await _ticket_gate_state(postgres_pool, idx) == (WorkTicketState.PENDING.value, None)
+
+
 async def _submit_with_follow_on(
     wt_client, token, sequenced_pool_action, follow_on_action, pool, ingest_dir, context
 ):
@@ -5304,6 +5382,47 @@ async def test_reconcile_follow_ons_submits_one_with_no_outcome(
     children = await _pool_tickets(postgres_pool, sequenced_pool_for_wt, follow_on_action[0])
     assert await _follow_on_outcome(postgres_pool, parent_idx) == (children[0], None)
     assert len(children) == 1
+
+
+async def test_a_follow_on_reconciled_before_the_data_plane_is_up_waits_for_it(
+    wt_client,
+    postgres_pool,
+    admin_token,
+    sequenced_pool_action,
+    follow_on_action,
+    sequenced_pool_for_wt,
+    ingest_dir,
+    monkeypatch,
+):
+    """A follow-on submitted by the startup reconcile while the data plane gate is
+    closed is created but not run, and runs once the gate opens."""
+    from qiita_control_plane.follow_on import reconcile_follow_ons
+    from qiita_control_plane.main import app
+
+    token, _ = admin_token
+    resp = await _submit_with_follow_on(
+        wt_client,
+        token,
+        sequenced_pool_action,
+        follow_on_action,
+        sequenced_pool_for_wt,
+        ingest_dir,
+        {"trim": 150},
+    )
+    parent_idx = resp.json()["work_ticket_idx"]
+    await asyncio.gather(*app.state.running_dispatches)
+    await _complete(postgres_pool, parent_idx)
+
+    ran = _record_runs(monkeypatch)
+    async with closed_data_plane_gate(app) as gate:
+        await reconcile_follow_ons(app)
+        (child,) = await _pool_tickets(postgres_pool, sequenced_pool_for_wt, follow_on_action[0])
+        await wait_until_gated(postgres_pool, child)
+        assert ran == []
+
+        gate.set()
+        await asyncio.gather(*app.state.running_dispatches)
+    assert ran == [child]
 
 
 async def test_follow_on_is_never_created_twice(

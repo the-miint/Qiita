@@ -39,6 +39,7 @@ from qiita_control_plane.ena_import.batch import (
     create_ena_import_batch,
 )
 from qiita_control_plane.testing.db_seeds import seed_user_principal
+from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 
 from conftest import cleanup_ena_study, ducklake_connect
 
@@ -159,6 +160,7 @@ async def batch_app(postgres_pool):
     app.state.running_dispatches = set()
     app.state.running_ena_import_batches = set()
     app.state.dispatch_semaphore = build_dispatch_semaphore()
+    app.state.data_plane_gate = opened_data_plane_gate()
 
     yield app
 

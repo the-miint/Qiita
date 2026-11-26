@@ -48,7 +48,12 @@ from .ena_import.batch import _STUDY_CONCURRENCY
 from .fanout_dispatch import cohort_for_work_ticket, held_cohorts, top_up_dispatch
 from .follow_on import submit_follow_on
 from .health import wait_for_data_plane
-from .runner import _infra_backoff_delay, run_workflow
+from .runner import (
+    _clear_transient_retry,
+    _infra_backoff_delay,
+    _note_transient_retry,
+    run_workflow,
+)
 
 if TYPE_CHECKING:
     import asyncpg
@@ -259,6 +264,52 @@ async def _pump_ticket_cohort(app: FastAPI, work_ticket_idx: int) -> None:
             )
 
 
+# Shown on a ticket whose dispatch waits on the data plane gate.
+DATA_PLANE_GATE_REASON = "waiting for the data plane to report SERVING after a control-plane start"
+
+
+def data_plane_gate(app: FastAPI) -> asyncio.Event:
+    """Resolve the data plane gate on `app.state`, or fail naming the wiring gap.
+
+    The gate holds every dispatch, fresh or resumed, until the data plane has
+    reported SERVING once since this process started. A run's first data plane call
+    is at submission, and a data plane that is not up yet fails it there with no
+    retry. The control plane can start first on any deploy, and startup re-drives
+    and API submissions all dispatch through `schedule_dispatch`, so the wait is
+    here rather than on each path. `open_data_plane_gate` opens it once; it never
+    closes, so a data plane lost later fails a submission as before."""
+    gate = getattr(app.state, "data_plane_gate", None)
+    if gate is None:
+        raise RuntimeError(
+            "app.state.data_plane_gate is not wired; the lifespan sets it and starts"
+            " open_data_plane_gate, so a fixture that builds app.state by hand must set"
+            " it too"
+        )
+    return gate
+
+
+async def open_data_plane_gate(app: FastAPI) -> None:
+    """Wait for the data plane to report SERVING, then open the gate for the life of
+    the process. Run by the lifespan as `app.state.data_plane_gate_task`."""
+    gate = data_plane_gate(app)
+    await wait_for_data_plane(app.state.settings.data_plane_url)
+    gate.set()
+
+
+async def _wait_for_data_plane_gate(app: FastAPI, work_ticket_idx: int) -> None:
+    """Hold a dispatch until the gate opens, with the ticket's `transient_reason`
+    saying why. The reason is cleared however the wait ends, shutdown included."""
+    gate = data_plane_gate(app)
+    if gate.is_set():
+        return
+    _log.info("work_ticket %d waits for the data plane before dispatch", work_ticket_idx)
+    try:
+        await _note_transient_retry(app.state.pool, work_ticket_idx, DATA_PLANE_GATE_REASON)
+        await gate.wait()
+    finally:
+        await _clear_transient_retry(app.state.pool, work_ticket_idx)
+
+
 def schedule_dispatch(app: FastAPI, work_ticket_idx: int, *, resume: bool = False) -> asyncio.Task:
     """Fire-and-forget dispatch of one work ticket.
 
@@ -275,8 +326,9 @@ def schedule_dispatch(app: FastAPI, work_ticket_idx: int, *, resume: bool = Fals
     also a process-wide cap on in-flight workflows: tasks past it queue FIFO
     and start as slots free, logging the wait when they do. Startup reconcile
     and `POST /work-ticket/{idx}/run` dispatch through this same path, so they
-    queue here too. The semaphore is read before the task exists, so a boot
-    that never wired it raises here instead of orphaning a task.
+    queue here too. The semaphore and the data plane gate are read before the task
+    exists, so a boot that never wired them raises here instead of orphaning a task.
+    The task waits on `data_plane_gate` before it takes a slot.
 
     Pre-conditions enforced by the caller, not here:
       * Without `resume`, the ticket must be PENDING. The runner enforces this
@@ -295,6 +347,7 @@ def schedule_dispatch(app: FastAPI, work_ticket_idx: int, *, resume: bool = Fals
         )
 
     semaphore = dispatch_semaphore(app)
+    data_plane_gate(app)
 
     async def _bounded_run() -> None:
         # A dispatched ticket is its own unit of work even when a step scheduled it
@@ -305,6 +358,7 @@ def schedule_dispatch(app: FastAPI, work_ticket_idx: int, *, resume: bool = Fals
             await _bounded_run_inner()
 
     async def _bounded_run_inner() -> None:
+        await _wait_for_data_plane_gate(app, work_ticket_idx)
         # Observable queueing: without this a ticket waiting for a slot is
         # indistinguishable from one whose dispatch died (no runner has started
         # it, so no transient_reason, no dispatch_held), and the in-flight gate
@@ -381,9 +435,9 @@ async def reconcile_inflight_tickets(app: FastAPI) -> int:
     lifted; see docs/architecture/processing.md "Work Ticket Lifecycle".
 
     The resume runs in `app.state.reconcile_resume_task`, which first waits for the
-    data plane to report SERVING so a CP that starts before it doesn't fail every
-    ticket at submission. A ticket whose row changed meanwhile (a `/run` dispatched
-    it) is skipped, not resumed on top of that run.
+    data plane gate (`data_plane_gate`) to open, so the snapshot is compared after
+    the wait. A ticket whose row changed meanwhile (a `/run` dispatched it) is
+    skipped, not resumed on top of that run.
 
     A failure after the wait is logged and retried with a capped backoff until it
     succeeds or the task is cancelled.
@@ -416,7 +470,7 @@ async def reconcile_inflight_tickets(app: FastAPI) -> int:
     scheduled: set[int] = set()
 
     async def _resume_attempt() -> None:
-        await wait_for_data_plane(app.state.settings.data_plane_url)
+        await data_plane_gate(app).wait()
         current = await _inflight_ticket_versions(app.state.pool)
         todo = [i for i in idxs if i not in scheduled]
         resumable = [i for i in todo if current.get(i) == snapshot[i]]

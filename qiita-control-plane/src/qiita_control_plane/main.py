@@ -31,6 +31,7 @@ from .dispatch import (
     dispatch_max_inflight_ceiling,
     dispatch_semaphore,
     drain_running_dispatches,
+    open_data_plane_gate,
     production_pool_max_size,
     reconcile_inflight_tickets,
 )
@@ -110,6 +111,11 @@ async def lifespan(app: FastAPI):
     # the first route, or in the fan-out pump where a raise strands a released
     # ticket that no later pump counts.
     dispatch_semaphore(app)
+    # See dispatch.data_plane_gate.
+    app.state.data_plane_gate = asyncio.Event()
+    app.state.data_plane_gate_task = asyncio.create_task(
+        open_data_plane_gate(app), name="open_data_plane_gate"
+    )
     # Re-attach any tickets left in non-terminal state by a previous CP
     # process — they have no live owner. Resumed in-place (re-attach to a
     # live SLURM job, finalize one that finished while we were down, or fail
@@ -175,6 +181,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        app.state.data_plane_gate_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await app.state.data_plane_gate_task
         if app.state.reconcile_resume_task is not None:
             app.state.reconcile_resume_task.cancel()
             with suppress(asyncio.CancelledError):
