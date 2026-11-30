@@ -414,6 +414,12 @@ def _below_floor(received: int, elapsed: float, slack: float, floor_rate: int) -
     return elapsed > slack and received / elapsed < floor_rate
 
 
+def media_type(content_type: str) -> str:
+    """`content_type`'s bare media type: without parameters (`; charset=`), which are not
+    part of the type, and lowercased, since media types are case-insensitive."""
+    return content_type.split(";")[0].strip().lower()
+
+
 def fetch_binary(
     base_url: str,
     token: str,

@@ -104,7 +104,7 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
         accept=FEATURE_TABLE_MEDIA_TYPE,
         json=_request(args).model_dump(exclude_none=True, exclude_defaults=True),
     )
-    if not content_type.startswith(FEATURE_TABLE_MEDIA_TYPE):
+    if _common.media_type(content_type) != FEATURE_TABLE_MEDIA_TYPE:
         raise RuntimeError(f"/feature-table answered {content_type!r}, not a feature table")
     columns, rows = read_feature_table(body)
     rows = _decoded(rows)

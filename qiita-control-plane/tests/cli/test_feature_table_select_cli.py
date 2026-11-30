@@ -189,6 +189,26 @@ def test_a_parameter_without_a_value_is_refused_before_anything_is_read(
     assert "KEY=VALUE" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("content_type", "rc"),
+    [
+        ("Application/Vnd.Apache.Arrow.Stream; charset=binary", 0),
+        ("application/vnd.apache.arrow.streamx", 1),
+        ("application/zip", 1),
+    ],
+)
+def test_the_answer_is_read_by_its_bare_media_type(monkeypatch, tmp_path, content_type, rc):
+    body = _body(_values([("QM1", "QF1", 5.0)]), _features([("QF1", "ACGT")]))
+    _run(
+        monkeypatch,
+        tmp_path,
+        None,
+        None,
+        fetch_binary=lambda *_, **__: (body, content_type),
+        rc=rc,
+    )
+
+
 def test_a_repeated_parameter_is_refused_before_anything_is_read(monkeypatch, tmp_path, capsys):
     def fetch_binary(*_, **__):
         raise AssertionError("nothing should be read for a repeated parameter")
