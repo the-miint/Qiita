@@ -30,7 +30,7 @@ CREATE UNIQUE INDEX exported_feature_live_observed_feature
 
 -- The detach trigger names the entity it severed; an observed feature has no reference,
 -- so its reason names the feature alone rather than "of reference " with nothing after.
--- 20260813000000_exported_feature.sql explains the rest of the function, unchanged here.
+-- The rest of the function is unchanged from the migration that created it.
 CREATE OR REPLACE FUNCTION qiita.retire_detached_exported_feature()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
@@ -56,7 +56,6 @@ BEGIN
     IF NEW.genome_idx IS NULL AND OLD.genome_idx IS NOT NULL THEN
         severed := format('genome %s', OLD.genome_idx);
     ELSIF NEW.feature_idx IS NULL AND OLD.feature_idx IS NOT NULL THEN
-        -- An observed feature has no reference to name.
         severed := CASE OLD.entity_kind
             WHEN 'observed_feature' THEN format('observed feature %s', OLD.feature_idx)
             ELSE format('feature %s of reference %s', OLD.feature_idx, OLD.reference_idx)
@@ -77,7 +76,7 @@ $$;
 
 -- migrate:down
 
--- The detach trigger as 20260813000000_exported_feature.sql wrote it.
+-- The detach trigger as the migration that created it wrote it.
 CREATE OR REPLACE FUNCTION qiita.retire_detached_exported_feature()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE

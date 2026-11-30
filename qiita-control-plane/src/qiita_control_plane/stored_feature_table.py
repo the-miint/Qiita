@@ -279,8 +279,8 @@ async def resolve_cohort(
                 )
             if unavailable:
                 reasons.append(
-                    f"{len(unavailable)} have processed prep_samples only from runs ENA no"
-                    f" longer makes available: {unavailable[:5]}"
+                    f"{len(unavailable)} have processed prep_samples only whose sequencing"
+                    f" data ENA no longer makes available: {unavailable[:5]}"
                 )
             raise CohortError(
                 404, f"{len(missing)} named biosample(s) cannot be served: {'; '.join(reasons)}"
@@ -306,9 +306,9 @@ async def resolve_cohort(
     ]
     cohort = Cohort(source=source, runs=runs, parameters=parameters, samples=samples)
     # A study cohort has no bound, and a biosample may have several prep_samples, while
-    # the route reads the whole Flight stream into one response, so refuse a cohort too
-    # large to sign as a single ticket rather than buffer an unbounded table. Narrowing
-    # is the caller's to do, since the table's meaning is the whole cohort.
+    # the route reads the cohort under one signed ticket and stages it whole, so refuse a
+    # cohort too large for one ticket rather than stage an unbounded table. Narrowing is
+    # the caller's to do, since the table's meaning is the whole cohort.
     if len(cohort.prep_sample_idxs) > MAX_COHORT_PREP_SAMPLE_IDX:
         raise CohortError(
             413,

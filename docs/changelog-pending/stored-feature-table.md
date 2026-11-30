@@ -9,9 +9,7 @@
   answers one Arrow IPC stream: a row per value, sparse COO `(sample, feature, value)`
   carrying the feature's `sequence`, `length` and `md5`, with the table's columns (each
   processed sample under its QM, with the runs' shared settings) and the row count in the
-  schema's metadata. Every refusal comes before the first byte, and a reader checks its
-  rows against the stated count. This serves the table from the control plane until the
-  data plane serves it under signed, paged tickets. Features are named through
+  schema's metadata, which a reader checks its rows against. Features are named through
   `exported_feature` the same way a genome is (a feature Qiita observed itself, such as
   a de-novo ASV, gets a minted `QF`), and the relabel is the one `feature-table build`
   uses. Access is all-or-nothing over the cohort, checked before the data plane is read.

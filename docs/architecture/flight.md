@@ -435,9 +435,7 @@ over the cohort, it reads the values over Flight, relabels them in its own DuckD
 through the same `qiita_common.analytic` relabel the client-side table uses
 (`ft.FEATURE_AXIS` here, `ft.GENOME_AXIS` there), and answers one Arrow IPC stream: a
 row per value carrying its feature's sequence and md5, with the columns (JSON) and the
-row count in the schema's metadata. Every refusal happens before the first byte, and a
-reader checks the rows it got against the stated count, as a DoGet consumer does against
-`count_doget`. It is a stopgap: serving these rows from the data plane under signed paged
-tickets is the sample-discovery plan's S6. Authorization, the identifier mints and the
+row count in the schema's metadata (`qiita_common.feature_table_stream` says how a
+reader knows it is whole). Authorization, the identifier mints and the
 ticket scope are the ones described above; the CLI writes the bundle, BIOM included,
 with `feature-table build`'s writer.
