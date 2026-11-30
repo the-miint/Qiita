@@ -165,7 +165,7 @@ class Settings:
     # Node cache root (PATH_NODE_LOCAL): a directory on each compute node's own disk
     # that `node_cache` copies sealed folders into on first use. Optional; unset,
     # jobs read them from PATH_DERIVED. Must be absolute when set
-    # (`_resolve_path_node_local`); its existence is not checked here, because it is
+    # (`resolve_path_node_local`); its existence is not checked here, because it is
     # not on the orchestrator's host. On the launcher path it is read from the job
     # env, which `node_local_job_env` writes.
     path_node_local: str | None = None
@@ -199,7 +199,7 @@ class Settings:
         path_derived_images = (
             _resolve_path_derived_images() if backend_type == BACKEND_SLURM else None
         )
-        path_node_local = _resolve_path_node_local()
+        path_node_local = resolve_path_node_local()
         return cls(
             backend_type=backend_type,
             path_scratch=os.environ.get(
@@ -220,7 +220,7 @@ class Settings:
         )
 
 
-def _resolve_path_node_local() -> str | None:
+def resolve_path_node_local() -> str | None:
     """PATH_NODE_LOCAL, or None when unset. A set value must be absolute: it names
     the same directory on every compute node, whatever the job's working directory."""
     raw = os.environ.get("PATH_NODE_LOCAL") or None
