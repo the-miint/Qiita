@@ -390,6 +390,24 @@ async def test_a_named_biosample_no_matching_run_processed_404s(role_keyed_clien
     assert run["fetched"] == []
 
 
+async def test_a_named_biosample_withdrawn_at_ena_404s_saying_so(role_keyed_clients, amplicon_run):
+    """ps_c was processed, but ENA no longer makes its run available: the refusal names it
+    as that, apart from a biosample no run processed (ps_e)."""
+    run, db = amplicon_run, role_keyed_clients["pool"]
+    await db.execute(
+        "UPDATE qiita.sequenced_sample SET ena_status = 'suppressed' WHERE prep_sample_idx = $1",
+        run["ps_c"],
+    )
+    resp = await _post(
+        role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a", "ps_c", "ps_e"))
+    )
+    assert resp.status_code == 404, resp.text
+    detail = resp.json()["detail"]
+    assert f"no longer makes available: ['{run['qb'][run['ps_c']]}']" in detail
+    assert f"processed: ['{run['qb'][run['ps_e']]}']" in detail
+    assert run["fetched"] == []
+
+
 async def test_refuses_a_partially_readable_cohort_whole(role_keyed_clients, amplicon_run):
     """The reader sees study_1 only; ps_b is study_2's. Nothing is fetched."""
     run = amplicon_run

@@ -55,7 +55,6 @@ from .auth.tickets import sign_ticket
 from .repositories.biosample import fetch_biosample_idxs_by_identifier
 from .repositories.exported_feature import mint_observed_features
 from .repositories.prep_sample import fetch_live_prep_sample_idxs_by_biosample
-from .repositories.sequenced_sample import ACTIVE_ROSTER_ROW
 from .repositories.study import fetch_study_idxs_by_natural_key
 from .sample_names import BIOSAMPLE_NAME_JOIN, BIOSAMPLE_NAME_SQL
 
@@ -253,8 +252,8 @@ async def resolve_cohort(
     A processed sample is a live QM (`exported_identifier`) of an active run of the
     method whose params contain `request.parameters` (as JSON compares them), and whose
     prep_sample is in the study (live link) or among the named biosamples' prep_samples,
-    with neither it nor its biosample retired, and not ENA-flagged: the rows a roster read
-    includes, so a study cohort and a biosample cohort agree. Each workflow mints one per
+    with neither it nor its biosample retired, so a study cohort and a biosample cohort
+    agree, and whose run ENA still makes available (`ena_status` NULL). Each workflow mints one per
     prep_sample it reported on, so a prep_sample two matching runs processed, or a
     biosample with two processed prep_samples, is two columns. The runs must agree on the
     method's merge keys (`_shared_settings`). A named biosample no matching run processed
@@ -263,7 +262,7 @@ async def resolve_cohort(
     # Ordered so the answer, and the columns' order in it, is the same on every request.
     processed = await pool.fetch(
         "SELECT ei.processing_idx, ei.prep_sample_idx, ps.biosample_idx, ei.export_id, p.params,"
-        f"      {BIOSAMPLE_NAME_SQL} AS biosample"
+        f"      {BIOSAMPLE_NAME_SQL} AS biosample, ss.ena_status"
         "  FROM qiita.exported_identifier ei"
         "  JOIN qiita.processing p ON p.processing_idx = ei.processing_idx"
         "  JOIN qiita.prep_sample ps ON ps.idx = ei.prep_sample_idx"
@@ -271,7 +270,7 @@ async def resolve_cohort(
         f" {BIOSAMPLE_NAME_JOIN}"
         "  LEFT JOIN qiita.sequenced_sample ss ON ss.prep_sample_idx = ps.idx"
         " WHERE p.workflow = $1 AND p.status = $5 AND p.params @> $2::jsonb"
-        f"   AND NOT ei.retired AND NOT b.retired AND {ACTIVE_ROSTER_ROW}"
+        "   AND NOT ei.retired AND NOT ps.retired AND NOT b.retired"
         "   AND ($3::bigint IS NULL OR EXISTS ("
         "     SELECT 1 FROM qiita.prep_sample_to_study pst"
         "      WHERE pst.prep_sample_idx = ps.idx AND pst.study_idx = $3 AND NOT pst.retired))"
@@ -283,14 +282,28 @@ async def resolve_cohort(
         None if scope.biosample_idx is None else scope.prep_sample_idxs,
         ProcessingStatus.ACTIVE,
     )
+    # Read with the ENA-withdrawn rows, so a refusal can tell them from unprocessed ones.
+    withdrawn = {r["biosample_idx"] for r in processed if r["ena_status"] is not None}
+    processed = [r for r in processed if r["ena_status"] is None]
     if scope.biosample_idx is not None:
         processed_biosamples = {r["biosample_idx"] for r in processed}
-        unprocessed = [v for v, b in scope.biosample_idx.items() if b not in processed_biosamples]
-        if unprocessed:
+        missing = {v: b for v, b in scope.biosample_idx.items() if b not in processed_biosamples}
+        unprocessed = [v for v, b in missing.items() if b not in withdrawn]
+        unavailable = [v for v, b in missing.items() if b in withdrawn]
+        if missing:
+            reasons = []
+            if unprocessed:
+                reasons.append(
+                    f"{len(unprocessed)} have no prep_sample a matching {source.method} run"
+                    f" processed: {unprocessed[:5]}"
+                )
+            if unavailable:
+                reasons.append(
+                    f"{len(unavailable)} have processed prep_samples only from runs ENA no"
+                    f" longer makes available: {unavailable[:5]}"
+                )
             raise CohortError(
-                404,
-                f"{len(unprocessed)} named biosample(s) have no prep_sample a matching"
-                f" {source.method} run processed: {unprocessed[:5]}",
+                404, f"{len(missing)} named biosample(s) cannot be served: {'; '.join(reasons)}"
             )
     if not processed:
         raise CohortError(
