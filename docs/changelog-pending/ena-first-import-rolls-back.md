@@ -6,6 +6,7 @@
   no `study_idx`. Re-importing creates the study afresh; a rolled-back creation leaves gaps in
   the study idx and `QS` handle numbers. Imports of one accession now take turns, the second
   waiting for the first to commit or roll back. The waiter gives up after 90 s and its item
-  fails with a reason naming the accession and saying another import holds it. Studies
-  already left empty by an earlier failed import are not removed; the runbook has a query to
-  list them.
+  fails with a reason naming the accession and saying another import holds it. A migration
+  deletes the studies that earlier failed imports left empty, with their `QS` handles, grants
+  and study-local fields, keeping any study with a sample, work ticket, tag or child study, or
+  an import still running; the view `qiita.empty_ena_imported_study` lists what it deletes.

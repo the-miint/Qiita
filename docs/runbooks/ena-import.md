@@ -179,16 +179,27 @@ study, its owner grant and its pools are gone, and the item is `failed` with no
 `study_idx`. Re-importing creates the study afresh, under a new idx and `QS` handle. The
 rolled-back ones leave gaps in both numberings. Concurrent imports of one accession take
 turns: the second waits for the first to commit or roll back, and gives up after 90 s,
-failing its item with `another import holds <accession>; gave up waiting 90s for it`. An
-import-created study with no `biosample` or `prep_sample` links stays until a re-import
-succeeds into it. List them with:
+failing its item with `another import holds <accession>; gave up waiting 90s for it`.
+
+Before that, a failed first import left its study behind, empty and `public`. Migration
+`20261130000000_delete_empty_ena_imported_studies` deleted those, with their `QS`
+handles, grants and study-local fields; each item that named one has no `study_idx`
+and its reason ends `the study it left empty was deleted later`. Re-import the
+accession to create the study afresh. The migration's view
+`qiita.empty_ena_imported_study` defines such a study (what it checks is in the
+migration's header) and should list none:
 
 ```sql
-SELECT s.idx, s.bioproject_accession, i.idx AS item_idx
-FROM qiita.study s
-JOIN qiita.ena_import_batch_item i ON i.study_idx = s.idx AND i.study_created
-WHERE NOT EXISTS (SELECT 1 FROM qiita.biosample_to_study WHERE study_idx = s.idx)
-  AND NOT EXISTS (SELECT 1 FROM qiita.prep_sample_to_study WHERE study_idx = s.idx);
+SELECT * FROM qiita.empty_ena_imported_study;
+```
+
+If it lists any, an import on an older build left them. The migration's `migrate:up`
+block is idempotent; re-run it to delete them:
+
+```bash
+# [operator] in the checkout; DATABASE_URL set as in docs/runbooks/redeploy.md (migrate step)
+cd ~/qiita-miint/qiita-control-plane
+sed -n '/^-- migrate:up/,/^-- migrate:down/p' db/migrations/20261130000000_delete_empty_ena_imported_studies.sql | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
 ```
 
 A study matched by either the incoming `bioproject_accession` or `ena_study_accession`

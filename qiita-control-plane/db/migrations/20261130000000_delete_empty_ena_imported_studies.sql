@@ -1,0 +1,74 @@
+-- migrate:up
+
+-- =============================================================================
+-- DELETE THE STUDIES THAT FAILED ENA IMPORTS LEFT EMPTY
+-- =============================================================================
+--
+-- A first ENA import used to commit the study it created before registering
+-- anything into it, so an item that then failed left an empty study behind,
+-- recorded as import-created (`qiita.ena_import_batch_item.study_created`) and
+-- public. A first import now creates and registers its study in one
+-- transaction (`ena_import.batch._process_one_study`), so a failure leaves
+-- nothing. This migration deletes the studies left before that.
+--
+-- The view below is the one definition of such a study; the up step deletes
+-- what it lists, and the runbook (docs/runbooks/ena-import.md) and deploy
+-- checklist read it. A study is listed when an import created it, nothing was
+-- put in it, and no import of it is still running:
+--   * no biosample_to_study or prep_sample_to_study row, live or retired (a
+--     retired link is the study's record of a sample it held);
+--   * no work_ticket, study tag or child study, which only a person adds;
+--   * every import item naming it has failed. An item still running on the
+--     build being replaced may yet fill the study, so it is left for the
+--     post-restart re-run of this block.
+--
+-- What a failed first import did write goes with the study: its QS handle
+-- (exported_entity), its study_access grants, and its study-local fields,
+-- which registration mints before the first run. A field holding values or
+-- exceptions RESTRICTs the delete and fails the migration loudly; with no
+-- sample linked, none can. The import items that named the study keep their
+-- state and reason, lose the study_idx, and say why in the reason, so a
+-- re-import of the accession creates a study afresh.
+--
+-- The view does not read default_tier, so the deletion is the same whether
+-- the migration that made import-created studies public has run or not.
+CREATE OR REPLACE VIEW qiita.empty_ena_imported_study AS
+SELECT s.idx AS study_idx, s.bioproject_accession, e.export_entity_id
+  FROM qiita.study s
+  LEFT JOIN qiita.exported_entity e ON e.study_idx = s.idx
+ WHERE EXISTS (SELECT 1 FROM qiita.ena_import_batch_item i
+                WHERE i.study_idx = s.idx AND i.study_created)
+   AND NOT EXISTS (SELECT 1 FROM qiita.ena_import_batch_item i
+                    WHERE i.study_idx = s.idx AND i.state <> 'failed')
+   AND NOT EXISTS (SELECT 1 FROM qiita.biosample_to_study l WHERE l.study_idx = s.idx)
+   AND NOT EXISTS (SELECT 1 FROM qiita.prep_sample_to_study l WHERE l.study_idx = s.idx)
+   AND NOT EXISTS (SELECT 1 FROM qiita.work_ticket t WHERE t.study_idx = s.idx)
+   AND NOT EXISTS (SELECT 1 FROM qiita.study_tag_to_study t WHERE t.study_idx = s.idx)
+   AND NOT EXISTS (SELECT 1 FROM qiita.study c WHERE c.parent_study_idx = s.idx);
+
+DO $$
+DECLARE
+    doomed BIGINT[];
+BEGIN
+    SELECT coalesce(array_agg(study_idx), '{}') INTO doomed
+      FROM qiita.empty_ena_imported_study;
+
+    UPDATE qiita.ena_import_batch_item
+       SET study_idx = NULL,
+           study_created = false,
+           failure_reason = concat_ws('; ', failure_reason,
+                                      'the study it left empty was deleted later')
+     WHERE study_idx = ANY (doomed);
+    DELETE FROM qiita.study_access WHERE study_idx = ANY (doomed);
+    DELETE FROM qiita.biosample_study_field WHERE study_idx = ANY (doomed);
+    DELETE FROM qiita.prep_sample_study_field WHERE study_idx = ANY (doomed);
+    DELETE FROM qiita.exported_entity WHERE study_idx = ANY (doomed);
+    DELETE FROM qiita.study WHERE idx = ANY (doomed);
+END
+$$;
+
+-- migrate:down
+
+-- A deleted study cannot be restored: its rows are gone, and a new one would
+-- get a new idx and QS handle. Only the view goes.
+DROP VIEW qiita.empty_ena_imported_study;

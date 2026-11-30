@@ -28,9 +28,25 @@ _None yet._
   sudo bash -c 'grep -q "^PATH_NODE_LOCAL=" /etc/qiita/compute-orchestrator.env || echo "PATH_NODE_LOCAL=/scratch/qiita-miint" >> /etc/qiita/compute-orchestrator.env'
   ```
 
+- `[operator]` **Before `make migrate`, record the studies the bucket-3 migration deletes:** the
+  empty studies that failed ENA imports left, which have been `public` since the last deploy.
+  This runs the migration's own definition of them, read-only. Keep the output: their `QS`
+  handles stop resolving. (#930)
+  ```bash
+  # [operator] in the pulled checkout; DATABASE_URL set as in docs/runbooks/redeploy.md (migrate step)
+  cd ~/qiita-miint/qiita-control-plane
+  sed -n '/^CREATE OR REPLACE VIEW qiita.empty_ena_imported_study AS$/,/;$/p' db/migrations/20261130000000_delete_empty_ena_imported_studies.sql | sed 1d | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+  ```
+
 ### 3. Migrations
 
 - `20261123000000_krepp_index_lifecycle` adds `state` (existing rows `active`) to `qiita.reference_index`, admits `krepp` in its `index_type` CHECK with a one-active-krepp-build-per-reference unique index and CHECKs that keep every non-krepp row `active` and every krepp row's `fs_path` relative (no existing row can fail them), and adds a nullable `reference_index_idx` to `qiita.work_ticket`; no other row changes. `dbmate` applies it. (#937)
+- `20261130000000_delete_empty_ena_imported_studies` adds the view `qiita.empty_ena_imported_study`
+  and deletes every study it lists: one an ENA import created, with no sample, work ticket, tag
+  or child study, and no import of it still running. Each goes with its `QS` handle, grants and
+  study-local fields; the import items that named it keep their state, lose the `study_idx`, and
+  say so in their reason. Deleting is irreversible, and its down step only drops the view.
+  `dbmate` applies it. (#930)
 
 ### 4. Deploy
 
@@ -42,7 +58,16 @@ _None yet._
 
 ### 6. After the deploy verifies green
 
-_None yet._
+- `[operator]` **Re-run the empty-ENA-study migration's idempotent `migrate:up` block** right after
+  the restart, for a study that an import on the old build left empty between `make migrate` and
+  the restart, or that an import still running at `make migrate` (which the migration skips)
+  left empty when it failed. Then expect 0. (#930)
+  ```bash
+  # [operator] in the pulled checkout; DATABASE_URL set as in docs/runbooks/redeploy.md (migrate step)
+  cd ~/qiita-miint/qiita-control-plane
+  sed -n '/^-- migrate:up/,/^-- migrate:down/p' db/migrations/20261130000000_delete_empty_ena_imported_studies.sql | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+  psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.empty_ena_imported_study"
+  ```
 
 ### Notes (no host action)
 
