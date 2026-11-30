@@ -1286,7 +1286,7 @@ async def test_patch_study_duplicate_bioproject_accession_409(ctx):
 # A first ENA import creates its study and registers into it in one transaction,
 # so the study row stays uncommitted for as long as registration runs. A native
 # create or edit naming the same accession waits on that row's unique-index entry;
-# the route bounds the wait and answers a retryable 503, rather than holding the
+# the route bounds the wait and answers 409, rather than holding the
 # request until the app pool's command_timeout ends it in a 500.
 
 _HOLDER_WAIT_BOUND_MS = 300
@@ -1336,10 +1336,11 @@ async def _patch_new_study(ctx, field: str, value: str):
 
 @pytest.mark.parametrize("verb", ["post", "patch"])
 @pytest.mark.parametrize("field", ["bioproject_accession", "ena_study_accession"])
-async def test_write_naming_an_accession_an_import_holds_answers_503(ctx, monkeypatch, verb, field):
+async def test_write_naming_an_accession_an_import_holds_answers_409(ctx, monkeypatch, verb, field):
     """Whether the import commits (and the write is then a 409) or rolls back (and
-    the write then lands) is not known while it runs, so the answer is a retryable
-    503, sent while the import still holds the study."""
+    the write then lands) is not known while it runs. The accession is held by another
+    study's registration, which usually commits, so the answer is the 409 a client
+    already handles for a taken accession, sent while the import still holds the study."""
     monkeypatch.setattr(study_routes, "_ACCESSION_WRITE_LOCK_TIMEOUT_MS", _HOLDER_WAIT_BOUND_MS)
     accessions = _accession_pair()
     async with _import_creating_study(
@@ -1354,8 +1355,8 @@ async def test_write_naming_an_accession_an_import_holds_answers_503(ctx, monkey
         else:
             write = _patch_new_study(ctx, field, accessions[field])
         resp = await asyncio.wait_for(write, timeout=10)
-    assert resp.status_code == 503, resp.text
-    assert resp.headers["Retry-After"]
+    assert resp.status_code == 409, resp.text
+    assert "Retry-After" not in resp.headers
     assert "ENA import" in resp.json()["detail"]
 
 

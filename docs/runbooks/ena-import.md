@@ -181,7 +181,7 @@ rolled-back ones leave gaps in both numberings. Concurrent imports of one access
 turns: the second waits for the first to commit or roll back, and gives up after 90 s,
 failing its item with `another import holds <accession>; gave up waiting 90s for it`.
 A native `POST /study` or `PATCH /study/{idx}` naming the accession meanwhile waits 3 s, then
-answers 503; re-issue it once the import ends (409 if it committed the study).
+answers 409. If the import then rolls back, the same request succeeds.
 
 An item whose reason ends `the study it left empty was deleted later` has no
 `study_idx`: migration `20261130000000_delete_empty_ena_imported_studies` deleted the

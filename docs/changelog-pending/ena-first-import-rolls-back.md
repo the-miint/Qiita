@@ -16,8 +16,8 @@
   until the first committed. A first ENA import holds its study and biosamples uncommitted for
   the whole registration, so other imports by the same submitter, and native creates naming
   them, waited behind it and could fail after 10 s. Deleting a user still waits for them.
-- **A native study create or edit naming the accession of an ENA import in progress answers 503
+- **A native study create or edit naming the accession of an ENA import in progress answers 409
   (#930).** `POST /api/v1/study` and `PATCH /api/v1/study/{study_idx}` wait at most 3 s on a
   study another transaction holds uncommitted under the same accession or `study_idx`, then
-  answer 503 with `Retry-After`, instead of failing with a 500 after 10 s. Once the import
-  commits, the same request is a 409; if it rolls back, the request succeeds.
+  answer 409, as for an accession already taken, instead of failing with a 500 after 10 s. If
+  the import rolls back, the same request then succeeds.
