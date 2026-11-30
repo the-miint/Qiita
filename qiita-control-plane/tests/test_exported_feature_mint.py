@@ -149,6 +149,9 @@ async def test_an_observed_feature_mints_a_qf_and_is_idempotent(postgres_pool):
         )
         assert again == handles  # idempotent: the published handle is stable
     finally:
+        # Outside the entity sweep, which reaches exported_feature only through a
+        # prep_sample's genomes; a bare feature belongs to no entity, so its handle and the
+        # feature are deleted here.
         await postgres_pool.execute(
             "DELETE FROM qiita.exported_feature WHERE feature_idx = $1", feature_idx
         )
@@ -182,7 +185,8 @@ async def test_deleting_an_observed_feature_retires_its_handle_naming_the_featur
             " the entity this identifier named no longer exists"
         )
     finally:
-        # The detach NULLed feature_idx, so the row is found by who minted it.
+        # Outside the entity sweep, as above; the detach NULLed feature_idx, so the row is
+        # found by who minted it.
         await postgres_pool.execute(
             "DELETE FROM qiita.exported_feature WHERE created_by_idx = $1", principal_idx
         )

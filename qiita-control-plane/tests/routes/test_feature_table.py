@@ -116,6 +116,9 @@ async def amplicon_run(role_keyed_clients, pool_alignment_seed, monkeypatch):
         "qs": qs,
         **seed,
     }
+    # Outside the entity sweep: a run is a fleet-wide qiita.processing identity, not part
+    # of any entity's graph, so this fixture deletes the runs it minted, and their QMs
+    # first, which reference them. The seed's own sweep then finds no QM left to clear.
     await db.execute(
         "DELETE FROM qiita.exported_identifier WHERE processing_idx = ANY($1::bigint[])", runs
     )
@@ -604,6 +607,8 @@ async def test_each_processed_prep_sample_of_a_biosample_is_a_column(
             await _qm(db, rerun, second),
         }
     finally:
+        # The rerun's QM for the seed's ps_a is outside `second`'s sweep, and it must go
+        # before the fixture deletes the rerun (`runs`), which it references.
         await db.execute("DELETE FROM qiita.exported_identifier WHERE processing_idx = $1", rerun)
         await teardown_entity_graph(db, study_idxs=[], biosample_idxs=[], prep_sample_idxs=[second])
 
