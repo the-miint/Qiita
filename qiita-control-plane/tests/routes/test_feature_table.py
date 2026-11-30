@@ -371,6 +371,31 @@ async def test_a_study_names_its_processed_samples(role_keyed_clients, amplicon_
     ]
 
 
+@pytest.mark.parametrize("table", ["prep_sample", "biosample"])
+async def test_a_study_cohort_leaves_out_a_retired_prep_sample_or_biosample(
+    role_keyed_clients, amplicon_run, table
+):
+    """A study cohort reads the rows a roster read includes, as a biosample cohort does:
+    retiring ps_c, or its biosample, drops its QM from study_1's table."""
+    run, db = amplicon_run, role_keyed_clients["pool"]
+    where = (
+        "idx = $2"
+        if table == "prep_sample"
+        else "idx = (SELECT biosample_idx FROM qiita.prep_sample WHERE idx = $2)"
+    )
+    await db.execute(
+        f"UPDATE qiita.{table} SET retired = true, retired_at = now(), retired_by_idx = $1"
+        f" WHERE {where}",
+        run["owner_idx"],
+        run["ps_c"],
+    )
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
+    assert resp.status_code == 200, resp.text
+    assert [c["export_id"] for c in _answer(resp)[0]["samples"]] == [
+        await _qm(db, run["processing_idx"], run["ps_a"])
+    ]
+
+
 async def test_a_value_that_names_no_study_404s(role_keyed_clients, amplicon_run):
     resp = await _post(role_keyed_clients["wet"], _body(study="QS999999999999"))
     assert resp.status_code == 404, resp.text

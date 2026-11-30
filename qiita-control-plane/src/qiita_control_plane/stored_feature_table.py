@@ -55,6 +55,7 @@ from .auth.tickets import sign_ticket
 from .repositories.biosample import fetch_biosample_idxs_by_identifier
 from .repositories.exported_feature import mint_observed_features
 from .repositories.prep_sample import fetch_live_prep_sample_idxs_by_biosample
+from .repositories.sequenced_sample import ACTIVE_ROSTER_ROW
 from .repositories.study import fetch_study_idxs_by_natural_key
 from .sample_names import BIOSAMPLE_NAME_JOIN, BIOSAMPLE_NAME_SQL
 
@@ -252,11 +253,12 @@ async def resolve_cohort(
     A processed sample is a live QM (`exported_identifier`) of an active run of the
     method whose params contain `request.parameters` (as JSON compares them), and whose
     prep_sample is in the study (live link) or among the named biosamples' prep_samples,
-    and not ENA-flagged. Each workflow mints one per prep_sample it reported on, so a
-    prep_sample two matching runs processed, or a biosample with two processed
-    prep_samples, is two columns. The runs must agree on the method's merge keys
-    (`_shared_settings`). A named biosample no matching run processed is refused rather
-    than trimmed.
+    with neither it nor its biosample retired, and not ENA-flagged: the rows a roster read
+    includes, so a study cohort and a biosample cohort agree. Each workflow mints one per
+    prep_sample it reported on, so a prep_sample two matching runs processed, or a
+    biosample with two processed prep_samples, is two columns. The runs must agree on the
+    method's merge keys (`_shared_settings`). A named biosample no matching run processed
+    is refused rather than trimmed.
     """
     # Ordered so the answer, and the columns' order in it, is the same on every request.
     processed = await pool.fetch(
@@ -269,7 +271,7 @@ async def resolve_cohort(
         f" {BIOSAMPLE_NAME_JOIN}"
         "  LEFT JOIN qiita.sequenced_sample ss ON ss.prep_sample_idx = ps.idx"
         " WHERE p.workflow = $1 AND p.status = $5 AND p.params @> $2::jsonb"
-        "   AND NOT ei.retired AND ss.ena_status IS NULL"
+        f"   AND NOT ei.retired AND NOT b.retired AND {ACTIVE_ROSTER_ROW}"
         "   AND ($3::bigint IS NULL OR EXISTS ("
         "     SELECT 1 FROM qiita.prep_sample_to_study pst"
         "      WHERE pst.prep_sample_idx = ps.idx AND pst.study_idx = $3 AND NOT pst.retired))"
