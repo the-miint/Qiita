@@ -86,8 +86,7 @@ async def test_refuses_a_tree_numbered_another_way(derived, tmp_path):
 
 
 async def test_registers_a_build_whose_lengths_are_an_ulp_from_the_references(derived, tmp_path):
-    # miint's Newick writer can leave a build's tree an ulp from the tree it was built
-    # from (duckdb-miint#508); the lake keeps the exact length.
+    # See BRANCH_LENGTH_RELATIVE_TOLERANCE.
     derived.state["lake_sql"] = (
         "SELECT * REPLACE (node_index AS edge_id, nextafter(branch_length, 2.0) AS branch_length)"
         " FROM read_newick('{nwk}')"

@@ -72,3 +72,20 @@ def test_another_numbering_differs_with_lengths_ignored():
     diff = _diff(renumbered, compare_lengths=False)
     assert diff.missing == 5
     assert diff.examples[0] == "edge 0 under edge 2, tip a"
+
+
+def test_nodes_sharing_edge_numbers_and_tip_pair_one_to_one():
+    # Two unnumbered internal nodes under the root: without pairing, both of expected's
+    # would match actual's one 0.1 and the trees would read as the same.
+    shared = [
+        (0, 2, None, 0.1, False, ""),
+        (1, 2, None, 0.2, False, ""),
+        (2, None, 5, None, False, ""),
+    ]
+    other = [shared[0], (1, 2, None, 0.1, False, ""), shared[2]]
+    conn = duckdb.connect()
+    _table(conn, "expected", shared)
+    _table(conn, "actual", other)
+    diff = tree_difference(conn, "expected", "actual")
+    assert diff.missing == 1
+    assert diff.examples == ["edge none under edge 5, length 0.2"]

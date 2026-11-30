@@ -18,21 +18,21 @@ from dataclasses import dataclass
 import duckdb
 
 # Two branch lengths are the same length when they differ by at most this fraction of
-# the larger. miint's Newick writer prints a length with 15 significant digits, which
-# does not always identify a double (duckdb-miint#508): a tree it wrote, such as a krepp
-# index's, can hold lengths one ulp (about 1e-16 of the length) from the tree it was
-# written from. A length written at 8 significant digits differs by 1e-8 or more of
-# itself, so this still tells two trees apart.
+# the larger. A tree that went through text can hold lengths a few ulps (about 1e-16 of
+# the length each) from the doubles it was written from: miint's Newick writer, which
+# writes a krepp index's tree, prints 15 significant digits (duckdb-miint#508). The
+# tolerance is about 1e4 ulp, so a tree whose lengths moved by more than 1e-12 of
+# themselves, rounding to fewer digits included, is still another tree.
 BRANCH_LENGTH_RELATIVE_TOLERANCE = 1e-12
 
-# Each node's shape, and its rank among the nodes with the same edge numbers and tip,
-# ordered by length, so two trees' nodes pair one to one.
+# Each node's shape, and its rank among the nodes with the same edge number, parent
+# edge number and tip, ordered by length, so two trees' nodes pair one to one.
 _SHAPE = (
-    "SELECT c.edge_id, p.edge_id AS parent_edge_id, c.branch_length,"
-    " CASE WHEN c.is_tip THEN c.name END AS tip,"
-    " row_number() OVER (PARTITION BY c.edge_id, p.edge_id, CASE WHEN c.is_tip THEN c.name END"
-    " ORDER BY c.branch_length NULLS FIRST) AS node_rank"
-    " FROM {t} c LEFT JOIN {t} p ON c.parent_index = p.node_index"
+    "SELECT *, row_number() OVER (PARTITION BY edge_id, parent_edge_id, tip"
+    " ORDER BY branch_length NULLS FIRST) AS node_rank"
+    " FROM (SELECT c.edge_id, p.edge_id AS parent_edge_id, c.branch_length,"
+    " CASE WHEN c.is_tip THEN c.name END AS tip"
+    " FROM {t} c LEFT JOIN {t} p ON c.parent_index = p.node_index)"
 )
 
 _SAME_LENGTH = (
@@ -44,8 +44,9 @@ _SAME_LENGTH = (
 
 @dataclass(frozen=True)
 class TreeDifference:
-    """`missing`: how many of `expected`'s nodes have no node in `actual` with the
-    same shape; `examples`: up to five of them, described; the two node counts."""
+    """`missing`: how many of `expected`'s nodes have no match in `actual` (see
+    `tree_difference`); `examples`: up to five of them, described; the two node
+    counts."""
 
     missing: int
     examples: list[str]
