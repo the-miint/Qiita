@@ -13,20 +13,21 @@ is the server's to choose, and they merge only when their features compare
     or biosamples the request names by any of their identifiers, and `resolve_cohort`
     picks the processed samples of the matching runs among them, each a column under
     its QM;
-  * `fetch_table` reads their values, or their features' sequences, under one signed
-    scope;
-  * `mint_feature_labels` names each feature, and `stage_values` / `stage_features`
-    relabel the reads on `ft.FEATURE_AXIS` into public handles only.
+  * `open_table` streams their values, or their features' sequences, under one signed
+    scope, into a `StagedTable`;
+  * `mint_feature_labels` names each feature, and `StagedTable.relabel` relabels the
+    reads on `ft.FEATURE_AXIS` into public handles only, through `stage_values` /
+    `stage_features`, before `StagedTable.chunks` streams the answer.
 
 Nothing is made dense. Internal idxs are join keys and never reach the output.
 """
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
-import zipfile
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 
 import asyncpg
@@ -40,7 +41,8 @@ from qiita_common.amplicon_constants import (
     ORIENT_PRIMER_BINDING,
     TRIM_BINDING,
 )
-from qiita_common.flight_stream import read_all_counted
+from qiita_common.duckdb_relation import registered
+from qiita_common.flight_stream import counted_doget, counted_reader
 from qiita_common.models import MAX_COHORT_PREP_SAMPLE_IDX
 from qiita_common.models.feature_table import (
     FeatureTableParameter,
@@ -106,27 +108,33 @@ SOURCES: dict[str, Source] = {
     ),
 }
 
-# One `/feature-table` answer: a zip of the columns as JSON (`FeatureTableSamples`), and
-# the values and features as Arrow IPC streams.
-FEATURE_TABLE_MEDIA_TYPE = "application/zip"
-SAMPLES_MEMBER = "samples.json"
-VALUES_MEMBER = "values.arrows"
-FEATURES_MEMBER = "features.arrows"
+# One `/feature-table` answer: one Arrow IPC stream, a row per stored value, carrying
+# its feature's sequence, length and md5. The table's columns (`FeatureTableSamples`)
+# ride as JSON in the schema's metadata under `SAMPLES_METADATA_KEY`, so they arrive
+# before the first row and include a processed sample with no values.
+FEATURE_TABLE_MEDIA_TYPE = "application/vnd.apache.arrow.stream"
+SAMPLES_METADATA_KEY = b"qiita:feature-table"
+# The stream's row count, known before the first byte: a stream cut between two batches
+# still parses, as a shorter table, so a reader checks its rows against this
+# (`counted_reader`), as a Flight reader checks a DoGet against `count_doget`.
+ROWS_METADATA_KEY = b"qiita:rows"
 
-# Dictionary-encoded names: each sample and feature id is sent once, and each row
-# carries two small integer codes and its value. Plain strings would repeat the
-# handle per observation, making the stream larger than a dense TSV.
+# Dictionary-encoded names: each sample and feature id, and each feature's sequence and
+# md5, is sent once, and each row carries small integer codes and its value. Plain
+# strings would repeat them per observation, making the stream larger than a dense TSV.
 _NAME = pa.dictionary(pa.int32(), pa.string())
-VALUES_SCHEMA = pa.schema([("sample", _NAME), ("feature", _NAME), ("value", pa.float64())])
-# Each feature's handle, sequence, length and md5 (`ft.FEATURE_SEQUENCE_TABLE`).
-FEATURES_SCHEMA = pa.schema(
+STREAM_SCHEMA = pa.schema(
     [
-        ("feature", pa.string()),
-        ("sequence", pa.string()),
+        ("sample", _NAME),
+        ("feature", _NAME),
+        ("value", pa.float64()),
+        ("sequence", _NAME),
         ("length", pa.int32()),
-        ("md5", pa.string()),
+        ("md5", _NAME),
     ]
 )
+# Rows per streamed batch.
+STREAM_BATCH_ROWS = 65_536
 
 
 class CohortError(Exception):
@@ -336,14 +344,21 @@ async def resolve_cohort(
     return cohort
 
 
-def fetch_table(*, data_plane_url: str, signing_key: bytes, cohort: Cohort, table: str) -> pa.Table:
-    """Read `table` over the cohort's runs and prep_samples, the two keys the data
-    plane scopes these tables by. Blocking (Flight is synchronous); callers run it
-    off the event loop."""
+@contextlib.contextmanager
+def open_table(
+    *, data_plane_url: str, signing_key: bytes, cohort: Cohort, table: str
+) -> Iterator[pa.RecordBatchReader]:
+    """Stream `table` over the cohort's runs and prep_samples, the two keys the data
+    plane scopes these tables by. The row count is checked when the block exits, so
+    read the reader to its end inside it. Blocking (Flight is synchronous); callers
+    run it off the event loop."""
     scope = {"processing_idx": cohort.runs, "prep_sample_idx": cohort.prep_sample_idxs}
     ticket = sign_ticket(table=table, filter=scope, secret=signing_key)
-    with flight.FlightClient(data_plane_url) as client:
-        return read_all_counted(client, ticket, name=table)
+    with (
+        flight.FlightClient(data_plane_url) as client,
+        counted_doget(client, ticket, name=table) as reader,
+    ):
+        yield reader
 
 
 # The relation `stage_values` creates on the caller's connection (`stage_features`
@@ -352,12 +367,10 @@ VALUE_RELATION = "stored_value"
 
 
 async def mint_feature_labels(
-    pool: asyncpg.Pool, *, source: Source, created_by_idx: int, features: pa.Table
+    pool: asyncpg.Pool, *, source: Source, created_by_idx: int, feature_idx: list[int]
 ) -> pa.Table:
     """`source`'s mint response as Arrow `(feature_idx, export_feature_id)`, minting any
-    handle that is absent. `features` is any cohort relation carrying a `feature_idx`
-    column; the relabel reads the result as the feature label."""
-    feature_idx = sorted({int(f) for f in features.column("feature_idx").to_pylist()})
+    handle that is absent; the relabel reads the result as the feature label."""
     handles = await source.mint(pool, feature_idx=feature_idx, created_by_idx=created_by_idx)
     ordered = sorted(handles)
     return pa.table(
@@ -368,11 +381,11 @@ async def mint_feature_labels(
     )
 
 
-def stage_features(con, *, labels: str, sequences: str) -> None:
+def stage_features(con, *, sequences: str) -> None:
     """Create `ft.FEATURE_SEQUENCE_TABLE` (feature_idx, feature, sequence, length, md5): each
-    feature under its minted handle (`labels`), with the sequence and its md5 — the
-    companion that maps the published handle back to a reproducible, sequence-derived id."""
-    con.execute(ft.feature_label_table_sql(labels, ft.FEATURE_AXIS))
+    feature under its minted handle (the feature labels `stage_values` staged), with the
+    sequence and its md5 — the companion that maps the published handle back to a
+    reproducible, sequence-derived id."""
     con.execute(
         f"CREATE TEMP TABLE {ft.FEATURE_SEQUENCE_TABLE} AS"
         " SELECT s.feature_idx, l.feature_id AS feature, s.sequence,"
@@ -440,68 +453,181 @@ def names_table(cohort: Cohort) -> pa.Table:
     )
 
 
-def build_values(cohort: Cohort, values: pa.Table, labels: pa.Table) -> pa.Table:
-    """The values `(sample, feature, value)` as Arrow, for the REST answer. `labels` is
-    the exported-feature mint response that names each feature."""
-    with duckdb.connect() as duck:
-        duck.register("stored_values", values)
-        duck.register("names", names_table(cohort))
-        duck.register("labels", labels)
-        stage_values(
-            duck, source=cohort.source, names="names", values="stored_values", labels="labels"
+class ReadSkewError(Exception):
+    """The values and the sequences were read at different lake states: a value names a
+    feature the sequences read did not return. Retrying reads both again."""
+
+
+# The relations `StagedTable` stages the two reads into.
+_STAGED_VALUES = "staged_values"
+_STAGED_SEQUENCES = "staged_sequences"
+_SAMPLE_CODE = "sample_code"
+_FEATURE_CODE = "feature_code"
+
+
+class StagedTable:
+    """One cohort's table, staged in its own DuckDB connection: read, then relabeled,
+    then streamed. Each step runs off the event loop; the minting between them is the
+    caller's (`mint_feature_labels`). `chunks` closes the connection when the stream
+    ends, and `close` does when a step fails first."""
+
+    def __init__(self, cohort: Cohort) -> None:
+        self.cohort = cohort
+        self.con = duckdb.connect()
+        self._dictionaries: pa.Table | None = None
+        self.rows = 0
+
+    def close(self) -> None:
+        self.con.close()
+
+    def read(self, values: pa.RecordBatchReader, sequences: pa.RecordBatchReader) -> list[int]:
+        """Stage both reads, and return the features to name: those of the cohort's
+        values, and of the sequences read beside them."""
+        for name, reader in ((_STAGED_VALUES, values), (_STAGED_SEQUENCES, sequences)):
+            with registered(self.con, f"{name}_stream", reader):
+                self.con.execute(f"CREATE TABLE {name} AS SELECT * FROM {name}_stream")
+        with registered(self.con, "names", names_table(self.cohort)):
+            rows = self.con.execute(
+                f"SELECT feature_idx FROM {_STAGED_SEQUENCES}"
+                f" UNION SELECT v.feature_idx FROM {_STAGED_VALUES} v"
+                " SEMI JOIN names USING (processing_idx, prep_sample_idx)"
+                " ORDER BY feature_idx"
+            ).fetchall()
+        return [f for (f,) in rows]
+
+    def relabel(self, labels: pa.Table) -> None:
+        """Relabel the staged reads through `stage_values` / `stage_features` and their
+        checks, so every refusal happens before the first byte is sent."""
+        con, cohort = self.con, self.cohort
+        with registered(con, "names", names_table(cohort)), registered(con, "labels", labels):
+            stage_values(
+                con, source=cohort.source, names="names", values=_STAGED_VALUES, labels="labels"
+            )
+            stage_features(con, sequences=_STAGED_SEQUENCES)
+        cur = con.execute(ft.sequences_diagnostics_sql())
+        [row] = cur.fetchall()
+        try:
+            ft.check_sequences_diagnostics(
+                **dict(zip((c[0] for c in cur.description), row, strict=True))
+            )
+        except ValueError as exc:
+            raise ReadSkewError(str(exc)) from exc
+        samples = pa.table(
+            {
+                "sample": pa.array([s.column.export_id for s in cohort.samples], pa.string()),
+                "code": pa.array(range(len(cohort.samples)), pa.int32()),
+            }
         )
-        table = duck.sql(f"SELECT sample, feature, value FROM {VALUE_RELATION}").to_arrow_table()
-    return table.cast(VALUES_SCHEMA)
-
-
-def build_features(cohort: Cohort, sequences: pa.Table, labels: pa.Table) -> pa.Table:
-    """The features `(feature, sequence, length, md5)` as Arrow, for the REST answer. The
-    ticket scopes the sequences to the cohort's features, and `labels` is the mint
-    response that names them."""
-    with duckdb.connect() as duck:
-        duck.register("sequences", sequences)
-        duck.register("labels", labels)
-        stage_features(duck, labels="labels", sequences="sequences")
-        table = duck.sql(
-            f"SELECT f.feature, f.sequence, f.length, f.md5 FROM {ft.FEATURE_SEQUENCE_TABLE} f"
+        with registered(con, "samples", samples):
+            con.execute(f"CREATE TEMP TABLE {_SAMPLE_CODE} AS SELECT * FROM samples")
+        con.execute(
+            f"CREATE TEMP TABLE {_FEATURE_CODE} AS"
+            " SELECT feature, sequence, length, md5,"
+            "        (row_number() OVER (ORDER BY feature) - 1)::INTEGER AS code"
+            f" FROM {ft.FEATURE_SEQUENCE_TABLE}"
+        )
+        self._dictionaries = con.sql(
+            f"SELECT feature, sequence, length, md5 FROM {_FEATURE_CODE} ORDER BY code"
         ).to_arrow_table()
-    return table.cast(FEATURES_SCHEMA)
+        [(self.rows,)] = con.execute(f"SELECT count(*) FROM {VALUE_RELATION}").fetchall()
+
+    def batches(self) -> Iterator[pa.RecordBatch]:
+        """The relabeled values as `STREAM_SCHEMA` batches, each row coded against
+        dictionaries fixed for the whole stream, so each is sent once."""
+        if self._dictionaries is None:
+            raise RuntimeError("relabel the staged table before streaming it")
+        features = self._dictionaries
+        sample_names = pa.array([s.column.export_id for s in self.cohort.samples], pa.string())
+        feature_names, sequences, lengths, md5s = (
+            features.column(c).combine_chunks() for c in ("feature", "sequence", "length", "md5")
+        )
+        reader = self.con.sql(
+            "SELECT s.code AS sample, f.code AS feature, v.value"
+            f" FROM {VALUE_RELATION} v"
+            f" JOIN {_SAMPLE_CODE} s ON s.sample = v.sample"
+            f" JOIN {_FEATURE_CODE} f ON f.feature = v.feature"
+        ).to_arrow_reader(STREAM_BATCH_ROWS)
+        for batch in reader:
+            samples, codes = batch.column("sample"), batch.column("feature")
+            yield pa.RecordBatch.from_arrays(
+                [
+                    pa.DictionaryArray.from_arrays(samples, sample_names),
+                    pa.DictionaryArray.from_arrays(codes, feature_names),
+                    batch.column("value"),
+                    pa.DictionaryArray.from_arrays(codes, sequences),
+                    lengths.take(codes),
+                    pa.DictionaryArray.from_arrays(codes, md5s),
+                ],
+                schema=STREAM_SCHEMA,
+            )
+
+    def chunks(self) -> Iterator[bytes]:
+        """The answer's bytes, for a streamed response; closes the connection."""
+        try:
+            yield from ipc_chunks(stream_schema(self.cohort, self.rows), self.batches())
+        finally:
+            self.close()
 
 
-def _arrow_stream(table: pa.Table) -> bytes:
-    sink = io.BytesIO()
-    with pa.ipc.new_stream(sink, table.schema) as writer:
-        writer.write_table(table)
-    return sink.getvalue()
-
-
-def pack_feature_table(cohort: Cohort, values: pa.Table, features: pa.Table) -> bytes:
-    """One `/feature-table` answer: the cohort's columns, `values` (`build_values`) and
-    `features` (`build_features`)."""
+def stream_schema(cohort: Cohort, rows: int) -> pa.Schema:
+    """`STREAM_SCHEMA`, carrying the cohort's columns and the row count in its metadata."""
     samples = FeatureTableSamples(
         method=cohort.source.method,
         value_kind=cohort.source.value_kind,
         parameters=cohort.parameters,
         samples=[s.column for s in cohort.samples],
     )
-    sink = io.BytesIO()
-    with zipfile.ZipFile(sink, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(SAMPLES_MEMBER, samples.model_dump_json())
-        zf.writestr(VALUES_MEMBER, _arrow_stream(values))
-        zf.writestr(FEATURES_MEMBER, _arrow_stream(features))
-    return sink.getvalue()
+    return STREAM_SCHEMA.with_metadata(
+        {SAMPLES_METADATA_KEY: samples.model_dump_json(), ROWS_METADATA_KEY: str(rows)}
+    )
 
 
-def unpack_feature_table(body: bytes) -> tuple[FeatureTableSamples, pa.Table, pa.Table]:
-    """`pack_feature_table`'s inverse: the columns, values and features."""
-    with zipfile.ZipFile(io.BytesIO(body)) as zf:
-        members = set(zf.namelist())
-        expected = {SAMPLES_MEMBER, VALUES_MEMBER, FEATURES_MEMBER}
-        if members != expected:
-            raise ValueError(
-                f"a feature table answer holds {sorted(expected)}, not {sorted(members)}"
-            )
-        samples = FeatureTableSamples.model_validate_json(zf.read(SAMPLES_MEMBER))
-        values = pa.ipc.open_stream(zf.read(VALUES_MEMBER)).read_all()
-        features = pa.ipc.open_stream(zf.read(FEATURES_MEMBER)).read_all()
-    return samples, values, features
+class _Pending(io.RawIOBase):
+    """A write-only sink that hands back what was written since the last `take`."""
+
+    def __init__(self) -> None:
+        self._parts: list[bytes] = []
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, b) -> int:
+        self._parts.append(bytes(b))
+        return len(b)
+
+    def take(self) -> bytes:
+        out = b"".join(self._parts)
+        self._parts.clear()
+        return out
+
+
+def ipc_chunks(schema: pa.Schema, batches: Iterator[pa.RecordBatch]) -> Iterator[bytes]:
+    """`batches` as an Arrow IPC stream, yielded as it is written. A failure part-way
+    raises out of here, which aborts the response before its end, and a reader that
+    still parses what arrived finds fewer rows than `ROWS_METADATA_KEY` states."""
+    sink = _Pending()
+    writer = pa.ipc.new_stream(sink, schema)
+    yield sink.take()
+    for batch in batches:
+        writer.write_batch(batch)
+        yield sink.take()
+    writer.close()
+    yield sink.take()
+
+
+@contextlib.contextmanager
+def open_feature_table(body: bytes) -> Iterator[tuple[FeatureTableSamples, pa.RecordBatchReader]]:
+    """A `/feature-table` answer's columns, and a reader over its rows whose count is
+    checked against the answer's own when the block exits: read it to its end inside."""
+    reader = pa.ipc.open_stream(body)
+    metadata = reader.schema.metadata or {}
+    if SAMPLES_METADATA_KEY not in metadata or ROWS_METADATA_KEY not in metadata:
+        raise ValueError("the answer's schema carries no feature-table columns")
+    samples = FeatureTableSamples.model_validate_json(metadata[SAMPLES_METADATA_KEY])
+    with counted_reader(
+        reader,
+        expected_rows=int(metadata[ROWS_METADATA_KEY]),
+        name="feature table",
+        require_drained=True,
+    ) as rows:
+        yield samples, rows

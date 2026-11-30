@@ -9,6 +9,7 @@ read. The data-plane read is stubbed; its scope is pinned by the data plane's ow
 tests.
 """
 
+import contextlib
 import hashlib
 import json
 import uuid
@@ -30,7 +31,7 @@ from qiita_control_plane.repositories.exported_feature import IncompleteMintErro
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.stored_feature_table import (
     FEATURE_TABLE_MEDIA_TYPE,
-    unpack_feature_table,
+    open_feature_table,
 )
 from qiita_control_plane.testing.db_seeds import (
     seed_prep_sample_to_study_link,
@@ -89,10 +90,10 @@ async def amplicon_run(role_keyed_clients, pool_alignment_seed, monkeypatch):
             }
         )
 
-    async def _labels(pool, *, source, created_by_idx, features):
+    async def _labels(pool, *, source, created_by_idx, feature_idx):
         # Stand in for the exported-feature mint (tested separately): a deterministic
         # QF per feature_idx, so the route tests assert handles, not minted idxs.
-        fids = sorted({int(f) for f in features.column("feature_idx").to_pylist()})
+        fids = sorted(feature_idx)
         return pa.table(
             {
                 "feature_idx": pa.array(fids, pa.int64()),
@@ -100,7 +101,7 @@ async def amplicon_run(role_keyed_clients, pool_alignment_seed, monkeypatch):
             }
         )
 
-    monkeypatch.setattr("qiita_control_plane.routes.feature_table.fetch_table", _fetch)
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_fetch))
     monkeypatch.setattr("qiita_control_plane.routes.feature_table.mint_feature_labels", _labels)
     # The public handles a caller names the cohort by: each prep_sample's biosample's QB,
     # and each study's QS.
@@ -108,6 +109,7 @@ async def amplicon_run(role_keyed_clients, pool_alignment_seed, monkeypatch):
     qs = {seed[s]: await _qs(db, seed[s]) for s in ("study_1", "study_2")}
     yield {
         "processing_idx": processing_idx,
+        "fetch": _fetch,
         "runs": runs,
         "fetched": fetched,
         "qb": qb,
@@ -163,11 +165,31 @@ def _sequences() -> pa.Table:
     )
 
 
+def _opening(fetch):
+    """A stub `open_table` over `fetch`, a stub that returns the read as a table."""
+
+    @contextlib.contextmanager
+    def _open(**kwargs):
+        table = fetch(**kwargs)
+        yield pa.RecordBatchReader.from_batches(table.schema, table.to_batches())
+
+    return _open
+
+
 def _answer(resp):
-    """The body's columns (as JSON), values and features."""
+    """The stream's columns (as JSON), its values, and its distinct features."""
     assert resp.headers["content-type"] == FEATURE_TABLE_MEDIA_TYPE
-    samples, values, features = unpack_feature_table(resp.content)
-    return samples.model_dump(), values, features
+    with open_feature_table(resp.content) as (samples, reader):
+        rows = reader.read_all()
+    features = pa.Table.from_pylist(
+        list(
+            {
+                r["feature"]: r
+                for r in rows.select(["feature", "sequence", "length", "md5"]).to_pylist()
+            }.values()
+        )
+    )
+    return samples.model_dump(), rows.select(["sample", "feature", "value"]), features
 
 
 def _body(*, study=None, biosamples=None, key=None, method="amplicon", **parameters):
@@ -288,7 +310,9 @@ async def test_values_outside_the_cohorts_run_and_prep_sample_pairs_are_dropped(
             }
         )
 
-    monkeypatch.setattr("qiita_control_plane.routes.feature_table.fetch_table", _cross_product)
+    monkeypatch.setattr(
+        "qiita_control_plane.routes.feature_table.open_table", _opening(_cross_product)
+    )
     resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a", "ps_c")))
     assert resp.status_code == 200, resp.text
     assert sorted(_answer(resp)[1].column("sample").to_pylist()) == sorted(
@@ -676,9 +700,27 @@ async def test_a_data_plane_failure_is_a_502(
     def _fail(**_):
         raise failure
 
-    monkeypatch.setattr("qiita_control_plane.routes.feature_table.fetch_table", _fail)
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_fail))
     resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(amplicon_run, "ps_a")))
     assert resp.status_code == 502, resp.text
+
+
+async def test_values_and_sequences_read_at_different_times_502_to_retry(
+    role_keyed_clients, amplicon_run, monkeypatch
+):
+    """The values and their sequences are two reads; a value whose feature the sequences
+    read did not return means the lake changed between them, so the caller retries."""
+    fetch = amplicon_run["fetch"]
+
+    def _skewed(**kwargs):
+        table = fetch(**kwargs)
+        return table.slice(0, 0) if kwargs["table"] == AMPLICON_SEQUENCE_TABLE else table
+
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_skewed))
+    run = amplicon_run
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
+    assert resp.status_code == 502, resp.text
+    assert "retry" in resp.json()["detail"]
 
 
 async def test_a_value_whose_feature_cannot_be_named_is_a_500_without_its_idx(

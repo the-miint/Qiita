@@ -26,7 +26,7 @@ from qiita_common.models import EXPORT_ENTITY_ID
 from qiita_common.models.biosample import StudyLookupKey
 from qiita_common.models.feature_table import FeatureTableRequest
 
-from ...stored_feature_table import FEATURE_TABLE_MEDIA_TYPE, SOURCES, unpack_feature_table
+from ...stored_feature_table import FEATURE_TABLE_MEDIA_TYPE, SOURCES, open_feature_table
 from .. import _common
 from .biosample import _BIOSAMPLE_KEY_BY_CHOICE, _BIOSAMPLE_KEY_CHOICES
 from .feature_table import (
@@ -105,17 +105,19 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
     )
     if not content_type.startswith(FEATURE_TABLE_MEDIA_TYPE):
         raise RuntimeError(f"/feature-table answered {content_type!r}, not a feature table")
-    columns, values, features = unpack_feature_table(body)
-    values, features = _decoded(values), _decoded(features)
-    with registered(con, "stored_values", values):
+    with open_feature_table(body) as (columns, reader):
+        rows = _decoded(reader.read_all())
+    # One row per value, carrying its feature's sequence: the table and its sequences
+    # companion are both read from it.
+    with registered(con, "stored_rows", rows):
         con.execute(
             f"CREATE TEMP TABLE {ft.LABELLED_RELATION} AS"
             " SELECT feature AS feature_id, sample AS sample_id, value"
-            " FROM stored_values"
+            " FROM stored_rows"
         )
-    with registered(con, "stored_features", features):
         con.execute(
-            f"CREATE TEMP TABLE {ft.FEATURE_SEQUENCE_TABLE} AS SELECT * FROM stored_features"
+            f"CREATE TEMP TABLE {ft.FEATURE_SEQUENCE_TABLE} AS"
+            " SELECT DISTINCT feature, sequence, length, md5 FROM stored_rows"
         )
     cur = con.execute(ft.sequences_diagnostics_sql())
     sequences = ft.check_sequences_diagnostics(

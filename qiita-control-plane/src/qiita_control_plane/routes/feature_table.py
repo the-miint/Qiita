@@ -1,17 +1,19 @@
 """A feature table of stored values over REST: `POST /feature-table`.
 
 The body (`FeatureTableRequest`) names a method, its parameters, and a study or a list
-of biosamples, each by any of its identifiers; the answer is one zip (`pack_feature_table`) of:
+of biosamples, each by any of its identifiers; the answer is one Arrow IPC stream
+(`stored_feature_table.STREAM_SCHEMA`), streamed as it is written:
 
-  * the table's columns as JSON: each processed sample's QM (its column name) and its
-    biosample's public name (to join to metadata); with the method, what its values
-    are, and the settings its runs share;
-  * the values, sparse COO `(sample, feature, value)`, as an Arrow IPC stream;
-  * the features, `(feature, sequence, length, md5)` for every feature the values
-    name, as an Arrow IPC stream.
+  * a row per stored value, sparse COO `(sample, feature, value)`, carrying the
+    feature's `sequence`, `length` and `md5`;
+  * the table's columns as JSON in the schema's metadata: each processed sample's QM
+    (its column name) and its biosample's public name (to join to metadata); with the
+    method, what its values are, and the settings its runs share.
 
 What a feature table is, which runs answer it, and why COO, is in
 `stored_feature_table`. Arrow IPC keeps the same columnar rows a Flight reader gets.
+Every refusal happens before the first byte; a failure while streaming ends the stream
+without its end-of-stream marker, which a reader treats as a failed read.
 
 Access is all-or-nothing over the cohort, at the tier the other cohort reads use,
 checked before anything is read from the data plane (`_authorized_cohort`). The
@@ -23,10 +25,9 @@ import asyncio
 import logging
 
 import asyncpg
-import pyarrow as pa
 import pyarrow.flight as flight
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import Response
+from fastapi.responses import StreamingResponse
 from qiita_common.api_paths import PATH_FEATURE_TABLE_PREFIX, PATH_FEATURE_TABLE_ROOT
 from qiita_common.auth_constants import Scope
 from qiita_common.flight_stream import StreamRowCountMismatch
@@ -46,11 +47,10 @@ from ..stored_feature_table import (
     FEATURE_TABLE_MEDIA_TYPE,
     Cohort,
     CohortError,
-    build_features,
-    build_values,
-    fetch_table,
+    ReadSkewError,
+    StagedTable,
     mint_feature_labels,
-    pack_feature_table,
+    open_table,
     resolve_cohort,
     resolve_scope,
     source_of,
@@ -97,24 +97,27 @@ async def _authorized_cohort(
     return cohort
 
 
-async def _read(cohort: Cohort, table: str, data_plane_url: str, signing_key: bytes) -> pa.Table:
-    try:
-        return await asyncio.to_thread(
-            lambda: fetch_table(
-                data_plane_url=data_plane_url,
-                signing_key=signing_key,
-                cohort=cohort,
-                table=table,
-            )
+def _stage(staged: StagedTable, data_plane_url: str, signing_key: bytes) -> list[int]:
+    """Read the cohort's values and sequences into `staged`; the features to name."""
+    cohort = staged.cohort
+
+    def opened(table: str):
+        return open_table(
+            data_plane_url=data_plane_url, signing_key=signing_key, cohort=cohort, table=table
         )
-    except (flight.FlightError, StreamRowCountMismatch) as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=f"data plane read of the {cohort.source.method} runs failed: {exc}",
-        ) from exc
+
+    with (
+        opened(cohort.source.values_table) as values,
+        opened(cohort.source.sequences_table) as sequences,
+    ):
+        return staged.read(values, sequences)
 
 
-@router.post(PATH_FEATURE_TABLE_ROOT, response_class=Response)
+@router.post(
+    PATH_FEATURE_TABLE_ROOT,
+    response_class=StreamingResponse,
+    responses={200: {"content": {FEATURE_TABLE_MEDIA_TYPE: {}}}},
+)
 async def feature_table(
     request: FeatureTableRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -122,29 +125,44 @@ async def feature_table(
     data_plane_url: str = Depends(get_data_plane_url),
     caller: HumanUser = Depends(require_complete_profile),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
-) -> Response:
-    """The cohort's feature table: its columns, values and features, in one answer."""
+) -> StreamingResponse:
+    """The cohort's feature table: its columns, values and features, as one stream."""
     cohort = await _authorized_cohort(pool, caller, request)
-    values, sequences = await asyncio.gather(
-        _read(cohort, cohort.source.values_table, data_plane_url, signing_key),
-        _read(cohort, cohort.source.sequences_table, data_plane_url, signing_key),
-    )
+    staged = StagedTable(cohort)
     try:
-        labels = await mint_feature_labels(
-            pool, source=cohort.source, created_by_idx=caller.principal_idx, features=values
-        )
-    except IncompleteMintError as exc:
-        # A stored value names a feature with no qiita.feature row: the lake and the
-        # registry disagree, a server fault. The idxs go to the log, not to the caller.
-        _log.error("feature table: no feature row for feature_idx %s", exc.feature_idx)
-        raise HTTPException(
-            status_code=500,
-            detail=f"{len(exc.feature_idx)} of the table's features have no feature record"
-            " to name them, so the table cannot be published; the server log names them.",
-        ) from exc
-    body = await asyncio.to_thread(
-        lambda: pack_feature_table(
-            cohort, build_values(cohort, values, labels), build_features(cohort, sequences, labels)
-        )
-    )
-    return Response(body, media_type=FEATURE_TABLE_MEDIA_TYPE)
+        try:
+            feature_idx = await asyncio.to_thread(_stage, staged, data_plane_url, signing_key)
+        except (flight.FlightError, StreamRowCountMismatch) as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"data plane read of the {cohort.source.method} runs failed: {exc}",
+            ) from exc
+        try:
+            labels = await mint_feature_labels(
+                pool,
+                source=cohort.source,
+                created_by_idx=caller.principal_idx,
+                feature_idx=feature_idx,
+            )
+        except IncompleteMintError as exc:
+            # A stored value names a feature with no qiita.feature row: the lake and the
+            # registry disagree, a server fault. The idxs go to the log, not the caller.
+            _log.error("feature table: no feature row for feature_idx %s", exc.feature_idx)
+            raise HTTPException(
+                status_code=500,
+                detail=f"{len(exc.feature_idx)} of the table's features have no feature"
+                " record to name them, so the table cannot be published; the server log"
+                " names them.",
+            ) from exc
+        try:
+            await asyncio.to_thread(staged.relabel, labels)
+        except ReadSkewError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"the values and their sequences were read at different times ({exc});"
+                " retry the request.",
+            ) from exc
+    except BaseException:
+        staged.close()
+        raise
+    return StreamingResponse(staged.chunks(), media_type=FEATURE_TABLE_MEDIA_TYPE)

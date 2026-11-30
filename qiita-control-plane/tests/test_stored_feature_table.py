@@ -2,26 +2,59 @@
 fixture runs are amplicon."""
 
 import hashlib
-import io
-import zipfile
 
 import pyarrow as pa
 import pytest
+from qiita_common.flight_stream import StreamRowCountMismatch
 from qiita_common.models.feature_table import FeatureTableSample
 
 from qiita_control_plane.stored_feature_table import (
     SOURCES,
+    STREAM_SCHEMA,
     Cohort,
     ProcessedSample,
-    build_features,
-    build_values,
-    pack_feature_table,
-    unpack_feature_table,
+    ReadSkewError,
+    StagedTable,
+    ipc_chunks,
+    open_feature_table,
+    stream_schema,
 )
 
 
+def _reader(table: pa.Table) -> pa.RecordBatchReader:
+    return pa.RecordBatchReader.from_batches(table.schema, table.to_batches())
+
+
+def stream(cohort, values, sequences, labels) -> bytes:
+    """The answer's bytes, as the route streams them."""
+    staged = StagedTable(cohort)
+    try:
+        staged.read(_reader(values), _reader(sequences))
+        staged.relabel(labels)
+    except BaseException:
+        staged.close()
+        raise
+    return b"".join(staged.chunks())
+
+
 def build_coo(cohort, values, sequences, labels):
-    return build_values(cohort, values, labels), build_features(cohort, sequences, labels)
+    """The stream's values `(sample, feature, value)` and its distinct features."""
+    with open_feature_table(stream(cohort, values, sequences, labels)) as (_, reader):
+        rows = reader.read_all()
+    features = rows.select(["feature", "sequence", "length", "md5"]).cast(
+        pa.schema(
+            [
+                ("feature", pa.string()),
+                ("sequence", pa.string()),
+                ("length", pa.int32()),
+                ("md5", pa.string()),
+            ]
+        )
+    )
+    distinct = {tuple(r.values()): r for r in features.to_pylist()}.values()
+    return rows.select(["sample", "feature", "value"]), pa.Table.from_pylist(
+        list(distinct), schema=features.schema
+    )
 
 
 def _cohort(*names):
@@ -103,10 +136,21 @@ def test_no_internal_identifier_reaches_the_output():
         _sequences([(10, "ACGT")]),
         _labels([(10, "QF10")]),
     )
-    assert table.column_names == ["sample", "feature", "value"]
-    assert features.column_names == ["feature", "sequence", "length", "md5"]
-    # Names travel once, as dictionaries; rows carry codes.
-    assert all(pa.types.is_dictionary(table.schema.field(c).type) for c in ("sample", "feature"))
+    with open_feature_table(
+        stream(
+            _cohort("QM1"),
+            _membership([(1, 10, 5)]),
+            _sequences([(10, "ACGT")]),
+            _labels([(10, "QF10")]),
+        )
+    ) as (_, reader):
+        reader.read_all()
+    assert reader.schema.names == ["sample", "feature", "value", "sequence", "length", "md5"]
+    # Names, sequences and md5s travel once, as dictionaries; rows carry codes.
+    assert all(
+        pa.types.is_dictionary(reader.schema.field(c).type)
+        for c in ("sample", "feature", "sequence", "md5")
+    )
 
 
 def test_a_value_of_a_prep_sample_outside_the_cohort_is_dropped():
@@ -146,30 +190,84 @@ def test_a_feature_without_a_handle_is_refused():
         )
 
 
-def test_the_table_round_trips_through_one_body():
-    cohort = _cohort("QM1")
-    values, features = build_coo(
-        cohort,
-        _membership([(1, 10, 5)]),
-        _sequences([(10, "ACGT")]),
-        _labels([(10, "QF10")]),
-    )
-    samples, values_back, features_back = unpack_feature_table(
-        pack_feature_table(cohort, values, features)
-    )
+def test_the_columns_ride_in_the_schema_metadata():
+    """The table's columns arrive before the first row, and a processed sample with no
+    values (QM2) is still a column."""
+    with open_feature_table(
+        stream(
+            _cohort("QM1", "QM2"),
+            _membership([(1, 10, 5)]),
+            _sequences([(10, "ACGT")]),
+            _labels([(10, "QF10")]),
+        )
+    ) as (samples, reader):
+        rows = reader.read_all()
     assert samples.method == "amplicon"
     assert samples.parameters == {"trim": 150, "orient_primer": False}
-    assert [s.export_id for s in samples.samples] == ["QM1"]
-    assert values_back.equals(values)
-    assert features_back.equals(features)
+    assert [s.export_id for s in samples.samples] == ["QM1", "QM2"]
+    assert rows.column("sample").to_pylist() == ["QM1"]
 
 
-def test_a_body_without_every_part_is_refused():
-    sink = io.BytesIO()
-    with zipfile.ZipFile(sink, "w") as zf:
-        zf.writestr("samples.json", "{}")
-    with pytest.raises(ValueError, match="values.arrows"):
-        unpack_feature_table(sink.getvalue())
+def test_a_stream_without_the_columns_is_refused():
+    with (
+        pytest.raises(ValueError, match="carries no feature-table columns"),
+        open_feature_table(b"".join(ipc_chunks(STREAM_SCHEMA, iter(())))),
+    ):
+        pass
+
+
+def test_a_value_whose_feature_the_sequences_read_missed_is_a_read_skew():
+    # The values and sequences are two reads; a feature in one and not the other means
+    # the lake changed between them, which a retry reads again.
+    with pytest.raises(ReadSkewError, match="no sequence row"):
+        stream(
+            _cohort("QM1"),
+            _membership([(1, 10, 5)]),
+            _sequences([]),
+            _labels([(10, "QF10")]),
+        )
+
+
+def _row(schema, sample, feature):
+    def coded(name):
+        return pa.DictionaryArray.from_arrays(pa.array([0], pa.int32()), pa.array([name]))
+
+    return pa.RecordBatch.from_arrays(
+        [
+            coded(sample),
+            coded(feature),
+            pa.array([1.0]),
+            coded("ACGT"),
+            pa.array([4], pa.int32()),
+            coded(md5("ACGT")),
+        ],
+        schema=schema,
+    )
+
+
+def test_a_stream_cut_part_way_is_a_failed_read_not_a_short_table():
+    """A failure while streaming raises out of the writer; what had arrived still parses,
+    so the reader's row check against the stated count is what refuses it."""
+    schema = stream_schema(_cohort("QM1", "QM2"), rows=2)
+
+    def failing():
+        yield _row(schema, "QM1", "QF10")
+        raise RuntimeError("the lake read failed")
+
+    arrived = []
+    with pytest.raises(RuntimeError, match="lake read failed"):
+        for chunk in ipc_chunks(schema, failing()):
+            arrived.append(chunk)
+    with (
+        pytest.raises(StreamRowCountMismatch),
+        open_feature_table(b"".join(arrived)) as (_, reader),
+    ):
+        reader.read_all()
+    whole = b"".join(
+        ipc_chunks(schema, iter([_row(schema, "QM1", "QF10"), _row(schema, "QM2", "QF10")]))
+    )
+    with open_feature_table(whole) as (_, reader):
+        assert reader.read_all().num_rows == 2
 
 
 async def test_features_are_named_by_the_methods_own_mint():
@@ -186,9 +284,7 @@ async def test_features_are_named_by_the_methods_own_mint():
         return {f: f"QF{f}" for f in feature_idx}
 
     source = dataclasses.replace(SOURCES["amplicon"], mint=mint)
-    labels = await mint_feature_labels(
-        None, source=source, created_by_idx=5, features=pa.table({"feature_idx": [9, 3, 9]})
-    )
+    labels = await mint_feature_labels(None, source=source, created_by_idx=5, feature_idx=[3, 9])
     assert asked == [([3, 9], 5)]
     assert labels.to_pylist() == [
         {"feature_idx": 3, "export_feature_id": "QF3"},

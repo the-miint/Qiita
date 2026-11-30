@@ -15,12 +15,11 @@ from qiita_common.models.feature_table import FeatureTableSample
 from qiita_control_plane.cli.user.stored_feature_table import MAP_NOTE
 from qiita_control_plane.stored_feature_table import (
     FEATURE_TABLE_MEDIA_TYPE,
-    FEATURES_SCHEMA,
     SOURCES,
-    VALUES_SCHEMA,
     Cohort,
     ProcessedSample,
-    pack_feature_table,
+    ipc_chunks,
+    stream_schema,
 )
 
 _SAMPLES = [
@@ -40,7 +39,18 @@ def _body(values, features):
             for i, s in enumerate(_SAMPLES, start=1)
         ],
     )
-    return pack_feature_table(cohort, values, features)
+    # The stream's rows: each value with its feature's sequence, length and md5.
+    by_feature = {f["feature"]: f for f in features.to_pylist()}
+    rows = [
+        {**v, **{k: by_feature.get(v["feature"], {}).get(k) for k in ("sequence", "length", "md5")}}
+        for v in values.to_pylist()
+    ]
+    schema = stream_schema(cohort, len(rows))
+    plain = pa.schema(
+        [f.with_type(f.type.value_type) if pa.types.is_dictionary(f.type) else f for f in schema]
+    )
+    batch = pa.RecordBatch.from_pylist(rows, schema=plain).cast(schema)
+    return b"".join(ipc_chunks(schema, iter([batch])))
 
 
 def _run(
@@ -88,7 +98,7 @@ def _values(rows):
             "feature": [r[1] for r in rows],
             "value": pa.array([r[2] for r in rows], pa.float64()),
         }
-    ).cast(VALUES_SCHEMA)
+    )
 
 
 def _features(rows):
@@ -102,7 +112,7 @@ def _features(rows):
             "length": pa.array([len(r[1]) if r[1] else None for r in rows], pa.int32()),
             "md5": pa.array([_md5(r[1]) for r in rows], pa.string()),
         }
-    ).cast(FEATURES_SCHEMA)
+    )
 
 
 def test_an_amplicon_bundle_maps_each_handle_to_sequence_and_md5(monkeypatch, tmp_path):
