@@ -10,17 +10,10 @@ import pyarrow as pa
 import pytest
 from qiita_common.api_paths import PATH_FEATURE_TABLE_PREFIX, PATH_FEATURE_TABLE_ROOT
 from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER
-from qiita_common.models.feature_table import FeatureTableSample
+from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, ipc_chunks, stream_schema
+from qiita_common.models.feature_table import FeatureTableSamples
 
 from qiita_control_plane.cli.user.stored_feature_table import MAP_NOTE
-from qiita_control_plane.stored_feature_table import (
-    FEATURE_TABLE_MEDIA_TYPE,
-    SOURCES,
-    Cohort,
-    ProcessedSample,
-    ipc_chunks,
-    stream_schema,
-)
 
 _SAMPLES = [
     {"export_id": "QM1", "biosample": "QB1"},
@@ -30,14 +23,8 @@ _PARAMETERS = {"trim": 150, "orient_primer": False}
 
 
 def _body(values, features):
-    cohort = Cohort(
-        source=SOURCES["amplicon"],
-        runs=[7],
-        parameters=_PARAMETERS,
-        samples=[
-            ProcessedSample(processing_idx=7, prep_sample_idx=i, column=FeatureTableSample(**s))
-            for i, s in enumerate(_SAMPLES, start=1)
-        ],
+    samples = FeatureTableSamples(
+        method="amplicon", value_kind="count", parameters=_PARAMETERS, samples=_SAMPLES
     )
     # The stream's rows: each value with its feature's sequence, length and md5.
     by_feature = {f["feature"]: f for f in features.to_pylist()}
@@ -45,7 +32,7 @@ def _body(values, features):
         {**v, **{k: by_feature.get(v["feature"], {}).get(k) for k in ("sequence", "length", "md5")}}
         for v in values.to_pylist()
     ]
-    schema = stream_schema(cohort, len(rows))
+    schema = stream_schema(samples, len(rows))
     plain = pa.schema(
         [f.with_type(f.type.value_type) if pa.types.is_dictionary(f.type) else f for f in schema]
     )

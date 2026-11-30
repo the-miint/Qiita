@@ -24,15 +24,12 @@ from qiita_common.amplicon_constants import (
 )
 from qiita_common.api_paths import URL_FEATURE_TABLE
 from qiita_common.auth_constants import Scope
+from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_feature_table
 from qiita_common.flight_stream import StreamRowCountMismatch
 
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.repositories.exported_feature import IncompleteMintError
 from qiita_control_plane.repositories.processing import mint_processing
-from qiita_control_plane.stored_feature_table import (
-    FEATURE_TABLE_MEDIA_TYPE,
-    open_feature_table,
-)
 from qiita_control_plane.testing.db_seeds import (
     seed_prep_sample_to_study_link,
     seed_sequenced_prep_sample,
@@ -182,8 +179,7 @@ def _opening(fetch):
 def _answer(resp):
     """The stream's columns (as JSON), its values, and its distinct features."""
     assert resp.headers["content-type"] == FEATURE_TABLE_MEDIA_TYPE
-    with open_feature_table(resp.content) as (samples, reader):
-        rows = reader.read_all()
+    samples, rows = read_feature_table(resp.content)
     features = pa.Table.from_pylist(
         list(
             {

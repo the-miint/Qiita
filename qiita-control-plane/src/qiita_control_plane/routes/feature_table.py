@@ -2,18 +2,11 @@
 
 The body (`FeatureTableRequest`) names a method, its parameters, and a study or a list
 of biosamples, each by any of its identifiers; the answer is one Arrow IPC stream
-(`stored_feature_table.STREAM_SCHEMA`), streamed as it is written:
-
-  * a row per stored value, sparse COO `(sample, feature, value)`, carrying the
-    feature's `sequence`, `length` and `md5`;
-  * the table's columns as JSON in the schema's metadata: each processed sample's QM
-    (its column name) and its biosample's public name (to join to metadata); with the
-    method, what its values are, and the settings its runs share.
+(`qiita_common.feature_table_stream`, which says what it carries and how a reader knows
+it is whole), streamed as it is written.
 
 What a feature table is, which runs answer it, and why COO, is in
 `stored_feature_table`. Arrow IPC keeps the same columnar rows a Flight reader gets.
-Every refusal happens before the first byte; a failure while streaming ends the stream
-without its end-of-stream marker, which a reader treats as a failed read.
 
 Access is all-or-nothing over the cohort, at the tier the other cohort reads use,
 checked before anything is read from the data plane (`_authorized_cohort`). The
@@ -30,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from qiita_common.api_paths import PATH_FEATURE_TABLE_PREFIX, PATH_FEATURE_TABLE_ROOT
 from qiita_common.auth_constants import Scope
+from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE
 from qiita_common.flight_stream import StreamRowCountMismatch
 from qiita_common.models.feature_table import FeatureTableRequest
 
@@ -44,7 +38,6 @@ from ..auth.principal import HumanUser, Principal
 from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
 from ..repositories.exported_feature import IncompleteMintError
 from ..stored_feature_table import (
-    FEATURE_TABLE_MEDIA_TYPE,
     Cohort,
     CohortError,
     ReadSkewError,

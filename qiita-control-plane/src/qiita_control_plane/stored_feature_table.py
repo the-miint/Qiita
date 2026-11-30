@@ -25,7 +25,6 @@ Nothing is made dense. Internal idxs are join keys and never reach the output.
 from __future__ import annotations
 
 import contextlib
-import io
 import json
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
@@ -42,7 +41,8 @@ from qiita_common.amplicon_constants import (
     TRIM_BINDING,
 )
 from qiita_common.duckdb_relation import registered
-from qiita_common.flight_stream import counted_doget, counted_reader
+from qiita_common.feature_table_stream import STREAM_SCHEMA, ipc_chunks, stream_schema
+from qiita_common.flight_stream import counted_doget
 from qiita_common.models import MAX_COHORT_PREP_SAMPLE_IDX
 from qiita_common.models.feature_table import (
     FeatureTableParameter,
@@ -108,31 +108,6 @@ SOURCES: dict[str, Source] = {
     ),
 }
 
-# One `/feature-table` answer: one Arrow IPC stream, a row per stored value, carrying
-# its feature's sequence, length and md5. The table's columns (`FeatureTableSamples`)
-# ride as JSON in the schema's metadata under `SAMPLES_METADATA_KEY`, so they arrive
-# before the first row and include a processed sample with no values.
-FEATURE_TABLE_MEDIA_TYPE = "application/vnd.apache.arrow.stream"
-SAMPLES_METADATA_KEY = b"qiita:feature-table"
-# The stream's row count, known before the first byte: a stream cut between two batches
-# still parses, as a shorter table, so a reader checks its rows against this
-# (`counted_reader`), as a Flight reader checks a DoGet against `count_doget`.
-ROWS_METADATA_KEY = b"qiita:rows"
-
-# Dictionary-encoded names: each sample and feature id, and each feature's sequence and
-# md5, is sent once, and each row carries small integer codes and its value. Plain
-# strings would repeat them per observation, making the stream larger than a dense TSV.
-_NAME = pa.dictionary(pa.int32(), pa.string())
-STREAM_SCHEMA = pa.schema(
-    [
-        ("sample", _NAME),
-        ("feature", _NAME),
-        ("value", pa.float64()),
-        ("sequence", _NAME),
-        ("length", pa.int32()),
-        ("md5", _NAME),
-    ]
-)
 # Rows per streamed batch.
 STREAM_BATCH_ROWS = 65_536
 
@@ -564,70 +539,16 @@ class StagedTable:
     def chunks(self) -> Iterator[bytes]:
         """The answer's bytes, for a streamed response; closes the connection."""
         try:
-            yield from ipc_chunks(stream_schema(self.cohort, self.rows), self.batches())
+            yield from ipc_chunks(stream_schema(_samples(self.cohort), self.rows), self.batches())
         finally:
             self.close()
 
 
-def stream_schema(cohort: Cohort, rows: int) -> pa.Schema:
-    """`STREAM_SCHEMA`, carrying the cohort's columns and the row count in its metadata."""
-    samples = FeatureTableSamples(
+def _samples(cohort: Cohort) -> FeatureTableSamples:
+    """The table's columns, as the answer's metadata carries them."""
+    return FeatureTableSamples(
         method=cohort.source.method,
         value_kind=cohort.source.value_kind,
         parameters=cohort.parameters,
         samples=[s.column for s in cohort.samples],
     )
-    return STREAM_SCHEMA.with_metadata(
-        {SAMPLES_METADATA_KEY: samples.model_dump_json(), ROWS_METADATA_KEY: str(rows)}
-    )
-
-
-class _Pending(io.RawIOBase):
-    """A write-only sink that hands back what was written since the last `take`."""
-
-    def __init__(self) -> None:
-        self._parts: list[bytes] = []
-
-    def writable(self) -> bool:
-        return True
-
-    def write(self, b) -> int:
-        self._parts.append(bytes(b))
-        return len(b)
-
-    def take(self) -> bytes:
-        out = b"".join(self._parts)
-        self._parts.clear()
-        return out
-
-
-def ipc_chunks(schema: pa.Schema, batches: Iterator[pa.RecordBatch]) -> Iterator[bytes]:
-    """`batches` as an Arrow IPC stream, yielded as it is written. A failure part-way
-    raises out of here, which aborts the response before its end, and a reader that
-    still parses what arrived finds fewer rows than `ROWS_METADATA_KEY` states."""
-    sink = _Pending()
-    writer = pa.ipc.new_stream(sink, schema)
-    yield sink.take()
-    for batch in batches:
-        writer.write_batch(batch)
-        yield sink.take()
-    writer.close()
-    yield sink.take()
-
-
-@contextlib.contextmanager
-def open_feature_table(body: bytes) -> Iterator[tuple[FeatureTableSamples, pa.RecordBatchReader]]:
-    """A `/feature-table` answer's columns, and a reader over its rows whose count is
-    checked against the answer's own when the block exits: read it to its end inside."""
-    reader = pa.ipc.open_stream(body)
-    metadata = reader.schema.metadata or {}
-    if SAMPLES_METADATA_KEY not in metadata or ROWS_METADATA_KEY not in metadata:
-        raise ValueError("the answer's schema carries no feature-table columns")
-    samples = FeatureTableSamples.model_validate_json(metadata[SAMPLES_METADATA_KEY])
-    with counted_reader(
-        reader,
-        expected_rows=int(metadata[ROWS_METADATA_KEY]),
-        name="feature table",
-        require_drained=True,
-    ) as rows:
-        yield samples, rows

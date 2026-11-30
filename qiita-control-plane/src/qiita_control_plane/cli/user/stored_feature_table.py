@@ -22,11 +22,12 @@ from typing import Any, get_args
 from qiita_common import analytic as ft
 from qiita_common.api_paths import PATH_FEATURE_TABLE_PREFIX, PATH_FEATURE_TABLE_ROOT
 from qiita_common.duckdb_relation import registered
+from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_feature_table
 from qiita_common.models import EXPORT_ENTITY_ID
 from qiita_common.models.biosample import StudyLookupKey
 from qiita_common.models.feature_table import FeatureTableRequest
 
-from ...stored_feature_table import FEATURE_TABLE_MEDIA_TYPE, SOURCES, open_feature_table
+from ...stored_feature_table import SOURCES
 from .. import _common
 from .biosample import _BIOSAMPLE_KEY_BY_CHOICE, _BIOSAMPLE_KEY_CHOICES
 from .feature_table import (
@@ -105,8 +106,8 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
     )
     if not content_type.startswith(FEATURE_TABLE_MEDIA_TYPE):
         raise RuntimeError(f"/feature-table answered {content_type!r}, not a feature table")
-    with open_feature_table(body) as (columns, reader):
-        rows = _decoded(reader.read_all())
+    columns, rows = read_feature_table(body)
+    rows = _decoded(rows)
     # One row per value, carrying its feature's sequence: the table and its sequences
     # companion are both read from it.
     with registered(con, "stored_rows", rows):
