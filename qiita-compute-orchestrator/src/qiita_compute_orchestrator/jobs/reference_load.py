@@ -735,8 +735,8 @@ def _refuse_a_tree_other_than_the_jplaces(conn: duckdb.DuckDBPyConnection, phylo
             f"the tree in this load is not the jplace's tree: it has {diff.actual_nodes} nodes"
             f" to the jplace tree's {diff.expected_nodes}, and {diff.missing} of the jplace"
             " tree's nodes have no node in it with the same edge number, parent edge number"
-            " and tip name and a branch length within a relative"
-            f" {BRANCH_LENGTH_RELATIVE_TOLERANCE:g} (e.g. {diff.examples}). "
+            " and tip name and a branch length within"
+            f" {BRANCH_LENGTH_RELATIVE_TOLERANCE:g} of the larger length (e.g. {diff.examples}). "
             "A jplace's edge_nums name edges of its own tree, so load that tree, `{N}` "
             "decorations included"
         )
