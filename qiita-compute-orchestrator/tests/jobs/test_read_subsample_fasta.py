@@ -71,6 +71,22 @@ def test_header_is_the_sequence_idx_and_order_is_md5_of_it(tmp_path, write_reads
     assert got == _md5_order(list(range(7000, 7100)))
 
 
+def test_md5_order_holds_for_a_sample_larger_than_one_row_group(tmp_path, monkeypatch):
+    """The connection sets preserve_insertion_order=false, so only an ORDER BY on the
+    COPY keeps the order once the subsample spans several row groups (122,880 rows)."""
+    n, cap = 300_000, 150_000
+    monkeypatch.setitem(read_subsample_fasta.SAMPLE_SIZE, "short_read_amplicon", cap)
+    reads = tmp_path / "reads.parquet"
+    with duckdb.connect(":memory:") as conn:
+        conn.execute(
+            "COPY (SELECT i AS sequence_idx, 'ACGT' AS sequence1 FROM range(1, ? + 1) t(i))"
+            f" TO '{reads}' (FORMAT PARQUET)",
+            [n],
+        )
+    got = [int(read_id) for read_id, _ in _records(_run(reads, tmp_path))]
+    assert got == _md5_order(list(range(1, n + 1)))[:cap]
+
+
 def test_the_sample_is_capped_by_protocol(tmp_path, write_reads, monkeypatch):
     monkeypatch.setitem(read_subsample_fasta.SAMPLE_SIZE, "long_read_amplicon", 30)
     reads = write_reads(tmp_path / "reads.parquet", _rows(50))

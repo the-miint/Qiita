@@ -26,13 +26,14 @@ SAMPLE_SIZE = {
 _DUCKDB_FALLBACK_MEMORY_GB = 4
 _DUCKDB_THREADS = 2
 
-# sequence_idx is unique, so the md5 order is total.
+# sequence_idx is unique, so the md5 order is total. `sample_order` is kept so the COPY can
+# write the FASTA in the same order: the connection sets preserve_insertion_order=false.
 _SAMPLE_SQL = """
 CREATE OR REPLACE TABLE sample_subset AS
-SELECT sequence_idx, sequence1
+SELECT sequence_idx, sequence1, md5(CAST(sequence_idx AS VARCHAR)) AS sample_order
 FROM {reads}
 WHERE length(sequence1) > 0
-ORDER BY md5(CAST(sequence_idx AS VARCHAR))
+ORDER BY sample_order
 LIMIT {limit}
 """
 
@@ -68,7 +69,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             )
         try:
             conn.execute(
-                "COPY (SELECT sequence_idx AS read_id, sequence1 FROM sample_subset)"
+                "COPY (SELECT sequence_idx AS read_id, sequence1 FROM sample_subset"
+                " ORDER BY sample_order)"
                 f" TO '{validate_parquet_path(out)}' (FORMAT FASTA)"
             )
         except Exception:
