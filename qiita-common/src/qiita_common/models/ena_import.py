@@ -62,6 +62,35 @@ class BatchImportRequest(BaseModel):
     accessions: list[str] = Field(min_length=1)
 
 
+class DownloadSource(StrEnum):
+    """Where `ingest_ena_reads` fetched a run's reads: NCBI's SRA object or ENA's
+    FASTQs. The values are the CHECK on `qiita.sequenced_sample.download_source`
+    (TEXT/CHECK, not a Postgres ENUM; see CLAUDE.md "Enum parity")."""
+
+    SRA = "sra"
+    ENA = "ena"
+
+
+# The order `ingest_ena_reads` tries the sources in when a ticket names none.
+DEFAULT_DOWNLOAD_SOURCES: tuple[DownloadSource, ...] = (DownloadSource.SRA, DownloadSource.ENA)
+
+
+class IntegrityCheck(StrEnum):
+    """The check a stored run's reads passed. The values are the CHECK on
+    `qiita.sequenced_sample.download_integrity_check`.
+
+    - `fastq_md5`: from ENA, each FASTQ checked against ENA's `fastq_md5` by miint.
+    - `portal_counts`: from SRA, `read_sra`'s own checksums, and the run's spot and
+      base counts equal to the ENA Portal's `read_count` / `base_count`.
+    - `sra_checksums`: from SRA, `read_sra`'s own checksums only, because the Portal
+      reports no counts for the run (its record has no reads).
+    """
+
+    FASTQ_MD5 = "fastq_md5"
+    PORTAL_COUNTS = "portal_counts"
+    SRA_CHECKSUMS = "sra_checksums"
+
+
 class EnaRunImportOutcome(BaseModel):
     """One ENA run's registration outcome within a batch item, surfaced on
     `GET /api/v1/ena-import-batch/{idx}`.
@@ -78,16 +107,39 @@ class EnaRunImportOutcome(BaseModel):
     failure_reason: str | None = None
     failure_type: FailureType | None = None
     metadata_warnings: list[str] = Field(default_factory=list)
+    # Where a stored run's reads came from, and the check they passed; null until
+    # the run's reads are stored, and for runs stored before sources were recorded.
+    download_source: DownloadSource | None = None
+    integrity_check: IntegrityCheck | None = None
 
 
 class FailedRunOutcome(BaseModel):
     """One run `ingest_ena_reads` could not store, as listed in its `run_outcomes`
     output for `persist-ena-run-outcomes`."""
 
+    model_config = ConfigDict(extra="forbid")
+
     prep_sample_idx: int
     ena_run_accession: str
     failure_reason: str
     failure_type: FailureType
+
+
+class StoredRunOutcome(BaseModel):
+    """One run `ingest_ena_reads` stored, as listed in its `run_outcomes` output: the
+    source its reads came from and the check they passed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    prep_sample_idx: int
+    ena_run_accession: str
+    download_source: DownloadSource
+    integrity_check: IntegrityCheck
+
+
+# One entry of `run_outcomes`. Both kinds forbid extra fields, so an entry parses as
+# exactly one of them.
+RunOutcome = StoredRunOutcome | FailedRunOutcome
 
 
 class BatchImportItem(BaseModel):

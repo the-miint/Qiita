@@ -118,6 +118,14 @@ def _fake_stage_run_reads_factory(by_run: dict[str, list[tuple]]):
     return _fake
 
 
+def _no_sra_object(run_accession, *args):
+    """A `_stage_run_reads_sra` fake for a run SRA has no object for, so each run falls
+    back to the faked ENA seam, as an ERR run absent from NCBI's bucket would."""
+    raise duckdb.IOException(
+        f"IO Error: read_sra: {run_accession}: HTTP HEAD error (HTTP 404 Not Found)"
+    )
+
+
 def _data_plane_url(data_plane) -> str:
     return f"grpc://{LOOPBACK_HOST}:{data_plane['port']}"
 
@@ -248,6 +256,7 @@ async def test_ena_reads_land_in_ducklake_read_via_register_files(
         _SINGLE_RUN_ACCESSION: _SINGLE_ROWS,
     }
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", _no_sra_object)
 
     roster = [
         (prep_paired, _PAIRED_RUN_ACCESSION),

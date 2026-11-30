@@ -23,7 +23,7 @@ from qiita_common.actions import ActionDefinition, WorkflowAction
 from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_common.auth_constants import SystemRole
 from qiita_common.models import FailureType, WorkTicketState
-from qiita_common.models.ena_import import BatchItemState
+from qiita_common.models.ena_import import BatchItemState, DownloadSource, IntegrityCheck
 from qiita_control_plane.auth.principal import HumanUser
 from qiita_control_plane.dispatch import build_dispatch_semaphore
 from qiita_control_plane.ena_import import (
@@ -209,6 +209,14 @@ def _fake_stage_run_reads_factory(by_run: dict[str, list[tuple]]):
         return len(rows)
 
     return _fake
+
+
+def _no_sra_object(run_accession, *args):
+    """A `_stage_run_reads_sra` fake for a run SRA has no object for, so each run falls
+    back to the faked ENA seam, as an ERR run absent from NCBI's bucket would."""
+    raise duckdb.IOException(
+        f"IO Error: read_sra: {run_accession}: HTTP HEAD error (HTTP 404 Not Found)"
+    )
 
 
 def _data_plane_url(data_plane) -> str:
@@ -501,6 +509,7 @@ async def test_batch_driver_to_register_files_to_ducklake_full_span(
     from qiita_compute_orchestrator.sequence_range import MintedSequenceRange
 
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", _no_sra_object)
 
     mint_calls: list[tuple[int, int]] = []
 
@@ -645,6 +654,7 @@ async def test_run_list_import_ingests_only_the_listed_runs(
     from qiita_compute_orchestrator.sequence_range import MintedSequenceRange
 
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", _no_sra_object)
 
     async def _local_mint(*, http, prep_sample_idx, count, work_ticket_idx):
         row = await postgres_pool.fetchrow(
@@ -746,6 +756,7 @@ async def test_pool_with_a_permanently_failed_run_lands_the_rest_and_reads_compl
         return good_fake(run_accession, *args)
 
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", _stage)
+    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", _no_sra_object)
 
     async def _local_mint(*, http, prep_sample_idx, count, work_ticket_idx):
         row = await postgres_pool.fetchrow(
@@ -812,6 +823,9 @@ async def test_pool_with_a_permanently_failed_run_lands_the_rest_and_reads_compl
         (bad_run, FailureType.PERMANENT)
     ]
     assert "no sequence data found" in recorded[0]["download_failure_reason"]
+    # SRA had neither run, so the bad run's reason gives both answers, and the good
+    # run is recorded as ENA's.
+    assert "SRA run" in recorded[0]["download_failure_reason"]
 
     await postgres_pool.execute(
         "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
@@ -824,3 +838,8 @@ async def test_pool_with_a_permanently_failed_run_lands_the_rest_and_reads_compl
     assert by_run[bad_run].status == EnaRunRegistrationStatus.DOWNLOAD_FAILED.value
     assert by_run[bad_run].failure_type == FailureType.PERMANENT
     assert by_run[good_run].status == EnaRunRegistrationStatus.REGISTERED.value
+    assert (by_run[good_run].download_source, by_run[good_run].integrity_check) == (
+        DownloadSource.ENA,
+        IntegrityCheck.FASTQ_MD5,
+    )
+    assert by_run[bad_run].download_source is None

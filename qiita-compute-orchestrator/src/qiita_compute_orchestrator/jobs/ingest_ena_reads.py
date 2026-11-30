@@ -1,6 +1,18 @@
 """Native download-and-store step of the `download-ena-study` workflow: fetch a
-sequenced_pool's reads from ENA via miint's `read_ena_sequences` into the
-DuckLake `read` table, once. The ENA-fetch analog of `ingest_reads`.
+sequenced_pool's reads from NCBI's SRA or from ENA into the DuckLake `read` table,
+once. The archive-fetch analog of `ingest_reads`.
+
+Each run is fetched from the first source in `download_source` that has it (default
+SRA, then ENA): from SRA, miint's `read_sra` over the run's public `.sra` object
+(`sra_run_url`); from ENA, `read_ena_sequences` over its FASTQs. Run metadata stays
+on ENA either way. A run SRA cannot supply falls back to the next source: no object,
+a kind `read_sra` refuses (cSRA, SRA Lite, consensus databases, unknown encodings),
+damage, a transient error that outlasted httpfs's retries
+(`MIINT_HTTP_RETRY_SETTINGS`), no reads, or spot and base counts that disagree with
+the ENA Portal's (`_check_portal_counts`). Each stored run is listed in `run_outcomes`
+with its source and the check its reads passed (`IntegrityCheck`), kept beside its
+durable copy (`SOURCE_FILENAME`) so a ticket retry that skips the run still reports
+it. A failed run's reason gives each source's answer.
 
 For every `(prep_sample_idx, ena_run_accession)` in the runner-staged
 `ena_run_map.parquet` roster, fetch that run's reads, mint a contiguous
@@ -14,6 +26,15 @@ reads) does not fail the pool when another run was stored: it is listed in the
 transient failure fails the step so the ticket retries; on its last attempt
 (`final_attempt`) the stored runs land and the transient failures are listed too. Any
 unrecognised error (OOM, local staging), or no run stored, fails the step.
+
+Gotchas specific to the SRA source:
+- `read_sra` reads the object by byte range through httpfs, one request at a time
+  per run; it verifies every checksum the object stores. SRA objects carry no
+  digest that maps to ENA's `fastq_md5`, so the counts are the check against the
+  Portal, and a run the Portal reports no reads for (an NCBI run missing from ENA)
+  has only `read_sra`'s checksums (`IntegrityCheck.SRA_CHECKSUMS`).
+- `MIINT_ENA_PORTAL_URL_BASE` set (`ENA_PORTAL_OVERRIDE_ENV`) means miint's ENA reads
+  go to a stand-in whose local copy is meant to win, so SRA is skipped.
 
 Gotchas specific to the ENA source:
 - md5 verification is miint's, not this job's: `read_ena_sequences`'s
@@ -41,11 +62,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
 import duckdb
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from qiita_common.api_paths import compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.ena_accession import (
@@ -55,7 +77,14 @@ from qiita_common.ena_accession import (
 )
 from qiita_common.http_status import is_transient_error_text, is_transient_http_status
 from qiita_common.models import FailureType, WorkTicketFailureStage
-from qiita_common.models.ena_import import MAX_ENA_DOWNLOAD_RUN_CONCURRENCY, FailedRunOutcome
+from qiita_common.models.ena_import import (
+    DEFAULT_DOWNLOAD_SOURCES,
+    MAX_ENA_DOWNLOAD_RUN_CONCURRENCY,
+    DownloadSource,
+    FailedRunOutcome,
+    IntegrityCheck,
+    StoredRunOutcome,
+)
 from qiita_common.parquet import validate_parquet_path
 
 from ..cp_client import make_cp_client
@@ -73,6 +102,23 @@ from ..sequence_range_retry import mint_or_reuse_sequence_range
 YAML_STEP_NAME = "ingest_ena_reads"
 
 RUN_OUTCOMES_FILENAME = "run_outcomes.json"
+# Beside a run's durable `read.parquet`: the `StoredRunOutcome` fields it was stored
+# with, written before the durable copy is published.
+SOURCE_FILENAME = "read_source.json"
+
+# NCBI's public copy of the SRA on AWS Open Data, the location NCBI's SRA Data Locator
+# (`locate.ncbi.nlm.nih.gov/sdl/2/retrieve?acc=<run>`) names for a public run. Read
+# anonymously; a run with no object answers 404.
+_SRA_RUN_URL = "https://sra-pub-run-odp.s3.amazonaws.com/sra/{run}/{run}"
+
+# miint reads ENA's Portal from this base when it is set (a local stand-in).
+ENA_PORTAL_OVERRIDE_ENV = "MIINT_ENA_PORTAL_URL_BASE"
+
+# The duckdb errors that mean SRA could not supply a run, so the next source is
+# asked: HTTP and I/O failures (`HTTPException` is an `IOException`), and the
+# `InvalidInputException` `read_sra` raises for each kind of run it refuses. Anything
+# else (out of memory, an internal error) is the job's own failure and propagates.
+_SRA_FALLBACK_ERRORS = (duckdb.IOException, duckdb.InvalidInputException)
 
 # Default per-run fan-out (network-bound); `Inputs.run_concurrency` overrides it.
 # Per-slot DuckDB caps come from `per_slot_caps`; the two _DUCKDB_* values are
@@ -114,18 +160,31 @@ class Inputs(BaseModel):
     ena_run_accession VARCHAR)` from a live Postgres query. `reads_staging_root`
     is the scratch root durable per-prep_sample `read.parquet` copies hang under (via
     `compute_reads_staging_path`). `download_method` defaults to 'http', the only
-    transport this environment supports. `sequenced_pool_idx` / `sequencing_run_idx`
-    / `work_ticket_idx` are framework-injected scope scalars. `final_attempt` is True only on
-    the ticket's last attempt."""
+    transport this environment supports, for ENA. `download_source` is the order the
+    sources are tried in; the runner passes it as a comma-joined string (`sra,ena`).
+    `sequenced_pool_idx` / `sequencing_run_idx` / `work_ticket_idx` are
+    framework-injected scope scalars. `final_attempt` is True only on the ticket's last
+    attempt."""
 
     ena_run_map: Path
     reads_staging_root: Path
     download_method: str = "http"
+    download_source: tuple[DownloadSource, ...] = Field(DEFAULT_DOWNLOAD_SOURCES, min_length=1)
     run_concurrency: int = Field(_CONCURRENCY, ge=1, le=MAX_ENA_DOWNLOAD_RUN_CONCURRENCY)
     sequenced_pool_idx: int
     sequencing_run_idx: int
     work_ticket_idx: int
     final_attempt: bool = False
+
+    @field_validator("download_source", mode="before")
+    @classmethod
+    def _split_and_refuse_repeats(cls, value: object) -> object:
+        """Split the runner's comma-joined string; refuse a source named twice."""
+        if isinstance(value, str):
+            value = value.split(",") if value else []
+        if isinstance(value, list | tuple) and len(set(value)) != len(value):
+            raise ValueError(f"download_source names a source twice: {value}")
+        return value
 
 
 class _RunFetchFailure(Exception):
@@ -134,6 +193,79 @@ class _RunFetchFailure(Exception):
     def __init__(self, failure: BackendFailure) -> None:
         super().__init__(failure.reason)
         self.failure = failure
+
+
+class _SourceRefused(Exception):
+    """A source answered, but with reads this step will not store from it (counts that
+    disagree with the Portal); the message says why."""
+
+
+def sra_run_url(run_accession: str) -> str:
+    """The public `.sra` object of `run_accession` (see `_SRA_RUN_URL`)."""
+    return _SRA_RUN_URL.format(run=run_accession)
+
+
+def _check_portal_counts(
+    run_accession: str,
+    portal: tuple[int | None, int | None] | None,
+    spots: int,
+    paired: int,
+    bases: int,
+) -> IntegrityCheck:
+    """Compare a run read from SRA against the Portal's `(read_count, base_count)`.
+
+    No counts to compare when the Portal has no row, or reports no reads, for the run
+    (an NCBI run ENA lacks): `SRA_CHECKSUMS`. Otherwise the bases must be equal and
+    `read_count` must be the spot count, or, for a run with pairs, the read count (ENA
+    counts reads for some paired runs submitted to it): `PORTAL_COUNTS`. Raises
+    `_SourceRefused` on a disagreement."""
+    read_count, base_count = portal or (None, None)
+    if not read_count:
+        return IntegrityCheck.SRA_CHECKSUMS
+    if base_count == bases and read_count in {spots, spots + paired}:
+        return IntegrityCheck.PORTAL_COUNTS
+    raise _SourceRefused(
+        f"SRA run {run_accession}: {spots} spots ({paired} paired) and {bases} bases, but "
+        f"the ENA Portal reports read_count {read_count} and base_count {base_count}"
+    )
+
+
+def _stage_run_reads_sra(
+    run_accession: str,
+    intermediate_path: Path,
+    duckdb_tmp: Path,
+    memory_gb: int,
+    threads: int,
+) -> tuple[int, IntegrityCheck]:
+    """Read one run's `.sra` object via `read_sra` into the intermediate Parquet, the
+    same six columns as `_stage_run_reads`, on a connection of its own. Returns the
+    row count and the check the reads passed (`_check_portal_counts`, against the
+    Portal's counts fetched first on the same connection).
+
+    Raises `duckdb.Error` on a fetch or refusal (see `_SRA_FALLBACK_ERRORS`) and
+    `_SourceRefused` on counts that disagree."""
+    intermediate = validate_parquet_path(intermediate_path)
+    with open_miint_conn() as conn:
+        apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
+        portal = conn.execute(
+            "SELECT read_count, base_count "
+            "FROM read_ena(?, fields => 'run_accession,read_count,base_count')",
+            [run_accession],
+        ).fetchone()
+        (count,) = conn.execute(
+            "COPY ( SELECT sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
+            "FROM read_sra(?) ) "
+            f"TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
+            [sra_run_url(run_accession)],
+        ).fetchone()
+        spots, paired, bases = conn.execute(
+            "SELECT count(*), count(sequence2), "
+            "coalesce(sum(length(sequence1) + coalesce(length(sequence2), 0)), 0) "
+            f"FROM read_parquet('{intermediate}')"
+        ).fetchone()
+    if count == 0:
+        return 0, IntegrityCheck.SRA_CHECKSUMS
+    return int(count), _check_portal_counts(run_accession, portal, spots, paired, bases)
 
 
 def _stage_run_reads(
@@ -240,6 +372,78 @@ def _classify_ena_fetch_error(
     )
 
 
+def _classify_sra_fetch_error(
+    run_accession: str, exc: duckdb.Error | _SourceRefused, *, step_name: str
+) -> BackendFailure:
+    """Classify why SRA could not supply a run. Retriable: a network-shaped error or a
+    transient or zero HTTP status, which a later attempt may outlast. Anything else
+    (no object, a refused kind, damage, counts that disagree) is BAD_INPUT."""
+    text = str(exc)
+    status = getattr(exc, "status_code", None)
+    if is_transient_error_text(text) or (
+        status is not None and (status == 0 or is_transient_http_status(status))
+    ):
+        return BackendFailure(
+            kind=FailureKind.EXTERNAL_FETCH_TRANSIENT,
+            stage=WorkTicketFailureStage.STEP_RUN,
+            step_name=step_name,
+            reason=(
+                f"SRA run {run_accession}: {TRANSIENT_FETCH_ERROR_TEXT} "
+                f"({type(exc).__name__}): {exc}"
+            ),
+        )
+    detail = text if isinstance(exc, _SourceRefused) else f"({type(exc).__name__}): {exc}"
+    return BackendFailure(
+        kind=FailureKind.BAD_INPUT,
+        stage=WorkTicketFailureStage.STEP_RUN,
+        step_name=step_name,
+        reason=detail if detail.startswith("SRA run") else f"SRA run {run_accession}: {detail}",
+    )
+
+
+def _zero_reads_failure(source: DownloadSource, run_accession: str, prep_sample_idx: int):
+    """A run that came back with no reads: anomalous for an archived run (unlike a
+    legitimately empty demux well), so it is that source's failure, never stored."""
+    return BackendFailure(
+        kind=FailureKind.BAD_INPUT,
+        stage=WorkTicketFailureStage.STEP_RUN,
+        step_name=YAML_STEP_NAME,
+        reason=(
+            f"{source.name} run {run_accession} (prep_sample {prep_sample_idx}) "
+            "produced zero reads -- refusing to silently register an empty read set"
+        ),
+    )
+
+
+def _combine_sources(
+    run_accession: str, failed: list[tuple[DownloadSource, BackendFailure]]
+) -> BackendFailure:
+    """One failure for a run every source failed: retriable when any source's failure
+    was (that source may serve it on a later attempt), and a reason giving each
+    source's answer in the order they were asked."""
+    if len(failed) == 1:
+        return failed[0][1]
+    lead = next((f for _, f in failed if f.transient), failed[-1][1])
+    reason = f"run {run_accession}: no source supplied it -- " + "; ".join(
+        f.reason for _, f in failed
+    )
+    return BackendFailure(kind=lead.kind, stage=lead.stage, step_name=lead.step_name, reason=reason)
+
+
+def _sources_to_try(requested: tuple[DownloadSource, ...]) -> tuple[DownloadSource, ...]:
+    """`requested`, less SRA under `ENA_PORTAL_OVERRIDE_ENV`. Raises when that leaves
+    no source."""
+    if not os.environ.get(ENA_PORTAL_OVERRIDE_ENV):
+        return requested
+    sources = tuple(s for s in requested if s is not DownloadSource.SRA)
+    if not sources:
+        raise ValueError(
+            f"{ENA_PORTAL_OVERRIDE_ENV} is set, so SRA is skipped for ENA's stand-in, and "
+            f"download_source names no other source: {','.join(requested)}"
+        )
+    return sources
+
+
 def _is_scannable_run(accession: str) -> bool:
     """True when the roster's `accession` is one run accession exactly as stored: the
     scan takes the stored value, so a padded one is not scannable."""
@@ -297,6 +501,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             + _capped_join([f"prep_sample {psi}: {acc!r}" for psi, acc in refused])
         )
 
+    sources = _sources_to_try(inputs.download_source)
+
     workspace.mkdir(parents=True, exist_ok=True)
     # register-files maps the `read/` subdir's part files -> the `read` table.
     register_dir = workspace / "read"
@@ -307,31 +513,29 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     )
     print(
         f"{YAML_STEP_NAME}: {len(roster)} runs, run_concurrency={inputs.run_concurrency} "
-        f"({memory_gb} GB, {threads} threads per slot)",
+        f"({memory_gb} GB, {threads} threads per slot), sources {','.join(sources)}",
         file=sys.stderr,
     )
     sem = asyncio.Semaphore(inputs.run_concurrency)
 
-    async def _process_run(http: object, prep_sample_idx: int, run_accession: str) -> str:
-        """Store one run's reads. Returns `"registered"`; raises on any failure
-        — unlike `ingest_reads`, an ENA run has no legitimate "empty" outcome."""
-        async with sem:
-            durable = compute_reads_staging_path(inputs.reads_staging_root, prep_sample_idx)
-            part = register_dir / f"{prep_sample_idx}.parquet"
-
-            # Idempotent fast path: reads already stored on a prior attempt.
-            # Re-create the register hardlink (the prior workspace is gone).
-            if durable.exists():
-                hardlink(durable, part)
-                return "registered"
-
-            durable.parent.mkdir(parents=True, exist_ok=True)
-            intermediate = durable.parent / "_intermediate_reads.parquet"
-            # Per-run temp dir so concurrent slots never collide on spill.
-            run_tmp = duckdb_tmp / str(prep_sample_idx)
-            run_tmp.mkdir(parents=True, exist_ok=True)
+    async def _fetch(
+        prep_sample_idx: int, run_accession: str, intermediate: Path, run_tmp: Path
+    ) -> tuple[int, DownloadSource, IntegrityCheck]:
+        """Stage the run's reads from the first source that supplies them. Raises
+        `_RunFetchFailure` when none does, and an unrecognised error as is."""
+        failed: list[tuple[DownloadSource, BackendFailure]] = []
+        for source in sources:
             try:
-                try:
+                if source is DownloadSource.SRA:
+                    count, check = await asyncio.to_thread(
+                        _stage_run_reads_sra,
+                        run_accession,
+                        intermediate,
+                        run_tmp,
+                        memory_gb,
+                        threads,
+                    )
+                else:
                     count = await asyncio.to_thread(
                         _stage_run_reads,
                         run_accession,
@@ -341,30 +545,56 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         memory_gb,
                         threads,
                     )
-                except duckdb.Error as exc:
+                    check = IntegrityCheck.FASTQ_MD5
+            except (duckdb.Error, _SourceRefused) as exc:
+                if source is DownloadSource.SRA:
+                    if not isinstance(exc, (*_SRA_FALLBACK_ERRORS, _SourceRefused)):
+                        raise
+                    failure = _classify_sra_fetch_error(
+                        run_accession, exc, step_name=YAML_STEP_NAME
+                    )
+                else:
                     failure = _classify_ena_fetch_error(
                         run_accession, exc, step_name=YAML_STEP_NAME
                     )
-                    if failure.transient or _is_permanent_fetch_error(exc):
-                        raise _RunFetchFailure(failure) from exc
-                    raise
+                    if not (failure.transient or _is_permanent_fetch_error(exc)):
+                        raise
+                failed.append((source, failure))
+                continue
+            if count == 0:
+                failed.append((source, _zero_reads_failure(source, run_accession, prep_sample_idx)))
+                continue
+            return count, source, check
+        raise _RunFetchFailure(_combine_sources(run_accession, failed))
 
-                if count == 0:
-                    # Zero reads is anomalous for an ENA run (unlike a legitimately
-                    # empty demux well). Failing here makes it this run's outcome;
-                    # the mint would refuse a zero count for the whole step.
-                    raise _RunFetchFailure(
-                        BackendFailure(
-                            kind=FailureKind.BAD_INPUT,
-                            stage=WorkTicketFailureStage.STEP_RUN,
-                            step_name=YAML_STEP_NAME,
-                            reason=(
-                                f"ENA run {run_accession} (prep_sample {prep_sample_idx}) "
-                                "produced zero reads -- refusing to silently register "
-                                "an empty read set"
-                            ),
-                        )
-                    )
+    async def _process_run(
+        http: object, prep_sample_idx: int, run_accession: str
+    ) -> StoredRunOutcome | None:
+        """Store one run's reads. Returns its source and check, or None for a run an
+        earlier attempt stored without recording them; raises on any failure — unlike
+        `ingest_reads`, an archived run has no legitimate "empty" outcome."""
+        async with sem:
+            durable = compute_reads_staging_path(inputs.reads_staging_root, prep_sample_idx)
+            part = register_dir / f"{prep_sample_idx}.parquet"
+            source_file = durable.parent / SOURCE_FILENAME
+
+            # Idempotent fast path: reads already stored on a prior attempt.
+            # Re-create the register hardlink (the prior workspace is gone).
+            if durable.exists():
+                hardlink(durable, part)
+                if not source_file.exists():
+                    return None
+                return StoredRunOutcome.model_validate_json(source_file.read_bytes())
+
+            durable.parent.mkdir(parents=True, exist_ok=True)
+            intermediate = durable.parent / "_intermediate_reads.parquet"
+            # Per-run temp dir so concurrent slots never collide on spill.
+            run_tmp = duckdb_tmp / str(prep_sample_idx)
+            run_tmp.mkdir(parents=True, exist_ok=True)
+            try:
+                count, source, check = await _fetch(
+                    prep_sample_idx, run_accession, intermediate, run_tmp
+                )
 
                 sequence_idx_start = await mint_or_reuse_sequence_range(
                     http,
@@ -375,9 +605,17 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 )
                 print(
                     f"{YAML_STEP_NAME}: sorting {run_accession} (prep_sample {prep_sample_idx}): "
-                    f"{count} reads ({memory_gb} GB, {threads} threads)",
+                    f"{count} reads from {source.name} ({memory_gb} GB, {threads} threads)",
                     file=sys.stderr,
                 )
+                stored = StoredRunOutcome(
+                    prep_sample_idx=prep_sample_idx,
+                    ena_run_accession=run_accession,
+                    download_source=source,
+                    integrity_check=check,
+                )
+                # Before the durable copy is published, so a published copy always has it.
+                source_file.write_text(stored.model_dump_json())
                 await asyncio.to_thread(
                     write_sorted_reads,
                     intermediate,
@@ -391,7 +629,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             finally:
                 intermediate.unlink(missing_ok=True)
             hardlink(durable, part)
-            return "registered"
+            return stored
 
     with duckdb_tmp_dir(workspace) as duckdb_tmp:
         async with make_cp_client() as http:
@@ -418,18 +656,16 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         raise combined
 
     run_outcomes = workspace / RUN_OUTCOMES_FILENAME
-    run_outcomes.write_text(
-        json.dumps(
-            [
-                FailedRunOutcome(
-                    prep_sample_idx=psi,
-                    ena_run_accession=acc,
-                    failure_reason=f.reason,
-                    failure_type=(FailureType.RETRIABLE if f.transient else FailureType.PERMANENT),
-                ).model_dump(mode="json")
-                for psi, acc, f in fetch_failures
-            ]
+    stored = [o for o in outcomes if isinstance(o, StoredRunOutcome)]
+    failed = [
+        FailedRunOutcome(
+            prep_sample_idx=psi,
+            ena_run_accession=acc,
+            failure_reason=f.reason,
+            failure_type=(FailureType.RETRIABLE if f.transient else FailureType.PERMANENT),
         )
-    )
+        for psi, acc, f in fetch_failures
+    ]
+    run_outcomes.write_text(json.dumps([o.model_dump(mode="json") for o in [*stored, *failed]]))
     # register-files loads the workspace's `read/` parts into the `read` table.
     return {"read_staging_dir": workspace, "run_outcomes": run_outcomes}

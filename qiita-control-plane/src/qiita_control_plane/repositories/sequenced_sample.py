@@ -32,6 +32,7 @@ from qiita_common.actions import (
     READ_MASK_ACTION_ID,
 )
 from qiita_common.models import NON_TERMINAL_WORK_TICKET_STATES, FailureType, WorkTicketState
+from qiita_common.models.ena_import import DownloadSource, IntegrityCheck
 
 from . import RowLock, require_transaction, row_lock_clause, validate_patch_fields
 from ._sample_helpers import (
@@ -813,6 +814,33 @@ async def set_sequenced_sample_download_failure(
             ena_run_accession,
             failure_reason,
             failure_type.value,
+        )
+        is True
+    )
+
+
+async def set_sequenced_sample_download_source(
+    conn: asyncpg.Connection,
+    *,
+    sequenced_pool_idx: int,
+    prep_sample_idx: int,
+    ena_run_accession: str,
+    download_source: DownloadSource,
+    integrity_check: IntegrityCheck,
+) -> bool:
+    """Record where the run's stored reads came from on its sequenced_sample; False
+    when no row in the pool carries both `prep_sample_idx` and `ena_run_accession`."""
+    return (
+        await conn.fetchval(
+            "UPDATE qiita.sequenced_sample"
+            " SET download_source = $4, download_integrity_check = $5"
+            " WHERE sequenced_pool_idx = $1 AND prep_sample_idx = $2 AND ena_run_accession = $3"
+            " RETURNING true",
+            sequenced_pool_idx,
+            prep_sample_idx,
+            ena_run_accession,
+            download_source.value,
+            integrity_check.value,
         )
         is True
     )
