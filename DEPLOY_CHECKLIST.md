@@ -23,7 +23,7 @@ _None yet._
 
 ### 3. Migrations
 
-- `20261130000000_prep_sample_data_type_metric` adds `qiita.prep_sample_data_type_metric`, empty,
+- `20261130000002_prep_sample_data_type_metric` adds `qiita.prep_sample_data_type_metric`, empty,
   one row per `data_type` QC check. `dbmate` applies it; there is nothing to backfill. (#912)
 
 ### 4. Deploy
