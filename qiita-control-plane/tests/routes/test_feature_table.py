@@ -16,13 +16,16 @@ import uuid
 import pyarrow as pa
 import pyarrow.flight as flight
 import pytest
+from httpx import ASGITransport, AsyncClient
 from qiita_common.amplicon_constants import (
     AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
     AMPLICON_SEQUENCE_TABLE,
 )
 from qiita_common.api_paths import URL_FEATURE_TABLE
+from qiita_common.auth_constants import Scope
 from qiita_common.flight_stream import StreamRowCountMismatch
 
+from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.stored_feature_table import (
     FEATURE_TABLE_MEDIA_TYPE,
@@ -448,6 +451,38 @@ async def test_a_study_cohort_leaves_out_a_retired_prep_sample_or_biosample(
     assert [c["export_id"] for c in _answer(resp)[0]["samples"]] == [
         await _qm(db, run["processing_idx"], run["ps_a"])
     ]
+
+
+@pytest.mark.parametrize(
+    ("cohort", "scope"),
+    [("study", Scope.STUDY_READ), ("biosample", Scope.BIOSAMPLE_READ)],
+)
+async def test_a_token_without_the_lookup_scope_is_refused_before_names_resolve(
+    role_keyed_clients, amplicon_run, cohort, scope
+):
+    """A token may carry a subset of its role's scopes. One holding prep_sample:read but
+    not the lookup's scope is refused 403 naming that scope, so it never learns which
+    values exist: the value here names nothing, which would otherwise be a 404."""
+    from qiita_control_plane.main import app
+
+    plaintext, _ = await mint_api_token(
+        role_keyed_clients["pool"],
+        principal_idx=role_keyed_clients["wet_session"]["principal_idx"],
+        label="prep-sample-read-only",
+        scopes=[Scope.PREP_SAMPLE_READ],
+    )
+    body = (
+        _body(study="QS999999999999") if cohort == "study" else _body(biosamples=["QB999999999999"])
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {plaintext}"},
+    ) as narrow:
+        resp = await _post(narrow, body)
+    assert resp.status_code == 403, resp.text
+    assert str(scope) in resp.json()["detail"]
+    assert amplicon_run["fetched"] == []
 
 
 async def test_a_value_that_names_no_study_404s(role_keyed_clients, amplicon_run):

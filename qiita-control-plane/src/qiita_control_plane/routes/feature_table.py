@@ -33,6 +33,7 @@ from qiita_common.models.feature_table import FeatureTableRequest
 
 from ..auth.guards import (
     COHORT_MIN_TIER,
+    check_scope,
     require_caller_has_tier_on_all_studies,
     require_complete_profile,
     require_scope,
@@ -65,7 +66,10 @@ async def _authorized_cohort(
     # prep_samples it spans), so a caller who may not read it is refused first. A study
     # is authorized by its tier, then its resolved prep_samples, because one may also be
     # linked to a study the caller cannot read. Which study or biosamples a value names
-    # is answered before any of that, as the study and biosample lookups answer it.
+    # is answered before any of that, as the study and biosample lookups answer it, so
+    # it needs the scope those lookups need: a token without it would otherwise learn
+    # here which values exist (404) and which it may not read (403).
+    check_scope(caller, Scope.STUDY_READ if request.study is not None else Scope.BIOSAMPLE_READ)
     try:
         source = source_of(request)
         scope = await resolve_scope(pool, request)
