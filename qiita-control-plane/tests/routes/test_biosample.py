@@ -1495,6 +1495,25 @@ async def test_list_biosample_idxs_no_access_403(ctx):
     assert resp.status_code == 403
 
 
+async def test_list_biosample_idxs_public_default_returns_payload(ctx):
+    # The regular user holds no grant, but the study's default tier is public,
+    # which admits a read: the empty study returns the zero-row envelope.
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["admin_session"]["principal_idx"],
+        suffix="public-default",
+        default_tier=Tier.PUBLIC,
+    )
+    resp = await ctx["user"].get(URL_BIOSAMPLE_LIST_BY_STUDY.format(study_idx=study_idx))
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "idxs": [],
+        "count": 0,
+        "truncated": False,
+        "caller_system_role": "user",
+    }
+
+
 async def test_list_biosample_idxs_owner_returns_payload(ctx):
     # Study owner bypasses the tier comparison; the response carries the
     # documented envelope with the regular-user system_role.
@@ -2029,6 +2048,33 @@ async def test_get_biosample_no_access_403(ctx):
     resp = await ctx["user"].get(URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx))
     assert resp.status_code == 403
     assert "no read path" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("default_tier", "retire_link", "expected_status"),
+    [
+        pytest.param(Tier.PUBLIC, False, 200, id="public-default"),
+        pytest.param(Tier.MEMBER, False, 403, id="member-default"),
+        pytest.param(Tier.PUBLIC, True, 403, id="public-default-retired-link"),
+    ],
+)
+async def test_get_biosample_via_a_public_default(ctx, default_tier, retire_link, expected_status):
+    # The regular user owns neither the biosample nor the study and holds no
+    # grant. An active link to a study whose default tier is public is a read
+    # path; a member default is not, and neither is a retired link.
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(
+        ctx, owner_idx=wet_idx, suffix="get-via-public", default_tier=default_tier
+    )
+    bs_idx = await _seed_link_to_study(ctx, study_idx=study_idx, owner_idx=wet_idx)
+    if retire_link:
+        await retire_biosample_to_study_link(
+            ctx["pool"], biosample_idx=bs_idx, study_idx=study_idx, retired_by_idx=wet_idx
+        )
+
+    resp = await ctx["user"].get(URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx))
+
+    assert resp.status_code == expected_status, resp.text
 
 
 async def test_get_biosample_nonexistent_404(ctx):

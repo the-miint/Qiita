@@ -18,7 +18,7 @@ from qiita_control_plane.testing.db_seeds import (
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
 
-from .conftest import _grant_study_access, _seed_study
+from .conftest import _grant_study_access, _seed_study, set_study_default_tier
 
 pytestmark = pytest.mark.db
 
@@ -217,6 +217,16 @@ async def test_viewer_reads_rows_and_verdict(ctx):
 async def test_viewer_on_prep_sample_with_no_rows_gets_empty(ctx):
     ps_idx, _, study_idx = await ctx["make_prep_sample"]()
     await _as_viewer(ctx, study_idx)
+    resp = await ctx["user"].get(_url(ps_idx))
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"prep_sample_idx": ps_idx, "verdict": None, "checks": []}
+
+
+async def test_a_public_default_admits_the_read(ctx):
+    """The user holds no grant on the sample's study, whose default tier is
+    public: the default admits a read."""
+    ps_idx, _, study_idx = await ctx["make_prep_sample"]()
+    await set_study_default_tier(ctx["pool"], study_idx=study_idx, tier=Tier.PUBLIC)
     resp = await ctx["user"].get(_url(ps_idx))
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"prep_sample_idx": ps_idx, "verdict": None, "checks": []}

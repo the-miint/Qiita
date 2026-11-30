@@ -34,7 +34,7 @@ from qiita_control_plane.testing.db_seeds import (
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
 from qiita_control_plane.testing.postgres import until_advisory_lock_awaited
 
-from .conftest import _grant_study_access, _seed_study
+from .conftest import _grant_study_access, _seed_study, swap_grant_for_public_default
 
 # The ticket the mint records as the range's minter. No FK, so any positive idx is
 # accepted at the DB layer; the value only ever gets compared for equality.
@@ -519,6 +519,22 @@ async def test_get_user_with_study_access_returns_row(ctx):
     assert body["sequence_idx_start"] == minted["sequence_idx_start"]
     assert body["sequence_idx_stop"] == minted["sequence_idx_stop"]
     assert body["prep_sample_idx"] == ctx["prep_sample_idx"]
+
+
+async def test_get_user_reads_a_range_through_a_public_default(ctx):
+    """The user's viewer grant is swapped for the study's public default. The
+    default admits a read, so the user still reads the range."""
+    minted = await _mint(ctx, ctx["prep_sample_idx"])
+    (study_idx,) = ctx["created"]["study"]
+    await swap_grant_for_public_default(
+        ctx["pool"], study_idx=study_idx, principal_idx=ctx["user_session"]["principal_idx"]
+    )
+
+    resp = await ctx["user"].get(
+        URL_SEQUENCE_RANGE_BY_PREP_SAMPLE.format(prep_sample_idx=ctx["prep_sample_idx"])
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["sequence_idx_start"] == minted["sequence_idx_start"]
 
 
 async def test_get_404_when_unminted(ctx):
