@@ -1299,7 +1299,7 @@ async def test_busy_data_plane_is_retried_without_spending_retries(
         " FROM qiita.work_ticket WHERE work_ticket_idx = $1",
         work_ticket_idx,
     )
-    assert row["state"] == "completed"
+    assert row["state"] == WorkTicketState.COMPLETED.value
     assert row["retry_count"] == 0
     assert row["max_retries"] == 3
     assert backend.attempts["hash"] == 6
@@ -1376,7 +1376,7 @@ async def test_busy_data_plane_past_the_window_spends_the_ordinary_retries(
         " WHERE work_ticket_idx = $1",
         work_ticket_idx,
     )
-    assert row["state"] == "failed"
+    assert row["state"] == WorkTicketState.FAILED.value
     assert row["retry_count"] == 3
     exhausted = FailureKind.RETRIES_EXHAUSTED.value
     last = f"{exhausted} (3/3); last failure [{FailureKind.DATA_PLANE_TRANSIENT.value}]"
@@ -1410,7 +1410,7 @@ async def test_other_data_plane_transient_failure_spends_the_ordinary_retries(
         "SELECT state, retry_count FROM qiita.work_ticket WHERE work_ticket_idx = $1",
         work_ticket_idx,
     )
-    assert row["state"] == "failed"
+    assert row["state"] == WorkTicketState.FAILED.value
     assert row["retry_count"] == 3
     assert backend.attempts["hash"] == 4
     assert backend.transient_reasons == [None] * 4
@@ -5686,7 +5686,7 @@ async def test_resume_after_a_busy_refusal_submits_although_the_budget_is_spent(
     state = await postgres_pool.fetchval(
         "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1", slurm_ticket
     )
-    assert state == ("completed" if completes else "failed")
+    assert state == (WorkTicketState.COMPLETED.value if completes else WorkTicketState.FAILED.value)
     assert backend.submit_calls == (1 if completes else 0)
 
 
