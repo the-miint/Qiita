@@ -670,6 +670,10 @@ async def test_action_entry_busy_data_plane_is_retried(monkeypatch):
     assert raised.stage is WorkTicketFailureStage.STEP_RUN
     assert raised.step_name == "register-files"
     assert recorded == [FailureKind.DATA_PLANE_TRANSIENT.value]
+    # ...and the retry loop waits it out as a busy refusal, apart from `max_retries`.
+    from qiita_control_plane.runner._workflow import _is_busy_refusal
+
+    assert _is_busy_refusal(raised) is True
 
 
 async def test_action_entry_other_failure_stays_unchanged(monkeypatch):

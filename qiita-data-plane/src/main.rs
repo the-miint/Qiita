@@ -535,10 +535,15 @@ mod tests {
         let _env = pool_test_env();
         // From the constants that do the dividing, so the test cannot drift from
         // them, and from this machine's own ceiling so it holds on any host.
+        // `from_env` detects the ceiling again, and without a cgroup limit that is
+        // `/proc/meminfo`'s MemAvailable, which moves between the two reads, so a
+        // pool one past the boundary can pass the check. Twice the boundary leaves
+        // each connection about half the floor, so the second read can find up to
+        // twice the memory and the pool still fails.
         let ceiling_mib = super::resources::detect_memory_ceiling().bytes / (1024 * 1024);
-        let size =
-            (ceiling_mib / super::config::CEILING_DIVISOR / super::config::MIN_MEMORY_LIMIT_MIB)
-                + 1;
+        let size = 2
+            * (ceiling_mib / super::config::CEILING_DIVISOR / super::config::MIN_MEMORY_LIMIT_MIB)
+            + 1;
         std::env::set_var("DUCKLAKE_POOL_SIZE", size.to_string());
 
         let err = Settings::from_env().unwrap_err();
