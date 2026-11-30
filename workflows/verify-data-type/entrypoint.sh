@@ -11,11 +11,6 @@ source /opt/qiita/_lib.sh
 
 SAMPLE="$(qiita_input marker_sample_fasta)"
 
-if [[ ! -f "${QIITA_MARKER_MODEL}" ]]; then
-    echo "model missing from the image: ${QIITA_MARKER_MODEL}" >&2
-    exit 64
-fi
-
 micromamba run -n hmmer nhmmer \
     -o /dev/null \
     --tblout "${QIITA_OUTPUT_PATH}/marker_hits.tbl" \

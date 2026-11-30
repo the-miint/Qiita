@@ -147,23 +147,6 @@ def test_a_scan_with_no_hits_is_a_success(tmp_path):
     assert (s["outputs"] / "marker_hits.tbl").read_text().startswith("# target name")
 
 
-def test_a_missing_model_fails_before_nhmmer_runs(tmp_path):
-    s = _stage(tmp_path)
-    s["model"].unlink()
-    env = {
-        "PATH": f"{s['stubs']}:{os.environ['PATH']}",
-        "QIITA_INPUT_PATH": str(s["inputs"]),
-        "QIITA_OUTPUT_PATH": str(s["outputs"]),
-        "QIITA_MARKER_MODEL": str(s["model"]),
-        "STUB_LOG": str(s["log"]),
-    }
-    result = subprocess.run(
-        ["bash", str(s["entrypoint"])], env=env, capture_output=True, text=True, check=False
-    )
-    assert result.returncode == 64
-    assert not s["log"].exists()
-
-
 def test_a_failed_nhmmer_fails_the_step_with_its_status(tmp_path):
     result, s = _run(tmp_path, STUB_NHMMER_FAILS="1")
     assert result.returncode == 1
