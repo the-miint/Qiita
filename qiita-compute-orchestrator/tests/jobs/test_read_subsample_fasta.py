@@ -85,9 +85,9 @@ def _write_numbered_reads(path: Path, n: int) -> Path:
 
 
 def test_md5_order_holds_for_a_large_sample(tmp_path, monkeypatch):
-    """Without an ORDER BY on the COPY, a 300,000-read cap on 2 threads wrote the FASTA out
-    of md5 order (the connection sets preserve_insertion_order=false); a 10,000-read cap
-    kept it."""
+    """Without an ORDER BY on the COPY, this 150,000-read cap of 300,000 reads on 2 threads
+    wrote the FASTA out of md5 order (the connection sets preserve_insertion_order=false); a
+    10,000-read cap kept it."""
     n, cap = 300_000, 150_000
     monkeypatch.setitem(read_subsample_fasta.SAMPLE_SIZE, "short_read_amplicon", cap)
     reads = _write_numbered_reads(tmp_path / "reads.parquet", n)

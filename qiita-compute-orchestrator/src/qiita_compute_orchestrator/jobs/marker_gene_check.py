@@ -89,8 +89,8 @@ _UNKNOWN_ACCESSION_SQL = (
 )
 
 # Per read: the class of its best-scoring hit, then the length covered by the union of that
-# class's hit intervals, merged by miint's `compress_intervals`. Its interval convention is in
-# its docs/duckdb-miint.md entry; `lo - 1` turns the 1-based inclusive `lo` into its `start`.
+# class's hit intervals, merged by miint's `compress_intervals` (docs/duckdb-miint.md).
+# `lo - 1, hi` makes nhmmer's inclusive `[lo, hi]` half-open, the form `compress_intervals` merges.
 _CLASS_COUNTS_SQL = f"""
 WITH {_HIT_CTES},
 sampled AS (SELECT read_id::BIGINT AS sequence_idx, length(sequence1) AS len FROM read_fastx(?)),
