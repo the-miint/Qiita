@@ -116,9 +116,6 @@ page, which lists them (semi and anti, as-of, positional, lateral).
 - **An intermediate that only the next statement reads is a CTE**, not a temp table.
 - **A join key on a table the code creates is a column from creation**, not rebuilt in
   the join predicate by concatenation, a split or a parse.
-- **A bespoke file format between qiita-miint / duckdb-miint native steps is a red flag.**
-  Pass tables streamed from the data plane, or Parquet. A FASTA, TSV or similar file is for a
-  step that runs a tool which reads only that format.
 
 ## Workflow runtimes
 
@@ -133,6 +130,10 @@ builder with a per-workflow spec. The resolution rules, the two spec forms, the
 two-gate idempotency check, and why the deploy rebuilds SIFs automatically are in
 [`docs/container-images.md`](docs/container-images.md) — read it before editing a
 `.def`, an `entrypoint.sh`, or `workflows/_shared/manifest_writer.py`.
+
+**A bespoke file format between qiita-miint / duckdb-miint native steps is a red flag.**
+Pass tables streamed from the data plane, or Parquet. A FASTA, TSV or similar file is for a
+step that runs a tool which reads only that format.
 
 ## Naming conventions
 

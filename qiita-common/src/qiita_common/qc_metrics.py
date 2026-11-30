@@ -1,6 +1,6 @@
 """The `data_type` check's metrics model (the wire shape of `qc_checks.json` and of the
-`data_type_metric` object GET /qc-check returns), the marker classes and the protocol
-thresholds."""
+`data_type_metric` object GET /qc-check returns), the marker classes and each
+prep_protocol's threshold kind."""
 
 import math
 from enum import StrEnum
