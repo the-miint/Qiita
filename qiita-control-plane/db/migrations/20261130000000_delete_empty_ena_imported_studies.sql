@@ -16,7 +16,7 @@
 -- checklist read it. A study is listed when an import created it, nothing was
 -- put in it, and no import of it is still running:
 --   * no biosample_to_study or prep_sample_to_study row, live or retired (a
---     retired link is the study's record of a sample it held);
+--     retired link is the study's record of a biosample or prep_sample it held);
 --   * no work_ticket, study tag or child study, which only a person adds;
 --   * every import item naming it has failed. An item still running on the
 --     build being replaced may yet fill the study, so it is left for the
@@ -79,9 +79,8 @@ COMMENT ON TABLE qiita.exported_entity IS
     'qualifies here when it has a standalone single-column identity, no hard-delete '
     'path, its own lifecycle columns, and no dependency on an external accession '
     'existing first. Carries no retirement columns: a handle is permanent and its '
-    'entity''s retirement is read from the entity. One exception: migration '
-    '20261130000000_delete_empty_ena_imported_studies deleted the studies that failed '
-    'ENA imports had left empty, with their QS handles.';
+    'entity''s retirement is read from the entity. The one exception: the QS handles '
+    'of studies that a failed ENA import left empty have been deleted with them.';
 
 -- migrate:down
 

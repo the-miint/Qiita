@@ -46,8 +46,8 @@ _None yet._
   link, work ticket, tag or child study, and no import of it still running. Each goes with its `QS` handle, grants and
   study-local fields; the import items that named it keep their state, lose the `study_idx`, and
   say so in their reason. It restates `qiita.exported_entity`'s table comment, which said no
-  handle is ever deleted. Deleting is irreversible; its down step drops only the view and the
-  comment.
+  handle is ever deleted. Deleting is irreversible; its down step drops the view and puts the
+  old comment back.
   `dbmate` applies it. (#930)
 - `20261130000001_principal_must_be_user_shared_lock` replaces `qiita.tg_principal_must_be_user`
   so it takes its per-principal advisory lock shared: two writes naming the same user as a

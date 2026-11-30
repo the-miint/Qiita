@@ -1361,8 +1361,8 @@ async def test_write_naming_an_accession_an_import_holds_answers_503(ctx, monkey
 
 async def test_patch_waiting_on_a_concurrent_patch_of_the_row_still_answers_412(ctx, monkeypatch):
     """The bound starts after the FOR UPDATE preflight, so a PATCH queued behind another
-    edit of the same row outwaits it and then reads the stale If-Match as 412, as
-    before; only the write itself is bounded."""
+    edit of the same row outwaits it and then reads the stale If-Match as 412; only
+    the write itself is bounded."""
     monkeypatch.setattr(study_routes, "_ACCESSION_WRITE_LOCK_TIMEOUT_MS", _HOLDER_WAIT_BOUND_MS)
     created = await _post_study(ctx["user"], ctx, title=_unique_title("patch-queued"))
     assert created.status_code == 201, created.text

@@ -13,6 +13,7 @@ clearing `study_created` on every other batch's items inside that transaction, s
 studies that other tests leave behind are not deleted under them.
 """
 
+import asyncio
 import secrets
 
 import asyncpg
@@ -45,6 +46,7 @@ from qiita_control_plane.testing.db_teardown import (
     teardown_entity_graph,
 )
 from qiita_control_plane.testing.migrations import MIGRATIONS_DIR, migrate_down, migrate_up
+from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 from qiita_control_plane.testing.unique_names import unique_ena_accession
 
 pytestmark = pytest.mark.db
@@ -52,6 +54,7 @@ pytestmark = pytest.mark.db
 _MIGRATION = MIGRATIONS_DIR / "20261130000000_delete_empty_ena_imported_studies.sql"
 _FAILURE_REASON = "study registered but no run mapped to a downloadable pool"
 _TICKET_ACTION = ("empty-ena-study-migration-test", "1.0.0")
+_EXPORTED_ENTITY_COMMENT = "SELECT obj_description('qiita.exported_entity'::regclass, 'pg_class')"
 
 
 @pytest_asyncio.fixture
@@ -363,7 +366,8 @@ async def test_up_keeps_an_import_created_study_that_is_not_empty(mig, what):
 
 
 async def test_down_drops_the_view_and_restores_nothing(mig):
-    """A deleted study cannot be put back; the down step only removes the view."""
+    """A deleted study cannot be put back; the down step drops the view and puts
+    exported_entity's old table comment back."""
     sql = _MIGRATION.read_text()
     async with mig["pool"].acquire() as conn:
         tr = conn.transaction()
@@ -371,10 +375,54 @@ async def test_down_drops_the_view_and_restores_nothing(mig):
         try:
             await _in_isolation(conn, mig)
             await conn.execute(migrate_up(sql))
+            assert "exception" in await conn.fetchval(_EXPORTED_ENTITY_COMMENT)
             await conn.execute(migrate_down(sql))
+            restored = await conn.fetchval(_EXPORTED_ENTITY_COMMENT)
+            assert restored.endswith(
+                "a handle is permanent and its entity's retirement is read from the entity."
+            )
             assert not await _study_exists(conn, mig["created_idx"])
             assert (
                 await conn.fetchval("SELECT to_regclass('qiita.empty_ena_imported_study')") is None
             )
         finally:
             await tr.rollback()
+
+
+async def test_up_fails_loudly_on_an_import_that_starts_after_the_view_was_read(mig):
+    """An item re-driven while the up block runs keeps its study_idx; its RESTRICT
+    FK then fails the migration instead of the import running on a deleted study."""
+    async with mig["pool"].acquire() as holder, mig["pool"].acquire() as migrator:
+        task, committed = None, False
+        holder_tr = holder.transaction()
+        await holder_tr.start()
+        migrator_tr = migrator.transaction()
+        await migrator_tr.start()
+        try:
+            await _in_isolation(migrator, mig)
+            await holder.execute(
+                "UPDATE qiita.ena_import_batch_item SET state = 'pending' WHERE idx = $1",
+                mig["item_idx"],
+            )
+            task = asyncio.create_task(migrator.execute(migrate_up(_MIGRATION.read_text())))
+            await asyncio.wait_for(until_blocked_by(mig["pool"], holder, task), timeout=10)
+            await holder_tr.commit()
+            committed = True
+            with pytest.raises(asyncpg.ForeignKeyViolationError):
+                await asyncio.wait_for(task, timeout=10)
+        finally:
+            await cancel_unfinished(task)
+            await migrator_tr.rollback()
+            if not committed:
+                await holder_tr.rollback()
+            await mig["pool"].execute(
+                "UPDATE qiita.ena_import_batch_item SET state = 'failed' WHERE idx = $1",
+                mig["item_idx"],
+            )
+        assert (
+            await mig["pool"].fetchval(
+                "SELECT study_idx FROM qiita.ena_import_batch_item WHERE idx = $1",
+                mig["item_idx"],
+            )
+            == mig["created_idx"]
+        )
