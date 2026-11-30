@@ -297,11 +297,11 @@ def _copy(master: Path, target: Path, expected_sums_sha256: str, threads: int) -
     _log(f"copied {master} to {target}")
 
 
-def _node_root(raw: str | Path | None = None) -> Path | None:
+def _node_root() -> Path | None:
     """The node cache root, checked writable, or None when PATH_NODE_LOCAL is unset.
-    `raw` defaults to the job's settings."""
-    if raw is None:
-        raw = get_settings().path_node_local
+    Read from the environment alone, not the full settings: the readiness probe job
+    does not set QIITA_ALLOW_TOKEN_ENV, so the settings would refuse its CO→CP token."""
+    raw = resolve_path_node_local()
     if not raw:
         return None
     root = Path(raw)
@@ -364,14 +364,11 @@ def probe() -> tuple[int, str]:
     """The compute-readiness `node-cache` row for this node: (exit code, detail).
     PROBE_OK, PROBE_SKIP (PATH_NODE_LOCAL unset: jobs read from PATH_DERIVED),
     PROBE_FAIL (set but not a writable directory here: every job that reads through
-    the cache would fail on this node). Reads PATH_NODE_LOCAL alone, not the full
-    settings: the probe job does not set QIITA_ALLOW_TOKEN_ENV, so the settings would
-    refuse its CO→CP token."""
-    raw = resolve_path_node_local()
-    if not raw:
+    the cache would fail on this node)."""
+    if not resolve_path_node_local():
         return PROBE_SKIP, "PATH_NODE_LOCAL is not set; jobs read sealed folders from PATH_DERIVED"
     try:
-        root = _node_root(raw)
+        root = _node_root()
     except NodeCacheError as exc:
         return PROBE_FAIL, exc.detail
     return PROBE_OK, f"{root} writable, {shutil.disk_usage(root).free} bytes free"

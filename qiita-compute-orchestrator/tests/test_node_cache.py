@@ -37,8 +37,9 @@ def world(tmp_path, monkeypatch):
     sums, manifest = nc.seal(master, {"label": "v1"}, threads=2)
     node = tmp_path / "node"
     node.mkdir()
-    settings = types.SimpleNamespace(path_derived=derived, path_node_local=node)
+    settings = types.SimpleNamespace(path_derived=derived)
     monkeypatch.setattr(nc, "get_settings", lambda: settings)
+    monkeypatch.setenv("PATH_NODE_LOCAL", str(node))
     return types.SimpleNamespace(
         master=master, sums=sums, manifest=manifest, node=node, copy=node / REL, settings=settings
     )
@@ -122,8 +123,8 @@ def test_an_unreadable_subdirectory_is_refused_not_skipped(world):
 # --- materialize ----------------------------------------------------------------------
 
 
-def test_without_a_node_cache_the_master_is_checked_and_returned(world):
-    world.settings.path_node_local = None
+def test_without_a_node_cache_the_master_is_checked_and_returned(world, monkeypatch):
+    monkeypatch.delenv("PATH_NODE_LOCAL")
     assert nc.materialize(REL, world.sums) == world.master
     (world.master / "extra").write_text("x")
     with pytest.raises(nc.SealedFolderInvalid):
@@ -266,10 +267,12 @@ def _wrong_manifest_size(world) -> str:
 
 
 @pytest.mark.parametrize("cached", [True, False])
-def test_a_master_whose_manifest_sizes_are_wrong_is_refused_in_both_modes(world, cached):
+def test_a_master_whose_manifest_sizes_are_wrong_is_refused_in_both_modes(
+    world, cached, monkeypatch
+):
     sums = _wrong_manifest_size(world)
     if not cached:
-        world.settings.path_node_local = None
+        monkeypatch.delenv("PATH_NODE_LOCAL")
     with pytest.raises(nc.SealedFolderInvalid) as exc:
         nc.materialize(REL, sums)
     assert exc.value.check == "size" and not world.copy.exists()
