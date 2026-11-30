@@ -116,6 +116,8 @@ Only rules whose trigger appears in the diff can fire.
 | A path that either creates an object or reuses an existing one (get-or-create, resolve-or-create, `INSERT … ON CONFLICT` followed by a read) | R4 |
 | A read that hides rows or values by the caller's permission; a timestamp, count, ETag, error detail or paging cursor returned beside them | R4 |
 | A Pydantic `Field(...)` constraint or a validation regex | R5 |
+| A `jsonb` or key/value column on a table whose rows are of several kinds | R5 |
+| A job that mixes CTAS with `CREATE TABLE` + `INSERT`; a table or column named with an SQL keyword | R8 |
 | A table or staging file naming an entity by text columns (a type, a label, a name) where the system mints an id | R8 |
 | A column named `parent_*`, or otherwise unlike its siblings' name for the same id | R5 |
 | Several values stored in one column with a non-empty separator; a hash, UUID or id cast to text | R5 |
@@ -268,6 +270,7 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - Free-text vocabulary versus an enum: name the trade-off.
 - Default-empty collections: what does the empty case mean?
 - Column names that need a comment to tell apart need work. The same name must not mean different things in different tables, and the same thing takes the same name: a column holding the row's own id is named as its sibling tables name it, not as a parent.
+- **Typed columns, not a bag of values.** A jsonb (or key/value) column whose meaning depends on another column, such as metrics shaped by which check the row is, is entity-attribute-value: ask for typed columns, on the table or in a 1:1 table keyed to the rows they describe, with the database's CHECKs and FKs.
 - Row granularity is stated in `COMMENT ON TABLE`.
 - Nullable columns: are they all nullable? A nullable set with no co-population check?
 - **What does persisting this buy?** A column nothing reads, or one that repeats a value held elsewhere, is a question. A count or measure that the data plane can compute from the lake, copied into a control-plane column, is this case; R6 "Don't persist cheap deterministic results" says where it goes instead, so file it here only. Conversely, when a table stores data selected by a filter, persist the filter.
@@ -304,6 +307,8 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - **What does this clause change?** [soft] Ask it of a `DISTINCT` on a one-to-one join, a predicate an upstream table already implies, a secondary sort key, a query result fetched only to test whether it is empty (ask whether `EXISTS` does). Ask; such a clause is sometimes a distinct gate that needs a comment instead.
 - **Filter by a join, and chain by a CTE** (`CLAUDE.md`, "Writing DuckDB SQL"). [soft] Ask whether a `SEMI` / `ANTI JOIN` in the building query replaces an `IN (SELECT …)` / `NOT IN (SELECT …)`, or a DELETE trimming a table the previous statement built. Ask whether a temp table only the next statement reads is a CTE.
 - **A join key is a column, not an expression.** [soft] A predicate rebuilding a key from parts (concatenation, a split, a parse) on a table the code itself creates: ask whether that table can carry the key from creation.
+- **One way to build a table within a job.** [soft] A job that creates some tables with CTAS and fills others with `CREATE TABLE` then `INSERT`: ask whether each can be a CTAS (or a CTE, if only the next statement reads it).
+- **No SQL keyword as a table or column name** [soft] (`sample`, `order`, `group`, `position`): it reads ambiguously and needs quoting in some positions. Name what the rows are (`sample_subset`).
 - **Compute an expression once** (a CTE) when the same call appears in two projected columns. [soft]
 - **`any_value()`**: what makes the column constant within the group, and does the code say so? [soft]
 - **A literal `IN (…)` list against a lake table**: ask for the plan. [soft]
