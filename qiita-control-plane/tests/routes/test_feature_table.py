@@ -10,6 +10,7 @@ tests.
 """
 
 import hashlib
+import json
 import uuid
 
 import pyarrow as pa
@@ -584,6 +585,8 @@ async def test_a_study_named_by_an_accession(role_keyed_clients, amplicon_run):
         {"method": "amplicon", "study": {"value": "QS1"}, "biosample": {"values": ["QB1"]}},
         {"study": {"value": "QS1"}},
         {"method": "amplicon", "study": {"value": "QS1"}, "parameters": {"trim": [150]}},
+        {"method": "amplicon", "study": {"value": "QS1"}, "parameters": {"trim": float("nan")}},
+        {"method": "amplicon", "study": {"value": "QS1"}, "parameters": {"trim": float("inf")}},
         {"method": "amplicon", "study": {"value": "QS1"}, "processing_idx": [1]},
         {"method": "amplicon", "study_idx": 1},
         {"method": "amplicon", "study": {"key": "idx", "value": "1"}},
@@ -596,6 +599,8 @@ async def test_a_study_named_by_an_accession(role_keyed_clients, amplicon_run):
         "both cohorts",
         "no method",
         "non-scalar parameter",
+        "NaN parameter",
+        "infinite parameter",
         "runs named",
         "study by internal idx",
         "study key not a study identifier",
@@ -605,7 +610,13 @@ async def test_a_study_named_by_an_accession(role_keyed_clients, amplicon_run):
     ],
 )
 async def test_rejects_a_malformed_request(role_keyed_clients, amplicon_run, body):
-    resp = await _post(role_keyed_clients["wet"], body)
+    # Encoded here rather than by httpx, which refuses NaN; a client that sends it is
+    # what the non-finite cases test.
+    resp = await role_keyed_clients["wet"].post(
+        URL_FEATURE_TABLE,
+        content=json.dumps(body),
+        headers={"content-type": "application/json"},
+    )
     assert resp.status_code == 422, resp.text
 
 

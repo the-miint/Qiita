@@ -7,6 +7,7 @@ import json
 import duckdb
 import httpx
 import pyarrow as pa
+import pytest
 from qiita_common.api_paths import PATH_FEATURE_TABLE_PREFIX, PATH_FEATURE_TABLE_ROOT
 from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER
 from qiita_common.models.feature_table import FeatureTableSample
@@ -189,6 +190,25 @@ def test_a_parameter_without_a_value_is_refused_before_anything_is_read(
         monkeypatch, tmp_path, None, None, ["--parameter", "trim"], fetch_binary=fetch_binary, rc=1
     )
     assert "KEY=VALUE" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity"])
+def test_a_non_finite_parameter_is_refused_before_anything_is_read(
+    monkeypatch, tmp_path, capsys, value
+):
+    def fetch_binary(*_, **__):
+        raise AssertionError("nothing should be read for a non-finite parameter")
+
+    _run(
+        monkeypatch,
+        tmp_path,
+        None,
+        None,
+        ["--parameter", f"trim={value}"],
+        fetch_binary=fetch_binary,
+        rc=1,
+    )
+    assert "finite" in capsys.readouterr().err
 
 
 def test_the_identifier_map_says_what_it_carries(monkeypatch, tmp_path):

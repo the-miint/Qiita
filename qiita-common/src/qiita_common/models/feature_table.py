@@ -1,9 +1,10 @@
 """A feature table request: a method's stored values over a cohort, and the processed
 samples that become its columns."""
 
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import (
+    AllowInfNan,
     BaseModel,
     ConfigDict,
     Field,
@@ -30,8 +31,11 @@ from qiita_common.models.biosample import (
 FeatureTableValueKind = Literal["count"]
 
 # A method parameter's value. Strict, because a parameter matches a run's stored setting
-# as JSON compares them: "150" is not 150, and true is not 1.
-FeatureTableParameter = StrictBool | StrictInt | StrictFloat | StrictStr
+# as JSON compares them: "150" is not 150, and true is not 1. Finite, because Postgres
+# JSON has no NaN or Infinity to compare against.
+FeatureTableParameter = (
+    StrictBool | StrictInt | Annotated[StrictFloat, AllowInfNan(False)] | StrictStr
+)
 
 
 class FeatureTableStudy(BaseModel):
