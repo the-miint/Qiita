@@ -26,6 +26,7 @@ from qiita_common.auth_constants import Scope
 from qiita_common.flight_stream import StreamRowCountMismatch
 
 from qiita_control_plane.auth.token import mint_api_token
+from qiita_control_plane.repositories.exported_feature import IncompleteMintError
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.stored_feature_table import (
     FEATURE_TABLE_MEDIA_TYPE,
@@ -690,6 +691,23 @@ async def test_a_data_plane_failure_is_a_502(
     monkeypatch.setattr("qiita_control_plane.routes.feature_table.fetch_table", _fail)
     resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(amplicon_run, "ps_a")))
     assert resp.status_code == 502, resp.text
+
+
+async def test_a_value_whose_feature_cannot_be_named_is_a_500_without_its_idx(
+    role_keyed_clients, amplicon_run, monkeypatch
+):
+    """A stored value naming a feature with no feature row is a server fault: a 500 that
+    says so, without the internal feature_idx, which the caller never sent."""
+
+    async def _incomplete(*_, **__):
+        raise IncompleteMintError(genome_idx=[], feature_idx=[77])
+
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.mint_feature_labels", _incomplete)
+    run = amplicon_run
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
+    assert resp.status_code == 500, resp.text
+    assert "no feature record" in resp.json()["detail"]
+    assert "77" not in resp.text
 
 
 async def test_requires_auth(role_keyed_clients, amplicon_run):

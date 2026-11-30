@@ -20,6 +20,7 @@ authorization boundary.
 """
 
 import asyncio
+import logging
 
 import asyncpg
 import pyarrow as pa
@@ -40,6 +41,7 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
+from ..repositories.exported_feature import IncompleteMintError
 from ..stored_feature_table import (
     FEATURE_TABLE_MEDIA_TYPE,
     Cohort,
@@ -56,6 +58,7 @@ from ..stored_feature_table import (
 from ._helpers import authorize_prep_sample_cohort
 
 router = APIRouter(prefix=PATH_FEATURE_TABLE_PREFIX, tags=["feature-table"])
+_log = logging.getLogger(__name__)
 
 
 async def _authorized_cohort(
@@ -126,9 +129,19 @@ async def feature_table(
         _read(cohort, cohort.source.values_table, data_plane_url, signing_key),
         _read(cohort, cohort.source.sequences_table, data_plane_url, signing_key),
     )
-    labels = await mint_feature_labels(
-        pool, source=cohort.source, created_by_idx=caller.principal_idx, features=values
-    )
+    try:
+        labels = await mint_feature_labels(
+            pool, source=cohort.source, created_by_idx=caller.principal_idx, features=values
+        )
+    except IncompleteMintError as exc:
+        # A stored value names a feature with no qiita.feature row: the lake and the
+        # registry disagree, a server fault. The idxs go to the log, not to the caller.
+        _log.error("feature table: no feature row for feature_idx %s", exc.feature_idx)
+        raise HTTPException(
+            status_code=500,
+            detail=f"{len(exc.feature_idx)} of the table's features have no feature record"
+            " to name them, so the table cannot be published; the server log names them.",
+        ) from exc
     body = await asyncio.to_thread(
         lambda: pack_feature_table(
             cohort, build_values(cohort, values, labels), build_features(cohort, sequences, labels)
