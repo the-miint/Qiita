@@ -134,36 +134,55 @@ class Verdict(NamedTuple):
     threshold: float | None
 
 
-def _threshold_kind(protocol: str) -> DataTypeThresholdKind:
+def _amplicon(n_sampled: int, counts: dict[MarkerClass, int]) -> Verdict:
+    classified_n = sum(counts.values())
+    if Fraction(classified_n, n_sampled) < AMPLICON_MIN_CLASSIFIED:
+        return Verdict(
+            QcSeverity.INFO,
+            "no_rrna_marker",
+            classified_n / n_sampled,
+            float(AMPLICON_MIN_CLASSIFIED),
+        )
+    top = Fraction(max(counts.values()), classified_n)
+    return _graded(top < AMPLICON_MIN_TOP, top, AMPLICON_MIN_TOP)
+
+
+def _metagenomic(n_sampled: int, counts: dict[MarkerClass, int]) -> Verdict:
+    rrna = Fraction(sum(counts.values()), n_sampled)
+    return _graded(rrna >= METAGENOMIC_MAX_RRNA, rrna, METAGENOMIC_MAX_RRNA)
+
+
+def _transcriptomic(n_sampled: int, counts: dict[MarkerClass, int]) -> Verdict:
+    return Verdict(QcSeverity.INFO, None, None, None)
+
+
+_VERDICT_RULES = {
+    DataTypeThresholdKind.AMPLICON: _amplicon,
+    DataTypeThresholdKind.METAGENOMIC: _metagenomic,
+    DataTypeThresholdKind.TRANSCRIPTOMIC: _transcriptomic,
+}
+
+
+def _verdict_rule(protocol: str):
+    """The verdict rule for `protocol`'s threshold kind; raises for a protocol with no
+    threshold kind, or a kind with no rule."""
     kind = DATA_TYPE_THRESHOLD_KINDS.get(protocol)
     if kind is None:
         raise ValueError(f"no data-type threshold for prep_protocol {protocol!r}")
-    return kind
+    rule = _VERDICT_RULES.get(kind)
+    if rule is None:
+        raise ValueError(f"no verdict rule for threshold kind {kind!r}")
+    return rule
 
 
 def _verdict(protocol: str, n_sampled: int, counts: dict[MarkerClass, int]) -> Verdict:
-    """The data-type verdict for `protocol` from per-class read counts; an unregistered
-    protocol raises."""
-    kind = _threshold_kind(protocol)
+    """The data-type verdict for `protocol` from per-class read counts: `insufficient_reads`
+    under `MIN_SAMPLED_READS`, else its threshold kind's rule. Raises as `_verdict_rule` does,
+    whatever the counts."""
+    rule = _verdict_rule(protocol)
     if n_sampled < MIN_SAMPLED_READS:
         return Verdict(QcSeverity.INFO, "insufficient_reads", None, None)
-    if kind is DataTypeThresholdKind.AMPLICON:
-        classified_n = sum(counts.values())
-        if Fraction(classified_n, n_sampled) < AMPLICON_MIN_CLASSIFIED:
-            return Verdict(
-                QcSeverity.INFO,
-                "no_rrna_marker",
-                classified_n / n_sampled,
-                float(AMPLICON_MIN_CLASSIFIED),
-            )
-        top = Fraction(max(counts.values()), classified_n)
-        return _graded(top < AMPLICON_MIN_TOP, top, AMPLICON_MIN_TOP)
-    if kind is DataTypeThresholdKind.METAGENOMIC:
-        rrna = Fraction(sum(counts.values()), n_sampled)
-        return _graded(rrna >= METAGENOMIC_MAX_RRNA, rrna, METAGENOMIC_MAX_RRNA)
-    if kind is DataTypeThresholdKind.TRANSCRIPTOMIC:
-        return Verdict(QcSeverity.INFO, None, None, None)
-    raise ValueError(f"no verdict rule for threshold kind {kind!r}")
+    return rule(n_sampled, counts)
 
 
 def _graded(failed: bool, measured: Fraction, threshold: Fraction) -> Verdict:
@@ -217,7 +236,7 @@ def _class_counts(conn, inputs: Inputs) -> dict[MarkerClass, int]:
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     """Classify the subsampled reads and write the `data_type` QC check. Fewer than
     `MIN_SAMPLED_READS` reads grades `insufficient_reads`."""
-    _threshold_kind(inputs.prep_protocol)
+    _verdict_rule(inputs.prep_protocol)
     _check_model(inputs.marker_model)
 
     workspace.mkdir(parents=True, exist_ok=True)

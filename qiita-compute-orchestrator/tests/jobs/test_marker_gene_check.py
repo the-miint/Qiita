@@ -10,7 +10,12 @@ from pathlib import Path
 import pytest
 from pydantic import TypeAdapter
 from qiita_common.models import QcCheck, QcCheckResult, QcSeverity
-from qiita_common.qc_metrics import DataTypeMetrics, MarkerClass
+from qiita_common.qc_metrics import (
+    DATA_TYPE_THRESHOLD_KINDS,
+    DataTypeMetrics,
+    DataTypeThresholdKind,
+    MarkerClass,
+)
 
 from qiita_compute_orchestrator.jobs import marker_gene_check
 from qiita_compute_orchestrator.jobs.marker_gene_check import _verdict
@@ -216,11 +221,18 @@ def test_fewer_than_a_thousand_reads_is_insufficient_not_a_fail(protocol):
     )
 
 
-def test_a_threshold_kind_the_verdict_does_not_grade_raises(monkeypatch):
-    """A new kind must get its own branch, not fall through to transcriptomics' info."""
+@pytest.mark.parametrize("n_sampled", [10, _N])
+def test_a_threshold_kind_the_verdict_does_not_grade_raises(monkeypatch, n_sampled):
+    """A new kind must get its own rule, not fall through to another kind's verdict or to
+    insufficient_reads."""
     monkeypatch.setitem(marker_gene_check.DATA_TYPE_THRESHOLD_KINDS, "new_protocol", "new_kind")
     with pytest.raises(ValueError, match="new_kind"):
-        _verdict("new_protocol", _N, _counts({MarkerClass.MARKER_16S: 50}))
+        _verdict("new_protocol", n_sampled, _counts({MarkerClass.MARKER_16S: 50}))
+
+
+def test_every_threshold_kind_has_a_verdict_rule():
+    assert set(marker_gene_check._VERDICT_RULES) == set(DataTypeThresholdKind)
+    assert set(DATA_TYPE_THRESHOLD_KINDS.values()) <= set(DataTypeThresholdKind)
 
 
 def test_an_unregistered_protocol_raises_even_with_few_reads():
