@@ -1338,9 +1338,8 @@ async def _patch_new_study(ctx, field: str, value: str):
 @pytest.mark.parametrize("field", ["bioproject_accession", "ena_study_accession"])
 async def test_write_naming_an_accession_an_import_holds_answers_409(ctx, monkeypatch, verb, field):
     """Whether the import commits (and the write is then a 409) or rolls back (and
-    the write then lands) is not known while it runs. The accession is held by another
-    study's registration, which usually commits, so the answer is the 409 a client
-    already handles for a taken accession, sent while the import still holds the study."""
+    the write then lands) is not known while it runs; the answer is a 409 (why:
+    `routes.study._accession_held`), sent while the import still holds the study."""
     monkeypatch.setattr(study_routes, "_ACCESSION_WRITE_LOCK_TIMEOUT_MS", _HOLDER_WAIT_BOUND_MS)
     accessions = _accession_pair()
     async with _import_creating_study(

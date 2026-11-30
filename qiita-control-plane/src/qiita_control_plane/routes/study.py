@@ -70,6 +70,7 @@ from ._helpers import (
     GENERIC_FK_VIOLATION,
     etag_for_updated_at,
     raise_for_unique_violation,
+    raise_transient_retry,
     require_etag_match,
     require_if_match,
     resolve_natural_keys,
@@ -103,6 +104,7 @@ _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing study"
 # which can outlast the app pool's command_timeout (`db.get_pool`) and end the
 # request in a 500. Set below that, so the wait answers 409 instead.
 _ACCESSION_WRITE_LOCK_TIMEOUT_MS = 3_000
+_MSG_DEADLOCK = "the study write lost a deadlock with a concurrent write; re-issue the request"
 _MSG_ACCESSION_HELD = (
     "another transaction holds an uncommitted study with this accession or study_idx,"
     " most likely an ENA import creating it; re-issue the request once it ends"
@@ -228,8 +230,10 @@ async def create_study_route(
                 constraint_messages=_UNIQUE_VIOLATION_MESSAGES,
                 generic=_GENERIC_UNIQUE_VIOLATION,
             )
-        except asyncpg.LockNotAvailableError, asyncpg.DeadlockDetectedError:
+        except asyncpg.LockNotAvailableError:
             raise _accession_held()
+        except asyncpg.DeadlockDetectedError:
+            raise_transient_retry(_MSG_DEADLOCK)
         except asyncpg.ForeignKeyViolationError:
             raise HTTPException(status_code=422, detail=GENERIC_FK_VIOLATION)
         except asyncpg.RaiseError as exc:
@@ -496,8 +500,10 @@ async def patch_study(
                 constraint_messages=_UNIQUE_VIOLATION_MESSAGES,
                 generic=_GENERIC_UNIQUE_VIOLATION,
             )
-        except asyncpg.LockNotAvailableError, asyncpg.DeadlockDetectedError:
+        except asyncpg.LockNotAvailableError:
             raise _accession_held()
+        except asyncpg.DeadlockDetectedError:
+            raise_transient_retry(_MSG_DEADLOCK)
         except asyncpg.ForeignKeyViolationError:
             raise HTTPException(status_code=422, detail=GENERIC_FK_VIOLATION)
         except asyncpg.RaiseError as exc:
