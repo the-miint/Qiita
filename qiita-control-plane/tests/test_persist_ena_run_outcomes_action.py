@@ -224,7 +224,7 @@ def _stored_entry(psi, acc, source="sra", check="portal_counts") -> dict:
         "prep_sample_idx": psi,
         "ena_run_accession": acc,
         "download_source": source,
-        "integrity_check": check,
+        "download_integrity_check": check,
     }
 
 

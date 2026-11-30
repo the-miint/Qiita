@@ -35,6 +35,15 @@ _NO_REGISTERED_READS = (
     f" AND (mt.state IS NULL OR mt.state = '{WorkTicketState.COMPLETED.value}'))"
 )
 
+# `wt` is completed and its pool's newest completed ticket for the action, any version,
+# so a pool's runs are reported on one digest row. `$2` is the completed state.
+_NEWEST_COMPLETED_FOR_POOL = (
+    "wt.state = $2::qiita.work_ticket_state"
+    " AND wt.work_ticket_idx = (SELECT max(w2.work_ticket_idx) FROM qiita.work_ticket w2"
+    "  WHERE w2.action_id = wt.action_id AND w2.state = wt.state"
+    "    AND w2.sequenced_pool_idx = wt.sequenced_pool_idx)"
+)
+
 # NULL (not empty) when the ticket carries no run restriction.
 _RUN_RESTRICTION = (
     "(SELECT array_agg(r ORDER BY r)"
@@ -308,7 +317,7 @@ async def fetch_failed_downloads(
 async def fetch_download_sources(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection, *, run_accessions: list[str]
 ) -> dict[str, tuple[DownloadSource, IntegrityCheck]]:
-    """`run_accession -> (download_source, integrity_check)` for the runs with stored
+    """`run_accession -> (download_source, download_integrity_check)` for the runs with stored
     reads whose source was recorded."""
     rows = await pool_or_conn.fetch(
         "SELECT ss.ena_run_accession, ss.download_source, ss.download_integrity_check"
@@ -340,10 +349,7 @@ async def fetch_partial_download_counts(
         " FROM qiita.work_ticket wt"
         " JOIN qiita.sequenced_sample ss ON ss.sequenced_pool_idx = wt.sequenced_pool_idx"
         " WHERE wt.work_ticket_idx = ANY($1::bigint[])"
-        "   AND wt.state = $2::qiita.work_ticket_state"
-        "   AND wt.work_ticket_idx = (SELECT max(w2.work_ticket_idx) FROM qiita.work_ticket w2"
-        "        WHERE w2.action_id = wt.action_id AND w2.state = wt.state"
-        "          AND w2.sequenced_pool_idx = wt.sequenced_pool_idx)"
+        f"   AND {_NEWEST_COMPLETED_FOR_POOL}"
         "   AND ss.download_failure_type IS NOT NULL"
         f"   AND {_NO_STORED_READS}"
         " GROUP BY wt.work_ticket_idx",
@@ -357,18 +363,15 @@ async def fetch_download_source_counts(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection, *, ticket_idxs: list[int]
 ) -> dict[int, dict[DownloadSource, int]]:
     """`ticket_idx -> {download_source: stored runs}` for the tickets among
-    `ticket_idxs` that are their pool's newest completed one for the action, as
-    `fetch_partial_download_counts` picks them, counting the pool's stored runs whose
-    source was recorded. Sources come in `DownloadSource` order."""
+    `ticket_idxs` that are their pool's newest completed one for the action, counting
+    the pool's stored runs whose source was recorded. Sources come in `DownloadSource`
+    order."""
     rows = await pool_or_conn.fetch(
         "SELECT wt.work_ticket_idx, ss.download_source, count(*) AS runs"
         " FROM qiita.work_ticket wt"
         " JOIN qiita.sequenced_sample ss ON ss.sequenced_pool_idx = wt.sequenced_pool_idx"
         " WHERE wt.work_ticket_idx = ANY($1::bigint[])"
-        "   AND wt.state = $2::qiita.work_ticket_state"
-        "   AND wt.work_ticket_idx = (SELECT max(w2.work_ticket_idx) FROM qiita.work_ticket w2"
-        "        WHERE w2.action_id = wt.action_id AND w2.state = wt.state"
-        "          AND w2.sequenced_pool_idx = wt.sequenced_pool_idx)"
+        f"   AND {_NEWEST_COMPLETED_FOR_POOL}"
         "   AND ss.download_source IS NOT NULL"
         f"   AND NOT {_NO_STORED_READS}"
         " GROUP BY wt.work_ticket_idx, ss.download_source",

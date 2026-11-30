@@ -302,7 +302,7 @@ did.
   its `failure_reason` lists the failed runs, and each shows in `ena_runs` as
   `download_failed` with its `failure_reason` and `failure_type`. Each run whose
   reads are stored shows its `download_source` (`sra` or `ena`) and the
-  `integrity_check` its reads passed; both are null for a run stored before sources
+  `download_integrity_check` its reads passed; both are null for a run stored before sources
   were recorded. Also admin-only.
 
 A control-plane restart re-drives every item still `pending`, `resolving` or
@@ -512,19 +512,22 @@ the compute nodes and lacks some NCBI-submitted runs (in PRJNA1222153, SRR323060
 SRR32306112 have no reads at ENA). Metadata still comes from the ENA Portal either way.
 A run comes from ENA instead when SRA has no object for it, `read_sra` refuses it (cSRA,
 SRA Lite, PacBio or Nanopore consensus databases, unknown encodings), the object is
-damaged, it holds no reads, its counts disagree with the Portal's (below), or a dropped
-connection or 5xx outlasts DuckDB's retries. A run no source can supply fails with a
+damaged, it holds no reads, its counts disagree with the Portal's (below) or the Portal
+has no record of it, or a dropped connection or 5xx outlasts DuckDB's retries. A failure
+to read the Portal's counts is not a fallback: ENA's FASTQs are found through the same
+Portal, so the run fails as an ENA failure would. A run no source can supply fails with a
 reason giving each source's answer; it counts as retriable if either failure was. With
 `MIINT_ENA_PORTAL_URL_BASE` set in the job's environment (ENA's Portal pointed at a
 local stand-in), SRA is skipped, and a ticket naming only `sra` fails before any
 download. Each stored run's source is recorded on its sequenced_sample
 (`download_source`) and shown in the batch status and, as a count per source, on the
-download ticket's digest row (`reads: 3 from SRA, 1 from ENA`).
+download ticket's digest row (`stored runs: 3 from SRA, 1 from ENA`).
 
 **Integrity.** SRA objects carry no digest that maps to ENA's `fastq_md5`, so a run read
-from SRA is checked two ways: `read_sra` verifies every checksum the object stores, and
-its spot and base counts must equal the Portal's `read_count` and `base_count`
-(`portal_counts`). ENA counts reads rather than spots for some paired runs submitted to
+from SRA is checked two ways: `read_sra` verifies the checksums the object stores (not
+every column stores one; see `read_sra` under "Behavior" in miint's
+[reading docs](https://the-miint.github.io/duckdb-miint/reading/)), and its spot and
+base counts must equal the Portal's `read_count` and `base_count` (`portal_counts`). ENA counts reads rather than spots for some paired runs submitted to
 it, so a `read_count` that counts both mates of each pair also passes. A run the Portal reports no reads
 for has only the object's checksums (`sra_checksums`). A run read from ENA is checked
 against `fastq_md5` (`fastq_md5`, below). The check applied is recorded beside the

@@ -9,7 +9,8 @@ on ENA either way. A run SRA cannot supply falls back to the next source: no obj
 a kind `read_sra` refuses (cSRA, SRA Lite, consensus databases, unknown encodings),
 damage, a transient error that outlasted httpfs's retries
 (`MIINT_HTTP_RETRY_SETTINGS`), no reads, or spot and base counts that disagree with
-the ENA Portal's (`_check_portal_counts`). Each stored run is listed in `run_outcomes`
+the ENA Portal's (`_check_portal_counts`); `_is_sra_supply_error` says which errors
+those are. Each stored run is listed in `run_outcomes`
 with its source and the check its reads passed (`IntegrityCheck`), kept beside its
 durable copy (`SOURCE_FILENAME`) so a ticket retry that skips the run still reports
 it. A failed run's reason gives each source's answer.
@@ -29,12 +30,15 @@ unrecognised error (OOM, local staging), or no run stored, fails the step.
 
 Gotchas specific to the SRA source:
 - `read_sra` reads the object by byte range through httpfs, one request at a time
-  per run; it verifies every checksum the object stores. SRA objects carry no
-  digest that maps to ENA's `fastq_md5`, so the counts are the check against the
-  Portal, and a run the Portal reports no reads for (an NCBI run missing from ENA)
-  has only `read_sra`'s checksums (`IntegrityCheck.SRA_CHECKSUMS`).
+  per run (docs/duckdb-miint.md, `read_sra`). What its checks cover, and what each
+  `IntegrityCheck` adds, is on `IntegrityCheck`.
+- The Portal's counts are read before the object, and a failure to read them is the
+  Portal's, not SRA's: it fails the run as an ENA failure would, without falling back,
+  since ENA's FASTQs are found through the same Portal.
 - `MIINT_ENA_PORTAL_URL_BASE` set (`ENA_PORTAL_OVERRIDE_ENV`) means miint's ENA reads
-  go to a stand-in whose local copy is meant to win, so SRA is skipped.
+  go to a stand-in whose local copy is meant to win, so SRA is skipped. The check reads
+  the job's own environment, where miint reads it, so it fires exactly where miint's
+  ENA reads go to the stand-in.
 
 Gotchas specific to the ENA source:
 - md5 verification is miint's, not this job's: `read_ena_sequences`'s
@@ -80,6 +84,7 @@ from qiita_common.models import FailureType, WorkTicketFailureStage
 from qiita_common.models.ena_import import (
     DEFAULT_DOWNLOAD_SOURCES,
     MAX_ENA_DOWNLOAD_RUN_CONCURRENCY,
+    SRA_BUCKET_URL,
     DownloadSource,
     FailedRunOutcome,
     IntegrityCheck,
@@ -106,19 +111,8 @@ RUN_OUTCOMES_FILENAME = "run_outcomes.json"
 # with, written before the durable copy is published.
 SOURCE_FILENAME = "read_source.json"
 
-# NCBI's public copy of the SRA on AWS Open Data, the location NCBI's SRA Data Locator
-# (`locate.ncbi.nlm.nih.gov/sdl/2/retrieve?acc=<run>`) names for a public run. Read
-# anonymously; a run with no object answers 404.
-_SRA_RUN_URL = "https://sra-pub-run-odp.s3.amazonaws.com/sra/{run}/{run}"
-
 # miint reads ENA's Portal from this base when it is set (a local stand-in).
 ENA_PORTAL_OVERRIDE_ENV = "MIINT_ENA_PORTAL_URL_BASE"
-
-# The duckdb errors that mean SRA could not supply a run, so the next source is
-# asked: HTTP and I/O failures (`HTTPException` is an `IOException`), and the
-# `InvalidInputException` `read_sra` raises for each kind of run it refuses. Anything
-# else (out of memory, an internal error) is the job's own failure and propagates.
-_SRA_FALLBACK_ERRORS = (duckdb.IOException, duckdb.InvalidInputException)
 
 # Default per-run fan-out (network-bound); `Inputs.run_concurrency` overrides it.
 # Per-slot DuckDB caps come from `per_slot_caps`; the two _DUCKDB_* values are
@@ -201,8 +195,8 @@ class _SourceRefused(Exception):
 
 
 def sra_run_url(run_accession: str) -> str:
-    """The public `.sra` object of `run_accession` (see `_SRA_RUN_URL`)."""
-    return _SRA_RUN_URL.format(run=run_accession)
+    """The public `.sra` object of `run_accession` in NCBI's bucket (`SRA_BUCKET_URL`)."""
+    return f"{SRA_BUCKET_URL}/sra/{run_accession}/{run_accession}"
 
 
 def _check_portal_counts(
@@ -214,12 +208,16 @@ def _check_portal_counts(
 ) -> IntegrityCheck:
     """Compare a run read from SRA against the Portal's `(read_count, base_count)`.
 
-    No counts to compare when the Portal has no row, or reports no reads, for the run
-    (an NCBI run ENA lacks): `SRA_CHECKSUMS`. Otherwise the bases must be equal and
-    `read_count` must be the spot count, or, for a run with pairs, the read count (ENA
-    counts reads for some paired runs submitted to it): `PORTAL_COUNTS`. Raises
-    `_SourceRefused` on a disagreement."""
-    read_count, base_count = portal or (None, None)
+    No counts to compare when the Portal reports no reads for the run (an NCBI run ENA
+    lacks, such as SRR32306058): `SRA_CHECKSUMS`. Otherwise the bases must be equal and
+    `read_count` must be the spot count, or, for a run with pairs, the read count: ENA
+    counts reads for some paired runs submitted to it (ERR13302205: `read_count`
+    216,058, NCBI's 108,029 spots, equal bases). Then `PORTAL_COUNTS`. Raises
+    `_SourceRefused` on a disagreement, and when the Portal has no record of the run,
+    since the run was registered from it."""
+    if portal is None:
+        raise _SourceRefused(f"SRA run {run_accession}: the ENA Portal has no record of it")
+    read_count, base_count = portal
     if not read_count:
         return IntegrityCheck.SRA_CHECKSUMS
     if base_count == bases and read_count in {spots, spots + paired}:
@@ -230,42 +228,44 @@ def _check_portal_counts(
     )
 
 
+def _portal_counts(run_accession: str) -> tuple[int | None, int | None] | None:
+    """The ENA Portal's `(read_count, base_count)` for the run, or None when it has no
+    record of it, on a connection of its own. Raises `duckdb.Error` when the Portal
+    cannot be read."""
+    with open_miint_conn() as conn:
+        return conn.execute(
+            "SELECT read_count, base_count "
+            "FROM read_ena(?, fields => 'run_accession,read_count,base_count')",
+            [run_accession],
+        ).fetchone()
+
+
 def _stage_run_reads_sra(
     run_accession: str,
     intermediate_path: Path,
     duckdb_tmp: Path,
     memory_gb: int,
     threads: int,
-) -> tuple[int, IntegrityCheck]:
+) -> tuple[int, int, int]:
     """Read one run's `.sra` object via `read_sra` into the intermediate Parquet, the
     same six columns as `_stage_run_reads`, on a connection of its own. Returns the
-    row count and the check the reads passed (`_check_portal_counts`, against the
-    Portal's counts fetched first on the same connection).
-
-    Raises `duckdb.Error` on a fetch or refusal (see `_SRA_FALLBACK_ERRORS`) and
-    `_SourceRefused` on counts that disagree."""
+    spot (row) count, how many of them are pairs, and their bases, for
+    `_check_portal_counts`. Raises `duckdb.Error` (see `_is_sra_supply_error`)."""
     intermediate = validate_parquet_path(intermediate_path)
     with open_miint_conn() as conn:
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
-        portal = conn.execute(
-            "SELECT read_count, base_count "
-            "FROM read_ena(?, fields => 'run_accession,read_count,base_count')",
-            [run_accession],
-        ).fetchone()
-        (count,) = conn.execute(
+        conn.execute(
             "COPY ( SELECT sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
             "FROM read_sra(?) ) "
             f"TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
             [sra_run_url(run_accession)],
-        ).fetchone()
+        )
         spots, paired, bases = conn.execute(
             "SELECT count(*), count(sequence2), "
             "coalesce(sum(length(sequence1) + coalesce(length(sequence2), 0)), 0) "
             f"FROM read_parquet('{intermediate}')"
         ).fetchone()
-    if count == 0:
-        return 0, IntegrityCheck.SRA_CHECKSUMS
-    return int(count), _check_portal_counts(run_accession, portal, spots, paired, bases)
+    return int(spots), int(paired), int(bases)
 
 
 def _stage_run_reads(
@@ -297,6 +297,16 @@ def _stage_run_reads(
     return int(count)
 
 
+def _is_unavailable(exc: BaseException) -> bool:
+    """True for a network-shaped error, or a transient or zero HTTP status. httpfs and
+    miint's ENA client raise duckdb.HTTPException with the status; status 0 means no
+    usable HTTP status, so it retries."""
+    status = getattr(exc, "status_code", None)
+    return is_transient_error_text(str(exc)) or (
+        status is not None and (status == 0 or is_transient_http_status(status))
+    )
+
+
 def _classify_ena_fetch_error(
     run_accession: str, exc: duckdb.Error, *, step_name: str
 ) -> BackendFailure:
@@ -319,15 +329,7 @@ def _classify_ena_fetch_error(
                 f"{_MID_STREAM_RERUN_HINT} ({type(exc).__name__}): {exc}"
             ),
         )
-    # httpfs and miint's ENA client raise duckdb.HTTPException with the status;
-    # status 0 means no usable HTTP status, so it retries.
-    status = getattr(exc, "status_code", None)
-    unavailable = (
-        is_transient_error_text(text)
-        or (status is not None and (status == 0 or is_transient_http_status(status)))
-        or _ENA_INCOMPLETE_ANSWER_MARKER in text
-    )
-    if unavailable:
+    if _is_unavailable(exc) or _ENA_INCOMPLETE_ANSWER_MARKER in text:
         return BackendFailure(
             kind=FailureKind.EXTERNAL_FETCH_TRANSIENT,
             stage=WorkTicketFailureStage.STEP_RUN,
@@ -372,17 +374,27 @@ def _classify_ena_fetch_error(
     )
 
 
+def _is_sra_supply_error(run_accession: str, exc: Exception) -> bool:
+    """True when `exc` says SRA could not supply the run, so the next source is asked:
+    counts that disagree (`_SourceRefused`), a kind `read_sra` refuses
+    (`InvalidInputException`), an unavailable server (`_is_unavailable`), or an I/O
+    error `read_sra` raised for the run (no object, damage), which names it. Anything
+    else, a local disk error or out of memory among them, is the job's own failure."""
+    if isinstance(exc, _SourceRefused | duckdb.InvalidInputException):
+        return True
+    return isinstance(exc, duckdb.IOException) and (
+        _is_unavailable(exc) or f"read_sra: {run_accession}" in str(exc)
+    )
+
+
 def _classify_sra_fetch_error(
     run_accession: str, exc: duckdb.Error | _SourceRefused, *, step_name: str
 ) -> BackendFailure:
-    """Classify why SRA could not supply a run. Retriable: a network-shaped error or a
-    transient or zero HTTP status, which a later attempt may outlast. Anything else
-    (no object, a refused kind, damage, counts that disagree) is BAD_INPUT."""
+    """Classify why SRA could not supply a run. Retriable: `_is_unavailable`, which a
+    later attempt may outlast. Anything else (no object, a refused kind, damage, counts
+    that disagree) is BAD_INPUT."""
     text = str(exc)
-    status = getattr(exc, "status_code", None)
-    if is_transient_error_text(text) or (
-        status is not None and (status == 0 or is_transient_http_status(status))
-    ):
+    if _is_unavailable(exc):
         return BackendFailure(
             kind=FailureKind.EXTERNAL_FETCH_TRANSIENT,
             stage=WorkTicketFailureStage.STEP_RUN,
@@ -525,15 +537,33 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         `_RunFetchFailure` when none does, and an unrecognised error as is."""
         failed: list[tuple[DownloadSource, BackendFailure]] = []
         for source in sources:
+            if source is DownloadSource.SRA:
+                try:
+                    portal = await asyncio.to_thread(_portal_counts, run_accession)
+                except duckdb.Error as exc:
+                    failure = _classify_ena_fetch_error(
+                        run_accession, exc, step_name=YAML_STEP_NAME
+                    )
+                    if not (failure.transient or _is_permanent_fetch_error(exc)):
+                        raise
+                    # The Portal's failure, not SRA's: no fallback (module docstring).
+                    raise _RunFetchFailure(
+                        _combine_sources(run_accession, [*failed, (source, failure)])
+                    ) from exc
             try:
                 if source is DownloadSource.SRA:
-                    count, check = await asyncio.to_thread(
+                    count, paired, bases = await asyncio.to_thread(
                         _stage_run_reads_sra,
                         run_accession,
                         intermediate,
                         run_tmp,
                         memory_gb,
                         threads,
+                    )
+                    check = (
+                        _check_portal_counts(run_accession, portal, count, paired, bases)
+                        if count
+                        else IntegrityCheck.SRA_CHECKSUMS
                     )
                 else:
                     count = await asyncio.to_thread(
@@ -548,7 +578,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     check = IntegrityCheck.FASTQ_MD5
             except (duckdb.Error, _SourceRefused) as exc:
                 if source is DownloadSource.SRA:
-                    if not isinstance(exc, (*_SRA_FALLBACK_ERRORS, _SourceRefused)):
+                    if not _is_sra_supply_error(run_accession, exc):
                         raise
                     failure = _classify_sra_fetch_error(
                         run_accession, exc, step_name=YAML_STEP_NAME
@@ -612,7 +642,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     prep_sample_idx=prep_sample_idx,
                     ena_run_accession=run_accession,
                     download_source=source,
-                    integrity_check=check,
+                    download_integrity_check=check,
                 )
                 # Before the durable copy is published, so a published copy always has it.
                 source_file.write_text(stored.model_dump_json())

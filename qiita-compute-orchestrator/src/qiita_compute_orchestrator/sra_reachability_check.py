@@ -14,9 +14,11 @@ That is why it is a row of its own rather than a host of `ena-from-compute`, who
 red does mean every import fails.
 """
 
+from qiita_common.models.ena_import import SRA_BUCKET_URL
+
 from . import ena_reachability_check
 
-SRA_HOSTS = ("https://sra-pub-run-odp.s3.amazonaws.com",)
+SRA_HOSTS = (SRA_BUCKET_URL,)
 
 
 def main() -> int:

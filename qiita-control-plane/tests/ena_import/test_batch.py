@@ -3787,7 +3787,9 @@ async def test_each_stored_run_names_the_source_its_reads_came_from(
     (item,) = (await fetch_batch_status(postgres_pool, batch_idx=batch_idx)).items
 
     assert item.state == BatchItemState.DONE
-    by_run = {r.run_accession: (r.download_source, r.integrity_check) for r in item.ena_runs}
+    by_run = {
+        r.run_accession: (r.download_source, r.download_integrity_check) for r in item.ena_runs
+    }
     assert by_run == {
         sra_run: (DownloadSource.SRA, IntegrityCheck.PORTAL_COUNTS),
         ena_run: (DownloadSource.ENA, IntegrityCheck.FASTQ_MD5),

@@ -705,7 +705,7 @@ async def test_digest_flags_a_partially_landed_download_ticket(env):
         assert (
             f"  - ticket {wt}: download-ena-study 1.0.0 -> completed,"
             f" partial: 1 run failed (see qiita ena-import-status {batch_idx}),"
-            " reads: 1 from SRA"
+            " stored runs: 1 from SRA"
         ) in rendered.text.splitlines()
         (receipt,) = await env.receipts_for(user)
         ctx = json.loads(receipt["template_context"])

@@ -204,7 +204,7 @@ def test_run_outcomes_parse_a_stored_and_a_failed_run_apart():
         prep_sample_idx=10,
         ena_run_accession="SRR001",
         download_source=DownloadSource.SRA,
-        integrity_check=IntegrityCheck.PORTAL_COUNTS,
+        download_integrity_check=IntegrityCheck.PORTAL_COUNTS,
     )
     failed = FailedRunOutcome(
         prep_sample_idx=11,
@@ -220,7 +220,7 @@ def test_run_outcomes_parse_a_stored_and_a_failed_run_apart():
 
 @pytest.mark.parametrize(
     "extra",
-    [{"failure_reason": "x"}, {"download_source": "sra", "integrity_check": "fastq_md5"}],
+    [{"failure_reason": "x"}, {"download_source": "sra", "download_integrity_check": "fastq_md5"}],
     ids=["stored-with-a-failure", "failed-with-a-source"],
 )
 def test_a_run_outcome_cannot_be_both_stored_and_failed(extra):
@@ -231,7 +231,7 @@ def test_a_run_outcome_cannot_be_both_stored_and_failed(extra):
     from qiita_common.models.ena_import import RunOutcome
 
     base = (
-        {"download_source": "sra", "integrity_check": "portal_counts"}
+        {"download_source": "sra", "download_integrity_check": "portal_counts"}
         if "failure_reason" in extra
         else {"failure_reason": "boom", "failure_type": "permanent"}
     )
@@ -257,8 +257,8 @@ def test_run_import_outcome_names_its_download_source_when_set():
         run_accession="SRR001",
         status="registered",
         download_source=DownloadSource.SRA,
-        integrity_check=IntegrityCheck.SRA_CHECKSUMS,
+        download_integrity_check=IntegrityCheck.SRA_CHECKSUMS,
     )
     assert EnaRunImportOutcome.model_validate_json(outcome.model_dump_json()) == outcome
     bare = EnaRunImportOutcome(run_accession="ERR002", status="registered")
-    assert (bare.download_source, bare.integrity_check) == (None, None)
+    assert (bare.download_source, bare.download_integrity_check) == (None, None)

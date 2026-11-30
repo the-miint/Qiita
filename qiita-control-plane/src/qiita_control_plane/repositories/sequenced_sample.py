@@ -826,7 +826,7 @@ async def set_sequenced_sample_download_source(
     prep_sample_idx: int,
     ena_run_accession: str,
     download_source: DownloadSource,
-    integrity_check: IntegrityCheck,
+    download_integrity_check: IntegrityCheck,
 ) -> bool:
     """Record where the run's stored reads came from on its sequenced_sample; False
     when no row in the pool carries both `prep_sample_idx` and `ena_run_accession`."""
@@ -840,7 +840,7 @@ async def set_sequenced_sample_download_source(
             prep_sample_idx,
             ena_run_accession,
             download_source.value,
-            integrity_check.value,
+            download_integrity_check.value,
         )
         is True
     )

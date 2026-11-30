@@ -1095,7 +1095,7 @@ def _with_download_source(
     if outcome.run_accession not in download_sources:
         return outcome
     source, check = download_sources[outcome.run_accession]
-    return outcome.model_copy(update={"download_source": source, "integrity_check": check})
+    return outcome.model_copy(update={"download_source": source, "download_integrity_check": check})
 
 
 def _with_download_failure(

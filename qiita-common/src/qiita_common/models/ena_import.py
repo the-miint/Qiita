@@ -74,16 +74,27 @@ class DownloadSource(StrEnum):
 # The order `ingest_ena_reads` tries the sources in when a ticket names none.
 DEFAULT_DOWNLOAD_SOURCES: tuple[DownloadSource, ...] = (DownloadSource.SRA, DownloadSource.ENA)
 
+# NCBI's public copy of the SRA on AWS Open Data, read anonymously. A public run's object
+# is `<bucket>/sra/<run>/<run>`, the location NCBI's SRA Data Locator
+# (`locate.ncbi.nlm.nih.gov/sdl/2/retrieve?acc=<run>`) names; a run with no object
+# answers 404. `ingest_ena_reads` reads runs from it and the deploy probes it.
+SRA_BUCKET_URL = "https://sra-pub-run-odp.s3.amazonaws.com"
+
 
 class IntegrityCheck(StrEnum):
     """The check a stored run's reads passed. The values are the CHECK on
     `qiita.sequenced_sample.download_integrity_check`.
 
     - `fastq_md5`: from ENA, each FASTQ checked against ENA's `fastq_md5` by miint.
-    - `portal_counts`: from SRA, `read_sra`'s own checksums, and the run's spot and
-      base counts equal to the ENA Portal's `read_count` / `base_count`.
-    - `sra_checksums`: from SRA, `read_sra`'s own checksums only, because the Portal
-      reports no counts for the run (its record has no reads).
+    - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
+      Portal's `read_count` / `base_count`, on top of the checksums `read_sra` verifies.
+    - `sra_checksums`: from SRA, only the checksums `read_sra` verifies, because the
+      Portal reports no reads for the run.
+
+    `read_sra` verifies every checksum the object stores, but not every column stores
+    one, so some damage goes undetected; SRA objects carry no digest that maps to
+    `fastq_md5` (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`,
+    "Behavior").
     """
 
     FASTQ_MD5 = "fastq_md5"
@@ -110,7 +121,7 @@ class EnaRunImportOutcome(BaseModel):
     # Where a stored run's reads came from, and the check they passed; null until
     # the run's reads are stored, and for runs stored before sources were recorded.
     download_source: DownloadSource | None = None
-    integrity_check: IntegrityCheck | None = None
+    download_integrity_check: IntegrityCheck | None = None
 
 
 class FailedRunOutcome(BaseModel):
@@ -134,7 +145,7 @@ class StoredRunOutcome(BaseModel):
     prep_sample_idx: int
     ena_run_accession: str
     download_source: DownloadSource
-    integrity_check: IntegrityCheck
+    download_integrity_check: IntegrityCheck
 
 
 # One entry of `run_outcomes`. Both kinds forbid extra fields, so an entry parses as

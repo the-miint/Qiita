@@ -63,7 +63,7 @@ context_schema:
     # Where reads come from, in the order tried: each run from the first source
     # that has it (`sra`: NCBI's SRA object; `ena`: ENA's FASTQs). Comma-joined,
     # because a `params:` value reaches the job as a string; omitted -> the job's
-    # default, `sra,ena`. `ena` alone is the behaviour before SRA was a source.
+    # default, `sra,ena`. `ena` alone reads every run from ENA and never asks SRA.
     download_source:
       type: string
       pattern: "^(sra|ena)$|^sra,ena$|^ena,sra$"

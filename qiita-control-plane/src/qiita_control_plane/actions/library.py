@@ -2397,7 +2397,7 @@ async def persist_ena_run_outcomes(
                 prep_sample_idx=s.prep_sample_idx,
                 ena_run_accession=s.ena_run_accession,
                 download_source=s.download_source,
-                integrity_check=s.integrity_check,
+                download_integrity_check=s.download_integrity_check,
             )
         ]
         if strangers:

@@ -54,7 +54,7 @@
             {% if t.batch_idx %}(see <code>qiita ena-import-status {{ t.batch_idx }}</code>){% endif %}
             {% endif %}
             {% if t.download_sources %}
-            reads: {% for source, n in t.download_sources.items() %}{{ n }} from {{ source | upper }}{{ ', ' if not loop.last else '' }}{% endfor %}
+            stored runs: {% for source, n in t.download_sources.items() %}{{ n }} from {{ source | upper }}{{ ', ' if not loop.last else '' }}{% endfor %}
             {% endif %}
           </td>
         </tr>
