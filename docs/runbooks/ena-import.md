@@ -300,7 +300,10 @@ did.
   ticket failed or was cancelled reports `failed`. An item whose ticket completed but
   has a run that failed and stored no reads reports `completed_partial`;
   its `failure_reason` lists the failed runs, and each shows in `ena_runs` as
-  `download_failed` with its `failure_reason` and `failure_type`. Also admin-only.
+  `download_failed` with its `failure_reason` and `failure_type`. Each run whose
+  reads are stored shows its `download_source` (`sra` or `ena`) and the
+  `integrity_check` its reads passed; both are null for a run stored before sources
+  were recorded. Also admin-only.
 
 A control-plane restart re-drives every item still `pending`, `resolving` or
 `registered`, unless the batch's submitter has since been disabled or retired: those
@@ -454,6 +457,8 @@ gaps expected to close soon (except where noted):
   the normal read-mask / alignment pipeline like any other ingested data.
 - **INSDC archives only.** ENA, SRA and DDBJ mirror each other and every accession
   resolves through ENA's API, so the archive that minted it does not change the path.
+  The mirrors are not complete, though: reads come from NCBI's SRA first and ENA second
+  (see "Where the reads come from" below), whichever archive minted the run.
   GSA (China National GeneBank / BGI) and CNGB are out of scope; there is no resolver
   or accession-prefix support for either.
 - **No Aspera.** The download job fetches over `http`: no Aspera key-staging
@@ -493,8 +498,37 @@ not a hand-rolled ENA client:
 - `read_ena_attributes` — per-sample attributes, one map per sample. A tag with one value is
   stored as is. A tag ENA repeats with several values is stored study-local as a JSON array of
   its sorted distinct values (`["10", "5"]`), never on a typed global field.
-- `read_ena_sequences` — the actual read download, called by the `ingest_ena_reads`
-  compute job once a pool's runs are registered.
+- `read_sra` and `read_ena_sequences` — the actual read download, called by the
+  `ingest_ena_reads` compute job once a pool's runs are registered.
+
+**Where the reads come from.** Each run's reads are fetched from the first source that
+has them, in the ticket's `download_source` order: `sra,ena` by default, `sra`, `ena` or
+`ena,sra` in a manually submitted ticket's `action_context`. From SRA, miint's
+`read_sra` reads the run's public object in NCBI's AWS Open Data bucket
+(`https://sra-pub-run-odp.s3.amazonaws.com/sra/<run>/<run>`, the location NCBI's SRA
+Data Locator gives), with no lookup call; from ENA, `read_ena_sequences` reads its
+FASTQs from `ftp.sra.ebi.ac.uk`. SRA comes first because ENA's file server is slow from
+the compute nodes and lacks some NCBI-submitted runs (in PRJNA1222153, SRR32306058 and
+SRR32306112 have no reads at ENA). Metadata still comes from the ENA Portal either way.
+A run comes from ENA instead when SRA has no object for it, `read_sra` refuses it (cSRA,
+SRA Lite, PacBio or Nanopore consensus databases, unknown encodings), the object is
+damaged, it holds no reads, its counts disagree with the Portal's (below), or a dropped
+connection or 5xx outlasts DuckDB's retries. A run no source can supply fails with a
+reason giving each source's answer; it counts as retriable if either failure was. With
+`MIINT_ENA_PORTAL_URL_BASE` set in the job's environment (ENA's Portal pointed at a
+local stand-in), SRA is skipped, and a ticket naming only `sra` fails before any
+download. Each stored run's source is recorded on its sequenced_sample
+(`download_source`) and shown in the batch status and, as a count per source, on the
+download ticket's digest row (`reads: 3 from SRA, 1 from ENA`).
+
+**Integrity.** SRA objects carry no digest that maps to ENA's `fastq_md5`, so a run read
+from SRA is checked two ways: `read_sra` verifies every checksum the object stores, and
+its spot and base counts must equal the Portal's `read_count` and `base_count`
+(`portal_counts`). ENA counts reads rather than spots for some paired runs submitted to
+it, so a `read_count` that counts both mates of each pair also passes. A run the Portal reports no reads
+for has only the object's checksums (`sra_checksums`). A run read from ENA is checked
+against `fastq_md5` (`fastq_md5`, below). The check applied is recorded beside the
+source (`download_integrity_check`).
 
 **md5 verification is miint's.** `read_ena_sequences` verifies each downloaded FASTQ
 file against ENA's published `fastq_md5` by default (`verify_md5`, duckdb-miint#172;
@@ -575,11 +609,12 @@ timeout retries of that step and with the retry of a step killed by a segfault (
 exit 139; the crash's stack is in `qiita ticket logs --attempt <crashed attempt>`).
 
 **Network access.** The control-plane host resolves metadata from `www.ebi.ac.uk`, and
-the SLURM compute nodes running `ingest_ena_reads` reach both `www.ebi.ac.uk` and
-`ftp.sra.ebi.ac.uk`, all over HTTPS. Two deploy rows HEAD those hosts so a blocked
-one fails at deploy rather than at the first import — `ena-reachability` from the
-control-plane host and `probe/ena-from-compute` from a compute node. What each row
-covers, what a green one does *not* prove, and which hatch skips which are in
+the SLURM compute nodes running `ingest_ena_reads` reach `www.ebi.ac.uk`,
+`ftp.sra.ebi.ac.uk` and `sra-pub-run-odp.s3.amazonaws.com`, all over HTTPS. Deploy rows
+HEAD those hosts so a blocked one fails at deploy rather than at the first import —
+`ena-reachability` from the control-plane host, `probe/ena-from-compute` and
+`probe/sra-from-compute` from a compute node. What each row covers, what a green one
+does *not* prove, and which hatch skips which are in
 [`redeploy.md` §7](redeploy.md#7-verify).
 
 An accession must be one of these prefixes followed by digits, e.g. `PRJEB11419`:

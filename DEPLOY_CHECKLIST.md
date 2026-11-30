@@ -23,7 +23,7 @@ _None yet._
 
 ### 3. Migrations
 
-_None yet._
+- `20261201000000_sequenced_sample_download_source.sql`: two nullable columns on `qiita.sequenced_sample`; plain `make migrate`, no setup. (#TBD)
 
 ### 4. Deploy
 
@@ -31,7 +31,7 @@ _None yet._
 
 ### 5. Verify
 
-_None yet._
+- `make verify-deploy` prints a new `probe/sra-from-compute` row: a compute node's HEAD of `https://sra-pub-run-odp.s3.amazonaws.com`. Red means every ENA-import run is downloaded from ENA instead of SRA (imports still land); open outbound HTTPS from the compute nodes to that host. (#TBD)
 
 ### 6. After the deploy verifies green
 
@@ -39,7 +39,7 @@ _None yet._
 
 ### Notes (no host action)
 
-_None yet._
+- (#TBD) `download-ena-study` 1.0.0 gains an optional `download_source` (edited in place) through the normal `qiita-admin actions sync`: each run now downloads from NCBI's SRA first and ENA second, and its source shows in `GET /ena-import-batch/{idx}` (`download_source`, `integrity_check` per run) and on the digest row. A ticket's `action_context` can set `download_source` to `ena` to keep the old path. The staged miint needs `read_sra` (duckdb-miint `d20b7846` or later; the current mirror build `a7cfca1` has it).
 
 ## Deployed history
 
