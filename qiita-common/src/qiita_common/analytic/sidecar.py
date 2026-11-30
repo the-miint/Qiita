@@ -431,17 +431,24 @@ class SequencesClearance:
     rows: int
 
 
-def sequences_diagnostics_sql() -> str:
-    """One row for `check_sequences_diagnostics`, over the published table and
-    `FEATURE_SEQUENCE_TABLE`."""
+def sequences_diagnostics_sql(
+    table: str = LABELLED_RELATION,
+    table_key: str = "feature_id",
+    sequences: str = FEATURE_SEQUENCE_TABLE,
+    sequences_key: str = "feature",
+) -> str:
+    """One row for `check_sequences_diagnostics`, over a table's features (`table_key` in
+    `table`) and their sequence rows (`sequences_key` in `sequences`): the published
+    table and `FEATURE_SEQUENCE_TABLE` by default, or the same pair under internal keys
+    before the table is relabeled."""
     return (
-        f"SELECT (SELECT count(DISTINCT feature_id) FROM {LABELLED_RELATION}) AS features, "
-        f"(SELECT count(DISTINCT feature_id) FROM {LABELLED_RELATION} l "
-        f"  ANTI JOIN {FEATURE_SEQUENCE_TABLE} s ON s.feature = l.feature_id) "
+        f"SELECT (SELECT count(DISTINCT {table_key}) FROM {table}) AS features, "
+        f"(SELECT count(DISTINCT t.{table_key}) FROM {table} t "
+        f"  ANTI JOIN {sequences} s ON s.{sequences_key} = t.{table_key}) "
         f"  AS unsequenced_features, "
-        f"(SELECT count(*) FROM (SELECT s.feature FROM {FEATURE_SEQUENCE_TABLE} s "
-        f"  SEMI JOIN {LABELLED_RELATION} l ON l.feature_id = s.feature "
-        f"  GROUP BY s.feature HAVING count(*) > 1)) AS repeated_features"
+        f"(SELECT count(*) FROM (SELECT s.{sequences_key} FROM {sequences} s "
+        f"  SEMI JOIN {table} t ON t.{table_key} = s.{sequences_key} "
+        f"  GROUP BY s.{sequences_key} HAVING count(*) > 1)) AS repeated_features"
     )
 
 

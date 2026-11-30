@@ -85,3 +85,9 @@ def test_a_stream_cut_part_way_is_refused_not_read_short():
 def test_a_stream_without_the_columns_is_refused():
     with pytest.raises(ValueError, match="carries no feature-table columns"):
         read_feature_table(b"".join(ipc_chunks(STREAM_SCHEMA, iter(()))))
+
+
+def test_a_stream_holding_more_rows_than_it_states_is_refused():
+    schema = stream_schema(_SAMPLES, rows=1)
+    with pytest.raises(ValueError, match="holds 2 rows but states 1"):
+        read_feature_table(b"".join(ipc_chunks(schema, iter([_batch(schema, [0, 1])]))))

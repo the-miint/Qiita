@@ -7,8 +7,7 @@ so they arrive before the first row and include a processed sample with no value
 
 **A short answer is caught by the row count.** A stream cut between two batches still
 parses, as a shorter table, so `read_feature_table` checks the rows it got against
-`ROWS_METADATA_KEY`. Every refusal the server can make, it makes before the first byte;
-the count is what covers a failure after it.
+`ROWS_METADATA_KEY`.
 """
 
 from __future__ import annotations
@@ -84,8 +83,8 @@ def ipc_chunks(schema: pa.Schema, batches: Iterator[pa.RecordBatch]) -> Iterator
 
 
 def read_feature_table(body: bytes) -> tuple[FeatureTableSamples, pa.Table]:
-    """A feature-table answer's columns and rows, refused when it holds fewer rows than
-    it states."""
+    """A feature-table answer's columns and rows, refused when it holds a different
+    number of rows than it states."""
     reader = pa.ipc.open_stream(body)
     metadata = reader.schema.metadata or {}
     if SAMPLES_METADATA_KEY not in metadata or ROWS_METADATA_KEY not in metadata:
@@ -93,9 +92,11 @@ def read_feature_table(body: bytes) -> tuple[FeatureTableSamples, pa.Table]:
     samples = FeatureTableSamples.model_validate_json(metadata[SAMPLES_METADATA_KEY])
     stated = int(metadata[ROWS_METADATA_KEY])
     rows = reader.read_all()
-    if rows.num_rows != stated:
+    if rows.num_rows < stated:
         raise FeatureTableCutShort(
             f"the feature table answer ended after {rows.num_rows} of the {stated} rows it"
             " states; it was cut short in transit, so request it again"
         )
+    if rows.num_rows > stated:
+        raise ValueError(f"the feature table answer holds {rows.num_rows} rows but states {stated}")
     return samples, rows

@@ -3,7 +3,8 @@
 The body (`FeatureTableRequest`) names a method, its parameters, and a study or a list
 of biosamples, each by any of its identifiers; the answer is one Arrow IPC stream
 (`qiita_common.feature_table_stream`, which says what it carries and how a reader knows
-it is whole), streamed as it is written.
+it is whole), streamed as it is written. Every refusal comes before the first byte: the
+response is built only after the reads are staged, checked and relabeled.
 
 What a feature table is, which runs answer it, and why COO, is in
 `stored_feature_table`. Arrow IPC keeps the same columnar rows a Flight reader gets.

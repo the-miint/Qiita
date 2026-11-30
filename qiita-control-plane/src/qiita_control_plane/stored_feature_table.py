@@ -400,25 +400,21 @@ def stage_cohort_values(con, *, source: Source, names: str, values: str) -> list
 
 def check_cohort_sequences(con, *, sequences: str) -> None:
     """Refuse the staged values unless each of their features has exactly one sequence
-    row, before anything is minted. A missing one means the two reads saw different lake
-    states (`ReadSkewError`); a repeated one is a stored-data fault (`StoredDataError`).
-    The repeat's refusal is the sequences sidecar's own (`check_sequences_diagnostics`)."""
-    [(features, unsequenced, repeated)] = con.execute(
-        "WITH f AS (SELECT DISTINCT feature_idx FROM " + ft.FEATURE_OUTPUT_TABLE + ")"
-        " SELECT (SELECT count(*) FROM f),"
-        f" (SELECT count(*) FROM f ANTI JOIN {sequences} s USING (feature_idx)),"
-        f" (SELECT count(*) FROM (SELECT s.feature_idx FROM {sequences} s"
-        "    SEMI JOIN f USING (feature_idx) GROUP BY s.feature_idx HAVING count(*) > 1))"
-    ).fetchall()
-    if unsequenced:
-        raise ReadSkewError(
-            f"{unsequenced} of the table's {features} features have no sequence row"
+    row, before anything is minted, through the sequences sidecar's own check on
+    internal keys. A missing row means the two reads saw different lake states
+    (`ReadSkewError`); a repeated one is a stored-data fault (`StoredDataError`)."""
+    cur = con.execute(
+        ft.sequences_diagnostics_sql(
+            ft.FEATURE_OUTPUT_TABLE, "feature_idx", sequences, "feature_idx"
         )
+    )
+    [row] = cur.fetchall()
+    diagnostics = dict(zip((c[0] for c in cur.description), row, strict=True))
     try:
-        ft.check_sequences_diagnostics(
-            features=features, unsequenced_features=0, repeated_features=repeated
-        )
+        ft.check_sequences_diagnostics(**diagnostics)
     except ValueError as exc:
+        if diagnostics["unsequenced_features"]:
+            raise ReadSkewError(str(exc)) from exc
         raise StoredDataError(str(exc)) from exc
 
 
