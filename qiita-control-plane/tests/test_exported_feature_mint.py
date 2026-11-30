@@ -157,6 +157,40 @@ async def test_an_observed_feature_mints_a_qf_and_is_idempotent(postgres_pool):
 
 
 @pytest.mark.db
+async def test_deleting_an_observed_feature_retires_its_handle_naming_the_feature(
+    postgres_pool,
+):
+    """An observed feature has no reference, so the detach trigger's reason names the
+    feature alone, not "feature N of reference " with nothing after it."""
+    principal_idx = await seed_user_principal(
+        postgres_pool, prefix="obsfeat-detach", suffix=str(uuid.uuid4())[:8]
+    )
+    feature_idx = await seed_bare_feature(postgres_pool)
+    try:
+        handles = await mint_observed_features(
+            postgres_pool, feature_idx=[feature_idx], created_by_idx=principal_idx
+        )
+        await postgres_pool.execute("DELETE FROM qiita.feature WHERE feature_idx = $1", feature_idx)
+        row = await postgres_pool.fetchrow(
+            "SELECT retired, retire_reason FROM qiita.exported_feature"
+            " WHERE export_feature_id = $1",
+            handles[feature_idx],
+        )
+        assert row["retired"]
+        assert row["retire_reason"] == (
+            f"observed feature {feature_idx} was deleted;"
+            " the entity this identifier named no longer exists"
+        )
+    finally:
+        # The detach NULLed feature_idx, so the row is found by who minted it.
+        await postgres_pool.execute(
+            "DELETE FROM qiita.exported_feature WHERE created_by_idx = $1", principal_idx
+        )
+        await postgres_pool.execute("DELETE FROM qiita.feature WHERE feature_idx = $1", feature_idx)
+        await delete_principal(postgres_pool, [principal_idx])
+
+
+@pytest.mark.db
 async def test_an_unknown_feature_idx_raises_incomplete_not_a_fk_error(postgres_pool):
     """A feature_idx absent from qiita.feature drops out of the mint's JOIN and comes back
     as IncompleteMintError, not a raw foreign-key violation that names the schema."""
