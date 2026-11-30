@@ -133,10 +133,14 @@ _INSERT_OBSERVED = (
     "  ORDER BY f.feature_idx" + _ON_CONFLICT
 )
 
+# `_SELECT_LIVE`'s columns, for the observed kind, which has no reference to match on.
 _SELECT_OBSERVED = (
-    "SELECT feature_idx, export_feature_id FROM qiita.exported_feature"
+    "SELECT genome_idx, reference_idx, feature_idx, export_feature_id,"
+    "       accession, accession_published"
+    "  FROM qiita.exported_feature"
     " WHERE NOT retired AND entity_kind = 'observed_feature'"
     "   AND feature_idx = ANY($1::bigint[])"
+    " ORDER BY feature_idx"
 )
 
 
@@ -164,8 +168,10 @@ async def _offer(
     feature_idx: Sequence[int],
     created_by_idx: int,
     accession: bool,
+    observed: bool,
 ) -> None:
-    """Insert an identifier for each named entity, offering it its accession or not."""
+    """Insert an identifier for each named entity, offering it its accession or not. An
+    observed feature has no accession, so `accession` does not apply to it."""
     if genome_idx:
         await conn.execute(
             _INSERT_GENOME,
@@ -174,10 +180,25 @@ async def _offer(
             accession,
             _EXTERNAL_GENOME_SOURCES,
         )
-    if feature_idx and reference_idx is not None:
+    if feature_idx and observed:
+        await conn.execute(_INSERT_OBSERVED, list(feature_idx), created_by_idx)
+    elif feature_idx and reference_idx is not None:
         await conn.execute(
             _INSERT_FEATURE, reference_idx, list(feature_idx), created_by_idx, accession
         )
+
+
+async def _live(
+    conn: asyncpg.Connection,
+    *,
+    genome_idx: Sequence[int],
+    reference_idx: int | None,
+    feature_idx: Sequence[int],
+    observed: bool,
+) -> list[asyncpg.Record]:
+    if observed:
+        return await conn.fetch(_SELECT_OBSERVED, list(feature_idx))
+    return await conn.fetch(_SELECT_LIVE, list(genome_idx), reference_idx, list(feature_idx))
 
 
 def _missing(
@@ -195,6 +216,44 @@ def _missing(
         sorted(set(genome_idx) - seen_genomes),
         sorted(set(feature_idx) - seen_features),
     )
+
+
+async def _mint(
+    pool: asyncpg.Pool,
+    *,
+    genome_idx: list[int],
+    reference_idx: int | None,
+    feature_idx: list[int],
+    created_by_idx: int,
+    observed: bool,
+) -> list[asyncpg.Record]:
+    """The one mint both kinds go through; `mint_exported_features` states its contract."""
+    entities = {
+        "genome_idx": genome_idx,
+        "reference_idx": reference_idx,
+        "feature_idx": feature_idx,
+        "observed": observed,
+    }
+    async with pool.acquire() as conn, conn.transaction():
+        await _offer(conn, **entities, created_by_idx=created_by_idx, accession=True)
+        rows = await _live(conn, **entities)
+        unnamed_genomes, unnamed_features = _missing(rows, genome_idx, feature_idx)
+        if unnamed_genomes or unnamed_features:
+            await _offer(
+                conn,
+                genome_idx=unnamed_genomes,
+                reference_idx=reference_idx,
+                feature_idx=unnamed_features,
+                created_by_idx=created_by_idx,
+                accession=False,
+                observed=observed,
+            )
+            rows = await _live(conn, **entities)
+            unnamed_genomes, unnamed_features = _missing(rows, genome_idx, feature_idx)
+
+    if unnamed_genomes or unnamed_features:
+        raise IncompleteMintError(genome_idx=unnamed_genomes, feature_idx=unnamed_features)
+    return rows
 
 
 async def mint_exported_features(
@@ -229,47 +288,30 @@ async def mint_exported_features(
     quietly missing an entity is a published table with an unnamed row, which is far
     worse than a failed request.
     """
-    async with pool.acquire() as conn, conn.transaction():
-        await _offer(
-            conn,
-            genome_idx=genome_idx,
-            reference_idx=reference_idx,
-            feature_idx=feature_idx,
-            created_by_idx=created_by_idx,
-            accession=True,
-        )
-        rows = await conn.fetch(_SELECT_LIVE, genome_idx, reference_idx, feature_idx)
-        unnamed_genomes, unnamed_features = _missing(rows, genome_idx, feature_idx)
-        if unnamed_genomes or unnamed_features:
-            await _offer(
-                conn,
-                genome_idx=unnamed_genomes,
-                reference_idx=reference_idx,
-                feature_idx=unnamed_features,
-                created_by_idx=created_by_idx,
-                accession=False,
-            )
-            rows = await conn.fetch(_SELECT_LIVE, genome_idx, reference_idx, feature_idx)
-            unnamed_genomes, unnamed_features = _missing(rows, genome_idx, feature_idx)
-
-    if unnamed_genomes or unnamed_features:
-        raise IncompleteMintError(genome_idx=unnamed_genomes, feature_idx=unnamed_features)
-    return rows
+    return await _mint(
+        pool,
+        genome_idx=genome_idx,
+        reference_idx=reference_idx,
+        feature_idx=feature_idx,
+        created_by_idx=created_by_idx,
+        observed=False,
+    )
 
 
 async def mint_observed_features(
     pool: asyncpg.Pool, *, feature_idx: list[int], created_by_idx: int
 ) -> dict[int, str]:
     """`feature_idx -> QF handle` for each de-novo feature (an ASV), minting any that
-    lack one. Same idempotence and concurrency contract as `mint_exported_features`,
-    but a single insert: an observed feature has no accession, so no accession pass."""
+    lack one, under `mint_exported_features`' contract. An observed feature has no
+    accession, so its handle is always minted and the second pass names nothing new."""
     if not feature_idx:
         return {}
-    async with pool.acquire() as conn, conn.transaction():
-        await conn.execute(_INSERT_OBSERVED, feature_idx, created_by_idx)
-        rows = await conn.fetch(_SELECT_OBSERVED, feature_idx)
-    handles = {row["feature_idx"]: row["export_feature_id"] for row in rows}
-    missing = sorted(set(feature_idx) - handles.keys())
-    if missing:
-        raise IncompleteMintError(genome_idx=[], feature_idx=missing)
-    return handles
+    rows = await _mint(
+        pool,
+        genome_idx=[],
+        reference_idx=None,
+        feature_idx=feature_idx,
+        created_by_idx=created_by_idx,
+        observed=True,
+    )
+    return {row["feature_idx"]: row["export_feature_id"] for row in rows}
