@@ -15,6 +15,7 @@ import argparse
 import contextlib
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any, get_args
 
@@ -74,9 +75,11 @@ def _request(args: argparse.Namespace) -> FeatureTableRequest:
         if args.study is not None
         else {"biosample": {**named, "values": args.biosample}}
     )
-    return FeatureTableRequest(
-        method=args.method, parameters=dict(_parameter(p) for p in args.parameter or ()), **cohort
-    )
+    parameters = [_parameter(p) for p in args.parameter or ()]
+    repeated = sorted(k for k, n in Counter(k for k, _ in parameters).items() if n > 1)
+    if repeated:
+        raise ValueError(f"--parameter names {', '.join(repeated)} more than once")
+    return FeatureTableRequest(method=args.method, parameters=dict(parameters), **cohort)
 
 
 def _decoded(table):

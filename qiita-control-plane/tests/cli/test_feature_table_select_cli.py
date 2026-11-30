@@ -192,6 +192,22 @@ def test_a_parameter_without_a_value_is_refused_before_anything_is_read(
     assert "KEY=VALUE" in capsys.readouterr().err
 
 
+def test_a_repeated_parameter_is_refused_before_anything_is_read(monkeypatch, tmp_path, capsys):
+    def fetch_binary(*_, **__):
+        raise AssertionError("nothing should be read for a repeated parameter")
+
+    _run(
+        monkeypatch,
+        tmp_path,
+        None,
+        None,
+        ["--parameter", "trim=100", "--parameter", "trim=150"],
+        fetch_binary=fetch_binary,
+        rc=1,
+    )
+    assert "names trim more than once" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity"])
 def test_a_non_finite_parameter_is_refused_before_anything_is_read(
     monkeypatch, tmp_path, capsys, value
