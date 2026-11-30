@@ -166,7 +166,9 @@ def _verdict(protocol: str, n_sampled: int, counts: dict[MarkerClass, int]) -> V
     if kind is DataTypeThresholdKind.METAGENOMIC:
         rrna = Fraction(sum(counts.values()), n_sampled)
         return _graded(rrna >= METAGENOMIC_MAX_RRNA, rrna, METAGENOMIC_MAX_RRNA)
-    return Verdict(QcSeverity.INFO, None, None, None)
+    if kind is DataTypeThresholdKind.TRANSCRIPTOMIC:
+        return Verdict(QcSeverity.INFO, None, None, None)
+    raise ValueError(f"no verdict rule for threshold kind {kind!r}")
 
 
 def _graded(failed: bool, measured: Fraction, threshold: Fraction) -> Verdict:

@@ -216,6 +216,13 @@ def test_fewer_than_a_thousand_reads_is_insufficient_not_a_fail(protocol):
     )
 
 
+def test_a_threshold_kind_the_verdict_does_not_grade_raises(monkeypatch):
+    """A new kind must get its own branch, not fall through to transcriptomics' info."""
+    monkeypatch.setitem(marker_gene_check.DATA_TYPE_THRESHOLD_KINDS, "new_protocol", "new_kind")
+    with pytest.raises(ValueError, match="new_kind"):
+        _verdict("new_protocol", _N, _counts({MarkerClass.MARKER_16S: 50}))
+
+
 def test_an_unregistered_protocol_raises_even_with_few_reads():
     with pytest.raises(ValueError, match="made_up_protocol"):
         _verdict("made_up_protocol", 10, _counts({}))
