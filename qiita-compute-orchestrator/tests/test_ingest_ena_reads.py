@@ -1235,8 +1235,7 @@ def _outcomes_by_run(outputs) -> dict[str, dict]:
     return {o["ena_run_accession"]: o for o in json.loads(outputs["run_outcomes"].read_text())}
 
 
-# How `read_sra` on build a7cfca1 reports a 503 that outlasted httpfs's retries: an
-# IOException with the status only in its text (probed against a local server).
+# A 503 that outlasted httpfs's retries, as `read_sra` reports it (docs/duckdb-miint.md).
 _SRA_503 = duckdb.IOException(
     "IO Error: read_sra: SRR001: HTTP GET error on "
     "'https://sra-pub-run-odp.s3.amazonaws.com/sra/SRR001/SRR001' (HTTP 503 Service Unavailable)"

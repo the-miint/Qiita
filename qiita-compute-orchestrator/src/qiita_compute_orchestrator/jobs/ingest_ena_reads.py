@@ -304,9 +304,9 @@ def _stage_run_reads(
 def _is_unavailable(exc: BaseException) -> bool:
     """True for a network-shaped error, or a transient or zero HTTP status; status 0
     means no usable HTTP status, so it retries. httpfs and miint's ENA client raise
-    duckdb.HTTPException with the status in `status_code`; `read_sra` re-raises every
-    fetch failure as an IOException that keeps the status only in its text,
-    "(HTTP 503 Service Unavailable)", so the text is read when the attribute is absent."""
+    duckdb.HTTPException with the status in `status_code`; `read_sra` keeps it only in
+    its error text (docs/duckdb-miint.md, `read_sra`; Open upstream gaps), so the text
+    is read when the attribute is absent."""
     status = getattr(exc, "status_code", None)
     if status is None and (match := _HTTP_STATUS_IN_TEXT.search(str(exc))):
         status = int(match.group(1))
@@ -316,8 +316,8 @@ def _is_unavailable(exc: BaseException) -> bool:
 
 
 def _ena_failure_or_raise(run_accession: str, exc: duckdb.Error) -> BackendFailure:
-    """`_classify_ena_fetch_error`'s failure for a recognised ENA failure (retriable, or
-    a recognised bad run); re-raises anything else as the job's own failure."""
+    """`_classify_ena_fetch_error`'s failure for a recognized ENA failure (retriable, or
+    a recognized bad run); re-raises anything else as the job's own failure."""
     failure = _classify_ena_fetch_error(run_accession, exc, step_name=YAML_STEP_NAME)
     if not (failure.transient or _is_permanent_fetch_error(exc)):
         raise exc
@@ -394,11 +394,9 @@ def _classify_ena_fetch_error(
 
 def _is_sra_supply_error(run_accession: str, exc: Exception) -> bool:
     """True when `exc` says SRA could not supply the run, so the next source is asked:
-    counts that disagree (`_SourceRefused`), or an error `read_sra` raised for the run.
-    `read_sra` names the run in every refusal (`InvalidInputException`) and every fetch
-    or decode failure (`IOException`: no object, an unavailable server, damage).
-    Anything else, a local disk error or out of memory among them, is the job's own
-    failure."""
+    counts that disagree (`_SourceRefused`), or a refusal or fetch failure `read_sra`
+    raised for the run, which names it (docs/duckdb-miint.md, `read_sra`). Anything
+    else, a local disk error or out of memory among them, is the job's own failure."""
     if isinstance(exc, _SourceRefused):
         return True
     return isinstance(exc, duckdb.IOException | duckdb.InvalidInputException) and (
