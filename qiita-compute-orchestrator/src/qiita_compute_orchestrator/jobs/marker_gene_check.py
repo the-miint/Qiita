@@ -89,7 +89,7 @@ _UNKNOWN_ACCESSION_SQL = (
 )
 
 # Per read: the class of its best-scoring hit, then the length covered by the union of that
-# class's hit intervals (sorted by start, each adds what lies past the running maximum end).
+# class's hit intervals, merged by miint's `compress_intervals` (0-based half-open, so `lo - 1`).
 _CLASS_COUNTS_SQL = f"""
 WITH {_HIT_CTES},
 sampled AS (SELECT read_id::BIGINT AS sequence_idx, length(sequence1) AS len FROM read_fastx(?)),
@@ -104,19 +104,14 @@ winner AS (
         ) AS rn
         FROM kept
     ) WHERE rn = 1
-),
-spans AS (
-    SELECT k.sequence_idx, k.class, k.lo, k.hi, k.len,
-           max(k.hi) OVER (
-               PARTITION BY k.sequence_idx ORDER BY k.lo
-               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-           ) AS prev_hi
-    FROM kept k SEMI JOIN winner w ON k.sequence_idx = w.sequence_idx AND k.class = w.class
 )
 SELECT class, count(*) FROM (
-    SELECT sequence_idx, class, len,
-           sum(greatest(0, hi - greatest(lo - 1, coalesce(prev_hi, 0)))) AS covered
-    FROM spans GROUP BY sequence_idx, class, len
+    SELECT k.sequence_idx, k.class, k.len,
+           list_sum(list_transform(
+               compress_intervals(k.lo - 1, k.hi), lambda i: i.stop - i.start
+           )) AS covered
+    FROM kept k SEMI JOIN winner w ON k.sequence_idx = w.sequence_idx AND k.class = w.class
+    GROUP BY k.sequence_idx, k.class, k.len
 )
 WHERE covered * ? >= len * ?
 GROUP BY class
