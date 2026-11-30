@@ -47,6 +47,10 @@ _None yet._
   study-local fields; the import items that named it keep their state, lose the `study_idx`, and
   say so in their reason. Deleting is irreversible, and its down step only drops the view.
   `dbmate` applies it. (#930)
+- `20261130000001_principal_must_be_user_shared_lock` replaces `qiita.tg_principal_must_be_user`
+  so it takes its per-principal advisory lock shared: two writes naming the same user as a
+  study or biosample owner or PI no longer wait on each other, and a `qiita.user` delete still
+  waits on both. No row changes. `dbmate` applies it. (#930)
 
 ### 4. Deploy
 

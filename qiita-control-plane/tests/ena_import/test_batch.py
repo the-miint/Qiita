@@ -2112,6 +2112,57 @@ async def test_concurrent_first_imports_of_one_accession_serialize_on_the_study(
     await _cleanup_study(postgres_pool, accession)
 
 
+async def test_first_imports_of_two_accessions_by_one_submitter_do_not_wait_on_each_other(
+    batch_app, postgres_pool, admin_principal, download_ena_study_action, batch_cleanup, monkeypatch
+):
+    """A first import holds its study and biosamples uncommitted until registration
+    ends, and both name the submitter as owner. A sibling item creating another
+    study for the same submitter must not wait for that: in production the wait
+    outlasts the pool's command_timeout and fails the sibling."""
+    from qiita_control_plane.ena_import import batch as batch_module
+
+    held, other = unique_ena_accession("PRJNA"), unique_ena_accession("PRJNA")
+    real_register = batch_module.register_ena_study
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def _gated(*args, **kwargs):
+        if kwargs["study_header"].study_accession == held:
+            entered.set()
+            await release.wait()
+        return await real_register(*args, **kwargs)
+
+    monkeypatch.setattr(batch_module, "register_ena_study", _gated)
+    batch_idx, items = await create_ena_import_batch(
+        postgres_pool, accessions=[held, other], principal=admin_principal
+    )
+    batch_cleanup.append(batch_idx)
+    other_item = next(i for i in items if i.ena_study_accession == other)
+
+    task = schedule_ena_import_batch(batch_app, items=items, principal=admin_principal)
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10)
+
+        async def _other_settled() -> str:
+            while True:
+                state = await postgres_pool.fetchval(
+                    "SELECT state FROM qiita.ena_import_batch_item WHERE idx = $1",
+                    other_item.idx,
+                )
+                if state in (BatchItemState.DOWNLOADING.value, BatchItemState.FAILED.value):
+                    return state
+                await asyncio.sleep(0.05)
+
+        assert await asyncio.wait_for(_other_settled(), timeout=10) == (
+            BatchItemState.DOWNLOADING.value
+        )
+    finally:
+        release.set()
+        await task
+
+    await _cleanup_study(postgres_pool, held)
+    await _cleanup_study(postgres_pool, other)
+
+
 # ---------------------------------------------------------------------------
 # Download tickets across re-imports, multi-platform studies, and cancellation.
 # ---------------------------------------------------------------------------

@@ -64,7 +64,7 @@ INT4_MASK = 0x7FFF_FFFF
 #   qiita.mint_sequence_range      1-arg, hashtext('qiita.sequence_idx_seq') (the
 #                                  global range-allocation lock)
 #   principal role triggers        1-arg, principal_idx (the auth and role-typed FK
-#                                  triggers)
+#                                  triggers; tg_principal_must_be_user takes it shared)
 
 
 # The isolation levels at which a transaction reads every statement from one

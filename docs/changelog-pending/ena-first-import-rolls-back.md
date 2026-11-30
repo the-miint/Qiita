@@ -10,3 +10,8 @@
   deletes the studies that earlier failed imports left empty, with their `QS` handles, grants
   and study-local fields, keeping any study with a sample, work ticket, tag or child study, or
   an import still running; the view `qiita.empty_ena_imported_study` lists what it deletes.
+- **Writes naming the same user as owner or PI no longer wait on each other (#930).** Creating a
+  study or biosample took a lock on its owner and PI that a second such write had to wait for
+  until the first committed. A first ENA import holds its study and biosamples uncommitted for
+  the whole registration, so other imports by the same submitter, and native creates naming
+  them, waited behind it and could fail after 10 s. Deleting a user still waits for them.
