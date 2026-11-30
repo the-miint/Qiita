@@ -219,7 +219,7 @@ async def create_study_route(
                 constraint_messages=_UNIQUE_VIOLATION_MESSAGES,
                 generic=_GENERIC_UNIQUE_VIOLATION,
             )
-        except asyncpg.LockNotAvailableError:
+        except asyncpg.LockNotAvailableError, asyncpg.DeadlockDetectedError:
             raise_transient_retry(_MSG_ACCESSION_HELD)
         except asyncpg.ForeignKeyViolationError:
             raise HTTPException(status_code=422, detail=GENERIC_FK_VIOLATION)
@@ -487,7 +487,7 @@ async def patch_study(
                 constraint_messages=_UNIQUE_VIOLATION_MESSAGES,
                 generic=_GENERIC_UNIQUE_VIOLATION,
             )
-        except asyncpg.LockNotAvailableError:
+        except asyncpg.LockNotAvailableError, asyncpg.DeadlockDetectedError:
             raise_transient_retry(_MSG_ACCESSION_HELD)
         except asyncpg.ForeignKeyViolationError:
             raise HTTPException(status_code=422, detail=GENERIC_FK_VIOLATION)

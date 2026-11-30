@@ -1359,6 +1359,38 @@ async def test_write_naming_an_accession_an_import_holds_answers_503(ctx, monkey
     assert "ENA import" in resp.json()["detail"]
 
 
+async def test_patch_waiting_on_a_concurrent_patch_of_the_row_still_answers_412(ctx, monkeypatch):
+    """The bound starts after the FOR UPDATE preflight, so a PATCH queued behind another
+    edit of the same row outwaits it and then reads the stale If-Match as 412, as
+    before; only the write itself is bounded."""
+    monkeypatch.setattr(study_routes, "_ACCESSION_WRITE_LOCK_TIMEOUT_MS", _HOLDER_WAIT_BOUND_MS)
+    created = await _post_study(ctx["user"], ctx, title=_unique_title("patch-queued"))
+    assert created.status_code == 201, created.text
+    study_idx = created.json()["study_idx"]
+    if_match = await etag_for_row(ctx["pool"], table="qiita.study", row_idx=study_idx)
+    task = None
+    try:
+        async with ctx["pool"].acquire() as holder:
+            async with holder.transaction():
+                await holder.execute(
+                    "UPDATE qiita.study SET alias = 'first' WHERE idx = $1", study_idx
+                )
+                task = asyncio.create_task(
+                    ctx["user"].patch(
+                        URL_STUDY_BY_IDX.format(study_idx=study_idx),
+                        json={"alias": "second"},
+                        headers={"If-Match": if_match},
+                    )
+                )
+                await asyncio.wait_for(until_blocked_by(ctx["pool"], holder, task), timeout=10)
+                await asyncio.sleep(_HOLDER_WAIT_BOUND_MS * 2 / 1000)
+                assert not task.done()
+        resp = await asyncio.wait_for(task, timeout=10)
+    finally:
+        await cancel_unfinished(task)
+    assert resp.status_code == 412, resp.text
+
+
 async def test_post_naming_an_accession_lands_once_the_import_holding_it_rolls_back(
     ctx, monkeypatch
 ):

@@ -8,7 +8,8 @@
   waiting for the first to commit or roll back. The waiter gives up after 90 s and its item
   fails with a reason naming the accession and saying another import holds it. A migration
   deletes the studies that earlier failed imports left empty, with their `QS` handles, grants
-  and study-local fields, keeping any study with a sample, work ticket, tag or child study, or
+  and study-local fields, keeping any study with a biosample or prep_sample link, work
+  ticket, tag or child study, or
   an import still running; the view `qiita.empty_ena_imported_study` lists what it deletes.
 - **Writes naming the same user as owner or PI no longer wait on each other (#930).** Creating a
   study or biosample took a lock on its owner and PI that a second such write had to wait for

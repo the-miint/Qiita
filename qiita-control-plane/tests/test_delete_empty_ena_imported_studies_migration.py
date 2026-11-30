@@ -57,7 +57,7 @@ _TICKET_ACTION = ("empty-ena-study-migration-test", "1.0.0")
 @pytest_asyncio.fixture
 async def mig(postgres_pool):
     """A study an import created and left as a failed first import leaves it, and a
-    native study with no samples.
+    native study with no biosamples or prep_samples.
 
     The import-created one is built the way such an import built it: the study with
     its QS handle and owner grant from `get_or_create_study_by_ena_accessions`, a
@@ -226,7 +226,7 @@ async def test_view_lists_the_empty_import_created_study_and_not_the_native_one(
             await tr.rollback()
 
 
-async def test_up_keeps_a_native_study_with_no_samples(mig):
+async def test_up_keeps_a_native_study_with_nothing_in_it(mig):
     """No import created it, so being empty says nothing about it: a person made it
     and may fill it later."""
     async with mig["pool"].acquire() as conn:
@@ -333,7 +333,7 @@ async def _put_in_study(conn: asyncpg.Connection, mig, what: str) -> None:
 @pytest.mark.parametrize(
     "what",
     [
-        # A sample linked to the study, live or retired: the link is the study's
+        # A biosample or prep_sample linked to the study, live or retired: the link is the study's
         # record of it, and RESTRICTs the delete.
         "biosample",
         "retired_biosample",

@@ -26,9 +26,14 @@
 -- (exported_entity), its study_access grants, and its study-local fields,
 -- which registration mints before the first run. A field holding values or
 -- exceptions RESTRICTs the delete and fails the migration loudly; with no
--- sample linked, none can. The import items that named the study keep their
+-- biosample or prep_sample linked, none can. The import items that named the study keep their
 -- state and reason, lose the study_idx, and say why in the reason, so a
--- re-import of the accession creates a study afresh.
+-- re-import of the accession creates a study afresh. An item that started
+-- after the view was read is left alone: its RESTRICT FK then fails the
+-- migration loudly rather than letting it run against a deleted study.
+--
+-- exported_entity said no path hard-deletes a handle. These QS handles are
+-- the exception, and its table comment is restated to say so.
 --
 -- The view does not read default_tier, so the deletion is the same whether
 -- the migration that made import-created studies public has run or not.
@@ -58,7 +63,7 @@ BEGIN
            study_created = false,
            failure_reason = concat_ws('; ', failure_reason,
                                       'the study it left empty was deleted later')
-     WHERE study_idx = ANY (doomed);
+     WHERE study_idx = ANY (doomed) AND state = 'failed';
     DELETE FROM qiita.study_access WHERE study_idx = ANY (doomed);
     DELETE FROM qiita.biosample_study_field WHERE study_idx = ANY (doomed);
     DELETE FROM qiita.prep_sample_study_field WHERE study_idx = ANY (doomed);
@@ -67,8 +72,27 @@ BEGIN
 END
 $$;
 
+COMMENT ON TABLE qiita.exported_entity IS
+    'Public handle (export_entity_id, ''QS<n>'' for a study and ''QB<n>'' for a '
+    'biosample, <n> being this table''s own idx) for one curated entity, so nothing '
+    'that crosses the Qiita boundary has to carry an internal *_idx. An entity '
+    'qualifies here when it has a standalone single-column identity, no hard-delete '
+    'path, its own lifecycle columns, and no dependency on an external accession '
+    'existing first. Carries no retirement columns: a handle is permanent and its '
+    'entity''s retirement is read from the entity. One exception: migration '
+    '20261130000000_delete_empty_ena_imported_studies deleted the studies that failed '
+    'ENA imports had left empty, with their QS handles.';
+
 -- migrate:down
 
 -- A deleted study cannot be restored: its rows are gone, and a new one would
--- get a new idx and QS handle. Only the view goes.
+-- get a new idx and QS handle. Only the view and the table comment go back.
 DROP VIEW qiita.empty_ena_imported_study;
+COMMENT ON TABLE qiita.exported_entity IS
+    'Public handle (export_entity_id, ''QS<n>'' for a study and ''QB<n>'' for a '
+    'biosample, <n> being this table''s own idx) for one curated entity, so nothing '
+    'that crosses the Qiita boundary has to carry an internal *_idx. An entity '
+    'qualifies here when it has a standalone single-column identity, no hard-delete '
+    'path, its own lifecycle columns, and no dependency on an external accession '
+    'existing first. Carries no retirement columns: a handle is permanent and its '
+    'entity''s retirement is read from the entity.';

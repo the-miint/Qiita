@@ -42,10 +42,12 @@ _None yet._
 
 - `20261123000000_krepp_index_lifecycle` adds `state` (existing rows `active`) to `qiita.reference_index`, admits `krepp` in its `index_type` CHECK with a one-active-krepp-build-per-reference unique index and CHECKs that keep every non-krepp row `active` and every krepp row's `fs_path` relative (no existing row can fail them), and adds a nullable `reference_index_idx` to `qiita.work_ticket`; no other row changes. `dbmate` applies it. (#937)
 - `20261130000000_delete_empty_ena_imported_studies` adds the view `qiita.empty_ena_imported_study`
-  and deletes every study it lists: one an ENA import created, with no sample, work ticket, tag
-  or child study, and no import of it still running. Each goes with its `QS` handle, grants and
+  and deletes every study it lists: one an ENA import created, with no biosample or prep_sample
+  link, work ticket, tag or child study, and no import of it still running. Each goes with its `QS` handle, grants and
   study-local fields; the import items that named it keep their state, lose the `study_idx`, and
-  say so in their reason. Deleting is irreversible, and its down step only drops the view.
+  say so in their reason. It restates `qiita.exported_entity`'s table comment, which said no
+  handle is ever deleted. Deleting is irreversible; its down step drops only the view and the
+  comment.
   `dbmate` applies it. (#930)
 - `20261130000001_principal_must_be_user_shared_lock` replaces `qiita.tg_principal_must_be_user`
   so it takes its per-principal advisory lock shared: two writes naming the same user as a
