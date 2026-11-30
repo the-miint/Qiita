@@ -41,7 +41,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
-from .config import get_settings
+from .config import _resolve_path_node_local, get_settings
 from .derived_store import relative_path_under
 
 SHA256SUMS = "SHA256SUMS"
@@ -297,8 +297,11 @@ def _copy(master: Path, target: Path, expected_sums_sha256: str, threads: int) -
     _log(f"copied {master} to {target}")
 
 
-def _node_root() -> Path | None:
-    raw = get_settings().path_node_local
+def _node_root(raw: str | Path | None = None) -> Path | None:
+    """The node cache root, checked writable, or None when PATH_NODE_LOCAL is unset.
+    `raw` defaults to the job's settings."""
+    if raw is None:
+        raw = get_settings().path_node_local
     if not raw:
         return None
     root = Path(raw)
@@ -361,12 +364,13 @@ def probe() -> tuple[int, str]:
     """The compute-readiness `node-cache` row for this node: (exit code, detail).
     PROBE_OK, PROBE_SKIP (PATH_NODE_LOCAL unset: jobs read from PATH_DERIVED),
     PROBE_FAIL (set but not a writable directory here: every job that reads through
-    the cache would fail on this node)."""
-    raw = get_settings().path_node_local
+    the cache would fail on this node). Reads PATH_NODE_LOCAL alone, not the full
+    settings: the probe job carries no CO→CP token the settings would accept."""
+    raw = _resolve_path_node_local()
     if not raw:
         return PROBE_SKIP, "PATH_NODE_LOCAL is not set; jobs read sealed folders from PATH_DERIVED"
     try:
-        root = _node_root()
+        root = _node_root(raw)
     except NodeCacheError as exc:
         return PROBE_FAIL, exc.detail
     return PROBE_OK, f"{root} writable, {shutil.disk_usage(root).free} bytes free"

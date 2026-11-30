@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import os
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import types
@@ -285,13 +288,35 @@ def test_an_unwritable_root_fails_by_name(world):
 # --- probe ----------------------------------------------------------------------------
 
 
-def test_probe_statuses(world):
-    code, detail = nc.probe()
-    assert code == nc.PROBE_OK and "writable" in detail
-    world.node.chmod(0o555)
+def _run_probe(path_node_local: Path | None) -> subprocess.CompletedProcess:
+    """The probe as compute-readiness runs it (`python -m`), in an environment with no
+    CO→CP token and no QIITA_ALLOW_TOKEN_ENV, as in the probe job."""
+    dropped = ("PATH_NODE_LOCAL", "CO_TO_CP_TOKEN", "CO_TO_CP_TOKEN_PATH", "QIITA_ALLOW_TOKEN_ENV")
+    env = {k: v for k, v in os.environ.items() if k not in dropped}
+    env["CO_TO_CP_TOKEN_PATH"] = "/nonexistent/co-to-cp.token"
+    if path_node_local is not None:
+        env["PATH_NODE_LOCAL"] = str(path_node_local)
+    return subprocess.run(
+        [sys.executable, "-P", "-m", "qiita_compute_orchestrator.node_cache"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_probe_statuses_without_a_co_to_cp_token(tmp_path):
+    node = tmp_path / "node"
+    node.mkdir()
+    ok = _run_probe(node)
+    assert ok.returncode == nc.PROBE_OK, ok.stderr
+    assert "writable" in ok.stdout
+    node.chmod(0o555)
     try:
-        assert nc.probe()[0] == nc.PROBE_FAIL
+        failed = _run_probe(node)
+        assert failed.returncode == nc.PROBE_FAIL, failed.stderr
+        assert "not a writable directory" in failed.stdout
     finally:
-        world.node.chmod(0o755)
-    world.settings.path_node_local = None
-    assert nc.probe()[0] == nc.PROBE_SKIP
+        node.chmod(0o755)
+    skipped = _run_probe(None)
+    assert skipped.returncode == nc.PROBE_SKIP, skipped.stderr
