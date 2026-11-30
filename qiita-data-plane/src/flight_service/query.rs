@@ -811,7 +811,8 @@ fn build_amplicon_sequence_query(filter: &auth::TicketFilter) -> Result<(String,
     let full_table = "qiita_lake.amplicon_sequence".to_string();
     Ok((
         format!(
-            "SELECT * FROM {full_table} WHERE feature_idx IN (\
+            "SELECT feature_idx, sequence, sequence_length_bp FROM {full_table} \
+             WHERE feature_idx IN (\
              SELECT feature_idx FROM qiita_lake.amplicon_membership_visible \
              WHERE processing_idx IN ({processing_csv}) AND prep_sample_idx IN ({preps_csv}))"
         ),

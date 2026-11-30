@@ -157,7 +157,6 @@ def _sequences() -> pa.Table:
     return pa.table(
         {
             "feature_idx": pa.array([77], pa.int64()),
-            "sequence_hash": pa.array([hashlib.md5(ASV.encode()).hexdigest()], pa.string()),
             "sequence_length_bp": pa.array([len(ASV)], pa.int64()),
             "sequence": pa.array([ASV], pa.string()),
         }

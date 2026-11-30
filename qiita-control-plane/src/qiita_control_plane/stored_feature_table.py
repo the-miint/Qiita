@@ -376,7 +376,7 @@ def stage_features(con, *, labels: str, sequences: str) -> None:
     con.execute(
         f"CREATE TEMP TABLE {ft.FEATURE_SEQUENCE_TABLE} AS"
         " SELECT s.feature_idx, l.feature_id AS feature, s.sequence,"
-        "        length(s.sequence)::INTEGER AS length, md5(s.sequence) AS md5"
+        "        s.sequence_length_bp::INTEGER AS length, md5(s.sequence) AS md5"
         f" FROM {sequences} s JOIN {ft.FEATURE_LABEL_TABLE} l USING (feature_idx)"
     )
 

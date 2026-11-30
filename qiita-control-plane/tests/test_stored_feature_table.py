@@ -57,7 +57,6 @@ def _sequences(rows):
     return pa.table(
         {
             "feature_idx": pa.array([r[0] for r in rows], pa.int64()),
-            "sequence_hash": pa.array([md5(r[1]) for r in rows], pa.string()),
             "sequence_length_bp": pa.array([len(r[1]) for r in rows], pa.int64()),
             "sequence": pa.array([r[1] for r in rows], pa.string()),
         }

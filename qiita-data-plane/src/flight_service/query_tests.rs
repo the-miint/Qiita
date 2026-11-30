@@ -1101,7 +1101,8 @@ fn build_query_amplicon_sequence_resolves_the_cohort_through_the_visible_view() 
     assert_eq!(full, "qiita_lake.amplicon_sequence");
     assert_eq!(
         sql,
-        "SELECT * FROM qiita_lake.amplicon_sequence WHERE feature_idx IN (\
+        "SELECT feature_idx, sequence, sequence_length_bp FROM qiita_lake.amplicon_sequence \
+         WHERE feature_idx IN (\
          SELECT feature_idx FROM qiita_lake.amplicon_membership_visible \
          WHERE processing_idx IN (7,8) AND prep_sample_idx IN (42,43))",
         "got: {sql}"
