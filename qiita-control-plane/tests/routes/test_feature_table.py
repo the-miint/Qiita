@@ -261,6 +261,41 @@ async def test_one_prep_sample_in_two_matching_runs_is_two_columns(
     }
 
 
+async def test_values_outside_the_cohorts_run_and_prep_sample_pairs_are_dropped(
+    role_keyed_clients, amplicon_run, monkeypatch
+):
+    """The data plane filters runs and prep_samples as two independent lists, so it also
+    returns a pair the cohort does not hold: here the second run's rows for ps_c, which
+    landed without a QM. Those rows are dropped before the relabel, not refused."""
+    run, db = amplicon_run, role_keyed_clients["pool"]
+    second = await _mint_run(db, run["owner_idx"], [run["ps_a"]])
+    run["runs"].append(second)
+
+    def _cross_product(*, data_plane_url, signing_key, cohort, table):
+        if table == AMPLICON_SEQUENCE_TABLE:
+            return _sequences()
+        pairs = [(r, p) for r in cohort.runs for p in cohort.prep_sample_idxs]
+        return pa.table(
+            {
+                "prep_sample_idx": pa.array([p for _, p in pairs], pa.int64()),
+                "processing_idx": pa.array([r for r, _ in pairs], pa.int64()),
+                "feature_idx": pa.array([77] * len(pairs), pa.int64()),
+                "count": pa.array([1] * len(pairs), pa.int64()),
+            }
+        )
+
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.fetch_table", _cross_product)
+    resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a", "ps_c")))
+    assert resp.status_code == 200, resp.text
+    assert sorted(_answer(resp)[1].column("sample").to_pylist()) == sorted(
+        [
+            await _qm(db, run["processing_idx"], run["ps_a"]),
+            await _qm(db, run["processing_idx"], run["ps_c"]),
+            await _qm(db, second, run["ps_a"]),
+        ]
+    )
+
+
 async def test_runs_that_disagree_are_refused_naming_what_to_choose(
     role_keyed_clients, amplicon_run
 ):

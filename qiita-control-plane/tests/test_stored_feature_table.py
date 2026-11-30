@@ -110,16 +110,18 @@ def test_no_internal_identifier_reaches_the_output():
     assert all(pa.types.is_dictionary(table.schema.field(c).type) for c in ("sample", "feature"))
 
 
-def test_a_value_of_an_unnamed_sample_is_refused():
-    # The shared relabel refuses it: the value's sample has no label, so it would carry a
-    # NULL sample_id — the same check the OGU table runs, not a second one.
-    with pytest.raises(ValueError, match="processed sample with no public handle"):
-        build_coo(
-            _cohort("QM1"),
-            _membership([(2, 10, 5)]),
-            _sequences([(10, "ACGT")]),
-            _labels([(10, "QF10")]),
-        )
+def test_a_value_of_a_prep_sample_outside_the_cohort_is_dropped():
+    # The data plane filters runs and prep_samples as independent lists, so a row for a
+    # pair the cohort does not hold can arrive; it is dropped before the relabel, and the
+    # cohort's own values are kept.
+    values, _ = build_coo(
+        _cohort("QM1"),
+        _membership([(1, 10, 3), (2, 10, 5)]),
+        _sequences([(10, "ACGT")]),
+        _labels([(10, "QF10")]),
+    )
+    assert values.column("sample").to_pylist() == ["QM1"]
+    assert values.column("value").to_pylist() == [3.0]
 
 
 def test_a_feature_without_a_handle_is_refused():

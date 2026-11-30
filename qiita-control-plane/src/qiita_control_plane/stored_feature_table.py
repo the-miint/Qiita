@@ -394,10 +394,14 @@ def stage_values(con, *, source: Source, names: str, values: str, labels: str) -
     pair), not part of the relabel."""
     con.execute(ft.feature_label_table_sql(labels, ft.FEATURE_AXIS))
     con.execute(ft.sample_label_table_sql(names, ft.FEATURE_AXIS))
+    # The data plane filters runs and prep_samples as two independent lists, so it can
+    # return a pair the cohort does not hold (a run's rows for a prep_sample it has no QM
+    # for). Only the cohort's pairs are relabeled.
     con.execute(
         f"CREATE TABLE {ft.FEATURE_OUTPUT_TABLE} AS "
-        f"SELECT processing_idx, prep_sample_idx, feature_idx, {source.value_column} AS value "
-        f"FROM {values}"
+        f"SELECT v.processing_idx, v.prep_sample_idx, v.feature_idx, "
+        f"v.{source.value_column} AS value "
+        f"FROM {values} v SEMI JOIN {names} n USING (processing_idx, prep_sample_idx)"
     )
     con.execute(ft.labelled_relation_sql(clearance=_clear_relabel(con), axis=ft.FEATURE_AXIS))
     con.execute(
