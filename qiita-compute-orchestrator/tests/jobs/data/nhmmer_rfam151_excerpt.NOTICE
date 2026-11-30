@@ -17,8 +17,8 @@ Reads, all of them 150 nt unless noted:
 
 The file holds coordinates and scores only, no sequence.
 
-nhmmer_rfam151_nohit.tbl
-========================
+nhmmer_rfam151_nohit.tbl.gz
+===========================
 
 The complete tblout, every line a `#`, of one 150 nt random read that hits no model, from the
 `hmmer-3.4-rfam-15.1-rrna.sif` image run as above (`# Option settings:` unshortened), less the

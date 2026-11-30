@@ -17,7 +17,7 @@ from qiita_compute_orchestrator.jobs.marker_gene_check import _verdict
 from qiita_compute_orchestrator.miint import open_miint_conn
 
 _EXCERPT = Path(__file__).parent / "data" / "nhmmer_rfam151_excerpt.tbl.gz"
-_NO_HIT = Path(__file__).parent / "data" / "nhmmer_rfam151_nohit.tbl"
+_NO_HIT = Path(__file__).parent / "data" / "nhmmer_rfam151_nohit.tbl.gz"
 _HEADER = (
     "# Option settings: nhmmer -o /dev/null --tblout hits.tbl -E 1e-3 -Z 1.5 --cpu 2 "
     "rfam-15.1-rrna.hmm sample.fa"
@@ -225,6 +225,10 @@ def _excerpt_text() -> str:
     return gzip.decompress(_EXCERPT.read_bytes()).decode()
 
 
+def _no_hit_text() -> str:
+    return gzip.decompress(_NO_HIT.read_bytes()).decode()
+
+
 def test_excerpt_carries_the_pinned_option_line():
     (option,) = [ln for ln in _excerpt_text().splitlines() if ln.startswith("# Option settings")]
     assert option.rstrip() == _HEADER
@@ -245,17 +249,18 @@ def test_the_complete_excerpt_file_classifies_its_reads(tmp_path):
 
 def test_a_scan_that_hit_nothing_grades_every_read_unclassified(tmp_path):
     """nhmmer's tblout for a read with no hit is all `#` lines; the grader must not raise."""
-    lines = _NO_HIT.read_text().splitlines()
+    text = _no_hit_text()
+    lines = text.splitlines()
     assert lines and all(ln.startswith("#") for ln in lines)
     inputs = _inputs(tmp_path, [], {1: _READ_LEN}, header=None)
-    inputs.marker_hits.write_text(_NO_HIT.read_text())
+    inputs.marker_hits.write_text(text)
     metrics = _entry(_run(inputs, tmp_path / "out")).metrics
     assert metrics["fractions"]["unclassified"] == 1.0
     assert metrics["dominant_class"] is None
 
 
 def test_the_no_hit_file_plus_one_hit_line_classifies_that_read(tmp_path):
-    lines = _NO_HIT.read_text().splitlines()
+    lines = _no_hit_text().splitlines()
     text = "\n".join(lines[:2] + [_hit(1, _BACTERIA_SSU, 1, 150)] + lines[2:]) + "\n"
     inputs = _inputs(tmp_path, [], {1: _READ_LEN}, header=None)
     inputs.marker_hits.write_text(text)
