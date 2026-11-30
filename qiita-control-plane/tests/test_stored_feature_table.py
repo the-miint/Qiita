@@ -124,6 +124,17 @@ def test_a_value_of_a_prep_sample_outside_the_cohort_is_dropped():
     assert values.column("value").to_pylist() == [3.0]
 
 
+def test_a_repeated_value_is_refused_not_summed():
+    # One value per (processed sample, feature): a repeat would double a count silently.
+    with pytest.raises(ValueError, match="repeat a processed sample and feature"):
+        build_coo(
+            _cohort("QM1"),
+            _membership([(1, 10, 3), (1, 10, 3)]),
+            _sequences([(10, "ACGT")]),
+            _labels([(10, "QF10")]),
+        )
+
+
 def test_a_feature_without_a_handle_is_refused():
     # A counted feature the mint did not name carries a NULL feature_id — the same relabel
     # check as the OGU table, now that the handle is minted rather than the sequence md5.

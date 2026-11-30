@@ -403,8 +403,10 @@ def stage_values(con, *, source: Source, names: str, values: str, labels: str) -
     The feature labels (`labels`, the mint response), the sample labels (`names`, each
     processed sample's QM) and the values feed `labelled_relation_sql` on
     `ft.FEATURE_AXIS`, held to the same `check_relabel_diagnostics` invariants as the OGU
-    table. The trailing sum is a wire concern (a sparse cell is one `(sample, feature)`
-    pair), not part of the relabel."""
+    table. A repeated `(processed sample, feature)` value is refused, not summed: the
+    values table holds one per pair (it is replace-keyed on run and prep_sample, and a QM
+    is one such pair), so a repeat is a fault upstream, and a sum would double a count
+    silently."""
     con.execute(ft.feature_label_table_sql(labels, ft.FEATURE_AXIS))
     con.execute(ft.sample_label_table_sql(names, ft.FEATURE_AXIS))
     # The data plane filters runs and prep_samples as two independent lists, so it can
@@ -416,11 +418,20 @@ def stage_values(con, *, source: Source, names: str, values: str, labels: str) -
         f"v.{source.value_column} AS value "
         f"FROM {values} v SEMI JOIN {names} n USING (processing_idx, prep_sample_idx)"
     )
+    [(repeated,)] = con.execute(
+        "SELECT count(*) - count(DISTINCT (processing_idx, prep_sample_idx, feature_idx))"
+        f" FROM {ft.FEATURE_OUTPUT_TABLE}"
+    ).fetchall()
+    if repeated:
+        raise ValueError(
+            f"{repeated} stored value(s) repeat a processed sample and feature already"
+            f" valued; {source.values_table} holds one value per pair"
+        )
     con.execute(ft.labelled_relation_sql(clearance=_clear_relabel(con), axis=ft.FEATURE_AXIS))
     con.execute(
         f"CREATE TEMP TABLE {VALUE_RELATION} AS"
-        " SELECT sample_id AS sample, feature_id AS feature, sum(value)::DOUBLE AS value"
-        f" FROM {ft.LABELLED_RELATION} GROUP BY sample_id, feature_id"
+        " SELECT sample_id AS sample, feature_id AS feature, value::DOUBLE AS value"
+        f" FROM {ft.LABELLED_RELATION}"
     )
 
 
