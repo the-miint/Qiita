@@ -41,7 +41,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
-from .config import get_settings
+from .config import get_settings, resolve_path_node_local
 from .derived_store import relative_path_under
 
 SHA256SUMS = "SHA256SUMS"
@@ -298,7 +298,10 @@ def _copy(master: Path, target: Path, expected_sums_sha256: str, threads: int) -
 
 
 def _node_root() -> Path | None:
-    raw = get_settings().path_node_local
+    """The node cache root, checked writable, or None when PATH_NODE_LOCAL is unset.
+    Read from the environment alone, not the full settings: the readiness probe job
+    does not set QIITA_ALLOW_TOKEN_ENV, so the settings would refuse its CO→CP token."""
+    raw = resolve_path_node_local()
     if not raw:
         return None
     root = Path(raw)
@@ -362,8 +365,7 @@ def probe() -> tuple[int, str]:
     PROBE_OK, PROBE_SKIP (PATH_NODE_LOCAL unset: jobs read from PATH_DERIVED),
     PROBE_FAIL (set but not a writable directory here: every job that reads through
     the cache would fail on this node)."""
-    raw = get_settings().path_node_local
-    if not raw:
+    if not resolve_path_node_local():
         return PROBE_SKIP, "PATH_NODE_LOCAL is not set; jobs read sealed folders from PATH_DERIVED"
     try:
         root = _node_root()

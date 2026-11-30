@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import os
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import types
@@ -34,8 +37,9 @@ def world(tmp_path, monkeypatch):
     sums, manifest = nc.seal(master, {"label": "v1"}, threads=2)
     node = tmp_path / "node"
     node.mkdir()
-    settings = types.SimpleNamespace(path_derived=derived, path_node_local=node)
+    settings = types.SimpleNamespace(path_derived=derived)
     monkeypatch.setattr(nc, "get_settings", lambda: settings)
+    monkeypatch.setenv("PATH_NODE_LOCAL", str(node))
     return types.SimpleNamespace(
         master=master, sums=sums, manifest=manifest, node=node, copy=node / REL, settings=settings
     )
@@ -119,8 +123,8 @@ def test_an_unreadable_subdirectory_is_refused_not_skipped(world):
 # --- materialize ----------------------------------------------------------------------
 
 
-def test_without_a_node_cache_the_master_is_checked_and_returned(world):
-    world.settings.path_node_local = None
+def test_without_a_node_cache_the_master_is_checked_and_returned(world, monkeypatch):
+    monkeypatch.delenv("PATH_NODE_LOCAL")
     assert nc.materialize(REL, world.sums) == world.master
     (world.master / "extra").write_text("x")
     with pytest.raises(nc.SealedFolderInvalid):
@@ -263,10 +267,12 @@ def _wrong_manifest_size(world) -> str:
 
 
 @pytest.mark.parametrize("cached", [True, False])
-def test_a_master_whose_manifest_sizes_are_wrong_is_refused_in_both_modes(world, cached):
+def test_a_master_whose_manifest_sizes_are_wrong_is_refused_in_both_modes(
+    world, cached, monkeypatch
+):
     sums = _wrong_manifest_size(world)
     if not cached:
-        world.settings.path_node_local = None
+        monkeypatch.delenv("PATH_NODE_LOCAL")
     with pytest.raises(nc.SealedFolderInvalid) as exc:
         nc.materialize(REL, sums)
     assert exc.value.check == "size" and not world.copy.exists()
@@ -285,13 +291,36 @@ def test_an_unwritable_root_fails_by_name(world):
 # --- probe ----------------------------------------------------------------------------
 
 
-def test_probe_statuses(world):
-    code, detail = nc.probe()
-    assert code == nc.PROBE_OK and "writable" in detail
-    world.node.chmod(0o555)
+def _run_probe(path_node_local: Path | None) -> subprocess.CompletedProcess:
+    """The probe as compute-readiness runs it (`python -m`), in the probe job's
+    environment: CO_TO_CP_TOKEN set, QIITA_ALLOW_TOKEN_ENV not, no token file."""
+    dropped = ("PATH_NODE_LOCAL", "CO_TO_CP_TOKEN_PATH", "QIITA_ALLOW_TOKEN_ENV")
+    env = {k: v for k, v in os.environ.items() if k not in dropped}
+    env["CO_TO_CP_TOKEN"] = "probe-token"
+    env["CO_TO_CP_TOKEN_PATH"] = "/nonexistent/co-to-cp.token"
+    if path_node_local is not None:
+        env["PATH_NODE_LOCAL"] = str(path_node_local)
+    return subprocess.run(
+        [sys.executable, "-P", "-m", "qiita_compute_orchestrator.node_cache"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_probe_statuses_without_a_co_to_cp_token(tmp_path):
+    node = tmp_path / "node"
+    node.mkdir()
+    ok = _run_probe(node)
+    assert ok.returncode == nc.PROBE_OK, ok.stderr
+    assert "writable" in ok.stdout
+    node.chmod(0o555)
     try:
-        assert nc.probe()[0] == nc.PROBE_FAIL
+        failed = _run_probe(node)
+        assert failed.returncode == nc.PROBE_FAIL, failed.stderr
+        assert "not a writable directory" in failed.stdout
     finally:
-        world.node.chmod(0o755)
-    world.settings.path_node_local = None
-    assert nc.probe()[0] == nc.PROBE_SKIP
+        node.chmod(0o755)
+    skipped = _run_probe(None)
+    assert skipped.returncode == nc.PROBE_SKIP, skipped.stderr
