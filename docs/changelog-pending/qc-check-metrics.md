@@ -17,7 +17,8 @@
   rRNA models (16S, 18S, 23S/28S, 5S/5.8S) in the `hmmer-3.4-rfam-15.1-rrna.sif` image, and
   writes one `data_type` row: the share of reads per class, the model used, and a verdict from
   the prep_sample's protocol. It is prep_sample-scoped and admin-only and takes no context
-  (`docs/runbooks/verify-data-type.md`). The nhmmer scan is a container step because miint
+  (`docs/runbooks/verify-data-type.md`, which also says why it scans HMMs rather than
+  aligning with SortMeRNA). The nhmmer scan is a container step because miint
   has no HMMER search yet (duckdb-miint#56, `docs/duckdb-miint.md`).
 - **The runner can bind the prep_sample's protocol (#912).** A step whose `params:` names
   `prep_protocol` gets the prep_sample's protocol name, which a submitted value cannot

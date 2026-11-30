@@ -22,6 +22,11 @@ covering at least half the read; the classes are 16S (Rfam bacterial and archaea
 23S/28S and 5S/5.8S. The models are baked into the `hmmer-3.4-rfam-15.1-rrna.sif` image;
 their build, checksum and license are in `workflows/verify-data-type/rfam-15.1-rrna.NOTICE`.
 
+The check scans HMMs rather than aligning with SortMeRNA for cost and simplicity. Against
+loaded Greengenes 13_8, SILVA 144/138.2 and Rfam 15.1 references, SortMeRNA took about 10
+minutes and 6 GB peak per 10,000 reads, in a job sized at 12 to 24 GB. The nhmmer scan takes
+seconds and under 50 MB (below), loads nothing, and records one model sha256 as provenance.
+
 ## Resources
 
 Requests are in `workflows/verify-data-type/1.0.0.yaml`. nhmmer on 2 CPUs, measured in the
