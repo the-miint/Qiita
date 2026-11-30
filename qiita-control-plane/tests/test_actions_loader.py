@@ -1276,6 +1276,7 @@ def test_load_actions_loads_on_disk_download_ena_study_yaml():
     assert ingest.inputs == ["ena_run_map", "reads_staging_root"]
     assert ingest.params == {
         "download_method": "download_method",
+        "download_source": "download_source",
         "run_concurrency": "run_concurrency",
         FINAL_ATTEMPT_BINDING: "final_attempt",
     }
@@ -1305,6 +1306,15 @@ def test_load_actions_loads_on_disk_download_ena_study_yaml():
         ("ena_run_accessions", ["ERR1", "ERR1"], False),
         ("ena_run_accessions", [""], False),
         ("ena_run_accessions", [1], False),
+        ("download_source", "sra,ena", True),
+        ("download_source", "ena,sra", True),
+        ("download_source", "ena", True),
+        ("download_source", "sra", True),
+        ("download_source", "sra,sra", False),
+        ("download_source", "ncbi", False),
+        ("download_source", "sra,ena,", False),
+        ("download_source", "", False),
+        ("download_source", ["sra", "ena"], False),
     ],
 )
 def test_download_ena_study_optional_context_keys_are_validated(key, value, accepted):

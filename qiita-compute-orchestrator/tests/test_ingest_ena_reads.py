@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import re
 import threading
 import time
 from pathlib import Path
@@ -1253,25 +1252,6 @@ def test_download_source_refuses_an_empty_repeated_or_unknown_source(tmp_path, b
     base = _inputs(tmp_path, [(10, "SRR001")]).model_dump()
     with pytest.raises(ValidationError):
         Inputs(**{**base, "download_source": bad})
-
-
-def test_download_source_matches_the_workflow_schema():
-    """The ticket can name the order, and the step receives it: the context key is
-    declared with the values the job accepts, and wired to the job's field."""
-    spec = yaml.safe_load(
-        (
-            Path(__file__).resolve().parents[2] / "workflows/download-ena-study/1.0.0.yaml"
-        ).read_text()
-    )
-    prop = spec["context_schema"]["properties"]["download_source"]
-    assert prop["type"] == "string"
-    pattern = re.compile(prop["pattern"])
-    for order in ("sra", "ena", "sra,ena", "ena,sra"):
-        assert pattern.fullmatch(order)
-    for bad in ("", "sra,sra", "ncbi", "sra,"):
-        assert not pattern.fullmatch(bad)
-    (step,) = [s for s in spec["steps"] if s.get("step") == ingest_module.YAML_STEP_NAME]
-    assert step["params"]["download_source"] == "download_source"
 
 
 def test_a_run_on_sra_is_stored_from_sra_and_ena_is_not_asked(fake_mint, monkeypatch, tmp_path):
