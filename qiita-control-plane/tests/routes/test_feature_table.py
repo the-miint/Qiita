@@ -724,6 +724,58 @@ async def test_values_and_sequences_read_at_different_times_502_to_retry(
     assert "retry" in resp.json()["detail"]
 
 
+async def test_a_refused_table_mints_nothing(role_keyed_clients, amplicon_run, monkeypatch):
+    """A stored-data fault is refused before the mint, so no permanent handle is left for
+    a table that was never published: a repeated sequence row is a 500 saying so."""
+    fetch, minted = amplicon_run["fetch"], []
+
+    def _repeated(**kwargs):
+        table = fetch(**kwargs)
+        return (
+            pa.concat_tables([table, table])
+            if kwargs["table"] == AMPLICON_SEQUENCE_TABLE
+            else table
+        )
+
+    async def _mint(*_, **kwargs):
+        minted.append(kwargs["feature_idx"])
+
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_repeated))
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.mint_feature_labels", _mint)
+    run = amplicon_run
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
+    assert resp.status_code == 500, resp.text
+    assert "more than one sequence row" in resp.json()["detail"]
+    assert minted == []
+
+
+async def test_the_table_is_staged_and_relabeled_off_the_event_loop(
+    role_keyed_clients, amplicon_run, monkeypatch
+):
+    import threading
+
+    from qiita_control_plane.stored_feature_table import StagedTable
+
+    loop_thread, threads = threading.get_ident(), []
+    read, relabel = StagedTable.read, StagedTable.relabel
+
+    def _read(self, *args):
+        threads.append(threading.get_ident())
+        return read(self, *args)
+
+    def _relabel(self, *args):
+        threads.append(threading.get_ident())
+        return relabel(self, *args)
+
+    monkeypatch.setattr(StagedTable, "read", _read)
+    monkeypatch.setattr(StagedTable, "relabel", _relabel)
+    run = amplicon_run
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
+    assert resp.status_code == 200, resp.text
+    assert len(threads) == 2
+    assert loop_thread not in threads
+
+
 async def test_a_value_whose_feature_cannot_be_named_is_a_500_without_its_idx(
     role_keyed_clients, amplicon_run, monkeypatch
 ):

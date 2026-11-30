@@ -30,7 +30,6 @@ from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 
 import asyncpg
-import duckdb
 import pyarrow as pa
 import pyarrow.flight as flight
 from qiita_common import analytic as ft
@@ -54,6 +53,7 @@ from qiita_common.models.feature_table import (
 from qiita_common.models.processing import ProcessingStatus
 
 from .auth.tickets import sign_ticket
+from .miint import duckdb_connect
 from .repositories.biosample import fetch_biosample_idxs_by_identifier
 from .repositories.exported_feature import mint_observed_features
 from .repositories.prep_sample import fetch_live_prep_sample_idxs_by_biosample
@@ -347,20 +347,86 @@ async def mint_feature_labels(
     """`source`'s mint response as Arrow `(feature_idx, export_feature_id)`, minting any
     handle that is absent; the relabel reads the result as the feature label."""
     handles = await source.mint(pool, feature_idx=feature_idx, created_by_idx=created_by_idx)
-    ordered = sorted(handles)
     return pa.table(
         {
-            "feature_idx": pa.array(ordered, pa.int64()),
-            "export_feature_id": pa.array([handles[f] for f in ordered], pa.string()),
+            "feature_idx": pa.array(list(handles), pa.int64()),
+            "export_feature_id": pa.array(list(handles.values()), pa.string()),
         }
     )
 
 
+class ReadSkewError(Exception):
+    """The values and the sequences were read at different lake states: a value names a
+    feature the sequences read did not return. Retrying reads both again."""
+
+
+class StoredDataError(ValueError):
+    """The stored rows break an invariant their writers keep, so a retry fails the same
+    way."""
+
+
+def stage_cohort_values(con, *, source: Source, names: str, values: str) -> list[int]:
+    """Stage the cohort's values into `ft.FEATURE_OUTPUT_TABLE` and return the features
+    they name, the ones the mint must name.
+
+    The data plane filters runs and prep_samples as two independent lists, so it can
+    return a pair the cohort does not hold (a run's rows for a prep_sample it has no QM
+    for); only the cohort's pairs are kept. A repeated `(processed sample, feature)`
+    value is refused, not summed: the values table holds one per pair (it is
+    replace-keyed on run and prep_sample, and a QM is one such pair), so a repeat is a
+    fault upstream, and a sum would double a count silently."""
+    con.execute(
+        f"CREATE TABLE {ft.FEATURE_OUTPUT_TABLE} AS "
+        f"SELECT v.processing_idx, v.prep_sample_idx, v.feature_idx, "
+        f"v.{source.value_column} AS value "
+        f"FROM {values} v SEMI JOIN {names} n USING (processing_idx, prep_sample_idx)"
+    )
+    [(repeated,)] = con.execute(
+        "SELECT count(*) - count(DISTINCT (processing_idx, prep_sample_idx, feature_idx))"
+        f" FROM {ft.FEATURE_OUTPUT_TABLE}"
+    ).fetchall()
+    if repeated:
+        raise StoredDataError(
+            f"{repeated} stored value(s) repeat a processed sample and feature already"
+            f" valued; {source.values_table} holds one value per pair"
+        )
+    return [
+        f
+        for (f,) in con.execute(
+            f"SELECT DISTINCT feature_idx FROM {ft.FEATURE_OUTPUT_TABLE}"
+        ).fetchall()
+    ]
+
+
+def check_cohort_sequences(con, *, sequences: str) -> None:
+    """Refuse the staged values unless each of their features has exactly one sequence
+    row, before anything is minted. A missing one means the two reads saw different lake
+    states (`ReadSkewError`); a repeated one is a stored-data fault (`StoredDataError`).
+    The repeat's refusal is the sequences sidecar's own (`check_sequences_diagnostics`)."""
+    [(features, unsequenced, repeated)] = con.execute(
+        "WITH f AS (SELECT DISTINCT feature_idx FROM " + ft.FEATURE_OUTPUT_TABLE + ")"
+        " SELECT (SELECT count(*) FROM f),"
+        f" (SELECT count(*) FROM f ANTI JOIN {sequences} s USING (feature_idx)),"
+        f" (SELECT count(*) FROM (SELECT s.feature_idx FROM {sequences} s"
+        "    SEMI JOIN f USING (feature_idx) GROUP BY s.feature_idx HAVING count(*) > 1))"
+    ).fetchall()
+    if unsequenced:
+        raise ReadSkewError(
+            f"{unsequenced} of the table's {features} features have no sequence row"
+        )
+    try:
+        ft.check_sequences_diagnostics(
+            features=features, unsequenced_features=0, repeated_features=repeated
+        )
+    except ValueError as exc:
+        raise StoredDataError(str(exc)) from exc
+
+
 def stage_features(con, *, sequences: str) -> None:
     """Create `ft.FEATURE_SEQUENCE_TABLE` (feature_idx, feature, sequence, length, md5): each
-    feature under its minted handle (the feature labels `stage_values` staged), with the
-    sequence and its md5 — the companion that maps the published handle back to a
-    reproducible, sequence-derived id."""
+    feature the table names, under its minted handle (the feature labels `stage_values`
+    staged), with the sequence and its md5 — the companion that maps the published handle
+    back to a reproducible, sequence-derived id."""
     con.execute(
         f"CREATE TEMP TABLE {ft.FEATURE_SEQUENCE_TABLE} AS"
         " SELECT s.feature_idx, l.feature_id AS feature, s.sequence,"
@@ -373,41 +439,20 @@ def _clear_relabel(con) -> ft.LabelClearance:
     """The shared relabel diagnostics, returning the clearance `labelled_relation_sql`
     requires — the check that refuses a value whose sample has no QM or feature no handle."""
     cur = con.execute(ft.relabel_diagnostics_sql(ft.FEATURE_AXIS))
-    row = dict(zip((column[0] for column in cur.description), cur.fetchone(), strict=True))
+    [row] = cur.fetchall()
+    row = dict(zip((column[0] for column in cur.description), row, strict=True))
     return ft.check_relabel_diagnostics(**row, axis=ft.FEATURE_AXIS)
 
 
-def stage_values(con, *, source: Source, names: str, values: str, labels: str) -> None:
-    """Relabel `values` to public names into `VALUE_RELATION` (sample, feature, value)
-    through the shared `analytic/label.py` relabel.
-
-    The feature labels (`labels`, the mint response), the sample labels (`names`, each
-    processed sample's QM) and the values feed `labelled_relation_sql` on
-    `ft.FEATURE_AXIS`, held to the same `check_relabel_diagnostics` invariants as the OGU
-    table. A repeated `(processed sample, feature)` value is refused, not summed: the
-    values table holds one per pair (it is replace-keyed on run and prep_sample, and a QM
-    is one such pair), so a repeat is a fault upstream, and a sum would double a count
-    silently."""
+def stage_values(con, *, names: str, labels: str) -> None:
+    """Relabel the staged cohort values (`stage_cohort_values`) to public names into
+    `VALUE_RELATION` (sample, feature, value) through the shared `analytic/label.py`
+    relabel: the feature labels (`labels`, the mint response) and the sample labels
+    (`names`, each processed sample's QM) feed `labelled_relation_sql` on
+    `ft.FEATURE_AXIS`, held to the same `check_relabel_diagnostics` invariants as the
+    OGU table."""
     con.execute(ft.feature_label_table_sql(labels, ft.FEATURE_AXIS))
     con.execute(ft.sample_label_table_sql(names, ft.FEATURE_AXIS))
-    # The data plane filters runs and prep_samples as two independent lists, so it can
-    # return a pair the cohort does not hold (a run's rows for a prep_sample it has no QM
-    # for). Only the cohort's pairs are relabeled.
-    con.execute(
-        f"CREATE TABLE {ft.FEATURE_OUTPUT_TABLE} AS "
-        f"SELECT v.processing_idx, v.prep_sample_idx, v.feature_idx, "
-        f"v.{source.value_column} AS value "
-        f"FROM {values} v SEMI JOIN {names} n USING (processing_idx, prep_sample_idx)"
-    )
-    [(repeated,)] = con.execute(
-        "SELECT count(*) - count(DISTINCT (processing_idx, prep_sample_idx, feature_idx))"
-        f" FROM {ft.FEATURE_OUTPUT_TABLE}"
-    ).fetchall()
-    if repeated:
-        raise ValueError(
-            f"{repeated} stored value(s) repeat a processed sample and feature already"
-            f" valued; {source.values_table} holds one value per pair"
-        )
     con.execute(ft.labelled_relation_sql(clearance=_clear_relabel(con), axis=ft.FEATURE_AXIS))
     con.execute(
         f"CREATE TEMP TABLE {VALUE_RELATION} AS"
@@ -428,11 +473,6 @@ def names_table(cohort: Cohort) -> pa.Table:
     )
 
 
-class ReadSkewError(Exception):
-    """The values and the sequences were read at different lake states: a value names a
-    feature the sequences read did not return. Retrying reads both again."""
-
-
 # The relations `StagedTable` stages the two reads into.
 _STAGED_VALUES = "staged_values"
 _STAGED_SEQUENCES = "staged_sequences"
@@ -441,14 +481,15 @@ _FEATURE_CODE = "feature_code"
 
 
 class StagedTable:
-    """One cohort's table, staged in its own DuckDB connection: read, then relabeled,
-    then streamed. Each step runs off the event loop; the minting between them is the
-    caller's (`mint_feature_labels`). `chunks` closes the connection when the stream
-    ends, and `close` does when a step fails first."""
+    """One cohort's table, staged in its own DuckDB connection: read and checked, then
+    relabeled, then streamed. The caller runs each step off the event loop on `con`
+    (`miint.run_on_connection`) and mints between them (`mint_feature_labels`).
+    `chunks` closes the connection when the stream ends, and `close` does when a step
+    fails first."""
 
     def __init__(self, cohort: Cohort) -> None:
         self.cohort = cohort
-        self.con = duckdb.connect()
+        self.con = duckdb_connect()
         self._dictionaries: pa.Table | None = None
         self.rows = 0
 
@@ -456,37 +497,31 @@ class StagedTable:
         self.con.close()
 
     def read(self, values: pa.RecordBatchReader, sequences: pa.RecordBatchReader) -> list[int]:
-        """Stage both reads, and return the features to name: those of the cohort's
-        values, and of the sequences read beside them."""
+        """Stage both reads and refuse what no relabel can fix, so nothing is minted for
+        a refused request; return the features the mint must name."""
+        con = self.con
         for name, reader in ((_STAGED_VALUES, values), (_STAGED_SEQUENCES, sequences)):
-            with registered(self.con, f"{name}_stream", reader):
-                self.con.execute(f"CREATE TABLE {name} AS SELECT * FROM {name}_stream")
-        with registered(self.con, "names", names_table(self.cohort)):
-            rows = self.con.execute(
-                f"SELECT feature_idx FROM {_STAGED_SEQUENCES}"
-                f" UNION SELECT v.feature_idx FROM {_STAGED_VALUES} v"
-                " SEMI JOIN names USING (processing_idx, prep_sample_idx)"
-                " ORDER BY feature_idx"
-            ).fetchall()
-        return [f for (f,) in rows]
+            with registered(con, f"{name}_stream", reader):
+                con.execute(f"CREATE TABLE {name} AS SELECT * FROM {name}_stream")
+        with registered(con, "names", names_table(self.cohort)):
+            features = stage_cohort_values(
+                con, source=self.cohort.source, names="names", values=_STAGED_VALUES
+            )
+        con.execute(f"DROP TABLE {_STAGED_VALUES}")
+        check_cohort_sequences(con, sequences=_STAGED_SEQUENCES)
+        return features
 
     def relabel(self, labels: pa.Table) -> None:
-        """Relabel the staged reads through `stage_values` / `stage_features` and their
-        checks, so every refusal happens before the first byte is sent."""
+        """Relabel the staged values and features, and code them for streaming."""
         con, cohort = self.con, self.cohort
         with registered(con, "names", names_table(cohort)), registered(con, "labels", labels):
-            stage_values(
-                con, source=cohort.source, names="names", values=_STAGED_VALUES, labels="labels"
-            )
+            stage_values(con, names="names", labels="labels")
             stage_features(con, sequences=_STAGED_SEQUENCES)
-        cur = con.execute(ft.sequences_diagnostics_sql())
-        [row] = cur.fetchall()
-        try:
-            ft.check_sequences_diagnostics(
-                **dict(zip((c[0] for c in cur.description), row, strict=True))
-            )
-        except ValueError as exc:
-            raise ReadSkewError(str(exc)) from exc
+        # Only the relabeled relations are streamed; the rest would be held until the
+        # client has read the whole answer.
+        con.execute(f"DROP VIEW {ft.LABELLED_RELATION}")
+        con.execute(f"DROP TABLE {ft.FEATURE_OUTPUT_TABLE}")
+        con.execute(f"DROP TABLE {_STAGED_SEQUENCES}")
         samples = pa.table(
             {
                 "sample": pa.array([s.column.export_id for s in cohort.samples], pa.string()),
@@ -498,9 +533,10 @@ class StagedTable:
         con.execute(
             f"CREATE TEMP TABLE {_FEATURE_CODE} AS"
             " SELECT feature, sequence, length, md5,"
-            "        (row_number() OVER (ORDER BY feature) - 1)::INTEGER AS code"
+            "        (row_number() OVER () - 1)::INTEGER AS code"
             f" FROM {ft.FEATURE_SEQUENCE_TABLE}"
         )
+        con.execute(f"DROP TABLE {ft.FEATURE_SEQUENCE_TABLE}")
         self._dictionaries = con.sql(
             f"SELECT feature, sequence, length, md5 FROM {_FEATURE_CODE} ORDER BY code"
         ).to_arrow_table()

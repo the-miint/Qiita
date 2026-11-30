@@ -14,6 +14,7 @@ from qiita_control_plane.stored_feature_table import (
     ProcessedSample,
     ReadSkewError,
     StagedTable,
+    StoredDataError,
 )
 
 
@@ -211,6 +212,37 @@ def test_a_value_whose_feature_the_sequences_read_missed_is_a_read_skew():
             _sequences([]),
             _labels([(10, "QF10")]),
         )
+
+
+def test_a_feature_with_two_sequence_rows_is_a_stored_data_fault_not_a_read_skew():
+    # A retry would fail the same way, so it is not answered as one.
+    with pytest.raises(StoredDataError, match="more than one sequence row"):
+        stream(
+            _cohort("QM1"),
+            _membership([(1, 10, 5)]),
+            _sequences([(10, "ACGT"), (10, "ACGT")]),
+            _labels([(10, "QF10")]),
+        )
+
+
+def test_only_the_tables_features_are_named_and_carried():
+    """The sequences read is scoped by runs and prep_samples as independent lists, so it
+    can return a feature no cohort value names (20, held by a pair outside the cohort).
+    That feature is neither minted nor carried in the stream's dictionaries."""
+    staged = StagedTable(_cohort("QM1"))
+    try:
+        to_name = staged.read(
+            _reader(_membership([(1, 10, 5), (2, 20, 7)])),
+            _reader(_sequences([(10, "ACGT"), (20, "TTTT")])),
+        )
+        assert to_name == [10]
+        staged.relabel(_labels([(10, "QF10")]))
+        body = b"".join(staged.chunks())
+    except BaseException:
+        staged.close()
+        raise
+    _, rows = read_feature_table(body)
+    assert rows.column("sequence").chunk(0).dictionary.to_pylist() == ["ACGT"]
 
 
 async def test_features_are_named_by_the_methods_own_mint():

@@ -14,7 +14,6 @@ data plane serves exactly the cohort the ticket carries, so that gate is the
 authorization boundary.
 """
 
-import asyncio
 import logging
 
 import asyncpg
@@ -36,12 +35,14 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
+from ..miint import run_on_connection
 from ..repositories.exported_feature import IncompleteMintError
 from ..stored_feature_table import (
     Cohort,
     CohortError,
     ReadSkewError,
     StagedTable,
+    StoredDataError,
     mint_feature_labels,
     open_table,
     resolve_cohort,
@@ -124,11 +125,19 @@ async def feature_table(
     staged = StagedTable(cohort)
     try:
         try:
-            feature_idx = await asyncio.to_thread(_stage, staged, data_plane_url, signing_key)
+            feature_idx = await run_on_connection(
+                staged.con, _stage, staged, data_plane_url, signing_key
+            )
         except (flight.FlightError, StreamRowCountMismatch) as exc:
             raise HTTPException(
                 status_code=502,
                 detail=f"data plane read of the {cohort.source.method} runs failed: {exc}",
+            ) from exc
+        except ReadSkewError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"the values and their sequences were read at different times ({exc});"
+                " retry the request, and report it if it persists.",
             ) from exc
         try:
             labels = await mint_feature_labels(
@@ -147,14 +156,13 @@ async def feature_table(
                 " record to name them, so the table cannot be published; the server log"
                 " names them.",
             ) from exc
-        try:
-            await asyncio.to_thread(staged.relabel, labels)
-        except ReadSkewError as exc:
-            raise HTTPException(
-                status_code=502,
-                detail=f"the values and their sequences were read at different times ({exc});"
-                " retry the request.",
-            ) from exc
+        await run_on_connection(staged.con, staged.relabel, labels)
+    except StoredDataError as exc:
+        staged.close()
+        raise HTTPException(
+            status_code=500,
+            detail=f"the stored {cohort.source.method} rows cannot make a table: {exc}",
+        ) from exc
     except BaseException:
         staged.close()
         raise

@@ -125,6 +125,8 @@ _INSERT_FEATURE = (
 # `exported_feature_live_observed_feature`. The JOIN proves the feature exists, like
 # `_INSERT_GENOME`/`_INSERT_FEATURE`: an unknown feature_idx drops out here and is
 # reported by the caller's completeness check rather than raising a foreign-key error.
+# Ordered so two mints over overlapping features insert in the same order, each waiting
+# on the other's row rather than each holding a row the other needs.
 _INSERT_OBSERVED = (
     "INSERT INTO qiita.exported_feature (entity_kind, feature_idx, created_by_idx)"
     " SELECT 'observed_feature', f.feature_idx, $2"
@@ -140,7 +142,6 @@ _SELECT_OBSERVED = (
     "  FROM qiita.exported_feature"
     " WHERE NOT retired AND entity_kind = 'observed_feature'"
     "   AND feature_idx = ANY($1::bigint[])"
-    " ORDER BY feature_idx"
 )
 
 
@@ -170,8 +171,7 @@ async def _offer(
     accession: bool,
     observed: bool,
 ) -> None:
-    """Insert an identifier for each named entity, offering it its accession or not. An
-    observed feature has no accession, so `accession` does not apply to it."""
+    """Insert an identifier for each named entity, offering it its accession or not."""
     if genome_idx:
         await conn.execute(
             _INSERT_GENOME,
