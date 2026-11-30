@@ -289,10 +289,11 @@ def test_an_unwritable_root_fails_by_name(world):
 
 
 def _run_probe(path_node_local: Path | None) -> subprocess.CompletedProcess:
-    """The probe as compute-readiness runs it (`python -m`), in an environment with no
-    CO→CP token and no QIITA_ALLOW_TOKEN_ENV, as in the probe job."""
-    dropped = ("PATH_NODE_LOCAL", "CO_TO_CP_TOKEN", "CO_TO_CP_TOKEN_PATH", "QIITA_ALLOW_TOKEN_ENV")
+    """The probe as compute-readiness runs it (`python -m`), in the probe job's
+    environment: CO_TO_CP_TOKEN set, QIITA_ALLOW_TOKEN_ENV not, no token file."""
+    dropped = ("PATH_NODE_LOCAL", "CO_TO_CP_TOKEN_PATH", "QIITA_ALLOW_TOKEN_ENV")
     env = {k: v for k, v in os.environ.items() if k not in dropped}
+    env["CO_TO_CP_TOKEN"] = "probe-token"
     env["CO_TO_CP_TOKEN_PATH"] = "/nonexistent/co-to-cp.token"
     if path_node_local is not None:
         env["PATH_NODE_LOCAL"] = str(path_node_local)

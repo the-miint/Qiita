@@ -41,7 +41,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
-from .config import _resolve_path_node_local, get_settings
+from .config import get_settings, resolve_path_node_local
 from .derived_store import relative_path_under
 
 SHA256SUMS = "SHA256SUMS"
@@ -365,8 +365,9 @@ def probe() -> tuple[int, str]:
     PROBE_OK, PROBE_SKIP (PATH_NODE_LOCAL unset: jobs read from PATH_DERIVED),
     PROBE_FAIL (set but not a writable directory here: every job that reads through
     the cache would fail on this node). Reads PATH_NODE_LOCAL alone, not the full
-    settings: the probe job carries no CO→CP token the settings would accept."""
-    raw = _resolve_path_node_local()
+    settings: the probe job does not set QIITA_ALLOW_TOKEN_ENV, so the settings would
+    refuse its CO→CP token."""
+    raw = resolve_path_node_local()
     if not raw:
         return PROBE_SKIP, "PATH_NODE_LOCAL is not set; jobs read sealed folders from PATH_DERIVED"
     try:
