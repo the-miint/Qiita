@@ -523,15 +523,12 @@ download. Each stored run's source is recorded on its sequenced_sample
 (`download_source`) and shown in the batch status and, as a count per source, on the
 download ticket's digest row (`stored runs: 3 from SRA, 1 from ENA`).
 
-**Integrity.** SRA objects carry no digest that maps to ENA's `fastq_md5`, so a run read
-from SRA is checked two ways: `read_sra` verifies the checksums the object stores (not
-every column stores one; see `read_sra` under "Behavior" in miint's
-[reading docs](https://the-miint.github.io/duckdb-miint/reading/)), and its spot and
-base counts must equal the Portal's `read_count` and `base_count` (`portal_counts`). ENA counts reads rather than spots for some paired runs submitted to
-it, so a `read_count` that counts both mates of each pair also passes. A run the Portal reports no reads
-for has only the object's checksums (`sra_checksums`). A run read from ENA is checked
-against `fastq_md5` (`fastq_md5`, below). The check applied is recorded beside the
-source (`download_integrity_check`).
+**Integrity.** A run read from SRA must match the Portal's `read_count` and `base_count`
+(`portal_counts`), on top of the checksums `read_sra` verifies; a run the Portal reports
+no reads for has only those checksums (`sra_checksums`); a run read from ENA is checked
+against `fastq_md5` (below). The check applied is recorded beside the source
+(`download_integrity_check`). What each check covers and misses, including the read
+count ENA reports for some paired runs, is on `IntegrityCheck` and `_check_portal_counts`.
 
 **md5 verification is miint's.** `read_ena_sequences` verifies each downloaded FASTQ
 file against ENA's published `fastq_md5` by default (`verify_md5`, duckdb-miint#172;

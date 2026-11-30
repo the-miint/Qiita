@@ -1235,6 +1235,12 @@ def _outcomes_by_run(outputs) -> dict[str, dict]:
     return {o["ena_run_accession"]: o for o in json.loads(outputs["run_outcomes"].read_text())}
 
 
+# How `read_sra` on build a7cfca1 reports a 503 that outlasted httpfs's retries: an
+# IOException with the status only in its text (probed against a local server).
+_SRA_503 = duckdb.IOException(
+    "IO Error: read_sra: SRR001: HTTP GET error on "
+    "'https://sra-pub-run-odp.s3.amazonaws.com/sra/SRR001/SRR001' (HTTP 503 Service Unavailable)"
+)
 _SRA_ROWS = [(1, "SRR001.1", "ACGT", [30] * 4, "TTTT", [30] * 4)]
 _ENA_ROWS = [(1, "SRR001.1", "GGGG", [40] * 4, None, None)]
 
@@ -1298,11 +1304,11 @@ def test_a_run_on_sra_is_stored_from_sra_and_ena_is_not_asked(fake_mint, monkeyp
             "'https://sra-pub-run-odp.s3.amazonaws.com/sra/SRR001/SRR001' (HTTP 404 Not Found)"
         ),
         duckdb.InvalidInputException(
-            "Invalid Input Error: read_sra: SRR001 is SRA Lite: original qualities removed"
+            "Invalid Input Error: read_sra: SRR001: SRA Lite: original qualities removed"
         ),
-        duckdb.InvalidInputException("Invalid Input Error: read_sra: SRR001 is cSRA"),
+        duckdb.InvalidInputException("Invalid Input Error: read_sra: SRR001: cSRA"),
         duckdb.IOException("IO Error: read_sra: SRR001: blob checksum mismatch"),
-        _http_error(503, "HTTP Error: HTTP GET error on 'https://sra-pub-run-odp...' (HTTP 503)"),
+        _SRA_503,
         "count-mismatch",
         "no-portal-record",
         "zero-rows",
@@ -1389,7 +1395,7 @@ def test_a_transient_sra_failure_keeps_a_run_retriable_when_ena_lacks_it(
     """ENA's permanent answer does not make the run permanent while SRA's failure was
     one a retry can clear: the ticket retries, since SRA may serve it next time."""
     _Sources(
-        sra={"SRR001": _http_error(503, "HTTP Error: (HTTP 503)")},
+        sra={"SRR001": _SRA_503},
         ena={"SRR001": duckdb.IOException("read_ena_sequences: no sequence data found")},
     ).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
@@ -1405,15 +1411,17 @@ def test_a_transient_sra_failure_keeps_a_run_retriable_when_ena_lacks_it(
     [
         duckdb.OutOfMemoryException("Out of Memory Error: failed to allocate data"),
         duckdb.IOException("IO Error: No space left on device writing the intermediate"),
+        duckdb.InvalidInputException("Invalid Input Error: COPY option not recognised"),
     ],
-    ids=["oom", "local-disk"],
+    ids=["oom", "local-disk", "own-sql"],
 )
 def test_an_unrecognised_sra_error_fails_the_step_without_asking_ena(
     fake_mint, monkeypatch, tmp_path, error
 ):
-    """Out of memory or a full disk is the job's fault, not SRA's: it propagates as is,
-    so the runner retries with more memory or an operator sees the disk, rather than
-    the run falling back to ENA or being recorded as a bad run."""
+    """Out of memory, a full disk or the job's own SQL is the job's fault, not SRA's:
+    none names the run as `read_sra`'s errors do, so it propagates as is, and the runner
+    retries with more memory or an operator sees it, rather than the run falling back
+    to ENA or being recorded as a bad run."""
     fakes = _Sources(sra={"SRR001": error}, portal={"SRR001": (1, 8)}).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
 
@@ -1549,8 +1557,7 @@ def test_sra_run_url_is_ncbis_open_data_object():
     [
         ((100, 30000), 100, 100, 30000, IntegrityCheck.PORTAL_COUNTS),
         ((100, 15000), 100, 0, 15000, IntegrityCheck.PORTAL_COUNTS),
-        # ENA's read_count counts reads, not spots, for some paired runs submitted to it
-        # (ERR13302205: 216,058 at ENA, 108,029 spots at NCBI)
+        # read_count counting reads, not spots (see _check_portal_counts)
         ((200, 30000), 100, 100, 30000, IntegrityCheck.PORTAL_COUNTS),
         # the Portal has no reads for the run, so nothing to compare against
         ((0, 0), 100, 100, 30000, IntegrityCheck.SRA_CHECKSUMS),

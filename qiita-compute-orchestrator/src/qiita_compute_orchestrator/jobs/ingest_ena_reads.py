@@ -67,6 +67,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -110,6 +111,9 @@ RUN_OUTCOMES_FILENAME = "run_outcomes.json"
 # Beside a run's durable `read.parquet`: the `StoredRunOutcome` fields it was stored
 # with, written before the durable copy is published.
 SOURCE_FILENAME = "read_source.json"
+
+# The status `read_sra` writes into a fetch error's text (`_is_unavailable`).
+_HTTP_STATUS_IN_TEXT = re.compile(r"\(HTTP (\d{1,3})\b")
 
 # miint reads ENA's Portal from this base when it is set (a local stand-in).
 ENA_PORTAL_OVERRIDE_ENV = "MIINT_ENA_PORTAL_URL_BASE"
@@ -298,19 +302,33 @@ def _stage_run_reads(
 
 
 def _is_unavailable(exc: BaseException) -> bool:
-    """True for a network-shaped error, or a transient or zero HTTP status. httpfs and
-    miint's ENA client raise duckdb.HTTPException with the status; status 0 means no
-    usable HTTP status, so it retries."""
+    """True for a network-shaped error, or a transient or zero HTTP status; status 0
+    means no usable HTTP status, so it retries. httpfs and miint's ENA client raise
+    duckdb.HTTPException with the status in `status_code`; `read_sra` re-raises every
+    fetch failure as an IOException that keeps the status only in its text,
+    "(HTTP 503 Service Unavailable)", so the text is read when the attribute is absent."""
     status = getattr(exc, "status_code", None)
+    if status is None and (match := _HTTP_STATUS_IN_TEXT.search(str(exc))):
+        status = int(match.group(1))
     return is_transient_error_text(str(exc)) or (
         status is not None and (status == 0 or is_transient_http_status(status))
     )
 
 
+def _ena_failure_or_raise(run_accession: str, exc: duckdb.Error) -> BackendFailure:
+    """`_classify_ena_fetch_error`'s failure for a recognised ENA failure (retriable, or
+    a recognised bad run); re-raises anything else as the job's own failure."""
+    failure = _classify_ena_fetch_error(run_accession, exc, step_name=YAML_STEP_NAME)
+    if not (failure.transient or _is_permanent_fetch_error(exc)):
+        raise exc
+    return failure
+
+
 def _classify_ena_fetch_error(
     run_accession: str, exc: duckdb.Error, *, step_name: str
 ) -> BackendFailure:
-    """Classify a raised `duckdb.Error` from `_stage_run_reads`. Retriable: a
+    """Classify a raised `duckdb.Error` from ENA: `_stage_run_reads`, or the Portal
+    read `_portal_counts` makes. Retriable: a
     network-shaped error, a transient or zero HTTP status, ENA's incomplete answer,
     a mid-stream failure, an md5 mismatch, a truncated gzip. Anything else is BAD_INPUT, which
     `_is_permanent_fetch_error` then narrows to the recognised bad runs."""
@@ -376,14 +394,15 @@ def _classify_ena_fetch_error(
 
 def _is_sra_supply_error(run_accession: str, exc: Exception) -> bool:
     """True when `exc` says SRA could not supply the run, so the next source is asked:
-    counts that disagree (`_SourceRefused`), a kind `read_sra` refuses
-    (`InvalidInputException`), an unavailable server (`_is_unavailable`), or an I/O
-    error `read_sra` raised for the run (no object, damage), which names it. Anything
-    else, a local disk error or out of memory among them, is the job's own failure."""
-    if isinstance(exc, _SourceRefused | duckdb.InvalidInputException):
+    counts that disagree (`_SourceRefused`), or an error `read_sra` raised for the run.
+    `read_sra` names the run in every refusal (`InvalidInputException`) and every fetch
+    or decode failure (`IOException`: no object, an unavailable server, damage).
+    Anything else, a local disk error or out of memory among them, is the job's own
+    failure."""
+    if isinstance(exc, _SourceRefused):
         return True
-    return isinstance(exc, duckdb.IOException) and (
-        _is_unavailable(exc) or f"read_sra: {run_accession}" in str(exc)
+    return isinstance(exc, duckdb.IOException | duckdb.InvalidInputException) and (
+        f"read_sra: {run_accession}" in str(exc)
     )
 
 
@@ -541,11 +560,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 try:
                     portal = await asyncio.to_thread(_portal_counts, run_accession)
                 except duckdb.Error as exc:
-                    failure = _classify_ena_fetch_error(
-                        run_accession, exc, step_name=YAML_STEP_NAME
-                    )
-                    if not (failure.transient or _is_permanent_fetch_error(exc)):
-                        raise
+                    failure = _ena_failure_or_raise(run_accession, exc)
                     # The Portal's failure, not SRA's: no fallback (module docstring).
                     raise _RunFetchFailure(
                         _combine_sources(run_accession, [*failed, (source, failure)])
@@ -584,11 +599,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         run_accession, exc, step_name=YAML_STEP_NAME
                     )
                 else:
-                    failure = _classify_ena_fetch_error(
-                        run_accession, exc, step_name=YAML_STEP_NAME
-                    )
-                    if not (failure.transient or _is_permanent_fetch_error(exc)):
-                        raise
+                    failure = _ena_failure_or_raise(run_accession, exc)
                 failed.append((source, failure))
                 continue
             if count == 0:

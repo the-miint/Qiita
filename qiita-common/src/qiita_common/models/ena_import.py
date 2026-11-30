@@ -77,7 +77,7 @@ DEFAULT_DOWNLOAD_SOURCES: tuple[DownloadSource, ...] = (DownloadSource.SRA, Down
 # NCBI's public copy of the SRA on AWS Open Data, read anonymously. A public run's object
 # is `<bucket>/sra/<run>/<run>`, the location NCBI's SRA Data Locator
 # (`locate.ncbi.nlm.nih.gov/sdl/2/retrieve?acc=<run>`) names; a run with no object
-# answers 404. `ingest_ena_reads` reads runs from it and the deploy probes it.
+# answers 404.
 SRA_BUCKET_URL = "https://sra-pub-run-odp.s3.amazonaws.com"
 
 
