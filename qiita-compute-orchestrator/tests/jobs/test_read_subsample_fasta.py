@@ -71,18 +71,26 @@ def test_header_is_the_sequence_idx_and_order_is_md5_of_it(tmp_path, write_reads
     assert got == _md5_order(list(range(7000, 7100)))
 
 
-def test_md5_order_holds_for_a_sample_larger_than_one_row_group(tmp_path, monkeypatch):
-    """The connection sets preserve_insertion_order=false, so only an ORDER BY on the
-    COPY keeps the order once the subsample spans several row groups (122,880 rows)."""
-    n, cap = 300_000, 150_000
-    monkeypatch.setitem(read_subsample_fasta.SAMPLE_SIZE, "short_read_amplicon", cap)
-    reads = tmp_path / "reads.parquet"
+def _write_numbered_reads(path: Path, n: int) -> Path:
+    """`n` reads with sequence_idx 1..n, in the export's 7-column shape (as `write_reads`)."""
     with duckdb.connect(":memory:") as conn:
         conn.execute(
-            "COPY (SELECT i AS sequence_idx, 'ACGT' AS sequence1 FROM range(1, ? + 1) t(i))"
-            f" TO '{reads}' (FORMAT PARQUET)",
+            "COPY (SELECT 5::BIGINT AS prep_sample_idx, i AS sequence_idx, 'r' || i AS read_id,"
+            " 'ACGT' AS sequence1, NULL::UTINYINT[] AS qual1, NULL::VARCHAR AS sequence2,"
+            " NULL::UTINYINT[] AS qual2 FROM range(1, ? + 1) t(i))"
+            f" TO '{path}' (FORMAT PARQUET)",
             [n],
         )
+    return path
+
+
+def test_md5_order_holds_for_a_large_sample(tmp_path, monkeypatch):
+    """Without an ORDER BY on the COPY, a 300,000-read cap on 2 threads wrote the FASTA out
+    of md5 order (the connection sets preserve_insertion_order=false); a 10,000-read cap
+    kept it."""
+    n, cap = 300_000, 150_000
+    monkeypatch.setitem(read_subsample_fasta.SAMPLE_SIZE, "short_read_amplicon", cap)
+    reads = _write_numbered_reads(tmp_path / "reads.parquet", n)
     got = [int(read_id) for read_id, _ in _records(_run(reads, tmp_path))]
     assert got == _md5_order(list(range(1, n + 1)))[:cap]
 
@@ -112,12 +120,7 @@ def test_two_runs_write_identical_bytes(tmp_path, write_reads):
 
 
 def test_a_sample_with_no_reads_ends_as_no_data(tmp_path):
-    reads = tmp_path / "reads.parquet"
-    with duckdb.connect(":memory:") as conn:
-        conn.execute(
-            "COPY (SELECT 1::BIGINT AS sequence_idx, 'A' AS sequence1 WHERE false)"
-            f" TO '{reads}' (FORMAT PARQUET)"
-        )
+    reads = _write_numbered_reads(tmp_path / "reads.parquet", 0)
     with pytest.raises(StepNoData):
         _run(reads, tmp_path)
     assert not (tmp_path / "marker_sample.fasta").exists()

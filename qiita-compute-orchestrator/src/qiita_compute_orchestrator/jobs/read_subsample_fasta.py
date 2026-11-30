@@ -26,8 +26,9 @@ SAMPLE_SIZE = {
 _DUCKDB_FALLBACK_MEMORY_GB = 4
 _DUCKDB_THREADS = 2
 
-# sequence_idx is unique, so the md5 order is total. `sample_order` is kept so the COPY can
-# write the FASTA in the same order: the connection sets preserve_insertion_order=false.
+# sequence_idx is unique, so the md5 order is total. The COPY writes the FASTA in
+# `sample_order` too (the connection sets preserve_insertion_order=false), so a re-run of a
+# prep_sample writes the same FASTA bytes.
 _SAMPLE_SQL = """
 CREATE OR REPLACE TABLE sample_subset AS
 SELECT sequence_idx, sequence1, md5(CAST(sequence_idx AS VARCHAR)) AS sample_order
