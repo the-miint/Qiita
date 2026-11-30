@@ -38,7 +38,7 @@ from .feature_table import (
 
 MANIFEST_NOTE = (
     "This file records what produced the table beside it: the method, the settings its"
-    " runs share, and the samples it was built over. A feature table is a selection"
+    " runs share, and the processed samples it was built over. A feature table is a selection"
     " over the lake, so the same method over a different cohort yields a different"
     " table — which is why this record is part of the bundle."
 )

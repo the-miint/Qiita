@@ -88,7 +88,8 @@ def feature_label_table_sql(source: str, axis: RelabelAxis = GENOME_AXIS) -> str
 
     The mint returns one row per entity, so no DISTINCT: a repeated key in `source` is a
     fault upstream, and collapsing it could hide two different handles.
-    `check_relabel_diagnostics` refuses it instead, as the table-size change it causes.
+    `check_relabel_diagnostics` refuses it instead, by the change in the table's size
+    that it causes.
 
     **The handle is not always an accession**, which is why this reads the minted column
     and not, say, `genome.source_id`: the mint publishes an accession wherever one exists

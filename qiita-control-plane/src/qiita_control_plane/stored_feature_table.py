@@ -259,12 +259,12 @@ async def resolve_cohort(
     prep_sample is in the study (live link) or among the named biosamples' prep_samples,
     with neither it nor its biosample retired, so a study cohort and a biosample cohort
     agree, and whose run ENA still makes available (`ena_status` NULL). Each workflow mints one per
-    prep_sample it reported on, so a prep_sample two matching runs processed, or a
+    prep_sample that it reported on, so a prep_sample two matching runs processed, or a
     biosample with two processed prep_samples, is two columns. The runs must agree on the
-    method's merge keys (`_shared_settings`). A named biosample no matching run processed
-    is refused rather than trimmed.
+    method's merge keys (`_shared_settings`). A named biosample that no matching run
+    processed is refused rather than trimmed.
     """
-    # Ordered so the answer, and the columns' order in it, is the same on every request.
+    # Ordered so the columns' order is the same on every request.
     processed = await pool.fetch(
         "SELECT ei.processing_idx, ei.prep_sample_idx, ps.biosample_idx, ei.export_id, p.params,"
         f"      {BIOSAMPLE_NAME_SQL} AS biosample, ss.ena_status"

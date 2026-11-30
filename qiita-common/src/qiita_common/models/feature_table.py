@@ -39,7 +39,7 @@ FeatureTableParameter = (
 
 
 class FeatureTableStudy(BaseModel):
-    """A study, named by one value of the identifier kind `key` names, as a study
+    """A study, named by one value of the identifier kind that `key` names, as a study
     lookup takes it."""
 
     model_config = ConfigDict(extra="forbid")
@@ -49,7 +49,7 @@ class FeatureTableStudy(BaseModel):
 
 
 class FeatureTableBiosamples(BaseModel):
-    """Biosamples, named by values of the identifier kind `key` names, as a biosample
+    """Biosamples, named by values of the identifier kind that `key` names, as a biosample
     lookup takes them. No value may repeat."""
 
     model_config = ConfigDict(extra="forbid")
