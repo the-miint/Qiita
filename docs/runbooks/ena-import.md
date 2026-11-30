@@ -180,6 +180,8 @@ study, its owner grant and its pools are gone, and the item is `failed` with no
 rolled-back ones leave gaps in both numberings. Concurrent imports of one accession take
 turns: the second waits for the first to commit or roll back, and gives up after 90 s,
 failing its item with `another import holds <accession>; gave up waiting 90s for it`.
+A native `POST /study` or `PATCH /study/{idx}` naming the accession meanwhile waits 3 s, then
+answers 503; re-issue it once the import ends (409 if it committed the study).
 
 Before that, a failed first import left its study behind, empty and `public`. Migration
 `20261130000000_delete_empty_ena_imported_studies` deleted those, with their `QS`

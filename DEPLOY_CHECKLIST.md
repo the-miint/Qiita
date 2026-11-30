@@ -75,6 +75,11 @@ _None yet._
 
 ### Notes (no host action)
 
+- (#930) `POST /api/v1/study` and `PATCH /api/v1/study/{study_idx}` answer 503 with `Retry-After`
+  when the accession or `study_idx` they name is held by a study another transaction has not
+  committed, most often an ENA import creating it, and the wait passes 3 s; they used to wait
+  and fail with a 500 after 10 s. A study an import has committed is still a 409.
+
 - (#937) krepp index builds: `reference-index-register` and `reference-index-activate` 1.0.0 arrive through the usual `qiita-admin actions sync`; `qiita-admin krepp-index remove`; procedure in `docs/runbooks/krepp-index.md`. No workflow places contigs with a build. New route `POST /api/v1/reference/{idx}/index/{reference_index_idx}/remove` (`reference:delete`); `GET /api/v1/reference/{idx}/index` rows gain `state`; `DELETE /api/v1/reference/{idx}` returns 409 while the reference has a krepp build not yet removed, even with `force`; `POST /api/v1/work-ticket/{idx}/run` returns 409 for a ticket whose krepp build was removed. compute-readiness gains a `node-cache` row, which fails when `PATH_NODE_LOCAL` is set but not a writable directory on the probe's node and skips when it is unset.
 
 ## Deployed history
