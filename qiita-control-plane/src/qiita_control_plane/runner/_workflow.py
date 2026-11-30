@@ -1130,8 +1130,8 @@ def _retries_spent(ctx: RunContext, retry_count: int) -> bool:
 # above. The delay doubles from the base up to the cap, and each wait is drawn from the
 # upper half of that delay, so entries refused in the same second do not come back in the
 # same second. A restarted control plane resuming the ticket starts the window again, and
-# the attempts the earlier process lost to busy refusals do not count against
-# `max_retries` there either (`_last_attempt_was_busy`).
+# when the step's newest earlier attempt was busy-refused it submits a fresh attempt even
+# with `max_retries` spent (`_last_attempt_was_busy`).
 _DATA_PLANE_BUSY_RETRY_BASE_SECONDS = 30.0
 _DATA_PLANE_BUSY_RETRY_CAP_SECONDS = 600.0
 _DATA_PLANE_BUSY_RETRY_WINDOW_SECONDS = 6 * 3600.0
@@ -1144,16 +1144,15 @@ def _is_busy_refusal(exc: BackendFailure) -> bool:
 def _last_attempt_was_busy(
     prior_progress: list[step_progress.StepProgressRow], *, step_index: int, attempt: int
 ) -> bool:
-    """Whether the attempt before `attempt` ended in a busy refusal, read from the
-    progress row a prior process recorded for it."""
-    row = next(
-        (r for r in prior_progress if r.step_index == step_index and r.attempt == attempt - 1),
-        None,
-    )
-    return (
-        row is not None
-        and row.failure_kind == FailureKind.DATA_PLANE_TRANSIENT.value
-        and is_data_plane_busy(row.failure_reason or "")
+    """Whether the newest attempt of this step before `attempt` that has a progress row
+    ended in a busy refusal. The newest, not `attempt - 1`, because an attempt can be
+    skipped as an orphaned directory with no row of its own."""
+    rows = [r for r in prior_progress if r.step_index == step_index and r.attempt < attempt]
+    if not rows:
+        return False
+    row = max(rows, key=lambda r: r.attempt)
+    return row.failure_kind == FailureKind.DATA_PLANE_TRANSIENT.value and is_data_plane_busy(
+        row.failure_reason or ""
     )
 
 
@@ -1328,6 +1327,8 @@ async def _run_entry_with_retry(
         # and died before transitioning the ticket — reconcile then re-drives a
         # still-PROCESSING ticket and would buy a free submit on every restart. With an owned row
         # for this attempt, escalating to it has already been charged to the budget.
+        # A busy-refused last attempt is the exception: it never spent a retry
+        # (see `_DATA_PLANE_BUSY_RETRY_WINDOW_SECONDS`).
         if (
             skipped_terminal_attempts
             and _attempt_is_unowned(ctx.prior_progress, step_index=index, attempt=attempt)

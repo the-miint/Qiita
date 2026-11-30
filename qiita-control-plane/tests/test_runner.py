@@ -35,6 +35,7 @@ from qiita_common.models import (
     ComputeTarget,
     DefinitionKind,
     DefinitionSettingsEditKind,
+    FailureType,
     FoundJobWire,
     ScopeTargetKind,
     StepHandleWire,
@@ -1324,10 +1325,13 @@ async def test_busy_data_plane_wait_stops_when_the_ticket_is_force_failed(
     async def _note_then_force_fail(pool, idx, reason):
         await note(pool, idx, reason)
         await pool.execute(
-            "UPDATE qiita.work_ticket SET state = 'failed', failure_type = 'permanent',"
-            " failure_stage = 'submission', failure_reason = 'operator force-fail'"
+            "UPDATE qiita.work_ticket SET state = $2, failure_type = $3,"
+            " failure_stage = $4, failure_reason = 'operator force-fail'"
             " WHERE work_ticket_idx = $1",
             idx,
+            WorkTicketState.FAILED.value,
+            FailureType.PERMANENT.value,
+            WorkTicketFailureStage.SUBMISSION.value,
         )
 
     monkeypatch.setattr(_base, "_note_transient_retry", _note_then_force_fail)
@@ -1343,7 +1347,7 @@ async def test_busy_data_plane_wait_stops_when_the_ticket_is_force_failed(
         " WHERE work_ticket_idx = $1",
         work_ticket_idx,
     )
-    assert row["state"] == "failed"
+    assert row["state"] == WorkTicketState.FAILED.value
     assert row["failure_reason"] == "operator force-fail"
     assert row["transient_reason"] is None
 
@@ -5626,21 +5630,30 @@ async def test_resume_with_terminal_attempt_and_spent_budget_fails_retries_exhau
 
 
 @pytest.mark.parametrize(
-    ("failure_kind", "failure_reason", "completes"),
+    ("failure_kind", "failure_reason", "orphan_dir", "completes"),
     [
-        (FailureKind.DATA_PLANE_TRANSIENT, "busy", True),
-        (FailureKind.DATA_PLANE_TRANSIENT, "native job: Flight returned unavailable", False),
-        (FailureKind.NODE_FAIL, "NODE_FAIL (simulated)", False),
+        (FailureKind.DATA_PLANE_TRANSIENT, "busy", False, True),
+        (FailureKind.DATA_PLANE_TRANSIENT, "busy", True, True),
+        (FailureKind.DATA_PLANE_TRANSIENT, "native job: Flight returned unavailable", False, False),
+        (FailureKind.NODE_FAIL, "NODE_FAIL (simulated)", False, False),
     ],
-    ids=["busy-refusal", "other-data-plane-failure", "node-fail"],
+    ids=["busy-refusal", "busy-refusal-then-orphan-dir", "other-data-plane-failure", "node-fail"],
 )
 async def test_resume_after_a_busy_refusal_submits_although_the_budget_is_spent(
-    postgres_pool, slurm_ticket, tmp_path, failure_kind, failure_reason, completes
+    postgres_pool, slurm_ticket, tmp_path, failure_kind, failure_reason, orphan_dir, completes
 ):
-    """A busy refusal never spent a retry, so a restart that finds the step's last
-    attempt busy-refused submits a fresh one even with `retry_count == max_retries`.
-    Any other terminal attempt keeps the budget guard."""
+    """A busy refusal never spent a retry, so a restart that finds the step's newest
+    attempt busy-refused submits a fresh one even with `retry_count == max_retries`,
+    also when a later attempt left only a directory (a crash before its submit was
+    recorded). Any other terminal attempt keeps the budget guard."""
+    from qiita_common.workspace import step_attempt_dir, ticket_workspace
+
     from qiita_control_plane.testing.flight import REAL_BUSY_REFUSAL
+
+    if orphan_dir:
+        step_attempt_dir(ticket_workspace(tmp_path / "ws", slurm_ticket), "compute", 1).mkdir(
+            parents=True
+        )
 
     if failure_reason == "busy":
         failure_reason = f"native job 'x': {REAL_BUSY_REFUSAL}"

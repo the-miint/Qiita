@@ -10,3 +10,7 @@
   `processing` and its `transient_reason` reads `<step>: data plane busy, refusal <n>`.
   This covers a native step (an `align-denovo` alignment opening its read stream) and a
   workflow `action:` entry (`register-files`) alike.
+- **An operator force-fail or cancel that lands while the runner waits to retry in place
+  stops it before its next attempt (#PR).** This covers the busy-data-plane wait above and
+  the wait for an unreachable orchestrator or slurmrestd, which could make one more
+  submit or poll for a ticket that had already failed.
