@@ -431,6 +431,14 @@ def _access_row_allows(
 ) -> bool:
     """Does this study permit `caller` at `min_tier`? (`None` row = no such study.)
 
+    **The read rule.** The owner passes every tier; anyone else passes at the
+    tier of their grant, or at `public` when they hold none
+    (`caller_effective_tier`). A study whose `default_tier` is `public` also
+    admits any caller at `viewer` and below, and nothing above: a public
+    default opens the study's data to reading, never to writing. A prep_sample
+    linked to several studies must pass on each of them;
+    `filter_prep_samples_caller_can_read` applies that.
+
     **The one definition of the study-access comparison**, split from the fetch
     so every path decides identically no matter how it read the row — the
     narrowing filter and the raising gate both read many rows in one query, and
@@ -455,12 +463,9 @@ def _access_row_allows(
     """
     if row is None:
         return True
-    if row.owner_idx == caller.principal_idx:
+    if row.default_tier is Tier.PUBLIC and tier_at_least(Tier.VIEWER, min_tier):
         return True
-    # Public-by-absence when the caller holds no study_access row, matching
-    # require_study_access.
-    effective_tier = row.access_tier if row.access_tier is not None else Tier.PUBLIC
-    return tier_at_least(effective_tier, min_tier)
+    return tier_at_least(caller_effective_tier(row, caller=caller), min_tier)
 
 
 def tier_at_least(held: Tier, required: Tier) -> bool:
@@ -506,7 +511,8 @@ def study_record_view(
 def caller_effective_tier(row: CallerStudyAccessRow, *, caller: Principal) -> Tier:
     """The caller's own tier on the study, as `_access_row_allows` ranks it:
     `admin` for the owner (who passes every tier, row or no row), else their
-    qiita.study_access row, else `public` by absence."""
+    qiita.study_access row, else `public` by absence. A public default does not
+    raise it."""
     if row.owner_idx == caller.principal_idx:
         return Tier.ADMIN
     return row.access_tier if row.access_tier is not None else Tier.PUBLIC
@@ -514,9 +520,11 @@ def caller_effective_tier(row: CallerStudyAccessRow, *, caller: Principal) -> Ti
 
 def caller_tier_reaches(row: CallerStudyAccessRow, *, caller: Principal, tier: Tier) -> bool:
     """Whether the caller's own tier on the study (`caller_effective_tier`) is
-    at least `tier`. A role bypass does not count: this is about the caller's
-    relationship to the study, as the listing's `min_tier` filter asks."""
-    return _access_row_allows(row, caller=caller, min_tier=tier)
+    at least `tier`. Neither a role bypass nor a public default counts: this is
+    about the caller's relationship to the study, as the listing's `min_tier`
+    filter asks, and a public default admits a read without giving the caller a
+    tier."""
+    return tier_at_least(caller_effective_tier(row, caller=caller), tier)
 
 
 # The role at or above which a caller reads and writes every metadata value on
@@ -729,7 +737,8 @@ async def require_caller_has_tier_on_all_studies(
     row. A change to any arm above — the bypass role, the required tier,
     the treatment of a missing study, the orphan case — has to land there
     in the same PR, or mask discovery and ticket submission disagree about
-    the same sample.
+    the same sample. The SQL copy is fixed at `Tier.ADMIN`, where the
+    public-default arm of `_access_row_allows` never admits, so it has none.
 
     ONE query for the whole set, then the decision per study in input order.
     Short-circuiting on the first refusal saved nothing on the path that
@@ -1000,8 +1009,8 @@ def require_study_access(
     or higher regardless of tier.
 
     A caller with no qiita.study_access row has effective tier
-    `Tier.PUBLIC` by absence — meets a minimum of `Tier.PUBLIC`, fails
-    everything higher.
+    `Tier.PUBLIC` by absence; whether that meets `min_tier` is
+    `_access_row_allows`'s read rule.
     """
 
     async def _dep(

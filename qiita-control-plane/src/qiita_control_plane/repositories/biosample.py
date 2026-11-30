@@ -261,11 +261,12 @@ async def fetch_caller_has_biosample_access(
 ) -> bool:
     """Return True iff the caller has a non-admin read path to the biosample.
 
-    A read path exists when the caller is the biosample's owner OR
-    has any qiita.study_access row on a non-retired
-    biosample_to_study link. The "any qiita.study_access row" check
-    captures viewer-or-higher tier because public-by-absence callers
-    have no row at all. Role-based bypass is out of scope here.
+    A read path exists when the caller is the biosample's owner, or a
+    non-retired biosample_to_study link reaches a study the caller may read:
+    one they hold any qiita.study_access row on (which is viewer or higher,
+    since public-by-absence callers have no row at all), or one whose
+    `default_tier` is public, under the read rule of
+    `auth.guards._access_row_allows`. Role-based bypass is out of scope here.
     """
     return await pool_or_conn.fetchval(
         "SELECT EXISTS ("
@@ -273,12 +274,15 @@ async def fetch_caller_has_biosample_access(
         "     WHERE b.idx = $2 AND b.owner_idx = $1"
         ") OR EXISTS ("
         "    SELECT 1 FROM qiita.biosample_to_study bts"
-        "      JOIN qiita.study_access sa"
+        "      JOIN qiita.study s ON s.idx = bts.study_idx"
+        "      LEFT JOIN qiita.study_access sa"
         "        ON sa.study_idx = bts.study_idx AND sa.principal_idx = $1"
         "     WHERE bts.biosample_idx = $2 AND bts.retired = false"
+        "       AND (sa.study_idx IS NOT NULL OR s.default_tier = $3::qiita.tier)"
         ")",
         principal_idx,
         biosample_idx,
+        Tier.PUBLIC,
     )
 
 

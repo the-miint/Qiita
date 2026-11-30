@@ -24,7 +24,9 @@ from qiita_common.models import Tier
 # study — on EVERY non-retired link; a study row that does not exist is skipped
 # (inner JOIN); a sample whose links are all retired is admitted (vacuous NOT
 # EXISTS). Nothing pins the two together, so a change to either belongs in a PR
-# that changes both — the guard carries the reciprocal note.
+# that changes both — the guard carries the reciprocal note. The guard's
+# public-default arm has no counterpart here; `auth.guards._access_row_allows`
+# says why.
 #
 # Composition note: as a GATE the orphan case means "you already named the sample".
 # As a FILTER it means every study-less prep_sample is visible to every caller.

@@ -1676,10 +1676,9 @@ async def get_biosample(
     """Return the qiita.biosample row plus its globally-linked metadata.
 
     Access policy: any wet_lab_admin or higher passes; otherwise the
-    caller must be the biosample's owner OR have a qiita.study_access
-    row on a non-retired biosample_to_study link (the
-    fetch_caller_has_biosample_access predicate). 401 on Anonymous, 403
-    on missing scope or no read path, 404 on a missing biosample.
+    caller needs a read path, which `fetch_caller_has_biosample_access`
+    defines. 401 on Anonymous, 403 on missing scope or no read path, 404 on
+    a missing biosample.
 
     Which values global_metadata carries is defined in
     docs/architecture/data-model.md, "Metadata visibility tiers"; owning the
