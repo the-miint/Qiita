@@ -5908,11 +5908,14 @@ async def test_infra_retry_bails_when_ticket_force_failed(postgres_pool, slurm_t
             self.submit_calls += 1
             await self._pool.execute(
                 "UPDATE qiita.work_ticket"
-                " SET state = 'failed', failure_type = 'permanent',"
-                "     failure_stage = 'submission', failure_reason = $2"
+                " SET state = $3, failure_type = $4,"
+                "     failure_stage = $5, failure_reason = $2"
                 " WHERE work_ticket_idx = $1",
                 self._idx,
                 "operator force-fail",
+                WorkTicketState.FAILED.value,
+                FailureType.PERMANENT.value,
+                WorkTicketFailureStage.SUBMISSION.value,
             )
             raise BackendFailure(
                 kind=FailureKind.ORCHESTRATOR_UNREACHABLE,
