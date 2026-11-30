@@ -351,17 +351,6 @@ async def test_a_deprecated_run_is_not_selected(role_keyed_clients, amplicon_run
     }
 
 
-async def test_more_matching_runs_than_one_table_merges_413s(
-    role_keyed_clients, amplicon_run, monkeypatch
-):
-    monkeypatch.setattr("qiita_control_plane.stored_feature_table.MAX_FEATURE_TABLE_RUNS", 1)
-    run, db = amplicon_run, role_keyed_clients["pool"]
-    run["runs"].append(await _mint_run(db, run["owner_idx"], [run["ps_a"]]))
-    resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a")))
-    assert resp.status_code == 413, resp.text
-    assert run["fetched"] == []
-
-
 @pytest.mark.parametrize(
     ("body", "fragment"),
     [

@@ -58,9 +58,6 @@ from .repositories.prep_sample import fetch_live_prep_sample_idxs_by_biosample
 from .repositories.study import fetch_study_idxs_by_natural_key
 from .sample_names import BIOSAMPLE_NAME_JOIN, BIOSAMPLE_NAME_SQL
 
-# The most runs one table may merge, bounding the signed scope that lists them.
-MAX_FEATURE_TABLE_RUNS = 32
-
 
 @dataclass(frozen=True)
 class Source:
@@ -312,13 +309,9 @@ async def resolve_cohort(
     if any(r["biosample"] is None for r in processed):
         raise RuntimeError("a processed sample's biosample has no accession and no QB")
     parameters = _shared_settings(source, processed)
+    # No cap on runs: a processing is one distinct parameter set fleet-wide, so a cohort
+    # matches a handful, and the cohort cap below already bounds the signed scope.
     runs = sorted({r["processing_idx"] for r in processed})
-    if len(runs) > MAX_FEATURE_TABLE_RUNS:
-        raise CohortError(
-            413,
-            f"{len(runs)} {source.method} runs processed this cohort, and one table merges"
-            f" at most {MAX_FEATURE_TABLE_RUNS}; narrow it by parameters or cohort.",
-        )
 
     samples = [
         ProcessedSample(
