@@ -19,18 +19,10 @@ _None yet._
 
 ### 2. One-time host setup
 
-- `[admin]` Optional, not needed for this deploy: once the cluster admins have created
-  `/scratch/qiita-miint` on every compute node, writable by the SLURM job user, set
-  `PATH_NODE_LOCAL` in `/etc/qiita/compute-orchestrator.env` (absolute; the orchestrator refuses a
-  relative one at boot) and restart the orchestrator. It turns on the node cache; no workflow
-  reads through it in this deploy. (#937)
-  ```bash
-  sudo bash -c 'grep -q "^PATH_NODE_LOCAL=" /etc/qiita/compute-orchestrator.env || echo "PATH_NODE_LOCAL=/scratch/qiita-miint" >> /etc/qiita/compute-orchestrator.env'
-  ```
+_None yet._
 
 ### 3. Migrations
 
-- `20261123000000_krepp_index_lifecycle` adds `state` (existing rows `active`) to `qiita.reference_index`, admits `krepp` in its `index_type` CHECK with a one-active-krepp-build-per-reference unique index and CHECKs that keep every non-krepp row `active` and every krepp row's `fs_path` relative (no existing row can fail them), and adds a nullable `reference_index_idx` to `qiita.work_ticket`; no other row changes. `dbmate` applies it. (#937)
 - `20261130000000_prep_sample_data_type_metric` adds `qiita.prep_sample_data_type_metric`, empty,
   one row per `data_type` QC check. `dbmate` applies it; there is nothing to backfill. (#912)
 
@@ -42,7 +34,6 @@ _None yet._
 
 ### 5. Verify
 
-- `[operator]` (#937) `make verify-deploy`'s action list shows `reference-index-register` 1.0.0 and `reference-index-activate` 1.0.0, and its compute-readiness report has a `probe/node-cache` row reading `skip` (`PATH_NODE_LOCAL` unset) or `pass`.
 - `verify-data-type` is registered and enabled (expect one row, `1.0.0`, `t`):
   ```bash
   psql "$DATABASE_URL" -tAc "SELECT version, enabled FROM qiita.action WHERE action_id = 'verify-data-type'"
@@ -55,7 +46,7 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#937) krepp index builds: `reference-index-register` and `reference-index-activate` 1.0.0 arrive through the usual `qiita-admin actions sync`; `qiita-admin krepp-index remove`; procedure in `docs/runbooks/krepp-index.md`. No workflow places contigs with a build. New route `POST /api/v1/reference/{idx}/index/{reference_index_idx}/remove` (`reference:delete`); `GET /api/v1/reference/{idx}/index` rows gain `state`; `DELETE /api/v1/reference/{idx}` returns 409 while the reference has a krepp build not yet removed, even with `force`; `POST /api/v1/work-ticket/{idx}/run` returns 409 for a ticket whose krepp build was removed. compute-readiness gains a `node-cache` row, which fails when `PATH_NODE_LOCAL` is set but not a writable directory on the probe's node and skips when it is unset.
+_None yet._
 
 ## Deployed history
 
