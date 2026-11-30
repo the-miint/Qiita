@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+import time
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -19,6 +21,7 @@ from qiita_common.actions import (
 from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.backend_failure import BackendFailure, FailureKind, StepNoData
 from qiita_common.compute_backend_client import ComputeBackendClient
+from qiita_common.data_plane_errors import is_data_plane_busy
 from qiita_common.models import (
     FailureType,
     ScopeTargetKind,
@@ -45,8 +48,10 @@ from ._base import (
     _STEP_POLL_INTERVAL_SECONDS,
     WorkflowAborted,
     _clear_transient_retry,
+    _infra_backoff_delay,
     _is_transient_db_error,
     _log,
+    _wait_in_place,
 )
 from ._context import RunContext
 from ._db import (
@@ -1111,6 +1116,53 @@ def _retries_spent(ctx: RunContext, retry_count: int) -> bool:
     return retry_count >= ctx.max_retries
 
 
+# A data plane with no free DuckLake connection refuses the request
+# (`qiita-data-plane/src/pool.rs`), and a connection frees only when another request ends.
+# A native step's read stream holds its connection while the step works through the rows,
+# so a refused entry can wait as long as the longest step ahead of it: align_denovo
+# attempts on the deploy host ran up to 2 h 31 min (sacct, 2026-11-29), while each refusal
+# they caused ended its attempt within seconds, and the ticket's retries, taken with no
+# delay, ran out in about 30 s.
+#
+# So a busy refusal is retried apart from `max_retries`, with a growing delay, until
+# `_DATA_PLANE_BUSY_RETRY_WINDOW_SECONDS` after the entry's first refusal; after that it is
+# handled like any other transient failure. The window is longer than the longest attempt
+# above. The delay doubles from the base up to the cap, and each wait is drawn from the
+# upper half of that delay, so entries refused in the same second do not come back in the
+# same second. A restarted control plane resuming the ticket starts the window again, and
+# when the step's newest earlier attempt was busy-refused it submits a fresh attempt even
+# with `max_retries` spent (`_last_attempt_was_busy`).
+_DATA_PLANE_BUSY_RETRY_BASE_SECONDS = 30.0
+_DATA_PLANE_BUSY_RETRY_CAP_SECONDS = 600.0
+_DATA_PLANE_BUSY_RETRY_WINDOW_SECONDS = 6 * 3600.0
+
+
+def _is_busy_refusal(exc: BackendFailure) -> bool:
+    return exc.kind is FailureKind.DATA_PLANE_TRANSIENT and is_data_plane_busy(exc)
+
+
+def _last_attempt_was_busy(
+    prior_progress: list[step_progress.StepProgressRow], *, step_index: int, attempt: int
+) -> bool:
+    """Whether the newest attempt of this step before `attempt` that has a progress row
+    ended in a busy refusal. The newest, not `attempt - 1`, because an attempt can be
+    skipped as an orphaned directory with no row of its own."""
+    rows = [r for r in prior_progress if r.step_index == step_index and r.attempt < attempt]
+    if not rows:
+        return False
+    row = max(rows, key=lambda r: r.attempt)
+    return row.failure_kind == FailureKind.DATA_PLANE_TRANSIENT.value and is_data_plane_busy(
+        row.failure_reason or ""
+    )
+
+
+def _busy_retry_delay(n: int) -> float:
+    delay = _infra_backoff_delay(
+        n, base=_DATA_PLANE_BUSY_RETRY_BASE_SECONDS, cap=_DATA_PLANE_BUSY_RETRY_CAP_SECONDS
+    )
+    return delay * random.uniform(0.5, 1.0)
+
+
 def _declares_final_attempt(entry: WorkflowStep | WorkflowAction) -> bool:
     return isinstance(entry, WorkflowStep) and FINAL_ATTEMPT_BINDING in entry.params
 
@@ -1156,6 +1208,10 @@ async def _run_entry_with_retry(
         — a re-run would fail identically — so the OOM/TIMEOUT is reclassified
         as a permanent `RESOURCE_CEILING_EXHAUSTED` and fails the ticket
         immediately instead of consuming the remaining retry budget.
+      * A busy data plane's refusal (`_is_busy_refusal`) is retried first
+        without spending a retry or leaving PROCESSING, after a growing delay,
+        for as long as `_DATA_PLANE_BUSY_RETRY_WINDOW_SECONDS` says; past that
+        it takes the transient path above.
       * On permanent failure: re-raise so the outer handler in `run_workflow`
         writes the failure_* columns and transitions to FAILED.
       * On a transient failure with retry_count >= max_retries: raise a
@@ -1203,6 +1259,10 @@ async def _run_entry_with_retry(
     # failure) means "use the YAML baseline". Escalation still grows from the
     # baseline, so a retry overrides the hint (see _resolve_baseline_for_step).
     plan_hint: StepPlanResponse | None = None
+    # Busy refusals of this entry so far, and when the first one came (monotonic clock);
+    # see `_DATA_PLANE_BUSY_RETRY_WINDOW_SECONDS`.
+    busy_refusals = 0
+    busy_since: float | None = None
     if isinstance(entry, WorkflowStep):
         plan_bound = (
             {**bound, FINAL_ATTEMPT_BINDING: False} if _declares_final_attempt(entry) else bound
@@ -1267,8 +1327,12 @@ async def _run_entry_with_retry(
         # and died before transitioning the ticket — reconcile then re-drives a
         # still-PROCESSING ticket and would buy a free submit on every restart. With an owned row
         # for this attempt, escalating to it has already been charged to the budget.
-        if skipped_terminal_attempts and _attempt_is_unowned(
-            ctx.prior_progress, step_index=index, attempt=attempt
+        # A busy-refused last attempt is the exception: it never spent a retry
+        # (see `_DATA_PLANE_BUSY_RETRY_WINDOW_SECONDS`).
+        if (
+            skipped_terminal_attempts
+            and _attempt_is_unowned(ctx.prior_progress, step_index=index, attempt=attempt)
+            and not _last_attempt_was_busy(ctx.prior_progress, step_index=index, attempt=attempt)
         ):
             current_retry = await _retry_count(ctx.pool, ctx.work_ticket_idx)
             if _retries_spent(ctx, current_retry):
@@ -1291,7 +1355,7 @@ async def _run_entry_with_retry(
             attempt_bound = {**bound, FINAL_ATTEMPT_BINDING: spent}
         try:
             if isinstance(entry, WorkflowStep):
-                return await _dispatch_step(
+                outputs = await _dispatch_step(
                     ctx,
                     entry,
                     attempt_bound,
@@ -1302,16 +1366,47 @@ async def _run_entry_with_retry(
                     walltime_override=effective_walltime_override,
                     plan_hint=plan_hint,
                 )
-            if isinstance(entry, WorkflowAction):
-                return await _dispatch_action(
+            elif isinstance(entry, WorkflowAction):
+                outputs = await _dispatch_action(
                     ctx, entry, bound, attempt_workspace, step_index=index, attempt=attempt
                 )
-            # WorkflowEntry is a closed union; the discriminator on
-            # ActionDefinition guarantees one of the two arms above.
-            raise TypeError(f"unexpected entry type at index {index}: {type(entry)!r}")
+            else:
+                # WorkflowEntry is a closed union; the discriminator on
+                # ActionDefinition guarantees one of the two arms above.
+                raise TypeError(f"unexpected entry type at index {index}: {type(entry)!r}")
         except BackendFailure as exc:
             if not exc.transient:
                 raise
+            if _is_busy_refusal(exc):
+                now = time.monotonic()
+                if busy_since is None:
+                    busy_since = now
+                if now - busy_since < _DATA_PLANE_BUSY_RETRY_WINDOW_SECONDS:
+                    delay = _busy_retry_delay(busy_refusals)
+                    busy_refusals += 1
+                    _log.warning(
+                        "work_ticket %d entry %r refused by a busy data plane (%d so far); "
+                        "retrying in %.0f s without spending a retry",
+                        ctx.work_ticket_idx,
+                        entry.name,
+                        busy_refusals,
+                        delay,
+                    )
+                    await _wait_in_place(
+                        ctx.pool,
+                        ctx.work_ticket_idx,
+                        reason=f"{entry.name}: data plane busy, refusal {busy_refusals}",
+                        delay=delay,
+                    )
+                    attempt += 1
+                    continue
+                _log.warning(
+                    "work_ticket %d entry %r still refused by a busy data plane %.0f s after "
+                    "its first refusal; handling it as an ordinary transient failure",
+                    ctx.work_ticket_idx,
+                    entry.name,
+                    now - busy_since,
+                )
             current_retry = await _retry_count(ctx.pool, ctx.work_ticket_idx)
             if _retries_spent(ctx, current_retry):
                 _log.warning(
@@ -1419,3 +1514,7 @@ async def _run_entry_with_retry(
                 expected=WorkTicketState.QUEUED,
                 new=WorkTicketState.PROCESSING,
             )
+        else:
+            if busy_refusals:
+                await _clear_transient_retry(ctx.pool, ctx.work_ticket_idx)
+            return outputs

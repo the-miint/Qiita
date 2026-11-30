@@ -123,6 +123,11 @@ _TRIPLES: list[tuple[str, str, str]] = [
         "PATH_WORK_TICKET_PREFIX",
         "PATH_WORK_TICKET_FANOUT_COHORT_PUMP",
     ),
+    (
+        "URL_WORK_TICKET_DISPATCH_CAP",
+        "PATH_WORK_TICKET_PREFIX",
+        "PATH_WORK_TICKET_DISPATCH_CAP",
+    ),
     # /upload
     ("URL_UPLOAD_BY_IDX", "PATH_UPLOAD_PREFIX", "PATH_UPLOAD_BY_IDX"),
     ("URL_UPLOAD_DONE", "PATH_UPLOAD_PREFIX", "PATH_UPLOAD_DONE"),
@@ -311,6 +316,11 @@ _TRIPLES: list[tuple[str, str, str]] = [
         "URL_BIOSAMPLE_BULK_BY_STUDY",
         "PATH_STUDY_PREFIX",
         "PATH_BIOSAMPLE_BULK_BY_STUDY",
+    ),
+    (
+        "URL_BIOSAMPLE_BULK_LINK_BY_STUDY",
+        "PATH_STUDY_PREFIX",
+        "PATH_BIOSAMPLE_BULK_LINK_BY_STUDY",
     ),
     (
         "URL_BIOSAMPLE_LOOKUP_BY_STUDY",
