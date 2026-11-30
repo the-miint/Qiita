@@ -41,7 +41,10 @@ re-run by the runner when a workflow `action:` entry made it, or answered with a
 502 when a REST route did, and a refused
 upload reaches a person — both DoPut clients are the user-facing CLIs
 (`qiita reference load`, `qiita submit-reads`), which classify nothing and print
-the message. The
+the message. When the runner re-runs a step or an `action:` entry the data plane
+refused as busy, it waits between attempts without spending the ticket's retries
+(`_DATA_PLANE_BUSY_RETRY_WINDOW_SECONDS` in
+[`runner/_workflow.py`](../../qiita-control-plane/src/qiita_control_plane/runner/_workflow.py)). The
 same classification covers the data plane's other recoverable failures — it
 could not open a connection, a catalog write lost a serialization race, a signing
 token aged out — from one shared module

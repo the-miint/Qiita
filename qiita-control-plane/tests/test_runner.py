@@ -1222,6 +1222,157 @@ async def test_retry_exhausted_marks_failed_with_permanent_type(
     assert backend.attempts["hash"] == 4
 
 
+class _BusyBackendClient(_RetryingBackendClient):
+    """Refuses the `hash` step `fail_n_times` times with the reason a native step
+    reports for a busy data plane, then succeeds. Records the ticket's
+    `transient_reason` as each attempt starts."""
+
+    def __init__(self, pool, *, fail_n_times: int, reason: str, outputs_on_success) -> None:
+        from qiita_common.backend_failure import FailureKind
+
+        super().__init__(
+            fail_step="hash",
+            fail_n_times=fail_n_times,
+            kind=FailureKind.DATA_PLANE_TRANSIENT,
+            outputs_on_success=outputs_on_success,
+        )
+        self.pool = pool
+        self.reason = reason
+        self.transient_reasons: list[str | None] = []
+
+    async def run_step(self, *, step_name, inputs, workspace, work_ticket_idx, **kw):
+        from qiita_common.backend_failure import BackendFailure
+
+        if step_name == "load":
+            (workspace / "staging").mkdir(parents=True, exist_ok=True)
+            (workspace / "staging" / "reference_sequences.parquet").touch()
+            return {"staging_dir": workspace / "staging"}
+        self.transient_reasons.append(
+            await self.pool.fetchval(
+                "SELECT transient_reason FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+                work_ticket_idx,
+            )
+        )
+        try:
+            return await super().run_step(
+                step_name=step_name,
+                inputs=inputs,
+                workspace=workspace,
+                work_ticket_idx=work_ticket_idx,
+                **kw,
+            )
+        except BackendFailure as exc:
+            raise BackendFailure(
+                kind=exc.kind, stage=exc.stage, step_name=exc.step_name, reason=self.reason
+            ) from None
+
+
+def _busy_reason() -> str:
+    from qiita_control_plane.testing.flight import REAL_BUSY_REFUSAL
+
+    return f"native job 'qiita_compute_orchestrator.jobs.align_denovo': {REAL_BUSY_REFUSAL}"
+
+
+async def test_busy_data_plane_is_retried_without_spending_retries(
+    postgres_pool, pending_work_ticket, library_spy, tmp_path, monkeypatch
+):
+    """A step refused by a busy data plane more times than `max_retries` allows still
+    completes: busy refusals are retried apart from the ticket's retry budget, the
+    ticket shows why it is waiting, and the marker is cleared once the step runs."""
+    from qiita_control_plane.runner import _workflow
+
+    monkeypatch.setattr(_workflow, "_DATA_PLANE_BUSY_RETRY_BASE_SECONDS", 0.0)
+    workspace_root = tmp_path / "ws"
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    backend = _BusyBackendClient(
+        postgres_pool,
+        fail_n_times=5,
+        reason=_busy_reason(),
+        outputs_on_success={"manifest": workspace_root / str(work_ticket_idx) / "manifest.parquet"},
+    )
+
+    await _run(work_ticket_idx, postgres_pool, backend, workspace_root)
+
+    row = await postgres_pool.fetchrow(
+        "SELECT state, retry_count, max_retries, transient_reason, transient_since"
+        " FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    assert row["state"] == "completed"
+    assert row["retry_count"] == 0
+    assert row["max_retries"] == 3
+    assert backend.attempts["hash"] == 6
+    assert backend.transient_reasons == [None] + [
+        f"hash: data plane busy, refusal {n}" for n in range(1, 6)
+    ]
+    assert row["transient_reason"] is None
+    assert row["transient_since"] is None
+
+
+async def test_busy_data_plane_past_the_window_spends_the_ordinary_retries(
+    postgres_pool, pending_work_ticket, library_spy, tmp_path, monkeypatch
+):
+    """Once the busy window has passed, a refusal is an ordinary transient failure: it
+    spends `max_retries` and then fails the ticket `retries_exhausted`."""
+    from qiita_common.backend_failure import BackendFailure, FailureKind
+
+    from qiita_control_plane.runner import _workflow
+
+    monkeypatch.setattr(_workflow, "_DATA_PLANE_BUSY_RETRY_WINDOW_SECONDS", 0.0)
+    workspace_root = tmp_path / "ws"
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    backend = _BusyBackendClient(
+        postgres_pool, fail_n_times=999, reason=_busy_reason(), outputs_on_success={}
+    )
+
+    with pytest.raises(BackendFailure):
+        await _run(work_ticket_idx, postgres_pool, backend, workspace_root)
+
+    row = await postgres_pool.fetchrow(
+        "SELECT state, retry_count, failure_reason FROM qiita.work_ticket"
+        " WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    assert row["state"] == "failed"
+    assert row["retry_count"] == 3
+    exhausted = FailureKind.RETRIES_EXHAUSTED.value
+    last = f"{exhausted} (3/3); last failure [{FailureKind.DATA_PLANE_TRANSIENT.value}]"
+    assert row["failure_reason"].startswith(last)
+    assert backend.attempts["hash"] == 4
+
+
+async def test_other_data_plane_transient_failure_spends_the_ordinary_retries(
+    postgres_pool, pending_work_ticket, library_spy, tmp_path, monkeypatch
+):
+    """Only the busy refusal is retried apart from `max_retries`: an expired token, the
+    same failure kind with a different reason, spends the ticket's retries as before."""
+    from qiita_common.backend_failure import BackendFailure
+
+    from qiita_control_plane.runner import _workflow
+
+    monkeypatch.setattr(_workflow, "_DATA_PLANE_BUSY_RETRY_BASE_SECONDS", 0.0)
+    workspace_root = tmp_path / "ws"
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    backend = _BusyBackendClient(
+        postgres_pool,
+        fail_n_times=999,
+        reason="native job: Flight returned unauthenticated error, with message: ticket expired",
+        outputs_on_success={},
+    )
+
+    with pytest.raises(BackendFailure):
+        await _run(work_ticket_idx, postgres_pool, backend, workspace_root)
+
+    row = await postgres_pool.fetchrow(
+        "SELECT state, retry_count FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    assert row["state"] == "failed"
+    assert row["retry_count"] == 3
+    assert backend.attempts["hash"] == 4
+    assert backend.transient_reasons == [None] * 4
+
+
 async def test_permanent_failure_skips_retry_loop(
     postgres_pool, pending_work_ticket, library_spy, tmp_path
 ):
