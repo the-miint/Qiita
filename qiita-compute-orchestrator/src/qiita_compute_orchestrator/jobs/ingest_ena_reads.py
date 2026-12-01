@@ -12,7 +12,7 @@ damage, a transient error that outlasted httpfs's retries
 the ENA Portal's (`_check_portal_counts`); `_is_sra_supply_error` says which errors
 those are. Each stored run is listed in `run_outcomes`
 with its source and the check its reads passed (`IntegrityCheck`), kept beside its
-durable copy (`SOURCE_FILENAME`) so a ticket retry that skips the run still reports
+durable copy (`compute_read_source_path`) so a ticket retry that skips the run still reports
 it. A failed run's reason gives each source's answer.
 
 For every `(prep_sample_idx, ena_run_accession)` in the runner-staged
@@ -73,7 +73,7 @@ from pathlib import Path
 
 import duckdb
 from pydantic import BaseModel, Field, field_validator
-from qiita_common.api_paths import compute_reads_staging_path
+from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.ena_accession import (
     RUN_ACCESSION_FORM,
@@ -108,9 +108,6 @@ from ..sequence_range_retry import mint_or_reuse_sequence_range
 YAML_STEP_NAME = "ingest_ena_reads"
 
 RUN_OUTCOMES_FILENAME = "run_outcomes.json"
-# Beside a run's durable `read.parquet`: the `StoredRunOutcome` fields it was stored
-# with, written before the durable copy is published.
-SOURCE_FILENAME = "read_source.json"
 
 # The status `read_sra` writes into a fetch error's text (`_is_unavailable`).
 _HTTP_STATUS_IN_TEXT = re.compile(r"\(HTTP (\d{1,3})\b")
@@ -615,7 +612,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         async with sem:
             durable = compute_reads_staging_path(inputs.reads_staging_root, prep_sample_idx)
             part = register_dir / f"{prep_sample_idx}.parquet"
-            source_file = durable.parent / SOURCE_FILENAME
+            source_file = compute_read_source_path(inputs.reads_staging_root, prep_sample_idx)
 
             # Idempotent fast path: reads already stored on a prior attempt.
             # Re-create the register hardlink (the prior workspace is gone).
