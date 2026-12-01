@@ -421,7 +421,7 @@ def _stage_run_reads(
             [run_accession],
         ).fetchone()
         if files is None:
-            raise _SourceRefused(f"ENA run {run_accession}: the ENA Portal has no record of it")
+            raise _no_portal_record(DownloadSource.ENA, run_accession)
         skipped = _skipped_fastqs(run_accession, *files)
         (count,) = conn.execute(
             "COPY ( SELECT sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
@@ -737,7 +737,8 @@ def _classify_sra_fetch_error(
 
 
 def _refusal_failure(exc: _SourceRefused) -> BackendFailure:
-    """ENA's copy refused (`_SourceRefused`, whose message names the run): BAD_INPUT."""
+    """A source's copy refused (`_SourceRefused`, whose message names the run and the
+    source): BAD_INPUT."""
     return BackendFailure(
         kind=FailureKind.BAD_INPUT,
         stage=WorkTicketFailureStage.STEP_RUN,
