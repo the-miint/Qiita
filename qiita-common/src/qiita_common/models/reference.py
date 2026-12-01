@@ -33,8 +33,8 @@ class ReferenceStatus(StrEnum):
 
 
 # The statuses whose data is servable over Flight: `active` (loaded) or `indexing` (a
-# host reference whose data is loaded while its rype index builds). Any other status may
-# hold partial or stale rows.
+# sharded reference whose data is loaded while its per-shard indexes build). Any other
+# status may hold partial or stale rows.
 SERVABLE_REFERENCE_STATUSES = (ReferenceStatus.ACTIVE, ReferenceStatus.INDEXING)
 
 

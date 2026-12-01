@@ -90,9 +90,17 @@ def taxonomy_table_sql(source: str) -> str:
     ranks: the stream also carries `reference_idx` and `ncbi_taxon_id`, which nothing
     reads, and holding them costs a column per row the read returns.
     """
-    return (
-        f"CREATE TABLE {TAXONOMY_TABLE} AS SELECT feature_idx, {rank_columns_sql()} FROM {source}"
-    )
+    return f"CREATE TABLE {TAXONOMY_TABLE} AS {_taxonomy_projection(source)}"
+
+
+def taxonomy_append_sql(source: str) -> str:
+    """Add a further read of the taxonomy to `TAXONOMY_TABLE` (`taxonomy_table_sql`
+    created it), projected the same way."""
+    return f"INSERT INTO {TAXONOMY_TABLE} {_taxonomy_projection(source)}"
+
+
+def _taxonomy_projection(source: str) -> str:
+    return f"SELECT feature_idx, {rank_columns_sql()} FROM {source}"
 
 
 def taxonomy_sidecar_sql() -> str:

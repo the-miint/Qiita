@@ -127,10 +127,18 @@ def _stage(
     return features
 
 
+# The reference kinds that carry a taxonomy keyed by feature: a sequence reference's own,
+# and a taxonomy authority's (NCBI, GTDB, …). An allowlist, so a kind added later is
+# refused until someone says it classifies.
+_CLASSIFYING_KINDS = ("sequence_reference", "taxonomy_authority")
+
+
 async def _classifying_reference(pool: asyncpg.Pool, handle: ReferenceHandle) -> int:
-    """The `reference_idx` of the reference `handle` names, refused unless its data is
-    servable (`require_servable_reference`) and it can classify: an artifact set carries
-    no taxonomy, and a host reference is a filter, not a classifier."""
+    """The `reference_idx` of the reference that `handle` names, refused unless its data
+    is servable (`require_servable_reference`) and it carries a taxonomy: its kind is in
+    `_CLASSIFYING_KINDS`, and it is not a host reference, which is used to remove host
+    reads and has no taxonomy. A sharded reference that is still `indexing` is served:
+    its taxonomy was loaded before its shard indexes started building."""
     row = await pool.fetchrow(
         "SELECT reference_idx, status, kind, is_host FROM qiita.reference"
         " WHERE name = $1 AND version = $2",
@@ -142,8 +150,8 @@ async def _classifying_reference(pool: asyncpg.Pool, handle: ReferenceHandle) ->
             status_code=404, detail=f"no reference named ({handle.name!r}, {handle.version!r})"
         )
     require_servable_reference(row["status"])
-    if row["kind"] == "artifact_sequence_set" or row["is_host"]:
-        what = "a host reference" if row["is_host"] else "an artifact sequence set"
+    if row["kind"] not in _CLASSIFYING_KINDS or row["is_host"]:
+        what = "a host reference" if row["is_host"] else f"a {row['kind']!r} reference"
         raise HTTPException(
             status_code=409,
             detail=f"reference ({handle.name!r}, {handle.version!r}) is {what}, which"

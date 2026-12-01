@@ -811,7 +811,8 @@ async def test_requires_auth(role_keyed_clients, amplicon_run):
 @pytest.fixture
 async def taxonomy_reference(role_keyed_clients, pool_alignment_seed):
     """A reference the request names by its public (name, version) handle; the route
-    resolves it to the internal reference_idx, which stays server-side."""
+    resolves it to the internal reference_idx, which stays server-side. A taxonomy
+    authority, one of the two kinds that classify."""
     db, seed = role_keyed_clients["pool"], pool_alignment_seed
     name, version = f"reference-{uuid.uuid4().hex[:8]}", "1.0"
     reference_idx = await db.fetchval(

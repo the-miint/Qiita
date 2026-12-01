@@ -55,7 +55,7 @@ from qiita_common.models.feature_table import (
 )
 from qiita_common.models.processing import ProcessingStatus
 from qiita_common.models.reference import ReferenceHandle
-from qiita_common.taxonomy import RANK_COLUMNS, TAXONOMY_SOURCE_TABLE, quote_rank, rank_columns_sql
+from qiita_common.taxonomy import RANK_COLUMNS, TAXONOMY_SOURCE_TABLE, quote_rank
 
 from .auth.tickets import sign_ticket
 from .miint import duckdb_connect
@@ -555,10 +555,7 @@ class StagedTable:
                 if i == 0:
                     con.execute(ft.taxonomy_table_sql("taxonomy_stream"))
                 else:
-                    con.execute(
-                        f"INSERT INTO {ft.TAXONOMY_TABLE}"
-                        f" SELECT feature_idx, {rank_columns_sql()} FROM taxonomy_stream"
-                    )
+                    con.execute(ft.taxonomy_append_sql("taxonomy_stream"))
         if i < 0:
             # No reads: the table names no feature, so its rank columns come back empty.
             return

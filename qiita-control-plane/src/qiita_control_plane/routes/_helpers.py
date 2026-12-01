@@ -148,8 +148,7 @@ _WIDEN_REFUSAL_NOT_FOUND = "not_found"
 
 def require_servable_reference(status: str | None) -> None:
     """404 for a reference that does not exist (`status` None), 409 for one whose data
-    is not servable over Flight (`SERVABLE_REFERENCE_STATUSES`): the gate every route
-    that signs a ticket on a reference's data applies."""
+    is not servable over Flight (`SERVABLE_REFERENCE_STATUSES`)."""
     if status is None:
         raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
     if status not in SERVABLE_REFERENCE_STATUSES:
