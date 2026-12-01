@@ -207,11 +207,6 @@ async def _verdict(s, prep_sample_idx: int | None = None):
         ("prep_sample_qc_check", "prep_sample_qc_check_check_values", QcCheck),
         ("prep_sample_qc_check", "prep_sample_qc_check_severity_values", QcSeverity),
         ("prep_sample_qc_check", "prep_sample_qc_check_state_values", QcCheckState),
-        (
-            "prep_sample_data_type_metric",
-            "prep_sample_data_type_metric_dominant_class_values",
-            MarkerClass,
-        ),
     ],
 )
 async def test_strenum_matches_check_list(postgres_pool, table, conname, enum):
@@ -264,36 +259,52 @@ async def _add_metric(s, check_idx: int | None = None, **set_columns):
     return check_idx
 
 
-async def test_data_type_metric_accepts_a_valid_row_and_a_null_dominant_class(seeded):
+async def test_data_type_metric_has_one_count_column_per_marker_class(postgres_pool):
+    """The repository names the columns from `MarkerClass`; a class without a column, or a
+    column without a class, fails here rather than at the first write."""
+    columns = await postgres_pool.fetch(
+        "SELECT column_name FROM information_schema.columns"
+        " WHERE table_schema = 'qiita' AND table_name = 'prep_sample_data_type_metric'"
+        " AND column_name LIKE '%\\_n'"
+    )
+    assert {r["column_name"] for r in columns} == {
+        *(f"{c}_n" for c in MarkerClass),
+        "unclassified_n",
+    }
+
+
+async def test_data_type_metric_accepts_a_valid_row_and_a_no_hit_row(seeded):
     check_idx = await _add_metric(seeded)
     await seeded["pool"].execute(
-        "UPDATE qiita.prep_sample_data_type_metric SET dominant_class = NULL,"
-        " marker_16s_fraction = 0, marker_18s_fraction = 0, unclassified_fraction = 1"
+        "UPDATE qiita.prep_sample_data_type_metric SET"
+        " marker_16s_n = 0, marker_18s_n = 0, unclassified_n = 2000"
         " WHERE qc_check_idx = $1",
         check_idx,
     )
 
 
+_NO_READS = {f"{c}_n": 0 for c in MarkerClass} | {"unclassified_n": 0}
+
+
 @pytest.mark.parametrize(
-    ("column", "bad", "constraint"),
+    ("columns", "constraint"),
     [
-        ("n_sampled", 0, "n_sampled_positive"),
-        ("marker_18s_fraction", -0.25, "fractions_in_range"),
-        ("unclassified_fraction", 1.25, "fractions_in_range"),
-        ("marker_18s_fraction", 0.5, "fractions_sum_to_one"),
-        ("dominant_class", "marker_99s", "dominant_class_values"),
-        ("dominant_class", "marker_18s", "dominant_class_is_largest"),
-        ("dominant_class", None, "dominant_class_is_largest"),
-        ("rfam_release", "15", "rfam_release_format"),
-        ("rfam_release", "15.1\n", "rfam_release_format"),
-        ("model_sha256", "A" * 64, "model_sha256_format"),
-        ("model_sha256", "a" * 63, "model_sha256_format"),
-        ("model_sha256", "a" * 64 + "\n", "model_sha256_format"),
+        # Each row breaks one CHECK and keeps the others, so the match names the right one.
+        (_NO_READS | {"n_sampled": 0}, "n_sampled_positive"),
+        ({"marker_18s_n": -1, "unclassified_n": 1001}, "counts_nonnegative"),
+        ({"marker_18s_n": 501}, "counts_sum_to_n_sampled"),
+        ({"unclassified_n": 499}, "counts_sum_to_n_sampled"),
+        ({"n_sampled": 2001}, "counts_sum_to_n_sampled"),
+        ({"rfam_release": "15"}, "rfam_release_format"),
+        ({"rfam_release": "15.1\n"}, "rfam_release_format"),
+        ({"model_sha256": "A" * 64}, "model_sha256_format"),
+        ({"model_sha256": "a" * 63}, "model_sha256_format"),
+        ({"model_sha256": "a" * 64 + "\n"}, "model_sha256_format"),
     ],
 )
-async def test_data_type_metric_rejects_a_bad_value(seeded, column, bad, constraint):
+async def test_data_type_metric_rejects_a_bad_value(seeded, columns, constraint):
     with pytest.raises(asyncpg.CheckViolationError, match=constraint):
-        await _add_metric(seeded, **{column: bad})
+        await _add_metric(seeded, **columns)
 
 
 @pytest.mark.parametrize(
@@ -310,24 +321,10 @@ async def test_provenance_check_regex_matches_the_python_pattern(postgres_pool, 
     assert re.search(r"~ '([^']*)'", definition).group(1) == pattern
 
 
-async def test_data_type_metric_rejects_a_dominant_class_when_every_fraction_is_zero(seeded):
-    with pytest.raises(asyncpg.CheckViolationError, match="dominant_class_is_largest"):
-        await _add_metric(
-            seeded,
-            marker_16s_fraction=0,
-            marker_18s_fraction=0,
-            unclassified_fraction=1,
-        )
-
-
 async def test_data_type_metric_rejects_a_metric_on_a_check_that_is_not_data_type(seeded):
     check_idx = await _add(seeded, QcCheck.COMPOSITION, QcSeverity.INFO)
     with pytest.raises(asyncpg.ForeignKeyViolationError):
         await seed_data_type_metric(seeded["pool"], qc_check_idx=check_idx)
-
-
-async def test_data_type_metric_accepts_a_sum_within_tolerance(seeded):
-    await _add_metric(seeded, unclassified_fraction=0.25 + 5e-7)
 
 
 async def test_data_type_metric_is_deleted_with_its_check(seeded):

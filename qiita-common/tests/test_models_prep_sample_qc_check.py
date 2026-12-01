@@ -21,14 +21,13 @@ def test_strict_sidecar_accepts_json_ints_for_floats_and_nulls():
 
 _METRIC = {
     "n_sampled": 10,
-    "fractions": {
-        "marker_16s": 1.0,
-        "marker_18s": 0.0,
-        "marker_23s_28s": 0.0,
-        "marker_5s_5_8s": 0.0,
-        "unclassified": 0.0,
+    "counts": {
+        "marker_16s": 10,
+        "marker_18s": 0,
+        "marker_23s_28s": 0,
+        "marker_5s_5_8s": 0,
+        "unclassified": 0,
     },
-    "dominant_class": "marker_16s",
     "rfam_release": "15.1",
     "model_sha256": "0" * 64,
 }
@@ -79,4 +78,4 @@ def test_check_row_carries_a_data_type_metric_or_none():
         PrepSampleQcCheck.model_validate(base | {"data_type_metric": None}).data_type_metric is None
     )
     row = PrepSampleQcCheck.model_validate(base | {"data_type_metric": _METRIC})
-    assert row.data_type_metric.dominant_class == "marker_16s"
+    assert row.data_type_metric.counts.marker_16s == 10

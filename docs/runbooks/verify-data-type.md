@@ -3,8 +3,8 @@
 For admins and operators. How `verify-data-type` classifies a prep_sample's raw reads and how
 to submit it. It subsamples 10,000 reads (1,000 for a long-read protocol), scans them with nhmmer
 against the Rfam 15.1 rRNA models, and writes one `data_type` QC check. Its
-`prep_sample_data_type_metric` row carries the share of reads per class and the Rfam release and
-model sha256 they were classified with. The verdict comes from the prep_sample's protocol
+`prep_sample_data_type_metric` row carries the number of reads in each class and the Rfam
+release and model sha256 they were classified with. The verdict comes from the prep_sample's protocol
 (thresholds below, in `qiita_compute_orchestrator.jobs.marker_gene_check`).
 
 | Protocol | Verdict |

@@ -42,14 +42,13 @@ _ACTION_ID = "persist-qc-checks-test"
 def _metrics() -> dict:
     return {
         "n_sampled": 2000,
-        "fractions": {
-            MarkerClass.MARKER_16S: 0.5,
-            MarkerClass.MARKER_18S: 0.25,
-            MarkerClass.MARKER_23S_28S: 0.0,
-            MarkerClass.MARKER_5S_5_8S: 0.0,
-            "unclassified": 0.25,
+        "counts": {
+            MarkerClass.MARKER_16S: 1000,
+            MarkerClass.MARKER_18S: 500,
+            MarkerClass.MARKER_23S_28S: 0,
+            MarkerClass.MARKER_5S_5_8S: 0,
+            "unclassified": 500,
         },
-        "dominant_class": MarkerClass.MARKER_16S,
         "rfam_release": "15.1",
         "model_sha256": "b" * 64,
     }
@@ -478,12 +477,15 @@ async def test_data_type_without_metrics_rejected_and_nothing_written(seeded, tm
 
 async def test_rerun_replaces_the_metric_row(seeded, tmp_path):
     await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded)])
-    changed = _metrics() | {"n_sampled": 7, "rfam_release": "15.2", "model_sha256": "c" * 64}
+    changed = _metrics() | {
+        "n_sampled": 7,
+        "counts": dict.fromkeys(_metrics()["counts"], 0) | {"unclassified": 7},
+        "rfam_release": "15.2",
+        "model_sha256": "c" * 64,
+    }
     await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded, metrics=changed)])
     (row,) = await _rows(seeded)
-    assert row["data_type_metric"]["n_sampled"] == 7
-    assert row["data_type_metric"]["rfam_release"] == "15.2"
-    assert row["data_type_metric"]["model_sha256"] == "c" * 64
+    assert row["data_type_metric"] == changed
     assert (
         await seeded["pool"].fetchval(
             "SELECT count(*) FROM qiita.prep_sample_data_type_metric m"

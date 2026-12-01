@@ -230,14 +230,13 @@ async def test_data_type_metric_is_an_object_on_one_row_and_null_on_another(ctx)
     by_check = {c["check"]: c for c in body["checks"]}
     assert by_check[QcCheck.DATA_TYPE]["data_type_metric"] == {
         "n_sampled": 2000,
-        "fractions": {
-            MarkerClass.MARKER_16S: 0.5,
-            MarkerClass.MARKER_18S: 0.25,
-            MarkerClass.MARKER_23S_28S: 0.0,
-            MarkerClass.MARKER_5S_5_8S: 0.0,
-            "unclassified": 0.25,
+        "counts": {
+            MarkerClass.MARKER_16S: 1000,
+            MarkerClass.MARKER_18S: 500,
+            MarkerClass.MARKER_23S_28S: 0,
+            MarkerClass.MARKER_5S_5_8S: 0,
+            "unclassified": 500,
         },
-        "dominant_class": MarkerClass.MARKER_16S,
         "rfam_release": "15.1",
         "model_sha256": "0" * 64,
     }

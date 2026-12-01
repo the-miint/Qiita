@@ -7,7 +7,7 @@ description: >
   Check one prep_sample's stored reads against what its prep protocol expects. Subsamples
   the raw reads (10,000 short, 1,000 long), scans them with nhmmer against the Rfam rRNA
   models (16S, 18S, 23S/28S, 5S/5.8S), and persists a `data_type` QC check: the verdict plus
-  the per-class fractions and the model they were classified with.
+  the read count per class and the model they were classified with.
 
 scopes:
   - prep_sample:write

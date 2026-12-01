@@ -5,23 +5,17 @@ import copy
 import pytest
 from pydantic import ValidationError
 
-from qiita_common.qc_metrics import (
-    _FRACTION_SUM_TOLERANCE,
-    DataTypeMetrics,
-    MarkerClass,
-    MarkerFractions,
-)
+from qiita_common.qc_metrics import DataTypeMetrics, MarkerClass, MarkerCounts
 
 _GOOD = {
     "n_sampled": 10000,
-    "fractions": {
-        "marker_16s": 0.75,
-        "marker_18s": 0.125,
-        "marker_23s_28s": 0.0,
-        "marker_5s_5_8s": 0.0,
-        "unclassified": 0.125,
+    "counts": {
+        "marker_16s": 7500,
+        "marker_18s": 1250,
+        "marker_23s_28s": 0,
+        "marker_5s_5_8s": 0,
+        "unclassified": 1250,
     },
-    "dominant_class": "marker_16s",
     "rfam_release": "15.1",
     "model_sha256": "a" * 64,
 }
@@ -44,27 +38,25 @@ def _with(path, value):
 
 
 def test_accepts_a_json_decoded_payload():
-    assert DataTypeMetrics.model_validate(_GOOD).dominant_class == "marker_16s"
+    assert DataTypeMetrics.model_validate(_GOOD).counts.marker_16s == 7500
 
 
-def test_no_hit_payload_has_no_dominant_class():
-    fractions = {k: 0.0 for k in _GOOD["fractions"]} | {"unclassified": 1.0}
-    payload = _GOOD | {"fractions": fractions, "dominant_class": None}
-    assert DataTypeMetrics.model_validate(payload).dominant_class is None
+def test_no_hit_payload_counts_every_read_unclassified():
+    counts = dict.fromkeys(_GOOD["counts"], 0) | {"unclassified": 10000}
+    assert DataTypeMetrics.model_validate(_GOOD | {"counts": counts}).counts.unclassified == 10000
 
 
 @pytest.mark.parametrize(
     "payload",
     [
-        _with(["fractions", "marker_18s"], _DROP),
-        _with(["fractions", "unclassified"], _DROP),
-        _with(["fractions", "marker_x"], 0.0),
+        _with(["counts", "marker_18s"], _DROP),
+        _with(["counts", "unclassified"], _DROP),
+        _with(["counts", "marker_x"], 0),
         _with(["extra"], 1),
-        _with(["fractions", "marker_18s"], -0.125),
-        _with(["fractions", "marker_18s"], 1.5),
-        _with(["fractions", "marker_18s"], float("nan")),
-        _with(["fractions", "marker_18s"], "0.125"),
-        _with(["fractions", "marker_18s"], 0.25),
+        _with(["counts", "marker_18s"], -1),
+        _with(["counts", "marker_18s"], 1250.0),
+        _with(["counts", "marker_18s"], "1250"),
+        _with(["counts", "marker_18s"], True),
         _with(["n_sampled"], 0),
         _with(["n_sampled"], True),
         _with(["rfam_release"], _DROP),
@@ -78,9 +70,8 @@ def test_no_hit_payload_has_no_dominant_class():
         _with(["model_sha256"], "b6f9" * 16 + "0"),
         _with(["model_sha256"], "b6f9" * 16 + "\n"),
         _with(["marker_reference_idx"], {"marker_16s": 1}),
-        _with(["dominant_class"], "marker_18s"),
-        _with(["dominant_class"], None),
-        _with(["dominant_class"], "marker_99s"),
+        _with(["dominant_class"], "marker_16s"),
+        _with(["fractions"], {"marker_16s": 0.75}),
     ],
 )
 def test_rejects_a_bad_payload(payload):
@@ -88,19 +79,14 @@ def test_rejects_a_bad_payload(payload):
         DataTypeMetrics.model_validate(payload)
 
 
+@pytest.mark.parametrize("delta", [1, -1])
+def test_counts_must_add_up_to_the_sampled_reads_exactly(delta):
+    """Integer counts make the sum exact: one read off is refused, not rounded away."""
+    payload = _with(["counts", "unclassified"], 1250 + delta)
+    with pytest.raises(ValidationError, match="sum to"):
+        DataTypeMetrics.model_validate(payload)
+
+
 def test_marker_models_carry_one_field_per_marker_class():
     classes = {c.value for c in MarkerClass}
-    assert set(MarkerFractions.model_fields) - {"unclassified"} == classes
-
-
-@pytest.mark.parametrize(
-    ("scale", "accepted"), [(0.9, True), (-0.9, True), (1.1, False), (-1.1, False)]
-)
-def test_fraction_sum_tolerance_boundary(scale, accepted):
-    unclassified = 0.125 + scale * _FRACTION_SUM_TOLERANCE
-    payload = _with(["fractions", "unclassified"], unclassified)
-    if accepted:
-        DataTypeMetrics.model_validate(payload)
-    else:
-        with pytest.raises(ValidationError, match="sum to"):
-            DataTypeMetrics.model_validate(payload)
+    assert set(MarkerCounts.model_fields) - {"unclassified"} == classes

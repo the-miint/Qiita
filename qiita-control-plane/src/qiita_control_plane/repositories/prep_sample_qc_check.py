@@ -24,9 +24,8 @@ _CHECK_COLUMNS = (
 )
 _METRIC_COLUMNS = (
     "n_sampled",
-    *(f"{c}_fraction" for c in MarkerClass),
-    "unclassified_fraction",
-    "dominant_class",
+    *(f"{c}_n" for c in MarkerClass),
+    "unclassified_n",
     "rfam_release",
     "model_sha256",
 )
@@ -37,11 +36,10 @@ def _data_type_metric(row: asyncpg.Record) -> dict[str, Any] | None:
         return None
     return {
         "n_sampled": row["n_sampled"],
-        "fractions": {
-            **{c.value: row[f"{c}_fraction"] for c in MarkerClass},
-            "unclassified": row["unclassified_fraction"],
+        "counts": {
+            **{c.value: row[f"{c}_n"] for c in MarkerClass},
+            "unclassified": row["unclassified_n"],
         },
-        "dominant_class": row["dominant_class"],
         "rfam_release": row["rfam_release"],
         "model_sha256": row["model_sha256"],
     }
@@ -129,9 +127,8 @@ async def _upsert_data_type_metric(
 ) -> None:
     columns = {
         "n_sampled": metrics.n_sampled,
-        **{f"{c}_fraction": getattr(metrics.fractions, c) for c in MarkerClass},
-        "unclassified_fraction": metrics.fractions.unclassified,
-        "dominant_class": metrics.dominant_class,
+        **{f"{c}_n": getattr(metrics.counts, c) for c in MarkerClass},
+        "unclassified_n": metrics.counts.unclassified,
         "rfam_release": metrics.rfam_release,
         "model_sha256": metrics.model_sha256,
     }

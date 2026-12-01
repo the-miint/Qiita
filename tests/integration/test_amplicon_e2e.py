@@ -650,7 +650,6 @@ async def test_golay_demux_then_verify_data_type(
     tmp_path,
 ):
     from qiita_common.models import QcCheck, QcSeverity, WorkTicketState
-    from qiita_common.qc_metrics import MarkerClass
     from qiita_common.workspace import ticket_workspace
     from qiita_compute_orchestrator.jobs.marker_gene_check import MODEL_SHA256, RFAM_RELEASE
 
@@ -713,8 +712,7 @@ async def test_golay_demux_then_verify_data_type(
     (row,) = await data_type_rows()
     assert (row["severity"], row["reason"]) == (QcSeverity.INFO, "insufficient_reads")
     assert row["work_ticket_idx"] == first
-    assert row["n_sampled"] == _READS_PER_SAMPLE
-    assert row["dominant_class"] is None
+    assert row["n_sampled"] == row["unclassified_n"] == _READS_PER_SAMPLE
     assert (row["rfam_release"], row["model_sha256"]) == (RFAM_RELEASE, MODEL_SHA256)
 
     first_workspace = ticket_workspace(Path(data_plane["workspace_root"]), first)
@@ -723,6 +721,5 @@ async def test_golay_demux_then_verify_data_type(
     assert await _ticket_state(postgres_pool, second) == WorkTicketState.COMPLETED
     (row,) = await data_type_rows()
     assert row["work_ticket_idx"] == second
-    assert row["dominant_class"] == MarkerClass.MARKER_16S
-    assert row["marker_16s_fraction"] == 1.0
-    assert row["unclassified_fraction"] == 0.0
+    assert row["marker_16s_n"] == _READS_PER_SAMPLE
+    assert row["unclassified_n"] == 0

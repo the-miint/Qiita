@@ -101,6 +101,12 @@ def _classify(tmp_path: Path, hits: list[str], reads: dict[int, int] | None = No
     return _entry(_run(inputs, tmp_path / "out")).metrics.model_dump(mode="json")
 
 
+def _class_of(metrics: dict) -> MarkerClass | None:
+    """The class the one sampled read was counted in; None when it is unclassified."""
+    (name,) = [name for name, n in metrics["counts"].items() if n]
+    return None if name == "unclassified" else MarkerClass(name)
+
+
 def _excerpt_lines(*reads: int) -> list[str]:
     lines = gzip.decompress(_EXCERPT.read_bytes()).decode().splitlines()
     return [ln for ln in lines if not ln.startswith("#") and int(ln.split()[0]) in reads]
@@ -260,10 +266,8 @@ def test_the_complete_excerpt_file_classifies_its_reads(tmp_path):
     reads = {5228: 150, 8037: 150, 1542: 150, 986: 150, 39: 1500}
     inputs = _inputs(tmp_path, [], reads, header=None)
     inputs.marker_hits.write_text(text)
-    fractions = _entry(_run(inputs, tmp_path / "out")).metrics.model_dump(mode="json")["fractions"]
-    assert fractions["marker_16s"] == fractions["marker_18s"] == 0.2
-    assert fractions["marker_5s_5_8s"] == fractions["marker_23s_28s"] == 0.2
-    assert fractions["unclassified"] == 0.2
+    counts = _entry(_run(inputs, tmp_path / "out")).metrics.model_dump(mode="json")["counts"]
+    assert counts == dict.fromkeys(counts, 1)
 
 
 def test_a_scan_that_hit_nothing_grades_every_read_unclassified(tmp_path):
@@ -274,8 +278,7 @@ def test_a_scan_that_hit_nothing_grades_every_read_unclassified(tmp_path):
     inputs = _inputs(tmp_path, [], {1: _READ_LEN}, header=None)
     inputs.marker_hits.write_text(text)
     metrics = _entry(_run(inputs, tmp_path / "out")).metrics.model_dump(mode="json")
-    assert metrics["fractions"]["unclassified"] == 1.0
-    assert metrics["dominant_class"] is None
+    assert _class_of(metrics) is None
 
 
 def test_the_no_hit_file_plus_one_hit_line_classifies_that_read(tmp_path):
@@ -284,7 +287,7 @@ def test_the_no_hit_file_plus_one_hit_line_classifies_that_read(tmp_path):
     inputs = _inputs(tmp_path, [], {1: _READ_LEN}, header=None)
     inputs.marker_hits.write_text(text)
     metrics = _entry(_run(inputs, tmp_path / "out")).metrics.model_dump(mode="json")
-    assert metrics["dominant_class"] == MarkerClass.MARKER_16S
+    assert _class_of(metrics) == MarkerClass.MARKER_16S
 
 
 @pytest.mark.parametrize(
@@ -298,14 +301,12 @@ def test_the_no_hit_file_plus_one_hit_line_classifies_that_read(tmp_path):
 )
 def test_real_hits_classify_a_read_to_its_family(tmp_path, read, length, winner):
     metrics = _classify(tmp_path, _excerpt_lines(read), {read: length})
-    assert metrics["dominant_class"] == winner
-    assert metrics["fractions"][winner] == 1.0
+    assert _class_of(metrics) == winner
 
 
 def test_an_its_read_with_a_short_18s_hit_is_unclassified(tmp_path):
     metrics = _classify(tmp_path, _excerpt_lines(986), {986: 150})
-    assert metrics["dominant_class"] is None
-    assert metrics["fractions"]["unclassified"] == 1.0
+    assert _class_of(metrics) is None
 
 
 _EUKARYA_LSU_SPLIT_READ = 39
@@ -320,33 +321,33 @@ def test_a_split_read_is_classified_on_the_union_of_its_pieces(tmp_path):
     reads = {_EUKARYA_LSU_SPLIT_READ: 1500}
     pieces = _split_read_pieces()
     assert len(pieces) == 2
-    assert _classify(tmp_path, pieces, reads)["dominant_class"] == MarkerClass.MARKER_23S_28S
+    assert _class_of(_classify(tmp_path, pieces, reads)) == MarkerClass.MARKER_23S_28S
     for i, piece in enumerate(pieces):
         (tmp_path / str(i)).mkdir()
-        assert _classify(tmp_path / str(i), [piece], reads)["dominant_class"] is None
+        assert _class_of(_classify(tmp_path / str(i), [piece], reads)) is None
 
 
 def test_same_class_sibling_models_union_into_a_classification(tmp_path):
     hits = [_hit(1, _BACTERIA_SSU, 1, 60, score=90), _hit(1, _ARCHAEA_SSU, 61, 150, score=80)]
-    assert _classify(tmp_path, hits)["dominant_class"] == MarkerClass.MARKER_16S
+    assert _class_of(_classify(tmp_path, hits)) == MarkerClass.MARKER_16S
 
 
 def test_a_nested_hit_does_not_hide_the_hit_after_it(tmp_path):
     """[1,100] and [10,20] and [30,80] cover 100 of 250 nt, under half; counting each hit
     past only the one before it would give 151 and classify the read."""
     hits = [_hit(1, _BACTERIA_SSU, lo, hi) for lo, hi in [(1, 100), (10, 20), (30, 80)]]
-    assert _classify(tmp_path, hits, {1: 250})["dominant_class"] is None
+    assert _class_of(_classify(tmp_path, hits, {1: 250})) is None
 
 
 def test_sibling_models_over_the_same_region_are_not_counted_twice(tmp_path):
     hits = [_hit(1, _BACTERIA_SSU, 1, 60, score=90), _hit(1, _ARCHAEA_SSU, 1, 60, score=80)]
-    assert _classify(tmp_path, hits)["dominant_class"] is None
+    assert _class_of(_classify(tmp_path, hits)) is None
 
 
 @pytest.mark.parametrize(("hi", "classified"), [(75, True), (74, False)])
 def test_a_read_needs_half_its_length_covered(tmp_path, hi, classified):
     metrics = _classify(tmp_path, [_hit(1, _BACTERIA_SSU, 1, hi)])
-    assert (metrics["dominant_class"] == MarkerClass.MARKER_16S) is classified
+    assert (_class_of(metrics) == MarkerClass.MARKER_16S) is classified
 
 
 def test_a_minus_strand_hit_covers_the_same_interval(tmp_path):
@@ -354,13 +355,13 @@ def test_a_minus_strand_hit_covers_the_same_interval(tmp_path):
     (row,) = [ln for ln in _excerpt_lines(5228) if "SSU_rRNA_bacteria" in ln]
     assert row.split()[11] == "-"
     metrics = _classify(tmp_path, [row], {5228: 150})
-    assert metrics["dominant_class"] == MarkerClass.MARKER_16S
+    assert _class_of(metrics) == MarkerClass.MARKER_16S
 
 
 @pytest.mark.parametrize(("evalue", "classified"), [("1e-05", True), ("1.1e-05", False)])
 def test_hits_above_the_e_value_cutoff_are_dropped(tmp_path, evalue, classified):
     metrics = _classify(tmp_path, [_hit(1, _BACTERIA_SSU, 1, 150, evalue=evalue)])
-    assert (metrics["dominant_class"] == MarkerClass.MARKER_16S) is classified
+    assert (_class_of(metrics) == MarkerClass.MARKER_16S) is classified
 
 
 def test_the_best_scoring_class_wins_even_when_another_covers_more(tmp_path):
@@ -368,13 +369,13 @@ def test_the_best_scoring_class_wins_even_when_another_covers_more(tmp_path):
         _hit(1, _BACTERIA_SSU, 1, 150, score=90),
         _hit(1, _EUKARYA_SSU, 1, 100, score=120),
     ]
-    assert _classify(tmp_path, hits)["dominant_class"] == MarkerClass.MARKER_18S
+    assert _class_of(_classify(tmp_path, hits)) == MarkerClass.MARKER_18S
 
 
 @pytest.mark.parametrize("order", [1, -1])
 def test_equal_scores_go_to_the_class_earlier_in_the_class_order(tmp_path, order):
     hits = [_hit(1, _EUKARYA_SSU, 1, 150), _hit(1, _BACTERIA_SSU, 1, 150)][::order]
-    assert _classify(tmp_path, hits)["dominant_class"] == MarkerClass.MARKER_16S
+    assert _class_of(_classify(tmp_path, hits)) == MarkerClass.MARKER_16S
 
 
 def test_the_class_winning_on_score_must_itself_cover_half_the_read(tmp_path):
@@ -382,10 +383,10 @@ def test_the_class_winning_on_score_must_itself_cover_half_the_read(tmp_path):
         _hit(1, _EUKARYA_SSU, 1, 40, score=120),
         _hit(1, _BACTERIA_SSU, 1, 150, score=90),
     ]
-    assert _classify(tmp_path, hits)["dominant_class"] is None
+    assert _class_of(_classify(tmp_path, hits)) is None
 
 
-def test_counts_and_fractions_over_several_reads(tmp_path):
+def test_counts_over_several_reads(tmp_path):
     hits = [
         _hit(1, _BACTERIA_SSU, 1, 150),
         _hit(2, _BACTERIA_SSU, 1, 150),
@@ -393,25 +394,23 @@ def test_counts_and_fractions_over_several_reads(tmp_path):
     ]
     metrics = _classify(tmp_path, hits, dict.fromkeys(range(1, 6), _READ_LEN))
     assert metrics["n_sampled"] == 5
-    assert metrics["fractions"] == {
-        MarkerClass.MARKER_16S: 0.4,
-        MarkerClass.MARKER_18S: 0.2,
-        MarkerClass.MARKER_23S_28S: 0.0,
-        MarkerClass.MARKER_5S_5_8S: 0.0,
-        "unclassified": 0.4,
+    assert metrics["counts"] == {
+        MarkerClass.MARKER_16S: 2,
+        MarkerClass.MARKER_18S: 1,
+        MarkerClass.MARKER_23S_28S: 0,
+        MarkerClass.MARKER_5S_5_8S: 0,
+        "unclassified": 2,
     }
-    assert metrics["dominant_class"] == MarkerClass.MARKER_16S
 
 
 def test_a_description_with_spaces_does_not_shift_the_fields(tmp_path):
     line = _hit(1, _BACTERIA_SSU, 1, 150).removesuffix(" -") + " a free text description 1 2 3"
-    assert _classify(tmp_path, [line])["dominant_class"] == MarkerClass.MARKER_16S
+    assert _class_of(_classify(tmp_path, [line])) == MarkerClass.MARKER_16S
 
 
 def test_a_scan_with_no_hits_leaves_every_read_unclassified(tmp_path):
     metrics = _classify(tmp_path, [], {1: _READ_LEN, 2: _READ_LEN})
-    assert metrics["dominant_class"] is None
-    assert metrics["fractions"]["unclassified"] == 1.0
+    assert metrics["counts"]["unclassified"] == metrics["n_sampled"] == 2
 
 
 def test_the_metrics_carry_the_model_provenance(tmp_path):

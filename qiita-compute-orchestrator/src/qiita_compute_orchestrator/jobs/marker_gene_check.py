@@ -283,17 +283,13 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             raise ValueError(f"{inputs.marker_sample_fasta} holds no reads")
         counts = _class_counts(conn, inputs)
 
-    fractions = {cls: n / n_sampled for cls, n in counts.items()}
-    unclassified = (n_sampled - sum(counts.values())) / n_sampled
-    dominant = max(counts, key=counts.get) if any(counts.values()) else None
     metrics = DataTypeMetrics.model_validate(
         {
             "n_sampled": n_sampled,
-            "fractions": {
-                **{cls.value: f for cls, f in fractions.items()},
-                "unclassified": unclassified,
+            "counts": {
+                **{cls.value: n for cls, n in counts.items()},
+                "unclassified": n_sampled - sum(counts.values()),
             },
-            "dominant_class": dominant,
             "rfam_release": RFAM_RELEASE,
             "model_sha256": MODEL_SHA256,
         }
