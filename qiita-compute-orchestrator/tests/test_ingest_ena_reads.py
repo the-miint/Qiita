@@ -1538,6 +1538,126 @@ def test_a_run_stored_before_sources_were_recorded_lists_no_source(
     assert json.loads(outputs["run_outcomes"].read_text()) == []
 
 
+@pytest.fixture
+def cp_ranges(monkeypatch):
+    """The control plane's range table: a prep_sample's first mint records its range,
+    and a later mint 409s and reads it back, minted by the asking ticket and still in
+    flight, as a ticket retry finds it."""
+    ranges: dict[int, MintedSequenceRange] = {}
+
+    async def _mint(*, http, prep_sample_idx, count, work_ticket_idx):
+        if prep_sample_idx in ranges:
+            raise SequenceRangeAlreadyExists(prep_sample_idx, count)
+        base = 1000 * prep_sample_idx
+        ranges[prep_sample_idx] = MintedSequenceRange(
+            prep_sample_idx=prep_sample_idx,
+            sequence_idx_start=base,
+            sequence_idx_stop=base + count - 1,
+            minted_by_work_ticket_idx=work_ticket_idx,
+            minted_by_work_ticket_state="processing",
+        )
+        return ranges[prep_sample_idx]
+
+    async def _existing(*, http, prep_sample_idx):
+        return ranges[prep_sample_idx]
+
+    monkeypatch.setattr(retry_module, "mint_sequence_range", _mint)
+    monkeypatch.setattr(retry_module, "get_sequence_range", _existing)
+    return ranges
+
+
+def _killed_after_the_mint(monkeypatch):
+    """Make the next sort die (OOM, walltime): the range is minted, the durable copy is
+    never published."""
+    real = ingest_module.write_sorted_reads
+    calls = {"n": 0}
+
+    def _write(*args):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise MemoryError("killed after the mint")
+        return real(*args)
+
+    monkeypatch.setattr(ingest_module, "write_sorted_reads", _write)
+
+
+# SRA's copy of a paired run keeps an unpaired spot (`split_3`); ENA's path stores the
+# pairs only, so the two sources give the same run different read counts.
+_SRA_WITH_UNPAIRED = [
+    (1, "SRR001.1", "ACGT", [30] * 4, "TTTT", [30] * 4),
+    (2, "SRR001.2", "CCCC", [30] * 4, None, None),
+]
+_ENA_PAIRS_ONLY = [(1, "SRR001.1", "ACGT", [30] * 4, "TTTT", [30] * 4)]
+_ENA_503 = _http_error(503, "HTTP Error: GET of ENA's FASTQ failed with HTTP 503")
+
+
+@pytest.mark.parametrize(
+    ("order", "first", "second", "outage"),
+    [
+        ("sra,ena", ("sra", _SRA_WITH_UNPAIRED), ("ena", _ENA_PAIRS_ONLY), _SRA_503),
+        ("ena,sra", ("ena", _ENA_PAIRS_ONLY), ("sra", _SRA_WITH_UNPAIRED), _ENA_503),
+    ],
+    ids=["sra-then-ena", "ena-then-sra"],
+)
+def test_a_retry_stays_on_the_source_that_numbered_the_run(
+    cp_ranges, monkeypatch, tmp_path, order, first, second, outage
+):
+    """The run's read numbering is minted from the first source's count. If that
+    attempt dies before the durable copy is published, and the first source is down on
+    the retry, the other source's different count cannot reuse the numbering, so the
+    retry must not ask it: the run waits for the source that numbered it, and the step
+    retries rather than failing every run on the numbering guard."""
+    (first_source, first_rows), (second_source, second_rows) = first, second
+    fakes = _Sources(
+        **{first_source: {"SRR001": first_rows}, second_source: {"SRR001": second_rows}},
+        portal={"SRR001": _counts(_SRA_WITH_UNPAIRED)[::2]},
+    ).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources=order)
+    _killed_after_the_mint(monkeypatch)
+    with pytest.raises(MemoryError):
+        _run(inputs, tmp_path / "ws1")
+    assert cp_ranges[10].sequence_idx_stop - cp_ranges[10].sequence_idx_start + 1 == len(first_rows)
+
+    getattr(fakes, first_source)["SRR001"] = outage
+    with pytest.raises(BackendFailure) as exc:
+        _run(inputs, tmp_path / "ws2")
+    assert exc.value.transient is True, exc.value.reason
+    assert f"only {first_source.upper()} was asked" in exc.value.reason
+    assert second_source not in {source for source, _ in fakes.calls}
+
+    getattr(fakes, first_source)["SRR001"] = first_rows
+    outputs = _run(inputs, tmp_path / "ws3")
+    assert second_source not in {source for source, _ in fakes.calls}
+    assert _outcomes_by_run(outputs)["SRR001"]["download_source"] == first_source
+    assert [idx for _, idx, _ in _durable_rows(inputs.reads_staging_root, 10)] == list(
+        range(10000, 10000 + len(first_rows))
+    )
+
+
+def test_a_source_another_ticket_was_given_does_not_bind_this_one(cp_ranges, monkeypatch, tmp_path):
+    """What binds a run to a source is this ticket's own numbering. An earlier ticket
+    that died with the run's source recorded but nothing minted leaves the run free to
+    come from this ticket's first source."""
+    _Sources(sra={"SRR001": _SRA_ROWS}, ena={"SRR001": _ENA_ROWS}).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena")
+    other_ticket = inputs.model_copy(update={"work_ticket_idx": 99})
+    real_mint = retry_module.mint_sequence_range
+
+    async def _dies(**kwargs):
+        raise MemoryError("killed at the mint")
+
+    monkeypatch.setattr(retry_module, "mint_sequence_range", _dies)
+    with pytest.raises(MemoryError):
+        _run(other_ticket, tmp_path / "ws1")
+    monkeypatch.setattr(retry_module, "mint_sequence_range", real_mint)
+
+    outputs = _run(
+        inputs.model_copy(update={"download_source": (DownloadSource.SRA,)}), tmp_path / "ws2"
+    )
+
+    assert _outcomes_by_run(outputs)["SRR001"]["download_source"] == "sra"
+
+
 def test_sra_run_url_is_ncbis_open_data_object():
     """The object NCBI's SRA Data Locator names for a public run, read anonymously."""
     assert (

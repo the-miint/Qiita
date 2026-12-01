@@ -356,8 +356,9 @@ async def mint_or_reuse_sequence_range(
             # The existing range was minted against a different read count than this
             # attempt's input — reusing it would write sequence_idx values that
             # mismatch qiita.sequence_range at registration. The input is immutable
-            # between submit and execution, so this is unreachable in practice; fail
-            # loudly if it isn't.
+            # between submit and execution (a job whose input has more than one source
+            # keeps a retry on the one that was numbered: `ingest_ena_reads`'s
+            # `_ReadSource`), so this is unreachable in practice; fail loudly if it isn't.
             raise BackendFailure(
                 kind=FailureKind.BAD_INPUT,
                 stage=WorkTicketFailureStage.STEP_RUN,

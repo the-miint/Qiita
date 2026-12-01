@@ -2,18 +2,19 @@
 sequenced_pool's reads from NCBI's SRA or from ENA into the DuckLake `read` table,
 once. The archive-fetch analog of `ingest_reads`.
 
-Each run is fetched from the first source in `download_source` that has it (default
-SRA, then ENA): from SRA, miint's `read_sra` over the run's public `.sra` object
-(`sra_run_url`); from ENA, `read_ena_sequences` over its FASTQs. Run metadata stays
-on ENA either way. A run SRA cannot supply falls back to the next source: no object,
-a kind `read_sra` refuses (cSRA, SRA Lite, consensus databases, unknown encodings),
-damage, a transient error that outlasted httpfs's retries
-(`MIINT_HTTP_RETRY_SETTINGS`), no reads, or spot and base counts that disagree with
-the ENA Portal's (`_check_portal_counts`); `_is_sra_supply_error` says which errors
-those are. Each stored run is listed in `run_outcomes`
-with its source and the check its reads passed (`IntegrityCheck`), kept beside its
-durable copy (`compute_read_source_path`) so a ticket retry that skips the run still reports
-it. A failed run's reason gives each source's answer.
+Each run is fetched from the first source in `download_source` that has it (default SRA,
+then ENA): from SRA, miint's `read_sra` over the run's public `.sra` object
+(`sra_run_url`); from ENA, `read_ena_sequences` over its FASTQs. Run metadata stays on
+ENA either way. A run SRA cannot supply falls back to the next source: no object, a kind
+`read_sra` refuses (cSRA, SRA Lite, consensus databases, unknown encodings), damage, a
+transient error that outlasted httpfs's retries (`MIINT_HTTP_RETRY_SETTINGS`), no reads,
+or spot and base counts that disagree with the ENA Portal's (`_check_portal_counts`);
+`_is_sra_supply_error` says which errors those are. Each stored run is listed in
+`run_outcomes` with its source and the check its reads passed (`IntegrityCheck`), kept
+beside its durable copy (`compute_read_source_path`) so a ticket retry that skips the
+run still reports it. Recorded before the run's read numbering is minted, it also keeps
+a retry of the ticket on the source that numbered the run (`_ReadSource`). A failed
+run's reason gives each source's answer.
 
 For every `(prep_sample_idx, ena_run_accession)` in the runner-staged
 `ena_run_map.parquet` roster, fetch that run's reads, mint a contiguous
@@ -72,7 +73,7 @@ import sys
 from pathlib import Path
 
 import duckdb
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.ena_accession import (
@@ -180,6 +181,44 @@ class Inputs(BaseModel):
         if isinstance(value, list | tuple) and len(set(value)) != len(value):
             raise ValueError(f"download_source names a source twice: {value}")
         return value
+
+
+class _ReadSource(BaseModel):
+    """What `compute_read_source_path` holds for a run: its outcome, and the ticket
+    that recorded it.
+
+    Written before the run's read numbering is minted, so a retry of the same ticket
+    asks only `outcome.download_source` (`_pinned_source`): the numbering covers that
+    source's count, and another source's copy of the run can hold a different number
+    of reads (SRA keeps a paired run's unpaired spots, the ENA path does not), which
+    `mint_or_reuse_sequence_range` refuses. Another ticket's record binds nothing:
+    whether this ticket may number the run is the control plane's call."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    work_ticket_idx: int
+    outcome: StoredRunOutcome
+
+
+def _pinned_source(source_file: Path, work_ticket_idx: int) -> DownloadSource | None:
+    """The source an earlier attempt of this ticket recorded for the run, if any."""
+    if not source_file.exists():
+        return None
+    recorded = _ReadSource.model_validate_json(source_file.read_bytes())
+    return recorded.outcome.download_source if recorded.work_ticket_idx == work_ticket_idx else None
+
+
+def _pinned_failure(failure: BackendFailure, pinned: DownloadSource) -> BackendFailure:
+    """`failure`, its reason saying why no other source was asked."""
+    return BackendFailure(
+        kind=failure.kind,
+        stage=failure.stage,
+        step_name=failure.step_name,
+        reason=(
+            f"{failure.reason} (only {pinned.name} was asked: an earlier attempt of this "
+            "ticket numbered the run's reads from its copy)"
+        ),
+    )
 
 
 class _RunFetchFailure(Exception):
@@ -545,12 +584,16 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     sem = asyncio.Semaphore(inputs.run_concurrency)
 
     async def _fetch(
-        prep_sample_idx: int, run_accession: str, intermediate: Path, run_tmp: Path
+        prep_sample_idx: int,
+        run_accession: str,
+        intermediate: Path,
+        run_tmp: Path,
+        run_sources: tuple[DownloadSource, ...],
     ) -> tuple[int, DownloadSource, IntegrityCheck]:
-        """Stage the run's reads from the first source that supplies them. Raises
-        `_RunFetchFailure` when none does, and an unrecognised error as is."""
+        """Stage the run's reads from the first of `run_sources` that supplies them.
+        Raises `_RunFetchFailure` when none does, and an unrecognised error as is."""
         failed: list[tuple[DownloadSource, BackendFailure]] = []
-        for source in sources:
+        for source in run_sources:
             if source is DownloadSource.SRA:
                 try:
                     portal = await asyncio.to_thread(_portal_counts, run_accession)
@@ -620,16 +663,39 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 hardlink(durable, part)
                 if not source_file.exists():
                     return None
-                return StoredRunOutcome.model_validate_json(source_file.read_bytes())
+                return _ReadSource.model_validate_json(source_file.read_bytes()).outcome
 
             durable.parent.mkdir(parents=True, exist_ok=True)
             intermediate = durable.parent / "_intermediate_reads.parquet"
             # Per-run temp dir so concurrent slots never collide on spill.
             run_tmp = duckdb_tmp / str(prep_sample_idx)
             run_tmp.mkdir(parents=True, exist_ok=True)
+            pinned = _pinned_source(source_file, inputs.work_ticket_idx)
             try:
-                count, source, check = await _fetch(
-                    prep_sample_idx, run_accession, intermediate, run_tmp
+                try:
+                    count, source, check = await _fetch(
+                        prep_sample_idx,
+                        run_accession,
+                        intermediate,
+                        run_tmp,
+                        (pinned,) if pinned else sources,
+                    )
+                except _RunFetchFailure as exc:
+                    if pinned is None:
+                        raise
+                    raise _RunFetchFailure(_pinned_failure(exc.failure, pinned)) from exc
+                stored = StoredRunOutcome(
+                    prep_sample_idx=prep_sample_idx,
+                    ena_run_accession=run_accession,
+                    download_source=source,
+                    download_integrity_check=check,
+                )
+                # Before the mint (`_ReadSource`), so also before the durable copy is
+                # published: a published copy always has it.
+                source_file.write_text(
+                    _ReadSource(
+                        work_ticket_idx=inputs.work_ticket_idx, outcome=stored
+                    ).model_dump_json()
                 )
 
                 sequence_idx_start = await mint_or_reuse_sequence_range(
@@ -644,14 +710,6 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     f"{count} reads from {source.name} ({memory_gb} GB, {threads} threads)",
                     file=sys.stderr,
                 )
-                stored = StoredRunOutcome(
-                    prep_sample_idx=prep_sample_idx,
-                    ena_run_accession=run_accession,
-                    download_source=source,
-                    download_integrity_check=check,
-                )
-                # Before the durable copy is published, so a published copy always has it.
-                source_file.write_text(stored.model_dump_json())
                 await asyncio.to_thread(
                     write_sorted_reads,
                     intermediate,
