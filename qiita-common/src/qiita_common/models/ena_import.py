@@ -91,6 +91,9 @@ class IntegrityCheck(StrEnum):
     - `sra_checksums`: from SRA, only the checksums `read_sra` verifies, because the
       Portal reports no reads for the run.
 
+    Each belongs to the source it names, and `sequenced_sample_download_source_pair`
+    holds a row to that.
+
     `read_sra` verifies every checksum the object stores, but not every column stores
     one, so some damage goes undetected; SRA objects carry no digest that maps to
     `fastq_md5` (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`,

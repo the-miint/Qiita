@@ -36,7 +36,7 @@ Gotchas specific to the SRA source:
 - The Portal's counts are read before the object, and a failure to read them is the
   Portal's, not SRA's: it fails the run as an ENA failure would, without falling back,
   since ENA's FASTQs are found through the same Portal.
-- `MIINT_ENA_PORTAL_URL_BASE` set (`ENA_PORTAL_OVERRIDE_ENV`) means miint's ENA reads
+- `MIINT_ENA_PORTAL_URL_BASE` set (`MIINT_ENA_PORTAL_URL_BASE_VAR`) means miint's ENA reads
   go to a stand-in whose local copy is meant to win, so SRA is skipped. The check reads
   the job's own environment, where miint reads it, so it fires exactly where miint's
   ENA reads go to the stand-in.
@@ -76,6 +76,7 @@ import duckdb
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind
+from qiita_common.duckdb_miint import MIINT_ENA_PORTAL_URL_BASE_VAR
 from qiita_common.ena_accession import (
     RUN_ACCESSION_FORM,
     InvalidEnaAccessionError,
@@ -112,9 +113,6 @@ RUN_OUTCOMES_FILENAME = "run_outcomes.json"
 
 # The status `read_sra` writes into a fetch error's text (`_is_unavailable`).
 _HTTP_STATUS_IN_TEXT = re.compile(r"\(HTTP (\d{1,3})\b")
-
-# miint reads ENA's Portal from this base when it is set (a local stand-in).
-ENA_PORTAL_OVERRIDE_ENV = "MIINT_ENA_PORTAL_URL_BASE"
 
 # Default per-run fan-out (network-bound); `Inputs.run_concurrency` overrides it.
 # Per-slot DuckDB caps come from `per_slot_caps`; the two _DUCKDB_* values are
@@ -502,14 +500,14 @@ def _combine_sources(
 
 
 def _sources_to_try(requested: tuple[DownloadSource, ...]) -> tuple[DownloadSource, ...]:
-    """`requested`, less SRA under `ENA_PORTAL_OVERRIDE_ENV`. Raises when that leaves
+    """`requested`, less SRA under `MIINT_ENA_PORTAL_URL_BASE_VAR`. Raises when that leaves
     no source."""
-    if not os.environ.get(ENA_PORTAL_OVERRIDE_ENV):
+    if not os.environ.get(MIINT_ENA_PORTAL_URL_BASE_VAR):
         return requested
     sources = tuple(s for s in requested if s is not DownloadSource.SRA)
     if not sources:
         raise ValueError(
-            f"{ENA_PORTAL_OVERRIDE_ENV} is set, so SRA is skipped for ENA's stand-in, and "
+            f"{MIINT_ENA_PORTAL_URL_BASE_VAR} is set, so SRA is skipped for ENA's stand-in, and "
             f"download_source names no other source: {','.join(requested)}"
         )
     return sources

@@ -64,9 +64,11 @@ context_schema:
     # that has it (`sra`: NCBI's SRA object; `ena`: ENA's FASTQs). Comma-joined,
     # because a `params:` value reaches the job as a string; omitted -> the job's
     # default, `sra,ena`. `ena` alone reads every run from ENA and never asks SRA.
+    # The pattern lists every order of qiita_common's `DownloadSource` values; a
+    # control-plane test holds it to the enum.
     download_source:
       type: string
-      pattern: "^(sra|ena)$|^sra,ena$|^ena,sra$"
+      pattern: "^(sra|ena|sra,ena|ena,sra)$"
     # Runs fetched at once per ticket; omitted -> the job's default.
     run_concurrency:
       type: integer

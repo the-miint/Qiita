@@ -305,6 +305,40 @@ async def test_check_rejects_a_row_with_only_one_source_column(pools, column, va
 
 
 @pytest.mark.parametrize(
+    ("source", "check"), [("ena", "portal_counts"), ("ena", "sra_checksums"), ("sra", "fastq_md5")]
+)
+async def test_check_rejects_a_check_from_the_other_source(pools, source, check):
+    """Each check belongs to one source (`IntegrityCheck`): a row claiming ENA's reads
+    passed SRA's check, or the reverse, says something no download did."""
+    pool, members, _ = pools
+    psi, _ = members[0][0]
+    with pytest.raises(asyncpg.CheckViolationError, match="sequenced_sample_download_source_pair"):
+        await pool.execute(
+            "UPDATE qiita.sequenced_sample"
+            " SET download_source = $2, download_integrity_check = $3 WHERE prep_sample_idx = $1",
+            psi,
+            source,
+            check,
+        )
+
+
+@pytest.mark.parametrize(
+    ("source", "check"), [("ena", "fastq_md5"), ("sra", "portal_counts"), ("sra", "sra_checksums")]
+)
+async def test_check_accepts_each_source_with_its_own_check(pools, source, check):
+    pool, members, _ = pools
+    psi, _ = members[0][0]
+    await pool.execute(
+        "UPDATE qiita.sequenced_sample"
+        " SET download_source = $2, download_integrity_check = $3 WHERE prep_sample_idx = $1",
+        psi,
+        source,
+        check,
+    )
+    assert await _source(pool, psi) == (source, check)
+
+
+@pytest.mark.parametrize(
     ("conname", "enum"),
     [
         ("sequenced_sample_download_source_check", DownloadSource),

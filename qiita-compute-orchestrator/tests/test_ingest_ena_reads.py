@@ -22,6 +22,7 @@ import yaml
 from pydantic import ValidationError
 from qiita_common.api_paths import compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind
+from qiita_common.duckdb_miint import MIINT_ENA_PORTAL_URL_BASE_VAR
 from qiita_common.ena_accession import RUN_ACCESSION_FORM
 from qiita_common.models import FailureType, WorkTicketFailureStage
 from qiita_common.models.ena_import import (
@@ -1504,7 +1505,7 @@ def test_ena_alone_never_asks_sra(fake_mint, monkeypatch, tmp_path):
 def test_the_ena_portal_override_skips_sra(fake_mint, monkeypatch, tmp_path):
     """`MIINT_ENA_PORTAL_URL_BASE` points miint's ENA reads at a stand-in whose local
     copy is meant to win, so SRA is not asked even when the order names it first."""
-    monkeypatch.setenv(ingest_module.ENA_PORTAL_OVERRIDE_ENV, "http://127.0.0.1:9/portal/api")
+    monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, "http://127.0.0.1:9/portal/api")
     fakes = _Sources(ena={"SRR001": _ENA_ROWS}).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
 
@@ -1517,11 +1518,11 @@ def test_the_ena_portal_override_skips_sra(fake_mint, monkeypatch, tmp_path):
 def test_sra_alone_under_the_portal_override_is_refused_before_any_download(
     fake_mint, monkeypatch, tmp_path
 ):
-    monkeypatch.setenv(ingest_module.ENA_PORTAL_OVERRIDE_ENV, "http://127.0.0.1:9/portal/api")
+    monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, "http://127.0.0.1:9/portal/api")
     fakes = _Sources().install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
 
-    with pytest.raises(ValueError, match=ingest_module.ENA_PORTAL_OVERRIDE_ENV):
+    with pytest.raises(ValueError, match=MIINT_ENA_PORTAL_URL_BASE_VAR):
         _run(inputs, tmp_path / "ws")
     assert fakes.calls == []
 

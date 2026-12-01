@@ -1329,6 +1329,33 @@ def test_download_ena_study_optional_context_keys_are_validated(key, value, acce
     assert (not validate_context(schema, context)) is accepted
 
 
+def test_download_ena_study_accepts_every_order_of_every_download_source():
+    """The YAML spells the allowed orders out as a pattern; this ties them to
+    `DownloadSource`, so a source added to the enum and not to the pattern (or the
+    reverse) fails here rather than at submit."""
+    from itertools import permutations
+    from pathlib import Path
+
+    from qiita_common.models.ena_import import DownloadSource
+
+    from qiita_control_plane.actions import load_actions
+    from qiita_control_plane.actions.context_validator import validate_context
+
+    actions = load_actions(Path(__file__).resolve().parents[2] / "workflows")
+    schema = next(a for a in actions if a.action_id == "download-ena-study").context_schema
+    orders = {
+        ",".join(order)
+        for n in range(1, len(DownloadSource) + 1)
+        for order in permutations([s.value for s in DownloadSource], n)
+    }
+    pattern = schema["properties"]["download_source"]["pattern"]
+    assert pattern.startswith("^(") and pattern.endswith(")$")
+    assert set(pattern[2:-2].split("|")) == orders
+    for order in orders:
+        context = {"ena_study_accession": "PRJEB1", "download_source": order}
+        assert not validate_context(schema, context), order
+
+
 def test_download_ena_study_yaml_declares_ena_run_map_binding():
     """Checks the YAML against the constant, not a second copy of the string:
     input wiring matches by name, so a half-done rename only surfaces at
