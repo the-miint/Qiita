@@ -93,8 +93,7 @@ SAMPLE_LABEL_TABLE = "sample_label"
 # `feature_idx -> feature_id`, the feature-keyed counterpart of `GENOME_LABEL_TABLE`.
 FEATURE_LABEL_TABLE = "feature_label"
 # Each feature's sequence, keyed by its published handle: at least `(feature, sequence,
-# length, md5)`, the columns the sequences sidecar writes. The md5 is what
-# sequence-keyed tools (QIIME 2) match on.
+# length, md5)`, the columns the sequences sidecar writes.
 FEATURE_SEQUENCE_TABLE = "feature_sequence"
 
 # The published shape — a VIEW, not a table, and the second exception to the
