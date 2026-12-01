@@ -8,7 +8,11 @@
   retries. `download-ena-study` gains an optional `download_source` (`sra,ena` by
   default; `ena` keeps the old path), and SRA is skipped when
   `MIINT_ENA_PORTAL_URL_BASE` points miint at a stand-in. Runs ENA lacks, such as
-  PRJNA1222153's SRR32306058 and SRR32306112, now land.
+  PRJNA1222153's SRR32306058 and SRR32306112, now land. Two `read_sra` gaps are
+  worked around until upstream closes them: the job builds each run's object URL in
+  NCBI's bucket, since `read_sra` takes a path and fetches one range at a time
+  (duckdb-miint#510), and reads the HTTP status of a fetch failure out of its text
+  (duckdb-miint#511).
 
 ### Added
 

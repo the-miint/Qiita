@@ -111,7 +111,8 @@ YAML_STEP_NAME = "ingest_ena_reads"
 
 RUN_OUTCOMES_FILENAME = "run_outcomes.json"
 
-# The status `read_sra` writes into a fetch error's text (`_is_unavailable`).
+# The status `read_sra` writes into a fetch error's text (`_is_unavailable`), until it
+# keeps `status_code` (duckdb-miint#511).
 _HTTP_STATUS_IN_TEXT = re.compile(r"\(HTTP (\d{1,3})\b")
 
 # Default per-run fan-out (network-bound); `Inputs.run_concurrency` overrides it.
@@ -233,7 +234,8 @@ class _SourceRefused(Exception):
 
 
 def sra_run_url(run_accession: str) -> str:
-    """The public `.sra` object of `run_accession` in NCBI's bucket (`SRA_BUCKET_URL`)."""
+    """The public `.sra` object of `run_accession` in NCBI's bucket (`SRA_BUCKET_URL`):
+    `read_sra` takes a path, not a run accession (duckdb-miint#510)."""
     return f"{SRA_BUCKET_URL}/sra/{run_accession}/{run_accession}"
 
 
@@ -345,7 +347,7 @@ def _is_unavailable(exc: BaseException) -> bool:
     """True for a network-shaped error, or a transient or zero HTTP status; status 0
     means no usable HTTP status, so it retries. httpfs and miint's ENA client raise
     duckdb.HTTPException with the status in `status_code`; `read_sra` keeps it only in
-    its error text (docs/duckdb-miint.md, `read_sra`; Open upstream gaps), so the text
+    its error text (duckdb-miint#511; docs/duckdb-miint.md, `read_sra`), so the text
     is read when the attribute is absent."""
     status = getattr(exc, "status_code", None)
     if status is None and (match := _HTTP_STATUS_IN_TEXT.search(str(exc))):
@@ -435,8 +437,9 @@ def _classify_ena_fetch_error(
 def _is_sra_supply_error(run_accession: str, exc: Exception) -> bool:
     """True when `exc` says SRA could not supply the run, so the next source is asked:
     counts that disagree (`_SourceRefused`), or a refusal or fetch failure `read_sra`
-    raised for the run, which names it (docs/duckdb-miint.md, `read_sra`). Anything
-    else, a local disk error or out of memory among them, is the job's own failure."""
+    raised for the run, which starts `read_sra: <run>` (docs/duckdb-miint.md, `read_sra`:
+    text, not a structured mark, and undocumented upstream). Anything else, a local
+    disk error or out of memory among them, is the job's own failure."""
     if isinstance(exc, _SourceRefused):
         return True
     return isinstance(exc, duckdb.IOException | duckdb.InvalidInputException) and (
