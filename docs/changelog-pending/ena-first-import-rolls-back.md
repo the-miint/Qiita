@@ -3,9 +3,10 @@
 - **A failed first ENA import no longer leaves an empty study behind (#930).** An item that creates
   its study now registers it in the same transaction, so a registration error, a study whose
   runs map to no pool, or one whose runs all fail rolls the study back and the item fails with
-  no `study_idx` and a reason ending "the import-created study was rolled back". Re-importing creates the study afresh; a rolled-back creation leaves gaps in
-  the study idx and `QS` handle numbers. Imports of one accession now take turns, the second
-  waiting for the first to commit or roll back. The waiter gives up after 90 s and its item
+  no `study_idx` and a reason ending "the import-created study was rolled back". Re-importing
+  creates the study afresh; a rolled-back creation leaves gaps in the study idx and `QS` handle
+  numbers. Imports of one accession now take turns, the second waiting for the first to commit
+  or roll back. The waiter gives up after 90 s and its item
   fails with a reason naming the accession and saying another import holds it. A migration
   deletes the studies that earlier failed imports left empty, with their `QS` handles, grants
   and study-local fields, keeping any study with a biosample or prep_sample link, work

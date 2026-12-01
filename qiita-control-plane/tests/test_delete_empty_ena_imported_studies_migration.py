@@ -369,9 +369,8 @@ async def _put_in_study(conn: asyncpg.Connection, mig, what: str) -> None:
             unique_ena_accession("ERP"),
         )
     elif what.startswith("reimport_running_by_"):
-        # A re-import resolves the existing study by either accession and writes
-        # study_idx on its item only once registered, on this build and the one
-        # being replaced, so while it runs only the accession names the study.
+        # While a re-import runs, only its accession names the study (the migration's
+        # header says why).
         batch_idx = await insert_ena_import_batch(conn, submitted_by_principal_idx=by_idx)
         item_idx = await insert_ena_import_batch_item(
             conn,
