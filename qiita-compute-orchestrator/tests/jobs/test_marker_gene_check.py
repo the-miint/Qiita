@@ -454,6 +454,24 @@ def test_a_scan_not_run_with_the_pinned_z_raises(tmp_path, header):
         _run(inputs, tmp_path / "out")
 
 
+@pytest.mark.parametrize("evalue", ["1e-6", "9.9e-6", "0.000001"])
+def test_a_scan_reporting_below_the_job_cutoff_raises(tmp_path, evalue):
+    """A scan whose `-E` is below `_MAX_EVALUE` never reported the hits between the two, so
+    the job would undercount rRNA reads without knowing it."""
+    header = f"# Option settings: nhmmer -o /dev/null --tblout h.tbl -E {evalue} -Z 1.5 m.hmm s.fa"
+    inputs = _inputs(tmp_path, [_hit(1, _BACTERIA_SSU, 1, 150)], {1: _READ_LEN}, header=header)
+    with pytest.raises(ValueError, match=f"-E {evalue}"):
+        _run(inputs, tmp_path / "out")
+
+
+@pytest.mark.parametrize("option", ["-E 1e-5", "-E 1e-3", "-E 10", ""])
+def test_a_scan_reporting_at_or_above_the_job_cutoff_is_graded(tmp_path, option):
+    """No `-E` is nhmmer's default of 10, above the cutoff."""
+    header = f"# Option settings: nhmmer -o /dev/null --tblout h.tbl {option} -Z 1.5 m.hmm s.fa"
+    inputs = _inputs(tmp_path, [_hit(1, _BACTERIA_SSU, 1, 150)], {1: _READ_LEN}, header=header)
+    assert _entry(_run(inputs, tmp_path / "out")).severity is QcSeverity.INFO
+
+
 def test_a_scan_with_another_model_raises(tmp_path):
     model = _MODEL | {"model_sha256": "0" * 64}
     inputs = _inputs(tmp_path, [], {1: _READ_LEN}, model=model)

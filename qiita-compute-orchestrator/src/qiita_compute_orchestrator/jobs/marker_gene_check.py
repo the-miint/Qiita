@@ -27,7 +27,7 @@ RFAM_RELEASE = "15.1"
 MODEL_SHA256 = "b6f90923d3a2c3bb805a75ca7b70547d19dbdf0d445953c22a5c64b6e7497abd"
 HMMER_VERSION = "3.4"
 # nhmmer's `-Z` database size in Mb, fixed so an E-value cutoff means the same for every
-# input. `_check_z` refuses a table from a stale image that used another.
+# input. `_check_option_settings` refuses a table from a stale image that used another.
 HMMER_Z_MB = "1.5"
 
 # One accession per Rfam model in the vendored file.
@@ -52,6 +52,8 @@ METAGENOMIC_MAX_RRNA = Fraction(1, 20)
 
 # A read counts toward a class when that class's hits cover at least this fraction of it.
 _MIN_SPAN = Fraction(1, 2)
+# The scan must report at least this far (`-E` at or above it), or hits under the cutoff are
+# missing from the table; `_check_option_settings` refuses one that did not.
 _MAX_EVALUE = 1e-5
 
 _DUCKDB_FALLBACK_MEMORY_GB = 1
@@ -64,7 +66,9 @@ _TBLOUT_LINES = (
     "read_csv(?, columns={'line': 'VARCHAR'}, header=false, delim='\\t', quote='', escape='')"
 )
 
-_OPTION_SETTINGS_SQL = f"SELECT bool_or(regexp_matches(line, ?)) FROM {_TBLOUT_LINES}"
+_OPTION_SETTINGS_SQL = (
+    f"SELECT line FROM {_TBLOUT_LINES} WHERE starts_with(line, '# Option settings:') LIMIT 1"
+)
 
 # tblout fields: target, -, query name, query accession, hmmfrom, hmmto, alifrom, alito,
 # envfrom, envto, sq len, strand, E-value, score, bias; the description after them is free text.
@@ -204,11 +208,19 @@ def _check_model(marker_model: Path) -> None:
         raise ValueError(f"scan used {info.get('hmmer_version')!r}, expected HMMER {HMMER_VERSION}")
 
 
-def _check_z(conn, marker_hits: Path) -> None:
-    """The scan used the pinned `-Z`; a stale image may not have."""
-    pattern = rf"^# Option settings:.* -Z {re.escape(HMMER_Z_MB)}( |$)"
-    if not conn.execute(_OPTION_SETTINGS_SQL, [pattern, str(marker_hits)]).fetchone()[0]:
+def _check_option_settings(conn, marker_hits: Path) -> None:
+    """The scan used the pinned `-Z` and reported up to `_MAX_EVALUE`; a stale image may not
+    have. No `-E` is nhmmer's default of 10."""
+    row = conn.execute(_OPTION_SETTINGS_SQL, [str(marker_hits)]).fetchone()
+    line = row[0] if row else ""
+    if not re.search(rf" -Z {re.escape(HMMER_Z_MB)}( |$)", line):
         raise ValueError(f"{marker_hits} was not produced with `-Z {HMMER_Z_MB}`")
+    evalue = re.search(r" -E (\S+)", line)
+    if evalue and float(evalue[1]) < _MAX_EVALUE:
+        raise ValueError(
+            f"{marker_hits} was produced with `-E {evalue[1]}`, which drops hits under the"
+            f" job's cutoff of {_MAX_EVALUE}"
+        )
 
 
 def _class_counts(conn, inputs: Inputs) -> dict[MarkerClass, int]:
@@ -244,7 +256,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     memory_gb = resolve_duckdb_memory_gb(_DUCKDB_FALLBACK_MEMORY_GB, threads=_DUCKDB_THREADS)
     with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=_DUCKDB_THREADS)
-        _check_z(conn, inputs.marker_hits)
+        _check_option_settings(conn, inputs.marker_hits)
         (n_sampled,) = conn.execute(
             "SELECT count(*) FROM read_fastx(?)", [str(inputs.marker_sample_fasta)]
         ).fetchone()
