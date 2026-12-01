@@ -550,7 +550,8 @@ reads only the `_1`/`_2` files and skips the third, so the unpaired spots are no
 stored, and the ENA path is not compared with the Portal's counts, so nothing flags the
 shortfall. Probed 2026-12-01: SRA through the job's `_stage_run_reads_sra`; ENA's three
 files downloaded (md5s equal to the Portal's `fastq_md5`) and read with `read_fastx`, the
-ENA column being the `_1`/`_2` records `read_ena_sequences` reads:
+ENA column being the `_1`/`_2` records `read_ena_sequences` reads (for DRR274142 the
+job's `_stage_run_reads` gave the same 41,775 rows and 23,226,900 bases):
 
 | Run | Portal `read_count` / bases | From SRA: rows (pairs) | From ENA: rows (all pairs) | `<run>.fastq.gz` |
 |---|---|---|---|---|
