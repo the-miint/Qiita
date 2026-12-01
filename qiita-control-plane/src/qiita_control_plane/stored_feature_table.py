@@ -8,16 +8,15 @@ sidecar maps that handle to its sequence and md5.
 
 The caller names a method, its parameters and a cohort, never a run: which runs answer
 is the server's to choose, and they merge only when their features compare
-(`Source.merge_keys`). Three steps, each testable alone:
+(`Source.merge_keys`). The steps, each testable alone:
   * `source_of` checks the method and its parameters, `resolve_scope` looks up the study
     or biosamples the request names by any of their identifiers, and `resolve_cohort`
     picks the processed samples of the matching runs among them, each a column under
     its QM;
   * `open_table` streams their values, or their features' sequences, under one signed
     scope, into a `StagedTable`;
-  * when the request names a reference, `resolve_reference` checks it before any read,
-    and `open_taxonomy` streams its lineage for the table's features into the same
-    `StagedTable`;
+  * when the request names a reference, `open_taxonomy` streams its lineage for the
+    table's features into the same `StagedTable`;
   * `mint_feature_labels` names each feature, and `StagedTable.relabel` relabels the
     reads on `ft.FEATURE_AXIS` into public handles only, through `stage_values` /
     `stage_features`, before `StagedTable.chunks` streams the answer.
@@ -29,7 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
 import asyncpg
@@ -55,8 +54,8 @@ from qiita_common.models.feature_table import (
     FeatureTableValueKind,
 )
 from qiita_common.models.processing import ProcessingStatus
-from qiita_common.models.reference import SERVABLE_REFERENCE_STATUSES, ReferenceHandle
-from qiita_common.taxonomy import RANK_COLUMNS, TAXONOMY_SOURCE_TABLE, quote_rank
+from qiita_common.models.reference import ReferenceHandle
+from qiita_common.taxonomy import RANK_COLUMNS, TAXONOMY_SOURCE_TABLE, quote_rank, rank_columns_sql
 
 from .auth.tickets import sign_ticket
 from .miint import duckdb_connect
@@ -350,25 +349,6 @@ def open_table(
         yield reader
 
 
-async def resolve_reference(pool: asyncpg.Pool, handle: ReferenceHandle) -> int:
-    """The `reference_idx` of the reference `handle` names, refusing one that does not
-    exist (404) or whose data is not servable (409)."""
-    row = await pool.fetchrow(
-        "SELECT reference_idx, status FROM qiita.reference WHERE name = $1 AND version = $2",
-        handle.name,
-        handle.version,
-    )
-    if row is None:
-        raise CohortError(404, f"no reference named ({handle.name!r}, {handle.version!r})")
-    if row["status"] not in SERVABLE_REFERENCE_STATUSES:
-        raise CohortError(
-            409,
-            f"reference ({handle.name!r}, {handle.version!r}) is {row['status']!r}; it must"
-            f" be one of {[s.value for s in SERVABLE_REFERENCE_STATUSES]}",
-        )
-    return row["reference_idx"]
-
-
 @contextlib.contextmanager
 def open_taxonomy(
     *, data_plane_url: str, signing_key: bytes, reference_idx: int, feature_idxs: list[int]
@@ -541,7 +521,7 @@ class StagedTable:
         self.rows = 0
         # Whether a lineage was asked for; `read_taxonomy` stages it, and a table with no
         # features has none to read, so its rank columns come back empty.
-        self.taxonomy = cohort.taxonomy is not None
+        self.lineage_requested = cohort.taxonomy is not None
         self._taxonomy_staged = False
 
     def close(self) -> None:
@@ -562,12 +542,26 @@ class StagedTable:
         check_cohort_sequences(con, sequences=_STAGED_SEQUENCES)
         return features
 
-    def read_taxonomy(self, taxonomy: pa.RecordBatchReader) -> None:
-        """Stage the named reference's lineage for the table's features, refusing a
-        reference that holds two rows for one feature before anything is minted."""
+    def read_taxonomy(
+        self, reads: Iterable[contextlib.AbstractContextManager[pa.RecordBatchReader]]
+    ) -> None:
+        """Stage the named reference's lineage for the table's features, from one read
+        per chunk of them, refusing a reference that holds two rows for one feature
+        before anything is minted."""
         con = self.con
-        with registered(con, "taxonomy_stream", taxonomy):
-            con.execute(ft.taxonomy_table_sql("taxonomy_stream"))
+        i = -1
+        for i, read in enumerate(reads):
+            with read as taxonomy, registered(con, "taxonomy_stream", taxonomy):
+                if i == 0:
+                    con.execute(ft.taxonomy_table_sql("taxonomy_stream"))
+                else:
+                    con.execute(
+                        f"INSERT INTO {ft.TAXONOMY_TABLE}"
+                        f" SELECT feature_idx, {rank_columns_sql()} FROM taxonomy_stream"
+                    )
+        if i < 0:
+            # No reads: the table names no feature, so its rank columns come back empty.
+            return
         [(repeated,)] = con.execute(ft.repeated_features_sql()).fetchall()
         try:
             ft.refuse_repeated_features(repeated)
@@ -598,10 +592,12 @@ class StagedTable:
             con.execute(f"CREATE TEMP TABLE {_SAMPLE_CODE} AS SELECT * FROM samples")
         ranks, lineage = "", ""
         if self._taxonomy_staged:
-            # A feature the reference does not classify keeps its row, with NULL ranks.
+            # A feature the reference does not classify keeps its row, with NULL ranks. A
+            # blocked feature never gets here: the values view drops it through the same
+            # blocklist that hides its taxonomy, so no row could read as unclassified.
             ranks = "".join(f", t.{quote_rank(r)}" for r in RANK_COLUMNS)
             lineage = f" LEFT JOIN {ft.TAXONOMY_SIDECAR_RELATION} t ON t.feature_id = f.feature"
-        elif self.taxonomy:
+        elif self.lineage_requested:
             # Asked for, but the table names no feature, so there was nothing to read.
             ranks = "".join(f", NULL::VARCHAR AS {quote_rank(r)}" for r in RANK_COLUMNS)
         con.execute(
@@ -614,6 +610,8 @@ class StagedTable:
             con.execute(f"DROP VIEW {ft.TAXONOMY_SIDECAR_RELATION}")
             con.execute(f"DROP TABLE {ft.TAXONOMY_TABLE}")
         con.execute(f"DROP TABLE {ft.FEATURE_SEQUENCE_TABLE}")
+        # Ordered by code because `batches` reads a feature's dictionary entries by
+        # position: entry i must be the feature coded i.
         self._dictionaries = con.sql(
             f"SELECT * EXCLUDE (code) FROM {_FEATURE_CODE} ORDER BY code"
         ).to_arrow_table()
@@ -635,7 +633,9 @@ class StagedTable:
             f" JOIN {_SAMPLE_CODE} s ON s.sample = v.sample"
             f" JOIN {_FEATURE_CODE} f ON f.feature = v.feature"
         ).to_arrow_reader(STREAM_BATCH_ROWS)
-        rank_names = [features.column(r).combine_chunks() for r in RANK_COLUMNS if self.taxonomy]
+        rank_names = [
+            features.column(r).combine_chunks() for r in RANK_COLUMNS if self.lineage_requested
+        ]
         schema = stream_schema(_samples(self.cohort), self.rows)
         for batch in reader:
             samples, codes = batch.column("sample"), batch.column("feature")
@@ -661,7 +661,8 @@ class StagedTable:
 
 
 def _coded(codes: pa.Array, names: pa.Array) -> pa.DictionaryArray:
-    """`codes` against `names`, NULL where the name is: an unclassified rank."""
+    """`codes` against `names`, NULL where the coded feature's entry in `names` is NULL:
+    a rank that the reference does not classify."""
     unclassified = names.is_null().take(codes)
     return pa.DictionaryArray.from_arrays(
         pc.if_else(unclassified, pa.scalar(None, codes.type), codes), names.fill_null("")

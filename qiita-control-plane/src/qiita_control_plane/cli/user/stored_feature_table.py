@@ -4,7 +4,7 @@ The control plane's `/feature-table` route answers the cohort's columns, its val
 sparse COO `(sample, feature, value)`, its features' sequences and, when a reference
 is named, their lineage, and this writes them as a bundle with `feature-table build`'s
 writer. The route is the one implementation; this writes what it answers, narrowed on
-this machine by `--classified-only` to the features that lineage classifies.
+this machine by `--classified-only` to the features that the named reference classifies.
 
 The table is written straight from its COO rows — BIOM and Parquet both take
 `(feature_id, sample_id, value)` — so it is never made dense on the way to disk.
@@ -35,6 +35,7 @@ from .. import _common
 from .biosample import _BIOSAMPLE_KEY_BY_CHOICE, _BIOSAMPLE_KEY_CHOICES
 from .feature_table import (
     _bundle_targets,
+    _cleared,
     _companions,
     _tool_versions,
     _write_bundle,
@@ -42,7 +43,7 @@ from .feature_table import (
 
 MANIFEST_NOTE = (
     "This file records what produced the table beside it: the method, the settings its"
-    " runs share, and the samples it was built over. A feature table is a selection"
+    " runs share, and the processed samples it was built over. A feature table is a selection"
     " over the lake, so the same method over a different cohort yields a different"
     " table — which is why this record is part of the bundle."
 )
@@ -54,7 +55,7 @@ SELECT_KEY_CHOICES = tuple(
     dict.fromkeys((EXPORT_ENTITY_ID, *get_args(StudyLookupKey), *_BIOSAMPLE_KEY_CHOICES))
 )
 
-# What each companion this command writes carries, for its closing summary.
+# What each companion that this command writes carries, for its closing summary.
 _CARRIES = {"sequences": "sequence", "taxonomy": "taxonomic lineage"}
 
 MAP_NOTE = (
@@ -128,8 +129,7 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
             "CREATE TEMP TABLE stored_values AS SELECT sample, feature, value FROM stored_rows"
         )
         con.execute(
-            # A row whose sequence is NULL names an unsequenced feature, which the
-            # sequences check below refuses.
+            # A row whose sequence is NULL names an unsequenced feature, refused below.
             "CREATE TEMP TABLE stored_features AS"
             " SELECT DISTINCT feature, sequence, length, md5 FROM stored_rows"
             " WHERE sequence IS NOT NULL"
@@ -140,12 +140,19 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
                 f" SELECT DISTINCT feature, {', '.join(QUOTED_RANK_COLUMNS)} FROM stored_rows"
             )
 
+    # Every feature the table counts needs its sequence, checked before --classified-only
+    # narrows, so an unsequenced feature is refused even when the narrowing would drop it.
+    _cleared(
+        con,
+        ft.sequences_diagnostics_sql("stored_values", "feature", "stored_features", "feature"),
+        ft.check_sequences_diagnostics,
+    )
     clearances: dict[str, Any] = {}
     dropped = None
     values_from, features_from = "stored_values", "stored_features"
     if args.classified_only:
         # Narrowed here, so the table, its sequences and its lineage lose the same
-        # features; the server never computes a filtered table.
+        # features; `docs/architecture/flight.md` says why the narrowing is the client's.
         con.execute(
             "CREATE TEMP TABLE classified AS SELECT feature FROM stored_taxonomy"
             f" WHERE coalesce({rank_columns_sql()}) IS NOT NULL"
@@ -166,12 +173,12 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
             "SELECT (SELECT count(DISTINCT feature) FROM stored_values),"
             f" (SELECT count(DISTINCT feature_id) FROM {ft.LABELED_RELATION})"
         ).fetchall()
-        # A reference whose taxonomy is not loaded classifies nothing, and would
-        # empty the table without a word; `feature-table build` has no filter to empty.
+        # A reference that classifies none of the table's features would empty it
+        # without a word, so that is refused rather than written.
         if asked and not kept:
             raise ValueError(
-                f"the reference classified none of this table's {asked} feature(s);"
-                " is its taxonomy loaded?"
+                f"--classified-only would keep nothing: reference ({taxonomy.name!r},"
+                f" {taxonomy.version!r}) classifies none of this table's {asked} feature(s)"
             )
         dropped = asked - kept
     if taxonomy is not None:
@@ -181,23 +188,19 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
             " SELECT t.feature AS feature_id, t.* EXCLUDE (feature) FROM stored_taxonomy t"
             f" SEMI JOIN {ft.LABELED_RELATION} l ON l.feature_id = t.feature"
         )
-        [(published, repeated, lineage_rows, feature_ids, unnamed)] = con.execute(
-            f"SELECT (SELECT count(DISTINCT feature_id) FROM {ft.LABELED_RELATION}),"
-            " (SELECT count(*) - count(DISTINCT feature) FROM stored_taxonomy),"
-            " count(*), count(DISTINCT feature_id),"
-            " count(*) FILTER (WHERE feature_id IS NULL)"
-            f" FROM {ft.TAXONOMY_SIDECAR_RELATION}"
-        ).fetchall()
-        clearances["taxonomy"] = ft.check_taxonomy_diagnostics(
-            published_rows=published,
-            repeated_features=repeated,
-            taxonomy_rows=lineage_rows,
-            taxonomy_feature_ids=feature_ids,
-            unnamed_rows=unnamed,
+        # The server built this lineage one row per feature and checked it, so this
+        # cannot refuse a well-formed answer; it runs because the bundle writer takes
+        # only a cleared sidecar.
+        clearances["taxonomy"] = _cleared(
+            con,
+            ft.taxonomy_diagnostics_sql(
+                published=f"(SELECT DISTINCT feature_id FROM {ft.LABELED_RELATION})",
+                repeated="SELECT count(*) - count(DISTINCT feature) FROM stored_taxonomy",
+            ),
+            ft.check_taxonomy_diagnostics,
         )
-    cur = con.execute(ft.sequences_diagnostics_sql())
-    clearances["sequences"] = ft.check_sequences_diagnostics(
-        **dict(zip((c[0] for c in cur.description), cur.fetchone(), strict=True))
+    clearances["sequences"] = _cleared(
+        con, ft.sequences_diagnostics_sql(), ft.check_sequences_diagnostics
     )
     sizes = dict(
         zip(
@@ -265,7 +268,8 @@ def _handle_feature_table_select(args: argparse.Namespace, parser: argparse.Argu
         _request(args)
         if args.classified_only and args.taxonomy is None:
             raise ValueError(
-                "--classified-only keeps what --taxonomy's reference classifies; name one"
+                "--classified-only needs --taxonomy NAME VERSION: it keeps the features"
+                " that reference classifies"
             )
         companions = ("sequences", "taxonomy") if args.taxonomy else ("sequences",)
         _bundle_targets(args.output, args.format, companions=_companions(*companions))

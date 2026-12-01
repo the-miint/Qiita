@@ -442,5 +442,23 @@ def test_classified_only_refuses_a_reference_that_classifies_nothing(monkeypatch
         taxonomy=(_SILVA, _lineage([("QF1", None)])),
         rc=1,
     )
-    assert "is its taxonomy loaded" in capsys.readouterr().err
+    assert "classifies none of this table's 1 feature(s)" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_an_unsequenced_feature_is_refused_even_where_classified_only_would_drop_it(
+    monkeypatch, tmp_path, capsys
+):
+    """QF2 has no sequence and no lineage: --classified-only would drop it, but the
+    sequence check runs first, so the answer is refused rather than quietly narrowed."""
+    out, _ = _run(
+        monkeypatch,
+        tmp_path,
+        _values([("QM1", "QF1", 5.0), ("QM1", "QF2", 1.0)]),
+        _features([("QF1", "ACGT")]),
+        ["--taxonomy", "silva", "2024.09", "--classified-only"],
+        taxonomy=(_SILVA, _lineage([("QF1", "Bacteria"), ("QF2", None)])),
+        rc=1,
+    )
+    assert "no sequence row" in capsys.readouterr().err
     assert not out.exists()

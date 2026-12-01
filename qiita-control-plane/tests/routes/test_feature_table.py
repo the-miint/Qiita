@@ -932,7 +932,7 @@ async def test_a_reference_with_two_rows_for_a_feature_mints_nothing(
 async def test_a_reference_that_cannot_classify_is_refused_before_any_read(
     role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch, version, status
 ):
-    """A (name, version) no reference carries is a 404, matched on both halves; a
+    """A (name, version) that no reference carries is a 404, matched on both halves; a
     reference that exists but is not active or indexing is a 409. Either is refused
     before the data plane is read."""
     ref, db = taxonomy_reference, role_keyed_clients["pool"]
@@ -982,3 +982,58 @@ async def test_a_malformed_reference_is_422(role_keyed_clients, amplicon_run, ta
     body["taxonomy"] = taxonomy
     resp = await _post(role_keyed_clients["wet"], body)
     assert resp.status_code == 422, resp.text
+
+
+@pytest.mark.parametrize(
+    ("kind", "is_host"),
+    [("artifact_sequence_set", False), ("sequence_reference", True)],
+    ids=["artifact set", "host reference"],
+)
+async def test_a_reference_that_classifies_nothing_is_refused_before_any_read(
+    role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch, kind, is_host
+):
+    """A reference that carries no taxonomy would answer every rank NULL, which reads as
+    a table of unclassified features; it is refused (409) instead."""
+    ref, db = taxonomy_reference, role_keyed_clients["pool"]
+    seen = _stub_taxonomy(monkeypatch, _taxonomy_table([]))
+    await db.execute(
+        "UPDATE qiita.reference SET kind = $1, is_host = $2 WHERE reference_idx = $3",
+        kind,
+        is_host,
+        ref["reference_idx"],
+    )
+    resp = await _post(
+        role_keyed_clients["wet"], _classified(amplicon_run, ref["name"], ref["version"])
+    )
+    assert resp.status_code == 409, resp.text
+    assert "classifies nothing" in resp.json()["detail"]
+    assert amplicon_run["fetched"] == [] and seen == []
+
+
+async def test_the_lineage_is_read_in_chunks_within_the_feature_cap(
+    role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch
+):
+    """Each taxonomy ticket names at most the cap every feature-scoped ticket takes, so a
+    cohort with more features is read in several."""
+    ref, fetch = taxonomy_reference, amplicon_run["fetch"]
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.MAX_DOGET_FEATURE_IDX", 1)
+
+    def _two_features(**kwargs):
+        table = fetch(**kwargs)
+        if kwargs["table"] == AMPLICON_SEQUENCE_TABLE:
+            return pa.concat_tables(
+                [table, table.set_column(0, "feature_idx", pa.array([78], pa.int64()))]
+            )
+        return pa.concat_tables(
+            [table, table.set_column(2, "feature_idx", pa.array([78] * table.num_rows))]
+        )
+
+    monkeypatch.setattr(
+        "qiita_control_plane.routes.feature_table.open_table", _opening(_two_features)
+    )
+    seen = _stub_taxonomy(monkeypatch, _taxonomy_table([]))
+    resp = await _post(
+        role_keyed_clients["wet"], _classified(amplicon_run, ref["name"], ref["version"])
+    )
+    assert resp.status_code == 200, resp.text
+    assert sorted(f for _, f in seen) == [[77], [78]]

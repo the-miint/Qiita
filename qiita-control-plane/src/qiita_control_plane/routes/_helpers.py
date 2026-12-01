@@ -47,6 +47,7 @@ from qiita_common.models import (
     field_wire_name,
     unique_in_study_rejection_reason,
 )
+from qiita_common.models.reference import SERVABLE_REFERENCE_STATUSES
 from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
 
 from ..auth.guards import (
@@ -143,6 +144,22 @@ _METADATA_LOCKING_PATCH_FIELDS = frozenset({"unique_in_study", "data_type"})
 _WIDEN_REFUSAL_UNWIDENABLE_TYPE = "unwidenable_type"
 _WIDEN_REFUSAL_GLOBALLY_LINKED = "globally_linked"
 _WIDEN_REFUSAL_NOT_FOUND = "not_found"
+
+
+def require_servable_reference(status: str | None) -> None:
+    """404 for a reference that does not exist (`status` None), 409 for one whose data
+    is not servable over Flight (`SERVABLE_REFERENCE_STATUSES`): the gate every route
+    that signs a ticket on a reference's data applies."""
+    if status is None:
+        raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
+    if status not in SERVABLE_REFERENCE_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Reference status is {status!r}, must be one of "
+                f"{[s.value for s in SERVABLE_REFERENCE_STATUSES]}"
+            ),
+        )
 
 
 async def require_reference_exists(pool: asyncpg.Pool, reference_idx: int) -> None:

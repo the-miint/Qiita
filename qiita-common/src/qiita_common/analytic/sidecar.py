@@ -87,9 +87,8 @@ def taxonomy_table_sql(source: str) -> str:
     """Materialize the streamed per-feature taxonomy into `TAXONOMY_TABLE`.
 
     `source` is the caller's stream relation. Projected to `feature_idx` plus the eight
-    ranks: the stream also carries `reference_idx` and `ncbi_taxon_id`, and holding a
-    whole reference's worth of columns nothing reads is the kind of cost that grows with
-    one row per feature of the reference.
+    ranks: the stream also carries `reference_idx` and `ncbi_taxon_id`, which nothing
+    reads, and holding them costs a column per row the read returns.
     """
     return (
         f"CREATE TABLE {TAXONOMY_TABLE} AS SELECT feature_idx, {rank_columns_sql()} FROM {source}"
@@ -116,7 +115,7 @@ def taxonomy_sidecar_sql() -> str:
 
 
 def feature_taxonomy_sidecar_sql() -> str:
-    """The feature-axis twin of `taxonomy_sidecar_sql`: one row per labelled feature,
+    """The feature-axis twin of `taxonomy_sidecar_sql`: one row per labeled feature,
     carrying its own ranks.
 
     No genome-representative reduction: on this axis the feature is the taxonomic unit, so
@@ -145,12 +144,16 @@ class TaxonomyClearance:
     rows: int
 
 
-def taxonomy_diagnostics_sql() -> str:
+def taxonomy_diagnostics_sql(
+    published: str = GENOME_LABEL_TABLE, repeated: str | None = None
+) -> str:
     """One row for `check_taxonomy_diagnostics`, over the sidecar and the label set it
-    must match."""
+    must match: `published`, one row per published feature (the genome labels by
+    default), and `repeated`, a query counting the taxonomy's rows beyond one per
+    feature (`repeated_features_sql` by default)."""
     return (
-        f"SELECT (SELECT count(*) FROM {GENOME_LABEL_TABLE}) AS published_rows, "
-        f"({repeated_features_sql()}) AS repeated_features, "
+        f"SELECT (SELECT count(*) FROM {published}) AS published_rows, "
+        f"({repeated or repeated_features_sql()}) AS repeated_features, "
         f"count(*) AS taxonomy_rows, "
         f"count(DISTINCT feature_id) AS taxonomy_feature_ids, "
         f"count(*) FILTER (WHERE feature_id IS NULL) AS unnamed_rows "
@@ -159,14 +162,13 @@ def taxonomy_diagnostics_sql() -> str:
 
 
 def repeated_features_sql() -> str:
-    """How many rows `TAXONOMY_TABLE` holds beyond one per feature, for
-    `refuse_repeated_features`."""
+    """How many rows `TAXONOMY_TABLE` holds beyond one per feature."""
     return f"SELECT count(*) - count(DISTINCT feature_idx) FROM {TAXONOMY_TABLE}"
 
 
 def refuse_repeated_features(repeated_features: int) -> None:
     """Refuse a taxonomy that holds more than one row for some feature: a malformed
-    reference, on either axis."""
+    reference."""
     if repeated_features:
         raise ValueError(
             f"this reference's taxonomy holds more than one row for {repeated_features} "
@@ -226,11 +228,11 @@ def phylogeny_table_sql(source: str) -> str:
 
     **A tip's own name is dropped on the way in.** Nothing downstream reads it — the
     shear renames every tip from the mint, and an unpublished one is left nameless — and
-    on a large reference the tip labels are most of the tree: in a tree of about 660k
-    nodes they are half the nodes and the bulk of 407 MB of Newick, held for the length
-    of the run for nothing. It also
-    makes the promise that no reference-internal FASTA header can reach a published file
-    structural rather than a property of one CASE expression downstream.
+    on a large reference the tip labels are most of the tree: in the Greengenes2 backbone
+    (about 660k nodes, measured) they are half the nodes and the bulk of 407 MB of Newick,
+    held for the length of the run for nothing. It also makes the promise that no
+    reference-internal FASTA header can reach a published file structural rather than a
+    property of one CASE expression downstream.
     """
     projection = ", ".join(
         "CASE WHEN is_tip THEN NULL ELSE name END AS name" if column == "name" else column

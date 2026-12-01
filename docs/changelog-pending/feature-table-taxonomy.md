@@ -10,5 +10,5 @@
   before any handle is minted.
   `qiita feature-table select --taxonomy NAME VERSION` writes it beside the bundle as
   `<stem>.taxonomy.parquet` and records the reference in the manifest; `--classified-only`
-  keeps only the features the reference classifies, narrowed on the caller's machine from the
+  keeps only the features that the reference classifies, narrowed on the caller's machine from the
   table it downloaded, and refuses a reference that classifies none of them.

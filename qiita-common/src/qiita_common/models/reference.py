@@ -32,9 +32,9 @@ class ReferenceStatus(StrEnum):
     FAILED = "failed"
 
 
-# The statuses whose data is servable over Flight: `active` (loaded) or `indexing`
-# (mid-reindex, still serving the prior index). Any other status may hold partial or
-# stale rows.
+# The statuses whose data is servable over Flight: `active` (loaded) or `indexing` (a
+# host reference whose data is loaded while its rype index builds). Any other status may
+# hold partial or stale rows.
 SERVABLE_REFERENCE_STATUSES = (ReferenceStatus.ACTIVE, ReferenceStatus.INDEXING)
 
 
