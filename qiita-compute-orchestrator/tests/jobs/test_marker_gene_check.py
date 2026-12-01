@@ -439,6 +439,13 @@ def test_an_accession_outside_the_class_map_raises(tmp_path):
         _classify(tmp_path, hits)
 
 
+def test_a_hit_for_a_read_not_in_the_sample_raises(tmp_path):
+    """A table scanned from another subsample than the FASTA must not lose its hits silently."""
+    hits = [_hit(1, _BACTERIA_SSU, 1, 150), _hit(7, _BACTERIA_SSU, 1, 150)]
+    with pytest.raises(ValueError, match="read 7"):
+        _classify(tmp_path, hits, {1: _READ_LEN, 2: _READ_LEN})
+
+
 @pytest.mark.parametrize(
     "header",
     [

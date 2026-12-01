@@ -96,13 +96,23 @@ _UNKNOWN_ACCESSION_SQL = (
     f"WITH {_HIT_CTES} SELECT sequence_idx, accession FROM hit WHERE class IS NULL LIMIT 1"
 )
 
+_SAMPLED_CTE = (
+    "sampled AS (SELECT read_id::BIGINT AS sequence_idx, length(sequence1) AS len"
+    " FROM read_fastx(?))"
+)
+
+_UNSAMPLED_HIT_SQL = (
+    f"WITH {_HIT_CTES}, {_SAMPLED_CTE}"
+    " SELECT sequence_idx FROM hit ANTI JOIN sampled USING (sequence_idx) LIMIT 1"
+)
+
 # Per read: the class of its best-scoring hit, then the length covered by the union of that
 # class's hit intervals, merged by miint's `compress_intervals`
 # (https://the-miint.github.io/duckdb-miint/alignment_analysis/#merge-overlapping-intervals).
 # `lo - 1, hi` makes nhmmer's inclusive `[lo, hi]` half-open, the form `compress_intervals` merges.
 _CLASS_COUNTS_SQL = f"""
 WITH {_HIT_CTES},
-sampled AS (SELECT read_id::BIGINT AS sequence_idx, length(sequence1) AS len FROM read_fastx(?)),
+{_SAMPLED_CTE},
 kept AS (
     SELECT h.sequence_idx, h.class, h.lo, h.hi, h.score, s.len
     FROM hit h JOIN sampled s USING (sequence_idx) WHERE h.evalue <= ?
@@ -234,13 +244,17 @@ def _class_counts(conn, inputs: Inputs) -> dict[MarkerClass, int]:
     unknown = conn.execute(_UNKNOWN_ACCESSION_SQL, [hits, *class_map]).fetchone()
     if unknown:
         raise ValueError(f"hit for {unknown[0]} names accession {unknown[1]}, not a known model")
+    sample = str(inputs.marker_sample_fasta)
+    unsampled = conn.execute(_UNSAMPLED_HIT_SQL, [hits, *class_map, sample]).fetchone()
+    if unsampled:
+        raise ValueError(f"{hits} has a hit for read {unsampled[0]}, which is not in {sample}")
     counts = dict.fromkeys(MarkerClass, 0)
     for name, n in conn.execute(
         _CLASS_COUNTS_SQL,
         [
             hits,
             *class_map,
-            str(inputs.marker_sample_fasta),
+            sample,
             _MAX_EVALUE,
             [c.value for c in _TIE_ORDER],
             _MIN_SPAN.denominator,
