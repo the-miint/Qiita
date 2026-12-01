@@ -436,6 +436,9 @@ through the same `qiita_common.analytic` relabel the client-side table uses
 (`ft.FEATURE_AXIS` here, `ft.GENOME_AXIS` there), and answers one Arrow IPC stream: a
 row per value carrying its feature's sequence and md5, with the columns (JSON) and the
 row count in the schema's metadata (`qiita_common.feature_table_stream` says how a
-reader knows it is whole). Authorization, the identifier mints and the
-ticket scope are the ones described above; the CLI writes the bundle, BIOM included,
-with `feature-table build`'s writer.
+reader knows it is whole). Authorization and the identifier mints are the ones
+described above. The ticket is not one alignment run: it names the cohort's runs and
+prep_samples as two lists (`amplicon_cohort_where` in `query.rs`), which the data plane
+applies independently, so the control plane keeps only the cohort's own
+(run, prep_sample) pairs (`stage_cohort_values`). The CLI writes the bundle, BIOM
+included, with `feature-table build`'s writer.
