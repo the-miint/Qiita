@@ -538,7 +538,8 @@ that attempt dies after the mint, a retry of the same ticket asks only that sour
 hold a different number of reads (below); while that source is down the run waits, and
 the ticket retries. If that source refuses the run for good (its object gone, say), the
 run fails, its reason saying only that source was asked; getting it from the other
-source means removing the pool and importing again.
+source means removing the pool (`qiita delete-sequenced-pool --force`, which takes every
+prep_sample in the pool with it) and importing again.
 
 **Which reads a run stores depends on its source.** ENA lists three FASTQs for a paired
 run with unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and
