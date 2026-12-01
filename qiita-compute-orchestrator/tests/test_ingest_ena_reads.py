@@ -1309,7 +1309,6 @@ def test_a_run_on_sra_is_stored_from_sra_and_ena_is_not_asked(fake_mint, monkeyp
         duckdb.IOException("IO Error: read_sra: SRR001: blob checksum mismatch"),
         _SRA_503,
         "count-mismatch",
-        "no-portal-record",
         "zero-rows",
     ],
     ids=[
@@ -1319,20 +1318,16 @@ def test_a_run_on_sra_is_stored_from_sra_and_ena_is_not_asked(fake_mint, monkeyp
         "damaged",
         "transient",
         "count-mismatch",
-        "no-portal-record",
         "zero-rows",
     ],
 )
 def test_a_run_sra_cannot_supply_is_stored_from_ena(fake_mint, monkeypatch, tmp_path, sra_failure):
     """No object, a refused kind (cSRA, SRA Lite), damage, a transient error that
-    outlasted httpfs's retries, counts that disagree with the Portal or a Portal with no
-    record of the run, or no reads: the run is fetched from ENA instead, and recorded
-    as ENA's."""
+    outlasted httpfs's retries, counts that disagree with the Portal, or no reads: the
+    run is fetched from ENA instead, and recorded as ENA's."""
     portal = {}
     if sra_failure == "count-mismatch":
         sra_failure, portal = _SRA_ROWS, {"SRR001": (2, 16)}
-    elif sra_failure == "no-portal-record":
-        sra_failure, portal = _SRA_ROWS, {"SRR001": None}
     sra = {"SRR001": [] if sra_failure == "zero-rows" else sra_failure}
     fakes = _Sources(sra=sra, ena={"SRR001": _ENA_ROWS}, portal=portal).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
@@ -1344,6 +1339,34 @@ def test_a_run_sra_cannot_supply_is_stored_from_ena(fake_mint, monkeypatch, tmp_
     assert _outcomes_by_run(outputs)["SRR001"]["download_source"] == "ena"
     assert _outcomes_by_run(outputs)["SRR001"]["download_integrity_check"] == "fastq_md5"
     assert fake_mint == [(10, 1)]
+
+
+def test_a_run_the_portal_has_no_record_of_is_not_read_from_sra(fake_mint, monkeypatch, tmp_path):
+    """The run was registered from the Portal, so a Portal with no record of it means
+    SRA's copy could not be checked: the copy is refused before it is read, not after
+    the whole object has been fetched, and the run comes from ENA."""
+    fakes = _Sources(
+        sra={"SRR001": _SRA_ROWS}, ena={"SRR001": _ENA_ROWS}, portal={"SRR001": None}
+    ).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert fakes.portal_calls == ["SRR001"]
+    assert fakes.calls == [("ena", "SRR001")]
+    assert _outcomes_by_run(outputs)["SRR001"]["download_source"] == "ena"
+
+
+def test_a_run_the_portal_has_no_record_of_names_it_when_no_source_supplies_it(
+    fake_mint, monkeypatch, tmp_path
+):
+    _Sources(sra={"SRR001": _SRA_ROWS}, portal={"SRR001": None}).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(inputs, tmp_path / "ws")
+    assert exc.value.kind is FailureKind.BAD_INPUT
+    assert "SRR001" in exc.value.reason and "no record" in exc.value.reason
 
 
 def test_each_run_falls_back_on_its_own(fake_mint, monkeypatch, tmp_path):
@@ -1695,10 +1718,8 @@ def test_sra_counts_that_agree_with_the_portal_pass(portal, spots, paired, bases
         ((100, 29999), 100, 100, 30000),
         # twice the spots is a read count only when the spots are pairs
         ((200, 15000), 100, 0, 15000),
-        # registered from the Portal, so a missing record is not "no counts"
-        (None, 100, 100, 30000),
     ],
-    ids=["spots", "bases", "reads-not-spots-on-single", "portal-no-record"],
+    ids=["spots", "bases", "reads-not-spots-on-single"],
 )
 def test_sra_counts_that_disagree_with_the_portal_refuse_the_source(portal, spots, paired, bases):
     """A disagreement means SRA's object is not the run the Portal describes; the run
@@ -1706,8 +1727,7 @@ def test_sra_counts_that_disagree_with_the_portal_refuse_the_source(portal, spot
     with pytest.raises(ingest_module._SourceRefused) as exc:
         ingest_module._check_portal_counts("SRR001", portal, spots, paired, bases)
     assert "SRR001" in str(exc.value)
-    if portal is not None:
-        assert str(portal[0]) in str(exc.value) and str(spots) in str(exc.value)
+    assert str(portal[0]) in str(exc.value) and str(spots) in str(exc.value)
 
 
 _LIVE = pytest.mark.skipif(

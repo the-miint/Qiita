@@ -241,7 +241,7 @@ def sra_run_url(run_accession: str) -> str:
 
 def _check_portal_counts(
     run_accession: str,
-    portal: tuple[int | None, int | None] | None,
+    portal: tuple[int | None, int | None],
     spots: int,
     paired: int,
     bases: int,
@@ -253,10 +253,8 @@ def _check_portal_counts(
     `read_count` must be the spot count, or, for a run with pairs, the read count: ENA
     counts reads for some paired runs submitted to it (ERR13302205: `read_count`
     216,058, NCBI's 108,029 spots, equal bases). Then `PORTAL_COUNTS`. Raises
-    `_SourceRefused` on a disagreement, and when the Portal has no record of the run,
-    since the run was registered from it."""
-    if portal is None:
-        raise _SourceRefused(f"SRA run {run_accession}: the ENA Portal has no record of it")
+    `_SourceRefused` on a disagreement. A Portal with no record of the run is refused
+    before the object is read (`_no_portal_record`)."""
     read_count, base_count = portal
     if not read_count:
         return IntegrityCheck.SRA_CHECKSUMS
@@ -265,6 +263,14 @@ def _check_portal_counts(
     raise _SourceRefused(
         f"SRA run {run_accession}: {spots} spots ({paired} paired) and {bases} bases, but "
         f"the ENA Portal reports read_count {read_count} and base_count {base_count}"
+    )
+
+
+def _no_portal_record(run_accession: str) -> _SourceRefused:
+    """SRA's refusal of a run the Portal has no record of: the run was registered from
+    the Portal, so its SRA copy cannot be checked and is not read."""
+    return _SourceRefused(
+        f"SRA run {run_accession}: the ENA Portal has no record of it, so its SRA copy was not read"
     )
 
 
@@ -603,6 +609,18 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     raise _RunFetchFailure(
                         _combine_sources(run_accession, [*failed, (source, failure)])
                     ) from exc
+                if portal is None:
+                    failed.append(
+                        (
+                            source,
+                            _classify_sra_fetch_error(
+                                run_accession,
+                                _no_portal_record(run_accession),
+                                step_name=YAML_STEP_NAME,
+                            ),
+                        )
+                    )
+                    continue
             try:
                 if source is DownloadSource.SRA:
                     count, paired, bases = await asyncio.to_thread(
