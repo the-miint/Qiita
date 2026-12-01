@@ -1,6 +1,6 @@
 ### Changed
 
-- **A study whose default tier is `public` opens its data to every signed-in caller (#TBD).**
+- **A study whose default tier is `public` opens its data to every signed-in caller (#972).**
   - A caller with no grant on such a study now reads its data wherever a grantee at `viewer`
     would: the study-scoped biosample, sequenced-sample, pool and field reads and lookups, the
     biosample idx and sequenced-sample idx listings, the qc-check, sequence-range and SynDNA
@@ -24,6 +24,6 @@
 ### Fixed
 
 - **A study's owner reads the global record of the biosamples linked to their study even with
-  no grant row (#TBD).** `GET /api/v1/biosample/{biosample_idx}` answered 403 to an owner whose
+  no grant row (#972).** `GET /api/v1/biosample/{biosample_idx}` answered 403 to an owner whose
   own `study_access` row had been revoked, for a biosample someone else owned, although
   ownership admits them to every other read of the study.
