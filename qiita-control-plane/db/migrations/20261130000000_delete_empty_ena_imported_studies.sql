@@ -70,7 +70,7 @@ BEGIN
        SET study_idx = NULL,
            study_created = false,
            failure_reason = concat_ws('; ', failure_reason,
-                                      'the study it left empty was deleted later')
+                                      'the empty study it named was deleted later')
      WHERE study_idx = ANY (doomed) AND state = 'failed';
     DELETE FROM qiita.study_access WHERE study_idx = ANY (doomed);
     DELETE FROM qiita.biosample_study_field WHERE study_idx = ANY (doomed);

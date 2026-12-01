@@ -183,9 +183,10 @@ failing its item with `another import holds <accession>; gave up waiting 90s for
 A native `POST /study` or `PATCH /study/{idx}` naming the accession meanwhile waits 3 s, then
 answers 409. If the import then rolls back, the same request succeeds.
 
-An item whose reason ends `the study it left empty was deleted later` has no
+An item whose reason ends `the empty study it named was deleted later` has no
 `study_idx`: migration `20261130000000_delete_empty_ena_imported_studies` deleted the
-empty study it had left, with its `QS` handle, grants and study-local fields.
+empty study it named, which a failed first import had left, with its `QS` handle, grants
+and study-local fields.
 Re-import the accession to create the study afresh. The migration's view
 `qiita.empty_ena_imported_study` defines such a study (what it checks is in the
 migration's header) and should list none:

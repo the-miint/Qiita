@@ -19,6 +19,7 @@ import secrets
 import asyncpg
 import pytest
 import pytest_asyncio
+from qiita_common.models.ena_import import BatchItemState
 
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.ena_import_batch import (
@@ -171,15 +172,32 @@ async def _study_exists(conn: asyncpg.Connection, study_idx: int) -> bool:
 
 
 async def test_up_deletes_an_empty_import_created_study_and_every_row_hanging_off_it(mig):
-    """The study, its QS handle, owner grant and library fields go, and the item that
-    created it no longer names it, so a re-import of the accession creates a study
-    afresh rather than being refused against a missing one."""
+    """The study, its QS handle, owner grant and library fields go, and no item names
+    it any more, so a re-import of the accession creates a study afresh rather than
+    being refused against a missing one. A failed re-import that named the study goes
+    the same way; it did not create the study, so the reason it gets must hold for it
+    too."""
     created_idx = mig["created_idx"]
     async with mig["pool"].acquire() as conn:
         tr = conn.transaction()
         await tr.start()
         try:
             await _in_isolation(conn, mig)
+            reimport_batch_idx = await insert_ena_import_batch(
+                conn, submitted_by_principal_idx=mig["principal_idx"]
+            )
+            reimport_item_idx = await insert_ena_import_batch_item(
+                conn,
+                batch_idx=reimport_batch_idx,
+                ena_study_accession=mig["created_accessions"]["bioproject"],
+            )
+            await conn.execute(
+                "UPDATE qiita.ena_import_batch_item"
+                " SET study_idx = $2, state = $3, failure_reason = 'boom' WHERE idx = $1",
+                reimport_item_idx,
+                created_idx,
+                BatchItemState.FAILED,
+            )
             before = await _rows_hanging_off(conn, created_idx)
             assert all(before.values()), before
             await conn.execute(migrate_up(_MIGRATION.read_text()))
@@ -194,16 +212,26 @@ async def test_up_deletes_an_empty_import_created_study_and_every_row_hanging_of
                 ),
                 0,
             )
-            item = await conn.fetchrow(
-                "SELECT state, study_idx, study_created, failure_reason"
-                " FROM qiita.ena_import_batch_item WHERE idx = $1",
-                mig["item_idx"],
-            )
-            assert item["state"] == "failed"
-            assert item["study_idx"] is None
-            assert not item["study_created"]
-            assert item["failure_reason"].startswith(_FAILURE_REASON)
-            assert item["failure_reason"] != _FAILURE_REASON
+            items = {
+                row["idx"]: row
+                for row in await conn.fetch(
+                    "SELECT idx, state, study_idx, study_created, failure_reason"
+                    " FROM qiita.ena_import_batch_item WHERE idx = ANY ($1::bigint[])",
+                    [mig["item_idx"], reimport_item_idx],
+                )
+            }
+            for item_idx, reason in (
+                (mig["item_idx"], _FAILURE_REASON),
+                (reimport_item_idx, "boom"),
+            ):
+                item = items[item_idx]
+                assert item["state"] == BatchItemState.FAILED
+                assert item["study_idx"] is None
+                assert not item["study_created"]
+                assert (
+                    item["failure_reason"]
+                    == f"{reason}; the empty study it named was deleted later"
+                )
             assert await conn.fetchval("SELECT count(*) FROM qiita.empty_ena_imported_study") == 0
 
             # The deploy re-runs the up block after the restart; a second run is a no-op.
