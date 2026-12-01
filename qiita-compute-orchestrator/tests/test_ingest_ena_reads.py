@@ -20,7 +20,7 @@ import duckdb
 import pytest
 import yaml
 from pydantic import ValidationError
-from qiita_common.api_paths import compute_reads_staging_path
+from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.duckdb_miint import MIINT_ENA_PORTAL_URL_BASE_VAR
 from qiita_common.ena_accession import RUN_ACCESSION_FORM
@@ -1583,7 +1583,7 @@ def cp_ranges(monkeypatch):
         return ranges[prep_sample_idx]
 
     async def _existing(*, http, prep_sample_idx):
-        return ranges[prep_sample_idx]
+        return ranges.get(prep_sample_idx)
 
     monkeypatch.setattr(retry_module, "mint_sequence_range", _mint)
     monkeypatch.setattr(retry_module, "get_sequence_range", _existing)
@@ -1656,6 +1656,90 @@ def test_a_retry_stays_on_the_source_that_numbered_the_run(
     assert [idx for _, idx, _ in _durable_rows(inputs.reads_staging_root, 10)] == list(
         range(10000, 10000 + len(first_rows))
     )
+
+
+def test_a_pinned_source_that_fails_for_good_fails_the_run_saying_why(
+    cp_ranges, monkeypatch, tmp_path
+):
+    """Once the run is numbered from SRA's count, SRA losing the object is the run's
+    failure: ENA's copy cannot reuse the numbering, and the reason says so rather than
+    leaving the operator to wonder why ENA was not asked."""
+    fakes = _Sources(
+        sra={"SRR001": _SRA_WITH_UNPAIRED},
+        ena={"SRR001": _ENA_PAIRS_ONLY},
+        portal={"SRR001": _counts(_SRA_WITH_UNPAIRED)[::2]},
+    ).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
+    _killed_after_the_mint(monkeypatch)
+    with pytest.raises(MemoryError):
+        _run(inputs, tmp_path / "ws1")
+
+    fakes.sra["SRR001"] = duckdb.IOException(
+        "IO Error: read_sra: SRR001: HTTP HEAD error on '...' (HTTP 404 Not Found)"
+    )
+    with pytest.raises(BackendFailure) as exc:
+        _run(inputs, tmp_path / "ws2")
+
+    assert exc.value.kind is FailureKind.BAD_INPUT
+    assert "404" in exc.value.reason and "only SRA was asked" in exc.value.reason
+    assert ("ena", "SRR001") not in fakes.calls
+
+
+def test_a_record_with_nothing_numbered_pins_nothing(cp_ranges, monkeypatch, tmp_path):
+    """The source is recorded before the mint, so an attempt that dies at the mint
+    leaves a record with no numbering behind it. Nothing then binds the run to that
+    source, and a retry falls back from it as a first attempt would."""
+    fakes = _Sources(
+        sra={"SRR001": _SRA_WITH_UNPAIRED},
+        ena={"SRR001": _ENA_PAIRS_ONLY},
+        portal={"SRR001": _counts(_SRA_WITH_UNPAIRED)[::2]},
+    ).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
+    real_mint = retry_module.mint_sequence_range
+
+    async def _dies(**kwargs):
+        raise MemoryError("killed at the mint")
+
+    monkeypatch.setattr(retry_module, "mint_sequence_range", _dies)
+    with pytest.raises(MemoryError):
+        _run(inputs, tmp_path / "ws1")
+    monkeypatch.setattr(retry_module, "mint_sequence_range", real_mint)
+    fakes.sra["SRR001"] = duckdb.IOException(
+        "IO Error: read_sra: SRR001: HTTP HEAD error on '...' (HTTP 404 Not Found)"
+    )
+
+    outputs = _run(inputs, tmp_path / "ws2")
+
+    assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "ena"
+
+
+@pytest.mark.parametrize("ticket", [_WORK_TICKET_IDX, 99], ids=["this-ticket", "another-ticket"])
+def test_a_damaged_source_record_fails_loud_naming_its_file(monkeypatch, tmp_path, ticket):
+    """The record is written whole, so a damaged one was changed by something else.
+    Whichever ticket it claims, the step stops naming the file instead of guessing
+    where the run's reads came from."""
+    _Sources(sra={"SRR001": _SRA_ROWS}).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
+    record = compute_read_source_path(inputs.reads_staging_root, 10)
+    record.parent.mkdir(parents=True)
+    record.write_text(f'{{"work_ticket_idx": {ticket}, "outc')
+
+    with pytest.raises(ValueError, match="read_source.json") as exc:
+        _run(inputs, tmp_path / "ws")
+    assert "prep_sample 10" in str(exc.value)
+
+
+def test_the_source_record_is_written_whole(cp_ranges, monkeypatch, tmp_path):
+    """Written through a temporary file and a rename, like the durable copy, so a kill
+    mid-write leaves no half record for a retry to read."""
+    _Sources(sra={"SRR001": _SRA_ROWS}).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
+
+    _run(inputs, tmp_path / "ws")
+
+    record = compute_read_source_path(inputs.reads_staging_root, 10)
+    assert json.loads(record.read_text())["work_ticket_idx"] == _WORK_TICKET_IDX
+    assert sorted(p.name for p in record.parent.iterdir()) == ["read.parquet", record.name]
 
 
 def test_a_source_another_ticket_was_given_does_not_bind_this_one(cp_ranges, monkeypatch, tmp_path):

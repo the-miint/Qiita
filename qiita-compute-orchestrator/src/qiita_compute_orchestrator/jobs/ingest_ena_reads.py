@@ -9,12 +9,13 @@ ENA either way. A run SRA cannot supply falls back to the next source: no object
 `read_sra` refuses (cSRA, SRA Lite, consensus databases, unknown encodings), damage, a
 transient error that outlasted httpfs's retries (`MIINT_HTTP_RETRY_SETTINGS`), no reads,
 or spot and base counts that disagree with the ENA Portal's (`_check_portal_counts`);
-`_is_sra_supply_error` says which errors those are. Each stored run is listed in
-`run_outcomes` with its source and the check its reads passed (`IntegrityCheck`), kept
-beside its durable copy (`compute_read_source_path`) so a ticket retry that skips the
-run still reports it. Recorded before the run's read numbering is minted, it also keeps
-a retry of the ticket on the source that numbered the run (`_ReadSource`). A failed
-run's reason gives each source's answer.
+`_is_sra_supply_error` says which raised errors those are, and a run the Portal has no
+record of is refused before its object is read (`_no_portal_record`). Each stored run is
+listed in `run_outcomes` with its source and the check its reads passed
+(`IntegrityCheck`), kept beside its durable copy (`compute_read_source_path`) so a
+ticket retry that skips the run still reports it. Recorded before the run's read
+numbering is minted, it also keeps a retry of the ticket on the source the run's reads
+were numbered from (`_ReadSource`). A failed run's reason gives each source's answer.
 
 For every `(prep_sample_idx, ena_run_accession)` in the runner-staged
 `ena_run_map.parquet` roster, fetch that run's reads, mint a contiguous
@@ -73,7 +74,7 @@ import sys
 from pathlib import Path
 
 import duckdb
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.duckdb_miint import MIINT_ENA_PORTAL_URL_BASE_VAR
@@ -103,7 +104,7 @@ from ..miint import (
     open_miint_conn,
 )
 from ..read_staging import hardlink, per_slot_caps, read_roster_parquet, write_sorted_reads
-from ..sequence_range_retry import mint_or_reuse_sequence_range
+from ..sequence_range_retry import mint_or_reuse_sequence_range, range_minted_by
 
 # Hard-coded (not derived from the YAML) so a rename diverging from the
 # `- step: ingest_ena_reads` entry fails loudly at BackendFailure attribution.
@@ -186,12 +187,14 @@ class _ReadSource(BaseModel):
     """What `compute_read_source_path` holds for a run: its outcome, and the ticket
     that recorded it.
 
-    Written before the run's read numbering is minted, so a retry of the same ticket
-    asks only `outcome.reads_source` (`_pinned_source`): the numbering covers that
-    source's count, and another source's copy of the run can hold a different number
-    of reads (SRA keeps a paired run's unpaired spots, the ENA path does not), which
-    `mint_or_reuse_sequence_range` refuses. Another ticket's record binds nothing:
-    whether this ticket may number the run is the control plane's call."""
+    Written before the run's read numbering is minted, so that once it is, a retry of
+    the same ticket asks only `outcome.reads_source` (`_pinned_source`): the numbering
+    covers that source's count, and another source's copy of the run can hold a
+    different number of reads (docs/runbooks/ena-import.md, "Which reads a run
+    stores"), which `mint_or_reuse_sequence_range` refuses. A record another ticket
+    wrote does not limit which sources this ticket asks: whether this ticket may number
+    the run is the control plane's call. Written whole (`_write_read_source`), like the
+    durable copy."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -199,12 +202,41 @@ class _ReadSource(BaseModel):
     outcome: StoredRunOutcome
 
 
-def _pinned_source(source_file: Path, work_ticket_idx: int) -> DownloadSource | None:
-    """The source an earlier attempt of this ticket recorded for the run, if any."""
+def _read_read_source(source_file: Path, prep_sample_idx: int) -> _ReadSource:
+    """Parse the run's record. Raises ValueError naming the file when it is not one
+    this step wrote: it is written whole, so something else changed it."""
+    try:
+        return _ReadSource.model_validate_json(source_file.read_bytes())
+    except ValidationError as exc:
+        raise ValueError(
+            f"prep_sample {prep_sample_idx}: {source_file} is not a record of where its "
+            f"reads came from ({exc.error_count()} error(s)); this step writes it whole, so "
+            "something else changed it. Remove it and the run is fetched again"
+        ) from exc
+
+
+def _write_read_source(source_file: Path, record: _ReadSource) -> None:
+    """Write the record through a temporary file and a rename, so a kill mid-write
+    leaves no partial record for a retry to read."""
+    partial = source_file.with_name(source_file.name + ".partial")
+    partial.write_text(record.model_dump_json())
+    os.replace(partial, source_file)
+
+
+async def _pinned_source(
+    http: object, source_file: Path, prep_sample_idx: int, work_ticket_idx: int
+) -> DownloadSource | None:
+    """The source an earlier attempt of this ticket numbered the run from: its record,
+    when this ticket also minted the run's range. A record with no such range (the
+    attempt died before or at the mint) pins nothing."""
     if not source_file.exists():
         return None
-    recorded = _ReadSource.model_validate_json(source_file.read_bytes())
-    return recorded.outcome.reads_source if recorded.work_ticket_idx == work_ticket_idx else None
+    recorded = _read_read_source(source_file, prep_sample_idx)
+    if recorded.work_ticket_idx != work_ticket_idx:
+        return None
+    if not await range_minted_by(http, prep_sample_idx, work_ticket_idx, step_name=YAML_STEP_NAME):
+        return None
+    return recorded.outcome.reads_source
 
 
 def _pinned_failure(failure: BackendFailure, pinned: DownloadSource) -> BackendFailure:
@@ -253,8 +285,7 @@ def _check_portal_counts(
     `read_count` must be the spot count, or, for a run with pairs, the read count: ENA
     counts reads for some paired runs submitted to it (ERR13302205: `read_count`
     216,058, NCBI's 108,029 spots, equal bases). Then `PORTAL_COUNTS`. Raises
-    `_SourceRefused` on a disagreement. A Portal with no record of the run is refused
-    before the object is read (`_no_portal_record`)."""
+    `_SourceRefused` on a disagreement."""
     read_count, base_count = portal
     if not read_count:
         return IntegrityCheck.SRA_CHECKSUMS
@@ -437,9 +468,9 @@ def _classify_ena_fetch_error(
 def _is_sra_supply_error(run_accession: str, exc: Exception) -> bool:
     """True when `exc` says SRA could not supply the run, so the next source is asked:
     counts that disagree (`_SourceRefused`), or a refusal or fetch failure `read_sra`
-    raised for the run, which starts `read_sra: <run>` (docs/duckdb-miint.md, `read_sra`:
-    text, not a structured mark, and undocumented upstream). Anything else, a local
-    disk error or out of memory among them, is the job's own failure."""
+    raised for the run, whose text starts `read_sra: <run>` (docs/duckdb-miint.md,
+    `read_sra`). Anything else, a local disk error or out of memory among them, is the
+    job's own failure."""
     if isinstance(exc, _SourceRefused):
         return True
     return isinstance(exc, duckdb.IOException | duckdb.InvalidInputException) and (
@@ -598,7 +629,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         run_sources: tuple[DownloadSource, ...],
     ) -> tuple[int, DownloadSource, IntegrityCheck]:
         """Stage the run's reads from the first of `run_sources` that supplies them.
-        Raises `_RunFetchFailure` when none does, and an unrecognised error as is."""
+        Raises `_RunFetchFailure` when none does, and an unrecognized error as is."""
         failed: list[tuple[DownloadSource, BackendFailure]] = []
         for source in run_sources:
             if source is DownloadSource.SRA:
@@ -682,14 +713,16 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 hardlink(durable, part)
                 if not source_file.exists():
                     return None
-                return _ReadSource.model_validate_json(source_file.read_bytes()).outcome
+                return _read_read_source(source_file, prep_sample_idx).outcome
 
             durable.parent.mkdir(parents=True, exist_ok=True)
             intermediate = durable.parent / "_intermediate_reads.parquet"
             # Per-run temp dir so concurrent slots never collide on spill.
             run_tmp = duckdb_tmp / str(prep_sample_idx)
             run_tmp.mkdir(parents=True, exist_ok=True)
-            pinned = _pinned_source(source_file, inputs.work_ticket_idx)
+            pinned = await _pinned_source(
+                http, source_file, prep_sample_idx, inputs.work_ticket_idx
+            )
             try:
                 try:
                     count, source, check = await _fetch(
@@ -711,10 +744,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 )
                 # Before the mint (`_ReadSource`), so also before the durable copy is
                 # published: a published copy always has it.
-                source_file.write_text(
-                    _ReadSource(
-                        work_ticket_idx=inputs.work_ticket_idx, outcome=stored
-                    ).model_dump_json()
+                _write_read_source(
+                    source_file, _ReadSource(work_ticket_idx=inputs.work_ticket_idx, outcome=stored)
                 )
 
                 sequence_idx_start = await mint_or_reuse_sequence_range(

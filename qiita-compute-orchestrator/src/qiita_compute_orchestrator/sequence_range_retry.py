@@ -145,6 +145,20 @@ def cp_call_failure(
     )
 
 
+async def range_minted_by(
+    http: httpx.AsyncClient, prep_sample_idx: int, work_ticket_idx: int, *, step_name: str
+) -> bool:
+    """True when `prep_sample_idx` has a range and `work_ticket_idx` minted it. Read
+    through `cp_call_with_retry`; a call that still fails maps as `cp_call_failure`."""
+    try:
+        existing = await cp_call_with_retry(
+            lambda: get_sequence_range(http=http, prep_sample_idx=prep_sample_idx)
+        )
+    except (httpx.HTTPStatusError, httpx.TransportError) as exc:
+        raise cp_call_failure(prep_sample_idx, exc, step_name=step_name) from exc
+    return existing is not None and existing.minted_by_work_ticket_idx == work_ticket_idx
+
+
 async def mint_or_reuse_sequence_range(
     http: httpx.AsyncClient,
     prep_sample_idx: int,
@@ -356,9 +370,10 @@ async def mint_or_reuse_sequence_range(
             # The existing range was minted against a different read count than this
             # attempt's input — reusing it would write sequence_idx values that
             # mismatch qiita.sequence_range at registration. The input is immutable
-            # between submit and execution (a job whose input has more than one source
-            # keeps a retry on the one that was numbered: `ingest_ena_reads`'s
-            # `_ReadSource`), so this is unreachable in practice; fail loudly if it isn't.
+            # between submit and execution (a job that can fetch its input from more
+            # than one source keeps a retry on the source the reads were numbered from,
+            # as `ingest_ena_reads` does), so this is unreachable in practice; fail
+            # loudly if it isn't.
             raise BackendFailure(
                 kind=FailureKind.BAD_INPUT,
                 stage=WorkTicketFailureStage.STEP_RUN,
