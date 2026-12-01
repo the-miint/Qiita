@@ -106,8 +106,8 @@ _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing study"
 _ACCESSION_WRITE_LOCK_TIMEOUT_MS = 3_000
 _MSG_DEADLOCK = "the study write lost a deadlock with a concurrent write; re-issue the request"
 _MSG_ACCESSION_HELD = (
-    "another transaction holds an uncommitted study with this accession or study_idx,"
-    " most likely an ENA import creating it; re-issue the request once it ends"
+    "a study with this accession or study_idx is being created (most likely by an ENA"
+    " import); retry once it finishes"
 )
 
 # GET /study page size. Bounded so a wet_lab_admin (who may read every study)

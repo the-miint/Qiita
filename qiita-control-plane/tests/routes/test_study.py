@@ -1356,7 +1356,10 @@ async def test_write_naming_an_accession_an_import_holds_answers_409(ctx, monkey
         resp = await asyncio.wait_for(write, timeout=10)
     assert resp.status_code == 409, resp.text
     assert "Retry-After" not in resp.headers
-    assert "ENA import" in resp.json()["detail"]
+    # A client reads the detail; it names what is happening, not the database's terms.
+    detail = resp.json()["detail"]
+    assert "being created" in detail and "ENA import" in detail
+    assert "transaction" not in detail and "uncommitted" not in detail
 
 
 async def test_patch_waiting_on_a_concurrent_patch_of_the_row_still_answers_412(ctx, monkeypatch):
