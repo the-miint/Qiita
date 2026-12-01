@@ -532,6 +532,34 @@ against `fastq_md5` (below). The check applied is recorded beside the source
 (`download_integrity_check`). What each check covers and misses, including the read
 count ENA reports for some paired runs, is on `IntegrityCheck` and `_check_portal_counts`.
 
+**A retry keeps the source that numbered the run.** A run's read numbering is minted
+from the count its source returned, before the durable copy is written. If that attempt
+dies, a retry of the same ticket asks only that source, since the other source's copy can
+hold a different number of reads (below); while that source is down the run waits, and
+the ticket retries.
+
+**Which reads a run stores depends on its source.** ENA lists three FASTQs for a paired
+run with unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and
+`<run>.fastq.gz` with the spots that have one read. From SRA, `read_sra` returns every
+spot, an unpaired one with `sequence2` NULL, as `fasterq-dump --split-3` writes them and
+as the Portal's `read_count` and `base_count` count them. From ENA, `read_ena_sequences`
+reads only the `_1`/`_2` files and skips the third, so the unpaired spots are not
+stored, and the ENA path is not compared with the Portal's counts, so nothing flags the
+shortfall. Probed 2026-12-01 through the job's own staging functions and the Portal's
+files:
+
+| Run | Portal `read_count` / bases | From SRA: rows (pairs) | From ENA: rows (all pairs) | `<run>.fastq.gz` |
+|---|---|---|---|---|
+| DRR274142 | 42,008 / 23,291,674 | 42,008 (41,775) | 41,775 | 233 reads |
+| SRR18979563 | 7,770 / 2,346,087 | 7,770 (7,767) | 7,767 | 3 reads |
+| SRR14651869 | 47,970 / 9,059,837 | 47,970 (14,521) | 14,521 | 33,449 reads |
+
+In all three, SRA's pairs equal the `_1`/`_2` records and SRA's unpaired spots equal the
+third file's records, read id, sequence and quality alike, so the two sources differ only
+by those spots. A pool can therefore hold runs stored both ways; `reads_source` says
+which. Runs with no unpaired spots (the parity runs in the live tests) store the same
+rows from either source. Which way should be the stored one has not been decided.
+
 **md5 verification is miint's.** `read_ena_sequences` verifies each downloaded FASTQ
 file against ENA's published `fastq_md5` by default (`verify_md5`, duckdb-miint#172;
 see miint's [`insdc_ena` docs](https://the-miint.github.io/duckdb-miint/insdc_ena/)),

@@ -12,7 +12,10 @@
   worked around until upstream closes them: the job builds each run's object URL in
   NCBI's bucket, since `read_sra` takes a path and fetches one range at a time
   (duckdb-miint#510), and reads the HTTP status of a fetch failure out of its text
-  (duckdb-miint#511).
+  (duckdb-miint#511). A paired run with unpaired spots stores different reads by
+  source: from SRA every spot, an unpaired one with `sequence2` NULL; from ENA only the
+  pairs, since `read_ena_sequences` skips ENA's third FASTQ. `docs/runbooks/ena-import.md`
+  ("Which reads a run stores") has the probe; which way is stored is not yet decided.
 
 ### Added
 
