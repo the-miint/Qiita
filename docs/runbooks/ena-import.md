@@ -528,42 +528,52 @@ download ticket's digest row (`stored runs: 3 from SRA, 1 from ENA`).
 **Integrity.** A run read from SRA must match the Portal's `read_count` and `base_count`
 (`portal_counts`), on top of the checksums `read_sra` verifies; a run the Portal reports
 no reads for has only those checksums (`sra_checksums`); a run read from ENA is checked
-against `fastq_md5` (below). The check applied is recorded beside the source
-(`download_integrity_check`). What each check covers and misses, including the read
-count ENA reports for some paired runs, is on `IntegrityCheck` and `_check_portal_counts`.
+against `fastq_md5` (below) and, when the Portal reports counts, against them too. The
+check applied is recorded beside the source (`download_integrity_check`). What each
+check covers and misses, including the read count ENA reports for some paired runs, is
+on `IntegrityCheck` and `_check_portal_counts`.
 
-**A retry keeps the source a run's reads were numbered from.** A run's read numbering
-is minted from the count its source returned, before the durable copy is written. If
-that attempt dies after the mint, a retry of the same ticket asks only that source, since the other source's copy can
-hold a different number of reads (below); while that source is down the run waits, and
-the ticket retries. If that source refuses the run for good (its object gone, say), the
-run fails, its reason saying only that source was asked; getting it from the other
-source means removing the pool (`qiita delete-sequenced-pool --force`, which takes every
-prep_sample in the pool with it) and importing again.
+**A retry keeps the source a run's reads were numbered from.** A run's read numbering is
+minted from the count its source returned, before the durable copy is written. If that
+attempt dies after the mint, a retry of the same ticket asks only that source, since the
+other source's copy can hold a different number of reads (as SRA's and ENA's did for a
+paired run with unpaired spots before ENA's path read the third FASTQ, below); while
+that source is down the run waits, and the ticket retries. If that source refuses the
+run for good (its object gone, say), the run fails, its reason saying only that source
+was asked; getting it from the other source means removing the pool (`qiita
+delete-sequenced-pool --force`, which takes every prep_sample in the pool with it) and
+importing again. A ticket that numbered a run under the code before sources were
+recorded, which read ENA only, is kept on ENA the same way. If that run has unpaired
+spots, ENA now returns more reads than were numbered, and the step fails on the
+numbering guard; that ticket's pool has to be removed and imported again.
 
-**Which reads a run stores depends on its source.** ENA lists three FASTQs for a paired
-run with unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and
+**Every spot is stored, from either source.** ENA lists three FASTQs for a paired run
+with unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and
 `<run>.fastq.gz` with the spots that have one read. From SRA, `read_sra` returns every
 spot, an unpaired one with `sequence2` NULL, as `fasterq-dump --split-3` writes them and
 as the Portal's `read_count` and `base_count` count them. From ENA, `read_ena_sequences`
-reads only the `_1`/`_2` files and skips the third, so the unpaired spots are not
-stored, and the ENA path is not compared with the Portal's counts, so nothing flags the
-shortfall. Probed 2026-12-01: SRA through the job's `_stage_run_reads_sra`; ENA's three
-files downloaded (md5s equal to the Portal's `fastq_md5`) and read with `read_fastx`, the
-ENA column being the `_1`/`_2` records `read_ena_sequences` reads (for DRR274142 the
-job's `_stage_run_reads` gave the same 41,775 rows and 23,226,900 bases):
+reads only the `_1`/`_2` files and skips the third (an open upstream gap,
+[`docs/duckdb-miint.md`](../duckdb-miint.md#open-upstream-gaps)), so the job downloads
+that file itself, checks its bytes against the Portal's `fastq_md5` for it, and merges
+its reads in with `sequence2` NULL, ordered by the spot number in `<run>.<spot>`, which
+is SRA's order. A third file the Portal gives no `fastq_md5` for, or whose reads are not
+named `<run>.<spot>`, refuses ENA's copy of the run rather than storing reads no check
+covered. Both sources' staged reads are then compared with the Portal's `read_count` and
+`base_count`, and a disagreement refuses that source's copy.
 
-| Run | Portal `read_count` / bases | From SRA: rows (pairs) | From ENA: rows (all pairs) | `<run>.fastq.gz` |
+Probed 2026-12-01 (mirror build `1c84e95`), SRA through `_stage_run_reads_sra` and ENA
+through the job's own staging:
+
+| Run | Portal `read_count` / bases | Spots (pairs) from either source | Unpaired, from ENA's `<run>.fastq.gz` | Rows that differ, SRA vs ENA |
 |---|---|---|---|---|
-| DRR274142 | 42,008 / 23,291,674 | 42,008 (41,775) | 41,775 | 233 reads |
-| SRR18979563 | 7,770 / 2,346,087 | 7,770 (7,767) | 7,767 | 3 reads |
-| SRR14651869 | 47,970 / 9,059,837 | 47,970 (14,521) | 14,521 | 33,449 reads |
+| DRR274142 | 42,008 / 23,291,674 | 42,008 (41,775) | 233 | 0 |
+| SRR18979563 | 7,770 / 2,346,087 | 7,770 (7,767) | 3 | 0 |
+| SRR14651869 | 47,970 / 9,059,837 | 47,970 (14,521) | 33,449 | 0 |
 
-In all three, SRA's pairs equal the `_1`/`_2` records and SRA's unpaired spots equal the
-third file's records, read id, sequence and quality alike, so the two sources differ only
-by those spots. A pool can therefore hold runs stored both ways; `reads_source` says
-which. Runs with no unpaired spots (the parity runs in the live tests) store the same
-rows from either source. Which way should be the stored one has not been decided.
+Rows are compared by `sequence_index`: read id, both sequences and both qualities. Before
+this, the ENA path stored only the pairs (41,775 rows of DRR274142, 14,521 of
+SRR14651869), so a run imported from ENA by an earlier deploy may lack its unpaired
+spots; importing it again means removing its pool first.
 
 **md5 verification is miint's.** `read_ena_sequences` verifies each downloaded FASTQ
 file against ENA's published `fastq_md5` by default (`verify_md5`, duckdb-miint#172;
@@ -581,7 +591,8 @@ written" answer and a gzip that ends before its end marker. A run whose file ret
 404 fails at once.
 
 Where verification does not apply (an SFF run, a file that is not gzip-compressed, no
-`fastq_md5` from ENA) the run still registers. A run that comes back empty fails
+`fastq_md5` from ENA) the run still registers, except for a paired run's unpaired FASTQ,
+which the job reads only when it can verify it (above). A run that comes back empty fails
 permanently.
 
 **Dropped connections are retried by DuckDB.** A FASTQ download retries a dropped HTTP
