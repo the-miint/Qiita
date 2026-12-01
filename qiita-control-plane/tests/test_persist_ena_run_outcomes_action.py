@@ -223,18 +223,18 @@ def _stored_entry(psi, acc, source="sra", check="portal_counts") -> dict:
     return {
         "prep_sample_idx": psi,
         "ena_run_accession": acc,
-        "download_source": source,
+        "reads_source": source,
         "download_integrity_check": check,
     }
 
 
 async def _source(pool, prep_sample_idx):
     row = await pool.fetchrow(
-        "SELECT download_source, download_integrity_check"
+        "SELECT reads_source, download_integrity_check"
         " FROM qiita.sequenced_sample WHERE prep_sample_idx = $1",
         prep_sample_idx,
     )
-    return row["download_source"], row["download_integrity_check"]
+    return row["reads_source"], row["download_integrity_check"]
 
 
 async def test_records_the_source_and_check_of_each_stored_run(pools, tmp_path):
@@ -291,12 +291,12 @@ async def test_a_stored_run_outside_the_pool_fails_loud_and_writes_nothing(pools
 
 @pytest.mark.parametrize(
     ("column", "value"),
-    [("download_source", "sra"), ("download_integrity_check", "portal_counts")],
+    [("reads_source", "sra"), ("download_integrity_check", "portal_counts")],
 )
 async def test_check_rejects_a_row_with_only_one_source_column(pools, column, value):
     pool, members, _ = pools
     psi, _ = members[0][0]
-    with pytest.raises(asyncpg.CheckViolationError, match="sequenced_sample_download_source_pair"):
+    with pytest.raises(asyncpg.CheckViolationError, match="sequenced_sample_reads_source_pair"):
         await pool.execute(
             f"UPDATE qiita.sequenced_sample SET {column} = $2 WHERE prep_sample_idx = $1",
             psi,
@@ -312,10 +312,10 @@ async def test_check_rejects_a_check_from_the_other_source(pools, source, check)
     passed SRA's check, or the reverse, says something no download did."""
     pool, members, _ = pools
     psi, _ = members[0][0]
-    with pytest.raises(asyncpg.CheckViolationError, match="sequenced_sample_download_source_pair"):
+    with pytest.raises(asyncpg.CheckViolationError, match="sequenced_sample_reads_source_pair"):
         await pool.execute(
             "UPDATE qiita.sequenced_sample"
-            " SET download_source = $2, download_integrity_check = $3 WHERE prep_sample_idx = $1",
+            " SET reads_source = $2, download_integrity_check = $3 WHERE prep_sample_idx = $1",
             psi,
             source,
             check,
@@ -330,7 +330,7 @@ async def test_check_accepts_each_source_with_its_own_check(pools, source, check
     psi, _ = members[0][0]
     await pool.execute(
         "UPDATE qiita.sequenced_sample"
-        " SET download_source = $2, download_integrity_check = $3 WHERE prep_sample_idx = $1",
+        " SET reads_source = $2, download_integrity_check = $3 WHERE prep_sample_idx = $1",
         psi,
         source,
         check,
@@ -341,7 +341,7 @@ async def test_check_accepts_each_source_with_its_own_check(pools, source, check
 @pytest.mark.parametrize(
     ("conname", "enum"),
     [
-        ("sequenced_sample_download_source_check", DownloadSource),
+        ("sequenced_sample_reads_source_check", DownloadSource),
         ("sequenced_sample_download_integrity_check_check", IntegrityCheck),
     ],
 )

@@ -301,7 +301,7 @@ did.
   has a run that failed and stored no reads reports `completed_partial`;
   its `failure_reason` lists the failed runs, and each shows in `ena_runs` as
   `download_failed` with its `failure_reason` and `failure_type`. Each run whose
-  reads are stored shows its `download_source` (`sra` or `ena`) and the
+  reads are stored shows its `reads_source` (`sra` or `ena`) and the
   `download_integrity_check` its reads passed; both are null for a run stored before sources
   were recorded. Also admin-only.
 
@@ -522,7 +522,7 @@ local stand-in), SRA is skipped, and a ticket naming only `sra` fails before any
 download. Nothing forwards that variable into a SLURM job, so setting it in
 `compute-orchestrator.env` does not skip SRA on the cluster; it takes effect where the
 job inherits the setter's environment (the local backend, the e2e harness). Each stored run's source is recorded on its sequenced_sample
-(`download_source`) and shown in the batch status and, as a count per source, on the
+(`reads_source`) and shown in the batch status and, as a count per source, on the
 download ticket's digest row (`stored runs: 3 from SRA, 1 from ENA`).
 
 **Integrity.** A run read from SRA must match the Portal's `read_count` and `base_count`

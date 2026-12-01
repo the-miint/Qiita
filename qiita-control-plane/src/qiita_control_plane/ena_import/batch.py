@@ -57,10 +57,10 @@ from ..repositories.ena_import_batch import (
     append_ena_import_batch_item_download_ticket,
     ena_import_batch_exists,
     ena_import_created_study,
-    fetch_download_sources,
     fetch_ena_import_batch_items,
     fetch_failed_downloads,
     fetch_inflight_ena_import_batch_items,
+    fetch_reads_sources,
     fetch_runs_needing_download,
     fetch_work_ticket_states_for_idxs,
     insert_ena_import_batch,
@@ -1033,7 +1033,7 @@ async def fetch_batch_status(pool: asyncpg.Pool, *, batch_idx: int) -> BatchImpo
     ]
     run_accessions = sorted({run for runs in runs_of_interest for run in runs})
     failed_downloads = await fetch_failed_downloads(pool, run_accessions=run_accessions)
-    download_sources = await fetch_download_sources(pool, run_accessions=run_accessions)
+    reads_sources = await fetch_reads_sources(pool, run_accessions=run_accessions)
 
     items: list[BatchImportItem] = []
     for row, ena_runs, interest in zip(item_rows, outcomes, runs_of_interest, strict=True):
@@ -1062,7 +1062,7 @@ async def fetch_batch_status(pool: asyncpg.Pool, *, batch_idx: int) -> BatchImpo
                 # unrecognized state, or a missing work_ticket row (state None) --
                 # must not read as success.
                 state = BatchItemState.DOWNLOADING
-        ena_runs = [_with_download_source(o, download_sources) for o in ena_runs]
+        ena_runs = [_with_reads_source(o, reads_sources) for o in ena_runs]
         items.append(
             BatchImportItem(
                 idx=row["idx"],
@@ -1088,14 +1088,14 @@ def _failed_runs_reason(failed: list[str], failed_downloads: dict[str, FailedDow
     return ", ".join(listed)
 
 
-def _with_download_source(
+def _with_reads_source(
     outcome: EnaRunImportOutcome,
-    download_sources: dict[str, tuple[DownloadSource, IntegrityCheck]],
+    reads_sources: dict[str, tuple[DownloadSource, IntegrityCheck]],
 ) -> EnaRunImportOutcome:
-    if outcome.run_accession not in download_sources:
+    if outcome.run_accession not in reads_sources:
         return outcome
-    source, check = download_sources[outcome.run_accession]
-    return outcome.model_copy(update={"download_source": source, "download_integrity_check": check})
+    source, check = reads_sources[outcome.run_accession]
+    return outcome.model_copy(update={"reads_source": source, "download_integrity_check": check})
 
 
 def _with_download_failure(

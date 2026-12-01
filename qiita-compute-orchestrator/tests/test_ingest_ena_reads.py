@@ -847,7 +847,7 @@ def test_run_outcomes_lists_every_stored_run_with_its_source(fake_mint, monkeypa
         {
             "prep_sample_idx": psi,
             "ena_run_accession": acc,
-            "download_source": "ena",
+            "reads_source": "ena",
             "download_integrity_check": "fastq_md5",
         }
         for psi, acc in [(10, "ERR001"), (11, "ERR002")]
@@ -1291,7 +1291,7 @@ def test_a_run_on_sra_is_stored_from_sra_and_ena_is_not_asked(fake_mint, monkeyp
     assert _outcomes_by_run(outputs)["SRR001"] == {
         "prep_sample_idx": 10,
         "ena_run_accession": "SRR001",
-        "download_source": "sra",
+        "reads_source": "sra",
         "download_integrity_check": "portal_counts",
     }
 
@@ -1337,7 +1337,7 @@ def test_a_run_sra_cannot_supply_is_stored_from_ena(fake_mint, monkeypatch, tmp_
 
     assert fakes.calls == [("sra", "SRR001"), ("ena", "SRR001")]
     assert _durable_rows(inputs.reads_staging_root, 10) == [(10, 10000, "GGGG")]
-    assert _outcomes_by_run(outputs)["SRR001"]["download_source"] == "ena"
+    assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "ena"
     assert _outcomes_by_run(outputs)["SRR001"]["download_integrity_check"] == "fastq_md5"
     assert fake_mint == [(10, 1)]
 
@@ -1355,7 +1355,7 @@ def test_a_run_the_portal_has_no_record_of_is_not_read_from_sra(fake_mint, monke
 
     assert fakes.portal_calls == ["SRR001"]
     assert fakes.calls == [("ena", "SRR001")]
-    assert _outcomes_by_run(outputs)["SRR001"]["download_source"] == "ena"
+    assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "ena"
 
 
 def test_a_run_the_portal_has_no_record_of_names_it_when_no_source_supplies_it(
@@ -1385,7 +1385,7 @@ def test_each_run_falls_back_on_its_own(fake_mint, monkeypatch, tmp_path):
     outputs = _run(inputs, tmp_path / "ws")
 
     assert sorted(fakes.calls) == [("ena", "SRR002"), ("sra", "SRR001"), ("sra", "SRR002")]
-    sources = {acc: o["download_source"] for acc, o in _outcomes_by_run(outputs).items()}
+    sources = {acc: o["reads_source"] for acc, o in _outcomes_by_run(outputs).items()}
     assert sources == {"SRR001": "sra", "SRR002": "ena"}
 
 
@@ -1479,7 +1479,7 @@ def test_ena_first_asks_sra_only_for_a_run_ena_lacks(fake_mint, monkeypatch, tmp
     outputs = _run(inputs, tmp_path / "ws")
 
     assert sorted(fakes.calls) == [("ena", "SRR001"), ("ena", "SRR002"), ("sra", "SRR002")]
-    sources = {acc: o["download_source"] for acc, o in _outcomes_by_run(outputs).items()}
+    sources = {acc: o["reads_source"] for acc, o in _outcomes_by_run(outputs).items()}
     assert sources == {"SRR001": "ena", "SRR002": "sra"}
 
 
@@ -1512,7 +1512,7 @@ def test_the_ena_portal_override_skips_sra(fake_mint, monkeypatch, tmp_path):
     outputs = _run(inputs, tmp_path / "ws")
 
     assert fakes.calls == [("ena", "SRR001")]
-    assert _outcomes_by_run(outputs)["SRR001"]["download_source"] == "ena"
+    assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "ena"
 
 
 def test_sra_alone_under_the_portal_override_is_refused_before_any_download(
@@ -1540,7 +1540,7 @@ def test_a_rerun_reports_the_source_an_earlier_attempt_stored_from(
     outputs = _run(inputs, tmp_path / "ws2")
 
     assert fakes.calls == [("sra", "SRR001")]
-    assert _outcomes_by_run(outputs)["SRR001"]["download_source"] == "sra"
+    assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "sra"
     assert _outcomes_by_run(outputs)["SRR001"]["download_integrity_check"] == "sra_checksums"
 
 
@@ -1652,7 +1652,7 @@ def test_a_retry_stays_on_the_source_that_numbered_the_run(
     getattr(fakes, first_source)["SRR001"] = first_rows
     outputs = _run(inputs, tmp_path / "ws3")
     assert second_source not in {source for source, _ in fakes.calls}
-    assert _outcomes_by_run(outputs)["SRR001"]["download_source"] == first_source
+    assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == first_source
     assert [idx for _, idx, _ in _durable_rows(inputs.reads_staging_root, 10)] == list(
         range(10000, 10000 + len(first_rows))
     )
@@ -1679,7 +1679,7 @@ def test_a_source_another_ticket_was_given_does_not_bind_this_one(cp_ranges, mon
         inputs.model_copy(update={"download_source": (DownloadSource.SRA,)}), tmp_path / "ws2"
     )
 
-    assert _outcomes_by_run(outputs)["SRR001"]["download_source"] == "sra"
+    assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "sra"
 
 
 def test_sra_run_url_is_ncbis_open_data_object():
@@ -1805,7 +1805,7 @@ def test_a_prjna_pool_lands_from_sra_by_default_live(fake_mint, tmp_path):
     assert sorted(fake_mint) == [(10, 19605), (11, 502353)]
     by_run = _outcomes_by_run(outputs)
     assert {
-        acc: (o["download_source"], o["download_integrity_check"]) for acc, o in by_run.items()
+        acc: (o["reads_source"], o["download_integrity_check"]) for acc, o in by_run.items()
     } == {
         "SRR32306456": ("sra", "portal_counts"),
         "SRR32306058": ("sra", "sra_checksums"),

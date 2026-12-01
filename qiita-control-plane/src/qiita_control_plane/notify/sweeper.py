@@ -46,8 +46,8 @@ from qiita_common.models import (
 
 from ..ena_import.submit import DOWNLOAD_ENA_STUDY_ACTION_ID
 from ..repositories.ena_import_batch import (
-    fetch_download_source_counts,
     fetch_partial_download_counts,
+    fetch_reads_source_counts,
 )
 from .render import (
     WORK_TICKET_DIGEST_TEMPLATE,
@@ -259,8 +259,8 @@ def _digest_context(
             for t in tickets
             if "failed_runs" in t
         ],
-        "download_sources": [
-            {"idx": t["idx"], **t["download_sources"]} for t in tickets if "download_sources" in t
+        "reads_sources": [
+            {"idx": t["idx"], **t["reads_sources"]} for t in tickets if "reads_sources" in t
         ],
     }
 
@@ -327,7 +327,7 @@ async def _process_group(
     partial, sources = (
         (
             await fetch_partial_download_counts(conn, ticket_idxs=download_idxs),
-            await fetch_download_source_counts(conn, ticket_idxs=download_idxs),
+            await fetch_reads_source_counts(conn, ticket_idxs=download_idxs),
         )
         if download_idxs
         else ({}, {})
@@ -336,7 +336,7 @@ async def _process_group(
         if t["idx"] in partial:
             t["failed_runs"], t["batch_idx"] = partial[t["idx"]]
         if t["idx"] in sources:
-            t["download_sources"] = {s.value: n for s, n in sources[t["idx"]].items()}
+            t["reads_sources"] = {s.value: n for s, n in sources[t["idx"]].items()}
     active_rows = await _active_rows(conn, originator)
     held_total = await _held_count(conn, originator)
     rendered = render_work_ticket_digest(

@@ -20,12 +20,12 @@ from qiita_control_plane.repositories.ena_import_batch import (
     append_ena_import_batch_item_download_ticket,
     ena_import_batch_exists,
     ena_import_created_study,
-    fetch_download_source_counts,
     fetch_ena_import_batch_items,
     fetch_ena_import_batches,
     fetch_inflight_ena_import_batch_items,
     fetch_partial_download_counts,
     fetch_pool_latest_download_ticket,
+    fetch_reads_source_counts,
     fetch_sequenced_pool_download_states,
     fetch_work_ticket_states_for_idxs,
     insert_ena_import_batch,
@@ -486,7 +486,7 @@ async def _add_run(
     if source is not None:
         await pool.execute(
             "UPDATE qiita.sequenced_sample"
-            " SET download_source = $2, download_integrity_check = $3"
+            " SET reads_source = $2, download_integrity_check = $3"
             " WHERE prep_sample_idx = $1",
             prep_sample_idx,
             source,
@@ -893,7 +893,7 @@ async def test_fetch_ena_import_batches_honors_limit(eib):
     assert [r["ena_import_batch_idx"] for r in rows] == batches[:0:-1]
 
 
-async def test_fetch_download_source_counts_counts_each_stored_runs_source(sequenced_pool_ctx):
+async def test_fetch_reads_source_counts_counts_each_stored_runs_source(sequenced_pool_ctx):
     """Per ticket, how many of its pool's stored runs came from each source; a run
     stored before sources were recorded, and a failed run, count toward none."""
     ctx = sequenced_pool_ctx
@@ -905,7 +905,7 @@ async def test_fetch_download_source_counts_counts_each_stored_runs_source(seque
         await _add_run(ctx, graphs, stored=True)
         await _add_run(ctx, graphs, failed=True)
 
-        counts = await fetch_download_source_counts(ctx["pool"], ticket_idxs=[ticket_idx])
+        counts = await fetch_reads_source_counts(ctx["pool"], ticket_idxs=[ticket_idx])
 
         assert counts == {ticket_idx: {DownloadSource.SRA: 2, DownloadSource.ENA: 1}}
     finally:
@@ -920,7 +920,7 @@ async def test_fetch_download_source_counts_counts_each_stored_runs_source(seque
         )
 
 
-async def test_fetch_download_source_counts_reports_only_the_pools_newest_completed_ticket(
+async def test_fetch_reads_source_counts_reports_only_the_pools_newest_completed_ticket(
     sequenced_pool_ctx,
 ):
     """As for the partial counts: the pool's runs are counted once, on its newest
@@ -933,7 +933,7 @@ async def test_fetch_download_source_counts_reports_only_the_pools_newest_comple
     try:
         await _add_run(ctx, graphs, stored=True, source="ena")
 
-        counts = await fetch_download_source_counts(
+        counts = await fetch_reads_source_counts(
             ctx["pool"], ticket_idxs=[older_idx, newer_idx, running_idx]
         )
 

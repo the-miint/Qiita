@@ -819,13 +819,13 @@ async def set_sequenced_sample_download_failure(
     )
 
 
-async def set_sequenced_sample_download_source(
+async def set_sequenced_sample_reads_source(
     conn: asyncpg.Connection,
     *,
     sequenced_pool_idx: int,
     prep_sample_idx: int,
     ena_run_accession: str,
-    download_source: DownloadSource,
+    reads_source: DownloadSource,
     download_integrity_check: IntegrityCheck,
 ) -> bool:
     """Record where the run's stored reads came from on its sequenced_sample; False
@@ -833,13 +833,13 @@ async def set_sequenced_sample_download_source(
     return (
         await conn.fetchval(
             "UPDATE qiita.sequenced_sample"
-            " SET download_source = $4, download_integrity_check = $5"
+            " SET reads_source = $4, download_integrity_check = $5"
             " WHERE sequenced_pool_idx = $1 AND prep_sample_idx = $2 AND ena_run_accession = $3"
             " RETURNING true",
             sequenced_pool_idx,
             prep_sample_idx,
             ena_run_accession,
-            download_source.value,
+            reads_source.value,
             download_integrity_check.value,
         )
         is True

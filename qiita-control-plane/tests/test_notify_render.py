@@ -204,13 +204,13 @@ def test_download_row_names_where_its_reads_came_from_in_text_and_html():
         tickets=[
             {
                 **_ticket(1, action_id="download-ena-study"),
-                "download_sources": {"sra": 3, "ena": 1},
+                "reads_sources": {"sra": 3, "ena": 1},
             },
             {
                 **_ticket(2, action_id="download-ena-study"),
                 "failed_runs": 1,
                 "batch_idx": 7,
-                "download_sources": {"ena": 2},
+                "reads_sources": {"ena": 2},
             },
         ],
         generated_at=_GENERATED_AT,

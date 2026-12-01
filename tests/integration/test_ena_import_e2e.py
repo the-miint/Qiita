@@ -838,8 +838,8 @@ async def test_pool_with_a_permanently_failed_run_lands_the_rest_and_reads_compl
     assert by_run[bad_run].status == EnaRunRegistrationStatus.DOWNLOAD_FAILED.value
     assert by_run[bad_run].failure_type == FailureType.PERMANENT
     assert by_run[good_run].status == EnaRunRegistrationStatus.REGISTERED.value
-    assert (by_run[good_run].download_source, by_run[good_run].download_integrity_check) == (
+    assert (by_run[good_run].reads_source, by_run[good_run].download_integrity_check) == (
         DownloadSource.ENA,
         IntegrityCheck.FASTQ_MD5,
     )
-    assert by_run[bad_run].download_source is None
+    assert by_run[bad_run].reads_source is None

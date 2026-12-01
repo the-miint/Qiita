@@ -17,7 +17,7 @@
 ### Added
 
 - **Each stored ENA-import run records where its reads came from (#TBD).** New
-  `sequenced_sample.download_source` (`sra` / `ena`) and `download_integrity_check`
+  `sequenced_sample.reads_source` (`sra` / `ena`) and `download_integrity_check`
   (`fastq_md5`, `portal_counts` or `sra_checksums`), shown per run in
   `GET /ena-import-batch/{idx}` and as a count per source on the download ticket's
   digest row (`stored runs: 3 from SRA, 1 from ENA`). A run read from SRA is checked by its

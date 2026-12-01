@@ -3746,10 +3746,10 @@ async def test_completed_download_with_a_recorded_failure_reads_completed_partia
     await _cleanup_study(postgres_pool, study)
 
 
-async def _record_download_source(postgres_pool, run_accession: str, source, check) -> None:
+async def _record_reads_source(postgres_pool, run_accession: str, source, check) -> None:
     await postgres_pool.execute(
         "UPDATE qiita.sequenced_sample"
-        " SET download_source = $2, download_integrity_check = $3"
+        " SET reads_source = $2, download_integrity_check = $3"
         " WHERE ena_run_accession = $1",
         run_accession,
         source.value,
@@ -3777,19 +3777,15 @@ async def test_each_stored_run_names_the_source_its_reads_came_from(
     for run in (sra_run, ena_run, unrecorded_run):
         await _store_reads(postgres_pool, admin_principal, run)
     await _complete_download_tickets(postgres_pool, batch_idx)
-    await _record_download_source(
+    await _record_reads_source(
         postgres_pool, sra_run, DownloadSource.SRA, IntegrityCheck.PORTAL_COUNTS
     )
-    await _record_download_source(
-        postgres_pool, ena_run, DownloadSource.ENA, IntegrityCheck.FASTQ_MD5
-    )
+    await _record_reads_source(postgres_pool, ena_run, DownloadSource.ENA, IntegrityCheck.FASTQ_MD5)
 
     (item,) = (await fetch_batch_status(postgres_pool, batch_idx=batch_idx)).items
 
     assert item.state == BatchItemState.DONE
-    by_run = {
-        r.run_accession: (r.download_source, r.download_integrity_check) for r in item.ena_runs
-    }
+    by_run = {r.run_accession: (r.reads_source, r.download_integrity_check) for r in item.ena_runs}
     assert by_run == {
         sra_run: (DownloadSource.SRA, IntegrityCheck.PORTAL_COUNTS),
         ena_run: (DownloadSource.ENA, IntegrityCheck.FASTQ_MD5),

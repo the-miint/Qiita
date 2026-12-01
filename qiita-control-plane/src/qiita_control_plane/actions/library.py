@@ -122,7 +122,7 @@ from ..repositories.sequence_range import (
 from ..repositories.sequenced_sample import (
     fetch_empty_ingest_tickets,
     set_sequenced_sample_download_failure,
-    set_sequenced_sample_download_source,
+    set_sequenced_sample_reads_source,
 )
 from ..repositories.syndna_read_count import (
     fetch_mask_syndna_reference,
@@ -2391,12 +2391,12 @@ async def persist_ena_run_outcomes(
         ] + [
             f"{s.ena_run_accession} (prep_sample {s.prep_sample_idx})"
             for s in stored
-            if not await set_sequenced_sample_download_source(
+            if not await set_sequenced_sample_reads_source(
                 conn,
                 sequenced_pool_idx=sequenced_pool_idx,
                 prep_sample_idx=s.prep_sample_idx,
                 ena_run_accession=s.ena_run_accession,
-                download_source=s.download_source,
+                reads_source=s.reads_source,
                 download_integrity_check=s.download_integrity_check,
             )
         ]

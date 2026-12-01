@@ -665,7 +665,7 @@ async def test_digest_flags_a_partially_landed_download_ticket(env):
                     work_ticket_idx=None,
                 )
                 await pool.execute(
-                    "UPDATE qiita.sequenced_sample SET download_source = 'sra',"
+                    "UPDATE qiita.sequenced_sample SET reads_source = 'sra',"
                     " download_integrity_check = 'portal_counts' WHERE prep_sample_idx = $1",
                     prep_sample_idx,
                 )
@@ -710,7 +710,7 @@ async def test_digest_flags_a_partially_landed_download_ticket(env):
         (receipt,) = await env.receipts_for(user)
         ctx = json.loads(receipt["template_context"])
         assert ctx["partial_downloads"] == [{"idx": wt, "failed_runs": 1, "batch_idx": batch_idx}]
-        assert ctx["download_sources"] == [{"idx": wt, "sra": 1}]
+        assert ctx["reads_sources"] == [{"idx": wt, "sra": 1}]
     finally:
         await pool.execute("DELETE FROM qiita.work_ticket WHERE sequenced_pool_idx = $1", pool_idx)
         if batch_idx is not None:

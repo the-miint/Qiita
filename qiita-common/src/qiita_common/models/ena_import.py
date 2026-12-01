@@ -63,9 +63,11 @@ class BatchImportRequest(BaseModel):
 
 
 class DownloadSource(StrEnum):
-    """Where `ingest_ena_reads` fetched a run's reads: NCBI's SRA object or ENA's
-    FASTQs. The values are the CHECK on `qiita.sequenced_sample.download_source`
-    (TEXT/CHECK, not a Postgres ENUM; see CLAUDE.md "Enum parity")."""
+    """A source of a run's reads: NCBI's SRA object or ENA's FASTQs. A ticket's
+    `download_source` is the order they are tried in; a stored run's `reads_source` is
+    the one its reads came from. The values are the CHECK on
+    `qiita.sequenced_sample.reads_source` (TEXT/CHECK, not a Postgres ENUM; see
+    CLAUDE.md "Enum parity")."""
 
     SRA = "sra"
     ENA = "ena"
@@ -91,7 +93,7 @@ class IntegrityCheck(StrEnum):
     - `sra_checksums`: from SRA, only the checksums `read_sra` verifies, because the
       Portal reports no reads for the run.
 
-    Each belongs to the source it names, and `sequenced_sample_download_source_pair`
+    Each belongs to the source it names, and `sequenced_sample_reads_source_pair`
     holds a row to that.
 
     `read_sra` verifies every checksum the object stores, but not every column stores
@@ -123,7 +125,7 @@ class EnaRunImportOutcome(BaseModel):
     metadata_warnings: list[str] = Field(default_factory=list)
     # Where a stored run's reads came from, and the check they passed; null until
     # the run's reads are stored, and for runs stored before sources were recorded.
-    download_source: DownloadSource | None = None
+    reads_source: DownloadSource | None = None
     download_integrity_check: IntegrityCheck | None = None
 
 
@@ -147,7 +149,7 @@ class StoredRunOutcome(BaseModel):
 
     prep_sample_idx: int
     ena_run_accession: str
-    download_source: DownloadSource
+    reads_source: DownloadSource
     download_integrity_check: IntegrityCheck
 
 

@@ -187,7 +187,7 @@ class _ReadSource(BaseModel):
     that recorded it.
 
     Written before the run's read numbering is minted, so a retry of the same ticket
-    asks only `outcome.download_source` (`_pinned_source`): the numbering covers that
+    asks only `outcome.reads_source` (`_pinned_source`): the numbering covers that
     source's count, and another source's copy of the run can hold a different number
     of reads (SRA keeps a paired run's unpaired spots, the ENA path does not), which
     `mint_or_reuse_sequence_range` refuses. Another ticket's record binds nothing:
@@ -204,7 +204,7 @@ def _pinned_source(source_file: Path, work_ticket_idx: int) -> DownloadSource | 
     if not source_file.exists():
         return None
     recorded = _ReadSource.model_validate_json(source_file.read_bytes())
-    return recorded.outcome.download_source if recorded.work_ticket_idx == work_ticket_idx else None
+    return recorded.outcome.reads_source if recorded.work_ticket_idx == work_ticket_idx else None
 
 
 def _pinned_failure(failure: BackendFailure, pinned: DownloadSource) -> BackendFailure:
@@ -706,7 +706,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 stored = StoredRunOutcome(
                     prep_sample_idx=prep_sample_idx,
                     ena_run_accession=run_accession,
-                    download_source=source,
+                    reads_source=source,
                     download_integrity_check=check,
                 )
                 # Before the mint (`_ReadSource`), so also before the durable copy is
