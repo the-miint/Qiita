@@ -159,6 +159,9 @@ Only rules whose trigger appears in the diff can fire.
 | A new index type, feature source or public-identifier format; a route, table or module named for one data type | R9, R6, R10 |
 | A query result fetched only to test whether it is empty | R8 |
 | A registration path, step or runbook line in which an admin creates, copies, places or removes something Qiita later reads | R9 |
+| An inner join between a tool's output and the input it was run on, or between two files one job reads | R4 |
+| A guard on the options or header line a tool run recorded | R4 |
+| A stored ratio, fraction or share; a column derivable from other columns of its row | R5 |
 | An external tool's behavior that correctness depends on | Outside the rule set |
 
 ## PR-level checks
@@ -256,6 +259,8 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - **A test of a predicate pins both directions.** A test that an exclusion holds also shows, on the same fixture, a case the predicate still catches; otherwise a predicate that always returns the excluded answer passes it.
 - **A flag is trusted only as far as every path maintains it.** A decision keyed on a flag that summarizes a state (held, released, dirty) names every path that changes the state, and each one must set or clear the flag. Where one does not, decide on the state itself, or on the flag and the state together. The test drives the path that leaves the flag stale, then the decision.
 - **Proof from history is the newest record's, not any record's.** A query that opens a gate or writes a state because some past ticket ended a certain way must say whether a newer one supersedes it. A later attempt that failed, was cancelled or is still running usually does.
+- **Rows that must all match are refused, not dropped.** An inner join between inputs that should match row for row (a tool's output against the input it was run on) loses a mismatched row without an error. Refuse it with an `ANTI JOIN` that names the first unmatched row; the test feeds one.
+- **A guard on one option of a tool run guards every option that changes its output.** Pinning one recorded setting while another that also changes what the tool reports goes unchecked passes a stale or hand-run result. Pin the set the producer passes, refuse an option that is absent or unexpected, and test each.
 - **Cause, not aftermath** [soft]. For a fix that removes bad state after it lands, ask whether the state can be refused where it is created.
 - **A bound on one form of an input bounds every form.** When a request can name its population in more than one way (an explicit list, or a study that resolves to one), a cap on the list applies to the resolved population too, and a route that reads a whole stream into one response has a cap that bounds it. The test sends the uncapped form over the cap.
 - **A check of an artifact is as deep as its siblings' checks and takes the cheapest form that settles the question** [soft]. Ask before a functional check (running the tool on a known answer, a structural comparison of two trees) where sibling artifacts get none, or where a checksum, a magic value or comparing two files' digests answers the same question. A check of data the system already holds is "Mirror — don't over-guard" below; a check repeated on every use is R9 "Per-invocation setup that belongs once".
@@ -274,6 +279,7 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - **Typed columns, not a bag of values.** A jsonb (or key/value) column whose meaning depends on another column, such as metrics shaped by which check the row is, is entity-attribute-value: ask for typed columns, on the table or in a 1:1 table keyed to the rows they describe, with the database's CHECKs and FKs.
 - Row granularity is stated in `COMMENT ON TABLE`.
 - Nullable columns: are they all nullable? A nullable set with no co-population check?
+- **Store the counts, not the ratio.** A share computed from integer counts is stored as the counts: a sum CHECK is then exact, the row holds what any decision was computed from, and a reader divides. A stored ratio is a question, and so is a column derivable from the counts beside it.
 - **What does persisting this buy?** A column nothing reads, or one that repeats a value held elsewhere, is a question. A count or measure that the data plane can compute from the lake, copied into a control-plane column, is this case; R6 "Don't persist cheap deterministic results" says where it goes instead, so file it here only. Conversely, when a table stores data selected by a filter, persist the filter.
 - **A constraint admits every state the domain can produce.** A `CHECK`, `Field` bound or validator that rules out zero, NULL or an empty set: ask which real case it excludes (a prep_sample with reads and no ASVs).
 - **Validation reflects the real value's shape**, and a declared cap has a boundary test.
