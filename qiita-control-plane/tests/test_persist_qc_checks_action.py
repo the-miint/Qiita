@@ -509,7 +509,7 @@ async def test_metrics_on_another_check_rejected_and_row_untouched(seeded, tmp_p
 @pytest.mark.parametrize(
     ("bad", "field"),
     [
-        ({"n_sampled": 0}, "n_sampled"),
+        ({"n_sampled": 0, "counts": dict.fromkeys(_metrics()["counts"], 0)}, "greater than 0"),
         ({"model_sha256": "B" * 64}, "model_sha256"),
         ({"rfam_release": "15"}, "rfam_release"),
     ],
