@@ -7,17 +7,19 @@ import pytest
 import pytest_asyncio
 from qiita_common.models import (
     QcCheck,
+    QcCheckResult,
     QcCheckState,
     QcSeverity,
     ScopeTargetKind,
     WorkTicketState,
 )
-from qiita_common.qc_metrics import MarkerClass
+from qiita_common.qc_metrics import DataTypeMetrics, MarkerClass
 
 from qiita_control_plane.actions.library import QcProducer, persist_qc_checks
 from qiita_control_plane.repositories.prep_sample_qc_check import (
     fetch_qc_checks_by_prep_sample_idx,
     fetch_qc_verdict_by_prep_sample_idx,
+    upsert_qc_checks,
 )
 from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
@@ -495,7 +497,7 @@ async def test_rerun_replaces_the_metric_row(seeded, tmp_path):
 
 async def test_metrics_on_another_check_rejected_and_row_untouched(seeded, tmp_path):
     await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded)])
-    entry = _entry(seeded, QcCheck.COMPOSITION, metrics={"k": 1})
+    entry = _entry(seeded, QcCheck.COMPOSITION, metrics=_metrics())
     with pytest.raises(ValueError, match="composition: metrics are not accepted"):
         await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded), entry])
     (row,) = await _rows(seeded)
@@ -518,7 +520,37 @@ async def test_metrics_failing_the_model_rejected_and_nothing_written(seeded, tm
 
 
 async def test_one_bad_metrics_entry_voids_the_good_entries(seeded, tmp_path):
-    entries = [_entry(seeded), _entry(seeded, QcCheck.COMPOSITION, metrics={"k": 1})]
+    entries = [_entry(seeded), _entry(seeded, QcCheck.COMPOSITION, metrics=_metrics())]
     with pytest.raises(ValueError, match="composition"):
         await _persist(seeded, tmp_path, await _ticket(seeded), entries)
     assert await _count(seeded) == 0
+
+
+@pytest.mark.parametrize(
+    ("check", "metrics", "message"),
+    [
+        (QcCheck.DATA_TYPE, None, "data_type: metrics are required"),
+        (QcCheck.COMPOSITION, _metrics(), "composition: metrics are not accepted"),
+    ],
+)
+async def test_the_repository_refuses_metrics_that_do_not_match_the_check(
+    seeded, tmp_path, check, metrics, message
+):
+    """Called directly, a data_type re-run without metrics must not keep the previous run's
+    metric row attached to its new verdict."""
+    await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded)])
+    result = QcCheckResult(
+        prep_sample_idx=seeded["prep_sample_idx"],
+        check=check,
+        severity=QcSeverity.FAIL,
+        metrics=None if metrics is None else DataTypeMetrics.model_validate(metrics),
+    )
+    ticket = await _ticket(seeded)
+    async with seeded["pool"].acquire() as conn, conn.transaction():
+        with pytest.raises(ValueError, match=message):
+            await upsert_qc_checks(
+                conn, work_ticket_idx=ticket, mask_idx=None, alignment_idx=None, checks=[result]
+            )
+    (row,) = await _rows(seeded)
+    assert row["severity"] == QcSeverity.INFO
+    assert row["data_type_metric"] == _metrics()

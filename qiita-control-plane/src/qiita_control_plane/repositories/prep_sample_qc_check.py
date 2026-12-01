@@ -83,11 +83,16 @@ async def upsert_qc_checks(
     mask_idx: int | None,
     alignment_idx: int | None,
     checks: list[QcCheckResult],
-    data_type_metrics: DataTypeMetrics | None,
 ) -> int:
     """Upsert one row per check under the producer; a re-run resets its row to `current`
-    and replaces the `data_type` check's metric row."""
+    and replaces the `data_type` check's metric row. Raises, writing nothing, when a
+    `data_type` check has no metrics or another check has some."""
     require_transaction(conn)
+    for c in checks:
+        if c.check is QcCheck.DATA_TYPE and c.metrics is None:
+            raise ValueError(f"{c.check}: metrics are required")
+        if c.check is not QcCheck.DATA_TYPE and c.metrics is not None:
+            raise ValueError(f"{c.check}: metrics are not accepted for this check")
     rows = await conn.fetch(
         "INSERT INTO qiita.prep_sample_qc_check"
         ' (prep_sample_idx, "check", severity, reason, measured_value, threshold,'
@@ -112,9 +117,10 @@ async def upsert_qc_checks(
         alignment_idx,
         work_ticket_idx,
     )
-    if data_type_metrics is not None:
-        idx_by_check = {r["check"]: r["idx"] for r in rows}
-        await _upsert_data_type_metric(conn, idx_by_check[QcCheck.DATA_TYPE], data_type_metrics)
+    idx_by_check = {r["check"]: r["idx"] for r in rows}
+    for c in checks:
+        if c.metrics is not None:
+            await _upsert_data_type_metric(conn, idx_by_check[c.check], c.metrics)
     return len(checks)
 
 

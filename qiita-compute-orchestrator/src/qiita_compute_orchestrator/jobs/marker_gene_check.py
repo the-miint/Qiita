@@ -306,7 +306,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         reason=verdict.reason,
         measured_value=verdict.measured_value,
         threshold=verdict.threshold,
-        metrics=metrics.model_dump(mode="json"),
+        metrics=metrics,
     )
     out = workspace / QC_CHECKS_FILENAME
     out.write_bytes(TypeAdapter(list[QcCheckResult]).dump_json([check]))

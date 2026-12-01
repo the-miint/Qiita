@@ -98,7 +98,7 @@ def _entry(path: Path) -> QcCheckResult:
 
 def _classify(tmp_path: Path, hits: list[str], reads: dict[int, int] | None = None) -> dict:
     inputs = _inputs(tmp_path, hits, reads or {1: _READ_LEN})
-    return _entry(_run(inputs, tmp_path / "out")).metrics
+    return _entry(_run(inputs, tmp_path / "out")).metrics.model_dump(mode="json")
 
 
 def _excerpt_lines(*reads: int) -> list[str]:
@@ -260,7 +260,7 @@ def test_the_complete_excerpt_file_classifies_its_reads(tmp_path):
     reads = {5228: 150, 8037: 150, 1542: 150, 986: 150, 39: 1500}
     inputs = _inputs(tmp_path, [], reads, header=None)
     inputs.marker_hits.write_text(text)
-    fractions = _entry(_run(inputs, tmp_path / "out")).metrics["fractions"]
+    fractions = _entry(_run(inputs, tmp_path / "out")).metrics.model_dump(mode="json")["fractions"]
     assert fractions["marker_16s"] == fractions["marker_18s"] == 0.2
     assert fractions["marker_5s_5_8s"] == fractions["marker_23s_28s"] == 0.2
     assert fractions["unclassified"] == 0.2
@@ -273,7 +273,7 @@ def test_a_scan_that_hit_nothing_grades_every_read_unclassified(tmp_path):
     assert lines and all(ln.startswith("#") for ln in lines)
     inputs = _inputs(tmp_path, [], {1: _READ_LEN}, header=None)
     inputs.marker_hits.write_text(text)
-    metrics = _entry(_run(inputs, tmp_path / "out")).metrics
+    metrics = _entry(_run(inputs, tmp_path / "out")).metrics.model_dump(mode="json")
     assert metrics["fractions"]["unclassified"] == 1.0
     assert metrics["dominant_class"] is None
 
@@ -283,7 +283,7 @@ def test_the_no_hit_file_plus_one_hit_line_classifies_that_read(tmp_path):
     text = "\n".join(lines[:2] + [_hit(1, _BACTERIA_SSU, 1, 150)] + lines[2:]) + "\n"
     inputs = _inputs(tmp_path, [], {1: _READ_LEN}, header=None)
     inputs.marker_hits.write_text(text)
-    metrics = _entry(_run(inputs, tmp_path / "out")).metrics
+    metrics = _entry(_run(inputs, tmp_path / "out")).metrics.model_dump(mode="json")
     assert metrics["dominant_class"] == MarkerClass.MARKER_16S
 
 

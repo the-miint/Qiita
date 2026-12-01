@@ -50,7 +50,6 @@ from qiita_common.models import (
     INDEX_TYPE_RYPE_ROUTER,
     FeatureHashEntry,
     GenomeSource,
-    QcCheck,
     QcCheckResult,
     ReadMaskBucket,
     ReadMaskReason,
@@ -66,7 +65,6 @@ from qiita_common.parquet import (
     ROW_GROUP_SIZE_BYTES,
     validate_parquet_path,
 )
-from qiita_common.qc_metrics import DataTypeMetrics
 from qiita_common.qc_reasons import load_qc_reasons
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE, genome_lineage_select_sql
 
@@ -2541,25 +2539,15 @@ async def persist_qc_checks(
 ) -> int:
     """Upsert the checks in `qc_checks_path` for `prep_sample_idx` under the producer the
     workflow declares, taken from the ticket, with the `data_type` check's metrics; nothing is
-    written if any entry is bad or the ticket lost its producer."""
+    written if any entry is bad (`upsert_qc_checks` refuses metrics that do not match their
+    check) or the ticket lost its producer."""
     if not qc_checks_path.exists():
         raise FileNotFoundError(f"qc_checks file not found: {qc_checks_path}")
     checks = TypeAdapter(list[QcCheckResult]).validate_json(qc_checks_path.read_bytes())
     allowed = load_qc_reasons()
     problems = [] if checks else ["qc_checks is empty"]
     seen: set[str] = set()
-    data_type_metrics: DataTypeMetrics | None = None
     for c in checks:
-        if c.check is not QcCheck.DATA_TYPE:
-            if c.metrics is not None:
-                problems.append(f"{c.check}: metrics are not accepted for this check")
-        elif c.metrics is None:
-            problems.append(f"{c.check}: metrics are required")
-        else:
-            try:
-                data_type_metrics = DataTypeMetrics.model_validate(c.metrics)
-            except ValueError as exc:
-                problems.append(f"{c.check}: invalid metrics: {exc}")
         if c.prep_sample_idx != prep_sample_idx:
             problems.append(
                 f"{c.check}: prep_sample_idx {c.prep_sample_idx}, expected {prep_sample_idx}"
@@ -2597,7 +2585,6 @@ async def persist_qc_checks(
             work_ticket_idx=work_ticket_idx,
             **producer,
             checks=checks,
-            data_type_metrics=data_type_metrics,
         )
 
 
