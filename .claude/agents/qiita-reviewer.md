@@ -308,8 +308,8 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - **What does this clause change?** [soft] Ask it of a `DISTINCT` on a one-to-one join, a predicate an upstream table already implies, a secondary sort key, a query result fetched only to test whether it is empty (ask whether `EXISTS` does). Ask; such a clause is sometimes a distinct gate that needs a comment instead.
 - **Filter by a join, and chain by a CTE** (`CLAUDE.md`, "Writing DuckDB SQL"). [soft] Ask whether a `SEMI` / `ANTI JOIN` in the building query replaces an `IN (SELECT …)` / `NOT IN (SELECT …)`, or a DELETE trimming a table the previous statement built. Ask whether a temp table only the next statement reads is a CTE.
 - **A join key is a column, not an expression.** [soft] A predicate rebuilding a key from parts (concatenation, a split, a parse) on a table the code itself creates: ask whether that table can carry the key from creation.
-- **One way to build a table within a job.** [soft] A job that creates some tables with CTAS and fills others with `CREATE TABLE` then `INSERT`: ask whether each can be a CTAS (or a CTE, if only the next statement reads it).
-- **No SQL keyword as a table or column name** [soft] (`sample`, `order`, `group`, `position`): it reads ambiguously and needs quoting in some positions. Name what the rows are (`sample_subset`).
+- **One way to build a table within a job.** [soft] A job that creates some tables with CTAS and fills others with `CREATE TABLE` then `INSERT`: ask whether each can be a CTAS.
+- **No SQL keyword as a table or column name** [soft] (`order`, `group`, `position`): it reads ambiguously and needs quoting in some positions. Name what the rows are. A column that takes the name of the column its foreign key references is not a finding: the same thing takes the same name (R5).
 - **Compute an expression once** (a CTE) when the same call appears in two projected columns. [soft]
 - **`any_value()`**: what makes the column constant within the group, and does the code say so? [soft]
 - **A literal `IN (…)` list against a lake table**: ask for the plan. [soft]
