@@ -39,7 +39,7 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#TBD) `download-ena-study` 1.0.0 gains an optional `download_source` (edited in place) through the normal `qiita-admin actions sync`: each run now downloads from NCBI's SRA first and ENA second, and its source shows in `GET /ena-import-batch/{idx}` (`reads_source`, `download_integrity_check` per run) and on the digest row. A ticket's `action_context` can set `download_source` to `ena` to keep the old path. The staged miint needs `read_sra` (duckdb-miint `d20b7846` or later; the current mirror build `a7cfca1` has it). Setting `MIINT_ENA_PORTAL_URL_BASE` in `compute-orchestrator.env` does **not** make jobs skip SRA: nothing forwards it into a SLURM job's environment, which is where `ingest_ena_reads` reads it, so on the cluster every run still tries SRA first.
+- (#TBD) `download-ena-study` 1.0.0 gains an optional `download_source` (edited in place) through the normal `qiita-admin actions sync`: each run now downloads from NCBI's SRA first and ENA second, and its source shows in `GET /ena-import-batch/{idx}` (`reads_source`, `download_integrity_check` per run) and on the digest row. A ticket's `action_context` can set `download_source` to `ena` to keep the old path. The staged miint needs `read_sra` (duckdb-miint `d20b7846` or later; the current mirror build `a7cfca1` has it). Setting `MIINT_ENA_PORTAL_URL_BASE` in `compute-orchestrator.env` does not make jobs skip SRA: nothing forwards it into a SLURM job's environment, which is where `ingest_ena_reads` reads it, so on the cluster every run still tries SRA first.
 
 ## Deployed history
 

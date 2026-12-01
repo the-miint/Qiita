@@ -532,9 +532,9 @@ against `fastq_md5` (below). The check applied is recorded beside the source
 (`download_integrity_check`). What each check covers and misses, including the read
 count ENA reports for some paired runs, is on `IntegrityCheck` and `_check_portal_counts`.
 
-**A retry keeps the source that numbered the run.** A run's read numbering is minted
-from the count its source returned, before the durable copy is written. If that attempt
-dies, a retry of the same ticket asks only that source, since the other source's copy can
+**A retry keeps the source a run's reads were numbered from.** A run's read numbering
+is minted from the count its source returned, before the durable copy is written. If
+that attempt dies after the mint, a retry of the same ticket asks only that source, since the other source's copy can
 hold a different number of reads (below); while that source is down the run waits, and
 the ticket retries.
 
@@ -545,8 +545,9 @@ spot, an unpaired one with `sequence2` NULL, as `fasterq-dump --split-3` writes 
 as the Portal's `read_count` and `base_count` count them. From ENA, `read_ena_sequences`
 reads only the `_1`/`_2` files and skips the third, so the unpaired spots are not
 stored, and the ENA path is not compared with the Portal's counts, so nothing flags the
-shortfall. Probed 2026-12-01 through the job's own staging functions and the Portal's
-files:
+shortfall. Probed 2026-12-01: SRA through the job's `_stage_run_reads_sra`; ENA's three
+files downloaded (md5s equal to the Portal's `fastq_md5`) and read with `read_fastx`, the
+ENA column being the `_1`/`_2` records `read_ena_sequences` reads:
 
 | Run | Portal `read_count` / bases | From SRA: rows (pairs) | From ENA: rows (all pairs) | `<run>.fastq.gz` |
 |---|---|---|---|---|

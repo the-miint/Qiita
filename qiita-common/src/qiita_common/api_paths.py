@@ -447,9 +447,9 @@ def compute_reads_staging_path(staging_root: Path, prep_sample_idx: int) -> Path
 
 
 def compute_read_source_path(staging_root: Path, prep_sample_idx: int) -> Path:
-    """Where an ENA-imported prep_sample's reads came from, beside its
-    ``compute_reads_staging_path`` copy: written by ``ingest_ena_reads`` (which owns
-    the content), removed with the copy when the pool is purged."""
+    """Canonical filesystem path for the record of where a prep_sample's staged reads
+    were downloaded from: ``read_source.json`` beside its
+    ``compute_reads_staging_path`` copy, in the same directory."""
     return compute_reads_staging_path(staging_root, prep_sample_idx).with_name("read_source.json")
 
 

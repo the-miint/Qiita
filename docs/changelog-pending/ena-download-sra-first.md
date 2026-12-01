@@ -9,10 +9,10 @@
   default; `ena` keeps the old path), and SRA is skipped when
   `MIINT_ENA_PORTAL_URL_BASE` points miint at a stand-in. Runs ENA lacks, such as
   PRJNA1222153's SRR32306058 and SRR32306112, now land. Two `read_sra` gaps are
-  worked around until upstream closes them: the job builds each run's object URL in
-  NCBI's bucket, since `read_sra` takes a path and fetches one range at a time
-  (duckdb-miint#510), and reads the HTTP status of a fetch failure out of its text
-  (duckdb-miint#511). A paired run with unpaired spots stores different reads by
+  worked around until upstream closes them: `read_sra` takes a path, not a run
+  accession, so the job builds each run's object URL in NCBI's bucket, and reads the
+  object one range at a time (duckdb-miint#510); and the HTTP status of a fetch failure
+  is read out of its text (duckdb-miint#511). A paired run with unpaired spots stores different reads by
   source: from SRA every spot, an unpaired one with `sequence2` NULL; from ENA only the
   pairs, since `read_ena_sequences` skips ENA's third FASTQ. `docs/runbooks/ena-import.md`
   ("Which reads a run stores") has the probe; which way is stored is not yet decided.

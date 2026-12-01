@@ -93,8 +93,8 @@ class IntegrityCheck(StrEnum):
     - `sra_checksums`: from SRA, only the checksums `read_sra` verifies, because the
       Portal reports no reads for the run.
 
-    Each belongs to the source it names, and `sequenced_sample_reads_source_pair`
-    holds a row to that.
+    `fastq_md5` goes only with ENA as the source, the other two only with SRA; the
+    `sequenced_sample_reads_source_pair` CHECK refuses any other pairing.
 
     `read_sra` verifies every checksum the object stores, but not every column stores
     one, so some damage goes undetected; SRA objects carry no digest that maps to

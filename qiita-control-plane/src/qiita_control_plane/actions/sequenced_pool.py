@@ -515,8 +515,9 @@ def reap_staged_reads(staging_root: Path | None, prep_sample_idxs: list[int]) ->
     `{staging_root}/reads/{prep_sample_idx}/read.parquet` (the stable,
     prep_sample-addressable input the repeatable read-mask workflow binds). When
     the pool is purged those copies are orphaned alongside the DuckLake rows, so
-    we unlink them here, with the source record an ENA import keeps beside one
-    (`compute_read_source_path`), and drop the now-empty per-sample directory.
+    we unlink them here. An ENA import also keeps a record of where a copy's reads
+    came from beside it (`compute_read_source_path`); we unlink that too, then drop
+    the now-empty per-sample directory.
 
     Best-effort by design — a missing file is success (idempotent: a retry, or a
     pool whose reads never landed, removes nothing) and a per-sample filesystem
