@@ -491,6 +491,9 @@ async def _process_one_study(
     any sibling or the batch. Blocking resolver calls run under
     `asyncio.to_thread` so they don't stall the shared event loop.
     """
+    # Set while the item is inside the transaction that creates its study: a
+    # failure there rolls the study back, and the item's reason says so.
+    creating_study = False
     try:
         await _set_item_state(pool, item.idx, BatchItemState.RESOLVING)
         resolver = MiintEnaResolver()
@@ -575,6 +578,7 @@ async def _process_one_study(
                 )
                 study_idx = study_row["idx"]
                 if study_created:
+                    creating_study = True
                     await update_ena_import_batch_item_study_created(
                         conn, item_idx=item.idx, study_idx=study_idx
                     )
@@ -592,6 +596,7 @@ async def _process_one_study(
                         reason := _nothing_to_download_reason(result, study_created=True)
                     ) is not None:
                         raise _FirstImportRegisteredNothing(reason, result)
+            creating_study = False
         except _FirstImportRegisteredNothing as exc:
             async with pool.acquire() as conn:
                 await update_ena_import_batch_item_run_outcomes(
@@ -762,12 +767,10 @@ async def _process_one_study(
             item.ena_study_accession,
             exc,
         )
-        await _set_item_state(
-            pool,
-            item.idx,
-            BatchItemState.FAILED,
-            failure_reason=exception_reason(exc),
-        )
+        reason = exception_reason(exc)
+        if creating_study:
+            reason = f"{reason}; {_ROLLED_BACK}"
+        await _set_item_state(pool, item.idx, BatchItemState.FAILED, failure_reason=reason)
 
 
 def _unresolved_runs_reason(unresolved: list[str]) -> str:

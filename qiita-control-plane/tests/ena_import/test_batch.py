@@ -1744,12 +1744,15 @@ async def test_failed_first_import_leaves_no_study_behind(
     batch_cleanup.append(first_idx)
 
     row = await postgres_pool.fetchrow(
-        "SELECT state, study_idx, study_created FROM qiita.ena_import_batch_item WHERE idx = $1",
+        "SELECT state, study_idx, study_created, failure_reason"
+        " FROM qiita.ena_import_batch_item WHERE idx = $1",
         first_items[0].idx,
     )
     assert row["state"] == BatchItemState.FAILED.value
     assert row["study_idx"] is None
     assert row["study_created"] is False
+    # The reason is all an operator sees of the item; it must say the study is gone.
+    assert row["failure_reason"] == "boom; the import-created study was rolled back"
     await _assert_no_import_residue(postgres_pool, accession)
     (study_idx,) = attempted_study_idxs
     for table in ("exported_entity", "study_access"):
@@ -1771,6 +1774,40 @@ async def test_failed_first_import_leaves_no_study_behind(
     )
     assert row["state"] == BatchItemState.DOWNLOADING.value
     assert row["study_created"] is True
+
+    await _cleanup_study(postgres_pool, accession)
+
+
+async def test_first_import_failing_after_its_study_commits_keeps_it_and_says_nothing_of_a_rollback(
+    batch_app, postgres_pool, admin_principal, download_ena_study_action, batch_cleanup, monkeypatch
+):
+    """A failure after the creating transaction commits (here, the download ticket's
+    submit) leaves the study and its registration in place, so the item's reason must
+    not tell an operator the study was rolled back."""
+    from qiita_control_plane import work_ticket_submit as work_ticket_module
+
+    async def _boom(**_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(work_ticket_module, "submit_work_ticket_core", _boom)
+    accession = unique_ena_accession("PRJNA")
+    batch_idx, items = await _drive_one_study(batch_app, postgres_pool, admin_principal, accession)
+    batch_cleanup.append(batch_idx)
+
+    row = await postgres_pool.fetchrow(
+        "SELECT state, study_idx, study_created, failure_reason"
+        " FROM qiita.ena_import_batch_item WHERE idx = $1",
+        items[0].idx,
+    )
+    assert row["state"] == BatchItemState.FAILED.value
+    assert row["failure_reason"] == "boom"
+    assert row["study_created"] is True
+    assert (
+        await postgres_pool.fetchval(
+            "SELECT idx FROM qiita.study WHERE bioproject_accession = $1", accession
+        )
+        == row["study_idx"]
+    )
 
     await _cleanup_study(postgres_pool, accession)
 
@@ -1984,11 +2021,14 @@ async def test_failed_reimport_keeps_the_study_an_earlier_batch_created(
         "SELECT study_idx FROM qiita.ena_import_batch_item WHERE idx = $1", first_items[0].idx
     )
     row = await postgres_pool.fetchrow(
-        "SELECT state, study_created FROM qiita.ena_import_batch_item WHERE idx = $1",
+        "SELECT state, study_created, failure_reason FROM qiita.ena_import_batch_item"
+        " WHERE idx = $1",
         second_items[0].idx,
     )
     assert row["state"] == BatchItemState.FAILED.value
     assert row["study_created"] is False
+    # The study survives, so the reason must not say it was rolled back.
+    assert row["failure_reason"] == "boom"
     assert (
         await postgres_pool.fetchval(
             "SELECT idx FROM qiita.study WHERE bioproject_accession = $1", accession
