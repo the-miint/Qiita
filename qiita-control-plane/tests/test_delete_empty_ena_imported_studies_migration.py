@@ -93,10 +93,11 @@ async def mig(postgres_pool):
         )
         await conn.execute(
             "UPDATE qiita.ena_import_batch_item"
-            " SET study_idx = $2, study_created = true, state = 'failed', failure_reason = $3"
+            " SET study_idx = $2, study_created = true, state = $3, failure_reason = $4"
             " WHERE idx = $1",
             item_idx,
             created_row["idx"],
+            BatchItemState.FAILED,
             _FAILURE_REASON,
         )
     for spec in (BIOSAMPLE_METADATA_SPEC, PREP_SAMPLE_METADATA_SPEC):
@@ -347,16 +348,18 @@ async def _put_in_study(conn: asyncpg.Connection, mig, what: str) -> None:
         )
     elif what == "import_running":
         await conn.execute(
-            "UPDATE qiita.ena_import_batch_item SET state = 'resolving', failure_reason = NULL"
+            "UPDATE qiita.ena_import_batch_item SET state = $2, failure_reason = NULL"
             " WHERE idx = $1",
             mig["item_idx"],
+            BatchItemState.RESOLVING,
         )
     elif what == "import_running_after_accession_edit":
         # PATCH /study may change both accessions, so only study_idx still names it.
         await conn.execute(
-            "UPDATE qiita.ena_import_batch_item SET state = 'resolving', failure_reason = NULL"
+            "UPDATE qiita.ena_import_batch_item SET state = $2, failure_reason = NULL"
             " WHERE idx = $1",
             mig["item_idx"],
+            BatchItemState.RESOLVING,
         )
         await conn.execute(
             "UPDATE qiita.study SET bioproject_accession = $2, ena_study_accession = $3"
@@ -378,7 +381,9 @@ async def _put_in_study(conn: asyncpg.Connection, mig, what: str) -> None:
             ],
         )
         await conn.execute(
-            "UPDATE qiita.ena_import_batch_item SET state = 'resolving' WHERE idx = $1", item_idx
+            "UPDATE qiita.ena_import_batch_item SET state = $2 WHERE idx = $1",
+            item_idx,
+            BatchItemState.RESOLVING,
         )
     else:
         raise AssertionError(what)
@@ -454,8 +459,9 @@ async def test_up_fails_loudly_on_an_import_that_starts_after_the_view_was_read(
         try:
             await _in_isolation(migrator, mig)
             await holder.execute(
-                "UPDATE qiita.ena_import_batch_item SET state = 'pending' WHERE idx = $1",
+                "UPDATE qiita.ena_import_batch_item SET state = $2 WHERE idx = $1",
                 mig["item_idx"],
+                BatchItemState.PENDING,
             )
             task = asyncio.create_task(migrator.execute(migrate_up(_MIGRATION.read_text())))
             await asyncio.wait_for(until_blocked_by(mig["pool"], holder, task), timeout=10)
@@ -469,8 +475,9 @@ async def test_up_fails_loudly_on_an_import_that_starts_after_the_view_was_read(
             if not committed:
                 await holder_tr.rollback()
             await mig["pool"].execute(
-                "UPDATE qiita.ena_import_batch_item SET state = 'failed' WHERE idx = $1",
+                "UPDATE qiita.ena_import_batch_item SET state = $2 WHERE idx = $1",
                 mig["item_idx"],
+                BatchItemState.FAILED,
             )
         assert (
             await mig["pool"].fetchval(
