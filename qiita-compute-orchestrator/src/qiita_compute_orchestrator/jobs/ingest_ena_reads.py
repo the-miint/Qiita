@@ -211,7 +211,7 @@ def _read_read_source(source_file: Path, prep_sample_idx: int) -> _ReadSource:
         raise ValueError(
             f"prep_sample {prep_sample_idx}: {source_file} is not a record of where its "
             f"reads came from ({exc.error_count()} error(s)); this step writes it whole, so "
-            "something else changed it. Remove it and the run is fetched again"
+            "something else changed it"
         ) from exc
 
 
@@ -219,8 +219,11 @@ def _write_read_source(source_file: Path, record: _ReadSource) -> None:
     """Write the record through a temporary file and a rename, so a kill mid-write
     leaves no partial record for a retry to read."""
     partial = source_file.with_name(source_file.name + ".partial")
-    partial.write_text(record.model_dump_json())
-    os.replace(partial, source_file)
+    try:
+        partial.write_text(record.model_dump_json())
+        os.replace(partial, source_file)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 async def _pinned_source(

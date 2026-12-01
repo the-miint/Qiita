@@ -536,7 +536,9 @@ count ENA reports for some paired runs, is on `IntegrityCheck` and `_check_porta
 is minted from the count its source returned, before the durable copy is written. If
 that attempt dies after the mint, a retry of the same ticket asks only that source, since the other source's copy can
 hold a different number of reads (below); while that source is down the run waits, and
-the ticket retries.
+the ticket retries. If that source refuses the run for good (its object gone, say), the
+run fails, its reason saying only that source was asked; getting it from the other
+source means removing the pool and importing again.
 
 **Which reads a run stores depends on its source.** ENA lists three FASTQs for a paired
 run with unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and

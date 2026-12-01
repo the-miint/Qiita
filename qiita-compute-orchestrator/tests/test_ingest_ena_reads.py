@@ -1713,15 +1713,21 @@ def test_a_record_with_nothing_numbered_pins_nothing(cp_ranges, monkeypatch, tmp
     assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "ena"
 
 
+@pytest.mark.parametrize("published", [False, True], ids=["before-publish", "beside-reads"])
 @pytest.mark.parametrize("ticket", [_WORK_TICKET_IDX, 99], ids=["this-ticket", "another-ticket"])
-def test_a_damaged_source_record_fails_loud_naming_its_file(monkeypatch, tmp_path, ticket):
+def test_a_damaged_source_record_fails_loud_naming_its_file(
+    monkeypatch, tmp_path, ticket, published
+):
     """The record is written whole, so a damaged one was changed by something else.
-    Whichever ticket it claims, the step stops naming the file instead of guessing
-    where the run's reads came from."""
+    Whichever ticket it claims, and whether or not the run's reads are already
+    published beside it, the step stops naming the file instead of guessing where the
+    run's reads came from."""
     _Sources(sra={"SRR001": _SRA_ROWS}).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
     record = compute_read_source_path(inputs.reads_staging_root, 10)
     record.parent.mkdir(parents=True)
+    if published:
+        _write_intermediate(compute_reads_staging_path(inputs.reads_staging_root, 10), _GOOD_ROWS)
     record.write_text(f'{{"work_ticket_idx": {ticket}, "outc')
 
     with pytest.raises(ValueError, match="read_source.json") as exc:
@@ -1730,16 +1736,28 @@ def test_a_damaged_source_record_fails_loud_naming_its_file(monkeypatch, tmp_pat
 
 
 def test_the_source_record_is_written_whole(cp_ranges, monkeypatch, tmp_path):
-    """Written through a temporary file and a rename, like the durable copy, so a kill
-    mid-write leaves no half record for a retry to read."""
+    """Written through a temporary file and a rename, like the durable copy: a write
+    that fails before the rename leaves neither a record for a retry to trust nor the
+    temporary file in the prep_sample's directory, which would keep a purge from
+    removing it."""
     _Sources(sra={"SRR001": _SRA_ROWS}).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
-
-    _run(inputs, tmp_path / "ws")
-
     record = compute_read_source_path(inputs.reads_staging_root, 10)
+    real_replace = os.replace
+
+    def _replace(src, dst):
+        if Path(dst) == record:
+            raise OSError("disk full at the rename")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(ingest_module.os, "replace", _replace)
+    with pytest.raises(OSError, match="disk full"):
+        _run(inputs, tmp_path / "ws1")
+    assert list(record.parent.iterdir()) == []
+
+    monkeypatch.setattr(ingest_module.os, "replace", real_replace)
+    _run(inputs, tmp_path / "ws2")
     assert json.loads(record.read_text())["work_ticket_idx"] == _WORK_TICKET_IDX
-    assert sorted(p.name for p in record.parent.iterdir()) == ["read.parquet", record.name]
 
 
 def test_a_source_another_ticket_was_given_does_not_bind_this_one(cp_ranges, monkeypatch, tmp_path):
