@@ -76,7 +76,7 @@ from ._feature_load import (
     write_feature_sequences,
 )
 from ._jplace import load_jplace
-from ._phylogeny import tree_difference
+from ._phylogeny import BRANCH_LENGTH_RELATIVE_TOLERANCE, tree_difference
 
 _LOG = logging.getLogger(__name__)
 
@@ -734,8 +734,9 @@ def _refuse_a_tree_other_than_the_jplaces(conn: duckdb.DuckDBPyConnection, phylo
         raise ValueError(
             f"the tree in this load is not the jplace's tree: it has {diff.actual_nodes} nodes"
             f" to the jplace tree's {diff.expected_nodes}, and {diff.missing} of the jplace"
-            " tree's nodes have no node in it with the same edge number, parent edge number,"
-            f" branch length and tip name (e.g. {diff.examples}). "
+            " tree's nodes have no node in it with the same edge number, parent edge number"
+            " and tip name and a branch length within"
+            f" {BRANCH_LENGTH_RELATIVE_TOLERANCE:g} of the larger length (e.g. {diff.examples}). "
             "A jplace's edge_nums name edges of its own tree, so load that tree, `{N}` "
             "decorations included"
         )
