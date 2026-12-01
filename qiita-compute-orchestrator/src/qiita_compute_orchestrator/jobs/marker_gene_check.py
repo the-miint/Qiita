@@ -59,7 +59,8 @@ _MIN_SPAN = Fraction(1, 2)
 # A hit counts only at or below this E-value (`_CLASS_COUNTS_SQL`). A scan run with a smaller
 # `-E` leaves out the hits between the two, so `_check_option_settings` refuses it.
 _MAX_EVALUE = 1e-5
-# nhmmer options that report by score or by the model's own cutoffs instead of by `-E`.
+# Reporting-threshold options the entrypoint does not pass. The counts assume the scan
+# reported by `-E` alone, so a table produced with any of them is refused.
 _SCORE_THRESHOLD_OPTIONS = ("-T", "--cut_ga", "--cut_nc", "--cut_tc")
 
 _DUCKDB_FALLBACK_MEMORY_GB = 1
