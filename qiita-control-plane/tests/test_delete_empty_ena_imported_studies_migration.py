@@ -115,6 +115,10 @@ async def mig(postgres_pool):
         "batch_idx": batch_idx,
         "item_idx": item_idx,
         "created_idx": created_row["idx"],
+        "created_accessions": {
+            "bioproject": created_row["bioproject_accession"],
+            "ena_study": created_row["ena_study_accession"],
+        },
         "native_idx": native_row["idx"],
         "biosample_idxs": [],
         "prep_sample_idxs": [],
@@ -319,15 +323,34 @@ async def _put_in_study(conn: asyncpg.Connection, mig, what: str) -> None:
             " WHERE idx = $1",
             mig["item_idx"],
         )
-    elif what == "reimport_running":
-        item_idx = await insert_ena_import_batch_item(
-            conn, batch_idx=mig["batch_idx"], ena_study_accession=unique_ena_accession("PRJEB")
+    elif what == "import_running_after_accession_edit":
+        # PATCH /study may change both accessions, so only study_idx still names it.
+        await conn.execute(
+            "UPDATE qiita.ena_import_batch_item SET state = 'resolving', failure_reason = NULL"
+            " WHERE idx = $1",
+            mig["item_idx"],
         )
         await conn.execute(
-            "UPDATE qiita.ena_import_batch_item SET study_idx = $2, state = 'resolving'"
+            "UPDATE qiita.study SET bioproject_accession = $2, ena_study_accession = $3"
             " WHERE idx = $1",
-            item_idx,
             study_idx,
+            unique_ena_accession("PRJEB"),
+            unique_ena_accession("ERP"),
+        )
+    elif what.startswith("reimport_running_by_"):
+        # A re-import resolves the existing study by either accession and writes
+        # study_idx on its item only once registered, on this build and the one
+        # being replaced, so while it runs only the accession names the study.
+        batch_idx = await insert_ena_import_batch(conn, submitted_by_principal_idx=by_idx)
+        item_idx = await insert_ena_import_batch_item(
+            conn,
+            batch_idx=batch_idx,
+            ena_study_accession=mig["created_accessions"][
+                what.removeprefix("reimport_running_by_")
+            ],
+        )
+        await conn.execute(
+            "UPDATE qiita.ena_import_batch_item SET state = 'resolving' WHERE idx = $1", item_idx
         )
     else:
         raise AssertionError(what)
@@ -345,9 +368,11 @@ async def _put_in_study(conn: asyncpg.Connection, mig, what: str) -> None:
         "work_ticket",
         "study_tag",
         "child_study",
-        # An import of it on the build being replaced, which may still fill it.
+        # An import of it still running, on either build, which may still fill it.
         "import_running",
-        "reimport_running",
+        "import_running_after_accession_edit",
+        "reimport_running_by_bioproject",
+        "reimport_running_by_ena_study",
     ],
 )
 async def test_up_keeps_an_import_created_study_that_is_not_empty(mig, what):

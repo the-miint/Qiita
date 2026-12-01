@@ -18,8 +18,11 @@
 --   * no biosample_to_study or prep_sample_to_study row, live or retired (a
 --     retired link is the study's record of a biosample or prep_sample it held);
 --   * no work_ticket, study tag or child study, which only a person adds;
---   * every import item naming it has failed. An item still running on the
---     build being replaced may yet fill the study, so it is left for the
+--   * every import item naming it, by study_idx or by either accession, has
+--     failed. A re-import resolves the study by accession and writes study_idx
+--     on its item only once registered, on this build and the one being
+--     replaced, so the accession is all that names it until then. An item
+--     still running may yet fill the study, so it is left for the
 --     post-restart re-run of this block.
 --
 -- What a failed first import did write goes with the study: its QS handle
@@ -29,8 +32,10 @@
 -- biosample or prep_sample linked, none can. The import items that named the study keep their
 -- state and reason, lose the study_idx, and say why in the reason, so a
 -- re-import of the accession creates a study afresh. An item that started
--- after the view was read is left alone: its RESTRICT FK then fails the
--- migration loudly rather than letting it run against a deleted study.
+-- after the view was read is left alone. One that names the study by
+-- study_idx holds a RESTRICT FK, which then fails the migration loudly rather
+-- than letting it run against a deleted study; a re-import that resolved it by
+-- accession holds none, and fails itself instead of writing into it.
 --
 -- exported_entity said no path hard-deletes a handle. These QS handles are
 -- the exception, and its table comment is restated to say so.
@@ -45,6 +50,9 @@ SELECT s.idx AS study_idx, s.bioproject_accession, e.export_entity_id
                 WHERE i.study_idx = s.idx AND i.study_created)
    AND NOT EXISTS (SELECT 1 FROM qiita.ena_import_batch_item i
                     WHERE i.study_idx = s.idx AND i.state <> 'failed')
+   AND NOT EXISTS (SELECT 1 FROM qiita.ena_import_batch_item i
+                    WHERE i.ena_study_accession IN (s.bioproject_accession, s.ena_study_accession)
+                      AND i.state <> 'failed')
    AND NOT EXISTS (SELECT 1 FROM qiita.biosample_to_study l WHERE l.study_idx = s.idx)
    AND NOT EXISTS (SELECT 1 FROM qiita.prep_sample_to_study l WHERE l.study_idx = s.idx)
    AND NOT EXISTS (SELECT 1 FROM qiita.work_ticket t WHERE t.study_idx = s.idx)
