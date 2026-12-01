@@ -1679,10 +1679,10 @@ async def test_reconcile_registered_item_reuses_already_submitted_ticket(
     await _cleanup_study(postgres_pool, accession)
 
 
-async def test_item_cancelled_while_creating_its_study_leaves_no_study_and_redrives(
+async def test_item_canceled_while_creating_its_study_leaves_no_study_and_redrives(
     batch_app, postgres_pool, admin_principal, download_ena_study_action, batch_cleanup, monkeypatch
 ):
-    """An item cancelled (e.g. by the shutdown drain) before its study commits
+    """An item canceled (e.g. by the shutdown drain) before its study commits
     leaves nothing behind, and its re-drive creates the study afresh."""
     from qiita_control_plane.ena_import import batch as batch_module
 
