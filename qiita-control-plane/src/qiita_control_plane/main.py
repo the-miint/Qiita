@@ -223,15 +223,24 @@ app.include_router(api_router)
 # A 422 echoes each offending value back as `input`, which helps for a bad
 # field and is wrong for an oversized list: a bulk request over its row cap
 # would come back at its own size. Same response as FastAPI's default handler,
-# minus any `input` larger than this.
+# minus any `input` larger than this, and any `input` strict JSON cannot carry: a
+# body may hold NaN or Infinity (Python's parser accepts them), and echoing one
+# would fail the response itself, turning the 422 into a 500.
 _MAX_ECHOED_INPUT_BYTES = 1024
+
+
+def _echoable(value: object) -> bool:
+    try:
+        return len(json.dumps(value, allow_nan=False)) <= _MAX_ECHOED_INPUT_BYTES
+    except ValueError:
+        return False
 
 
 @app.exception_handler(RequestValidationError)
 async def _request_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     errors = jsonable_encoder(exc.errors())
     for error in errors:
-        if "input" in error and len(json.dumps(error["input"])) > _MAX_ECHOED_INPUT_BYTES:
+        if "input" in error and not _echoable(error["input"]):
             del error["input"]
     return JSONResponse(status_code=422, content={"detail": errors})
 
