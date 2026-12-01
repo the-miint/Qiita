@@ -825,7 +825,7 @@ fn amplicon_cohort_where(table: &str, filter: &auth::TicketFilter) -> Result<Str
 /// membership VIEW, which also anti-joins the blocklist, so a blocked ASV's bytes are
 /// never streamed. No ticket names sequences directly (`amplicon_cohort_where`).
 ///
-/// `IN (subquery)`, not a literal roster, for the SEMI-join dynamic-filter plan
+/// A `SEMI JOIN`, not a literal roster, for the dynamic-filter plan
 /// `build_assembly_run_query` documents.
 fn build_amplicon_sequence_query(filter: &auth::TicketFilter) -> Result<(String, String), Status> {
     let cohort = amplicon_cohort_where("amplicon_sequence", filter)?;
@@ -833,8 +833,9 @@ fn build_amplicon_sequence_query(filter: &auth::TicketFilter) -> Result<(String,
     Ok((
         format!(
             "SELECT feature_idx, sequence, sequence_length_bp FROM {full_table} \
-             WHERE feature_idx IN (\
-             SELECT feature_idx FROM qiita_lake.amplicon_membership_visible WHERE {cohort})"
+             SEMI JOIN (\
+             SELECT feature_idx FROM qiita_lake.amplicon_membership_visible WHERE {cohort}\
+             ) USING (feature_idx)"
         ),
         full_table,
     ))
