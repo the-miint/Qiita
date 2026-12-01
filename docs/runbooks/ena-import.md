@@ -519,7 +519,9 @@ Portal, so the run fails as an ENA failure would. A run no source can supply fai
 reason giving each source's answer; it counts as retriable if either failure was. With
 `MIINT_ENA_PORTAL_URL_BASE` set in the job's environment (ENA's Portal pointed at a
 local stand-in), SRA is skipped, and a ticket naming only `sra` fails before any
-download. Each stored run's source is recorded on its sequenced_sample
+download. Nothing forwards that variable into a SLURM job, so setting it in
+`compute-orchestrator.env` does not skip SRA on the cluster; it takes effect where the
+job inherits the setter's environment (the local backend, the e2e harness). Each stored run's source is recorded on its sequenced_sample
 (`download_source`) and shown in the batch status and, as a count per source, on the
 download ticket's digest row (`stored runs: 3 from SRA, 1 from ENA`).
 
