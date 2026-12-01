@@ -182,7 +182,7 @@ async def test_a_study_the_caller_cannot_read_is_refused_before_the_roster(ctx):
 
 async def test_a_public_default_admits_the_table(ctx):
     """The caller holds no grant on a study whose default tier is public. The
-    default admits a read, by study and by a named sample alike."""
+    default admits a read, by study and by a named prep_sample alike."""
     mask_idx = await _seed_syndna_mask(ctx)
     study_idx = await _seed_study(
         ctx,

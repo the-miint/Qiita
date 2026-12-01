@@ -192,9 +192,9 @@ async def test_human_mint_refuses_a_cohort_mixing_a_public_and_a_private_study_4
     ctx, public_alignment_seed
 ):
     """ps_e is linked to study_1 (public default) and study_2 (member default, no
-    grant). The rule must hold on every study a sample links to, so the public
-    default on one does not open the other: 403, naming study_2. Adding a
-    readable sample to the request does not narrow it to that sample."""
+    grant). The rule must hold on every study a prep_sample links to, so the
+    public default on one does not open the other: 403, naming study_2. Adding a
+    readable prep_sample to the request does not narrow it to that one."""
     seed = public_alignment_seed
     for cohort in ([seed["ps_e"]], [seed["ps_a"], seed["ps_e"]]):
         resp = await ctx["user"].post(

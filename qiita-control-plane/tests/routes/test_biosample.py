@@ -2077,6 +2077,22 @@ async def test_get_biosample_via_a_public_default(ctx, default_tier, retire_link
     assert resp.status_code == expected_status, resp.text
 
 
+async def test_get_biosample_via_an_owned_study_without_a_grant(ctx):
+    # The regular user owns the study but holds no study_access row on it (a
+    # wet_lab_admin can revoke the owner's row; ownership still admits them to
+    # every read of the study). An active link to that study is a read path to a
+    # biosample someone else owns.
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(
+        ctx, owner_idx=ctx["user_session"]["principal_idx"], suffix="get-via-owned"
+    )
+    bs_idx = await _seed_link_to_study(ctx, study_idx=study_idx, owner_idx=wet_idx)
+
+    resp = await ctx["user"].get(URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx))
+
+    assert resp.status_code == 200, resp.text
+
+
 async def test_get_biosample_nonexistent_404(ctx):
     # An idx well past MAX → fetch_biosample returns None → 404 before the
     # access predicate runs.

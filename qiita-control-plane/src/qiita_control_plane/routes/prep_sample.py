@@ -221,8 +221,8 @@ async def list_prep_sample_fields_in_study(
 ) -> list[PrepSampleStudyFieldResponse]:
     """List the prep_sample field definitions on the path's study, by display_name.
 
-    Caller must be a HumanUser holding Scope.PREP_SAMPLE_READ with viewer tier
-    or higher on the study (wet_lab_admin and system_admin bypass tier).
+    Caller must be a HumanUser holding Scope.PREP_SAMPLE_READ whom the study
+    admits at viewer (wet_lab_admin and system_admin bypass tier).
     require_study_exists composes alongside require_study_access so an
     admin-bypass caller still gets 404 on a non-existent study rather than an
     empty list. Viewer tier suffices because this returns field definitions

@@ -63,6 +63,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_service_principal,
     seed_study,
     seed_user_principal,
+    set_study_default_tier,
 )
 from qiita_control_plane.testing.db_teardown import (
     delete_output_equivalences,
@@ -369,13 +370,6 @@ async def _seed_study(ctx, *, owner_idx: int, suffix: str, default_tier: Tier | 
     )
     ctx["created"]["study"].append(study_idx)
     return study_idx
-
-
-async def set_study_default_tier(pool, *, study_idx: int, tier: Tier) -> None:
-    """Set an already-seeded study's `default_tier`."""
-    await pool.execute(
-        "UPDATE qiita.study SET default_tier = $2::qiita.tier WHERE idx = $1", study_idx, tier
-    )
 
 
 async def swap_grant_for_public_default(pool, *, study_idx: int, principal_idx: int) -> None:

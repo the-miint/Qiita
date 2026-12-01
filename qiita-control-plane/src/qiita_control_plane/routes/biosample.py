@@ -662,8 +662,8 @@ async def list_biosample_fields_in_study(
 ) -> list[BiosampleStudyFieldResponse]:
     """List the biosample field definitions on the path's study, by display_name.
 
-    Caller must be a HumanUser holding Scope.BIOSAMPLE_READ with viewer tier or
-    higher on the study (wet_lab_admin and system_admin bypass tier).
+    Caller must be a HumanUser holding Scope.BIOSAMPLE_READ whom the study
+    admits at viewer (wet_lab_admin and system_admin bypass tier).
     require_study_exists composes alongside require_study_access so an
     admin-bypass caller still gets 404 on a non-existent study rather than an
     empty list. Viewer tier suffices because this returns field definitions
@@ -1025,8 +1025,8 @@ async def get_biosample_in_study(
     metadata, and this study's purely-local metadata.
 
     Requires Tier.VIEWER on the study, or a wet_lab_admin+ role. 401 on
-    Anonymous, 403 on missing scope or on a caller who neither owns the study
-    nor holds a grant on it, 404 on a study that does not exist.
+    Anonymous, 403 on missing scope or on a caller the study does not admit at
+    viewer, 404 on a study that does not exist.
     require_study_exists composes alongside require_study_access so a bypass
     caller still gets 404 on a non-existent study.
 

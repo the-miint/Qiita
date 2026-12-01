@@ -33,7 +33,7 @@ from qiita_control_plane.repositories.study_access import (
     CallerMetadataTiers,
     CallerStudyAccessRow,
 )
-from qiita_control_plane.testing.db_seeds import seed_study
+from qiita_control_plane.testing.db_seeds import seed_study, set_study_default_tier
 from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
     delete_principal,
@@ -1118,11 +1118,11 @@ async def test_filter_studies_empty_input_is_empty(study_access_ctx):
 # ---------------------------------------------------------------------------
 
 # (the study's default tier, the gate's minimum tier, whether a caller who
-# neither owns the study nor holds a grant on it passes). A public default admits
-# a read (VIEWER and below) and nothing above it. No other default admits
-# anything: a no-grant caller ranks public by absence, which reaches only a
-# PUBLIC minimum. The viewer- and admin-default rows hold the rule to a public
-# default, rather than to a default the minimum reaches.
+# neither owns the study nor holds a grant on it passes). Such a caller ranks
+# public on every study, so they pass a PUBLIC minimum anywhere. Only a public
+# default also admits them at VIEWER, and nothing admits them above it. The
+# viewer- and admin-default rows show that the default must be public, not
+# merely at or below the minimum.
 _READ_RULE_CASES = [
     pytest.param(Tier.PUBLIC, Tier.PUBLIC, True, id="public-default-at-public"),
     pytest.param(Tier.PUBLIC, Tier.VIEWER, True, id="public-default-at-viewer"),
@@ -1182,10 +1182,8 @@ async def test_a_public_default_admits_a_no_grant_caller_to_a_read(
     """Every gate that decides study access agrees on the read rule: a caller
     with no grant reads a study whose default tier is public, and is refused
     anything above a read there, and anything above public everywhere else."""
-    await study_access_ctx["pool"].execute(
-        "UPDATE qiita.study SET default_tier = $2::qiita.tier WHERE idx = $1",
-        study_access_ctx["study_idx"],
-        default_tier,
+    await set_study_default_tier(
+        study_access_ctx["pool"], study_idx=study_access_ctx["study_idx"], tier=default_tier
     )
     caller = _human_with_idx(study_access_ctx["caller_idx"])
 

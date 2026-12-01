@@ -194,8 +194,8 @@ Every caller-facing metadata read selects from
 `_sample_helpers.visible_metadata_source` and filters on its `visible` column.
 Its value columns are also NULL on a hidden row, for a read that must return
 every row. The study-scoped biosample and sequenced_sample reads admit any
-caller with `viewer` tier or above on the study; the rule decides which values
-they carry. Readers that serve operators
+caller the study admits at `viewer` ([Who reads a study's
+data](#who-reads-a-studys-data)); the rule decides which values they carry. Readers that serve operators
 rather than callers — the host-filter resolver, the host-taxon backfill, and
 the system_admin owner-biosample-id export — read the tables directly.
 
@@ -284,20 +284,25 @@ that default unless its migration names another tier.
 ### Who reads a study's data
 
 This is the definition of the read rule. `auth.guards._access_row_allows`
-enforces it, and every study-scoped read, discovery read and data mint decides
-through that function.
+enforces it on every route gated on a study at `viewer`: the study-scoped
+reads, the discovery reads over prep_samples, and the data mints.
+`GET /api/v1/biosample/{idx}` applies a SQL copy of it (below).
 
-A caller may read a study's data — its samples, the reads and results derived
-from them, and the tickets minted for them — when one of these holds:
+A caller may read a study's data — its biosamples and prep_samples, the reads
+and results derived from them, and the data tickets that stream them — when
+one of these holds:
 
 - they own the study, or hold a `qiita.study_access` row at `viewer` or above;
 - the study's `default_tier` is `public`. This admits every signed-in caller,
   grant or none.
 
-A public default admits reads only. A write keeps its `member` or `admin`
-floor, and the caller's own tier on the study stays `public`: the listing's
-`min_tier` filters on that tier, so a public default does not satisfy it. A
-role at or above a route's bypass role reads every study.
+A public default admits reads, and the two mints that only name what a caller
+reads: data tickets, and the `QM`/`QP` handles (`POST /api/v1/exported-identifier`,
+`POST /api/v1/exported-processing`) that a published table names its prep_samples
+and processing with. Every other write keeps its `member` or `admin` floor. A
+public default does not increase the caller's own tier on the study, which is
+what `GET /api/v1/study`'s `min_tier` filters on. A role at or above a route's
+bypass role reads every study.
 
 A prep_sample linked to several studies is readable only when the rule holds on
 every study it is still linked to. A discovery read leaves out a prep_sample

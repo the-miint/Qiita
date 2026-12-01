@@ -485,6 +485,13 @@ async def seed_study(
     )
 
 
+async def set_study_default_tier(pool: asyncpg.Pool, *, study_idx: int, tier: Tier) -> None:
+    """Set an already-seeded study's `default_tier`."""
+    await pool.execute(
+        "UPDATE qiita.study SET default_tier = $2::qiita.tier WHERE idx = $1", study_idx, tier
+    )
+
+
 async def seed_exported_entity_probe(
     pool: asyncpg.Pool,
     *,

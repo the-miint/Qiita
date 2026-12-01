@@ -325,9 +325,8 @@ def require_complete_profile(
 # ---------------------------------------------------------------------------
 # Unlike the kind/role/scope guards above, resource-access guards consult
 # the DB to evaluate the caller's relationship to a specific resource
-# named in the path. system_admin bypasses the resource check entirely;
-# the resource owner bypasses the tier comparison; otherwise the caller's
-# tier (or 'public' by absence of a row) is compared against min_tier.
+# named in the path. A caller at or above a guard's bypass role passes with
+# no lookup; a study gate otherwise decides through `_access_row_allows`.
 
 
 # Strict ordering by privilege; mirrors the qiita.tier enum order, which is how
@@ -434,17 +433,21 @@ def _access_row_allows(
     **The read rule**, defined in docs/architecture/data-model.md ("Who reads a
     study's data"), as a comparison at any `min_tier`: the caller's own tier
     (`caller_effective_tier`) must reach it, except that a study whose
-    `default_tier` is `public` admits anyone at `viewer` and below. The
-    every-link condition on a prep_sample is `filter_prep_samples_caller_can_read`'s.
+    `default_tier` is `public` admits every caller when `min_tier` is `viewer`
+    or below. The every-link condition on a prep_sample is
+    `filter_prep_samples_caller_can_read`'s.
 
     **The one definition of the study-access comparison**, split from the fetch
     so every path decides identically no matter how it read the row — the
     narrowing filter and the raising gate both read many rows in one query, and
     `require_study_access` reads one. A second copy of this ladder is how they
     would come to disagree about who may read what, which shows up as a
-    discovery route advertising something the mint then 403s. The one copy
-    there is, the study listing's search, is checked against
-    `study_record_view` on every row it reads.
+    discovery route advertising something the mint then 403s. Three SQL
+    copies exist, each where a per-row Python call would be a query per row:
+    the study listing's search, checked against `study_record_view` on every
+    row it reads; `repositories.biosample.fetch_caller_has_biosample_access`,
+    this rule at `viewer`; and `repositories._sample_scope._CALLER_MAY_SEE_SAMPLE`,
+    at `admin`. A change to an arm here lands in each copy it reaches.
 
     A non-existent study returns True: it is not this predicate's job to 404.
     The authoring gates' composers surface a missing study as one 422 from their
@@ -452,12 +455,13 @@ def _access_row_allows(
     before calling here, so neither loses the error — they just own it.
 
     **That fail-open branch is only safe while every caller sources its
-    `study_idx` from an FK-backed column.** Today's all do — the study_idxs
-    reaching the narrowing filter come from `qiita.prep_sample_to_study`, whose
-    `REFERENCES qiita.study(idx) ON DELETE RESTRICT` makes a phantom study
-    unreachable. A future caller that passes user-supplied study_idxs would
-    inherit fail-open silently, which is the wrong default for a read gate; give
-    it an existence check of its own, or make the branch configurable.
+    `study_idx` from an FK-backed column, or answers a missing study itself.**
+    The study_idxs reaching the narrowing filter come from
+    `qiita.prep_sample_to_study`, whose `REFERENCES qiita.study(idx) ON DELETE
+    RESTRICT` makes a phantom study unreachable. A caller that passes a
+    user-supplied study_idx inherits fail-open silently, which is the wrong
+    default for a read gate: it needs an existence check of its own, or a query
+    after the gate that selects nothing for a missing study.
     """
     if row is None:
         return True
@@ -501,7 +505,7 @@ def study_record_view(
         return StudyRecordView.FULL
     if row.access_tier is None and row.owner_idx != caller.principal_idx:
         return StudyRecordView.PUBLIC if row.default_tier is Tier.PUBLIC else None
-    if _access_row_allows(row, caller=caller, min_tier=row.default_tier):
+    if caller_tier_reaches(row, caller=caller, tier=row.default_tier):
         return StudyRecordView.FULL
     return StudyRecordView.SUMMARY
 
@@ -510,7 +514,7 @@ def caller_effective_tier(row: CallerStudyAccessRow, *, caller: Principal) -> Ti
     """The caller's own tier on the study, as `_access_row_allows` ranks it:
     `admin` for the owner (who passes every tier, row or no row), else their
     qiita.study_access row, else `public` by absence. A public default does not
-    raise it."""
+    increase it (docs/architecture/data-model.md, "Who reads a study's data")."""
     if row.owner_idx == caller.principal_idx:
         return Tier.ADMIN
     return row.access_tier if row.access_tier is not None else Tier.PUBLIC
@@ -520,8 +524,7 @@ def caller_tier_reaches(row: CallerStudyAccessRow, *, caller: Principal, tier: T
     """Whether the caller's own tier on the study (`caller_effective_tier`) is
     at least `tier`. Neither a role bypass nor a public default counts: this is
     about the caller's relationship to the study, as the listing's `min_tier`
-    filter asks, and a public default admits a read without giving the caller a
-    tier."""
+    filter asks."""
     return tier_at_least(caller_effective_tier(row, caller=caller), tier)
 
 
@@ -651,9 +654,10 @@ async def filter_prep_samples_caller_can_read(
 ) -> PrepSampleReadAccess:
     """Resolve a prep_sample cohort against the caller's per-study access.
 
-    A sample is readable only if the caller holds `min_tier` on EVERY study it
-    is still linked to — a sample shared into a study you cannot see is not
-    yours to read through the back door of one you can.
+    A prep_sample is readable only if the caller passes `min_tier`
+    (`_access_row_allows`) on EVERY study it is still linked to — a prep_sample
+    shared into a study you cannot see is not yours to read through the back
+    door of one you can.
 
     **A sample with no active study link is NOT readable.** It has no study to
     authorize against, and failing open on a data-integrity anomaly is the wrong
@@ -715,13 +719,13 @@ async def require_caller_has_tier_on_all_studies(
     min_tier: Tier,
     bypass_role: SystemRole = SystemRole.WET_LAB_ADMIN,
 ) -> None:
-    """Require the caller to hold `min_tier` or higher on every study_idx
-    in the list, deduplicated.
+    """Require the caller to pass `min_tier` on every study_idx in the list,
+    deduplicated.
 
     Per study, in input order: role-bypass at or above `bypass_role`
     short-circuits with no DB lookup; 401 on Anonymous (defense in depth);
-    owner bypass or a sufficient tier passes; anything below 403s naming
-    the offending study. A non-existent study row is silently skipped —
+    a study `_access_row_allows` admits at `min_tier` passes; any other 403s
+    naming the offending study. A non-existent study row is silently skipped —
     the composer's FK violation surfaces as 422 from one source.
     Precedence: when the body has both a missing study and a no-access
     study, the 403 fires on whichever appears first in the input, not
@@ -735,8 +739,8 @@ async def require_caller_has_tier_on_all_studies(
     row. A change to any arm above — the bypass role, the required tier,
     the treatment of a missing study, the orphan case — has to land there
     in the same PR, or mask discovery and ticket submission disagree about
-    the same sample. The SQL copy is fixed at `Tier.ADMIN`, where the
-    public-default arm of `_access_row_allows` never admits, so it has none.
+    the same sample. That copy has no public-default arm; `_sample_scope`
+    says why.
 
     ONE query for the whole set, then the decision per study in input order.
     Short-circuiting on the first refusal saved nothing on the path that
@@ -994,21 +998,17 @@ def require_study_access(
     Behavior, in order: 401 on Anonymous; role-bypass for callers at or
     above `bypass_role` (returns without any DB lookup — the bypass
     path runs neither the existence check nor the tier comparison);
-    otherwise 404 if the study does not exist, owner bypass (caller is
-    the study's owner), or 403 if the caller's effective tier is below
-    `min_tier`. Routes that must surface 404 on a missing study for
-    bypass-role callers should compose `require_study_exists` alongside
-    this guard (see `list_biosample_idxs_in_study`). Reading the study's own
-    record is not gated here: `study_record_view` decides which view of it a
-    caller reads.
+    otherwise 404 if the study does not exist, or 403 unless
+    `_access_row_allows` admits the caller at `min_tier`. Routes that must
+    surface 404 on a missing study for bypass-role callers should compose
+    `require_study_exists` alongside this guard (see
+    `list_biosample_idxs_in_study`). Reading the study's own record is not
+    gated here: `study_record_view` decides which view of it a caller reads.
 
     `bypass_role` defaults to `SYSTEM_ADMIN` (existing behavior). Pass
     `WET_LAB_ADMIN` for routes whose policy admits any wet_lab_admin
     or higher regardless of tier.
 
-    A caller with no qiita.study_access row has effective tier
-    `Tier.PUBLIC` by absence; whether that meets `min_tier` is
-    `_access_row_allows`'s read rule.
     """
 
     async def _dep(
@@ -1034,8 +1034,9 @@ def require_study_access(
                 detail=f"study {study_idx} not found",
             )
 
-        # Owner bypass and the tier ladder go through the shared predicate, so
-        # the route gate and the body-time gates cannot drift apart.
+        # The owner, the tier ladder and a public default all go through the
+        # shared predicate, so the route gate and the body-time gates cannot
+        # drift apart.
         if _access_row_allows(row, caller=p, min_tier=min_tier):
             return
         raise HTTPException(

@@ -90,6 +90,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_local_study_field,
     seed_prep_sample_global_field,
     seed_user_principal,
+    set_study_default_tier,
 )
 from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
@@ -112,7 +113,6 @@ from .conftest import (
     assert_owner_ineligibility_422,
     assert_submission_error_cleared_on_new_attempt,
     resolve_ineligible_owner_idx,
-    set_study_default_tier,
     unique_instrument_id,
 )
 
@@ -3707,9 +3707,9 @@ async def test_get_sequenced_sample_in_study_public_default_read(ctx):
 
 
 async def test_get_sequenced_sample_by_idx_stays_wet_lab_admin_on_a_public_study(ctx):
-    """Tests the case where the sample's study has a public default: the global
-    GET is a wet-lab read, gated on role rather than on study access, so the
-    default does not admit a regular user there.
+    """Tests the case where the sequenced_sample's study has a public default:
+    the global GET is a wet-lab read, gated on role rather than on study access,
+    so the default does not admit a regular user there.
     """
     seeded = await _seed_one_sequenced_sample(ctx, "get-global-public")
     await set_study_default_tier(ctx["pool"], study_idx=seeded["study_idx"], tier=Tier.PUBLIC)
@@ -3718,7 +3718,7 @@ async def test_get_sequenced_sample_by_idx_stays_wet_lab_admin_on_a_public_study
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"])
     )
     assert resp.status_code == 403, resp.text
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 async def test_get_sequenced_sample_in_study_anonymous_401(ctx):
