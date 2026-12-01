@@ -281,6 +281,32 @@ that default unless its migration names another tier.
   study those include the `ena library *` fields and the unmapped ENA
   attributes, which ENA publishes already.
 
+### Who reads a study's data
+
+This is the definition of the read rule. `auth.guards._access_row_allows`
+enforces it, and every study-scoped read, discovery read and data mint decides
+through that function.
+
+A caller may read a study's data — its samples, the reads and results derived
+from them, and the tickets minted for them — when one of these holds:
+
+- they own the study, or hold a `qiita.study_access` row at `viewer` or above;
+- the study's `default_tier` is `public`. This admits every signed-in caller,
+  grant or none.
+
+A public default admits reads only. A write keeps its `member` or `admin`
+floor, and the caller's own tier on the study stays `public`: the listing's
+`min_tier` filters on that tier, so a public default does not satisfy it. A
+role at or above a route's bypass role reads every study.
+
+A prep_sample linked to several studies is readable only when the rule holds on
+every study it is still linked to. A discovery read leaves out a prep_sample
+that fails it, and a mint refuses the whole cohort.
+
+A biosample's global record (`GET /api/v1/biosample/{idx}`) is readable through
+any one active link to a study whose data the caller may read
+(`repositories.biosample.fetch_caller_has_biosample_access`).
+
 ### What a tier reads of a study's own record
 
 This is the definition, and it supersedes, for the study's own record, the

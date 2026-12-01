@@ -275,14 +275,21 @@ Beyond the kind / role / scope guards above, `auth.guards` carries resource-acce
 
 | Guard | Predicate |
 |---|---|
-| `require_study_access(min_tier, bypass_role)` | factory; caller's tier on the path's `study_idx` ≥ `min_tier`. Study owner bypasses the tier comparison. |
+| `require_study_access(min_tier, bypass_role)` | factory; the caller passes `min_tier` on the path's `study_idx`. Study owner bypasses the tier comparison. |
 | `study_record_view(row, caller)` | the full / summary / public / none view of a study's own record; the rule is in `architecture/data-model.md`. `GET /study/{idx}` and the `GET /study` listing both decide through it, so a study is listed exactly when it can be opened. |
 | `require_caller_owns_run(bypass_role)` | factory; `sequencing_run.created_by_idx == caller`. |
 | `require_caller_owns_pool(bypass_role)` | factory; `sequenced_pool.created_by_idx == caller`. |
-| `require_caller_has_tier_on_all_studies(min_tier, ...)` | body-time helper (not a `Depends`); caller has `min_tier` (or owns, or bypasses) on **every** study in a list — used where the studies come from the request body, not the path. Comparison goes through `_TIER_ORDER`, never the `Tier` members, which are a `StrEnum` and compare *lexically* (`'admin' < 'member' < 'public' < 'viewer'`). |
+| `require_caller_has_tier_on_all_studies(min_tier, ...)` | body-time helper (not a `Depends`); caller passes `min_tier` (or bypasses) on **every** study in a list — used where the studies come from the request body, not the path. Comparison goes through `_TIER_ORDER`, never the `Tier` members, which are a `StrEnum` and compare *lexically* (`'admin' < 'member' < 'public' < 'viewer'`). |
 | `require_caller_has_admin_on_all_studies(...)` | the `Tier.ADMIN` form of the above, kept named so the ADMIN policy stays greppable at its call sites. |
 | `filter_studies_caller_can_read(min_tier, ...)` | the **narrowing** counterpart: returns the subset of a study list the caller may read, rather than raising. One query for the whole set. Anonymous narrows to nothing. |
-| `filter_prep_samples_caller_can_read(min_tier, ...)` | resolves a **prep_sample** cohort: readable / unlinked / blocked-by-study. A sample survives only if the caller holds `min_tier` on *every* study it is still linked to. |
+| `filter_prep_samples_caller_can_read(min_tier, ...)` | resolves a **prep_sample** cohort: readable / unlinked / blocked-by-study. A sample survives only if the caller passes `min_tier` on *every* study it is still linked to. |
+
+Every guard in this table except `study_record_view` decides whether a caller
+passes a tier on a study through one function, `_access_row_allows`, which
+enforces the read rule in
+[Who reads a study's data](architecture/data-model.md#who-reads-a-studys-data).
+Where a route below requires `Tier.VIEWER` on a study, that rule decides, so a
+study's `public` default meets it.
 
 `require_study_access` admits a caller to a study-scoped route. On a route
 that reads or writes metadata, or sets, reads or clears a field

@@ -431,13 +431,11 @@ def _access_row_allows(
 ) -> bool:
     """Does this study permit `caller` at `min_tier`? (`None` row = no such study.)
 
-    **The read rule.** The owner passes every tier; anyone else passes at the
-    tier of their grant, or at `public` when they hold none
-    (`caller_effective_tier`). A study whose `default_tier` is `public` also
-    admits any caller at `viewer` and below, and nothing above: a public
-    default opens the study's data to reading, never to writing. A prep_sample
-    linked to several studies must pass on each of them;
-    `filter_prep_samples_caller_can_read` applies that.
+    **The read rule**, defined in docs/architecture/data-model.md ("Who reads a
+    study's data"), as a comparison at any `min_tier`: the caller's own tier
+    (`caller_effective_tier`) must reach it, except that a study whose
+    `default_tier` is `public` admits anyone at `viewer` and below. The
+    every-link condition on a prep_sample is `filter_prep_samples_caller_can_read`'s.
 
     **The one definition of the study-access comparison**, split from the fetch
     so every path decides identically no matter how it read the row — the
