@@ -789,8 +789,8 @@ async def get_sequenced_sample_in_study(
     prep_sample metadata, and this study's purely-local prep_sample metadata.
 
     Requires Tier.VIEWER on the study, or a wet_lab_admin+ role. 401 on
-    Anonymous, 403 on missing scope or on a caller the study does not admit at
-    viewer, 404 on a study that does not exist.
+    Anonymous, 403 on missing scope or on a caller that the study does not admit
+    at viewer, 404 on a study that does not exist.
     require_study_exists composes alongside require_study_access so a bypass
     caller still gets 404 on a non-existent study.
 

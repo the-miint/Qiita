@@ -131,7 +131,8 @@ class _Corpus:
 
 
 async def _seed_study_for_case(ctx, case: str) -> int:
-    """Seed the study a case reads, owned and granted as the case says."""
+    """Seed the study a case reads, owned and granted as the case says; the
+    `PUBLIC_DEFAULT_CASE` study also has a public default tier."""
     owner_key, grant_tier, _ = _CASES[case]
     return await _seed_authz_case_study(ctx, owner_key=owner_key, grant_tier=grant_tier, case=case)
 
@@ -347,11 +348,7 @@ async def test_study_scoped_biosample_read_shows_only_visible_values(ctx, case):
     assert set(body["local_metadata"]) == corpus.visible(corpus.local_keys, read_tier)
 
 
-# No study-owner case: this read admits by a grant on a linked study or by
-# owning the biosample, and the corpus's biosample is the wet_lab_admin's.
-@pytest.mark.parametrize(
-    "case", ("viewer", "member", "admin", "wet_lab_admin", PUBLIC_DEFAULT_CASE)
-)
+@pytest.mark.parametrize("case", tuple(_CASES))
 async def test_biosample_read_shows_only_visible_global_values(ctx, case):
     study_idx = await _seed_study_for_case(ctx, case)
     corpus = await _seed_biosample_corpus(ctx, study_idx)
@@ -406,6 +403,18 @@ async def test_lookup_by_unique_field_through_a_public_default_misses_the_owner_
         display_name=corpus.owner_id_field,
         value=corpus.owner_id_value,
     )
+
+    # The same lookup by a caller who reads every value finds the biosample, so
+    # the miss above is the value being hidden, not the lookup failing.
+    shown = await ctx["wet"].post(
+        URL_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD.format(study_idx=study_idx),
+        json={
+            "unique_field_display_name": corpus.owner_id_field,
+            "unique_field_value": corpus.owner_id_value,
+        },
+    )
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["biosample_idx"] == corpus.entity_idx
 
 
 async def test_lookup_by_unique_field_hidden_value_is_a_miss(ctx):

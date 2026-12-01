@@ -4,19 +4,19 @@
   - A caller with no grant on such a study now reads its data wherever a grantee at `viewer`
     would: the study-scoped biosample, sequenced-sample, pool and field reads and lookups, the
     biosample idx and sequenced-sample idx listings, the qc-check, sequence-range and SynDNA
-    read-count reads, every read over an assembly run and the assembly export roster, and the
-    pool alignment listings.
-  - Every study a prep_sample is linked to must still admit the caller, through a grant or a
-    public default. The mints then sign its data tickets as they do for a grantee: the
-    alignment cohort mint and the assembly run mint (`bin_quality` included), along with
-    definition-group resolve and the `QM`/`QP` handle mints (`POST /api/v1/exported-identifier`,
-    `POST /api/v1/exported-processing`).
-  - A cohort with a prep_sample linked to a study that admits the caller neither way is
-    refused by the mints, and the discovery reads leave that prep_sample out.
+    read-count reads, definition-group resolve, every read over an assembly run and the
+    assembly export roster, and the pool alignment listings.
+  - The same caller can mint the alignment cohort and assembly run DoGet tickets
+    (`bin_quality` included) and the `QM`/`QP` handles (`POST /api/v1/exported-identifier`,
+    `POST /api/v1/exported-processing`), for prep_samples whose every linked study admits
+    them. A study admits a caller who owns it, holds a grant at `viewer` or above, or reads it
+    through its public default.
+  - A cohort with a prep_sample linked to a study that does not admit the caller is refused by
+    the mints, and the discovery reads leave that prep_sample out.
   - `GET /api/v1/biosample/{biosample_idx}` admits a caller through any active link to a
     public-default study.
-  - Every other write keeps its `member` or `admin` floor: field, metadata, link and
-    field-exception writes.
+  - A public default admits no other write: field, metadata, link and field-exception writes
+    keep their `member` or `admin` floor.
   - `GET /api/v1/study`'s `min_tier` still filters on the caller's own tier, which a public
     default does not increase.
   - The rule is defined in `docs/architecture/data-model.md` ("Who reads a study's data").

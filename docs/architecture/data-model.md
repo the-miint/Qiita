@@ -194,8 +194,9 @@ Every caller-facing metadata read selects from
 `_sample_helpers.visible_metadata_source` and filters on its `visible` column.
 Its value columns are also NULL on a hidden row, for a read that must return
 every row. The study-scoped biosample and sequenced_sample reads admit any
-caller the study admits at `viewer` ([Who reads a study's
-data](#who-reads-a-studys-data)); the rule decides which values they carry. Readers that serve operators
+caller that the study admits at `viewer` ([Who reads a study's
+data](#who-reads-a-studys-data)); the visibility rule above decides which values
+they carry. Readers that serve operators
 rather than callers — the host-filter resolver, the host-taxon backfill, and
 the system_admin owner-biosample-id export — read the tables directly.
 
@@ -284,8 +285,7 @@ that default unless its migration names another tier.
 ### Who reads a study's data
 
 This is the definition of the read rule. `auth.guards._access_row_allows`
-enforces it on every route gated on a study at `viewer`: the study-scoped
-reads, the discovery reads over prep_samples, and the data mints.
+enforces it on every route gated on a study at `viewer`.
 `GET /api/v1/biosample/{idx}` applies a SQL copy of it (below).
 
 A caller may read a study's data — its biosamples and prep_samples, the reads
@@ -296,10 +296,11 @@ one of these holds:
 - the study's `default_tier` is `public`. This admits every signed-in caller,
   grant or none.
 
-A public default admits reads, and the two mints that only name what a caller
-reads: data tickets, and the `QM`/`QP` handles (`POST /api/v1/exported-identifier`,
-`POST /api/v1/exported-processing`) that a published table names its prep_samples
-and processing with. Every other write keeps its `member` or `admin` floor. A
+A public default admits reads, and two kinds of mint that only name what a
+caller reads: data tickets, and the `QM`/`QP` handles that name a published
+table's prep_samples and processing (`POST /api/v1/exported-identifier`,
+`POST /api/v1/exported-processing`). Every other write keeps its `member` or
+`admin` floor. A
 public default does not increase the caller's own tier on the study, which is
 what `GET /api/v1/study`'s `min_tier` filters on. A role at or above a route's
 bypass role reads every study.

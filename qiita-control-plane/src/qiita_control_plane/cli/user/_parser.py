@@ -1304,8 +1304,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "Counts are reads with a mapped primary alignment to each insert of the"
             " mask's SynDNA reference, ungated — the table classic Qiita publishes as"
             " syndna.biom. The selection filters intersect; name at least one. Every"
-            " study each selected prep_sample is linked to must admit you at viewer:"
-            " a grant at viewer or above, or a public study."
+            " study that a selected prep_sample is linked to must admit you at viewer:"
+            " you own it, hold a grant at viewer or above, or it is public."
             " Each prep_sample is read under the mask of --mask-idx's similarity group"
             " it resolves to; one that is incomplete or not processed there is left"
             " out of the table and listed on stderr. Each prep_sample's sample_id is"
@@ -1428,7 +1428,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_processing_samples.set_defaults(handler=_handle_processing_samples)
 
     # `assembly export` — one run's genomes as FASTA plus metadata, composed from the
-    # reads a VIEWER may make. See `cli/user/assembly.py` for what it writes.
+    # requests that a caller admitted at viewer may make. See `cli/user/assembly.py`
+    # for what it writes.
     p_assembly = sub.add_parser("assembly", help="Assembly-run output (read-only)")
     p_assembly_sub = p_assembly.add_subparsers(dest="assembly_cmd", required=True)
     p_assembly_export = p_assembly_sub.add_parser(
