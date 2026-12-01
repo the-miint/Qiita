@@ -1372,20 +1372,24 @@ def test_a_run_sra_cannot_supply_is_stored_from_ena(fake_mint, monkeypatch, tmp_
     assert fake_mint == [(10, 1)]
 
 
-def test_a_run_the_portal_has_no_record_of_is_not_read_from_sra(fake_mint, monkeypatch, tmp_path):
-    """The run was registered from the Portal, so a Portal with no record of it means
-    SRA's copy could not be checked: the copy is refused before it is read, not after
-    the whole object has been fetched, and the run comes from ENA."""
+def test_a_run_the_portal_has_no_record_of_is_read_from_no_source(fake_mint, monkeypatch, tmp_path):
+    """The run was registered from the Portal, and both sources are checked against it:
+    SRA's copy by its counts, ENA's files found through it. With no record, neither copy
+    can be checked, so neither is read (SRA's object would otherwise be fetched whole
+    first), and the run fails naming the missing record."""
     fakes = _Sources(
         sra={"SRR001": _SRA_ROWS}, ena={"SRR001": _ENA_ROWS}, portal={"SRR001": None}
     ).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
 
-    outputs = _run(inputs, tmp_path / "ws")
+    with pytest.raises(BackendFailure) as exc:
+        _run(inputs, tmp_path / "ws")
 
     assert fakes.portal_calls == ["SRR001"]
-    assert fakes.calls == [("ena", "SRR001")]
-    assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "ena"
+    assert fakes.calls == []
+    assert exc.value.kind is FailureKind.BAD_INPUT
+    assert "SRA run SRR001" in exc.value.reason and "ENA run SRR001" in exc.value.reason
+    assert "no record" in exc.value.reason
 
 
 def test_a_run_the_portal_has_no_record_of_names_it_when_no_source_supplies_it(

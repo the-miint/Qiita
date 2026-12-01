@@ -13,8 +13,8 @@ refuses (cSRA, SRA Lite, consensus databases, unknown encodings), damage, a tran
 error that outlasted httpfs's retries (`MIINT_HTTP_RETRY_SETTINGS`), no reads, or spot
 and base counts that disagree with the ENA Portal's (`_check_portal_counts`);
 `_is_sra_supply_error` says which raised errors those are, and a run the Portal has no
-record of is refused before its object is read (`_no_portal_record`). Each stored run is
-listed in `run_outcomes` with its source and the check its reads passed
+record of is refused by both sources before either is read (`_no_portal_record`). Each
+stored run is listed in `run_outcomes` with its source and the check its reads passed
 (`IntegrityCheck`), kept beside its durable copy (`compute_read_source_path`) so a
 ticket retry that skips the run still reports it. Recorded before the run's read
 numbering is minted, it also keeps a retry of the ticket on the source the run's reads
@@ -314,8 +314,7 @@ def _check_portal_counts(
     for a run with pairs, the read count: ENA counts reads for some paired runs
     submitted to it (ERR13302205: `read_count` 216,058, NCBI's 108,029 spots, equal
     bases). Raises `_SourceRefused` on a disagreement. A Portal with no record of the
-    run is the caller's case: SRA is refused (`_no_portal_record`), ENA's copy is not
-    compared."""
+    run refuses both sources before either is read (`_no_portal_record`)."""
     read_count, base_count = portal
     if not read_count:
         return False
@@ -341,11 +340,13 @@ def _intermediate_counts(intermediate_path: Path) -> tuple[int, int, int]:
     return int(spots), int(paired), int(bases)
 
 
-def _no_portal_record(run_accession: str) -> _SourceRefused:
-    """SRA's refusal of a run the Portal has no record of: the run was registered from
-    the Portal, so its SRA copy cannot be checked and is not read."""
+def _no_portal_record(source: DownloadSource, run_accession: str) -> _SourceRefused:
+    """A source's refusal of a run the Portal has no record of: the run was registered
+    from the Portal, and neither copy can be checked without it (SRA's counts are
+    compared with it, ENA's files are found through it), so neither is read."""
     return _SourceRefused(
-        f"SRA run {run_accession}: the ENA Portal has no record of it, so its SRA copy was not read"
+        f"{source.name} run {run_accession}: the ENA Portal has no record of it, so its "
+        f"{source.name} copy was not read"
     )
 
 
@@ -879,14 +880,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             raise _RunFetchFailure(_ena_failure_or_raise(run_accession, exc)) from exc
         failed: list[tuple[DownloadSource, BackendFailure]] = []
         for source in run_sources:
-            if source is DownloadSource.SRA and portal is None:
-                refusal = _no_portal_record(run_accession)
-                failed.append(
-                    (
-                        source,
-                        _classify_sra_fetch_error(run_accession, refusal, step_name=YAML_STEP_NAME),
-                    )
-                )
+            if portal is None:
+                failed.append((source, _refusal_failure(_no_portal_record(source, run_accession))))
                 continue
             try:
                 if source is DownloadSource.SRA:
@@ -916,11 +911,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         (source, _zero_reads_failure(source, run_accession, prep_sample_idx))
                     )
                     continue
-                # ENA's copy of a run the Portal has no record of has nothing to be
-                # compared with; its FASTQs' md5s still apply.
-                compared = portal is not None and _check_portal_counts(
-                    source, run_accession, portal, count, paired, bases
-                )
+                compared = _check_portal_counts(source, run_accession, portal, count, paired, bases)
             except (duckdb.Error, _SourceRefused) as exc:
                 if source is DownloadSource.SRA:
                     if not _is_sra_supply_error(run_accession, exc):
