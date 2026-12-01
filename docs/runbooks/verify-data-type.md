@@ -57,4 +57,5 @@ writes nothing. One with no stored reads ends `no_data` only when an ingest foun
 it is an expected-empty control; otherwise submission fails with BAD_INPUT.
 
 The verdict job fails the ticket if the scan used another model, HMMER version or `-Z`
-than it pins. The job exports the prep_sample's raw reads, so submitting needs an admin role.
+than it pins, reported by anything other than an `-E` of at least 1e-5 (the job's hit cutoff),
+or has a hit for a read that is not in the subsample. The job exports the prep_sample's raw reads, so submitting needs an admin role.

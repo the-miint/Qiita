@@ -3,7 +3,7 @@ and write the `data_type` QC check.
 
 Parsing nhmmer's tblout here (`_TBLOUT_LINES`, `_HIT_CTES`, `_check_option_settings`) is a
 workaround for duckdb-miint#56: miint has no HMMER search, so the scan runs in a container
-and hands this job a text table. It goes when `align_hmmer` lands."""
+and hands this job a text table."""
 
 from __future__ import annotations
 
@@ -56,9 +56,11 @@ METAGENOMIC_MAX_RRNA = Fraction(1, 20)
 
 # A read counts toward a class when that class's hits cover at least this fraction of it.
 _MIN_SPAN = Fraction(1, 2)
-# The scan must report at least this far (`-E` at or above it), or hits under the cutoff are
-# missing from the table; `_check_option_settings` refuses one that did not.
+# A hit counts only at or below this E-value (`_CLASS_COUNTS_SQL`). A scan run with a smaller
+# `-E` leaves out the hits between the two, so `_check_option_settings` refuses it.
 _MAX_EVALUE = 1e-5
+# nhmmer options that report by score or by the model's own cutoffs instead of by `-E`.
+_SCORE_THRESHOLD_OPTIONS = ("-T", "--cut_ga", "--cut_nc", "--cut_tc")
 
 _DUCKDB_FALLBACK_MEMORY_GB = 1
 _DUCKDB_THREADS = 1
@@ -224,17 +226,22 @@ def _check_model(marker_model: Path) -> None:
 
 
 def _check_option_settings(conn, marker_hits: Path) -> None:
-    """The scan used the pinned `-Z` and reported up to `_MAX_EVALUE`; a stale image may not
-    have. No `-E` is nhmmer's default of 10."""
+    """The scan used the pinned `-Z` and reported by an `-E` of at least `_MAX_EVALUE`, with
+    no score threshold in its place; a stale image may not have."""
     row = conn.execute(_OPTION_SETTINGS_SQL, [str(marker_hits)]).fetchone()
     line = row[0] if row else ""
     if not re.search(rf" -Z {re.escape(HMMER_Z_MB)}( |$)", line):
         raise ValueError(f"{marker_hits} was not produced with `-Z {HMMER_Z_MB}`")
+    for option in _SCORE_THRESHOLD_OPTIONS:
+        if re.search(rf" {re.escape(option)}( |$)", line):
+            raise ValueError(f"{marker_hits} was produced with `{option}`, not by E-value alone")
     evalue = re.search(r" -E (\S+)", line)
-    if evalue and float(evalue[1]) < _MAX_EVALUE:
+    if evalue is None:
+        raise ValueError(f"{marker_hits} was not produced with an explicit `-E`")
+    if float(evalue[1]) < _MAX_EVALUE:
         raise ValueError(
-            f"{marker_hits} was produced with `-E {evalue[1]}`, which drops hits under the"
-            f" job's cutoff of {_MAX_EVALUE}"
+            f"{marker_hits} was produced with `-E {evalue[1]}`, so it lacks the hits with an"
+            f" E-value between that and the job's cutoff of {_MAX_EVALUE}"
         )
 
 

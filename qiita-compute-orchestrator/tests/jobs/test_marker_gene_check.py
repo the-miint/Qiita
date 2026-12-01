@@ -470,12 +470,30 @@ def test_a_scan_reporting_below_the_job_cutoff_raises(tmp_path, evalue):
         _run(inputs, tmp_path / "out")
 
 
-@pytest.mark.parametrize("option", ["-E 1e-5", "-E 1e-3", "-E 10", ""])
+@pytest.mark.parametrize("option", ["-E 1e-5", "-E 1e-3", "-E 10"])
 def test_a_scan_reporting_at_or_above_the_job_cutoff_is_graded(tmp_path, option):
-    """No `-E` is nhmmer's default of 10, above the cutoff."""
     header = f"# Option settings: nhmmer -o /dev/null --tblout h.tbl {option} -Z 1.5 m.hmm s.fa"
     inputs = _inputs(tmp_path, [_hit(1, _BACTERIA_SSU, 1, 150)], {1: _READ_LEN}, header=header)
     assert _entry(_run(inputs, tmp_path / "out")).severity is QcSeverity.INFO
+
+
+@pytest.mark.parametrize(
+    ("options", "match"),
+    [
+        ("-Z 1.5", "-E"),
+        ("-E 1e-3 -Z 1.5 -T 30", "-T"),
+        ("-E 1e-3 -Z 1.5 --cut_ga", "--cut_ga"),
+        ("-E 1e-3 -Z 1.5 --cut_nc", "--cut_nc"),
+        ("-E 1e-3 -Z 1.5 --cut_tc", "--cut_tc"),
+    ],
+)
+def test_a_scan_whose_reporting_threshold_is_not_a_pinned_e_value_raises(tmp_path, options, match):
+    """Without `-E`, or with a score or model cutoff that replaces it, the job cannot tell
+    which hits the scan left out."""
+    header = f"# Option settings: nhmmer -o /dev/null --tblout h.tbl {options} m.hmm s.fa"
+    inputs = _inputs(tmp_path, [_hit(1, _BACTERIA_SSU, 1, 150)], {1: _READ_LEN}, header=header)
+    with pytest.raises(ValueError, match=match):
+        _run(inputs, tmp_path / "out")
 
 
 def test_a_scan_with_another_model_raises(tmp_path):
