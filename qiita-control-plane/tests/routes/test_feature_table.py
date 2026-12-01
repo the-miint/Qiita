@@ -26,6 +26,8 @@ from qiita_common.api_paths import URL_FEATURE_TABLE
 from qiita_common.auth_constants import Scope
 from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_feature_table
 from qiita_common.flight_stream import StreamRowCountMismatch
+from qiita_common.models.reference import ReferenceStatus
+from qiita_common.taxonomy import RANK_COLUMNS
 
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.repositories.exported_feature import IncompleteMintError
@@ -801,3 +803,182 @@ async def test_requires_auth(role_keyed_clients, amplicon_run):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
         resp = await _post(anon, _body(study="QS1"))
     assert resp.status_code == 401, resp.text
+
+
+# --- taxonomy -------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def taxonomy_reference(role_keyed_clients, pool_alignment_seed):
+    """A reference the request names by its public (name, version) handle; the route
+    resolves it to the internal reference_idx, which stays server-side."""
+    db, seed = role_keyed_clients["pool"], pool_alignment_seed
+    name, version = f"reference-{uuid.uuid4().hex[:8]}", "1.0"
+    reference_idx = await db.fetchval(
+        "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
+        " VALUES ($1, $2, $3, $4, $5) RETURNING reference_idx",
+        name,
+        version,
+        "taxonomy_authority",
+        ReferenceStatus.ACTIVE,
+        seed["owner_idx"],
+    )
+    yield {"name": name, "version": version, "reference_idx": reference_idx}
+    await db.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", reference_idx)
+
+
+def _taxonomy_table(rows):
+    """A reference_taxonomy_visible answer: (feature_idx, <unprefixed ranks>)."""
+    cols = {"feature_idx": pa.array([r[0] for r in rows], pa.int64())}
+    for i, rank in enumerate(RANK_COLUMNS, start=1):
+        cols[rank] = pa.array([r[i] for r in rows], pa.string())
+    return pa.table(cols)
+
+
+def _classified(run, name, version):
+    body = _body(biosamples=_qbs(run, "ps_a"))
+    body["taxonomy"] = {"name": name, "version": version}
+    return body
+
+
+def _stub_taxonomy(monkeypatch, answer):
+    seen = []
+
+    @contextlib.contextmanager
+    def _open(*, data_plane_url, signing_key, reference_idx, feature_idxs):
+        seen.append((reference_idx, sorted(feature_idxs)))
+        yield pa.RecordBatchReader.from_batches(answer.schema, answer.to_batches())
+
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_taxonomy", _open)
+    return seen
+
+
+async def test_the_table_carries_no_taxonomy_unless_asked(
+    role_keyed_clients, amplicon_run, monkeypatch
+):
+    seen = _stub_taxonomy(monkeypatch, _taxonomy_table([]))
+    resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(amplicon_run, "ps_a")))
+    assert resp.status_code == 200, resp.text
+    samples, rows = read_feature_table(resp.content)
+    assert samples.taxonomy is None
+    assert not set(RANK_COLUMNS) & set(rows.column_names)
+    assert seen == []
+
+
+async def test_a_named_reference_classifies_each_feature(
+    role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch
+):
+    ref = taxonomy_reference
+    seen = _stub_taxonomy(
+        monkeypatch,
+        _taxonomy_table([(77, "Bacteria", "Bacillota", None, None, None, None, None, None)]),
+    )
+    resp = await _post(
+        role_keyed_clients["wet"], _classified(amplicon_run, ref["name"], ref["version"])
+    )
+    assert resp.status_code == 200, resp.text
+    # The public (name, version) resolved to the internal idx, which scopes the ticket
+    # alongside the table's own features.
+    assert seen == [(ref["reference_idx"], [77])]
+    samples, rows = read_feature_table(resp.content)
+    assert samples.taxonomy.model_dump() == {"name": ref["name"], "version": ref["version"]}
+    table = rows.to_pydict()
+    assert table["feature"] == ["QF77"]
+    # Ranks come back with their source prefixes restored; an unresolved rank is NULL.
+    assert table["domain"] == ["d__Bacteria"]
+    assert table["phylum"] == ["p__Bacillota"]
+    assert table["class"] == [None]
+
+
+async def test_a_feature_the_reference_does_not_classify_keeps_null_ranks(
+    role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch
+):
+    ref = taxonomy_reference
+    _stub_taxonomy(monkeypatch, _taxonomy_table([]))
+    resp = await _post(
+        role_keyed_clients["wet"], _classified(amplicon_run, ref["name"], ref["version"])
+    )
+    assert resp.status_code == 200, resp.text
+    table = read_feature_table(resp.content)[1].to_pydict()
+    assert table["feature"] == ["QF77"]
+    assert table["domain"] == [None]
+
+
+async def test_a_reference_with_two_rows_for_a_feature_mints_nothing(
+    role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch
+):
+    """A malformed reference is a stored-data fault, refused before the mint."""
+    ref, minted = taxonomy_reference, []
+    row = (77, "Bacteria", None, None, None, None, None, None, None)
+    _stub_taxonomy(monkeypatch, _taxonomy_table([row, row]))
+
+    async def _mint(*_, **kwargs):
+        minted.append(kwargs["feature_idx"])
+
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.mint_feature_labels", _mint)
+    resp = await _post(
+        role_keyed_clients["wet"], _classified(amplicon_run, ref["name"], ref["version"])
+    )
+    assert resp.status_code == 500, resp.text
+    assert "more than one row" in resp.json()["detail"]
+    assert minted == []
+
+
+@pytest.mark.parametrize(
+    ("version", "status"),
+    [("9999.9", None), (None, ReferenceStatus.LOADING)],
+    ids=["unknown version", "not servable"],
+)
+async def test_a_reference_that_cannot_classify_is_refused_before_any_read(
+    role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch, version, status
+):
+    """A (name, version) no reference carries is a 404, matched on both halves; a
+    reference that exists but is not active or indexing is a 409. Either is refused
+    before the data plane is read."""
+    ref, db = taxonomy_reference, role_keyed_clients["pool"]
+    seen = _stub_taxonomy(monkeypatch, _taxonomy_table([]))
+    if status is not None:
+        await db.execute(
+            "UPDATE qiita.reference SET status = $1 WHERE reference_idx = $2",
+            status,
+            ref["reference_idx"],
+        )
+    resp = await _post(
+        role_keyed_clients["wet"],
+        _classified(amplicon_run, ref["name"], version or ref["version"]),
+    )
+    assert resp.status_code == (404 if status is None else 409), resp.text
+    assert amplicon_run["fetched"] == [] and seen == []
+
+
+async def test_a_table_with_no_features_keeps_its_rank_columns_without_a_read(
+    role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch
+):
+    """The data plane refuses a ticket with an empty feature list, so an empty table is
+    answered with its rank columns and no taxonomy read."""
+    ref, fetch = taxonomy_reference, amplicon_run["fetch"]
+    seen = _stub_taxonomy(monkeypatch, _taxonomy_table([]))
+    monkeypatch.setattr(
+        "qiita_control_plane.routes.feature_table.open_table",
+        _opening(lambda **kwargs: fetch(**kwargs).slice(0, 0)),
+    )
+    resp = await _post(
+        role_keyed_clients["wet"], _classified(amplicon_run, ref["name"], ref["version"])
+    )
+    assert resp.status_code == 200, resp.text
+    _, rows = read_feature_table(resp.content)
+    assert rows.num_rows == 0
+    assert set(RANK_COLUMNS) <= set(rows.column_names)
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "taxonomy",
+    [{"name": "a-reference"}, {"name": "", "version": "1.0"}, {"reference_idx": 1}],
+    ids=["no version", "blank name", "internal idx"],
+)
+async def test_a_malformed_reference_is_422(role_keyed_clients, amplicon_run, taxonomy):
+    body = _body(biosamples=_qbs(amplicon_run, "ps_a"))
+    body["taxonomy"] = taxonomy
+    resp = await _post(role_keyed_clients["wet"], body)
+    assert resp.status_code == 422, resp.text

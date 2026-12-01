@@ -91,3 +91,16 @@ def test_a_stream_holding_more_rows_than_it_states_is_refused():
     schema = stream_schema(_SAMPLES, rows=1)
     with pytest.raises(ValueError, match="holds 2 rows but states 1"):
         read_feature_table(b"".join(ipc_chunks(schema, iter([_batch(schema, [0, 1])]))))
+
+
+def test_a_named_reference_adds_a_column_per_rank():
+    from qiita_common.models.reference import ReferenceHandle
+    from qiita_common.taxonomy import RANK_COLUMNS
+
+    plain = stream_schema(_SAMPLES, rows=0)
+    classified = stream_schema(
+        _SAMPLES.model_copy(update={"taxonomy": ReferenceHandle(name="silva", version="1")}),
+        rows=0,
+    )
+    assert classified.names == [*plain.names, *RANK_COLUMNS]
+    assert all(pa.types.is_dictionary(classified.field(r).type) for r in RANK_COLUMNS)

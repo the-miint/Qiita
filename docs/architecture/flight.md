@@ -434,11 +434,15 @@ control plane chooses the method's matching runs. Because nothing has to be comp
 over the cohort, it reads the values over Flight, relabels them in its own DuckDB
 through the same `qiita_common.analytic` relabel the client-side table uses
 (`ft.FEATURE_AXIS` here, `ft.GENOME_AXIS` there), and answers one Arrow IPC stream: a
-row per value carrying its feature's sequence and md5, with the columns (JSON) and the
-row count in the schema's metadata (`qiita_common.feature_table_stream` says how a
-reader knows it is whole). Authorization and the identifier mints are the ones
-described above. The ticket is not one alignment run: it names the cohort's runs and
-prep_samples as two lists (`amplicon_cohort_where` in `query.rs`), which the data plane
-applies independently, so the control plane keeps only the cohort's own
-(run, prep_sample) pairs (`stage_cohort_values`). The CLI writes the bundle, BIOM
-included, with `feature-table build`'s writer.
+row per value carrying its feature's sequence and md5 and, when the request names a
+reference, its lineage under it, with the columns (JSON) and the row count in the
+schema's metadata (`qiita_common.feature_table_stream` says how a reader knows it is
+whole). Authorization and the identifier mints are the ones described above. The
+values ticket is not one alignment run: it names the cohort's runs and prep_samples as
+two lists (`amplicon_cohort_where` in `query.rs`), which the data plane applies
+independently, so the control plane keeps only the cohort's own (run, prep_sample)
+pairs (`stage_cohort_values`). The lineage ticket is scoped to the reference and the
+table's features. The CLI writes the bundle, BIOM included, with `feature-table
+build`'s writer. Narrowing the table by that lineage (`--classified-only`) happens on the
+caller's machine, from the table it downloaded, so the server never computes a filtered
+table.

@@ -1,12 +1,16 @@
 """The stored-value feature table's COO: public names only, nothing densified. The
 fixture runs are amplicon."""
 
+import dataclasses
 import hashlib
 
 import pyarrow as pa
 import pytest
+from qiita_common.auth_constants import MAX_NAME_LENGTH, MAX_VERSION_LENGTH
 from qiita_common.feature_table_stream import read_feature_table
 from qiita_common.models.feature_table import FeatureTableSample
+from qiita_common.models.reference import ReferenceHandle
+from qiita_common.taxonomy import RANK_COLUMNS
 
 from qiita_control_plane.stored_feature_table import (
     SOURCES,
@@ -265,3 +269,90 @@ async def test_features_are_named_by_the_methods_own_mint():
         {"feature_idx": 3, "export_feature_id": "QF3"},
         {"feature_idx": 9, "export_feature_id": "QF9"},
     ]
+
+
+def _taxonomy(rows):
+    """A reference_taxonomy answer: (feature_idx, <unprefixed ranks>)."""
+    cols = {"feature_idx": pa.array([r[0] for r in rows], pa.int64())}
+    for i, rank in enumerate(RANK_COLUMNS, start=1):
+        cols[rank] = pa.array([r[i] for r in rows], pa.string())
+    return pa.table(cols)
+
+
+def classified(membership, sequences, labels, taxonomy, *names):
+    """The stream for a cohort named `names`, under a reference whose lineage is
+    `taxonomy`, as the route streams it."""
+    cohort = dataclasses.replace(
+        _cohort(*names), taxonomy=ReferenceHandle(name="a-reference", version="1.0")
+    )
+    staged = StagedTable(cohort)
+    try:
+        staged.read(_reader(membership), _reader(sequences))
+        staged.read_taxonomy(_reader(taxonomy))
+        staged.relabel(labels)
+    except BaseException:
+        staged.close()
+        raise
+    return read_feature_table(b"".join(staged.chunks()))
+
+
+def test_each_row_carries_its_features_lineage_with_rank_prefixes_restored():
+    samples, rows = classified(
+        _membership([(1, 10, 5)]),
+        _sequences([(10, "ACGT")]),
+        _labels([(10, "QF10")]),
+        _taxonomy([(10, "Bacteria", "Bacillota", None, None, None, None, None, None)]),
+        "QM1",
+    )
+    assert samples.taxonomy == ReferenceHandle(name="a-reference", version="1.0")
+    row = rows.to_pylist()[0]
+    assert row["feature"] == "QF10"
+    # Prefixes restored; an unresolved rank stays NULL, not a bare "c__".
+    assert row["domain"] == "d__Bacteria"
+    assert row["phylum"] == "p__Bacillota"
+    assert row["class"] is None
+
+
+def test_a_feature_the_reference_does_not_classify_keeps_its_rows():
+    # A feature (20) with no taxonomy row survives with all-NULL ranks: the lineage is a
+    # lookup, not a filter.
+    _, rows = classified(
+        _membership([(1, 10, 5), (1, 20, 2)]),
+        _sequences([(10, "ACGT"), (20, "TTTT")]),
+        _labels([(10, "QF10"), (20, "QF20")]),
+        _taxonomy([(10, "Bacteria", None, None, None, None, None, None, None)]),
+        "QM1",
+    )
+    by_feature = {r["feature"]: r for r in rows.to_pylist()}
+    assert by_feature["QF20"]["domain"] is None
+    assert by_feature["QF10"]["domain"] == "d__Bacteria"
+
+
+def test_a_reference_with_two_rows_for_one_feature_is_a_stored_data_fault():
+    # Two rows would fan the feature into disagreeing lineages, so it fails loud, as the
+    # genome axis does, and before anything is minted.
+    with pytest.raises(StoredDataError, match="more than one row"):
+        classified(
+            _membership([(1, 10, 5)]),
+            _sequences([(10, "ACGT")]),
+            _labels([(10, "QF10")]),
+            _taxonomy(
+                [
+                    (10, "Bacteria", None, None, None, None, None, None, None),
+                    (10, "Archaea", None, None, None, None, None, None, None),
+                ]
+            ),
+            "QM1",
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "cap"), [("name", MAX_NAME_LENGTH), ("version", MAX_VERSION_LENGTH)]
+)
+def test_a_reference_handle_is_bounded_like_the_reference_it_names(field, cap):
+    from pydantic import ValidationError
+
+    handle = {"name": "a-reference", "version": "1"}
+    assert getattr(ReferenceHandle(**{**handle, field: "x" * cap}), field) == "x" * cap
+    with pytest.raises(ValidationError):
+        ReferenceHandle(**{**handle, field: "x" * (cap + 1)})

@@ -12,6 +12,8 @@ from qiita_common.api_paths import PATH_FEATURE_TABLE_PREFIX, PATH_FEATURE_TABLE
 from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER
 from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, ipc_chunks, stream_schema
 from qiita_common.models.feature_table import FeatureTableSamples
+from qiita_common.models.reference import ReferenceHandle
+from qiita_common.taxonomy import RANK_COLUMNS
 
 from qiita_control_plane.cli.user.stored_feature_table import MAP_NOTE
 
@@ -22,14 +24,24 @@ _SAMPLES = [
 _PARAMETERS = {"trim": 150, "orient_primer": False}
 
 
-def _body(values, features):
+def _body(values, features, taxonomy=None):
+    """The answer's stream; `taxonomy` is `(reference, {feature: {rank: lineage}})`."""
     samples = FeatureTableSamples(
-        method="amplicon", value_kind="count", parameters=_PARAMETERS, samples=_SAMPLES
+        method="amplicon",
+        value_kind="count",
+        parameters=_PARAMETERS,
+        samples=_SAMPLES,
+        taxonomy=None if taxonomy is None else taxonomy[0],
     )
     # The stream's rows: each value with its feature's sequence, length and md5.
     by_feature = {f["feature"]: f for f in features.to_pylist()}
+    lineage = {} if taxonomy is None else taxonomy[1]
     rows = [
-        {**v, **{k: by_feature.get(v["feature"], {}).get(k) for k in ("sequence", "length", "md5")}}
+        {
+            **v,
+            **{k: by_feature.get(v["feature"], {}).get(k) for k in ("sequence", "length", "md5")},
+            **lineage.get(v["feature"], {}),
+        }
         for v in values.to_pylist()
     ]
     schema = stream_schema(samples, len(rows))
@@ -41,7 +53,16 @@ def _body(values, features):
 
 
 def _run(
-    monkeypatch, tmp_path, values, features, extra=(), *, cohort=None, fetch_binary=None, rc=0
+    monkeypatch,
+    tmp_path,
+    values,
+    features,
+    extra=(),
+    *,
+    cohort=None,
+    taxonomy=None,
+    fetch_binary=None,
+    rc=0,
 ):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli.user._parser import _build_parser
@@ -52,7 +73,7 @@ def _run(
         assert path == f"{PATH_FEATURE_TABLE_PREFIX}{PATH_FEATURE_TABLE_ROOT}"
         assert accept == FEATURE_TABLE_MEDIA_TYPE
         sent.append(json)
-        return _body(values, features), FEATURE_TABLE_MEDIA_TYPE
+        return _body(values, features, taxonomy), FEATURE_TABLE_MEDIA_TYPE
 
     monkeypatch.setattr(_common, "read_token", lambda *a, **k: "qk_tok")
     monkeypatch.setattr(_common, "fetch_binary", fetch_binary or answer)
@@ -280,3 +301,146 @@ def test_an_occupied_sequences_file_is_refused_before_anything_is_read(
 
     _run(monkeypatch, tmp_path, None, None, fetch_binary=fetch_binary, rc=1)
     assert "table.sequences.parquet" in capsys.readouterr().err
+
+
+def _lineage(rows):
+    """Each feature's lineage from (feature, domain[, genus]) rows, every other rank NULL."""
+    out = {}
+    for r in rows:
+        genus = r[2] if len(r) > 2 else None
+        out[r[0]] = {
+            rank: (
+                r[1] and f"d__{r[1]}"
+                if rank == "domain"
+                else genus and f"g__{genus}"
+                if rank == "genus"
+                else None
+            )
+            for rank in RANK_COLUMNS
+        }
+    return out
+
+
+def _read(path, columns):
+    with duckdb.connect() as con:
+        return con.execute(
+            f"SELECT {columns} FROM read_parquet(?) ORDER BY 1", [str(path)]
+        ).fetchall()
+
+
+_SILVA = ReferenceHandle(name="silva", version="2024.09")
+
+
+def test_a_named_reference_writes_each_features_lineage_beside_the_table(monkeypatch, tmp_path):
+    """`--taxonomy NAME VERSION` asks the one request to classify the features, writes
+    the lineage as `<stem>.taxonomy.parquet`, and records the reference in the manifest."""
+    out, sent = _run(
+        monkeypatch,
+        tmp_path,
+        _values([("QM1", "QF1", 5.0)]),
+        _features([("QF1", "ACGT")]),
+        ["--taxonomy", "silva", "2024.09"],
+        taxonomy=(_SILVA, _lineage([("QF1", None)])),
+    )
+    assert sent[0]["taxonomy"] == {"name": "silva", "version": "2024.09"}
+    assert _read(out.with_name("table.taxonomy.parquet"), "feature_id, domain") == [("QF1", None)]
+    # The same columns `feature-table build --taxonomy` writes.
+    with duckdb.connect() as con:
+        described = con.execute(
+            "DESCRIBE SELECT * FROM read_parquet(?)",
+            [str(out.with_name("table.taxonomy.parquet"))],
+        ).fetchall()
+    assert [r[0] for r in described] == ["feature_id", *RANK_COLUMNS]
+    manifest = json.loads(out.with_name("table.manifest.json").read_text())
+    assert manifest["taxonomy"] == {"name": "silva", "version": "2024.09"}
+    assert manifest["classified_only"] is None
+
+
+def test_an_occupied_taxonomy_file_is_refused_before_anything_is_read(
+    monkeypatch, tmp_path, capsys
+):
+    (tmp_path / "table.taxonomy.parquet").write_bytes(b"theirs")
+
+    def fetch_binary(*_, **__):
+        raise AssertionError("nothing should be read for a bundle that cannot be written")
+
+    _run(
+        monkeypatch,
+        tmp_path,
+        None,
+        None,
+        ["--taxonomy", "silva", "2024.09"],
+        fetch_binary=fetch_binary,
+        rc=1,
+    )
+    assert "table.taxonomy.parquet" in capsys.readouterr().err
+
+
+def test_classified_only_keeps_the_features_the_reference_classifies(monkeypatch, tmp_path):
+    """Narrowed on this machine, over the answer: the table, its sequences and its lineage
+    lose the unclassified feature; every column stays, and the manifest says how many
+    features went."""
+    out, _ = _run(
+        monkeypatch,
+        tmp_path,
+        _values(
+            [("QM1", "QF1", 5.0), ("QM1", "QF2", 1.0), ("QM2", "QF2", 3.0), ("QM2", "QF3", 2.0)]
+        ),
+        _features([("QF1", "ACGT"), ("QF2", "TTTT"), ("QF3", "GGGG")]),
+        ["--taxonomy", "silva", "2024.09", "--classified-only"],
+        # QF3 is classified at genus alone: any rank keeps a feature.
+        taxonomy=(
+            _SILVA,
+            _lineage([("QF1", "Bacteria"), ("QF2", None), ("QF3", None, "Bacillus")]),
+        ),
+    )
+    assert _read(out, "feature_id, sample_id, value") == [("QF1", "QM1", 5.0), ("QF3", "QM2", 2.0)]
+    assert _read(out.with_name("table.sequences.parquet"), "feature_id") == [("QF1",), ("QF3",)]
+    assert _read(out.with_name("table.taxonomy.parquet"), "feature_id, domain") == [
+        ("QF1", "d__Bacteria"),
+        ("QF3", None),
+    ]
+    manifest = json.loads(out.with_name("table.manifest.json").read_text())
+    assert manifest["classified_only"] == {"dropped_features": 1}
+    identifiers = json.loads(out.with_name("table.exported-identifier.json").read_text())
+    assert identifiers["identifiers"] == _SAMPLES
+
+
+def test_classified_only_without_a_reference_is_refused_before_anything_is_read(
+    monkeypatch, tmp_path, capsys
+):
+    def fetch_binary(*_, **__):
+        raise AssertionError("nothing should be read for a request that cannot be filtered")
+
+    _run(monkeypatch, tmp_path, None, None, ["--classified-only"], fetch_binary=fetch_binary, rc=1)
+    assert "--taxonomy" in capsys.readouterr().err
+
+
+def test_a_table_feature_with_no_sequence_is_refused(monkeypatch, tmp_path, capsys):
+    """Whether or not a reference is named, a feature the table counts but the answer
+    gives no sequence for is refused, not dropped."""
+    out, _ = _run(
+        monkeypatch,
+        tmp_path,
+        _values([("QM1", "QF1", 5.0), ("QM1", "QF2", 1.0)]),
+        _features([("QF1", "ACGT")]),
+        rc=1,
+    )
+    assert "error:" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_classified_only_refuses_a_reference_that_classifies_nothing(monkeypatch, tmp_path, capsys):
+    """An unloaded taxonomy classifies nothing; narrowing by it would write an empty
+    table, so it is refused instead."""
+    out, _ = _run(
+        monkeypatch,
+        tmp_path,
+        _values([("QM1", "QF1", 5.0)]),
+        _features([("QF1", "ACGT")]),
+        ["--taxonomy", "silva", "2024.09", "--classified-only"],
+        taxonomy=(_SILVA, _lineage([("QF1", None)])),
+        rc=1,
+    )
+    assert "is its taxonomy loaded" in capsys.readouterr().err
+    assert not out.exists()

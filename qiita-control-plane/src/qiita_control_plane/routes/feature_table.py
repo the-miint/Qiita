@@ -46,7 +46,9 @@ from ..stored_feature_table import (
     StoredDataError,
     mint_feature_labels,
     open_table,
+    open_taxonomy,
     resolve_cohort,
+    resolve_reference,
     resolve_scope,
     source_of,
 )
@@ -92,8 +94,11 @@ async def _authorized_cohort(
     return cohort
 
 
-def _stage(staged: StagedTable, data_plane_url: str, signing_key: bytes) -> list[int]:
-    """Read the cohort's values and sequences into `staged`; the features to name."""
+def _stage(
+    staged: StagedTable, reference_idx: int | None, data_plane_url: str, signing_key: bytes
+) -> list[int]:
+    """Read the cohort's values and sequences into `staged`, and the named reference's
+    lineage for their features; the features to name."""
     cohort = staged.cohort
 
     def opened(table: str):
@@ -105,7 +110,18 @@ def _stage(staged: StagedTable, data_plane_url: str, signing_key: bytes) -> list
         opened(cohort.source.values_table) as values,
         opened(cohort.source.sequences_table) as sequences,
     ):
-        return staged.read(values, sequences)
+        features = staged.read(values, sequences)
+    # A table with no features has no lineage to read: the data plane refuses a ticket
+    # with an empty feature list.
+    if reference_idx is not None and features:
+        with open_taxonomy(
+            data_plane_url=data_plane_url,
+            signing_key=signing_key,
+            reference_idx=reference_idx,
+            feature_idxs=features,
+        ) as taxonomy:
+            staged.read_taxonomy(taxonomy)
+    return features
 
 
 @router.post(
@@ -121,13 +137,21 @@ async def feature_table(
     caller: HumanUser = Depends(require_complete_profile),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
 ) -> StreamingResponse:
-    """The cohort's feature table: its columns, values and features, as one stream."""
+    """The cohort's feature table: its columns, values and features, and each feature's
+    lineage when the request names a reference, as one stream."""
     cohort = await _authorized_cohort(pool, caller, request)
+    reference_idx = None
+    if request.taxonomy is not None:
+        # Before any read: a reference that cannot classify refuses the whole request.
+        try:
+            reference_idx = await resolve_reference(pool, request.taxonomy)
+        except CohortError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
     staged = StagedTable(cohort)
     try:
         try:
             feature_idx = await run_on_connection(
-                staged.con, _stage, staged, data_plane_url, signing_key
+                staged.con, _stage, staged, reference_idx, data_plane_url, signing_key
             )
         except (flight.FlightError, StreamRowCountMismatch) as exc:
             raise HTTPException(

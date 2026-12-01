@@ -1,7 +1,9 @@
 """The `POST /feature-table` answer on the wire: one Arrow IPC stream, written by the
 control plane and read by its clients.
 
-A row per stored value carries its feature's sequence, length and md5. The table's
+A row per stored value carries its feature's sequence, length and md5, and, when the
+request named a reference, its lineage under it: one column per rank (`RANK_COLUMNS`),
+with its `d__`/`p__`/… prefix, NULL where the reference does not classify it. The table's
 columns (`FeatureTableSamples`) and its row count ride as JSON in the schema's metadata,
 so they arrive before the first row and include a processed sample with no values.
 
@@ -18,6 +20,7 @@ from collections.abc import Iterator
 import pyarrow as pa
 
 from qiita_common.models.feature_table import FeatureTableSamples
+from qiita_common.taxonomy import RANK_COLUMNS
 
 FEATURE_TABLE_MEDIA_TYPE = "application/vnd.apache.arrow.stream"
 SAMPLES_METADATA_KEY = b"qiita:feature-table"
@@ -44,8 +47,12 @@ class FeatureTableCutShort(ValueError):
 
 
 def stream_schema(samples: FeatureTableSamples, rows: int) -> pa.Schema:
-    """`STREAM_SCHEMA`, carrying the table's columns and its row count."""
-    return STREAM_SCHEMA.with_metadata(
+    """`STREAM_SCHEMA`, with a column per rank when `samples` names a reference, carrying
+    the table's columns and its row count."""
+    schema = STREAM_SCHEMA
+    if samples.taxonomy is not None:
+        schema = pa.schema([*schema, *(pa.field(rank, _NAME) for rank in RANK_COLUMNS)])
+    return schema.with_metadata(
         {SAMPLES_METADATA_KEY: samples.model_dump_json(), ROWS_METADATA_KEY: str(rows)}
     )
 
