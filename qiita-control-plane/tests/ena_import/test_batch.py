@@ -2039,12 +2039,19 @@ async def test_failed_reimport_keeps_the_study_an_earlier_batch_created(
     await _cleanup_study(postgres_pool, accession)
 
 
-async def _wait_for_a_study_lock_waiter(postgres_pool) -> None:
+async def _wait_for_a_study_lock_waiter(postgres_pool, accession: str) -> None:
+    """Wait until an import waits on *accession*'s study lock in this test's database.
+
+    pg_locks is cluster-wide, and each xdist worker has its own database on the same
+    server, so another worker's waiter must not count."""
     for _ in range(200):
         if await postgres_pool.fetchval(
             "SELECT count(*) FROM pg_locks"
-            " WHERE locktype = 'advisory' AND classid = $1 AND NOT granted",
+            " WHERE locktype = 'advisory' AND classid = $1 AND objid = hashtext($2)::oid"
+            " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+            " AND NOT granted",
             STUDY_ACCESSION_LOCK_CLASS,
+            accession,
         ):
             return
         await asyncio.sleep(0.05)
@@ -2120,7 +2127,7 @@ async def test_concurrent_first_imports_of_one_accession_serialize_on_the_study(
     task_a = schedule_ena_import_batch(batch_app, items=items_a, principal=admin_principal)
     await entered.wait()
     task_b = schedule_ena_import_batch(batch_app, items=items_b, principal=admin_principal)
-    await _wait_for_a_study_lock_waiter(postgres_pool)
+    await _wait_for_a_study_lock_waiter(postgres_pool, accession)
     release.set()
     await asyncio.gather(task_a, task_b)
 
