@@ -441,8 +441,8 @@ whole). Authorization and the identifier mints are the ones described above. The
 values ticket is not one alignment run: it names the cohort's runs and prep_samples as
 two lists (`amplicon_cohort_where` in `query.rs`), which the data plane applies
 independently, so the control plane keeps only the cohort's own (run, prep_sample)
-pairs (`stage_cohort_values`). The lineage ticket is scoped to the reference and the
-table's features. The CLI writes the bundle, BIOM included, with `feature-table
+pairs (`stage_cohort_values`). The lineage tickets are scoped to the reference and a chunk
+of the table's features each. The CLI writes the bundle, BIOM included, with `feature-table
 build`'s writer. Narrowing the table by that lineage (`--classified-only`) happens on the
 caller's machine, from the table it downloaded: the answer is the cohort's whole table,
 and which features to keep is a choice that the caller can change without asking again.

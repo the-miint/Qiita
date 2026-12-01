@@ -88,7 +88,7 @@ def taxonomy_table_sql(source: str) -> str:
 
     `source` is the caller's stream relation. Projected to `feature_idx` plus the eight
     ranks: the stream also carries `reference_idx` and `ncbi_taxon_id`, which nothing
-    reads, and holding them costs a column per row the read returns.
+    reads, and holding them costs a column per row that the read returns.
     """
     return f"CREATE TABLE {TAXONOMY_TABLE} AS {_taxonomy_projection(source)}"
 

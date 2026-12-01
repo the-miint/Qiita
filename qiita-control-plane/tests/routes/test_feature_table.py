@@ -26,7 +26,7 @@ from qiita_common.api_paths import URL_FEATURE_TABLE
 from qiita_common.auth_constants import Scope
 from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_feature_table
 from qiita_common.flight_stream import StreamRowCountMismatch
-from qiita_common.models.reference import ReferenceStatus
+from qiita_common.models.reference import CLASSIFYING_REFERENCE_KINDS, ReferenceStatus
 from qiita_common.taxonomy import RANK_COLUMNS
 
 from qiita_control_plane.auth.token import mint_api_token
@@ -908,7 +908,7 @@ async def test_a_feature_the_reference_does_not_classify_keeps_null_ranks(
 async def test_a_reference_with_two_rows_for_a_feature_mints_nothing(
     role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch
 ):
-    """A malformed reference is a stored-data fault, refused before the mint."""
+    """A malformed reference is refused before the mint, naming the reference."""
     ref, minted = taxonomy_reference, []
     row = (77, "Bacteria", None, None, None, None, None, None, None)
     _stub_taxonomy(monkeypatch, _taxonomy_table([row, row]))
@@ -921,7 +921,8 @@ async def test_a_reference_with_two_rows_for_a_feature_mints_nothing(
         role_keyed_clients["wet"], _classified(amplicon_run, ref["name"], ref["version"])
     )
     assert resp.status_code == 500, resp.text
-    assert "more than one row" in resp.json()["detail"]
+    detail = resp.json()["detail"]
+    assert ref["name"] in detail and "more than one row" in detail
     assert minted == []
 
 
@@ -1009,6 +1010,22 @@ async def test_a_reference_that_classifies_nothing_is_refused_before_any_read(
     assert resp.status_code == 409, resp.text
     assert "classifies nothing" in resp.json()["detail"]
     assert amplicon_run["fetched"] == [] and seen == []
+
+
+@pytest.mark.parametrize("kind", sorted(CLASSIFYING_REFERENCE_KINDS))
+async def test_each_classifying_kind_is_read(
+    role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch, kind
+):
+    ref, db = taxonomy_reference, role_keyed_clients["pool"]
+    seen = _stub_taxonomy(monkeypatch, _taxonomy_table([]))
+    await db.execute(
+        "UPDATE qiita.reference SET kind = $1 WHERE reference_idx = $2", kind, ref["reference_idx"]
+    )
+    resp = await _post(
+        role_keyed_clients["wet"], _classified(amplicon_run, ref["name"], ref["version"])
+    )
+    assert resp.status_code == 200, resp.text
+    assert seen == [(ref["reference_idx"], [77])]
 
 
 async def test_the_lineage_is_read_in_chunks_within_the_feature_cap(

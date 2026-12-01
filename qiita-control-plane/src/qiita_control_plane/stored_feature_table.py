@@ -396,6 +396,11 @@ class StoredDataError(ValueError):
     way."""
 
 
+class ReferenceTaxonomyError(ValueError):
+    """The named reference's stored taxonomy breaks an invariant its loader keeps, so a
+    retry fails the same way."""
+
+
 def stage_cohort_values(con, *, source: Source, names: str, values: str) -> list[int]:
     """Stage the cohort's values into `ft.FEATURE_OUTPUT_TABLE` and return the features
     they name, the ones the mint must name.
@@ -519,8 +524,7 @@ class StagedTable:
         self.con = duckdb_connect()
         self._dictionaries: pa.Table | None = None
         self.rows = 0
-        # Whether a lineage was asked for; `read_taxonomy` stages it, and a table with no
-        # features has none to read, so its rank columns come back empty.
+        # Whether a lineage was asked for; `read_taxonomy` stages it.
         self.lineage_requested = cohort.taxonomy is not None
         self._taxonomy_staged = False
 
@@ -557,13 +561,14 @@ class StagedTable:
                 else:
                     con.execute(ft.taxonomy_append_sql("taxonomy_stream"))
         if i < 0:
-            # No reads: the table names no feature, so its rank columns come back empty.
+            # No reads: the table names no feature, and a ticket cannot name none, so its
+            # rank columns come back empty.
             return
         [(repeated,)] = con.execute(ft.repeated_features_sql()).fetchall()
         try:
             ft.refuse_repeated_features(repeated)
         except ValueError as exc:
-            raise StoredDataError(str(exc)) from exc
+            raise ReferenceTaxonomyError(str(exc)) from exc
         self._taxonomy_staged = True
 
     def relabel(self, labels: pa.Table) -> None:
@@ -590,12 +595,14 @@ class StagedTable:
         ranks, lineage = "", ""
         if self._taxonomy_staged:
             # A feature the reference does not classify keeps its row, with NULL ranks. A
-            # blocked feature never gets here: the values view drops it through the same
-            # blocklist that hides its taxonomy, so no row could read as unclassified.
+            # blocked feature does not get here: the values view drops it through the same
+            # blocklist that hides its taxonomy. The two are read apart, so a feature
+            # blocked between the reads would read as unclassified in this one answer.
             ranks = "".join(f", t.{quote_rank(r)}" for r in RANK_COLUMNS)
             lineage = f" LEFT JOIN {ft.TAXONOMY_SIDECAR_RELATION} t ON t.feature_id = f.feature"
         elif self.lineage_requested:
-            # Asked for, but the table names no feature, so there was nothing to read.
+            # A lineage was asked for, but the table names no feature, so `read_taxonomy`
+            # read none.
             ranks = "".join(f", NULL::VARCHAR AS {quote_rank(r)}" for r in RANK_COLUMNS)
         con.execute(
             f"CREATE TEMP TABLE {_FEATURE_CODE} AS"

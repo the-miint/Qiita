@@ -18,6 +18,7 @@ from qiita_control_plane.stored_feature_table import (
     Cohort,
     ProcessedSample,
     ReadSkewError,
+    ReferenceTaxonomyError,
     StagedTable,
     StoredDataError,
 )
@@ -331,10 +332,10 @@ def test_a_feature_the_reference_does_not_classify_keeps_its_rows():
     assert by_feature["QF10"]["domain"] == "d__Bacteria"
 
 
-def test_a_reference_with_two_rows_for_one_feature_is_a_stored_data_fault():
+def test_a_reference_with_two_rows_for_one_feature_is_refused():
     # Two rows would fan the feature into disagreeing lineages, so it fails loud, as the
     # genome axis does, and before anything is minted.
-    with pytest.raises(StoredDataError, match="more than one row"):
+    with pytest.raises(ReferenceTaxonomyError, match="more than one row"):
         classified(
             _membership([(1, 10, 5)]),
             _sequences([(10, "ACGT")]),
@@ -380,7 +381,7 @@ def test_a_lineage_read_in_chunks_is_one_lineage():
 
 def test_a_feature_repeated_across_chunks_is_refused():
     row = (10, "Bacteria", None, None, None, None, None, None, None)
-    with pytest.raises(StoredDataError, match="more than one row"):
+    with pytest.raises(ReferenceTaxonomyError, match="more than one row"):
         classified(
             _membership([(1, 10, 5)]),
             _sequences([(10, "ACGT")]),
