@@ -139,6 +139,8 @@ two-gate idempotency check, and why the deploy rebuilds SIFs automatically are i
 
 Fixed in #11 after the initial schema mixed both forms.
 
+**American spelling.** Code, comments, docs, test names and identifiers use American spelling (`behavior`, `labeled`, `color_map`). A value that a stored or wire contract fixes keeps its spelling: the work-ticket state `cancelled` (SLURM reports `CANCELLED`), and a file name that a tool writes, such as JEST's `labelled.nwk`. Applied migrations and the changelog and deploy archives are history and stay as written.
+
 ## REST path constants
 
 REST paths live exclusively in `qiita-common/src/qiita_common/api_paths.py`. Never hardcode `"/api/v1/..."` literals in routes, tests, or clients — import the constants instead.

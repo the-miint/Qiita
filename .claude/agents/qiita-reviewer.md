@@ -142,6 +142,7 @@ Only rules whose trigger appears in the diff can fire.
 | A CLI command's error handling or exit path | R9 |
 | A delete of a row in a table the sweep owns, under `tests/**` or `src/**/testing/**` | R9 |
 | Any new or changed doc, runbook, docstring or comment | R2 |
+| A new identifier: a function, variable, constant, test, file, table or column name | R2 (spelling) |
 | A new boolean column, variable or flag | R11 |
 | Prose about a domain object whose name is also a programming term (`*_field_exception`, a work ticket) | R11 |
 | A user-facing string: a runbook, a workflow `description:`, argparse `help=`, an HTTPException `detail`, a failure reason, or a test assertion on one; a `generated_by` value | R11, R2 |
@@ -207,7 +208,7 @@ Flag:
   - an action where a capability is meant ("a caller who reads every value" for "a caller who can read every value").
 - **A docstring that restates its own name or signature** ("returns the count, or None if there is no count"). Say what is counted and when it returns None.
 - **A comment that rules out what the code is unable to do, or names a case that the code does not treat differently**: a GET handler that "does not write" a field, a sentence about one entity kind in a function with no branch for it. Delete it. A comment explaining a design choice (the code could do X and does not, because of Y) is not this; the counterfactual bullet above covers its wording.
-- **British spelling in words that the diff adds** ("honour", "behaviour", "recognise"). New prose uses American spelling. Existing text, an existing word on a line edited for another reason, code identifiers and quoted upstream text are not findings.
+- **British spelling in words or identifiers that the diff adds** ("honour", "behaviour", "recognise", `colour_map`). New prose and new names use American spelling. Existing text, an existing word on a line edited for another reason, quoted upstream text, and a value that a stored or wire contract fixes (the work-ticket state `cancelled`, a file name that a tool writes) are not findings.
 - **A comment that contradicts the code beside it**, or argues against the line it sits on. Includes stale env-var names and version-tagged upstream paths.
 - **The docstring a PR's own change falsifies.** Read the module docstring and comments of every changed file, not only the hunks.
 - **A doc, runbook or checklist asserting a step, check, table or capability that does not exist**, or denying one that does. Verify against the migrations, the code or the tool.

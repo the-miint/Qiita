@@ -10,3 +10,5 @@
   `estimate-feature-table` 1.0.0 (`behaviour`). Left as written: applied migrations,
   the changelog and deploy archives, the files a container image's build hash covers
   (so no image rebuilds), and JEST's `labelled.nwk`, a file name the tool writes.
+  `CLAUDE.md` now states the convention, and the reviewer agent flags a British
+  identifier the way it flags British prose.
