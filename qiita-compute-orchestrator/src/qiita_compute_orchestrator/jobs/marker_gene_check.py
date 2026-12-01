@@ -1,5 +1,9 @@
 """Native job: classify the subsampled reads from nhmmer hits against the Rfam rRNA models
-and write the `data_type` QC check."""
+and write the `data_type` QC check.
+
+Parsing nhmmer's tblout here (`_TBLOUT_LINES`, `_HIT_CTES`, `_check_option_settings`) is a
+workaround for duckdb-miint#56: miint has no HMMER search, so the scan runs in a container
+and hands this job a text table. It goes when `align_hmmer` lands."""
 
 from __future__ import annotations
 
@@ -93,7 +97,8 @@ _UNKNOWN_ACCESSION_SQL = (
 )
 
 # Per read: the class of its best-scoring hit, then the length covered by the union of that
-# class's hit intervals, merged by miint's `compress_intervals` (docs/duckdb-miint.md).
+# class's hit intervals, merged by miint's `compress_intervals`
+# (https://the-miint.github.io/duckdb-miint/alignment_analysis/#merge-overlapping-intervals).
 # `lo - 1, hi` makes nhmmer's inclusive `[lo, hi]` half-open, the form `compress_intervals` merges.
 _CLASS_COUNTS_SQL = f"""
 WITH {_HIT_CTES},
