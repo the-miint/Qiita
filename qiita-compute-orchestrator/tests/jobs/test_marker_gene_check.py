@@ -480,16 +480,16 @@ def test_a_scan_reporting_at_or_above_the_job_cutoff_is_graded(tmp_path, option)
 @pytest.mark.parametrize(
     ("options", "match"),
     [
-        ("-Z 1.5", "-E"),
+        ("-Z 1.5", "explicit `-E`"),
         ("-E 1e-3 -Z 1.5 -T 30", "-T"),
         ("-E 1e-3 -Z 1.5 --cut_ga", "--cut_ga"),
-        ("-E 1e-3 -Z 1.5 --cut_nc", "--cut_nc"),
-        ("-E 1e-3 -Z 1.5 --cut_tc", "--cut_tc"),
+        ("-E 1e-3 -Z 1.5 --max", "--max"),
+        ("-E 1e-3 -Z 1.5 --watson", "--watson"),
     ],
 )
-def test_a_scan_whose_reporting_threshold_is_not_a_pinned_e_value_raises(tmp_path, options, match):
-    """Without `-E`, or with a score or model cutoff that replaces it, the job cannot tell
-    which hits the scan left out."""
+def test_a_scan_run_with_options_the_entrypoint_does_not_pass_raises(tmp_path, options, match):
+    """The counts assume the scan ran with the entrypoint's options; a table from any other
+    option set, or without `-E`, is refused rather than reasoned about."""
     header = f"# Option settings: nhmmer -o /dev/null --tblout h.tbl {options} m.hmm s.fa"
     inputs = _inputs(tmp_path, [_hit(1, _BACTERIA_SSU, 1, 150)], {1: _READ_LEN}, header=header)
     with pytest.raises(ValueError, match=match):

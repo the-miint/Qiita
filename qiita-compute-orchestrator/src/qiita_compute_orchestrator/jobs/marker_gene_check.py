@@ -59,9 +59,9 @@ _MIN_SPAN = Fraction(1, 2)
 # A hit counts only at or below this E-value (`_CLASS_COUNTS_SQL`). A scan run with a smaller
 # `-E` leaves out the hits between the two, so `_check_option_settings` refuses it.
 _MAX_EVALUE = 1e-5
-# Reporting-threshold options the entrypoint does not pass. The counts assume the scan
-# reported by `-E` alone, so a table produced with any of them is refused.
-_SCORE_THRESHOLD_OPTIONS = ("-T", "--cut_ga", "--cut_nc", "--cut_tc")
+# The options workflows/verify-data-type/entrypoint.sh passes nhmmer. The counts assume a scan
+# run with these, so a table recording any other option is refused.
+_SCAN_OPTIONS = frozenset({"-o", "--tblout", "-E", "-Z", "--cpu"})
 
 _DUCKDB_FALLBACK_MEMORY_GB = 1
 _DUCKDB_THREADS = 1
@@ -227,15 +227,17 @@ def _check_model(marker_model: Path) -> None:
 
 
 def _check_option_settings(conn, marker_hits: Path) -> None:
-    """The scan used the pinned `-Z` and reported by an `-E` of at least `_MAX_EVALUE`, with
-    no score threshold in its place; a stale image may not have."""
+    """The scan used the pinned `-Z`, an `-E` of at least `_MAX_EVALUE`, and no option outside
+    `_SCAN_OPTIONS`; a stale image may not have."""
     row = conn.execute(_OPTION_SETTINGS_SQL, [str(marker_hits)]).fetchone()
     line = row[0] if row else ""
     if not re.search(rf" -Z {re.escape(HMMER_Z_MB)}( |$)", line):
         raise ValueError(f"{marker_hits} was not produced with `-Z {HMMER_Z_MB}`")
-    for option in _SCORE_THRESHOLD_OPTIONS:
-        if re.search(rf" {re.escape(option)}( |$)", line):
-            raise ValueError(f"{marker_hits} was produced with `{option}`, not by E-value alone")
+    unexpected = sorted({t for t in line.split() if t.startswith("-")} - _SCAN_OPTIONS)
+    if unexpected:
+        raise ValueError(
+            f"{marker_hits} was produced with {unexpected}, which the scan step does not pass"
+        )
     evalue = re.search(r" -E (\S+)", line)
     if evalue is None:
         raise ValueError(f"{marker_hits} was not produced with an explicit `-E`")
