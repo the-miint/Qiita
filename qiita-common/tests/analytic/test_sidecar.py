@@ -270,7 +270,7 @@ def test_a_cleared_keep_set_of_no_tips_builds_the_tree_without_the_shear():
 
 def _sequences_setup(con, *, published, sequenced):
     con.execute(
-        f"CREATE TABLE {ft.LABELLED_RELATION} AS SELECT * FROM (VALUES "
+        f"CREATE TABLE {ft.LABELED_RELATION} AS SELECT * FROM (VALUES "
         + ", ".join(f"('{f}', 'QM1', 1.0)" for f in published)
         + ") AS t(feature_id, sample_id, value)"
     )

@@ -112,7 +112,7 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
     # companion are both read from it.
     with registered(con, "stored_rows", rows):
         con.execute(
-            f"CREATE TEMP TABLE {ft.LABELLED_RELATION} AS"
+            f"CREATE TEMP TABLE {ft.LABELED_RELATION} AS"
             " SELECT feature AS feature_id, sample AS sample_id, value"
             " FROM stored_rows"
         )
@@ -129,7 +129,7 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
             ("observations", "samples", "features"),
             con.execute(
                 "SELECT count(*), count(DISTINCT sample_id), count(DISTINCT feature_id)"
-                f" FROM {ft.LABELLED_RELATION}"
+                f" FROM {ft.LABELED_RELATION}"
             ).fetchone(),
             strict=True,
         )

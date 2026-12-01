@@ -432,7 +432,7 @@ def stage_features(con, *, sequences: str) -> None:
 
 
 def _clear_relabel(con) -> ft.LabelClearance:
-    """The shared relabel diagnostics, returning the clearance `labelled_relation_sql`
+    """The shared relabel diagnostics, returning the clearance `labeled_relation_sql`
     requires — the check that refuses a value whose sample has no QM or feature no handle."""
     cur = con.execute(ft.relabel_diagnostics_sql(ft.FEATURE_AXIS))
     [row] = cur.fetchall()
@@ -444,16 +444,16 @@ def stage_values(con, *, names: str, labels: str) -> None:
     """Relabel the staged cohort values (`stage_cohort_values`) to public names into
     `VALUE_RELATION` (sample, feature, value) through the shared `analytic/label.py`
     relabel: the feature labels (`labels`, the mint response) and the sample labels
-    (`names`, each processed sample's QM) feed `labelled_relation_sql` on
+    (`names`, each processed sample's QM) feed `labeled_relation_sql` on
     `ft.FEATURE_AXIS`, held to the same `check_relabel_diagnostics` invariants as the
     OGU table."""
     con.execute(ft.feature_label_table_sql(labels, ft.FEATURE_AXIS))
     con.execute(ft.sample_label_table_sql(names, ft.FEATURE_AXIS))
-    con.execute(ft.labelled_relation_sql(clearance=_clear_relabel(con), axis=ft.FEATURE_AXIS))
+    con.execute(ft.labeled_relation_sql(clearance=_clear_relabel(con), axis=ft.FEATURE_AXIS))
     con.execute(
         f"CREATE TEMP TABLE {VALUE_RELATION} AS"
         " SELECT sample_id AS sample, feature_id AS feature, value::DOUBLE AS value"
-        f" FROM {ft.LABELLED_RELATION}"
+        f" FROM {ft.LABELED_RELATION}"
     )
 
 
@@ -515,7 +515,7 @@ class StagedTable:
             stage_features(con, sequences=_STAGED_SEQUENCES)
         # Only the relabeled relations are streamed; the rest would be held until the
         # client has read the whole answer.
-        con.execute(f"DROP VIEW {ft.LABELLED_RELATION}")
+        con.execute(f"DROP VIEW {ft.LABELED_RELATION}")
         con.execute(f"DROP TABLE {ft.FEATURE_OUTPUT_TABLE}")
         con.execute(f"DROP TABLE {_STAGED_SEQUENCES}")
         samples = pa.table(

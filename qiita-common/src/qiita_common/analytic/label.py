@@ -1,8 +1,8 @@
 """The relabel to public identifiers.
 
 **A caller that PUBLISHES the table stages two more relations** — the label
-relations — and relabels the counts through them, ending at `LABELLED_RELATION`
-(`LABELLED_SCHEMA`): our `*_idx` keys are gone, and the public handles are VARCHAR,
+relations — and relabels the counts through them, ending at `LABELED_RELATION`
+(`LABELED_SCHEMA`): our `*_idx` keys are gone, and the public handles are VARCHAR,
 which is what makes the result writable as BIOM at all.
 """
 
@@ -14,7 +14,7 @@ from .relations import (
     FEATURE_LABEL_TABLE,
     FEATURE_OUTPUT_TABLE,
     GENOME_LABEL_TABLE,
-    LABELLED_RELATION,
+    LABELED_RELATION,
     MAP_TABLE,
     OGU_OUTPUT_TABLE,
     SAMPLE_LABEL_TABLE,
@@ -28,18 +28,18 @@ from .relations import (
 # The VARCHAR types are why the relabel cannot be skipped as cosmetic: BIOM
 # requires both id columns as VARCHAR while woltka hands back native BIGINTs, so
 # the order is relabel-then-write and there is no writable table before the join.
-LABELLED_SCHEMA = {
+LABELED_SCHEMA = {
     "sample_id": "VARCHAR",
     "feature_id": "VARCHAR",
     "value": "DOUBLE",
 }
-LABELLED_COLUMNS = tuple(LABELLED_SCHEMA)
+LABELED_COLUMNS = tuple(LABELED_SCHEMA)
 
 
 @dataclass(frozen=True)
 class RelabelAxis:
     """What a table's rows and columns are keyed by, for the one relabel both kinds of
-    table go through: `_labelled_select_sql`, its diagnostics and `labelled_relation_sql`.
+    table go through: `_labeled_select_sql`, its diagnostics and `labeled_relation_sql`.
 
     `feature_key` is a row's internal key, and `sample_key` the column(s) naming a
     column: one `prep_sample_idx`, or `(processing_idx, prep_sample_idx)` where a table
@@ -53,13 +53,13 @@ class RelabelAxis:
     sample_key: tuple[str, ...] = ("prep_sample_idx",)
     sample_label: str = SAMPLE_LABEL_TABLE
     feature_noun: str = "genome"
-    unlabelled_feature_hint: str = (
+    unlabeled_feature_hint: str = (
         "The exported-feature mint has to cover every genome the counts mention — mint it "
         "for the genomes the roll-up actually emitted, not for a set resolved before the "
         "coverage filter ran"
     )
     sample_noun: str = "prep_sample"
-    unlabelled_sample_hint: str = (
+    unlabeled_sample_hint: str = (
         "The exported-identifier map has to cover the whole cohort the counts were "
         "streamed for — mint it for the same prep_sample list"
     )
@@ -76,9 +76,9 @@ FEATURE_AXIS = RelabelAxis(
     feature_label=FEATURE_LABEL_TABLE,
     sample_key=("processing_idx", "prep_sample_idx"),
     feature_noun="feature",
-    unlabelled_feature_hint="The exported-feature mint has to cover every feature the values name",
+    unlabeled_feature_hint="The exported-feature mint has to cover every feature the values name",
     sample_noun="processed sample",
-    unlabelled_sample_hint="Every processed sample the values name needs its QM",
+    unlabeled_sample_hint="Every processed sample the values name needs its QM",
 )
 
 
@@ -137,7 +137,7 @@ def sample_label_table_sql(source: str, axis: RelabelAxis = GENOME_AXIS) -> str:
     )
 
 
-def _labelled_select_sql(axis: RelabelAxis = GENOME_AXIS) -> str:
+def _labeled_select_sql(axis: RelabelAxis = GENOME_AXIS) -> str:
     """The counts with both labels attached — the one join definition the
     diagnostics measure and the relabel writes, so what was checked is what lands.
 
@@ -162,7 +162,7 @@ class LabelClearance:
     rows it cleared — which is the row count of the table about to be written, so a
     caller can report the size without counting it again.
 
-    `labelled_relation_sql` takes one of these for the same reason
+    `labeled_relation_sql` takes one of these for the same reason
     `gated_alignment_table_sql` does: every failure the checks catch produces a
     published table that looks right, so the check cannot be optional.
     """
@@ -171,7 +171,7 @@ class LabelClearance:
 
 
 def relabel_diagnostics_sql(axis: RelabelAxis = GENOME_AXIS) -> str:
-    """One row for `check_relabel_diagnostics`, over the labelled join.
+    """One row for `check_relabel_diagnostics`, over the labeled join.
 
     The unjoined count comes from a scalar subquery because it is the one number the
     joined relation cannot report: if the join fanned out, its own `count(*)` is
@@ -186,23 +186,23 @@ def relabel_diagnostics_sql(axis: RelabelAxis = GENOME_AXIS) -> str:
     )
     return (
         f"SELECT (SELECT count(*) FROM {axis.output}) AS output_rows, "
-        f"count(*) AS labelled_rows, "
-        f"count(*) FILTER (WHERE feature_id IS NULL) AS unlabelled_feature_rows, "
-        f"count(*) FILTER (WHERE sample_id IS NULL) AS unlabelled_sample_rows, "
+        f"count(*) AS labeled_rows, "
+        f"count(*) FILTER (WHERE feature_id IS NULL) AS unlabeled_feature_rows, "
+        f"count(*) FILTER (WHERE sample_id IS NULL) AS unlabeled_sample_rows, "
         f"count(DISTINCT {axis.feature_key}) AS features, "
         f"count(DISTINCT feature_id) AS feature_ids, "
         f"count(DISTINCT {sample_key}) AS samples, "
         f"count(DISTINCT sample_id) AS sample_ids "
-        f"FROM ({_labelled_select_sql(axis)})"
+        f"FROM ({_labeled_select_sql(axis)})"
     )
 
 
 def check_relabel_diagnostics(
     *,
     output_rows: int,
-    labelled_rows: int,
-    unlabelled_feature_rows: int,
-    unlabelled_sample_rows: int,
+    labeled_rows: int,
+    unlabeled_feature_rows: int,
+    unlabeled_sample_rows: int,
     features: int,
     feature_ids: int,
     samples: int,
@@ -210,47 +210,47 @@ def check_relabel_diagnostics(
     axis: RelabelAxis = GENOME_AXIS,
 ) -> LabelClearance:
     """Refuse every way the relabel can produce a WRONG published table instead of
-    an error, and return the `LabelClearance` `labelled_relation_sql` requires. Takes
+    an error, and return the `LabelClearance` `labeled_relation_sql` requires. Takes
     `relabel_diagnostics_sql()`'s row, and the `axis` it was measured on.
 
     All three faults are silent in the output: an inflated count, a row named by a
     NULL id, or two features merged under one handle. None of them raises anywhere
     downstream, so this is the only place they can be caught.
     """
-    if labelled_rows != output_rows:
+    if labeled_rows != output_rows:
         # Phrased for either direction, though only one is reachable through the LEFT
         # JOIN above: a label relation with two rows for one key inflates, and nothing
         # drops rows. An INNER JOIN here would make the other direction possible.
         raise ValueError(
             f"the label join changed the table's size: {output_rows} counted rows "
-            f"became {labelled_rows}. A label relation holding more than one row for "
+            f"became {labeled_rows}. A label relation holding more than one row for "
             f"one key repeats every count for that key and inflates its value. Each "
             f"label relation holds one row per key by construction, so check whichever "
             f"was staged for a repeated {axis.feature_key} or {' + '.join(axis.sample_key)}."
         )
 
-    # Both unlabelled checks run BEFORE the collision checks below, which compare
+    # Both unlabeled checks run BEFORE the collision checks below, which compare
     # `count(DISTINCT ...)` of an internal key against its label: NULLs are skipped
-    # by that aggregate, so unlabelled rows depress the label count and are
+    # by that aggregate, so unlabeled rows depress the label count and are
     # indistinguishable from a collision. Reversing the order would report the wrong
     # fault for the commoner mistake.
-    if unlabelled_feature_rows:
+    if unlabeled_feature_rows:
         raise ValueError(
-            f"{unlabelled_feature_rows} of {output_rows} rows name a {axis.feature_noun} "
+            f"{unlabeled_feature_rows} of {output_rows} rows name a {axis.feature_noun} "
             f"with no public handle, so the published table would carry a NULL "
-            f"feature_id. {axis.unlabelled_feature_hint}."
+            f"feature_id. {axis.unlabeled_feature_hint}."
         )
-    if unlabelled_sample_rows:
+    if unlabeled_sample_rows:
         raise ValueError(
-            f"{unlabelled_sample_rows} of {output_rows} rows name a {axis.sample_noun} "
+            f"{unlabeled_sample_rows} of {output_rows} rows name a {axis.sample_noun} "
             f"with no public handle, so the published table would carry a NULL "
-            f"sample_id. {axis.unlabelled_sample_hint}."
+            f"sample_id. {axis.unlabeled_sample_hint}."
         )
 
     if feature_ids < features:
         raise ValueError(
             f"{features} {axis.feature_noun}s in this table share only {feature_ids} "
-            f"distinct export_feature_id values, so relabelling merges "
+            f"distinct export_feature_id values, so relabeling merges "
             f"{axis.feature_noun}s that are not the same thing. The published namespace "
             f"is UNIQUE across live rows, so this cannot happen server-side — but the "
             f"check costs one comparison and the failure it guards is invisible: "
@@ -261,27 +261,27 @@ def check_relabel_diagnostics(
     if sample_ids < samples:
         raise ValueError(
             f"{samples} {axis.sample_noun}s in this table share only {sample_ids} distinct "
-            f"export_ids, so relabelling merges {axis.sample_noun}s. An export_id is "
+            f"export_ids, so relabeling merges {axis.sample_noun}s. An export_id is "
             f"minted once and cannot repeat, so the labels were staged from something "
             f"other than the exported-identifier mint."
         )
 
-    return LabelClearance(rows=labelled_rows)
+    return LabelClearance(rows=labeled_rows)
 
 
-def labelled_relation_sql(*, clearance: LabelClearance, axis: RelabelAxis = GENOME_AXIS) -> str:
-    """Relabel the counts into `LABELLED_RELATION`: `LABELLED_COLUMNS` and nothing else.
+def labeled_relation_sql(*, clearance: LabelClearance, axis: RelabelAxis = GENOME_AXIS) -> str:
+    """Relabel the counts into `LABELED_RELATION`: `LABELED_COLUMNS` and nothing else.
 
     The projection is the enforcement. Both `*_idx` columns are joined ON and then
     dropped, so no writer downstream can read one out of this relation even by
     accident — which is the property that keeps our internal identifiers out of a
-    file somebody publishes. Every axis writes the same `LABELLED_RELATION`, so no
+    file somebody publishes. Every axis writes the same `LABELED_RELATION`, so no
     writer after it depends on the axis.
 
     **Takes a `LabelClearance`**, so it cannot be reached by accident without having
     run `check_relabel_diagnostics`; see `LabelClearance`.
     """
     return (
-        f"CREATE VIEW {LABELLED_RELATION} AS "
-        f"SELECT {', '.join(LABELLED_COLUMNS)} FROM ({_labelled_select_sql(axis)})"
+        f"CREATE VIEW {LABELED_RELATION} AS "
+        f"SELECT {', '.join(LABELED_COLUMNS)} FROM ({_labeled_select_sql(axis)})"
     )
