@@ -47,6 +47,15 @@ def _run(inputs: Inputs, workspace) -> dict:
     return asyncio.run(execute(inputs, workspace))
 
 
+@pytest.fixture(autouse=True)
+def _portal_without_counts(request, monkeypatch):
+    """The Portal reports no counts for a run unless a test says otherwise (`_Sources`),
+    so a test about something else is not also a count check, and none reaches the
+    network. The live tests (`_live` in their names) read the real Portal."""
+    if "_live" not in request.node.name:
+        monkeypatch.setattr(ingest_module, "_portal_counts", lambda run_accession: (None, None))
+
+
 @pytest.fixture
 def fake_mint(monkeypatch):
     """Replace mint_sequence_range with a recorder. Returns the list of
@@ -63,7 +72,12 @@ def fake_mint(monkeypatch):
             sequence_idx_stop=base + count - 1,
         )
 
+    async def _no_range(*, http, prep_sample_idx):
+        return None
+
     monkeypatch.setattr(retry_module, "mint_sequence_range", _fake)
+    # No range before this step mints one, so a retry finds nothing to pin.
+    monkeypatch.setattr(retry_module, "get_sequence_range", _no_range)
     return calls
 
 
@@ -1191,7 +1205,7 @@ class _Sources:
     run missing from a map fails that source's test loudly (it was not expected to be
     asked). `portal` maps a run to the Portal's `(read_count, base_count)`, None (no
     record) or an exception; a run it leaves out gets counts that agree with its SRA
-    rows."""
+    rows, or its ENA rows when SRA has none."""
 
     def __init__(self, *, sra=None, ena=None, portal=None):
         self.sra, self.ena, self.portal = sra or {}, ena or {}, portal or {}
@@ -1209,8 +1223,15 @@ class _Sources:
     def portal_counts(self, run_accession):
         self.portal_calls.append(run_accession)
         if run_accession not in self.portal:
-            rows = self.sra[run_accession]
-            spots, paired, bases = _counts(rows if isinstance(rows, list) else [])
+            rows = next(
+                (
+                    r
+                    for r in (self.sra.get(run_accession), self.ena.get(run_accession))
+                    if isinstance(r, list)
+                ),
+                [],
+            )
+            spots, paired, bases = _counts(rows)
             return spots, bases
         answer = self.portal[run_accession]
         if isinstance(answer, BaseException):
@@ -1242,7 +1263,9 @@ _SRA_503 = duckdb.IOException(
     "'https://sra-pub-run-odp.s3.amazonaws.com/sra/SRR001/SRR001' (HTTP 503 Service Unavailable)"
 )
 _SRA_ROWS = [(1, "SRR001.1", "ACGT", [30] * 4, "TTTT", [30] * 4)]
-_ENA_ROWS = [(1, "SRR001.1", "GGGG", [40] * 4, None, None)]
+# The same run from ENA: the same counts as SRA's copy, other bases so a test can tell
+# which source was stored.
+_ENA_ROWS = [(1, "SRR001.1", "GGGG", [40] * 4, "CCCC", [40] * 4)]
 
 
 def test_download_source_defaults_to_sra_then_ena(tmp_path):
@@ -1328,7 +1351,8 @@ def test_a_run_sra_cannot_supply_is_stored_from_ena(fake_mint, monkeypatch, tmp_
     run is fetched from ENA instead, and recorded as ENA's."""
     portal = {}
     if sra_failure == "count-mismatch":
-        sra_failure, portal = _SRA_ROWS, {"SRR001": (2, 16)}
+        extra_spot = (2, "SRR001.2", "AAAA", [30] * 4, "AAAA", [30] * 4)
+        sra_failure, portal = [*_SRA_ROWS, extra_spot], {"SRR001": _counts(_ENA_ROWS)[::2]}
     sra = {"SRR001": [] if sra_failure == "zero-rows" else sra_failure}
     fakes = _Sources(sra=sra, ena={"SRR001": _ENA_ROWS}, portal=portal).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
@@ -1605,8 +1629,10 @@ def _killed_after_the_mint(monkeypatch):
     monkeypatch.setattr(ingest_module, "write_sorted_reads", _write)
 
 
-# SRA's copy of a paired run keeps an unpaired spot (`split_3`); ENA's path stores the
-# pairs only, so the two sources give the same run different read counts.
+# Two copies of one run with different read counts, as SRA's and ENA's were for a paired
+# run with unpaired spots before ENA's path read its third FASTQ. With the Portal
+# reporting no counts for the run (`(None, None)`), nothing refuses either copy, so
+# only the pin keeps a retry on the copy the numbering was minted from.
 _SRA_WITH_UNPAIRED = [
     (1, "SRR001.1", "ACGT", [30] * 4, "TTTT", [30] * 4),
     (2, "SRR001.2", "CCCC", [30] * 4, None, None),
@@ -1634,7 +1660,7 @@ def test_a_retry_stays_on_the_source_that_numbered_the_run(
     (first_source, first_rows), (second_source, second_rows) = first, second
     fakes = _Sources(
         **{first_source: {"SRR001": first_rows}, second_source: {"SRR001": second_rows}},
-        portal={"SRR001": _counts(_SRA_WITH_UNPAIRED)[::2]},
+        portal={"SRR001": (None, None)},
     ).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources=order)
     _killed_after_the_mint(monkeypatch)
@@ -1667,7 +1693,7 @@ def test_a_pinned_source_that_fails_for_good_fails_the_run_saying_why(
     fakes = _Sources(
         sra={"SRR001": _SRA_WITH_UNPAIRED},
         ena={"SRR001": _ENA_PAIRS_ONLY},
-        portal={"SRR001": _counts(_SRA_WITH_UNPAIRED)[::2]},
+        portal={"SRR001": (None, None)},
     ).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
     _killed_after_the_mint(monkeypatch)
@@ -1692,7 +1718,7 @@ def test_a_record_with_nothing_numbered_pins_nothing(cp_ranges, monkeypatch, tmp
     fakes = _Sources(
         sra={"SRR001": _SRA_WITH_UNPAIRED},
         ena={"SRR001": _ENA_PAIRS_ONLY},
-        portal={"SRR001": _counts(_SRA_WITH_UNPAIRED)[::2]},
+        portal={"SRR001": (None, None)},
     ).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
     real_mint = retry_module.mint_sequence_range
@@ -1784,6 +1810,234 @@ def test_a_source_another_ticket_was_given_does_not_bind_this_one(cp_ranges, mon
     assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "sra"
 
 
+# ---------------------------------------------------------------------------
+# ENA: a paired run's unpaired FASTQ, and the Portal's counts
+# ---------------------------------------------------------------------------
+
+
+def test_ena_counts_that_agree_with_the_portal_store_the_run(fake_mint, monkeypatch, tmp_path):
+    _Sources(ena={"SRR001": _ENA_ROWS}, portal={"SRR001": (1, 8)}).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena")
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert _outcomes_by_run(outputs)["SRR001"]["download_integrity_check"] == "fastq_md5"
+
+
+def test_ena_counts_that_disagree_with_the_portal_refuse_the_run(fake_mint, monkeypatch, tmp_path):
+    """Each FASTQ passing its md5 does not show every FASTQ was read: ENA's path once
+    stored a paired run's pairs and skipped its unpaired spots, and only the Portal's
+    counts caught it. A disagreement refuses ENA's copy as it refuses SRA's."""
+    _Sources(ena={"SRR001": _ENA_ROWS}, portal={"SRR001": (2, 12)}).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena")
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(inputs, tmp_path / "ws")
+
+    assert exc.value.kind is FailureKind.BAD_INPUT
+    assert exc.value.reason.startswith("ENA run SRR001")
+    assert "read_count 2" in exc.value.reason and "base_count 12" in exc.value.reason
+    assert fake_mint == []
+
+
+def _ena_files(*names):
+    return [f"ftp.sra.ebi.ac.uk/vol1/fastq/DRR274/DRR274142/{n}" for n in names]
+
+
+@pytest.mark.parametrize(
+    ("layout", "names", "md5s", "expected"),
+    [
+        (
+            "PAIRED",
+            ["R.fastq.gz", "R_1.fastq.gz", "R_2.fastq.gz"],
+            ["m0", "m1", "m2"],
+            [("R.fastq.gz", "m0")],
+        ),
+        ("PAIRED", ["R_1.fastq.gz", "R_2.fastq.gz"], ["m1", "m2"], []),
+        ("SINGLE", ["R.fastq.gz"], ["m0"], []),
+        # a pair miint does not recognize: it reads every file, so nothing is left over
+        ("PAIRED", ["R.fastq.gz", "Ra.fastq.gz", "Rb.fastq.gz"], ["m0", "m1", "m2"], []),
+    ],
+    ids=["paired-with-unpaired", "paired", "single", "no-1-2-pair"],
+)
+def test_the_files_read_ena_sequences_skips_are_a_paired_runs_extra_fastqs(
+    layout, names, md5s, expected
+):
+    """miint keeps only `_1`/`_2` of a PAIRED run listing more than two FASTQs, when
+    exactly two match; whatever else the Portal lists is what it skipped."""
+    files = ingest_module._skipped_fastqs("R", layout, _ena_files(*names), md5s)
+    assert files == [
+        (f"https://ftp.sra.ebi.ac.uk/vol1/fastq/DRR274/DRR274142/{n}", m) for n, m in expected
+    ]
+
+
+@pytest.mark.parametrize("md5s", [["m1", "m2"], ["", "m1", "m2"]], ids=["missing", "empty"])
+def test_a_skipped_fastq_without_its_md5_refuses_ena(md5s):
+    """Nothing to verify the file against: reading it unchecked would store reads no
+    check covered, so ENA's copy is refused."""
+    with pytest.raises(ingest_module._SourceRefused, match="fastq_md5"):
+        ingest_module._skipped_fastqs(
+            "R", "PAIRED", _ena_files("R.fastq.gz", "R_1.fastq.gz", "R_2.fastq.gz"), md5s
+        )
+
+
+def _serve(body: bytes, status: int = 200):
+    from http.server import BaseHTTPRequestHandler
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    from qiita_common.testing.loopback import serve_on_loopback
+
+    return serve_on_loopback(_Handler)
+
+
+def test_a_skipped_fastq_is_downloaded_and_checked_against_its_md5(tmp_path):
+    import hashlib
+
+    body = b"some gzip bytes"
+    with _serve(body) as port:
+        dest = tmp_path / "R.fastq.gz"
+        ingest_module._download_verified(
+            f"http://127.0.0.1:{port}/R.fastq.gz", hashlib.md5(body).hexdigest(), dest
+        )
+    assert dest.read_bytes() == body
+
+
+def test_a_skipped_fastq_whose_bytes_disagree_with_its_md5_is_retried(tmp_path):
+    """The same reading as miint's md5 mismatch: a cut transfer and a bad digest look
+    alike, so the run retries, bounded by the ticket."""
+    with _serve(b"some gzip bytes") as port, pytest.raises(duckdb.Error) as exc:
+        ingest_module._download_verified(
+            f"http://127.0.0.1:{port}/R.fastq.gz", "0" * 32, tmp_path / "R.fastq.gz"
+        )
+    failure = ingest_module._classify_ena_fetch_error("R", exc.value, step_name="s")
+    assert failure.transient and "fastq_md5" in failure.reason
+    assert not (tmp_path / "R.fastq.gz").exists()
+
+
+@pytest.mark.parametrize(("status", "transient"), [(404, False), (503, True)])
+def test_a_skipped_fastq_http_error_classifies_as_an_ena_fetch(tmp_path, status, transient):
+    with _serve(b"", status) as port, pytest.raises(duckdb.Error) as exc:
+        ingest_module._download_verified(
+            f"http://127.0.0.1:{port}/R.fastq.gz", "0" * 32, tmp_path / "R.fastq.gz"
+        )
+    failure = ingest_module._classify_ena_fetch_error("R", exc.value, step_name="s")
+    assert failure.transient is transient
+    assert transient or ingest_module._is_permanent_fetch_error(exc.value)
+
+
+def _write_fastq_gz(path, records):
+    import gzip
+
+    with gzip.open(path, "wt") as fh:
+        for read_id, seq in records:
+            fh.write(f"@{read_id}\n{seq}\n+\n{'I' * len(seq)}\n")
+
+
+def test_unpaired_spots_join_the_pairs_in_spot_order(tmp_path):
+    """SRA's `split_3` returns spots in ascending order, an unpaired one with
+    `sequence2` NULL. ENA's unpaired spots sit in a separate file, so they are merged
+    back by the spot number in `<run>.<spot>` and renumbered, giving SRA's rows and
+    `sequence_index` exactly, wherever the unpaired spots fall."""
+    pairs = tmp_path / "pairs.parquet"
+    _write_intermediate(
+        pairs,
+        [
+            (1, "R.1", "AAAA", [40] * 4, "CCCC", [40] * 4),
+            (2, "R.3", "GGGG", [40] * 4, "TTTT", [40] * 4),
+            (3, "R.10", "ACAC", [40] * 4, "GTGT", [40] * 4),
+        ],
+    )
+    unpaired = tmp_path / "R.fastq.gz"
+    _write_fastq_gz(unpaired, [("R.2", "AC"), ("R.11", "GT")])
+    out = tmp_path / "merged.parquet"
+
+    ingest_module._merge_unpaired("R", pairs, [unpaired], out, tmp_path / "tmp", 1, 1)
+
+    with duckdb.connect(":memory:") as conn:
+        rows = conn.execute(
+            f"SELECT sequence_index, read_id, sequence2 IS NULL FROM read_parquet('{out}') "
+            "ORDER BY sequence_index"
+        ).fetchall()
+    assert rows == [
+        (1, "R.1", False),
+        (2, "R.2", True),
+        (3, "R.3", False),
+        (4, "R.10", False),
+        (5, "R.11", True),
+    ]
+
+
+@pytest.mark.parametrize(
+    "unpaired_ids", [["R.x"], ["S.2"], ["R.1"]], ids=["no-spot", "other-run", "spot-twice"]
+)
+def test_unpaired_spots_that_cannot_be_placed_refuse_ena(tmp_path, unpaired_ids):
+    """Merging by spot number needs every read named `<run>.<spot>` and each spot once;
+    otherwise the order SRA would give cannot be rebuilt, and ENA's copy is refused."""
+    pairs = tmp_path / "pairs.parquet"
+    _write_intermediate(pairs, [(1, "R.1", "AAAA", [40] * 4, "CCCC", [40] * 4)])
+    unpaired = tmp_path / "R.fastq.gz"
+    _write_fastq_gz(unpaired, [(i, "AC") for i in unpaired_ids])
+
+    with pytest.raises(ingest_module._SourceRefused, match="ENA run R"):
+        ingest_module._merge_unpaired(
+            "R", pairs, [unpaired], tmp_path / "out.parquet", tmp_path / "tmp", 1, 1
+        )
+
+
+# ---------------------------------------------------------------------------
+# A run numbered by code that recorded no source
+# ---------------------------------------------------------------------------
+
+
+def _numbered_by_this_ticket_without_a_record(cp_ranges, inputs, count):
+    """What a ticket in flight across the deploy leaves: a range it minted, the
+    prep_sample's directory, and no `read_source.json` (the code before records)."""
+    cp_ranges[10] = MintedSequenceRange(
+        prep_sample_idx=10,
+        sequence_idx_start=10000,
+        sequence_idx_stop=10000 + count - 1,
+        minted_by_work_ticket_idx=_WORK_TICKET_IDX,
+        minted_by_work_ticket_state="processing",
+    )
+    compute_reads_staging_path(inputs.reads_staging_root, 10).parent.mkdir(parents=True)
+
+
+def test_a_run_numbered_before_sources_were_recorded_stays_on_ena(cp_ranges, monkeypatch, tmp_path):
+    """The code before this step recorded sources read ENA only, so a range this ticket
+    minted with no record of this ticket's beside it was minted from ENA's count; the
+    retry asks only ENA."""
+    fakes = _Sources(sra={"SRR001": _SRA_ROWS}, ena={"SRR001": _ENA_ROWS}).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
+    _numbered_by_this_ticket_without_a_record(cp_ranges, inputs, len(_ENA_ROWS))
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert fakes.calls == [("ena", "SRR001")]
+    assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "ena"
+
+
+@pytest.mark.parametrize("directory", [False, True], ids=["fresh", "directory-but-no-range"])
+def test_a_run_nothing_numbered_still_tries_sra_first(cp_ranges, monkeypatch, tmp_path, directory):
+    fakes = _Sources(sra={"SRR001": _SRA_ROWS}, ena={"SRR001": _ENA_ROWS}).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
+    if directory:
+        compute_reads_staging_path(inputs.reads_staging_root, 10).parent.mkdir(parents=True)
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert fakes.calls == [("sra", "SRR001")]
+    assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "sra"
+
+
 def test_sra_run_url_is_ncbis_open_data_object():
     """The object NCBI's SRA Data Locator names for a public run, read anonymously."""
     assert (
@@ -1811,7 +2065,10 @@ def test_sra_run_url_is_ncbis_open_data_object():
     ids=["paired", "single", "reads-not-spots", "portal-zero", "portal-null"],
 )
 def test_sra_counts_that_agree_with_the_portal_pass(portal, spots, paired, bases, check):
-    assert ingest_module._check_portal_counts("SRR001", portal, spots, paired, bases) == check
+    compared = ingest_module._check_portal_counts(
+        DownloadSource.SRA, "SRR001", portal, spots, paired, bases
+    )
+    assert compared is (check == IntegrityCheck.PORTAL_COUNTS)
 
 
 @pytest.mark.parametrize(
@@ -1828,7 +2085,9 @@ def test_sra_counts_that_disagree_with_the_portal_refuse_the_source(portal, spot
     """A disagreement means SRA's object is not the run the Portal describes; the run
     is then fetched from the next source, and the refusal says both numbers."""
     with pytest.raises(ingest_module._SourceRefused) as exc:
-        ingest_module._check_portal_counts("SRR001", portal, spots, paired, bases)
+        ingest_module._check_portal_counts(
+            DownloadSource.SRA, "SRR001", portal, spots, paired, bases
+        )
     assert "SRR001" in str(exc.value)
     assert str(portal[0]) in str(exc.value) and str(spots) in str(exc.value)
 
@@ -1856,8 +2115,8 @@ def test_reads_an_ncbi_run_ena_lacks_from_sra_live(tmp_path, run, counts):
         run, intermediate, tmp_path / "tmp", ingest_module._DUCKDB_MEMORY_GB, 2
     )
     assert staged == counts
-    check = ingest_module._check_portal_counts(run, ingest_module._portal_counts(run), *staged)
-    assert check == IntegrityCheck.SRA_CHECKSUMS
+    portal = ingest_module._portal_counts(run)
+    assert not ingest_module._check_portal_counts(DownloadSource.SRA, run, portal, *staged)
     with duckdb.connect(":memory:") as conn:
         assert conn.execute(
             f"SELECT min(read_id) FROM read_parquet('{intermediate}')"
@@ -1865,25 +2124,31 @@ def test_reads_an_ncbi_run_ena_lacks_from_sra_live(tmp_path, run, counts):
 
 
 @_LIVE
-@pytest.mark.parametrize("run", ["SRR32306456", "SRR32306109"], ids=["paired-illumina", "ont"])
+@pytest.mark.parametrize(
+    "run",
+    ["SRR32306456", "SRR32306109", "SRR18979563", "SRR14651869"],
+    ids=["paired-illumina", "ont", "paired-with-3-unpaired", "paired-mostly-unpaired"],
+)
 def test_sra_reads_equal_enas_fastqs_live(tmp_path, run):
     """Byte-level parity: a run read from its SRA object stages the same rows as from
     ENA's FASTQs, read id, sequence and quality of both mates, in the same order
-    (`sequence_index`), and its counts agree with the Portal's. One paired Illumina
-    run (19,605 spots) and one Nanopore run (77,927 reads, about 100 MB of FASTQ at
-    ENA), both of PRJNA1222153. Slow where ENA's file server is: the Nanopore FASTQ
-    took 19 minutes on 2026-11-30."""
+    (`sequence_index`), and both agree with the Portal's counts. A paired Illumina run
+    (19,605 spots) and a Nanopore run (77,927 reads, about 100 MB of FASTQ at ENA), both
+    of PRJNA1222153, and two paired runs with unpaired spots in ENA's third FASTQ:
+    SRR18979563 (3 of 7,770) and SRR14651869 (33,449 of 47,970). Slow where ENA's file
+    server is: the Nanopore FASTQ took 19 minutes on 2026-11-30."""
     sra, ena = tmp_path / "sra.parquet", tmp_path / "ena.parquet"
+    portal = ingest_module._portal_counts(run)
     staged = ingest_module._stage_run_reads_sra(
         run, sra, tmp_path / "sra-tmp", ingest_module._DUCKDB_MEMORY_GB, 2
     )
-    sra_count = staged[0]
-    check = ingest_module._check_portal_counts(run, ingest_module._portal_counts(run), *staged)
     ena_count = ingest_module._stage_run_reads(
         run, "http", ena, tmp_path / "ena-tmp", ingest_module._DUCKDB_MEMORY_GB, 2
     )
-    assert check == IntegrityCheck.PORTAL_COUNTS
-    assert sra_count == ena_count > 0
+    ena_staged = ingest_module._intermediate_counts(ena)
+    assert ingest_module._check_portal_counts(DownloadSource.SRA, run, portal, *staged)
+    assert ingest_module._check_portal_counts(DownloadSource.ENA, run, portal, *ena_staged)
+    assert staged == ena_staged and ena_count == staged[0] > 0
     with duckdb.connect(":memory:") as conn:
         (differing,) = conn.execute(
             "SELECT count(*) FROM read_parquet(?) s FULL JOIN read_parquet(?) e"

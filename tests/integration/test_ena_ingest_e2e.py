@@ -126,6 +126,20 @@ def _no_sra_object(run_accession, *args):
     )
 
 
+def _portal_from(by_run: dict[str, list[tuple]]):
+    """A `_portal_counts` fake whose `(read_count, base_count)` agree with each run's
+    faked rows, so the step's count check passes without reaching the ENA Portal; a run
+    it does not know gets no counts."""
+
+    def _portal_counts(run_accession):
+        rows = by_run.get(run_accession)
+        if rows is None:
+            return None, None
+        return len(rows), sum(len(r[2]) + len(r[4] or "") for r in rows)
+
+    return _portal_counts
+
+
 def _data_plane_url(data_plane) -> str:
     return f"grpc://{LOOPBACK_HOST}:{data_plane['port']}"
 
@@ -257,6 +271,7 @@ async def test_ena_reads_land_in_ducklake_read_via_register_files(
     }
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", _no_sra_object)
+    monkeypatch.setattr(ingest_ena_reads, "_portal_counts", _portal_from(by_run))
 
     roster = [
         (prep_paired, _PAIRED_RUN_ACCESSION),

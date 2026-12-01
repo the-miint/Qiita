@@ -4,11 +4,14 @@ once. The archive-fetch analog of `ingest_reads`.
 
 Each run is fetched from the first source in `download_source` that has it (default SRA,
 then ENA): from SRA, miint's `read_sra` over the run's public `.sra` object
-(`sra_run_url`); from ENA, `read_ena_sequences` over its FASTQs. Run metadata stays on
-ENA either way. A run SRA cannot supply falls back to the next source: no object, a kind
-`read_sra` refuses (cSRA, SRA Lite, consensus databases, unknown encodings), damage, a
-transient error that outlasted httpfs's retries (`MIINT_HTTP_RETRY_SETTINGS`), no reads,
-or spot and base counts that disagree with the ENA Portal's (`_check_portal_counts`);
+(`sra_run_url`); from ENA, `read_ena_sequences` over its FASTQs, plus a paired run's
+unpaired FASTQ, which it skips (`_stage_run_reads`). Either way every spot is stored, an
+unpaired one with `sequence2` NULL, in spot order, and the staged reads are checked
+against the ENA Portal's counts (`_check_portal_counts`). Run metadata stays on ENA. A
+run SRA cannot supply falls back to the next source: no object, a kind `read_sra`
+refuses (cSRA, SRA Lite, consensus databases, unknown encodings), damage, a transient
+error that outlasted httpfs's retries (`MIINT_HTTP_RETRY_SETTINGS`), no reads, or spot
+and base counts that disagree with the ENA Portal's (`_check_portal_counts`);
 `_is_sra_supply_error` says which raised errors those are, and a run the Portal has no
 record of is refused before its object is read (`_no_portal_record`). Each stored run is
 listed in `run_outcomes` with its source and the check its reads passed
@@ -34,16 +37,18 @@ Gotchas specific to the SRA source:
 - `read_sra` reads the object by byte range through httpfs, one request at a time
   per run (docs/duckdb-miint.md, `read_sra`). What its checks cover, and what each
   `IntegrityCheck` adds, is on `IntegrityCheck`.
-- The Portal's counts are read before the object, and a failure to read them is the
-  Portal's, not SRA's: it fails the run as an ENA failure would, without falling back,
-  since ENA's FASTQs are found through the same Portal.
 - `MIINT_ENA_PORTAL_URL_BASE` set (`MIINT_ENA_PORTAL_URL_BASE_VAR`) means miint's ENA reads
   go to a stand-in whose local copy is meant to win, so SRA is skipped. The check reads
   the job's own environment, where miint reads it, so it fires exactly where miint's
   ENA reads go to the stand-in.
 
+The Portal's counts are read once per run, before any source, and a failure to read them
+fails the run as an ENA failure would, without falling back: ENA's FASTQs are found
+through the same Portal.
+
 Gotchas specific to the ENA source:
-- md5 verification is miint's, not this job's: `read_ena_sequences`'s
+- md5 verification is miint's for the FASTQs it reads, and this job's for the unpaired
+  FASTQ it adds (`_download_verified`): `read_ena_sequences`'s
   `verify_md5` defaults to true
   (https://the-miint.github.io/duckdb-miint/insdc_ena/) and a single-run scan
   raises `duckdb.IOException` naming the md5 mismatch, which
@@ -67,13 +72,16 @@ Gotchas specific to the ENA source:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 import duckdb
+import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind
@@ -101,6 +109,7 @@ from ..miint import (
     PARQUET_OPTS_INTERMEDIATE,
     apply_duckdb_settings,
     duckdb_tmp_dir,
+    open_conn,
     open_miint_conn,
 )
 from ..read_staging import hardlink, per_slot_caps, read_roster_parquet, write_sorted_reads
@@ -227,19 +236,31 @@ def _write_read_source(source_file: Path, record: _ReadSource) -> None:
 
 
 async def _pinned_source(
-    http: object, source_file: Path, prep_sample_idx: int, work_ticket_idx: int
+    http: object,
+    source_file: Path,
+    prep_sample_idx: int,
+    work_ticket_idx: int,
+    *,
+    directory_existed: bool,
 ) -> DownloadSource | None:
-    """The source an earlier attempt of this ticket numbered the run from: its record,
-    when this ticket also minted the run's range. A record with no such range (the
-    attempt died before or at the mint) pins nothing."""
-    if not source_file.exists():
-        return None
-    recorded = _read_read_source(source_file, prep_sample_idx)
-    if recorded.work_ticket_idx != work_ticket_idx:
+    """The source an earlier attempt of this ticket numbered the run from, if one did.
+
+    With a record of this ticket's, its source, when this ticket also minted the run's
+    range; a record with no such range (the attempt died before or at the mint) pins
+    nothing. With none, a range this ticket minted was minted by the code before
+    records were written, which read ENA only: ENA. That code made the prep_sample's
+    directory before minting, so without one (`directory_existed`) nothing was minted
+    and the control plane is not asked."""
+    recorded = _read_read_source(source_file, prep_sample_idx) if source_file.exists() else None
+    if recorded is not None and recorded.work_ticket_idx == work_ticket_idx:
+        pinned = recorded.outcome.reads_source
+    elif directory_existed:
+        pinned = DownloadSource.ENA
+    else:
         return None
     if not await range_minted_by(http, prep_sample_idx, work_ticket_idx, step_name=YAML_STEP_NAME):
         return None
-    return recorded.outcome.reads_source
+    return pinned
 
 
 def _pinned_failure(failure: BackendFailure, pinned: DownloadSource) -> BackendFailure:
@@ -275,29 +296,44 @@ def sra_run_url(run_accession: str) -> str:
 
 
 def _check_portal_counts(
+    source: DownloadSource,
     run_accession: str,
     portal: tuple[int | None, int | None],
     spots: int,
     paired: int,
     bases: int,
-) -> IntegrityCheck:
-    """Compare a run read from SRA against the Portal's `(read_count, base_count)`.
-
-    No counts to compare when the Portal reports no reads for the run (an NCBI run ENA
-    lacks, such as SRR32306058): `SRA_CHECKSUMS`. Otherwise the bases must be equal and
-    `read_count` must be the spot count, or, for a run with pairs, the read count: ENA
-    counts reads for some paired runs submitted to it (ERR13302205: `read_count`
-    216,058, NCBI's 108,029 spots, equal bases). Then `PORTAL_COUNTS`. Raises
-    `_SourceRefused` on a disagreement."""
+) -> bool:
+    """Compare a run's staged reads, from either source, against the Portal's
+    `(read_count, base_count)`. False when there is nothing to compare: the Portal
+    reports no reads for the run (an NCBI run ENA lacks, such as SRR32306058).
+    Otherwise True when the bases are equal and `read_count` is the spot count, or,
+    for a run with pairs, the read count: ENA counts reads for some paired runs
+    submitted to it (ERR13302205: `read_count` 216,058, NCBI's 108,029 spots, equal
+    bases). Raises `_SourceRefused` on a disagreement. A Portal with no record of the
+    run is the caller's case (`_no_portal_record`)."""
     read_count, base_count = portal
     if not read_count:
-        return IntegrityCheck.SRA_CHECKSUMS
+        return False
     if base_count == bases and read_count in {spots, spots + paired}:
-        return IntegrityCheck.PORTAL_COUNTS
+        return True
     raise _SourceRefused(
-        f"SRA run {run_accession}: {spots} spots ({paired} paired) and {bases} bases, but "
-        f"the ENA Portal reports read_count {read_count} and base_count {base_count}"
+        f"{source.name} run {run_accession}: {spots} spots ({paired} paired) and {bases} "
+        f"bases, but the ENA Portal reports read_count {read_count} and base_count "
+        f"{base_count}"
     )
+
+
+def _intermediate_counts(intermediate_path: Path) -> tuple[int, int, int]:
+    """The staged intermediate's spot (row) count, how many of them are pairs, and their
+    bases, for `_check_portal_counts`."""
+    intermediate = validate_parquet_path(intermediate_path)
+    with open_conn() as conn:
+        spots, paired, bases = conn.execute(
+            "SELECT count(*), count(sequence2), "
+            "coalesce(sum(length(sequence1) + coalesce(length(sequence2), 0)), 0) "
+            f"FROM read_parquet('{intermediate}')"
+        ).fetchone()
+    return int(spots), int(paired), int(bases)
 
 
 def _no_portal_record(run_accession: str) -> _SourceRefused:
@@ -340,12 +376,7 @@ def _stage_run_reads_sra(
             f"TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
             [sra_run_url(run_accession)],
         )
-        spots, paired, bases = conn.execute(
-            "SELECT count(*), count(sequence2), "
-            "coalesce(sum(length(sequence1) + coalesce(length(sequence2), 0)), 0) "
-            f"FROM read_parquet('{intermediate}')"
-        ).fetchone()
-    return int(spots), int(paired), int(bases)
+    return _intermediate_counts(intermediate_path)
 
 
 def _stage_run_reads(
@@ -356,15 +387,23 @@ def _stage_run_reads(
     memory_gb: int,
     threads: int,
 ) -> int:
-    """Fetch one ENA run's reads via `read_ena_sequences` into a transient
-    intermediate Parquet at `intermediate_path`, on a connection of its own (see
-    module docstring). Returns the row count.
+    """Fetch one ENA run's reads into a transient intermediate Parquet at
+    `intermediate_path`, on connections of its own (see module docstring). Returns the
+    row count.
+
+    `read_ena_sequences` reads the run's FASTQs, except that for a paired run it reads
+    only `_1`/`_2` and skips any other file the Portal lists, which holds the run's
+    unpaired spots (docs/duckdb-miint.md, Open upstream gaps). Those files are
+    downloaded and checked against their `fastq_md5` here (`_skipped_fastqs`,
+    `_download_verified`) and merged in (`_merge_unpaired`), so ENA stores every spot,
+    as SRA's `split_3` does.
 
     The explicit 6-column projection drops the `comment`/`*_accession` columns
     the caller already knows from the roster/scope.
 
     Raises `duckdb.Error` on a transport/format failure (caller classifies via
-    `_classify_ena_fetch_error`)."""
+    `_classify_ena_fetch_error`), and `_SourceRefused` when a skipped file cannot be
+    verified or merged."""
     intermediate = validate_parquet_path(intermediate_path)
     with open_miint_conn() as conn:
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
@@ -373,6 +412,166 @@ def _stage_run_reads(
             "FROM read_ena_sequences(?, download_method => ?) ) "
             f"TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
             [run_accession, download_method],
+        ).fetchone()
+        layout, urls, md5s = conn.execute(
+            "SELECT library_layout, fastq_ftp, fastq_md5 FROM read_ena(?, "
+            "fields => 'run_accession,library_layout,fastq_ftp,fastq_md5')",
+            [run_accession],
+        ).fetchone()
+    skipped = _skipped_fastqs(run_accession, layout, urls, md5s)
+    if not skipped:
+        return int(count)
+    pairs = intermediate_path.with_name(f"_pairs_{intermediate_path.name}")
+    os.replace(intermediate_path, pairs)
+    duckdb_tmp.mkdir(parents=True, exist_ok=True)
+    downloaded = [duckdb_tmp / f"_unpaired_{i}.fastq.gz" for i in range(len(skipped))]
+    try:
+        for (url, md5), dest in zip(skipped, downloaded, strict=True):
+            _download_verified(url, md5, dest)
+        return _merge_unpaired(
+            run_accession, pairs, downloaded, intermediate_path, duckdb_tmp, memory_gb, threads
+        )
+    finally:
+        pairs.unlink(missing_ok=True)
+        for dest in downloaded:
+            dest.unlink(missing_ok=True)
+
+
+def _as_list(value: object) -> list[str]:
+    """A Portal field that lists one entry per file: a LIST, or `;`-joined text."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return value.split(";") if value else []
+    return list(value)
+
+
+def _skipped_fastqs(
+    run_accession: str, layout: str | None, urls: object, md5s: object
+) -> list[tuple[str, str]]:
+    """`(https URL, fastq_md5)` of each FASTQ the Portal lists for the run that
+    `read_ena_sequences` does not read: for a PAIRED run listing more than two files of
+    which exactly two are `_1`/`_2`, the others, as miint decides it. Raises
+    `_SourceRefused` when such a file has no `fastq_md5` to be checked against."""
+    urls, md5s = _as_list(urls), _as_list(md5s)
+    if layout != "PAIRED" or len(urls) <= 2:
+        return []
+    mates = [u for u in urls if "_1.fast" in u or "_2.fast" in u]
+    if len(mates) != 2:
+        return []
+    if len(md5s) != len(urls):
+        raise _SourceRefused(
+            f"ENA run {run_accession}: the Portal lists {len(urls)} FASTQs and "
+            f"{len(md5s)} fastq_md5 values, so its unpaired FASTQ cannot be verified"
+        )
+    skipped = []
+    for url, md5 in zip(urls, md5s, strict=True):
+        if url in mates:
+            continue
+        if not md5:
+            raise _SourceRefused(
+                f"ENA run {run_accession}: the Portal lists no fastq_md5 for {url}, so its "
+                "unpaired spots cannot be verified"
+            )
+        skipped.append(("https://" + url.removeprefix("ftp://"), md5))
+    return skipped
+
+
+# A skipped FASTQ's download: attempts and the wait before each retry, for a dropped
+# connection or a transient status (miint's own FASTQ reads get DuckDB's retries).
+_DOWNLOAD_ATTEMPTS = 3
+_DOWNLOAD_RETRY_WAIT_S = 2.0
+
+
+def _download_verified(url: str, md5: str, dest: Path) -> None:
+    """Download `url` to `dest`, checking its bytes against `md5` as they arrive.
+
+    Raises `duckdb.HTTPException` with `status_code` set (0 when no response came), as
+    httpfs and miint's ENA client do, so `_classify_ena_fetch_error` classifies it like
+    any ENA fetch; and `duckdb.IOException` naming the md5 mismatch, as miint raises
+    for one. `dest` exists only after its bytes were verified."""
+    for attempt in range(1, _DOWNLOAD_ATTEMPTS + 1):
+        digest = hashlib.md5(usedforsecurity=False)
+        try:
+            with (
+                httpx.stream("GET", url, follow_redirects=True, timeout=60.0) as resp,
+                dest.open("wb") as out,
+            ):
+                if resp.status_code != 200:
+                    status = resp.status_code
+                    error = duckdb.HTTPException(f"GET {url} failed with HTTP {status}")
+                else:
+                    for chunk in resp.iter_bytes():
+                        digest.update(chunk)
+                        out.write(chunk)
+                    error = None
+        except httpx.TransportError as exc:
+            status = 0
+            error = duckdb.HTTPException(f"GET {url}: connection failed ({type(exc).__name__})")
+        if error is None:
+            if digest.hexdigest() == md5:
+                return
+            dest.unlink(missing_ok=True)
+            raise duckdb.IOException(
+                f"{url}: md5 mismatch: ENA's fastq_md5 is {md5}, the downloaded bytes' "
+                f"is {digest.hexdigest()}"
+            )
+        dest.unlink(missing_ok=True)
+        error.status_code = status
+        if attempt == _DOWNLOAD_ATTEMPTS or not (status == 0 or is_transient_http_status(status)):
+            raise error
+        time.sleep(_DOWNLOAD_RETRY_WAIT_S * attempt)
+
+
+def _merge_unpaired(
+    run_accession: str,
+    pairs_path: Path,
+    unpaired: list[Path],
+    intermediate_path: Path,
+    duckdb_tmp: Path,
+    memory_gb: int,
+    threads: int,
+) -> int:
+    """Write the pairs staged at `pairs_path` and the unpaired spots in the `unpaired`
+    FASTQs (with `sequence2` NULL) to `intermediate_path` in spot order, renumbering
+    `sequence_index`. Returns the row count.
+
+    `read_sra` returns spots in ascending order (miint's reading docs), so ordering by
+    the spot number in `<run>.<spot>` gives SRA's rows in SRA's order. Raises
+    `_SourceRefused` when a read is not named `<run>.<spot>` or a spot comes twice:
+    the order could not then be rebuilt."""
+    pairs = validate_parquet_path(pairs_path)
+    intermediate = validate_parquet_path(intermediate_path)
+    spotted = (
+        "WITH reads AS ("
+        f" SELECT read_id, sequence1, qual1, sequence2, qual2 FROM read_parquet('{pairs}')"
+        " UNION ALL"
+        " SELECT read_id, sequence1, qual1, NULL, NULL FROM read_fastx(?)"
+        "), spotted AS ("
+        " SELECT *, TRY_CAST(NULLIF(regexp_extract(read_id, ?, 1), '') AS BIGINT) AS spot"
+        " FROM reads) "
+    )
+    params = [[str(p) for p in unpaired], f"^{re.escape(run_accession)}\\.([0-9]+)$"]
+    with open_miint_conn() as conn:
+        apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
+        unnamed, repeated, example = conn.execute(
+            spotted + "SELECT count(*) - count(spot), count(spot) - count(DISTINCT spot), "
+            "min(read_id) FILTER (WHERE spot IS NULL) FROM spotted",
+            params,
+        ).fetchone()
+        if unnamed or repeated:
+            raise _SourceRefused(
+                f"ENA run {run_accession}: its unpaired spots cannot be put in spot order: "
+                f"{unnamed} read(s) not named {run_accession}.<spot> (such as {example!r}) "
+                f"and {repeated} spot(s) named twice"
+            )
+        (count,) = conn.execute(
+            "COPY ( "
+            + spotted
+            + "SELECT row_number() OVER (ORDER BY spot) AS sequence_index, read_id, sequence1, "
+            "qual1, sequence2, qual2 FROM spotted ORDER BY spot ) "
+            f"TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
+            params,
         ).fetchone()
     return int(count)
 
@@ -507,6 +706,16 @@ def _classify_sra_fetch_error(
     )
 
 
+def _refusal_failure(exc: _SourceRefused) -> BackendFailure:
+    """ENA's copy refused (`_SourceRefused`, whose message names the run): BAD_INPUT."""
+    return BackendFailure(
+        kind=FailureKind.BAD_INPUT,
+        stage=WorkTicketFailureStage.STEP_RUN,
+        step_name=YAML_STEP_NAME,
+        reason=str(exc),
+    )
+
+
 def _zero_reads_failure(source: DownloadSource, run_accession: str, prep_sample_idx: int):
     """A run that came back with no reads: anomalous for an archived run (unlike a
     legitimately empty demux well), so it is that source's failure, never stored."""
@@ -631,31 +840,25 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         run_tmp: Path,
         run_sources: tuple[DownloadSource, ...],
     ) -> tuple[int, DownloadSource, IntegrityCheck]:
-        """Stage the run's reads from the first of `run_sources` that supplies them.
-        Raises `_RunFetchFailure` when none does, and an unrecognized error as is."""
+        """Stage the run's reads from the first of `run_sources` that supplies them,
+        each checked against the Portal's counts (`_check_portal_counts`). Raises
+        `_RunFetchFailure` when none does, and an unrecognized error as is."""
+        try:
+            portal = await asyncio.to_thread(_portal_counts, run_accession)
+        except duckdb.Error as exc:
+            # The Portal's failure, not a source's: no fallback (module docstring).
+            raise _RunFetchFailure(_ena_failure_or_raise(run_accession, exc)) from exc
         failed: list[tuple[DownloadSource, BackendFailure]] = []
         for source in run_sources:
-            if source is DownloadSource.SRA:
-                try:
-                    portal = await asyncio.to_thread(_portal_counts, run_accession)
-                except duckdb.Error as exc:
-                    failure = _ena_failure_or_raise(run_accession, exc)
-                    # The Portal's failure, not SRA's: no fallback (module docstring).
-                    raise _RunFetchFailure(
-                        _combine_sources(run_accession, [*failed, (source, failure)])
-                    ) from exc
-                if portal is None:
-                    failed.append(
-                        (
-                            source,
-                            _classify_sra_fetch_error(
-                                run_accession,
-                                _no_portal_record(run_accession),
-                                step_name=YAML_STEP_NAME,
-                            ),
-                        )
+            if source is DownloadSource.SRA and portal is None:
+                refusal = _no_portal_record(run_accession)
+                failed.append(
+                    (
+                        source,
+                        _classify_sra_fetch_error(run_accession, refusal, step_name=YAML_STEP_NAME),
                     )
-                    continue
+                )
+                continue
             try:
                 if source is DownloadSource.SRA:
                     count, paired, bases = await asyncio.to_thread(
@@ -666,13 +869,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         memory_gb,
                         threads,
                     )
-                    check = (
-                        _check_portal_counts(run_accession, portal, count, paired, bases)
-                        if count
-                        else IntegrityCheck.SRA_CHECKSUMS
-                    )
                 else:
-                    count = await asyncio.to_thread(
+                    await asyncio.to_thread(
                         _stage_run_reads,
                         run_accession,
                         inputs.download_method,
@@ -681,7 +879,19 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         memory_gb,
                         threads,
                     )
-                    check = IntegrityCheck.FASTQ_MD5
+                    count, paired, bases = await asyncio.to_thread(
+                        _intermediate_counts, intermediate
+                    )
+                if count == 0:
+                    failed.append(
+                        (source, _zero_reads_failure(source, run_accession, prep_sample_idx))
+                    )
+                    continue
+                # ENA's copy of a run the Portal has no record of has nothing to be
+                # compared with; its FASTQs' md5s still apply.
+                compared = portal is not None and _check_portal_counts(
+                    source, run_accession, portal, count, paired, bases
+                )
             except (duckdb.Error, _SourceRefused) as exc:
                 if source is DownloadSource.SRA:
                     if not _is_sra_supply_error(run_accession, exc):
@@ -689,14 +899,19 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     failure = _classify_sra_fetch_error(
                         run_accession, exc, step_name=YAML_STEP_NAME
                     )
+                elif isinstance(exc, _SourceRefused):
+                    failure = _refusal_failure(exc)
                 else:
                     failure = _ena_failure_or_raise(run_accession, exc)
                 failed.append((source, failure))
                 continue
-            if count == 0:
-                failed.append((source, _zero_reads_failure(source, run_accession, prep_sample_idx)))
-                continue
-            return count, source, check
+            if source is DownloadSource.ENA:
+                return count, source, IntegrityCheck.FASTQ_MD5
+            return (
+                count,
+                source,
+                (IntegrityCheck.PORTAL_COUNTS if compared else IntegrityCheck.SRA_CHECKSUMS),
+            )
         raise _RunFetchFailure(_combine_sources(run_accession, failed))
 
     async def _process_run(
@@ -718,13 +933,18 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     return None
                 return _read_read_source(source_file, prep_sample_idx).outcome
 
+            directory_existed = durable.parent.exists()
             durable.parent.mkdir(parents=True, exist_ok=True)
             intermediate = durable.parent / "_intermediate_reads.parquet"
             # Per-run temp dir so concurrent slots never collide on spill.
             run_tmp = duckdb_tmp / str(prep_sample_idx)
             run_tmp.mkdir(parents=True, exist_ok=True)
             pinned = await _pinned_source(
-                http, source_file, prep_sample_idx, inputs.work_ticket_idx
+                http,
+                source_file,
+                prep_sample_idx,
+                inputs.work_ticket_idx,
+                directory_existed=directory_existed,
             )
             try:
                 try:
