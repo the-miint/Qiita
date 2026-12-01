@@ -41,6 +41,8 @@ from qiita_compute_orchestrator.sequence_range import (
 )
 
 _WORK_TICKET_IDX = 1
+# The variable the live tests (`_LIVE`) are opted into with.
+LIVE_OPT_IN = "QIITA_ENA_LIVE_SMOKE"
 
 
 def _run(inputs: Inputs, workspace) -> dict:
@@ -51,8 +53,12 @@ def _run(inputs: Inputs, workspace) -> dict:
 def _portal_without_counts(request, monkeypatch):
     """The Portal reports no counts for a run unless a test says otherwise (`_Sources`),
     so a test about something else is not also a count check, and none reaches the
-    network. The live tests (`_live` in their names) read the real Portal."""
-    if "_live" not in request.node.name:
+    network. The live tests (marked `_LIVE`) read the real Portal."""
+    live = any(
+        LIVE_OPT_IN in str(mark.kwargs.get("reason", ""))
+        for mark in request.node.iter_markers("skipif")
+    )
+    if not live:
         monkeypatch.setattr(ingest_module, "_portal_counts", lambda run_accession: (None, None))
 
 
@@ -1629,10 +1635,9 @@ def _killed_after_the_mint(monkeypatch):
     monkeypatch.setattr(ingest_module, "write_sorted_reads", _write)
 
 
-# Two copies of one run with different read counts, as SRA's and ENA's were for a paired
-# run with unpaired spots before ENA's path read its third FASTQ. With the Portal
-# reporting no counts for the run (`(None, None)`), nothing refuses either copy, so
-# only the pin keeps a retry on the copy the numbering was minted from.
+# Two copies of one run with different read counts. With the Portal reporting no counts
+# for the run (`(None, None)`), no count check refuses either copy, so only the pin keeps
+# a retry on the copy the numbering was minted from.
 _SRA_WITH_UNPAIRED = [
     (1, "SRR001.1", "ACGT", [30] * 4, "TTTT", [30] * 4),
     (2, "SRR001.2", "CCCC", [30] * 4, None, None),
@@ -1825,9 +1830,9 @@ def test_ena_counts_that_agree_with_the_portal_store_the_run(fake_mint, monkeypa
 
 
 def test_ena_counts_that_disagree_with_the_portal_refuse_the_run(fake_mint, monkeypatch, tmp_path):
-    """Each FASTQ passing its md5 does not show every FASTQ was read: ENA's path once
-    stored a paired run's pairs and skipped its unpaired spots, and only the Portal's
-    counts caught it. A disagreement refuses ENA's copy as it refuses SRA's."""
+    """Each FASTQ passing its md5 does not show every FASTQ was read: a skipped file
+    leaves the run short, and only the Portal's counts show it. A disagreement refuses
+    ENA's copy as it refuses SRA's."""
     _Sources(ena={"SRR001": _ENA_ROWS}, portal={"SRR001": (2, 12)}).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena")
 
@@ -1842,6 +1847,24 @@ def test_ena_counts_that_disagree_with_the_portal_refuse_the_run(fake_mint, monk
 
 def _ena_files(*names):
     return [f"ftp.sra.ebi.ac.uk/vol1/fastq/DRR274/DRR274142/{n}" for n in names]
+
+
+@pytest.mark.parametrize(
+    ("entry", "url"),
+    [
+        ("ftp://h/R.fastq.gz", "https://h/R.fastq.gz"),
+        ("http://127.0.0.1:9/R.fastq.gz", "http://127.0.0.1:9/R.fastq.gz"),
+        ("https://h/R.fastq.gz", "https://h/R.fastq.gz"),
+    ],
+    ids=["ftp-scheme", "http-kept", "https-kept"],
+)
+def test_a_skipped_fastqs_url_is_made_as_miint_makes_it(entry, url):
+    """miint prefixes `https://` to a bare host path and strips `ftp://`; an entry that
+    already names http or https (a Portal stand-in's) is used as it is."""
+    files = ingest_module._skipped_fastqs(
+        "R", "PAIRED", [entry, "h/R_1.fastq.gz", "h/R_2.fastq.gz"], ["m0", "m1", "m2"]
+    )
+    assert files == [(url, "m0")]
 
 
 @pytest.mark.parametrize(
@@ -1899,6 +1922,79 @@ def _serve(body: bytes, status: int = 200):
     return serve_on_loopback(_Handler)
 
 
+@pytest.fixture(autouse=True)
+def _no_download_wait(monkeypatch):
+    monkeypatch.setattr(ingest_module, "_download_wait_s", lambda attempt: 0.0)
+
+
+def _serve_sequence(responses):
+    """Serve each GET the next `(status, body, headers)` of `responses`, counting them."""
+    from http.server import BaseHTTPRequestHandler
+
+    from qiita_common.testing.loopback import serve_on_loopback
+
+    served = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            status, body, headers = responses[min(len(served), len(responses) - 1)]
+            served.append(status)
+            self.send_response(status)
+            for name, value in {"Content-Length": str(len(body)), **headers}.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    return serve_on_loopback(_Handler), served
+
+
+def test_a_skipped_fastq_download_retries_a_transient_status(tmp_path):
+    import hashlib
+
+    body = b"some gzip bytes"
+    server, served = _serve_sequence([(503, b"", {}), (200, body, {})])
+    with server as port:
+        ingest_module._download_verified(
+            f"http://127.0.0.1:{port}/R.fastq.gz", hashlib.md5(body).hexdigest(), tmp_path / "R"
+        )
+    assert served == [503, 200]
+    assert (tmp_path / "R").read_bytes() == body
+
+
+def test_a_skipped_fastq_md5_is_over_the_stored_bytes(tmp_path):
+    """`fastq_md5` is the digest of the `.fastq.gz` file as stored. A server that labels it
+    `Content-Encoding: gzip` must not have it decompressed before it is hashed."""
+    import gzip
+    import hashlib
+
+    body = gzip.compress(b"@R.1\nACGT\n+\nIIII\n")
+    server, _ = _serve_sequence([(200, body, {"Content-Encoding": "gzip"})])
+    with server as port:
+        ingest_module._download_verified(
+            f"http://127.0.0.1:{port}/R.fastq.gz", hashlib.md5(body).hexdigest(), tmp_path / "R"
+        )
+    assert (tmp_path / "R").read_bytes() == body
+
+
+def test_a_skipped_fastq_that_cannot_be_reached_is_retried_as_unreachable(tmp_path):
+    """No server at all: no status, so the run retries as a dropped connection would."""
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    with pytest.raises(duckdb.Error) as exc:
+        ingest_module._download_verified(
+            f"http://127.0.0.1:{port}/R.fastq.gz", "0" * 32, tmp_path / "R"
+        )
+    assert exc.value.status_code == 0
+    assert ingest_module._classify_ena_fetch_error("R", exc.value, step_name="s").transient
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_a_skipped_fastq_is_downloaded_and_checked_against_its_md5(tmp_path):
     import hashlib
 
@@ -1920,7 +2016,7 @@ def test_a_skipped_fastq_whose_bytes_disagree_with_its_md5_is_retried(tmp_path):
         )
     failure = ingest_module._classify_ena_fetch_error("R", exc.value, step_name="s")
     assert failure.transient and "fastq_md5" in failure.reason
-    assert not (tmp_path / "R.fastq.gz").exists()
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize(("status", "transient"), [(404, False), (503, True)])
@@ -1932,6 +2028,7 @@ def test_a_skipped_fastq_http_error_classifies_as_an_ena_fetch(tmp_path, status,
     failure = ingest_module._classify_ena_fetch_error("R", exc.value, step_name="s")
     assert failure.transient is transient
     assert transient or ingest_module._is_permanent_fetch_error(exc.value)
+    assert list(tmp_path.iterdir()) == []
 
 
 def _write_fastq_gz(path, records):
@@ -1964,15 +2061,16 @@ def test_unpaired_spots_join_the_pairs_in_spot_order(tmp_path):
 
     with duckdb.connect(":memory:") as conn:
         rows = conn.execute(
-            f"SELECT sequence_index, read_id, sequence2 IS NULL FROM read_parquet('{out}') "
-            "ORDER BY sequence_index"
+            "SELECT sequence_index, read_id, sequence1, qual1, sequence2 IS NULL, qual2 IS NULL "
+            f"FROM read_parquet('{out}') ORDER BY sequence_index"
         ).fetchall()
+    # FASTQ 'I' is phred 40, as the pairs' qualities are.
     assert rows == [
-        (1, "R.1", False),
-        (2, "R.2", True),
-        (3, "R.3", False),
-        (4, "R.10", False),
-        (5, "R.11", True),
+        (1, "R.1", "AAAA", [40] * 4, False, False),
+        (2, "R.2", "AC", [40] * 2, True, True),
+        (3, "R.3", "GGGG", [40] * 4, False, False),
+        (4, "R.10", "ACAC", [40] * 4, False, False),
+        (5, "R.11", "GT", [40] * 2, True, True),
     ]
 
 
@@ -1987,10 +2085,15 @@ def test_unpaired_spots_that_cannot_be_placed_refuse_ena(tmp_path, unpaired_ids)
     unpaired = tmp_path / "R.fastq.gz"
     _write_fastq_gz(unpaired, [(i, "AC") for i in unpaired_ids])
 
-    with pytest.raises(ingest_module._SourceRefused, match="ENA run R"):
+    with pytest.raises(ingest_module._SourceRefused, match="ENA run R") as exc:
         ingest_module._merge_unpaired(
             "R", pairs, [unpaired], tmp_path / "out.parquet", tmp_path / "tmp", 1, 1
         )
+    reason = str(exc.value)
+    if unpaired_ids == ["R.1"]:
+        assert "1 spot(s) named twice" in reason and "not named" not in reason
+    else:
+        assert repr(unpaired_ids[0]) in reason and "named twice" not in reason
 
 
 # ---------------------------------------------------------------------------
@@ -1999,8 +2102,9 @@ def test_unpaired_spots_that_cannot_be_placed_refuse_ena(tmp_path, unpaired_ids)
 
 
 def _numbered_by_this_ticket_without_a_record(cp_ranges, inputs, count):
-    """What a ticket in flight across the deploy leaves: a range it minted, the
-    prep_sample's directory, and no `read_source.json` (the code before records)."""
+    """A range this ticket minted, the prep_sample's directory, and no
+    `read_source.json`: what an attempt that reads ENA without writing a record leaves
+    (one started before records were written)."""
     cp_ranges[10] = MintedSequenceRange(
         prep_sample_idx=10,
         sequence_idx_start=10000,
@@ -2012,9 +2116,8 @@ def _numbered_by_this_ticket_without_a_record(cp_ranges, inputs, count):
 
 
 def test_a_run_numbered_before_sources_were_recorded_stays_on_ena(cp_ranges, monkeypatch, tmp_path):
-    """The code before this step recorded sources read ENA only, so a range this ticket
-    minted with no record of this ticket's beside it was minted from ENA's count; the
-    retry asks only ENA."""
+    """A range this ticket minted with no record of this ticket's beside it was minted
+    from ENA's count, so the retry asks only ENA."""
     fakes = _Sources(sra={"SRR001": _SRA_ROWS}, ena={"SRR001": _ENA_ROWS}).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
     _numbered_by_this_ticket_without_a_record(cp_ranges, inputs, len(_ENA_ROWS))
@@ -2093,8 +2196,8 @@ def test_sra_counts_that_disagree_with_the_portal_refuse_the_source(portal, spot
 
 
 _LIVE = pytest.mark.skipif(
-    os.environ.get("QIITA_ENA_LIVE_SMOKE") != "1",
-    reason="hits live SRA and ENA + real miint; opt in with QIITA_ENA_LIVE_SMOKE=1",
+    os.environ.get(LIVE_OPT_IN) != "1",
+    reason=f"hits live SRA and ENA + real miint; opt in with {LIVE_OPT_IN}=1",
 )
 
 
