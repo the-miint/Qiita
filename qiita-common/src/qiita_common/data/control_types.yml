@@ -1,10 +1,21 @@
 # Control classification of every `Qiita Sample Type` term_id; each appears exactly once.
+# A control term may list the pre-flight sample_types a new biosample of that term is
+# created for, each with its metadata checklist and its fixed metadata, keyed by global
+# field internal_name. Its qiita_sample_type is the term itself, so `fixed` may not set it.
 negative:
-  - control_blank
-  - control_sterile_water
-  - control_sea_water
+  control_blank:
+    preflight_sample_types:
+      extraction_blank:
+        metadata_checklist: ERC000011
+        metadata:
+          fixed:
+            taxon_id: "256318"
+            collection_date: "missing: control sample"
+            geographic_location_country_or_sea: "missing: control sample"
+  control_sterile_water: {}
+  control_sea_water: {}
 positive:
-  - control_spike_in
+  control_spike_in: {}
 not_control:
   - artificial_sea_water
   - estuarine_water_filter

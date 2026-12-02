@@ -5242,7 +5242,7 @@ async def test_resolve_biosample_idxs_by_kind(ctx, key):
     """Tests the case where the one biosample that a value names is retired and,
     except under unique_field, outside the study: it still resolves, since the
     caller decides which biosamples count. A value naming nothing is absent,
-    except under idx, where every value maps to itself as a number."""
+    under every key."""
     study_idx, display_name, _ = await _seed_study_with_unique_field(ctx, suffix=f"rbk-{key}")
     value, unknown, biosample_idx = await _seed_biosample_named_by_kind(
         ctx, key=key, study_idx=study_idx, display_name=display_name
@@ -5263,8 +5263,6 @@ async def test_resolve_biosample_idxs_by_kind(ctx, key):
         )
 
     expected = {value: biosample_idx}
-    if key == IDX_KEY:
-        expected[unknown] = int(unknown)
     assert resolved == expected
 
 

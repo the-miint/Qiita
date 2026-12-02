@@ -310,6 +310,7 @@ TERMINOLOGY_TERM_VALUE_COLUMN = "value_terminology_term_idx"
 BIOSAMPLE_FIELD_TAXON_ID = "taxon_id"
 BIOSAMPLE_FIELD_HOST_TAXON_ID = "host_taxon_id"
 BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE = "qiita_sample_type"
+BIOSAMPLE_FIELD_CONTROL_SOURCE = "control_source"
 
 # `biosample_global_field.internal_name` values of the two coordinate fields.
 BIOSAMPLE_FIELD_GEOGRAPHIC_LOCATION_LATITUDE = "geographic_location_latitude"

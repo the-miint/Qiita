@@ -116,6 +116,7 @@ from ..repositories.biosample import (
     fetch_biosample,
     fetch_biosample_idxs_by_natural_key,
     fetch_biosample_idxs_for_study,
+    fetch_biosamples_by_idxs,
     fetch_caller_has_biosample_access,
     import_biosample_from_owner_biosample_id,
     update_biosample,
@@ -893,10 +894,10 @@ async def resolve_biosample_idxs_by_kind(
     """Resolve values of the identifier kind named by `key` to biosample idxs,
     keyed by each value as sent.
 
-    Neither retirement nor a link to study_idx is checked; the caller decides
-    which matches count. Under `unique_field`, the values are those of the
-    study's field named by unique_field_display_name. Under `idx`, each value
-    maps to itself as a number, whether or not a biosample has it.
+    Under every key, a value that names no biosample is absent. Neither
+    retirement nor a link to study_idx is checked; the caller decides which
+    matches count. Under `unique_field`, the values are those of the study's
+    field named by unique_field_display_name.
     """
     if key == UNIQUE_FIELD_KEY:
         if unique_field_display_name is None:
@@ -911,7 +912,9 @@ async def resolve_biosample_idxs_by_kind(
             tiers=tiers,
         )
     elif key == IDX_KEY:
-        resolved = {value: int(value) for value in values}
+        # Keep only the idxs that have a biosample row, retired ones included
+        rows_by_idx = await fetch_biosamples_by_idxs(conn, [int(value) for value in values])
+        resolved = {value: int(value) for value in values if int(value) in rows_by_idx}
     else:
         resolved = await fetch_biosample_idxs_by_natural_key(
             conn, key=key, values=values, include_retired=True

@@ -324,7 +324,7 @@ async def seed_host_filter_profile(
 
 
 async def seed_user_principal(
-    pool: asyncpg.Pool,
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
     prefix: str,
     suffix: str,
@@ -341,32 +341,44 @@ async def seed_user_principal(
     the flag stays false. `system_role` defaults to USER; pass an elevated
     role for tests that need a wet_lab_admin / system_admin caller (the
     qiita.user row makes this a user-kind, not service-account, principal
-    regardless of role).
+    regardless of role). On a connection inside a transaction, the rows roll
+    back with that transaction.
     """
     name = f"{prefix}-{suffix}-{secrets.token_hex(4)}"
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            pidx = await conn.fetchval(
-                "INSERT INTO qiita.principal (display_name, system_role, created_by_idx)"
-                " VALUES ($1, $2, $3) RETURNING idx",
-                name,
-                system_role,
-                SYSTEM_PRINCIPAL_IDX,
+    if isinstance(pool_or_conn, asyncpg.Pool):
+        async with pool_or_conn.acquire() as conn:
+            pidx = await _insert_user_principal(conn, name, profile_complete, system_role)
+    else:
+        pidx = await _insert_user_principal(pool_or_conn, name, profile_complete, system_role)
+    return pidx
+
+
+async def _insert_user_principal(
+    conn: asyncpg.Connection, name: str, profile_complete: bool, system_role: SystemRole
+) -> int:
+    """Insert the principal + qiita.user rows atomically; a savepoint inside an open transaction."""
+    async with conn.transaction():
+        pidx = await conn.fetchval(
+            "INSERT INTO qiita.principal (display_name, system_role, created_by_idx)"
+            " VALUES ($1, $2, $3) RETURNING idx",
+            name,
+            system_role,
+            SYSTEM_PRINCIPAL_IDX,
+        )
+        if profile_complete:
+            await conn.execute(
+                "INSERT INTO qiita.user"
+                "  (principal_idx, email, affiliation, address, phone)"
+                " VALUES ($1, $2, 'UCSD', 'X', 'Y')",
+                pidx,
+                f"{name}@test.local",
             )
-            if profile_complete:
-                await conn.execute(
-                    "INSERT INTO qiita.user"
-                    "  (principal_idx, email, affiliation, address, phone)"
-                    " VALUES ($1, $2, 'UCSD', 'X', 'Y')",
-                    pidx,
-                    f"{name}@test.local",
-                )
-            else:
-                await conn.execute(
-                    "INSERT INTO qiita.user (principal_idx, email) VALUES ($1, $2)",
-                    pidx,
-                    f"{name}@test.local",
-                )
+        else:
+            await conn.execute(
+                "INSERT INTO qiita.user (principal_idx, email) VALUES ($1, $2)",
+                pidx,
+                f"{name}@test.local",
+            )
     return pidx
 
 
