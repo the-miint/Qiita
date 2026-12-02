@@ -12,8 +12,17 @@ import pytest_asyncio
 from qiita_common.actions import LONG_READ_ASSEMBLY_ACTION_ID
 from qiita_common.assembly_constants import KIND_MAG
 from qiita_common.krepp import PLACEMENT_REFERENCE_IDX_BINDING
-from qiita_common.models import CurrentPlacementRuns, PlacementRunKey, WorkTicketState
-from qiita_common.placement_constants import CAP_FRACTION_BINDING
+from qiita_common.models import (
+    CurrentPlacementRuns,
+    PlacementRunKey,
+    ProcessingStatus,
+    WorkTicketState,
+)
+from qiita_common.placement_constants import (
+    CAP_FRACTION_BINDING,
+    PLACEMENT_PROCESSING_VERSION,
+    PLACEMENT_PROCESSING_WORKFLOW,
+)
 
 from qiita_control_plane.backfill.assembly_placement import (
     PLACEMENT_ACTION_ID,
@@ -27,7 +36,15 @@ from qiita_control_plane.repositories.assembly import (
     ASSEMBLY_SAMPLE_COMPLETED,
     ASSEMBLY_SAMPLE_PENDING,
 )
-from qiita_control_plane.runner import ASSEMBLY_PROCESSING_IDX_BINDING
+from qiita_control_plane.repositories.processing import (
+    ProcessingDeprecated,
+    mint_processing,
+    transition_processing_status,
+)
+from qiita_control_plane.runner import (
+    ASSEMBLY_PROCESSING_IDX_BINDING,
+    placement_processing_params,
+)
 from qiita_control_plane.testing.db_seeds import (
     seed_action_if_absent,
     seed_biosample_with_sequenced_prep_sample,
@@ -142,7 +159,13 @@ async def world(postgres_pool):
             )
         )
 
-    yield {"pool": pool, "run": run, "placing_ticket": placing_ticket}
+    yield {
+        "pool": pool,
+        "owner": owner,
+        "processing": processing,
+        "run": run,
+        "placing_ticket": placing_ticket,
+    }
 
     await pool.execute(
         "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = ANY($1::bigint[])", tickets
@@ -234,3 +257,74 @@ def test_submit_stops_at_the_limit():
     report = submit_runs(plan, submit=lambda body: {"work_ticket_idx": 1}, limit=1)
     assert len(report.submitted) == 1
     assert [r.processing_idx for r in report.not_attempted] == [20]
+
+
+@pytest.mark.db
+async def test_a_run_whose_placement_processing_is_deprecated_is_not_writable(world):
+    """The route leaves a deprecated placement out of `processing_idxs`, so its runs are
+    never current; the runner would mint the same params and be refused."""
+    pool = world["pool"]
+    deprecated = await world["run"]()
+    placed_elsewhere = await world["run"]()
+    current = _current()
+
+    def params(assembly_processing_idx: int) -> dict:
+        return placement_processing_params(
+            assembly_processing_idx=assembly_processing_idx,
+            reference_index_idx=current.reference_index_idx,
+            placer_version=current.placer_version,
+            cap_fraction=current.cap_fraction,
+        )
+
+    async with pool.acquire() as conn:
+        row = await mint_processing(
+            conn,
+            workflow=PLACEMENT_PROCESSING_WORKFLOW,
+            version=PLACEMENT_PROCESSING_VERSION,
+            params=params(deprecated[1]),
+        )
+        # Same assembly processing, another cap fraction: not what `current` mints.
+        other = await mint_processing(
+            conn,
+            workflow=PLACEMENT_PROCESSING_WORKFLOW,
+            version=PLACEMENT_PROCESSING_VERSION,
+            params={**params(placed_elsewhere[1]), "cap_fraction": 0.25},
+        )
+    world["processing"].extend([row["processing_idx"], other["processing_idx"]])
+    for processing_idx in (row["processing_idx"], other["processing_idx"]):
+        await transition_processing_status(
+            pool,
+            processing_idx=processing_idx,
+            status=ProcessingStatus.DEPRECATED,
+            reason="test",
+            superseded_by=None,
+            principal_idx=world["owner"],
+        )
+
+    plan = await plan_backfill(pool, current)
+    mine = {
+        (r.prep_sample_idx, r.processing_idx): r
+        for r in plan.runs
+        if (r.prep_sample_idx, r.processing_idx) in {deprecated, placed_elsewhere}
+    }
+    assert mine[deprecated].status is RunStatus.DEPRECATED_SETTINGS
+    assert str(row["processing_idx"]) in mine[deprecated].reason
+    assert mine[placed_elsewhere].status is RunStatus.WRITABLE
+    async with pool.acquire() as conn:
+        with pytest.raises(ProcessingDeprecated):
+            await mint_processing(
+                conn,
+                workflow=PLACEMENT_PROCESSING_WORKFLOW,
+                version=PLACEMENT_PROCESSING_VERSION,
+                params=params(deprecated[1]),
+            )
+
+    submitted = []
+
+    def submit(body: dict) -> dict:
+        submitted.append(body["action_context"][ASSEMBLY_PROCESSING_IDX_BINDING])
+        return {"work_ticket_idx": len(submitted)}
+
+    submit_runs(plan, submit=submit)
+    assert placed_elsewhere[1] in submitted
+    assert deprecated[1] not in submitted

@@ -12,8 +12,10 @@ the new one.
 
 Candidates are the runs whose `qiita.assembly_sample` gate reads `completed`, of any
 long-read-assembly version and any assembly processing that is not deprecated. A run
-whose prep_sample has an unfinished ticket that places it is in flight. A run is
-residue when the placement would refuse it: a membership row without a genome (1.0.0
+whose prep_sample has an unfinished ticket that places it is in flight. A run has
+deprecated placement settings when the placement processing that today's settings
+mint for it is deprecated: `qiita.mint_processing` refuses it, so it is not submitted.
+A run is residue when the placement would refuse it: a membership row without a genome (1.0.0
 and 1.0.1 runs until `backfill/assembly_genome.py` fills them), or a contig in two
 subjects. At most one ticket per prep_sample per pass; the runs are read in
 `processing_idx` order, so the oldest run of a prep_sample goes first.
@@ -31,6 +33,7 @@ from enum import StrEnum
 import asyncpg
 import httpx
 from qiita_common.actions import LONG_READ_ASSEMBLY_ACTION_ID
+from qiita_common.hashing import canonical_params_hash
 from qiita_common.krepp import PLACEMENT_REFERENCE_IDX_BINDING
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
@@ -41,7 +44,7 @@ from qiita_common.models import (
 from qiita_common.placement_constants import CAP_FRACTION_BINDING
 
 from ..repositories.assembly import ASSEMBLY_SAMPLE_COMPLETED
-from ..runner import ASSEMBLY_PROCESSING_IDX_BINDING
+from ..runner import ASSEMBLY_PROCESSING_IDX_BINDING, placement_processing_params
 
 PLACEMENT_ACTION_ID = "assembly-placement"
 PLACEMENT_ACTION_VERSION = "1.0.0"
@@ -83,6 +86,7 @@ class RunStatus(StrEnum):
     WRITABLE = "writable"
     CURRENT = "current"
     IN_FLIGHT = "in flight"
+    DEPRECATED_SETTINGS = "deprecated placement settings"
     RESIDUE = "residue"
 
 
@@ -120,7 +124,9 @@ class BackfillPlan:
         return [r for r in self.runs if r.status == status]
 
 
-def _classify(row: asyncpg.Record, current: set[tuple[int, int]]) -> Run:
+def _classify(
+    row: asyncpg.Record, current: set[tuple[int, int]], deprecated: dict[int, int]
+) -> Run:
     key = {"prep_sample_idx": row["prep_sample_idx"], "processing_idx": row["processing_idx"]}
     if (row["prep_sample_idx"], row["processing_idx"]) in current:
         return Run(**key, status=RunStatus.CURRENT)
@@ -129,6 +135,12 @@ def _classify(row: asyncpg.Record, current: set[tuple[int, int]]) -> Run:
             **key,
             status=RunStatus.IN_FLIGHT,
             reason=f"ticket {row['in_flight_ticket']} places the prep_sample",
+        )
+    if row["processing_idx"] in deprecated:
+        return Run(
+            **key,
+            status=RunStatus.DEPRECATED_SETTINGS,
+            reason=f"placement processing {deprecated[row['processing_idx']]} is deprecated",
         )
     if row["membership_rows"] == 0:
         return Run(**key, status=RunStatus.RESIDUE, reason="no assembly_membership rows")
@@ -149,6 +161,32 @@ def _classify(row: asyncpg.Record, current: set[tuple[int, int]]) -> Run:
     return Run(**key, status=RunStatus.WRITABLE)
 
 
+async def _deprecated_placements(
+    pool: asyncpg.Pool, current: CurrentPlacementRuns, assembly_processing_idxs: set[int]
+) -> dict[int, int]:
+    """Assembly processing_idx -> the deprecated placement processing that `current`'s
+    settings mint for it, found by the params hash the runner's mint looks up
+    (`runner.placement_processing_params`)."""
+    by_hash = {
+        canonical_params_hash(
+            placement_processing_params(
+                assembly_processing_idx=q,
+                reference_index_idx=current.reference_index_idx,
+                placer_version=current.placer_version,
+                cap_fraction=current.cap_fraction,
+            )
+        ): q
+        for q in assembly_processing_idxs
+    }
+    rows = await pool.fetch(
+        "SELECT processing_idx, params_hash FROM qiita.processing"
+        " WHERE params_hash = ANY($1::bytea[]) AND status = $2",
+        list(by_hash),
+        ProcessingStatus.DEPRECATED.value,
+    )
+    return {by_hash[bytes(r["params_hash"])]: r["processing_idx"] for r in rows}
+
+
 async def plan_backfill(pool: asyncpg.Pool, current: CurrentPlacementRuns) -> BackfillPlan:
     """Read-only: every completed long-read-assembly run, classified against
     `current`."""
@@ -161,7 +199,8 @@ async def plan_backfill(pool: asyncpg.Pool, current: CurrentPlacementRuns) -> Ba
         PLACEMENT_REFERENCE_IDX_BINDING,
     )
     keys = {(r.prep_sample_idx, r.assembly_processing_idx) for r in current.runs}
-    return BackfillPlan(current=current, runs=[_classify(r, keys) for r in rows])
+    deprecated = await _deprecated_placements(pool, current, {r["processing_idx"] for r in rows})
+    return BackfillPlan(current=current, runs=[_classify(r, keys, deprecated) for r in rows])
 
 
 @dataclass(slots=True)

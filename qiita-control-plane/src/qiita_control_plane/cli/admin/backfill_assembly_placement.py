@@ -48,7 +48,9 @@ def add_assembly_placement_parser(backfill_sub: argparse._SubParsersAction) -> N
             " links, at the cap fraction, is not current (never placed, placed on another"
             " build, by another krepp or at another cap fraction, or placed before a"
             " re-assembly), submit one assembly-placement"
-            " ticket. One ticket per prep_sample per pass: re-run the command until"
+            " ticket. A run whose placement processing under those settings is deprecated"
+            " is reported and not submitted."
+            " One ticket per prep_sample per pass: re-run the command until"
             " nothing is writable. Dry-run by default. Needs DATABASE_URL and a PAT."
         ),
     )
@@ -101,10 +103,12 @@ def _print_plan(plan: BackfillPlan) -> None:
         f" placement processings {c.processing_idxs}"
     )
     print(f"completed assembly runs: {len(plan.runs)}")
+    width = max(len(status.value) for status in RunStatus)
     for status in RunStatus:
-        print(f"  {status.value:9} : {len(plan.by_status(status))}")
-    for reason, n in sorted(Counter(r.reason for r in plan.by_status(RunStatus.RESIDUE)).items()):
-        print(f"    residue, {reason}: {n}")
+        print(f"  {status.value:{width}} : {len(plan.by_status(status))}")
+    for status in (RunStatus.DEPRECATED_SETTINGS, RunStatus.RESIDUE):
+        for reason, n in sorted(Counter(r.reason for r in plan.by_status(status)).items()):
+            print(f"    {status.value}, {reason}: {n}")
 
 
 def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
