@@ -44,7 +44,6 @@ from collections import defaultdict
 from pathlib import Path
 
 import duckdb
-from JEST import _CTree as CTree
 
 FIELDS = [
     "edge_num",
@@ -54,6 +53,14 @@ FIELDS = [
     "pendant_length",
 ]
 KIND_MAG = "MAG"
+
+
+def genome_map_tsv(contigs: list[tuple[int, int, int]]) -> str:
+    """JEST's genome map for `(feature_idx, genome_idx, bp)` rows: one
+    `contig<TAB>genome<TAB>length` line per contig. JEST groups the contigs of a genome
+    by the second column and weights each contig in the genome's consensus by the
+    third, its length in bases (the JEST developers' setting for the filter Qiita runs)."""
+    return "".join(f"{f}\t{g}\t{bp}\n" for f, g, bp in contigs)
 
 
 def _write(conn, rows, columns, path: Path) -> None:
@@ -67,6 +74,10 @@ def _write(conn, rows, columns, path: Path) -> None:
 
 
 def main(params_path: str, out_root: str, work_dir: str, threads: str) -> None:
+    # Imported here so the module's helpers load without JEST, whose extension
+    # exists only for x86-64 Linux.
+    from JEST import _CTree as CTree
+
     inputs = json.loads(Path(params_path).read_text())["inputs"]
     jest_dir = Path(inputs["jest_inputs"])
     settings = json.loads((jest_dir / "settings.json").read_text())
@@ -104,7 +115,7 @@ def main(params_path: str, out_root: str, work_dir: str, threads: str) -> None:
     if by_contig:
         placements = [{"p": v, "n": [k]} for k, v in sorted(by_contig.items())]
         mapper = work / "genome_map.tsv"
-        mapper.write_text("".join(f"{f}\t{g}\t{bp}\n" for f, g, bp in contigs))
+        mapper.write_text(genome_map_tsv(contigs))
         null = [float(line) for line in (jest_dir / "null.txt").read_text().split()]
         if len(null) * min(pre_alpha, post_alpha) < 1:
             raise SystemExit(

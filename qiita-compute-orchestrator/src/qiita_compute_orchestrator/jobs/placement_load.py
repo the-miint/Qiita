@@ -41,7 +41,7 @@ from qiita_common.placement_constants import (
     PLACEMENT_TABLES,
 )
 
-from ..miint import PARQUET_OPTS_TRANSFER
+from ..miint import PARQUET_OPTS_AT_REST
 from ._placement import CANDIDATE_COLUMNS
 
 YAML_STEP_NAME = "placement_load"
@@ -73,7 +73,7 @@ def _stage(conn: duckdb.DuckDBPyConnection, table: str, select: str, out: Path) 
     )
     conn.execute(f"CREATE OR REPLACE TEMP TABLE staged AS SELECT {columns} FROM ({select})")
     path = validate_parquet_path(out / f"{table}.parquet")
-    conn.execute(f"COPY staged TO '{path}' ({PARQUET_OPTS_TRANSFER})")
+    conn.execute(f"COPY staged TO '{path}' ({PARQUET_OPTS_AT_REST})")
     return conn.execute("SELECT count(*) FROM staged").fetchone()[0]
 
 

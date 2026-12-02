@@ -6,7 +6,7 @@ From: mambaorg/micromamba:1.5.8
 # the %runscript is unused.
 #
 # JEST is jest-phylo 0.3.2 from PyPI with JEST/JEST.py replaced by the file at
-# AZA-2003/JEST commit 139e3541b3 (a one-line fix to the post-consensus filter,
+# the JEST repository's commit 139e3541b3 (a one-line fix to the post-consensus filter,
 # which picked contigs by position). No release carries that commit. The wheel ships
 # a prebuilt `_CTree.so` (x86-64 Linux) and declares no dependencies, so its imports
 # are installed from conda. jest_filter.py calls `_CTree` itself and matches p-values

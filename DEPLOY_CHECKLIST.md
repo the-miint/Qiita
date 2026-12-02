@@ -61,7 +61,7 @@ _None yet._
 ### Notes (no host action)
 
 - `assembly-placement-jest-0.3.2.sif` is new and builds automatically at the deploy; its `%post`
-  fetches the jest-phylo 0.3.2 wheel (PyPI) and JEST.py at AZA-2003/JEST 139e3541b3 (GitHub), each
+  fetches the jest-phylo 0.3.2 wheel (PyPI) and JEST.py at the JEST repository's commit 139e3541b3 (GitHub), each
   checked by sha256 (#TBD).
 - The six placement lake tables and their `_current` macros are created at data-plane start (#TBD).
 - A submission whose `placement_reference_idx` names a reference with no active krepp build is

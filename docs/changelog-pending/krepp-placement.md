@@ -14,7 +14,7 @@
 - **`assembly-placement` 1.0.0 (#TBD)** places one completed long-read-assembly run, of
   any version, on the active krepp build of `placement_reference_idx` (required). Its
   JEST step runs in a new image, `assembly-placement-jest-0.3.2.sif` (jest-phylo 0.3.2
-  with JEST.py from AZA-2003/JEST 139e3541b3).
+  with JEST.py from the JEST repository's commit 139e3541b3).
 - **`qiita-admin backfill assembly-placement` (#TBD)** submits an `assembly-placement`
   ticket for each completed run whose placement on the reference's active build, by the
   krepp the control plane links, is not current; reference 18 unless `--reference-idx`
