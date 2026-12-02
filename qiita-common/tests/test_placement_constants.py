@@ -114,3 +114,17 @@ def test_the_data_planes_current_runs_answer_names_the_models_fields():
         / "library.py"
     ).read_text()
     assert 'results[0].body.to_pybytes())["runs"]' in library
+
+
+def test_the_membership_fingerprint_answer_names_one_key_on_both_sides():
+    src = (_DUCKLAKE_RS.parent / "flight_service" / "export.rs").read_text()
+    library = (
+        Path(__file__).resolve().parents[2]
+        / "qiita-control-plane"
+        / "src"
+        / "qiita_control_plane"
+        / "actions"
+        / "library.py"
+    ).read_text()
+    assert 'json!({ "membership_fingerprint": fingerprint })' in src
+    assert 'results[0].body.to_pybytes())["membership_fingerprint"]' in library

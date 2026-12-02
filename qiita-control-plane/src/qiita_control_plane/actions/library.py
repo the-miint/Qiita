@@ -2042,6 +2042,14 @@ async def lake_membership_fingerprint(
     return json.loads(results[0].body.to_pybytes())["membership_fingerprint"]
 
 
+def _parquet_membership_fingerprint(path: Path) -> str:
+    """`MEMBERSHIP_FINGERPRINT_SQL` over a membership Parquet's rows; blocking."""
+    with duckdb_connect() as conn:
+        return conn.execute(
+            f"SELECT {MEMBERSHIP_FINGERPRINT_SQL} FROM read_parquet(?)", [str(path)]
+        ).fetchone()[0]
+
+
 async def export_assembly_membership(
     pool: asyncpg.Pool,
     prep_sample_idx: int,
@@ -2086,16 +2094,18 @@ async def export_assembly_membership(
         ),
         sink=out,
     )
-    with duckdb.connect() as conn:
-        (exported,) = conn.execute(
-            f"SELECT {MEMBERSHIP_FINGERPRINT_SQL} FROM read_parquet(?)", [str(out)]
-        ).fetchone()
+    exported = await asyncio.to_thread(_parquet_membership_fingerprint, out)
     lake = await lake_membership_fingerprint(
         prep_sample_idx=prep_sample_idx,
         processing_idx=processing_idx,
         signing_key=signing_key,
         data_plane_url=data_plane_url,
     )
+    if lake is None:
+        raise RuntimeError(
+            f"export-assembly-membership: assembly run (prep_sample {prep_sample_idx},"
+            f" processing {processing_idx}) has no membership rows in the lake"
+        )
     if exported != lake:
         raise RuntimeError(
             f"export-assembly-membership: assembly run (prep_sample {prep_sample_idx},"

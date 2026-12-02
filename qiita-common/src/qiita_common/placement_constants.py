@@ -15,8 +15,8 @@ placement as its genome-level placement.
 
 Six tables, each carrying the run key and `reference_idx`:
 
-- `placement_run`: one row per run: what was placed with what. Its counts are the
-  status tables' rows.
+- `placement_run`: one row per run: what was placed with what. How many contigs and
+  subjects it placed is counted from the status tables.
 - `contig_placement_status`: one row per subject contig, placed or not.
 - `contig_placement`: every candidate edge `place_krepp` returned for a contig.
 - `genome_placement_filter`: JEST's p-values for each placed MAG contig, and whether

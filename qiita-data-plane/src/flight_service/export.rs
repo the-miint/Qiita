@@ -128,9 +128,6 @@ impl QiitaFlightService {
         Self::action_response(&counts)
     }
 
-    /// The `(prep_sample_idx, processing_idx)` of every placement run on one krepp
-    /// build that is current for one placing krepp
-    /// (`ducklake::ensure_placement_current_macros`). Read-only.
     /// The fingerprint of one assembly run's lake membership
     /// (`membership_fingerprint`), so the control plane can check that the membership
     /// it exports for placement is the lake's. Read-only.
@@ -150,6 +147,9 @@ impl QiitaFlightService {
         Self::action_response(&serde_json::json!({ "membership_fingerprint": fingerprint }))
     }
 
+    /// The `(prep_sample_idx, processing_idx)` of every placement run on one krepp
+    /// build that is current for one placing krepp
+    /// (`ducklake::ensure_placement_current_macros`). Read-only.
     pub(super) async fn current_placement_runs_action(
         &self,
         action: &Action,

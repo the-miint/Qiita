@@ -849,6 +849,11 @@ async def test_assembly_membership_export_names_each_contigs_subject_and_genome(
         lake[0] = (feature, kind, bin_id + "x")
         with pytest.raises(RuntimeError, match="disagree on which contigs"):
             await lib.export_assembly_membership(postgres_pool, prep, proc, out_dir, **keys)
+        held = list(lake)
+        lake.clear()
+        with pytest.raises(RuntimeError, match="no membership rows in the lake"):
+            await lib.export_assembly_membership(postgres_pool, prep, proc, out_dir, **keys)
+        lake.extend(held)
 
         await postgres_pool.execute(
             "UPDATE qiita.assembly_membership SET genome_idx = NULL"
