@@ -9,7 +9,7 @@
   is a `qiita.processing` row of its own (`workflow` `placement`), minted from the assembly
   processing it places, the build, the placer and its version, the cap fraction and the
   JEST and N-join settings; the same placement from either placing workflow is one
-  processing. The steps are bound the settings the placement was minted with; the first
+  processing. The runner binds the settings the placement was minted with to its steps; the first
   step records them, and the later steps refuse a record that differs from their own,
   so a redrive after one changed fails rather than loading rows made with the old ones. The cap fraction is a ticket input (`cap_fraction`, in (0, 1], default
   0.33). Six new lake tables hold the result, keyed `(prep_sample_idx, processing_idx)`
@@ -51,6 +51,6 @@
   and `PATCH /processing/{processing_idx}/sample-status` refuse a placement (422): it has
   no per-sample gate, as does `GET /assembly/{processing_idx}/prep-sample`.
   `GET /processing/{processing_idx}` reads one. Opening or deciding an output
-  equivalence that names a placement, and editing a placement's settings, are refused
-  (422): placements are not grouped by output equivalence. The table comment on
+  equivalence that names a placement, editing a placement's settings, and an edit that
+  would make a processing's workflow `placement`, are refused (422): placements are not grouped by output equivalence. The table comment on
   `qiita.processing` names its three kinds of row.

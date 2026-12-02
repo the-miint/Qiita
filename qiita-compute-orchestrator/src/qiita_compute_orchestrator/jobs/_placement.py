@@ -33,13 +33,13 @@ from ..node_cache import MANIFEST, materialize
 from ..subject import stage_subject
 
 # Which placement step records the minted settings and which refuses a record that
-# differs (`require_recorded_as_minted`). `contig_place` is bound these and records them
-# in `placement_info`: it loads the placer version, and writes the JEST alphas into
-# `jest_inputs/settings.json` for the `jest_filter` container, which neither records nor
-# checks a setting. `njoin_place` refuses a `placement_info` that records other values
-# than its own bindings, and records the N-join gap beside them in `njoin_info`
-# (`NJOIN_PLACE_SETTINGS`); `placement_load` refuses an `njoin_info` that records other
-# values than its bindings. Each name is the step's `Inputs` field and the key it is
+# differs (`require_recorded_as_minted`). The runner binds these to `contig_place`,
+# which records them in `placement_info`: it loads the placer version, and writes the
+# JEST alphas into `jest_inputs/settings.json` for the `jest_filter` container, which
+# neither records nor checks a setting. `njoin_place` refuses a `placement_info` that
+# records other values than its own bindings, and records the N-join gap beside them in
+# `njoin_info` (`NJOIN_PLACE_SETTINGS`); `placement_load` refuses an `njoin_info` that
+# records other values than its bindings. Each name is the step's `Inputs` field and the key it is
 # recorded under.
 CONTIG_PLACE_SETTINGS = (
     PLACER_VERSION_BINDING,

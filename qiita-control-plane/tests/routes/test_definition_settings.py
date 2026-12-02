@@ -1062,3 +1062,41 @@ async def test_a_placements_settings_edit_is_refused(postgres_pool, clients):
         assert await _params(postgres_pool, DefinitionKind.PROCESSING, idx) == params
     finally:
         await postgres_pool.execute("DELETE FROM qiita.processing WHERE processing_idx = $1", idx)
+
+
+@pytest.mark.parametrize("in_params", [True, False])
+async def test_an_edit_into_the_placement_workflow_is_refused(
+    clients, defs, postgres_pool, in_params
+):
+    """An edit that would make a non-placement processing's workflow the placement one
+    is refused (422), with the key in params or the column alone, and the row keeps its
+    workflow; an edit to another non-placement workflow is accepted."""
+    idx = await defs["make"](DefinitionKind.PROCESSING, threshold=1)
+    minted = await _params(postgres_pool, DefinitionKind.PROCESSING, idx)
+    params = {**minted, "threshold": 2}
+    if in_params:
+        params["workflow"] = PLACEMENT_PROCESSING_WORKFLOW
+    else:
+        del params["workflow"]
+    resp = await clients["admin"].patch(
+        _url(DefinitionKind.PROCESSING, idx),
+        json={"params": params, "reason": _REASON, "workflow": PLACEMENT_PROCESSING_WORKFLOW},
+    )
+    assert resp.status_code == 422, resp.text
+    assert "placements are not grouped by output equivalence" in resp.json()["detail"]
+    assert await _params(postgres_pool, DefinitionKind.PROCESSING, idx) == minted
+
+    params = {**minted, "threshold": 2, "workflow": "short-read-assembly"}
+    if not in_params:
+        del params["workflow"]
+    resp = await clients["admin"].patch(
+        _url(DefinitionKind.PROCESSING, idx),
+        json={"params": params, "reason": _REASON, "workflow": "short-read-assembly"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert (
+        await postgres_pool.fetchval(
+            "SELECT workflow FROM qiita.processing WHERE processing_idx = $1", idx
+        )
+        == "short-read-assembly"
+    )

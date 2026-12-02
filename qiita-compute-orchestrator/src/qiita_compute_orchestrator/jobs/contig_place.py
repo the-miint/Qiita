@@ -19,7 +19,7 @@ Outputs:
   `settings.json` (the JEST alphas the placement was minted for), for the JEST image.
 - `placement_info`: `placement_info.json`, what the later steps check and
   `placement_load` records in `placement_run` about this placement: the build, the
-  minted settings this step was bound (`_placement.CONTIG_PLACE_SETTINGS`), the
+  minted settings the runner bound to this step (`_placement.CONTIG_PLACE_SETTINGS`), the
   `place_krepp` batching arguments, and the membership fingerprint
   (`qiita_common.placement_constants.MEMBERSHIP_FINGERPRINT_SQL`) of the export, which
   the export action has checked equals the lake membership's.

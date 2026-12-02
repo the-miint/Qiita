@@ -2003,9 +2003,9 @@ PLACEMENT_HAS_NO_GATE = "it has no per-sample gate"
 async def refuse_placement_processing(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection, processing_idx: int, *, why: str
 ) -> asyncpg.Record | None:
-    """`processing_idx`'s qiita.processing row, or None when there is none (the caller
-    answers that with its own 404). 422 when the row is a placement's
-    (`PLACEMENT_PROCESSING_WORKFLOW`); `why` says what the route cannot do with one."""
+    """`processing_idx`'s qiita.processing row, or None when no row exists. 422 when
+    the row is a placement's (`PLACEMENT_PROCESSING_WORKFLOW`); `why` says what the
+    route cannot do with one."""
     row = await fetch_processing_by_idx(pool_or_conn, processing_idx)
     if row is not None and row["workflow"] == PLACEMENT_PROCESSING_WORKFLOW:
         raise HTTPException(
@@ -2019,16 +2019,15 @@ async def refuse_grouping_a_placement(
     kind: DefinitionKind,
     definition_idxs: Iterable[int],
 ) -> None:
-    """422 when a processing among `definition_idxs` is a placement's: opening or
-    deciding an output equivalence naming one, or editing its settings, which
-    recomputes the equivalences naming it. Placements are not grouped by
-    `definition_similarity`: its rules and comparison scopes are written for assembly
-    and amplicon runs."""
+    """422 when a processing among `definition_idxs` is a placement's
+    (`PLACEMENT_PROCESSING_WORKFLOW`). Placements are not grouped by output equivalence:
+    the definition-similarity rules and comparison scopes are written for assembly and
+    amplicon runs."""
     if kind is not DefinitionKind.PROCESSING:
         return
     for idx in definition_idxs:
         await refuse_placement_processing(
-            pool_or_conn, idx, why="placements are not grouped by definition_similarity"
+            pool_or_conn, idx, why="placements are not grouped by output equivalence"
         )
 
 

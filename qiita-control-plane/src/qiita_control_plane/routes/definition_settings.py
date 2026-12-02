@@ -53,8 +53,9 @@ async def edit_definition_settings_route(
     or version columns), recording the old and new values with the reason. 404 for an
     unknown definition; 422 for a workflow or version on an alignment, a workflow or
     version column that disagrees with the same key in params, or params that do not
-    survive jsonb storage, or for a placement's processing
-    (`_helpers.refuse_grouping_a_placement`)."""
+    survive jsonb storage, for a placement's processing
+    (`_helpers.refuse_grouping_a_placement`), or for an edit that would make a
+    processing a placement (`definition_settings`)."""
     check_scope(caller, KIND_LIFECYCLE_SCOPE[definition_kind])
     try:
         async with tx() as conn:
