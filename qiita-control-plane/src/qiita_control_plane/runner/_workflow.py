@@ -98,7 +98,11 @@ from ._mask import (
     _workflow_needs_mask,
     _workflow_writes_mask_gate,
 )
-from ._placement import _resolve_placement_build, _workflow_places
+from ._placement import (
+    _refuse_concurrent_placement,
+    _resolve_placement_build,
+    _workflow_places,
+)
 from ._processing import (
     ASSEMBLER_BINDING,
     _create_amplicon_gate_pending,
@@ -651,8 +655,24 @@ async def run_workflow(
         # fixed to its reference's active build on the first dispatch and reads that
         # build back on every later one (`_placement`). Resolved before the
         # processing mint so a reference without an active build fails the ticket
-        # before any step runs.
+        # before any step runs. A placement of an existing run (its context names
+        # the run) also needs that run's gate to read 'completed'.
         if _workflow_places(action.steps):
+            if scope_target["kind"] != ScopeTargetKind.PREP_SAMPLE.value:
+                raise _submission_bad_input(
+                    f"a placement workflow must be prep_sample-scoped; got {scope_target['kind']!r}"
+                )
+            await _refuse_concurrent_placement(
+                pool,
+                work_ticket_idx=work_ticket_idx,
+                prep_sample_idx=scope_target["prep_sample_idx"],
+            )
+            if bound.get(ASSEMBLY_PROCESSING_IDX_BINDING) is not None:
+                await _require_assembly_subject(
+                    pool,
+                    processing_idx=int(bound[ASSEMBLY_PROCESSING_IDX_BINDING]),
+                    prep_sample_idx=scope_target["prep_sample_idx"],
+                )
             bound.update(
                 await _resolve_placement_build(pool, work_ticket_idx=work_ticket_idx, bound=bound)
             )

@@ -70,10 +70,19 @@ PLACEMENT_INFO_FILE = "placement_info.json"
 _DUCKDB_MEMORY_GB = 8
 
 
+# place_krepp's `batch_bases` for one sample's contigs. Measured on w43_r0-25 (2,869
+# contigs, 221.3 Mbp, 8 threads, cold cache, node-local index, 230G step): 1,689.6 s
+# and 205 GiB step max with batch_bases 1,000,000, against 3,847.7 s with the
+# defaults, where 1-3 of 8 threads were busy; the same placement in a 160G step
+# stalled reading the index from disk. The workflow's resources for this step rest on
+# these numbers.
+BATCH_BASES = 1_000_000
+
+
 class Inputs(BaseModel):
     """`prep_sample_idx` and `work_ticket_idx` are injected scope scalars; the build
     bindings come from the control plane's pre-loop resolver; `batch_size` and
-    `batch_bases` are `place_krepp`'s, None for miint's default."""
+    `batch_bases` are `place_krepp`'s (None: miint's default)."""
 
     prep_sample_idx: int
     work_ticket_idx: int
@@ -83,7 +92,7 @@ class Inputs(BaseModel):
     placement_build_sums_sha256: str
     assembly_membership: Path
     batch_size: int | None = None
-    batch_bases: int | None = None
+    batch_bases: int | None = BATCH_BASES
 
 
 def _sql_path(path: Path) -> str:

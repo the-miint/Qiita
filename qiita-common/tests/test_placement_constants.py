@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from qiita_common.placement_constants import (
+    JEST_VERSION,
     MEMBERSHIP_FINGERPRINT_SQL,
     PLACEMENT_RUN_KEY,
     PLACEMENT_RUN_TABLE,
@@ -73,6 +74,14 @@ def test_the_lake_macros_compute_the_jobs_fingerprint():
     src = _DUCKLAKE_RS.read_text()
     (rust,) = re.findall(r'const PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL: &str =\s*"(.*?)";', src)
     assert rust == MEMBERSHIP_FINGERPRINT_SQL
+
+
+def test_the_recorded_jest_version_is_the_images():
+    def_text = (
+        Path(__file__).resolve().parents[2] / "workflows" / "assembly-placement" / "jest.def"
+    ).read_text()
+    (label,) = re.findall(r"^\s*version (\S+)$", def_text, re.M)
+    assert label == JEST_VERSION
 
 
 def test_no_table_carries_a_contig_name():

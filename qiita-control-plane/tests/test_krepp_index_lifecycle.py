@@ -599,3 +599,55 @@ async def test_a_placement_ticket_is_refused_for_another_reference_or_a_removed_
     await _remove(pool, a)
     with pytest.raises(BackendFailure, match="was removed"):
         await _resolve(world, ticket)
+
+
+async def test_an_older_unfinished_placement_of_the_prep_sample_refuses_a_newer_one(world):
+    """Of two tickets that place one prep_sample, the newer is refused while the older is
+    unfinished; a ticket that does not place, or a finished one, does not refuse it."""
+    from qiita_control_plane.runner._placement import _refuse_concurrent_placement
+    from qiita_control_plane.testing.db_seeds import (
+        seed_action_if_absent,
+        seed_biosample_with_sequenced_prep_sample,
+    )
+    from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+
+    pool = world["pool"]
+    action_id, version = "krepp-placement-concurrency-test", "1.0.0"
+    # Two versions: one prep_sample holds one unfinished ticket per action version
+    # (work_ticket_one_in_flight_per_prep_sample).
+    for v in (version, "1.0.1"):
+        await seed_action_if_absent(pool, action_id=action_id, version=v, target_kind="prep_sample")
+    biosample_idx, prep = await seed_biosample_with_sequenced_prep_sample(
+        pool, owner_idx=world["principal_idx"]
+    )
+
+    async def ticket(context: str, state: WorkTicketState, v: str = version) -> int:
+        return await pool.fetchval(
+            "INSERT INTO qiita.work_ticket (action_id, action_version, originator_principal_idx,"
+            " scope_target_kind, prep_sample_idx, action_context, state)"
+            " VALUES ($1, $2, $3, 'prep_sample', $4, $5::jsonb, $6) RETURNING work_ticket_idx",
+            action_id,
+            v,
+            world["principal_idx"],
+            prep,
+            context,
+            state,
+        )
+
+    placing = f'{{"{PLACEMENT_REFERENCE_IDX_BINDING}": {world["reference_idx"]}}}'
+    try:
+        await ticket("{}", WorkTicketState.COMPLETED)
+        older = await ticket(placing, WorkTicketState.COMPLETED)
+        newer = await ticket(placing, WorkTicketState.PENDING, "1.0.1")
+        await _refuse_concurrent_placement(pool, work_ticket_idx=newer, prep_sample_idx=prep)
+        await pool.execute(
+            "UPDATE qiita.work_ticket SET state = 'processing' WHERE work_ticket_idx = $1", older
+        )
+        with pytest.raises(BackendFailure, match="is being placed"):
+            await _refuse_concurrent_placement(pool, work_ticket_idx=newer, prep_sample_idx=prep)
+        await _refuse_concurrent_placement(pool, work_ticket_idx=older, prep_sample_idx=prep)
+    finally:
+        await pool.execute("DELETE FROM qiita.work_ticket WHERE prep_sample_idx = $1", prep)
+        await teardown_entity_graph(
+            pool, study_idxs=[], biosample_idxs=[biosample_idx], prep_sample_idxs=[prep]
+        )

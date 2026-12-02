@@ -10,9 +10,13 @@ import duckdb
 import pytest
 from helpers import krepp_genomes
 from qiita_common.assembly_constants import KIND_LCG, KIND_MAG, KIND_UNBINNED
-from qiita_common.placement_constants import CAP_FRACTION, MEMBERSHIP_FINGERPRINT_SQL
+from qiita_common.placement_constants import (
+    CAP_FRACTION,
+    MEMBERSHIP_FINGERPRINT_SQL,
+    PLACEMENT_TABLES,
+)
 
-from qiita_compute_orchestrator.jobs import _placement, contig_place, njoin_place
+from qiita_compute_orchestrator.jobs import _placement, contig_place, njoin_place, placement_load
 from qiita_compute_orchestrator.jobs._assembly_subjects import MIN_RESIDUE_LENGTH_BP
 from qiita_compute_orchestrator.miint import open_miint_conn
 
@@ -93,7 +97,9 @@ def test_the_residue_cut_is_below_the_short_unbinned_fixture():
 
 
 async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_path):
-    out = await contig_place.execute(_inputs(tmp_path, batch_size=2), tmp_path / "ws1")
+    out = await contig_place.execute(
+        _inputs(tmp_path, batch_size=2, batch_bases=None), tmp_path / "ws1"
+    )
     status = _rows(
         out["contig_status"], "SELECT feature_idx, genome_idx, kind, placed FROM t ORDER BY 1"
     )
@@ -226,6 +232,53 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path):
     # Contigs 1-3 and the unplaced 7 are kept; 4 (6,000 of 24,040 bp) is dropped.
     assert status == [(900, 4, 18040, False, True, 0)]
     assert {r[0] for r in _rows(out["njoin_placements"], "SELECT genome_idx FROM t")} == {900}
+
+    (tmp_path / "ws_load").mkdir()
+    staged = (
+        await placement_load.execute(
+            placement_load.Inputs(
+                prep_sample_idx=1,
+                work_ticket_idx=5,
+                assembly_processing_idx=2,
+                placement_reference_idx=3,
+                placements=first["placements"],
+                contig_status=first["contig_status"],
+                jest_result=jest,
+                njoin_placements=out["njoin_placements"],
+                njoin_status=out["njoin_status"],
+                njoin_info=out["njoin_info"],
+            ),
+            tmp_path / "ws_load",
+        )
+    )["placement_staging"]
+    assert sorted(p.stem for p in staged.iterdir()) == sorted(PLACEMENT_TABLES)
+    for table, columns in PLACEMENT_TABLES.items():
+        with duckdb.connect() as con:
+            got = con.execute(
+                "SELECT column_name, column_type FROM"
+                f" (DESCRIBE SELECT * FROM '{staged}/{table}.parquet')"
+            ).fetchall()
+            keys = con.execute(
+                "SELECT DISTINCT prep_sample_idx, processing_idx, reference_index_idx,"
+                " reference_idx"
+                f" FROM '{staged}/{table}.parquet'"
+            ).fetchall()
+        assert got == list(columns), table
+        assert keys in ([(1, 2, 77, 3)], []), table
+    # Subjects: the MAG (joined), the LCG (its contig's placement).
+    assert _rows(
+        staged / "genome_placement_status.parquet",
+        "SELECT genome_idx, kind, placed, n_contigs, cap_applied FROM t ORDER BY 1",
+    ) == [(900, KIND_MAG, True, 4, False), (901, KIND_LCG, True, 1, None)]
+    assert {
+        r[0] for r in _rows(staged / "genome_placement.parquet", "SELECT genome_idx FROM t")
+    } == {900, 901}
+    run = _rows(
+        staged / "placement_run.parquet",
+        "SELECT n_subject_contigs, n_contigs_placed, n_subjects, n_subjects_placed,"
+        " place_krepp_settings, work_ticket_idx FROM t",
+    )
+    assert run == [(6, 5, 2, 2, {"batch_bases": "1000000", "njoin_batch_size": "1"}, 5)]
 
     info = json.loads(first["placement_info"].read_text())
     info["placer_krepp_version"] = "not-this-one"

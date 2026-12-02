@@ -1673,9 +1673,9 @@ def test_the_version_sync_leaves_enabled_is_the_highest_of_each_action():
             f"{semver}; sync enables the LAST one, so the newest must come last."
         )
 
-    # Named rather than left to the sweep: 1.0.2 exists to be submitted against, and
+    # Named rather than left to the sweep: 1.0.3 exists to be submitted against, and
     # it only reaches an operator if it is the version sync leaves enabled.
-    assert by_action["long-read-assembly"][-1] == "1.0.2", by_action["long-read-assembly"]
+    assert by_action["long-read-assembly"][-1] == "1.0.3", by_action["long-read-assembly"]
 
 
 def test_load_actions_orders_a_two_digit_minor_after_a_one_digit_one(tmp_path):

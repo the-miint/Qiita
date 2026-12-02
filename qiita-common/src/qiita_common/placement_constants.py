@@ -51,6 +51,9 @@ PLACEMENT_RUN_KEY = ("prep_sample_idx", "processing_idx", "reference_index_idx")
 # the JEST authors: a contig is dropped when either p-value is above its alpha, unless
 # the contigs dropped from a MAG would hold more than CAP_FRACTION of the MAG's bases,
 # its unplaced contigs included, in which case none is dropped.
+# The JEST the `jest_filter` image holds (`workflows/assembly-placement/jest.def`, whose
+# `version` label a test pins to this), as `placement_run.jest_version` records it.
+JEST_VERSION = "0.3.2+139e3541b3"
 JEST_PRE_ALPHA = 0.001
 JEST_POST_ALPHA = 1e-5
 CAP_FRACTION = 0.33

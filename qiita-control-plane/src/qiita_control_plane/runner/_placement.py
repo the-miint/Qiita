@@ -23,7 +23,11 @@ from qiita_common.krepp import (
     PLACEMENT_REFERENCE_IDX_BINDING,
     SHA256SUMS_SHA256_PARAM,
 )
-from qiita_common.models import INDEX_TYPE_KREPP, ReferenceIndexState
+from qiita_common.models import (
+    INDEX_TYPE_KREPP,
+    NON_TERMINAL_WORK_TICKET_STATES,
+    ReferenceIndexState,
+)
 
 from ._upload import _submission_bad_input
 
@@ -36,6 +40,33 @@ def _workflow_places(steps: list[Any]) -> bool:
         for entry in steps
         if isinstance(entry, WorkflowStep)
     )
+
+
+async def _refuse_concurrent_placement(
+    pool: asyncpg.Pool, *, work_ticket_idx: int, prep_sample_idx: int
+) -> None:
+    """Refuse while an older ticket that places this prep_sample (an assembly-placement
+    or a long-read-assembly that places, of any version: its context names
+    `PLACEMENT_REFERENCE_IDX_BINDING`) is unfinished. Two such tickets could place the
+    same run at once; the older one goes on, so of two submitted together exactly one
+    is refused."""
+    older = await pool.fetch(
+        "SELECT work_ticket_idx, action_id FROM qiita.work_ticket"
+        " WHERE prep_sample_idx = $1 AND work_ticket_idx < $2"
+        "   AND state = ANY($3::qiita.work_ticket_state[])"
+        "   AND action_context ? $4"
+        " ORDER BY work_ticket_idx",
+        prep_sample_idx,
+        work_ticket_idx,
+        list(NON_TERMINAL_WORK_TICKET_STATES),
+        PLACEMENT_REFERENCE_IDX_BINDING,
+    )
+    if older:
+        raise _submission_bad_input(
+            f"prep_sample {prep_sample_idx} is being placed by unfinished work ticket(s)"
+            f" {[(r['work_ticket_idx'], r['action_id']) for r in older]}; submit again once"
+            " they finish"
+        )
 
 
 async def _resolve_placement_build(

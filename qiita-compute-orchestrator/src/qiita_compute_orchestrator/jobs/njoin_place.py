@@ -58,6 +58,14 @@ NJOIN_INFO_FILE = "njoin_info.json"
 _DUCKDB_MEMORY_GB = 8
 
 
+# place_krepp's `batch_size` for the joined queries: one MAG per batch, so each thread
+# takes a whole MAG. Not measured with batching; without it (the krepp before miint's
+# batch options, 142 joined MAGs of one sample on w43_r0-25, 8 threads, cold cache,
+# 230G step) the placement took 4,179.1 s at 189.56 GiB peak RSS. The workflow's
+# resources for this step rest on that measurement.
+BATCH_SIZE = 1
+
+
 class Inputs(BaseModel):
     """As `contig_place.Inputs`, with `contig_place`'s `contig_status` and
     `placement_info` and `jest_filter`'s `jest_result` in place of the export."""
@@ -71,7 +79,7 @@ class Inputs(BaseModel):
     contig_status: Path
     jest_result: Path
     placement_info: Path
-    batch_size: int | None = None
+    batch_size: int | None = BATCH_SIZE
     batch_bases: int | None = None
 
 
