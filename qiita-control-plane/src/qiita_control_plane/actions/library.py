@@ -50,6 +50,7 @@ from qiita_common.models import (
     INDEX_TYPE_RYPE_ROUTER,
     FeatureHashEntry,
     GenomeSource,
+    PlacementRunKey,
     QcCheckResult,
     ReadMaskBucket,
     ReadMaskReason,
@@ -1968,19 +1969,12 @@ async def mint_gene_features(
     )
 
 
-async def export_subject_genome_map(
-    pool: asyncpg.Pool, prep_sample_idx: int, processing_idx: int, output_dir: Path
-) -> Path:
-    """One assembly run's subjects and their genomes, `(kind, bin_id, genome_idx)`,
-    from qiita.assembly_membership, as a Parquet under
-    `SUBJECT_GENOME_MAP_OUTPUT_BASENAME`: how a job, which has no database access,
-    names a subject by its genome. `write_assembly_membership` mints the genomes;
-    Postgres holds one genome per subject of a run.
-
-    Raises when the run has no membership rows, or when any row has no genome (a
-    row written before genomes were minted, which `backfill/assembly_genome.py`
-    fills): a subject left out of the map would leave its rows unnamed downstream.
-    """
+async def _require_run_membership_with_genomes(
+    pool: asyncpg.Pool, primitive: str, prep_sample_idx: int, processing_idx: int
+) -> None:
+    """Raise unless the run has membership rows and every one has a genome: a row
+    without one (written before genomes were minted, which `backfill/assembly_genome.py`
+    fills) would leave its contig's subject unnamed downstream."""
     async with pool.acquire() as conn:
         missing, total = await conn.fetchrow(
             "SELECT count(*) FILTER (WHERE genome_idx IS NULL), count(*)"
@@ -1991,10 +1985,26 @@ async def export_subject_genome_map(
         )
     if total == 0 or missing:
         raise RuntimeError(
-            f"export-subject-genome-map: assembly run (prep_sample {prep_sample_idx},"
+            f"{primitive}: assembly run (prep_sample {prep_sample_idx},"
             f" processing {processing_idx}) has {total} membership row(s), {missing}"
             " without a genome_idx"
         )
+
+
+async def export_subject_genome_map(
+    pool: asyncpg.Pool, prep_sample_idx: int, processing_idx: int, output_dir: Path
+) -> Path:
+    """One assembly run's subjects and their genomes, `(kind, bin_id, genome_idx)`,
+    from qiita.assembly_membership, as a Parquet under
+    `SUBJECT_GENOME_MAP_OUTPUT_BASENAME`: how a job, which has no database access,
+    names a subject by its genome. `write_assembly_membership` mints the genomes;
+    Postgres holds one genome per subject of a run.
+
+    Raises as `_require_run_membership_with_genomes` says.
+    """
+    await _require_run_membership_with_genomes(
+        pool, "export-subject-genome-map", prep_sample_idx, processing_idx
+    )
     out = output_dir / SUBJECT_GENOME_MAP_OUTPUT_BASENAME
     await _export_query_to_parquet(
         pool,
@@ -2023,30 +2033,17 @@ async def export_assembly_membership(
     (`repositories.assembly.ASSEMBLY_MEMBERSHIP_ROWS_SQL`), so the job that pairs these
     rows with the run's streamed contigs compares the two feature sets.
 
-    Raises when the run has no membership rows, or when any row has no genome, as
-    `export_subject_genome_map` does and for the same reason.
+    Raises as `_require_run_membership_with_genomes` says.
     """
-    async with pool.acquire() as conn:
-        missing, total = await conn.fetchrow(
-            "SELECT count(*) FILTER (WHERE genome_idx IS NULL), count(*)"
-            " FROM qiita.assembly_membership"
-            " WHERE prep_sample_idx = $1 AND processing_idx = $2",
-            prep_sample_idx,
-            processing_idx,
-        )
-    if total == 0 or missing:
-        raise RuntimeError(
-            f"export-assembly-membership: assembly run (prep_sample {prep_sample_idx},"
-            f" processing {processing_idx}) has {total} membership row(s), {missing}"
-            " without a genome_idx"
-        )
+    await _require_run_membership_with_genomes(
+        pool, "export-assembly-membership", prep_sample_idx, processing_idx
+    )
     out = output_dir / ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME
     await _export_query_to_parquet(
         pool,
         sql=(
             "SELECT feature_idx, kind, bin_id, genome_idx FROM qiita.assembly_membership"
             " WHERE prep_sample_idx = $1 AND processing_idx = $2"
-            " ORDER BY feature_idx, kind, bin_id"
         ),
         params=(prep_sample_idx, processing_idx),
         schema=pa.schema(
@@ -2996,28 +2993,13 @@ async def mask_metrics_data(
     return json.loads(results[0].body.to_pybytes())
 
 
-def linked_krepp_version() -> str:
-    """krepp's own version string as the miint staged for the control plane reports
-    it (`miint_versions()`, library `krepp-version`). The staged directory is the one
-    the compute orchestrator's jobs load (`make preflight` compares the two)."""
-    from ..miint import connect_with_miint_staged
-
-    with connect_with_miint_staged() as conn:
-        row = conn.execute(
-            "SELECT version FROM miint_versions() WHERE library = 'krepp-version'"
-        ).fetchone()
-    if row is None:
-        raise RuntimeError("the staged miint reports no krepp-version row in miint_versions()")
-    return row[0]
-
-
 async def current_placement_runs(
     *,
     reference_index_idx: int,
     placer_krepp_version: str,
     signing_key: bytes,
     data_plane_url: str,
-) -> list[tuple[int, int]]:
+) -> list[PlacementRunKey]:
     """The `(prep_sample_idx, processing_idx)` of every placement run on krepp build
     `reference_index_idx` that is current for `placer_krepp_version`, from the data
     plane's `current_placement_runs` DoAction. Raises pyarrow.flight.FlightError on
@@ -3035,7 +3017,10 @@ async def current_placement_runs(
     )
     if not results:
         raise RuntimeError("current_placement_runs DoAction returned no result")
-    return [tuple(run) for run in json.loads(results[0].body.to_pybytes())["runs"]]
+    return [
+        PlacementRunKey.model_validate(run)
+        for run in json.loads(results[0].body.to_pybytes())["runs"]
+    ]
 
 
 async def delete_read_mask_block_data(

@@ -53,13 +53,11 @@ from qiita_common.assembly_constants import (
 )
 from qiita_common.auth_constants import Scope
 from qiita_common.models import (
-    INDEX_TYPE_KREPP,
     CurrentPlacementRuns,
     DoGetTicketRequest,
     DoGetTicketResponse,
     GenomeMapEntry,
     GenomeMapResponse,
-    PlacementRunKey,
     ReferenceCreateRequest,
     ReferenceDeleteResponse,
     ReferenceExclusionCreateRequest,
@@ -68,7 +66,6 @@ from qiita_common.models import (
     ReferenceExclusionSyncResponse,
     ReferenceGenomeMember,
     ReferenceIndex,
-    ReferenceIndexState,
     ReferenceKind,
     ReferencePhylogenyEdgeIdMintResponse,
     ReferenceResponse,
@@ -83,7 +80,6 @@ from ..actions.library import (
     current_placement_runs,
     delete_reference_data,
     genome_map_parquet,
-    linked_krepp_version,
     mint_phylogeny_edge_id_data,
     sync_reference_exclusion_data,
 )
@@ -116,6 +112,7 @@ from ..deps import (
     get_scratch_staging,
     get_tx_conn_factory,
 )
+from ..miint import linked_krepp_version
 from ..repositories.reference_exclusion import (
     add_exclusion,
     list_for_reference,
@@ -124,6 +121,7 @@ from ..repositories.reference_exclusion import (
 from ..repositories.reference_index import (
     KreppBuildNotFound,
     KreppBuildTransitionRefused,
+    active_krepp_build,
     remove_krepp_build,
 )
 from ..repositories.reference_membership import (
@@ -266,24 +264,17 @@ async def get_current_placement_runs(
     data_plane_url: str = Depends(get_data_plane_url),
     _scope: Principal = Depends(require_scope(Scope.REFERENCE_WRITE)),
 ) -> CurrentPlacementRuns:
-    """The assembly runs whose placement on the reference's active krepp build, by
-    the krepp the control plane's staged miint links, is current
-    (`qiita_common.models.CurrentPlacementRuns`): what `qiita-admin backfill
-    assembly-placement` plans from. `reference:write`, the scope of the krepp build
-    workflows. 404 when the reference has no active krepp build; 502 when the data
-    plane cannot answer."""
+    """The assembly runs whose placement on the reference's active krepp build is
+    current for the krepp that the control plane's staged miint links
+    (`qiita_common.models.CurrentPlacementRuns`; docs/auth.md has the scope). 404 when
+    the reference has no active krepp build; 502 when the data plane cannot answer."""
     await require_reference_exists(pool, reference_idx)
-    build = await pool.fetchval(
-        "SELECT reference_index_idx FROM qiita.reference_index"
-        " WHERE reference_idx = $1 AND index_type = $2 AND state = $3",
-        reference_idx,
-        INDEX_TYPE_KREPP,
-        ReferenceIndexState.ACTIVE.value,
-    )
-    if build is None:
+    active = await active_krepp_build(pool, reference_idx)
+    if active is None:
         raise HTTPException(
             status_code=404, detail=f"reference {reference_idx} has no active krepp build"
         )
+    build = active["reference_index_idx"]
     krepp = await asyncio.to_thread(linked_krepp_version)
     try:
         runs = await current_placement_runs(
@@ -300,7 +291,7 @@ async def get_current_placement_runs(
         reference_idx=reference_idx,
         reference_index_idx=build,
         placer_krepp_version=krepp,
-        runs=[PlacementRunKey(prep_sample_idx=p, processing_idx=q) for p, q in runs],
+        runs=runs,
     )
 
 

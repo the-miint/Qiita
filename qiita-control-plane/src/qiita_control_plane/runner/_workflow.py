@@ -99,7 +99,6 @@ from ._mask import (
     _workflow_writes_mask_gate,
 )
 from ._placement import (
-    _refuse_concurrent_placement,
     _resolve_placement_build,
     _workflow_places,
 )
@@ -662,11 +661,6 @@ async def run_workflow(
                 raise _submission_bad_input(
                     f"a placement workflow must be prep_sample-scoped; got {scope_target['kind']!r}"
                 )
-            await _refuse_concurrent_placement(
-                pool,
-                work_ticket_idx=work_ticket_idx,
-                prep_sample_idx=scope_target["prep_sample_idx"],
-            )
             if bound.get(ASSEMBLY_PROCESSING_IDX_BINDING) is not None:
                 await _require_assembly_subject(
                     pool,
@@ -674,7 +668,12 @@ async def run_workflow(
                     prep_sample_idx=scope_target["prep_sample_idx"],
                 )
             bound.update(
-                await _resolve_placement_build(pool, work_ticket_idx=work_ticket_idx, bound=bound)
+                await _resolve_placement_build(
+                    pool,
+                    work_ticket_idx=work_ticket_idx,
+                    prep_sample_idx=scope_target["prep_sample_idx"],
+                    bound=bound,
+                )
             )
 
         # Processing identity: when a step threads `processing_idx` (the assembly

@@ -13,10 +13,11 @@ Reads, from params.json inputs:
   (`pre_alpha`, `post_alpha`), written by `contig_place` from the build and from
   `qiita_common.placement_constants`.
 
-Runs JEST's three calls on the MAG contigs the index placed: the pre-consensus
+Runs JEST's three calls on the MAG contigs that the index placed: the pre-consensus
 uncertainty p-values, the consensus of each MAG over the contigs that pass the first
 filter, and the post-consensus p-values of those contigs. p-values are matched to
-contigs by name, never by position in JEST's returned containers. A contig passes
+contigs by name, never by position in what JEST returns; each consensus is matched to
+its MAG by the genome name it carries. A contig passes
 when its pre-consensus p is at most `pre_alpha` and its post-consensus p at most
 `post_alpha`. The cap is not applied here; `njoin_place` applies it.
 
@@ -25,7 +26,7 @@ Writes `$QIITA_OUTPUT_PATH/jest_result/`:
 - `filter.parquet`: `genome_idx`, `feature_idx`, `pre_p`, `post_p` (NULL when the
   contig failed the first filter, which is where JEST stops for it), `jest_pass`,
   one row per placed MAG contig.
-- `consensus.parquet`: `genome_idx`, `consensus_edge`, one row per MAG JEST gave a
+- `consensus.parquet`: `genome_idx`, `jest_consensus_edge`, one row per MAG that JEST gave a
   consensus.
 
 Contig names handed to JEST are `feature_idx` as text and genome names
@@ -53,6 +54,13 @@ FIELDS = [
     "pendant_length",
 ]
 KIND_MAG = "MAG"
+# The input and output files' names. This image cannot import qiita_common;
+# tests/test_jest_filter.py pins each to the constant it copies.
+SETTINGS_FILE = "settings.json"
+LABELLED_TREE_FILE = "labelled.nwk"
+NULL_FILE = "null.txt"
+FILTER_FILE = "filter.parquet"
+CONSENSUS_FILE = "consensus.parquet"
 
 
 def genome_map_tsv(contigs: list[tuple[int, int, int]]) -> str:
@@ -80,7 +88,7 @@ def main(params_path: str, out_root: str, work_dir: str, threads: str) -> None:
 
     inputs = json.loads(Path(params_path).read_text())["inputs"]
     jest_dir = Path(inputs["jest_inputs"])
-    settings = json.loads((jest_dir / "settings.json").read_text())
+    settings = json.loads((jest_dir / SETTINGS_FILE).read_text())
     pre_alpha, post_alpha = float(settings["pre_alpha"]), float(settings["post_alpha"])
     out = Path(out_root) / "jest_result"
     out.mkdir(parents=True, exist_ok=False)
@@ -113,15 +121,15 @@ def main(params_path: str, out_root: str, work_dir: str, threads: str) -> None:
     filter_rows: list[tuple] = []
     consensus_rows: list[tuple] = []
     if by_contig:
-        placements = [{"p": v, "n": [k]} for k, v in sorted(by_contig.items())]
+        placements = [{"p": v, "n": [k]} for k, v in by_contig.items()]
         mapper = work / "genome_map.tsv"
         mapper.write_text(genome_map_tsv(contigs))
-        null = [float(line) for line in (jest_dir / "null.txt").read_text().split()]
+        null = [float(line) for line in (jest_dir / NULL_FILE).read_text().split()]
         if len(null) * min(pre_alpha, post_alpha) < 1:
             raise SystemExit(
                 f"jest_filter: a null of {len(null)} values cannot resolve the alphas"
             )
-        labelled = (jest_dir / "labelled.nwk").read_text().strip()
+        labelled = (jest_dir / LABELLED_TREE_FILE).read_text().strip()
         tree = re.sub(r"{[0-9]+}", "", labelled)
         n_threads = int(threads)
 
@@ -172,7 +180,7 @@ def main(params_path: str, out_root: str, work_dir: str, threads: str) -> None:
             consensus_rows = [
                 (int(x["n"][0]), int(x["p"][0][0])) for x in res["jplace"]
             ]
-        for name in sorted(by_contig, key=int):
+        for name in by_contig:
             pre_p = float(pre[name])
             post_p = float(post[name]) if name in post else None
             passed = pre_p <= pre_alpha and post_p is not None and post_p <= post_alpha
@@ -188,13 +196,13 @@ def main(params_path: str, out_root: str, work_dir: str, threads: str) -> None:
             ("post_p", "DOUBLE"),
             ("jest_pass", "BOOLEAN"),
         ],
-        out / "filter.parquet",
+        out / FILTER_FILE,
     )
     _write(
         conn,
-        sorted(consensus_rows),
-        [("genome_idx", "BIGINT"), ("consensus_edge", "BIGINT")],
-        out / "consensus.parquet",
+        consensus_rows,
+        [("genome_idx", "BIGINT"), ("jest_consensus_edge", "BIGINT")],
+        out / CONSENSUS_FILE,
     )
     print(
         f"jest_filter: {len(by_contig)} placed MAG contigs, {sum(r[4] for r in filter_rows)}"

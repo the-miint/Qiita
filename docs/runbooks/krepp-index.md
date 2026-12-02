@@ -72,10 +72,10 @@ qiita-admin backfill assembly-placement --execute      # one ticket per prep_sam
 ```
 
 It places on reference 18 unless `--reference-idx` names another, and needs
-`DATABASE_URL` and a PAT carrying `reference:write`. Re-run it until nothing is
+`DATABASE_URL` and a system_admin PAT. Re-run it until nothing is
 writable. A run listed as residue for membership rows without a genome needs
 `qiita-admin backfill assembly-genome` first. What a placement writes and when it counts
-as current: [reference-data](../architecture/reference-data.md#sample-placements).
+as current: [reference-data](../architecture/reference-data.md#placements-of-assembly-subjects).
 
 ## 5. Remove a build no longer needed
 

@@ -176,6 +176,14 @@ def test_njoin_keeps_passing_and_unplaced_contigs_below_the_cap(unplaced_bp):
     assert kept == ([2, 3] if unplaced_bp else [2])
 
 
+def test_njoin_cap_is_false_not_null_when_jest_fails_nothing():
+    mag, kept = _select_kept(
+        [(1, 9, KIND_MAG, 100, True), (2, 9, KIND_MAG, 300, True)], [(1, True), (2, True)]
+    )
+    assert mag == {9: False}
+    assert kept == [1, 2]
+
+
 def test_njoin_keeps_every_contig_above_the_cap():
     """Dropping the failed contig would take more than the cap's share of the MAG's
     bases, so none is dropped. The other non-MAG subject gets no row."""
@@ -212,7 +220,7 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path):
             f" TO '{jest}/filter.parquet' (FORMAT PARQUET)"
         )
         con.execute(
-            "COPY (SELECT 900::BIGINT AS genome_idx, 0::BIGINT AS consensus_edge)"
+            "COPY (SELECT 900::BIGINT AS genome_idx, 0::BIGINT AS jest_consensus_edge)"
             f" TO '{jest}/consensus.parquet' (FORMAT PARQUET)"
         )
     inputs = njoin_place.Inputs(

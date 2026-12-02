@@ -54,7 +54,7 @@ async def world(postgres_pool):
     )
     samples, processing, features, tickets = [], [], [], []
 
-    async def run(*, state=ASSEMBLY_SAMPLE_COMPLETED, genome=True, rows=1, ps=None):
+    async def run(*, state=ASSEMBLY_SAMPLE_COMPLETED, genome=True, rows=1, ps=None, doubled=False):
         if ps is None:
             biosample_idx, ps = await seed_biosample_with_sequenced_prep_sample(
                 pool, owner_idx=owner
@@ -99,6 +99,16 @@ async def world(postgres_pool):
                 f,
                 g,
             )
+            if doubled:
+                await pool.execute(
+                    "INSERT INTO qiita.assembly_membership"
+                    " (prep_sample_idx, processing_idx, kind, bin_id, feature_idx, genome_idx)"
+                    " VALUES ($1, $2, 'MAG', 'bin.other', $3, $4)",
+                    ps,
+                    p,
+                    f,
+                    g,
+                )
         return ps, p
 
     async def placing_ticket(ps: int, state: WorkTicketState) -> None:
@@ -152,6 +162,7 @@ async def test_each_completed_run_is_classified(world):
     await placing_ticket(finished[0], WorkTicketState.COMPLETED)
     no_genome = await run(genome=False)
     no_rows = await run(rows=0)
+    doubled = await run(doubled=True)
     pending = await run(state=ASSEMBLY_SAMPLE_PENDING)
 
     plan = await plan_backfill(world["pool"], _current(current))
@@ -159,7 +170,7 @@ async def test_each_completed_run_is_classified(world):
         (r.prep_sample_idx, r.processing_idx): r
         for r in plan.runs
         if (r.prep_sample_idx, r.processing_idx)
-        in {writable, current, in_flight, finished, no_genome, no_rows, pending}
+        in {writable, current, in_flight, finished, no_genome, no_rows, pending, doubled}
     }
     assert {k: r.status for k, r in mine.items()} == {
         writable: RunStatus.WRITABLE,
@@ -168,6 +179,7 @@ async def test_each_completed_run_is_classified(world):
         finished: RunStatus.WRITABLE,
         no_genome: RunStatus.RESIDUE,
         no_rows: RunStatus.RESIDUE,
+        doubled: RunStatus.RESIDUE,
     }, "a run whose gate is not completed is not a candidate"
     assert "without a genome" in mine[no_genome].reason
 

@@ -14,9 +14,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
+from qiita_common.krepp import KREPP_VERSION_SQL
 
 from ..data_plane_client import open_assembly_chunk_stream
 from ..derived_store import KREPP_INDEX_SUBDIR
+from ..krepp_build import KREPP_VERSION_KEY, MANIFEST_SETTINGS_KEY
 from ..node_cache import MANIFEST, materialize
 from ..subject import stage_subject
 
@@ -29,6 +31,14 @@ CANDIDATE_COLUMNS = (
     "pendant_length",
     "distance",
 )
+
+
+# DuckDB's memory_limit in the placement steps: off SLURM the fallback, under SLURM
+# capped there (`resolve_duckdb_memory_gb`). DuckDB holds one run's contigs; krepp
+# memory-maps the index outside DuckDB's limit, and the step's allocation is sized for
+# that (the workflow YAML's resources).
+DUCKDB_MEMORY_GB = 8
+DUCKDB_CAP_GB = 16
 
 
 @dataclass(frozen=True)
@@ -55,16 +65,14 @@ def open_build(reference_index_idx: str, relpath: str, sums_sha256: str) -> Buil
         reference_index_idx=int(reference_index_idx),
         folder=folder,
         build_label=manifest["build_label"],
-        build_krepp_version=manifest["settings"]["krepp version"],
+        build_krepp_version=manifest[MANIFEST_SETTINGS_KEY][KREPP_VERSION_KEY],
     )
 
 
 def placer_krepp_version(conn: duckdb.DuckDBPyConnection) -> str:
     """krepp's own version string as the loaded miint reports it (`miint_versions()`,
     library `krepp-version`)."""
-    row = conn.execute(
-        "SELECT version FROM miint_versions() WHERE library = 'krepp-version'"
-    ).fetchone()
+    row = conn.execute(KREPP_VERSION_SQL).fetchone()
     if row is None:
         raise RuntimeError("the loaded miint reports no krepp-version row in miint_versions()")
     return row[0]
@@ -79,6 +87,10 @@ async def stage_contigs(
         conn, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     ) as chunks:
         return stage_subject(conn, chunks, subject_table=table)
+
+
+# The `place_krepp` arguments a step may set; `place` writes them into the SQL text.
+PLACE_KREPP_SETTINGS = frozenset({"batch_size", "batch_bases"})
 
 
 def place_krepp_settings(batch_size: int | None, batch_bases: int | None) -> dict[str, str]:
@@ -102,6 +114,11 @@ def place(
 ) -> None:
     """`out_table`: every candidate edge `place_krepp` returns for `query_table`'s
     queries, with `fragment` renamed `read_id`. A query krepp cannot place has no row."""
+    unknown = set(settings) - PLACE_KREPP_SETTINGS
+    if unknown:
+        raise ValueError(
+            f"place_krepp settings {sorted(unknown)} are not {sorted(PLACE_KREPP_SETTINGS)}"
+        )
     named = "".join(f", {key} := {int(value)}" for key, value in settings.items())
     conn.execute(
         f"CREATE OR REPLACE TEMP TABLE {out_table} AS"

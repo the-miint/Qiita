@@ -35,7 +35,11 @@ MANIFEST_FORMAT = 1
 
 # The metadata keys Qiita reads from every `metadata-*.txt` in `index/`: all are
 # recorded in the manifest, and all but `frac` in reference_index.params.
-RECORDED_METADATA_KEYS = ("krepp version", "k", "w", "h", "m", "frac")
+# The metadata key holding the krepp version that wrote the build.
+KREPP_VERSION_KEY = "krepp version"
+RECORDED_METADATA_KEYS = (KREPP_VERSION_KEY, "k", "w", "h", "m", "frac")
+# The manifest field holding the recorded metadata.
+MANIFEST_SETTINGS_KEY = "settings"
 
 
 class KreppBuildInvalid(SealedFolderInvalid):
@@ -130,7 +134,7 @@ def write_build_files(
         "format": MANIFEST_FORMAT,
         "reference_idx": reference_idx,
         "build_label": build_label,
-        "settings": inventory.settings,
+        MANIFEST_SETTINGS_KEY: inventory.settings,
         "tree_file": inventory.tree_file,
     }
     return seal(folder, fields, threads=threads)

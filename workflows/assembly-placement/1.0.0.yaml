@@ -60,7 +60,7 @@ steps:
 
   # JEST runs in its own image, which reads files: the three inputs are contig_place's
   # files, a handoff between two steps through the shared workspace. Measured on one
-  # sample of 142 MAGs on w43_r0-25: 17 min, 2.0 GB max RSS.
+  # assembly run of 142 MAGs on w43_r0-25: 17 min, 2.0 GB max RSS.
   - step: jest_filter
     step_type: singleton
     container: assembly-placement-jest-0.3.2.sif
@@ -88,7 +88,7 @@ steps:
       mem_gb: 230
       walltime: PT3H
 
-  # Not measured. Reads only the steps' Parquet outputs, one sample's rows.
+  # Not measured. Reads only the steps' Parquet outputs, one assembly run's rows.
   - step: placement_load
     step_type: singleton
     module: qiita_compute_orchestrator.jobs.placement_load

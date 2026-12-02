@@ -23,12 +23,13 @@ from qiita_common.krepp import (
     PLACEMENT_REFERENCE_IDX_BINDING,
     SHA256SUMS_SHA256_PARAM,
 )
-from qiita_common.models import (
-    INDEX_TYPE_KREPP,
-    NON_TERMINAL_WORK_TICKET_STATES,
-    ReferenceIndexState,
-)
+from qiita_common.models import ReferenceIndexState
 
+from ..repositories.reference_index import (
+    KREPP_BUILD_COLUMNS,
+    active_krepp_build,
+    unfinished_tickets_fixed_to_a_build,
+)
 from ._upload import _submission_bad_input
 
 
@@ -42,42 +43,18 @@ def _workflow_places(steps: list[Any]) -> bool:
     )
 
 
-async def _refuse_concurrent_placement(
-    pool: asyncpg.Pool, *, work_ticket_idx: int, prep_sample_idx: int
-) -> None:
-    """Refuse while an older ticket that places this prep_sample (an assembly-placement
-    or a long-read-assembly that places, of any version: its context names
-    `PLACEMENT_REFERENCE_IDX_BINDING`) is unfinished. Two such tickets could place the
-    same run at once; the older one goes on, so of two submitted together exactly one
-    is refused."""
-    older = await pool.fetch(
-        "SELECT work_ticket_idx, action_id FROM qiita.work_ticket"
-        " WHERE prep_sample_idx = $1 AND work_ticket_idx < $2"
-        "   AND state = ANY($3::qiita.work_ticket_state[])"
-        "   AND action_context ? $4"
-        " ORDER BY work_ticket_idx",
-        prep_sample_idx,
-        work_ticket_idx,
-        list(NON_TERMINAL_WORK_TICKET_STATES),
-        PLACEMENT_REFERENCE_IDX_BINDING,
-    )
-    if older:
-        raise _submission_bad_input(
-            f"prep_sample {prep_sample_idx} is being placed by unfinished work ticket(s)"
-            f" {[(r['work_ticket_idx'], r['action_id']) for r in older]}; submit again once"
-            " they finish"
-        )
-
-
 async def _resolve_placement_build(
-    pool: asyncpg.Pool, *, work_ticket_idx: int, bound: dict[str, Any]
+    pool: asyncpg.Pool, *, work_ticket_idx: int, prep_sample_idx: int, bound: dict[str, Any]
 ) -> dict[str, str]:
     """Fix the ticket to its reference's active krepp build, or read the build it is
     fixed to, and return the three placement bindings.
 
-    The write holds the build row `FOR SHARE`, re-reads under it that the build is
-    active, and commits the ticket's column before releasing it, as
-    `repositories.reference_index` requires of a writer of that column."""
+    Refused while another unfinished ticket of the prep_sample is fixed to a build: two
+    tickets placing one run at once would write the same rows. The check and the write
+    run under a lock on the prep_sample's row, so of two tickets dispatched together the
+    second sees the first's build. The write holds the build row `FOR SHARE`, re-reads
+    under it that the build is active, and commits the ticket's column before releasing
+    it, as `repositories.reference_index` requires of a writer of that column."""
     if bound.get(PLACEMENT_REFERENCE_IDX_BINDING) is None:
         raise _submission_bad_input(
             f"a placement workflow requires {PLACEMENT_REFERENCE_IDX_BINDING!r} in"
@@ -85,21 +62,24 @@ async def _resolve_placement_build(
         )
     reference_idx = int(bound[PLACEMENT_REFERENCE_IDX_BINDING])
     async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(
+            "SELECT 1 FROM qiita.prep_sample WHERE idx = $1 FOR UPDATE", prep_sample_idx
+        )
+        others = await unfinished_tickets_fixed_to_a_build(
+            conn, prep_sample_idx=prep_sample_idx, other_than=work_ticket_idx
+        )
+        if others:
+            raise _submission_bad_input(
+                f"prep_sample {prep_sample_idx} is being placed by unfinished work ticket(s)"
+                f" {others}; run this one again once they finish"
+            )
         fixed = await conn.fetchval(
             "SELECT reference_index_idx FROM qiita.work_ticket"
             " WHERE work_ticket_idx = $1 FOR UPDATE",
             work_ticket_idx,
         )
         if fixed is None:
-            row = await conn.fetchrow(
-                "SELECT reference_index_idx, reference_idx, fs_path, params, state"
-                " FROM qiita.reference_index"
-                " WHERE reference_idx = $1 AND index_type = $2 AND state = $3"
-                " FOR SHARE",
-                reference_idx,
-                INDEX_TYPE_KREPP,
-                ReferenceIndexState.ACTIVE.value,
-            )
+            row = await active_krepp_build(conn, reference_idx, for_share=True)
             if row is None:
                 raise _submission_bad_input(
                     f"reference {reference_idx} has no active krepp build to place on"
@@ -112,7 +92,7 @@ async def _resolve_placement_build(
             )
         else:
             row = await conn.fetchrow(
-                "SELECT reference_index_idx, reference_idx, fs_path, params, state"
+                f"SELECT {KREPP_BUILD_COLUMNS}"
                 " FROM qiita.reference_index WHERE reference_index_idx = $1 FOR SHARE",
                 fixed,
             )

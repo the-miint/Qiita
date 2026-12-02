@@ -2,32 +2,30 @@
 tree, by krepp (miint's `place_krepp`,
 https://the-miint.github.io/duckdb-miint/phylogeny/), and the lake schema it lands in.
 
-A placement run places one assembly run, `(prep_sample_idx, processing_idx)`, on one
-krepp build, `reference_index_idx` (a `qiita.reference_index` row of `reference_idx`).
-The subjects are the ones gene calling uses (`jobs/_assembly_subjects.py` in the
-orchestrator). Every contig of every subject is placed on its own; for a MAG, JEST
-drops the contigs whose placements disagree with the MAG's consensus (the filter, with
-the cap below), and the contigs kept are joined with `NJOIN_GAP_BASES` N between them,
-in `feature_idx` order, and placed once more. A one-contig subject (an LCG, an unbinned
-contig) has its contig's placement as its genome-level placement.
-
-Every subject contig and every subject gets an outcome row, placed or not
-(`contig_placement_status`, `genome_placement_status`); `placement_load` refuses a run
-that lacks one.
+A placement run is one assembly run, `(prep_sample_idx, processing_idx)`, placed on
+one krepp build (`reference_index_idx`, a `qiita.reference_index` row of
+`reference_idx`) by one krepp (`placer_krepp_version`). Runs on other builds or by
+other krepps keep their rows beside it. The subjects are the ones
+`jobs/_assembly_subjects.py` (in the orchestrator) names. Every contig of every
+subject is placed on its own; for a MAG, JEST drops the contigs whose placements
+disagree with the MAG's consensus (the filter, with the cap below), and the contigs
+kept are joined with `NJOIN_GAP_BASES` N between them, in `feature_idx` order, and
+placed once more. A one-contig subject (an LCG, an unbinned contig) has its contig's
+placement as its genome-level placement.
 
 Six tables, each carrying the run key and `reference_idx`:
 
-- `placement_run`: one row per run: what was placed with what. Never empty, so the
-  other five take their replace keys from it (they may be empty).
-- `contig_placement_status`: one row per subject contig.
+- `placement_run`: one row per run: what was placed with what.
+- `contig_placement_status`: one row per subject contig, placed or not.
 - `contig_placement`: every candidate edge `place_krepp` returned for a contig.
 - `genome_placement_filter`: JEST's p-values for each placed MAG contig, and whether
-  it was kept.
-- `genome_placement_status`: one row per subject.
+  it passed. `post_p` is NULL for a contig the pre-consensus filter dropped: JEST
+  computes the post-consensus p-value only for the contigs that pass the first.
+- `genome_placement_status`: one row per subject, placed or not.
 - `genome_placement`: every candidate edge of each subject's genome-level placement.
 
-`edge_num` is the build's edge number, which registration checked is the reference
-tree's `edge_id` (`jobs/krepp_index_register.py`).
+`edge_num` is the build's edge number. Registration checked that the build numbers
+its edges as the reference tree's `edge_id` does (`jobs/krepp_index_register.py`).
 
 Neither component can import the other, so a test pins each column list here against
 `qiita-data-plane/src/ducklake.rs`.
@@ -43,17 +41,23 @@ GENOME_PLACEMENT_STATUS_TABLE = "genome_placement_status"
 GENOME_PLACEMENT_TABLE = "genome_placement"
 
 # Every table is replaced per placement run at registration, on the run keys that
-# registration's `placement_run` file names: a run's tables other than placement_run
-# can be empty (no subject placed, no MAG), and an empty file names no run.
-PLACEMENT_RUN_KEY = ("prep_sample_idx", "processing_idx", "reference_index_idx")
+# registration's `placement_run` file names (`flight_service::registration` in the data
+# plane says why the other five borrow them).
+PLACEMENT_RUN_KEY = (
+    "prep_sample_idx",
+    "processing_idx",
+    "reference_index_idx",
+    "placer_krepp_version",
+)
 
-# JEST's two filters (pre-consensus and post-consensus) and the cap, as settled with
-# the JEST developers: a contig is dropped when either p-value is above its alpha, unless
-# the contigs dropped from a MAG would hold more than CAP_FRACTION of the MAG's bases,
-# its unplaced contigs included, in which case none is dropped.
 # The JEST the `jest_filter` image holds (`workflows/assembly-placement/jest.def`, whose
 # `version` label a test pins to this), as `placement_run.jest_version` records it.
 JEST_VERSION = "0.3.2+139e3541b3"
+
+# JEST's two filters (pre-consensus and post-consensus) and the cap, as agreed with
+# the JEST developers: a contig is dropped when either p-value is above its alpha, unless
+# the contigs dropped from a MAG would hold more than CAP_FRACTION of the MAG's bases,
+# its unplaced contigs included, in which case none is dropped.
 JEST_PRE_ALPHA = 0.001
 JEST_POST_ALPHA = 1e-5
 CAP_FRACTION = 0.33
@@ -81,6 +85,14 @@ def cap_applied_sql(dropped_bases: str, mag_bases: str) -> str:
     return f"({dropped_bases} {CAP_COMPARISON} {CAP_FRACTION} * {mag_bases})"
 
 
+# The files `contig_place` hands the JEST image in its `jest_inputs` directory, and the
+# files the image writes into `jest_result`. The image's driver
+# (`workflows/assembly-placement/jest_filter.py`) cannot import this module; a test pins
+# its copies.
+JEST_SETTINGS_FILE = "settings.json"
+JEST_FILTER_FILE = "filter.parquet"
+JEST_CONSENSUS_FILE = "consensus.parquet"
+
 # N between two kept contigs of a MAG in its joined query.
 NJOIN_GAP_BASES = 100
 
@@ -88,6 +100,7 @@ _RUN_COLUMNS: tuple[tuple[str, str], ...] = (
     ("prep_sample_idx", "BIGINT"),
     ("processing_idx", "BIGINT"),
     ("reference_index_idx", "BIGINT"),
+    ("placer_krepp_version", "VARCHAR"),
     ("reference_idx", "BIGINT"),
 )
 
@@ -105,10 +118,9 @@ _CANDIDATE_COLUMNS: tuple[tuple[str, str], ...] = (
 PLACEMENT_RUN_COLUMNS: tuple[tuple[str, str], ...] = (
     *_RUN_COLUMNS,
     ("build_label", "VARCHAR"),
-    # The krepp that wrote the build (its metadata texts) and the one that placed;
-    # the two may differ.
+    # The krepp that wrote the build (its metadata texts); the placing krepp is in
+    # the run key, and the two may differ.
     ("build_krepp_version", "VARCHAR"),
-    ("placer_krepp_version", "VARCHAR"),
     ("place_krepp_settings", "MAP(VARCHAR, VARCHAR)"),
     ("jest_version", "VARCHAR"),
     ("jest_null_sha256", "VARCHAR"),
@@ -143,8 +155,6 @@ CONTIG_PLACEMENT_COLUMNS: tuple[tuple[str, str], ...] = (
     *_CANDIDATE_COLUMNS,
 )
 
-# `post_p` is NULL for a contig the pre-consensus filter dropped: JEST computes the
-# post-consensus p-value only for the contigs that pass the first filter.
 GENOME_PLACEMENT_FILTER_COLUMNS: tuple[tuple[str, str], ...] = (
     *_RUN_COLUMNS,
     ("genome_idx", "BIGINT"),
@@ -154,15 +164,17 @@ GENOME_PLACEMENT_FILTER_COLUMNS: tuple[tuple[str, str], ...] = (
     ("jest_pass", "BOOLEAN"),
 )
 
-# `cap_applied` and `jest_consensus_edge` are NULL for a subject JEST does not read
-# (LCG, UNBINNED); `n_contigs` and `bp_placed` describe the genome-level query.
+# `n_contigs` and `query_bp` describe the subject's genome-level query (for a MAG, the
+# contigs joined; N not counted), placed or not. `cap_applied` is NULL for a subject
+# JEST does not read (LCG, UNBINNED); `jest_consensus_edge` is NULL for those and for
+# a MAG JEST gave no consensus (no contig passed the pre-consensus filter).
 GENOME_PLACEMENT_STATUS_COLUMNS: tuple[tuple[str, str], ...] = (
     *_RUN_COLUMNS,
     ("genome_idx", "BIGINT"),
     ("kind", "VARCHAR"),
     ("placed", "BOOLEAN"),
     ("n_contigs", "INTEGER"),
-    ("bp_placed", "BIGINT"),
+    ("query_bp", "BIGINT"),
     ("cap_applied", "BOOLEAN"),
     ("jest_consensus_edge", "BIGINT"),
 )

@@ -1156,10 +1156,10 @@ pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::err
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
             reference_index_idx BIGINT NOT NULL,
+            placer_krepp_version VARCHAR NOT NULL,
             reference_idx BIGINT NOT NULL,
             build_label VARCHAR NOT NULL,
             build_krepp_version VARCHAR NOT NULL,
-            placer_krepp_version VARCHAR NOT NULL,
             place_krepp_settings MAP(VARCHAR, VARCHAR) NOT NULL,
             jest_version VARCHAR NOT NULL,
             jest_null_sha256 VARCHAR NOT NULL,
@@ -1182,6 +1182,7 @@ pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::err
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
             reference_index_idx BIGINT NOT NULL,
+            placer_krepp_version VARCHAR NOT NULL,
             reference_idx BIGINT NOT NULL,
             feature_idx BIGINT NOT NULL,
             genome_idx BIGINT NOT NULL,
@@ -1195,6 +1196,7 @@ pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::err
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
             reference_index_idx BIGINT NOT NULL,
+            placer_krepp_version VARCHAR NOT NULL,
             reference_idx BIGINT NOT NULL,
             feature_idx BIGINT NOT NULL,
             edge_num BIGINT NOT NULL,
@@ -1209,6 +1211,7 @@ pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::err
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
             reference_index_idx BIGINT NOT NULL,
+            placer_krepp_version VARCHAR NOT NULL,
             reference_idx BIGINT NOT NULL,
             genome_idx BIGINT NOT NULL,
             feature_idx BIGINT NOT NULL,
@@ -1221,12 +1224,13 @@ pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::err
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
             reference_index_idx BIGINT NOT NULL,
+            placer_krepp_version VARCHAR NOT NULL,
             reference_idx BIGINT NOT NULL,
             genome_idx BIGINT NOT NULL,
             kind VARCHAR NOT NULL,
             placed BOOLEAN NOT NULL,
             n_contigs INTEGER NOT NULL,
-            bp_placed BIGINT NOT NULL,
+            query_bp BIGINT NOT NULL,
             cap_applied BOOLEAN,
             jest_consensus_edge BIGINT
         );
@@ -1235,6 +1239,7 @@ pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::err
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
             reference_index_idx BIGINT NOT NULL,
+            placer_krepp_version VARCHAR NOT NULL,
             reference_idx BIGINT NOT NULL,
             genome_idx BIGINT NOT NULL,
             edge_num BIGINT NOT NULL,
@@ -1262,7 +1267,8 @@ pub fn ensure_placement_current_macros(
     conn: &Connection,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let current_runs = format!(
-        "SELECT r.prep_sample_idx, r.processing_idx, r.reference_index_idx \
+        "SELECT r.prep_sample_idx, r.processing_idx, r.reference_index_idx, \
+                r.placer_krepp_version \
          FROM qiita_lake.placement_run r \
          SEMI JOIN (SELECT prep_sample_idx, processing_idx, \
                     {PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL} AS membership_fingerprint \
@@ -1276,7 +1282,8 @@ pub fn ensure_placement_current_macros(
             "CREATE OR REPLACE MACRO qiita_lake.{table}_current(p_placer_krepp_version) AS TABLE \
              SELECT t.* FROM qiita_lake.{table} t \
              SEMI JOIN ({current_runs}) c \
-               USING (prep_sample_idx, processing_idx, reference_index_idx);"
+               USING (prep_sample_idx, processing_idx, reference_index_idx, \
+                      placer_krepp_version);"
         ))?;
     }
     Ok(())
@@ -2448,7 +2455,7 @@ mod tests {
             let cols = table_schema(&conn, table);
             let lead: Vec<(&str, &str, &str)> = cols
                 .iter()
-                .take(4)
+                .take(5)
                 .map(|(n, t, null)| (n.as_str(), t.as_str(), null.as_str()))
                 .collect();
             assert_eq!(
@@ -2457,6 +2464,7 @@ mod tests {
                     ("prep_sample_idx", "BIGINT", "NO"),
                     ("processing_idx", "BIGINT", "NO"),
                     ("reference_index_idx", "BIGINT", "NO"),
+                    ("placer_krepp_version", "VARCHAR", "NO"),
                     ("reference_idx", "BIGINT", "NO")
                 ],
                 "{table} must lead with the placement run key and the reference"

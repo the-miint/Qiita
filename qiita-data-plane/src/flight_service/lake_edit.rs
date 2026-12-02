@@ -195,7 +195,7 @@ pub(super) fn locked_delete_reference<W: std::borrow::Borrow<LakeWriter>>(
 /// Scoping rules mirror the identifier hierarchy:
 /// - `reference_taxonomy`, `reference_phylogeny`, `reference_placements`,
 ///   `reference_annotation`, `reference_membership`, and the placement tables
-///   (`ducklake::ensure_placement_tables`: samples placed on one of the reference's
+///   (`ducklake::ensure_placement_tables`: assembly subjects placed on one of the reference's
 ///   krepp builds) carry `reference_idx` directly → deleted by a plain
 ///   `WHERE reference_idx = ?`.
 /// - `reference_sequences` / `reference_sequence_chunks` are keyed by
@@ -299,9 +299,9 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
                 "DELETE FROM qiita_lake.reference_annotation WHERE reference_idx = ?",
                 &[reference_idx],
             )?;
-            let mut sample_placements_deleted = 0usize;
+            let mut subject_placements_deleted = 0usize;
             for table in crate::ducklake::PLACEMENT_TABLES {
-                sample_placements_deleted += exec(
+                subject_placements_deleted += exec(
                     &format!("DELETE FROM qiita_lake.{table} WHERE reference_idx = ?"),
                     &[reference_idx],
                 )?;
@@ -315,7 +315,7 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
                     "phylogeny_deleted": phylogeny_deleted,
                     "placements_deleted": placements_deleted,
                     "annotations_deleted": annotations_deleted,
-                    "sample_placements_deleted": sample_placements_deleted,
+                    "subject_placements_deleted": subject_placements_deleted,
                 }),
                 String::new(),
             ))

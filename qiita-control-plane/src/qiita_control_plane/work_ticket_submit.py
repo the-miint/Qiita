@@ -25,9 +25,7 @@ from qiita_common.actions import (
 from qiita_common.auth_constants import SystemRole
 from qiita_common.krepp import PLACEMENT_REFERENCE_IDX_BINDING
 from qiita_common.models import (
-    INDEX_TYPE_KREPP,
     NON_TERMINAL_WORK_TICKET_STATES,
-    ReferenceIndexState,
     ReferenceStatus,
     ResourceOverride,
     ScopeTargetKind,
@@ -51,6 +49,7 @@ from .config import Settings
 from .dispatch import schedule_dispatch
 from .ingest_path import IngestPathError, named_host_paths, resolve_ingest_path
 from .repositories.prep_sample import fetch_active_study_idxs_for_prep_sample
+from .repositories.reference_index import active_krepp_build
 
 _log = logging.getLogger(__name__)
 
@@ -665,14 +664,7 @@ async def authorize_redrive(
 
 async def _check_active_krepp_build(pool: asyncpg.Pool, reference_idx: int) -> None:
     """422 unless the reference has an active krepp build to place on."""
-    active = await pool.fetchval(
-        "SELECT reference_index_idx FROM qiita.reference_index"
-        " WHERE reference_idx = $1 AND index_type = $2 AND state = $3",
-        reference_idx,
-        INDEX_TYPE_KREPP,
-        ReferenceIndexState.ACTIVE.value,
-    )
-    if active is None:
+    if await active_krepp_build(pool, reference_idx) is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={

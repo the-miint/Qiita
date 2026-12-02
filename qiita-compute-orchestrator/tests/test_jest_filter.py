@@ -138,3 +138,27 @@ def test_jest_results_are_matched_to_contigs_by_name(run):
         (901, 4, 0.0, True),
     ]
     assert consensus == [(900, 7), (901, 4)]
+
+
+def test_the_drivers_copies_are_the_constants_they_copy():
+    """The image cannot import qiita_common or this package; a copy that drifts reads the
+    wrong file or the wrong placement columns."""
+    from qiita_common.assembly_constants import KIND_MAG
+    from qiita_common.placement_constants import (
+        JEST_CONSENSUS_FILE,
+        JEST_FILTER_FILE,
+        JEST_SETTINGS_FILE,
+    )
+
+    from qiita_compute_orchestrator.jobs._placement import CANDIDATE_COLUMNS
+    from qiita_compute_orchestrator.krepp_build import JEST_LABELLED_TREE, JEST_NULL
+
+    driver = _load()
+    assert driver.KIND_MAG == KIND_MAG
+    assert driver.SETTINGS_FILE == JEST_SETTINGS_FILE
+    assert driver.FILTER_FILE == JEST_FILTER_FILE
+    assert driver.CONSENSUS_FILE == JEST_CONSENSUS_FILE
+    assert driver.LABELLED_TREE_FILE == Path(JEST_LABELLED_TREE).name
+    assert driver.NULL_FILE == Path(JEST_NULL).name
+    # JEST reads every placement column but `distance`.
+    assert driver.FIELDS == [c for c in CANDIDATE_COLUMNS if c != "distance"]

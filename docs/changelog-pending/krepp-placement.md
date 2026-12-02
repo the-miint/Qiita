@@ -6,7 +6,7 @@
   JEST drops the contigs whose placements disagree with the MAG's consensus (pre-consensus
   alpha 0.001, post-consensus 1e-5; none is dropped when the dropped contigs would hold
   more than 0.33 of the MAG's bases, unplaced contigs included). Six new lake tables hold
-  the result, keyed by the run and the build: `placement_run`, `contig_placement_status`,
+  the result, keyed by the run, the build and the placing krepp: `placement_run`, `contig_placement_status`,
   `contig_placement`, `genome_placement_filter`, `genome_placement_status`,
   `genome_placement`. Each has a `<table>_current(placer_krepp_version)` lake macro that
   leaves out placements made before a re-assembly or by another krepp. Placements on

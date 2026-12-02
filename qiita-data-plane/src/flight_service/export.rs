@@ -129,9 +129,8 @@ impl QiitaFlightService {
     }
 
     /// The `(prep_sample_idx, processing_idx)` of every placement run on one krepp
-    /// build that is current for one placing krepp: placed over the membership the
-    /// lake holds now (`ducklake::ensure_placement_current_macros`). Read-only; the
-    /// control plane's placement backfill plans from it.
+    /// build that is current for one placing krepp
+    /// (`ducklake::ensure_placement_current_macros`). Read-only.
     pub(super) async fn current_placement_runs_action(
         &self,
         action: &Action,
@@ -153,23 +152,35 @@ impl QiitaFlightService {
     }
 }
 
+/// One current placement run, as `current_placement_runs_action` answers it.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub(super) struct PlacementRunKey {
+    pub prep_sample_idx: i64,
+    pub processing_idx: i64,
+}
+
 /// `current_placement_runs_action`'s query, on a borrowed instance.
 pub(super) fn current_placement_runs(
     conn: &Connection,
     reference_index_idx: i64,
     placer_krepp_version: &str,
-) -> Result<Vec<(i64, i64)>, Status> {
+) -> Result<Vec<PlacementRunKey>, Status> {
     let mut stmt = conn
         .prepare(
-            "SELECT DISTINCT prep_sample_idx, processing_idx \
+            "SELECT prep_sample_idx, processing_idx \
              FROM qiita_lake.placement_run_current(?) \
-             WHERE reference_index_idx = ? ORDER BY ALL",
+             WHERE reference_index_idx = ?",
         )
         .map_err(|e| Status::internal(format!("current_placement_runs prepare failed: {e}")))?;
     let rows = stmt
         .query_map(
             duckdb::params![placer_krepp_version, reference_index_idx],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            |r| {
+                Ok(PlacementRunKey {
+                    prep_sample_idx: r.get(0)?,
+                    processing_idx: r.get(1)?,
+                })
+            },
         )
         .map_err(|e| Status::internal(format!("current_placement_runs query failed: {e}")))?;
     rows.collect::<Result<Vec<_>, _>>()

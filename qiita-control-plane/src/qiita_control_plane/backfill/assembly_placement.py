@@ -10,10 +10,11 @@ other builds and krepps stay in the lake beside the new one.
 
 Candidates are the runs whose `qiita.assembly_sample` gate reads `completed`, of any
 long-read-assembly version and any assembly processing that is not deprecated. A run
-whose prep_sample has an unfinished ticket that places it is in flight; a run with a
-membership row without a genome (1.0.0 and 1.0.1 runs until
-`backfill/assembly_genome.py` fills them) is residue, since export-assembly-membership
-refuses it. At most one ticket per prep_sample per pass.
+whose prep_sample has an unfinished ticket that places it is in flight. A run is
+residue when the placement would refuse it: a membership row without a genome (1.0.0
+and 1.0.1 runs until `backfill/assembly_genome.py` fills them), or a contig in two
+subjects. At most one ticket per prep_sample per pass; the runs are read in
+`processing_idx` order, so the oldest run of a prep_sample goes first.
 
 It writes nothing itself: the placement runs as a work ticket.
 """
@@ -43,15 +44,18 @@ PLACEMENT_ACTION_ID = "assembly-placement"
 PLACEMENT_ACTION_VERSION = "1.0.0"
 
 # Every completed run of the long-read-assembly workflow with its Postgres membership
-# counts, and whether its prep_sample has an unfinished ticket that places it.
+# counts, and an unfinished ticket of its prep_sample that is fixed to a krepp build, or
+# not yet dispatched with a placement context, if any.
 _RUNS_SQL = """
 SELECT s.prep_sample_idx, s.processing_idx,
        m.total AS membership_rows, m.missing AS membership_without_genome,
+       m.doubled AS membership_doubled,
        f.work_ticket_idx AS in_flight_ticket
   FROM qiita.assembly_sample s
   JOIN qiita.processing p USING (processing_idx)
   CROSS JOIN LATERAL (
-        SELECT count(*) AS total, count(*) FILTER (WHERE am.genome_idx IS NULL) AS missing
+        SELECT count(*) AS total, count(*) FILTER (WHERE am.genome_idx IS NULL) AS missing,
+               count(*) - count(DISTINCT am.feature_idx) AS doubled
           FROM qiita.assembly_membership am
          WHERE am.prep_sample_idx = s.prep_sample_idx
            AND am.processing_idx = s.processing_idx
@@ -61,7 +65,7 @@ SELECT s.prep_sample_idx, s.processing_idx,
           FROM qiita.work_ticket wt
          WHERE wt.prep_sample_idx = s.prep_sample_idx
            AND wt.state = ANY($4::qiita.work_ticket_state[])
-           AND wt.action_context ? $5
+           AND (wt.reference_index_idx IS NOT NULL OR wt.action_context ? $5)
          ORDER BY wt.work_ticket_idx
          LIMIT 1
        ) f ON true
@@ -124,6 +128,13 @@ def _classify(row: asyncpg.Record, current: set[tuple[int, int]]) -> Run:
         )
     if row["membership_rows"] == 0:
         return Run(**key, status=RunStatus.RESIDUE, reason="no assembly_membership rows")
+    if row["membership_doubled"]:
+        return Run(
+            **key,
+            status=RunStatus.RESIDUE,
+            reason=f"{row['membership_doubled']} assembly_membership rows put a contig in a"
+            " second subject",
+        )
     if row["membership_without_genome"]:
         return Run(
             **key,

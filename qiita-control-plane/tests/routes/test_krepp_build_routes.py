@@ -12,7 +12,7 @@ from qiita_common.api_paths import (
     URL_REFERENCE_PLACEMENT_RUN_CURRENT,
     URL_WORK_TICKET_RUN,
 )
-from qiita_common.models import INDEX_TYPE_KREPP, ReferenceIndexState
+from qiita_common.models import INDEX_TYPE_KREPP, PlacementRunKey, ReferenceIndexState
 
 pytestmark = pytest.mark.db
 
@@ -183,7 +183,10 @@ async def test_current_placement_runs_asks_the_data_plane_about_the_active_build
 
     async def fake_runs(**kwargs):
         asked.append(kwargs)
-        return [(11, 12), (13, 14)]
+        return [
+            PlacementRunKey(prep_sample_idx=11, processing_idx=12),
+            PlacementRunKey(prep_sample_idx=13, processing_idx=14),
+        ]
 
     monkeypatch.setattr(_REF + ".current_placement_runs", fake_runs)
     monkeypatch.setattr(_REF + ".linked_krepp_version", lambda: "v0.12.3")

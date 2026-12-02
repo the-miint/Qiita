@@ -28,8 +28,8 @@ from ...backfill.assembly_placement import (
 from .. import _common
 from ._helpers import EXIT_PRECONDITION_FAILED, open_admin_pool
 
-# The reference the backfill places on unless --reference-idx names another: the only
-# reference with a krepp build when this command was written.
+# The reference the backfill places on unless --reference-idx names another: the one
+# that holds the krepp build Qiita places on.
 DEFAULT_PLACEMENT_REFERENCE_IDX = 18
 
 

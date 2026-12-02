@@ -1,15 +1,13 @@
-"""Which contigs of an assembly run are subjects: the rule gene calling and placement
-share.
+"""Which contigs of an assembly run are subjects.
 
 A subject is a refined bin (MAG), a circular contig (LCG), or an unbinned contig at or
 above `MIN_RESIDUE_LENGTH_BP` that no refined bin claims. These are the subjects CheckM
 scores (`checkm.sh`). An unbinned contig a bin claims is a contig of that MAG, not a
 subject of its own.
 
-`assembly_membership` (Postgres and lake) already holds the unbinned rows reduced to
-the contigs no bin claims (`assembly_hash`), so over membership the rule is
-`subject_contig_predicate`. A job that reads the step FASTAs instead (gene_call) still
-has to drop the claimed contigs itself.
+`assembly_membership` (Postgres and lake) holds only the unbinned contigs that no bin
+claims (`assembly_hash`), so over membership the rule is `subject_contig_predicate`.
+A job that reads the step FASTAs instead still has to drop the claimed contigs itself.
 """
 
 from __future__ import annotations

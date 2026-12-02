@@ -6,6 +6,11 @@ REFERENCE_INDEX_IDX_BINDING = "reference_index_idx"
 # The key in a krepp row's `params` holding the sha256 of the build's SHA256SUMS file.
 SHA256SUMS_SHA256_PARAM = "sha256sums_sha256"
 
+# krepp's own version string as a loaded miint reports it (`miint_versions()`,
+# https://the-miint.github.io/duckdb-miint/phylogeny/): the placing krepp a placement
+# records and the control plane compares against.
+KREPP_VERSION_SQL = "SELECT version FROM miint_versions() WHERE library = 'krepp-version'"
+
 # The workflow context key naming the reference whose active krepp build a placement
 # uses (`qiita.reference.reference_idx`).
 PLACEMENT_REFERENCE_IDX_BINDING = "placement_reference_idx"

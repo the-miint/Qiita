@@ -63,9 +63,11 @@ def test_every_table_is_replaced_on_the_placement_run_key():
         rf'ReplaceKey::own\(\s*"{PLACEMENT_RUN_TABLE}",\s*&PLACEMENT_RUN_KEY\s*\)', src
     ), "placement_run must own the placement run key"
     for table in set(PLACEMENT_TABLES) - {PLACEMENT_RUN_TABLE}:
-        assert re.search(rf'ReplaceKey::borrows_placement_run\(\s*"{table}"\s*\)', src), (
-            f"{table} must borrow placement_run's key"
+        borrow = (
+            rf'ReplaceKey::borrows_key\(\s*"{table}",'
+            r'\s*&PLACEMENT_RUN_KEY,\s*"placement_run",?\s*\)'
         )
+        assert re.search(borrow, src), f"{table} must borrow placement_run's key"
 
 
 def test_the_lake_macros_compute_the_jobs_fingerprint():

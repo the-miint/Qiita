@@ -2,9 +2,9 @@
 (`qiita_common.placement_constants`) from the placement steps' outputs, for
 register-files.
 
-Every table is staged, an empty one included: the five that borrow
-`placement_run`'s replace keys still delete the run's earlier rows when empty. The
-step refuses a run in which a subject contig or a subject has no outcome row:
+Every table is staged, an empty one included (`qiita_common.placement_constants`
+says why). The status tables come from the steps that give every subject contig and
+every subject an outcome:
 
 - `contig_placement_status` is `contig_place`'s `contig_status`, one row per subject
   contig;
@@ -12,11 +12,14 @@ step refuses a run in which a subject contig or a subject has no outcome row:
   `njoin_status`, a one-contig subject's (LCG, UNBINNED) from its contig's status;
 - `genome_placement` is the MAG's joined placement, or the one-contig subject's
   contig placement.
+
+The step refuses a run with a MAG that `njoin_place` gave no outcome.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -33,6 +36,7 @@ from qiita_common.placement_constants import (
     GENOME_PLACEMENT_FILTER_TABLE,
     GENOME_PLACEMENT_STATUS_TABLE,
     GENOME_PLACEMENT_TABLE,
+    JEST_FILTER_FILE,
     JEST_POST_ALPHA,
     JEST_PRE_ALPHA,
     JEST_VERSION,
@@ -85,32 +89,33 @@ def _refuse_missing_outcomes(conn: duckdb.DuckDBPyConnection) -> None:
     ).fetchall()
     if missing_mag:
         raise RuntimeError(f"MAGs {[r[0] for r in missing_mag]} have no njoin_place outcome")
-    multi = conn.execute(
-        "SELECT genome_idx FROM status"
-        f" WHERE kind <> '{KIND_MAG}' GROUP BY genome_idx HAVING count(*) > 1 ORDER BY 1 LIMIT 5"
-    ).fetchall()
-    if multi:
-        raise RuntimeError(
-            f"subjects {[r[0] for r in multi]} are not MAGs but hold more than one contig"
-        )
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     info = json.loads(inputs.njoin_info.read_text())
     out = workspace / STAGING_DIR
+    # A retry stages every table again.
+    shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
-    run = (
-        f"{inputs.prep_sample_idx}::BIGINT AS prep_sample_idx,"
-        f" {inputs.assembly_processing_idx}::BIGINT AS processing_idx,"
-        f" {int(info['reference_index_idx'])}::BIGINT AS reference_index_idx,"
-        f" {inputs.placement_reference_idx}::BIGINT AS reference_idx"
-    )
+    # The run's key and reference, one row; every SELECT below cross joins it as `k`.
+    run = "k.*"
     candidates = ", ".join(CANDIDATE_COLUMNS)
     with duckdb.connect() as conn:
+        conn.execute(
+            "CREATE TEMP TABLE run_key AS SELECT ? AS prep_sample_idx, ? AS processing_idx,"
+            " ? AS reference_index_idx, ? AS placer_krepp_version, ? AS reference_idx",
+            [
+                inputs.prep_sample_idx,
+                inputs.assembly_processing_idx,
+                int(info["reference_index_idx"]),
+                info["placer_krepp_version"],
+                inputs.placement_reference_idx,
+            ],
+        )
         for name, path in (
             ("status", inputs.contig_status),
             ("placements", inputs.placements),
-            ("jest_filter", inputs.jest_result / "filter.parquet"),
+            ("jest_filter", inputs.jest_result / JEST_FILTER_FILE),
             ("njoin_placements", inputs.njoin_placements),
             ("njoin_status", inputs.njoin_status),
         ):
@@ -120,19 +125,21 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         _stage(
             conn,
             CONTIG_PLACEMENT_STATUS_TABLE,
-            f"SELECT {run}, feature_idx, genome_idx, kind, bp, placed, n_candidates FROM status",
+            f"SELECT {run}, feature_idx, genome_idx, kind, bp, placed, n_candidates"
+            " FROM status CROSS JOIN run_key k",
             out,
         )
         _stage(
             conn,
             CONTIG_PLACEMENT_TABLE,
-            f"SELECT {run}, feature_idx, {candidates} FROM placements",
+            f"SELECT {run}, feature_idx, {candidates} FROM placements CROSS JOIN run_key k",
             out,
         )
         _stage(
             conn,
             GENOME_PLACEMENT_FILTER_TABLE,
-            f"SELECT {run}, genome_idx, feature_idx, pre_p, post_p, jest_pass FROM jest_filter",
+            f"SELECT {run}, genome_idx, feature_idx, pre_p, post_p, jest_pass"
+            " FROM jest_filter CROSS JOIN run_key k",
             out,
         )
         _stage(
@@ -140,12 +147,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             GENOME_PLACEMENT_STATUS_TABLE,
             f"""
             SELECT {run}, n.genome_idx, '{KIND_MAG}' AS kind, n.placed, n.n_contigs,
-                   n.bp_joined AS bp_placed, n.cap_applied, n.jest_consensus_edge
-            FROM njoin_status n
+                   n.query_bp, n.cap_applied, n.jest_consensus_edge
+            FROM njoin_status n CROSS JOIN run_key k
             UNION ALL
-            SELECT {run}, s.genome_idx, s.kind, s.placed, 1 AS n_contigs, s.bp AS bp_placed,
+            SELECT {run}, s.genome_idx, s.kind, s.placed, 1 AS n_contigs, s.bp AS query_bp,
                    NULL AS cap_applied, NULL AS jest_consensus_edge
-            FROM status s WHERE s.kind <> '{KIND_MAG}'
+            FROM status s CROSS JOIN run_key k WHERE s.kind <> '{KIND_MAG}'
             """,
             out,
         )
@@ -153,10 +160,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             conn,
             GENOME_PLACEMENT_TABLE,
             f"""
-            SELECT {run}, genome_idx, {candidates} FROM njoin_placements
+            SELECT {run}, genome_idx, {candidates} FROM njoin_placements CROSS JOIN run_key k
             UNION ALL
             SELECT {run}, s.genome_idx, {", ".join("p." + c for c in CANDIDATE_COLUMNS)}
-            FROM placements p JOIN status s USING (feature_idx)
+            FROM placements p JOIN status s USING (feature_idx) CROSS JOIN run_key k
             WHERE s.kind <> '{KIND_MAG}'
             """,
             out,
@@ -172,17 +179,16 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         settings.update({f"njoin_{k}": v for k, v in info["njoin_place_krepp_settings"].items()})
         conn.execute(
             "CREATE TEMP TABLE run_row AS SELECT"
-            f" {run}, ? AS build_label, ? AS build_krepp_version, ? AS placer_krepp_version,"
+            f" {run}, ? AS build_label, ? AS build_krepp_version,"
             " map(?::VARCHAR[], ?::VARCHAR[]) AS place_krepp_settings, ? AS jest_version,"
             " ? AS jest_null_sha256, ? AS pre_alpha, ? AS post_alpha, ? AS cap_fraction,"
             " ? AS cap_comparison, ? AS cap_denominator, ? AS njoin_gap_bases,"
             " ? AS membership_fingerprint, ? AS work_ticket_idx, ? AS placed_at,"
             " ? AS n_subject_contigs, ? AS n_contigs_placed, ? AS n_subjects,"
-            " ? AS n_subjects_placed",
+            " ? AS n_subjects_placed FROM run_key k",
             [
                 info["build_label"],
                 info["build_krepp_version"],
-                info["placer_krepp_version"],
                 list(settings),
                 list(settings.values()),
                 JEST_VERSION,

@@ -128,18 +128,30 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
     ReplaceKey::borrows("gene_call_contig", "assembly_membership"),
     ReplaceKey::borrows("gene_call", "assembly_membership"),
     // The placement tables (`ducklake::ensure_placement_tables`), keyed on the
-    // placement run: one assembly run placed on one krepp build. `placement_load`
+    // placement run: one assembly run placed on one krepp build by one krepp. `placement_load`
     // derives every file from its own workspace and writes one placement_run row per
     // run, so placement_run is never empty; the other five can be (no subject placed,
     // no MAG) and borrow its keys, as bin_quality borrows assembly_membership's. A
-    // re-placement of a run on the same build replaces its rows; one on another build
-    // is a run of its own.
+    // re-placement of a run on the same build by the same krepp replaces its rows; one
+    // on another build or by another krepp is a run of its own.
     ReplaceKey::own("placement_run", &PLACEMENT_RUN_KEY),
-    ReplaceKey::borrows_placement_run("contig_placement_status"),
-    ReplaceKey::borrows_placement_run("contig_placement"),
-    ReplaceKey::borrows_placement_run("genome_placement_filter"),
-    ReplaceKey::borrows_placement_run("genome_placement_status"),
-    ReplaceKey::borrows_placement_run("genome_placement"),
+    ReplaceKey::borrows_key(
+        "contig_placement_status",
+        &PLACEMENT_RUN_KEY,
+        "placement_run",
+    ),
+    ReplaceKey::borrows_key("contig_placement", &PLACEMENT_RUN_KEY, "placement_run"),
+    ReplaceKey::borrows_key(
+        "genome_placement_filter",
+        &PLACEMENT_RUN_KEY,
+        "placement_run",
+    ),
+    ReplaceKey::borrows_key(
+        "genome_placement_status",
+        &PLACEMENT_RUN_KEY,
+        "placement_run",
+    ),
+    ReplaceKey::borrows_key("genome_placement", &PLACEMENT_RUN_KEY, "placement_run"),
     // amplicon's twin of assembly_membership: same key, same argument. amplicon_load
     // derives the whole run's rows from its own workspace and never reads the lake
     // back, and a re-run resolves to the same processing_idx, so a --force resubmit
@@ -155,7 +167,12 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
 ];
 
 /// The placement run key (`qiita_common.placement_constants.PLACEMENT_RUN_KEY`).
-const PLACEMENT_RUN_KEY: [&str; 3] = ["prep_sample_idx", "processing_idx", "reference_index_idx"];
+const PLACEMENT_RUN_KEY: [&str; 4] = [
+    "prep_sample_idx",
+    "processing_idx",
+    "reference_index_idx",
+    "placer_krepp_version",
+];
 
 /// One `REPLACE_KEY_TABLES` entry.
 struct ReplaceKey {
@@ -203,13 +220,17 @@ impl ReplaceKey {
         }
     }
 
-    /// An entry keyed on the placement run, `PLACEMENT_RUN_KEY`, whose delete keys
-    /// come from `placement_run`'s incoming files.
-    const fn borrows_placement_run(table: &'static str) -> Self {
+    /// An entry keyed on `key`, whose delete keys come from `key_source`'s incoming
+    /// files.
+    const fn borrows_key(
+        table: &'static str,
+        key: &'static [&'static str],
+        key_source: &'static str,
+    ) -> Self {
         Self {
             table,
-            key: &PLACEMENT_RUN_KEY,
-            key_source: "placement_run",
+            key,
+            key_source,
         }
     }
 }

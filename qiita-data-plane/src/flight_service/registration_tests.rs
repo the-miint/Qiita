@@ -444,7 +444,12 @@ fn placement_tables_are_replaced_per_run_on_the_placement_run_keys() {
             .unwrap_or_else(|| panic!("{table} is not replace-keyed"));
         assert_eq!(
             entry.key,
-            &["prep_sample_idx", "processing_idx", "reference_index_idx"],
+            &[
+                "prep_sample_idx",
+                "processing_idx",
+                "reference_index_idx",
+                "placer_krepp_version"
+            ],
             "{table}"
         );
         assert_eq!(entry.key_source, "placement_run", "{table}");
@@ -3019,7 +3024,13 @@ fn placement_current_macros_follow_membership_and_krepp() {
     let runs = |krepp: &str| {
         crate::flight_service::export::current_placement_runs(&reader, build, krepp).unwrap()
     };
-    assert_eq!(runs("v0.12.3"), vec![(prep_sample, run)]);
+    assert_eq!(
+        runs("v0.12.3"),
+        vec![crate::flight_service::export::PlacementRunKey {
+            prep_sample_idx: prep_sample,
+            processing_idx: run
+        }]
+    );
     assert!(runs("v0.13.0").is_empty());
 
     // Re-assembly: the same contig is now in another subject.

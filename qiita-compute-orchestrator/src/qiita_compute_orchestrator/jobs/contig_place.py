@@ -2,11 +2,10 @@
 krepp, on the build the ticket is fixed to (`_placement`).
 
 Reads the run's membership export (`export-assembly-membership`: feature_idx, kind,
-bin_id, genome_idx) and the run's contigs from the lake. The two must name the same
-contigs: the Postgres copy keeps rows the lake has replaced
-(`repositories.assembly.ASSEMBLY_MEMBERSHIP_ROWS_SQL` in the control plane), so a
-mismatch, or a contig the export puts in two subjects, fails the step. The subjects
-are `_assembly_subjects`'. All subject contigs go to one `place_krepp` call.
+bin_id, genome_idx) and the run's contigs from the lake. A contig in one and not
+the other, or one the export puts in two subjects, fails the step (the export's
+docstring says why the two can differ). All subject contigs (`_assembly_subjects`)
+go to one `place_krepp` call.
 
 Outputs:
 
@@ -16,12 +15,12 @@ Outputs:
   `feature_idx`, `genome_idx`, `kind`, `bp`, `placed`, `n_candidates`.
 - `jest_inputs`: a directory with the build's `labelled.nwk` and `null.txt`, and
   `settings.json` (the JEST alphas, `qiita_common.placement_constants`), for the JEST
-  container, which reads only files.
+  image.
 - `placement_info`: `placement_info.json`, what `placement_load` records in
   `placement_run` about this placement: the build, both krepp versions, the
   `place_krepp` settings, the sha256 of the null, and the membership fingerprint
   (`qiita_common.placement_constants.MEMBERSHIP_FINGERPRINT_SQL`) of the export,
-  which the check above has matched to the lake's contigs.
+  once the export and the lake agree.
 """
 
 from __future__ import annotations
@@ -35,6 +34,7 @@ from qiita_common.parquet import validate_parquet_path
 from qiita_common.placement_constants import (
     JEST_POST_ALPHA,
     JEST_PRE_ALPHA,
+    JEST_SETTINGS_FILE,
     MEMBERSHIP_FINGERPRINT_SQL,
 )
 
@@ -50,6 +50,8 @@ from ..node_cache import default_threads, sha256_file
 from ._assembly_subjects import subject_contig_predicate
 from ._placement import (
     CANDIDATE_COLUMNS,
+    DUCKDB_CAP_GB,
+    DUCKDB_MEMORY_GB,
     open_build,
     place,
     place_krepp_settings,
@@ -62,15 +64,10 @@ YAML_STEP_NAME = "contig_place"
 PLACEMENTS_FILE = "placements.parquet"
 CONTIG_STATUS_FILE = "contig_status.parquet"
 JEST_INPUTS_DIR = "jest_inputs"
-JEST_SETTINGS_FILE = "settings.json"
 PLACEMENT_INFO_FILE = "placement_info.json"
 
-# DuckDB's memory_limit off SLURM; under SLURM `resolve_duckdb_memory_gb` sizes it to
-# the allocation. The krepp index is memory-mapped by krepp, outside DuckDB's limit.
-_DUCKDB_MEMORY_GB = 8
 
-
-# place_krepp's `batch_bases` for one sample's contigs. Measured on w43_r0-25 (2,869
+# place_krepp's `batch_bases` for one assembly run's contigs. Measured on w43_r0-25 (2,869
 # contigs, 221.3 Mbp, 8 threads, cold cache, node-local index, 230G step): 1,689.6 s
 # and 205 GiB step max with batch_bases 1,000,000, against 3,847.7 s with the
 # defaults, where 1-3 of 8 threads were busy; the same placement in a 160G step
@@ -139,7 +136,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         apply_duckdb_settings(
             conn,
             duckdb_tmp,
-            memory_gb=resolve_duckdb_memory_gb(_DUCKDB_MEMORY_GB, threads=threads),
+            memory_gb=resolve_duckdb_memory_gb(
+                DUCKDB_MEMORY_GB, threads=threads, cap_gb=DUCKDB_CAP_GB
+            ),
             threads=threads,
         )
         placer = placer_krepp_version(conn)
@@ -160,9 +159,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         ).fetchone()
         conn.execute(
             "CREATE TEMP TABLE subject_contig AS"
-            " SELECT m.feature_idx, m.genome_idx, m.kind, length(c.sequence1)::BIGINT AS bp"
-            " FROM membership m JOIN contig c ON c.read_id = m.feature_idx"
-            f" WHERE {subject_contig_predicate('m.kind', 'length(c.sequence1)')}"
+            " SELECT feature_idx, genome_idx, kind, bp FROM ("
+            "   SELECT m.feature_idx, m.genome_idx, m.kind, length(c.sequence1) AS bp"
+            "   FROM membership m JOIN contig c ON c.read_id = m.feature_idx)"
+            f" WHERE {subject_contig_predicate('kind', 'bp')}"
         )
         conn.execute(
             "CREATE TEMP VIEW query AS SELECT c.read_id, c.sequence1 FROM contig c"
@@ -177,7 +177,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         )
         conn.execute(
             f"COPY (SELECT read_id AS feature_idx, {', '.join(CANDIDATE_COLUMNS)} FROM placed"
-            f" ORDER BY feature_idx, edge_num) TO {_sql_path(workspace / PLACEMENTS_FILE)}"
+            f") TO {_sql_path(workspace / PLACEMENTS_FILE)}"
             f" ({PARQUET_OPTS_TRANSFER})"
         )
         conn.execute(
@@ -186,11 +186,13 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             " FROM subject_contig s"
             " LEFT JOIN (SELECT read_id, count(*) AS n FROM placed GROUP BY read_id) p"
             "   ON p.read_id = s.feature_idx"
-            f" ORDER BY s.feature_idx) TO {_sql_path(workspace / CONTIG_STATUS_FILE)}"
+            f") TO {_sql_path(workspace / CONTIG_STATUS_FILE)}"
             f" ({PARQUET_OPTS_TRANSFER})"
         )
 
     jest_dir = workspace / JEST_INPUTS_DIR
+    # A retry writes the directory again from the build.
+    shutil.rmtree(jest_dir, ignore_errors=True)
     jest_dir.mkdir()
     for rel in (JEST_LABELLED_TREE, JEST_NULL):
         shutil.copyfile(build.folder / rel, jest_dir / Path(rel).name)
