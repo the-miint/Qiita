@@ -3002,6 +3002,16 @@ fn placement_current_macros_follow_membership_and_krepp() {
 
     let reader = Connection::open_in_memory().unwrap();
     ducklake::connect_ducklake(&reader, &connstr, &data_path).unwrap();
+    assert_eq!(
+        crate::flight_service::export::membership_fingerprint(&reader, prep_sample, run).unwrap(),
+        Some(fingerprint.clone()),
+        "the DoAction's fingerprint of the lake membership is the job's"
+    );
+    assert_eq!(
+        crate::flight_service::export::membership_fingerprint(&reader, prep_sample, run + 1)
+            .unwrap(),
+        None
+    );
     let current = |table: &str, krepp: &str| {
         lake_count(
             &reader,

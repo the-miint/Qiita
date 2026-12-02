@@ -66,6 +66,7 @@ from qiita_common.parquet import (
     ROW_GROUP_SIZE_BYTES,
     validate_parquet_path,
 )
+from qiita_common.placement_constants import MEMBERSHIP_FINGERPRINT_SQL
 from qiita_common.qc_reasons import load_qc_reasons
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE, genome_lineage_select_sql
 
@@ -2021,8 +2022,34 @@ async def export_subject_genome_map(
     return out
 
 
+async def lake_membership_fingerprint(
+    *, prep_sample_idx: int, processing_idx: int, signing_key: bytes, data_plane_url: str
+) -> str | None:
+    """The fingerprint (`qiita_common.placement_constants.MEMBERSHIP_FINGERPRINT_SQL`) of
+    one assembly run's lake `assembly_membership`, from the data plane's
+    `membership_fingerprint` DoAction; None when the lake holds no row of the run.
+    Raises pyarrow.flight.FlightError on transport / data-plane failure."""
+    results = await run_signed_flight_call(
+        lambda: sign_action(
+            action="membership_fingerprint",
+            payload={"prep_sample_idx": prep_sample_idx, "processing_idx": processing_idx},
+            secret=signing_key,
+        ),
+        lambda token: _do_action("membership_fingerprint", data_plane_url, token),
+    )
+    if not results:
+        raise RuntimeError("membership_fingerprint DoAction returned no result")
+    return json.loads(results[0].body.to_pybytes())["membership_fingerprint"]
+
+
 async def export_assembly_membership(
-    pool: asyncpg.Pool, prep_sample_idx: int, processing_idx: int, output_dir: Path
+    pool: asyncpg.Pool,
+    prep_sample_idx: int,
+    processing_idx: int,
+    output_dir: Path,
+    *,
+    signing_key: bytes,
+    data_plane_url: str,
 ) -> Path:
     """One assembly run's membership rows, `(feature_idx, kind, bin_id, genome_idx)`,
     from qiita.assembly_membership, as a Parquet under
@@ -2030,10 +2057,13 @@ async def export_assembly_membership(
     to, for a job that has no database access.
 
     Postgres keeps a row the lake's copy has since replaced
-    (`repositories.assembly.ASSEMBLY_MEMBERSHIP_ROWS_SQL`), so the job that pairs these
-    rows with the run's streamed contigs compares the two feature sets.
+    (`repositories.assembly.ASSEMBLY_MEMBERSHIP_ROWS_SQL`). A placement records the
+    fingerprint of these rows, and the lake's `_current` macros compare it with the
+    fingerprint of the lake's rows, so the export is refused unless the two
+    fingerprints are equal: the rows are the lake's, kind and bin_id included.
 
-    Raises as `_require_run_membership_with_genomes` says.
+    Raises as `_require_run_membership_with_genomes` says, and when the fingerprints
+    differ.
     """
     await _require_run_membership_with_genomes(
         pool, "export-assembly-membership", prep_sample_idx, processing_idx
@@ -2056,6 +2086,23 @@ async def export_assembly_membership(
         ),
         sink=out,
     )
+    with duckdb.connect() as conn:
+        (exported,) = conn.execute(
+            f"SELECT {MEMBERSHIP_FINGERPRINT_SQL} FROM read_parquet(?)", [str(out)]
+        ).fetchone()
+    lake = await lake_membership_fingerprint(
+        prep_sample_idx=prep_sample_idx,
+        processing_idx=processing_idx,
+        signing_key=signing_key,
+        data_plane_url=data_plane_url,
+    )
+    if exported != lake:
+        raise RuntimeError(
+            f"export-assembly-membership: assembly run (prep_sample {prep_sample_idx},"
+            f" processing {processing_idx}): the Postgres membership's fingerprint is"
+            f" {exported}, the lake's is {lake}; the two disagree on which contigs the run"
+            " holds or which subject one belongs to"
+        )
     return out
 
 

@@ -20,8 +20,8 @@ Outputs:
 - `placement_info`: `placement_info.json`, what `placement_load` records in
   `placement_run` about this placement: the build, both krepp versions, the
   `place_krepp` settings, the sha256 of the null, and the membership fingerprint
-  (`qiita_common.placement_constants.MEMBERSHIP_FINGERPRINT_SQL`) of the export,
-  once the export and the lake agree.
+  (`qiita_common.placement_constants.MEMBERSHIP_FINGERPRINT_SQL`) of the export, which
+  the export action has checked equals the lake membership's.
 """
 
 from __future__ import annotations

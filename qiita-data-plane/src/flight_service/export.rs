@@ -131,6 +131,25 @@ impl QiitaFlightService {
     /// The `(prep_sample_idx, processing_idx)` of every placement run on one krepp
     /// build that is current for one placing krepp
     /// (`ducklake::ensure_placement_current_macros`). Read-only.
+    /// The fingerprint of one assembly run's lake membership
+    /// (`membership_fingerprint`), so the control plane can check that the membership
+    /// it exports for placement is the lake's. Read-only.
+    pub(super) async fn membership_fingerprint_action(
+        &self,
+        action: &Action,
+    ) -> Result<Response<<Self as FlightService>::DoActionStream>, Status> {
+        let payload =
+            self.verify_action_payload(action, auth::verify_membership_fingerprint, |p| {
+                p.action.as_str()
+            })?;
+        let fingerprint = self
+            .blocking_lake("membership_fingerprint", move |conn| {
+                membership_fingerprint(conn, payload.prep_sample_idx, payload.processing_idx)
+            })
+            .await?;
+        Self::action_response(&serde_json::json!({ "membership_fingerprint": fingerprint }))
+    }
+
     pub(super) async fn current_placement_runs_action(
         &self,
         action: &Action,
@@ -150,6 +169,25 @@ impl QiitaFlightService {
             .await?;
         Self::action_response(&serde_json::json!({ "runs": runs }))
     }
+}
+
+/// `membership_fingerprint_action`'s query, on a borrowed instance: the fingerprint
+/// of one run's lake `assembly_membership`, None when the lake holds no row of it.
+pub(super) fn membership_fingerprint(
+    conn: &Connection,
+    prep_sample_idx: i64,
+    processing_idx: i64,
+) -> Result<Option<String>, Status> {
+    conn.query_row(
+        &format!(
+            "SELECT {} FROM qiita_lake.assembly_membership \
+             WHERE prep_sample_idx = ? AND processing_idx = ?",
+            crate::ducklake::PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL
+        ),
+        duckdb::params![prep_sample_idx, processing_idx],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .map_err(|e| Status::internal(format!("membership_fingerprint query failed: {e}")))
 }
 
 /// One current placement run, as `current_placement_runs_action` answers it.

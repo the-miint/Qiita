@@ -10,7 +10,9 @@
   `contig_placement`, `genome_placement_filter`, `genome_placement_status`,
   `genome_placement`. Each has a `<table>_current(placer_krepp_version)` lake macro that
   leaves out placements made before a re-assembly or by another krepp. Placements on
-  several builds and krepp versions are kept side by side.
+  several builds and krepp versions are kept side by side. A placement is refused when
+  the run's membership in Postgres and in the lake disagree (the data plane's new
+  `membership_fingerprint` DoAction answers the lake's side).
 - **`assembly-placement` 1.0.0 (#TBD)** places one completed long-read-assembly run, of
   any version, on the active krepp build of `placement_reference_idx` (required). Its
   JEST step runs in a new image, `assembly-placement-jest-0.3.2.sif` (jest-phylo 0.3.2

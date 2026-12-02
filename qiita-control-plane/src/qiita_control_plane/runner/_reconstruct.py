@@ -643,6 +643,8 @@ async def _run_action_primitive(
             ctx.scope_target["prep_sample_idx"],
             _assembly_processing_idx(bound),
             workspace,
+            signing_key=ctx.signing_key,
+            data_plane_url=ctx.data_plane_url,
         )
         return {entry.outputs[0]: membership_path}
 
