@@ -45,8 +45,9 @@ def add_assembly_placement_parser(backfill_sub: argparse._SubParsersAction) -> N
         description=(
             "For every completed long-read-assembly run, of any version, whose placement"
             " on the reference's active krepp build, by the krepp the control plane"
-            " links, is not current (never placed, placed on another build or by another"
-            " krepp, or placed before a re-assembly), submit one assembly-placement"
+            " links, at the cap fraction, is not current (never placed, placed on another"
+            " build, by another krepp or at another cap fraction, or placed before a"
+            " re-assembly), submit one assembly-placement"
             " ticket. One ticket per prep_sample per pass: re-run the command until"
             " nothing is writable. Dry-run by default. Needs DATABASE_URL and a PAT."
         ),
