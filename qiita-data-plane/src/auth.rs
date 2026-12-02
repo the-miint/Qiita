@@ -499,6 +499,32 @@ pub fn verify_mask_metrics(
     serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
 }
 
+/// Parsed payload for the `current_placement_runs` DoAction.
+///
+/// Wire shape pinned by
+/// `qiita_control_plane.actions.library.current_placement_runs`:
+/// `{"action": "current_placement_runs", "reference_index_idx": N,
+/// "placer_krepp_version": "..."}`: the placement runs on one krepp build that are
+/// current for one placing krepp (`ducklake::ensure_placement_current_macros`).
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurrentPlacementRunsPayload {
+    pub action: String,
+    /// `qiita.reference_index.reference_index_idx` of the krepp build.
+    pub reference_index_idx: i64,
+    /// krepp's version string as the placing miint reports it.
+    pub placer_krepp_version: String,
+}
+
+/// Verify a `current_placement_runs` DoAction token and return its parsed payload.
+pub fn verify_current_placement_runs(
+    ticket: &[u8],
+    verifying_key: &VerifyingKey,
+) -> Result<CurrentPlacementRunsPayload, AuthError> {
+    let payload_bytes = verify_ticket_raw(ticket, verifying_key)?;
+    serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
+}
+
 /// Parsed DoPut ticket payload.
 ///
 /// Wire shape pinned by `qiita_control_plane.auth.tickets.sign_doput`:

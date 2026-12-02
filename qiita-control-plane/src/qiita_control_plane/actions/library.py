@@ -2996,6 +2996,48 @@ async def mask_metrics_data(
     return json.loads(results[0].body.to_pybytes())
 
 
+def linked_krepp_version() -> str:
+    """krepp's own version string as the miint staged for the control plane reports
+    it (`miint_versions()`, library `krepp-version`). The staged directory is the one
+    the compute orchestrator's jobs load (`make preflight` compares the two)."""
+    from ..miint import connect_with_miint_staged
+
+    with connect_with_miint_staged() as conn:
+        row = conn.execute(
+            "SELECT version FROM miint_versions() WHERE library = 'krepp-version'"
+        ).fetchone()
+    if row is None:
+        raise RuntimeError("the staged miint reports no krepp-version row in miint_versions()")
+    return row[0]
+
+
+async def current_placement_runs(
+    *,
+    reference_index_idx: int,
+    placer_krepp_version: str,
+    signing_key: bytes,
+    data_plane_url: str,
+) -> list[tuple[int, int]]:
+    """The `(prep_sample_idx, processing_idx)` of every placement run on krepp build
+    `reference_index_idx` that is current for `placer_krepp_version`, from the data
+    plane's `current_placement_runs` DoAction. Raises pyarrow.flight.FlightError on
+    transport / data-plane failure."""
+    results = await run_signed_flight_call(
+        lambda: sign_action(
+            action="current_placement_runs",
+            payload={
+                "reference_index_idx": reference_index_idx,
+                "placer_krepp_version": placer_krepp_version,
+            },
+            secret=signing_key,
+        ),
+        lambda token: _do_action("current_placement_runs", data_plane_url, token),
+    )
+    if not results:
+        raise RuntimeError("current_placement_runs DoAction returned no result")
+    return [tuple(run) for run in json.loads(results[0].body.to_pybytes())["runs"]]
+
+
 async def delete_read_mask_block_data(
     *,
     mask_idx: int,

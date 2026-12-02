@@ -13,6 +13,7 @@ generic POST /api/v1/library/{name} dispatch (routes/library.py) so
 workflow runners and HTTP callers share one transport.
 """
 
+import asyncio
 import base64
 import json
 from pathlib import Path
@@ -39,6 +40,7 @@ from qiita_common.api_paths import (
     PATH_REFERENCE_INDEX,
     PATH_REFERENCE_INDEX_REMOVE,
     PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID,
+    PATH_REFERENCE_PLACEMENT_RUN_CURRENT,
     PATH_REFERENCE_PREFIX,
     PATH_REFERENCE_ROOT,
     PATH_REFERENCE_SHARD_INDEX_STATUS,
@@ -51,10 +53,13 @@ from qiita_common.assembly_constants import (
 )
 from qiita_common.auth_constants import Scope
 from qiita_common.models import (
+    INDEX_TYPE_KREPP,
+    CurrentPlacementRuns,
     DoGetTicketRequest,
     DoGetTicketResponse,
     GenomeMapEntry,
     GenomeMapResponse,
+    PlacementRunKey,
     ReferenceCreateRequest,
     ReferenceDeleteResponse,
     ReferenceExclusionCreateRequest,
@@ -63,6 +68,7 @@ from qiita_common.models import (
     ReferenceExclusionSyncResponse,
     ReferenceGenomeMember,
     ReferenceIndex,
+    ReferenceIndexState,
     ReferenceKind,
     ReferencePhylogenyEdgeIdMintResponse,
     ReferenceResponse,
@@ -74,8 +80,10 @@ from qiita_common.models import (
 from qiita_common.parquet import PARQUET_MEDIA_TYPE, PARQUET_RESPONSES
 
 from ..actions.library import (
+    current_placement_runs,
     delete_reference_data,
     genome_map_parquet,
+    linked_krepp_version,
     mint_phylogeny_edge_id_data,
     sync_reference_exclusion_data,
 )
@@ -248,6 +256,52 @@ async def remove_reference_krepp_build(
     )
     row["params"] = json.loads(row["params"])
     return ReferenceIndex(**row)
+
+
+@router.get(PATH_REFERENCE_PLACEMENT_RUN_CURRENT)
+async def get_current_placement_runs(
+    reference_idx: Annotated[int, Field(gt=0)],
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    signing_key: bytes = Depends(get_flight_signing_key),
+    data_plane_url: str = Depends(get_data_plane_url),
+    _scope: Principal = Depends(require_scope(Scope.REFERENCE_WRITE)),
+) -> CurrentPlacementRuns:
+    """The assembly runs whose placement on the reference's active krepp build, by
+    the krepp the control plane's staged miint links, is current
+    (`qiita_common.models.CurrentPlacementRuns`): what `qiita-admin backfill
+    assembly-placement` plans from. `reference:write`, the scope of the krepp build
+    workflows. 404 when the reference has no active krepp build; 502 when the data
+    plane cannot answer."""
+    await require_reference_exists(pool, reference_idx)
+    build = await pool.fetchval(
+        "SELECT reference_index_idx FROM qiita.reference_index"
+        " WHERE reference_idx = $1 AND index_type = $2 AND state = $3",
+        reference_idx,
+        INDEX_TYPE_KREPP,
+        ReferenceIndexState.ACTIVE.value,
+    )
+    if build is None:
+        raise HTTPException(
+            status_code=404, detail=f"reference {reference_idx} has no active krepp build"
+        )
+    krepp = await asyncio.to_thread(linked_krepp_version)
+    try:
+        runs = await current_placement_runs(
+            reference_index_idx=build,
+            placer_krepp_version=krepp,
+            signing_key=signing_key,
+            data_plane_url=data_plane_url,
+        )
+    except _flight.FlightError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"data plane current_placement_runs failed: {exc}"
+        ) from exc
+    return CurrentPlacementRuns(
+        reference_idx=reference_idx,
+        reference_index_idx=build,
+        placer_krepp_version=krepp,
+        runs=[PlacementRunKey(prep_sample_idx=p, processing_idx=q) for p, q in runs],
+    )
 
 
 @router.get(PATH_REFERENCE_INDEX)

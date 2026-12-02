@@ -302,6 +302,31 @@ fn verify_ticket_defaults_members_when_absent() {
     assert!(parsed.members.is_empty());
 }
 
+// -------------------- current_placement_runs --------------------
+
+#[test]
+fn verify_current_placement_runs_round_trip_and_rejects_extra_fields() {
+    let payload = br#"{"action":"current_placement_runs","reference_index_idx":3,"placer_krepp_version":"v0.12.3"}"#;
+    let parsed = verify_current_placement_runs(
+        &build_ticket(payload, &test_signing_key(), future_expiry(300)),
+        &test_vk(),
+    )
+    .expect("valid token should verify");
+    assert_eq!(parsed.action, "current_placement_runs");
+    assert_eq!(parsed.reference_index_idx, 3);
+    assert_eq!(parsed.placer_krepp_version, "v0.12.3");
+
+    let extra = br#"{"action":"current_placement_runs","reference_index_idx":3,"placer_krepp_version":"v","x":1}"#;
+    assert!(matches!(
+        verify_current_placement_runs(
+            &build_ticket(extra, &test_signing_key(), future_expiry(300)),
+            &test_vk()
+        )
+        .unwrap_err(),
+        AuthError::MalformedPayload(_)
+    ));
+}
+
 // -------------------- mask_metrics --------------------
 
 #[test]

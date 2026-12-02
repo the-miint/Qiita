@@ -328,6 +328,24 @@ class ReferenceIndexState(StrEnum):
     REMOVED = "removed"
 
 
+class PlacementRunKey(BaseModel):
+    """One assembly run, as a placement run names it."""
+
+    prep_sample_idx: int
+    processing_idx: int
+
+
+class CurrentPlacementRuns(BaseModel):
+    """The assembly runs whose placement on `reference_index_idx` (the reference's
+    active krepp build), by krepp `placer_krepp_version` (the one the control plane's
+    miint links), is current: placed over the membership the lake holds now."""
+
+    reference_idx: int
+    reference_index_idx: int
+    placer_krepp_version: str
+    runs: list[PlacementRunKey]
+
+
 class ReferenceIndex(BaseModel):
     """A built search index for a reference (e.g. a rype `.ryxdi` directory).
 

@@ -127,6 +127,53 @@ impl QiitaFlightService {
 
         Self::action_response(&counts)
     }
+
+    /// The `(prep_sample_idx, processing_idx)` of every placement run on one krepp
+    /// build that is current for one placing krepp: placed over the membership the
+    /// lake holds now (`ducklake::ensure_placement_current_macros`). Read-only; the
+    /// control plane's placement backfill plans from it.
+    pub(super) async fn current_placement_runs_action(
+        &self,
+        action: &Action,
+    ) -> Result<Response<<Self as FlightService>::DoActionStream>, Status> {
+        let payload =
+            self.verify_action_payload(action, auth::verify_current_placement_runs, |p| {
+                p.action.as_str()
+            })?;
+        let runs = self
+            .blocking_lake("current_placement_runs", move |conn| {
+                current_placement_runs(
+                    conn,
+                    payload.reference_index_idx,
+                    &payload.placer_krepp_version,
+                )
+            })
+            .await?;
+        Self::action_response(&serde_json::json!({ "runs": runs }))
+    }
+}
+
+/// `current_placement_runs_action`'s query, on a borrowed instance.
+pub(super) fn current_placement_runs(
+    conn: &Connection,
+    reference_index_idx: i64,
+    placer_krepp_version: &str,
+) -> Result<Vec<(i64, i64)>, Status> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT prep_sample_idx, processing_idx \
+             FROM qiita_lake.placement_run_current(?) \
+             WHERE reference_index_idx = ? ORDER BY ALL",
+        )
+        .map_err(|e| Status::internal(format!("current_placement_runs prepare failed: {e}")))?;
+    let rows = stmt
+        .query_map(
+            duckdb::params![placer_krepp_version, reference_index_idx],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .map_err(|e| Status::internal(format!("current_placement_runs query failed: {e}")))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Status::internal(format!("current_placement_runs row failed: {e}")))
 }
 
 /// Canonical Parquet write options for an exported reads file: a copy of

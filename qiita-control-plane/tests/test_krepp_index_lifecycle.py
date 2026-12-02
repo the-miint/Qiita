@@ -608,8 +608,9 @@ async def test_an_older_unfinished_placement_of_the_prep_sample_refuses_a_newer_
     from qiita_control_plane.testing.db_seeds import (
         seed_action_if_absent,
         seed_biosample_with_sequenced_prep_sample,
+        seed_user_principal,
     )
-    from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+    from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
 
     pool = world["pool"]
     action_id, version = "krepp-placement-concurrency-test", "1.0.0"
@@ -617,9 +618,8 @@ async def test_an_older_unfinished_placement_of_the_prep_sample_refuses_a_newer_
     # (work_ticket_one_in_flight_per_prep_sample).
     for v in (version, "1.0.1"):
         await seed_action_if_absent(pool, action_id=action_id, version=v, target_kind="prep_sample")
-    biosample_idx, prep = await seed_biosample_with_sequenced_prep_sample(
-        pool, owner_idx=world["principal_idx"]
-    )
+    owner = await seed_user_principal(pool, prefix="krepp-conc", suffix=uuid.uuid4().hex[:8])
+    biosample_idx, prep = await seed_biosample_with_sequenced_prep_sample(pool, owner_idx=owner)
 
     async def ticket(context: str, state: WorkTicketState, v: str = version) -> int:
         return await pool.fetchval(
@@ -651,3 +651,4 @@ async def test_an_older_unfinished_placement_of_the_prep_sample_refuses_a_newer_
         await teardown_entity_graph(
             pool, study_idxs=[], biosample_idxs=[biosample_idx], prep_sample_idxs=[prep]
         )
+        await delete_principal(pool, owner)

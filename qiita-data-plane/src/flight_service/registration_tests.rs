@@ -3016,6 +3016,11 @@ fn placement_current_macros_follow_membership_and_krepp() {
         "current run's rows"
     );
     assert_eq!(current("contig_placement", "v0.13.0"), 0, "another krepp");
+    let runs = |krepp: &str| {
+        crate::flight_service::export::current_placement_runs(&reader, build, krepp).unwrap()
+    };
+    assert_eq!(runs("v0.12.3"), vec![(prep_sample, run)]);
+    assert!(runs("v0.13.0").is_empty());
 
     // Re-assembly: the same contig is now in another subject.
     register_parquets(
@@ -3028,6 +3033,10 @@ fn placement_current_macros_follow_membership_and_krepp() {
         current("contig_placement", "v0.12.3"),
         0,
         "stale after re-assembly"
+    );
+    assert!(
+        runs("v0.12.3").is_empty(),
+        "the backfill sees the run as stale"
     );
     assert_eq!(
         lake_count(

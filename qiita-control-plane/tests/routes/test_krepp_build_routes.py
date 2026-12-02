@@ -9,6 +9,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_REFERENCE_INDEX_REMOVE,
+    URL_REFERENCE_PLACEMENT_RUN_CURRENT,
     URL_WORK_TICKET_RUN,
 )
 from qiita_common.models import INDEX_TYPE_KREPP, ReferenceIndexState
@@ -18,6 +19,7 @@ pytestmark = pytest.mark.db
 _ACTION_ID = "krepp-redrive-test"
 _VERSION = "1.0.0"
 _WT = "qiita_control_plane.routes.work_ticket"
+_REF = "qiita_control_plane.routes.reference"
 
 
 @pytest_asyncio.fixture
@@ -168,3 +170,43 @@ async def test_remove_404s_a_build_of_another_reference(client, failed_ticket_on
     w = failed_ticket_on_build
     resp = await client.post(_remove_url(w, reference_idx=w["reference_idx"] + 100000))
     assert resp.status_code == 404
+
+
+async def test_current_placement_runs_asks_the_data_plane_about_the_active_build(
+    client, failed_ticket_on_build, monkeypatch
+):
+    """The route names the reference's active build and the linked krepp to the data
+    plane, and 404s a reference with no active build."""
+    w = failed_ticket_on_build
+    url = URL_REFERENCE_PLACEMENT_RUN_CURRENT.format(reference_idx=w["reference_idx"])
+    asked = []
+
+    async def fake_runs(**kwargs):
+        asked.append(kwargs)
+        return [(11, 12), (13, 14)]
+
+    monkeypatch.setattr(_REF + ".current_placement_runs", fake_runs)
+    monkeypatch.setattr(_REF + ".linked_krepp_version", lambda: "v0.12.3")
+
+    resp = await client.get(url)
+    assert resp.status_code == 404, "the only build is retired"
+
+    await w["pool"].execute(
+        "UPDATE qiita.reference_index SET state = $2 WHERE reference_index_idx = $1",
+        w["build"],
+        ReferenceIndexState.ACTIVE,
+    )
+    resp = await client.get(url)
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "reference_idx": w["reference_idx"],
+        "reference_index_idx": w["build"],
+        "placer_krepp_version": "v0.12.3",
+        "runs": [
+            {"prep_sample_idx": 11, "processing_idx": 12},
+            {"prep_sample_idx": 13, "processing_idx": 14},
+        ],
+    }
+    assert [(a["reference_index_idx"], a["placer_krepp_version"]) for a in asked] == [
+        (w["build"], "v0.12.3")
+    ]
