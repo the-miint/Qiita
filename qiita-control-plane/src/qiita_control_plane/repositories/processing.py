@@ -123,6 +123,20 @@ async def mint_processing(
         raise ProcessingDeprecated(str(exc)) from exc
 
 
+async def processing_idxs_containing(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, params: dict
+) -> list[int]:
+    """The processing_idx of every qiita.processing row whose params contain `params`
+    (jsonb `@>`), ascending: the processings that share the settings `params` names
+    and differ in the others."""
+    rows = await pool_or_conn.fetch(
+        "SELECT processing_idx FROM qiita.processing WHERE params @> $1::jsonb"
+        " ORDER BY processing_idx",
+        json.dumps(params),
+    )
+    return [r["processing_idx"] for r in rows]
+
+
 async def fetch_processing_by_idx(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     processing_idx: int,

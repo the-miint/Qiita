@@ -10,6 +10,7 @@ import duckdb
 import pytest
 from helpers import krepp_genomes
 from qiita_common.assembly_constants import KIND_LCG, KIND_MAG, KIND_UNBINNED
+from qiita_common.krepp import KREPP_VERSION_SQL
 from qiita_common.placement_constants import (
     MEMBERSHIP_FINGERPRINT_SQL,
     PLACEMENT_TABLES,
@@ -34,6 +35,13 @@ _CONTIGS = {
 }
 
 
+@pytest.fixture(scope="module")
+def placer_version() -> str:
+    """The krepp the staged miint links, as the control plane would mint it."""
+    with open_miint_conn() as conn:
+        return conn.execute(KREPP_VERSION_SQL).fetchone()[0]
+
+
 @pytest.fixture
 def build(krepp_built_index, tmp_path, monkeypatch):
     folder = tmp_path / "build"
@@ -41,9 +49,7 @@ def build(krepp_built_index, tmp_path, monkeypatch):
     (folder / "jest").mkdir()
     (folder / "jest" / "labelled.nwk").write_text("((g0:1{0},g1:1{1})E0:1{2});\n")
     (folder / "jest" / "null.txt").write_text("1.0\n")
-    b = _placement.Build(
-        reference_index_idx=77, folder=folder, build_label="t", build_krepp_version="vX"
-    )
+    b = _placement.Build(reference_index_idx=77, folder=folder)
     for module in (contig_place, njoin_place):
         monkeypatch.setattr(module, "open_build", lambda *_a: b)
 
@@ -72,11 +78,12 @@ def _membership(path, rows=None):
     return path
 
 
-def _inputs(tmp_path, **extra):
+def _inputs(tmp_path, placer_version, **extra):
     return contig_place.Inputs(
         prep_sample_idx=1,
         work_ticket_idx=1,
         assembly_processing_idx=1,
+        placer_version=placer_version,
         placement_build_idx="77",
         placement_build_path="references/1/krepp/t",
         placement_build_sums_sha256="a" * 64,
@@ -95,9 +102,9 @@ def test_the_residue_cut_is_below_the_short_unbinned_fixture():
     assert len(_CONTIGS[6][2]) < MIN_RESIDUE_LENGTH_BP
 
 
-async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_path):
+async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_path, placer_version):
     out = await contig_place.execute(
-        _inputs(tmp_path, batch_size=2, batch_bases=None), tmp_path / "ws1"
+        _inputs(tmp_path, placer_version, batch_size=2, batch_bases=None), tmp_path / "ws1"
     )
     status = _rows(
         out["contig_status"], "SELECT feature_idx, genome_idx, kind, placed FROM t ORDER BY 1"
@@ -109,9 +116,8 @@ async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_pat
     edges = {r[0] for r in _rows(out["placements"], "SELECT feature_idx FROM t")}
     assert edges == {f for f, p in placed.items() if p}
     info = json.loads(out["placement_info"].read_text())
-    assert info["place_krepp_settings"] == {"batch_size": "2"}
-    assert info["build_krepp_version"] == "vX"
-    assert info["placer_krepp_version"]
+    assert info["placer_batch_settings"] == {"batch_size": "2"}
+    assert info["placer_version"] == placer_version
     with duckdb.connect() as con:
         # Shuffled rows and other genomes give the same fingerprint; another kind does not.
         con.execute("CREATE TABLE m (feature_idx BIGINT, kind VARCHAR, bin_id VARCHAR)")
@@ -128,21 +134,32 @@ async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_pat
     ]
 
 
+async def test_contig_place_refuses_another_placer_version(build, tmp_path):
+    with pytest.raises(RuntimeError, match="one placement uses one krepp"):
+        await contig_place.execute(_inputs(tmp_path, "not-this-one"), tmp_path / "ws")
+
+
 @pytest.mark.parametrize("drop", [1, 5])
-async def test_contig_place_refuses_an_export_that_differs_from_the_lake(build, tmp_path, drop):
+async def test_contig_place_refuses_an_export_that_differs_from_the_lake(
+    build, tmp_path, drop, placer_version
+):
     rows = [(f, k, str(g), g) for f, (k, g, _s) in _CONTIGS.items() if f != drop]
     with pytest.raises(RuntimeError, match="in the lake only, e.g. \\[" + str(drop)):
         await contig_place.execute(
-            _inputs(tmp_path, membership=_membership(tmp_path / "m2.parquet", rows)),
+            _inputs(
+                tmp_path, placer_version, membership=_membership(tmp_path / "m2.parquet", rows)
+            ),
             tmp_path / "ws",
         )
 
 
-async def test_contig_place_refuses_a_contig_in_two_subjects(build, tmp_path):
+async def test_contig_place_refuses_a_contig_in_two_subjects(build, tmp_path, placer_version):
     rows = [(f, k, str(g), g) for f, (k, g, _s) in _CONTIGS.items()] + [(1, KIND_LCG, "x", 5)]
     with pytest.raises(RuntimeError, match="more than one subject"):
         await contig_place.execute(
-            _inputs(tmp_path, membership=_membership(tmp_path / "m3.parquet", rows)),
+            _inputs(
+                tmp_path, placer_version, membership=_membership(tmp_path / "m3.parquet", rows)
+            ),
             tmp_path / "ws",
         )
 
@@ -220,6 +237,7 @@ def test_njoin_refuses_a_cap_fraction_out_of_range(fraction):
             prep_sample_idx=1,
             work_ticket_idx=1,
             assembly_processing_idx=1,
+            placer_version="v",
             placement_build_idx="77",
             placement_build_path="references/1/krepp/t",
             placement_build_sums_sha256="a" * 64,
@@ -230,8 +248,8 @@ def test_njoin_refuses_a_cap_fraction_out_of_range(fraction):
         )
 
 
-async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path):
-    first = await contig_place.execute(_inputs(tmp_path), tmp_path / "ws1")
+async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path, placer_version):
+    first = await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws1")
     jest = tmp_path / "jest_result"
     jest.mkdir()
     with duckdb.connect() as con:
@@ -250,6 +268,7 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path):
         prep_sample_idx=1,
         work_ticket_idx=1,
         assembly_processing_idx=1,
+        placer_version=placer_version,
         placement_build_idx="77",
         placement_build_path="references/1/krepp/t",
         placement_build_sums_sha256="a" * 64,
@@ -261,8 +280,8 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path):
     )
     out = await njoin_place.execute(inputs, tmp_path / "ws2")
     status = _rows(out["njoin_status"])
-    # Contigs 1-3 and the unplaced 7 are kept; 4 (6,000 of 24,040 bp) is dropped.
-    assert status == [(900, 4, 18040, False, True, 0)]
+    # 4 (6,000 of 24,040 bp) is dropped: under the cap.
+    assert status == [(900, False, True, 0)]
     assert {r[0] for r in _rows(out["njoin_placements"], "SELECT genome_idx FROM t")} == {900}
 
     (tmp_path / "ws_load").mkdir()
@@ -272,6 +291,8 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path):
                 prep_sample_idx=1,
                 work_ticket_idx=5,
                 assembly_processing_idx=2,
+                placement_processing_idx=6,
+                placer_version=placer_version,
                 placement_reference_idx=3,
                 placements=first["placements"],
                 contig_status=first["contig_status"],
@@ -291,31 +312,99 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path):
                 f" (DESCRIBE SELECT * FROM '{staged}/{table}.parquet')"
             ).fetchall()
             keys = con.execute(
-                "SELECT DISTINCT prep_sample_idx, processing_idx, reference_index_idx,"
-                " cap_fraction, reference_idx"
-                f" FROM '{staged}/{table}.parquet'"
+                f"SELECT DISTINCT prep_sample_idx, processing_idx FROM '{staged}/{table}.parquet'"
             ).fetchall()
         assert got == list(columns), table
-        assert keys in ([(1, 2, 77, 0.33, 3)], []), table
+        assert keys in ([(1, 6)], []), table
     # Subjects: the MAG (joined), the LCG (its contig's placement).
     assert _rows(
-        staged / "genome_placement_status.parquet",
-        "SELECT genome_idx, kind, placed, n_contigs, cap_applied FROM t ORDER BY 1",
-    ) == [(900, KIND_MAG, True, 4, False), (901, KIND_LCG, True, 1, None)]
+        staged / "placement_genome_status.parquet",
+        "SELECT genome_idx, placed, cap_applied, jest_consensus_edge FROM t ORDER BY 1",
+    ) == [(900, True, False, 0), (901, True, None, None)]
     assert {
-        r[0] for r in _rows(staged / "genome_placement.parquet", "SELECT genome_idx FROM t")
+        r[0] for r in _rows(staged / "placement_genome.parquet", "SELECT genome_idx FROM t")
     } == {900, 901}
     run = _rows(
         staged / "placement_run.parquet",
-        "SELECT place_krepp_settings, work_ticket_idx FROM t",
+        "SELECT assembly_processing_idx, reference_idx, placer_batch_settings,"
+        " work_ticket_idx FROM t",
     )
-    assert run == [({"batch_bases": "1000000", "njoin_batch_size": "1"}, 5)]
+    assert run == [(2, 3, {"batch_bases": "1000000", "njoin_batch_size": "1"}, 5)]
 
-    info = json.loads(first["placement_info"].read_text())
-    info["placer_krepp_version"] = "not-this-one"
-    first["placement_info"].write_text(json.dumps(info))
-    with pytest.raises(RuntimeError, match="one placement run uses one krepp"):
-        await njoin_place.execute(inputs, tmp_path / "ws3")
+    # Another placer version: refused by njoin_place (the loaded krepp, and what
+    # contig_place recorded) and by placement_load (what the steps recorded).
+    other = inputs.model_copy(update={"placer_version": "not-this-one"})
+    with pytest.raises(RuntimeError, match="minted for 'not-this-one'"):
+        await njoin_place.execute(other, tmp_path / "ws3")
+    info = json.loads(out["njoin_info"].read_text())
+    info["placer_version"] = "not-this-one"
+    out["njoin_info"].write_text(json.dumps(info))
+    with pytest.raises(RuntimeError, match="placed with krepp 'not-this-one'"):
+        await placement_load.execute(
+            placement_load.Inputs(
+                prep_sample_idx=1,
+                work_ticket_idx=5,
+                assembly_processing_idx=2,
+                placement_processing_idx=6,
+                placer_version=placer_version,
+                placement_reference_idx=3,
+                placements=first["placements"],
+                contig_status=first["contig_status"],
+                jest_result=jest,
+                njoin_placements=out["njoin_placements"],
+                njoin_status=out["njoin_status"],
+                njoin_info=out["njoin_info"],
+            ),
+            tmp_path / "ws4",
+        )
+
+
+def test_batch_settings_do_not_change_placements(krepp_built_index):
+    """The placer's batching arguments are outside the placement's processing params
+    (`_placement.PLACE_KREPP_BATCH_SETTINGS`), so they must not change what it places.
+    Control: `chisq`, a result-affecting argument, changes it on the same queries."""
+    import random
+
+    rng = random.Random(7)
+
+    def mutate(seq, rate):
+        return "".join(rng.choice("ACGT") if rng.random() < rate else c for c in seq)
+
+    queries = []
+    for i in range(60):
+        g, h = rng.choice(sorted(_G)), rng.choice(sorted(_G))
+        length = rng.choice([800, 2000, 5000, 12000])
+        start = rng.randrange(0, 20000 - length)
+        seq = mutate(_G[g][start : start + length], rng.choice([0.0, 0.05, 0.1, 0.15, 0.2]))
+        if i % 3 == 0:
+            seq = seq[: length // 2] + mutate(_G[h][start + length // 2 : start + length], 0.1)
+        queries.append((i, seq))
+
+    def placed(conn, batch_settings):
+        _placement.place(
+            conn,
+            query_table="q",
+            index_dir=krepp_built_index,
+            batch_settings=batch_settings,
+            out_table="p",
+        )
+        return conn.execute("SELECT * FROM p ORDER BY ALL").fetchall()
+
+    def raw(conn, extra=""):
+        return conn.execute(
+            f"SELECT * FROM place_krepp(query_table := 'q', index_path := ?{extra}) ORDER BY ALL",
+            [str(krepp_built_index)],
+        ).fetchall()
+
+    with open_miint_conn() as conn:
+        conn.execute("CREATE TEMP TABLE q (read_id BIGINT, sequence1 VARCHAR)")
+        conn.executemany("INSERT INTO q VALUES (?, ?)", queries)
+        default = placed(conn, {})
+        assert len(default) > len(queries), "some query has more than one candidate edge"
+        for batch_size, batch_bases in [(1, None), (7, None), (None, 1000), (1, 1000)]:
+            batch = _placement.place_krepp_batch_settings(batch_size, batch_bases)
+            assert placed(conn, batch) == default, batch
+        assert raw(conn, ", chisq := 0.5") != raw(conn), "control: chisq changes it"
 
 
 def test_place_names_rows_by_the_query_read_id(krepp_built_index):
@@ -325,7 +414,7 @@ def test_place_names_rows_by_the_query_read_id(krepp_built_index):
             [_G["g1"][:8000]],
         )
         _placement.place(
-            conn, query_table="q", index_dir=krepp_built_index, settings={}, out_table="p"
+            conn, query_table="q", index_dir=krepp_built_index, batch_settings={}, out_table="p"
         )
         rows = conn.execute("SELECT DISTINCT read_id, typeof(read_id) FROM p").fetchall()
     assert rows == [(42, "BIGINT")]
@@ -334,5 +423,5 @@ def test_place_names_rows_by_the_query_read_id(krepp_built_index):
 def test_place_refuses_a_setting_it_does_not_write():
     with pytest.raises(ValueError, match="not"):
         _placement.place(
-            None, query_table="q", index_dir=None, settings={"threads": "8"}, out_table="p"
+            None, query_table="q", index_dir=None, batch_settings={"threads": "8"}, out_table="p"
         )

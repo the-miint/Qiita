@@ -113,6 +113,7 @@ from ..deps import (
     get_tx_conn_factory,
 )
 from ..miint import linked_krepp_version
+from ..repositories.processing import processing_idxs_containing
 from ..repositories.reference_exclusion import (
     add_exclusion,
     list_for_reference,
@@ -129,6 +130,7 @@ from ..repositories.reference_membership import (
     count_reference_shards,
     fetch_genome_map,
 )
+from ..runner import placement_settings_params
 from ..shard_orchestration import (
     BUILD_SHARD_INDEX_ACTION_ID,
     expected_shard_index_types,
@@ -266,11 +268,13 @@ async def get_current_placement_runs(
     data_plane_url: str = Depends(get_data_plane_url),
     _scope: Principal = Depends(require_scope(Scope.REFERENCE_WRITE)),
 ) -> CurrentPlacementRuns:
-    """The assembly runs whose placement on the reference's active krepp build is
-    current for the krepp that the control plane's staged miint links, at the cap
-    fraction the query names (`qiita_common.models.CurrentPlacementRuns`;
-    docs/auth.md has the scope). 422 for a fraction outside (0, 1]; 404 when
-    the reference has no active krepp build; 502 when the data plane cannot answer."""
+    """The placement runs that are current on the reference's active krepp build, by
+    the krepp that the control plane's staged miint links, at the cap fraction the
+    query names (`qiita_common.models.CurrentPlacementRuns`; docs/auth.md has the
+    scope): the placements minted with those settings
+    (`runner.placement_settings_params`), asked of the data plane for their runs that
+    are current. 422 for a fraction outside (0, 1]; 404 when the reference has no
+    active krepp build; 502 when the data plane cannot answer."""
     await require_reference_exists(pool, reference_idx)
     active = await active_krepp_build(pool, reference_idx)
     if active is None:
@@ -279,23 +283,29 @@ async def get_current_placement_runs(
         )
     build = active["reference_index_idx"]
     krepp = await asyncio.to_thread(linked_krepp_version)
-    try:
-        runs = await current_placement_runs(
-            reference_index_idx=build,
-            placer_krepp_version=krepp,
-            cap_fraction=cap_fraction,
-            signing_key=signing_key,
-            data_plane_url=data_plane_url,
-        )
-    except _flight.FlightError as exc:
-        raise HTTPException(
-            status_code=502, detail=f"data plane current_placement_runs failed: {exc}"
-        ) from exc
+    settings = placement_settings_params(
+        reference_index_idx=build, placer_version=krepp, cap_fraction=cap_fraction
+    )
+    placements = await processing_idxs_containing(pool, settings)
+    runs = []
+    if placements:
+        try:
+            runs = await current_placement_runs(
+                processing_idxs=placements,
+                signing_key=signing_key,
+                data_plane_url=data_plane_url,
+            )
+        except _flight.FlightError as exc:
+            raise HTTPException(
+                status_code=502, detail=f"data plane current_placement_runs failed: {exc}"
+            ) from exc
     return CurrentPlacementRuns(
         reference_idx=reference_idx,
         reference_index_idx=build,
-        placer_krepp_version=krepp,
+        placer=settings["placer"],
+        placer_version=krepp,
         cap_fraction=cap_fraction,
+        processing_idxs=placements,
         runs=runs,
     )
 

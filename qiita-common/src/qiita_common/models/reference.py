@@ -329,22 +329,27 @@ class ReferenceIndexState(StrEnum):
 
 
 class PlacementRunKey(BaseModel):
-    """One assembly run, as a placement run names it."""
+    """One placement run: the placement's processing applied to one prep_sample, and
+    the assembly processing it placed."""
 
     prep_sample_idx: int
     processing_idx: int
+    assembly_processing_idx: int
 
 
 class CurrentPlacementRuns(BaseModel):
-    """The assembly runs whose placement on `reference_index_idx` (the reference's
-    active krepp build), by krepp `placer_krepp_version` (the one that the control
-    plane's miint links) at `cap_fraction`, is current: placed over the membership the
-    lake holds now."""
+    """The placement runs that are current for one reference: placed on its active
+    krepp build (`reference_index_idx`) by `placer` `placer_version` (the version the
+    control plane's miint links) at `cap_fraction`, over the membership the lake holds
+    now. `processing_idxs` are the placements (`qiita.processing`) those settings name,
+    one per assembly processing placed with them."""
 
     reference_idx: int
     reference_index_idx: int
-    placer_krepp_version: str
+    placer: str
+    placer_version: str
     cap_fraction: float
+    processing_idxs: list[int]
     runs: list[PlacementRunKey]
 
 

@@ -43,7 +43,7 @@ _None yet._
   ```
 - The JEST image was built (#977): `ls -l "$PATH_DERIVED/images/assembly-placement-jest-0.3.2.sif"`.
 - The control plane reads reference 18's current placements (#977); a 200 with `reference_index_idx`
-  and `placer_krepp_version` (the staged miint's `krepp-version`), `runs` empty before the backfill:
+  and `placer_version` (the staged miint's `krepp-version`), `runs` empty before the backfill:
   ```
   curl -sf -H "Authorization: Bearer $(cat ~/.qiita/token)" 'https://<fqdn>/api/v1/reference/18/placement-run/current?cap_fraction=0.33'
   ```
@@ -64,6 +64,8 @@ _None yet._
   fetches the jest-phylo 0.3.2 wheel (PyPI) and JEST.py at the JEST repository's commit 139e3541b3 (GitHub), each
   checked by sha256 (#977).
 - The six placement lake tables and their `_current` macros are created at data-plane start (#977).
+  A placement mints a `qiita.processing` row with `workflow` `placement`; an unfiltered
+  processing listing shows it beside the assembly runs, with zero assembly-sample counts (#977).
 - A submission whose `placement_reference_idx` names a reference with no active krepp build is
   refused 422, and long-read-assembly 1.0.3 requires `placement_reference_idx` (pass 18);
   both placing workflows take an optional `cap_fraction` in (0, 1], default 0.33 (#977).

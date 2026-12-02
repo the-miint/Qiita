@@ -14,12 +14,11 @@ Outputs:
 - `njoin_placements`: `njoin_placements.parquet`, every candidate edge of every
   placed MAG, `genome_idx` then `place_krepp`'s columns.
 - `njoin_status`: `njoin_status.parquet`, one row per MAG: `genome_idx`,
-  `n_contigs` and `query_bp` (the contigs in its query, and their bases, N
-  excluded), `cap_applied`, `placed`, `jest_consensus_edge` (NULL when JEST gave it
-  none).
-- `njoin_info`: `njoin_info.json`, `contig_place`'s `placement_info.json` with this step's
-  `place_krepp` settings and krepp version added; the step refuses when its loaded
-  krepp is not the one `contig_place` placed with.
+  `cap_applied`, `placed`, `jest_consensus_edge` (NULL when JEST gave it none).
+- `njoin_info`: `njoin_info.json`, `contig_place`'s `placement_info.json` with this
+  step's `place_krepp` batching arguments added. The step refuses unless `contig_place`
+  placed on its build with the placer version the placement was minted for, and the
+  krepp it loads is that version.
 """
 
 from __future__ import annotations
@@ -52,8 +51,8 @@ from ._placement import (
     DUCKDB_MEMORY_GB,
     open_build,
     place,
-    place_krepp_settings,
-    placer_krepp_version,
+    place_krepp_batch_settings,
+    require_placer_version,
     stage_contigs,
 )
 
@@ -79,6 +78,7 @@ class Inputs(BaseModel):
     prep_sample_idx: int
     work_ticket_idx: int
     assembly_processing_idx: int
+    placer_version: str
     placement_build_idx: str
     placement_build_path: str
     placement_build_sums_sha256: str
@@ -147,7 +147,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             f"contig_place placed on build {info['reference_index_idx']}, this step was"
             f" given build {build.reference_index_idx}"
         )
-    settings = place_krepp_settings(inputs.batch_size, inputs.batch_bases)
+    if info["placer_version"] != inputs.placer_version:
+        raise RuntimeError(
+            f"contig_place placed with krepp {info['placer_version']!r}; the placement was"
+            f" minted for {inputs.placer_version!r}"
+        )
+    batch_settings = place_krepp_batch_settings(inputs.batch_size, inputs.batch_bases)
     threads = default_threads()
     with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
         apply_duckdb_settings(
@@ -158,12 +163,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             ),
             threads=threads,
         )
-        placer = placer_krepp_version(conn)
-        if placer != info["placer_krepp_version"]:
-            raise RuntimeError(
-                f"contig_place placed with krepp {info['placer_krepp_version']!r}; the miint"
-                f" loaded here links {placer!r}, and one placement run uses one krepp"
-            )
+        require_placer_version(conn, inputs.placer_version)
         await stage_contigs(
             conn,
             prep_sample_idx=inputs.prep_sample_idx,
@@ -197,7 +197,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             conn,
             query_table="joined",
             index_dir=build.index_dir,
-            settings=settings,
+            batch_settings=batch_settings,
             out_table="placed",
         )
         conn.execute(
@@ -208,23 +208,17 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         conn.execute(
             f"""
             COPY (
-                WITH joined_size AS (
-                    SELECT genome_idx, count(*) AS n_contigs, sum(bp) AS query_bp
-                    FROM kept GROUP BY genome_idx)
-                SELECT m.genome_idx, coalesce(j.n_contigs, 0) AS n_contigs,
-                       coalesce(j.query_bp, 0) AS query_bp, m.cap_applied,
-                       p.genome_idx IS NOT NULL AS placed,
+                WITH placed_genome AS (SELECT DISTINCT read_id AS genome_idx FROM placed)
+                SELECT m.genome_idx, m.cap_applied, p.genome_idx IS NOT NULL AS placed,
                        c.jest_consensus_edge
                 FROM mag m
-                LEFT JOIN joined_size j USING (genome_idx)
-                LEFT JOIN (SELECT DISTINCT read_id AS genome_idx FROM placed) p USING (genome_idx)
+                LEFT JOIN placed_genome p USING (genome_idx)
                 LEFT JOIN consensus c USING (genome_idx))
             TO {_sql_path(workspace / NJOIN_STATUS_FILE)} ({PARQUET_OPTS_TRANSFER})
             """
         )
 
-    info["njoin_place_krepp_settings"] = settings
-    info["cap_fraction"] = inputs.cap_fraction
+    info["njoin_placer_batch_settings"] = batch_settings
     (workspace / NJOIN_INFO_FILE).write_text(json.dumps(info, sort_keys=True))
     return {
         "njoin_placements": workspace / NJOIN_PLACEMENTS_FILE,

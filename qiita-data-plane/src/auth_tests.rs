@@ -306,18 +306,16 @@ fn verify_ticket_defaults_members_when_absent() {
 
 #[test]
 fn verify_current_placement_runs_round_trip_and_rejects_extra_fields() {
-    let payload = br#"{"action":"current_placement_runs","reference_index_idx":3,"placer_krepp_version":"v0.12.3","cap_fraction":0.33}"#;
+    let payload = br#"{"action":"current_placement_runs","processing_idxs":[3,5]}"#;
     let parsed = verify_current_placement_runs(
         &build_ticket(payload, &test_signing_key(), future_expiry(300)),
         &test_vk(),
     )
     .expect("valid token should verify");
     assert_eq!(parsed.action, "current_placement_runs");
-    assert_eq!(parsed.reference_index_idx, 3);
-    assert_eq!(parsed.placer_krepp_version, "v0.12.3");
-    assert_eq!(parsed.cap_fraction, 0.33);
+    assert_eq!(parsed.processing_idxs, [3, 5]);
 
-    let extra = br#"{"action":"current_placement_runs","reference_index_idx":3,"placer_krepp_version":"v","cap_fraction":0.33,"x":1}"#;
+    let extra = br#"{"action":"current_placement_runs","processing_idxs":[3],"x":1}"#;
     assert!(matches!(
         verify_current_placement_runs(
             &build_ticket(extra, &test_signing_key(), future_expiry(300)),
@@ -542,53 +540,4 @@ fn verify_python_signed_ticket() {
         serde_json::from_slice(payload_bytes).expect("payload should parse");
     assert_eq!(payload.table, "reference_sequences");
     assert_eq!(payload.filter.get("feature_idx").unwrap().len(), 3);
-}
-
-/// A cap fraction sent as Python's float repr parses to the bits Python holds, so a
-/// placement run's stored `cap_fraction` equals the one the control plane asks about
-/// (`current_placement_runs`). The pairs are Python's `repr(x)` and
-/// `struct.pack("<d", x)`.
-#[test]
-fn verify_current_placement_runs_keeps_the_cap_fractions_bits() {
-    for (repr, bits) in [
-        ("0.33", 0x3fd51eb851eb851f_u64),
-        ("0.30000000000000004", 0x3fd3333333333334_u64),
-        ("0.5", 0x3fe0000000000000_u64),
-        ("1.0", 0x3ff0000000000000_u64),
-        ("1e-09", 0x3e112e0be826d695_u64),
-        ("0.30000000000000004", 0x3fd3333333333334_u64),
-        ("0.9999999999999999", 0x3fefffffffffffff_u64),
-        ("0.32383276483316237", 0x3fd4b9ad0f953a6e_u64),
-        ("0.15084917392450192", 0x3fc34f0696513270_u64),
-        ("0.6509344730398537", 0x3fe4d474883171ff_u64),
-        ("0.07243628666754276", 0x3fb28b2f3a47e100_u64),
-        ("0.5358820043066892", 0x3fe125f2046063a0_u64),
-        ("0.36568891691258554", 0x3fd767727ca98cc2_u64),
-        ("0.057998924774706806", 0x3fadb208fa389760_u64),
-        ("0.5074357331894203", 0x3fe03ce9dcdbd9d7_u64),
-        ("0.03749565844198488", 0x3fa332a1858028d0_u64),
-        ("0.4336456836623859", 0x3fdbc0d9d3586aa4_u64),
-        ("0.06985542357461894", 0x3fb1e20b87b382e0_u64),
-        ("0.09071301334386506", 0x3fb738f7d1a22dd8_u64),
-        ("0.42451918914251396", 0x3fdb2b5288790eec_u64),
-        ("0.8268521246720381", 0x3fea75929643064b_u64),
-        ("0.12380196114964559", 0x3fbfb17c3e518208_u64),
-        ("0.22323896460701453", 0x3fcc93182a170b30_u64),
-        ("0.6274332224055893", 0x3fe413eed654fd23_u64),
-        ("0.9477089424570057", 0x3fee53a1b43f58c3_u64),
-        ("0.5771029486174987", 0x3fe277a09a57982b_u64),
-        ("0.39668047465078016", 0x3fd9633680658f14_u64),
-        ("0.9762551055929201", 0x3fef3d7b58e26346_u64),
-        ("0.04658268061775628", 0x3fa7d9af63a065c0_u64),
-        ("0.8584684590486795", 0x3feb7892d8885efa_u64),
-        ("0.28960928633167626", 0x3fd288f5635a6592_u64),
-        ("0.14425508335743753", 0x3fc276f358a6a63c_u64),
-    ] {
-        let payload = format!(
-            r#"{{"action":"current_placement_runs","reference_index_idx":3,"placer_krepp_version":"v","cap_fraction":{repr}}}"#
-        );
-        let ticket = build_ticket(payload.as_bytes(), &test_signing_key(), future_expiry(300));
-        let parsed = verify_current_placement_runs(&ticket, &test_vk()).unwrap();
-        assert_eq!(parsed.cap_fraction.to_bits(), bits, "{repr}");
-    }
 }

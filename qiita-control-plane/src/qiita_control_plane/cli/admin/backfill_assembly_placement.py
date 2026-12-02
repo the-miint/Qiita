@@ -96,7 +96,8 @@ def _print_plan(plan: BackfillPlan) -> None:
     c = plan.current
     print(
         f"reference {c.reference_idx}, krepp build {c.reference_index_idx},"
-        f" placing krepp {c.placer_krepp_version}, cap fraction {c.cap_fraction}"
+        f" placer {c.placer} {c.placer_version}, cap fraction {c.cap_fraction},"
+        f" placement processings {c.processing_idxs}"
     )
     print(f"completed assembly runs: {len(plan.runs)}")
     for status in RunStatus:

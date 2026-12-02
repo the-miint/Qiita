@@ -100,6 +100,7 @@ from ._mask import (
     _workflow_writes_mask_gate,
 )
 from ._placement import (
+    _mint_placement_processing,
     _resolve_cap_fraction,
     _resolve_placement_build,
     _workflow_places,
@@ -701,6 +702,11 @@ async def run_workflow(
             )
             bound.update(processing_bindings)
             minted_processing_idx = processing_bindings[PROCESSING_IDX_BINDING]
+
+        # Placement identity: after the assembly mint, which a long-read-assembly
+        # ticket's placement names (`_placement`).
+        if _workflow_places(action.steps):
+            bound.update(await _mint_placement_processing(pool, bound))
 
         # Completion gate: a workflow declaring the terminal
         # `finalize-assembly-sample` action gets its qiita.assembly_sample row

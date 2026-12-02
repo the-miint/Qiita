@@ -1,9 +1,9 @@
 """Submit one `assembly-placement` ticket per completed long-read-assembly run whose
 placement is not current on a reference's active krepp build.
 
-A run's placement is **current** when a placement run of it on that build, by the
-krepp that the control plane links and at the backfill's cap fraction, was placed over
-the membership the lake holds now
+A run's placement is **current** when a run of the placement processing minted for
+it with that build, the krepp that the control plane links and the backfill's cap
+fraction was placed over the membership the lake holds now
 (`GET /reference/{idx}/placement-run/current`, which asks the data plane). Every
 other completed run is a candidate: never placed, placed on another build, by
 another krepp or at another cap fraction, or placed before a re-assembly changed its
@@ -160,7 +160,7 @@ async def plan_backfill(pool: asyncpg.Pool, current: CurrentPlacementRuns) -> Ba
         list(NON_TERMINAL_WORK_TICKET_STATES),
         PLACEMENT_REFERENCE_IDX_BINDING,
     )
-    keys = {(r.prep_sample_idx, r.processing_idx) for r in current.runs}
+    keys = {(r.prep_sample_idx, r.assembly_processing_idx) for r in current.runs}
     return BackfillPlan(current=current, runs=[_classify(r, keys) for r in rows])
 
 

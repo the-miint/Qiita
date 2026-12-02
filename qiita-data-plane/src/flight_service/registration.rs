@@ -127,31 +127,20 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
     // (`qiita_common.gene_call_constants.GENE_CALL_RUN_KEY`).
     ReplaceKey::borrows("gene_call_contig", "assembly_membership"),
     ReplaceKey::borrows("gene_call", "assembly_membership"),
-    // The placement tables (`ducklake::ensure_placement_tables`), keyed on the
-    // placement run: one assembly run placed on one krepp build by one krepp. `placement_load`
-    // derives every file from its own workspace and writes one placement_run row per
-    // run, so placement_run is never empty; the other five can be (no subject placed,
-    // no MAG) and borrow its keys, as bin_quality borrows assembly_membership's. A
-    // re-placement of a run on the same build by the same krepp replaces its rows; one
-    // on another build or by another krepp is a run of its own.
-    ReplaceKey::own("placement_run", &PLACEMENT_RUN_KEY),
-    ReplaceKey::borrows_key(
-        "contig_placement_status",
-        &PLACEMENT_RUN_KEY,
-        "placement_run",
-    ),
-    ReplaceKey::borrows_key("contig_placement", &PLACEMENT_RUN_KEY, "placement_run"),
-    ReplaceKey::borrows_key(
-        "genome_placement_filter",
-        &PLACEMENT_RUN_KEY,
-        "placement_run",
-    ),
-    ReplaceKey::borrows_key(
-        "genome_placement_status",
-        &PLACEMENT_RUN_KEY,
-        "placement_run",
-    ),
-    ReplaceKey::borrows_key("genome_placement", &PLACEMENT_RUN_KEY, "placement_run"),
+    // The placement tables (`ducklake::ensure_placement_tables`), keyed like
+    // assembly_membership on the run, where processing_idx is the placement's own
+    // processing. `placement_load` derives every file from its own workspace and
+    // writes one placement_run row per run, so placement_run is never empty; the other
+    // five can be (no subject placed, no MAG) and borrow its keys, as bin_quality
+    // borrows assembly_membership's. A re-placement with the same params resolves to
+    // the same processing_idx and replaces the run's rows; one with other params (another
+    // build, placer version or cap fraction) is a processing of its own.
+    ReplaceKey::own("placement_run", &["prep_sample_idx", "processing_idx"]),
+    ReplaceKey::borrows("placement_contig_status", "placement_run"),
+    ReplaceKey::borrows("placement_contig", "placement_run"),
+    ReplaceKey::borrows("placement_genome_filter", "placement_run"),
+    ReplaceKey::borrows("placement_genome_status", "placement_run"),
+    ReplaceKey::borrows("placement_genome", "placement_run"),
     // amplicon's twin of assembly_membership: same key, same argument. amplicon_load
     // derives the whole run's rows from its own workspace and never reads the lake
     // back, and a re-run resolves to the same processing_idx, so a --force resubmit
@@ -164,15 +153,6 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
     // keyed on feature_idx, replaced (not appended) so a re-load of the same ASV
     // converges.
     ReplaceKey::own("amplicon_sequence", &["feature_idx"]),
-];
-
-/// The placement run key (`qiita_common.placement_constants.PLACEMENT_RUN_KEY`).
-const PLACEMENT_RUN_KEY: [&str; 5] = [
-    "prep_sample_idx",
-    "processing_idx",
-    "reference_index_idx",
-    "placer_krepp_version",
-    "cap_fraction",
 ];
 
 /// One `REPLACE_KEY_TABLES` entry.
@@ -217,20 +197,6 @@ impl ReplaceKey {
         Self {
             table,
             key: &["prep_sample_idx", "processing_idx"],
-            key_source,
-        }
-    }
-
-    /// An entry keyed on `key`, whose delete keys come from `key_source`'s incoming
-    /// files.
-    const fn borrows_key(
-        table: &'static str,
-        key: &'static [&'static str],
-        key_source: &'static str,
-    ) -> Self {
-        Self {
-            table,
-            key,
             key_source,
         }
     }

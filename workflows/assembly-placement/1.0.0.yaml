@@ -13,9 +13,9 @@ description: >
   assembly-placement`).
 
   The control plane fixes the ticket to the reference's active build before the
-  first step and reads it back on every later dispatch (`runner._placement`), and
-  refuses the ticket unless the run's assembly gate reads 'completed' and no older
-  unfinished ticket places the same prep_sample.
+  first step and reads it back on every later dispatch, mints the placement's own
+  processing (`runner._placement`), and refuses the ticket unless the run's assembly
+  gate reads 'completed' and no older unfinished ticket places the same prep_sample.
 
 scopes:
   - prep_sample:write
@@ -59,6 +59,7 @@ steps:
       placement_build_idx: placement_build_idx
       placement_build_path: placement_build_path
       placement_build_sums_sha256: placement_build_sums_sha256
+      placer_version: placer_version
     outputs: [placements, contig_status, jest_inputs, placement_info]
     baseline_resources:
       cpu: 8
@@ -89,6 +90,7 @@ steps:
       placement_build_idx: placement_build_idx
       placement_build_path: placement_build_path
       placement_build_sums_sha256: placement_build_sums_sha256
+      placer_version: placer_version
       cap_fraction: cap_fraction
     outputs: [njoin_placements, njoin_status, njoin_info]
     baseline_resources:
@@ -104,6 +106,8 @@ steps:
     params:
       assembly_processing_idx: assembly_processing_idx
       placement_reference_idx: placement_reference_idx
+      placement_processing_idx: placement_processing_idx
+      placer_version: placer_version
     outputs: [placement_staging]
     baseline_resources:
       cpu: 1

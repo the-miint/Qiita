@@ -1,5 +1,6 @@
 """Native job: place every contig of every subject of an assembly run on its own, with
-krepp, on the build the ticket is fixed to (`_placement`).
+krepp, on the build the ticket is fixed to (`_placement`), refusing unless the loaded
+krepp is the placer version the placement was minted for.
 
 Reads the run's membership export (`export-assembly-membership`: feature_idx, kind,
 bin_id, genome_idx) and the run's contigs from the lake. A contig in one and not
@@ -17,9 +18,9 @@ Outputs:
 - `jest_inputs`: a directory with the build's `labelled.nwk` and `null.txt`, and
   `settings.json` (the JEST alphas, `qiita_common.placement_constants`), for the JEST
   image.
-- `placement_info`: `placement_info.json`, what `placement_load` records in
-  `placement_run` about this placement: the build, both krepp versions, the
-  `place_krepp` settings, the sha256 of the null, and the membership fingerprint
+- `placement_info`: `placement_info.json`, what the later steps check and
+  `placement_load` records in `placement_run` about this placement: the build, the
+  placer version, the `place_krepp` batching arguments, and the membership fingerprint
   (`qiita_common.placement_constants.MEMBERSHIP_FINGERPRINT_SQL`) of the export, which
   the export action has checked equals the lake membership's.
 """
@@ -47,7 +48,7 @@ from ..miint import (
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
-from ..node_cache import default_threads, sha256_file
+from ..node_cache import default_threads
 from ._assembly_subjects import subject_contig_predicate
 from ._placement import (
     CANDIDATE_COLUMNS,
@@ -55,8 +56,8 @@ from ._placement import (
     DUCKDB_MEMORY_GB,
     open_build,
     place,
-    place_krepp_settings,
-    placer_krepp_version,
+    place_krepp_batch_settings,
+    require_placer_version,
     stage_contigs,
 )
 
@@ -79,12 +80,13 @@ BATCH_BASES = 1_000_000
 
 class Inputs(BaseModel):
     """`prep_sample_idx` and `work_ticket_idx` are injected scope scalars; the build
-    bindings come from the control plane's pre-loop resolver; `batch_size` and
-    `batch_bases` are `place_krepp`'s (None: miint's default)."""
+    bindings and `placer_version` come from the control plane's pre-loop resolver;
+    `batch_size` and `batch_bases` are `place_krepp`'s (None: miint's default)."""
 
     prep_sample_idx: int
     work_ticket_idx: int
     assembly_processing_idx: int
+    placer_version: str
     placement_build_idx: str
     placement_build_path: str
     placement_build_sums_sha256: str
@@ -131,7 +133,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         inputs.placement_build_path,
         inputs.placement_build_sums_sha256,
     )
-    settings = place_krepp_settings(inputs.batch_size, inputs.batch_bases)
+    batch_settings = place_krepp_batch_settings(inputs.batch_size, inputs.batch_bases)
     threads = default_threads()
     with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
         apply_duckdb_settings(
@@ -142,7 +144,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             ),
             threads=threads,
         )
-        placer = placer_krepp_version(conn)
+        require_placer_version(conn, inputs.placer_version)
         await stage_contigs(
             conn,
             prep_sample_idx=inputs.prep_sample_idx,
@@ -173,7 +175,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             conn,
             query_table="query",
             index_dir=build.index_dir,
-            settings=settings,
+            batch_settings=batch_settings,
             out_table="placed",
         )
         conn.execute(
@@ -202,11 +204,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     )
     info = {
         "reference_index_idx": build.reference_index_idx,
-        "build_label": build.build_label,
-        "build_krepp_version": build.build_krepp_version,
-        "placer_krepp_version": placer,
-        "place_krepp_settings": settings,
-        "jest_null_sha256": sha256_file(build.folder / JEST_NULL),
+        "placer_version": inputs.placer_version,
+        "placer_batch_settings": batch_settings,
         "membership_fingerprint": fingerprint,
     }
     (workspace / PLACEMENT_INFO_FILE).write_text(json.dumps(info, sort_keys=True))

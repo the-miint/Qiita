@@ -147,8 +147,7 @@ impl QiitaFlightService {
         Self::action_response(&serde_json::json!({ "membership_fingerprint": fingerprint }))
     }
 
-    /// The `(prep_sample_idx, processing_idx)` of every placement run on one krepp
-    /// build that is current for one placing krepp at one cap fraction
+    /// Every placement run of the placements the caller names that is current
     /// (`ducklake::ensure_placement_current_macros`). Read-only.
     pub(super) async fn current_placement_runs_action(
         &self,
@@ -160,12 +159,7 @@ impl QiitaFlightService {
             })?;
         let runs = self
             .blocking_lake("current_placement_runs", move |conn| {
-                current_placement_runs(
-                    conn,
-                    payload.reference_index_idx,
-                    &payload.placer_krepp_version,
-                    payload.cap_fraction,
-                )
+                current_placement_runs(conn, &payload.processing_idxs)
             })
             .await?;
         Self::action_response(&serde_json::json!({ "runs": runs }))
@@ -196,32 +190,33 @@ pub(super) fn membership_fingerprint(
 pub(super) struct PlacementRunKey {
     pub prep_sample_idx: i64,
     pub processing_idx: i64,
+    pub assembly_processing_idx: i64,
 }
 
-/// `current_placement_runs_action`'s query, on a borrowed instance.
+/// `current_placement_runs_action`'s query, on a borrowed instance: the current runs
+/// of the placements `processing_idxs` names.
 pub(super) fn current_placement_runs(
     conn: &Connection,
-    reference_index_idx: i64,
-    placer_krepp_version: &str,
-    cap_fraction: f64,
+    processing_idxs: &[i64],
 ) -> Result<Vec<PlacementRunKey>, Status> {
+    // The list goes in as its text, cast to BIGINT[] by DuckDB.
+    let asked = serde_json::to_string(processing_idxs)
+        .map_err(|e| Status::internal(format!("current_placement_runs list failed: {e}")))?;
     let mut stmt = conn
         .prepare(
-            "SELECT prep_sample_idx, processing_idx \
-             FROM qiita_lake.placement_run_current(?, ?) \
-             WHERE reference_index_idx = ?",
+            "SELECT prep_sample_idx, processing_idx, assembly_processing_idx \
+             FROM qiita_lake.placement_run_current(?::BIGINT[]) \
+             ORDER BY prep_sample_idx, processing_idx",
         )
         .map_err(|e| Status::internal(format!("current_placement_runs prepare failed: {e}")))?;
     let rows = stmt
-        .query_map(
-            duckdb::params![placer_krepp_version, cap_fraction, reference_index_idx],
-            |r| {
-                Ok(PlacementRunKey {
-                    prep_sample_idx: r.get(0)?,
-                    processing_idx: r.get(1)?,
-                })
-            },
-        )
+        .query_map(duckdb::params![asked], |r| {
+            Ok(PlacementRunKey {
+                prep_sample_idx: r.get(0)?,
+                processing_idx: r.get(1)?,
+                assembly_processing_idx: r.get(2)?,
+            })
+        })
         .map_err(|e| Status::internal(format!("current_placement_runs query failed: {e}")))?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| Status::internal(format!("current_placement_runs row failed: {e}")))

@@ -1,5 +1,6 @@
 """The cap fraction a placing ticket runs at: its context's, else the workflow's
-declared default, refused outside (0, 1]."""
+declared default, refused outside (0, 1]; and the placement bindings the placing
+workflows thread."""
 
 from __future__ import annotations
 
@@ -51,6 +52,30 @@ def test_the_workflows_declare_and_bound_the_fraction(action_id, version):
     assert not validate_context(schema, {**base, CAP_FRACTION_BINDING: 1})
     for bad in (0, 1.5, "a"):
         assert validate_context(schema, {**base, CAP_FRACTION_BINDING: bad}), bad
+
+
+@pytest.mark.parametrize(
+    "action_id,version", [("assembly-placement", "1.0.0"), ("long-read-assembly", "1.0.3")]
+)
+def test_the_workflows_thread_the_placements_identity(action_id, version):
+    """Each step that loads krepp gets the placer version the placement was minted for,
+    and the loader gets the placement's processing_idx, which keys its rows."""
+    from qiita_common.actions import WorkflowStep
+    from qiita_common.placement_constants import (
+        PLACEMENT_PROCESSING_IDX_BINDING,
+        PLACER_VERSION_BINDING,
+    )
+
+    (action,) = [
+        a for a in load_actions(_WORKFLOWS) if (a.action_id, a.version) == (action_id, version)
+    ]
+    steps = {e.name: e for e in action.steps if isinstance(e, WorkflowStep)}
+    for name in ("contig_place", "njoin_place", "placement_load"):
+        assert steps[name].params[PLACER_VERSION_BINDING] == PLACER_VERSION_BINDING, name
+    assert (
+        steps["placement_load"].params[PLACEMENT_PROCESSING_IDX_BINDING]
+        == PLACEMENT_PROCESSING_IDX_BINDING
+    )
 
 
 def test_the_backfills_default_is_the_workflows():

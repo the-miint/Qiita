@@ -1121,80 +1121,66 @@ pub fn ensure_gene_call_tables(conn: &Connection) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
-/// The placement tables, in the order `ensure_placement_tables` creates them. A
-/// reference delete empties each of the reference's rows (`flight_service::lake_edit`).
+/// The placement tables, in the order `ensure_placement_tables` creates them;
+/// `placement_run` first. A reference delete empties each of the reference's rows
+/// (`flight_service::lake_edit`).
 pub(crate) const PLACEMENT_TABLES: &[&str] = &[
     "placement_run",
-    "contig_placement_status",
-    "contig_placement",
-    "genome_placement_filter",
-    "genome_placement_status",
-    "genome_placement",
+    "placement_contig_status",
+    "placement_contig",
+    "placement_genome_filter",
+    "placement_genome_status",
+    "placement_genome",
 ];
 
 /// Create the placement tables: where each subject of an assembly run sits on a
-/// reference's tree, placed by krepp on one build (`qiita.reference_index`). What each
-/// table and column means is stated once in `qiita_common.placement_constants`, which
-/// also holds the column lists the writer uses; a qiita-common test pins those, and
-/// this table list, against the DDL below.
+/// reference's tree. What each table and column means, and how the columns a row does
+/// not carry are read from the assembly run, is stated once in
+/// `qiita_common.placement_constants`, which also holds the column lists the writer
+/// uses; a qiita-common test pins those, and this table list, against the DDL below.
 ///
-/// Each table has a `<table>_current(placer_krepp_version, cap_fraction)` table macro
-/// (`ensure_placement_current_macros`) holding the rows of the placement runs that
-/// are current: placed over the membership the lake holds now for the assembly run
-/// (the run's fingerprint, `PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL`, equals the one
-/// computed over `assembly_membership`), by the krepp and at the cap fraction that the
-/// caller names. A run placed before a re-assembly, by another krepp or at another
-/// fraction keeps its rows and is left out.
+/// Every table is keyed on the placement run, `(prep_sample_idx, processing_idx)`,
+/// where `processing_idx` is the placement's own `qiita.processing` row, whose params
+/// name the assembly processing, the build, the placer and its version, and the cap
+/// fraction. `placement_run` also records the assembly processing it placed and the
+/// reference, which the macros and a reference delete read.
 ///
-/// All six are replaced per placement run at register time, keyed on
-/// `(prep_sample_idx, processing_idx, reference_index_idx, placer_krepp_version,
-/// cap_fraction)` read from the same registration's `placement_run`
+/// Each table has a `<table>_current(processing_idxs)` table macro
+/// (`ensure_placement_current_macros`) holding the rows of the runs of those
+/// placements that are current: placed over the membership the lake holds now for
+/// the assembly run (the run's fingerprint, `PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL`,
+/// equals the one computed over `assembly_membership`). A run placed before a
+/// re-assembly keeps its rows and is left out.
+///
+/// All six are replaced per placement run at register time, on the keys read from
+/// the same registration's `placement_run`
 /// (`flight_service::registration::REPLACE_KEY_TABLES`). A reference delete deletes
-/// them by `reference_idx` (`flight_service::lake_edit`). None is Flight-readable.
+/// the runs whose `placement_run.reference_idx` is the reference
+/// (`flight_service::lake_edit`). None is Flight-readable.
 pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS qiita_lake.placement_run (
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
-            reference_index_idx BIGINT NOT NULL,
-            placer_krepp_version VARCHAR NOT NULL,
-            cap_fraction DOUBLE NOT NULL,
+            assembly_processing_idx BIGINT NOT NULL,
             reference_idx BIGINT NOT NULL,
-            build_label VARCHAR NOT NULL,
-            build_krepp_version VARCHAR NOT NULL,
-            place_krepp_settings MAP(VARCHAR, VARCHAR) NOT NULL,
-            jest_version VARCHAR NOT NULL,
-            jest_null_sha256 VARCHAR NOT NULL,
-            pre_alpha DOUBLE NOT NULL,
-            post_alpha DOUBLE NOT NULL,
-            njoin_gap_bases INTEGER NOT NULL,
+            placer_batch_settings MAP(VARCHAR, VARCHAR) NOT NULL,
             membership_fingerprint VARCHAR NOT NULL,
             work_ticket_idx BIGINT NOT NULL,
             placed_at TIMESTAMP WITH TIME ZONE NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS qiita_lake.contig_placement_status (
+        CREATE TABLE IF NOT EXISTS qiita_lake.placement_contig_status (
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
-            reference_index_idx BIGINT NOT NULL,
-            placer_krepp_version VARCHAR NOT NULL,
-            cap_fraction DOUBLE NOT NULL,
-            reference_idx BIGINT NOT NULL,
             feature_idx BIGINT NOT NULL,
-            genome_idx BIGINT NOT NULL,
-            kind VARCHAR NOT NULL,
-            bp BIGINT NOT NULL,
             placed BOOLEAN NOT NULL,
             n_candidates INTEGER NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS qiita_lake.contig_placement (
+        CREATE TABLE IF NOT EXISTS qiita_lake.placement_contig (
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
-            reference_index_idx BIGINT NOT NULL,
-            placer_krepp_version VARCHAR NOT NULL,
-            cap_fraction DOUBLE NOT NULL,
-            reference_idx BIGINT NOT NULL,
             feature_idx BIGINT NOT NULL,
             edge_num BIGINT NOT NULL,
             likelihood DOUBLE NOT NULL,
@@ -1204,13 +1190,9 @@ pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::err
             distance DOUBLE NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS qiita_lake.genome_placement_filter (
+        CREATE TABLE IF NOT EXISTS qiita_lake.placement_genome_filter (
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
-            reference_index_idx BIGINT NOT NULL,
-            placer_krepp_version VARCHAR NOT NULL,
-            cap_fraction DOUBLE NOT NULL,
-            reference_idx BIGINT NOT NULL,
             genome_idx BIGINT NOT NULL,
             feature_idx BIGINT NOT NULL,
             pre_p DOUBLE NOT NULL,
@@ -1218,29 +1200,18 @@ pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::err
             jest_pass BOOLEAN NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS qiita_lake.genome_placement_status (
+        CREATE TABLE IF NOT EXISTS qiita_lake.placement_genome_status (
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
-            reference_index_idx BIGINT NOT NULL,
-            placer_krepp_version VARCHAR NOT NULL,
-            cap_fraction DOUBLE NOT NULL,
-            reference_idx BIGINT NOT NULL,
             genome_idx BIGINT NOT NULL,
-            kind VARCHAR NOT NULL,
             placed BOOLEAN NOT NULL,
-            n_contigs INTEGER NOT NULL,
-            query_bp BIGINT NOT NULL,
             cap_applied BOOLEAN,
             jest_consensus_edge BIGINT
         );
 
-        CREATE TABLE IF NOT EXISTS qiita_lake.genome_placement (
+        CREATE TABLE IF NOT EXISTS qiita_lake.placement_genome (
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
-            reference_index_idx BIGINT NOT NULL,
-            placer_krepp_version VARCHAR NOT NULL,
-            cap_fraction DOUBLE NOT NULL,
-            reference_idx BIGINT NOT NULL,
             genome_idx BIGINT NOT NULL,
             edge_num BIGINT NOT NULL,
             likelihood DOUBLE NOT NULL,
@@ -1258,34 +1229,38 @@ pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::err
 /// which a qiita-common test pins equal to this text.
 pub(crate) const PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL: &str = "sha256(string_agg(feature_idx::VARCHAR || chr(9) || kind || chr(9) || bin_id, chr(10) ORDER BY feature_idx, kind, bin_id))";
 
-/// Create the placement tables' `<table>_current` macros (`ensure_placement_tables`
-/// says what they hold). Macros rather than views because what is current depends on
-/// the krepp the caller places with, which the data plane does not load, and on the
-/// cap fraction the caller asks about. CREATE OR
-/// REPLACE, as `read_masked`: a macro holds no data, so a definition change is
-/// reconciled on every start.
+/// Create the placement tables' `<table>_current(processing_idxs)` macros
+/// (`ensure_placement_tables` says what they hold). `processing_idxs` is a
+/// `BIGINT[]` of placement processings, the ones the caller counts as current for
+/// the build, placer version and cap fraction it asks about; the lake does not hold
+/// those params. CREATE OR REPLACE, as `read_masked`: a macro holds no data, so a
+/// definition change is reconciled on every start.
 pub fn ensure_placement_current_macros(
     conn: &Connection,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let current_runs = format!(
-        "SELECT r.prep_sample_idx, r.processing_idx, r.reference_index_idx, \
-                r.placer_krepp_version, r.cap_fraction \
-         FROM qiita_lake.placement_run r \
-         SEMI JOIN (SELECT prep_sample_idx, processing_idx, \
-                    {PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL} AS membership_fingerprint \
-                    FROM qiita_lake.assembly_membership \
-                    GROUP BY prep_sample_idx, processing_idx) m \
-           USING (prep_sample_idx, processing_idx, membership_fingerprint) \
-         WHERE r.placer_krepp_version = p_placer_krepp_version \
-           AND r.cap_fraction = p_cap_fraction"
-    );
     for table in PLACEMENT_TABLES {
         conn.execute_batch(&format!(
-            "CREATE OR REPLACE MACRO qiita_lake.{table}_current(p_placer_krepp_version, p_cap_fraction) AS TABLE \
+            "CREATE OR REPLACE MACRO qiita_lake.{table}_current(processing_idxs) AS TABLE \
+             WITH asked_run AS ( \
+                 SELECT r.prep_sample_idx, r.processing_idx, r.assembly_processing_idx, \
+                        r.membership_fingerprint \
+                 FROM qiita_lake.placement_run r \
+                 SEMI JOIN (SELECT unnest(processing_idxs) AS processing_idx) p \
+                   USING (processing_idx)), \
+             lake_membership AS ( \
+                 SELECT m.prep_sample_idx, m.processing_idx AS assembly_processing_idx, \
+                        {PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL} AS membership_fingerprint \
+                 FROM qiita_lake.assembly_membership m \
+                 SEMI JOIN asked_run a \
+                   ON m.prep_sample_idx = a.prep_sample_idx \
+                  AND m.processing_idx = a.assembly_processing_idx \
+                 GROUP BY m.prep_sample_idx, m.processing_idx), \
+             current_run AS ( \
+                 SELECT a.prep_sample_idx, a.processing_idx FROM asked_run a \
+                 SEMI JOIN lake_membership \
+                   USING (prep_sample_idx, assembly_processing_idx, membership_fingerprint)) \
              SELECT t.* FROM qiita_lake.{table} t \
-             SEMI JOIN ({current_runs}) c \
-               USING (prep_sample_idx, processing_idx, reference_index_idx, \
-                      placer_krepp_version, cap_fraction);"
+             SEMI JOIN current_run USING (prep_sample_idx, processing_idx);"
         ))?;
     }
     Ok(())
@@ -2448,7 +2423,7 @@ mod tests {
     #[cfg(feature = "integration")]
     fn ensure_placement_tables_is_idempotent() {
         // Re-running on every DP restart must be a no-op, and every table must exist
-        // afterwards, led by the placement run key and the reference.
+        // afterwards, led by the placement run key.
         let conn = setup_conn();
         ensure_placement_tables(&conn).expect("first ensure_placement_tables");
         ensure_placement_tables(&conn).expect("second ensure_placement_tables (idempotent)");
@@ -2457,7 +2432,7 @@ mod tests {
             let cols = table_schema(&conn, table);
             let lead: Vec<(&str, &str, &str)> = cols
                 .iter()
-                .take(6)
+                .take(2)
                 .map(|(n, t, null)| (n.as_str(), t.as_str(), null.as_str()))
                 .collect();
             assert_eq!(
@@ -2465,12 +2440,8 @@ mod tests {
                 [
                     ("prep_sample_idx", "BIGINT", "NO"),
                     ("processing_idx", "BIGINT", "NO"),
-                    ("reference_index_idx", "BIGINT", "NO"),
-                    ("placer_krepp_version", "VARCHAR", "NO"),
-                    ("cap_fraction", "DOUBLE", "NO"),
-                    ("reference_idx", "BIGINT", "NO")
                 ],
-                "{table} must lead with the placement run key and the reference"
+                "{table} must lead with the placement run key"
             );
         }
     }

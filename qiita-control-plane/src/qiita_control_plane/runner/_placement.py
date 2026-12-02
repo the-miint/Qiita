@@ -1,4 +1,5 @@
-"""The krepp build a placement ticket is fixed to, resolved before the step loop.
+"""A placement ticket's build, placer version and processing, resolved before the step
+loop.
 
 A workflow whose steps thread `PLACEMENT_BUILD_PATH_BINDING` places on the active
 krepp build of the reference its context names (`PLACEMENT_REFERENCE_IDX_BINDING`).
@@ -7,10 +8,20 @@ every later dispatch (a resume, a `/run` redrive) reads the build back, so a tic
 steps all read one build even when another is activated in between. A ticket fixed to
 a build that has since been retired still runs on it; `/run` refuses one whose build
 was removed (`repositories.reference_index.removed_build_of_ticket`).
+
+The placer version is the krepp the control plane's staged miint links
+(`miint.linked_krepp_version` says why that is the jobs' krepp); each step that loads
+krepp refuses another.
+
+The placement is then a `qiita.processing` row of its own, minted on every dispatch
+from `placement_processing_params`, so a dispatch after the placer version changed
+mints another processing, which the steps' check refuses to mix with the earlier
+steps' outputs.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -24,14 +35,76 @@ from qiita_common.krepp import (
     SHA256SUMS_SHA256_PARAM,
 )
 from qiita_common.models import ReferenceIndexState
-from qiita_common.placement_constants import CAP_FRACTION_BINDING, require_cap_fraction
+from qiita_common.placement_constants import (
+    CAP_FRACTION_BINDING,
+    JEST_POST_ALPHA,
+    JEST_PRE_ALPHA,
+    JEST_VERSION,
+    NJOIN_GAP_BASES,
+    PLACEMENT_PROCESSING_IDX_BINDING,
+    PLACEMENT_PROCESSING_VERSION,
+    PLACEMENT_PROCESSING_WORKFLOW,
+    PLACER_KREPP,
+    PLACER_SETTINGS,
+    PLACER_VERSION_BINDING,
+    require_cap_fraction,
+)
 
+from ..miint import linked_krepp_version
 from ..repositories.reference_index import (
     KREPP_BUILD_COLUMNS,
     active_krepp_build,
     unfinished_tickets_fixed_to_a_build,
 )
+from ._processing import _mint_processing_row
+from ._reconstruct import _assembly_processing_idx
 from ._upload import _submission_bad_input
+
+
+def placement_settings_params(
+    *, reference_index_idx: int, placer_version: str, cap_fraction: float
+) -> dict[str, Any]:
+    """The placement processing params that do not name the assembly processing: what
+    every placement made with these settings shares (the backfill route looks the
+    placements up by them)."""
+    return {
+        "workflow": PLACEMENT_PROCESSING_WORKFLOW,
+        "version": PLACEMENT_PROCESSING_VERSION,
+        "reference_index_idx": reference_index_idx,
+        "placer": PLACER_KREPP,
+        "placer_version": placer_version,
+        "placer_settings": dict(PLACER_SETTINGS),
+        "cap_fraction": require_cap_fraction(cap_fraction),
+        "jest_version": JEST_VERSION,
+        "jest_pre_alpha": JEST_PRE_ALPHA,
+        "jest_post_alpha": JEST_POST_ALPHA,
+        "njoin_gap_bases": NJOIN_GAP_BASES,
+    }
+
+
+def placement_processing_params(
+    *,
+    assembly_processing_idx: int,
+    reference_index_idx: int,
+    placer_version: str,
+    cap_fraction: float,
+) -> dict[str, Any]:
+    """The canonical params a placement's processing_idx hashes: the assembly
+    processing it places, and the settings `placement_settings_params` lists.
+
+    Not in them: which workflow ran the placement
+    (`qiita_common.placement_constants.PLACEMENT_PROCESSING_WORKFLOW`); the JEST null,
+    a file of the build that the build's sealed SHA256SUMS pins (`reference_index_idx`
+    names it); and the placer's batching arguments
+    (`jobs/_placement.PLACE_KREPP_BATCH_SETTINGS` in the orchestrator)."""
+    return {
+        **placement_settings_params(
+            reference_index_idx=reference_index_idx,
+            placer_version=placer_version,
+            cap_fraction=cap_fraction,
+        ),
+        "assembly_processing_idx": assembly_processing_idx,
+    }
 
 
 def _workflow_places(steps: list[Any]) -> bool:
@@ -67,7 +140,7 @@ async def _resolve_placement_build(
     pool: asyncpg.Pool, *, work_ticket_idx: int, prep_sample_idx: int, bound: dict[str, Any]
 ) -> dict[str, str]:
     """Fix the ticket to its reference's active krepp build, or read the build it is
-    fixed to, and return the three placement bindings.
+    fixed to, and return the three build bindings and the placer version.
 
     Refused while another unfinished ticket of the prep_sample is fixed to a build: two
     tickets placing one run at once would write the same rows. The check and the write
@@ -75,7 +148,7 @@ async def _resolve_placement_build(
     the second sees the first's build. The write holds
     the build row `FOR SHARE`, re-reads under it that the build is active, and commits
     the ticket's column before releasing it, as `repositories.reference_index` requires
-    of a writer of that column."""
+    of a writer of that column. Also binds the placer version."""
     if bound.get(PLACEMENT_REFERENCE_IDX_BINDING) is None:
         raise _submission_bad_input(
             f"a placement workflow requires {PLACEMENT_REFERENCE_IDX_BINDING!r} in"
@@ -133,4 +206,25 @@ async def _resolve_placement_build(
         PLACEMENT_BUILD_IDX_BINDING: str(row["reference_index_idx"]),
         PLACEMENT_BUILD_PATH_BINDING: row["fs_path"],
         PLACEMENT_BUILD_SUMS_SHA256_BINDING: params[SHA256SUMS_SHA256_PARAM],
+        PLACER_VERSION_BINDING: await asyncio.to_thread(linked_krepp_version),
     }
+
+
+async def _mint_placement_processing(pool: asyncpg.Pool, bound: dict[str, Any]) -> dict[str, int]:
+    """Mint (or resolve) the placement's processing from `bound` (the assembly
+    processing, and what `_resolve_placement_build` and `_resolve_cap_fraction` bound)
+    and return its binding. Not recorded on the ticket: `work_ticket.processing_idx`
+    holds the assembly processing of a long-read-assembly ticket."""
+    params = placement_processing_params(
+        assembly_processing_idx=_assembly_processing_idx(bound),
+        reference_index_idx=int(bound[PLACEMENT_BUILD_IDX_BINDING]),
+        placer_version=bound[PLACER_VERSION_BINDING],
+        cap_fraction=bound[CAP_FRACTION_BINDING],
+    )
+    row = await _mint_processing_row(
+        pool,
+        workflow=PLACEMENT_PROCESSING_WORKFLOW,
+        version=PLACEMENT_PROCESSING_VERSION,
+        params=params,
+    )
+    return {PLACEMENT_PROCESSING_IDX_BINDING: row["processing_idx"]}

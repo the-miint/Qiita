@@ -1,5 +1,6 @@
-"""What the placement steps share: the build they read, the run's contigs, and one
-`place_krepp` call (https://the-miint.github.io/duckdb-miint/phylogeny/).
+"""What the placement steps share: the build they read, the placer they load, the run's
+contigs, and one `place_krepp` call
+(https://the-miint.github.io/duckdb-miint/phylogeny/).
 
 The build is the one the control plane fixed the ticket to (`runner._placement`),
 read through the node cache (`node_cache.materialize`), so a job on a node with
@@ -9,17 +10,16 @@ from the lake (`open_assembly_chunk_stream`), never read from another step's fil
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
 from qiita_common.krepp import KREPP_VERSION_SQL
+from qiita_common.placement_constants import PLACER_SETTINGS
 
 from ..data_plane_client import open_assembly_chunk_stream
 from ..derived_store import KREPP_INDEX_SUBDIR
-from ..krepp_build import KREPP_VERSION_KEY, MANIFEST_SETTINGS_KEY
-from ..node_cache import MANIFEST, materialize
+from ..node_cache import materialize
 from ..subject import stage_subject
 
 # `place_krepp`'s output columns after `fragment`, in its order (miint docs above).
@@ -43,13 +43,10 @@ DUCKDB_CAP_GB = 16
 
 @dataclass(frozen=True)
 class Build:
-    """A krepp build as a job reads it: where its folder is on this node, and what
-    its manifest records."""
+    """A krepp build as a job reads it: where its folder is on this node."""
 
     reference_index_idx: int
     folder: Path
-    build_label: str
-    build_krepp_version: str
 
     @property
     def index_dir(self) -> Path:
@@ -59,23 +56,24 @@ class Build:
 def open_build(reference_index_idx: str, relpath: str, sums_sha256: str) -> Build:
     """The build the ticket is fixed to, checked (`node_cache.verify_sealed`) and,
     with PATH_NODE_LOCAL set, copied to this node on first use."""
-    folder = materialize(relpath, sums_sha256)
-    manifest = json.loads((folder / MANIFEST).read_text())
     return Build(
         reference_index_idx=int(reference_index_idx),
-        folder=folder,
-        build_label=manifest["build_label"],
-        build_krepp_version=manifest[MANIFEST_SETTINGS_KEY][KREPP_VERSION_KEY],
+        folder=materialize(relpath, sums_sha256),
     )
 
 
-def placer_krepp_version(conn: duckdb.DuckDBPyConnection) -> str:
-    """krepp's own version string as the loaded miint reports it (`miint_versions()`,
-    library `krepp-version`)."""
+def require_placer_version(conn: duckdb.DuckDBPyConnection, minted: str) -> None:
+    """Refuse unless the loaded miint's krepp (`KREPP_VERSION_SQL`) is `minted`, the
+    placer version the placement's processing was minted for (`runner._placement` in
+    the control plane, which reads the control plane's staged miint)."""
     row = conn.execute(KREPP_VERSION_SQL).fetchone()
     if row is None:
         raise RuntimeError("the loaded miint reports no krepp-version row in miint_versions()")
-    return row[0]
+    if row[0] != minted:
+        raise RuntimeError(
+            f"the placement was minted for krepp {minted!r}; the miint loaded here links"
+            f" {row[0]!r}, and one placement uses one krepp"
+        )
 
 
 async def stage_contigs(
@@ -89,13 +87,16 @@ async def stage_contigs(
         return stage_subject(conn, chunks, subject_table=table)
 
 
-# The `place_krepp` arguments a step may set; `place` writes them into the SQL text.
-PLACE_KREPP_SETTINGS = frozenset({"batch_size", "batch_bases"})
+# The `place_krepp` batching arguments a step may set; `place` writes them into the SQL
+# text, with `PLACER_SETTINGS`. They are not in the placement's processing params:
+# miint's docs say `batch_size` changes how the work is split, not the placements, and
+# `tests/jobs/test_placement_jobs.py` pins that for both.
+PLACE_KREPP_BATCH_SETTINGS = frozenset({"batch_size", "batch_bases"})
 
 
-def place_krepp_settings(batch_size: int | None, batch_bases: int | None) -> dict[str, str]:
-    """The `place_krepp` arguments a step sets beyond the query and the index, as text
-    for `placement_run.place_krepp_settings`. An unset one keeps miint's default."""
+def place_krepp_batch_settings(batch_size: int | None, batch_bases: int | None) -> dict[str, str]:
+    """The `place_krepp` batching arguments a step sets, as text for
+    `placement_run.placer_batch_settings`. An unset one keeps miint's default."""
     settings = {}
     if batch_size is not None:
         settings["batch_size"] = str(batch_size)
@@ -109,17 +110,21 @@ def place(
     *,
     query_table: str,
     index_dir: Path,
-    settings: dict[str, str],
+    batch_settings: dict[str, str],
     out_table: str,
 ) -> None:
     """`out_table`: every candidate edge `place_krepp` returns for `query_table`'s
-    queries, with `fragment` renamed `read_id`. A query krepp cannot place has no row."""
-    unknown = set(settings) - PLACE_KREPP_SETTINGS
+    queries, with `fragment` renamed `read_id`, called with `PLACER_SETTINGS` and
+    `batch_settings`. A query krepp cannot place has no row."""
+    unknown = set(batch_settings) - PLACE_KREPP_BATCH_SETTINGS
     if unknown:
         raise ValueError(
-            f"place_krepp settings {sorted(unknown)} are not {sorted(PLACE_KREPP_SETTINGS)}"
+            f"place_krepp batch settings {sorted(unknown)} are not"
+            f" {sorted(PLACE_KREPP_BATCH_SETTINGS)}"
         )
-    named = "".join(f", {key} := {int(value)}" for key, value in settings.items())
+    named = "".join(f", {key} := {value}" for key, value in PLACER_SETTINGS.items()) + "".join(
+        f", {key} := {int(value)}" for key, value in batch_settings.items()
+    )
     conn.execute(
         f"CREATE OR REPLACE TEMP TABLE {out_table} AS"
         f" SELECT fragment AS read_id, {', '.join(CANDIDATE_COLUMNS)}"

@@ -37,12 +37,21 @@ from qiita_control_plane.testing.db_teardown import delete_principal, teardown_e
 
 
 def _current(*runs: tuple[int, int]) -> CurrentPlacementRuns:
+    """Current runs of the assembly runs `(prep_sample_idx, assembly processing_idx)`,
+    each under a placement processing of its own, numbered apart from them."""
     return CurrentPlacementRuns(
         reference_idx=18,
         reference_index_idx=3,
-        placer_krepp_version="v0.12.3",
+        placer="krepp",
+        placer_version="v0.12.3",
         cap_fraction=0.5,
-        runs=[PlacementRunKey(prep_sample_idx=p, processing_idx=q) for p, q in runs],
+        processing_idxs=[10_000_000 + q for _p, q in runs],
+        runs=[
+            PlacementRunKey(
+                prep_sample_idx=p, processing_idx=10_000_000 + q, assembly_processing_idx=q
+            )
+            for p, q in runs
+        ],
     )
 
 

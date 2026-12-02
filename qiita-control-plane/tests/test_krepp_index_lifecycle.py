@@ -3,6 +3,7 @@ the krepp_index_lifecycle migration adds, `register_index`'s krepp refusals, the
 state changes in `repositories.reference_index`, and the reference-delete gate."""
 
 import asyncio
+import json
 import uuid
 
 import asyncpg
@@ -22,6 +23,13 @@ from qiita_common.models import (
     ScopeTargetKind,
     WorkTicketState,
 )
+from qiita_common.placement_constants import (
+    CAP_FRACTION_BINDING,
+    PLACEMENT_PROCESSING_IDX_BINDING,
+    PLACEMENT_PROCESSING_VERSION,
+    PLACEMENT_PROCESSING_WORKFLOW,
+    PLACER_VERSION_BINDING,
+)
 
 from qiita_control_plane.actions.library import register_index
 from qiita_control_plane.actions.reference import (
@@ -35,7 +43,10 @@ from qiita_control_plane.repositories.reference_index import (
     removed_build_of_ticket,
 )
 from qiita_control_plane.runner import _resolve_reference_index_path
-from qiita_control_plane.runner._placement import _resolve_placement_build
+from qiita_control_plane.runner._placement import (
+    _mint_placement_processing,
+    _resolve_placement_build,
+)
 
 pytestmark = pytest.mark.db
 
@@ -538,9 +549,13 @@ async def _fixed_build(pool, ticket: int) -> int | None:
     )
 
 
-async def test_a_placement_ticket_is_fixed_to_the_active_build_once(world):
+async def test_a_placement_ticket_is_fixed_to_the_active_build_once(world, monkeypatch):
     """The first resolution fixes the ticket to the active build; a later one, after
-    another build is activated, still binds the first."""
+    another build is activated, still binds the first. The placer version is the
+    control plane's linked krepp."""
+    monkeypatch.setattr(
+        "qiita_control_plane.runner._placement.linked_krepp_version", lambda: "v0.12.3"
+    )
     pool = world["pool"]
     a = await _register(world, "a", "a" * 64)
     b = await _register(world, "b", "b" * 64)
@@ -552,6 +567,7 @@ async def test_a_placement_ticket_is_fixed_to_the_active_build_once(world):
         PLACEMENT_BUILD_IDX_BINDING: str(a),
         PLACEMENT_BUILD_PATH_BINDING: f"references/{world['reference_idx']}/krepp/a",
         PLACEMENT_BUILD_SUMS_SHA256_BINDING: "a" * 64,
+        PLACER_VERSION_BINDING: "v0.12.3",
     }
     assert await _fixed_build(pool, ticket) == a
 
@@ -730,3 +746,55 @@ async def test_two_pins_of_one_prep_sample_take_turns(world):
             pool, study_idxs=[], biosample_idxs=[biosample_idx], prep_sample_idxs=[prep]
         )
         await delete_principal(pool, owner)
+
+
+# --- the placement's processing --------------------------------------------------
+
+
+async def test_a_placement_resolves_to_one_processing_whichever_workflow_runs_it(world):
+    """A long-read-assembly ticket names its assembly run as `processing_idx`, an
+    assembly-placement ticket as `assembly_processing_idx`; the same placement from
+    either is one processing, and its row names no workflow that ran it. Another cap
+    fraction, placer version or build is another processing."""
+    import secrets
+
+    from qiita_control_plane.runner import ASSEMBLY_PROCESSING_IDX_BINDING
+
+    pool = world["pool"]
+    # Params are unique fleet-wide in the test database.
+    assembly = secrets.randbelow(10**12)
+    settings = {
+        PLACEMENT_BUILD_IDX_BINDING: "41",
+        PLACER_VERSION_BINDING: "v0.12.3",
+        CAP_FRACTION_BINDING: 0.33,
+    }
+
+    async def mint(**bound) -> int:
+        out = await _mint_placement_processing(pool, {**settings, **bound})
+        return out[PLACEMENT_PROCESSING_IDX_BINDING]
+
+    from_backfill = await mint(**{ASSEMBLY_PROCESSING_IDX_BINDING: assembly})
+    from_assembly = await mint(processing_idx=assembly)
+    assert from_backfill == from_assembly
+
+    row = await pool.fetchrow(
+        "SELECT workflow, version, params FROM qiita.processing WHERE processing_idx = $1",
+        from_backfill,
+    )
+    assert (row["workflow"], row["version"]) == (
+        PLACEMENT_PROCESSING_WORKFLOW,
+        PLACEMENT_PROCESSING_VERSION,
+    )
+    params = json.loads(row["params"])
+    assert params["assembly_processing_idx"] == assembly
+    assert params["reference_index_idx"] == 41
+    assert (params["placer"], params["placer_version"]) == ("krepp", "v0.12.3")
+    assert params["cap_fraction"] == 0.33
+
+    others = {
+        await mint(processing_idx=assembly, **{CAP_FRACTION_BINDING: 0.5}),
+        await mint(processing_idx=assembly, **{PLACER_VERSION_BINDING: "v0.13.0"}),
+        await mint(processing_idx=assembly, **{PLACEMENT_BUILD_IDX_BINDING: "42"}),
+        await mint(processing_idx=assembly + 1),
+    }
+    assert len(others) == 4 and from_backfill not in others

@@ -18,9 +18,9 @@ description: >
   by the steps `assembly-placement` 1.0.0 runs (its description says what they do),
   and loaded into the placement lake tables (`qiita_common.placement_constants`). The
   run is 'completed' only once it is placed: finalize-assembly-sample stays last. The
-  control plane fixes the ticket to the build before the first step
-  (`runner._placement`), so a reference without an active build fails the ticket
-  before it assembles.
+  control plane fixes the ticket to the build before the first step, so a reference
+  without an active build fails the ticket before it assembles, and mints the
+  placement's own processing after the assembly's (`runner._placement`).
 
   A sync leaves only the highest version of an action_id enabled
   (`actions/sync.py`), so once this file is synced 1.0.2 stops accepting submissions,
@@ -571,6 +571,7 @@ steps:
       placement_build_idx: placement_build_idx
       placement_build_path: placement_build_path
       placement_build_sums_sha256: placement_build_sums_sha256
+      placer_version: placer_version
     outputs: [placements, contig_status, jest_inputs, placement_info]
     baseline_resources:
       cpu: 8
@@ -597,6 +598,7 @@ steps:
       placement_build_idx: placement_build_idx
       placement_build_path: placement_build_path
       placement_build_sums_sha256: placement_build_sums_sha256
+      placer_version: placer_version
       cap_fraction: cap_fraction
     outputs: [njoin_placements, njoin_status, njoin_info]
     baseline_resources:
@@ -611,6 +613,8 @@ steps:
     params:
       processing_idx: assembly_processing_idx
       placement_reference_idx: placement_reference_idx
+      placement_processing_idx: placement_processing_idx
+      placer_version: placer_version
     outputs: [placement_staging]
     baseline_resources:
       cpu: 1

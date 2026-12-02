@@ -5,17 +5,20 @@
   contig on its own, then each MAG once more as its contigs joined with 100 N, after
   JEST drops the contigs whose placements disagree with the MAG's consensus (pre-consensus
   alpha 0.001, post-consensus 1e-5; none is dropped when the dropped contigs would hold
-  more than 0.33 of the MAG's bases, unplaced contigs included). Six new lake tables hold
-  the result, keyed by the run, the build, the placing krepp and the cap fraction: `placement_run`, `contig_placement_status`,
-  `contig_placement`, `genome_placement_filter`, `genome_placement_status`,
-  `genome_placement`. The cap fraction is a recorded parameter: a ticket input
-  (`cap_fraction`, in (0, 1], default 0.33), so placements at different fractions
-  are kept side by side. Each has a `<table>_current(placer_krepp_version, cap_fraction)` lake macro that
-  leaves out placements made before a re-assembly, by another krepp or at another
-  cap fraction. Placements on
-  several builds and krepp versions are kept side by side. A placement is refused when
-  the run's membership in Postgres and in the lake disagree (the data plane's new
-  `membership_fingerprint` DoAction answers the lake's side).
+  more than the cap fraction of the MAG's bases, unplaced contigs included). A placement
+  is a `qiita.processing` row of its own (`workflow` `placement`), minted from the assembly
+  processing it places, the build, the placer and its version, the cap fraction and the
+  JEST and N-join settings; the same placement from either placing workflow is one
+  processing. The cap fraction is a ticket input (`cap_fraction`, in (0, 1], default
+  0.33). Six new lake tables hold the result, keyed `(prep_sample_idx, processing_idx)`
+  by the placement's processing: `placement_run`, `placement_contig_status`,
+  `placement_contig`, `placement_genome_filter`, `placement_genome_status`,
+  `placement_genome`. Placements on other builds, by other krepp versions or at other cap
+  fractions are other processings and are kept side by side. Each table has a
+  `<table>_current(processing_idxs)` lake macro that leaves out the runs of the named
+  placements made before a re-assembly. A placement is refused when the run's membership
+  in Postgres and in the lake disagree (the data plane's new `membership_fingerprint`
+  DoAction answers the lake's side).
 - **`assembly-placement` 1.0.0 (#977)** places one completed long-read-assembly run, of
   any version, on the active krepp build of `placement_reference_idx` (required). Its
   JEST step runs in a new image, `assembly-placement-jest-0.3.2.sif` (jest-phylo 0.3.2
@@ -23,8 +26,10 @@
 - **`qiita-admin backfill assembly-placement` (#977)** submits an `assembly-placement`
   ticket for each completed run whose placement on the reference's active build, by the
   krepp the control plane links, at 0.33 unless `--cap-fraction` names another, is not
-  current; reference 18 unless `--reference-idx` names another. It plans from the new `GET /reference/{reference_idx}/placement-run/current`
-  (`reference:write`).
+  current; reference 18 unless `--reference-idx` names another. It plans from the new
+  `GET /reference/{reference_idx}/placement-run/current` (`reference:write`), which looks
+  up the placements minted with those settings and asks the data plane's new
+  `current_placement_runs` DoAction which of their runs are current.
 
 ### Changed
 

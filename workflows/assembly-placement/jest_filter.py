@@ -63,14 +63,6 @@ FILTER_FILE = "filter.parquet"
 CONSENSUS_FILE = "consensus.parquet"
 
 
-def genome_map_tsv(contigs: list[tuple[int, int, int]]) -> str:
-    """JEST's genome map for `(feature_idx, genome_idx, bp)` rows: one
-    `contig<TAB>genome<TAB>length` line per contig. JEST groups the contigs of a genome
-    by the second column and weights each contig in the genome's consensus by the
-    third, its length in bases (the JEST developers' setting for the filter Qiita runs)."""
-    return "".join(f"{f}\t{g}\t{bp}\n" for f, g, bp in contigs)
-
-
 def _write(conn, rows, columns, path: Path) -> None:
     cols = ", ".join(f"{name} {sqltype}" for name, sqltype in columns)
     conn.execute(f"CREATE OR REPLACE TEMP TABLE out ({cols})")
@@ -95,19 +87,22 @@ def main(params_path: str, out_root: str, work_dir: str, threads: str) -> None:
     work = Path(work_dir)
 
     conn = duckdb.connect()
-    contigs = conn.execute(
-        "SELECT feature_idx, genome_idx, bp FROM read_parquet(?)"
-        " WHERE kind = ? AND placed ORDER BY feature_idx",
+    conn.execute(
+        "CREATE TEMP TABLE mag_contig AS SELECT feature_idx, genome_idx, bp"
+        " FROM read_parquet(?) WHERE kind = ? AND placed",
         [inputs["contig_status"], KIND_MAG],
-    ).fetchall()
-    genome = {str(f): str(g) for f, g, _ in contigs}
+    )
+    genome = {
+        str(f): str(g)
+        for f, g in conn.execute(
+            "SELECT feature_idx, genome_idx FROM mag_contig"
+        ).fetchall()
+    }
     rows = conn.execute(
         f"SELECT p.feature_idx, {', '.join('p.' + f for f in FIELDS)}"
-        " FROM read_parquet(?) p"
-        " SEMI JOIN (SELECT feature_idx FROM read_parquet(?) WHERE kind = ? AND placed) s"
-        "   USING (feature_idx)"
+        " FROM read_parquet(?) p SEMI JOIN mag_contig s USING (feature_idx)"
         " ORDER BY p.feature_idx, p.edge_num",
-        [inputs["placements"], inputs["contig_status"], KIND_MAG],
+        [inputs["placements"]],
     ).fetchall()
     by_contig: dict[str, list[list]] = defaultdict(list)
     for feature_idx, edge, *values in rows:
@@ -122,8 +117,16 @@ def main(params_path: str, out_root: str, work_dir: str, threads: str) -> None:
     consensus_rows: list[tuple] = []
     if by_contig:
         placements = [{"p": v, "n": [k]} for k, v in by_contig.items()]
+        # JEST's genome map: one `contig<TAB>genome<TAB>length` line per contig, no
+        # header. JEST groups the contigs of a genome by the second column and weights
+        # each contig in the genome's consensus by the third, its length in bases (the
+        # JEST developers' setting for the filter Qiita runs).
         mapper = work / "genome_map.tsv"
-        mapper.write_text(genome_map_tsv(contigs))
+        quoted = str(mapper).replace("'", "''")
+        conn.execute(
+            "COPY (SELECT feature_idx, genome_idx, bp FROM mag_contig ORDER BY feature_idx)"
+            f" TO '{quoted}' (FORMAT CSV, DELIMITER '\t', HEADER false)"
+        )
         null = [float(line) for line in (jest_dir / NULL_FILE).read_text().split()]
         if len(null) * min(pre_alpha, post_alpha) < 1:
             raise SystemExit(

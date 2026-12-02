@@ -29,15 +29,13 @@ def test_the_data_plane_creates_and_lists_exactly_these_tables():
     """A table the DDL creates but the data plane's own list or this contract lacks
     would pile up a copy of its rows on every re-run, and fail no other test."""
     src = _DUCKLAKE_RS.read_text()
-    created = set(
-        re.findall(
-            r"CREATE TABLE IF NOT EXISTS qiita_lake\.((?:placement_run|\w+_placement\w*))\b", src
-        )
-    )
+    created = set(re.findall(r"CREATE TABLE IF NOT EXISTS qiita_lake\.(placement_\w+)\b", src))
     (listed_src,) = re.findall(r"PLACEMENT_TABLES: &\[&str\] = &\[(.*?)\];", src, re.S)
     listed = set(re.findall(r'"(\w+)"', listed_src))
-    # `reference_placements` holds a reference's own jplace, not a sample's placements.
-    assert created - {"reference_placements"} == listed == set(PLACEMENT_TABLES)
+    assert created == listed == set(PLACEMENT_TABLES)
+    assert next(iter(PLACEMENT_TABLES)) == PLACEMENT_RUN_TABLE == listed_src.split('"')[1], (
+        "the reference delete reads PLACEMENT_TABLES' first entry as placement_run"
+    )
 
 
 @pytest.mark.parametrize("table", sorted(PLACEMENT_TABLES))
@@ -48,25 +46,28 @@ def test_placement_columns_match_the_lake_ddl_exactly(table, lake_table_ddl):
 
 
 @pytest.mark.parametrize("table", sorted(PLACEMENT_TABLES))
-def test_every_table_leads_with_the_run_key_and_the_reference(table):
+def test_every_table_leads_with_the_run_key(table):
     names = tuple(name for name, _ in PLACEMENT_TABLES[table])
-    assert names[: len(PLACEMENT_RUN_KEY) + 1] == (*PLACEMENT_RUN_KEY, "reference_idx")
+    assert names[: len(PLACEMENT_RUN_KEY)] == PLACEMENT_RUN_KEY
+
+
+def test_only_placement_run_carries_the_reference():
+    """The reference delete deletes the other tables' rows through placement_run's."""
+    for table, columns in PLACEMENT_TABLES.items():
+        has = "reference_idx" in {name for name, _ in columns}
+        assert has == (table == PLACEMENT_RUN_TABLE), table
 
 
 def test_every_table_is_replaced_on_the_placement_run_key():
     """placement_run owns the run key; every other table borrows it, so an empty table
     of a re-run still deletes the previous run's rows."""
     src = _REGISTRATION_RS.read_text()
-    (rust_key,) = re.findall(r"const PLACEMENT_RUN_KEY: \[&str; \d+\] = \[(.*?)\];", src, re.S)
-    assert tuple(re.findall(r'"(\w+)"', rust_key)) == PLACEMENT_RUN_KEY
-    assert re.search(
-        rf'ReplaceKey::own\(\s*"{PLACEMENT_RUN_TABLE}",\s*&PLACEMENT_RUN_KEY\s*\)', src
-    ), "placement_run must own the placement run key"
+    key = ", ".join(f'"{name}"' for name in PLACEMENT_RUN_KEY)
+    assert re.search(rf'ReplaceKey::own\(\s*"{PLACEMENT_RUN_TABLE}",\s*&\[{key}\]\s*\)', src), (
+        "placement_run must own the placement run key"
+    )
     for table in set(PLACEMENT_TABLES) - {PLACEMENT_RUN_TABLE}:
-        borrow = (
-            rf'ReplaceKey::borrows_key\(\s*"{table}",'
-            r'\s*&PLACEMENT_RUN_KEY,\s*"placement_run",?\s*\)'
-        )
+        borrow = rf'ReplaceKey::borrows\(\s*"{table}",\s*"{PLACEMENT_RUN_TABLE}",?\s*\)'
         assert re.search(borrow, src), f"{table} must borrow placement_run's key"
 
 

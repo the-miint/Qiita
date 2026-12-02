@@ -13,6 +13,13 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_RUN,
 )
 from qiita_common.models import INDEX_TYPE_KREPP, PlacementRunKey, ReferenceIndexState
+from qiita_common.placement_constants import (
+    PLACEMENT_PROCESSING_VERSION,
+    PLACEMENT_PROCESSING_WORKFLOW,
+)
+
+from qiita_control_plane.repositories.processing import mint_processing
+from qiita_control_plane.runner import placement_processing_params
 
 pytestmark = pytest.mark.db
 
@@ -175,9 +182,9 @@ async def test_remove_404s_a_build_of_another_reference(client, failed_ticket_on
 async def test_current_placement_runs_asks_the_data_plane_about_the_active_build(
     client, failed_ticket_on_build, monkeypatch
 ):
-    """The route names the reference's active build, the linked krepp and the cap
-    fraction to the data plane; it 404s a reference with no active build and 422s a
-    fraction outside (0, 1]."""
+    """The route asks the data plane about the placements minted for the reference's
+    active build, the linked krepp and the cap fraction, and no other; it 404s a
+    reference with no active build and 422s a fraction outside (0, 1]."""
     w = failed_ticket_on_build
     url = URL_REFERENCE_PLACEMENT_RUN_CURRENT.format(reference_idx=w["reference_idx"])
     asked = []
@@ -185,8 +192,8 @@ async def test_current_placement_runs_asks_the_data_plane_about_the_active_build
     async def fake_runs(**kwargs):
         asked.append(kwargs)
         return [
-            PlacementRunKey(prep_sample_idx=11, processing_idx=12),
-            PlacementRunKey(prep_sample_idx=13, processing_idx=14),
+            PlacementRunKey(prep_sample_idx=11, processing_idx=p, assembly_processing_idx=900 + i)
+            for i, p in enumerate(kwargs["processing_idxs"])
         ]
 
     monkeypatch.setattr(_REF + ".current_placement_runs", fake_runs)
@@ -203,18 +210,49 @@ async def test_current_placement_runs_asks_the_data_plane_about_the_active_build
     for bad in (0, 1.5, "a"):
         resp = await client.get(url, params={"cap_fraction": bad})
         assert resp.status_code == 422, bad
+
+    resp = await client.get(url, params={"cap_fraction": 0.5})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["processing_idxs"] == [] and resp.json()["runs"] == []
+    assert asked == [], "no placement minted with these settings: nothing to ask"
+
+    # Two assembly runs placed with the route's settings, one at another fraction and
+    # one by another krepp. Assembly processing_idxs are random: params are unique
+    # fleet-wide in the test database.
+    base = secrets.randbelow(10**12)
+    minted = {}
+    for assembly, krepp, fraction in [
+        (base, "v0.12.3", 0.5),
+        (base + 1, "v0.12.3", 0.5),
+        (base, "v0.12.3", 0.33),
+        (base, "v0.13.0", 0.5),
+    ]:
+        row = await mint_processing(
+            w["pool"],
+            workflow=PLACEMENT_PROCESSING_WORKFLOW,
+            version=PLACEMENT_PROCESSING_VERSION,
+            params=placement_processing_params(
+                assembly_processing_idx=assembly,
+                reference_index_idx=w["build"],
+                placer_version=krepp,
+                cap_fraction=fraction,
+            ),
+        )
+        minted[(assembly, krepp, fraction)] = row["processing_idx"]
+    expected = sorted([minted[(base, "v0.12.3", 0.5)], minted[(base + 1, "v0.12.3", 0.5)]])
+
     resp = await client.get(url, params={"cap_fraction": 0.5})
     assert resp.status_code == 200, resp.text
     assert resp.json() == {
         "reference_idx": w["reference_idx"],
         "reference_index_idx": w["build"],
-        "placer_krepp_version": "v0.12.3",
+        "placer": "krepp",
+        "placer_version": "v0.12.3",
         "cap_fraction": 0.5,
+        "processing_idxs": expected,
         "runs": [
-            {"prep_sample_idx": 11, "processing_idx": 12},
-            {"prep_sample_idx": 13, "processing_idx": 14},
+            {"prep_sample_idx": 11, "processing_idx": p, "assembly_processing_idx": 900 + i}
+            for i, p in enumerate(expected)
         ],
     }
-    assert [
-        (a["reference_index_idx"], a["placer_krepp_version"], a["cap_fraction"]) for a in asked
-    ] == [(w["build"], "v0.12.3", 0.5)]
+    assert [a["processing_idxs"] for a in asked] == [expected]
