@@ -40,6 +40,7 @@ from qiita_common.step_log import COMPLETED_KIND, capture_to, receipt, summarize
 
 from .. import step_progress
 from ..actions.library import (
+    ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME,
     LIBRARY,
     MINT_ANNOTATION_MAP_OUTPUT_BASENAME,
     MINT_FEATURES_OUTPUT_BASENAME,
@@ -242,6 +243,8 @@ def _reconstruct_action_outputs(entry: WorkflowAction, attempt_workspace: Path) 
         return {entry.outputs[0]: attempt_workspace / MINT_GENE_FEATURES_OUTPUT_BASENAME}
     if entry.name == LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP:
         return {entry.outputs[0]: attempt_workspace / SUBJECT_GENOME_MAP_OUTPUT_BASENAME}
+    if entry.name == LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP:
+        return {entry.outputs[0]: attempt_workspace / ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME}
     return {}
 
 
@@ -631,6 +634,17 @@ async def _run_action_primitive(
             workspace,
         )
         return {entry.outputs[0]: subject_genome_map_path}
+
+    if entry.name == LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP:
+        if entry.inputs:
+            raise RuntimeError(f"{entry.name} takes no inputs; got {entry.inputs!r}")
+        membership_path = await LIBRARY[LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP](
+            ctx.pool,
+            ctx.scope_target["prep_sample_idx"],
+            _assembly_processing_idx(bound),
+            workspace,
+        )
+        return {entry.outputs[0]: membership_path}
 
     if entry.name == LibraryPrimitive.ACTIVATE_KREPP_BUILD:
         if entry.inputs:

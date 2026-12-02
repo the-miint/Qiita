@@ -185,6 +185,7 @@ MINT_ANNOTATION_FEATURES_OUTPUT_BASENAME = "annotation_feature_map.parquet"
 MINT_ANNOTATION_MAP_OUTPUT_BASENAME = "annotation_map.parquet"
 MINT_GENE_FEATURES_OUTPUT_BASENAME = "gene_feature_map.parquet"
 SUBJECT_GENOME_MAP_OUTPUT_BASENAME = "subject_genome_map.parquet"
+ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME = "assembly_membership.parquet"
 
 # GFF3 attributes carrying cross-references into an annotation authority, in the two
 # spellings the common annotators use (`Dbxref` is GFF3-spec and what NCBI emits;
@@ -2010,6 +2011,57 @@ async def export_subject_genome_map(
     return out
 
 
+async def export_assembly_membership(
+    pool: asyncpg.Pool, prep_sample_idx: int, processing_idx: int, output_dir: Path
+) -> Path:
+    """One assembly run's membership rows, `(feature_idx, kind, bin_id, genome_idx)`,
+    from qiita.assembly_membership, as a Parquet under
+    `ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME`: which subject each contig of the run belongs
+    to, for a job that has no database access.
+
+    Postgres keeps a row the lake's copy has since replaced
+    (`repositories.assembly.ASSEMBLY_MEMBERSHIP_ROWS_SQL`), so the job that pairs these
+    rows with the run's streamed contigs compares the two feature sets.
+
+    Raises when the run has no membership rows, or when any row has no genome, as
+    `export_subject_genome_map` does and for the same reason.
+    """
+    async with pool.acquire() as conn:
+        missing, total = await conn.fetchrow(
+            "SELECT count(*) FILTER (WHERE genome_idx IS NULL), count(*)"
+            " FROM qiita.assembly_membership"
+            " WHERE prep_sample_idx = $1 AND processing_idx = $2",
+            prep_sample_idx,
+            processing_idx,
+        )
+    if total == 0 or missing:
+        raise RuntimeError(
+            f"export-assembly-membership: assembly run (prep_sample {prep_sample_idx},"
+            f" processing {processing_idx}) has {total} membership row(s), {missing}"
+            " without a genome_idx"
+        )
+    out = output_dir / ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME
+    await _export_query_to_parquet(
+        pool,
+        sql=(
+            "SELECT feature_idx, kind, bin_id, genome_idx FROM qiita.assembly_membership"
+            " WHERE prep_sample_idx = $1 AND processing_idx = $2"
+            " ORDER BY feature_idx, kind, bin_id"
+        ),
+        params=(prep_sample_idx, processing_idx),
+        schema=pa.schema(
+            [
+                ("feature_idx", pa.int64()),
+                ("kind", pa.string()),
+                ("bin_id", pa.string()),
+                ("genome_idx", pa.int64()),
+            ]
+        ),
+        sink=out,
+    )
+    return out
+
+
 async def register_index(
     pool: asyncpg.Pool,
     reference_idx: int,
@@ -3741,6 +3793,7 @@ LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.WRITE_ASSEMBLY_MEMBERSHIP: write_assembly_membership,
     LibraryPrimitive.MINT_GENE_FEATURES: mint_gene_features,
     LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP: export_subject_genome_map,
+    LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP: export_assembly_membership,
     LibraryPrimitive.ACTIVATE_KREPP_BUILD: activate_krepp_build_of_reference,
     LibraryPrimitive.REGISTER_FILES: register_files,
     LibraryPrimitive.REGISTER_INDEX: register_index,

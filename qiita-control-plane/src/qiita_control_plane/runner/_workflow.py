@@ -98,6 +98,7 @@ from ._mask import (
     _workflow_needs_mask,
     _workflow_writes_mask_gate,
 )
+from ._placement import _resolve_placement_build, _workflow_places
 from ._processing import (
     ASSEMBLER_BINDING,
     _create_amplicon_gate_pending,
@@ -644,6 +645,16 @@ async def run_workflow(
                     data_plane_url=data_plane_url,
                     signing_key=signing_key,
                 )
+            )
+
+        # Placement build: a workflow whose steps thread the krepp build's path is
+        # fixed to its reference's active build on the first dispatch and reads that
+        # build back on every later one (`_placement`). Resolved before the
+        # processing mint so a reference without an active build fails the ticket
+        # before any step runs.
+        if _workflow_places(action.steps):
+            bound.update(
+                await _resolve_placement_build(pool, work_ticket_idx=work_ticket_idx, bound=bound)
             )
 
         # Processing identity: when a step threads `processing_idx` (the assembly

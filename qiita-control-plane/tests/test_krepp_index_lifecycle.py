@@ -7,7 +7,14 @@ import uuid
 
 import asyncpg
 import pytest
-from qiita_common.krepp import SHA256SUMS_SHA256_PARAM
+from qiita_common.backend_failure import BackendFailure
+from qiita_common.krepp import (
+    PLACEMENT_BUILD_IDX_BINDING,
+    PLACEMENT_BUILD_PATH_BINDING,
+    PLACEMENT_BUILD_SUMS_SHA256_BINDING,
+    PLACEMENT_REFERENCE_IDX_BINDING,
+    SHA256SUMS_SHA256_PARAM,
+)
 from qiita_common.models import (
     INDEX_TYPE_KREPP,
     NODE_CACHED_INDEX_TYPES,
@@ -28,6 +35,7 @@ from qiita_control_plane.repositories.reference_index import (
     removed_build_of_ticket,
 )
 from qiita_control_plane.runner import _resolve_reference_index_path
+from qiita_control_plane.runner._placement import _resolve_placement_build
 
 pytestmark = pytest.mark.db
 
@@ -113,7 +121,7 @@ async def _remove(pool, reference_index_idx: int):
         return await remove_krepp_build(conn, reference_index_idx)
 
 
-async def _ticket(world, reference_index_idx: int, state: WorkTicketState) -> int:
+async def _ticket(world, reference_index_idx: int | None, state: WorkTicketState) -> int:
     # A failed ticket carries its failure columns (work_ticket_failure_consistent).
     failed = state == WorkTicketState.FAILED
     return await world["pool"].fetchval(
@@ -508,3 +516,86 @@ async def test_an_activate_ticket_runs_to_completed_through_the_runner(world, tm
     )
     assert state == WorkTicketState.COMPLETED
     assert await _state(pool, a) == ReferenceIndexState.ACTIVE
+
+
+# --- the build a placement ticket is fixed to -----------------------------------
+
+
+async def _resolve(world, ticket: int, reference_idx: int | None = None) -> dict:
+    return await _resolve_placement_build(
+        world["pool"],
+        work_ticket_idx=ticket,
+        bound={PLACEMENT_REFERENCE_IDX_BINDING: reference_idx or world["reference_idx"]},
+    )
+
+
+async def _fixed_build(pool, ticket: int) -> int | None:
+    return await pool.fetchval(
+        "SELECT reference_index_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1", ticket
+    )
+
+
+async def test_a_placement_ticket_is_fixed_to_the_active_build_once(world):
+    """The first resolution fixes the ticket to the active build; a later one, after
+    another build is activated, still binds the first."""
+    pool = world["pool"]
+    a = await _register(world, "a", "a" * 64)
+    b = await _register(world, "b", "b" * 64)
+    await _activate(pool, a)
+    ticket = await _ticket(world, None, WorkTicketState.PROCESSING)
+
+    first = await _resolve(world, ticket)
+    assert first == {
+        PLACEMENT_BUILD_IDX_BINDING: str(a),
+        PLACEMENT_BUILD_PATH_BINDING: f"references/{world['reference_idx']}/krepp/a",
+        PLACEMENT_BUILD_SUMS_SHA256_BINDING: "a" * 64,
+    }
+    assert await _fixed_build(pool, ticket) == a
+
+    await _activate(pool, b)
+    assert await _resolve(world, ticket) == first, "a retired build still serves its ticket"
+    assert await _fixed_build(pool, ticket) == a
+
+
+async def test_a_placement_submission_needs_an_active_build(world):
+    """The submit gate refuses a reference without an active build, and admits one
+    once a build is active."""
+    from fastapi import HTTPException
+
+    from qiita_control_plane.work_ticket_submit import _check_active_krepp_build
+
+    pool = world["pool"]
+    a = await _register(world, "a")
+    with pytest.raises(HTTPException) as exc:
+        await _check_active_krepp_build(pool, world["reference_idx"])
+    assert exc.value.status_code == 422
+    await _activate(pool, a)
+    await _check_active_krepp_build(pool, world["reference_idx"])
+
+
+async def test_a_placement_ticket_is_refused_without_an_active_build(world):
+    a = await _register(world, "a")
+    ticket = await _ticket(world, None, WorkTicketState.PROCESSING)
+    with pytest.raises(BackendFailure, match="no active krepp build"):
+        await _resolve(world, ticket)
+    assert await _fixed_build(world["pool"], ticket) is None
+    assert await _state(world["pool"], a) == ReferenceIndexState.REGISTERED
+
+
+async def test_a_placement_ticket_is_refused_for_another_reference_or_a_removed_build(world):
+    pool = world["pool"]
+    a = await _register(world, "a", "a" * 64)
+    b = await _register(world, "b", "b" * 64)
+    await _activate(pool, a)
+    ticket = await _ticket(world, None, WorkTicketState.PROCESSING)
+    await _resolve(world, ticket)
+    with pytest.raises(BackendFailure, match="but its context names reference"):
+        await _resolve(world, ticket, reference_idx=world["reference_idx"] + 1_000_000)
+
+    await pool.execute(
+        "UPDATE qiita.work_ticket SET state = 'completed' WHERE work_ticket_idx = $1", ticket
+    )
+    await _activate(pool, b)
+    await _remove(pool, a)
+    with pytest.raises(BackendFailure, match="was removed"):
+        await _resolve(world, ticket)

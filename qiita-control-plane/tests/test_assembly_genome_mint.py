@@ -792,6 +792,49 @@ async def test_subject_genome_map_names_each_subject_by_its_minted_genome(postgr
         await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
 
 
+async def test_assembly_membership_export_names_each_contigs_subject_and_genome(
+    postgres_pool, tmp_path
+):
+    """export-assembly-membership writes the run's membership rows with the genome
+    write_assembly_membership stamped on each, and refuses a run with a row without
+    one or with no rows."""
+    principal_idx, prep, proc, ref, feats, paths = await _setup(
+        postgres_pool, tmp_path, label="agm-export-membership"
+    )
+    try:
+        await lib.write_assembly_membership(postgres_pool, prep, proc, *paths)
+        out_dir = tmp_path / "export"
+        out_dir.mkdir()
+        out = await lib.export_assembly_membership(postgres_pool, prep, proc, out_dir)
+
+        assert out == out_dir / lib.ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME
+        with duckdb.connect(":memory:") as con:
+            rows = con.execute(
+                f"SELECT feature_idx, kind, bin_id, genome_idx FROM read_parquet('{out}')"
+            ).fetchall()
+        expected = await postgres_pool.fetch(
+            "SELECT feature_idx, kind, bin_id, genome_idx FROM qiita.assembly_membership"
+            " WHERE prep_sample_idx = $1 AND processing_idx = $2",
+            prep,
+            proc,
+        )
+        assert sorted(rows) == sorted(tuple(r) for r in expected)
+        assert rows and all(g is not None for *_, g in rows)
+
+        await postgres_pool.execute(
+            "UPDATE qiita.assembly_membership SET genome_idx = NULL"
+            " WHERE prep_sample_idx = $1 AND kind = $2",
+            prep,
+            KIND_LCG,
+        )
+        with pytest.raises(RuntimeError, match="1 without a genome_idx"):
+            await lib.export_assembly_membership(postgres_pool, prep, proc, tmp_path)
+        with pytest.raises(RuntimeError, match="0 membership row"):
+            await lib.export_assembly_membership(postgres_pool, prep, proc + 10_000_000, tmp_path)
+    finally:
+        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+
+
 async def test_subject_genome_map_refuses_a_run_with_an_unminted_subject(postgres_pool, tmp_path):
     """A membership row without a genome (one written before genomes were minted)
     fails the export rather than leaving its subject out of the map."""

@@ -23,8 +23,11 @@ from qiita_common.actions import (
     Audience,
 )
 from qiita_common.auth_constants import SystemRole
+from qiita_common.krepp import PLACEMENT_REFERENCE_IDX_BINDING
 from qiita_common.models import (
+    INDEX_TYPE_KREPP,
     NON_TERMINAL_WORK_TICKET_STATES,
+    ReferenceIndexState,
     ReferenceStatus,
     ResourceOverride,
     ScopeTargetKind,
@@ -660,6 +663,28 @@ async def authorize_redrive(
     return True
 
 
+async def _check_active_krepp_build(pool: asyncpg.Pool, reference_idx: int) -> None:
+    """422 unless the reference has an active krepp build to place on."""
+    active = await pool.fetchval(
+        "SELECT reference_index_idx FROM qiita.reference_index"
+        " WHERE reference_idx = $1 AND index_type = $2 AND state = $3",
+        reference_idx,
+        INDEX_TYPE_KREPP,
+        ReferenceIndexState.ACTIVE.value,
+    )
+    if active is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "reason": (
+                    f"reference {reference_idx} has no active krepp build to place on"
+                    " (docs/runbooks/krepp-index.md)"
+                ),
+                PLACEMENT_REFERENCE_IDX_BINDING: reference_idx,
+            },
+        )
+
+
 async def _gate_submission(
     *,
     pool: asyncpg.Pool,
@@ -796,6 +821,16 @@ async def _gate_submission(
         action_context=body.action_context,
         roots=settings.path_ingest_roots,
     )
+
+    # A placement names the reference whose active krepp build it places on. The
+    # runner fixes the ticket to that build before its first step
+    # (`runner._placement`); this refuses a submission it would fail. A redrive of a
+    # ticket fixed to a since-retired build passes: activation retires a build only by
+    # activating another, so the reference still has an active one.
+    if body.action_context.get(PLACEMENT_REFERENCE_IDX_BINDING) is not None:
+        await _check_active_krepp_build(
+            pool, int(body.action_context[PLACEMENT_REFERENCE_IDX_BINDING])
+        )
 
     # A fastq path in the (now schema-valid) action_context must carry a
     # basename prefixed by the prep_sample's sequenced_pool_item_id.
