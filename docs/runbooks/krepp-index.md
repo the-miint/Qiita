@@ -16,8 +16,8 @@ same folder overwritten.
 - Optional: `PATH_NODE_LOCAL` in `compute-orchestrator.env` (e.g. `/scratch/qiita-miint`,
   created by the cluster admins on every node, writable by the job user): the node
   cache ([storage](../architecture/storage.md)). The deploy's readiness check fails
-  when it is set but not a writable directory on the node the probe ran on. No workflow reads a krepp build
-  through it.
+  when it is set but not a writable directory on the node the probe ran on. The
+  placement steps read the active build through it.
 
 ## 1. Place the build at its master path
 
@@ -59,7 +59,25 @@ The build becomes `active`; the reference's previous active build, if any, becom
 `retired`; a ticket fixed to a retired build may still read it. Nothing is copied
 to the nodes.
 
-## 4. Remove a build no longer needed
+## 4. Place the assembly runs
+
+Once a build is active, long-read-assembly 1.0.3 places every run it assembles on it
+(`placement_reference_idx` is a required context key, with no default). To place runs
+that completed without placement, on another build, or with another krepp, or whose
+membership changed since:
+
+```
+qiita-admin backfill assembly-placement                # dry run: what would be placed
+qiita-admin backfill assembly-placement --execute      # one ticket per prep_sample
+```
+
+It places on reference 18 unless `--reference-idx` names another, and needs
+`DATABASE_URL` and a PAT carrying `reference:write`. Re-run it until nothing is
+writable. A run listed as residue for membership rows without a genome needs
+`qiita-admin backfill assembly-genome` first. What a placement writes and when it counts
+as current: [reference-data](../architecture/reference-data.md#sample-placements).
+
+## 5. Remove a build no longer needed
 
 ```
 qiita-admin krepp-index remove --reference-idx 18 --reference-index-idx <idx>

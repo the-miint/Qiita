@@ -27,19 +27,45 @@ _None yet._
 
 ### 4. Deploy
 
-_None yet._
+- **Before the restart: no `long-read-assembly` ticket unfinished** (#TBD). The sync enables
+  1.0.3 and disables 1.0.2, and an unfinished 1.0.2 ticket cannot be resumed or redriven once
+  its version is disabled. Must print 0 (wait, or cancel and resubmit after the deploy):
+  ```
+  set -a; . /etc/qiita/control-plane.env; set +a
+  psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.work_ticket WHERE action_id = 'long-read-assembly' AND state IN ('pending', 'queued', 'processing')"
+  ```
 
 ### 5. Verify
 
-_None yet._
+- `assembly-placement` 1.0.0 and `long-read-assembly` 1.0.3 enabled, 1.0.2 disabled (#TBD):
+  ```
+  psql "$DATABASE_URL" -c "SELECT action_id, version, enabled FROM qiita.action WHERE action_id IN ('assembly-placement', 'long-read-assembly') ORDER BY 1, 2"
+  ```
+- The JEST image was built (#TBD): `ls -l "$PATH_DERIVED/images/assembly-placement-jest-0.3.2.sif"`.
+- The control plane reads reference 18's current placements (#TBD); a 200 with `reference_index_idx`
+  and `placer_krepp_version` (the staged miint's `krepp-version`), `runs` empty before the backfill:
+  ```
+  curl -sf -H "Authorization: Bearer $(cat ~/.qiita/token)" https://<fqdn>/api/v1/reference/18/placement-run/current
+  ```
 
 ### 6. After the deploy verifies green
 
-_None yet._
+- Place the completed assembly runs on reference 18's active build (#TBD), with `DATABASE_URL`
+  sourced as above and a system_admin PAT; re-run `--execute` until nothing is writable
+  ([krepp-index runbook](docs/runbooks/krepp-index.md) §4):
+  ```
+  qiita-admin backfill assembly-placement             # dry run
+  qiita-admin backfill assembly-placement --execute
+  ```
 
 ### Notes (no host action)
 
-_None yet._
+- `assembly-placement-jest-0.3.2.sif` is new and builds automatically at the deploy; its `%post`
+  fetches the jest-phylo 0.3.2 wheel (PyPI) and JEST.py at AZA-2003/JEST 139e3541b3 (GitHub), each
+  checked by sha256 (#TBD).
+- The six placement lake tables and their `_current` macros are created at data-plane start (#TBD).
+- A submission whose `placement_reference_idx` names a reference with no active krepp build is
+  refused 422, and long-read-assembly 1.0.3 requires `placement_reference_idx` (pass 18) (#TBD).
 
 ## Deployed history
 

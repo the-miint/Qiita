@@ -185,7 +185,20 @@ A krepp index is built outside Qiita and registered onto an existing reference w
 3. `reference-index-activate` makes the build `active`, retiring the reference's previous active build in the same transaction. At most one krepp build per reference is active.
 4. `qiita-admin krepp-index remove` marks a registered or retired build `removed`, refused while a ticket fixed to it may still read it (`repositories.reference_index.tickets_running_on_build`). A reference with a build not yet removed cannot be deleted.
 
-`work_ticket.reference_index_idx` is the build a ticket is fixed to; `/run` refuses a ticket whose build is removed. No workflow sets it, and no job reads a build through the node cache; `repositories/reference_index.py` says under which lock a writer must set it. A job that reads a build must read it through `node_cache.materialize`, which checks the recorded `SHA256SUMS` hash, the file list and the sizes, and hashes every file when it copies the build to a node. [`docs/runbooks/krepp-index.md`](../runbooks/krepp-index.md) is the operator procedure.
+`work_ticket.reference_index_idx` is the build a ticket is fixed to; `/run` refuses a ticket whose build is removed. A placement ticket is fixed to its reference's active build before its first step (`runner/_placement.py`), under the lock `repositories/reference_index.py` names, and every later dispatch reads that build back. The placement jobs read the build through `node_cache.materialize`, which checks the recorded `SHA256SUMS` hash, the file list and the sizes, and hashes every file when it copies the build to a node. [`docs/runbooks/krepp-index.md`](../runbooks/krepp-index.md) is the operator procedure.
+
+## Sample placements
+
+Each subject of a long-read-assembly run (a MAG, an LCG, an unbinned contig of at least 300,000 bp no bin claims; `jobs/_assembly_subjects.py`) is placed on a krepp build of a reference, by long-read-assembly 1.0.3 after it assembles, or by `assembly-placement` for a run that completed without it:
+
+1. `contig_place` places every contig of every subject on its own, in one `place_krepp` call, and gives each an outcome row, placed or not.
+2. `jest_filter` runs JEST on each MAG's placed contigs: a contig fails when its pre-consensus or post-consensus p-value is above its alpha.
+3. `njoin_place` joins each MAG's kept contigs (the ones that passed and the ones the index did not place, or all of them when dropping the failed ones would take more than the cap's share of the MAG's bases) with 100 N between them in `feature_idx` order, and places each joined MAG once. A one-contig subject's genome-level placement is its contig's.
+4. `placement_load` stages the six lake tables, and `register-files` loads them.
+
+The tables, their columns and the JEST and cap settings are `qiita_common.placement_constants`. Every row carries the placement run's key, `(prep_sample_idx, processing_idx, reference_index_idx)`, and `reference_idx`; a re-placement of a run on the same build replaces its rows, and placements on other builds stay beside it. `placement_run` records the build, the krepp that wrote it and the krepp that placed (the two may differ), the `place_krepp` settings, the JEST version and settings, and the fingerprint of the membership it placed (`MEMBERSHIP_FINGERPRINT_SQL`). `genome_placement_filter` has one row per placed MAG contig; its `post_p` is NULL for a contig the pre-consensus filter dropped.
+
+A placement is **current** while its run's membership in the lake still has the fingerprint it recorded and the krepp that placed it is the one asked about. Each table has a `<table>_current(placer_krepp_version)` lake macro holding the rows of current runs (`ducklake.rs`, `ensure_placement_current_macros`); a macro rather than a view because the data plane does not load miint and so cannot know the placing krepp. Stale rows are not deleted. `GET /reference/{reference_idx}/placement-run/current` lists the current runs on the reference's active build for the krepp the control plane links, and `qiita-admin backfill assembly-placement` submits an `assembly-placement` ticket for each completed run that is not among them. A reference delete deletes the placement rows of all its builds.
 
 ## Shard planner
 
