@@ -40,6 +40,9 @@ KREPP_VERSION_KEY = "krepp version"
 RECORDED_METADATA_KEYS = (KREPP_VERSION_KEY, "k", "w", "h", "m", "frac")
 # The manifest field holding the recorded metadata.
 MANIFEST_SETTINGS_KEY = "settings"
+# The manifest field holding the tree registration compared with the reference's,
+# relative to the build folder.
+MANIFEST_TREE_FILE_KEY = "tree_file"
 
 
 class KreppBuildInvalid(SealedFolderInvalid):
@@ -135,6 +138,6 @@ def write_build_files(
         "reference_idx": reference_idx,
         "build_label": build_label,
         MANIFEST_SETTINGS_KEY: inventory.settings,
-        "tree_file": inventory.tree_file,
+        MANIFEST_TREE_FILE_KEY: inventory.tree_file,
     }
     return seal(folder, fields, threads=threads)

@@ -18,7 +18,9 @@
   `<table>_current(processing_idxs)` lake macro that leaves out the runs of the named
   placements made before a re-assembly. A placement is refused when the run's membership
   in Postgres and in the lake disagree (the data plane's new `membership_fingerprint`
-  DoAction answers the lake's side).
+  DoAction answers the lake's side), and a placement step fails when `place_krepp`
+  returns an edge number that is not an edge of the build's tree, which krepp does for a
+  tree numbered outside its unsigned 32-bit range (duckdb-miint#522).
 - **`assembly-placement` 1.0.0 (#977)** places one completed long-read-assembly run, of
   any version, on the active krepp build of `placement_reference_idx` (required). Its
   JEST step runs in a new image, `assembly-placement-jest-0.3.2.sif` (jest-phylo 0.3.2

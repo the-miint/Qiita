@@ -18,6 +18,7 @@ from qiita_common.placement_constants import (
 
 from qiita_compute_orchestrator.jobs import _placement, contig_place, njoin_place, placement_load
 from qiita_compute_orchestrator.jobs._assembly_subjects import MIN_RESIDUE_LENGTH_BP
+from qiita_compute_orchestrator.krepp_build import inventory_index
 from qiita_compute_orchestrator.miint import open_miint_conn
 
 # feature_idx -> (kind, genome_idx, sequence). 1-3 are pieces of g0 in one MAG, 4 a
@@ -49,7 +50,7 @@ def build(krepp_built_index, tmp_path, monkeypatch):
     (folder / "jest").mkdir()
     (folder / "jest" / "labelled.nwk").write_text("((g0:1{0},g1:1{1})E0:1{2});\n")
     (folder / "jest" / "null.txt").write_text("1.0\n")
-    b = _placement.Build(reference_index_idx=77, folder=folder)
+    b = _placement.Build(reference_index_idx=77, folder=folder, tree=_index_tree(folder / "index"))
     for module in (contig_place, njoin_place):
         monkeypatch.setattr(module, "open_build", lambda *_a: b)
 
@@ -63,6 +64,11 @@ def build(krepp_built_index, tmp_path, monkeypatch):
     for module in (contig_place, njoin_place):
         monkeypatch.setattr(module, "stage_contigs", _stage)
     return b
+
+
+def _index_tree(index_dir):
+    """The index's tree file, the one registration records in the manifest."""
+    return index_dir.parent / inventory_index(index_dir).tree_file
 
 
 def _membership(path, rows=None):
@@ -385,6 +391,7 @@ def test_batch_settings_do_not_change_placements(krepp_built_index):
             conn,
             query_table="q",
             index_dir=krepp_built_index,
+            tree=_index_tree(krepp_built_index),
             batch_settings=batch_settings,
             out_table="p",
         )
@@ -414,7 +421,12 @@ def test_place_names_rows_by_the_query_read_id(krepp_built_index):
             [_G["g1"][:8000]],
         )
         _placement.place(
-            conn, query_table="q", index_dir=krepp_built_index, batch_settings={}, out_table="p"
+            conn,
+            query_table="q",
+            index_dir=krepp_built_index,
+            tree=_index_tree(krepp_built_index),
+            batch_settings={},
+            out_table="p",
         )
         rows = conn.execute("SELECT DISTINCT read_id, typeof(read_id) FROM p").fetchall()
     assert rows == [(42, "BIGINT")]
@@ -423,5 +435,38 @@ def test_place_names_rows_by_the_query_read_id(krepp_built_index):
 def test_place_refuses_a_setting_it_does_not_write():
     with pytest.raises(ValueError, match="not"):
         _placement.place(
-            None, query_table="q", index_dir=None, batch_settings={"threads": "8"}, out_table="p"
+            None,
+            query_table="q",
+            index_dir=None,
+            tree=None,
+            batch_settings={"threads": "8"},
+            out_table="p",
         )
+
+
+def test_place_refuses_an_edge_not_in_the_builds_tree(krepp_built_index, tmp_path):
+    """A tree whose edge numbers are not the ones the index places on (as an index built
+    from a tree numbered outside krepp's unsigned range would place, duckdb-miint#522):
+    the placement is refused, naming the count and an example. Control: the index's own
+    tree passes the same placement."""
+    tree = _index_tree(krepp_built_index)
+    with open_miint_conn() as conn:
+        conn.execute(
+            "CREATE TEMP TABLE q AS SELECT 42::BIGINT AS read_id, ? AS sequence1",
+            [_G["g1"][:8000]],
+        )
+        kwargs = {
+            "query_table": "q",
+            "index_dir": krepp_built_index,
+            "batch_settings": {},
+            "out_table": "p",
+        }
+        _placement.place(conn, tree=tree, **kwargs)
+        (n_placed,) = conn.execute("SELECT count(*) FROM p").fetchone()
+        assert n_placed > 0
+        shifted = tmp_path / "shifted.nwk"
+        shifted.write_text("((g0:1{100},g1:1{101}):1{102},(g2:1{103},g3:1{104}):1{105}){106};\n")
+        with pytest.raises(
+            RuntimeError, match=rf"returned {n_placed} candidate edge\(s\).*e\.g\. "
+        ):
+            _placement.place(conn, tree=shifted, **kwargs)

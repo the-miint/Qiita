@@ -10,6 +10,7 @@ from the lake (`open_assembly_chunk_stream`), never read from another step's fil
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,7 +20,8 @@ from qiita_common.placement_constants import PLACER_SETTINGS
 
 from ..data_plane_client import open_assembly_chunk_stream
 from ..derived_store import KREPP_INDEX_SUBDIR
-from ..node_cache import materialize
+from ..krepp_build import MANIFEST_TREE_FILE_KEY
+from ..node_cache import MANIFEST, materialize
 from ..subject import stage_subject
 
 # `place_krepp`'s output columns after `fragment`, in its order (miint docs above).
@@ -43,10 +45,12 @@ DUCKDB_CAP_GB = 16
 
 @dataclass(frozen=True)
 class Build:
-    """A krepp build as a job reads it: where its folder is on this node."""
+    """A krepp build as a job reads it: where its folder is on this node, and the
+    index's tree file that registration compared with the reference's tree."""
 
     reference_index_idx: int
     folder: Path
+    tree: Path
 
     @property
     def index_dir(self) -> Path:
@@ -56,9 +60,12 @@ class Build:
 def open_build(reference_index_idx: str, relpath: str, sums_sha256: str) -> Build:
     """The build the ticket is fixed to, checked (`node_cache.verify_sealed`) and,
     with PATH_NODE_LOCAL set, copied to this node on first use."""
+    folder = materialize(relpath, sums_sha256)
+    manifest = json.loads((folder / MANIFEST).read_text())
     return Build(
         reference_index_idx=int(reference_index_idx),
-        folder=materialize(relpath, sums_sha256),
+        folder=folder,
+        tree=folder / manifest[MANIFEST_TREE_FILE_KEY],
     )
 
 
@@ -110,12 +117,14 @@ def place(
     *,
     query_table: str,
     index_dir: Path,
+    tree: Path,
     batch_settings: dict[str, str],
     out_table: str,
 ) -> None:
     """`out_table`: every candidate edge `place_krepp` returns for `query_table`'s
     queries, with `fragment` renamed `read_id`, called with `PLACER_SETTINGS` and
-    `batch_settings`. A query krepp cannot place has no row."""
+    `batch_settings`. A query krepp cannot place has no row. Raises unless every
+    `edge_num` is an edge of `tree` (`refuse_edges_not_in_tree`)."""
     unknown = set(batch_settings) - PLACE_KREPP_BATCH_SETTINGS
     if unknown:
         raise ValueError(
@@ -131,3 +140,34 @@ def place(
         f" FROM place_krepp(query_table := '{query_table}', index_path := ?{named})",
         [str(index_dir)],
     )
+    refuse_edges_not_in_tree(conn, out_table, tree)
+
+
+def refuse_edges_not_in_tree(conn: duckdb.DuckDBPyConnection, placed: str, tree: Path) -> None:
+    """Raise unless every `edge_num` in `placed` is an `edge_id` of `tree`, read with
+    miint's `read_newick`.
+
+    krepp stores an edge number as unsigned 32-bit, so a tree numbered outside that
+    range places on a wrapped number (-5 comes back as 4294967291) with no error
+    (duckdb-miint#522). The live build w43_r0-25 is not affected (its 26 index trees and
+    JEST's tree each number 392,123 edges, 0 to 392,122, measured on the deploy host);
+    this refuses a build that is. The tree is the index's own (`Build.tree`), the one
+    krepp numbers its placements by, which registration compared edge for edge with
+    the reference's tree (`jobs/krepp_index_register.py`); reading it needs no file
+    beyond the build the step already opens."""
+    n_edges, outside, example = conn.execute(
+        f"""
+        WITH tree_edge AS (SELECT edge_id FROM read_newick(?) WHERE edge_id IS NOT NULL),
+        outside AS (
+            SELECT p.edge_num FROM {placed} p ANTI JOIN tree_edge t ON p.edge_num = t.edge_id)
+        SELECT (SELECT count(*) FROM tree_edge), count(*), min(edge_num) FROM outside
+        """,
+        [str(tree)],
+    ).fetchone()
+    if n_edges == 0:
+        raise RuntimeError(f"the build's tree {tree} numbers no edge")
+    if outside:
+        raise RuntimeError(
+            f"place_krepp returned {outside} candidate edge(s) whose edge_num is not an"
+            f" edge of the build's tree {tree}, e.g. {example} (duckdb-miint#522)"
+        )
