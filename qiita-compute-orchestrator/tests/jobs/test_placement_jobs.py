@@ -4,6 +4,7 @@ contigs staged in place of the lake stream and the build in place of the node ca
 from __future__ import annotations
 
 import json
+import re
 import shutil
 
 import duckdb
@@ -334,12 +335,15 @@ async def test_a_redrive_after_a_setting_changed_refuses_the_kept_steps_outputs(
     """A redrive keeps the steps that completed and binds the settings of the processing
     it mints. When a JEST alpha or the N-join gap changed in between, the next step
     refuses what the kept step recorded, and nothing is staged. Control: the settings
-    the kept steps applied pass."""
+    the kept steps recorded pass."""
     first = await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws1")
     jest = _jest_result(tmp_path)
-    with pytest.raises(RuntimeError, match="contig_place recorded jest_pre_alpha=0.001"):
+    with pytest.raises(
+        RuntimeError, match=re.escape(f"contig_place recorded jest_pre_alpha={JEST_PRE_ALPHA!r}")
+    ):
         await njoin_place.execute(
-            _njoin_inputs(first, jest, placer_version, jest_pre_alpha=0.01), tmp_path / "ws2"
+            _njoin_inputs(first, jest, placer_version, jest_pre_alpha=JEST_PRE_ALPHA * 10),
+            tmp_path / "ws2",
         )
     out = await njoin_place.execute(_njoin_inputs(first, jest, placer_version), tmp_path / "ws3")
     for changed in ({"njoin_gap_bases": 50}, {"jest_version": "0.4.0"}):

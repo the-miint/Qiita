@@ -1141,7 +1141,7 @@ pub(crate) const PLACEMENT_TABLES: &[&str] = &[
 ///
 /// Every table is keyed on the placement run, `(prep_sample_idx, processing_idx)`,
 /// where `processing_idx` is the placement's own `qiita.processing` row (its params are
-/// listed once, on the control plane's `runner::_placement::placement_processing_params`).
+/// listed once, on `qiita_control_plane.runner._placement.placement_processing_params`).
 /// `placement_run` also records the assembly processing it placed, which the macros
 /// read, and the reference, which a reference delete reads.
 ///

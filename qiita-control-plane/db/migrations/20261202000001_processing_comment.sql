@@ -1,5 +1,5 @@
--- Restate the table comment on qiita.processing, which 20260827000000 wrote when every
--- row was an assembly run's. It now also holds amplicon runs and placements.
+-- The table comment on qiita.processing names the three kinds of row it holds
+-- (assembly runs, amplicon runs and placements) and where each kind's params are built.
 
 -- migrate:up
 
@@ -9,9 +9,9 @@ COMMENT ON TABLE qiita.processing IS
     'params JSON) so the same params resolve to the same processing_idx fleet-wide. '
     'Three kinds of row: an assembly run (gated per sample by qiita.assembly_sample) '
     'and an amplicon run (gated by qiita.amplicon_sample), whose canonical params '
-    'the runner builds in _build_processing_params; and a placement of an assembly '
-    'run on a reference build (workflow ''placement'', no per-sample gate), whose '
-    'params the runner builds in _placement.placement_processing_params. Mint via '
+    'the control plane''s runner builds in _build_processing_params; and a placement '
+    'of an assembly run on a reference build (workflow ''placement'', no per-sample '
+    'gate), whose params it builds in placement_processing_params. Mint via '
     'qiita.mint_processing (idempotent upsert on params_hash, EXCEPT that a '
     'status=''deprecated'' row is refused rather than returned).';
 

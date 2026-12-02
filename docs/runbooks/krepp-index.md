@@ -76,7 +76,9 @@ It places on reference 18 at cap fraction 0.33 unless `--reference-idx` or
 `--cap-fraction` names another, and needs
 `DATABASE_URL` and a system_admin PAT. Re-run it until nothing is
 writable. A run listed as residue for membership rows without a genome needs
-`qiita-admin backfill assembly-genome` first. What a placement writes and when it counts
+`qiita-admin backfill assembly-genome` first. A run listed under deprecated placement
+settings is not submitted: the placement processing those settings mint for it is
+deprecated, and the mint refuses it. What a placement writes and when it counts
 as current: [reference-data](../architecture/reference-data.md#placements-of-assembly-subjects).
 
 ## 5. Remove a build no longer needed

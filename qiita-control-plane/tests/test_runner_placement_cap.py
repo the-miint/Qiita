@@ -58,7 +58,7 @@ def test_the_workflows_declare_and_bound_the_fraction(action_id, version):
     "action_id,version", [("assembly-placement", "1.0.0"), ("long-read-assembly", "1.0.3")]
 )
 def test_the_workflows_thread_the_placements_identity(action_id, version):
-    """Each placement step gets the minted settings it applies or checks (contig_place
+    """Each placement step gets the minted settings it records or checks (contig_place
     all but the N-join gap), and the loader gets the placement's processing_idx, which
     keys its rows."""
     from qiita_common.actions import WorkflowStep

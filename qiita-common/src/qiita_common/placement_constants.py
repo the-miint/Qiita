@@ -84,9 +84,9 @@ PLACER_SETTINGS: dict[str, str] = {}
 # settings the steps apply that the placement was minted for. Each setting's binding
 # is named as its key in the processing params, and the runner binds it from the
 # params it minted. Each step that loads the placer checks the placer version against
-# the one it loads; each step records the settings it applied, and a later step
-# refuses a record that differs from what it was bound
-# (`jobs/_placement.require_recorded_as_minted` in the orchestrator).
+# the one it loads. Which step records the settings and which refuses a record that
+# differs from what it was bound is `jobs/_placement.CONTIG_PLACE_SETTINGS` in the
+# orchestrator.
 PLACEMENT_PROCESSING_IDX_BINDING = "placement_processing_idx"
 PLACER_VERSION_BINDING = "placer_version"
 JEST_VERSION_BINDING = "jest_version"

@@ -32,9 +32,15 @@ from ..krepp_build import MANIFEST_TREE_FILE_KEY
 from ..node_cache import MANIFEST, materialize
 from ..subject import stage_subject
 
-# The minted settings `contig_place` applies and records in `placement_info`, and those
-# `njoin_place` adds to them in `njoin_info`; each name is the step's `Inputs` field and
-# the key it is recorded under.
+# Which placement step records the minted settings and which refuses a record that
+# differs (`require_recorded_as_minted`). `contig_place` is bound these and records them
+# in `placement_info`: it loads the placer version, and writes the JEST alphas into
+# `jest_inputs/settings.json` for the `jest_filter` container, which neither records nor
+# checks a setting. `njoin_place` refuses a `placement_info` that records other values
+# than its own bindings, and records the N-join gap beside them in `njoin_info`
+# (`NJOIN_PLACE_SETTINGS`); `placement_load` refuses an `njoin_info` that records other
+# values than its bindings. Each name is the step's `Inputs` field and the key it is
+# recorded under.
 CONTIG_PLACE_SETTINGS = (
     PLACER_VERSION_BINDING,
     JEST_VERSION_BINDING,

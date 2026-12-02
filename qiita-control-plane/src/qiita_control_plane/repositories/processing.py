@@ -223,8 +223,8 @@ async def list_processing(
         status_predicate = f"p.status = ${len(args)}"
     args.append(limit)
     limit_param = f"${len(args)}"
-    # `narrowed` and `status` are independent WHERE sources, so the connective is
-    # computed rather than baked into either fragment.
+    # The WHERE joins the workflow predicate, which is always present, with the
+    # narrowing and the status predicates, each present only when asked for.
     where_parts = [
         part
         for part in (

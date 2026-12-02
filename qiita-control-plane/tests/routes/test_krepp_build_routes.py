@@ -13,7 +13,12 @@ from qiita_common.api_paths import (
     URL_REFERENCE_PLACEMENT_RUN_CURRENT,
     URL_WORK_TICKET_RUN,
 )
-from qiita_common.models import INDEX_TYPE_KREPP, PlacementRunKey, ReferenceIndexState
+from qiita_common.models import (
+    INDEX_TYPE_KREPP,
+    PlacementRunKey,
+    ProcessingStatus,
+    ReferenceIndexState,
+)
 from qiita_common.placement_constants import (
     PLACEMENT_PROCESSING_VERSION,
     PLACEMENT_PROCESSING_WORKFLOW,
@@ -249,7 +254,10 @@ async def test_current_placement_runs_asks_the_data_plane_about_the_active_build
     deprecated = minted[(base + 2, "v0.12.3", 0.5, True)]
     resp = await client.patch(
         URL_PROCESSING_STATUS.format(processing_idx=deprecated),
-        json={"status": "deprecated", "reason": "a placement deprecated in the test"},
+        json={
+            "status": ProcessingStatus.DEPRECATED,
+            "reason": "a placement deprecated in the test",
+        },
     )
     assert resp.status_code == 200, resp.text
     expected = {minted[(base, "v0.12.3", 0.5, True)], minted[(base + 1, "v0.12.3", 0.5, True)]}
