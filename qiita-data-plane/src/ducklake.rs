@@ -1146,7 +1146,8 @@ pub(crate) const PLACEMENT_TABLES: &[&str] = &[
 /// before a re-assembly, or by another krepp, keeps its rows and is left out.
 ///
 /// All six are replaced per placement run at register time, keyed on
-/// `(prep_sample_idx, processing_idx, reference_index_idx)` read from the same
+/// `(prep_sample_idx, processing_idx, reference_index_idx, placer_krepp_version)` read
+/// from the same
 /// registration's `placement_run`
 /// (`flight_service::registration::REPLACE_KEY_TABLES`). A reference delete deletes
 /// them by `reference_idx` (`flight_service::lake_edit`). None is Flight-readable.

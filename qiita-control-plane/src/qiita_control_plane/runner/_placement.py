@@ -51,9 +51,8 @@ async def _resolve_placement_build(
 
     Refused while another unfinished ticket of the prep_sample is fixed to a build: two
     tickets placing one run at once would write the same rows. The check and the write
-    run under a `FOR NO KEY UPDATE` lock on the prep_sample's row, so of two tickets
-    dispatched together the second sees the first's build; the lock does not block a
-    row that references the prep_sample from being written meanwhile. The write holds
+    run under a lock on the prep_sample's row, so of two tickets dispatched together
+    the second sees the first's build. The write holds
     the build row `FOR SHARE`, re-reads under it that the build is active, and commits
     the ticket's column before releasing it, as `repositories.reference_index` requires
     of a writer of that column."""

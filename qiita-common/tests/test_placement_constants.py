@@ -103,3 +103,14 @@ def test_the_data_planes_current_runs_answer_names_the_models_fields():
     src = (_DUCKLAKE_RS.parent / "flight_service" / "export.rs").read_text()
     (body,) = re.findall(r"struct PlacementRunKey \{(.*?)\}", src, re.S)
     assert re.findall(r"pub (\w+):", body) == list(PlacementRunKey.model_fields)
+    # The envelope key on both sides.
+    assert 'json!({ "runs": runs })' in src
+    library = (
+        Path(__file__).resolve().parents[2]
+        / "qiita-control-plane"
+        / "src"
+        / "qiita_control_plane"
+        / "actions"
+        / "library.py"
+    ).read_text()
+    assert 'results[0].body.to_pybytes())["runs"]' in library

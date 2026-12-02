@@ -33,11 +33,10 @@ CANDIDATE_COLUMNS = (
 )
 
 
-# DuckDB's memory_limit in the placement steps (`resolve_duckdb_memory_gb`): 8 GB when
-# the job runs off SLURM, and under SLURM the allocation's share, capped at 16 GB.
-# DuckDB holds one run's contigs; krepp memory-maps the index outside DuckDB's limit,
-# and the step's allocation is sized for that (the workflow YAML's resources). Neither
-# value is measured for these steps.
+# DuckDB's memory_limit in the placement steps: the off-SLURM ceiling and the cap that
+# `resolve_duckdb_memory_gb` resolves it from. DuckDB holds one run's contigs; krepp
+# memory-maps the index outside DuckDB's limit, and the step's allocation is sized for
+# that (the workflow YAML's resources). Neither value is measured for these steps.
 DUCKDB_MEMORY_GB = 8
 DUCKDB_CAP_GB = 16
 

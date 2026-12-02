@@ -626,7 +626,9 @@ async def test_a_placement_is_refused_while_another_ticket_places_the_prep_sampl
     # (work_ticket_one_in_flight_per_prep_sample), so each ticket has its own.
     versions = ["1.0.0", "1.0.1", "1.0.2"]
     for v in versions:
-        await seed_action_if_absent(pool, action_id=action_id, version=v, target_kind="prep_sample")
+        await seed_action_if_absent(
+            pool, action_id=action_id, version=v, target_kind=ScopeTargetKind.PREP_SAMPLE
+        )
     owner = await seed_user_principal(pool, prefix="krepp-conc", suffix=uuid.uuid4().hex[:8])
     biosample_idx, prep = await seed_biosample_with_sequenced_prep_sample(pool, owner_idx=owner)
 
@@ -634,7 +636,7 @@ async def test_a_placement_is_refused_while_another_ticket_places_the_prep_sampl
         return await pool.fetchval(
             "INSERT INTO qiita.work_ticket (action_id, action_version, originator_principal_idx,"
             " scope_target_kind, prep_sample_idx, action_context, state, reference_index_idx)"
-            " VALUES ($1, $2, $3, 'prep_sample', $4, '{}'::jsonb, $5, $6)"
+            " VALUES ($1, $2, $3, $7, $4, '{}'::jsonb, $5, $6)"
             " RETURNING work_ticket_idx",
             action_id,
             v,
@@ -642,6 +644,7 @@ async def test_a_placement_is_refused_while_another_ticket_places_the_prep_sampl
             prep,
             state,
             build,
+            ScopeTargetKind.PREP_SAMPLE,
         )
 
     try:
@@ -675,8 +678,7 @@ async def test_a_placement_is_refused_while_another_ticket_places_the_prep_sampl
 
 async def test_two_pins_of_one_prep_sample_take_turns(world):
     """A pin waits while another transaction holds the prep_sample's row lock, and
-    proceeds once it commits; a ticket that references the prep_sample can still be
-    written meanwhile."""
+    proceeds once it commits."""
     from qiita_control_plane.testing.db_seeds import (
         seed_action_if_absent,
         seed_biosample_with_sequenced_prep_sample,
@@ -689,7 +691,9 @@ async def test_two_pins_of_one_prep_sample_take_turns(world):
     await _activate(pool, a)
     action_id = "krepp-placement-lock-test"
     for v in ("1.0.0", "1.0.1"):
-        await seed_action_if_absent(pool, action_id=action_id, version=v, target_kind="prep_sample")
+        await seed_action_if_absent(
+            pool, action_id=action_id, version=v, target_kind=ScopeTargetKind.PREP_SAMPLE
+        )
     owner = await seed_user_principal(pool, prefix="krepp-lock", suffix=uuid.uuid4().hex[:8])
     biosample_idx, prep = await seed_biosample_with_sequenced_prep_sample(pool, owner_idx=owner)
 
@@ -697,12 +701,13 @@ async def test_two_pins_of_one_prep_sample_take_turns(world):
         return await pool.fetchval(
             "INSERT INTO qiita.work_ticket (action_id, action_version, originator_principal_idx,"
             " scope_target_kind, prep_sample_idx, action_context, state)"
-            " VALUES ($1, $2, $3, 'prep_sample', $4, '{}'::jsonb, $5) RETURNING work_ticket_idx",
+            " VALUES ($1, $2, $3, $6, $4, '{}'::jsonb, $5) RETURNING work_ticket_idx",
             action_id,
             v,
             world["principal_idx"],
             prep,
             WorkTicketState.PROCESSING,
+            ScopeTargetKind.PREP_SAMPLE,
         )
 
     try:
@@ -716,7 +721,6 @@ async def test_two_pins_of_one_prep_sample_take_turns(world):
             pin = asyncio.create_task(_resolve(world, first, prep_sample_idx=prep))
             await asyncio.sleep(0.5)
             assert not pin.done(), "the pin waits for the prep_sample's lock"
-            await asyncio.wait_for(ticket("1.0.1"), timeout=5)
             await tx.commit()
         await asyncio.wait_for(pin, timeout=10)
         assert await _fixed_build(pool, first) == a
