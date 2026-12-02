@@ -6,10 +6,13 @@
   JEST drops the contigs whose placements disagree with the MAG's consensus (pre-consensus
   alpha 0.001, post-consensus 1e-5; none is dropped when the dropped contigs would hold
   more than 0.33 of the MAG's bases, unplaced contigs included). Six new lake tables hold
-  the result, keyed by the run, the build and the placing krepp: `placement_run`, `contig_placement_status`,
+  the result, keyed by the run, the build, the placing krepp and the cap fraction: `placement_run`, `contig_placement_status`,
   `contig_placement`, `genome_placement_filter`, `genome_placement_status`,
-  `genome_placement`. Each has a `<table>_current(placer_krepp_version)` lake macro that
-  leaves out placements made before a re-assembly or by another krepp. Placements on
+  `genome_placement`. The cap fraction is a recorded parameter: a ticket input
+  (`cap_fraction`, in (0, 1], default 0.33), so placements at different fractions
+  are kept side by side. Each has a `<table>_current(placer_krepp_version, cap_fraction)` lake macro that
+  leaves out placements made before a re-assembly, by another krepp or at another
+  cap fraction. Placements on
   several builds and krepp versions are kept side by side. A placement is refused when
   the run's membership in Postgres and in the lake disagree (the data plane's new
   `membership_fingerprint` DoAction answers the lake's side).
@@ -19,8 +22,8 @@
   with JEST.py from the JEST repository's commit 139e3541b3).
 - **`qiita-admin backfill assembly-placement` (#977)** submits an `assembly-placement`
   ticket for each completed run whose placement on the reference's active build, by the
-  krepp the control plane links, is not current; reference 18 unless `--reference-idx`
-  names another. It plans from the new `GET /reference/{reference_idx}/placement-run/current`
+  krepp the control plane links, at 0.33 unless `--cap-fraction` names another, is not
+  current; reference 18 unless `--reference-idx` names another. It plans from the new `GET /reference/{reference_idx}/placement-run/current`
   (`reference:write`).
 
 ### Changed

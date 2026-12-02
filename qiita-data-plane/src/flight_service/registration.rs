@@ -167,11 +167,12 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
 ];
 
 /// The placement run key (`qiita_common.placement_constants.PLACEMENT_RUN_KEY`).
-const PLACEMENT_RUN_KEY: [&str; 4] = [
+const PLACEMENT_RUN_KEY: [&str; 5] = [
     "prep_sample_idx",
     "processing_idx",
     "reference_index_idx",
     "placer_krepp_version",
+    "cap_fraction",
 ];
 
 /// One `REPLACE_KEY_TABLES` entry.

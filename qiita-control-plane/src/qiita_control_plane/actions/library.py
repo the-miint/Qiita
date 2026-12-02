@@ -3054,11 +3054,13 @@ async def current_placement_runs(
     *,
     reference_index_idx: int,
     placer_krepp_version: str,
+    cap_fraction: float,
     signing_key: bytes,
     data_plane_url: str,
 ) -> list[PlacementRunKey]:
     """The `(prep_sample_idx, processing_idx)` of every placement run on krepp build
-    `reference_index_idx` that is current for `placer_krepp_version`, from the data
+    `reference_index_idx` that is current for `placer_krepp_version` at
+    `cap_fraction`, from the data
     plane's `current_placement_runs` DoAction. Raises pyarrow.flight.FlightError on
     transport / data-plane failure."""
     results = await run_signed_flight_call(
@@ -3067,6 +3069,7 @@ async def current_placement_runs(
             payload={
                 "reference_index_idx": reference_index_idx,
                 "placer_krepp_version": placer_krepp_version,
+                "cap_fraction": cap_fraction,
             },
             secret=signing_key,
         ),

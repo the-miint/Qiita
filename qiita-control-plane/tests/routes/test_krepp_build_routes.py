@@ -175,8 +175,9 @@ async def test_remove_404s_a_build_of_another_reference(client, failed_ticket_on
 async def test_current_placement_runs_asks_the_data_plane_about_the_active_build(
     client, failed_ticket_on_build, monkeypatch
 ):
-    """The route names the reference's active build and the linked krepp to the data
-    plane, and 404s a reference with no active build."""
+    """The route names the reference's active build, the linked krepp and the cap
+    fraction to the data plane; it 404s a reference with no active build and 422s a
+    fraction outside (0, 1]."""
     w = failed_ticket_on_build
     url = URL_REFERENCE_PLACEMENT_RUN_CURRENT.format(reference_idx=w["reference_idx"])
     asked = []
@@ -191,7 +192,7 @@ async def test_current_placement_runs_asks_the_data_plane_about_the_active_build
     monkeypatch.setattr(_REF + ".current_placement_runs", fake_runs)
     monkeypatch.setattr(_REF + ".linked_krepp_version", lambda: "v0.12.3")
 
-    resp = await client.get(url)
+    resp = await client.get(url, params={"cap_fraction": 0.5})
     assert resp.status_code == 404, "the only build is retired"
 
     await w["pool"].execute(
@@ -199,17 +200,21 @@ async def test_current_placement_runs_asks_the_data_plane_about_the_active_build
         w["build"],
         ReferenceIndexState.ACTIVE,
     )
-    resp = await client.get(url)
+    for bad in (0, 1.5, "a"):
+        resp = await client.get(url, params={"cap_fraction": bad})
+        assert resp.status_code == 422, bad
+    resp = await client.get(url, params={"cap_fraction": 0.5})
     assert resp.status_code == 200, resp.text
     assert resp.json() == {
         "reference_idx": w["reference_idx"],
         "reference_index_idx": w["build"],
         "placer_krepp_version": "v0.12.3",
+        "cap_fraction": 0.5,
         "runs": [
             {"prep_sample_idx": 11, "processing_idx": 12},
             {"prep_sample_idx": 13, "processing_idx": 14},
         ],
     }
-    assert [(a["reference_index_idx"], a["placer_krepp_version"]) for a in asked] == [
-        (w["build"], "v0.12.3")
-    ]
+    assert [
+        (a["reference_index_idx"], a["placer_krepp_version"], a["cap_fraction"]) for a in asked
+    ] == [(w["build"], "v0.12.3", 0.5)]

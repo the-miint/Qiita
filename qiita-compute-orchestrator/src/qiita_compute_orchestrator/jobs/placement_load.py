@@ -28,7 +28,6 @@ from pydantic import BaseModel
 from qiita_common.assembly_constants import KIND_MAG
 from qiita_common.parquet import validate_parquet_path
 from qiita_common.placement_constants import (
-    CAP_FRACTION,
     CONTIG_PLACEMENT_STATUS_TABLE,
     CONTIG_PLACEMENT_TABLE,
     GENOME_PLACEMENT_FILTER_TABLE,
@@ -101,12 +100,14 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     with duckdb.connect() as conn:
         conn.execute(
             "CREATE TEMP TABLE run_key AS SELECT ? AS prep_sample_idx, ? AS processing_idx,"
-            " ? AS reference_index_idx, ? AS placer_krepp_version, ? AS reference_idx",
+            " ? AS reference_index_idx, ? AS placer_krepp_version, ? AS cap_fraction,"
+            " ? AS reference_idx",
             [
                 inputs.prep_sample_idx,
                 inputs.assembly_processing_idx,
                 int(info["reference_index_idx"]),
                 info["placer_krepp_version"],
+                info["cap_fraction"],
                 inputs.placement_reference_idx,
             ],
         )
@@ -172,7 +173,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             "CREATE TEMP TABLE run_row AS SELECT"
             f" {run}, ? AS build_label, ? AS build_krepp_version,"
             " map(?::VARCHAR[], ?::VARCHAR[]) AS place_krepp_settings, ? AS jest_version,"
-            " ? AS jest_null_sha256, ? AS pre_alpha, ? AS post_alpha, ? AS cap_fraction,"
+            " ? AS jest_null_sha256, ? AS pre_alpha, ? AS post_alpha,"
             " ? AS njoin_gap_bases,"
             " ? AS membership_fingerprint, ? AS work_ticket_idx, ? AS placed_at"
             " FROM run_key k",
@@ -185,7 +186,6 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 info["jest_null_sha256"],
                 JEST_PRE_ALPHA,
                 JEST_POST_ALPHA,
-                CAP_FRACTION,
                 NJOIN_GAP_BASES,
                 info["membership_fingerprint"],
                 inputs.work_ticket_idx,

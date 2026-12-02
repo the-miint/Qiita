@@ -4,8 +4,9 @@ https://the-miint.github.io/duckdb-miint/phylogeny/), and the lake schema it lan
 
 A placement run is one assembly run, `(prep_sample_idx, processing_idx)`, placed on
 one krepp build (`reference_index_idx`, a `qiita.reference_index` row of
-`reference_idx`) by one krepp (`placer_krepp_version`). Runs on other builds or by
-other krepps keep their rows beside it. The subjects are the ones
+`reference_idx`) by one krepp (`placer_krepp_version`) at one cap fraction
+(`cap_fraction`, below). Runs on other builds, by other krepps or at other fractions
+keep their rows beside it. The subjects are the ones
 `jobs/_assembly_subjects.py` (in the orchestrator) names. Every contig of every
 subject is placed on its own; for a MAG, JEST drops the contigs whose placements
 disagree with the MAG's consensus (the filter, with the cap below), and the contigs
@@ -49,6 +50,7 @@ PLACEMENT_RUN_KEY = (
     "processing_idx",
     "reference_index_idx",
     "placer_krepp_version",
+    "cap_fraction",
 )
 
 # The JEST the `jest_filter` image holds (`workflows/assembly-placement/jest.def`, whose
@@ -57,12 +59,25 @@ JEST_VERSION = "0.3.2+139e3541b3"
 
 # JEST's two filters (pre-consensus and post-consensus) and the cap, as agreed with
 # the JEST developers: a contig is dropped when either p-value is above its alpha, unless
-# the contigs dropped from a MAG would hold more than CAP_FRACTION of the MAG's bases,
-# its unplaced contigs included, in which case none is dropped.
+# the contigs dropped from a MAG would hold more than the cap fraction of the MAG's
+# bases, its unplaced contigs included, in which case none is dropped. The fraction is
+# a ticket input (`CAP_FRACTION_BINDING`; the workflow YAMLs carry its default).
 JEST_PRE_ALPHA = 0.001
 JEST_POST_ALPHA = 1e-5
-CAP_FRACTION = 0.33
 CAP_COMPARISON = ">"
+
+# The workflow context key holding the cap fraction, a number in (0, 1].
+CAP_FRACTION_BINDING = "cap_fraction"
+
+
+def require_cap_fraction(value: object) -> float:
+    """The cap fraction as a float; raises ValueError unless it is a number in (0, 1]."""
+    if isinstance(value, bool):
+        raise ValueError(f"cap_fraction {value!r} is not a number")
+    fraction = float(value)  # ValueError / TypeError for a non-number
+    if not 0 < fraction <= 1:
+        raise ValueError(f"cap_fraction {fraction} is not in (0, 1]")
+    return fraction
 
 
 # The membership a placement run placed, as `placement_run.membership_fingerprint`:
@@ -78,11 +93,12 @@ MEMBERSHIP_FINGERPRINT_SQL = (
 )
 
 
-def cap_applied_sql(dropped_bases: str, mag_bases: str) -> str:
-    """A SQL boolean over two SQL expressions: whether the cap applies to a MAG whose
-    filters would drop `dropped_bases` of its `mag_bases` (unplaced contigs
-    included), so that none of its contigs is dropped."""
-    return f"({dropped_bases} {CAP_COMPARISON} {CAP_FRACTION} * {mag_bases})"
+def cap_applied_sql(dropped_bases: str, mag_bases: str, cap_fraction: float) -> str:
+    """A SQL boolean over two SQL expressions: whether the cap at `cap_fraction` applies
+    to a MAG whose filters would drop `dropped_bases` of its `mag_bases` (unplaced
+    contigs included), so that none of its contigs is dropped."""
+    fraction = require_cap_fraction(cap_fraction)
+    return f"({dropped_bases} {CAP_COMPARISON} {fraction!r} * {mag_bases})"
 
 
 # The files `contig_place` hands the JEST image in its `jest_inputs` directory, and the
@@ -101,6 +117,7 @@ _RUN_COLUMNS: tuple[tuple[str, str], ...] = (
     ("processing_idx", "BIGINT"),
     ("reference_index_idx", "BIGINT"),
     ("placer_krepp_version", "VARCHAR"),
+    ("cap_fraction", "DOUBLE"),
     ("reference_idx", "BIGINT"),
 )
 
@@ -126,7 +143,6 @@ PLACEMENT_RUN_COLUMNS: tuple[tuple[str, str], ...] = (
     ("jest_null_sha256", "VARCHAR"),
     ("pre_alpha", "DOUBLE"),
     ("post_alpha", "DOUBLE"),
-    ("cap_fraction", "DOUBLE"),
     ("njoin_gap_bases", "INTEGER"),
     ("membership_fingerprint", "VARCHAR"),
     ("work_ticket_idx", "BIGINT"),

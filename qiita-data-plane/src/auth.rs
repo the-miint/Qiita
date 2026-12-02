@@ -504,8 +504,9 @@ pub fn verify_mask_metrics(
 /// Wire shape pinned by
 /// `qiita_control_plane.actions.library.current_placement_runs`:
 /// `{"action": "current_placement_runs", "reference_index_idx": N,
-/// "placer_krepp_version": "..."}`: the placement runs on one krepp build that are
-/// current for one placing krepp (`ducklake::ensure_placement_current_macros`).
+/// "placer_krepp_version": "...", "cap_fraction": F}`: the placement runs on one krepp
+/// build that are current for one placing krepp at one cap fraction
+/// (`ducklake::ensure_placement_current_macros`).
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CurrentPlacementRunsPayload {
@@ -514,6 +515,8 @@ pub struct CurrentPlacementRunsPayload {
     pub reference_index_idx: i64,
     /// krepp's version string as the placing miint reports it.
     pub placer_krepp_version: String,
+    /// The cap fraction the placements were made at.
+    pub cap_fraction: f64,
 }
 
 /// Verify a `current_placement_runs` DoAction token and return its parsed payload.

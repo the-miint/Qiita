@@ -45,7 +45,7 @@ _None yet._
 - The control plane reads reference 18's current placements (#977); a 200 with `reference_index_idx`
   and `placer_krepp_version` (the staged miint's `krepp-version`), `runs` empty before the backfill:
   ```
-  curl -sf -H "Authorization: Bearer $(cat ~/.qiita/token)" https://<fqdn>/api/v1/reference/18/placement-run/current
+  curl -sf -H "Authorization: Bearer $(cat ~/.qiita/token)" 'https://<fqdn>/api/v1/reference/18/placement-run/current?cap_fraction=0.33'
   ```
 
 ### 6. After the deploy verifies green

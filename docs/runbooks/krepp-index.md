@@ -71,7 +71,8 @@ qiita-admin backfill assembly-placement                # dry run: what would be 
 qiita-admin backfill assembly-placement --execute      # one ticket per prep_sample
 ```
 
-It places on reference 18 unless `--reference-idx` names another, and needs
+It places on reference 18 at cap fraction 0.33 unless `--reference-idx` or
+`--cap-fraction` names another, and needs
 `DATABASE_URL` and a system_admin PAT. Re-run it until nothing is
 writable. A run listed as residue for membership rows without a genome needs
 `qiita-admin backfill assembly-genome` first. What a placement writes and when it counts

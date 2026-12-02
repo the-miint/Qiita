@@ -31,6 +31,9 @@ from ._helpers import EXIT_PRECONDITION_FAILED, open_admin_pool
 # The reference the backfill places on unless --reference-idx names another: the one
 # that holds the krepp build Qiita places on.
 DEFAULT_PLACEMENT_REFERENCE_IDX = 18
+# The cap fraction the backfill places at unless --cap-fraction names another: the
+# value agreed with the JEST developers, as the placement workflows' default.
+DEFAULT_CAP_FRACTION = 0.33
 
 
 def add_assembly_placement_parser(backfill_sub: argparse._SubParsersAction) -> None:
@@ -51,6 +54,12 @@ def add_assembly_placement_parser(backfill_sub: argparse._SubParsersAction) -> N
         type=int,
         default=DEFAULT_PLACEMENT_REFERENCE_IDX,
         help=f"Reference to place on (default: {DEFAULT_PLACEMENT_REFERENCE_IDX}).",
+    )
+    p.add_argument(
+        "--cap-fraction",
+        type=float,
+        default=DEFAULT_CAP_FRACTION,
+        help=f"Cap fraction to place at, in (0, 1] (default: {DEFAULT_CAP_FRACTION}).",
     )
     p.add_argument(
         "--execute",
@@ -85,7 +94,7 @@ def _print_plan(plan: BackfillPlan) -> None:
     c = plan.current
     print(
         f"reference {c.reference_idx}, krepp build {c.reference_index_idx},"
-        f" placing krepp {c.placer_krepp_version}"
+        f" placing krepp {c.placer_krepp_version}, cap fraction {c.cap_fraction}"
     )
     print(f"completed assembly runs: {len(plan.runs)}")
     for status in RunStatus:
@@ -102,6 +111,9 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.limit is not None and args.limit <= 0:
         print("error: --limit must be positive", file=sys.stderr)
         return EXIT_PRECONDITION_FAILED
+    if not 0 < args.cap_fraction <= 1:
+        print("error: --cap-fraction must be in (0, 1]", file=sys.stderr)
+        return EXIT_PRECONDITION_FAILED
     try:
         token = _common.read_token()
     except RuntimeError as exc:
@@ -112,7 +124,9 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     )
     try:
         current = CurrentPlacementRuns.model_validate(
-            _common.call("GET", args.base_url, token, path)
+            _common.call(
+                "GET", args.base_url, token, path, params={"cap_fraction": args.cap_fraction}
+            )
         )
         plan = asyncio.run(_plan(database_url, current))
     except (RuntimeError, ValueError, httpx.HTTPError) as exc:

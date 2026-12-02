@@ -2,8 +2,9 @@
 on the same build as `contig_place` (`_placement`).
 
 A MAG's contigs are dropped where JEST failed them (`jest_filter`'s `filter.parquet`;
-a contig the index did not place is never dropped), unless the cap applies
-(`qiita_common.placement_constants.cap_applied_sql`), in which case none is. The
+a contig the index did not place is never dropped), unless the cap at the ticket's
+`cap_fraction` applies (`qiita_common.placement_constants.cap_applied_sql`), in which
+case none is. The
 contigs kept are joined in `feature_idx` order with `NJOIN_GAP_BASES` N between two
 of them, one query per MAG, and the queries go to one `place_krepp` call. The
 contigs are streamed from the lake again, not read from another step's files.
@@ -26,7 +27,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from qiita_common.assembly_constants import KIND_MAG
 from qiita_common.parquet import validate_parquet_path
 from qiita_common.placement_constants import (
@@ -34,6 +35,7 @@ from qiita_common.placement_constants import (
     JEST_FILTER_FILE,
     NJOIN_GAP_BASES,
     cap_applied_sql,
+    require_cap_fraction,
 )
 
 from ..miint import (
@@ -83,6 +85,13 @@ class Inputs(BaseModel):
     contig_status: Path
     jest_result: Path
     placement_info: Path
+    cap_fraction: float
+
+    @field_validator("cap_fraction")
+    @classmethod
+    def _cap_fraction_in_range(cls, value: float) -> float:
+        return require_cap_fraction(value)
+
     batch_size: int | None = BATCH_SIZE
     batch_bases: int | None = None
 
@@ -95,9 +104,10 @@ def _sql_path(path: Path) -> str:
 _FAILED_BASES = "coalesce(sum(bp) FILTER (jest_failed), 0)"
 
 
-def select_kept(conn) -> None:
-    """`mag`: one row per MAG, with whether the cap applies. `kept`: the MAG contigs
-    in its joined query. Reads `status` (contig_place's) and `jest_filter`."""
+def select_kept(conn, cap_fraction: float) -> None:
+    """`mag`: one row per MAG, with whether the cap at `cap_fraction` applies. `kept`:
+    the MAG contigs in its joined query. Reads `status` (contig_place's) and
+    `jest_filter`."""
     conn.execute(
         f"""
         CREATE TEMP TABLE mag_contig AS
@@ -110,7 +120,8 @@ def select_kept(conn) -> None:
     conn.execute(
         f"""
         CREATE TEMP TABLE mag AS
-        SELECT genome_idx, {cap_applied_sql(_FAILED_BASES, "sum(bp)")} AS cap_applied
+        SELECT genome_idx,
+               {cap_applied_sql(_FAILED_BASES, "sum(bp)", cap_fraction)} AS cap_applied
         FROM mag_contig GROUP BY genome_idx
         """
     )
@@ -171,7 +182,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             "CREATE TEMP TABLE consensus AS SELECT * FROM read_parquet(?)",
             [str(inputs.jest_result / JEST_CONSENSUS_FILE)],
         )
-        select_kept(conn)
+        select_kept(conn, inputs.cap_fraction)
         conn.execute(
             f"""
             CREATE TEMP TABLE joined AS
@@ -213,6 +224,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         )
 
     info["njoin_place_krepp_settings"] = settings
+    info["cap_fraction"] = inputs.cap_fraction
     (workspace / NJOIN_INFO_FILE).write_text(json.dumps(info, sort_keys=True))
     return {
         "njoin_placements": workspace / NJOIN_PLACEMENTS_FILE,

@@ -148,7 +148,7 @@ impl QiitaFlightService {
     }
 
     /// The `(prep_sample_idx, processing_idx)` of every placement run on one krepp
-    /// build that is current for one placing krepp
+    /// build that is current for one placing krepp at one cap fraction
     /// (`ducklake::ensure_placement_current_macros`). Read-only.
     pub(super) async fn current_placement_runs_action(
         &self,
@@ -164,6 +164,7 @@ impl QiitaFlightService {
                     conn,
                     payload.reference_index_idx,
                     &payload.placer_krepp_version,
+                    payload.cap_fraction,
                 )
             })
             .await?;
@@ -202,17 +203,18 @@ pub(super) fn current_placement_runs(
     conn: &Connection,
     reference_index_idx: i64,
     placer_krepp_version: &str,
+    cap_fraction: f64,
 ) -> Result<Vec<PlacementRunKey>, Status> {
     let mut stmt = conn
         .prepare(
             "SELECT prep_sample_idx, processing_idx \
-             FROM qiita_lake.placement_run_current(?) \
+             FROM qiita_lake.placement_run_current(?, ?) \
              WHERE reference_index_idx = ?",
         )
         .map_err(|e| Status::internal(format!("current_placement_runs prepare failed: {e}")))?;
     let rows = stmt
         .query_map(
-            duckdb::params![placer_krepp_version, reference_index_idx],
+            duckdb::params![placer_krepp_version, cap_fraction, reference_index_idx],
             |r| {
                 Ok(PlacementRunKey {
                     prep_sample_idx: r.get(0)?,

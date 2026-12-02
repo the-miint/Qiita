@@ -259,14 +259,16 @@ async def remove_reference_krepp_build(
 @router.get(PATH_REFERENCE_PLACEMENT_RUN_CURRENT)
 async def get_current_placement_runs(
     reference_idx: Annotated[int, Field(gt=0)],
+    cap_fraction: Annotated[float, Query(gt=0, le=1)],
     pool: asyncpg.Pool = Depends(get_db_pool),
     signing_key: bytes = Depends(get_flight_signing_key),
     data_plane_url: str = Depends(get_data_plane_url),
     _scope: Principal = Depends(require_scope(Scope.REFERENCE_WRITE)),
 ) -> CurrentPlacementRuns:
     """The assembly runs whose placement on the reference's active krepp build is
-    current for the krepp that the control plane's staged miint links
-    (`qiita_common.models.CurrentPlacementRuns`; docs/auth.md has the scope). 404 when
+    current for the krepp that the control plane's staged miint links, at the cap
+    fraction the query names (`qiita_common.models.CurrentPlacementRuns`;
+    docs/auth.md has the scope). 422 for a fraction outside (0, 1]; 404 when
     the reference has no active krepp build; 502 when the data plane cannot answer."""
     await require_reference_exists(pool, reference_idx)
     active = await active_krepp_build(pool, reference_idx)
@@ -280,6 +282,7 @@ async def get_current_placement_runs(
         runs = await current_placement_runs(
             reference_index_idx=build,
             placer_krepp_version=krepp,
+            cap_fraction=cap_fraction,
             signing_key=signing_key,
             data_plane_url=data_plane_url,
         )
@@ -291,6 +294,7 @@ async def get_current_placement_runs(
         reference_idx=reference_idx,
         reference_index_idx=build,
         placer_krepp_version=krepp,
+        cap_fraction=cap_fraction,
         runs=runs,
     )
 

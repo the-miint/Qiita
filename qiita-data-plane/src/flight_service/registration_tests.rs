@@ -448,7 +448,8 @@ fn placement_tables_are_replaced_per_run_on_the_placement_run_keys() {
                 "prep_sample_idx",
                 "processing_idx",
                 "reference_index_idx",
-                "placer_krepp_version"
+                "placer_krepp_version",
+                "cap_fraction"
             ],
             "{table}"
         );
@@ -2823,25 +2824,25 @@ fn an_empty_placement_table_still_supersedes_the_runs_rows() {
     let run_values = |build: i64| {
         format!(
             "SELECT * FROM (VALUES \
-                 ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', 18::BIGINT, \
-                  'w43', 'v0.10.0', MAP {{'batch_bases': '1000000'}}, '0.3.2', \
-                  'abc', 0.001::DOUBLE, 0.00001::DOUBLE, 0.33::DOUBLE, \
+                 ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', 0.33::DOUBLE, \
+                  18::BIGINT, 'w43', 'v0.10.0', MAP {{'batch_bases': '1000000'}}, '0.3.2', \
+                  'abc', 0.001::DOUBLE, 0.00001::DOUBLE, \
                   100::INTEGER, 'fp', 1::BIGINT, now()::TIMESTAMPTZ)) \
                  t(prep_sample_idx, processing_idx, reference_index_idx, placer_krepp_version, \
-                   reference_idx, build_label, build_krepp_version, \
+                   cap_fraction, reference_idx, build_label, build_krepp_version, \
                    place_krepp_settings, jest_version, jest_null_sha256, pre_alpha, \
-                   post_alpha, cap_fraction, \
+                   post_alpha, \
                    njoin_gap_bases, membership_fingerprint, work_ticket_idx, placed_at)"
         )
     };
     let placement_values = |build: i64, suffix: &str| {
         format!(
             "SELECT * FROM (VALUES \
-                 ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', 18::BIGINT, \
-                  {contig}::BIGINT, 7::BIGINT, -1.0::DOUBLE, 1.0::DOUBLE, 0.1::DOUBLE, \
+                 ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', 0.33::DOUBLE, \
+                  18::BIGINT, {contig}::BIGINT, 7::BIGINT, -1.0::DOUBLE, 1.0::DOUBLE, 0.1::DOUBLE, \
                   0.2::DOUBLE, 0.3::DOUBLE)) \
                  t(prep_sample_idx, processing_idx, reference_index_idx, placer_krepp_version, \
-                   reference_idx, feature_idx, edge_num, likelihood, like_weight_ratio, distal_length, \
+                   cap_fraction, reference_idx, feature_idx, edge_num, likelihood, like_weight_ratio, distal_length, \
                    pendant_length, distance){suffix}"
         )
     };
@@ -2962,27 +2963,33 @@ fn placement_current_macros_follow_membership_and_krepp() {
             |r| r.get(0),
         )
         .unwrap();
-    let run_values = format!(
-        "SELECT * FROM (VALUES \
-             ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', 18::BIGINT, \
-              'w43', 'v0.10.0', MAP {{'batch_bases': '1000000'}}, '0.3.2', \
-              'abc', 0.001::DOUBLE, 0.00001::DOUBLE, 0.33::DOUBLE, \
-              100::INTEGER, '{fingerprint}', 1::BIGINT, now()::TIMESTAMPTZ)) \
-             t(prep_sample_idx, processing_idx, reference_index_idx, placer_krepp_version, \
-               reference_idx, build_label, build_krepp_version, \
-               place_krepp_settings, jest_version, jest_null_sha256, pre_alpha, \
-               post_alpha, cap_fraction, \
-               njoin_gap_bases, membership_fingerprint, work_ticket_idx, placed_at)"
-    );
-    let placement_values = format!(
-        "SELECT * FROM (VALUES \
-             ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', 18::BIGINT, \
-              {contig}::BIGINT, 7::BIGINT, -1.0::DOUBLE, 1.0::DOUBLE, 0.1::DOUBLE, \
-              0.2::DOUBLE, 0.3::DOUBLE)) \
-             t(prep_sample_idx, processing_idx, reference_index_idx, placer_krepp_version, \
-               reference_idx, feature_idx, edge_num, likelihood, like_weight_ratio, distal_length, \
-               pendant_length, distance)"
-    );
+    let run_values = |cap: &str| {
+        format!(
+            "SELECT * FROM (VALUES \
+                 ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', \
+                  {cap}::DOUBLE, 18::BIGINT, 'w43', 'v0.10.0', \
+                  MAP {{'batch_bases': '1000000'}}, '0.3.2', 'abc', 0.001::DOUBLE, \
+                  0.00001::DOUBLE, 100::INTEGER, '{fingerprint}', 1::BIGINT, \
+                  now()::TIMESTAMPTZ)) \
+                 t(prep_sample_idx, processing_idx, reference_index_idx, \
+                   placer_krepp_version, cap_fraction, reference_idx, build_label, \
+                   build_krepp_version, place_krepp_settings, jest_version, \
+                   jest_null_sha256, pre_alpha, post_alpha, njoin_gap_bases, \
+                   membership_fingerprint, work_ticket_idx, placed_at)"
+        )
+    };
+    let placement_values = |cap: &str| {
+        format!(
+            "SELECT * FROM (VALUES \
+                 ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', \
+                  {cap}::DOUBLE, 18::BIGINT, {contig}::BIGINT, 7::BIGINT, -1.0::DOUBLE, \
+                  1.0::DOUBLE, 0.1::DOUBLE, 0.2::DOUBLE, 0.3::DOUBLE)) \
+                 t(prep_sample_idx, processing_idx, reference_index_idx, \
+                   placer_krepp_version, cap_fraction, reference_idx, feature_idx, \
+                   edge_num, likelihood, like_weight_ratio, distal_length, \
+                   pendant_length, distance)"
+        )
+    };
 
     register_parquets(
         &connstr,
@@ -2990,15 +2997,18 @@ fn placement_current_macros_follow_membership_and_krepp() {
         &[("assembly_membership", &membership_values("MAG"))],
         base_ticket,
     );
-    register_parquets(
-        &connstr,
-        &data_path,
-        &[
-            ("placement_run", &run_values),
-            ("contig_placement", &placement_values),
-        ],
-        base_ticket + 1,
-    );
+    // The run placed at two cap fractions: two placement runs side by side.
+    for (cap, ticket) in [("0.33", base_ticket + 1), ("0.5", base_ticket + 3)] {
+        register_parquets(
+            &connstr,
+            &data_path,
+            &[
+                ("placement_run", &run_values(cap)),
+                ("contig_placement", &placement_values(cap)),
+            ],
+            ticket,
+        );
+    }
 
     let reader = Connection::open_in_memory().unwrap();
     ducklake::connect_ducklake(&reader, &connstr, &data_path).unwrap();
@@ -3012,32 +3022,57 @@ fn placement_current_macros_follow_membership_and_krepp() {
             .unwrap(),
         None
     );
-    let current = |table: &str, krepp: &str| {
+    let current = |table: &str, krepp: &str, cap: f64| {
         lake_count(
             &reader,
             &format!(
-                "SELECT count(*) FROM qiita_lake.{table}_current('{krepp}') WHERE {run_where}"
+                "SELECT count(*) FROM qiita_lake.{table}_current('{krepp}', {cap}) \
+                 WHERE {run_where}"
             ),
         )
     };
-    assert_eq!(current("placement_run", "v0.12.3"), 1, "current run");
     assert_eq!(
-        current("contig_placement", "v0.12.3"),
-        1,
-        "current run's rows"
+        lake_count(
+            &reader,
+            &format!("SELECT count(*) FROM qiita_lake.contig_placement WHERE {run_where}"),
+        ),
+        2,
+        "both fractions' rows are in the table"
     );
-    assert_eq!(current("contig_placement", "v0.13.0"), 0, "another krepp");
-    let runs = |krepp: &str| {
-        crate::flight_service::export::current_placement_runs(&reader, build, krepp).unwrap()
+    for cap in [0.33, 0.5] {
+        assert_eq!(
+            current("placement_run", "v0.12.3", cap),
+            1,
+            "current run at {cap}"
+        );
+        assert_eq!(
+            current("contig_placement", "v0.12.3", cap),
+            1,
+            "only the rows placed at {cap}"
+        );
+    }
+    assert_eq!(
+        current("contig_placement", "v0.12.3", 0.4),
+        0,
+        "another fraction"
+    );
+    assert_eq!(
+        current("contig_placement", "v0.13.0", 0.33),
+        0,
+        "another krepp"
+    );
+    let runs = |krepp: &str, cap: f64| {
+        crate::flight_service::export::current_placement_runs(&reader, build, krepp, cap).unwrap()
     };
     assert_eq!(
-        runs("v0.12.3"),
+        runs("v0.12.3", 0.5),
         vec![crate::flight_service::export::PlacementRunKey {
             prep_sample_idx: prep_sample,
             processing_idx: run
         }]
     );
-    assert!(runs("v0.13.0").is_empty());
+    assert!(runs("v0.13.0", 0.33).is_empty());
+    assert!(runs("v0.12.3", 0.4).is_empty());
 
     // Re-assembly: the same contig is now in another subject.
     register_parquets(
@@ -3047,12 +3082,12 @@ fn placement_current_macros_follow_membership_and_krepp() {
         base_ticket + 2,
     );
     assert_eq!(
-        current("contig_placement", "v0.12.3"),
+        current("contig_placement", "v0.12.3", 0.33),
         0,
         "stale after re-assembly"
     );
     assert!(
-        runs("v0.12.3").is_empty(),
+        runs("v0.12.3", 0.33).is_empty(),
         "the backfill sees the run as stale"
     );
     assert_eq!(
@@ -3060,7 +3095,7 @@ fn placement_current_macros_follow_membership_and_krepp() {
             &reader,
             &format!("SELECT count(*) FROM qiita_lake.contig_placement WHERE {run_where}"),
         ),
-        1,
+        2,
         "the stale rows stay in the table"
     );
 

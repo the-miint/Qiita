@@ -15,7 +15,7 @@ import json
 from typing import Any
 
 import asyncpg
-from qiita_common.actions import WorkflowStep
+from qiita_common.actions import WorkflowStep, context_schema_default
 from qiita_common.krepp import (
     PLACEMENT_BUILD_IDX_BINDING,
     PLACEMENT_BUILD_PATH_BINDING,
@@ -24,6 +24,7 @@ from qiita_common.krepp import (
     SHA256SUMS_SHA256_PARAM,
 )
 from qiita_common.models import ReferenceIndexState
+from qiita_common.placement_constants import CAP_FRACTION_BINDING, require_cap_fraction
 
 from ..repositories.reference_index import (
     KREPP_BUILD_COLUMNS,
@@ -41,6 +42,24 @@ def _workflow_places(steps: list[Any]) -> bool:
         for entry in steps
         if isinstance(entry, WorkflowStep)
     )
+
+
+def _resolve_cap_fraction(bound: dict[str, Any], context_schema: dict[str, Any]) -> float:
+    """The ticket's cap fraction: its context's, else the workflow's declared default,
+    which is the only place the agreed value is written. Refused unless it is a number
+    in (0, 1]; the submit gate checks the same range from the schema."""
+    raw = bound.get(CAP_FRACTION_BINDING)
+    if raw is None:
+        raw = context_schema_default(context_schema, CAP_FRACTION_BINDING)
+    if raw is None:
+        raise _submission_bad_input(
+            f"a placement workflow needs {CAP_FRACTION_BINDING!r} in action_context or a"
+            " default for it in its context_schema"
+        )
+    try:
+        return require_cap_fraction(raw)
+    except (TypeError, ValueError) as exc:
+        raise _submission_bad_input(str(exc)) from exc
 
 
 async def _resolve_placement_build(

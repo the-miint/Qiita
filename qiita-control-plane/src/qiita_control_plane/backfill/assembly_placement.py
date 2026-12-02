@@ -2,7 +2,8 @@
 placement is not current on a reference's active krepp build.
 
 A run's placement is **current** when a placement run of it on that build, by the
-krepp the control plane links, was placed over the membership the lake holds now
+krepp that the control plane links and at the backfill's cap fraction, was placed over
+the membership the lake holds now
 (`GET /reference/{idx}/placement-run/current`, which asks the data plane). Every
 other completed run is a candidate: never placed, placed on another build or by
 another krepp, or placed before a re-assembly changed its membership. Placements of
@@ -36,6 +37,7 @@ from qiita_common.models import (
     ProcessingStatus,
     ScopeTargetKind,
 )
+from qiita_common.placement_constants import CAP_FRACTION_BINDING
 
 from ..repositories.assembly import ASSEMBLY_SAMPLE_COMPLETED
 from ..runner import ASSEMBLY_PROCESSING_IDX_BINDING
@@ -90,9 +92,9 @@ class Run:
     status: RunStatus
     reason: str = ""
 
-    def submit_body(self, reference_idx: int) -> dict:
+    def submit_body(self, reference_idx: int, cap_fraction: float) -> dict:
         """The `POST /work-ticket` body placing this run on `reference_idx`'s active
-        build."""
+        build at `cap_fraction`."""
         return {
             "action_id": PLACEMENT_ACTION_ID,
             "action_version": PLACEMENT_ACTION_VERSION,
@@ -103,6 +105,7 @@ class Run:
             "action_context": {
                 ASSEMBLY_PROCESSING_IDX_BINDING: self.processing_idx,
                 PLACEMENT_REFERENCE_IDX_BINDING: reference_idx,
+                CAP_FRACTION_BINDING: cap_fraction,
             },
         }
 
@@ -198,7 +201,7 @@ def submit_runs(
         attempts += 1
         busy.add(run.prep_sample_idx)
         try:
-            body = submit(run.submit_body(plan.current.reference_idx))
+            body = submit(run.submit_body(plan.current.reference_idx, plan.current.cap_fraction))
         except httpx.HTTPStatusError as exc:
             report.failed.append((run, f"{exc.response.status_code}: {exc.response.text}"))
             continue

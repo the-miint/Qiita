@@ -13,6 +13,7 @@ from qiita_common.actions import LONG_READ_ASSEMBLY_ACTION_ID
 from qiita_common.assembly_constants import KIND_MAG
 from qiita_common.krepp import PLACEMENT_REFERENCE_IDX_BINDING
 from qiita_common.models import CurrentPlacementRuns, PlacementRunKey, WorkTicketState
+from qiita_common.placement_constants import CAP_FRACTION_BINDING
 
 from qiita_control_plane.backfill.assembly_placement import (
     PLACEMENT_ACTION_ID,
@@ -40,6 +41,7 @@ def _current(*runs: tuple[int, int]) -> CurrentPlacementRuns:
         reference_idx=18,
         reference_index_idx=3,
         placer_krepp_version="v0.12.3",
+        cap_fraction=0.5,
         runs=[PlacementRunKey(prep_sample_idx=p, processing_idx=q) for p, q in runs],
     )
 
@@ -214,6 +216,7 @@ def test_submit_places_one_run_per_prep_sample_on_the_named_reference():
     assert bodies[0]["action_context"] == {
         ASSEMBLY_PROCESSING_IDX_BINDING: 10,
         PLACEMENT_REFERENCE_IDX_BINDING: 18,
+        CAP_FRACTION_BINDING: 0.5,
     }
 
 

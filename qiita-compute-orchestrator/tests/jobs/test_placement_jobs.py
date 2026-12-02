@@ -11,7 +11,6 @@ import pytest
 from helpers import krepp_genomes
 from qiita_common.assembly_constants import KIND_LCG, KIND_MAG, KIND_UNBINNED
 from qiita_common.placement_constants import (
-    CAP_FRACTION,
     MEMBERSHIP_FINGERPRINT_SQL,
     PLACEMENT_TABLES,
 )
@@ -148,7 +147,7 @@ async def test_contig_place_refuses_a_contig_in_two_subjects(build, tmp_path):
         )
 
 
-def _select_kept(status, jest):
+def _select_kept(status, jest, cap_fraction=0.33):
     with duckdb.connect() as con:
         con.execute(
             "CREATE TABLE status (feature_idx BIGINT, genome_idx BIGINT, kind VARCHAR,"
@@ -158,7 +157,7 @@ def _select_kept(status, jest):
         con.execute("CREATE TABLE jest_filter (feature_idx BIGINT, jest_pass BOOLEAN)")
         if jest:
             con.executemany("INSERT INTO jest_filter VALUES (?, ?)", jest)
-        njoin_place.select_kept(con)
+        njoin_place.select_kept(con, cap_fraction)
         mag = dict(con.execute("SELECT genome_idx, cap_applied FROM mag").fetchall())
         kept = sorted(r[0] for r in con.execute("SELECT feature_idx FROM kept").fetchall())
     return mag, kept
@@ -187,7 +186,7 @@ def test_njoin_cap_is_false_not_null_when_jest_fails_nothing():
 def test_njoin_keeps_every_contig_above_the_cap():
     """Dropping the failed contig would take more than the cap's share of the MAG's
     bases, so none is dropped. The other non-MAG subject gets no row."""
-    failed = int(CAP_FRACTION * 1000) + 1
+    failed = 331
     status = [
         (1, 9, KIND_MAG, failed, True),
         (2, 9, KIND_MAG, 1000 - failed, True),
@@ -202,9 +201,33 @@ def test_njoin_cap_boundary_is_strict():
     """Exactly the cap's share dropped does not apply the cap."""
     status = [(1, 9, KIND_MAG, 33, True), (2, 9, KIND_MAG, 67, True)]
     mag, kept = _select_kept(status, [(1, False), (2, True)])
-    assert CAP_FRACTION == 0.33
     assert mag == {9: False}
     assert kept == [2]
+
+
+def test_njoin_cap_follows_the_tickets_fraction():
+    """The same MAG keeps every contig under a 0.33 cap and drops the failed one under
+    a 0.5 cap."""
+    status = [(1, 9, KIND_MAG, 400, True), (2, 9, KIND_MAG, 600, True)]
+    assert _select_kept(status, [(1, False), (2, True)], 0.33) == ({9: True}, [1, 2])
+    assert _select_kept(status, [(1, False), (2, True)], 0.5) == ({9: False}, [2])
+
+
+@pytest.mark.parametrize("fraction", [0, -0.1, 1.5, "a", "0"])
+def test_njoin_refuses_a_cap_fraction_out_of_range(fraction):
+    with pytest.raises(ValueError):
+        njoin_place.Inputs(
+            prep_sample_idx=1,
+            work_ticket_idx=1,
+            assembly_processing_idx=1,
+            placement_build_idx="77",
+            placement_build_path="references/1/krepp/t",
+            placement_build_sums_sha256="a" * 64,
+            contig_status="s",
+            jest_result="j",
+            placement_info="i",
+            cap_fraction=fraction,
+        )
 
 
 async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path):
@@ -234,6 +257,7 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path):
         jest_result=jest,
         placement_info=first["placement_info"],
         batch_size=1,
+        cap_fraction=0.33,
     )
     out = await njoin_place.execute(inputs, tmp_path / "ws2")
     status = _rows(out["njoin_status"])
@@ -268,11 +292,11 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path):
             ).fetchall()
             keys = con.execute(
                 "SELECT DISTINCT prep_sample_idx, processing_idx, reference_index_idx,"
-                " reference_idx"
+                " cap_fraction, reference_idx"
                 f" FROM '{staged}/{table}.parquet'"
             ).fetchall()
         assert got == list(columns), table
-        assert keys in ([(1, 2, 77, 3)], []), table
+        assert keys in ([(1, 2, 77, 0.33, 3)], []), table
     # Subjects: the MAG (joined), the LCG (its contig's placement).
     assert _rows(
         staged / "genome_placement_status.parquet",
@@ -283,9 +307,9 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path):
     } == {900, 901}
     run = _rows(
         staged / "placement_run.parquet",
-        "SELECT place_krepp_settings, work_ticket_idx, cap_fraction FROM t",
+        "SELECT place_krepp_settings, work_ticket_idx FROM t",
     )
-    assert run == [({"batch_bases": "1000000", "njoin_batch_size": "1"}, 5, 0.33)]
+    assert run == [({"batch_bases": "1000000", "njoin_batch_size": "1"}, 5)]
 
     info = json.loads(first["placement_info"].read_text())
     info["placer_krepp_version"] = "not-this-one"

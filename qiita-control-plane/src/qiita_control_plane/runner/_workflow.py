@@ -29,6 +29,7 @@ from qiita_common.models import (
     WorkTicketFailureStage,
     WorkTicketState,
 )
+from qiita_common.placement_constants import CAP_FRACTION_BINDING
 
 from .. import step_progress
 from ..fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT
@@ -99,6 +100,7 @@ from ._mask import (
     _workflow_writes_mask_gate,
 )
 from ._placement import (
+    _resolve_cap_fraction,
     _resolve_placement_build,
     _workflow_places,
 )
@@ -667,6 +669,7 @@ async def run_workflow(
                     processing_idx=int(bound[ASSEMBLY_PROCESSING_IDX_BINDING]),
                     prep_sample_idx=scope_target["prep_sample_idx"],
                 )
+            bound[CAP_FRACTION_BINDING] = _resolve_cap_fraction(bound, action.context_schema)
             bound.update(
                 await _resolve_placement_build(
                     pool,

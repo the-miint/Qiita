@@ -36,6 +36,15 @@ context_schema:
     placement_reference_idx:
       type: integer
       minimum: 1
+    # The cap on JEST's filter: a MAG keeps all its contigs when those JEST fails would
+    # hold more than this share of its bases (qiita_common.placement_constants). The
+    # default is the value agreed with the JEST developers. Recorded on every
+    # placement row; runs at different fractions are kept side by side.
+    cap_fraction:
+      type: number
+      exclusiveMinimum: 0
+      maximum: 1
+      default: 0.33
 
 steps:
   - action: export-assembly-membership
@@ -82,6 +91,7 @@ steps:
       placement_build_idx: placement_build_idx
       placement_build_path: placement_build_path
       placement_build_sums_sha256: placement_build_sums_sha256
+      cap_fraction: cap_fraction
     outputs: [njoin_placements, njoin_status, njoin_info]
     baseline_resources:
       cpu: 8

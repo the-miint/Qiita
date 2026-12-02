@@ -306,7 +306,7 @@ fn verify_ticket_defaults_members_when_absent() {
 
 #[test]
 fn verify_current_placement_runs_round_trip_and_rejects_extra_fields() {
-    let payload = br#"{"action":"current_placement_runs","reference_index_idx":3,"placer_krepp_version":"v0.12.3"}"#;
+    let payload = br#"{"action":"current_placement_runs","reference_index_idx":3,"placer_krepp_version":"v0.12.3","cap_fraction":0.33}"#;
     let parsed = verify_current_placement_runs(
         &build_ticket(payload, &test_signing_key(), future_expiry(300)),
         &test_vk(),
@@ -315,8 +315,9 @@ fn verify_current_placement_runs_round_trip_and_rejects_extra_fields() {
     assert_eq!(parsed.action, "current_placement_runs");
     assert_eq!(parsed.reference_index_idx, 3);
     assert_eq!(parsed.placer_krepp_version, "v0.12.3");
+    assert_eq!(parsed.cap_fraction, 0.33);
 
-    let extra = br#"{"action":"current_placement_runs","reference_index_idx":3,"placer_krepp_version":"v","x":1}"#;
+    let extra = br#"{"action":"current_placement_runs","reference_index_idx":3,"placer_krepp_version":"v","cap_fraction":0.33,"x":1}"#;
     assert!(matches!(
         verify_current_placement_runs(
             &build_ticket(extra, &test_signing_key(), future_expiry(300)),

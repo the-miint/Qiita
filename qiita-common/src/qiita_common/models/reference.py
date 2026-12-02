@@ -337,12 +337,14 @@ class PlacementRunKey(BaseModel):
 
 class CurrentPlacementRuns(BaseModel):
     """The assembly runs whose placement on `reference_index_idx` (the reference's
-    active krepp build), by krepp `placer_krepp_version` (the one the control plane's
-    miint links), is current: placed over the membership the lake holds now."""
+    active krepp build), by krepp `placer_krepp_version` (the one that the control
+    plane's miint links) at `cap_fraction`, is current: placed over the membership the
+    lake holds now."""
 
     reference_idx: int
     reference_index_idx: int
     placer_krepp_version: str
+    cap_fraction: float
     runs: list[PlacementRunKey]
 
 
