@@ -127,6 +127,19 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
     // (`qiita_common.gene_call_constants.GENE_CALL_RUN_KEY`).
     ReplaceKey::borrows("gene_call_contig", "assembly_membership"),
     ReplaceKey::borrows("gene_call", "assembly_membership"),
+    // The placement tables (`ducklake::ensure_placement_tables`), keyed on the
+    // placement run: one assembly run placed on one krepp build. `placement_load`
+    // derives every file from its own workspace and writes one placement_run row per
+    // run, so placement_run is never empty; the other five can be (no subject placed,
+    // no MAG) and borrow its keys, as bin_quality borrows assembly_membership's. A
+    // re-placement of a run on the same build replaces its rows; one on another build
+    // is a run of its own.
+    ReplaceKey::own("placement_run", &PLACEMENT_RUN_KEY),
+    ReplaceKey::borrows_placement_run("contig_placement_status"),
+    ReplaceKey::borrows_placement_run("contig_placement"),
+    ReplaceKey::borrows_placement_run("genome_placement_filter"),
+    ReplaceKey::borrows_placement_run("genome_placement_status"),
+    ReplaceKey::borrows_placement_run("genome_placement"),
     // amplicon's twin of assembly_membership: same key, same argument. amplicon_load
     // derives the whole run's rows from its own workspace and never reads the lake
     // back, and a re-run resolves to the same processing_idx, so a --force resubmit
@@ -140,6 +153,9 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
     // converges.
     ReplaceKey::own("amplicon_sequence", &["feature_idx"]),
 ];
+
+/// The placement run key (`qiita_common.placement_constants.PLACEMENT_RUN_KEY`).
+const PLACEMENT_RUN_KEY: [&str; 3] = ["prep_sample_idx", "processing_idx", "reference_index_idx"];
 
 /// One `REPLACE_KEY_TABLES` entry.
 struct ReplaceKey {
@@ -184,6 +200,16 @@ impl ReplaceKey {
             table,
             key: &["prep_sample_idx", "processing_idx"],
             key_source,
+        }
+    }
+
+    /// An entry keyed on the placement run, `PLACEMENT_RUN_KEY`, whose delete keys
+    /// come from `placement_run`'s incoming files.
+    const fn borrows_placement_run(table: &'static str) -> Self {
+        Self {
+            table,
+            key: &PLACEMENT_RUN_KEY,
+            key_source: "placement_run",
         }
     }
 }

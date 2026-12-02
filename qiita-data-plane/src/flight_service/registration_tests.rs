@@ -432,6 +432,25 @@ fn gene_call_tables_are_replaced_per_run_on_assembly_membership_keys() {
     }
 }
 
+/// Every placement table is replaced per placement run, and all but
+/// `placement_run` read their delete keys from it
+/// (why: `qiita_common.placement_constants.PLACEMENT_RUN_KEY`).
+#[test]
+fn placement_tables_are_replaced_per_run_on_the_placement_run_keys() {
+    for table in crate::ducklake::PLACEMENT_TABLES {
+        let entry = REPLACE_KEY_TABLES
+            .iter()
+            .find(|entry| entry.table == *table)
+            .unwrap_or_else(|| panic!("{table} is not replace-keyed"));
+        assert_eq!(
+            entry.key,
+            &["prep_sample_idx", "processing_idx", "reference_index_idx"],
+            "{table}"
+        );
+        assert_eq!(entry.key_source, "placement_run", "{table}");
+    }
+}
+
 /// A table that borrows its replace keys is refused without its `key_source`
 /// (an empty one would delete nothing), and passes with it; a table that is its
 /// own source, or one not replace-keyed, needs nothing else.
@@ -2759,6 +2778,133 @@ fn empty_gene_call_tables_still_supersede_the_runs_rows() {
     assert_eq!(replaced.get("gene_call").copied(), Some(1));
     assert_eq!(count("gene_call_contig"), 0, "no contig row left behind");
     assert_eq!(count("gene_call"), 0, "no gene row left behind");
+
+    let _ = reader.execute_batch(&cleanup);
+}
+
+/// A re-placement of a run on the same build supersedes every placement table,
+/// including one that is empty this time: the delete keys come from
+/// `placement_run`. A placement of the same run on another build is a run of its
+/// own and leaves the first build's rows alone, which is the third key column's job.
+///
+/// The control for the empty table is `placement_run` itself, superseded in the
+/// same call.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn an_empty_placement_table_still_supersedes_the_runs_rows() {
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+
+    let prep_sample: i64 = 977_010;
+    let run: i64 = 977_020;
+    let contig: i64 = 977_030;
+    let (build_a, build_b): (i64, i64) = (977_040, 977_041);
+    let base_ticket: i64 = 977_000_000 + std::process::id() as i64;
+    let run_where = format!("prep_sample_idx = {prep_sample} AND processing_idx = {run}");
+    let cleanup = format!(
+        "DELETE FROM qiita_lake.placement_run WHERE {run_where};
+         DELETE FROM qiita_lake.contig_placement WHERE {run_where};"
+    );
+
+    {
+        let conn = Connection::open_in_memory().unwrap();
+        ducklake::connect_ducklake(&conn, &connstr, &data_path).unwrap();
+        ducklake::ensure_placement_tables(&conn).unwrap();
+        ducklake::ensure_registered_file_table(&conn).unwrap();
+        conn.execute_batch(&cleanup).unwrap();
+    }
+
+    let run_values = |build: i64| {
+        format!(
+            "SELECT * FROM (VALUES \
+                 ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 18::BIGINT, \
+                  'w43', 'v0.10.0', 'v0.12.3', MAP {{'batch_bases': '1000000'}}, '0.3.2', \
+                  'abc', 0.001::DOUBLE, 0.00001::DOUBLE, 0.33::DOUBLE, '>', 'all_mag_bases', \
+                  100::INTEGER, 'fp', 1::BIGINT, now()::TIMESTAMPTZ, 1::BIGINT, 1::BIGINT, \
+                  1::BIGINT, 1::BIGINT)) \
+                 t(prep_sample_idx, processing_idx, reference_index_idx, reference_idx, \
+                   build_label, build_krepp_version, placer_krepp_version, \
+                   place_krepp_settings, jest_version, jest_null_sha256, pre_alpha, \
+                   post_alpha, cap_fraction, cap_comparison, cap_denominator, \
+                   njoin_gap_bases, membership_fingerprint, work_ticket_idx, placed_at, \
+                   n_subject_contigs, n_contigs_placed, n_subjects, n_subjects_placed)"
+        )
+    };
+    let placement_values = |build: i64, suffix: &str| {
+        format!(
+            "SELECT * FROM (VALUES \
+                 ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 18::BIGINT, \
+                  {contig}::BIGINT, 7::BIGINT, -1.0::DOUBLE, 1.0::DOUBLE, 0.1::DOUBLE, \
+                  0.2::DOUBLE, 0.3::DOUBLE)) \
+                 t(prep_sample_idx, processing_idx, reference_index_idx, reference_idx, \
+                   feature_idx, edge_num, likelihood, like_weight_ratio, distal_length, \
+                   pendant_length, distance){suffix}"
+        )
+    };
+
+    let reader = Connection::open_in_memory().unwrap();
+    ducklake::connect_ducklake(&reader, &connstr, &data_path).unwrap();
+    let count = |table: &str, build: i64| {
+        lake_count(
+            &reader,
+            &format!(
+                "SELECT count(*) FROM qiita_lake.{table} \
+                 WHERE {run_where} AND reference_index_idx = {build}"
+            ),
+        )
+    };
+
+    for (build, ticket) in [(build_a, base_ticket), (build_b, base_ticket + 1)] {
+        register_parquets(
+            &connstr,
+            &data_path,
+            &[
+                ("placement_run", &run_values(build)),
+                ("contig_placement", &placement_values(build, "")),
+            ],
+            ticket,
+        );
+    }
+    assert_eq!(count("contig_placement", build_a), 1, "build A loaded");
+    assert_eq!(count("contig_placement", build_b), 1, "build B loaded");
+
+    // Build A again, with no contig placed this time.
+    let replaced = register_parquets(
+        &connstr,
+        &data_path,
+        &[
+            ("placement_run", &run_values(build_a)),
+            (
+                "contig_placement",
+                &placement_values(build_a, " WHERE FALSE"),
+            ),
+        ],
+        base_ticket + 2,
+    )
+    .replaced;
+
+    assert_eq!(
+        replaced.get("placement_run").copied(),
+        Some(1),
+        "control: the re-placement supersedes build A's run row only",
+    );
+    assert_eq!(replaced.get("contig_placement").copied(), Some(1));
+    assert_eq!(
+        count("contig_placement", build_a),
+        0,
+        "no build A row left behind"
+    );
+    assert_eq!(
+        count("contig_placement", build_b),
+        1,
+        "build B's rows untouched"
+    );
+    assert_eq!(
+        count("placement_run", build_b),
+        1,
+        "build B's run untouched"
+    );
 
     let _ = reader.execute_batch(&cleanup);
 }

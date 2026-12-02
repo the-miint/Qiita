@@ -194,8 +194,10 @@ pub(super) fn locked_delete_reference<W: std::borrow::Borrow<LakeWriter>>(
 ///
 /// Scoping rules mirror the identifier hierarchy:
 /// - `reference_taxonomy`, `reference_phylogeny`, `reference_placements`,
-///   `reference_annotation`, and `reference_membership` carry `reference_idx`
-///   directly → deleted by a plain `WHERE reference_idx = ?`.
+///   `reference_annotation`, `reference_membership`, and the placement tables
+///   (`ducklake::ensure_placement_tables`: samples placed on one of the reference's
+///   krepp builds) carry `reference_idx` directly → deleted by a plain
+///   `WHERE reference_idx = ?`.
 /// - `reference_sequences` / `reference_sequence_chunks` are keyed by
 ///   `feature_idx` and **shared across references** (a feature deduplicates by
 ///   sequence hash). Only *orphan* features — owned by this reference and no
@@ -216,7 +218,7 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
             .map_err(|e| Status::internal(format!("delete failed ({sql}): {e}")))
     };
 
-    // All seven deletes are one DuckLake transaction so the action is
+    // All the deletes are one DuckLake transaction so the action is
     // all-or-nothing: a mid-delete failure rolls every table back rather than
     // leaving a half-purged reference. That atomicity is what lets the control
     // plane safely retry — a failed call leaves DuckLake membership fully
@@ -297,6 +299,13 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
                 "DELETE FROM qiita_lake.reference_annotation WHERE reference_idx = ?",
                 &[reference_idx],
             )?;
+            let mut sample_placements_deleted = 0usize;
+            for table in crate::ducklake::PLACEMENT_TABLES {
+                sample_placements_deleted += exec(
+                    &format!("DELETE FROM qiita_lake.{table} WHERE reference_idx = ?"),
+                    &[reference_idx],
+                )?;
+            }
             Ok((
                 serde_json::json!({
                     "sequences_deleted": sequences_deleted,
@@ -306,6 +315,7 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
                     "phylogeny_deleted": phylogeny_deleted,
                     "placements_deleted": placements_deleted,
                     "annotations_deleted": annotations_deleted,
+                    "sample_placements_deleted": sample_placements_deleted,
                 }),
                 String::new(),
             ))
@@ -322,7 +332,10 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
                 "reference_phylogeny",
                 "reference_placements",
                 "reference_annotation",
-            ] {
+            ]
+            .into_iter()
+            .chain(crate::ducklake::PLACEMENT_TABLES.iter().copied())
+            {
                 remaining += conn
                     .query_row(
                         &format!("SELECT count(*) FROM qiita_lake.{table} WHERE reference_idx = ?"),

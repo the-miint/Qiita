@@ -1,0 +1,74 @@
+"""The placement tables' column contract against the lake DDL."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from qiita_common.placement_constants import (
+    PLACEMENT_RUN_KEY,
+    PLACEMENT_RUN_TABLE,
+    PLACEMENT_TABLES,
+)
+
+_DUCKLAKE_RS = Path(__file__).resolve().parents[2] / "qiita-data-plane" / "src" / "ducklake.rs"
+_REGISTRATION_RS = (
+    Path(__file__).resolve().parents[2]
+    / "qiita-data-plane"
+    / "src"
+    / "flight_service"
+    / "registration.rs"
+)
+
+
+def test_the_data_plane_creates_and_lists_exactly_these_tables():
+    """A table the DDL creates but the data plane's own list or this contract lacks
+    would pile up a copy of its rows on every re-run, and fail no other test."""
+    src = _DUCKLAKE_RS.read_text()
+    created = set(
+        re.findall(
+            r"CREATE TABLE IF NOT EXISTS qiita_lake\.((?:placement_run|\w+_placement\w*))\b", src
+        )
+    )
+    (listed_src,) = re.findall(r"PLACEMENT_TABLES: &\[&str\] = &\[(.*?)\];", src, re.S)
+    listed = set(re.findall(r'"(\w+)"', listed_src))
+    # `reference_placements` holds a reference's own jplace, not a sample's placements.
+    assert created - {"reference_placements"} == listed == set(PLACEMENT_TABLES)
+
+
+@pytest.mark.parametrize("table", sorted(PLACEMENT_TABLES))
+def test_placement_columns_match_the_lake_ddl_exactly(table, lake_table_ddl):
+    """The staging Parquet the writer produces and the table register-files loads
+    it into must agree on name, type and order."""
+    assert list(PLACEMENT_TABLES[table]) == lake_table_ddl(table)
+
+
+@pytest.mark.parametrize("table", sorted(PLACEMENT_TABLES))
+def test_every_table_leads_with_the_run_key_and_the_reference(table):
+    names = tuple(name for name, _ in PLACEMENT_TABLES[table])
+    assert names[: len(PLACEMENT_RUN_KEY) + 1] == (*PLACEMENT_RUN_KEY, "reference_idx")
+
+
+def test_every_table_is_replaced_on_the_placement_run_key():
+    """placement_run owns the run key; every other table borrows it, so an empty table
+    of a re-run still deletes the previous run's rows."""
+    src = _REGISTRATION_RS.read_text()
+    (rust_key,) = re.findall(r"const PLACEMENT_RUN_KEY: \[&str; \d+\] = \[(.*?)\];", src, re.S)
+    assert tuple(re.findall(r'"(\w+)"', rust_key)) == PLACEMENT_RUN_KEY
+    assert re.search(
+        rf'ReplaceKey::own\(\s*"{PLACEMENT_RUN_TABLE}",\s*&PLACEMENT_RUN_KEY\s*\)', src
+    ), "placement_run must own the placement run key"
+    for table in set(PLACEMENT_TABLES) - {PLACEMENT_RUN_TABLE}:
+        assert re.search(rf'ReplaceKey::borrows_placement_run\(\s*"{table}"\s*\)', src), (
+            f"{table} must borrow placement_run's key"
+        )
+
+
+def test_no_table_carries_a_contig_name():
+    """A contig is named by its `feature_idx`; place_krepp's `fragment` stops at the
+    writer."""
+    for columns in PLACEMENT_TABLES.values():
+        names = {name for name, _ in columns}
+        assert not names & {"read_id", "contig_id", "fragment", "genome_id"}

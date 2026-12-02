@@ -1121,6 +1121,126 @@ pub fn ensure_gene_call_tables(conn: &Connection) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+/// The placement tables, in the order `ensure_placement_tables` creates them. A
+/// reference delete empties each of the reference's rows (`flight_service::lake_edit`).
+pub(crate) const PLACEMENT_TABLES: &[&str] = &[
+    "placement_run",
+    "contig_placement_status",
+    "contig_placement",
+    "genome_placement_filter",
+    "genome_placement_status",
+    "genome_placement",
+];
+
+/// Create the placement tables: where each subject of an assembly run sits on a
+/// reference's tree, placed by krepp on one build (`qiita.reference_index`). What each
+/// table and column means is stated once in `qiita_common.placement_constants`, which
+/// also holds the column lists the writer uses; a qiita-common test pins those, and
+/// this table list, against the DDL below.
+///
+/// All six are replaced per placement run at register time, keyed on
+/// `(prep_sample_idx, processing_idx, reference_index_idx)` read from the same
+/// registration's `placement_run`
+/// (`flight_service::registration::REPLACE_KEY_TABLES`). A reference delete deletes
+/// them by `reference_idx` (`flight_service::lake_edit`). None is Flight-readable.
+pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS qiita_lake.placement_run (
+            prep_sample_idx BIGINT NOT NULL,
+            processing_idx BIGINT NOT NULL,
+            reference_index_idx BIGINT NOT NULL,
+            reference_idx BIGINT NOT NULL,
+            build_label VARCHAR NOT NULL,
+            build_krepp_version VARCHAR NOT NULL,
+            placer_krepp_version VARCHAR NOT NULL,
+            place_krepp_settings MAP(VARCHAR, VARCHAR) NOT NULL,
+            jest_version VARCHAR NOT NULL,
+            jest_null_sha256 VARCHAR NOT NULL,
+            pre_alpha DOUBLE NOT NULL,
+            post_alpha DOUBLE NOT NULL,
+            cap_fraction DOUBLE NOT NULL,
+            cap_comparison VARCHAR NOT NULL,
+            cap_denominator VARCHAR NOT NULL,
+            njoin_gap_bases INTEGER NOT NULL,
+            membership_fingerprint VARCHAR NOT NULL,
+            work_ticket_idx BIGINT NOT NULL,
+            placed_at TIMESTAMP WITH TIME ZONE NOT NULL,
+            n_subject_contigs BIGINT NOT NULL,
+            n_contigs_placed BIGINT NOT NULL,
+            n_subjects BIGINT NOT NULL,
+            n_subjects_placed BIGINT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS qiita_lake.contig_placement_status (
+            prep_sample_idx BIGINT NOT NULL,
+            processing_idx BIGINT NOT NULL,
+            reference_index_idx BIGINT NOT NULL,
+            reference_idx BIGINT NOT NULL,
+            feature_idx BIGINT NOT NULL,
+            genome_idx BIGINT NOT NULL,
+            kind VARCHAR NOT NULL,
+            bp BIGINT NOT NULL,
+            placed BOOLEAN NOT NULL,
+            n_candidates INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS qiita_lake.contig_placement (
+            prep_sample_idx BIGINT NOT NULL,
+            processing_idx BIGINT NOT NULL,
+            reference_index_idx BIGINT NOT NULL,
+            reference_idx BIGINT NOT NULL,
+            feature_idx BIGINT NOT NULL,
+            edge_num BIGINT NOT NULL,
+            likelihood DOUBLE NOT NULL,
+            like_weight_ratio DOUBLE NOT NULL,
+            distal_length DOUBLE NOT NULL,
+            pendant_length DOUBLE NOT NULL,
+            distance DOUBLE NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS qiita_lake.genome_placement_filter (
+            prep_sample_idx BIGINT NOT NULL,
+            processing_idx BIGINT NOT NULL,
+            reference_index_idx BIGINT NOT NULL,
+            reference_idx BIGINT NOT NULL,
+            genome_idx BIGINT NOT NULL,
+            feature_idx BIGINT NOT NULL,
+            pre_p DOUBLE NOT NULL,
+            post_p DOUBLE,
+            jest_pass BOOLEAN NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS qiita_lake.genome_placement_status (
+            prep_sample_idx BIGINT NOT NULL,
+            processing_idx BIGINT NOT NULL,
+            reference_index_idx BIGINT NOT NULL,
+            reference_idx BIGINT NOT NULL,
+            genome_idx BIGINT NOT NULL,
+            kind VARCHAR NOT NULL,
+            placed BOOLEAN NOT NULL,
+            n_contigs INTEGER NOT NULL,
+            bp_placed BIGINT NOT NULL,
+            cap_applied BOOLEAN,
+            jest_consensus_edge BIGINT
+        );
+
+        CREATE TABLE IF NOT EXISTS qiita_lake.genome_placement (
+            prep_sample_idx BIGINT NOT NULL,
+            processing_idx BIGINT NOT NULL,
+            reference_index_idx BIGINT NOT NULL,
+            reference_idx BIGINT NOT NULL,
+            genome_idx BIGINT NOT NULL,
+            edge_num BIGINT NOT NULL,
+            likelihood DOUBLE NOT NULL,
+            like_weight_ratio DOUBLE NOT NULL,
+            distal_length DOUBLE NOT NULL,
+            pendant_length DOUBLE NOT NULL,
+            distance DOUBLE NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
 /// per-sample ASV feature counts from a deblur run: feature membership plus
 /// abundance, keyed by `processing_idx` (the run) and `feature_idx` (the ASV);
 /// plus the ASV sequences themselves (`amplicon_sequence`, keyed by feature_idx)
@@ -1235,6 +1355,7 @@ pub fn ensure_lake_tables(conn: &Connection) -> Result<(), Box<dyn std::error::E
     ensure_assembly_tables(conn)?;
     ensure_myloasm_tables(conn)?;
     ensure_gene_call_tables(conn)?;
+    ensure_placement_tables(conn)?;
     ensure_amplicon_tables(conn)?;
     ensure_registered_file_table(conn)?;
     // Must run after reference + alignment tables — the `_visible` views join them.
@@ -2266,6 +2387,36 @@ mod tests {
                     ("processing_idx", "BIGINT", "NO")
                 ],
                 "{table} must lead with the run key"
+            );
+        }
+    }
+
+    #[test]
+    #[serial]
+    #[cfg(feature = "integration")]
+    fn ensure_placement_tables_is_idempotent() {
+        // Re-running on every DP restart must be a no-op, and every table must exist
+        // afterwards, led by the placement run key and the reference.
+        let conn = setup_conn();
+        ensure_placement_tables(&conn).expect("first ensure_placement_tables");
+        ensure_placement_tables(&conn).expect("second ensure_placement_tables (idempotent)");
+
+        for table in PLACEMENT_TABLES {
+            let cols = table_schema(&conn, table);
+            let lead: Vec<(&str, &str, &str)> = cols
+                .iter()
+                .take(4)
+                .map(|(n, t, null)| (n.as_str(), t.as_str(), null.as_str()))
+                .collect();
+            assert_eq!(
+                lead,
+                [
+                    ("prep_sample_idx", "BIGINT", "NO"),
+                    ("processing_idx", "BIGINT", "NO"),
+                    ("reference_index_idx", "BIGINT", "NO"),
+                    ("reference_idx", "BIGINT", "NO")
+                ],
+                "{table} must lead with the placement run key and the reference"
             );
         }
     }
