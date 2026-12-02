@@ -1138,6 +1138,13 @@ pub(crate) const PLACEMENT_TABLES: &[&str] = &[
 /// also holds the column lists the writer uses; a qiita-common test pins those, and
 /// this table list, against the DDL below.
 ///
+/// Each table has a `<table>_current(p_placer_krepp_version)` table macro
+/// (`ensure_placement_current_macros`) holding the rows of the placement runs that
+/// are current: placed over the membership the lake holds now for the assembly run
+/// (the run's fingerprint, `PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL`, equals the one
+/// computed over `assembly_membership`), by the krepp the caller names. A run placed
+/// before a re-assembly, or by another krepp, keeps its rows and is left out.
+///
 /// All six are replaced per placement run at register time, keyed on
 /// `(prep_sample_idx, processing_idx, reference_index_idx)` read from the same
 /// registration's `placement_run`
@@ -1238,6 +1245,40 @@ pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::err
             distance DOUBLE NOT NULL
         );",
     )?;
+    Ok(())
+}
+
+/// The membership fingerprint of an assembly run, over `assembly_membership`
+/// rows grouped by run: `qiita_common.placement_constants.MEMBERSHIP_FINGERPRINT_SQL`,
+/// which a qiita-common test pins equal to this text.
+pub(crate) const PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL: &str = "sha256(string_agg(feature_idx::VARCHAR || chr(9) || kind || chr(9) || bin_id, chr(10) ORDER BY feature_idx, kind, bin_id))";
+
+/// Create the placement tables' `<table>_current` macros (`ensure_placement_tables`
+/// says what they hold). Macros rather than views because what is current depends on
+/// the krepp the caller places with, which the data plane does not load. CREATE OR
+/// REPLACE, as `read_masked`: a macro holds no data, so a definition change is
+/// reconciled on every start.
+pub fn ensure_placement_current_macros(
+    conn: &Connection,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let current_runs = format!(
+        "SELECT r.prep_sample_idx, r.processing_idx, r.reference_index_idx \
+         FROM qiita_lake.placement_run r \
+         SEMI JOIN (SELECT prep_sample_idx, processing_idx, \
+                    {PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL} AS membership_fingerprint \
+                    FROM qiita_lake.assembly_membership \
+                    GROUP BY prep_sample_idx, processing_idx) m \
+           USING (prep_sample_idx, processing_idx, membership_fingerprint) \
+         WHERE r.placer_krepp_version = p_placer_krepp_version"
+    );
+    for table in PLACEMENT_TABLES {
+        conn.execute_batch(&format!(
+            "CREATE OR REPLACE MACRO qiita_lake.{table}_current(p_placer_krepp_version) AS TABLE \
+             SELECT t.* FROM qiita_lake.{table} t \
+             SEMI JOIN ({current_runs}) c \
+               USING (prep_sample_idx, processing_idx, reference_index_idx);"
+        ))?;
+    }
     Ok(())
 }
 
@@ -1356,6 +1397,8 @@ pub fn ensure_lake_tables(conn: &Connection) -> Result<(), Box<dyn std::error::E
     ensure_myloasm_tables(conn)?;
     ensure_gene_call_tables(conn)?;
     ensure_placement_tables(conn)?;
+    // After the assembly and placement tables, which the macros read.
+    ensure_placement_current_macros(conn)?;
     ensure_amplicon_tables(conn)?;
     ensure_registered_file_table(conn)?;
     // Must run after reference + alignment tables — the `_visible` views join them.

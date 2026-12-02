@@ -1,0 +1,247 @@
+"""contig_place and njoin_place against the conftest krepp index, with the run's
+contigs staged in place of the lake stream and the build in place of the node cache."""
+
+from __future__ import annotations
+
+import json
+import shutil
+
+import duckdb
+import pytest
+from helpers import krepp_genomes
+from qiita_common.assembly_constants import KIND_LCG, KIND_MAG, KIND_UNBINNED
+from qiita_common.placement_constants import CAP_FRACTION, MEMBERSHIP_FINGERPRINT_SQL
+
+from qiita_compute_orchestrator.jobs import _placement, contig_place, njoin_place
+from qiita_compute_orchestrator.jobs._assembly_subjects import MIN_RESIDUE_LENGTH_BP
+from qiita_compute_orchestrator.miint import open_miint_conn
+
+# feature_idx -> (kind, genome_idx, sequence). 1-3 are pieces of g0 in one MAG, 4 a
+# piece of g3 in the same MAG, 5 an LCG made of g2, 6 a short unbinned contig (not a
+# subject), 7 a MAG contig of random sequence the index cannot place.
+_G = krepp_genomes()
+_CONTIGS = {
+    1: (KIND_MAG, 900, _G["g0"][:6000]),
+    2: (KIND_MAG, 900, _G["g0"][6000:12000]),
+    3: (KIND_MAG, 900, _G["g0"][12000:18000]),
+    4: (KIND_MAG, 900, _G["g3"][:6000]),
+    5: (KIND_LCG, 901, _G["g2"]),
+    6: (KIND_UNBINNED, 902, _G["g1"][:5000]),
+    7: (KIND_MAG, 900, "ACGT" * 10),
+}
+
+
+@pytest.fixture
+def build(krepp_built_index, tmp_path, monkeypatch):
+    folder = tmp_path / "build"
+    shutil.copytree(krepp_built_index, folder / "index")
+    (folder / "jest").mkdir()
+    (folder / "jest" / "labelled.nwk").write_text("((g0:1{0},g1:1{1})E0:1{2});\n")
+    (folder / "jest" / "null.txt").write_text("1.0\n")
+    b = _placement.Build(
+        reference_index_idx=77, folder=folder, build_label="t", build_krepp_version="vX"
+    )
+    for module in (contig_place, njoin_place):
+        monkeypatch.setattr(module, "open_build", lambda *_a: b)
+
+    async def _stage(conn, *, prep_sample_idx, processing_idx, table):
+        conn.execute(f"CREATE TABLE {table} (read_id BIGINT, sequence1 VARCHAR)")
+        conn.executemany(
+            f"INSERT INTO {table} VALUES (?, ?)", [(f, s) for f, (_k, _g, s) in _CONTIGS.items()]
+        )
+        return len(_CONTIGS)
+
+    for module in (contig_place, njoin_place):
+        monkeypatch.setattr(module, "stage_contigs", _stage)
+    return b
+
+
+def _membership(path, rows=None):
+    with duckdb.connect() as con:
+        con.execute(
+            "CREATE TABLE m (feature_idx BIGINT, kind VARCHAR, bin_id VARCHAR, genome_idx BIGINT)"
+        )
+        con.executemany(
+            "INSERT INTO m VALUES (?, ?, ?, ?)",
+            rows or [(f, k, str(g), g) for f, (k, g, _s) in _CONTIGS.items()],
+        )
+        con.execute(f"COPY m TO '{path}' (FORMAT PARQUET)")
+    return path
+
+
+def _inputs(tmp_path, **extra):
+    return contig_place.Inputs(
+        prep_sample_idx=1,
+        work_ticket_idx=1,
+        assembly_processing_idx=1,
+        placement_build_idx="77",
+        placement_build_path="references/1/krepp/t",
+        placement_build_sums_sha256="a" * 64,
+        assembly_membership=extra.pop("membership", None) or _membership(tmp_path / "m.parquet"),
+        **extra,
+    )
+
+
+def _rows(path, sql="SELECT * FROM t ORDER BY ALL"):
+    with duckdb.connect() as con:
+        con.execute(f"CREATE TABLE t AS SELECT * FROM read_parquet('{path}')")
+        return con.execute(sql).fetchall()
+
+
+def test_the_residue_cut_is_below_the_short_unbinned_fixture():
+    assert len(_CONTIGS[6][2]) < MIN_RESIDUE_LENGTH_BP
+
+
+async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_path):
+    out = await contig_place.execute(_inputs(tmp_path, batch_size=2), tmp_path / "ws1")
+    status = _rows(
+        out["contig_status"], "SELECT feature_idx, genome_idx, kind, placed FROM t ORDER BY 1"
+    )
+    assert [r[0] for r in status] == [1, 2, 3, 4, 5, 7], "the short unbinned contig is no subject"
+    placed = {r[0]: r[3] for r in status}
+    assert placed[1] and placed[5]
+    assert not placed[7], "random sequence is tried and not placed"
+    edges = {r[0] for r in _rows(out["placements"], "SELECT feature_idx FROM t")}
+    assert edges == {f for f, p in placed.items() if p}
+    info = json.loads(out["placement_info"].read_text())
+    assert info["place_krepp_settings"] == {"batch_size": "2"}
+    assert info["build_krepp_version"] == "vX"
+    assert info["placer_krepp_version"]
+    with duckdb.connect() as con:
+        # Shuffled rows and other genomes give the same fingerprint; another kind does not.
+        con.execute("CREATE TABLE m (feature_idx BIGINT, kind VARCHAR, bin_id VARCHAR)")
+        rows = [(f, k, str(g)) for f, (k, g, _s) in reversed(_CONTIGS.items())]
+        con.executemany("INSERT INTO m VALUES (?, ?, ?)", rows)
+        (same,) = con.execute(f"SELECT {MEMBERSHIP_FINGERPRINT_SQL} FROM m").fetchone()
+        con.execute("UPDATE m SET kind = 'LCG' WHERE feature_idx = 1")
+        (other,) = con.execute(f"SELECT {MEMBERSHIP_FINGERPRINT_SQL} FROM m").fetchone()
+    assert info["membership_fingerprint"] == same != other
+    assert sorted(p.name for p in out["jest_inputs"].iterdir()) == [
+        "labelled.nwk",
+        "null.txt",
+        "settings.json",
+    ]
+
+
+@pytest.mark.parametrize("drop", [1, 5])
+async def test_contig_place_refuses_an_export_that_differs_from_the_lake(build, tmp_path, drop):
+    rows = [(f, k, str(g), g) for f, (k, g, _s) in _CONTIGS.items() if f != drop]
+    with pytest.raises(RuntimeError, match="in the lake only, e.g. \\[" + str(drop)):
+        await contig_place.execute(
+            _inputs(tmp_path, membership=_membership(tmp_path / "m2.parquet", rows)),
+            tmp_path / "ws",
+        )
+
+
+async def test_contig_place_refuses_a_contig_in_two_subjects(build, tmp_path):
+    rows = [(f, k, str(g), g) for f, (k, g, _s) in _CONTIGS.items()] + [(1, KIND_LCG, "x", 5)]
+    with pytest.raises(RuntimeError, match="more than one subject"):
+        await contig_place.execute(
+            _inputs(tmp_path, membership=_membership(tmp_path / "m3.parquet", rows)),
+            tmp_path / "ws",
+        )
+
+
+def _select_kept(status, jest):
+    with duckdb.connect() as con:
+        con.execute(
+            "CREATE TABLE status (feature_idx BIGINT, genome_idx BIGINT, kind VARCHAR,"
+            " bp BIGINT, placed BOOLEAN)"
+        )
+        con.executemany("INSERT INTO status VALUES (?, ?, ?, ?, ?)", status)
+        con.execute("CREATE TABLE jest_filter (feature_idx BIGINT, jest_pass BOOLEAN)")
+        if jest:
+            con.executemany("INSERT INTO jest_filter VALUES (?, ?)", jest)
+        njoin_place.select_kept(con)
+        mag = dict(con.execute("SELECT genome_idx, cap_applied FROM mag").fetchall())
+        kept = sorted(r[0] for r in con.execute("SELECT feature_idx FROM kept").fetchall())
+    return mag, kept
+
+
+@pytest.mark.parametrize("unplaced_bp", [0, 100])
+def test_njoin_keeps_passing_and_unplaced_contigs_below_the_cap(unplaced_bp):
+    """One contig of 100 bp fails JEST in a MAG of 400 (+ an unplaced contig); dropping
+    it stays under the cap, so it alone is left out."""
+    status = [(1, 9, KIND_MAG, 100, True), (2, 9, KIND_MAG, 300, True)]
+    if unplaced_bp:
+        status.append((3, 9, KIND_MAG, unplaced_bp, False))
+    mag, kept = _select_kept(status, [(1, False), (2, True)])
+    assert mag == {9: False}
+    assert kept == ([2, 3] if unplaced_bp else [2])
+
+
+def test_njoin_keeps_every_contig_above_the_cap():
+    """Dropping the failed contig would take more than the cap's share of the MAG's
+    bases, so none is dropped. The other non-MAG subject gets no row."""
+    failed = int(CAP_FRACTION * 1000) + 1
+    status = [
+        (1, 9, KIND_MAG, failed, True),
+        (2, 9, KIND_MAG, 1000 - failed, True),
+        (5, 8, KIND_LCG, 500, True),
+    ]
+    mag, kept = _select_kept(status, [(1, False), (2, True)])
+    assert mag == {9: True}
+    assert kept == [1, 2]
+
+
+def test_njoin_cap_boundary_is_strict():
+    """Exactly the cap's share dropped does not apply the cap."""
+    status = [(1, 9, KIND_MAG, 33, True), (2, 9, KIND_MAG, 67, True)]
+    mag, kept = _select_kept(status, [(1, False), (2, True)])
+    assert CAP_FRACTION == 0.33
+    assert mag == {9: False}
+    assert kept == [2]
+
+
+async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path):
+    first = await contig_place.execute(_inputs(tmp_path), tmp_path / "ws1")
+    jest = tmp_path / "jest_result"
+    jest.mkdir()
+    with duckdb.connect() as con:
+        # Contig 4 (a piece of another genome) fails JEST; 1-3 pass.
+        con.execute(
+            "COPY (SELECT * FROM (VALUES (900::BIGINT, 1::BIGINT, 0.0, 0.0, true),"
+            " (900, 2, 0.0, 0.0, true), (900, 3, 0.0, 0.0, true), (900, 4, 0.0, 1.0, false))"
+            " t(genome_idx, feature_idx, pre_p, post_p, jest_pass))"
+            f" TO '{jest}/filter.parquet' (FORMAT PARQUET)"
+        )
+        con.execute(
+            "COPY (SELECT 900::BIGINT AS genome_idx, 0::BIGINT AS consensus_edge)"
+            f" TO '{jest}/consensus.parquet' (FORMAT PARQUET)"
+        )
+    inputs = njoin_place.Inputs(
+        prep_sample_idx=1,
+        work_ticket_idx=1,
+        assembly_processing_idx=1,
+        placement_build_idx="77",
+        placement_build_path="references/1/krepp/t",
+        placement_build_sums_sha256="a" * 64,
+        contig_status=first["contig_status"],
+        jest_result=jest,
+        placement_info=first["placement_info"],
+        batch_size=1,
+    )
+    out = await njoin_place.execute(inputs, tmp_path / "ws2")
+    status = _rows(out["njoin_status"])
+    # Contigs 1-3 and the unplaced 7 are kept; 4 (6,000 of 24,040 bp) is dropped.
+    assert status == [(900, 4, 18040, False, True, 0)]
+    assert {r[0] for r in _rows(out["njoin_placements"], "SELECT genome_idx FROM t")} == {900}
+
+    info = json.loads(first["placement_info"].read_text())
+    info["placer_krepp_version"] = "not-this-one"
+    first["placement_info"].write_text(json.dumps(info))
+    with pytest.raises(RuntimeError, match="one placement run uses one krepp"):
+        await njoin_place.execute(inputs, tmp_path / "ws3")
+
+
+def test_place_names_rows_by_the_query_read_id(krepp_built_index):
+    with open_miint_conn() as conn:
+        conn.execute(
+            "CREATE TEMP TABLE q AS SELECT 42::BIGINT AS read_id, ? AS sequence1",
+            [_G["g1"][:8000]],
+        )
+        _placement.place(
+            conn, query_table="q", index_dir=krepp_built_index, settings={}, out_table="p"
+        )
+        rows = conn.execute("SELECT DISTINCT read_id, typeof(read_id) FROM p").fetchall()
+    assert rows == [(42, "BIGINT")]

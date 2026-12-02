@@ -57,6 +57,27 @@ CAP_FRACTION = 0.33
 CAP_COMPARISON = ">"
 CAP_DENOMINATOR = "all_mag_bases"
 
+
+# The membership a placement run placed, as `placement_run.membership_fingerprint`:
+# the sha256 of the run's membership rows `(feature_idx, kind, bin_id)`, sorted.
+# `genome_idx` is not part of it, so stamping genomes on an existing run's rows does
+# not make its placements stale; a re-assembly that changes which contigs the run
+# holds, or which subject one belongs to, does. The `*_current` lake macros
+# (`qiita-data-plane/src/ducklake.rs`) compute the same expression over the lake's
+# `assembly_membership`; a test pins the two texts equal.
+MEMBERSHIP_FINGERPRINT_SQL = (
+    "sha256(string_agg(feature_idx::VARCHAR || chr(9) || kind || chr(9) || bin_id, chr(10)"
+    " ORDER BY feature_idx, kind, bin_id))"
+)
+
+
+def cap_applied_sql(dropped_bases: str, mag_bases: str) -> str:
+    """A SQL boolean over two SQL expressions: whether the cap applies to a MAG whose
+    filters would drop `dropped_bases` of its `mag_bases` (unplaced contigs
+    included), so that none of its contigs is dropped."""
+    return f"({dropped_bases} {CAP_COMPARISON} {CAP_FRACTION} * {mag_bases})"
+
+
 # N between two kept contigs of a MAG in its joined query.
 NJOIN_GAP_BASES = 100
 

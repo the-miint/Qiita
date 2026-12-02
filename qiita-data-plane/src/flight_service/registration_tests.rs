@@ -2909,6 +2909,138 @@ fn an_empty_placement_table_still_supersedes_the_runs_rows() {
     let _ = reader.execute_batch(&cleanup);
 }
 
+/// `placement_run_current` and `contig_placement_current` hold a run's rows only
+/// while its recorded fingerprint is the one the lake's membership gives now and its
+/// placer krepp is the one asked for: a re-assembly of the run (another membership)
+/// or another krepp leaves them out, and the rows stay in the tables.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn placement_current_macros_follow_membership_and_krepp() {
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+
+    let prep_sample: i64 = 978_010;
+    let run: i64 = 978_020;
+    let contig: i64 = 978_030;
+    let build: i64 = 978_040;
+    let base_ticket: i64 = 978_000_000 + std::process::id() as i64;
+    let run_where = format!("prep_sample_idx = {prep_sample} AND processing_idx = {run}");
+    let cleanup = format!(
+        "DELETE FROM qiita_lake.assembly_membership WHERE {run_where};
+         DELETE FROM qiita_lake.placement_run WHERE {run_where};
+         DELETE FROM qiita_lake.contig_placement WHERE {run_where};"
+    );
+    {
+        let conn = Connection::open_in_memory().unwrap();
+        ducklake::connect_ducklake(&conn, &connstr, &data_path).unwrap();
+        ducklake::ensure_lake_tables(&conn).unwrap();
+        conn.execute_batch(&cleanup).unwrap();
+    }
+
+    let membership_values = |kind: &str| {
+        format!(
+            "SELECT * FROM (VALUES \
+                 ({prep_sample}::BIGINT, {run}::BIGINT, '{kind}', 'bin.1', {contig}::BIGINT, \
+                  NULL::VARCHAR, NULL::VARCHAR, NULL::DOUBLE, NULL::DOUBLE, 9002::BIGINT)) \
+                 t(prep_sample_idx, processing_idx, kind, bin_id, feature_idx, \
+                   raw_name, circularity, depth, mult, genome_idx)"
+        )
+    };
+    let fingerprint: String = Connection::open_in_memory()
+        .unwrap()
+        .query_row(
+            &format!(
+                "SELECT {} FROM (VALUES ({contig}::BIGINT, 'MAG', 'bin.1')) \
+                 t(feature_idx, kind, bin_id)",
+                ducklake::PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let run_values = format!(
+        "SELECT * FROM (VALUES \
+             ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 18::BIGINT, \
+              'w43', 'v0.10.0', 'v0.12.3', MAP {{'batch_bases': '1000000'}}, '0.3.2', \
+              'abc', 0.001::DOUBLE, 0.00001::DOUBLE, 0.33::DOUBLE, '>', 'all_mag_bases', \
+              100::INTEGER, '{fingerprint}', 1::BIGINT, now()::TIMESTAMPTZ, 1::BIGINT, \
+              1::BIGINT, 1::BIGINT, 1::BIGINT)) \
+             t(prep_sample_idx, processing_idx, reference_index_idx, reference_idx, \
+               build_label, build_krepp_version, placer_krepp_version, \
+               place_krepp_settings, jest_version, jest_null_sha256, pre_alpha, \
+               post_alpha, cap_fraction, cap_comparison, cap_denominator, \
+               njoin_gap_bases, membership_fingerprint, work_ticket_idx, placed_at, \
+               n_subject_contigs, n_contigs_placed, n_subjects, n_subjects_placed)"
+    );
+    let placement_values = format!(
+        "SELECT * FROM (VALUES \
+             ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 18::BIGINT, \
+              {contig}::BIGINT, 7::BIGINT, -1.0::DOUBLE, 1.0::DOUBLE, 0.1::DOUBLE, \
+              0.2::DOUBLE, 0.3::DOUBLE)) \
+             t(prep_sample_idx, processing_idx, reference_index_idx, reference_idx, \
+               feature_idx, edge_num, likelihood, like_weight_ratio, distal_length, \
+               pendant_length, distance)"
+    );
+
+    register_parquets(
+        &connstr,
+        &data_path,
+        &[("assembly_membership", &membership_values("MAG"))],
+        base_ticket,
+    );
+    register_parquets(
+        &connstr,
+        &data_path,
+        &[
+            ("placement_run", &run_values),
+            ("contig_placement", &placement_values),
+        ],
+        base_ticket + 1,
+    );
+
+    let reader = Connection::open_in_memory().unwrap();
+    ducklake::connect_ducklake(&reader, &connstr, &data_path).unwrap();
+    let current = |table: &str, krepp: &str| {
+        lake_count(
+            &reader,
+            &format!(
+                "SELECT count(*) FROM qiita_lake.{table}_current('{krepp}') WHERE {run_where}"
+            ),
+        )
+    };
+    assert_eq!(current("placement_run", "v0.12.3"), 1, "current run");
+    assert_eq!(
+        current("contig_placement", "v0.12.3"),
+        1,
+        "current run's rows"
+    );
+    assert_eq!(current("contig_placement", "v0.13.0"), 0, "another krepp");
+
+    // Re-assembly: the same contig is now in another subject.
+    register_parquets(
+        &connstr,
+        &data_path,
+        &[("assembly_membership", &membership_values("UNBINNED"))],
+        base_ticket + 2,
+    );
+    assert_eq!(
+        current("contig_placement", "v0.12.3"),
+        0,
+        "stale after re-assembly"
+    );
+    assert_eq!(
+        lake_count(
+            &reader,
+            &format!("SELECT count(*) FROM qiita_lake.contig_placement WHERE {run_where}"),
+        ),
+        1,
+        "the stale rows stay in the table"
+    );
+
+    let _ = reader.execute_batch(&cleanup);
+}
+
 /// A re-registered myloasm run supersedes every one of its tables, including one
 /// that is empty this time: the delete keys come from `myloasm_run`, so an empty
 /// `myloasm_mapping` still removes the earlier run's mapping rows.

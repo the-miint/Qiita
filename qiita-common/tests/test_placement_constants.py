@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from qiita_common.placement_constants import (
+    MEMBERSHIP_FINGERPRINT_SQL,
     PLACEMENT_RUN_KEY,
     PLACEMENT_RUN_TABLE,
     PLACEMENT_TABLES,
@@ -64,6 +65,14 @@ def test_every_table_is_replaced_on_the_placement_run_key():
         assert re.search(rf'ReplaceKey::borrows_placement_run\(\s*"{table}"\s*\)', src), (
             f"{table} must borrow placement_run's key"
         )
+
+
+def test_the_lake_macros_compute_the_jobs_fingerprint():
+    """A run is current when the fingerprint its placement job recorded equals the one
+    the lake macros compute; two texts of the expression would make every run stale."""
+    src = _DUCKLAKE_RS.read_text()
+    (rust,) = re.findall(r'const PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL: &str =\s*"(.*?)";', src)
+    assert rust == MEMBERSHIP_FINGERPRINT_SQL
 
 
 def test_no_table_carries_a_contig_name():
