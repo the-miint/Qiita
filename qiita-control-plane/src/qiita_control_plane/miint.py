@@ -197,7 +197,7 @@ def connect_with_miint() -> duckdb.DuckDBPyConnection:
 def linked_krepp_version() -> str:
     """krepp's own version string as the staged miint reports it
     (`qiita_common.krepp.KREPP_VERSION_SQL`), read once per process: the staged
-    directory is the one the compute orchestrator's jobs load (`make preflight` compares
+    directory is the one that the compute orchestrator's jobs load (`make preflight` compares
     the two), and it changes only with a deploy, which restarts the process."""
     with connect_with_miint_staged() as conn:
         row = conn.execute(KREPP_VERSION_SQL).fetchone()

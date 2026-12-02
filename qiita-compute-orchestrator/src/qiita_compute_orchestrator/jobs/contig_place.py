@@ -4,7 +4,8 @@ krepp, on the build the ticket is fixed to (`_placement`).
 Reads the run's membership export (`export-assembly-membership`: feature_idx, kind,
 bin_id, genome_idx) and the run's contigs from the lake. A contig in one and not
 the other, or one the export puts in two subjects, fails the step (the export's
-docstring says why the two can differ). All subject contigs (`_assembly_subjects`)
+docstring, `actions.library.export_assembly_membership` in the control plane, says
+why the two can differ). All subject contigs (`_assembly_subjects`)
 go to one `place_krepp` call.
 
 Outputs:

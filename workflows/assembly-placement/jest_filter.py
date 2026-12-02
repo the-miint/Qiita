@@ -54,8 +54,8 @@ FIELDS = [
     "pendant_length",
 ]
 KIND_MAG = "MAG"
-# The input and output files' names. This image cannot import qiita_common;
-# tests/test_jest_filter.py pins each to the constant it copies.
+# The input and output files' names. This image cannot import qiita_common; a test
+# pins each to the constant it copies.
 SETTINGS_FILE = "settings.json"
 LABELLED_TREE_FILE = "labelled.nwk"
 NULL_FILE = "null.txt"

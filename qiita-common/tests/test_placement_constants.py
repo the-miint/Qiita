@@ -92,3 +92,14 @@ def test_no_table_carries_a_contig_name():
     for columns in PLACEMENT_TABLES.values():
         names = {name for name, _ in columns}
         assert not names & {"read_id", "contig_id", "fragment", "genome_id"}
+
+
+def test_the_data_planes_current_runs_answer_names_the_models_fields():
+    """The `current_placement_runs` DoAction serializes a Rust struct that the control
+    plane validates into PlacementRunKey; a field renamed on one side fails only at
+    runtime."""
+    from qiita_common.models import PlacementRunKey
+
+    src = (_DUCKLAKE_RS.parent / "flight_service" / "export.rs").read_text()
+    (body,) = re.findall(r"struct PlacementRunKey \{(.*?)\}", src, re.S)
+    assert re.findall(r"pub (\w+):", body) == list(PlacementRunKey.model_fields)

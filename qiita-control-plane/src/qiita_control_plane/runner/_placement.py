@@ -51,10 +51,12 @@ async def _resolve_placement_build(
 
     Refused while another unfinished ticket of the prep_sample is fixed to a build: two
     tickets placing one run at once would write the same rows. The check and the write
-    run under a lock on the prep_sample's row, so of two tickets dispatched together the
-    second sees the first's build. The write holds the build row `FOR SHARE`, re-reads
-    under it that the build is active, and commits the ticket's column before releasing
-    it, as `repositories.reference_index` requires of a writer of that column."""
+    run under a `FOR NO KEY UPDATE` lock on the prep_sample's row, so of two tickets
+    dispatched together the second sees the first's build; the lock does not block a
+    row that references the prep_sample from being written meanwhile. The write holds
+    the build row `FOR SHARE`, re-reads under it that the build is active, and commits
+    the ticket's column before releasing it, as `repositories.reference_index` requires
+    of a writer of that column."""
     if bound.get(PLACEMENT_REFERENCE_IDX_BINDING) is None:
         raise _submission_bad_input(
             f"a placement workflow requires {PLACEMENT_REFERENCE_IDX_BINDING!r} in"
@@ -63,7 +65,7 @@ async def _resolve_placement_build(
     reference_idx = int(bound[PLACEMENT_REFERENCE_IDX_BINDING])
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute(
-            "SELECT 1 FROM qiita.prep_sample WHERE idx = $1 FOR UPDATE", prep_sample_idx
+            "SELECT 1 FROM qiita.prep_sample WHERE idx = $1 FOR NO KEY UPDATE", prep_sample_idx
         )
         others = await unfinished_tickets_fixed_to_a_build(
             conn, prep_sample_idx=prep_sample_idx, other_than=work_ticket_idx

@@ -10,6 +10,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from qiita_common.actions import LONG_READ_ASSEMBLY_ACTION_ID
+from qiita_common.assembly_constants import KIND_MAG
 from qiita_common.krepp import PLACEMENT_REFERENCE_IDX_BINDING
 from qiita_common.models import CurrentPlacementRuns, PlacementRunKey, WorkTicketState
 
@@ -92,9 +93,10 @@ async def world(postgres_pool):
             await pool.execute(
                 "INSERT INTO qiita.assembly_membership"
                 " (prep_sample_idx, processing_idx, kind, bin_id, feature_idx, genome_idx)"
-                " VALUES ($1, $2, 'MAG', $3, $4, $5)",
+                " VALUES ($1, $2, $3, $4, $5, $6)",
                 ps,
                 p,
+                KIND_MAG,
                 f"bin.{f}",
                 f,
                 g,
@@ -103,9 +105,10 @@ async def world(postgres_pool):
                 await pool.execute(
                     "INSERT INTO qiita.assembly_membership"
                     " (prep_sample_idx, processing_idx, kind, bin_id, feature_idx, genome_idx)"
-                    " VALUES ($1, $2, 'MAG', 'bin.other', $3, $4)",
+                    " VALUES ($1, $2, $3, 'bin.other', $4, $5)",
                     ps,
                     p,
+                    KIND_MAG,
                     f,
                     g,
                 )

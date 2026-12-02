@@ -596,7 +596,9 @@ async def test_a_placement_ticket_is_refused_for_another_reference_or_a_removed_
         await _resolve(world, ticket, reference_idx=world["reference_idx"] + 1_000_000)
 
     await pool.execute(
-        "UPDATE qiita.work_ticket SET state = 'completed' WHERE work_ticket_idx = $1", ticket
+        "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
+        ticket,
+        WorkTicketState.COMPLETED,
     )
     await _activate(pool, b)
     await _remove(pool, a)
@@ -651,14 +653,73 @@ async def test_a_placement_is_refused_while_another_ticket_places_the_prep_sampl
             await _resolve(world, newer, prep_sample_idx=prep)
         assert await _fixed_build(pool, newer) is None
         await pool.execute(
-            "UPDATE qiita.work_ticket SET state = 'completed' WHERE work_ticket_idx = $1", older
+            "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
+            older,
+            WorkTicketState.COMPLETED,
         )
         await _resolve(world, newer, prep_sample_idx=prep)
         await pool.execute(
-            "UPDATE qiita.work_ticket SET state = 'processing' WHERE work_ticket_idx = $1", older
+            "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
+            older,
+            WorkTicketState.PROCESSING,
         )
         with pytest.raises(BackendFailure, match="is being placed"):
             await _resolve(world, older, prep_sample_idx=prep)
+    finally:
+        await pool.execute("DELETE FROM qiita.work_ticket WHERE prep_sample_idx = $1", prep)
+        await teardown_entity_graph(
+            pool, study_idxs=[], biosample_idxs=[biosample_idx], prep_sample_idxs=[prep]
+        )
+        await delete_principal(pool, owner)
+
+
+async def test_two_pins_of_one_prep_sample_take_turns(world):
+    """A pin waits while another transaction holds the prep_sample's row lock, and
+    proceeds once it commits; a ticket that references the prep_sample can still be
+    written meanwhile."""
+    from qiita_control_plane.testing.db_seeds import (
+        seed_action_if_absent,
+        seed_biosample_with_sequenced_prep_sample,
+        seed_user_principal,
+    )
+    from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+
+    pool = world["pool"]
+    a = await _register(world, "a")
+    await _activate(pool, a)
+    action_id = "krepp-placement-lock-test"
+    for v in ("1.0.0", "1.0.1"):
+        await seed_action_if_absent(pool, action_id=action_id, version=v, target_kind="prep_sample")
+    owner = await seed_user_principal(pool, prefix="krepp-lock", suffix=uuid.uuid4().hex[:8])
+    biosample_idx, prep = await seed_biosample_with_sequenced_prep_sample(pool, owner_idx=owner)
+
+    async def ticket(v: str) -> int:
+        return await pool.fetchval(
+            "INSERT INTO qiita.work_ticket (action_id, action_version, originator_principal_idx,"
+            " scope_target_kind, prep_sample_idx, action_context, state)"
+            " VALUES ($1, $2, $3, 'prep_sample', $4, '{}'::jsonb, $5) RETURNING work_ticket_idx",
+            action_id,
+            v,
+            world["principal_idx"],
+            prep,
+            WorkTicketState.PROCESSING,
+        )
+
+    try:
+        first = await ticket("1.0.0")
+        async with pool.acquire() as holder:
+            tx = holder.transaction()
+            await tx.start()
+            await holder.execute(
+                "SELECT 1 FROM qiita.prep_sample WHERE idx = $1 FOR NO KEY UPDATE", prep
+            )
+            pin = asyncio.create_task(_resolve(world, first, prep_sample_idx=prep))
+            await asyncio.sleep(0.5)
+            assert not pin.done(), "the pin waits for the prep_sample's lock"
+            await asyncio.wait_for(ticket("1.0.1"), timeout=5)
+            await tx.commit()
+        await asyncio.wait_for(pin, timeout=10)
+        assert await _fixed_build(pool, first) == a
     finally:
         await pool.execute("DELETE FROM qiita.work_ticket WHERE prep_sample_idx = $1", prep)
         await teardown_entity_graph(

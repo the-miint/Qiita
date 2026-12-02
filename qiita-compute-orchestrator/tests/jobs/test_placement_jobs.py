@@ -306,3 +306,10 @@ def test_place_names_rows_by_the_query_read_id(krepp_built_index):
         )
         rows = conn.execute("SELECT DISTINCT read_id, typeof(read_id) FROM p").fetchall()
     assert rows == [(42, "BIGINT")]
+
+
+def test_place_refuses_a_setting_it_does_not_write():
+    with pytest.raises(ValueError, match="not"):
+        _placement.place(
+            None, query_table="q", index_dir=None, settings={"threads": "8"}, out_table="p"
+        )

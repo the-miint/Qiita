@@ -47,8 +47,8 @@ async def active_krepp_build(
 async def unfinished_tickets_fixed_to_a_build(
     conn: asyncpg.Connection, *, prep_sample_idx: int, other_than: int
 ) -> list[int]:
-    """The prep_sample's unfinished tickets, but `other_than`, that are fixed to a krepp
-    build: the tickets placing it."""
+    """The prep_sample's unfinished tickets that are fixed to a krepp build (the
+    tickets placing it), except `other_than`."""
     rows = await conn.fetch(
         "SELECT work_ticket_idx FROM qiita.work_ticket"
         " WHERE prep_sample_idx = $1 AND work_ticket_idx <> $2"

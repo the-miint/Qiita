@@ -2823,13 +2823,13 @@ fn an_empty_placement_table_still_supersedes_the_runs_rows() {
     let run_values = |build: i64| {
         format!(
             "SELECT * FROM (VALUES \
-                 ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 18::BIGINT, \
-                  'w43', 'v0.10.0', 'v0.12.3', MAP {{'batch_bases': '1000000'}}, '0.3.2', \
+                 ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', 18::BIGINT, \
+                  'w43', 'v0.10.0', MAP {{'batch_bases': '1000000'}}, '0.3.2', \
                   'abc', 0.001::DOUBLE, 0.00001::DOUBLE, 0.33::DOUBLE, '>', 'all_mag_bases', \
                   100::INTEGER, 'fp', 1::BIGINT, now()::TIMESTAMPTZ, 1::BIGINT, 1::BIGINT, \
                   1::BIGINT, 1::BIGINT)) \
-                 t(prep_sample_idx, processing_idx, reference_index_idx, reference_idx, \
-                   build_label, build_krepp_version, placer_krepp_version, \
+                 t(prep_sample_idx, processing_idx, reference_index_idx, placer_krepp_version, \
+                   reference_idx, build_label, build_krepp_version, \
                    place_krepp_settings, jest_version, jest_null_sha256, pre_alpha, \
                    post_alpha, cap_fraction, cap_comparison, cap_denominator, \
                    njoin_gap_bases, membership_fingerprint, work_ticket_idx, placed_at, \
@@ -2839,11 +2839,11 @@ fn an_empty_placement_table_still_supersedes_the_runs_rows() {
     let placement_values = |build: i64, suffix: &str| {
         format!(
             "SELECT * FROM (VALUES \
-                 ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 18::BIGINT, \
+                 ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', 18::BIGINT, \
                   {contig}::BIGINT, 7::BIGINT, -1.0::DOUBLE, 1.0::DOUBLE, 0.1::DOUBLE, \
                   0.2::DOUBLE, 0.3::DOUBLE)) \
-                 t(prep_sample_idx, processing_idx, reference_index_idx, reference_idx, \
-                   feature_idx, edge_num, likelihood, like_weight_ratio, distal_length, \
+                 t(prep_sample_idx, processing_idx, reference_index_idx, placer_krepp_version, \
+                   reference_idx, feature_idx, edge_num, likelihood, like_weight_ratio, distal_length, \
                    pendant_length, distance){suffix}"
         )
     };
@@ -2966,13 +2966,13 @@ fn placement_current_macros_follow_membership_and_krepp() {
         .unwrap();
     let run_values = format!(
         "SELECT * FROM (VALUES \
-             ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 18::BIGINT, \
-              'w43', 'v0.10.0', 'v0.12.3', MAP {{'batch_bases': '1000000'}}, '0.3.2', \
+             ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', 18::BIGINT, \
+              'w43', 'v0.10.0', MAP {{'batch_bases': '1000000'}}, '0.3.2', \
               'abc', 0.001::DOUBLE, 0.00001::DOUBLE, 0.33::DOUBLE, '>', 'all_mag_bases', \
               100::INTEGER, '{fingerprint}', 1::BIGINT, now()::TIMESTAMPTZ, 1::BIGINT, \
               1::BIGINT, 1::BIGINT, 1::BIGINT)) \
-             t(prep_sample_idx, processing_idx, reference_index_idx, reference_idx, \
-               build_label, build_krepp_version, placer_krepp_version, \
+             t(prep_sample_idx, processing_idx, reference_index_idx, placer_krepp_version, \
+               reference_idx, build_label, build_krepp_version, \
                place_krepp_settings, jest_version, jest_null_sha256, pre_alpha, \
                post_alpha, cap_fraction, cap_comparison, cap_denominator, \
                njoin_gap_bases, membership_fingerprint, work_ticket_idx, placed_at, \
@@ -2980,11 +2980,11 @@ fn placement_current_macros_follow_membership_and_krepp() {
     );
     let placement_values = format!(
         "SELECT * FROM (VALUES \
-             ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 18::BIGINT, \
+             ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', 18::BIGINT, \
               {contig}::BIGINT, 7::BIGINT, -1.0::DOUBLE, 1.0::DOUBLE, 0.1::DOUBLE, \
               0.2::DOUBLE, 0.3::DOUBLE)) \
-             t(prep_sample_idx, processing_idx, reference_index_idx, reference_idx, \
-               feature_idx, edge_num, likelihood, like_weight_ratio, distal_length, \
+             t(prep_sample_idx, processing_idx, reference_index_idx, placer_krepp_version, \
+               reference_idx, feature_idx, edge_num, likelihood, like_weight_ratio, distal_length, \
                pendant_length, distance)"
     );
 
