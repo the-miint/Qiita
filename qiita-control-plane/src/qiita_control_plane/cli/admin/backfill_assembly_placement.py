@@ -18,6 +18,7 @@ from qiita_common.api_paths import (
     PATH_WORK_TICKET_ROOT,
 )
 from qiita_common.models import CurrentPlacementRuns
+from qiita_common.placement_constants import require_cap_fraction
 
 from ...backfill.assembly_placement import (
     BackfillPlan,
@@ -32,7 +33,8 @@ from ._helpers import EXIT_PRECONDITION_FAILED, open_admin_pool
 # that holds the krepp build Qiita places on.
 DEFAULT_PLACEMENT_REFERENCE_IDX = 18
 # The cap fraction the backfill places at unless --cap-fraction names another: the
-# value agreed with the JEST developers, as the placement workflows' default.
+# placing workflows' declared default (their YAMLs' `cap_fraction`); a test pins the two
+# equal.
 DEFAULT_CAP_FRACTION = 0.33
 
 
@@ -111,8 +113,10 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.limit is not None and args.limit <= 0:
         print("error: --limit must be positive", file=sys.stderr)
         return EXIT_PRECONDITION_FAILED
-    if not 0 < args.cap_fraction <= 1:
-        print("error: --cap-fraction must be in (0, 1]", file=sys.stderr)
+    try:
+        require_cap_fraction(args.cap_fraction)
+    except ValueError as exc:
+        print(f"error: --cap-fraction: {exc}", file=sys.stderr)
         return EXIT_PRECONDITION_FAILED
     try:
         token = _common.read_token()

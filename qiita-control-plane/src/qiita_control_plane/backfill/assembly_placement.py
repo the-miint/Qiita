@@ -5,9 +5,10 @@ A run's placement is **current** when a placement run of it on that build, by th
 krepp that the control plane links and at the backfill's cap fraction, was placed over
 the membership the lake holds now
 (`GET /reference/{idx}/placement-run/current`, which asks the data plane). Every
-other completed run is a candidate: never placed, placed on another build or by
-another krepp, or placed before a re-assembly changed its membership. Placements of
-other builds and krepps stay in the lake beside the new one.
+other completed run is a candidate: never placed, placed on another build, by
+another krepp or at another cap fraction, or placed before a re-assembly changed its
+membership. Placements of other builds, krepps and fractions stay in the lake beside
+the new one.
 
 Candidates are the runs whose `qiita.assembly_sample` gate reads `completed`, of any
 long-read-assembly version and any assembly processing that is not deprecated. A run

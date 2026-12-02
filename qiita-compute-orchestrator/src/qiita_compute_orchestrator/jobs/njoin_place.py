@@ -4,10 +4,10 @@ on the same build as `contig_place` (`_placement`).
 A MAG's contigs are dropped where JEST failed them (`jest_filter`'s `filter.parquet`;
 a contig the index did not place is never dropped), unless the cap at the ticket's
 `cap_fraction` applies (`qiita_common.placement_constants.cap_applied_sql`), in which
-case none is. The
-contigs kept are joined in `feature_idx` order with `NJOIN_GAP_BASES` N between two
-of them, one query per MAG, and the queries go to one `place_krepp` call. The
-contigs are streamed from the lake again, not read from another step's files.
+case none is. The contigs kept are joined in `feature_idx` order with
+`NJOIN_GAP_BASES` N between two of them, one query per MAG, and the queries go to one
+`place_krepp` call. The contigs are streamed from the lake again, not read from another
+step's files.
 
 Outputs:
 

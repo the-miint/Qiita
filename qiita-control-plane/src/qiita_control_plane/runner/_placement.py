@@ -45,9 +45,10 @@ def _workflow_places(steps: list[Any]) -> bool:
 
 
 def _resolve_cap_fraction(bound: dict[str, Any], context_schema: dict[str, Any]) -> float:
-    """The ticket's cap fraction: its context's, else the workflow's declared default,
-    which is the only place the agreed value is written. Refused unless it is a number
-    in (0, 1]; the submit gate checks the same range from the schema."""
+    """The ticket's cap fraction: its context's, else the workflow's declared default.
+    Refused unless it is a number in (0, 1] (`require_cap_fraction`); the submit gate
+    checks the same range from the schema, and this check also covers a stored ticket
+    run again after its workflow changed."""
     raw = bound.get(CAP_FRACTION_BINDING)
     if raw is None:
         raw = context_schema_default(context_schema, CAP_FRACTION_BINDING)

@@ -36,10 +36,8 @@ context_schema:
     placement_reference_idx:
       type: integer
       minimum: 1
-    # The cap on JEST's filter: a MAG keeps all its contigs when those JEST fails would
-    # hold more than this share of its bases (qiita_common.placement_constants). The
-    # default is the value agreed with the JEST developers. Recorded on every
-    # placement row; runs at different fractions are kept side by side.
+    # The cap fraction of JEST's filter (qiita_common.placement_constants says what it
+    # is and how it is recorded).
     cap_fraction:
       type: number
       exclusiveMinimum: 0

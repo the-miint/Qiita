@@ -51,3 +51,58 @@ def test_the_workflows_declare_and_bound_the_fraction(action_id, version):
     assert not validate_context(schema, {**base, CAP_FRACTION_BINDING: 1})
     for bad in (0, 1.5, "a"):
         assert validate_context(schema, {**base, CAP_FRACTION_BINDING: bad}), bad
+
+
+def test_the_backfills_default_is_the_workflows():
+    from qiita_control_plane.cli.admin.backfill_assembly_placement import DEFAULT_CAP_FRACTION
+
+    for action in load_actions(_WORKFLOWS):
+        if CAP_FRACTION_BINDING in action.context_schema.get("properties", {}):
+            default = action.context_schema["properties"][CAP_FRACTION_BINDING]["default"]
+            assert default == DEFAULT_CAP_FRACTION, (action.action_id, action.version)
+
+
+def _args(**kw):
+    import argparse
+
+    from qiita_control_plane.cli.admin.backfill_assembly_placement import (
+        DEFAULT_CAP_FRACTION,
+        DEFAULT_PLACEMENT_REFERENCE_IDX,
+    )
+
+    base = dict(
+        reference_idx=DEFAULT_PLACEMENT_REFERENCE_IDX,
+        cap_fraction=DEFAULT_CAP_FRACTION,
+        execute=False,
+        limit=None,
+        rate_seconds=0.0,
+        base_url="https://cp.example",
+    )
+    return argparse.Namespace(**{**base, **kw})
+
+
+@pytest.mark.parametrize("fraction", [0.0, 1.5])
+def test_the_backfill_refuses_a_cap_fraction_out_of_range(fraction, monkeypatch, capsys):
+    from qiita_control_plane.cli.admin import backfill_assembly_placement as cli
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    monkeypatch.setattr(cli._common, "read_token", lambda: pytest.fail("read a token"))
+    assert cli._handle(_args(cap_fraction=fraction), None) == cli.EXIT_PRECONDITION_FAILED
+    assert "--cap-fraction" in capsys.readouterr().err
+
+
+def test_the_backfill_asks_for_the_runs_current_at_its_fraction(monkeypatch):
+    from qiita_control_plane.cli.admin import backfill_assembly_placement as cli
+
+    asked = {}
+
+    def call(method, base_url, token, path, **kw):
+        asked.update(path=path, **kw)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    monkeypatch.setattr(cli._common, "read_token", lambda: "t")
+    monkeypatch.setattr(cli._common, "call", call)
+    assert cli._handle(_args(cap_fraction=0.5), None) == 1
+    assert asked["params"] == {CAP_FRACTION_BINDING: 0.5}
+    assert asked["path"].endswith("/18/placement-run/current")

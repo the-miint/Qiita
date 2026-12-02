@@ -3060,9 +3060,8 @@ async def current_placement_runs(
 ) -> list[PlacementRunKey]:
     """The `(prep_sample_idx, processing_idx)` of every placement run on krepp build
     `reference_index_idx` that is current for `placer_krepp_version` at
-    `cap_fraction`, from the data
-    plane's `current_placement_runs` DoAction. Raises pyarrow.flight.FlightError on
-    transport / data-plane failure."""
+    `cap_fraction`, from the data plane's `current_placement_runs` DoAction. Raises
+    pyarrow.flight.FlightError on transport / data-plane failure."""
     results = await run_signed_flight_call(
         lambda: sign_action(
             action="current_placement_runs",

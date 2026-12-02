@@ -62,9 +62,10 @@ to the nodes.
 ## 4. Place the assembly runs
 
 Once a build is active, long-read-assembly 1.0.3 places every run it assembles on it
-(`placement_reference_idx` is a required context key, with no default). To place runs
-that completed without placement, on another build, or with another krepp, or whose
-membership changed since:
+(`placement_reference_idx` is a required context key, with no default; `cap_fraction`
+is optional, default 0.33). To place runs that completed without placement, on another
+build, with another krepp or at another cap fraction, or whose membership changed
+since:
 
 ```
 qiita-admin backfill assembly-placement                # dry run: what would be placed

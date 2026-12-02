@@ -259,6 +259,7 @@ async def remove_reference_krepp_build(
 @router.get(PATH_REFERENCE_PLACEMENT_RUN_CURRENT)
 async def get_current_placement_runs(
     reference_idx: Annotated[int, Field(gt=0)],
+    # The range `qiita_common.placement_constants.require_cap_fraction` checks.
     cap_fraction: Annotated[float, Query(gt=0, le=1)],
     pool: asyncpg.Pool = Depends(get_db_pool),
     signing_key: bytes = Depends(get_flight_signing_key),

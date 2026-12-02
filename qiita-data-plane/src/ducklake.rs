@@ -1148,9 +1148,7 @@ pub(crate) const PLACEMENT_TABLES: &[&str] = &[
 ///
 /// All six are replaced per placement run at register time, keyed on
 /// `(prep_sample_idx, processing_idx, reference_index_idx, placer_krepp_version,
-/// cap_fraction)` read
-/// from the same
-/// registration's `placement_run`
+/// cap_fraction)` read from the same registration's `placement_run`
 /// (`flight_service::registration::REPLACE_KEY_TABLES`). A reference delete deletes
 /// them by `reference_idx` (`flight_service::lake_edit`). None is Flight-readable.
 pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {

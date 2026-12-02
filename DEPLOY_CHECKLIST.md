@@ -65,7 +65,8 @@ _None yet._
   checked by sha256 (#977).
 - The six placement lake tables and their `_current` macros are created at data-plane start (#977).
 - A submission whose `placement_reference_idx` names a reference with no active krepp build is
-  refused 422, and long-read-assembly 1.0.3 requires `placement_reference_idx` (pass 18) (#977).
+  refused 422, and long-read-assembly 1.0.3 requires `placement_reference_idx` (pass 18);
+  both placing workflows take an optional `cap_fraction` in (0, 1], default 0.33 (#977).
 
 ## Deployed history
 
