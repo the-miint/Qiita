@@ -283,10 +283,9 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path):
     } == {900, 901}
     run = _rows(
         staged / "placement_run.parquet",
-        "SELECT n_subject_contigs, n_contigs_placed, n_subjects, n_subjects_placed,"
-        " place_krepp_settings, work_ticket_idx FROM t",
+        "SELECT place_krepp_settings, work_ticket_idx, cap_fraction FROM t",
     )
-    assert run == [(6, 5, 2, 2, {"batch_bases": "1000000", "njoin_batch_size": "1"}, 5)]
+    assert run == [({"batch_bases": "1000000", "njoin_batch_size": "1"}, 5, 0.33)]
 
     info = json.loads(first["placement_info"].read_text())
     info["placer_krepp_version"] = "not-this-one"

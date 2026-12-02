@@ -1167,16 +1167,10 @@ pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::err
             pre_alpha DOUBLE NOT NULL,
             post_alpha DOUBLE NOT NULL,
             cap_fraction DOUBLE NOT NULL,
-            cap_comparison VARCHAR NOT NULL,
-            cap_denominator VARCHAR NOT NULL,
             njoin_gap_bases INTEGER NOT NULL,
             membership_fingerprint VARCHAR NOT NULL,
             work_ticket_idx BIGINT NOT NULL,
-            placed_at TIMESTAMP WITH TIME ZONE NOT NULL,
-            n_subject_contigs BIGINT NOT NULL,
-            n_contigs_placed BIGINT NOT NULL,
-            n_subjects BIGINT NOT NULL,
-            n_subjects_placed BIGINT NOT NULL
+            placed_at TIMESTAMP WITH TIME ZONE NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS qiita_lake.contig_placement_status (

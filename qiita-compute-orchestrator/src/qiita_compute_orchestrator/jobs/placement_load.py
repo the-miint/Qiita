@@ -28,8 +28,6 @@ from pydantic import BaseModel
 from qiita_common.assembly_constants import KIND_MAG
 from qiita_common.parquet import validate_parquet_path
 from qiita_common.placement_constants import (
-    CAP_COMPARISON,
-    CAP_DENOMINATOR,
     CAP_FRACTION,
     CONTIG_PLACEMENT_STATUS_TABLE,
     CONTIG_PLACEMENT_TABLE,
@@ -168,13 +166,6 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             """,
             out,
         )
-        counts = conn.execute(
-            "SELECT count(*), count(*) FILTER (placed), count(DISTINCT genome_idx) FROM status"
-        ).fetchone()
-        subjects_placed = conn.execute(
-            "SELECT (SELECT count(*) FROM njoin_status WHERE placed)"
-            f" + (SELECT count(*) FROM status WHERE kind <> '{KIND_MAG}' AND placed)"
-        ).fetchone()[0]
         settings = {**info["place_krepp_settings"]}
         settings.update({f"njoin_{k}": v for k, v in info["njoin_place_krepp_settings"].items()})
         conn.execute(
@@ -182,10 +173,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             f" {run}, ? AS build_label, ? AS build_krepp_version,"
             " map(?::VARCHAR[], ?::VARCHAR[]) AS place_krepp_settings, ? AS jest_version,"
             " ? AS jest_null_sha256, ? AS pre_alpha, ? AS post_alpha, ? AS cap_fraction,"
-            " ? AS cap_comparison, ? AS cap_denominator, ? AS njoin_gap_bases,"
-            " ? AS membership_fingerprint, ? AS work_ticket_idx, ? AS placed_at,"
-            " ? AS n_subject_contigs, ? AS n_contigs_placed, ? AS n_subjects,"
-            " ? AS n_subjects_placed FROM run_key k",
+            " ? AS njoin_gap_bases,"
+            " ? AS membership_fingerprint, ? AS work_ticket_idx, ? AS placed_at"
+            " FROM run_key k",
             [
                 info["build_label"],
                 info["build_krepp_version"],
@@ -196,16 +186,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 JEST_PRE_ALPHA,
                 JEST_POST_ALPHA,
                 CAP_FRACTION,
-                CAP_COMPARISON,
-                CAP_DENOMINATOR,
                 NJOIN_GAP_BASES,
                 info["membership_fingerprint"],
                 inputs.work_ticket_idx,
                 datetime.now(UTC),
-                counts[0],
-                counts[1],
-                counts[2],
-                subjects_placed,
             ],
         )
         _stage(conn, PLACEMENT_RUN_TABLE, "SELECT * FROM run_row", out)

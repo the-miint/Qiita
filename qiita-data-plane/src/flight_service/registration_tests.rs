@@ -2825,15 +2825,13 @@ fn an_empty_placement_table_still_supersedes_the_runs_rows() {
             "SELECT * FROM (VALUES \
                  ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', 18::BIGINT, \
                   'w43', 'v0.10.0', MAP {{'batch_bases': '1000000'}}, '0.3.2', \
-                  'abc', 0.001::DOUBLE, 0.00001::DOUBLE, 0.33::DOUBLE, '>', 'all_mag_bases', \
-                  100::INTEGER, 'fp', 1::BIGINT, now()::TIMESTAMPTZ, 1::BIGINT, 1::BIGINT, \
-                  1::BIGINT, 1::BIGINT)) \
+                  'abc', 0.001::DOUBLE, 0.00001::DOUBLE, 0.33::DOUBLE, \
+                  100::INTEGER, 'fp', 1::BIGINT, now()::TIMESTAMPTZ)) \
                  t(prep_sample_idx, processing_idx, reference_index_idx, placer_krepp_version, \
                    reference_idx, build_label, build_krepp_version, \
                    place_krepp_settings, jest_version, jest_null_sha256, pre_alpha, \
-                   post_alpha, cap_fraction, cap_comparison, cap_denominator, \
-                   njoin_gap_bases, membership_fingerprint, work_ticket_idx, placed_at, \
-                   n_subject_contigs, n_contigs_placed, n_subjects, n_subjects_placed)"
+                   post_alpha, cap_fraction, \
+                   njoin_gap_bases, membership_fingerprint, work_ticket_idx, placed_at)"
         )
     };
     let placement_values = |build: i64, suffix: &str| {
@@ -2968,15 +2966,13 @@ fn placement_current_macros_follow_membership_and_krepp() {
         "SELECT * FROM (VALUES \
              ({prep_sample}::BIGINT, {run}::BIGINT, {build}::BIGINT, 'v0.12.3', 18::BIGINT, \
               'w43', 'v0.10.0', MAP {{'batch_bases': '1000000'}}, '0.3.2', \
-              'abc', 0.001::DOUBLE, 0.00001::DOUBLE, 0.33::DOUBLE, '>', 'all_mag_bases', \
-              100::INTEGER, '{fingerprint}', 1::BIGINT, now()::TIMESTAMPTZ, 1::BIGINT, \
-              1::BIGINT, 1::BIGINT, 1::BIGINT)) \
+              'abc', 0.001::DOUBLE, 0.00001::DOUBLE, 0.33::DOUBLE, \
+              100::INTEGER, '{fingerprint}', 1::BIGINT, now()::TIMESTAMPTZ)) \
              t(prep_sample_idx, processing_idx, reference_index_idx, placer_krepp_version, \
                reference_idx, build_label, build_krepp_version, \
                place_krepp_settings, jest_version, jest_null_sha256, pre_alpha, \
-               post_alpha, cap_fraction, cap_comparison, cap_denominator, \
-               njoin_gap_bases, membership_fingerprint, work_ticket_idx, placed_at, \
-               n_subject_contigs, n_contigs_placed, n_subjects, n_subjects_placed)"
+               post_alpha, cap_fraction, \
+               njoin_gap_bases, membership_fingerprint, work_ticket_idx, placed_at)"
     );
     let placement_values = format!(
         "SELECT * FROM (VALUES \

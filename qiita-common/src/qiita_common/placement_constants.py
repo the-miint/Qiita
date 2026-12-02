@@ -15,7 +15,8 @@ placement as its genome-level placement.
 
 Six tables, each carrying the run key and `reference_idx`:
 
-- `placement_run`: one row per run: what was placed with what.
+- `placement_run`: one row per run: what was placed with what. Its counts are the
+  status tables' rows.
 - `contig_placement_status`: one row per subject contig, placed or not.
 - `contig_placement`: every candidate edge `place_krepp` returned for a contig.
 - `genome_placement_filter`: JEST's p-values for each placed MAG contig, and whether
@@ -62,7 +63,6 @@ JEST_PRE_ALPHA = 0.001
 JEST_POST_ALPHA = 1e-5
 CAP_FRACTION = 0.33
 CAP_COMPARISON = ">"
-CAP_DENOMINATOR = "all_mag_bases"
 
 
 # The membership a placement run placed, as `placement_run.membership_fingerprint`:
@@ -127,16 +127,10 @@ PLACEMENT_RUN_COLUMNS: tuple[tuple[str, str], ...] = (
     ("pre_alpha", "DOUBLE"),
     ("post_alpha", "DOUBLE"),
     ("cap_fraction", "DOUBLE"),
-    ("cap_comparison", "VARCHAR"),
-    ("cap_denominator", "VARCHAR"),
     ("njoin_gap_bases", "INTEGER"),
     ("membership_fingerprint", "VARCHAR"),
     ("work_ticket_idx", "BIGINT"),
     ("placed_at", "TIMESTAMP WITH TIME ZONE"),
-    ("n_subject_contigs", "BIGINT"),
-    ("n_contigs_placed", "BIGINT"),
-    ("n_subjects", "BIGINT"),
-    ("n_subjects_placed", "BIGINT"),
 )
 
 CONTIG_PLACEMENT_STATUS_COLUMNS: tuple[tuple[str, str], ...] = (
