@@ -23,7 +23,8 @@ _None yet._
 
 ### 3. Migrations
 
-_None yet._
+- `20261202000001_processing_comment` replaces the table comment on `qiita.processing`;
+  no row or schema change. `dbmate` applies it. (#977)
 
 ### 4. Deploy
 
@@ -64,8 +65,8 @@ _None yet._
   fetches the jest-phylo 0.3.2 wheel (PyPI) and JEST.py at the JEST repository's commit 139e3541b3 (GitHub), each
   checked by sha256 (#977).
 - The six placement lake tables and their `_current` macros are created at data-plane start (#977).
-  A placement mints a `qiita.processing` row with `workflow` `placement`; an unfiltered
-  processing listing shows it beside the assembly runs, with zero assembly-sample counts (#977).
+  A placement mints a `qiita.processing` row with `workflow` `placement`; `GET /processing`
+  leaves it out, and the processing roster and sample-status routes refuse it (422) (#977).
 - A submission whose `placement_reference_idx` names a reference with no active krepp build is
   refused 422, and long-read-assembly 1.0.3 requires `placement_reference_idx` (pass 18);
   both placing workflows take an optional `cap_fraction` in (0, 1], default 0.33 (#977).

@@ -572,6 +572,9 @@ steps:
       placement_build_path: placement_build_path
       placement_build_sums_sha256: placement_build_sums_sha256
       placer_version: placer_version
+      jest_version: jest_version
+      jest_pre_alpha: jest_pre_alpha
+      jest_post_alpha: jest_post_alpha
     outputs: [placements, contig_status, jest_inputs, placement_info]
     baseline_resources:
       cpu: 8
@@ -600,6 +603,10 @@ steps:
       placement_build_sums_sha256: placement_build_sums_sha256
       placer_version: placer_version
       cap_fraction: cap_fraction
+      jest_version: jest_version
+      jest_pre_alpha: jest_pre_alpha
+      jest_post_alpha: jest_post_alpha
+      njoin_gap_bases: njoin_gap_bases
     outputs: [njoin_placements, njoin_status, njoin_info]
     baseline_resources:
       cpu: 8
@@ -615,6 +622,10 @@ steps:
       placement_reference_idx: placement_reference_idx
       placement_processing_idx: placement_processing_idx
       placer_version: placer_version
+      jest_version: jest_version
+      jest_pre_alpha: jest_pre_alpha
+      jest_post_alpha: jest_post_alpha
+      njoin_gap_bases: njoin_gap_bases
     outputs: [placement_staging]
     baseline_resources:
       cpu: 1

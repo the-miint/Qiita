@@ -12,7 +12,11 @@ from helpers import krepp_genomes
 from qiita_common.assembly_constants import KIND_LCG, KIND_MAG, KIND_UNBINNED
 from qiita_common.krepp import KREPP_VERSION_SQL
 from qiita_common.placement_constants import (
+    JEST_POST_ALPHA,
+    JEST_PRE_ALPHA,
+    JEST_VERSION,
     MEMBERSHIP_FINGERPRINT_SQL,
+    NJOIN_GAP_BASES,
     PLACEMENT_TABLES,
 )
 
@@ -84,12 +88,22 @@ def _membership(path, rows=None):
     return path
 
 
+# The JEST settings a placement is minted with, as the runner binds them.
+_JEST = {
+    "jest_version": JEST_VERSION,
+    "jest_pre_alpha": JEST_PRE_ALPHA,
+    "jest_post_alpha": JEST_POST_ALPHA,
+}
+_MINTED = {**_JEST, "njoin_gap_bases": NJOIN_GAP_BASES}
+
+
 def _inputs(tmp_path, placer_version, **extra):
     return contig_place.Inputs(
         prep_sample_idx=1,
         work_ticket_idx=1,
         assembly_processing_idx=1,
         placer_version=placer_version,
+        **_JEST,
         placement_build_idx="77",
         placement_build_path="references/1/krepp/t",
         placement_build_sums_sha256="a" * 64,
@@ -124,6 +138,9 @@ async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_pat
     info = json.loads(out["placement_info"].read_text())
     assert info["placer_batch_settings"] == {"batch_size": "2"}
     assert info["placer_version"] == placer_version
+    assert {k: info[k] for k in _JEST} == _JEST
+    settings = json.loads((out["jest_inputs"] / "settings.json").read_text())
+    assert settings == {"pre_alpha": JEST_PRE_ALPHA, "post_alpha": JEST_POST_ALPHA}
     with duckdb.connect() as con:
         # Shuffled rows and other genomes give the same fingerprint; another kind does not.
         con.execute("CREATE TABLE m (feature_idx BIGINT, kind VARCHAR, bin_id VARCHAR)")
@@ -251,11 +268,13 @@ def test_njoin_refuses_a_cap_fraction_out_of_range(fraction):
             jest_result="j",
             placement_info="i",
             cap_fraction=fraction,
+            **_MINTED,
         )
 
 
-async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path, placer_version):
-    first = await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws1")
+def _jest_result(tmp_path):
+    """A jest_filter result for the fixture's MAG 900: contig 4 (a piece of another
+    genome) fails, 1-3 pass."""
     jest = tmp_path / "jest_result"
     jest.mkdir()
     with duckdb.connect() as con:
@@ -270,6 +289,76 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path, pla
             "COPY (SELECT 900::BIGINT AS genome_idx, 0::BIGINT AS jest_consensus_edge)"
             f" TO '{jest}/consensus.parquet' (FORMAT PARQUET)"
         )
+    return jest
+
+
+def _njoin_inputs(first, jest, placer_version, **minted):
+    return njoin_place.Inputs(
+        prep_sample_idx=1,
+        work_ticket_idx=1,
+        assembly_processing_idx=1,
+        placer_version=placer_version,
+        placement_build_idx="77",
+        placement_build_path="references/1/krepp/t",
+        placement_build_sums_sha256="a" * 64,
+        contig_status=first["contig_status"],
+        jest_result=jest,
+        placement_info=first["placement_info"],
+        batch_size=1,
+        cap_fraction=0.33,
+        **{**_MINTED, **minted},
+    )
+
+
+def _load_inputs(first, jest, out, placer_version, **minted):
+    return placement_load.Inputs(
+        prep_sample_idx=1,
+        work_ticket_idx=5,
+        assembly_processing_idx=2,
+        placement_processing_idx=6,
+        placer_version=placer_version,
+        placement_reference_idx=3,
+        placements=first["placements"],
+        contig_status=first["contig_status"],
+        jest_result=jest,
+        njoin_placements=out["njoin_placements"],
+        njoin_status=out["njoin_status"],
+        njoin_info=out["njoin_info"],
+        **{**_MINTED, **minted},
+    )
+
+
+async def test_a_redrive_after_a_setting_changed_refuses_the_kept_steps_outputs(
+    build, tmp_path, placer_version
+):
+    """A redrive keeps the steps that completed and binds the settings of the processing
+    it mints. When a JEST alpha or the N-join gap changed in between, the next step
+    refuses what the kept step recorded, and nothing is staged. Control: the settings
+    the kept steps applied pass."""
+    first = await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws1")
+    jest = _jest_result(tmp_path)
+    with pytest.raises(RuntimeError, match="contig_place recorded jest_pre_alpha=0.001"):
+        await njoin_place.execute(
+            _njoin_inputs(first, jest, placer_version, jest_pre_alpha=0.01), tmp_path / "ws2"
+        )
+    out = await njoin_place.execute(_njoin_inputs(first, jest, placer_version), tmp_path / "ws3")
+    for changed in ({"njoin_gap_bases": 50}, {"jest_version": "0.4.0"}):
+        workspace = tmp_path / f"ws_load_{next(iter(changed))}"
+        workspace.mkdir()
+        with pytest.raises(RuntimeError, match=f"minted for {next(iter(changed))}="):
+            await placement_load.execute(
+                _load_inputs(first, jest, out, placer_version, **changed), workspace
+            )
+        assert not (workspace / placement_load.STAGING_DIR).exists()
+    workspace = tmp_path / "ws_load"
+    workspace.mkdir()
+    await placement_load.execute(_load_inputs(first, jest, out, placer_version), workspace)
+    assert json.loads(out["njoin_info"].read_text())["njoin_gap_bases"] == NJOIN_GAP_BASES
+
+
+async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path, placer_version):
+    first = await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws1")
+    jest = _jest_result(tmp_path)
     inputs = njoin_place.Inputs(
         prep_sample_idx=1,
         work_ticket_idx=1,
@@ -283,6 +372,7 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path, pla
         placement_info=first["placement_info"],
         batch_size=1,
         cap_fraction=0.33,
+        **_MINTED,
     )
     out = await njoin_place.execute(inputs, tmp_path / "ws2")
     status = _rows(out["njoin_status"])
@@ -299,6 +389,7 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path, pla
                 assembly_processing_idx=2,
                 placement_processing_idx=6,
                 placer_version=placer_version,
+                **_MINTED,
                 placement_reference_idx=3,
                 placements=first["placements"],
                 contig_status=first["contig_status"],
@@ -340,12 +431,12 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path, pla
     # Another placer version: refused by njoin_place (the loaded krepp, and what
     # contig_place recorded) and by placement_load (what the steps recorded).
     other = inputs.model_copy(update={"placer_version": "not-this-one"})
-    with pytest.raises(RuntimeError, match="minted for 'not-this-one'"):
+    with pytest.raises(RuntimeError, match="minted for placer_version='not-this-one'"):
         await njoin_place.execute(other, tmp_path / "ws3")
     info = json.loads(out["njoin_info"].read_text())
     info["placer_version"] = "not-this-one"
     out["njoin_info"].write_text(json.dumps(info))
-    with pytest.raises(RuntimeError, match="placed with krepp 'not-this-one'"):
+    with pytest.raises(RuntimeError, match="recorded placer_version='not-this-one'"):
         await placement_load.execute(
             placement_load.Inputs(
                 prep_sample_idx=1,
@@ -353,6 +444,7 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path, pla
                 assembly_processing_idx=2,
                 placement_processing_idx=6,
                 placer_version=placer_version,
+                **_MINTED,
                 placement_reference_idx=3,
                 placements=first["placements"],
                 contig_status=first["contig_status"],

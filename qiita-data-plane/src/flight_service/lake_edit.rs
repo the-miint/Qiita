@@ -310,7 +310,7 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
                 subject_placements_deleted += exec(
                     &format!(
                         "DELETE FROM qiita_lake.{table} \
-                         USING (SELECT DISTINCT processing_idx FROM qiita_lake.{run_table} \
+                         USING (SELECT processing_idx FROM qiita_lake.{run_table} \
                                 WHERE reference_idx = ?) r \
                          WHERE {table}.processing_idx = r.processing_idx"
                     ),

@@ -5,7 +5,7 @@ A MAG's contigs are dropped where JEST failed them (`jest_filter`'s `filter.parq
 a contig the index did not place is never dropped), unless the cap at the ticket's
 `cap_fraction` applies (`qiita_common.placement_constants.cap_applied_sql`), in which
 case none is. The contigs kept are joined in `feature_idx` order with
-`NJOIN_GAP_BASES` N between two of them, one query per MAG, and the queries go to one
+`njoin_gap_bases` N between two of them, one query per MAG, and the queries go to one
 `place_krepp` call. The contigs are streamed from the lake again, not read from another
 step's files.
 
@@ -15,10 +15,11 @@ Outputs:
   placed MAG, `genome_idx` then `place_krepp`'s columns.
 - `njoin_status`: `njoin_status.parquet`, one row per MAG: `genome_idx`,
   `cap_applied`, `placed`, `jest_consensus_edge` (NULL when JEST gave it none).
-- `njoin_info`: `njoin_info.json`, `contig_place`'s `placement_info.json` with this
-  step's `place_krepp` batching arguments added. The step refuses unless `contig_place`
-  placed on its build with the placer version the placement was minted for, and the
-  krepp it loads is that version.
+- `njoin_info`: `njoin_info.json`, `contig_place`'s `placement_info.json` with the
+  N-join gap this step applied and its `place_krepp` batching arguments added. The
+  step refuses unless `contig_place` placed on its build and recorded the settings
+  this step was bound (`_placement.require_recorded_as_minted`), and the krepp it
+  loads is the minted placer version.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from qiita_common.parquet import validate_parquet_path
 from qiita_common.placement_constants import (
     JEST_CONSENSUS_FILE,
     JEST_FILTER_FILE,
-    NJOIN_GAP_BASES,
+    NJOIN_GAP_BASES_BINDING,
     cap_applied_sql,
     require_cap_fraction,
 )
@@ -47,12 +48,14 @@ from ..miint import (
 from ..node_cache import default_threads
 from ._placement import (
     CANDIDATE_COLUMNS,
+    CONTIG_PLACE_SETTINGS,
     DUCKDB_CAP_GB,
     DUCKDB_MEMORY_GB,
     open_build,
     place,
     place_krepp_batch_settings,
     require_placer_version,
+    require_recorded_as_minted,
     stage_contigs,
 )
 
@@ -86,6 +89,10 @@ class Inputs(BaseModel):
     jest_result: Path
     placement_info: Path
     cap_fraction: float
+    jest_version: str
+    jest_pre_alpha: float
+    jest_post_alpha: float
+    njoin_gap_bases: int
 
     @field_validator("cap_fraction")
     @classmethod
@@ -147,11 +154,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             f"contig_place placed on build {info['reference_index_idx']}, this step was"
             f" given build {build.reference_index_idx}"
         )
-    if info["placer_version"] != inputs.placer_version:
-        raise RuntimeError(
-            f"contig_place placed with krepp {info['placer_version']!r}; the placement was"
-            f" minted for {inputs.placer_version!r}"
-        )
+    require_recorded_as_minted(info, inputs, CONTIG_PLACE_SETTINGS, by="contig_place")
     batch_settings = place_krepp_batch_settings(inputs.batch_size, inputs.batch_bases)
     threads = default_threads()
     with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
@@ -187,7 +190,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             f"""
             CREATE TEMP TABLE joined AS
             SELECT k.genome_idx AS read_id,
-                   string_agg(c.sequence1, repeat('N', {NJOIN_GAP_BASES})
+                   string_agg(c.sequence1, repeat('N', {int(inputs.njoin_gap_bases)})
                               ORDER BY k.feature_idx) AS sequence1
             FROM kept k JOIN contig c ON c.read_id = k.feature_idx
             GROUP BY k.genome_idx
@@ -219,6 +222,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             """
         )
 
+    info[NJOIN_GAP_BASES_BINDING] = inputs.njoin_gap_bases
     info["njoin_placer_batch_settings"] = batch_settings
     (workspace / NJOIN_INFO_FILE).write_text(json.dumps(info, sort_keys=True))
     return {

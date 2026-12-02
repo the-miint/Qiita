@@ -133,8 +133,9 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
     // writes one placement_run row per run, so placement_run is never empty; the other
     // five can be (no subject placed, no MAG) and borrow its keys, as bin_quality
     // borrows assembly_membership's. A re-placement with the same params resolves to
-    // the same processing_idx and replaces the run's rows; one with other params (another
-    // build, placer version or cap fraction) is a processing of its own.
+    // the same processing_idx and replaces the run's rows; one with other params
+    // (the control plane's `runner::_placement::placement_processing_params`) is a
+    // processing of its own.
     ReplaceKey::own("placement_run", &["prep_sample_idx", "processing_idx"]),
     ReplaceKey::borrows("placement_contig_status", "placement_run"),
     ReplaceKey::borrows("placement_contig", "placement_run"),

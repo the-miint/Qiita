@@ -15,7 +15,8 @@ come from the steps that give every subject contig and every subject an outcome:
   contig placement.
 
 The step refuses a run with a MAG that `njoin_place` gave no outcome, and one whose
-steps placed with another placer version than the placement was minted for.
+steps recorded other settings than the placement was minted for
+(`_placement.require_recorded_as_minted`).
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ from qiita_common.placement_constants import (
 )
 
 from ..miint import PARQUET_OPTS_AT_REST
-from ._placement import CANDIDATE_COLUMNS
+from ._placement import CANDIDATE_COLUMNS, NJOIN_PLACE_SETTINGS, require_recorded_as_minted
 
 YAML_STEP_NAME = "placement_load"
 
@@ -49,15 +50,20 @@ STAGING_DIR = "placement_staging"
 
 
 class Inputs(BaseModel):
-    """The placement steps' outputs; `placement_processing_idx` and `placer_version`
-    are the control plane's mint; `placement_reference_idx` is the reference the build
-    belongs to, recorded on `placement_run`."""
+    """The placement steps' outputs; `placement_processing_idx` and the settings
+    (`_placement.NJOIN_PLACE_SETTINGS`) are the control plane's mint;
+    `placement_reference_idx` is the reference the build belongs to, recorded on
+    `placement_run`."""
 
     prep_sample_idx: int
     work_ticket_idx: int
     assembly_processing_idx: int
     placement_processing_idx: int
     placer_version: str
+    jest_version: str
+    jest_pre_alpha: float
+    jest_post_alpha: float
+    njoin_gap_bases: int
     placement_reference_idx: int
     placements: Path
     contig_status: Path
@@ -97,11 +103,7 @@ def _refuse_missing_outcomes(conn: duckdb.DuckDBPyConnection) -> None:
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     info = json.loads(inputs.njoin_info.read_text())
-    if info["placer_version"] != inputs.placer_version:
-        raise RuntimeError(
-            f"the placement steps placed with krepp {info['placer_version']!r}; the"
-            f" placement was minted for {inputs.placer_version!r}"
-        )
+    require_recorded_as_minted(info, inputs, NJOIN_PLACE_SETTINGS, by="the placement steps")
     out = workspace / STAGING_DIR
     # A retry stages every table again.
     shutil.rmtree(out, ignore_errors=True)

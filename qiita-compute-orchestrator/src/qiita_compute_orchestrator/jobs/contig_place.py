@@ -16,11 +16,11 @@ Outputs:
 - `contig_status`: `contig_status.parquet`, one row per subject contig:
   `feature_idx`, `genome_idx`, `kind`, `bp`, `placed`, `n_candidates`.
 - `jest_inputs`: a directory with the build's `labelled.nwk` and `null.txt`, and
-  `settings.json` (the JEST alphas, `qiita_common.placement_constants`), for the JEST
-  image.
+  `settings.json` (the JEST alphas the placement was minted for), for the JEST image.
 - `placement_info`: `placement_info.json`, what the later steps check and
   `placement_load` records in `placement_run` about this placement: the build, the
-  placer version, the `place_krepp` batching arguments, and the membership fingerprint
+  minted settings this step applied (`_placement.CONTIG_PLACE_SETTINGS`), the
+  `place_krepp` batching arguments, and the membership fingerprint
   (`qiita_common.placement_constants.MEMBERSHIP_FINGERPRINT_SQL`) of the export, which
   the export action has checked equals the lake membership's.
 """
@@ -34,8 +34,6 @@ from pathlib import Path
 from pydantic import BaseModel
 from qiita_common.parquet import validate_parquet_path
 from qiita_common.placement_constants import (
-    JEST_POST_ALPHA,
-    JEST_PRE_ALPHA,
     JEST_SETTINGS_FILE,
     MEMBERSHIP_FINGERPRINT_SQL,
 )
@@ -52,6 +50,7 @@ from ..node_cache import default_threads
 from ._assembly_subjects import subject_contig_predicate
 from ._placement import (
     CANDIDATE_COLUMNS,
+    CONTIG_PLACE_SETTINGS,
     DUCKDB_CAP_GB,
     DUCKDB_MEMORY_GB,
     open_build,
@@ -80,13 +79,17 @@ BATCH_BASES = 1_000_000
 
 class Inputs(BaseModel):
     """`prep_sample_idx` and `work_ticket_idx` are injected scope scalars; the build
-    bindings and `placer_version` come from the control plane's pre-loop resolver;
-    `batch_size` and `batch_bases` are `place_krepp`'s (None: miint's default)."""
+    bindings, `placer_version` and the JEST settings come from the control plane's
+    pre-loop resolver and mint; `batch_size` and `batch_bases` are `place_krepp`'s
+    (None: miint's default)."""
 
     prep_sample_idx: int
     work_ticket_idx: int
     assembly_processing_idx: int
     placer_version: str
+    jest_version: str
+    jest_pre_alpha: float
+    jest_post_alpha: float
     placement_build_idx: str
     placement_build_path: str
     placement_build_sums_sha256: str
@@ -201,11 +204,11 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     for rel in (JEST_LABELLED_TREE, JEST_NULL):
         shutil.copyfile(build.folder / rel, jest_dir / Path(rel).name)
     (jest_dir / JEST_SETTINGS_FILE).write_text(
-        json.dumps({"pre_alpha": JEST_PRE_ALPHA, "post_alpha": JEST_POST_ALPHA})
+        json.dumps({"pre_alpha": inputs.jest_pre_alpha, "post_alpha": inputs.jest_post_alpha})
     )
     info = {
         "reference_index_idx": build.reference_index_idx,
-        "placer_version": inputs.placer_version,
+        **{key: getattr(inputs, key) for key in CONTIG_PLACE_SETTINGS},
         "placer_batch_settings": batch_settings,
         "membership_fingerprint": fingerprint,
     }

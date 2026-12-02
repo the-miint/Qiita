@@ -4,14 +4,11 @@ tree, and the lake schema it lands in. The placer today is krepp (miint's
 no placer.
 
 A placement is a `qiita.processing` row of its own (`PLACEMENT_PROCESSING_WORKFLOW`),
-minted by the control plane before the first placement step from the params
-`placement_processing_params` in the control plane's `runner._placement` builds: the
-assembly processing it places, the build (`qiita.reference_index`), the placer and
-its version, the cap fraction, and the JEST and N-join settings below. A placement
-run is that processing applied to one prep_sample, `(prep_sample_idx,
-processing_idx)`, as an assembly run is. Placements of one assembly run on other
-builds, by other placer versions or at other fractions are other processings and keep
-their rows beside it.
+minted by the control plane before the first placement step from the params that
+`placement_processing_params` in the control plane's `runner._placement` builds (it
+lists them). A placement run is that processing applied to one prep_sample,
+`(prep_sample_idx, processing_idx)`, as an assembly run is. Placements of one
+assembly run with other params are other processings and keep their rows beside it.
 
 The subjects are the ones `jobs/_assembly_subjects.py` (in the orchestrator) names.
 Every contig of every subject is placed on its own; for a MAG, JEST drops the contigs
@@ -84,10 +81,25 @@ PLACER_KREPP = "krepp"
 PLACER_SETTINGS: dict[str, str] = {}
 
 # The runner bindings a placement step reads: the placement's processing_idx, and the
-# placer version it was minted for, which each step that loads the placer checks
-# against the one it loads.
+# settings the steps apply that the placement was minted for. Each setting's binding
+# is named as its key in the processing params, and the runner binds it from the
+# params it minted. Each step that loads the placer checks the placer version against
+# the one it loads; each step records the settings it applied, and a later step
+# refuses a record that differs from what it was bound
+# (`jobs/_placement.require_recorded_as_minted` in the orchestrator).
 PLACEMENT_PROCESSING_IDX_BINDING = "placement_processing_idx"
 PLACER_VERSION_BINDING = "placer_version"
+JEST_VERSION_BINDING = "jest_version"
+JEST_PRE_ALPHA_BINDING = "jest_pre_alpha"
+JEST_POST_ALPHA_BINDING = "jest_post_alpha"
+NJOIN_GAP_BASES_BINDING = "njoin_gap_bases"
+PLACEMENT_SETTING_BINDINGS = (
+    PLACER_VERSION_BINDING,
+    JEST_VERSION_BINDING,
+    JEST_PRE_ALPHA_BINDING,
+    JEST_POST_ALPHA_BINDING,
+    NJOIN_GAP_BASES_BINDING,
+)
 
 # The JEST the `jest_filter` image holds (`workflows/assembly-placement/jest.def`, whose
 # `version` label a test pins to this).

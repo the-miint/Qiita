@@ -14,9 +14,10 @@ The placer version is the krepp the control plane's staged miint links
 krepp refuses another.
 
 The placement is then a `qiita.processing` row of its own, minted on every dispatch
-from `placement_processing_params`, so a dispatch after the placer version changed
-mints another processing, which the steps' check refuses to mix with the earlier
-steps' outputs.
+from `placement_processing_params`, and the settings the steps apply are bound from
+the params it minted (`qiita_common.placement_constants.PLACEMENT_SETTING_BINDINGS`).
+A dispatch after one of them changed mints another processing and binds the new
+values, which the steps' checks refuse to mix with the earlier steps' outputs.
 """
 
 from __future__ import annotations
@@ -38,12 +39,17 @@ from qiita_common.models import ReferenceIndexState
 from qiita_common.placement_constants import (
     CAP_FRACTION_BINDING,
     JEST_POST_ALPHA,
+    JEST_POST_ALPHA_BINDING,
     JEST_PRE_ALPHA,
+    JEST_PRE_ALPHA_BINDING,
     JEST_VERSION,
+    JEST_VERSION_BINDING,
     NJOIN_GAP_BASES,
+    NJOIN_GAP_BASES_BINDING,
     PLACEMENT_PROCESSING_IDX_BINDING,
     PLACEMENT_PROCESSING_VERSION,
     PLACEMENT_PROCESSING_WORKFLOW,
+    PLACEMENT_SETTING_BINDINGS,
     PLACER_KREPP,
     PLACER_SETTINGS,
     PLACER_VERSION_BINDING,
@@ -65,20 +71,19 @@ def placement_settings_params(
     *, reference_index_idx: int, placer_version: str, cap_fraction: float
 ) -> dict[str, Any]:
     """The placement processing params that do not name the assembly processing: what
-    every placement made with these settings shares (the backfill route looks the
-    placements up by them)."""
+    every placement made with these settings shares."""
     return {
         "workflow": PLACEMENT_PROCESSING_WORKFLOW,
         "version": PLACEMENT_PROCESSING_VERSION,
         "reference_index_idx": reference_index_idx,
         "placer": PLACER_KREPP,
-        "placer_version": placer_version,
+        PLACER_VERSION_BINDING: placer_version,
         "placer_settings": dict(PLACER_SETTINGS),
         "cap_fraction": require_cap_fraction(cap_fraction),
-        "jest_version": JEST_VERSION,
-        "jest_pre_alpha": JEST_PRE_ALPHA,
-        "jest_post_alpha": JEST_POST_ALPHA,
-        "njoin_gap_bases": NJOIN_GAP_BASES,
+        JEST_VERSION_BINDING: JEST_VERSION,
+        JEST_PRE_ALPHA_BINDING: JEST_PRE_ALPHA,
+        JEST_POST_ALPHA_BINDING: JEST_POST_ALPHA,
+        NJOIN_GAP_BASES_BINDING: NJOIN_GAP_BASES,
     }
 
 
@@ -89,14 +94,17 @@ def placement_processing_params(
     placer_version: str,
     cap_fraction: float,
 ) -> dict[str, Any]:
-    """The canonical params a placement's processing_idx hashes: the assembly
-    processing it places, and the settings `placement_settings_params` lists.
+    """The canonical params a placement's processing_idx hashes, the one list of
+    what they hold: the assembly processing it places, and the settings
+    `placement_settings_params` lists, which are the build (`reference_index_idx`),
+    the placer, its version and the settings it is called with, the cap fraction, the
+    JEST version and alphas, and the N between the joined contigs of a MAG.
 
-    Not in them: which workflow ran the placement
-    (`qiita_common.placement_constants.PLACEMENT_PROCESSING_WORKFLOW`); the JEST null,
-    a file of the build that the build's sealed SHA256SUMS pins (`reference_index_idx`
-    names it); and the placer's batching arguments
-    (`jobs/_placement.PLACE_KREPP_BATCH_SETTINGS` in the orchestrator)."""
+    Their `workflow` is the fixed `PLACEMENT_PROCESSING_WORKFLOW`, not the action
+    that ran the placement. Not in them: the JEST null, a file of the build that the
+    build's sealed SHA256SUMS pins (`reference_index_idx` names it); and the placer's
+    batching arguments (`jobs/_placement.PLACE_KREPP_BATCH_SETTINGS` in the
+    orchestrator)."""
     return {
         **placement_settings_params(
             reference_index_idx=reference_index_idx,
@@ -210,11 +218,12 @@ async def _resolve_placement_build(
     }
 
 
-async def _mint_placement_processing(pool: asyncpg.Pool, bound: dict[str, Any]) -> dict[str, int]:
+async def _mint_placement_processing(pool: asyncpg.Pool, bound: dict[str, Any]) -> dict[str, Any]:
     """Mint (or resolve) the placement's processing from `bound` (the assembly
     processing, and what `_resolve_placement_build` and `_resolve_cap_fraction` bound)
-    and return its binding. Not recorded on the ticket: `work_ticket.processing_idx`
-    holds the assembly processing of a long-read-assembly ticket."""
+    and return its binding and the settings the steps apply, read from the params
+    minted. Not recorded on the ticket: `work_ticket.processing_idx` holds the
+    assembly processing of a long-read-assembly ticket."""
     params = placement_processing_params(
         assembly_processing_idx=_assembly_processing_idx(bound),
         reference_index_idx=int(bound[PLACEMENT_BUILD_IDX_BINDING]),
@@ -227,4 +236,7 @@ async def _mint_placement_processing(pool: asyncpg.Pool, bound: dict[str, Any]) 
         version=PLACEMENT_PROCESSING_VERSION,
         params=params,
     )
-    return {PLACEMENT_PROCESSING_IDX_BINDING: row["processing_idx"]}
+    return {
+        PLACEMENT_PROCESSING_IDX_BINDING: row["processing_idx"],
+        **{binding: params[binding] for binding in PLACEMENT_SETTING_BINDINGS},
+    }

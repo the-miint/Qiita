@@ -1140,10 +1140,10 @@ pub(crate) const PLACEMENT_TABLES: &[&str] = &[
 /// uses; a qiita-common test pins those, and this table list, against the DDL below.
 ///
 /// Every table is keyed on the placement run, `(prep_sample_idx, processing_idx)`,
-/// where `processing_idx` is the placement's own `qiita.processing` row, whose params
-/// name the assembly processing, the build, the placer and its version, and the cap
-/// fraction. `placement_run` also records the assembly processing it placed and the
-/// reference, which the macros and a reference delete read.
+/// where `processing_idx` is the placement's own `qiita.processing` row (its params are
+/// listed once, on the control plane's `runner::_placement::placement_processing_params`).
+/// `placement_run` also records the assembly processing it placed, which the macros
+/// read, and the reference, which a reference delete reads.
 ///
 /// Each table has a `<table>_current(processing_idxs)` table macro
 /// (`ensure_placement_current_macros`) holding the rows of the runs of those

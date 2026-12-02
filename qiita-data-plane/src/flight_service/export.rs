@@ -205,8 +205,7 @@ pub(super) fn current_placement_runs(
     let mut stmt = conn
         .prepare(
             "SELECT prep_sample_idx, processing_idx, assembly_processing_idx \
-             FROM qiita_lake.placement_run_current(?::BIGINT[]) \
-             ORDER BY prep_sample_idx, processing_idx",
+             FROM qiita_lake.placement_run_current(?::BIGINT[])",
         )
         .map_err(|e| Status::internal(format!("current_placement_runs prepare failed: {e}")))?;
     let rows = stmt

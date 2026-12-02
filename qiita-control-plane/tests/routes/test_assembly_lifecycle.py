@@ -741,6 +741,53 @@ async def test_get_by_idx_on_an_unknown_run_404s(client):
     assert resp.status_code == 404
 
 
+async def test_a_placement_is_readable_but_not_an_assembly_run(postgres_pool, client, lifecycle):
+    """A placement's processing row is read by idx, left out of the run list, and
+    refused (422) by the roster and the sample-status PATCH, which read and write the
+    assembly gate. Control: the assembly run beside it is listed."""
+    from qiita_common.placement_constants import (
+        PLACEMENT_PROCESSING_VERSION,
+        PLACEMENT_PROCESSING_WORKFLOW,
+    )
+
+    async with postgres_pool.acquire() as conn:
+        row = await mint_processing(
+            conn,
+            workflow=PLACEMENT_PROCESSING_WORKFLOW,
+            version=PLACEMENT_PROCESSING_VERSION,
+            params={
+                "workflow": PLACEMENT_PROCESSING_WORKFLOW,
+                "assembly_processing_idx": lifecycle["processing_idx"],
+                "nonce": secrets.token_hex(4),
+            },
+        )
+    placement = row["processing_idx"]
+    try:
+        one = await client.get(URL_PROCESSING_BY_IDX.format(processing_idx=placement))
+        assert one.status_code == 200 and one.json()["workflow"] == PLACEMENT_PROCESSING_WORKFLOW
+
+        listed = await client.get(URL_PROCESSING_PREFIX)
+        assert listed.status_code == 200
+        idxs = {p["processing_idx"] for p in listed.json()["processing"]}
+        assert lifecycle["processing_idx"] in idxs and placement not in idxs
+
+        roster = await client.get(URL_PROCESSING_PREP_SAMPLE.format(processing_idx=placement))
+        assert roster.status_code == 422 and "placement" in roster.json()["detail"]
+        patch = await client.patch(
+            URL_PROCESSING_SAMPLE_STATUS.format(processing_idx=placement),
+            json={
+                "prep_sample_idx": [lifecycle["ps_done"]],
+                "state": "invalidated",
+                "reason": "withdrawn",
+            },
+        )
+        assert patch.status_code == 422 and "placement" in patch.json()["detail"]
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", placement
+        )
+
+
 # ---------------------------------------------------------------------------
 # Run lifecycle: refuse to CONSUME
 # ---------------------------------------------------------------------------

@@ -9,7 +9,9 @@
   is a `qiita.processing` row of its own (`workflow` `placement`), minted from the assembly
   processing it places, the build, the placer and its version, the cap fraction and the
   JEST and N-join settings; the same placement from either placing workflow is one
-  processing. The cap fraction is a ticket input (`cap_fraction`, in (0, 1], default
+  processing. The steps apply the JEST and N-join settings the placement was minted
+  with, record them, and refuse an earlier step's record that differs, so a redrive
+  after one changed fails rather than loading rows made with the old ones. The cap fraction is a ticket input (`cap_fraction`, in (0, 1], default
   0.33). Six new lake tables hold the result, keyed `(prep_sample_idx, processing_idx)`
   by the placement's processing: `placement_run`, `placement_contig_status`,
   `placement_contig`, `placement_genome_filter`, `placement_genome_status`,
@@ -19,8 +21,8 @@
   placements made before a re-assembly. A placement is refused when the run's membership
   in Postgres and in the lake disagree (the data plane's new `membership_fingerprint`
   DoAction answers the lake's side), and a placement step fails when `place_krepp`
-  returns an edge number that is not an edge of the build's tree, which krepp does for a
-  tree numbered outside its unsigned 32-bit range (duckdb-miint#522).
+  returns an edge number that is not an edge of the build's tree, whichever tool built
+  the index (duckdb-miint#522 documents when krepp returns one).
 - **`assembly-placement` 1.0.0 (#977)** places one completed long-read-assembly run, of
   any version, on the active krepp build of `placement_reference_idx` (required). Its
   JEST step runs in a new image, `assembly-placement-jest-0.3.2.sif` (jest-phylo 0.3.2
@@ -30,7 +32,7 @@
   krepp the control plane links, at 0.33 unless `--cap-fraction` names another, is not
   current; reference 18 unless `--reference-idx` names another. It plans from the new
   `GET /reference/{reference_idx}/placement-run/current` (`reference:write`), which looks
-  up the placements minted with those settings and asks the data plane's new
+  up the active placements minted with those settings and asks the data plane's new
   `current_placement_runs` DoAction which of their runs are current.
 
 ### Changed
@@ -43,3 +45,7 @@
   dispatch. A submission naming a reference without an active build is refused (422), and
   a placement is refused while an older unfinished ticket places the same prep_sample.
 - **A reference delete also deletes the placement rows of its builds (#977).**
+- **`GET /processing` leaves placements out (#977)**, and `GET /processing/{processing_idx}/prep-sample`
+  and `PATCH /processing/{processing_idx}/sample-status` refuse a placement (422): it has
+  no per-sample gate. `GET /processing/{processing_idx}` reads one. The table comment on
+  `qiita.processing` names its three kinds of row.

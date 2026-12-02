@@ -271,7 +271,7 @@ async def get_current_placement_runs(
     """The placement runs that are current on the reference's active krepp build, by
     the krepp that the control plane's staged miint links, at the cap fraction the
     query names (`qiita_common.models.CurrentPlacementRuns`; docs/auth.md has the
-    scope): the placements minted with those settings
+    scope): the active placements minted with those settings
     (`runner.placement_settings_params`), asked of the data plane for their runs that
     are current. 422 for a fraction outside (0, 1]; 404 when the reference has no
     active krepp build; 502 when the data plane cannot answer."""

@@ -28,6 +28,7 @@ from qiita_common.placement_constants import (
     PLACEMENT_PROCESSING_IDX_BINDING,
     PLACEMENT_PROCESSING_VERSION,
     PLACEMENT_PROCESSING_WORKFLOW,
+    PLACEMENT_SETTING_BINDINGS,
     PLACER_VERSION_BINDING,
 )
 
@@ -790,6 +791,12 @@ async def test_a_placement_resolves_to_one_processing_whichever_workflow_runs_it
     assert params["reference_index_idx"] == 41
     assert (params["placer"], params["placer_version"]) == ("krepp", "v0.12.3")
     assert params["cap_fraction"] == 0.33
+    bindings = await _mint_placement_processing(
+        pool, {**settings, ASSEMBLY_PROCESSING_IDX_BINDING: assembly}
+    )
+    assert {k: bindings[k] for k in PLACEMENT_SETTING_BINDINGS} == {
+        k: params[k] for k in PLACEMENT_SETTING_BINDINGS
+    }, "the steps are bound the settings the placement was minted with"
 
     others = {
         await mint(processing_idx=assembly, **{CAP_FRACTION_BINDING: 0.5}),
@@ -798,3 +805,30 @@ async def test_a_placement_resolves_to_one_processing_whichever_workflow_runs_it
         await mint(processing_idx=assembly + 1),
     }
     assert len(others) == 4 and from_backfill not in others
+
+
+async def test_a_redrive_after_a_jest_setting_changed_mints_and_binds_the_new_one(
+    world, monkeypatch
+):
+    """The runner mints on every dispatch from the control plane's settings: after the
+    JEST alpha changes, the same ticket's placement is another processing, and the
+    steps are bound the new alpha, which the orchestrator's steps then refuse to mix
+    with the outputs of steps kept from the first dispatch."""
+    import secrets
+
+    from qiita_common.placement_constants import JEST_PRE_ALPHA, JEST_PRE_ALPHA_BINDING
+
+    from qiita_control_plane.runner import ASSEMBLY_PROCESSING_IDX_BINDING
+
+    bound = {
+        ASSEMBLY_PROCESSING_IDX_BINDING: secrets.randbelow(10**12),
+        PLACEMENT_BUILD_IDX_BINDING: "41",
+        PLACER_VERSION_BINDING: "v0.12.3",
+        CAP_FRACTION_BINDING: 0.33,
+    }
+    first = await _mint_placement_processing(world["pool"], dict(bound))
+    monkeypatch.setattr("qiita_control_plane.runner._placement.JEST_PRE_ALPHA", 0.01)
+    second = await _mint_placement_processing(world["pool"], dict(bound))
+    assert second[PLACEMENT_PROCESSING_IDX_BINDING] != first[PLACEMENT_PROCESSING_IDX_BINDING]
+    assert first[JEST_PRE_ALPHA_BINDING] == JEST_PRE_ALPHA
+    assert second[JEST_PRE_ALPHA_BINDING] == 0.01

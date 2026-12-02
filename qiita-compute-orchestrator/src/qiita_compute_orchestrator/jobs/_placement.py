@@ -15,14 +15,33 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
+from pydantic import BaseModel
 from qiita_common.krepp import KREPP_VERSION_SQL
-from qiita_common.placement_constants import PLACER_SETTINGS
+from qiita_common.placement_constants import (
+    JEST_POST_ALPHA_BINDING,
+    JEST_PRE_ALPHA_BINDING,
+    JEST_VERSION_BINDING,
+    NJOIN_GAP_BASES_BINDING,
+    PLACER_SETTINGS,
+    PLACER_VERSION_BINDING,
+)
 
 from ..data_plane_client import open_assembly_chunk_stream
 from ..derived_store import KREPP_INDEX_SUBDIR
 from ..krepp_build import MANIFEST_TREE_FILE_KEY
 from ..node_cache import MANIFEST, materialize
 from ..subject import stage_subject
+
+# The minted settings `contig_place` applies and records in `placement_info`, and those
+# `njoin_place` adds to them in `njoin_info`; each name is the step's `Inputs` field and
+# the key it is recorded under.
+CONTIG_PLACE_SETTINGS = (
+    PLACER_VERSION_BINDING,
+    JEST_VERSION_BINDING,
+    JEST_PRE_ALPHA_BINDING,
+    JEST_POST_ALPHA_BINDING,
+)
+NJOIN_PLACE_SETTINGS = (*CONTIG_PLACE_SETTINGS, NJOIN_GAP_BASES_BINDING)
 
 # `place_krepp`'s output columns after `fragment`, in its order (miint docs above).
 CANDIDATE_COLUMNS = (
@@ -83,6 +102,24 @@ def require_placer_version(conn: duckdb.DuckDBPyConnection, minted: str) -> None
         )
 
 
+def require_recorded_as_minted(
+    recorded: dict, inputs: BaseModel, keys: tuple[str, ...], *, by: str
+) -> None:
+    """Refuse unless `recorded`, what the earlier step `by` recorded it applied, holds
+    each of `keys` with the value this step was bound, the placement's minted value
+    (`qiita_common.placement_constants.PLACEMENT_SETTING_BINDINGS`). A redrive keeps
+    the steps that completed and binds the settings of the processing it mints, so
+    the two differ when a setting changed between dispatches."""
+    differ = [key for key in keys if recorded.get(key) != getattr(inputs, key)]
+    if differ:
+        raise RuntimeError(
+            f"{by} recorded "
+            + ", ".join(f"{key}={recorded.get(key)!r}" for key in differ)
+            + "; the placement was minted for "
+            + ", ".join(f"{key}={getattr(inputs, key)!r}" for key in differ)
+        )
+
+
 async def stage_contigs(
     conn: duckdb.DuckDBPyConnection, *, prep_sample_idx: int, processing_idx: int, table: str
 ) -> int:
@@ -94,10 +131,12 @@ async def stage_contigs(
         return stage_subject(conn, chunks, subject_table=table)
 
 
-# The `place_krepp` batching arguments a step may set; `place` writes them into the SQL
-# text, with `PLACER_SETTINGS`. They are not in the placement's processing params:
-# miint's docs say `batch_size` changes how the work is split, not the placements, and
-# `tests/jobs/test_placement_jobs.py` pins that for both.
+# The `place_krepp` batching arguments a step may set
+# (https://the-miint.github.io/duckdb-miint/phylogeny/#phylogenetic-placement-krepp);
+# `place` writes them into the SQL text, with `PLACER_SETTINGS`. They are not in the
+# placement's processing params, and `placement_run.placer_batch_settings` records
+# them: they change how the work is split, not the placements, which a test pins for
+# both on this placer.
 PLACE_KREPP_BATCH_SETTINGS = frozenset({"batch_size", "batch_bases"})
 
 
@@ -145,16 +184,14 @@ def place(
 
 def refuse_edges_not_in_tree(conn: duckdb.DuckDBPyConnection, placed: str, tree: Path) -> None:
     """Raise unless every `edge_num` in `placed` is an `edge_id` of `tree`, read with
-    miint's `read_newick`.
+    miint's `read_newick`. It refuses a build whose index places on edge numbers its
+    tree does not have, whichever tool built the index; duckdb-miint#522 documents
+    when krepp returns one.
 
-    krepp stores an edge number as unsigned 32-bit, so a tree numbered outside that
-    range places on a wrapped number (-5 comes back as 4294967291) with no error
-    (duckdb-miint#522). The live build w43_r0-25 is not affected (its 26 index trees and
-    JEST's tree each number 392,123 edges, 0 to 392,122, measured on the deploy host);
-    this refuses a build that is. The tree is the index's own (`Build.tree`), the one
-    krepp numbers its placements by, which registration compared edge for edge with
-    the reference's tree (`jobs/krepp_index_register.py`); reading it needs no file
-    beyond the build the step already opens."""
+    The tree is the index's own (`Build.tree`), the one krepp numbers its placements
+    by, which registration compared edge for edge with the reference's tree
+    (`jobs/krepp_index_register.py`); reading it needs no file beyond the build the
+    step already opens."""
     n_edges, outside, example = conn.execute(
         f"""
         WITH tree_edge AS (SELECT edge_id FROM read_newick(?) WHERE edge_id IS NOT NULL),

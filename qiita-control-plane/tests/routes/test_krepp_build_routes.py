@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
+    URL_PROCESSING_STATUS,
     URL_REFERENCE_INDEX_REMOVE,
     URL_REFERENCE_PLACEMENT_RUN_CURRENT,
     URL_WORK_TICKET_RUN,
@@ -216,43 +217,54 @@ async def test_current_placement_runs_asks_the_data_plane_about_the_active_build
     assert resp.json()["processing_idxs"] == [] and resp.json()["runs"] == []
     assert asked == [], "no placement minted with these settings: nothing to ask"
 
-    # Two assembly runs placed with the route's settings, one at another fraction and
-    # one by another krepp. Assembly processing_idxs are random: params are unique
-    # fleet-wide in the test database.
+    # Two assembly runs placed with the route's settings, one at another fraction, one
+    # by another krepp, one with other placer settings (an object the lookup's `{}`
+    # is contained in), and one deprecated. Assembly processing_idxs are random:
+    # params are unique fleet-wide in the test database.
     base = secrets.randbelow(10**12)
     minted = {}
-    for assembly, krepp, fraction in [
-        (base, "v0.12.3", 0.5),
-        (base + 1, "v0.12.3", 0.5),
-        (base, "v0.12.3", 0.33),
-        (base, "v0.13.0", 0.5),
+    for assembly, krepp, fraction, placer_settings in [
+        (base, "v0.12.3", 0.5, None),
+        (base + 1, "v0.12.3", 0.5, None),
+        (base, "v0.12.3", 0.33, None),
+        (base, "v0.13.0", 0.5, None),
+        (base, "v0.12.3", 0.5, {"chisq": "0.5"}),
+        (base + 2, "v0.12.3", 0.5, None),
     ]:
+        params = placement_processing_params(
+            assembly_processing_idx=assembly,
+            reference_index_idx=w["build"],
+            placer_version=krepp,
+            cap_fraction=fraction,
+        )
+        if placer_settings is not None:
+            params["placer_settings"] = placer_settings
         row = await mint_processing(
             w["pool"],
             workflow=PLACEMENT_PROCESSING_WORKFLOW,
             version=PLACEMENT_PROCESSING_VERSION,
-            params=placement_processing_params(
-                assembly_processing_idx=assembly,
-                reference_index_idx=w["build"],
-                placer_version=krepp,
-                cap_fraction=fraction,
-            ),
+            params=params,
         )
-        minted[(assembly, krepp, fraction)] = row["processing_idx"]
-    expected = sorted([minted[(base, "v0.12.3", 0.5)], minted[(base + 1, "v0.12.3", 0.5)]])
+        minted[(assembly, krepp, fraction, placer_settings is None)] = row["processing_idx"]
+    deprecated = minted[(base + 2, "v0.12.3", 0.5, True)]
+    resp = await client.patch(
+        URL_PROCESSING_STATUS.format(processing_idx=deprecated),
+        json={"status": "deprecated", "reason": "a placement deprecated in the test"},
+    )
+    assert resp.status_code == 200, resp.text
+    expected = {minted[(base, "v0.12.3", 0.5, True)], minted[(base + 1, "v0.12.3", 0.5, True)]}
 
     resp = await client.get(url, params={"cap_fraction": 0.5})
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {
+    body = resp.json()
+    assert set(body.pop("processing_idxs")) == expected
+    runs = body.pop("runs")
+    assert body == {
         "reference_idx": w["reference_idx"],
         "reference_index_idx": w["build"],
         "placer": "krepp",
         "placer_version": "v0.12.3",
         "cap_fraction": 0.5,
-        "processing_idxs": expected,
-        "runs": [
-            {"prep_sample_idx": 11, "processing_idx": p, "assembly_processing_idx": 900 + i}
-            for i, p in enumerate(expected)
-        ],
     }
-    assert [a["processing_idxs"] for a in asked] == [expected]
+    assert {r["processing_idx"] for r in runs} == expected
+    assert [set(a["processing_idxs"]) for a in asked] == [expected]

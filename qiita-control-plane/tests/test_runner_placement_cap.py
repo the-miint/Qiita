@@ -58,12 +58,14 @@ def test_the_workflows_declare_and_bound_the_fraction(action_id, version):
     "action_id,version", [("assembly-placement", "1.0.0"), ("long-read-assembly", "1.0.3")]
 )
 def test_the_workflows_thread_the_placements_identity(action_id, version):
-    """Each step that loads krepp gets the placer version the placement was minted for,
-    and the loader gets the placement's processing_idx, which keys its rows."""
+    """Each placement step gets the minted settings it applies or checks (contig_place
+    all but the N-join gap), and the loader gets the placement's processing_idx, which
+    keys its rows."""
     from qiita_common.actions import WorkflowStep
     from qiita_common.placement_constants import (
+        NJOIN_GAP_BASES_BINDING,
         PLACEMENT_PROCESSING_IDX_BINDING,
-        PLACER_VERSION_BINDING,
+        PLACEMENT_SETTING_BINDINGS,
     )
 
     (action,) = [
@@ -71,7 +73,11 @@ def test_the_workflows_thread_the_placements_identity(action_id, version):
     ]
     steps = {e.name: e for e in action.steps if isinstance(e, WorkflowStep)}
     for name in ("contig_place", "njoin_place", "placement_load"):
-        assert steps[name].params[PLACER_VERSION_BINDING] == PLACER_VERSION_BINDING, name
+        for binding in PLACEMENT_SETTING_BINDINGS:
+            if name == "contig_place" and binding == NJOIN_GAP_BASES_BINDING:
+                assert binding not in steps[name].params
+                continue
+            assert steps[name].params[binding] == binding, (name, binding)
     assert (
         steps["placement_load"].params[PLACEMENT_PROCESSING_IDX_BINDING]
         == PLACEMENT_PROCESSING_IDX_BINDING
