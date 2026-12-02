@@ -1068,9 +1068,11 @@ async def test_a_placements_settings_edit_is_refused(postgres_pool, clients):
 async def test_an_edit_into_the_placement_workflow_is_refused(
     clients, defs, postgres_pool, in_params
 ):
-    """An edit that would make a non-placement processing's workflow the placement one
-    is refused (422), with the key in params or the column alone, and the row keeps its
-    workflow; an edit to another non-placement workflow is accepted."""
+    """An edit that would set a non-placement processing's workflow column to the
+    placement one is refused (422), whether params carry the matching key or omit it,
+    and the row keeps its workflow; an edit to another non-placement workflow is
+    accepted. Params naming the placement workflow against another column value are
+    refused earlier, as any column/params disagreement is."""
     idx = await defs["make"](DefinitionKind.PROCESSING, threshold=1)
     minted = await _params(postgres_pool, DefinitionKind.PROCESSING, idx)
     params = {**minted, "threshold": 2}
