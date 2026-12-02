@@ -28,6 +28,10 @@ from qiita_common.models import (
     WorkTicketFailureStage,
     WorkTicketState,
 )
+from qiita_common.placement_constants import (
+    PLACEMENT_PROCESSING_VERSION,
+    PLACEMENT_PROCESSING_WORKFLOW,
+)
 
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
 from qiita_control_plane.repositories.mask_definition import mint_mask_definition
@@ -1029,3 +1033,32 @@ async def test_a_ticket_recording_another_mask_or_alignment_is_refused_at_the_mi
         )
     finally:
         await _drop_processing_ticket(postgres_pool, ticket, block_idx, created, [])
+
+
+async def test_a_placements_settings_edit_is_refused(postgres_pool, clients):
+    """A placement's processing is refused (422) before any edit step, and its params
+    are left as minted."""
+    params = {
+        "workflow": PLACEMENT_PROCESSING_WORKFLOW,
+        "version": PLACEMENT_PROCESSING_VERSION,
+        "cap_fraction": 0.5,
+        "probe": secrets.token_hex(4),
+    }
+    async with postgres_pool.acquire() as conn:
+        row = await mint_processing(
+            conn,
+            workflow=PLACEMENT_PROCESSING_WORKFLOW,
+            version=PLACEMENT_PROCESSING_VERSION,
+            params=params,
+        )
+    idx = row["processing_idx"]
+    try:
+        resp = await clients["admin"].patch(
+            _url(DefinitionKind.PROCESSING, idx),
+            json={"params": {**params, "cap_fraction": 0.25}, "reason": _REASON},
+        )
+        assert resp.status_code == 422, resp.text
+        assert "placement" in resp.json()["detail"]
+        assert await _params(postgres_pool, DefinitionKind.PROCESSING, idx) == params
+    finally:
+        await postgres_pool.execute("DELETE FROM qiita.processing WHERE processing_idx = $1", idx)

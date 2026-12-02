@@ -61,7 +61,6 @@ from qiita_common.models import (
     ProcessingStatusUpdate,
     ProcessingSummary,
 )
-from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
 
 from ..auth.guards import require_human, require_scope
 from ..auth.principal import HumanUser, Principal
@@ -77,9 +76,11 @@ from ..repositories.processing import (
 )
 from ._helpers import (
     GATE_ROSTER_HARD_CAP,
+    PLACEMENT_HAS_NO_GATE,
     cap_rows,
     equivalence_refused_http,
     gate_roster_narrowing_idx,
+    refuse_placement_processing,
 )
 
 _MSG_PROCESSING_NOT_FOUND = "Processing run not found"
@@ -96,16 +97,10 @@ processing_router = APIRouter(prefix=PATH_PROCESSING_PREFIX, tags=["processing"]
 
 
 async def _refuse_placement(pool: asyncpg.Pool, processing_idx: int) -> None:
-    """404 when `processing_idx` names no processing; 422 when it names a placement,
-    which has no per-sample gate rows to read or set."""
-    row = await fetch_processing_by_idx(pool, processing_idx)
-    if row is None:
+    """404 when `processing_idx` names no processing; 422 when it names a placement
+    (`_helpers.refuse_placement_processing`)."""
+    if await refuse_placement_processing(pool, processing_idx, why=PLACEMENT_HAS_NO_GATE) is None:
         raise HTTPException(status_code=404, detail=_MSG_PROCESSING_NOT_FOUND)
-    if row["workflow"] == PLACEMENT_PROCESSING_WORKFLOW:
-        raise HTTPException(
-            status_code=422,
-            detail=f"processing {processing_idx} is a placement; it has no per-sample gate",
-        )
 
 
 def _processing_record_fields(row: asyncpg.Record) -> dict:

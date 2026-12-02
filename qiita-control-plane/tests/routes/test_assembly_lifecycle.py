@@ -21,6 +21,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
+    URL_ASSEMBLY_PREP_SAMPLE,
     URL_PROCESSING_BY_IDX,
     URL_PROCESSING_PREFIX,
     URL_PROCESSING_PREP_SAMPLE,
@@ -743,8 +744,9 @@ async def test_get_by_idx_on_an_unknown_run_404s(client):
 
 async def test_a_placement_is_readable_but_not_an_assembly_run(postgres_pool, client, lifecycle):
     """A placement's processing row is read by idx, left out of the run list, and
-    refused (422) by the roster and the sample-status PATCH, which read and write the
-    assembly gate. Control: the assembly run beside it is listed."""
+    refused (422) by the two rosters and the sample-status PATCH, which read and write
+    the assembly gate. Control: the assembly run beside it is listed, and its export
+    roster answers."""
     from qiita_common.placement_constants import (
         PLACEMENT_PROCESSING_VERSION,
         PLACEMENT_PROCESSING_WORKFLOW,
@@ -773,6 +775,12 @@ async def test_a_placement_is_readable_but_not_an_assembly_run(postgres_pool, cl
 
         roster = await client.get(URL_PROCESSING_PREP_SAMPLE.format(processing_idx=placement))
         assert roster.status_code == 422 and "placement" in roster.json()["detail"]
+        export = await client.get(URL_ASSEMBLY_PREP_SAMPLE.format(processing_idx=placement))
+        assert export.status_code == 422 and "placement" in export.json()["detail"]
+        control = await client.get(
+            URL_ASSEMBLY_PREP_SAMPLE.format(processing_idx=lifecycle["processing_idx"])
+        )
+        assert control.status_code == 200, control.text
         patch = await client.patch(
             URL_PROCESSING_SAMPLE_STATUS.format(processing_idx=placement),
             json={

@@ -93,8 +93,14 @@ from ..repositories.assembly import (
     fetch_assembly_membership,
     fetch_assembly_sample_state,
 )
-from ..repositories.processing import fetch_processing_by_idx, fetch_processing_prep_samples
-from ._helpers import GATE_ROSTER_HARD_CAP, GENOME_MAP_HARD_CAP, authorize_prep_sample_cohort
+from ..repositories.processing import fetch_processing_prep_samples
+from ._helpers import (
+    GATE_ROSTER_HARD_CAP,
+    GENOME_MAP_HARD_CAP,
+    PLACEMENT_HAS_NO_GATE,
+    authorize_prep_sample_cohort,
+    refuse_placement_processing,
+)
 
 ASSEMBLY_DOGET_TABLES = frozenset({ASSEMBLED_SEQUENCE_TABLE, ASSEMBLED_SEQUENCE_CHUNKS_TABLE})
 # What the HUMAN mint signs: the two sequence surfaces plus the run's CheckM rows.
@@ -498,13 +504,14 @@ async def list_assembly_export_roster(
     ``prep_sample_idx`` is authorized all-or-nothing instead, ahead of any lookup,
     so a 403 rather than an empty list answers a sample the caller cannot read.
 
-    404 when the run does not exist. 413 above the cap rather than a short list.
+    404 when the run does not exist, 422 for a placement. 413 above the cap rather
+    than a short list.
     """
     if prep_sample_idx is not None:
         await authorize_prep_sample_cohort(
             pool, caller=caller, prep_sample_idx=[prep_sample_idx], min_tier=COHORT_MIN_TIER
         )
-    if await fetch_processing_by_idx(pool, processing_idx) is None:
+    if await refuse_placement_processing(pool, processing_idx, why=PLACEMENT_HAS_NO_GATE) is None:
         raise HTTPException(status_code=404, detail=f"processing {processing_idx} not found")
     rows = await fetch_processing_prep_samples(
         pool,
