@@ -356,6 +356,60 @@ async def test_do_reference_load_shard_index_requires_genome_map(
     assert calls == []
 
 
+async def test_do_reference_load_allow_genome_conflicts_rides_the_context(
+    fasta_file, tmp_path, cp_transport, upload_state
+):
+    """`--allow-genome-conflicts` is a context flag beside the genome map, read by
+    mint-features; absent, the key is not written."""
+    from qiita_control_plane.cli.reference_load import do_reference_load
+
+    transport, calls = cp_transport
+    flight_client = FakeFlightClient()
+    flight_client.queue_response(100)  # FASTA
+    flight_client.queue_response(101)  # genome_map
+    genome_map = tmp_path / "gmap.parquet"
+    pq.write_table(pa.table({"feature_idx": pa.array([1], type=pa.int64())}), genome_map)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://cp.test") as http:
+        await do_reference_load(
+            http=http,
+            token="t",
+            flight_client=flight_client,
+            fasta_path=fasta_file,
+            genome_map_path=genome_map,
+            allow_genome_conflicts=True,
+            name="conflict-ref",
+            version="1.0",
+            watch=False,
+        )
+
+    submit_call = next(c for c in calls if c[1] == URL_WORK_TICKET_PREFIX and c[0] == "POST")
+    assert submit_call[2]["action_context"]["allow_genome_conflicts"] is True
+    assert submit_call[2]["action_context"]["genome_map_upload_idx"] == 101
+
+
+async def test_do_reference_load_allow_genome_conflicts_requires_genome_map(
+    fasta_file, cp_transport
+):
+    """Refused before any network call: without a genome map there is no link to allow."""
+    from qiita_control_plane.cli.reference_load import do_reference_load
+
+    transport, calls = cp_transport
+    async with httpx.AsyncClient(transport=transport, base_url="http://cp.test") as http:
+        with pytest.raises(ValueError, match="--allow-genome-conflicts"):
+            await do_reference_load(
+                http=http,
+                token="t",
+                flight_client=FakeFlightClient(),
+                fasta_path=fasta_file,
+                allow_genome_conflicts=True,
+                name="conflict-ref",
+                version="1.0",
+                watch=False,
+            )
+    assert calls == []
+
+
 async def test_do_reference_load_shard_index_and_host_mutually_exclusive(
     fasta_file, taxonomy_file, tmp_path, cp_transport
 ):

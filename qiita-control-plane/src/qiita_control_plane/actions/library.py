@@ -23,6 +23,7 @@ import itertools
 import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -80,8 +81,8 @@ from ..repositories.alignment_definition import (
 )
 from ..repositories.amplicon import assert_pool_samples_completed, close_amplicon_samples
 from ..repositories.assembly import (
-    ASSEMBLY_GENOME_MAP_PAIRS_SQL,
     ASSEMBLY_GENOME_MAP_ROWS_SQL,
+    ASSEMBLY_MEMBER_GENOME_SQL,
     ASSEMBLY_MEMBERSHIP_ROWS_SQL,
     assembly_genome_source_id,
     insert_assembly_membership_rows,
@@ -171,6 +172,24 @@ _MAX_REPORTED = 20
 
 # Unmatched genome-map read_ids named in `_check_genome_map`'s error and warning.
 _GENOME_MAP_UNMATCHED_EXAMPLES = 5
+
+# How many conflicting features a refused genome map names, and the most characters
+# their listing may take: the runner stores a failure reason cut at
+# `step_progress.FAILURE_REASON_MAX_CHARS`, and the message's own text takes about
+# 500 characters.
+_GENOME_LINK_CONFLICT_EXAMPLES = 20
+_GENOME_LINK_CONFLICT_EXAMPLE_CHARS = 1400
+
+# Held for the whole of `_associate_genomes`, from the conflict check to the last link
+# written, so two loads sharing an unlinked sequence under different names cannot both
+# pass the check. Distinct from every key in `repositories`' registry.
+_GENOME_LINK_ADVISORY_LOCK_KEY = 4_310_290_151
+
+# How often a load waiting on that lock asks for it again. The wait has no bound: a
+# second load waits for the first to finish its links. It polls with
+# `pg_try_advisory_lock` because a blocking `pg_advisory_lock` is a statement under the
+# pool's `command_timeout` (`db.get_pool`), which would end the wait early.
+_GENOME_LINK_LOCK_POLL_SECONDS = 1.0
 
 # Files library actions write into their attempt's directory; MINT_FEATURES' is
 # `qiita_common.actions.MINT_FEATURES_OUTPUT_BASENAME`. runner._reconstruct rebuilds
@@ -460,6 +479,113 @@ def _check_genome_map(genome_map_path: Path, manifest_path: Path, scope: str) ->
     return has_prep
 
 
+class GenomeLinkConflict(ValueError):
+    """A genome map names an already-linked sequence only under genome names it is not
+    linked to. Raised before any link of the map is written."""
+
+
+async def _refuse_genome_link_conflicts(
+    pool: asyncpg.Pool,
+    duck: duckdb.DuckDBPyConnection,
+    load_sql: str,
+    load_params: list[str],
+) -> None:
+    """Raise `GenomeLinkConflict` when some sequence of this load already has
+    `qiita.feature_genome` links and none of them names a genome this load gives it.
+
+    `qiita.feature_genome` is shared by every reference: `feature_idx` is the sequence's
+    content hash, so a second reference holding the same sequence links it again, and
+    every reference's genome map returns every genome the sequence is linked to. A
+    second name for one organism (`G000006865` beside `GCA_G000006865`) therefore splits
+    each read on that sequence between two rows of a feature table. A sequence may still
+    belong to two genomes (a plasmid): a load that names one genome the sequence already
+    has passes, and can add others. A load that resumes after a partial write also
+    passes, since the links it wrote name its own genomes.
+
+    The load's links are staged into a temporary table on one connection and compared
+    there, so a genome-scale map is never held in Python.
+    """
+    batches = converted_batches(
+        duck,
+        f"SELECT DISTINCT feature_idx, genome_source, genome_source_id, read_id FROM ({load_sql})",
+        load_params,
+        _CHUNK_SIZE,
+        pa.RecordBatch.to_pydict,
+    )
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(
+            "CREATE TEMP TABLE genome_link_load (feature_idx BIGINT NOT NULL,"
+            " source TEXT NOT NULL, source_id TEXT NOT NULL, read_id TEXT NOT NULL)"
+            " ON COMMIT DROP"
+        )
+        async for cols in batches:
+            await conn.execute(
+                "INSERT INTO genome_link_load"
+                " SELECT * FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[])",
+                cols["feature_idx"],
+                cols["genome_source"],
+                cols["genome_source_id"],
+                cols["read_id"],
+            )
+        await conn.execute("CREATE INDEX ON genome_link_load (feature_idx)")
+        await conn.execute("ANALYZE genome_link_load")
+        rows = await conn.fetch(
+            "WITH linked AS ("
+            "  SELECT fg.feature_idx, g.source, g.source_id"
+            "  FROM qiita.feature_genome fg JOIN qiita.genome g USING (genome_idx)"
+            "  WHERE EXISTS (SELECT 1 FROM genome_link_load l"
+            "                WHERE l.feature_idx = fg.feature_idx)"
+            "), conflicting AS ("
+            "  SELECT DISTINCT l.feature_idx FROM genome_link_load l"
+            "  WHERE EXISTS (SELECT 1 FROM linked k WHERE k.feature_idx = l.feature_idx)"
+            "  AND NOT EXISTS (SELECT 1 FROM genome_link_load l2 JOIN linked k"
+            "                  ON k.feature_idx = l2.feature_idx AND k.source = l2.source"
+            "                  AND k.source_id = l2.source_id"
+            "                  WHERE l2.feature_idx = l.feature_idx)"
+            ")"
+            " SELECT count(*) OVER () AS total, c.feature_idx,"
+            "  (SELECT min(l.read_id) FROM genome_link_load l"
+            "   WHERE l.feature_idx = c.feature_idx) AS read_id,"
+            "  (SELECT array_agg(DISTINCT l.source || ':' || l.source_id)"
+            "   FROM genome_link_load l WHERE l.feature_idx = c.feature_idx) AS loaded,"
+            "  (SELECT array_agg(DISTINCT k.source || ':' || k.source_id)"
+            "   FROM linked k WHERE k.feature_idx = c.feature_idx) AS existing"
+            " FROM conflicting c ORDER BY c.feature_idx LIMIT $1",
+            _GENOME_LINK_CONFLICT_EXAMPLES,
+        )
+    if rows:
+        raise GenomeLinkConflict(_genome_link_conflict_message(rows))
+
+
+def _genome_link_conflict_message(rows: list) -> str:
+    """The refusal for `rows`, each with `total`, `read_id`, `loaded` and `existing`.
+
+    The examples take at most `_GENOME_LINK_CONFLICT_EXAMPLE_CHARS`; the first is
+    always listed, cut to that length if it is longer on its own."""
+    listed: list[str] = []
+    for r in rows:
+        example = (
+            f"{r['read_id']}: map says {sorted(r['loaded'])},"
+            f" already linked to {sorted(r['existing'])}"
+        )
+        if not listed:
+            listed.append(example[:_GENOME_LINK_CONFLICT_EXAMPLE_CHARS])
+            continue
+        if sum(len(e) + 2 for e in listed) + len(example) > _GENOME_LINK_CONFLICT_EXAMPLE_CHARS:
+            break
+        listed.append(example)
+    examples = "; ".join(listed)
+    return (
+        f"genome_map links {rows[0]['total']} sequence(s) that are already linked to"
+        f" genomes only under other genome names, which would give each a second genome"
+        f" in every reference that holds it and split its reads between them. Rename"
+        f" them in the genome map to the names they already carry, or, if the new names"
+        f" are intended (a sequence shared by two organisms), load again with"
+        f" --allow-genome-conflicts and --reference-idx set to the reference_idx this"
+        f" load printed. First {len(listed)}, by FASTA header: {examples}"
+    )
+
+
 async def _associate_genomes(
     pool: asyncpg.Pool,
     manifest_path: Path,
@@ -467,6 +593,7 @@ async def _associate_genomes(
     feature_map_path: Path,
     *,
     has_prep: bool,
+    allow_genome_conflicts: bool = False,
 ) -> None:
     """Write qiita.feature_genome (and qiita.genome) rows for `genome_map_path`.
 
@@ -479,28 +606,55 @@ async def _associate_genomes(
     `_CHUNK_SIZE` batches so a genome-scale map never materializes in Python.
 
     `has_prep` is `_check_genome_map`'s result; `mint_features` runs that check
-    before minting.
+    before minting. Unless `allow_genome_conflicts`, `_refuse_genome_link_conflicts`
+    runs before the first link is written.
     """
     with duckdb_connect() as duck:
         prep_select = "g.prep_sample_idx" if has_prep else "CAST(NULL AS BIGINT) AS prep_sample_idx"
-        batches = converted_batches(
-            duck,
-            f"SELECT fm.feature_idx, g.genome_source, g.genome_source_id, {prep_select}"
+        sources = [str(manifest_path), str(genome_map_path), str(feature_map_path)]
+        joined = (
+            "SELECT fm.feature_idx, g.genome_source, g.genome_source_id, {prep}, m.read_id"
             " FROM read_parquet(?) AS m"
             " JOIN read_parquet(?) AS g USING (read_id)"
-            " JOIN read_parquet(?) AS fm USING (sequence_hash)",
-            [str(manifest_path), str(genome_map_path), str(feature_map_path)],
-            _CHUNK_SIZE,
-            pa.RecordBatch.to_pydict,
+            " JOIN read_parquet(?) AS fm USING (sequence_hash)"
         )
-        async for cols in batches:
-            async with pool.acquire() as conn, conn.transaction():
-                await _write_genome_associations(
-                    conn,
-                    cols["feature_idx"],
-                    cols["genome_source"],
-                    cols["genome_source_id"],
-                    cols["prep_sample_idx"],
+        # A session lock on a connection of its own: the check and each batch of
+        # links commit in transactions of their own, which a transaction lock
+        # cannot span. When an unlock does not run (a cancel), the pool's reset of
+        # the released connection frees it; an integration test pins that.
+        async with pool.acquire() as lock_conn:
+            waited = False
+            while not await lock_conn.fetchval(
+                "SELECT pg_try_advisory_lock($1)", _GENOME_LINK_ADVISORY_LOCK_KEY
+            ):
+                if not waited:
+                    _log.info("waiting for another reference load to finish its genome links")
+                    waited = True
+                await asyncio.sleep(_GENOME_LINK_LOCK_POLL_SECONDS)
+            try:
+                if not allow_genome_conflicts:
+                    await _refuse_genome_link_conflicts(
+                        pool, duck, joined.format(prep=prep_select), sources
+                    )
+                batches = converted_batches(
+                    duck,
+                    joined.format(prep=prep_select),
+                    sources,
+                    _CHUNK_SIZE,
+                    pa.RecordBatch.to_pydict,
+                )
+                async for cols in batches:
+                    async with pool.acquire() as conn, conn.transaction():
+                        await _write_genome_associations(
+                            conn,
+                            cols["feature_idx"],
+                            cols["genome_source"],
+                            cols["genome_source_id"],
+                            cols["prep_sample_idx"],
+                        )
+            finally:
+                await lock_conn.execute(
+                    "SELECT pg_advisory_unlock($1)", _GENOME_LINK_ADVISORY_LOCK_KEY
                 )
 
 
@@ -586,6 +740,7 @@ async def mint_features(
     genome_map_path: Path | None = None,
     output_basename: str = MINT_FEATURES_OUTPUT_BASENAME,
     scope: str = "mint-features",
+    allow_genome_conflicts: bool = False,
 ) -> tuple[Path, int, int]:
     """Mint feature_idx values for sequence hashes in a manifest Parquet file.
 
@@ -617,7 +772,9 @@ async def mint_features(
     `(read_id TEXT, genome_source TEXT, genome_source_id TEXT)`, JOINed on the
     manifest's read_id. `_check_genome_map` runs before anything is minted: a map
     matching no read_id raises ValueError, and a partial match logs a warning
-    tagged with `scope`.
+    tagged with `scope`. A map that names an already-linked sequence only under other
+    genome names raises `GenomeLinkConflict` before any link is written, unless
+    `allow_genome_conflicts`.
     """
     if not manifest_path.exists():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
@@ -692,7 +849,12 @@ async def mint_features(
 
     if genome_map_path is not None:
         await _associate_genomes(
-            pool, manifest_path, genome_map_path, feature_map_path, has_prep=has_prep
+            pool,
+            manifest_path,
+            genome_map_path,
+            feature_map_path,
+            has_prep=has_prep,
+            allow_genome_conflicts=allow_genome_conflicts,
         )
 
     return feature_map_path, total_minted, total_reused
@@ -1389,6 +1551,39 @@ def _do_get_reference_taxonomy(data_plane_url: str, ticket_bytes: bytes, out_pat
     return out_path
 
 
+# The cursor that `_export_query_to_parquet` declares, one per transaction, and the
+# statement that reads it in `_CHUNK_SIZE` batches.
+_EXPORT_CURSOR = "qiita_export"
+_EXPORT_FETCH_SQL = f"FETCH {_CHUNK_SIZE} FROM {_EXPORT_CURSOR}"
+
+
+def _export_cursor_statement(sql: str) -> str:
+    """The `DECLARE` that `_export_query_to_parquet` runs `sql` through. `sql` is
+    interpolated, not bound: it is a module-level query constant, never request input.
+
+    A SQL-level cursor rather than asyncpg's `conn.cursor()`. asyncpg's cursor is a
+    protocol-level portal (Bind, then Execute with a row count), which Postgres plans
+    as a plain query; a `DECLARE`d cursor is planned to return its first rows early
+    (`cursor_tuple_fraction`,
+    https://www.postgresql.org/docs/17/runtime-config-query.html#GUC-CURSOR-TUPLE-FRACTION).
+    Where the plain plan ends in a blocking node, a HashAggregate or a full Sort, the
+    portal's first fetch runs the whole query, and that fetch has to finish inside
+    the pool's `command_timeout` (`db.get_pool`). Each `FETCH` here is its own
+    statement under that timeout.
+
+    Measured on the live DB on 2026-12-02 with the de novo genome-map export
+    (`ASSEMBLY_MEMBER_GENOME_SQL`), 479 prep_samples, 1,600,032 rows, with
+    qiita.assembly_membership (4.6 GB) dropped from the DB VM's page cache: through
+    the portal, a Seq Scan and HashAggregate, the first fetch took 31.87 s of 32.46 s
+    in total; through `DECLARE`, an Index Scan on the primary key and an Incremental
+    Sort, the slowest fetch took 2.79 s. The whole export took 174.27 s through
+    `DECLARE`, against 32.46 s through the portal. Warm, the first fetch took
+    3.07 s through the portal and 0.02 s through `DECLARE`. Only that query was
+    measured.
+    """
+    return f"DECLARE {_EXPORT_CURSOR} NO SCROLL CURSOR FOR {sql}"
+
+
 async def _export_query_to_parquet(
     pool: asyncpg.Pool,
     *,
@@ -1400,7 +1595,8 @@ async def _export_query_to_parquet(
 ) -> None:
     """Stream a query's rows to a Parquet at `sink` in `_CHUNK_SIZE` batches.
 
-    A server-side cursor inside one transaction, never `fetch()`-all: a GG2-scale
+    A server-side cursor inside one transaction (`_export_cursor_statement` says why
+    it is a SQL-level `DECLARE`), never `fetch()`-all: a GG2-scale
     reference has millions of members, and the point of this shape is that this
     process never holds the whole ROW SET. A `Path` sink also never holds the whole
     output; an in-memory sink holds the encoded body by construction, which is the
@@ -1434,6 +1630,18 @@ async def _export_query_to_parquet(
     codec, the right trade for a file read once by the next pipeline phase; the wire
     bodies pass the other one. `qiita_common.parquet` argues that split, once.
     """
+    # Each batch's conversion and any row-group write (`add`, `flush`) and the
+    # writer's close run in this export's one worker thread, so the event loop the
+    # control plane serves from is free while they run; only the cursor's statements
+    # are awaited on the loop. One worker runs them in submission order: if the
+    # export is cancelled while a batch is in the thread, the close queues behind it
+    # rather than running beside it. Not `miint.run_on_connection`'s gate and
+    # interrupt: a pyarrow conversion or write has nothing to interrupt, and the
+    # order of one private worker is all the close needs. A second cancellation
+    # during the awaited close returns before it runs; `shutdown(wait=False)` leaves
+    # the queued close to run (its default `cancel_futures=False`), after the task.
+    loop = asyncio.get_running_loop()
+    worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parquet-export")
     writer = pq.ParquetWriter(
         str(sink) if isinstance(sink, Path) else sink, schema, compression=compression
     )
@@ -1448,20 +1656,32 @@ async def _export_query_to_parquet(
                 buffered = []
                 buffered_bytes = 0
 
+        def add(batch: list[asyncpg.Record]) -> None:
+            nonlocal buffered_bytes
+            table = pa.table(
+                {name: [r[name] for r in batch] for name in schema.names},
+                schema=schema,
+            )
+            buffered.append(table)
+            buffered_bytes += table.nbytes
+            if buffered_bytes >= ROW_GROUP_SIZE_BYTES:
+                flush()
+
         async with pool.acquire() as conn, conn.transaction():
-            cursor = await conn.cursor(sql, *params)
-            while batch := await cursor.fetch(_CHUNK_SIZE):
-                table = pa.table(
-                    {name: [r[name] for r in batch] for name in schema.names},
-                    schema=schema,
-                )
-                buffered.append(table)
-                buffered_bytes += table.nbytes
-                if buffered_bytes >= ROW_GROUP_SIZE_BYTES:
-                    flush()
-        flush()
+            await conn.execute(_export_cursor_statement(sql), *params)
+            # Prepared here, not through `conn.fetch`: asyncpg's statement cache is
+            # keyed by query text, and `_EXPORT_FETCH_SQL`'s text is the same for every
+            # export, so a cached FETCH keeps the first export's columns and the next
+            # export of a different shape fails to decode.
+            fetch = await conn.prepare(_EXPORT_FETCH_SQL)
+            while batch := await fetch.fetch():
+                await loop.run_in_executor(worker, add, batch)
+        await loop.run_in_executor(worker, flush)
     finally:
-        writer.close()
+        try:
+            await loop.run_in_executor(worker, writer.close)
+        finally:
+            worker.shutdown(wait=False)
 
 
 async def export_member_genome(pool: asyncpg.Pool, reference_idx: int, out_path: Path) -> None:
@@ -1630,8 +1850,7 @@ async def export_assembly_member_genome(
     """
     await _export_query_to_parquet(
         pool,
-        sql="SELECT DISTINCT am.prep_sample_idx, am.feature_idx, am.genome_idx"
-        + ASSEMBLY_GENOME_MAP_PAIRS_SQL,
+        sql=ASSEMBLY_MEMBER_GENOME_SQL,
         params=(prep_sample_idx, processing_idx),
         schema=pa.schema(
             [

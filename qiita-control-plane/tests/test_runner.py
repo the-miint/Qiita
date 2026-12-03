@@ -173,8 +173,18 @@ def library_spy(monkeypatch):
     calls: list[tuple] = []
     state = {"fail_on": None}
 
-    async def mint_features(pool, manifest_path, output_dir, *, genome_map_path=None, scope):
-        calls.append(("mint-features", manifest_path, output_dir, genome_map_path))
+    async def mint_features(
+        pool,
+        manifest_path,
+        output_dir,
+        *,
+        genome_map_path=None,
+        scope,
+        allow_genome_conflicts=False,
+    ):
+        calls.append(
+            ("mint-features", manifest_path, output_dir, genome_map_path, allow_genome_conflicts)
+        )
         if state["fail_on"] == LibraryPrimitive.MINT_FEATURES:
             raise RuntimeError("simulated mint-features failure")
         feature_map = output_dir / "feature_map.parquet"
@@ -1919,6 +1929,7 @@ async def test_transient_db_error_marks_failed_as_retriable(
     permanent)."""
     from qiita_control_plane import runner as _runner
 
+    monkeypatch.setattr(_runner, "_RUNNER_DB_BACKOFF_SECONDS", 0.0)
     workspace_root = tmp_path / "ws"
     work_ticket_idx = pending_work_ticket["work_ticket_idx"]
     backend = FakeBackendClient()
@@ -5188,6 +5199,198 @@ async def _progress_rows(pool, work_ticket_idx):
     return await step_progress.load_step_progress(pool, work_ticket_idx)
 
 
+def _commits_then_transient(real):
+    """Wrap `real` so its first call runs it and then raises a bare TimeoutError, as
+    when a write commits and its reply is lost; later calls go through."""
+
+    async def wrapper(*args, **kwargs):
+        wrapper.calls += 1
+        result = await real(*args, **kwargs)
+        if wrapper.calls == 1:
+            raise TimeoutError
+        return result
+
+    wrapper.calls = 0
+    return wrapper
+
+
+def _transient_then(real, failures: int):
+    """Wrap `real` so its first `failures` calls raise a bare TimeoutError (what an
+    asyncpg `command_timeout` raises) and later calls go through. Records the
+    number of calls on `.calls`."""
+
+    async def wrapper(*args, **kwargs):
+        wrapper.calls += 1
+        if wrapper.calls <= failures:
+            raise TimeoutError
+        return await real(*args, **kwargs)
+
+    wrapper.calls = 0
+    return wrapper
+
+
+async def test_transient_db_errors_around_a_slurm_step_are_retried_in_place(
+    postgres_pool, slurm_ticket, tmp_path, monkeypatch
+):
+    """A transient DB error on recording the job id after a successful submit, the
+    step running, or the step completed, is retried in place: the ticket completes
+    against the one submitted job instead of being left in processing or failed."""
+    from qiita_control_plane import runner as _runner
+
+    monkeypatch.setattr(_runner, "_RUNNER_DB_BACKOFF_SECONDS", 0.0)
+    submitted = _transient_then(step_progress.record_submitted, _runner._RUNNER_DB_MAX_ATTEMPTS - 1)
+    running = _transient_then(step_progress.record_running, _runner._RUNNER_DB_MAX_ATTEMPTS - 1)
+    completed = _transient_then(step_progress.record_completed, _runner._RUNNER_DB_MAX_ATTEMPTS - 1)
+    monkeypatch.setattr(_runner.step_progress, "record_submitted", submitted)
+    monkeypatch.setattr(_runner.step_progress, "record_running", running)
+    monkeypatch.setattr(_runner.step_progress, "record_completed", completed)
+    backend = FakeSlurmBackendClient(
+        status_script=[StepStatus.RUNNING, StepStatus.COMPLETED],
+        result_script=[{"result": "result.parquet"}],
+    )
+
+    await _run(slurm_ticket, postgres_pool, backend, tmp_path / "ws")
+
+    state = await postgres_pool.fetchval(
+        "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1", slurm_ticket
+    )
+    assert state == "completed"
+    assert backend.submit_calls == 1
+    assert submitted.calls == running.calls == completed.calls == _runner._RUNNER_DB_MAX_ATTEMPTS
+    rows = await _progress_rows(postgres_pool, slurm_ticket)
+    assert [(r.state, r.slurm_job_id) for r in rows] == [(StepProgressState.COMPLETED, 4242)]
+
+
+async def test_a_db_outage_past_the_retries_fails_the_ticket_retriable(
+    postgres_pool, slurm_ticket, tmp_path, monkeypatch
+):
+    """Once `_RUNNER_DB_MAX_ATTEMPTS` are spent on recording the job id, the error
+    reaches the catch-all, which records the ticket RETRIABLE so a redrive adopts
+    the job."""
+    from qiita_control_plane import runner as _runner
+
+    monkeypatch.setattr(_runner, "_RUNNER_DB_BACKOFF_SECONDS", 0.0)
+    submitted = _transient_then(step_progress.record_submitted, _runner._RUNNER_DB_MAX_ATTEMPTS)
+    monkeypatch.setattr(_runner.step_progress, "record_submitted", submitted)
+    backend = FakeSlurmBackendClient(status_script=[], result_script=[])
+
+    with pytest.raises(TimeoutError):
+        await _run(slurm_ticket, postgres_pool, backend, tmp_path / "ws")
+
+    row = await postgres_pool.fetchrow(
+        "SELECT state, failure_type FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        slurm_ticket,
+    )
+    assert (row["state"], row["failure_type"]) == ("failed", "retriable")
+    assert submitted.calls == _runner._RUNNER_DB_MAX_ATTEMPTS
+
+
+async def test_a_transient_db_error_marking_the_ticket_failed_is_retried(
+    postgres_pool, pending_work_ticket, library_spy, tmp_path, monkeypatch
+):
+    """The catch-all's own write is retried in place too: a blip on marking the
+    ticket FAILED still leaves it FAILED, not in processing, and the original
+    exception is what propagates."""
+    from qiita_control_plane import runner as _runner
+    from qiita_control_plane.runner import _workflow
+
+    monkeypatch.setattr(_runner, "_RUNNER_DB_BACKOFF_SECONDS", 0.0)
+    to_failed = _transient_then(_workflow._transition_to_failed, 1)
+    monkeypatch.setattr(_workflow, "_transition_to_failed", to_failed)
+    workspace_root = tmp_path / "ws"
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    backend = FakeBackendClient()
+    _populate_step_outputs(backend, workspace_root / str(work_ticket_idx))
+    library_spy.state["fail_on"] = LibraryPrimitive.MINT_FEATURES
+
+    with pytest.raises(RuntimeError, match="simulated mint-features failure"):
+        await _run(work_ticket_idx, postgres_pool, backend, workspace_root)
+
+    state = await postgres_pool.fetchval(
+        "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1", work_ticket_idx
+    )
+    assert state == "failed"
+    assert to_failed.calls == 2
+
+
+async def test_a_failed_write_whose_reply_was_lost_is_repeated_without_error(
+    postgres_pool, pending_work_ticket, library_spy, tmp_path, monkeypatch
+):
+    """Marking the ticket FAILED commits, then its reply is lost: the repeat finds
+    the same failure already recorded and is a no-op, so the step's own exception
+    propagates, not a refused transition."""
+    from qiita_control_plane import runner as _runner
+    from qiita_control_plane.runner import _workflow
+
+    monkeypatch.setattr(_runner, "_RUNNER_DB_BACKOFF_SECONDS", 0.0)
+    to_failed = _commits_then_transient(_workflow._transition_to_failed)
+    monkeypatch.setattr(_workflow, "_transition_to_failed", to_failed)
+    workspace_root = tmp_path / "ws"
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    backend = FakeBackendClient()
+    _populate_step_outputs(backend, workspace_root / str(work_ticket_idx))
+    library_spy.state["fail_on"] = LibraryPrimitive.MINT_FEATURES
+
+    with pytest.raises(RuntimeError, match="simulated mint-features failure"):
+        await _run(work_ticket_idx, postgres_pool, backend, workspace_root)
+
+    row = await postgres_pool.fetchrow(
+        "SELECT state, failure_type FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    assert (row["state"], row["failure_type"]) == ("failed", "permanent")
+    assert to_failed.calls == 2
+
+
+async def test_marking_failed_still_refuses_a_ticket_failed_differently(
+    postgres_pool, pending_work_ticket
+):
+    """The repeat is a no-op only for the same failure: a ticket already FAILED with
+    another reason (an operator's force-fail) is still refused."""
+    from qiita_control_plane.runner import _transition_to_failed
+
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    first = dict(
+        failure_type=FailureType.PERMANENT,
+        failure_stage=WorkTicketFailureStage.STEP_RUN,
+        failure_step_name="hash",
+        failure_reason="first",
+    )
+    await _transition_to_failed(postgres_pool, work_ticket_idx, **first)
+    await _transition_to_failed(postgres_pool, work_ticket_idx, **first)
+    with pytest.raises(RuntimeError, match="mark FAILED"):
+        await _transition_to_failed(
+            postgres_pool, work_ticket_idx, **{**first, "failure_reason": "second"}
+        )
+    reason = await postgres_pool.fetchval(
+        "SELECT failure_reason FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    assert reason == "first"
+
+
+async def test_marking_failed_repeats_a_submission_failure_with_no_step_name(
+    postgres_pool, pending_work_ticket
+):
+    """A failure before the step loop carries a NULL step name; its repeat is a
+    no-op too."""
+    from qiita_control_plane.runner import _transition_to_failed
+
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    failure = dict(
+        failure_type=FailureType.RETRIABLE,
+        failure_stage=WorkTicketFailureStage.SUBMISSION,
+        failure_step_name=None,
+        failure_reason="transient control-plane DB error: TimeoutError: ",
+    )
+    await _transition_to_failed(postgres_pool, work_ticket_idx, **failure)
+    await _transition_to_failed(postgres_pool, work_ticket_idx, **failure)
+    with pytest.raises(RuntimeError, match="does not meet"):
+        await _transition_to_failed(
+            postgres_pool, work_ticket_idx, **{**failure, "failure_reason": "other"}
+        )
+
+
 async def test_long_running_step_completes_without_timeout(postgres_pool, slurm_ticket, tmp_path):
     """The headline 600s-fix proof: a job observed RUNNING across dozens of
     status polls still completes. Impossible under the old held-connection
@@ -6625,6 +6828,7 @@ async def local_pending_work_ticket(
         "fasta_manifest_path": str(manifest),
         "taxonomy_path": str(taxonomy),
         "genome_map_path": str(genome_map),
+        "allow_genome_conflicts": True,
     }
     idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.work_ticket ("
@@ -6691,7 +6895,8 @@ async def test_runner_local_passthrough_threads_paths(
       * stage_local_fasta's `fasta_path` output threads into hash_sequences'
         `inputs:[fasta_path]`;
       * the raw `taxonomy_path` reaches the load step via optional_inputs;
-      * the raw `genome_map_path` reaches mint-features via bound.get(...);
+      * the raw `genome_map_path` and `allow_genome_conflicts` reach mint-features
+        via bound.get(...);
       * the ticket completes and the reference goes active.
     """
     workspace_root = tmp_path / "ws"
@@ -6730,6 +6935,7 @@ async def test_runner_local_passthrough_threads_paths(
     # in the library_spy record).
     mint_call = next(c for c in library_spy.calls if c[0] == "mint-features")
     assert mint_call[3] == wt["genome_map_path"]
+    assert mint_call[4] is True
 
     # No upload rows were consumed — the local path mints/uploads nothing.
     assert [c[0] for c in library_spy.calls] == [
