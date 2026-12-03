@@ -41,12 +41,15 @@ import base64
 from typing import Annotated
 
 import asyncpg
+import pyarrow as pa
+import pyarrow.parquet as pq
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import Field
 from qiita_common.api_paths import (
     PATH_ASSEMBLY_DOGET,
     PATH_ASSEMBLY_GENOME_MAP,
     PATH_ASSEMBLY_GENOME_MAP_PARQUET,
+    PATH_ASSEMBLY_GENOME_QUALITY_PARQUET,
     PATH_ASSEMBLY_MEMBERSHIP,
     PATH_ASSEMBLY_MEMBERSHIP_PARQUET,
     PATH_ASSEMBLY_PREFIX,
@@ -82,7 +85,12 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal, ServiceAccount
 from ..auth.tickets import sign_ticket
-from ..deps import get_db_pool, get_flight_signing_key
+from ..denovo_genome_quality import (
+    BinQualityFetchError,
+    fetch_denovo_genome_quality,
+    unscored_genome_detail,
+)
+from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
 from ..repositories.assembly import (
     ASSEMBLY_SAMPLE_COMPLETED,
     ASSEMBLY_SAMPLE_NO_DATA,
@@ -338,6 +346,54 @@ async def get_assembly_genome_map_parquet(
         pool, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
     return Response(content=body, media_type=PARQUET_MEDIA_TYPE)
+
+
+@assembly_router.get(
+    PATH_ASSEMBLY_GENOME_QUALITY_PARQUET,
+    response_class=Response,
+    responses=PARQUET_RESPONSES,
+)
+async def get_assembly_genome_quality_parquet(
+    prep_sample_idx: Annotated[int, Field(gt=0)],
+    processing_idx: Annotated[int, Field(gt=0)],
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    signing_key: bytes = Depends(get_flight_signing_key),
+    data_plane_url: str = Depends(get_data_plane_url),
+    caller: HumanUser = Depends(require_complete_profile),
+    _scope: Principal = Depends(require_scope(Scope.ASSEMBLY_DOGET)),
+) -> Response:
+    """One assembly run's MAG and LCG genomes with their CheckM scores, as Parquet:
+    `genome_idx` plus `BIN_QUALITY_SCORE_COLUMNS`, one row per genome. The client
+    feature-table build gates the de novo arm on these, as the server build does on
+    the same rows (`fetch_denovo_genome_quality`).
+
+    ``assembly:doget``, the scope that opens ``bin_quality`` to a human through
+    the run mint. Runs the genome map's gates (``_authorize_assembly_genome_map``)
+    first, so a 404 and a 422 here mean what they mean there. 422 also when a
+    genome has no usable score (`unscored_genome_detail`); 502 when the data plane
+    read fails. `prep_sample_idx` is in the path and not in the rows, as on the map.
+    """
+    await _authorize_assembly_genome_map(
+        pool, caller=caller, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
+    )
+    try:
+        table, unscored = await fetch_denovo_genome_quality(
+            pool,
+            prep_sample_idx=[prep_sample_idx],
+            processing_idx=processing_idx,
+            data_plane_url=data_plane_url,
+            signing_key=signing_key,
+        )
+    except BinQualityFetchError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if unscored:
+        raise HTTPException(
+            status_code=422,
+            detail=unscored_genome_detail(unscored, processing_idx=processing_idx),
+        )
+    sink = pa.BufferOutputStream()
+    pq.write_table(table.drop_columns(["prep_sample_idx"]), sink)
+    return Response(content=sink.getvalue().to_pybytes(), media_type=PARQUET_MEDIA_TYPE)
 
 
 @assembly_router.get(PATH_ASSEMBLY_GENOME_MAP)

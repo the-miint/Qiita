@@ -18,22 +18,28 @@ import secrets
 import struct
 import uuid
 
+import pyarrow as pa
+import pyarrow.flight as flight
+import pyarrow.parquet as pq
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_ASSEMBLY_GENOME_MAP,
     URL_ASSEMBLY_GENOME_MAP_PARQUET,
+    URL_ASSEMBLY_GENOME_QUALITY_PARQUET,
     URL_ASSEMBLY_RUN_DOGET,
 )
 from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
     ASSEMBLED_SEQUENCE_TABLE,
+    BIN_QUALITY_TABLE,
     KIND_LCG,
     KIND_MAG,
 )
 from qiita_common.auth_constants import Scope
 
+from qiita_control_plane import denovo_genome_quality
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.testing.db_seeds import (
     seed_bare_feature,
@@ -161,6 +167,7 @@ async def run(postgres_pool):
         "minted_run": minted_run,
         "unminted_run": unminted_run,
         "pairs": {(features["lcg"], genomes["lcg"]), (features["mag"], genomes["mag"])},
+        "genomes": genomes,
     }
 
     await teardown_entity_graph(
@@ -385,6 +392,106 @@ async def test_genome_map_parquet_checks_access_before_existence(ctx, run):
     that would confirm what does."""
     resp = await ctx["user"].get(_map_parquet_url(run["prep_sample_idx"], 10**9))
     assert resp.status_code == 403, resp.text
+
+
+# ---------------------------------------------------------------------------
+# The genome quality
+# ---------------------------------------------------------------------------
+
+
+def _quality_url(prep_sample_idx: int, processing_idx: int) -> str:
+    return URL_ASSEMBLY_GENOME_QUALITY_PARQUET.format(
+        prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
+    )
+
+
+@pytest.fixture
+def bin_quality(monkeypatch):
+    """Serve `state["rows"]`, `(prep_sample_idx, kind, bin_id, completeness,
+    contamination)` tuples, in place of the data plane's `bin_quality` DoGet, and
+    record each ticket's table and filter in `state["filters"]`."""
+    state = {"rows": [], "filters": [], "error": None}
+
+    def _fake_do_get(data_plane_url, ticket_bytes):
+        if state["error"] is not None:
+            raise state["error"]
+        rows = state["rows"]
+        return pa.table(
+            {
+                "prep_sample_idx": pa.array([r[0] for r in rows], pa.int64()),
+                "kind": pa.array([r[1] for r in rows], pa.string()),
+                "bin_id": pa.array([r[2] for r in rows], pa.string()),
+                "completeness": pa.array([r[3] for r in rows], pa.float64()),
+                "contamination": pa.array([r[4] for r in rows], pa.float64()),
+            }
+        )
+
+    real_sign = denovo_genome_quality.sign_ticket
+
+    def _recording_sign(**kwargs):
+        state["filters"].append((kwargs["table"], kwargs["filter"]))
+        return real_sign(**kwargs)
+
+    monkeypatch.setattr(denovo_genome_quality, "do_get_bin_quality", _fake_do_get)
+    monkeypatch.setattr(denovo_genome_quality, "sign_ticket", _recording_sign)
+    return state
+
+
+async def test_genome_quality_serves_each_genome_with_its_scores(ctx, run, bin_quality):
+    """One row per MAG/LCG genome of the run, keyed by `genome_idx`, with the
+    scores of the subject it was minted from; the ticket names this run and
+    prep_sample only."""
+    ps = run["prep_sample_idx"]
+    bin_quality["rows"] = [
+        (ps, KIND_LCG, "contig_1", 97.5, 0.5),
+        (ps, KIND_MAG, "bin.1", 60.0, 12.0),
+    ]
+    resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
+    assert resp.status_code == 200, resp.text
+    table = pq.read_table(pa.BufferReader(pa.py_buffer(resp.content)))
+    assert table.column_names == ["genome_idx", "completeness", "contamination"]
+    assert sorted(table.to_pylist(), key=lambda r: r["genome_idx"]) == sorted(
+        [
+            {"genome_idx": run["genomes"]["lcg"], "completeness": 97.5, "contamination": 0.5},
+            {"genome_idx": run["genomes"]["mag"], "completeness": 60.0, "contamination": 12.0},
+        ],
+        key=lambda r: r["genome_idx"],
+    )
+    assert bin_quality["filters"] == [
+        (BIN_QUALITY_TABLE, {"prep_sample_idx": [ps], "processing_idx": [run["minted_run"]]})
+    ]
+
+
+async def test_genome_quality_refuses_a_run_with_an_unscored_genome(ctx, run, bin_quality):
+    """The MAG has a score and the LCG does not: 422, not a table one genome short."""
+    ps = run["prep_sample_idx"]
+    bin_quality["rows"] = [(ps, KIND_MAG, "bin.1", 60.0, 12.0)]
+    resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
+    assert resp.status_code == 422, resp.text
+    assert "no usable CheckM score" in resp.json()["detail"]
+
+
+async def test_genome_quality_runs_the_genome_map_gates_before_reading_the_lake(
+    ctx, run, bin_quality
+):
+    """403 without access, 422 on unminted memberships, 404 on a run that never
+    assembled, each before any `bin_quality` ticket is signed."""
+    ps = run["prep_sample_idx"]
+    no_access = await ctx["user"].get(_quality_url(ps, run["minted_run"]))
+    unminted = await ctx["admin"].get(_quality_url(ps, run["unminted_run"]))
+    missing = await ctx["admin"].get(_quality_url(ps, 10**9))
+    assert no_access.status_code == 403, no_access.text
+    assert unminted.status_code == 422, unminted.text
+    assert "assembly-genome backfill" in unminted.json()["detail"]
+    assert missing.status_code == 404, missing.text
+    assert bin_quality["filters"] == []
+
+
+async def test_genome_quality_answers_502_when_the_data_plane_read_fails(ctx, run, bin_quality):
+    bin_quality["error"] = flight.FlightUnavailableError("data plane down")
+    resp = await ctx["admin"].get(_quality_url(run["prep_sample_idx"], run["minted_run"]))
+    assert resp.status_code == 502, resp.text
+    assert "data plane down" in resp.json()["detail"]
 
 
 # ---------------------------------------------------------------------------

@@ -44,7 +44,11 @@ from qiita_common.models import AlignmentDefinitionStatus
 from qiita_common.parquet import PARQUET_OPTS_INTERMEDIATE, validate_parquet_path
 
 from ..actions.library import export_assembly_member_genome, export_member_genome
-from ..denovo_genome_quality import fetch_denovo_genome_quality, unscored_genome_detail
+from ..denovo_genome_quality import (
+    BinQualityFetchError,
+    fetch_denovo_genome_quality,
+    unscored_genome_detail,
+)
 from ..feature_table import (
     denovo_alignment_processing_idx,
     denovo_assembly_deprecation_error,
@@ -287,12 +291,8 @@ async def _stage_denovo_genome_quality(
             data_plane_url=data_plane_url,
             signing_key=signing_key,
         )
-    except Exception as exc:
-        raise _submission_dp_fetch_failure(
-            f"could not fetch bin_quality for assembly run {processing_idx} from the "
-            f"data plane: {type(exc).__name__}: {exc}",
-            exc,
-        ) from exc
+    except BinQualityFetchError as exc:
+        raise _submission_dp_fetch_failure(str(exc), exc.__cause__) from exc
     if unscored:
         raise _submission_bad_input(unscored_genome_detail(unscored, processing_idx=processing_idx))
     quality_path = workspace / "denovo_genome_quality.parquet"

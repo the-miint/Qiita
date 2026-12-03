@@ -41,6 +41,10 @@ _SUBJECT_ARROW_TYPES = {
 _MAX_REPORTED = 20
 
 
+class BinQualityFetchError(Exception):
+    """The data-plane read of `bin_quality` failed; the cause is chained."""
+
+
 def do_get_bin_quality(data_plane_url: str, ticket_bytes: bytes) -> pa.Table:
     """Synchronous Flight DoGet of one assembly run's per-subject quality rows —
     runs in a thread executor (pyarrow.flight is sync). A module function so tests
@@ -136,8 +140,8 @@ async def fetch_denovo_genome_quality(
     signing_key: bytes,
 ) -> tuple[pa.Table, dict[int, int]]:
     """Read one assembly run's subjects for `prep_sample_idx` and their `bin_quality`
-    rows, and return `join_denovo_genome_quality` over them. A data-plane failure
-    propagates; each caller reports it in its own error type.
+    rows, and return `join_denovo_genome_quality` over them. A failed data-plane read
+    raises `BinQualityFetchError`, which each caller reports in its own error type.
 
     The ticket is signed in-process rather than through a route, so one stream
     carries a whole cohort.
@@ -160,17 +164,23 @@ async def fetch_denovo_genome_quality(
     subjects = await fetch_assembly_genome_subject(
         pool, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
-    quality = await run_signed_flight_call(
-        lambda: sign_ticket(
-            table=BIN_QUALITY_TABLE,
-            filter={
-                "prep_sample_idx": prep_sample_idx,
-                "processing_idx": [processing_idx],
-            },
-            secret=signing_key,
-        ),
-        lambda ticket: do_get_bin_quality(data_plane_url, ticket),
-    )
+    try:
+        quality = await run_signed_flight_call(
+            lambda: sign_ticket(
+                table=BIN_QUALITY_TABLE,
+                filter={
+                    "prep_sample_idx": prep_sample_idx,
+                    "processing_idx": [processing_idx],
+                },
+                secret=signing_key,
+            ),
+            lambda ticket: do_get_bin_quality(data_plane_url, ticket),
+        )
+    except Exception as exc:
+        raise BinQualityFetchError(
+            f"could not fetch bin_quality for assembly run {processing_idx} from the "
+            f"data plane: {type(exc).__name__}: {exc}"
+        ) from exc
     return join_denovo_genome_quality(subjects, quality)
 
 
