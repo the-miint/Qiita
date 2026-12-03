@@ -16,6 +16,7 @@ from qiita_common.assembly_constants import BIN_QUALITY_TABLE
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.models.processing import ProcessingStatus
 
+from qiita_control_plane import denovo_genome_quality
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
 from qiita_control_plane.repositories.block import (
     create_alignment_sample_pending,
@@ -24,7 +25,6 @@ from qiita_control_plane.repositories.block import (
 from qiita_control_plane.repositories.processing import transition_processing_status
 from qiita_control_plane.runner import (
     GENOME_MAP_PATH_BINDING,
-    _feature_table,
     _resolve_feature_table_bindings,
 )
 from qiita_control_plane.runner._feature_table import (
@@ -80,14 +80,14 @@ def bin_quality(monkeypatch):
             cols[name] = pa.array([None] * len(state["rows"]), typ)
         return pa.table(cols)
 
-    real_sign = _feature_table.sign_ticket
+    real_sign = denovo_genome_quality.sign_ticket
 
     def _recording_sign(**kwargs):
         state["filters"].append((kwargs["table"], kwargs["filter"]))
         return real_sign(**kwargs)
 
-    monkeypatch.setattr(_feature_table, "_do_get_bin_quality", _fake_do_get)
-    monkeypatch.setattr(_feature_table, "sign_ticket", _recording_sign)
+    monkeypatch.setattr(denovo_genome_quality, "do_get_bin_quality", _fake_do_get)
+    monkeypatch.setattr(denovo_genome_quality, "sign_ticket", _recording_sign)
     return state
 
 
@@ -667,7 +667,7 @@ async def test_deprecation_is_refused_before_the_unscored_check(
 ):
     """A run that is BOTH deprecated and unscored reports the deprecation.
 
-    This is the ordering `_write_denovo_genome_quality`'s comment rests on — that the
+    This is the ordering `_stage_denovo_genome_quality`'s docstring rests on — that the
     runs predating circular-genome scoring are turned away by status before anything
     reads their scores. Without it the caller is told to fix the scores of a run whose
     replacement already exists.
