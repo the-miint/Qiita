@@ -3,8 +3,8 @@
 POST /reference/{source_idx}/derive (`reference:write`) creates the derived
 reference in `pending`, its qiita.reference_derivation row and the snapshot of the
 flags it excludes, in one transaction; the host-reference-derive workflow then fills
-it in. The derivation row is what admits the derived reference's `pending → loading`
-edge (`transition_reference_status`), so it must exist before that workflow runs.
+it in, starting from the `pending → loading` edge that `transition_reference_status`
+admits only for a derived reference.
 GET /reference/{idx}/derivation (`reference:read`) reads where a reference came from
 and what it excluded.
 """
@@ -24,29 +24,31 @@ from qiita_common.models import (
     HostContigFlag,
     ReferenceDerivation,
     ReferenceDeriveRequest,
-    ReferenceStatus,
 )
 
 from ..auth.guards import require_complete_profile, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..deps import get_db_pool
 from ..repositories.reference_derivation import (
+    DerivationKeepsNothing,
     NoActiveHostContigFlag,
     ReferenceNameTaken,
     create_derived_reference,
     get_derivation,
     list_derivation_snapshot,
 )
-from ._helpers import REFERENCE_NOT_FOUND_DETAIL
+from ._helpers import lock_active_host_reference
 
 router = APIRouter(prefix=PATH_REFERENCE_PREFIX, tags=["reference"])
 
 
-async def _derivation(db: asyncpg.Connection | asyncpg.Pool, reference_idx: int):
-    derivation = await get_derivation(db, reference_idx)
+async def _derivation(conn: asyncpg.Connection, reference_idx: int):
+    """The derivation and its snapshot, read in the caller's transaction so a delete
+    committing between the two reads cannot pair a derivation with no snapshot."""
+    derivation = await get_derivation(conn, reference_idx)
     if derivation is None:
         return None
-    excluded = await list_derivation_snapshot(db, reference_idx)
+    excluded = await list_derivation_snapshot(conn, reference_idx)
     return ReferenceDerivation(
         **dict(derivation),
         excluded=[HostContigFlag.model_validate(dict(r)) for r in excluded],
@@ -62,30 +64,11 @@ async def derive_reference(
     _scope: Principal = Depends(require_scope(Scope.REFERENCE_WRITE)),
 ) -> ReferenceDerivation:
     """Create a host reference derived from active host reference `reference_idx`,
-    excluding its active flags. Refuses a source with no active flag."""
+    excluding its active flags. Refuses a source with no active flag, or one whose
+    every member is flagged."""
     try:
         async with pool.acquire() as conn, conn.transaction():
-            # FOR SHARE: the delete gate's FOR UPDATE waits, and a delete started
-            # first makes this wait and then find no row.
-            source = await conn.fetchrow(
-                "SELECT is_host, status FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
-                reference_idx,
-            )
-            if source is None:
-                raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
-            if not source["is_host"]:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"reference {reference_idx} is not a host reference",
-                )
-            if source["status"] != ReferenceStatus.ACTIVE:
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        f"reference {reference_idx} is {source['status']!r};"
-                        " only an active host reference is derived from"
-                    ),
-                )
+            await lock_active_host_reference(conn, reference_idx, action="be derived from")
             derived_idx = await create_derived_reference(
                 conn,
                 source_reference_idx=reference_idx,
@@ -94,7 +77,7 @@ async def derive_reference(
                 created_by_idx=user.principal_idx,
             )
             derivation = await _derivation(conn, derived_idx)
-    except (ReferenceNameTaken, NoActiveHostContigFlag) as exc:
+    except (ReferenceNameTaken, NoActiveHostContigFlag, DerivationKeepsNothing) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return derivation
 
@@ -107,7 +90,8 @@ async def get_reference_derivation(
 ) -> ReferenceDerivation:
     """Where `reference_idx` was derived from and the flags it excluded. 404s a
     reference that was not derived, as well as an unknown one."""
-    derivation = await _derivation(pool, reference_idx)
+    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read"):
+        derivation = await _derivation(conn, reference_idx)
     if derivation is None:
         raise HTTPException(status_code=404, detail=f"reference {reference_idx} has no derivation")
     return derivation

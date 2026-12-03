@@ -29,6 +29,7 @@ from qiita_common.api_paths import (
     URL_REFERENCE_BY_IDX,
     URL_REFERENCE_HOST_CONTIG_FLAG,
 )
+from qiita_common.models import ReferenceStatus, WorkTicketState
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
 from _runner_helpers import LocalComputeBackendClient, signed_stream_opener
@@ -226,7 +227,7 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
         )
         source = loaded["reference_idx"]
         created.append(source)
-        assert loaded["work_ticket"]["state"] == "completed", loaded["work_ticket"]
+        assert loaded["work_ticket"]["state"] == WorkTicketState.COMPLETED, loaded["work_ticket"]
         source_indexes = await _indexes(postgres_pool, source)
         assert set(source_indexes) == {"rype", "minimap2"}
         assert _host_reads(source_indexes["rype"][0], _EBV_READS | _HUMAN_READ) == {1, 2, 3, 4}
@@ -249,7 +250,7 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
         )
         target = derived["reference_idx"]
         created.append(target)
-        assert derived["work_ticket"]["state"] == "completed", derived["work_ticket"]
+        assert derived["work_ticket"]["state"] == WorkTicketState.COMPLETED, derived["work_ticket"]
         assert derived["action_context"] == {
             "source_reference_idx": source,
             "build_rype": True,
@@ -261,7 +262,7 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
         reference = await postgres_pool.fetchrow(
             "SELECT status, is_host FROM qiita.reference WHERE reference_idx = $1", target
         )
-        assert (reference["status"], reference["is_host"]) == ("active", True)
+        assert (reference["status"], reference["is_host"]) == (ReferenceStatus.ACTIVE, True)
         derived_indexes = await _indexes(postgres_pool, target)
         assert set(derived_indexes) == {"rype", "minimap2"}
         # The bucket is named after each reference; the build settings carry over.

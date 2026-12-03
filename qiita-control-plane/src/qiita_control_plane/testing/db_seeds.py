@@ -12,9 +12,11 @@ repository-layer trigger tests that roll back, build the SQL inline against the
 open connection instead.
 """
 
+import asyncio
 import json
 import secrets
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 import asyncpg
@@ -258,6 +260,41 @@ async def delete_host_filter_profile(pool: asyncpg.Pool, host_filter_profile_idx
             term_idx,
             _UNCLAIMED_HOST_TERM_PREFIX,
         )
+
+
+async def respond_during_reference_delete[T](
+    pool: asyncpg.Pool, reference_idx: int, send: Callable[[], Awaitable[T]]
+) -> T:
+    """Run `send` (a request naming `reference_idx`) while another connection deletes
+    the reference, as the delete route's teardown does: it locks the row FOR UPDATE,
+    deletes its index and membership rows and the row itself, and holds the
+    transaction open until `send` is blocked on it, then commits. Returns what `send`
+    returned once the delete committed. The reference's features are left for the
+    caller to delete."""
+    from .postgres import cancel_unfinished, until_blocked_by
+
+    task = None
+    async with pool.acquire() as deleter:
+        held = deleter.transaction()
+        await held.start()
+        try:
+            await deleter.execute(
+                "SELECT 1 FROM qiita.reference WHERE reference_idx = $1 FOR UPDATE", reference_idx
+            )
+            for table in ("reference_index", "reference_membership", "reference"):
+                await deleter.execute(
+                    f"DELETE FROM qiita.{table} WHERE reference_idx = $1", reference_idx
+                )
+            task = asyncio.create_task(send())
+            await asyncio.wait_for(until_blocked_by(pool, deleter, task), 10)
+            if task.done():
+                raise AssertionError("the request did not wait for the reference delete")
+        except BaseException:
+            await cancel_unfinished(task)
+            await held.rollback()
+            raise
+        await held.commit()
+    return await task
 
 
 async def delete_host_reference_graph(pool: asyncpg.Pool, reference_idxs: list[int]) -> None:

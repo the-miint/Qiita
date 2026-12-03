@@ -32,6 +32,7 @@ from qiita_common.actions import (
 from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.backend_failure import BackendFailure, FailureKind, StepNoData
 from qiita_common.models import (
+    HOST_CONTIG_EXCLUSION,
     ComputeTarget,
     DefinitionKind,
     DefinitionSettingsEditKind,
@@ -3555,9 +3556,10 @@ async def derived_reference_idx(postgres_pool, reference_idx, second_reference_i
     Yields (derived, source)."""
     await postgres_pool.execute(
         "INSERT INTO qiita.reference_derivation (reference_idx, source_reference_idx, method)"
-        " VALUES ($1, $2, 'host_contig_exclusion')",
+        " VALUES ($1, $2, $3)",
         reference_idx,
         second_reference_idx,
+        HOST_CONTIG_EXCLUSION,
     )
     yield reference_idx, second_reference_idx
     await postgres_pool.execute(
@@ -3607,15 +3609,16 @@ async def test_host_reference_derive_walks_the_reference_to_active(
         "INSERT INTO qiita.work_ticket ("
         "  action_id, action_version, originator_principal_idx,"
         "  scope_target_kind, reference_idx, action_context"
-        ") VALUES ($1, $2, 1, 'reference', $3, $4::jsonb) RETURNING work_ticket_idx",
+        ") VALUES ($1, $2, 1, $3, $4, $5::jsonb) RETURNING work_ticket_idx",
         action_id,
         version,
+        ScopeTargetKind.REFERENCE.value,
         reference_idx,
         json.dumps({"source_reference_idx": source_reference_idx}),
     )
     await _run(wt_idx, postgres_pool, backend, tmp_path / "workspace")
 
-    assert seen["derive"] == (reference_idx, source_reference_idx, "loading")
+    assert seen["derive"] == (reference_idx, source_reference_idx, ReferenceStatus.LOADING)
     assert [name for name, *_ in backend.calls] == [
         "reference_derive",
         "reference_derive_chunks",
@@ -3623,10 +3626,10 @@ async def test_host_reference_derive_walks_the_reference_to_active(
         "build_minimap2_index",
     ]
     assert backend.status_at == {
-        "reference_derive": "loading",
-        "reference_derive_chunks": "loading",
-        "build_rype_index": "indexing",
-        "build_minimap2_index": "indexing",
+        "reference_derive": ReferenceStatus.LOADING,
+        "reference_derive_chunks": ReferenceStatus.LOADING,
+        "build_rype_index": ReferenceStatus.INDEXING,
+        "build_minimap2_index": ReferenceStatus.INDEXING,
     }
     inputs = {name: i for name, i, *_ in backend.calls}
     for job in ("reference_derive", "reference_derive_chunks"):
@@ -3646,7 +3649,7 @@ async def test_host_reference_derive_walks_the_reference_to_active(
         await postgres_pool.fetchval(
             "SELECT status FROM qiita.reference WHERE reference_idx = $1", reference_idx
         )
-        == "active"
+        == ReferenceStatus.ACTIVE
     )
 
 

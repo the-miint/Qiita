@@ -17,8 +17,8 @@ reaches the system and whether the auth model can gate it:
 `token revoke-all`, `principal set-role`, `reference exclusion add / remove`,
 `reference host-contig-flag add / remove` and `host-filter-profile repoint` are
 HTTP+PAT and by the rule could live in `qiita`; they stay here for operator
-discoverability (beside `set-system-role`, in set-role's case; the curator writes
-beside one another), not because the split forces them.
+discoverability (beside `set-system-role`, in set-role's case; the curation writes
+sit together), not because the split forces them.
 
 For the subcommand list and per-flag details, run `qiita-admin --help` (or
 `qiita-admin <subcommand> --help`) — the argparse help is the ground truth, so

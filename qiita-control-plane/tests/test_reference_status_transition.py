@@ -6,7 +6,7 @@ reference: one with a qiita.reference_derivation row. Any other reference leavin
 import uuid
 
 import pytest
-from qiita_common.models import ReferenceStatus
+from qiita_common.models import HOST_CONTIG_EXCLUSION, ReferenceStatus
 
 from qiita_control_plane.actions.reference import (
     IllegalStatusTransition,
@@ -47,9 +47,10 @@ async def test_pending_to_loading_admitted_for_a_derived_reference(postgres_pool
     try:
         await postgres_pool.execute(
             "INSERT INTO qiita.reference_derivation (reference_idx, source_reference_idx, method)"
-            " VALUES ($1, $2, 'host_contig_exclusion')",
+            " VALUES ($1, $2, $3)",
             derived_idx,
             source_idx,
+            HOST_CONTIG_EXCLUSION,
         )
         moved = await transition_reference_status(
             postgres_pool, derived_idx, ReferenceStatus.LOADING

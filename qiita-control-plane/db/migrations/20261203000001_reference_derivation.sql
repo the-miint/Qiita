@@ -21,7 +21,6 @@ CREATE TABLE qiita.reference_derivation (
     source_reference_idx BIGINT NOT NULL
                          REFERENCES qiita.reference (reference_idx) ON DELETE RESTRICT,
     method               TEXT        NOT NULL,
-    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
 
     CONSTRAINT reference_derivation_method_check
         CHECK (method IN ('host_contig_exclusion')),

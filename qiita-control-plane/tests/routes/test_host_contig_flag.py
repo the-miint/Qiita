@@ -18,6 +18,7 @@ from qiita_common.models import ReferenceStatus
 
 from qiita_control_plane.testing.db_seeds import (
     delete_host_reference_graph,
+    respond_during_reference_delete,
     seed_bare_feature,
     seed_bare_reference,
     seed_host_reference_with_members,
@@ -197,3 +198,23 @@ async def test_unflag_unknown_reference_is_404(ctx):
 async def test_wet_lab_admin_cannot_unflag(ctx):
     resp = await ctx["wet"].post(_unflag_url(ctx["host_idx"]), json={"accessions": [_EBV]})
     assert resp.status_code == 403, resp.text
+
+
+async def test_a_flag_waits_out_a_delete_of_its_reference(ctx):
+    """The flag reads its reference FOR SHARE, which the reference delete's FOR UPDATE
+    excludes: a flag racing a delete waits for it, then finds the reference gone (404)
+    rather than passing the check and failing on the membership foreign key."""
+    pool = ctx["pool"]
+    host_idx = ctx["host_idx"]
+    try:
+        resp = await respond_during_reference_delete(
+            pool,
+            host_idx,
+            lambda: ctx["admin"].post(_url(host_idx), json={"accessions": [_EBV], "reason": "x"}),
+        )
+    finally:
+        await pool.execute(
+            "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])",
+            list(ctx["features"].values()),
+        )
+    assert resp.status_code == 404, resp.text

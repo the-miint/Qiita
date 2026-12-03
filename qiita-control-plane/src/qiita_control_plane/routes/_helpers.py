@@ -32,6 +32,7 @@ from qiita_common.models import (
     MetadataFieldWriteResult,
     MissingReasonRef,
     NaturalKeyLookupResponse,
+    ReferenceStatus,
     RequestItemProblem,
     SampleGlobalFieldResponse,
     SampleMetadataWriteResponse,
@@ -152,6 +153,35 @@ async def require_reference_exists(pool: asyncpg.Pool, reference_idx: int) -> No
     )
     if exists is None:
         raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
+
+
+async def lock_active_host_reference(
+    conn: asyncpg.Connection, reference_idx: int, *, action: str
+) -> None:
+    """Refuse unless `reference_idx` is an active host reference: 404 unknown, 422 not
+    a host reference, 409 not active (the detail ends "only an active host reference
+    can {action}"). Must run in the caller's transaction. The row is read FOR SHARE,
+    which conflicts with the reference delete gate's FOR UPDATE: a delete cannot run
+    between this check and the caller's write, and one that started first makes this
+    wait and then find no row."""
+    ref = await conn.fetchrow(
+        "SELECT is_host, status FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
+        reference_idx,
+    )
+    if ref is None:
+        raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
+    if not ref["is_host"]:
+        raise HTTPException(
+            status_code=422, detail=f"reference {reference_idx} is not a host reference"
+        )
+    if ref["status"] != ReferenceStatus.ACTIVE:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"reference {reference_idx} is {ref['status']!r};"
+                f" only an active host reference can {action}"
+            ),
+        )
 
 
 # The one wording for "no such alignment", shared by every route that keys on an

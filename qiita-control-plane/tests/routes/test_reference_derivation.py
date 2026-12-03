@@ -16,10 +16,11 @@ from qiita_common.api_paths import (
     URL_REFERENCE_HOST_CONTIG_FLAG,
     URL_REFERENCE_HOST_CONTIG_FLAG_UNFLAG,
 )
-from qiita_common.models import ReferenceStatus
+from qiita_common.models import HOST_CONTIG_EXCLUSION, ReferenceStatus
 
 from qiita_control_plane.testing.db_seeds import (
     delete_host_reference_graph,
+    respond_during_reference_delete,
     seed_bare_feature,
     seed_bare_reference,
     seed_host_reference_with_members,
@@ -88,7 +89,7 @@ async def test_derive_creates_a_pending_host_reference_with_its_snapshot(ctx):
     body = resp.json()
     derived_idx = body["reference_idx"]
     assert body["source_reference_idx"] == ctx["source_idx"]
-    assert body["method"] == "host_contig_exclusion"
+    assert body["method"] == HOST_CONTIG_EXCLUSION
     assert sorted(f["accession"] for f in body["excluded"]) == sorted([_EBV, _HG])
 
     ref = await ctx["pool"].fetchrow(
@@ -180,3 +181,34 @@ async def test_derive_needs_reference_write(ctx):
     await _flag(ctx, [_EBV])
     resp = await _derive(ctx, client=ctx["user"])
     assert resp.status_code == 403, resp.text
+
+
+async def test_derive_refuses_a_source_whose_every_member_is_flagged(ctx):
+    """The job would refuse a roster that keeps nothing, but only after the derived
+    reference exists and blocks deleting its source; the route refuses first."""
+    await _flag(ctx, ["chr1", "chr2", _EBV, _HG])
+    resp = await _derive(ctx)
+    assert resp.status_code == 409, resp.text
+    assert "keep nothing" in resp.json()["detail"]
+    assert (
+        await ctx["pool"].fetchval(
+            "SELECT count(*) FROM qiita.reference_derivation WHERE source_reference_idx = $1",
+            ctx["source_idx"],
+        )
+        == 0
+    )
+
+
+async def test_derive_waits_out_a_delete_of_its_source(ctx):
+    """The derive reads its source FOR SHARE, which the reference delete's FOR UPDATE
+    excludes: a derive racing a delete waits for it, then finds the source gone (404)
+    rather than passing the check and failing on the derivation's foreign key."""
+    pool = ctx["pool"]
+    try:
+        resp = await respond_during_reference_delete(pool, ctx["source_idx"], lambda: _derive(ctx))
+    finally:
+        await pool.execute(
+            "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])",
+            list(ctx["features"].values()),
+        )
+    assert resp.status_code == 404, resp.text

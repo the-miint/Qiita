@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 
 import asyncpg
 import pytest
+from qiita_common.models import Platform
 
 from qiita_control_plane.testing.db_seeds import seed_host_reference
 
@@ -45,8 +46,9 @@ async def _seed_profile(conn) -> dict[str, int]:
     profile_idx = await conn.fetchval(
         "INSERT INTO qiita.host_filter_profile"
         " (host_term_idx, platform, rype_reference_idx, minimap2_reference_idx, created_by_idx)"
-        " VALUES ($1, 'illumina', $2, $3, $4) RETURNING idx",
+        " VALUES ($1, $2, $3, $4, $5) RETURNING idx",
         term_idx,
+        Platform.ILLUMINA.value,
         old_rype,
         minimap2,
         principal_idx,

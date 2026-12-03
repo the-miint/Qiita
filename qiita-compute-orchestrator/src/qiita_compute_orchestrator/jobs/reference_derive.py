@@ -41,11 +41,10 @@ from ._derivation_roster import load_derivation_roster
 from ._reference_staging import (
     REFERENCE_MEMBERSHIP_FILE,
     REFERENCE_TAXONOMY_FILE,
-    anomaly,
-    warn_anomaly,
     write_reference_membership,
     write_reference_taxonomy,
 )
+from ._sql_anomaly import anomaly, warn_anomaly
 
 _LOG = logging.getLogger(__name__)
 
@@ -123,6 +122,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     if not inputs.derivation_roster.exists():
         raise FileNotFoundError(f"derivation_roster not found: {inputs.derivation_roster}")
 
+    # A directory holding only the two staged files: register-files registers every
+    # Parquet file and Parquet directory under `staging_dir`
+    # (`runner._reconstruct._staged_register_files`), and the workspace also holds
+    # DuckDB's spill directory.
     staging = workspace / "staging"
     staging.mkdir(parents=True)
     membership_out = validate_parquet_path(staging / REFERENCE_MEMBERSHIP_FILE)

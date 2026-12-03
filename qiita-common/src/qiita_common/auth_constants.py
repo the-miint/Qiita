@@ -128,8 +128,9 @@ class Scope(StrEnum):
     # withdraw individual runs of a sound config. A mask is kept as the record of
     # what filtered published data; deprecation preserves it and adds the
     # judgment. Separate from the minting capability (READ_MASKED_DOGET) because
-    # a service account that mints masks must not be able to void them.
-    # system_admin only, in ROLE_IMPLIED_SCOPES.
+    # a service account that mints masks must not be able to void them. Also
+    # gates repointing a host-filter profile, which decides what later masks
+    # filter against. system_admin only, in ROLE_IMPLIED_SCOPES.
     MASK_DEFINITION_LIFECYCLE = "mask_definition:lifecycle"
     # Processing-run LIFECYCLE: deprecate a qiita.processing config, and withdraw
     # individual (run, sample) pairs of a sound one. Separate from

@@ -5,11 +5,17 @@ derivation time is stated on the tables' migration.
 """
 
 import asyncpg
+from qiita_common.models import HOST_CONTIG_EXCLUSION
 
 from .host_contig_flag import FLAG_COLUMNS, FLAG_JOIN
 
-# The only method today; the CHECK on qiita.reference_derivation.method names it.
-HOST_CONTIG_EXCLUSION = "host_contig_exclusion"
+# True for a source member `m` that derived reference $1's snapshot excludes. A flag
+# names a member, so every excluded feature is a member of the source.
+SNAPSHOT_EXCLUDES_MEMBER_SQL = (
+    "EXISTS (SELECT 1 FROM qiita.reference_derivation_to_host_contig_flag s"
+    " JOIN qiita.host_contig_flag f ON f.host_contig_flag_idx = s.host_contig_flag_idx"
+    " WHERE s.reference_idx = $1 AND f.feature_idx = m.feature_idx)"
+)
 
 
 class ReferenceNameTaken(Exception):
@@ -18,6 +24,10 @@ class ReferenceNameTaken(Exception):
 
 class NoActiveHostContigFlag(Exception):
     """The source has no active flag, so a derivation would copy it unchanged."""
+
+
+class DerivationKeepsNothing(Exception):
+    """Every member of the source is flagged, so a derivation would keep nothing."""
 
 
 async def create_derived_reference(
@@ -32,14 +42,16 @@ async def create_derived_reference(
     derivation row, and the snapshot of the source's active flags. Must run inside
     the caller's transaction, so a refusal leaves nothing behind. Returns the new
     reference_idx. The caller checks the source (exists, host, active) under a lock;
-    this does not."""
+    this does not. `kind` and `is_host` are the source's."""
     try:
         reference_idx = await conn.fetchval(
             "INSERT INTO qiita.reference (name, version, kind, is_host, created_by_idx)"
-            " VALUES ($1, $2, 'sequence_reference', true, $3) RETURNING reference_idx",
+            " SELECT $1, $2, s.kind, s.is_host, $3 FROM qiita.reference s"
+            " WHERE s.reference_idx = $4 RETURNING reference_idx",
             name,
             version,
             created_by_idx,
+            source_reference_idx,
         )
     except asyncpg.UniqueViolationError as exc:
         raise ReferenceNameTaken(f"Reference ({name!r}, {version!r}) already exists") from exc
@@ -63,6 +75,17 @@ async def create_derived_reference(
             f"reference {source_reference_idx} has no active host contig flag;"
             " a derivation would copy it unchanged"
         )
+    kept = await conn.fetchval(
+        "SELECT count(*) FROM qiita.reference_membership m"
+        f" WHERE m.reference_idx = $2 AND NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL}",
+        reference_idx,
+        source_reference_idx,
+    )
+    if kept == 0:
+        raise DerivationKeepsNothing(
+            f"every member of reference {source_reference_idx} is flagged;"
+            " a derivation would keep nothing"
+        )
     return reference_idx
 
 
@@ -71,7 +94,7 @@ async def get_derivation(
 ) -> asyncpg.Record | None:
     """The derivation row of `reference_idx`, or None when it was not derived."""
     return await db.fetchrow(
-        "SELECT reference_idx, source_reference_idx, method, created_at"
+        "SELECT reference_idx, source_reference_idx, method"
         " FROM qiita.reference_derivation WHERE reference_idx = $1",
         reference_idx,
     )

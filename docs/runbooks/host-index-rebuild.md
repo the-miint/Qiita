@@ -1,5 +1,7 @@
 # Rebuilding a host index without contaminated contigs
 
+For a system_admin, working from the deploy host.
+
 How to take contigs that are not host out of a host-filter index: find them, flag
 them, build a new host reference without them, point the host-filter profile at it,
 and re-mask. The first use was Epstein–Barr virus (EBV) in
@@ -18,8 +20,9 @@ re-derived with the same resources.
 ## What you need
 
 - A PAT for a system_admin carrying `reference:read`, `reference:write`,
-  `reference:exclusion:write` and `mask_definition:lifecycle`
-  (`docs/auth.md` lists which command needs which).
+  `reference:exclusion:write`, `mask_definition:lifecycle` (the repoint and the
+  mask deprecation) and `prep_sample:write` (the re-mask and any re-alignment);
+  `docs/auth.md` lists which command needs which.
 - Shell access on the deploy host for `make lake-shell` (steps 2 and 6).
 - The EBV reference genome, NC_007605.1, as a FASTA file on that host.
 
@@ -33,15 +36,27 @@ qiita host-filter-profile list --platform illumina
 qiita reference list --host --active
 ```
 
-The human (NCBI 9606) profile's `rype_reference_idx` is `S`. Note its
+The profile list names each profile's host by `host_term_idx`; the human one is
+the row whose term is NCBI taxon 9606:
+
+```sql
+-- make lake-shell
+SELECT p.idx AS profile_idx, t.term_id, t.label, p.rype_reference_idx, p.minimap2_reference_idx
+FROM qiita_cp.qiita.host_filter_profile p
+JOIN qiita_cp.qiita.terminology_term t ON t.idx = p.host_term_idx
+WHERE p.platform = 'illumina';
+```
+
+That profile's `rype_reference_idx` is `S`. Note its
 `minimap2_reference_idx` too: the second stage is a separate reference (step 3).
 
 ## 2. Screen the reference for every contig that is not host
 
-Do not stop at the contigs already reported. Many HPRC samples are
+Do not stop at the contigs already reported. Many HPRC assemblies come from
 EBV-transformed cell lines, so expect more EBV contigs than the two found first.
 Align `S`'s own sequence, as stored in the lake, against the EBV genome with miint,
-and list each contig that hits, with its length beside the length of EBV it covers:
+and list each contig that hits, with its length beside the length of EBV it covers.
+The hits go into a table, so the report can be re-run (or re-cut) without realigning:
 
 ```sql
 -- make lake-shell; raise the limits first, this is one pass over all of S.
@@ -144,7 +159,8 @@ qiita reference list --host --active              # D is active
 In `make lake-shell`, check that `D` has `S`'s members less the flagged ones, and
 that the EBV genome no longer classifies as host. Tile EBV into 150 bp reads and
 classify them against each reference's rype index, at the host filter's threshold
-(`_RYPE_THRESHOLD` in `jobs/host_filter.py`):
+(`_RYPE_THRESHOLD` in `jobs/host_filter.py`; substitute its current value for
+`<_RYPE_THRESHOLD>`):
 
 ```sql
 SELECT reference_idx, count(*) AS member
@@ -161,7 +177,7 @@ CREATE TABLE ebv_tile AS
     FROM ebv e, range(1, length(e.sequence1) - 149, 75) t(start);
 
 SELECT count(DISTINCT read_id) AS host_tile
-FROM rype_classify('<fs_path of S or D>', 'ebv_tile', id_column := 'read_id', threshold := 0.05);
+FROM rype_classify('<fs_path of S or D>', 'ebv_tile', id_column := 'read_id', threshold := <_RYPE_THRESHOLD>);
 ```
 
 Expect many host tiles against `S` and none, or a few borderline ones, against `D`.
@@ -210,12 +226,13 @@ curl -sS -X PATCH "$QIITA_CONTROL_PLANE_URL/api/v1/mask-definition/<old mask>/st
          "reason": "host index contained EBV contigs; re-masked against reference <D>"}'
 ```
 
-Deprecating first would leave nothing to supersede with and stop the old mask from
-being minted against while its replacement does not yet exist. The route refuses
+Do not deprecate first. The old mask would have no replacement to name, and nothing
+could be minted against it while the replacement does not yet exist. The route refuses
 while a work ticket carrying the old mask is unfinished, or while the mask is a
 side of a `same` or `similar` output equivalence.
 
 ## 10. Keep the old reference
 
-Leave `S` active. Its masks name it, and the profile's history names it, so a
-`DELETE /reference/<S>` is refused anyway (`409`, before anything is removed).
+Leave `S` active: the masks minted against it keep naming it. `D`'s derivation and
+the profile's history both name `S` too, so a `DELETE /reference/<S>` is refused
+anyway (`409`, before anything is removed).

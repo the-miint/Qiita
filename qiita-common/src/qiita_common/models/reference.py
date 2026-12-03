@@ -457,9 +457,8 @@ class FeatureHashEntry(BaseModel):
 
 # Valid status transitions for references.
 VALID_STATUS_TRANSITIONS: dict[ReferenceStatus, set[ReferenceStatus]] = {
-    # `pending → loading` skips hashing and minting for a reference derived from
-    # one already minted; transition_reference_status admits it only for a
-    # reference with a qiita.reference_derivation row.
+    # `pending → loading` is a derived reference's edge; transition_reference_status
+    # (actions/reference.py) says when it is admitted.
     ReferenceStatus.PENDING: {
         ReferenceStatus.HASHING,
         ReferenceStatus.LOADING,

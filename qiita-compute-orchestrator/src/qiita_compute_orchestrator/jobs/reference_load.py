@@ -80,11 +80,10 @@ from ._phylogeny import BRANCH_LENGTH_RELATIVE_TOLERANCE, tree_difference
 from ._reference_staging import (
     REFERENCE_MEMBERSHIP_FILE,
     REFERENCE_TAXONOMY_FILE,
-    anomaly,
-    warn_anomaly,
     write_reference_membership,
     write_reference_taxonomy,
 )
+from ._sql_anomaly import anomaly, warn_anomaly
 
 _LOG = logging.getLogger(__name__)
 

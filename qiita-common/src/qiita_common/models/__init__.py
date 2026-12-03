@@ -207,8 +207,6 @@ from qiita_common.models.host_contig_flag import (
     HostContigFlagCreateRequest,
     HostContigFlagMutationResponse,
     HostContigTargets,
-    ReferenceDerivation,
-    ReferenceDeriveRequest,
 )
 from qiita_common.models.host_filter_profile import (
     HostFilterOutcome,
@@ -315,6 +313,11 @@ from qiita_common.models.reference import (
     ReferenceStatusUpdate,
     Tier,
     read_mask_reason_sql_list,
+)
+from qiita_common.models.reference_derivation import (
+    HOST_CONTIG_EXCLUSION,
+    ReferenceDerivation,
+    ReferenceDeriveRequest,
 )
 from qiita_common.models.run_folder import (
     IlluminaRunInfo,
@@ -640,6 +643,8 @@ __all__ = [
     "HostContigFlagCreateRequest",
     "HostContigFlagMutationResponse",
     "HostContigTargets",
+    # Reference derivation.
+    "HOST_CONTIG_EXCLUSION",
     "ReferenceDerivation",
     "ReferenceDeriveRequest",
     # Reference.

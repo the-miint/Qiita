@@ -563,14 +563,17 @@ def test_load_actions_loads_on_disk_host_reference_derive_yaml():
     host-reference-add's whole, so the two workflows cannot build an index
     differently."""
     from qiita_common.api_paths import LibraryPrimitive
-    from qiita_common.models import MINIMAP2_HOST_PRESETS, ScopeTargetKind
+    from qiita_common.models import MINIMAP2_HOST_PRESETS, ReferenceStatus, ScopeTargetKind
 
     by_id = _on_disk_actions_by_id()
     derive = by_id["host-reference-derive"]
     host = by_id["host-reference-add"]
 
     assert derive.target_kind == ScopeTargetKind.REFERENCE
-    assert (derive.success_status, derive.failure_status) == ("active", "failed")
+    assert (derive.success_status, derive.failure_status) == (
+        ReferenceStatus.ACTIVE,
+        ReferenceStatus.FAILED,
+    )
     assert derive.scopes == host.scopes
     assert derive.audience == host.audience
 
@@ -591,7 +594,7 @@ def test_load_actions_loads_on_disk_host_reference_derive_yaml():
     # The membership is written in `loading`: the runner applies a step's status
     # before running it, and pending -> loading is the edge a derived reference takes.
     assert (membership.target_status, membership.inputs, membership.outputs) == (
-        "loading",
+        ReferenceStatus.LOADING,
         [],
         ["derivation_roster"],
     )

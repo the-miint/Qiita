@@ -1010,7 +1010,7 @@ async def test_delete_reference_blocked_by_a_host_filter_profile_or_its_history(
         # `old` is named only by the change row; `new` by the profile as well.
         for reference_idx, detail in (
             (old, "1 host-filter profile change(s)"),
-            (new, "1 host-filter profile(s) name it; repoint them"),
+            (new, "1 host-filter profile(s) name it. Their change history"),
         ):
             for params in ({}, {"force": "true"}):
                 resp = await client.delete(

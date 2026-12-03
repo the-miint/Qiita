@@ -4,16 +4,13 @@ host reference derived from another).
 
 register-files names each DuckLake table after the staged file, so the file names
 here are the table names, and the writers here fix each table's column names and
-order: both jobs write through them, so the two cannot stage them differently. The
-two anomaly helpers are how both report rows that break an expectation.
+order: both jobs write through them, so the two cannot stage them differently.
 
 A private shared helper, not a native job: it exports neither `Inputs` nor
 `execute`, and its leading underscore exempts it from the boot-time job scan.
 """
 
 from __future__ import annotations
-
-import logging
 
 import duckdb
 from qiita_common.taxonomy import rank_columns_sql
@@ -55,34 +52,3 @@ def write_reference_taxonomy(
         "  ORDER BY feature_idx"
         f") TO '{out}' ({PARQUET_OPTS_AT_REST})"
     )
-
-
-def anomaly(
-    conn: duckdb.DuckDBPyConnection, sql: str, params: list | None = None
-) -> tuple[int, list]:
-    """How many rows `sql` returns, and its first five (each row's first column), for a
-    refusal or warning that says both how many and which."""
-    params = params or []
-    (n,) = conn.execute(f"SELECT count(*) FROM ({sql})", params).fetchone()
-    if not n:
-        return 0, []
-    return n, [r[0] for r in conn.execute(f"{sql} LIMIT 5", params).fetchall()]
-
-
-def warn_anomaly(
-    log: logging.Logger,
-    conn: duckdb.DuckDBPyConnection,
-    sql: str,
-    describe: str,
-    params: list | None = None,
-) -> None:
-    """Emit a loud WARNING (never a raise) on the calling job's `log` with the count and
-    first five rows of `sql`, when it returns any.
-
-    For anomalies that real corpora carry and that the load must survive. The
-    WARNING goes through the launcher's step-log handler to the step's stderr
-    narrative (the SLURM job log), the loudest channel this architecture offers
-    today."""
-    n, first = anomaly(conn, sql, params)
-    if n:
-        log.warning("%d %s (e.g. %s)", n, describe, first)

@@ -108,6 +108,7 @@ from ..repositories.block import (
 )
 from ..repositories.exported_identifier import mint_processing_exported_identifiers
 from ..repositories.prep_sample_qc_check import upsert_qc_checks
+from ..repositories.reference_derivation import SNAPSHOT_EXCLUDES_MEMBER_SQL
 from ..repositories.reference_exclusion import resolve_excluded_features
 from ..repositories.reference_index import activate_krepp_build
 from ..repositories.reference_membership import (
@@ -2011,15 +2012,6 @@ async def export_subject_genome_map(
     return out
 
 
-# The source features a derived reference's snapshot excludes ($1: the derived
-# reference). A flag names a member, so each is a member of the source.
-_SNAPSHOT_EXCLUDED_SQL = (
-    "SELECT f.feature_idx FROM qiita.reference_derivation_to_host_contig_flag s"
-    " JOIN qiita.host_contig_flag f ON f.host_contig_flag_idx = s.host_contig_flag_idx"
-    " WHERE s.reference_idx = $1"
-)
-
-
 async def derive_host_membership(
     pool: asyncpg.Pool, reference_idx: int, source_reference_idx: int, output_dir: Path
 ) -> Path:
@@ -2032,8 +2024,8 @@ async def derive_host_membership(
     first run wrote however the flags have changed since. Raises when
     `reference_idx` has no derivation or names another source, when it is not in
     `loading`, when the source is not an active host reference, or when the
-    membership afterwards is not exactly the source's minus the snapshot (a row this
-    would not have written is refused, not indexed)."""
+    membership afterwards is not exactly the source's minus the snapshot, so a wrong
+    membership fails this step before any index is built from it."""
     scope = f"derive-host-membership: reference {reference_idx}"
     async with pool.acquire() as conn, conn.transaction():
         recorded = await conn.fetchval(
@@ -2052,7 +2044,10 @@ async def derive_host_membership(
             reference_idx,
         )
         if status != ReferenceStatus.LOADING:
-            raise RuntimeError(f"{scope} is {status!r}; its membership is copied in 'loading'")
+            raise RuntimeError(
+                f"{scope} is {status!r}; its membership is copied in"
+                f" {ReferenceStatus.LOADING.value!r}"
+            )
         source = await conn.fetchrow(
             "SELECT is_host, status FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
             source_reference_idx,
@@ -2066,7 +2061,7 @@ async def derive_host_membership(
             "INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
             " SELECT $1, m.feature_idx, m.accession FROM qiita.reference_membership m"
             " WHERE m.reference_idx = $2"
-            f"   AND m.feature_idx NOT IN ({_SNAPSHOT_EXCLUDED_SQL})"
+            f"   AND NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL}"
             " ON CONFLICT DO NOTHING",
             reference_idx,
             source_reference_idx,
@@ -2075,7 +2070,7 @@ async def derive_host_membership(
             "WITH expected AS ("
             "  SELECT m.feature_idx, m.accession FROM qiita.reference_membership m"
             "  WHERE m.reference_idx = $2"
-            f"    AND m.feature_idx NOT IN ({_SNAPSHOT_EXCLUDED_SQL})),"
+            f"    AND NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL}),"
             " actual AS ("
             "  SELECT feature_idx, accession FROM qiita.reference_membership"
             "  WHERE reference_idx = $1)"
@@ -2094,10 +2089,8 @@ async def derive_host_membership(
     await _export_query_to_parquet(
         pool,
         sql=(
-            "SELECT m.feature_idx,"
-            f" m.feature_idx IN ({_SNAPSHOT_EXCLUDED_SQL}) AS excluded"
+            f"SELECT m.feature_idx, {SNAPSHOT_EXCLUDES_MEMBER_SQL} AS excluded"
             " FROM qiita.reference_membership m WHERE m.reference_idx = $2"
-            " ORDER BY m.feature_idx"
         ),
         params=(reference_idx, source_reference_idx),
         schema=pa.schema([("feature_idx", pa.int64()), ("excluded", pa.bool_())]),

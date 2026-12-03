@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 
 import asyncpg
 import pytest
+from qiita_common.models import HOST_CONTIG_EXCLUSION
 
 from qiita_control_plane.testing.db_seeds import seed_host_reference_with_members
 
@@ -163,7 +164,7 @@ async def test_derivation_records_source_and_snapshot(postgres_pool):
         source_idx, (feature_idx, _) = await _host_reference_with_members(conn, 2)
         derived_idx, _ = await _host_reference_with_members(conn, 0)
         flag_idx = await _flag(conn, source_idx, feature_idx)
-        await _derive(conn, derived_idx, source_idx, "host_contig_exclusion")
+        await _derive(conn, derived_idx, source_idx, HOST_CONTIG_EXCLUSION)
         await _snapshot(conn, derived_idx, source_idx, flag_idx)
         assert (
             await conn.fetchval(
@@ -181,7 +182,7 @@ async def test_snapshot_holds_only_flags_of_the_source(postgres_pool):
         other_idx, (other_feature,) = await _host_reference_with_members(conn, 1)
         derived_idx, _ = await _host_reference_with_members(conn, 0)
         foreign_flag = await _flag(conn, other_idx, other_feature)
-        await _derive(conn, derived_idx, source_idx, "host_contig_exclusion")
+        await _derive(conn, derived_idx, source_idx, HOST_CONTIG_EXCLUSION)
         # Each expected violation runs in its own savepoint, so the first does not
         # abort the transaction the second runs in.
         with pytest.raises(asyncpg.ForeignKeyViolationError):
@@ -196,7 +197,7 @@ async def test_derivation_is_never_from_itself(postgres_pool):
     async with _rolled_back(postgres_pool) as conn:
         reference_idx, _ = await _host_reference_with_members(conn, 0)
         with pytest.raises(asyncpg.CheckViolationError):
-            await _derive(conn, reference_idx, reference_idx, "host_contig_exclusion")
+            await _derive(conn, reference_idx, reference_idx, HOST_CONTIG_EXCLUSION)
 
 
 async def test_derivation_method_is_closed(postgres_pool):
@@ -212,9 +213,9 @@ async def test_one_derivation_per_reference(postgres_pool):
         source_idx, _ = await _host_reference_with_members(conn, 0)
         other_source_idx, _ = await _host_reference_with_members(conn, 0)
         derived_idx, _ = await _host_reference_with_members(conn, 0)
-        await _derive(conn, derived_idx, source_idx, "host_contig_exclusion")
+        await _derive(conn, derived_idx, source_idx, HOST_CONTIG_EXCLUSION)
         with pytest.raises(asyncpg.UniqueViolationError):
-            await _derive(conn, derived_idx, other_source_idx, "host_contig_exclusion")
+            await _derive(conn, derived_idx, other_source_idx, HOST_CONTIG_EXCLUSION)
 
 
 async def test_snapshotted_flag_cannot_be_deleted(postgres_pool):
@@ -224,7 +225,7 @@ async def test_snapshotted_flag_cannot_be_deleted(postgres_pool):
         source_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
         derived_idx, _ = await _host_reference_with_members(conn, 0)
         flag_idx = await _flag(conn, source_idx, feature_idx)
-        await _derive(conn, derived_idx, source_idx, "host_contig_exclusion")
+        await _derive(conn, derived_idx, source_idx, HOST_CONTIG_EXCLUSION)
         await _snapshot(conn, derived_idx, source_idx, flag_idx)
         with pytest.raises(asyncpg.ForeignKeyViolationError):
             await conn.execute(
@@ -236,6 +237,6 @@ async def test_source_with_a_derivation_cannot_be_deleted(postgres_pool):
     async with _rolled_back(postgres_pool) as conn:
         source_idx, _ = await _host_reference_with_members(conn, 0)
         derived_idx, _ = await _host_reference_with_members(conn, 0)
-        await _derive(conn, derived_idx, source_idx, "host_contig_exclusion")
+        await _derive(conn, derived_idx, source_idx, HOST_CONTIG_EXCLUSION)
         with pytest.raises(asyncpg.ForeignKeyViolationError):
             await conn.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", source_idx)

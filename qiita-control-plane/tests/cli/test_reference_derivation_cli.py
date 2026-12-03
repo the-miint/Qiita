@@ -13,6 +13,7 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_BY_IDX,
     URL_WORK_TICKET_PREFIX,
 )
+from qiita_common.models import HOST_CONTIG_EXCLUSION, ReferenceIndexState, WorkTicketState
 
 SOURCE = 4
 DERIVED = 9
@@ -60,7 +61,7 @@ def _index_row(idx, index_type, params, *, shard_id=None):
         "params": params,
         "created_at": "2026-12-01T00:00:00Z",
         "shard_id": shard_id,
-        "state": "active",
+        "state": ReferenceIndexState.ACTIVE,
     }
 
 
@@ -83,15 +84,16 @@ def _transport(indexes, *, submit_status=202):
                 json={
                     "reference_idx": DERIVED,
                     "source_reference_idx": SOURCE,
-                    "method": "host_contig_exclusion",
-                    "created_at": "2026-12-03T00:00:00Z",
+                    "method": HOST_CONTIG_EXCLUSION,
                     "excluded": [],
                 },
             )
         if path == URL_WORK_TICKET_PREFIX:
             return httpx.Response(submit_status, json={"work_ticket_idx": TICKET})
         if path == URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=TICKET):
-            return httpx.Response(200, json={"work_ticket_idx": TICKET, "state": "completed"})
+            return httpx.Response(
+                200, json={"work_ticket_idx": TICKET, "state": WorkTicketState.COMPLETED}
+            )
         return httpx.Response(404, text=f"unhandled: {request.method} {path}")
 
     return httpx.MockTransport(handler), calls
@@ -147,7 +149,7 @@ async def test_derive_host_rebuilds_the_sources_indexes_with_its_settings():
     }
     assert result["reference_idx"] == DERIVED
     assert result["work_ticket_idx"] == TICKET
-    assert result["work_ticket"]["state"] == "completed"
+    assert result["work_ticket"]["state"] == WorkTicketState.COMPLETED
 
 
 async def test_derive_host_builds_only_the_index_types_the_source_has():

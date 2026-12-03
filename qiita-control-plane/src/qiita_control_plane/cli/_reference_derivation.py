@@ -32,6 +32,7 @@ from qiita_common.models import (
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
     MINIMAP2_HOST_PRESETS,
+    ScopeTargetKind,
 )
 
 from . import _common
@@ -166,7 +167,7 @@ async def do_host_reference_derive(
     submit_body: dict[str, Any] = {
         "action_id": HOST_REFERENCE_DERIVE_ACTION_ID,
         "action_version": HOST_REFERENCE_DERIVE_ACTION_VERSION,
-        "scope_target": {"kind": "reference", "reference_idx": reference_idx},
+        "scope_target": {"kind": ScopeTargetKind.REFERENCE, "reference_idx": reference_idx},
         "action_context": action_context,
     }
     if mem_gb is not None:

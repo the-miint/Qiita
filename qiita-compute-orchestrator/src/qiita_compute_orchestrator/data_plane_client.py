@@ -209,6 +209,23 @@ async def open_reference_chunk_stream(
 
 
 @asynccontextmanager
+async def _open_whole_reference_stream(
+    conn: duckdb.DuckDBPyConnection, *, reference_idx: int, table: str, relation: str
+) -> AsyncIterator[str]:
+    """Mint a whole-reference (`feature_idx=None`) DoGet ticket for `table` (CO→CP)
+    and stream its rows into `conn` as `relation`; the public `open_reference_*`
+    openers name the table and say what its rows are for."""
+
+    async def _mint(http: httpx.AsyncClient) -> bytes:
+        return await fetch_reference_doget_ticket(
+            http=http, reference_idx=reference_idx, table=table, feature_idx=None
+        )
+
+    async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
+        yield rel
+
+
+@asynccontextmanager
 async def open_reference_phylogeny_stream(
     conn: duckdb.DuckDBPyConnection,
     *,
@@ -241,16 +258,9 @@ async def open_reference_taxonomy_stream(
     """Mint a whole-reference ticket for the reference's taxonomy (CO→CP) and stream
     its rows (`reference_taxonomy`'s shape) into `conn` as `relation`. Reads
     `TAXONOMY_SOURCE_TABLE`, which says why it is the exclusion-aware view."""
-
-    async def _mint(http: httpx.AsyncClient) -> bytes:
-        return await fetch_reference_doget_ticket(
-            http=http,
-            reference_idx=reference_idx,
-            table=TAXONOMY_SOURCE_TABLE,
-            feature_idx=None,
-        )
-
-    async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
+    async with _open_whole_reference_stream(
+        conn, reference_idx=reference_idx, table=TAXONOMY_SOURCE_TABLE, relation=relation
+    ) as rel:
         yield rel
 
 

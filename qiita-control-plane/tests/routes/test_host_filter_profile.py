@@ -8,7 +8,6 @@ For the catalog, the two things worth pinning are that the platform filter actua
 the gate matches the audience that submits masks.
 """
 
-import asyncio
 import secrets
 
 import pytest
@@ -30,12 +29,12 @@ from qiita_control_plane.testing.db_seeds import (
     delete_host_filter_profile,
     delete_host_reference_graph,
     fetch_ncbi_taxonomy_term,
+    respond_during_reference_delete,
     seed_host_filter_profile,
     seed_host_reference,
     seed_ready_host_reference,
     seed_unclaimed_host_term,
 )
-from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
 pytestmark = pytest.mark.db
 
@@ -369,30 +368,14 @@ async def test_a_repoint_waits_out_a_delete_of_the_build_it_names(repoint):
         created_by_idx=repoint["admin_session"]["principal_idx"],
         index_types=(HOST_FILTER_INDEX_TYPE_RYPE,),
     )
-    patch = None
-    async with pool.acquire() as deleter:
-        held = deleter.transaction()
-        await held.start()
-        try:
-            await deleter.execute(
-                "SELECT 1 FROM qiita.reference WHERE reference_idx = $1 FOR UPDATE", doomed
-            )
-            await deleter.execute(
-                "DELETE FROM qiita.reference_index WHERE reference_idx = $1", doomed
-            )
-            await deleter.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", doomed)
-            patch = asyncio.create_task(
-                repoint["admin"].patch(_profile_url(repoint), json=_body(doomed, None))
-            )
-            await asyncio.wait_for(until_blocked_by(pool, deleter, patch), 10)
-            assert not patch.done(), "the repoint must wait for the delete"
-        except BaseException:
-            await cancel_unfinished(patch)
-            await held.rollback()
-            await delete_host_reference_graph(pool, [doomed])
-            raise
-        await held.commit()
-    resp = await patch
+    try:
+        resp = await respond_during_reference_delete(
+            pool,
+            doomed,
+            lambda: repoint["admin"].patch(_profile_url(repoint), json=_body(doomed, None)),
+        )
+    finally:
+        await delete_host_reference_graph(pool, [doomed])
     assert resp.status_code == 422, resp.text
     assert "not found" in resp.json()["detail"]
     assert (await _profile_row(repoint))["rype_reference_idx"] == repoint["old"]

@@ -103,8 +103,9 @@ class ReferenceDeleteBlocked(Exception):
             )
         elif host_filter_profiles:
             reason = (
-                f"{host_filter_profiles} host-filter profile(s) name it; repoint them"
-                " first (`qiita-admin host-filter-profile repoint`)"
+                f"{host_filter_profiles} host-filter profile(s) name it. Their change"
+                " history keeps naming it after a repoint, so a reference a profile has"
+                " named is kept. Force does not override this"
             )
         elif host_filter_profile_changes:
             reason = (
@@ -352,7 +353,7 @@ async def delete_reference_cascade(
         "DELETE FROM qiita.reference_derivation WHERE reference_idx = $1", reference_idx
     )
     # Must precede the membership delete: a flag's composite FK names a member. A
-    # flag a derivation snapshotted is held by that derivation, which the gate refuses.
+    # flag that a derivation snapshotted is held by that derivation, which the gate refuses.
     host_contig_flag_deleted = _rowcount(
         await conn.execute(
             "DELETE FROM qiita.host_contig_flag WHERE reference_idx = $1", reference_idx

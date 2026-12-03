@@ -23,7 +23,6 @@ from qiita_common.models import (
     HostContigFlagCreateRequest,
     HostContigFlagMutationResponse,
     HostContigTargets,
-    ReferenceStatus,
 )
 
 from ..auth.guards import require_complete_profile, require_scope
@@ -37,15 +36,15 @@ from ..repositories.host_contig_flag import (
     resolve_member_features,
     unflag_contigs,
 )
-from ._helpers import REFERENCE_NOT_FOUND_DETAIL, require_reference_exists
+from ._helpers import lock_active_host_reference, require_reference_exists
 
 router = APIRouter(prefix=PATH_REFERENCE_PREFIX, tags=["reference"])
 
-# Why an accession can be absent is on HostContigFlagCreateRequest; this is the
+# Why an accession can be absent is on HostContigTargets; this is the
 # curator-facing form every unresolved-accession 422 carries.
 _COLLAPSED_ACCESSION_HINT = (
     "a header is absent when its contig is byte-identical to another and was kept"
-    " under the other's lexicographically smaller header; flag that member by its"
+    " under the other's lexicographically smaller header; name that member by its"
     " accession or by feature_idxs"
 )
 
@@ -100,27 +99,7 @@ async def flag_host_contig(
     target must resolve to exactly one member or nothing is flagged. A contig
     already actively flagged keeps its original flag and is reported unchanged."""
     async with pool.acquire() as conn, conn.transaction():
-        # FOR SHARE conflicts with the reference delete gate's FOR UPDATE, so a
-        # delete cannot run between this check and the insert.
-        ref = await conn.fetchrow(
-            "SELECT is_host, status FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
-            reference_idx,
-        )
-        if ref is None:
-            raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
-        if not ref["is_host"]:
-            raise HTTPException(
-                status_code=422,
-                detail=f"reference {reference_idx} is not a host reference",
-            )
-        if ref["status"] != ReferenceStatus.ACTIVE:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"reference {reference_idx} is {ref['status']!r}; only an active"
-                    " host reference's contigs are flagged"
-                ),
-            )
+        await lock_active_host_reference(conn, reference_idx, action="have contigs flagged")
         targets = await _resolve(
             conn, reference_idx, accessions=body.accessions, feature_idxs=body.feature_idxs
         )

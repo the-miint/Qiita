@@ -125,7 +125,7 @@ steps:
     when: build_minimap2
     outputs: []
 
-  # No sync-reference-exclusion step, unlike host-reference-add: it re-syncs the
+  # No sync-reference-exclusion step, unlike host-reference-add: that step re-syncs the
   # lake's exclusion mirror so a newly minted feature an exclusion already covers is
   # hidden, and this workflow mints none.
 
