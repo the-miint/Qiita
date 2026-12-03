@@ -45,6 +45,7 @@ from qiita_common.models import (
     INCLUDE_DEPRECATED_FLAG,
     INCLUDE_DEPRECATED_UPSTREAM_FLAG,
     LEGACY_IDX_RESERVED_CEILING,
+    MINIMAP2_HOST_PRESETS,
     REDRIVABLE_WORK_TICKET_STATES,
     STORABLE_ACCESS_TIERS,
     BiosamplePatchRequest,
@@ -2202,7 +2203,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_reference_load.add_argument(
         "--minimap2-preset",
-        choices=("sr", "map-ont", "map-pb", "map-hifi", "asm5", "asm10", "asm20"),
+        choices=MINIMAP2_HOST_PRESETS,
         help=(
             "With --host only: minimap2 preset baked into the host .mmi index (default"
             " sr). Not allowed with --shard-index (per-shard .mmi is fixed at map-hifi)."

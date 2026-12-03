@@ -3482,6 +3482,175 @@ async def test_when_gate_runs_both_when_flags_absent(
 
 
 # =============================================================================
+# workflows/host-reference-derive: the on-disk YAML through the runner
+# =============================================================================
+
+
+@pytest.fixture
+async def synced_host_reference_derive(postgres_pool, tmp_path):
+    """The on-disk host-reference-derive YAML, synced under a version of its own so
+    it cannot clash with a real synced row. Yields (action_id, version)."""
+    from qiita_control_plane.actions import load_actions, sync_actions
+
+    src = Path(__file__).resolve().parents[2] / "workflows" / "host-reference-derive"
+    version = f"runner-test-{uuid.uuid4()}"
+    dest = tmp_path / "workflows" / "host-reference-derive"
+    dest.mkdir(parents=True)
+    text = (src / "1.0.0.yaml").read_text()
+    assert text.count("version: 1.0.0") == 1
+    (dest / "1.0.0.yaml").write_text(text.replace("version: 1.0.0", f"version: {version}"))
+    async with postgres_pool.acquire() as conn:
+        await sync_actions(conn, load_actions(tmp_path / "workflows"))
+    yield "host-reference-derive", version
+    await postgres_pool.execute(
+        "DELETE FROM qiita.work_ticket WHERE action_id = 'host-reference-derive'"
+        " AND action_version = $1",
+        version,
+    )
+    await postgres_pool.execute(
+        "DELETE FROM qiita.action WHERE action_id = 'host-reference-derive' AND version = $1",
+        version,
+    )
+
+
+class _DeriveBackend(FakeBackendClient):
+    """Records the reference's status as each native step starts, and stages what
+    the real jobs would: two lake files from reference_derive, a chunk file from
+    reference_derive_chunks, an index meta JSON from each builder."""
+
+    def __init__(self, pool, reference_idx: int, root: Path) -> None:
+        super().__init__()
+        self._pool = pool
+        self._reference_idx = reference_idx
+        self._root = root
+        self.status_at: dict[str, str] = {}
+
+    async def run_step(self, *, step_name, inputs, workspace, scope_target, **kwargs):
+        self.status_at[step_name] = await self._pool.fetchval(
+            "SELECT status FROM qiita.reference WHERE reference_idx = $1", self._reference_idx
+        )
+        self.calls.append((step_name, dict(inputs), workspace, scope_target))
+        out = self._root / step_name
+        out.mkdir(parents=True)
+        if step_name == "reference_derive":
+            staging = out / "staging"
+            staging.mkdir()
+            for table in ("reference_membership", "reference_taxonomy"):
+                (staging / f"{table}.parquet").touch()
+            return {"staging_dir": staging}
+        if step_name == "reference_derive_chunks":
+            chunks = out / "reference_sequence_chunks.parquet"
+            chunks.touch()
+            return {"reference_sequence_chunks": chunks}
+        index_type = {"build_rype_index": "rype", "build_minimap2_index": "minimap2"}[step_name]
+        meta = out / f"{index_type}_index_meta.json"
+        _write_index_meta(meta, index_type)
+        return {f"{index_type}_index_meta": meta}
+
+
+@pytest.fixture
+async def derived_reference_idx(postgres_pool, reference_idx, second_reference_idx):
+    """`reference_idx`, recorded as derived from `second_reference_idx`: the row
+    POST /reference/{source}/derive writes, which `pending -> loading` requires.
+    Yields (derived, source)."""
+    await postgres_pool.execute(
+        "INSERT INTO qiita.reference_derivation (reference_idx, source_reference_idx, method)"
+        " VALUES ($1, $2, 'host_contig_exclusion')",
+        reference_idx,
+        second_reference_idx,
+    )
+    yield reference_idx, second_reference_idx
+    await postgres_pool.execute(
+        "DELETE FROM qiita.reference_derivation WHERE reference_idx = $1", reference_idx
+    )
+
+
+async def test_host_reference_derive_walks_the_reference_to_active(
+    postgres_pool,
+    derived_reference_idx,
+    synced_host_reference_derive,
+    register_index_spy,
+    monkeypatch,
+    tmp_path,
+):
+    """The real YAML, with the primitives and native steps stubbed: the reference
+    goes pending -> loading -> indexing -> active, the source reaches the action
+    and both derive jobs from the context, and register-files is handed the
+    derive job's staging (two lake tables, no chunks)."""
+    from qiita_control_plane.actions import library as _lib
+
+    reference_idx, source_reference_idx = derived_reference_idx
+    seen: dict[str, object] = {}
+
+    async def derive(pool, target_idx, source_idx, output_dir):
+        seen["derive"] = (
+            target_idx,
+            source_idx,
+            await pool.fetchval(
+                "SELECT status FROM qiita.reference WHERE reference_idx = $1", target_idx
+            ),
+        )
+        roster = output_dir / "derivation_roster.parquet"
+        roster.parent.mkdir(parents=True, exist_ok=True)
+        roster.touch()
+        return roster
+
+    async def register_files(*, staging_dir, files, **_kwargs):
+        seen["register_files"] = (staging_dir, files)
+
+    monkeypatch.setitem(_lib.LIBRARY, LibraryPrimitive.DERIVE_HOST_MEMBERSHIP, derive)
+    monkeypatch.setitem(_lib.LIBRARY, LibraryPrimitive.REGISTER_FILES, register_files)
+    backend = _DeriveBackend(postgres_pool, reference_idx, tmp_path / "steps")
+
+    action_id, version = synced_host_reference_derive
+    wt_idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.work_ticket ("
+        "  action_id, action_version, originator_principal_idx,"
+        "  scope_target_kind, reference_idx, action_context"
+        ") VALUES ($1, $2, 1, 'reference', $3, $4::jsonb) RETURNING work_ticket_idx",
+        action_id,
+        version,
+        reference_idx,
+        json.dumps({"source_reference_idx": source_reference_idx}),
+    )
+    await _run(wt_idx, postgres_pool, backend, tmp_path / "workspace")
+
+    assert seen["derive"] == (reference_idx, source_reference_idx, "loading")
+    assert [name for name, *_ in backend.calls] == [
+        "reference_derive",
+        "reference_derive_chunks",
+        "build_rype_index",
+        "build_minimap2_index",
+    ]
+    assert backend.status_at == {
+        "reference_derive": "loading",
+        "reference_derive_chunks": "loading",
+        "build_rype_index": "indexing",
+        "build_minimap2_index": "indexing",
+    }
+    inputs = {name: i for name, i, *_ in backend.calls}
+    for job in ("reference_derive", "reference_derive_chunks"):
+        assert inputs[job]["source_reference_idx"] == str(source_reference_idx)
+        assert inputs[job]["derivation_roster"].name == "derivation_roster.parquet"
+    chunks = tmp_path / "steps" / "reference_derive_chunks" / "reference_sequence_chunks.parquet"
+    assert inputs["build_rype_index"]["reference_sequence_chunks"] == chunks
+
+    staging_dir, files = seen["register_files"]
+    assert staging_dir == str(tmp_path / "steps" / "reference_derive" / "staging")
+    assert files == {
+        "reference_membership.parquet": "reference_membership",
+        "reference_taxonomy.parquet": "reference_taxonomy",
+    }
+    assert {t for t, _ in register_index_spy} == {"rype", "minimap2"}
+    assert (
+        await postgres_pool.fetchval(
+            "SELECT status FROM qiita.reference WHERE reference_idx = $1", reference_idx
+        )
+        == "active"
+    )
+
+
+# =============================================================================
 # _resolve_reference_index_path
 # =============================================================================
 #
