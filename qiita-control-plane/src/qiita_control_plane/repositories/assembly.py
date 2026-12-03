@@ -534,13 +534,6 @@ _ASSEMBLY_GENOME_MAP_WHERE = (
 )
 ASSEMBLY_GENOME_MAP_PAIRS_SQL = _ASSEMBLY_GENOME_MAP_FROM + _ASSEMBLY_GENOME_MAP_WHERE
 
-# `actions.library.export_assembly_member_genome`'s rows: $1 the cohort's
-# prep_sample_idx list, $2 the run's processing_idx.
-ASSEMBLY_MEMBER_GENOME_SQL = (
-    "SELECT DISTINCT am.prep_sample_idx, am.feature_idx, am.genome_idx"
-    + ASSEMBLY_GENOME_MAP_PAIRS_SQL
-)
-
 # The fetch alone needs the genome row, for the provenance columns the REST entry
 # carries. Not folded into the fragment above, for the reason its reference twin
 # gives: `genome_idx` is FK'd and filtered NOT NULL here, so the join can neither
@@ -559,6 +552,14 @@ ASSEMBLY_GENOME_MAP_ROWS_SQL = (
     + _ASSEMBLY_GENOME_SOURCE_JOIN
     + _ASSEMBLY_GENOME_MAP_WHERE
     + " ORDER BY am.feature_idx, am.genome_idx"
+)
+
+# A cohort's de novo genome map: the distinct (prep_sample_idx, feature_idx,
+# genome_idx) rows of `ASSEMBLY_GENOME_MAP_PAIRS_SQL`. $1 the cohort's
+# prep_sample_idx list, $2 the run's processing_idx.
+ASSEMBLY_MEMBER_GENOME_SQL = (
+    "SELECT DISTINCT am.prep_sample_idx, am.feature_idx, am.genome_idx"
+    + ASSEMBLY_GENOME_MAP_PAIRS_SQL
 )
 
 

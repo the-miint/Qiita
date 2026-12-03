@@ -11,5 +11,4 @@
   `estimate-feature-table` failed at submission. A `DECLARE`d cursor gets a plan that
   returns rows early; each `FETCH` is its own statement under the timeout. Cold, the
   de novo export's slowest fetch was 2.79 s, but the whole export took 174 s against
-  32 s, because the primary-key index is read in random order. Only the de novo query
-  was measured.
+  32 s before. Only the de novo query was measured.

@@ -1411,10 +1411,10 @@ def _export_cursor_statement(sql: str) -> str:
     qiita.assembly_membership (4.6 GB) dropped from the DB VM's page cache: through
     the portal, a Seq Scan and HashAggregate, the first fetch took 31.87 s of 32.46 s
     in total; through `DECLARE`, an Index Scan on the primary key and an Incremental
-    Sort, the slowest fetch took 2.79 s. `DECLARE` made the whole export take
-    174.27 s rather than 32.46 s, because it reads the primary-key index in random
-    order. Warm, the first fetch took 3.07 s through the portal and 0.02 s through
-    `DECLARE`. Only that query was measured.
+    Sort, the slowest fetch took 2.79 s. The whole export took 174.27 s through
+    `DECLARE`, against 32.46 s through the portal. Warm, the first fetch took
+    3.07 s through the portal and 0.02 s through `DECLARE`. Only that query was
+    measured.
     """
     return f"DECLARE {_EXPORT_CURSOR} NO SCROLL CURSOR FOR {sql}"
 
