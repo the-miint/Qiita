@@ -288,12 +288,10 @@ def _assembly_genome_map_or_none(
 ) -> pa.Table | None:
     """This sample's run-scoped genome map, or `None` when it assembled nothing.
 
-    **A 404 here is the design's graceful path, not an error.** A sample whose
-    assembly produced no contigs has no de novo arm; the combined table degrades to
-    plain reference alignment for it, which is the stated behavior rather than a
-    state to refuse. Every other status still propagates — a 422 on an unminted map
-    and a 413 over the cap are refusals whose whole point is that they are not
-    silently absorbed.
+    A 404 means the run's assembly produced no contigs, so the sample has no de novo
+    arm: this returns `None` and the build counts that sample against the reference
+    alone. Every other status propagates: a 422 on an unminted map and a 413 over the
+    cap end the build.
 
     The submit-time twin of this is the server-side resolver's arm gate, which reads
     `assembly_sample` directly and can tell "assembled nothing" from "has not run
@@ -767,7 +765,7 @@ def _build_taxonomy_sidecar(con) -> ft.TaxonomyClearance:
     and the table carry the same `feature_id` or they cannot be used together.
     """
     con.execute(ft.taxonomy_sidecar_sql())
-    return _cleared(con, ft.taxonomy_diagnostics_sql(), ft.check_taxonomy_diagnostics)
+    return ft.run_diagnostics(con, ft.taxonomy_diagnostics_sql(), ft.check_taxonomy_diagnostics)
 
 
 def _shear_tree(con) -> ft.TreeClearance:
@@ -779,26 +777,11 @@ def _shear_tree(con) -> ft.TreeClearance:
     """
     for sql in ft.shear_input_statements():
         con.execute(sql)
-    clearance = _cleared(con, ft.tree_diagnostics_sql(), ft.check_tree_diagnostics)
+    clearance = ft.run_diagnostics(con, ft.tree_diagnostics_sql(), ft.check_tree_diagnostics)
     # The clearance carries the rest in order — shear, then release the staged tree.
     for sql in clearance.statements:
         con.execute(sql)
     return clearance
-
-
-def _cleared(con, diagnostics_sql: str, check, *args):
-    """Run a `*_diagnostics_sql` and hand its single row to the matching `check_*`,
-    returning the clearance that check produces.
-
-    **The row is passed BY NAME** — the query's column names are the check's parameter
-    names — so a rename on either side is a `TypeError` here rather than one count
-    silently arriving as another's argument. Both checks in this recipe pair the same
-    way, hence one helper: two hand-written `zip`s is two chances to unpack positionally,
-    which is exactly the failure the by-name form exists to prevent.
-    """
-    cursor = con.execute(diagnostics_sql)
-    names = [column[0] for column in cursor.description]
-    return check(*args, **dict(zip(names, cursor.fetchone(), strict=True)))
 
 
 def _stage_alignment(
@@ -844,7 +827,9 @@ def _gate_clearance(con, parts: Sequence[_Part], *, gate: ft.AlignmentGate) -> f
     whose CIGARs it cannot. A refusal names the part.
     """
     if len(parts) == 1:
-        return _cleared(con, ft.gate_diagnostics_sql(gate), ft.check_gate_diagnostics, gate)
+        return ft.run_diagnostics(
+            con, ft.gate_diagnostics_sql(gate), ft.check_gate_diagnostics, gate
+        )
     import pyarrow as pa  # noqa: PLC0415
 
     clearance = None
@@ -856,7 +841,7 @@ def _gate_clearance(con, parts: Sequence[_Part], *, gate: ft.AlignmentGate) -> f
                 f" SEMI JOIN {_PART_SAMPLES} USING (prep_sample_idx)"
             )
             try:
-                clearance = _cleared(
+                clearance = ft.run_diagnostics(
                     con,
                     ft.gate_diagnostics_sql(gate, source=_PART_SLICE),
                     ft.check_gate_diagnostics,
@@ -915,7 +900,7 @@ def _relabel(con) -> ft.LabelClearance:
 
     Returns the clearance, whose `rows` is the size of the relation now defined.
     """
-    clearance = _cleared(con, ft.relabel_diagnostics_sql(), ft.check_relabel_diagnostics)
+    clearance = ft.run_diagnostics(con, ft.relabel_diagnostics_sql(), ft.check_relabel_diagnostics)
     con.execute(ft.labeled_relation_sql(clearance=clearance))
     return clearance
 
@@ -2110,9 +2095,9 @@ def _run_build(
     _stage_genome_map(con, _fetch_genome_map(args.base_url, token, reference_idx=reference_idx))
     if requested_denovo:
         # One map per prep_sample with a de novo alignment, folded into one relation with
-        # the prep_sample key re-attached. A prep_sample that assembled nothing 404s, and
-        # that is the design's graceful path rather than an error: it simply has no de
-        # novo arm, so it is skipped here and stays reference-only downstream.
+        # the prep_sample key re-attached. A prep_sample that assembled nothing 404s
+        # (`_assembly_genome_map_or_none` returns None); it is left out of the map and
+        # counted against the reference alone.
         _stage_denovo_genome_map(
             con,
             {
@@ -2316,7 +2301,7 @@ def _run_build(
                 relation=_PHYLOGENY_STREAM,
                 table_sql=ft.phylogeny_table_sql,
             )
-    coverage = _cleared(con, ft.rollup_coverage_diagnostics_sql(), ft.RollupCoverage)
+    coverage = ft.run_diagnostics(con, ft.rollup_coverage_diagnostics_sql(), ft.RollupCoverage)
     if not coverage.complete:
         print(ft.rollup_coverage_warning(coverage), file=sys.stderr)
     _build_ogu_output(

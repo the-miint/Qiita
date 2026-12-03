@@ -3,6 +3,7 @@ query-coverage predicate, and the refusals that make a silent mis-gate impossibl
 
 from __future__ import annotations
 
+import duckdb
 import pytest
 
 from qiita_common import analytic as ft
@@ -575,3 +576,19 @@ def test_a_circular_gate_needs_no_explicit_threshold():
 def test_a_circular_threshold_outside_zero_to_one_is_refused(kwargs):
     with pytest.raises(ValueError, match="proportion"):
         ft.AlignmentGate(circular=True, **kwargs)
+
+
+def test_run_diagnostics_binds_the_row_by_column_name():
+    """The SELECT lists the columns in an order other than the check's parameters,
+    and each value still reaches the parameter its column names."""
+    con = duckdb.connect()
+    received = ft.run_diagnostics(
+        con, "SELECT 2 AS b, 1 AS a", lambda prefix, *, a, b: (prefix, a, b), "p"
+    )
+    assert received == ("p", 1, 2)
+
+
+def test_run_diagnostics_refuses_a_column_the_check_does_not_name():
+    con = duckdb.connect()
+    with pytest.raises(TypeError, match="c"):
+        ft.run_diagnostics(con, "SELECT 1 AS a, 2 AS c", lambda *, a, b: (a, b))
