@@ -404,7 +404,7 @@ async def test_lookup_by_unique_field_through_a_public_default_misses_the_owner_
         value=corpus.owner_id_value,
     )
 
-    # The same lookup by a caller who reads every value finds the biosample, so
+    # The same lookup by a caller who can read every value finds the biosample, so
     # the miss above is the value being hidden, not the lookup failing.
     shown = await ctx["wet"].post(
         URL_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD.format(study_idx=study_idx),

@@ -442,11 +442,10 @@ def _access_row_allows(
     narrowing filter and the raising gate both read many rows in one query, and
     `require_study_access` reads one. A second copy of this ladder is how they
     would come to disagree about who may read what, which shows up as a
-    discovery route advertising something the mint then 403s. Two SQL copies
-    exist: `repositories.biosample.fetch_caller_has_biosample_access`, which
-    restates this rule at `viewer`, and `repositories._sample_scope._CALLER_MAY_SEE_SAMPLE`,
-    which restates it at `admin`. A change to an arm here has to land in each
-    copy that the arm applies to, in the same PR.
+    discovery route advertising something the mint then 403s. One SQL copy
+    exists, `repositories._sample_scope._CALLER_MAY_SEE_SAMPLE`, which restates
+    it at `admin`; a change to an arm here that applies at `admin` lands there
+    too, in the same PR.
 
     A non-existent study returns True: it is not this predicate's job to 404.
     The authoring gates' composers surface a missing study as one 422 from their
@@ -456,8 +455,9 @@ def _access_row_allows(
     **That fail-open branch is only safe while every caller sources its
     `study_idx` from an FK-backed column, or answers a missing study itself.**
     The study_idxs reaching the narrowing filter come from
-    `qiita.prep_sample_to_study`, whose `REFERENCES qiita.study(idx) ON DELETE
-    RESTRICT` makes a phantom study unreachable. A caller that passes a
+    `qiita.prep_sample_to_study` and `qiita.biosample_to_study`, whose
+    `REFERENCES qiita.study(idx) ON DELETE RESTRICT` makes a phantom study
+    unreachable. A caller that passes a
     user-supplied study_idx inherits fail-open silently, which is the wrong
     default for a read gate: it needs an existence check of its own, or a query
     in the gate's snapshot that selects nothing for a missing study.

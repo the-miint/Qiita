@@ -1,11 +1,10 @@
 """qiita user CLI — `qiita assembly export`: one assembly run's genomes as FASTA.
 
-Composes the per-run requests that a caller admitted at viewer may make into files on
-the caller's machine: the export roster names the prep_samples, and per prep_sample the
-membership read (Postgres) says which contig belongs to which subject, while three
-run-scoped DoGet streams carry
-the contig lengths, the CheckM rows and the contig bytes. Nothing is computed
-server-side.
+Writes files on the caller's machine from per-run requests that any caller the run's
+studies admit at viewer may make: the export roster names the prep_samples, and per
+prep_sample the membership read (Postgres) says which contig belongs to which subject,
+while three run-scoped DoGet streams carry the contig lengths, the CheckM rows and the
+contig bytes. Nothing is computed server-side.
 
 Output, under `--output-dir`:
 

@@ -1192,6 +1192,37 @@ async def test_a_public_default_admits_a_no_grant_caller_to_a_read(
     assert got is admitted
 
 
+@pytest.mark.db
+@pytest.mark.parametrize("gate", _READ_RULE_GATES)
+async def test_a_public_default_does_not_admit_anonymous(study_access_ctx, gate):
+    """A public default admits signed-in callers only: every gate refuses
+    Anonymous on a public-default study, the raising gates with 401 and the
+    narrowing one with the empty set."""
+    from qiita_control_plane.auth.guards import (
+        filter_studies_caller_can_read,
+        require_caller_has_tier_on_all_studies,
+        require_study_access,
+    )
+
+    pool, study_idx = study_access_ctx["pool"], study_access_ctx["study_idx"]
+    await set_study_default_tier(pool, study_idx=study_idx, tier=Tier.PUBLIC)
+
+    if gate == "filter_studies_caller_can_read":
+        got = await filter_studies_caller_can_read(
+            pool, caller=_anon(), study_idxs=[study_idx], min_tier=Tier.VIEWER
+        )
+        assert got == set()
+        return
+    with pytest.raises(HTTPException) as exc_info:
+        if gate == "require_caller_has_tier_on_all_studies":
+            await require_caller_has_tier_on_all_studies(
+                pool, caller=_anon(), study_idxs=[study_idx], min_tier=Tier.VIEWER
+            )
+        else:
+            await require_study_access(Tier.VIEWER)(study_idx=study_idx, p=_anon(), pool=pool)
+    assert exc_info.value.status_code == 401
+
+
 # ---------------------------------------------------------------------------
 # Study-record read rule (study_record_view, caller_effective_tier, caller_tier_reaches)
 # ---------------------------------------------------------------------------

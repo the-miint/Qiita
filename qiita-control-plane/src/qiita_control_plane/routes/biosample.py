@@ -87,6 +87,7 @@ from ..auth.guards import (
     caller_bypasses_ownership,
     caller_metadata_tiers,
     classify_owned_resource_refusal,
+    filter_studies_caller_can_read,
     raise_for_owned_resource_refusal,
     require_biosample_exists,
     require_complete_profile,
@@ -118,11 +119,11 @@ from ..repositories._sample_helpers import (
     write_resolved_metadata_entries,
 )
 from ..repositories.biosample import (
+    fetch_active_study_idxs_by_biosample_idx,
     fetch_biosample,
     fetch_biosample_idxs_by_natural_key,
     fetch_biosample_idxs_for_study,
     fetch_biosamples_by_idxs,
-    fetch_caller_has_biosample_access,
     import_biosample_from_owner_biosample_id,
     update_biosample,
 )
@@ -766,11 +767,11 @@ async def list_biosample_idxs_in_study(
 ) -> IdxsListResponse:
     """List biosample idxs linked to the path's study, newest-linked first.
 
-    Caller must be a HumanUser with Scope.STUDY_READ; access to the
-    path's study_idx requires viewer tier or higher (wet_lab_admin and
-    system_admin bypass tier). require_study_exists composes alongside
-    require_study_access so admin-bypass callers still get 404 on a
-    non-existent study_idx rather than a silent empty list. Excludes
+    Caller must be a HumanUser with Scope.STUDY_READ whom the path's study
+    admits at viewer (wet_lab_admin and system_admin bypass tier).
+    require_study_exists composes alongside require_study_access so
+    admin-bypass callers still get 404 on a non-existent study_idx rather
+    than a silent empty list. Excludes
     retired biosample_to_study links and retired biosamples
     unconditionally. The `truncated` flag indicates the underlying set
     exceeded the hard cap; callers hitting it should narrow their
@@ -1676,9 +1677,10 @@ async def get_biosample(
     """Return the qiita.biosample row plus its globally-linked metadata.
 
     Access policy: any wet_lab_admin or higher passes; otherwise the
-    caller needs a read path, which `fetch_caller_has_biosample_access`
-    defines. 401 on Anonymous, 403 on missing scope or no read path, 404 on
-    a missing biosample.
+    caller needs a read path: owning the biosample, or an active link to a
+    study whose data they may read (docs/architecture/data-model.md, "Who
+    reads a study's data"). 401 on Anonymous, 403 on missing scope or no read
+    path, 404 on a missing biosample.
 
     Which values global_metadata carries is defined in
     docs/architecture/data-model.md, "Metadata visibility tiers"; owning the
@@ -1712,15 +1714,24 @@ async def get_biosample(
         if row["retired"]:
             raise HTTPException(status_code=404, detail=f"biosample {biosample_idx} not found")
 
-        # METADATA_BYPASS_ROLE and above are admitted; everyone else must
-        # satisfy the owner-or-linked-study-access predicate.
-        authorized = user.has_role_at_least(
-            METADATA_BYPASS_ROLE
-        ) or await fetch_caller_has_biosample_access(
-            conn,
-            principal_idx=user.principal_idx,
-            biosample_idx=biosample_idx,
+        # METADATA_BYPASS_ROLE and above are admitted, as is the biosample's
+        # owner; anyone else needs one active link to a study the read rule
+        # admits them to. The links come from this snapshot's FK-backed
+        # biosample_to_study, so every study they name exists.
+        authorized = (
+            user.has_role_at_least(METADATA_BYPASS_ROLE) or row["owner_idx"] == user.principal_idx
         )
+        if not authorized:
+            links = await fetch_active_study_idxs_by_biosample_idx(conn, [biosample_idx])
+            authorized = bool(
+                await filter_studies_caller_can_read(
+                    conn,
+                    caller=user,
+                    study_idxs=links.get(biosample_idx, []),
+                    min_tier=Tier.VIEWER,
+                    bypass_role=METADATA_BYPASS_ROLE,
+                )
+            )
         if not authorized:
             raise HTTPException(
                 status_code=403,

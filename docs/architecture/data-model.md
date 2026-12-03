@@ -285,8 +285,8 @@ that default unless its migration names another tier.
 ### Who reads a study's data
 
 This is the definition of the read rule. `auth.guards._access_row_allows`
-enforces it on every route gated on a study at `viewer`.
-`GET /api/v1/biosample/{idx}` applies a SQL copy of it (below).
+enforces it on every route gated on a study at `viewer`, and on
+`GET /api/v1/biosample/{idx}` (below).
 
 A caller may read a study's data — its biosamples and prep_samples, the reads
 and results derived from them, and the data tickets that stream them — when
@@ -305,13 +305,18 @@ public default does not increase the caller's own tier on the study, which is
 what `GET /api/v1/study`'s `min_tier` filters on. A role at or above a route's
 bypass role reads every study.
 
-A prep_sample linked to several studies is readable only when the rule holds on
-every study it is still linked to. A discovery read leaves out a prep_sample
-that fails it, and a mint refuses the whole cohort.
+A read or mint that names prep_samples outside a study's path (a cohort in the
+request body, a prep_sample idx, or the samples of a pool or run) admits a
+prep_sample only when the rule holds on every study it is still linked to
+(`auth.guards.filter_prep_samples_caller_can_read`). A discovery read leaves out
+a prep_sample that fails it, and a mint or a read of one prep_sample refuses.
+A read under a study's path (`/api/v1/study/{idx}/…`) decides on that study
+alone: a prep_sample linked to it is readable there even when it is also linked
+to a study the caller cannot read.
 
-A biosample's global record (`GET /api/v1/biosample/{idx}`) is readable through
-any one active link to a study whose data the caller may read
-(`repositories.biosample.fetch_caller_has_biosample_access`).
+A biosample's global record (`GET /api/v1/biosample/{idx}`) is readable by its
+owner, and through any one active link to a study whose data the caller may
+read.
 
 ### What a tier reads of a study's own record
 
