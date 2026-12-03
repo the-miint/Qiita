@@ -554,6 +554,14 @@ ASSEMBLY_GENOME_MAP_ROWS_SQL = (
     + " ORDER BY am.feature_idx, am.genome_idx"
 )
 
+# A cohort's de novo genome map: the distinct (prep_sample_idx, feature_idx,
+# genome_idx) rows of `ASSEMBLY_GENOME_MAP_PAIRS_SQL`. $1 the cohort's
+# prep_sample_idx list, $2 the run's processing_idx.
+ASSEMBLY_MEMBER_GENOME_SQL = (
+    "SELECT DISTINCT am.prep_sample_idx, am.feature_idx, am.genome_idx"
+    + ASSEMBLY_GENOME_MAP_PAIRS_SQL
+)
+
 
 async def fetch_assembly_genome_subject(
     db: asyncpg.Pool | asyncpg.Connection,

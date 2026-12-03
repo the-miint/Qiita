@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import asyncpg
@@ -60,13 +61,16 @@ _INFRA_RETRY_BACKOFF_CAP_SECONDS = 60.0
 # pool drain race) surfaces as a `PostgresConnectionError` / `InterfaceError`.
 # None of these mean the step's WORK failed — the ticket's true state is fully
 # recoverable from the DB once it is reachable again — so the runner extends its
-# never-fail-on-outage rule to them: retry the cheap poll-loop read in place
-# (see `_raise_if_ticket_terminal`), and if a transient DB error still escapes
-# any other runner DB call it is recorded RETRIABLE (not PERMANENT) in
-# run_workflow's catch-all so a `/run` redrive re-attempts instead of the ticket
-# being abandoned as a deterministic failure. A real SQL error (constraint
-# violation, query bug) is a `PostgresError` that is NOT one of these, so it
-# still propagates as permanent.
+# never-fail-on-outage rule to them: the runner's DB calls around a dispatched
+# step (`_dispatch_step`'s progress writes other than the best-effort
+# `record_failed`, which a repeat would refuse; the poll loop's reads and writes;
+# the in-place retry marker) and the catch-all's FAILED write are retried in place
+# (`_retry_transient_db`), and if a transient DB error still escapes a runner DB
+# call it is recorded RETRIABLE (not PERMANENT) in run_workflow's catch-all so a
+# `/run` redrive re-attempts instead of the ticket being abandoned as a
+# deterministic failure.
+# A real SQL error (constraint violation, query bug) is a `PostgresError` that is
+# NOT one of these, so it still propagates as permanent.
 #
 # `TimeoutError` membership rests on an invariant worth stating: the only bare
 # builtin `TimeoutError` reachable on a runner code path is asyncpg's
@@ -99,16 +103,14 @@ def _is_transient_db_error(exc: BaseException) -> bool:
     return isinstance(exc, _TRANSIENT_DB_ERRORS)
 
 
-# The poll loop's per-iteration force-fail escape check (`_raise_if_ticket_terminal`)
-# is a single cheap one-column read; the pool's default 10s `command_timeout` is
-# an arbitrary — and under a lock wait / checkpoint / load spike, too tight —
-# ceiling for it, and a single timeout there used to abandon a healthy in-flight
-# job. Give this specific read a generous per-call timeout and retry it in place
-# a bounded number of times on a transient DB error before giving up. The total
-# in-place wait (≈ attempts × timeout) stays well under any real SLURM walltime.
+# `_retry_transient_db`'s bound: attempts, and the backoff before the n-th retry
+# (n × this). The force-fail check also overrides the pool's 10 s `command_timeout`
+# with `_POLL_DB_READ_TIMEOUT_SECONDS`: it is one cheap read, and a lock wait,
+# checkpoint or load spike can hold it past 10 s while the job is healthy. The
+# total in-place wait (≈ attempts × timeout) stays well under any SLURM walltime.
 _POLL_DB_READ_TIMEOUT_SECONDS = 30.0
-_POLL_DB_READ_MAX_ATTEMPTS = 3
-_POLL_DB_READ_BACKOFF_SECONDS = 1.0
+_RUNNER_DB_MAX_ATTEMPTS = 3
+_RUNNER_DB_BACKOFF_SECONDS = 1.0
 
 
 class WorkflowAborted(Exception):
@@ -137,87 +139,96 @@ def _infra_backoff_delay(
     return min(cap, base * (2.0 ** min(n, 32)))
 
 
+async def _retry_transient_db[T](
+    op: Callable[[], Awaitable[T]], *, work_ticket_idx: int, what: str
+) -> T:
+    """Run one of the runner's own DB calls, `op`, retrying it in place up to
+    `_RUNNER_DB_MAX_ATTEMPTS` on a transient DB error (`_TRANSIENT_DB_ERRORS`), with
+    a backoff between attempts. After the last attempt the error propagates; a
+    non-transient error propagates on the first raise. `what` names the call in the
+    warning.
+
+    For calls that are safe to repeat: a statement whose first attempt committed
+    before its reply was lost runs again, so `op` must be a read or a write that a
+    repeat with the same arguments leaves unchanged.
+
+    Not the `_infra_backoff_delay` / `_note_transient_retry` machinery the
+    compute-side retries use: this is a short, bounded retry, and it cannot record a
+    `transient_reason` because the DB it would write that to is what is failing."""
+    last_exc: BaseException | None = None
+    for attempt in range(_RUNNER_DB_MAX_ATTEMPTS):
+        try:
+            return await op()
+        except _TRANSIENT_DB_ERRORS as exc:
+            last_exc = exc
+            _log.warning(
+                "work_ticket %d: transient DB error on %s (%s); attempt %d/%d",
+                work_ticket_idx,
+                what,
+                type(exc).__name__,
+                attempt + 1,
+                _RUNNER_DB_MAX_ATTEMPTS,
+            )
+            if attempt + 1 < _RUNNER_DB_MAX_ATTEMPTS:
+                await asyncio.sleep(_runner_pkg._RUNNER_DB_BACKOFF_SECONDS * (attempt + 1))
+    assert last_exc is not None  # only reached after a recorded transient failure
+    raise last_exc
+
+
 async def _raise_if_ticket_terminal(pool: asyncpg.Pool, work_ticket_idx: int) -> None:
     """Bail (WorkflowAborted) out of an in-place retry/poll loop if the ticket
     has gone terminal in the DB — an operator force-fail/cancel — so the runner
     stops working a ticket it no longer owns. A cheap one-column read run
-    once per loop iteration.
+    once per loop iteration, through `_retry_transient_db`.
 
     `TERMINAL_WORK_TICKET_STATES` here means "states the runner does not own": if
     a ticket lands in one out from under a running workflow, the in-place
     infra-retry / poll loops must stop rather than retry forever against work
-    that is no longer theirs.
-
-    Resilient to a transient CP-DB hiccup: the read uses a generous per-call
-    timeout (`_POLL_DB_READ_TIMEOUT_SECONDS`, overriding the pool's tighter
-    default for this one cheap read) and is retried in place up to
-    `_POLL_DB_READ_MAX_ATTEMPTS` on a transient DB error (`_is_transient_db_error`)
-    with a short backoff. A brief blip — a `command_timeout` under a lock wait /
-    checkpoint / load spike, or a momentary connection drop — therefore does NOT
-    abandon a healthy in-flight job. Only a sustained outage exhausts the retries
-    and re-raises; run_workflow's catch-all then records it RETRIABLE (not
-    PERMANENT), so a redrive recovers rather than the ticket dying as a
-    deterministic failure. A non-transient DB error (a real SQL bug) propagates
-    on the first raise.
-
-    Deliberately NOT the `_infra_backoff_delay` (capped-exponential) +
-    `_note_transient_retry` machinery the compute-side in-place retries use: this
-    is a short, bounded read-retry (a few attempts, not an open-ended outage
-    wait), and it cannot surface a `transient_reason` row because the very thing
-    that's failing IS the DB it would write that row to."""
-    last_exc: BaseException | None = None
-    for attempt in range(_POLL_DB_READ_MAX_ATTEMPTS):
-        try:
-            state = await pool.fetchval(
-                "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1",
-                work_ticket_idx,
-                timeout=_POLL_DB_READ_TIMEOUT_SECONDS,
-            )
-        except _TRANSIENT_DB_ERRORS as exc:
-            last_exc = exc
-            _log.warning(
-                "work_ticket %d: transient DB error on the force-fail check (%s); attempt %d/%d",
-                work_ticket_idx,
-                type(exc).__name__,
-                attempt + 1,
-                _POLL_DB_READ_MAX_ATTEMPTS,
-            )
-            if attempt + 1 < _POLL_DB_READ_MAX_ATTEMPTS:
-                await asyncio.sleep(_runner_pkg._POLL_DB_READ_BACKOFF_SECONDS * (attempt + 1))
-            continue
-        if state in TERMINAL_WORK_TICKET_STATES:
-            raise WorkflowAborted(work_ticket_idx, state)
-        return
-    # Every attempt hit a transient DB error — let it propagate so the catch-all
-    # records the ticket RETRIABLE; a resume/redrive re-attaches once PG recovers.
-    assert last_exc is not None  # only reached after a recorded transient failure
-    raise last_exc
+    that is no longer theirs."""
+    state = await _retry_transient_db(
+        lambda: pool.fetchval(
+            "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+            work_ticket_idx,
+            timeout=_POLL_DB_READ_TIMEOUT_SECONDS,
+        ),
+        work_ticket_idx=work_ticket_idx,
+        what="the force-fail check",
+    )
+    if state in TERMINAL_WORK_TICKET_STATES:
+        raise WorkflowAborted(work_ticket_idx, state)
 
 
 async def _note_transient_retry(pool: asyncpg.Pool, work_ticket_idx: int, reason: str) -> None:
     """Surface *why* the runner is retrying in place, for the status routes:
     refresh `transient_reason` and stamp `transient_since` on the first
-    retry of this episode (COALESCE preserves the original start time)."""
-    await pool.execute(
-        "UPDATE qiita.work_ticket"
-        " SET transient_reason = $2, transient_since = COALESCE(transient_since, now())"
-        " WHERE work_ticket_idx = $1",
-        work_ticket_idx,
-        reason,
+    retry of this episode (COALESCE preserves the original start time).
+    Through `_retry_transient_db`."""
+    await _retry_transient_db(
+        lambda: pool.execute(
+            "UPDATE qiita.work_ticket"
+            " SET transient_reason = $2, transient_since = COALESCE(transient_since, now())"
+            " WHERE work_ticket_idx = $1",
+            work_ticket_idx,
+            reason,
+        ),
+        work_ticket_idx=work_ticket_idx,
+        what="recording the retry reason",
     )
 
 
-async def _clear_transient_retry(
-    executor: asyncpg.Pool | asyncpg.Connection, work_ticket_idx: int
-) -> None:
+async def _clear_transient_retry(pool: asyncpg.Pool, work_ticket_idx: int) -> None:
     """Clear the in-place-retry marker once the runner makes progress (a
     backend call succeeds) or the ticket fails. Guarded so it's a no-op write
-    when nothing is set."""
-    await executor.execute(
-        "UPDATE qiita.work_ticket"
-        " SET transient_reason = NULL, transient_since = NULL"
-        " WHERE work_ticket_idx = $1 AND transient_reason IS NOT NULL",
-        work_ticket_idx,
+    when nothing is set. Through `_retry_transient_db`."""
+    await _retry_transient_db(
+        lambda: pool.execute(
+            "UPDATE qiita.work_ticket"
+            " SET transient_reason = NULL, transient_since = NULL"
+            " WHERE work_ticket_idx = $1 AND transient_reason IS NOT NULL",
+            work_ticket_idx,
+        ),
+        work_ticket_idx=work_ticket_idx,
+        what="clearing the retry reason",
     )
 
 

@@ -23,6 +23,7 @@ import itertools
 import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -78,8 +79,8 @@ from ..repositories.alignment_definition import (
 )
 from ..repositories.amplicon import assert_pool_samples_completed, close_amplicon_samples
 from ..repositories.assembly import (
-    ASSEMBLY_GENOME_MAP_PAIRS_SQL,
     ASSEMBLY_GENOME_MAP_ROWS_SQL,
+    ASSEMBLY_MEMBER_GENOME_SQL,
     ASSEMBLY_MEMBERSHIP_ROWS_SQL,
     assembly_genome_source_id,
     insert_assembly_membership_rows,
@@ -1388,6 +1389,39 @@ def _do_get_reference_taxonomy(data_plane_url: str, ticket_bytes: bytes, out_pat
     return out_path
 
 
+# The cursor that `_export_query_to_parquet` declares, one per transaction, and the
+# statement that reads it in `_CHUNK_SIZE` batches.
+_EXPORT_CURSOR = "qiita_export"
+_EXPORT_FETCH_SQL = f"FETCH {_CHUNK_SIZE} FROM {_EXPORT_CURSOR}"
+
+
+def _export_cursor_statement(sql: str) -> str:
+    """The `DECLARE` that `_export_query_to_parquet` runs `sql` through. `sql` is
+    interpolated, not bound: it is a module-level query constant, never request input.
+
+    A SQL-level cursor rather than asyncpg's `conn.cursor()`. asyncpg's cursor is a
+    protocol-level portal (Bind, then Execute with a row count), which Postgres plans
+    as a plain query; a `DECLARE`d cursor is planned to return its first rows early
+    (`cursor_tuple_fraction`,
+    https://www.postgresql.org/docs/17/runtime-config-query.html#GUC-CURSOR-TUPLE-FRACTION).
+    Where the plain plan ends in a blocking node, a HashAggregate or a full Sort, the
+    portal's first fetch runs the whole query, and that fetch has to finish inside
+    the pool's `command_timeout` (`db.get_pool`). Each `FETCH` here is its own
+    statement under that timeout.
+
+    Measured on the live DB on 2026-12-02 with the de novo genome-map export
+    (`ASSEMBLY_MEMBER_GENOME_SQL`), 479 prep_samples, 1,600,032 rows, with
+    qiita.assembly_membership (4.6 GB) dropped from the DB VM's page cache: through
+    the portal, a Seq Scan and HashAggregate, the first fetch took 31.87 s of 32.46 s
+    in total; through `DECLARE`, an Index Scan on the primary key and an Incremental
+    Sort, the slowest fetch took 2.79 s. The whole export took 174.27 s through
+    `DECLARE`, against 32.46 s through the portal. Warm, the first fetch took
+    3.07 s through the portal and 0.02 s through `DECLARE`. Only that query was
+    measured.
+    """
+    return f"DECLARE {_EXPORT_CURSOR} NO SCROLL CURSOR FOR {sql}"
+
+
 async def _export_query_to_parquet(
     pool: asyncpg.Pool,
     *,
@@ -1399,7 +1433,8 @@ async def _export_query_to_parquet(
 ) -> None:
     """Stream a query's rows to a Parquet at `sink` in `_CHUNK_SIZE` batches.
 
-    A server-side cursor inside one transaction, never `fetch()`-all: a GG2-scale
+    A server-side cursor inside one transaction (`_export_cursor_statement` says why
+    it is a SQL-level `DECLARE`), never `fetch()`-all: a GG2-scale
     reference has millions of members, and the point of this shape is that this
     process never holds the whole ROW SET. A `Path` sink also never holds the whole
     output; an in-memory sink holds the encoded body by construction, which is the
@@ -1433,6 +1468,18 @@ async def _export_query_to_parquet(
     codec, the right trade for a file read once by the next pipeline phase; the wire
     bodies pass the other one. `qiita_common.parquet` argues that split, once.
     """
+    # Each batch's conversion and any row-group write (`add`, `flush`) and the
+    # writer's close run in this export's one worker thread, so the event loop the
+    # control plane serves from is free while they run; only the cursor's statements
+    # are awaited on the loop. One worker runs them in submission order: if the
+    # export is cancelled while a batch is in the thread, the close queues behind it
+    # rather than running beside it. Not `miint.run_on_connection`'s gate and
+    # interrupt: a pyarrow conversion or write has nothing to interrupt, and the
+    # order of one private worker is all the close needs. A second cancellation
+    # during the awaited close returns before it runs; `shutdown(wait=False)` leaves
+    # the queued close to run (its default `cancel_futures=False`), after the task.
+    loop = asyncio.get_running_loop()
+    worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parquet-export")
     writer = pq.ParquetWriter(
         str(sink) if isinstance(sink, Path) else sink, schema, compression=compression
     )
@@ -1447,20 +1494,32 @@ async def _export_query_to_parquet(
                 buffered = []
                 buffered_bytes = 0
 
+        def add(batch: list[asyncpg.Record]) -> None:
+            nonlocal buffered_bytes
+            table = pa.table(
+                {name: [r[name] for r in batch] for name in schema.names},
+                schema=schema,
+            )
+            buffered.append(table)
+            buffered_bytes += table.nbytes
+            if buffered_bytes >= ROW_GROUP_SIZE_BYTES:
+                flush()
+
         async with pool.acquire() as conn, conn.transaction():
-            cursor = await conn.cursor(sql, *params)
-            while batch := await cursor.fetch(_CHUNK_SIZE):
-                table = pa.table(
-                    {name: [r[name] for r in batch] for name in schema.names},
-                    schema=schema,
-                )
-                buffered.append(table)
-                buffered_bytes += table.nbytes
-                if buffered_bytes >= ROW_GROUP_SIZE_BYTES:
-                    flush()
-        flush()
+            await conn.execute(_export_cursor_statement(sql), *params)
+            # Prepared here, not through `conn.fetch`: asyncpg's statement cache is
+            # keyed by query text, and `_EXPORT_FETCH_SQL`'s text is the same for every
+            # export, so a cached FETCH keeps the first export's columns and the next
+            # export of a different shape fails to decode.
+            fetch = await conn.prepare(_EXPORT_FETCH_SQL)
+            while batch := await fetch.fetch():
+                await loop.run_in_executor(worker, add, batch)
+        await loop.run_in_executor(worker, flush)
     finally:
-        writer.close()
+        try:
+            await loop.run_in_executor(worker, writer.close)
+        finally:
+            worker.shutdown(wait=False)
 
 
 async def export_member_genome(pool: asyncpg.Pool, reference_idx: int, out_path: Path) -> None:
@@ -1629,8 +1688,7 @@ async def export_assembly_member_genome(
     """
     await _export_query_to_parquet(
         pool,
-        sql="SELECT DISTINCT am.prep_sample_idx, am.feature_idx, am.genome_idx"
-        + ASSEMBLY_GENOME_MAP_PAIRS_SQL,
+        sql=ASSEMBLY_MEMBER_GENOME_SQL,
         params=(prep_sample_idx, processing_idx),
         schema=pa.schema(
             [
