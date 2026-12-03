@@ -115,8 +115,8 @@ from ..miint import (
 )
 from ..read_staging import hardlink, per_slot_caps, read_roster_parquet, write_sorted_reads
 from ..sequence_range_retry import (
-    foreign_range_failure,
     mint_or_reuse_sequence_range,
+    range_refusal,
     read_sequence_range,
 )
 
@@ -127,8 +127,7 @@ YAML_STEP_NAME = "ingest_ena_reads"
 RUN_OUTCOMES_FILENAME = "run_outcomes.json"
 
 # The status `read_sra` writes into a fetch error's text (`_is_unavailable`), in builds
-# before duckdb-miint#511's fix (#512, 9acdaee), which keeps `status_code`. It goes once
-# a staged build contains 9acdaee.
+# without duckdb-miint#511's fix (docs/duckdb-miint.md, Open upstream gaps).
 _HTTP_STATUS_IN_TEXT = re.compile(r"\(HTTP (\d{1,3})\b")
 
 # Default per-run fan-out (network-bound); `Inputs.run_concurrency` overrides it.
@@ -242,38 +241,30 @@ def _write_read_source(source_file: Path, record: _ReadSource) -> None:
 
 
 async def _pinned_source(
-    http: object,
-    source_file: Path,
-    prep_sample_idx: int,
-    work_ticket_idx: int,
-    *,
-    directory_existed: bool,
+    http: object, source_file: Path, prep_sample_idx: int, work_ticket_idx: int
 ) -> DownloadSource | None:
     """The source an earlier attempt of this ticket numbered the run from, if one did.
-    Raises `foreign_range_failure` when another ticket holds the run's numbering.
+    Raises the `BackendFailure` `range_refusal` gives when this attempt may not reuse
+    the run's numbering: another ticket minted it, or this ticket is no longer running.
 
-    Asked before the run is fetched or its record written, so a ticket refused the run
-    neither downloads it nor overwrites the record of the ticket that holds the
-    numbering, which that ticket's re-drive is pinned by.
+    Asked before the run is fetched or its `read_source.json` written, so an attempt
+    the mint would refuse neither downloads the run nor overwrites the record that the
+    numbering ticket's re-drive is pinned by.
 
     With a range this ticket minted, a record of this ticket's names the source. No
     record at all means ENA: every attempt that can mint without writing a record first
     reads ENA only (one started before records were written). A record of another
-    ticket's beside this ticket's range pins nothing; only two tickets running the run
-    at once leave that, and the numbering guard then refuses a copy with another count.
-    A record with no range behind it (the attempt died at the mint) pins nothing. An
-    attempt that mints makes the prep_sample's directory first, so with none
-    (`directory_existed`) nothing was minted and the control plane is not asked."""
+    ticket's beside this ticket's range pins nothing: the one-in-flight-per-pool index
+    keeps two tickets from running the run at once, so only an orphaned attempt leaves
+    it, and the numbering guard then refuses a copy with another count. No range pins
+    nothing."""
     recorded = _read_read_source(source_file, prep_sample_idx) if source_file.exists() else None
-    if not directory_existed:
-        return None
     existing = await read_sequence_range(http, prep_sample_idx, step_name=YAML_STEP_NAME)
     if existing is None:
         return None
-    if existing.minted_by_work_ticket_idx != work_ticket_idx:
-        raise foreign_range_failure(
-            existing, prep_sample_idx, work_ticket_idx, step_name=YAML_STEP_NAME
-        )
+    refusal = range_refusal(existing, prep_sample_idx, work_ticket_idx, step_name=YAML_STEP_NAME)
+    if refusal is not None:
+        raise refusal
     if recorded is None:
         return DownloadSource.ENA
     if recorded.work_ticket_idx == work_ticket_idx:
@@ -326,13 +317,13 @@ def _check_portal_counts(
     """Compare a run's staged reads, from either source, against the Portal's
     `(read_count, base_count)`. False when there is nothing to compare: the Portal
     reports no reads for the run (an NCBI run ENA lacks, such as SRR32306058).
-    Otherwise True when `read_count` is the spot count, or, for a run with pairs, the
-    read count: ENA counts reads for some paired runs submitted to it (ERR13302205:
-    `read_count` 216,058, NCBI's 108,029 spots, equal bases); and the bases are equal,
-    unless the Portal reports no `base_count` (0 or none, as for SRR18371024, whose
-    `read_count` is 907,765), when only the read count is compared. Raises
-    `_SourceRefused` on a disagreement. A Portal with no record of the run refuses both
-    sources before either is read (`_no_portal_record`)."""
+    Otherwise True when both comparisons agree, and `_SourceRefused` when either does
+    not. `read_count` must be the spot count or, for a run with pairs, the read count,
+    since ENA counts reads for some paired runs submitted to it (ERR13302205:
+    `read_count` 216,058, NCBI's 108,029 spots, equal bases). `base_count` must equal
+    the bases, unless the Portal reports none (0 or missing, as for SRR18371024, whose
+    `read_count` is 907,765); then only the read count is compared. A Portal with no
+    record of the run refuses both sources before either is read (`_no_portal_record`)."""
     read_count, base_count = portal
     if not read_count:
         return False
@@ -471,10 +462,10 @@ def _skipped_fastqs(
 ) -> list[tuple[str, str]]:
     """`(URL, fastq_md5)` of each FASTQ the Portal lists for the run that
     `read_ena_sequences` does not read: for a PAIRED run listing more than two files of
-    which exactly two are `_1`/`_2`, the others. That rule, and the URL (`https://`
-    before a bare host path, `ftp://` replaced, an http(s) URL kept), are what miint was
-    observed to do; upstream documents neither (duckdb-miint#529). Two differences
-    from what was observed, both because these reads would
+    which exactly two are `_1`/`_2`, the others. The rule and the URL form (`https://`
+    before a bare host path, `ftp://` replaced, an http(s) URL kept) follow miint's
+    observed behavior (duckdb-miint#529). Two differences from it, both because these
+    reads would
     otherwise go unchecked: where miint reads a run whose `fastq_md5` list does not
     match its files without md5 checks, this refuses ENA's copy (`_SourceRefused`), as
     it does for a skipped file with no `fastq_md5`; and the file is downloaded over
@@ -577,16 +568,16 @@ def _merge_unpaired(
 ) -> int:
     """Write the pairs staged at `pairs_path` and the unpaired spots in the `unpaired`
     FASTQs (with `sequence2` NULL) to `intermediate_path` in one COPY, numbering
-    `sequence_index` in spot order. Returns the row count. Exists because
-    `read_ena_sequences` skips those FASTQs (duckdb-miint#529).
+    `sequence_index` in spot order. Returns the row count (duckdb-miint#529).
 
     `read_sra` returns spots in ascending order
     (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`), so numbering by
     the spot number in `<run>.<spot>` gives SRA's rows SRA's `sequence_index`. The
     check reads only the read ids (the pairs' `read_id` column and the unpaired
     FASTQs). When the spots are exactly 1..N, each spot is its own `sequence_index`
-    and the COPY sorts nothing: `write_sorted_reads` orders the run once, after. Other
-    spot numbers are numbered densely in spot order, which sorts the run here too.
+    and the COPY does not order the rows: an intermediate's row order is not part of
+    its shape, only its `sequence_index`. Other spot numbers are numbered densely in
+    spot order, which sorts the run.
     Raises `_SourceRefused` when a read is not named `<run>.<spot>` or a spot comes
     twice: the order could not then be rebuilt."""
     pairs = validate_parquet_path(pairs_path)
@@ -633,10 +624,10 @@ def _merge_unpaired(
 def _is_unavailable(exc: BaseException) -> bool:
     """True for a network-shaped error, or a transient or zero HTTP status; status 0
     means no usable HTTP status, so it retries. httpfs and miint's ENA client raise
-    duckdb.HTTPException with the status in `status_code`; `read_sra` before
-    duckdb-miint#511's fix (#512, 9acdaee) keeps it only in its error text
-    (docs/duckdb-miint.md, `read_sra`), so the text is read when the attribute is
-    absent, until a staged build contains 9acdaee."""
+    duckdb.HTTPException with the status in `status_code`; `read_sra` in builds
+    without duckdb-miint#511's fix keeps it only in its error text
+    (docs/duckdb-miint.md, Open upstream gaps), so the text is read when the attribute
+    is absent."""
     status = getattr(exc, "status_code", None)
     if status is None and (match := _HTTP_STATUS_IN_TEXT.search(str(exc))):
         status = int(match.group(1))
@@ -979,18 +970,13 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     return None
                 return _read_read_source(source_file, prep_sample_idx).outcome
 
-            directory_existed = durable.parent.exists()
             durable.parent.mkdir(parents=True, exist_ok=True)
             intermediate = durable.parent / "_intermediate_reads.parquet"
             # Per-run temp dir so concurrent slots never collide on spill.
             run_tmp = duckdb_tmp / str(prep_sample_idx)
             run_tmp.mkdir(parents=True, exist_ok=True)
             pinned = await _pinned_source(
-                http,
-                source_file,
-                prep_sample_idx,
-                inputs.work_ticket_idx,
-                directory_existed=directory_existed,
+                http, source_file, prep_sample_idx, inputs.work_ticket_idx
             )
             try:
                 try:

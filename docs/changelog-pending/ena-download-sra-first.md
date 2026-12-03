@@ -12,8 +12,8 @@
   until upstream closes them: `read_sra` takes a path, not a run accession, so the job
   builds each run's object URL in NCBI's bucket, and runs read at sequential-request
   speed until duckdb-miint#510 closes; and the HTTP status of a fetch failure is read
-  out of its text: duckdb-miint#511 is closed (#512, `9acdaee`), and the text is read
-  until a staged build contains `9acdaee` (Qiita#963). Every spot of a paired run is stored from either
+  out of its text: duckdb-miint#511 is closed by duckdb-miint#512 (`9acdaee`), and the
+  text is read until a staged build contains it (Qiita#963). Every spot of a paired run is stored from either
   source, an unpaired one with `sequence2` NULL as SRA's `split_3` gives it:
   `read_ena_sequences` skips ENA's third FASTQ, which holds those spots
   (duckdb-miint#529; its removal is Qiita#988), so the job

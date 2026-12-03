@@ -25,7 +25,7 @@ from qiita_common.api_paths import compute_read_source_path, compute_reads_stagi
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.duckdb_miint import MIINT_ENA_PORTAL_URL_BASE_VAR
 from qiita_common.ena_accession import RUN_ACCESSION_FORM
-from qiita_common.models import FailureType, WorkTicketFailureStage
+from qiita_common.models import FailureType, WorkTicketFailureStage, WorkTicketState
 from qiita_common.models.ena_import import (
     DEFAULT_DOWNLOAD_SOURCES,
     MAX_ENA_DOWNLOAD_RUN_CONCURRENCY,
@@ -1842,7 +1842,9 @@ def test_a_ticket_refused_the_run_leaves_the_numbering_tickets_source(
     _killed_after_the_mint(monkeypatch)
     with pytest.raises(MemoryError):
         _run(first, tmp_path / "ws1")
-    cp_ranges[10] = dataclasses.replace(cp_ranges[10], minted_by_work_ticket_state="failed")
+    cp_ranges[10] = dataclasses.replace(
+        cp_ranges[10], minted_by_work_ticket_state=WorkTicketState.FAILED.value
+    )
     first_record = record.read_bytes()
     fakes.calls.clear()
 
@@ -1853,7 +1855,9 @@ def test_a_ticket_refused_the_run_leaves_the_numbering_tickets_source(
     assert fakes.calls == []
     assert record.read_bytes() == first_record
 
-    cp_ranges[10] = dataclasses.replace(cp_ranges[10], minted_by_work_ticket_state="processing")
+    cp_ranges[10] = dataclasses.replace(
+        cp_ranges[10], minted_by_work_ticket_state=WorkTicketState.PROCESSING.value
+    )
     outputs = _run(first, tmp_path / "ws3")
 
     assert fakes.calls == [("sra", "SRR001")]
@@ -2206,6 +2210,27 @@ def test_a_run_numbered_before_sources_were_recorded_stays_on_ena(cp_ranges, mon
 
     assert fakes.calls == [("ena", "SRR001")]
     assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "ena"
+
+
+@pytest.mark.parametrize("state", [WorkTicketState.COMPLETED, WorkTicketState.FAILED])
+def test_an_out_of_date_attempt_of_the_numbering_ticket_fetches_nothing(
+    cp_ranges, monkeypatch, tmp_path, state
+):
+    """An attempt of the ticket that numbered the run, once that ticket is no longer
+    running (an orphaned job outliving the attempt that ended it), is out of date and
+    is refused at the mint. It is refused before it downloads, too, and leaves the
+    record as it was."""
+    fakes = _Sources(sra={"SRR001": _SRA_ROWS}, ena={"SRR001": _ENA_ROWS}).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
+    _numbered_by_this_ticket_without_a_record(cp_ranges, inputs, len(_SRA_ROWS))
+    cp_ranges[10] = dataclasses.replace(cp_ranges[10], minted_by_work_ticket_state=state.value)
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(inputs, tmp_path / "ws")
+
+    assert "no longer running" in exc.value.reason
+    assert fakes.calls == []
+    assert not compute_read_source_path(inputs.reads_staging_root, 10).exists()
 
 
 def test_another_tickets_record_beside_this_tickets_numbering_is_not_read_as_ena(
