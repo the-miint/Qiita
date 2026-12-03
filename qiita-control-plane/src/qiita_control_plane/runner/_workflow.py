@@ -953,7 +953,7 @@ async def run_workflow(
                 kind=FailureKind.UNKNOWN_PERMANENT,
                 stage=WorkTicketFailureStage.FINALIZE,
                 step_name=None,
-                reason=f"{type(exc).__name__}: {exc!s}"[:2000],
+                reason=f"{type(exc).__name__}: {exc!s}"[: step_progress.FAILURE_REASON_MAX_CHARS],
             ) from exc
 
         _log.info("workflow %d completed", work_ticket_idx)
@@ -1112,7 +1112,7 @@ async def run_workflow(
                 failure_reason=(
                     ("transient control-plane DB error: " if transient_db else "")
                     + f"{type(exc).__name__}: {exc!s}"
-                )[:2000],
+                )[: step_progress.FAILURE_REASON_MAX_CHARS],
             ),
             work_ticket_idx=work_ticket_idx,
             what="marking the ticket failed",

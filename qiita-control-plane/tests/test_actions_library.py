@@ -1157,12 +1157,13 @@ def _conflict_rows(n: int, *, read_id_chars: int) -> list[dict]:
 
 
 def test_a_genome_link_conflict_message_fits_the_stored_failure_reason():
-    """Many conflicts with long headers: the message stays within the 2000 characters
-    the runner keeps of a failure reason (`runner._reconstruct`) and names the total."""
+    """Many conflicts with long headers: the message stays within what the runner keeps
+    of a failure reason, and names the total."""
     from qiita_control_plane.actions.library import _genome_link_conflict_message
+    from qiita_control_plane.step_progress import FAILURE_REASON_MAX_CHARS
 
     message = _genome_link_conflict_message(_conflict_rows(20, read_id_chars=300))
-    assert len(message) <= 2000
+    assert len(message) <= FAILURE_REASON_MAX_CHARS
     assert message.startswith("genome_map links 20 sequence(s)")
     listed = message.count(": map says ")
     assert 1 < listed < 20
@@ -1174,9 +1175,10 @@ def test_a_genome_link_conflict_longer_than_the_listing_cap_is_still_listed():
         _GENOME_LINK_CONFLICT_EXAMPLE_CHARS,
         _genome_link_conflict_message,
     )
+    from qiita_control_plane.step_progress import FAILURE_REASON_MAX_CHARS
 
     message = _genome_link_conflict_message(
         _conflict_rows(2, read_id_chars=_GENOME_LINK_CONFLICT_EXAMPLE_CHARS + 100)
     )
-    assert len(message) <= 2000
+    assert len(message) <= FAILURE_REASON_MAX_CHARS
     assert "First 1, by FASTA header: r0xxx" in message

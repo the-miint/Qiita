@@ -416,7 +416,7 @@ async def _dispatch_action(
 
     async def _record_failure(kind: str, reason: str) -> None:
         # One failure path for all three arms: the receipt carries the full reason,
-        # the progress row the 2000-char-bounded copy. The progress row is the
+        # the progress row the bounded copy. The progress row is the
         # authoritative outcome; the receipt is the ticket-log display.
         _LOG.error("failed after %.0fs: %s", time.monotonic() - started, reason)
         write_receipt(logs_dir, receipt(kind, entry.name, reason=reason))
@@ -426,7 +426,7 @@ async def _dispatch_action(
             step_index=step_index,
             attempt=attempt,
             failure_kind=kind,
-            failure_reason=reason[:2000],
+            failure_reason=reason[: step_progress.FAILURE_REASON_MAX_CHARS],
         )
 
     with capture_to(logs_dir, entry.name) as scope:
@@ -444,7 +444,7 @@ async def _dispatch_action(
                     kind=FailureKind.DATA_PLANE_TRANSIENT,
                     stage=WorkTicketFailureStage.STEP_RUN,
                     step_name=entry.name,
-                    reason=reason[:2000],
+                    reason=reason[: step_progress.FAILURE_REASON_MAX_CHARS],
                 ) from exc
             # Plain Python from a LIBRARY primitive (untyped failure / bug), or a
             # data-plane failure this entry is not re-run on. The outer run_workflow

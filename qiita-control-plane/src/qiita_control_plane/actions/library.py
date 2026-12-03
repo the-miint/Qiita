@@ -172,8 +172,9 @@ _MAX_REPORTED = 20
 _GENOME_MAP_UNMATCHED_EXAMPLES = 5
 
 # How many conflicting features a refused genome map names, and the most characters
-# their listing may take: the runner stores a failure reason cut at 2000 characters
-# (`runner._reconstruct`), and the message's own text takes about 500 of them.
+# their listing may take: the runner stores a failure reason cut at
+# `step_progress.FAILURE_REASON_MAX_CHARS`, and the message's own text takes about
+# 500 characters.
 _GENOME_LINK_CONFLICT_EXAMPLES = 20
 _GENOME_LINK_CONFLICT_EXAMPLE_CHARS = 1400
 
