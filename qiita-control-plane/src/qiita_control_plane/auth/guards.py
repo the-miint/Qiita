@@ -1,4 +1,5 @@
-"""FastAPI dependency factories that gate routes on Principal capability.
+"""FastAPI dependency factories that gate routes on Principal capability, and the
+access and ownership checks that routes apply to the resources they act on.
 
 Compose freely:
     @router.post(...)
@@ -14,6 +15,7 @@ underlying resolution per-request even when many guards compose.
 
 import inspect
 from collections.abc import Awaitable, Callable, Iterable
+from enum import StrEnum
 from typing import NamedTuple
 
 import asyncpg
@@ -109,7 +111,7 @@ def require_role_at_least(role: str) -> Callable[..., Principal]:
     they don't fit the human hierarchy).
 
     `role` accepts either a SystemRole member or its bare string value.
-    Normalised to `str(role)` at factory time so the 403 detail renders
+    Normalized to `str(role)` at factory time so the 403 detail renders
     `'system_admin'` not `<SystemRole.SYSTEM_ADMIN: 'system_admin'>`.
     """
     role_str = str(role)
@@ -204,7 +206,7 @@ def require_scope(scope: str) -> Callable[..., Principal]:
     """Factory: returns a dep that 401s on Anonymous, 403s if the principal's
     token scope set does not include `scope`.
 
-    Accepts a Scope member or bare string; normalised so the 403 detail
+    Accepts a Scope member or bare string; normalized so the 403 detail
     renders `'self:token'` not `<Scope.SELF_TOKEN: 'self:token'>`. When the
     caller's live role grants the scope but their token doesn't carry it, the
     detail carries an actionable re-login hint (see `_stale_token_hint`).
@@ -240,7 +242,7 @@ def require_any_scope(*scopes: str) -> Callable[..., Principal]:
 
     Use for a route reachable by two distinct capabilities. This guard
     decides scope only; a route needing a per-row check adds its own.
-    Accepts Scope members or bare strings; normalised so the 403 detail
+    Accepts Scope members or bare strings; normalized so the 403 detail
     renders the plain values.
     """
     scope_strs = tuple(str(s) for s in scopes)
@@ -787,11 +789,58 @@ def resource_retired_detail(resource_label: str, resource_idx: int) -> str:
     return f"{resource_label} {resource_idx} is retired"
 
 
+def resource_not_owned_detail(resource_label: str, resource_idx: int) -> str:
+    """The 403 detail for an action refused because someone else owns the resource."""
+    return f"caller does not own {resource_label} {resource_idx}"
+
+
+class OwnedResourceRefusal(StrEnum):
+    """Why a caller may not act on an owned resource."""
+
+    NOT_FOUND = "not_found"
+    NOT_OWNED = "not_owned"
+    RETIRED = "retired"
+
+
+def classify_owned_resource_refusal(
+    owner_idx: int | None, *, retired: bool, caller_idx: int, bypasses_ownership: bool
+) -> OwnedResourceRefusal | None:
+    """Name why the caller may not act on a resource, or None when it may.
+
+    `owner_idx` is None when no such resource exists. A caller who neither owns
+    the resource nor bypasses ownership is told it is not owned, unless it is
+    retired: then it is not found, so the answer does not reveal that it exists.
+    Callers word their own response.
+    """
+    if owner_idx is None:
+        return OwnedResourceRefusal.NOT_FOUND
+    if not bypasses_ownership and owner_idx != caller_idx:
+        return OwnedResourceRefusal.NOT_FOUND if retired else OwnedResourceRefusal.NOT_OWNED
+    if retired:
+        return OwnedResourceRefusal.RETIRED
+    return None
+
+
+def raise_for_owned_resource_refusal(
+    refusal: OwnedResourceRefusal | None, *, resource_label: str, resource_idx: int
+) -> None:
+    """Raise the HTTPException for `refusal` (404 not found, 403 not owned, 409
+    retired), naming the resource by its label and idx; do nothing for None."""
+    if refusal is None:
+        return
+    status_and_detail = {
+        OwnedResourceRefusal.NOT_FOUND: (404, resource_not_found_detail),
+        OwnedResourceRefusal.NOT_OWNED: (403, resource_not_owned_detail),
+        OwnedResourceRefusal.RETIRED: (409, resource_retired_detail),
+    }
+    status_code, detail_for = status_and_detail[refusal]
+    raise HTTPException(status_code=status_code, detail=detail_for(resource_label, resource_idx))
+
+
 def caller_bypasses_ownership(principal: Principal, bypass_role: SystemRole) -> bool:
     """Return True when the caller's role exempts it from an ownership check.
 
-    401 on Anonymous. A caller that does not bypass must then pass
-    `require_caller_owns` against the resource's owner.
+    401 on Anonymous.
     """
     if isinstance(principal, Anonymous):
         raise HTTPException(status_code=401, detail=_MSG_AUTH_REQUIRED)
@@ -805,25 +854,17 @@ def require_caller_owns(
     caller_idx: int,
     resource_label: str,
     resource_idx: int,
-    hide_unowned: bool = False,
 ) -> None:
     """Pass when `owner_idx`, the resource's owning principal, is `caller_idx`.
 
-    `owner_idx` is None when no such resource exists, which answers 404. A
-    resource that someone else owns answers 403, or with `hide_unowned` the
-    same 404 that a missing one gets, so the answer does not reveal that it
-    exists.
+    `owner_idx` is None when no such resource exists, which answers 404; a
+    resource that someone else owns answers 403.
     """
-    if owner_idx == caller_idx:
-        return
-    if owner_idx is None or hide_unowned:
-        raise HTTPException(
-            status_code=404,
-            detail=resource_not_found_detail(resource_label, resource_idx),
-        )
-    raise HTTPException(
-        status_code=403,
-        detail=f"caller does not own {resource_label} {resource_idx}",
+    refusal = classify_owned_resource_refusal(
+        owner_idx, retired=False, caller_idx=caller_idx, bypasses_ownership=False
+    )
+    raise_for_owned_resource_refusal(
+        refusal, resource_label=resource_label, resource_idx=resource_idx
     )
 
 

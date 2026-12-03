@@ -812,7 +812,7 @@ def _fake_flight_client_class(tables_by_prep, counts_by_prep=None):
     monkeypatched ticket endpoint encodes {"prep_sample_idx": N} as the ticket
     bytes, so the fake maps a DoGet back to its sample without real signing.
 
-    do_action serves the `count_masked` probe: it returns `{"count": N}` for the
+    do_action serves the `count_doget` probe: it returns `{"count": N}` for the
     ticket's prep, taking N from `counts_by_prep` when given (to simulate a
     data-plane count that differs from what's on disk) else the queued table's
     row count (the consistent "nothing changed" case)."""
@@ -838,7 +838,7 @@ def _fake_flight_client_class(tables_by_prep, counts_by_prep=None):
             return _FakeFlightStream(tables_by_prep[prep])
 
         def do_action(self, action, options=None):
-            assert action.type == "count_masked"
+            assert action.type == "count_doget"
             prep = _json.loads(action.body.to_pybytes())["prep_sample_idx"]
             self.do_action_calls.append(prep)
             if counts_by_prep is not None and prep in counts_by_prep:
@@ -2351,7 +2351,7 @@ def test_masked_read_export_creates_missing_output_dir(monkeypatch, tmp_path):
 
 def test_masked_read_export_skips_unchanged_parquet(monkeypatch, tmp_path, capsys):
     """Re-exporting when nothing changed skips every sample: the second run probes
-    the data plane's count (count_masked), finds it equals the on-disk record
+    the data plane's count (count_doget), finds it equals the on-disk record
     count, and neither re-streams (no DoGet) nor rewrites the file."""
     import pyarrow as pa
 
@@ -2428,7 +2428,7 @@ def test_masked_read_export_overwrites_changed_parquet(monkeypatch, tmp_path):
         out_dir / "SAMN_A.QM542.parquet",
     )
     _record(out_dir, "SAMN_A.QM542.parquet", _mask_handle(3))
-    fake_cls = _fake_flight_client_class(  # count_masked defaults to the table's 2 rows
+    fake_cls = _fake_flight_client_class(  # count_doget defaults to the table's 2 rows
         {42: pa.table({"read_id": ["rA0", "rA1"], "sequence1": ["ACGT", "TTGG"]})}
     )
     monkeypatch.setattr("pyarrow.flight.FlightClient", fake_cls)
@@ -3169,6 +3169,79 @@ def test_fanout_set_rejects_an_unknown_kind():
     assert exc.value.code == 2
 
 
+def _dispatch_cap_status(**overrides) -> dict:
+    base = {
+        "default": 8,
+        "override": None,
+        "max_inflight": 8,
+        "running": 8,
+        "waiting": 990,
+        "max_settable": 12,
+        "choices": [8, 12, 16, 24],
+    }
+    base.update(overrides)
+    return base
+
+
+def _capture_dispatch_cap_request(monkeypatch, body: dict) -> dict:
+    from qiita_control_plane.cli import _common
+
+    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    captured: dict = {}
+
+    def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
+        captured.update(method=method, url=url, json=json)
+        return httpx.Response(200, json=body, request=httpx.Request(method, url))
+
+    monkeypatch.setattr(_common.httpx, "request", fake_request)
+    return captured
+
+
+def test_dispatch_cap_without_flags_reads_it(monkeypatch, capsys):
+    from qiita_common.api_paths import URL_WORK_TICKET_DISPATCH_CAP
+
+    from qiita_control_plane.cli import admin as cli
+
+    captured = _capture_dispatch_cap_request(monkeypatch, _dispatch_cap_status())
+    assert cli.main(["dispatch-cap"]) == 0
+    assert captured["method"] == "GET"
+    assert captured["url"].endswith(URL_WORK_TICKET_DISPATCH_CAP)
+    err = capsys.readouterr().err
+    assert "cap 8 (DISPATCH_MAX_INFLIGHT)" in err
+    assert "990 waiting" in err
+
+
+def test_dispatch_cap_set_patches_the_override(monkeypatch, capsys):
+    from qiita_control_plane.cli import admin as cli
+
+    captured = _capture_dispatch_cap_request(
+        monkeypatch, _dispatch_cap_status(override=12, max_inflight=12, running=12)
+    )
+    assert cli.main(["dispatch-cap", "--set", "12"]) == 0
+    assert captured["method"] == "PATCH"
+    assert captured["json"] == {"max_inflight": 12}
+    assert "after a restart" in capsys.readouterr().err
+
+
+def test_dispatch_cap_reset_sends_an_explicit_null(monkeypatch):
+    from qiita_control_plane.cli import admin as cli
+
+    captured = _capture_dispatch_cap_request(monkeypatch, _dispatch_cap_status())
+    assert cli.main(["dispatch-cap", "--reset"]) == 0
+    assert captured["method"] == "PATCH"
+    # Explicit null, not an omitted key: the route requires the field.
+    assert captured["json"] == {"max_inflight": None}
+
+
+@pytest.mark.parametrize("argv", [["--set", "10"], ["--set", "12", "--reset"]])
+def test_dispatch_cap_rejects_a_value_outside_the_choices_or_both_flags(argv):
+    from qiita_control_plane.cli import admin as cli
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["dispatch-cap", *argv])
+    assert exc.value.code == 2
+
+
 def test_fanout_pump_posts_and_reports_fail_stop(monkeypatch, capsys):
     """A pump that releases nothing because the cohort is frozen must say so —
     a bare `released 0` is what made the original incident hard to read."""
@@ -3395,7 +3468,7 @@ def test_alignment_invalidate_and_restore_patch_sample_status(monkeypatch, capsy
     assert captured["json"] == {"prep_sample_idx": [11], "state": "completed"}
 
 
-def test_alignment_abandon_plan_posts_and_summarises(monkeypatch, capsys):
+def test_alignment_abandon_plan_posts_and_summarizes(monkeypatch, capsys):
     from qiita_common.api_paths import URL_ALIGNMENT_DEFINITION_ABANDON_PLAN
 
     from qiita_control_plane.cli import admin as cli
@@ -3420,3 +3493,60 @@ def test_alignment_abandon_plan_posts_and_summarises(monkeypatch, capsys):
 
     assert cli.main(["alignment", "abandon-plan", "7", "--allow-rearmed"]) == 0
     assert captured["json"] == {"allow_rearmed": True}
+
+
+@pytest.mark.parametrize("fmt", ["parquet", "fastq"])
+def test_masked_read_export_leaves_no_file_when_the_stream_is_short(
+    monkeypatch, tmp_path, capsys, fmt
+):
+    """The data plane counts one row more than sample 42's stream delivers. The
+    count check runs before the partials are renamed, so no file of that sample is
+    left under any name, and the command reports it and exits 1."""
+    import pyarrow as pa
+
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli import admin as cli
+
+    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    manifest = {
+        "sequenced_pool_idx": 7,
+        "sequencing_run_idx": 5,
+        "mask_idx": 3,
+        "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
+    }
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    tables = {
+        42: pa.table(
+            {
+                "sequence_idx": pa.array([1, 2], pa.int64()),
+                "read_id": ["rA0", "rA1"],
+                "sequence1": ["ACGT", "TTGG"],
+                "qual1": pa.array([[30] * 4, [30] * 4], pa.list_(pa.uint8())),
+                "sequence2": pa.array([None, None], pa.string()),
+                "qual2": pa.array([None, None], pa.list_(pa.uint8())),
+            }
+        )
+    }
+    monkeypatch.setattr(
+        "pyarrow.flight.FlightClient", _fake_flight_client_class(tables, counts_by_prep={42: 3})
+    )
+    out_dir = tmp_path / "exp"
+    out_dir.mkdir()
+    rc = cli.main(
+        [
+            "masked-read-export",
+            "--sequenced-pool-idx",
+            "7",
+            "--mask-idx",
+            "3",
+            "--format",
+            fmt,
+            "--output-dir",
+            str(out_dir),
+            "--data-plane-url",
+            "grpc://dp:50051",
+        ]
+    )
+    assert rc == 1
+    assert "delivered 2 rows, but the data plane counted 3" in capsys.readouterr().err
+    assert [p.name for p in out_dir.iterdir() if "SAMN_A" in p.name] == []

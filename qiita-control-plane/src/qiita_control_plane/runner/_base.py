@@ -230,10 +230,25 @@ async def _infra_retry_wait(
     n: int,
     base: float,
 ) -> int:
-    """One iteration of the in-place infra-unreachable retry: bail if the
-    ticket went terminal, surface the reason, then sleep with capped
-    backoff. Returns the next backoff counter."""
-    await _raise_if_ticket_terminal(pool, work_ticket_idx)
-    await _note_transient_retry(pool, work_ticket_idx, f"{what}: {kind.value}")
-    await asyncio.sleep(_infra_backoff_delay(n, base=base))
+    """One iteration of the in-place infra-unreachable retry, waiting with capped
+    backoff (`_wait_in_place`). Returns the next backoff counter."""
+    await _wait_in_place(
+        pool,
+        work_ticket_idx,
+        reason=f"{what}: {kind.value}",
+        delay=_infra_backoff_delay(n, base=base),
+    )
     return n + 1
+
+
+async def _wait_in_place(
+    pool: asyncpg.Pool, work_ticket_idx: int, *, reason: str, delay: float
+) -> None:
+    """Wait `delay` seconds before the runner retries in place: bail if the ticket
+    went terminal, surface `reason`, sleep, and bail again if an operator
+    force-failed or cancelled the ticket during the sleep, so no further attempt
+    is made for it."""
+    await _raise_if_ticket_terminal(pool, work_ticket_idx)
+    await _note_transient_retry(pool, work_ticket_idx, reason)
+    await asyncio.sleep(delay)
+    await _raise_if_ticket_terminal(pool, work_ticket_idx)

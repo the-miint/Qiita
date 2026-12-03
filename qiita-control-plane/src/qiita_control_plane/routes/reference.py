@@ -23,6 +23,10 @@ import httpx
 import pyarrow.flight as _flight
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import Field, ValidationError
+from qiita_common.amplicon_constants import (
+    AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
+    AMPLICON_SEQUENCE_TABLE,
+)
 from qiita_common.api_paths import (
     PATH_REFERENCE_BY_IDX,
     PATH_REFERENCE_DOGET,
@@ -33,6 +37,7 @@ from qiita_common.api_paths import (
     PATH_REFERENCE_GENOME_MAP_PARQUET,
     PATH_REFERENCE_GENOME_MEMBER,
     PATH_REFERENCE_INDEX,
+    PATH_REFERENCE_INDEX_REMOVE,
     PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID,
     PATH_REFERENCE_PREFIX,
     PATH_REFERENCE_ROOT,
@@ -107,6 +112,11 @@ from ..repositories.reference_exclusion import (
     add_exclusion,
     list_for_reference,
     remove_exclusion,
+)
+from ..repositories.reference_index import (
+    KreppBuildNotFound,
+    KreppBuildTransitionRefused,
+    remove_krepp_build,
 )
 from ..repositories.reference_membership import (
     count_genome_map,
@@ -203,6 +213,43 @@ async def list_references(
     return [ReferenceResponse(**dict(r)) for r in rows]
 
 
+@router.post(PATH_REFERENCE_INDEX_REMOVE, status_code=200)
+async def remove_reference_krepp_build(
+    reference_idx: Annotated[int, Field(gt=0)],
+    reference_index_idx: Annotated[int, Field(gt=0)],
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    _scope: Principal = Depends(require_scope(Scope.REFERENCE_DELETE)),
+) -> ReferenceIndex:
+    """Mark a registered or retired krepp build `removed` (`reference:delete`,
+    system_admin). 404 when the row is not a krepp build of this reference; 409 when
+    it is the active build or a ticket may still read it
+    (`repositories.reference_index.remove_krepp_build`). The master is deleted by the
+    operator afterwards; tickets fixed to the build keep it, and `/run` refuses them."""
+    try:
+        async with pool.acquire() as conn, conn.transaction():
+            owner = await conn.fetchval(
+                "SELECT reference_idx FROM qiita.reference_index WHERE reference_index_idx = $1",
+                reference_index_idx,
+            )
+            if owner != reference_idx:
+                raise KreppBuildNotFound(reference_index_idx)
+            await remove_krepp_build(conn, reference_index_idx)
+    except KreppBuildNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except KreppBuildTransitionRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    row = dict(
+        await pool.fetchrow(
+            "SELECT reference_index_idx, reference_idx, index_type, fs_path, params, created_at,"
+            " shard_id, state FROM qiita.reference_index"
+            " WHERE reference_index_idx = $1",
+            reference_index_idx,
+        )
+    )
+    row["params"] = json.loads(row["params"])
+    return ReferenceIndex(**row)
+
+
 @router.get(PATH_REFERENCE_INDEX)
 async def get_reference_index(
     reference_idx: Annotated[int, Field(gt=0)],
@@ -221,11 +268,14 @@ async def get_reference_index(
     consumes (the runner injects it directly; this endpoint is for general
     visibility / admin). Scoped to reference:read — unlike the anonymous-OK
     reference metadata GETs — because fs_path exposes internal filesystem
-    layout; reference:read is held by every human role and service account."""
+    layout; reference:read is held by every human role and service account.
+
+    A krepp build's `fs_path` is relative to the orchestrator's PATH_DERIVED
+    (NODE_CACHED_INDEX_TYPES)."""
     await require_reference_exists(pool, reference_idx)
     rows = await pool.fetch(
         "SELECT reference_index_idx, reference_idx, index_type, fs_path, params, created_at,"
-        " shard_id"
+        " shard_id, state"
         " FROM qiita.reference_index WHERE reference_idx = $1"
         " ORDER BY created_at DESC, reference_index_idx DESC",
         reference_idx,
@@ -915,6 +965,13 @@ _DOGET_ALLOWED_TABLES = frozenset(
         # Per-subject assembly quality, signed by the human assembly run mint
         # (routes/assembly.py) and in-process by the feature-table resolver.
         BIN_QUALITY_TABLE,
+        # The amplicon feature-table surfaces, served by routes/feature_table.py
+        # and scoped to a cohort of (processing_idx, prep_sample_idx). The counts
+        # go through the exclusion-aware VIEW (raw `amplicon_membership` is not
+        # Flight-readable); the sequences resolve the cohort through that view. Both
+        # are excluded from _REFERENCE_DOGET_TABLES below, like `alignment_visible`.
+        AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
+        AMPLICON_SEQUENCE_TABLE,
     }
 )
 
@@ -946,6 +1003,9 @@ _REFERENCE_DOGET_TABLES = _DOGET_ALLOWED_TABLES - frozenset(
         ASSEMBLED_SEQUENCE_TABLE,
         ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
         BIN_QUALITY_TABLE,
+        # Served by the feature-table route, cohort-scoped, not reference-scoped.
+        AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
+        AMPLICON_SEQUENCE_TABLE,
     }
 )
 

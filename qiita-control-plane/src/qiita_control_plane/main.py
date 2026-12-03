@@ -23,13 +23,15 @@ from qiita_common.models import HealthResponse, HealthStatus
 from .auth.cli_login_code_sweeper import run_cli_login_code_sweeper
 from .auth.oidc import AuthRocketVerifier
 from .config import Settings
-from .db import PRODUCTION_POOL_MAX_SIZE, close_pool, get_pool
+from .db import close_pool, get_pool
 from .deps import get_db_pool
 from .dispatch import (
     build_compute_backend_client,
     build_dispatch_semaphore,
+    dispatch_max_inflight_ceiling,
     dispatch_semaphore,
     drain_running_dispatches,
+    production_pool_max_size,
     reconcile_inflight_tickets,
 )
 from .ena_import.batch import build_ena_import_study_semaphore, reconcile_inflight_batches
@@ -62,14 +64,25 @@ async def lifespan(app: FastAPI):
     # Unconditional, and the only proof from outside the process that app logging came
     # up: uvicorn's own `INFO:` lines reach the journal whether or not the root logger
     # was ever configured, so a check for them cannot tell a working CP from the bug
-    # this fixed. The fan-out default is here because it is the number an operator
-    # reconciles a `fanout list` reading against, and overrides revert to it on restart.
+    # this fixed. The fan-out and dispatch defaults are here because they are the
+    # numbers an operator reconciles a `fanout list` / `dispatch-cap` reading against,
+    # and overrides revert to them on restart.
+    # The pool is sized from the same ceiling that the semaphore below enforces.
+    dispatch_ceiling = dispatch_max_inflight_ceiling(
+        settings.dispatch_max_inflight, settings.dispatch_max_inflight_ceiling
+    )
+    pool_max_size = production_pool_max_size(dispatch_ceiling)
     _log.info(
-        "control-plane up: log_level=%s fanout_max_inflight=%d",
+        "control-plane up: log_level=%s fanout_max_inflight=%d dispatch_max_inflight=%d"
+        " dispatch_max_inflight_ceiling=%s max_settable=%d pool_max_size=%d",
         log_level,
         settings.fanout_max_inflight,
+        settings.dispatch_max_inflight,
+        settings.dispatch_max_inflight_ceiling or "unset",
+        dispatch_ceiling,
+        pool_max_size,
     )
-    app.state.pool = await get_pool(settings.database_url, max_size=PRODUCTION_POOL_MAX_SIZE)
+    app.state.pool = await get_pool(settings.database_url, max_size=pool_max_size)
     app.state.settings = settings
     # Build the OIDC verifier eagerly when AUTHROCKET_* is set.
     # AuthRocketVerifier.from_settings raises on missing env, which makes
@@ -89,7 +102,9 @@ async def lifespan(app: FastAPI):
         token_path=settings.cp_to_co_token_path,
     )
     app.state.running_dispatches = set()
-    app.state.dispatch_semaphore = build_dispatch_semaphore()
+    app.state.dispatch_semaphore = build_dispatch_semaphore(
+        settings.dispatch_max_inflight, dispatch_ceiling
+    )
     # Boot-time read: if the assignment above was removed or reordered, fail
     # here — before reconcile dispatches anything — rather than post-commit at
     # the first route, or in the fan-out pump where a raise strands a released
@@ -208,15 +223,24 @@ app.include_router(api_router)
 # A 422 echoes each offending value back as `input`, which helps for a bad
 # field and is wrong for an oversized list: a bulk request over its row cap
 # would come back at its own size. Same response as FastAPI's default handler,
-# minus any `input` larger than this.
+# minus any `input` larger than this, and any `input` strict JSON cannot carry: a
+# body may hold NaN or Infinity (Python's parser accepts them), and echoing one
+# would fail the response itself, turning the 422 into a 500.
 _MAX_ECHOED_INPUT_BYTES = 1024
+
+
+def _echoable(value: object) -> bool:
+    try:
+        return len(json.dumps(value, allow_nan=False)) <= _MAX_ECHOED_INPUT_BYTES
+    except ValueError:
+        return False
 
 
 @app.exception_handler(RequestValidationError)
 async def _request_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     errors = jsonable_encoder(exc.errors())
     for error in errors:
-        if "input" in error and len(json.dumps(error["input"])) > _MAX_ECHOED_INPUT_BYTES:
+        if "input" in error and not _echoable(error["input"]):
             del error["input"]
     return JSONResponse(status_code=422, content={"detail": errors})
 

@@ -99,7 +99,7 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # Deprecating a mask / withdrawing its runs is system_admin-only: it
             # decides that published results were produced by a filter we no
             # longer stand behind. Non-destructive, but not a
-            # judgement a service account or wet_lab_admin makes.
+            # judgment a service account or wet_lab_admin makes.
             Scope.MASK_DEFINITION_LIFECYCLE,
             # Deprecating an assembly run / withdrawing its per-sample results is
             # system_admin-only for the same reason as the mask twin above: it
@@ -133,11 +133,12 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # system_admin-only — it stops running work and reaps SLURM jobs on the
             # operator's behalf, same privilege tier as the destructive deletes.
             # It ALSO gates the fan-out throttle surface (read cohorts, retune a
-            # cohort's in-flight cap, pump one) rather than that getting a scope of
-            # its own: both are incident-time operator control over in-flight compute
-            # at the same privilege tier. The cost of the reuse is that it cannot be
+            # cohort's in-flight cap, pump one) and the dispatch cap (read it, set or
+            # clear its runtime override) rather than those getting a scope of their
+            # own: all are incident-time operator control over in-flight compute at
+            # the same privilege tier. The cost of the reuse is that it cannot be
             # split later — granting "cancel a stuck ticket" necessarily grants
-            # "retune the global throttle and pump any cohort".
+            # "retune the dispatch cap and the fan-out throttle, and pump any cohort".
             Scope.WORK_TICKET_CANCEL,
             Scope.TICKET_DOPUT,
         }

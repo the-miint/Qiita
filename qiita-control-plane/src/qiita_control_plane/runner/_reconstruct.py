@@ -24,9 +24,11 @@ from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.data_plane_errors import (
     is_data_plane_transient,
 )
+from qiita_common.krepp import REFERENCE_INDEX_IDX_BINDING
 from qiita_common.models import (
     TERMINAL_STEP_PROGRESS_STATES,
     ComputeTarget,
+    ReferenceIndexState,
     ScopeTargetKind,
     StepHandleWire,
     StepProgressState,
@@ -47,6 +49,7 @@ from ..actions.library import (
 )
 from ..repositories.assembly import AssemblySampleInvalidated
 from ..repositories.reference_membership import count_reference_shards
+from ..repositories.sequenced_sample import fetch_pool_prep_sample_idxs
 from ..shard_orchestration import (
     BUILD_SHARD_INDEX_ACTION_ID,
     BUILD_SHARD_INDEX_ACTION_VERSION,
@@ -304,7 +307,7 @@ def _staged_register_files(staging_dir: Path) -> dict[str, str]:
         file's stem (single-file table).
       - Top-level subdirs containing `*.parquet` files register each part as the
         table named after the directory (multi-file table). The filename carries
-        the subdir prefix relative to staging_dir; the data plane normalises to
+        the subdir prefix relative to staging_dir; the data plane normalizes to
         basename when placing each part in the permanent per-table directory.
 
     The multi-file form exists for `reference_sequence_chunks` — at GG2 scale a
@@ -363,6 +366,14 @@ def _register_files_payload(attempt_dir: Path, staging_dir: Path) -> dict[str, s
     return staged
 
 
+def _closed(completed: int, no_data: int) -> None:
+    """Log and summarize how a finalize action closed its samples."""
+    _LOG.info(
+        "closed %d samples: %d completed, %d no data", completed + no_data, completed, no_data
+    )
+    summarize(completed=completed, no_data=no_data)
+
+
 async def _dispatch_action(
     ctx: RunContext,
     entry: WorkflowAction,
@@ -384,7 +395,7 @@ async def _dispatch_action(
     A primitive raising (plain Python or BackendFailure) marks this attempt's
     progress row failed before the exception propagates to the retry / outer
     handler — which owns the work_ticket-level FAILED transition. A data-plane
-    failure `is_data_plane_transient` recognises is raised as a transient
+    failure `is_data_plane_transient` recognizes is raised as a transient
     `DATA_PLANE_TRANSIENT` BackendFailure, so the retry loop re-runs the entry;
     any other exception is re-raised unchanged."""
     await step_progress.record_submitting(
@@ -577,7 +588,7 @@ async def _run_action_primitive(
         return {}
 
     if entry.name == LibraryPrimitive.WRITE_ASSEMBLY_MEMBERSHIP:
-        # Assembly analogue of write-membership: link this prep_sample's
+        # Assembly analog of write-membership: link this prep_sample's
         # assembly-run contigs to qiita.assembly_membership, tagged by
         # (kind, bin_id). Inputs are resolved by their fixed binding names — not
         # positionally — so a YAML reorder can't silently swap them. bin_map +
@@ -621,6 +632,16 @@ async def _run_action_primitive(
         )
         return {entry.outputs[0]: subject_genome_map_path}
 
+    if entry.name == LibraryPrimitive.ACTIVATE_KREPP_BUILD:
+        if entry.inputs:
+            raise RuntimeError(f"{entry.name} takes no inputs; got {entry.inputs!r}")
+        await LIBRARY[LibraryPrimitive.ACTIVATE_KREPP_BUILD](
+            ctx.pool,
+            ctx.scope_target["reference_idx"],
+            int(bound[REFERENCE_INDEX_IDX_BINDING]),
+        )
+        return {}
+
     if entry.name == LibraryPrimitive.REGISTER_FILES:
         staging_dir = Path(bound[entry.inputs[0]])
         files = _register_files_payload(workspace, staging_dir)
@@ -639,6 +660,54 @@ async def _run_action_primitive(
             data_plane_url=ctx.data_plane_url,
         )
         summarize(tables=tables)
+        return {}
+
+    if entry.name == LibraryPrimitive.MINT_AMPLICON_IDENTIFIERS:
+        # After register-files (so an identifier never names data that did not
+        # land) and after finalize-amplicon-sample (so the mint refuses any sample
+        # the gate still holds 'pending'). processing_idx from `bound`, the run
+        # identity the runner minted before the loop; created_by is the ticket's
+        # originator, the person the identifiers are minted for.
+        if set(entry.inputs) != {"asv_counts"}:
+            raise RuntimeError(
+                f"mint-amplicon-identifiers expects inputs [asv_counts]; got {entry.inputs!r}"
+            )
+        originator_idx = await ctx.pool.fetchval(
+            "SELECT originator_principal_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+            ctx.work_ticket_idx,
+        )
+        if originator_idx is None:
+            raise RuntimeError(f"work_ticket {ctx.work_ticket_idx} not found")
+        samples = await LIBRARY[LibraryPrimitive.MINT_AMPLICON_IDENTIFIERS](
+            ctx.pool,
+            processing_idx=bound[PROCESSING_IDX_BINDING],
+            asv_counts_path=Path(bound["asv_counts"]),
+            created_by_idx=originator_idx,
+        )
+        _LOG.info("identifiers for %d processed samples", samples)
+        summarize(samples=samples)
+        return {}
+
+    if entry.name == LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE:
+        # After register-files; processing_idx from `bound`, the run identity the
+        # runner minted (and materialized the pool's 'pending' rows under) before
+        # the loop. Closes only this pool's rows: the identity spans pools.
+        if set(entry.inputs) != {"asv_counts"}:
+            raise RuntimeError(
+                f"finalize-amplicon-sample expects inputs [asv_counts]; got {entry.inputs!r}"
+            )
+        completed, no_data = await LIBRARY[LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE](
+            ctx.pool,
+            processing_idx=bound[PROCESSING_IDX_BINDING],
+            # The pool's RAW membership, not the filtered `list_pool_prep_sample_idxs`:
+            # a sample retired mid-run got a 'pending' row at submit, and the filtered
+            # list drops it, which would strand that row at 'pending' forever.
+            prep_sample_idxs=await fetch_pool_prep_sample_idxs(
+                ctx.pool, ctx.scope_target["sequenced_pool_idx"]
+            ),
+            asv_counts_path=Path(bound["asv_counts"]),
+        )
+        _closed(completed, no_data)
         return {}
 
     if entry.name == LibraryPrimitive.REGISTER_INDEX:
@@ -665,6 +734,9 @@ async def _run_action_primitive(
             fs_path=meta["fs_path"],
             params=meta["params"],
             shard_id=meta.get("shard_id"),
+            # A krepp registration meta names its state (`registered`); every other
+            # builder's meta omits it and keeps the default.
+            state=ReferenceIndexState(meta.get("state", ReferenceIndexState.ACTIVE)),
         )
         return {}
 

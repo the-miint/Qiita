@@ -61,6 +61,7 @@ from qiita_common.actions import STEP_STDERR_FILENAME, STEP_STDOUT_FILENAME
 from qiita_common.api_paths import (
     PATH_WORK_TICKET_BY_IDX,
     PATH_WORK_TICKET_CANCEL,
+    PATH_WORK_TICKET_DISPATCH_CAP,
     PATH_WORK_TICKET_FANOUT,
     PATH_WORK_TICKET_FANOUT_COHORT,
     PATH_WORK_TICKET_FANOUT_COHORT_PUMP,
@@ -72,8 +73,11 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.log_tail import read_text_tail
 from qiita_common.models import (
+    DISPATCH_MAX_INFLIGHT_CHOICES,
     NON_TERMINAL_WORK_TICKET_STATES,
     REDRIVABLE_WORK_TICKET_STATES,
+    DispatchCapOverrideRequest,
+    DispatchCapStatus,
     FailureType,
     FanoutCohortKind,
     FanoutListResponse,
@@ -97,7 +101,10 @@ from qiita_common.models import (
 from ..auth.guards import require_scope
 from ..auth.principal import Anonymous, Principal, get_current_principal
 from ..deps import get_db_pool
-from ..dispatch import schedule_dispatch
+from ..dispatch import (
+    dispatch_semaphore,
+    schedule_dispatch,
+)
 from ..ena_import.registration import download_ticket_has_live_job, fetch_pool_download_ticket
 from ..ena_import.submit import DOWNLOAD_ENA_STUDY_ACTION_ID
 from ..fanout_dispatch import (
@@ -116,6 +123,7 @@ from ..repositories.alignment_definition import (
 )
 from ..repositories.block import BLOCK_ABANDONED
 from ..repositories.mask_definition import MaskDefinitionDeprecated, lock_active_mask
+from ..repositories.reference_index import removed_build_of_ticket
 from ..runner import _fetch_action
 from ..step_progress import StepProgressMismatch, check_step_progress, load_step_progress
 from ..ticket_redrive import (
@@ -560,6 +568,52 @@ async def pump_fanout_cohort(
     return await _pump_and_report(request, await _resolve_cohort(request, kind, key))
 
 
+def _dispatch_cap_status(request: Request) -> DispatchCapStatus:
+    semaphore = dispatch_semaphore(request.app)
+    return DispatchCapStatus(
+        default=semaphore.default,
+        override=semaphore.override,
+        max_inflight=semaphore.limit,
+        running=semaphore.running,
+        waiting=semaphore.waiting,
+        max_settable=semaphore.ceiling,
+        choices=list(DISPATCH_MAX_INFLIGHT_CHOICES),
+    )
+
+
+@router.get(PATH_WORK_TICKET_DISPATCH_CAP, response_model=DispatchCapStatus)
+async def get_dispatch_cap(
+    request: Request,
+    _scope: Principal = Depends(require_scope(Scope.WORK_TICKET_CANCEL)),
+) -> DispatchCapStatus:
+    """The process-wide dispatch cap: the cap in force, its boot default, any runtime
+    override, and how many dispatches hold a slot or wait for one."""
+    return _dispatch_cap_status(request)
+
+
+@router.patch(PATH_WORK_TICKET_DISPATCH_CAP, response_model=DispatchCapStatus)
+async def set_dispatch_cap(
+    body: DispatchCapOverrideRequest,
+    request: Request,
+    _scope: Principal = Depends(require_scope(Scope.WORK_TICKET_CANCEL)),
+) -> DispatchCapStatus:
+    """Set the dispatch cap's runtime override, or clear it with `max_inflight: null`.
+
+    Raising it starts queued dispatches at once. Lowering it cancels nothing: running
+    dispatches keep their slots and queued ones start as the excess finishes. The
+    override is in-memory, so a restart reverts to DISPATCH_MAX_INFLIGHT. 422 for a
+    value above `max_settable`, the ceiling fixed at boot.
+    """
+    semaphore = dispatch_semaphore(request.app)
+    try:
+        semaphore.set_override(body.max_inflight)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    return _dispatch_cap_status(request)
+
+
 async def _fetch_visible_work_ticket(
     pool: asyncpg.Pool, principal: Principal, work_ticket_idx: int
 ) -> tuple[WorkTicket, asyncpg.Record]:
@@ -942,7 +996,7 @@ async def run_work_ticket(
         # Manual restart: FAILED / CANCELLED → PENDING. Per arch.md spec, resets
         # retry_count to 0 (operator override of the auto-retry budget)
         # and clears the failure_* columns so the
-        # work_ticket_failure_consistent DB CHECK is honoured (failure_*
+        # work_ticket_failure_consistent DB CHECK is honored (failure_*
         # all NULL when state != failed; a CANCELLED ticket already carries
         # NULLs, so the clear is a harmless no-op there). The ticket reset, the
         # dead step-row drop, and the scope-target reset are ONE transaction so
@@ -993,6 +1047,16 @@ async def run_work_ticket(
                             " redriven"
                         ),
                     ) from exc
+            removed_build = await removed_build_of_ticket(conn, work_ticket_idx)
+            if removed_build is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"work_ticket {work_ticket_idx} is fixed to krepp build"
+                        f" {removed_build}, which was removed; it is not redriven."
+                        " Submit the work again"
+                    ),
+                )
             # Locked so an abandon-plan, which locks the block too, either commits
             # before this read or waits for this redrive to commit and then refuses it
             # as running. An abandoned block's prep_samples have been handed to a

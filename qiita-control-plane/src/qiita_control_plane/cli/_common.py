@@ -40,6 +40,7 @@ import urllib.parse
 import webbrowser
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import NoReturn
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -60,6 +61,7 @@ from qiita_common.models import (
     EXPORT_ENTITY_ID,
     IDX_KEY,
     INCLUDE_DEPRECATED_FLAG,
+    AllOrNothingFailure,
     DefinitionKind,
     NaturalKeyLookupResponse,
     PrincipalLookupRequest,
@@ -412,6 +414,12 @@ def _below_floor(received: int, elapsed: float, slack: float, floor_rate: int) -
     return elapsed > slack and received / elapsed < floor_rate
 
 
+def media_type(content_type: str) -> str:
+    """`content_type`'s bare media type: without parameters (`; charset=`), which are not
+    part of the type, and lowercased, since media types are case-insensitive."""
+    return content_type.split(";")[0].strip().lower()
+
+
 def fetch_binary(
     base_url: str,
     token: str,
@@ -421,8 +429,10 @@ def fetch_binary(
     timeout: float = BULK_READ_HTTP_TIMEOUT_SECONDS,
     floor_rate: int = BULK_READ_FLOOR_BYTES_PER_SECOND,
     slack: float = BULK_READ_TRANSFER_SLACK_SECONDS,
+    json: dict | None = None,
 ) -> tuple[bytes, str]:
-    """GET a bulk binary body, refusing to wait on a link that will not finish.
+    """GET a bulk binary body, refusing to wait on a link that will not finish; with
+    `json`, POST `json` as the request instead of a GET.
 
     Returns `(body, content_type)`. The type is handed back rather than checked
     here because only the caller knows what it asked for; `PARQUET_MEDIA_TYPE`'s
@@ -447,9 +457,10 @@ def fetch_binary(
     check, which httpx raises when a peer closes early against a declared length.
     """
     with httpx.stream(
-        "GET",
+        "GET" if json is None else "POST",
         _api_url(base_url, path),
         headers=_auth_headers(token, Accept=accept),
+        json=json,
         # Only the READ phase gets the longer budget — it is the server building
         # the body. Every other phase keeps the shared one: connecting is no
         # slower here than on any other call, and a bare float would set all four,
@@ -725,6 +736,62 @@ def print_http_status_error(resp: httpx.Response) -> None:
         )
         return
     print(f"http error {resp.status_code}: {resp.text}", file=sys.stderr)
+
+
+def all_or_nothing_failure_from(exc: httpx.HTTPStatusError) -> AllOrNothingFailure | None:
+    """The `AllOrNothingFailure` that `exc` carries when it is a 422 whose `detail`
+    is one, else None."""
+    # Only a JSON 422 can carry the failure; a proxy's 422 may not be JSON at all
+    if exc.response.status_code != 422:
+        return None
+    try:
+        body = exc.response.json()
+    except ValueError:
+        return None
+
+    # A request-shape 422 carries a list of validation errors instead
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if not isinstance(detail, dict) or "problems" not in detail:
+        return None
+    failure = AllOrNothingFailure.model_validate(detail)
+    return failure
+
+
+def exit_with_all_or_nothing_failure(
+    failure: AllOrNothingFailure, *, label_for: Callable[[str], str], advice: str
+) -> NoReturn:
+    """Print `failure`'s message, each problem against `label_for(item_id)`, and
+    `advice` to stderr, then exit 1."""
+    lines = [f"error: {failure.message}:"]
+    lines += [f"  - {label_for(p.item_id)}: {p.message}" for p in failure.problems]
+    lines.append(advice)
+    print("\n".join(lines), file=sys.stderr)
+    sys.exit(1)
+
+
+def call_all_or_nothing(
+    method: str,
+    base_url: str,
+    token: str,
+    path: str,
+    *,
+    json: dict,
+    label_for: Callable[[str], str],
+    advice: str,
+) -> dict | list:
+    """Call a route that refuses a request whole, returning the decoded body.
+    A refusal that lists its problems exits as `exit_with_all_or_nothing_failure`
+    does, with `label_for` and `advice`; any other non-2xx status raises
+    httpx.HTTPStatusError, as `call` does."""
+    try:
+        body = call(method, base_url, token, path, json=json)
+    except httpx.HTTPStatusError as exc:
+        failure = all_or_nothing_failure_from(exc)
+        # An error that lists no problems (e.g. a request-shape 422) is not a refusal
+        if failure is None:
+            raise
+        exit_with_all_or_nothing_failure(failure, label_for=label_for, advice=advice)
+    return body
 
 
 def validation_messages(exc: ValidationError) -> str:

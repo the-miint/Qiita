@@ -21,7 +21,7 @@ When ``action_context`` carries ``denovo_alignment_idx`` the ticket asks for a
 COMBINED table and the resolver does all three again for the de novo arm: it
 validates that alignment addresses assemblies at the reference arm's mask, applies
 the per-sample arm gate (``_ARM_GATE``), and stages a second map. Absent that key
-nothing below runs and the resolver's behaviour is unchanged.
+nothing below runs and the resolver's behavior is unchanged.
 
 That arm also stages a THIRD Parquet the reference arm has no counterpart for — the
 assembled genomes' CheckM scores — and it is the one thing here that reads the data
@@ -46,6 +46,7 @@ from qiita_common.assembly_constants import (
     BIN_QUALITY_SUBJECT_KEY,
     BIN_QUALITY_TABLE,
 )
+from qiita_common.flight_stream import read_all_counted
 from qiita_common.models import AlignmentDefinitionStatus
 from qiita_common.parquet import PARQUET_OPTS_INTERMEDIATE, validate_parquet_path
 
@@ -274,7 +275,7 @@ def _do_get_bin_quality(data_plane_url: str, ticket_bytes: bytes) -> pa.Table:
     799 rows on the largest run — so narrowing it would buy nothing.
     """
     with flight.FlightClient(data_plane_url) as client:
-        return client.do_get(flight.Ticket(ticket_bytes)).read_all()
+        return read_all_counted(client, ticket_bytes, name="bin_quality")
 
 
 def _write_denovo_genome_quality(
@@ -303,7 +304,7 @@ def _write_denovo_genome_quality(
     prep_sample.** It is a refined bin's FASTA stem for a MAG and the assembler's
     contig id for an LCG, and both restart per prep_sample — every one of them has a
     `bin.1`, and contig ids collide the same way — so without that term one
-    prep_sample's scores land on its neighbour's genome. (A different reason from the
+    prep_sample's scores land on its neighbor's genome. (A different reason from the
     one `reconcile.denovo_map_join` gives for its own prep_sample term: that one is
     about a content-addressed `feature_idx`, which does not apply to a key made of
     names.)

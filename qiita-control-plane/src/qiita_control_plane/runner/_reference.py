@@ -9,10 +9,12 @@ from typing import Any
 
 import asyncpg
 import duckdb
+from qiita_common.flight_stream import read_all_counted
 from qiita_common.models import (
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
     INDEX_TYPE_BOWTIE2,
+    INDEX_TYPE_KREPP,
     INDEX_TYPE_MINIMAP2,
     INDEX_TYPE_RYPE_ROUTER,
     ReferenceStatus,
@@ -73,6 +75,11 @@ async def _resolve_reference_index_path(
         but no `index_type` index exists yet. Narrower than the not-active case
         so `_resolve_host_filter_indexes` can treat a single missing index type
         as "skip that stage" while still hard-failing a non-active reference."""
+    if index_type == INDEX_TYPE_KREPP:
+        # A krepp row's fs_path is relative and its build has a lifecycle; this
+        # newest-row lookup would serve a registered or retired build, and its path is
+        # relative to the orchestrator's PATH_DERIVED, not a host path.
+        raise ValueError("a krepp build is not resolved by _resolve_reference_index_path")
     status = await pool.fetchval(
         "SELECT status FROM qiita.reference WHERE reference_idx = $1", reference_idx
     )
@@ -495,7 +502,7 @@ def _do_get_reference_sequence_chunks(
     import pyarrow.flight as flight  # noqa: PLC0415
 
     with flight.FlightClient(data_plane_url) as client:
-        table = client.do_get(flight.Ticket(ticket_bytes)).read_all()
+        table = read_all_counted(client, ticket_bytes, name="reference_chunks")
     cols = {
         name: table.column(name).to_pylist()
         for name in ("feature_idx", "chunk_index", "chunk_data")

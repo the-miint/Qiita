@@ -1,7 +1,7 @@
-"""The two optional companions to a published table: the taxonomy sidecar and the
-sheared tree.
+"""The companions to a published table: the taxonomy sidecar, the sheared tree, and each
+feature's sequence.
 
-Both are named from the same `exported_feature` mint the table's rows are, so
+Each is named from the same `exported_feature` mint the table's rows are, so
 `feature_id` is the join key across the bundle — which is what makes them joinable to
 the table rather than merely shipped beside it.
 """
@@ -19,7 +19,9 @@ from ..taxonomy import (
 from .label import published_membership_sql
 from .relations import (
     BLOCKED_FEATURE_TABLE,
+    FEATURE_SEQUENCE_TABLE,
     GENOME_LABEL_TABLE,
+    LABELED_RELATION,
     PHYLOGENY_TABLE,
     SHEAR_INPUT_RELATION,
     SHEAR_KEEP_SET_RELATION,
@@ -31,11 +33,11 @@ from .relations import (
 
 # What the sidecar carries: the SAME `feature_id` the table's rows are named with, and
 # the eight ranks. One file joinable to the other on one column, which is the whole
-# reason both are labelled from one mint.
+# reason both are labeled from one mint.
 #
 # No `genome_idx`, and no lineage string. The string form would be lossy in a way the
 # columns are not — see `qiita_common.taxonomy.genome_lineage_select_sql`.
-# Names only, unlike `TREE_SCHEMA` and `LABELLED_SCHEMA`: those carry types because a
+# Names only, unlike `TREE_SCHEMA` and `LABELED_SCHEMA`: those carry types because a
 # builder writes `CAST(NULL AS …)` from them for an empty result. The sidecar has no such
 # path — it is as wide as the table, and an empty table's sidecar is an empty COPY of a
 # relation that already has the right types.
@@ -117,7 +119,7 @@ class TaxonomyClearance:
     """Evidence that `check_taxonomy_diagnostics` ran and passed, plus the sidecar's row
     count so a caller can report the size without counting it again.
 
-    `taxonomy_copy_sql` takes one for the same reason `labelled_relation_sql` takes a
+    `taxonomy_copy_sql` takes one for the same reason `labeled_relation_sql` takes a
     `LabelClearance`: a sidecar that does not line up with the table it accompanies is
     a file people will join anyway.
     """
@@ -234,7 +236,7 @@ def shear_input_statements() -> tuple[str, ...]:
     published file, and could collide with a handle.
 
     **A tip whose feature is BLOCKED gets a NULL name for the same reason**, which is how
-    this recipe honours the exclusion contract the phylogeny defers to — see
+    this recipe honors the exclusion contract the phylogeny defers to — see
     `BLOCKED_FEATURE_TABLE`. Naming it, not dropping its row: the count has to stay equal
     to the tree's, since a difference is what reports a tip belonging to two genomes. It
     also means a genome with a second, unblocked tip publishes THAT one rather than being
@@ -418,3 +420,52 @@ def check_tree_diagnostics(
             f"table publishes reads as though those rows were left out of the analysis."
         )
     return TreeClearance(tips=published_rows)
+
+
+@dataclass(frozen=True)
+class SequencesClearance:
+    """Evidence that `check_sequences_diagnostics` ran and passed, plus the number of
+    features the sequences sidecar covers. `sequences_copy_sql` takes one for the reason
+    `taxonomy_copy_sql` takes a `TaxonomyClearance`."""
+
+    rows: int
+
+
+def sequences_diagnostics_sql(
+    table: str = LABELED_RELATION,
+    table_key: str = "feature_id",
+    sequences: str = FEATURE_SEQUENCE_TABLE,
+    sequences_key: str = "feature",
+) -> str:
+    """One row for `check_sequences_diagnostics`, over a table's features (`table_key` in
+    `table`) and their sequence rows (`sequences_key` in `sequences`): the published
+    table and `FEATURE_SEQUENCE_TABLE` by default, or the same pair under internal keys
+    before the table is relabeled."""
+    return (
+        f"SELECT (SELECT count(DISTINCT {table_key}) FROM {table}) AS features, "
+        f"(SELECT count(DISTINCT t.{table_key}) FROM {table} t "
+        f"  ANTI JOIN {sequences} s ON s.{sequences_key} = t.{table_key}) "
+        f"  AS unsequenced_features, "
+        f"(SELECT count(*) FROM (SELECT s.{sequences_key} FROM {sequences} s "
+        f"  SEMI JOIN {table} t ON t.{table_key} = s.{sequences_key} "
+        f"  GROUP BY s.{sequences_key} HAVING count(*) > 1)) AS repeated_features"
+    )
+
+
+def check_sequences_diagnostics(
+    *, features: int, unsequenced_features: int, repeated_features: int
+) -> SequencesClearance:
+    """Refuse a sequences sidecar that does not describe the table beside it: a feature
+    with no sequence row, or one with two, which a reader joining on the handle would
+    double. Return the clearance `sequences_copy_sql` requires."""
+    if unsequenced_features:
+        raise ValueError(
+            f"{unsequenced_features} of the table's {features} features have no sequence "
+            f"row, so the sequences sidecar would not cover the table."
+        )
+    if repeated_features:
+        raise ValueError(
+            f"{repeated_features} feature(s) carry more than one sequence row; the "
+            f"sequences are read one row per feature."
+        )
+    return SequencesClearance(rows=features)

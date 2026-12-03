@@ -76,6 +76,7 @@ from .backfill_wol_genome_repair import add_wol_genome_repair_parser
 from .check_stored_preflights import add_check_stored_preflights_parser
 from .compute_readiness import _DEFAULT_ORCHESTRATOR_VENV, _handle_compute_readiness
 from .definition import add_definition_parser
+from .dispatch_cap import add_dispatch_cap_parser
 from .fanout import add_fanout_parser
 from .force_fail import (
     _FAILURE_STAGE_CHOICES,
@@ -86,12 +87,12 @@ from .force_fail import (
     _handle_ticket_force_fail,
     _validate_force_fail_args,
 )
+from .krepp_index import add_krepp_index_subparsers
 from .masked_export import (
     _READ_MASKED_COLUMNS,
     _SAFE_ACCESSION,
     DEFAULT_EXPORT_RETRY_SECONDS,
     _commit_partials,
-    _count_masked,
     _export_stem,
     _handle_masked_read_export,
     _parquet_row_count,
@@ -256,6 +257,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cancel.set_defaults(handler=_handle_ticket_cancel)
 
     add_fanout_parser(sub)
+    add_dispatch_cap_parser(sub)
     add_alignment_parser(sub)
     add_output_equivalence_parser(sub)
     add_definition_parser(sub)
@@ -382,6 +384,8 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_terminology_load.set_defaults(handler=_handle_terminology_load)
+
+    add_krepp_index_subparsers(sub)
 
     p_reference = sub.add_parser("reference", help="Reference maintenance operations")
     p_reference_sub = p_reference.add_subparsers(dest="reference_cmd", required=True)
@@ -1229,7 +1233,6 @@ __all__ = [
     "_VALID_ROLE_VALUES",
     "_build_parser",
     "_commit_partials",
-    "_count_masked",
     "add_admin_exclusion_subparsers",
     "_export_stem",
     "_force_fail_ticket",

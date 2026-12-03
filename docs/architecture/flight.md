@@ -15,6 +15,7 @@ Client interfaces are the user-facing layer through which researchers and system
 - **DoGet**: select by key (table + integer identifiers encoded in signed Flight ticket)
 - **DoPut**: upload data (stream RecordBatches to shared filesystem via FlightDescriptor, authorized by signed action token)
 - **DoAction**: register file (`ducklake_add_data_files`), delete by key, insert-from-processing-method (authorized by signed action token)
+- **`count_doget`** (DoAction, authorized by a DoGet ticket): how many rows a DoGet of the same ticket streams. Every DoGet consumer, in jobs, the control plane and the CLIs, opens its stream through `qiita_common.flight_stream` and fails when the stream delivered a different number, which catches a stream that ends short without an error.
 
 ### Concurrency bound
 
@@ -40,7 +41,10 @@ re-run by the runner when a workflow `action:` entry made it, or answered with a
 502 when a REST route did, and a refused
 upload reaches a person — both DoPut clients are the user-facing CLIs
 (`qiita reference load`, `qiita submit-reads`), which classify nothing and print
-the message. The
+the message. When the runner re-runs a step or an `action:` entry the data plane
+refused as busy, it waits between attempts without spending the ticket's retries
+(`_DATA_PLANE_BUSY_RETRY_WINDOW_SECONDS` in
+[`runner/_workflow.py`](../../qiita-control-plane/src/qiita_control_plane/runner/_workflow.py)). The
 same classification covers the data plane's other recoverable failures — it
 could not open a connection, a catalog write lost a serialization race, a signing
 token aged out — from one shared module
@@ -68,7 +72,7 @@ the same `max_connections`.
 
 A DoGet client may ask for a zstd-compressed Arrow IPC body by sending the
 `qiita-ipc-compression: zstd` gRPC metadata header. **The default is
-uncompressed**, and an unrecognised value is rejected rather than ignored —
+uncompressed**, and an unrecognized value is rejected rather than ignored —
 a client that asked for compression and silently did not get it would draw the
 wrong conclusion about its own transfer. `zstd` is the only codec offered; LZ4
 measured at roughly half its ratio on every production shape.
@@ -178,7 +182,7 @@ can happen: **the signed cohort is the authorization boundary.** The data plane
 verifies the signature and serves exactly the identifiers the ticket names — it
 holds no notion of studies, users, or tiers, by the same design that makes it
 Intentionally "dumb" in the component map above. There is no second line of
-defence behind the mint, so a control-plane bug that signs an unauthorized
+defense behind the mint, so a control-plane bug that signs an unauthorized
 `prep_sample_idx` is a data leak, not a caught error.
 
 Two consequences worth stating, because both look like over-engineering until
@@ -232,6 +236,9 @@ the FORWARD PLAN comment in each is the copy to read before adding one.
 `20261116000002_exported_identifier_prep_sample_delete.sql` lets a prep_sample
 delete (a sequenced-pool delete) retire the `QM<n>` handles naming it, keeping the
 biosample's accession and public handle on the row.
+`20261121000000_exported_identifier_processing.sql` adds the processing kind
+(amplicon) to `exported_identifier`, a handle keyed on the processing run that
+produced the sample; unlike the mask kind it adds no `exported_processing` arm.
 
 **The exported identifier is the boundary where our identifiers stop.** A
 published table names its samples `QM<n>`, never `prep_sample_idx` — see the
@@ -365,7 +372,7 @@ explained at exactly one place:
 |---|---|
 | the coverage survivor set joins **before** woltka, not after its output | `ogu_input_table_sql` |
 | a CIGAR gate filters the coverage calculation as well as the counts | `gated_alignment_table_sql` |
-| the relabel precedes the write and is what makes BIOM writable at all | `LABELLED_SCHEMA`, `labelled_relation_sql` |
+| the relabel precedes the write and is what makes BIOM writable at all | `LABELED_SCHEMA`, `labeled_relation_sql` |
 | the coverage scope rides the *relation name*, so a scope mismatch is a bind error | `_SURVIVOR_TABLES` |
 | a genome speaks through its lowest **classified** member, not its lowest | `genome_representative_taxonomy_select_sql` |
 | the tree's **tips are renamed before the shear**, not its output after | `shear_input_statements` |
@@ -415,3 +422,23 @@ genome map for a different reference than the alignment used — and those `para
 verified against the digest the server reported for them (`_alignment_summary`) before
 anything is read off them, because the manifest cites that digest as the processing's
 reproducibility key.
+
+### The stored-value feature table
+
+`POST /feature-table` (and `qiita feature-table select`, which writes what it answers)
+serves the other kind of feature table: one whose values a run already stored, one per
+(processed sample, feature), so the table is a selection rather than a computation. The
+methods that store values this way are `SOURCES` in `stored_feature_table.py`; amplicon
+is one. The request names a method, its parameters and a cohort, never a run; the
+control plane chooses the method's matching runs. Because nothing has to be computed
+over the cohort, it reads the values over Flight, relabels them in its own DuckDB
+through the same `qiita_common.analytic` relabel the client-side table uses
+(`ft.FEATURE_AXIS` here, `ft.GENOME_AXIS` there), and answers one Arrow IPC stream: a
+row per value carrying its feature's sequence and md5, with the columns (JSON) and the
+row count in the schema's metadata (`qiita_common.feature_table_stream` says how a
+reader knows it is whole). Authorization and the identifier mints are the ones
+described above. The ticket is not one alignment run: it names the cohort's runs and
+prep_samples as two lists (`amplicon_cohort_where` in `query.rs`), which the data plane
+applies independently, so the control plane keeps only the cohort's own
+(run, prep_sample) pairs (`stage_cohort_values`). The CLI writes the bundle, BIOM
+included, with `feature-table build`'s writer.

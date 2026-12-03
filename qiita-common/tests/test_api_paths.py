@@ -71,6 +71,7 @@ _TRIPLES: list[tuple[str, str, str]] = [
         "PATH_REFERENCE_PREFIX",
         "PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID",
     ),
+    ("URL_REFERENCE_INDEX_REMOVE", "PATH_REFERENCE_PREFIX", "PATH_REFERENCE_INDEX_REMOVE"),
     (
         "URL_REFERENCE_GENOME_MEMBER",
         "PATH_REFERENCE_PREFIX",
@@ -121,6 +122,11 @@ _TRIPLES: list[tuple[str, str, str]] = [
         "URL_WORK_TICKET_FANOUT_COHORT_PUMP",
         "PATH_WORK_TICKET_PREFIX",
         "PATH_WORK_TICKET_FANOUT_COHORT_PUMP",
+    ),
+    (
+        "URL_WORK_TICKET_DISPATCH_CAP",
+        "PATH_WORK_TICKET_PREFIX",
+        "PATH_WORK_TICKET_DISPATCH_CAP",
     ),
     # /upload
     ("URL_UPLOAD_BY_IDX", "PATH_UPLOAD_PREFIX", "PATH_UPLOAD_BY_IDX"),
@@ -312,6 +318,11 @@ _TRIPLES: list[tuple[str, str, str]] = [
         "PATH_BIOSAMPLE_BULK_BY_STUDY",
     ),
     (
+        "URL_BIOSAMPLE_BULK_LINK_BY_STUDY",
+        "PATH_STUDY_PREFIX",
+        "PATH_BIOSAMPLE_BULK_LINK_BY_STUDY",
+    ),
+    (
         "URL_BIOSAMPLE_LOOKUP_BY_STUDY",
         "PATH_STUDY_PREFIX",
         "PATH_BIOSAMPLE_LOOKUP_BY_STUDY",
@@ -487,6 +498,8 @@ _TRIPLES: list[tuple[str, str, str]] = [
         "PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX",
         "PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT",
     ),
+    # /feature-table
+    ("URL_FEATURE_TABLE", "PATH_FEATURE_TABLE_PREFIX", "PATH_FEATURE_TABLE_ROOT"),
     # /read-masked
     ("URL_READ_MASKED_DOGET", "PATH_READ_MASKED_PREFIX", "PATH_READ_MASKED_DOGET"),
     # /read (Flight DoGet ticket for a block's reads)

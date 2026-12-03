@@ -144,7 +144,7 @@ fn build_service_name(sha: Option<&str>) -> Result<Option<String>, String> {
 /// Resolves on SIGTERM (what `systemctl stop` / `restart` sends) or SIGINT, which
 /// starts tonic's graceful shutdown: the listener closes, so a new connection is
 /// refused, and `serve_with_shutdown` returns once every request already in flight
-/// has finished. A DoGet stream, a DoPut and a `register_files` signalled mid-call
+/// has finished. A DoGet stream, a DoPut and a `register_files` signaled mid-call
 /// each ran to completion and the process exited 0 (tonic 0.14.5). How long a stop
 /// waits on that drain before SIGKILL is the unit's `TimeoutStopSec`.
 async fn drain_signal() {
@@ -535,10 +535,15 @@ mod tests {
         let _env = pool_test_env();
         // From the constants that do the dividing, so the test cannot drift from
         // them, and from this machine's own ceiling so it holds on any host.
+        // `from_env` detects the ceiling again, and without a cgroup limit that is
+        // `/proc/meminfo`'s MemAvailable, which moves between the two reads, so a
+        // pool one past the boundary can pass the check. Twice the boundary leaves
+        // each connection about half the floor, so the second read can find up to
+        // twice the memory and the pool still fails.
         let ceiling_mib = super::resources::detect_memory_ceiling().bytes / (1024 * 1024);
-        let size =
-            (ceiling_mib / super::config::CEILING_DIVISOR / super::config::MIN_MEMORY_LIMIT_MIB)
-                + 1;
+        let size = 2
+            * (ceiling_mib / super::config::CEILING_DIVISOR / super::config::MIN_MEMORY_LIMIT_MIB)
+            + 1;
         std::env::set_var("DUCKLAKE_POOL_SIZE", size.to_string());
 
         let err = Settings::from_env().unwrap_err();

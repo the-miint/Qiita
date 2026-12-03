@@ -524,13 +524,30 @@ async def fetch_sequenced_pool_item_prep_sample_idxs(
     return {r["sequenced_pool_item_id"]: r["prep_sample_idx"] for r in rows}
 
 
+async def fetch_pool_prep_sample_idxs(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, sequenced_pool_idx: int
+) -> list[int]:
+    """Every prep_sample of a pool, via its 1:1 sequenced_sample. The pool's RAW
+    membership — retired and ena_status-flagged samples included, unlike
+    `fetch_sequenced_pool_item_prep_sample_idxs`, which keeps only the active
+    roster. sequenced_sample ↔ prep_sample is 1:1 and each sequenced_sample is in
+    exactly one pool, so this set is exclusive to the pool."""
+    return [
+        r["prep_sample_idx"]
+        for r in await pool_or_conn.fetch(
+            "SELECT prep_sample_idx FROM qiita.sequenced_sample WHERE sequenced_pool_idx = $1",
+            sequenced_pool_idx,
+        )
+    ]
+
+
 async def fetch_pool_members(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection, sequenced_pool_idx: int
 ) -> list[tuple[int, int, int]]:
     """the pool's read-block members: `(prep_sample_idx, lo, hi)` per active
     sample with stored reads, each sample's full range, not tiled.
 
-    the pool analogue of `fetch_block_members` for the amplicon read ticket.
+    the pool analog of `fetch_block_members` for the amplicon read ticket.
     deblur needs each sample whole, so members aren't split like block tiling.
     the inner join drops un-ingested samples; retired and ena_status-flagged
     samples are excluded."""

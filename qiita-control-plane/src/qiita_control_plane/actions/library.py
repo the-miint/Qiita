@@ -44,13 +44,16 @@ from qiita_common.assembly_constants import (
     register_contig_attribute_table,
 )
 from qiita_common.data_plane_errors import is_data_plane_busy
+from qiita_common.flight_stream import counted_doget
 from qiita_common.models import (
+    INDEX_TYPE_KREPP,
     INDEX_TYPE_RYPE_ROUTER,
     FeatureHashEntry,
     GenomeSource,
     QcCheckResult,
     ReadMaskBucket,
     ReadMaskReason,
+    ReferenceIndexState,
     ReferenceStatus,
     read_mask_reason_sql_list,
 )
@@ -66,13 +69,14 @@ from qiita_common.qc_reasons import load_qc_reasons
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE, genome_lineage_select_sql
 
 from ..auth.tickets import run_signed_flight_call, sign_action, sign_ticket
-from ..miint import arrow_batches, duckdb_connect, run_on_connection
+from ..miint import converted_batches, duckdb_connect, run_on_connection
 from ..problem_list import capped
 from ..repositories import require_transaction
 from ..repositories.alignment_definition import (
     ALIGNMENT_SAMPLE_COMPLETED,
     ALIGNMENT_SAMPLE_INVALIDATED,
 )
+from ..repositories.amplicon import assert_pool_samples_completed, close_amplicon_samples
 from ..repositories.assembly import (
     ASSEMBLY_GENOME_MAP_PAIRS_SQL,
     ASSEMBLY_GENOME_MAP_ROWS_SQL,
@@ -102,8 +106,10 @@ from ..repositories.block import (
     set_block_state,
     upsert_mask_sample_completed,
 )
+from ..repositories.exported_identifier import mint_processing_exported_identifiers
 from ..repositories.prep_sample_qc_check import upsert_qc_checks
 from ..repositories.reference_exclusion import resolve_excluded_features
+from ..repositories.reference_index import activate_krepp_build
 from ..repositories.reference_membership import (
     GENOME_MAP_PAIRS_SQL,
     GENOME_MAP_ROWS_SQL,
@@ -129,9 +135,32 @@ _log = logging.getLogger(__name__)
 
 # Chunk size for batch processing. Array params avoid the Postgres $65535
 # scalar parameter limit, but large arrays increase memory pressure and
-# transaction duration. 10K is a pragmatic default for the expected
-# feature batch sizes.
+# transaction duration. 10K is a pragmatic default; feature minting uses
+# `_MINT_CHUNK_SIZE` below.
 _CHUNK_SIZE = 10_000
+
+# `mint_features` reads its manifest, and `_mint_chunk` looks up and inserts
+# qiita.feature, in batches of this many hashes, each statement with this timeout in
+# place of the pool's default `command_timeout` (`db.get_pool`). The lookup probes
+# the `sequence_hash` unique index once per hash, at random positions. Measured on
+# the live DB on 2026-11-25 (qiita.feature 48.7 M rows, its index 1980 MB,
+# shared_buffers 128 MB): 10,000 random hashes took 10,871 ms, 10,746 of the
+# buffers read from disk, which reached the pool default. 2,000 is a fifth of that
+# batch; neither 2,000 nor 60 s has been measured itself.
+_MINT_CHUNK_SIZE = 2_000
+_MINT_STATEMENT_TIMEOUT_SECONDS = 60.0
+
+# The annotation_map columns that `mint_annotation_features` copies from each batch's
+# RETURNING rows.
+_ANNOTATION_MAP_COLUMNS = (
+    "annotation_idx",
+    "feature_idx",
+    "parent_feature_idx",
+    "position",
+    "stop_position",
+    "annotation_type",
+    "strand",
+)
 
 # How many collapsed record groups the membership warning names before it says it
 # cut the list. Same name and value as runner/_reference.py and
@@ -185,6 +214,7 @@ async def _mint_chunk(
         "SELECT feature_idx, sequence_hash FROM qiita.feature"
         " WHERE sequence_hash = ANY($1::uuid[])",
         hashes,
+        timeout=_MINT_STATEMENT_TIMEOUT_SECONDS,
     )
     existing_map = {row["sequence_hash"]: row["feature_idx"] for row in existing}
 
@@ -198,6 +228,7 @@ async def _mint_chunk(
             " ON CONFLICT (sequence_hash) DO NOTHING"
             " RETURNING feature_idx, sequence_hash",
             novel,
+            timeout=_MINT_STATEMENT_TIMEOUT_SECONDS,
         )
         new_map = {row["sequence_hash"]: row["feature_idx"] for row in new_rows}
 
@@ -209,6 +240,7 @@ async def _mint_chunk(
                 "SELECT feature_idx, sequence_hash FROM qiita.feature"
                 " WHERE sequence_hash = ANY($1::uuid[])",
                 still_missing,
+                timeout=_MINT_STATEMENT_TIMEOUT_SECONDS,
             )
             for row in extra:
                 existing_map[row["sequence_hash"]] = row["feature_idx"]
@@ -221,6 +253,27 @@ async def _mint_chunk(
         raise RuntimeError(f"Failed to resolve feature_idx for {len(unmapped)} hashes")
 
     return mapping, len(new_map), len(existing_map) + concurrent_reused
+
+
+def _append_arrow(con: duckdb.DuckDBPyConnection, table: str, batch: pa.Table) -> None:
+    """Append `batch` to `con`'s `table` in one Arrow insert, matching columns by name; a
+    column that `table` lacks raises. Measured on DuckDB 2.0.0 (macOS), 2,000 rows into a
+    two-column table: a per-row `executemany` took 350 ms, this append 1.1 ms (median
+    of 5)."""
+    con.register("_append_batch", batch)
+    try:
+        con.execute(f"INSERT INTO {table} BY NAME SELECT * FROM _append_batch")
+    finally:
+        con.unregister("_append_batch")
+
+
+def _feature_map_batch(mapping: dict[UUID, int]) -> pa.Table:
+    return pa.table(
+        {
+            "sequence_hash": pa.array([h.bytes for h in mapping], pa.uuid()),
+            "feature_idx": pa.array(list(mapping.values()), pa.int64()),
+        }
+    )
 
 
 async def upsert_genomes(
@@ -317,7 +370,7 @@ def _validate_genome_map(duck: duckdb.DuckDBPyConnection, genome_map_path: Path)
     `genome_source` is outside the GenomeSource vocabulary, or if the
     qiita-origin rule is violated (prep_sample_idx set iff genome_source='qiita').
     Also requires a non-NULL `read_id` on every row. Scans only, so a
-    genome-scale map is never materialised.
+    genome-scale map is never materialized.
     """
     columns = {
         c[0]
@@ -420,14 +473,14 @@ async def _associate_genomes(
     sequence_hash — so feature_idx is resolved set-side in DuckDB rather than
     from an in-memory Python mapping. Rows whose read_id isn't in the manifest
     are dropped by the INNER JOIN (see `_check_genome_map`). Streamed in
-    `_CHUNK_SIZE` batches so a genome-scale map never materialises in Python.
+    `_CHUNK_SIZE` batches so a genome-scale map never materializes in Python.
 
     `has_prep` is `_check_genome_map`'s result; `mint_features` runs that check
     before minting.
     """
     with duckdb_connect() as duck:
         prep_select = "g.prep_sample_idx" if has_prep else "CAST(NULL AS BIGINT) AS prep_sample_idx"
-        reader = arrow_batches(
+        batches = converted_batches(
             duck,
             f"SELECT fm.feature_idx, g.genome_source, g.genome_source_id, {prep_select}"
             " FROM read_parquet(?) AS m"
@@ -435,17 +488,16 @@ async def _associate_genomes(
             " JOIN read_parquet(?) AS fm USING (sequence_hash)",
             [str(manifest_path), str(genome_map_path), str(feature_map_path)],
             _CHUNK_SIZE,
+            pa.RecordBatch.to_pydict,
         )
-        for batch in reader:
-            feat_idxs = batch.column("feature_idx").to_pylist()
-            if not feat_idxs:
-                continue
-            sources = batch.column("genome_source").to_pylist()
-            source_ids = batch.column("genome_source_id").to_pylist()
-            prep_sample_idxs = batch.column("prep_sample_idx").to_pylist()
+        async for cols in batches:
             async with pool.acquire() as conn, conn.transaction():
                 await _write_genome_associations(
-                    conn, feat_idxs, sources, source_ids, prep_sample_idxs
+                    conn,
+                    cols["feature_idx"],
+                    cols["genome_source"],
+                    cols["genome_source_id"],
+                    cols["prep_sample_idx"],
                 )
 
 
@@ -535,15 +587,16 @@ async def mint_features(
     """Mint feature_idx values for sequence hashes in a manifest Parquet file.
 
     `manifest_path` points to a Parquet file with a `sequence_hash` column
-    (UUIDs). The function streams it via DuckDB in `_CHUNK_SIZE` batches,
+    (UUIDs). The function streams it via DuckDB in `_MINT_CHUNK_SIZE` batches,
     upserts qiita.feature per batch, and writes a `feature_map.parquet` into
     `output_dir` with columns (sequence_hash UUID, feature_idx BIGINT).
 
     Streaming is deliberate: this primitive runs in-process on the control
-    plane's single event loop, so it must never materialise the whole hash
+    plane's single event loop, so it must never materialize the whole hash
     set (a genome-scale reference is tens of millions of rows). Each batch is
-    bounded, the per-batch upsert `await`s (yielding the loop), and the one
-    large blocking step — the final Parquet write — is offloaded to a thread.
+    bounded, the per-batch upsert `await`s, and the manifest read
+    (`converted_batches`), the per-batch feature_map insert and the final Parquet
+    write run in a worker thread (`run_on_connection`).
     Mirrors the streaming contract `write_membership` already follows.
 
     Returns (feature_map_path, minted, reused). `minted` counts novel
@@ -596,17 +649,16 @@ async def mint_features(
         # upsert), and an ORDER BY would force a full blocking sort before the
         # first batch, defeating the streaming. The output is separately
         # ordered by feature_idx at COPY time.
-        reader = arrow_batches(
+        batches = converted_batches(
             read_conn,
             "SELECT sequence_hash FROM read_parquet(?)",
             [str(manifest_path)],
-            _CHUNK_SIZE,
+            _MINT_CHUNK_SIZE,
+            lambda batch: [
+                FeatureHashEntry(sequence_hash=h) for h in batch.column("sequence_hash").to_pylist()
+            ],
         )
-        for batch in reader:
-            raw_hashes = batch.column("sequence_hash").to_pylist()
-            if not raw_hashes:
-                continue
-            entries = [FeatureHashEntry(sequence_hash=h) for h in raw_hashes]
+        async for entries in batches:
             async with pool.acquire() as conn, conn.transaction():
                 chunk_mapping, minted, reused = await _mint_chunk(conn, entries)
             total_minted += minted
@@ -615,15 +667,16 @@ async def mint_features(
             # duplicates collapse here; cross-batch duplicates are collapsed by
             # SELECT DISTINCT at COPY time below.
             if chunk_mapping:
-                write_conn.executemany(
-                    "INSERT INTO feature_map VALUES (?, ?)",
-                    [(str(h), idx) for h, idx in chunk_mapping.items()],
+                await run_on_connection(
+                    write_conn,
+                    lambda: _append_arrow(
+                        write_conn, "feature_map", _feature_map_batch(chunk_mapping)
+                    ),
                 )
 
         out = validate_parquet_path(feature_map_path)
-        # The one large blocking step — DISTINCT + sort + Parquet encode — runs
-        # off the event loop so it never starves the API the CP also serves. An
-        # empty manifest yields zero rows and a valid empty Parquet here.
+        # DISTINCT + sort + Parquet encode. An empty manifest yields zero rows and a
+        # valid empty Parquet here.
         await run_on_connection(
             write_conn,
             write_conn.execute,
@@ -736,7 +789,7 @@ async def _write_annotation_claims(
     and the honest outcome is a failed ticket rather than a silently under-claimed
     reference that later leaks features on delete.
 
-    **The zero-annotation early-out is not an optimisation, it is the common path.** Every
+    **The zero-annotation early-out is not an optimization, it is the common path.** Every
     reference-add reaches here, and almost none carry a GFF3. The join below would
     hash-build `feature_map.parquet` as its build side — the WHOLE reference, even against
     an empty annotation manifest — inside the control-plane process, on the event loop.
@@ -777,7 +830,7 @@ async def _write_annotation_claims(
             return out_path
 
         read_conn.execute("SET preserve_insertion_order=false")
-        reader = arrow_batches(
+        batches = converted_batches(
             read_conn,
             "SELECT afm.feature_idx, "
             "       fm.feature_idx AS parent_feature_idx, "
@@ -792,14 +845,12 @@ async def _write_annotation_claims(
                 str(feature_map_path),
             ],
             _CHUNK_SIZE,
+            pa.RecordBatch.to_pydict,
         )
 
         resolved = 0
-        for batch in reader:
-            if not batch.num_rows:
-                continue
-            resolved += batch.num_rows
-            cols = {n: batch.column(n).to_pylist() for n in batch.schema.names}
+        async for cols in batches:
+            resolved += len(cols["feature_idx"])
             async with pool.acquire() as conn, conn.transaction():
                 rows = await conn.fetch(
                     "INSERT INTO qiita.reference_annotation"
@@ -826,20 +877,13 @@ async def _write_annotation_claims(
                     cols["score"],
                     cols["phase"],
                 )
-            write_conn.executemany(
-                "INSERT INTO annotation_map VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [
-                    (
-                        r["annotation_idx"],
-                        r["feature_idx"],
-                        r["parent_feature_idx"],
-                        r["position"],
-                        r["stop_position"],
-                        r["annotation_type"],
-                        r["strand"],
-                    )
-                    for r in rows
-                ],
+            await run_on_connection(
+                write_conn,
+                lambda: _append_arrow(
+                    write_conn,
+                    "annotation_map",
+                    pa.table({c: [r[c] for r in rows] for c in _ANNOTATION_MAP_COLUMNS}),
+                ),
             )
 
         # An unresolvable interval (or parent) means the manifests disagree — the join
@@ -994,11 +1038,10 @@ async def _write_annotation_terms(
         params = [str(annotation_manifest_path), str(feature_map_path)]
 
         # PASS 1 — the terms themselves.
-        terms = arrow_batches(read_conn, _term_grain_sql(), params, _CHUNK_SIZE)
-        for batch in terms:
-            if not batch.num_rows:
-                continue
-            cols = {n: batch.column(n).to_pylist() for n in batch.schema.names}
+        terms = converted_batches(
+            read_conn, _term_grain_sql(), params, _CHUNK_SIZE, pa.RecordBatch.to_pydict
+        )
+        async for cols in terms:
             async with pool.acquire() as conn, conn.transaction():
                 await conn.execute(
                     "INSERT INTO qiita.annotation_term (system, system_id, definition)"
@@ -1014,12 +1057,11 @@ async def _write_annotation_terms(
                 )
 
         # PASS 2 — the links, now that every term they name is resolvable.
-        links = arrow_batches(read_conn, _link_grain_sql(), params, _CHUNK_SIZE)
+        links = converted_batches(
+            read_conn, _link_grain_sql(), params, _CHUNK_SIZE, pa.RecordBatch.to_pydict
+        )
         linked = 0
-        for batch in links:
-            if not batch.num_rows:
-                continue
-            cols = {n: batch.column(n).to_pylist() for n in batch.schema.names}
+        async for cols in links:
             async with pool.acquire() as conn, conn.transaction():
                 # Resolve BOTH sides by their natural keys in one statement: the
                 # occurrence by (reference, parent, window, type, strand) and the term by
@@ -1064,9 +1106,10 @@ async def _write_annotation_terms(
                 # FIRST-run shortfall is detectable here — but a natural-key spelling that
                 # drifts from the UPSERT's would silently resolve NOTHING on a first run,
                 # leaving a reference whose annotations cite no terms at all. Catch that.
-                if written == 0 and batch.num_rows and not await _links_exist(conn, reference_idx):
+                proposed = len(cols["system"])
+                if written == 0 and not await _links_exist(conn, reference_idx):
                     raise ValueError(
-                        f"reference {reference_idx}: {batch.num_rows} annotation-term link(s) "
+                        f"reference {reference_idx}: {proposed} annotation-term link(s) "
                         "resolved to nothing — the natural key used to look up an annotation "
                         "no longer matches the one it was minted against"
                     )
@@ -1190,7 +1233,7 @@ async def write_membership(
     `(read_id, sequence_hash, ...)`. DuckDB joins them on `sequence_hash` and
     reduces to one `(feature_idx, accession)` per feature via
     `MEMBERSHIP_ACCESSION_JOIN_SQL`, read chunked via the Arrow reader and
-    bulk-inserted into qiita.reference_membership — never materialising the
+    bulk-inserted into qiita.reference_membership — never materializing the
     full list in Python.
 
     Returns (linked, already_linked). Idempotent. Raises ValueError if any
@@ -1213,23 +1256,20 @@ async def write_membership(
     total_seen = 0
     async with pool.acquire() as conn:
         with duckdb_connect() as duck:
-            reader = arrow_batches(
+            batches = converted_batches(
                 duck,
                 MEMBERSHIP_ACCESSION_JOIN_SQL,
                 [str(feature_map_path), str(manifest_path)],
                 _CHUNK_SIZE,
+                pa.RecordBatch.to_pydict,
             )
-            for batch in reader:
-                feature_idxs = batch.column("feature_idx").to_pylist()
-                if not feature_idxs:
-                    continue
-                accessions = batch.column("accession").to_pylist()
+            async for cols in batches:
                 async with conn.transaction():
                     chunk_linked = await _write_membership_rows(
-                        conn, reference_idx, feature_idxs, accessions
+                        conn, reference_idx, cols["feature_idx"], cols["accession"]
                     )
                 total_linked += chunk_linked
-                total_seen += len(feature_idxs)
+                total_seen += len(cols["feature_idx"])
     # Outside the pool and the reader: a report-only aggregate has no claim on a
     # pooled connection, and `mint_features` sets the precedent for keeping a
     # blocking DuckDB step off the loop the CP also serves its API from.
@@ -1331,8 +1371,10 @@ def _do_get_reference_taxonomy(data_plane_url: str, ticket_bytes: bytes, out_pat
     fully materializes in memory. The writer is created from the stream schema
     up front, so an empty stream still writes a valid, correctly-typed Parquet
     (a reference with no taxonomy loaded → every genome sorts as unclassified)."""
-    with _flight.FlightClient(data_plane_url) as client:
-        reader = client.do_get(_flight.Ticket(ticket_bytes)).to_reader()
+    with (
+        _flight.FlightClient(data_plane_url) as client,
+        counted_doget(client, ticket_bytes, name=out_path.name) as reader,
+    ):
         writer = pq.ParquetWriter(
             str(out_path), reader.schema, compression=PARQUET_COMPRESSION_INTERMEDIATE
         )
@@ -1792,12 +1834,12 @@ async def write_assembly_membership(
     """Link a prep_sample's assembly-run contigs to qiita.assembly_membership, and
     mint the qiita.genome each of their subjects is.
 
-    The assembly analogue of `write_membership`. DuckDB JOINs `bin_map`
+    The assembly analog of `write_membership`. DuckDB JOINs `bin_map`
     (read_id -> kind, bin_id) against `manifest` (read_id -> sequence_hash) and
     the already-minted `feature_map` (sequence_hash -> feature_idx), resolving
     each contig set-side to `(kind, bin_id, feature_idx)`; the stream is read in
     `_CHUNK_SIZE` batches and bulk-inserted into qiita.assembly_membership with
-    `(prep_sample_idx, processing_idx)` stamped from this run. Never materialises
+    `(prep_sample_idx, processing_idx)` stamped from this run. Never materializes
     the whole mapping in Python — same streaming contract mint_features /
     write_membership follow. DuckDB does hold the grouped set (the constant's
     GROUP BY is a blocking operator), which is bounded by contig count rather than
@@ -1849,28 +1891,32 @@ async def write_assembly_membership(
     total_written = 0
     async with pool.acquire() as conn:
         with duckdb_connect() as duck:
-            register_contig_attribute_table(duck, genomes_dir / CONTIG_ATTRIBUTES_FILE)
-            reader = arrow_batches(
-                duck,
-                ASSEMBLY_MEMBERSHIP_JOIN_SQL,
-                [str(bin_map_path), str(manifest_path), str(feature_map_path)],
-                _CHUNK_SIZE,
+            await run_on_connection(
+                duck, register_contig_attribute_table, duck, genomes_dir / CONTIG_ATTRIBUTES_FILE
             )
-            for batch in reader:
-                kinds = batch.column("kind").to_pylist()
-                if not kinds:
-                    continue
-                bin_ids = batch.column("bin_id").to_pylist()
-                feature_idxs = batch.column("feature_idx").to_pylist()
-                source_ids = [
+
+            def _with_source_ids(batch: pa.RecordBatch) -> dict[str, list[Any]]:
+                cols = batch.to_pydict()
+                cols["source_id"] = [
                     assembly_genome_source_id(
                         prep_sample_idx=prep_sample_idx,
                         processing_idx=processing_idx,
                         kind=kind,
                         bin_id=bin_id,
                     )
-                    for kind, bin_id in zip(kinds, bin_ids, strict=True)
+                    for kind, bin_id in zip(cols["kind"], cols["bin_id"], strict=True)
                 ]
+                return cols
+
+            batches = converted_batches(
+                duck,
+                ASSEMBLY_MEMBERSHIP_JOIN_SQL,
+                [str(bin_map_path), str(manifest_path), str(feature_map_path)],
+                _CHUNK_SIZE,
+                _with_source_ids,
+            )
+            async for cols in batches:
+                source_ids = cols["source_id"]
                 # One transaction over both writes: a genome with no row pointing at
                 # it is unreachable (nothing else records which run minted it), and a
                 # row whose genome vanished is the NULL the column comment warns about.
@@ -1885,14 +1931,14 @@ async def write_assembly_membership(
                         conn,
                         prep_sample_idx=prep_sample_idx,
                         processing_idx=processing_idx,
-                        kinds=kinds,
-                        bin_ids=bin_ids,
-                        feature_idxs=feature_idxs,
+                        kinds=cols["kind"],
+                        bin_ids=cols["bin_id"],
+                        feature_idxs=cols["feature_idx"],
                         genome_idxs=genome_idxs,
-                        raw_names=batch.column("raw_name").to_pylist(),
-                        circularities=batch.column("circularity").to_pylist(),
-                        depths=batch.column("depth").to_pylist(),
-                        mults=batch.column("mult").to_pylist(),
+                        raw_names=cols["raw_name"],
+                        circularities=cols["circularity"],
+                        depths=cols["depth"],
+                        mults=cols["mult"],
                     )
                 total_written += written
     await asyncio.to_thread(
@@ -1971,6 +2017,7 @@ async def register_index(
     fs_path: str,
     params: dict[str, Any],
     shard_id: int | None = None,
+    state: ReferenceIndexState = ReferenceIndexState.ACTIVE,
 ) -> int:
     """Record a built search index (e.g. a rype `.ryxdi`) for a reference in
     qiita.reference_index. `fs_path` is the on-disk location; `params` is the
@@ -1980,6 +2027,10 @@ async def register_index(
     `shard_id` is recorded verbatim: None for an unsharded whole-reference index
     (host `rype`/`minimap2`), or the shard's index (0..N-1) for a sharded
     analysis index that writes one row per shard.
+
+    `state` defaults to what every index type but krepp is: a served index. A krepp
+    build is registered `ReferenceIndexState.REGISTERED`, with a path relative to
+    PATH_DERIVED (NODE_CACHED_INDEX_TYPES), and only activation serves it.
 
     Returns the reference_index_idx. Idempotent on
     (reference_idx, index_type, fs_path): a workflow retried from the start
@@ -1995,10 +2046,22 @@ async def register_index(
     preserve that shard->path bijection. This guards the sequential re-run path;
     truly concurrent registrations of the same reference are not expected (one
     workflow runs per reference at a time).
+
+    For krepp the existing row is returned only when it is the same build: its
+    `params` equal these (they carry the build's `SHA256SUMS` hash) and it is
+    still `registered` or `active`. A folder edited after registration, or one
+    registered again after its build was retired or removed, raises ValueError —
+    a rebuild takes a new folder name.
     """
+    if index_type == INDEX_TYPE_KREPP and state != ReferenceIndexState.REGISTERED:
+        raise ValueError(
+            f"a krepp build is registered in state {ReferenceIndexState.REGISTERED.value},"
+            f" not {state.value}; only activation moves it on"
+        )
     row = await pool.fetchrow(
-        "INSERT INTO qiita.reference_index (reference_idx, index_type, fs_path, params, shard_id)"
-        " SELECT $1, $2, $3, $4::jsonb, $5"
+        "INSERT INTO qiita.reference_index"
+        " (reference_idx, index_type, fs_path, params, shard_id, state)"
+        " SELECT $1, $2, $3, $4::jsonb, $5, $6"
         " WHERE NOT EXISTS ("
         "   SELECT 1 FROM qiita.reference_index"
         "   WHERE reference_idx = $1 AND index_type = $2 AND fs_path = $3)"
@@ -2008,16 +2071,56 @@ async def register_index(
         fs_path,
         json.dumps(params),
         shard_id,
+        state.value,
     )
     if row is not None:
         return row["reference_index_idx"]
-    return await pool.fetchval(
-        "SELECT reference_index_idx FROM qiita.reference_index"
+    existing = await pool.fetchrow(
+        "SELECT reference_index_idx, params, state FROM qiita.reference_index"
         " WHERE reference_idx = $1 AND index_type = $2 AND fs_path = $3",
         reference_idx,
         index_type,
         fs_path,
     )
+    if index_type == INDEX_TYPE_KREPP:
+        if json.loads(existing["params"]) != params:
+            raise ValueError(
+                f"reference {reference_idx} already has a krepp build at {fs_path!r}"
+                f" (reference_index_idx {existing['reference_index_idx']}) with different"
+                " params; the folder changed after it was registered. Register the new"
+                " build under a new folder name."
+            )
+        if existing["state"] not in (ReferenceIndexState.REGISTERED, ReferenceIndexState.ACTIVE):
+            raise ValueError(
+                f"the krepp build at {fs_path!r} (reference_index_idx"
+                f" {existing['reference_index_idx']}) is {existing['state']}; a build is not"
+                " registered again after it has been retired or removed. Register it under"
+                " a new folder name."
+            )
+    return existing["reference_index_idx"]
+
+
+async def activate_krepp_build_of_reference(
+    pool: asyncpg.Pool, reference_idx: int, reference_index_idx: int
+) -> None:
+    """Make a registered krepp build of the ticket's reference its active build
+    (`repositories.reference_index.activate_krepp_build` says what is refused and how
+    the previous active build is retired). Raises when the row is not a krepp build of
+    this reference."""
+    async with pool.acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            "SELECT reference_idx, index_type FROM qiita.reference_index"
+            " WHERE reference_index_idx = $1",
+            reference_index_idx,
+        )
+        if row is None or row["index_type"] != INDEX_TYPE_KREPP:
+            raise ValueError(f"reference_index_idx {reference_index_idx} is not a krepp build")
+        if row["reference_idx"] != reference_idx:
+            raise ValueError(
+                f"krepp build {reference_index_idx} belongs to reference {row['reference_idx']},"
+                f" not {reference_idx}"
+            )
+        await activate_krepp_build(conn, reference_index_idx)
 
 
 async def finalize_shard(
@@ -3555,6 +3658,82 @@ async def reconcile_alignment_block(
 # at dispatch time. Adding a primitive here is a contract change visible
 # to every workflow YAML; do it deliberately.
 
+
+async def mint_amplicon_identifiers(
+    pool: asyncpg.Pool,
+    *,
+    processing_idx: int,
+    asv_counts_path: Path,
+    created_by_idx: int,
+) -> int:
+    """Mint the QM identifier of every processed sample in an amplicon run, and
+    return how many samples it covers.
+
+    The samples are the ones denoise counted ASVs for (`asv_counts`), which is the
+    sample set amplicon_load wrote to `amplicon_membership`: membership is that
+    file joined to the feature map, and the join drops no row. Read from the
+    denoise output rather than the staged membership because register-files moves
+    staged files into the lake, so after it runs there is no staged copy left.
+
+    Refuses unless every sample's `amplicon_sample` gate is 'completed'
+    (`assert_pool_samples_completed`), so a handle is never minted before
+    `finalize-amplicon-sample` has closed the sample — the workflow orders finalize
+    before this mint."""
+    with duckdb_connect() as duck:
+        prep_sample_idxs = [
+            row[0]
+            for row in duck.execute(
+                "SELECT DISTINCT prep_sample_idx FROM read_parquet(?) ORDER BY 1",
+                [str(asv_counts_path)],
+            ).fetchall()
+        ]
+    if not prep_sample_idxs:
+        return 0
+    async with pool.acquire() as conn, conn.transaction():
+        await assert_pool_samples_completed(
+            conn, processing_idx=processing_idx, prep_sample_idxs=prep_sample_idxs
+        )
+        await mint_processing_exported_identifiers(
+            conn,
+            processing_idx=processing_idx,
+            prep_sample_idxs=prep_sample_idxs,
+            created_by_idx=created_by_idx,
+        )
+    return len(prep_sample_idxs)
+
+
+async def finalize_amplicon_sample(
+    pool: asyncpg.Pool,
+    *,
+    processing_idx: int,
+    prep_sample_idxs: list[int],
+    asv_counts_path: Path,
+) -> tuple[int, int]:
+    """Close an amplicon ticket's share of the qiita.amplicon_sample gate from
+    denoise's `asv_counts` (one row per counted (prep_sample, ASV)), and return how
+    many samples were written (completed, no_data). `prep_sample_idxs` is the
+    ticket's pool population, the rows `close_amplicon_samples` may close.
+
+    Runs after register-files, so 'completed' never names a sample whose ASVs did
+    not land. Read from the denoise output for the reason on
+    `mint_amplicon_identifiers`: after register-files no staged copy is left."""
+    with duckdb_connect() as duck:
+        completed = [
+            r[0]
+            for r in duck.execute(
+                "SELECT DISTINCT prep_sample_idx FROM read_parquet(?)",
+                [str(asv_counts_path)],
+            ).fetchall()
+        ]
+    async with pool.acquire() as conn, conn.transaction():
+        return await close_amplicon_samples(
+            conn,
+            processing_idx=processing_idx,
+            prep_sample_idxs=prep_sample_idxs,
+            completed_prep_sample_idxs=completed,
+        )
+
+
 LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.MINT_FEATURES: mint_features,
     LibraryPrimitive.MINT_ANNOTATION_FEATURES: mint_annotation_features,
@@ -3562,6 +3741,7 @@ LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.WRITE_ASSEMBLY_MEMBERSHIP: write_assembly_membership,
     LibraryPrimitive.MINT_GENE_FEATURES: mint_gene_features,
     LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP: export_subject_genome_map,
+    LibraryPrimitive.ACTIVATE_KREPP_BUILD: activate_krepp_build_of_reference,
     LibraryPrimitive.REGISTER_FILES: register_files,
     LibraryPrimitive.REGISTER_INDEX: register_index,
     LibraryPrimitive.PLAN_SHARDS: plan_shards,
@@ -3580,4 +3760,6 @@ LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.DELETE_ALIGNMENT_SAMPLE: delete_alignment_sample,
     LibraryPrimitive.RECONCILE_ALIGNMENT_BLOCK: reconcile_alignment_block,
     LibraryPrimitive.SYNC_REFERENCE_EXCLUSION: sync_reference_exclusion,
+    LibraryPrimitive.MINT_AMPLICON_IDENTIFIERS: mint_amplicon_identifiers,
+    LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE: finalize_amplicon_sample,
 }

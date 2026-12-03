@@ -1,4 +1,4 @@
-"""Recognising a data-plane Flight failure that a retry can clear.
+"""Recognizing a data-plane Flight failure that a retry can clear.
 
 Both services call the data plane over Flight and both have to decide whether a failure is
 the data plane's state or the caller's request. The classification cannot be shared as code
@@ -104,8 +104,9 @@ def is_data_plane_ticket_expired(exc: BaseException) -> bool:
     return all(sig in text for sig in DATA_PLANE_TICKET_EXPIRED_SIGNATURES)
 
 
-def is_data_plane_busy(exc: BaseException) -> bool:
-    """True if `exc` is the data plane refusing a request for want of a free connection."""
+def is_data_plane_busy(exc: BaseException | str) -> bool:
+    """True if `exc` is the data plane refusing a request for want of a free connection.
+    A string is a failure reason already rendered, such as a step progress row's."""
     return DATA_PLANE_BUSY_SIGNATURE in str(exc).lower()
 
 

@@ -3,7 +3,7 @@
 Shared by routes, tests, and clients so a deploy-time URL change or a
 new library primitive lands in one place.
 
-Two flavours per path:
+Two flavors per path:
 
 - ``PATH_*`` — sub-path relative to the router prefix (and the router
   prefix itself, ``PATH_<TAG>_PREFIX``). Used by FastAPI route decorators
@@ -15,7 +15,7 @@ Two flavours per path:
   via ``client.post(URL_MEMBERSHIP.format(reference_idx=42), ...)`` or
   by f-string composition for unparameterized paths.
 
-Adding a route requires both flavours so the router and its callers
+Adding a route requires both flavors so the router and its callers
 stay in lockstep; removing one without the other will surface as a name
 error at import time rather than a silent route mismatch at runtime.
 
@@ -82,7 +82,7 @@ PATH_REFERENCE_GENOME_MAP = "/{reference_idx}/genome-map"
 # The same rows as GENOME_MAP, as a Parquet body, with no cap. A sub-resource
 # segment rather than an Accept header on the path above: the two forms differ in
 # more than encoding — this one has no size ceiling and therefore no 413 — and one
-# path with one behaviour is what the api_paths triple can express. Param path,
+# path with one behavior is what the api_paths triple can express. Param path,
 # 3 segments, no literal shadow.
 PATH_REFERENCE_GENOME_MAP_PARQUET = "/{reference_idx}/genome-map/parquet"
 # Operator maintenance: give one reference's phylogeny rows the edge numbering
@@ -90,6 +90,9 @@ PATH_REFERENCE_GENOME_MAP_PARQUET = "/{reference_idx}/genome-map/parquet"
 # (like /revoke-all-tokens) because it is an action on the tree, not a sub-resource
 # to read. Param path, 3 segments, no literal shadow.
 PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID = "/{reference_idx}/phylogeny/mint-edge-id"
+# Operator: mark a registered or retired krepp build removed. A verb segment on one
+# index row. Param path, 4 segments, no literal shadow.
+PATH_REFERENCE_INDEX_REMOVE = "/{reference_idx}/index/{reference_index_idx}/remove"
 
 URL_REFERENCE_PREFIX = f"{API_PREFIX}{PATH_REFERENCE_PREFIX}"
 URL_REFERENCE_BY_IDX = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_BY_IDX}"
@@ -106,6 +109,7 @@ URL_REFERENCE_GENOME_MAP_PARQUET = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOM
 URL_REFERENCE_PHYLOGENY_MINT_EDGE_ID = (
     f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID}"
 )
+URL_REFERENCE_INDEX_REMOVE = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_INDEX_REMOVE}"
 
 # =============================================================================
 # /host-filter-profile/*
@@ -150,7 +154,7 @@ class LibraryPrimitive(StrEnum):
     # write-membership. See qiita_control_plane.actions.library.mint_annotation_features.
     MINT_ANNOTATION_FEATURES = "mint-annotation-features"
     WRITE_MEMBERSHIP = "write-membership"
-    # Assembly analogue of write-membership: link a prep_sample's assembly RUN
+    # Assembly analog of write-membership: link a prep_sample's assembly RUN
     # (processing_idx) contigs — already minted against the shared qiita.feature —
     # to qiita.assembly_membership, tagged by (kind, bin_id). See
     # qiita_control_plane.actions.library.write_assembly_membership.
@@ -165,6 +169,7 @@ class LibraryPrimitive(StrEnum):
     EXPORT_SUBJECT_GENOME_MAP = "export-subject-genome-map"
     REGISTER_FILES = "register-files"
     REGISTER_INDEX = "register-index"
+    ACTIVATE_KREPP_BUILD = "activate-krepp-build"
     # Reference sharding: assign a reference's genome-bearing features to N
     # lineage-sorted shards (reference_membership.shard_id). A CP-side primitive
     # (its inputs — feature_genome, reference_membership, taxonomy — are
@@ -246,6 +251,17 @@ class LibraryPrimitive(StrEnum):
     # runner keys its de novo alignment resolver off. See
     # qiita_control_plane.actions.library.finalize_alignment_sample_gate.
     FINALIZE_ALIGNMENT_SAMPLE = "finalize-alignment-sample"
+    # Amplicon: mint the public QM identifier of every processed sample the run's
+    # denoise step counted, as the ticket's originator. Runs after
+    # register-files, so an identifier never names data that did not land. See
+    # qiita_control_plane.actions.library.mint_amplicon_identifiers.
+    MINT_AMPLICON_IDENTIFIERS = "mint-amplicon-identifiers"
+    # Amplicon: close the run's qiita.amplicon_sample gate — 'completed' for each
+    # sample denoise produced ASVs for, 'no_data' for the rest of the pool (state
+    # only; the count is read from amplicon_membership in the lake). The runner
+    # materializes the 'pending' rows for any workflow that declares it. See
+    # qiita_control_plane.actions.library.finalize_amplicon_sample.
+    FINALIZE_AMPLICON_SAMPLE = "finalize-amplicon-sample"
 
 
 # =============================================================================
@@ -332,6 +348,9 @@ PATH_WORK_TICKET_STEP_LOGS = "/{work_ticket_idx}/step/{step_index}/logs"
 PATH_WORK_TICKET_FANOUT = "/fanout"
 PATH_WORK_TICKET_FANOUT_COHORT = "/fanout/{kind}/{key}"
 PATH_WORK_TICKET_FANOUT_COHORT_PUMP = "/fanout/{kind}/{key}/pump"
+# The process-wide dispatch cap (system_admin, work_ticket:cancel). GET reads it;
+# PATCH sets or clears its runtime override. One resource, no key.
+PATH_WORK_TICKET_DISPATCH_CAP = "/dispatch-cap"
 
 URL_WORK_TICKET_PREFIX = f"{API_PREFIX}{PATH_WORK_TICKET_PREFIX}"
 # GET-list URL — same path as the POST root, named distinctly so clients
@@ -346,6 +365,7 @@ URL_WORK_TICKET_FANOUT_COHORT = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_FANO
 URL_WORK_TICKET_FANOUT_COHORT_PUMP = (
     f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_FANOUT_COHORT_PUMP}"
 )
+URL_WORK_TICKET_DISPATCH_CAP = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_DISPATCH_CAP}"
 
 
 # =============================================================================
@@ -474,7 +494,7 @@ PATH_MASK_DEFINITION_PREP_SAMPLE = "/{mask_idx}/prep-sample"  # GET the per-samp
 # PATH_REFERENCE_STATUS; a deprecated config cannot be minted against.
 PATH_MASK_DEFINITION_STATUS = "/{mask_idx}/status"
 # PATCH specific RUNS of the config (completed <-> invalidated), naming the
-# prep_samples in the body. Bulk because the judgement is made per cohort, not per
+# prep_samples in the body. Bulk because the judgment is made per cohort, not per
 # sample. Distinct from the route above: config lifecycle and run lifecycle are
 # different questions (see qiita_common.models.MaskDefinitionStatus).
 PATH_MASK_DEFINITION_SAMPLE_STATUS = "/{mask_idx}/sample-status"
@@ -690,7 +710,7 @@ PATH_PROCESSING_PREP_SAMPLE = "/{processing_idx}/prep-sample"  # GET the per-sam
 # PATH_MASK_DEFINITION_STATUS; a deprecated run cannot be minted against.
 PATH_PROCESSING_STATUS = "/{processing_idx}/status"
 # PATCH specific RUNS of the config (completed <-> invalidated), naming the
-# prep_samples in the body. Bulk because the judgement is made per cohort, not
+# prep_samples in the body. Bulk because the judgment is made per cohort, not
 # per sample. Distinct from the route above, which is the CONFIG's lifecycle.
 PATH_PROCESSING_SAMPLE_STATUS = "/{processing_idx}/sample-status"
 
@@ -968,6 +988,9 @@ URL_SEQUENCED_POOL_WORK_TICKET_SUMMARY = (
 PATH_BIOSAMPLE_BY_STUDY = "/{study_idx}/biosample"
 # Bulk import: a sheet's biosamples in one all-or-nothing POST.
 PATH_BIOSAMPLE_BULK_BY_STUDY = "/{study_idx}/biosample/bulk"
+# Bulk link: existing biosamples, named by the identifier kind that the body names,
+# linked into the study in one all-or-nothing POST.
+PATH_BIOSAMPLE_BULK_LINK_BY_STUDY = "/{study_idx}/biosample/bulk-link"
 PATH_BIOSAMPLE_LIST_BY_STUDY = "/{study_idx}/biosample/list-idxs"
 # Bulk lookup of the study's biosamples by the identifier kind that the body names;
 # POST for the reason PATH_STUDY_LOOKUP gives.
@@ -1020,6 +1043,7 @@ PATH_BIOSAMPLE_RESOLVE_ROSTER = "/resolve-roster"
 
 URL_BIOSAMPLE_BY_STUDY = f"{URL_STUDY_PREFIX}{PATH_BIOSAMPLE_BY_STUDY}"
 URL_BIOSAMPLE_BULK_BY_STUDY = f"{URL_STUDY_PREFIX}{PATH_BIOSAMPLE_BULK_BY_STUDY}"
+URL_BIOSAMPLE_BULK_LINK_BY_STUDY = f"{URL_STUDY_PREFIX}{PATH_BIOSAMPLE_BULK_LINK_BY_STUDY}"
 URL_BIOSAMPLE_LIST_BY_STUDY = f"{URL_STUDY_PREFIX}{PATH_BIOSAMPLE_LIST_BY_STUDY}"
 URL_BIOSAMPLE_LOOKUP_BY_STUDY = f"{URL_STUDY_PREFIX}{PATH_BIOSAMPLE_LOOKUP_BY_STUDY}"
 URL_BIOSAMPLE_BY_STUDY_AND_IDX = f"{URL_STUDY_PREFIX}{PATH_BIOSAMPLE_BY_STUDY_AND_IDX}"
@@ -1208,3 +1232,11 @@ URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX = f"{API_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIE
 URL_PREP_SAMPLE_GLOBAL_FIELD_LIST = (
     f"{URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT}"
 )
+
+# =============================================================================
+# /feature-table — a feature table of stored values over a cohort
+# =============================================================================
+PATH_FEATURE_TABLE_PREFIX = "/feature-table"
+PATH_FEATURE_TABLE_ROOT = ""  # POST against the prefix itself
+URL_FEATURE_TABLE_PREFIX = f"{API_PREFIX}{PATH_FEATURE_TABLE_PREFIX}"
+URL_FEATURE_TABLE = f"{URL_FEATURE_TABLE_PREFIX}{PATH_FEATURE_TABLE_ROOT}"

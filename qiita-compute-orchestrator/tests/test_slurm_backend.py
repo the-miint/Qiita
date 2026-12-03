@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import shlex
 from pathlib import Path
 
@@ -76,6 +77,7 @@ def _make_backend(
     path_scratch: str = "",
     path_derived: str = "",
     data_plane_url: str = "",
+    path_node_local: str | None = None,
 ) -> SlurmBackend:
     client = SlurmrestdClient(
         base_url="http://slurm-test:6820",
@@ -96,6 +98,7 @@ def _make_backend(
         path_scratch=path_scratch,
         path_derived=path_derived,
         data_plane_url=data_plane_url,
+        path_node_local=path_node_local,
     )
 
 
@@ -509,6 +512,39 @@ async def test_run_step_propagates_path_derived_into_job_env(jwt_path, baseline,
     )
     env = dict(item.split("=", 1) for item in captured["payload"]["job"]["environment"])
     assert env["PATH_DERIVED"] == "/scratch/persistent"
+
+
+@pytest.mark.asyncio
+async def test_run_step_propagates_path_node_local_into_job_env(jwt_path, baseline, tmp_path):
+    """A job reads sealed folders through the node cache at PATH_NODE_LOCAL on the
+    compute node; the slurmrestd env is an allowlist, so the backend forwards it."""
+    captured: dict[str, dict] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/job/submit"):
+            captured["payload"] = json.loads(request.content.decode())
+            return httpx.Response(200, json={"job_id": 1})
+        return httpx.Response(
+            200,
+            json={"jobs": [{"job_id": 1, "job_state": ["COMPLETED"], "exit_code": {}}]},
+        )
+
+    backend = _make_backend(
+        httpx.MockTransport(handler), jwt_path, path_node_local="/scratch/qiita-miint"
+    )
+    _write_completed_output(tmp_path)
+    await _run_step_via_trio(
+        backend,
+        "fastq",
+        {},
+        tmp_path,
+        scope_target={"kind": "prep_sample", "prep_sample_idx": 1},
+        work_ticket_idx=99,
+        module=FASTQ_TO_PARQUET_MODULE,
+        baseline_resources=baseline,
+    )
+    env = dict(item.split("=", 1) for item in captured["payload"]["job"]["environment"])
+    assert env["PATH_NODE_LOCAL"] == "/scratch/qiita-miint"
 
 
 @pytest.mark.asyncio
@@ -2020,3 +2056,34 @@ async def test_cancel_prefix_does_not_match_a_numerically_larger_ticket(jwt_path
     deletes = [c for c in seen if c.startswith("DELETE")]
     assert any(c.endswith("/job/5") for c in deletes)
     assert not any(c.endswith("/job/50") for c in deletes)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root traverses a mode-000 directory")
+async def test_submit_binds_the_parent_of_an_input_it_cannot_stat(jwt_path, baseline, tmp_path):
+    """The job runs as a different account from the orchestrator (see
+    `_resolve_input_binds`), so an input the orchestrator cannot stat may still be
+    readable by the job: it binds the input's parent instead of refusing."""
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["payload"] = json.loads(request.content.decode())
+        return httpx.Response(200, json={"job_id": 1})
+
+    shut = tmp_path / "shut"
+    (shut / "run_folder").mkdir(parents=True)
+    backend = _make_backend(httpx.MockTransport(handler), jwt_path)
+    shut.chmod(0o000)
+    try:
+        await backend.submit_step(
+            "bcl",
+            {"run": shut / "run_folder"},
+            tmp_path / "ws",
+            scope_target={"kind": "reference", "reference_idx": 1},
+            work_ticket_idx=99,
+            container="docker://qiita/hash:1.0.0",
+            entrypoint="/usr/local/bin/hash",
+            baseline_resources=baseline,
+        )
+    finally:
+        shut.chmod(0o755)
+    assert f"--bind {shut}:{shut}" in captured["payload"]["script"]

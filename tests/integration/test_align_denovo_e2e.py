@@ -12,7 +12,7 @@ full column list, so a projection that named the right columns in the wrong orde
 or typed one differently — fails here rather than on the cluster after the alignment
 has been paid for.
 
-The fixture is one 20 kb contig held linearised, the shape an assembler emits a
+The fixture is one 20 kb contig held linearized, the shape an assembler emits a
 circular contig in, plus a decoy contig belonging to a DIFFERENT assembly run of the
 same sample. The decoy is what makes the run scoping falsifiable: a read drawn from
 it must produce no alignment, because the signed pair names only the run under test.
@@ -322,7 +322,11 @@ def _install_real_streams(monkeypatch, denovo):
             denovo["data_plane"]["secret"],
         )
         with data_plane_client.open_doget_stream(
-            conn, data_plane_url=url, ticket_bytes=ticket, relation=relation
+            conn,
+            data_plane_url=url,
+            ticket_bytes=ticket,
+            relation=relation,
+            require_drained=True,
         ) as rel:
             yield rel
 

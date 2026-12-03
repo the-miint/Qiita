@@ -62,7 +62,7 @@ prep_sample_idx  processing_idx  processed_prep_sample_idx
 
 Neither `study_idx` nor `biosample_idx` is embedded: a prep_sample maps to studies **many-to-many** (so files are never keyed by `study_idx` — see [Data Storage](storage.md#data-storage)), and its parent `biosample_idx` is a single-FK lookup; both are recovered at query time via control-plane joins (`prep_sample_to_study`, `prep_sample.biosample_idx`) rather than duplicated into every row.
 
-This sort order provides two compounding layers of query optimisation:
+This sort order provides two compounding layers of query optimization:
 
 - **DuckLake catalog** (`ducklake_file_column_stats`): min/max per column per file stored in Postgres. Any query filtering on identifier columns prunes whole files before DuckLake opens anything.
 - **Parquet row group statistics**: sorted data produces tight, non-overlapping min/max ranges per row group — predicate pushdown skips row groups with zero false positives for point lookups and range scans. Without sorting, row group ranges overlap and pushdown degrades to near-useless for selective queries.
@@ -78,7 +78,7 @@ Sample metadata — descriptive attributes of physical biosamples (specimen type
 Reasons:
 - Metadata is structured relational data tightly coupled to the identifier model already in the control plane
 - Schema validation against BioSample / MIMARKS compliance requirements is enforced at insert time
-- Metadata and processed measurement data have different update semantics — a metadata correction (e.g., fixing a mislabelled collection site) does not invalidate or require reprocessing of any Parquet files in the data plane
+- Metadata and processed measurement data have different update semantics — a metadata correction (e.g., fixing a mislabeled collection site) does not invalidate or require reprocessing of any Parquet files in the data plane
 - Access control decisions are already made in the control plane; metadata-driven filtering is a natural extension of the same authorization layer
 
 **Search pattern:** the control plane exposes search and filter endpoints over metadata. A client submits a query (e.g., "fecal samples from antibiotic-naive subjects in study X"), receives the authorized set of `prep_sample_idx` (or `processed_prep_sample_idx`) identifiers matching the criteria, and uses those IDs directly against the data plane. The control plane search is the access control gate — clients only receive IDs they are authorized to access. The data plane never evaluates metadata; it serves measurements for the requested IDs, relying on the sorted Parquet structure and DuckLake column statistics for efficient lookup.
@@ -301,7 +301,7 @@ study's record has three views:
 | **public** | no grant on a `public`-default study, which only its default admits the caller to | `export_entity_id`, title, alias, description, abstract, funding, `bioproject_accession`, `ena_study_accession`, `default_tier` |
 
 Anyone else gets nothing (403). The summary is what lets someone a study was
-shared with find it and recognise it, without the fields its tier does not
+shared with find it and recognize it, without the fields its tier does not
 reach. The public view is what a reader outside the study sees of a public
 study: what describes it, without its internal idxs, notes, extra metadata or
 submission state. It also leaves out `updated_at`, which moves when a field it
@@ -322,7 +322,7 @@ A SHA-256 fingerprint of uploaded raw data is recorded per `prep_sample_idx` at 
 
 - Warns users when uploaded data appears identical to an existing `prep_sample_idx`
 - Surfaces accidental duplicate uploads before compute is wasted
-- Provides the basis for storage deduplication (one physical file, multiple logical references) as a future optimisation
+- Provides the basis for storage deduplication (one physical file, multiple logical references) as a future optimization
 
 ## Processing Deduplication and Disallow-Without-Delete
 
@@ -339,6 +339,6 @@ Since DuckLake does not support explicit constraints (no unique constraints, no 
 - **At registration** *(planned)*: before `ducklake_add_data_files`, verify the Parquet file's `processed_prep_sample_idx` values are a subset of the expected set provided by the control plane, and that no value from the file already exists in the catalog for this `(prep_sample_idx, processing_idx)` combination.
 - **At service startup** *(planned)*: scan the DuckLake catalog to verify no `processed_prep_sample_idx` appears in multiple active files for the same `(prep_sample_idx, processing_idx)`. Violations logged as critical errors; affected combinations blocked from serving until reconciled.
 
-A *different* integrity rule, on a different set of tables, **is** enforced at registration today — the two are unrelated, and the one below is built. `feature_idx` is minted from the canonical sequence hash, so identical bytes carry one feature across every producer, and the writer of a staging Parquet (a native compute job) has no DuckLake access to anti-join against — two references sharing a sequence, or two assembly runs producing the same contig, each emit that feature's rows in full. `register_files` therefore **replaces** `reference_sequences`, `reference_sequence_chunks`, `assembled_sequence`, and `assembled_sequence_chunks` on `feature_idx`: the keys the incoming Parquet carries are deleted from the lake in the same transaction, ahead of every `ducklake_add_data_files`, so a second load converges rather than accumulating a copy whose only symptom is a `string_agg(chunk_data, '' ORDER BY chunk_index)` twice as long as `sequence_length_bp`. `amplicon_sequence` and `amplicon_sequence_chunks` are replaced on `feature_idx` the same way. `assembly_membership` / `bin_quality`, `amplicon_membership` and the six `myloasm_*` provenance tables are replaced too, on the composite `(prep_sample_idx, processing_idx)` — a re-run resolving to the same `processing_idx` supersedes that prep_sample's rows for that run instead of leaving both runs under one identity. `REPLACE_KEY_TABLES` in `qiita-data-plane/src/flight_service/registration.rs` is the registry and carries the admission conditions — including why the newest load's strand wins. Writers of those tables are ordered by a Postgres advisory lock (`qiita-data-plane/src/lake_locks.rs` carries why and how), and a writer that loses a COMMIT anyway retries its own transaction rather than failing the ticket.
+A *different* integrity rule, on a different set of tables, **is** enforced at registration today — the two are unrelated, and the one below is built. `feature_idx` is minted from the canonical sequence hash, so identical bytes carry one feature across every producer, and the writer of a staging Parquet (a native compute job) has no DuckLake access to anti-join against — two references sharing a sequence, or two assembly runs producing the same contig, each emit that feature's rows in full. `register_files` therefore **replaces** `reference_sequences`, `reference_sequence_chunks`, `assembled_sequence`, and `assembled_sequence_chunks` on `feature_idx`: the keys the incoming Parquet carries are deleted from the lake in the same transaction, ahead of every `ducklake_add_data_files`, so a second load converges rather than accumulating a copy whose only symptom is a `string_agg(chunk_data, '' ORDER BY chunk_index)` twice as long as `sequence_length_bp`. `amplicon_sequence` is replaced on `feature_idx` the same way. `assembly_membership` / `bin_quality`, `amplicon_membership` and the six `myloasm_*` provenance tables are replaced too, on the composite `(prep_sample_idx, processing_idx)` — a re-run resolving to the same `processing_idx` supersedes that prep_sample's rows for that run instead of leaving both runs under one identity. `REPLACE_KEY_TABLES` in `qiita-data-plane/src/flight_service/registration.rs` is the registry and carries the admission conditions — including why the newest load's strand wins. Writers of those tables are ordered by a Postgres advisory lock (`qiita-data-plane/src/lake_locks.rs` carries why and how), and a writer that loses a COMMIT anyway retries its own transaction rather than failing the ticket.
 
 `read` follows its own rule: `register_files` **replaces** the `read` rows a work ticket registered before for the prep_samples it registers again, in the same transaction, and leaves rows other tickets registered as they are. `register_files` carries why.

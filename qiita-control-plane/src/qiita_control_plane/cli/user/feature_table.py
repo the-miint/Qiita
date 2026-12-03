@@ -3,7 +3,7 @@
 The analytic itself is `qiita_common.analytic`, shared with the server-side
 compute job; this module is the half that only a client has: fetching the two
 identifier maps over REST, staging every input into the user's own DuckDB,
-relabelling the result to public handles, and writing the bundle — the table plus
+relabeling the result to public handles, and writing the bundle — the table plus
 the map needed to read it — as one all-or-nothing commit.
 
 Nothing here reaches the database. The three data inputs arrive as Flight streams
@@ -51,6 +51,7 @@ from qiita_common.api_paths import (
 )
 from qiita_common.assembly_constants import ASSEMBLED_SEQUENCE_TABLE
 from qiita_common.duckdb_relation import registered
+from qiita_common.flight_stream import counted_doget
 from qiita_common.models import (
     INCLUDE_DEPRECATED_FLAG,
     MAX_EXPORTED_FEATURE_ENTITIES,
@@ -275,11 +276,9 @@ def _fetch_map_parquet(base_url: str, token: str, path: str) -> pa.Table:
     import pyarrow.parquet as pq  # noqa: PLC0415
 
     body, content_type = _common.fetch_binary(base_url, token, path, accept=PARQUET_MEDIA_TYPE)
-    # Parameters (`; charset=`) are not part of the type, and media types are
-    # case-insensitive. A body that is not Parquet fails in `read_table` anyway,
-    # but with an Arrow error about magic bytes rather than a statement of what
-    # the server actually sent.
-    if content_type.split(";")[0].strip().lower() != PARQUET_MEDIA_TYPE:
+    # A body that is not Parquet fails in `read_table` anyway, but with an Arrow error
+    # about magic bytes rather than a statement of what the server actually sent.
+    if _common.media_type(content_type) != PARQUET_MEDIA_TYPE:
         raise RuntimeError(f"{path}: expected {PARQUET_MEDIA_TYPE}, server sent {content_type!r}")
     return pq.read_table(pa.BufferReader(body))
 
@@ -291,7 +290,7 @@ def _assembly_genome_map_or_none(
 
     **A 404 here is the design's graceful path, not an error.** A sample whose
     assembly produced no contigs has no de novo arm; the combined table degrades to
-    plain reference alignment for it, which is the stated behaviour rather than a
+    plain reference alignment for it, which is the stated behavior rather than a
     state to refuse. Every other status still propagates — a 422 on an unminted map
     and a 413 over the cap are refusals whose whole point is that they are not
     silently absorbed.
@@ -642,7 +641,7 @@ def _stage_exported_features(con, entries: list[dict[str, Any]]) -> None:
         entries,
         relation=_EXPORTED_FEATURE_SOURCE,
         columns=[("genome_idx", pa.int64()), ("export_feature_id", pa.string())],
-        table_sql=ft.genome_label_table_sql,
+        table_sql=ft.feature_label_table_sql,
     )
 
 
@@ -678,9 +677,10 @@ def staged_stream(con, flight_client, ticket: bytes, *, relation: str) -> Iterat
     `At64Byte`, 15 with `DataTypeSpecific`. So none is passed: an option that measurably
     does not help is worse than no option, because the next reader believes it.
     """
-    import pyarrow.flight as flight  # noqa: PLC0415
-
-    with registered(con, relation, flight_client.do_get(flight.Ticket(ticket)).to_reader()):
+    with (
+        counted_doget(flight_client, ticket, name=relation) as reader,
+        registered(con, relation, reader),
+    ):
         yield relation
 
 
@@ -709,23 +709,43 @@ def staged_streams(
             yield source
         return
     import pyarrow as pa  # noqa: PLC0415
-    import pyarrow.flight as flight  # noqa: PLC0415
 
-    first = flight_client.do_get(flight.Ticket(mints[0]())).to_reader()
+    def name(position: int) -> str:
+        return f"{relation} (stream {position} of {len(mints)})"
 
-    def batches():
-        yield from first
-        for position, mint in enumerate(mints[1:], start=2):
-            reader = flight_client.do_get(flight.Ticket(mint())).to_reader()
-            if not reader.schema.equals(first.schema):
-                raise ValueError(
-                    f"{relation}: stream {position} of {len(mints)} has schema "
-                    f"{reader.schema} where the first has {first.schema}"
-                )
-            yield from reader
+    import duckdb  # noqa: PLC0415
 
-    with registered(con, relation, pa.RecordBatchReader.from_batches(first.schema, batches())):
-        yield relation
+    # Each stream is counted on its own; a later one's check runs as its stream ends,
+    # inside the scan, and the first one's when the block returns. DuckDB reports an
+    # exception raised inside a scan as its own error (measured on 2.0.0, for a
+    # RuntimeError and a ValueError alike: InvalidInputException, the original text
+    # inside), which the build's handler reads as the analytic failing; an exception
+    # raised here, a later stream's mismatch or schema, is kept and raised in its place.
+    raised: list[Exception] = []
+    with counted_doget(flight_client, mints[0](), name=name(1)) as first:
+
+        def batches():
+            yield from first
+            for position, mint in enumerate(mints[1:], start=2):
+                try:
+                    with counted_doget(flight_client, mint(), name=name(position)) as reader:
+                        if not reader.schema.equals(first.schema):
+                            raise ValueError(
+                                f"{relation}: stream {position} of {len(mints)} has schema "
+                                f"{reader.schema} where the first has {first.schema}"
+                            )
+                        yield from reader
+                except Exception as exc:
+                    raised.append(exc)
+                    raise
+
+        with registered(con, relation, pa.RecordBatchReader.from_batches(first.schema, batches())):
+            try:
+                yield relation
+            except duckdb.Error as exc:
+                if raised:
+                    raise raised[0] from exc
+                raise
 
 
 def _stage_from_stream(con, flight_client, ticket: bytes, *, relation: str, table_sql) -> None:
@@ -890,18 +910,18 @@ def _published_genome_idxs(con) -> list[int]:
 
 def _relabel(con) -> ft.LabelClearance:
     """Attach the public handles to the counts, refusing anything that would publish a
-    wrong table, and write `LABELLED_RELATION`. Returns the clearance, whose `rows` is the
+    wrong table, and write `LABELED_RELATION`. Returns the clearance, whose `rows` is the
     size of the table now written.
 
     Returns the clearance, whose `rows` is the size of the relation now defined.
     """
     clearance = _cleared(con, ft.relabel_diagnostics_sql(), ft.check_relabel_diagnostics)
-    con.execute(ft.labelled_relation_sql(clearance=clearance))
+    con.execute(ft.labeled_relation_sql(clearance=clearance))
     return clearance
 
 
 # The two table formats, and the one to reach for by default. They carry the same
-# numbers — the relabelled table is `(sample_id, feature_id, value)` either way — so
+# numbers — the relabeled table is `(sample_id, feature_id, value)` either way — so
 # this is a choice of who reads the file next, never of what it contains: Parquet is
 # what the rest of this system and every dataframe tool read, BIOM is for the
 # microbiome tools that require it. One or the other, never both.
@@ -937,12 +957,12 @@ MANIFEST_NOTE = (
 
 
 class _Companion(NamedTuple):
-    """An optional bundle member: the flag that asks for one, the suffix it lands at, and
-    the COPY that writes it.
+    """A bundle member beside the table: its name, the suffix it lands at, and the COPY
+    that writes it.
 
-    One record read by both halves — `_bundle_targets` needs the suffixes from the flags
-    alone, since it runs before anything has been computed, and `_write_bundle` needs the
-    writers — so a member cannot be reserved a path and then not written, and adding one
+    One record read by both halves — `_bundle_targets` needs the suffixes of the members
+    asked for, since it runs before anything has been computed, and `_write_bundle` needs
+    the writers — so a member cannot be reserved a path and then not written, and adding one
     is a line here rather than a third positional index at each site.
     """
 
@@ -957,6 +977,7 @@ class _Companion(NamedTuple):
 _COMPANIONS = (
     _Companion("taxonomy", ".taxonomy.parquet", ft.taxonomy_copy_sql),
     _Companion("tree", ".tree.parquet", ft.tree_copy_sql),
+    _Companion("sequences", ".sequences.parquet", ft.sequences_copy_sql),
 )
 
 
@@ -1179,12 +1200,22 @@ def _manifest_payload(
     }
 
 
+def _companions(*names: str) -> tuple[_Companion, ...]:
+    """The companions named, in write order. An unknown name is refused: silently writing
+    nothing is the one outcome a bundle must not have, since the member would be absent
+    from a bundle whose whole promise is all-of-its-files."""
+    unknown = set(names) - {c.name for c in _COMPANIONS}
+    if unknown:
+        raise ValueError(f"no bundle companion is named {sorted(unknown)}")
+    return tuple(c for c in _COMPANIONS if c.name in names)
+
+
 def _requested_companions(*, taxonomy: bool, tree: bool) -> tuple[_Companion, ...]:
-    """The companions these flags ask for, in write order. Spelled out per member rather
-    than read off the namespace, so a renamed flag is a signature change here instead of a
-    silently absent file."""
+    """The companions these flags ask for. Spelled out per member rather than read off
+    the namespace, so a renamed flag is a signature change here instead of a silently
+    absent file."""
     asked = {"taxonomy": taxonomy, "tree": tree}
-    return tuple(companion for companion in _COMPANIONS if asked[companion.name])
+    return _companions(*(name for name, on in asked.items() if on))
 
 
 # Written INTO the map as well as printed, because a warning that lives only in a
@@ -1266,10 +1297,11 @@ def _write_bundle(
     identifiers: list[dict[str, Any]],
     manifest: Callable[[list[Path]], dict[str, Any]],
     clearances: dict[str, Any],
+    map_note: str = IDENTIFIER_MAP_NOTE,
 ) -> list[Path]:
-    """Write the bundle — the relabelled table at `table_path`, the exported-identifier map
-    and the manifest beside it, and one file per companion in `clearances` — and return the
-    files written.
+    """Write the bundle — the relabeled table at `table_path`, the exported-identifier map
+    (led by `map_note`) and the manifest beside it, and one file per companion in
+    `clearances` — and return the files written.
 
     `clearances` is keyed by companion name, and holding the clearance is what makes a
     member writable: each companion's COPY takes one, so a file cannot be written without
@@ -1287,12 +1319,7 @@ def _write_bundle(
     reproduced; the rest because an artifact naming rows the table does not contain is
     worse than no artifact. Half a bundle is not a partial result but a useless one.
     """
-    unknown = set(clearances) - {c.name for c in _COMPANIONS}
-    if unknown:
-        # Silently writing nothing is the one outcome a bundle must not have: the member
-        # would be absent from a bundle whose whole promise is all-of-its-files.
-        raise ValueError(f"no bundle companion is named {sorted(unknown)}")
-    companions = tuple(c for c in _COMPANIONS if c.name in clearances)
+    companions = _companions(*clearances)
     targets = _bundle_targets(table_path, fmt, companions=companions)
     pairs = [(p.with_name(p.name + ".partial"), p) for p in targets]
     for partial, _ in pairs:
@@ -1315,7 +1342,7 @@ def _write_bundle(
         else:
             con.execute(ft.biom_copy_sql(table_partial))
         payload = {
-            "note": IDENTIFIER_MAP_NOTE,
+            "note": map_note,
             "count": len(identifiers),
             "identifiers": identifiers,
         }
@@ -2030,7 +2057,7 @@ def _run_build(
     pools = _pools(args)
     listing, per_pool = _pool_listings(args.base_url, token, pools)
     # One verified summary per alignment, read several times: the reference the table is
-    # relabelled through, the digest the manifest cites, the aligner it names. Verifying
+    # relabeled through, the digest the manifest cites, the aligner it names. Verifying
     # it once and reading it is what keeps those three from being three separate acts of
     # trust.
     anchor_summary = _alignment_summary(listing, alignment_idx=args.alignment_idx)

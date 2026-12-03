@@ -32,7 +32,7 @@ aligner's `reference` column IS the feature, and it arrives BIGINT because
 
 The gate is the circular-pooled one, and that choice fixes two call parameters.
 
-An assembler emits a circular contig as a linearised sequence, so a read crossing its
+An assembler emits a circular contig as a linearized sequence, so a read crossing its
 origin is reported as one SAM record per side, each covering only its own share of the
 read, and a per-record query-coverage floor drops both.
 `qiita_common.analytic.gate`'s circular mode pools a read's records against one contig
@@ -377,8 +377,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             # The query, and the ONE reference to the read stream. A VIEW carrying
             # exactly what `align_minimap2` reads: `sequence_idx` as the read identity,
             # and no `sequence2` — its mere presence would put the aligner in
-            # paired-end mode. The CREATE TABLE below drains it.
-            #
+            # paired-end mode. The CREATE TABLE below drains it, and
+            # `open_read_masked_stream` checks on exit that it read every row.
             async with open_read_masked_stream(
                 conn,
                 prep_sample_idx=inputs.prep_sample_idx,

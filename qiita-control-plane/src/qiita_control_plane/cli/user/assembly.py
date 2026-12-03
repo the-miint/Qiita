@@ -46,6 +46,7 @@ from qiita_common.assembly_constants import (
 )
 from qiita_common.chunking import reassemble_chunks_expr
 from qiita_common.duckdb_relation import registered
+from qiita_common.flight_stream import counted_doget
 from qiita_common.models import AssemblySampleState
 from qiita_common.parquet import PARQUET_MEDIA_TYPE
 from qiita_common.sql import sql_string_literal
@@ -118,7 +119,7 @@ def _fetch_membership(base_url: str, token: str, *, prep_sample_idx: int, proces
     )
     path = f"{PATH_ASSEMBLY_PREFIX}{sub_path}"
     body, content_type = _common.fetch_binary(base_url, token, path, accept=PARQUET_MEDIA_TYPE)
-    if content_type.split(";")[0].strip().lower() != PARQUET_MEDIA_TYPE:
+    if _common.media_type(content_type) != PARQUET_MEDIA_TYPE:
         raise RuntimeError(f"{path}: expected {PARQUET_MEDIA_TYPE}, server sent {content_type!r}")
     return pq.read_table(pa.BufferReader(body))
 
@@ -146,8 +147,10 @@ def _stage_run_table(con, flight_client, ticket: bytes, *, relation: str, table_
     options = flight.FlightCallOptions(
         read_options=ipc.IpcReadOptions(ensure_alignment=ipc.Alignment.DataTypeSpecific)
     )
-    reader = flight_client.do_get(flight.Ticket(ticket), options).to_reader()
-    with registered(con, relation, reader) as source:
+    with (
+        counted_doget(flight_client, ticket, name=relation, options=options) as reader,
+        registered(con, relation, reader) as source,
+    ):
         con.execute(table_sql(source))
 
 

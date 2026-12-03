@@ -35,6 +35,7 @@ from qiita_common.models import (
     ComputeTarget,
     DefinitionKind,
     DefinitionSettingsEditKind,
+    FailureType,
     FoundJobWire,
     ScopeTargetKind,
     StepHandleWire,
@@ -161,7 +162,7 @@ class FakeBackendClient(_LocalLikeBackendMixin):
 def library_spy(monkeypatch):
     """Patch every LIBRARY entry with a recording stub.
 
-    Each spy materialises any 'output' Parquet the runner expects on disk
+    Each spy materializes any 'output' Parquet the runner expects on disk
     so downstream entries' input checks pass. Returns the call log; tests
     set `fail_on` to make a primitive raise to exercise failure paths.
     """
@@ -1222,6 +1223,199 @@ async def test_retry_exhausted_marks_failed_with_permanent_type(
     assert backend.attempts["hash"] == 4
 
 
+class _BusyBackendClient(_RetryingBackendClient):
+    """Refuses the `hash` step `fail_n_times` times with the reason a native step
+    reports for a busy data plane, then succeeds. Records the ticket's
+    `transient_reason` as each attempt starts."""
+
+    def __init__(self, pool, *, fail_n_times: int, reason: str, outputs_on_success) -> None:
+        from qiita_common.backend_failure import FailureKind
+
+        super().__init__(
+            fail_step="hash",
+            fail_n_times=fail_n_times,
+            kind=FailureKind.DATA_PLANE_TRANSIENT,
+            outputs_on_success=outputs_on_success,
+        )
+        self.pool = pool
+        self.reason = reason
+        self.transient_reasons: list[str | None] = []
+
+    async def run_step(self, *, step_name, inputs, workspace, work_ticket_idx, **kw):
+        from qiita_common.backend_failure import BackendFailure
+
+        if step_name == "load":
+            (workspace / "staging").mkdir(parents=True, exist_ok=True)
+            (workspace / "staging" / "reference_sequences.parquet").touch()
+            return {"staging_dir": workspace / "staging"}
+        self.transient_reasons.append(
+            await self.pool.fetchval(
+                "SELECT transient_reason FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+                work_ticket_idx,
+            )
+        )
+        try:
+            return await super().run_step(
+                step_name=step_name,
+                inputs=inputs,
+                workspace=workspace,
+                work_ticket_idx=work_ticket_idx,
+                **kw,
+            )
+        except BackendFailure as exc:
+            raise BackendFailure(
+                kind=exc.kind, stage=exc.stage, step_name=exc.step_name, reason=self.reason
+            ) from None
+
+
+def _busy_reason() -> str:
+    from qiita_control_plane.testing.flight import REAL_BUSY_REFUSAL
+
+    return f"native job 'qiita_compute_orchestrator.jobs.align_denovo': {REAL_BUSY_REFUSAL}"
+
+
+async def test_busy_data_plane_is_retried_without_spending_retries(
+    postgres_pool, pending_work_ticket, library_spy, tmp_path, monkeypatch
+):
+    """A step refused by a busy data plane more times than `max_retries` allows still
+    completes: busy refusals are retried apart from the ticket's retry budget, the
+    ticket shows why it is waiting, and the marker is cleared once the step runs."""
+    from qiita_control_plane.runner import _workflow
+
+    monkeypatch.setattr(_workflow, "_DATA_PLANE_BUSY_RETRY_BASE_SECONDS", 0.0)
+    workspace_root = tmp_path / "ws"
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    backend = _BusyBackendClient(
+        postgres_pool,
+        fail_n_times=5,
+        reason=_busy_reason(),
+        outputs_on_success={"manifest": workspace_root / str(work_ticket_idx) / "manifest.parquet"},
+    )
+
+    await _run(work_ticket_idx, postgres_pool, backend, workspace_root)
+
+    row = await postgres_pool.fetchrow(
+        "SELECT state, retry_count, max_retries, transient_reason, transient_since"
+        " FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    assert row["state"] == WorkTicketState.COMPLETED.value
+    assert row["retry_count"] == 0
+    assert row["max_retries"] == 3
+    assert backend.attempts["hash"] == 6
+    assert backend.transient_reasons == [None] + [
+        f"hash: data plane busy, refusal {n}" for n in range(1, 6)
+    ]
+    assert row["transient_reason"] is None
+    assert row["transient_since"] is None
+
+
+async def test_busy_data_plane_wait_stops_when_the_ticket_is_force_failed(
+    postgres_pool, pending_work_ticket, library_spy, tmp_path, monkeypatch
+):
+    """An operator force-fail that lands while the runner waits out a busy refusal
+    stops the runner after the wait, before it submits another attempt, and keeps
+    the operator's failure."""
+    from qiita_control_plane.runner import _base, _workflow
+
+    monkeypatch.setattr(_workflow, "_DATA_PLANE_BUSY_RETRY_BASE_SECONDS", 0.0)
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    note = _base._note_transient_retry
+
+    async def _note_then_force_fail(pool, idx, reason):
+        await note(pool, idx, reason)
+        await pool.execute(
+            "UPDATE qiita.work_ticket SET state = $2, failure_type = $3,"
+            " failure_stage = $4, failure_reason = 'operator force-fail'"
+            " WHERE work_ticket_idx = $1",
+            idx,
+            WorkTicketState.FAILED.value,
+            FailureType.PERMANENT.value,
+            WorkTicketFailureStage.SUBMISSION.value,
+        )
+
+    monkeypatch.setattr(_base, "_note_transient_retry", _note_then_force_fail)
+    backend = _BusyBackendClient(
+        postgres_pool, fail_n_times=999, reason=_busy_reason(), outputs_on_success={}
+    )
+
+    await _run(work_ticket_idx, postgres_pool, backend, tmp_path / "ws")
+
+    assert backend.attempts["hash"] == 1
+    row = await postgres_pool.fetchrow(
+        "SELECT state, failure_reason, transient_reason FROM qiita.work_ticket"
+        " WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    assert row["state"] == WorkTicketState.FAILED.value
+    assert row["failure_reason"] == "operator force-fail"
+    assert row["transient_reason"] is None
+
+
+async def test_busy_data_plane_past_the_window_spends_the_ordinary_retries(
+    postgres_pool, pending_work_ticket, library_spy, tmp_path, monkeypatch
+):
+    """Once the busy window has passed, a refusal is an ordinary transient failure: it
+    spends `max_retries` and then fails the ticket `retries_exhausted`."""
+    from qiita_common.backend_failure import BackendFailure, FailureKind
+
+    from qiita_control_plane.runner import _workflow
+
+    monkeypatch.setattr(_workflow, "_DATA_PLANE_BUSY_RETRY_WINDOW_SECONDS", 0.0)
+    workspace_root = tmp_path / "ws"
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    backend = _BusyBackendClient(
+        postgres_pool, fail_n_times=999, reason=_busy_reason(), outputs_on_success={}
+    )
+
+    with pytest.raises(BackendFailure):
+        await _run(work_ticket_idx, postgres_pool, backend, workspace_root)
+
+    row = await postgres_pool.fetchrow(
+        "SELECT state, retry_count, failure_reason FROM qiita.work_ticket"
+        " WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    assert row["state"] == WorkTicketState.FAILED.value
+    assert row["retry_count"] == 3
+    exhausted = FailureKind.RETRIES_EXHAUSTED.value
+    last = f"{exhausted} (3/3); last failure [{FailureKind.DATA_PLANE_TRANSIENT.value}]"
+    assert row["failure_reason"].startswith(last)
+    assert backend.attempts["hash"] == 4
+
+
+async def test_other_data_plane_transient_failure_spends_the_ordinary_retries(
+    postgres_pool, pending_work_ticket, library_spy, tmp_path, monkeypatch
+):
+    """Only the busy refusal is retried apart from `max_retries`: an expired token, the
+    same failure kind with a different reason, spends the ticket's retries as before."""
+    from qiita_common.backend_failure import BackendFailure
+
+    from qiita_control_plane.runner import _workflow
+
+    monkeypatch.setattr(_workflow, "_DATA_PLANE_BUSY_RETRY_BASE_SECONDS", 0.0)
+    workspace_root = tmp_path / "ws"
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    backend = _BusyBackendClient(
+        postgres_pool,
+        fail_n_times=999,
+        reason="native job: Flight returned unauthenticated error, with message: ticket expired",
+        outputs_on_success={},
+    )
+
+    with pytest.raises(BackendFailure):
+        await _run(work_ticket_idx, postgres_pool, backend, workspace_root)
+
+    row = await postgres_pool.fetchrow(
+        "SELECT state, retry_count FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    assert row["state"] == WorkTicketState.FAILED.value
+    assert row["retry_count"] == 3
+    assert backend.attempts["hash"] == 4
+    assert backend.transient_reasons == [None] * 4
+
+
 async def test_permanent_failure_skips_retry_loop(
     postgres_pool, pending_work_ticket, library_spy, tmp_path
 ):
@@ -1354,7 +1548,7 @@ class _RecordingBackendClient(_RetryingBackendClient):
     """`_RetryingBackendClient` that also records the resources each attempt was
     dispatched at. The parent drops `baseline_resources`; the escalation tests
     assert on exactly that, since the size a step is submitted at is the whole
-    observable behaviour of the floor."""
+    observable behavior of the floor."""
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -1462,7 +1656,7 @@ async def test_oom_escalation_persists_the_memory_floor(
     )
     await _run(work_ticket_idx, postgres_pool, backend, workspace_root)
 
-    # The observable behaviour: each retry was submitted at the grown size.
+    # The observable behavior: each retry was submitted at the grown size.
     assert [mem for mem, _wall in backend.sizes_for("hash")] == [1, 2, 4]
     # ... and the last floor learned is on the ticket, not just in memory.
     assert await _escalated_floor(postgres_pool, work_ticket_idx) == {"hash": {"mem_gb": 4}}
@@ -1534,7 +1728,7 @@ async def test_walltime_escalation_merges_without_clobbering_memory(
 async def test_seeded_floor_at_the_ceiling_fails_fast_without_climbing(
     postgres_pool, escalating_work_ticket, library_spy, tmp_path
 ):
-    """The flip side of resuming the ladder, and the most visible new behaviour:
+    """The flip side of resuming the ladder, and the most visible new behavior:
     a ticket whose persisted floor is already AT the action ceiling no longer
     re-climbs to it before failing. It runs once at the ceiling, the escalation
     returns the floor unchanged (saturation), and the OOM is reclassified
@@ -1715,7 +1909,7 @@ async def test_unwrapped_exception_marks_failed_as_permanent(
 async def test_transient_db_error_marks_failed_as_retriable(
     postgres_pool, pending_work_ticket, library_spy, tmp_path, monkeypatch
 ):
-    """A transient CP-DB error on one of the runner's OWN DB calls — modelled
+    """A transient CP-DB error on one of the runner's OWN DB calls — modeled
     here as a bare `asyncio.TimeoutError` (exactly how asyncpg surfaces a
     `command_timeout`) from the step's write-ahead `record_submitting` — is
     recorded `failure_type='retriable'`, NOT 'permanent'. That is the #214 fix:
@@ -3188,7 +3382,9 @@ def register_index_spy(monkeypatch):
 
     calls: list[tuple[str, dict]] = []
 
-    async def register_index(pool, *, reference_idx, index_type, fs_path, params, shard_id=None):
+    async def register_index(
+        pool, *, reference_idx, index_type, fs_path, params, shard_id=None, state
+    ):
         calls.append((index_type, params))
 
     monkeypatch.setitem(_lib.LIBRARY, LibraryPrimitive.REGISTER_INDEX, register_index)
@@ -4835,7 +5031,7 @@ class FakeSlurmBackendClient:
     a StepStatus to return, or a BackendFailure to raise — e.g. an
     ORCHESTRATOR_UNREACHABLE to simulate the CO being down mid-poll);
     `result_step` replays `result_script` (a `{output_name: filename}` dict to
-    materialise + return, or a BackendFailure to raise — e.g. a job that ended
+    materialize + return, or a BackendFailure to raise — e.g. a job that ended
     FAILED). Drives the runner's poll loop without a real orchestrator."""
 
     def __init__(
@@ -5435,6 +5631,67 @@ async def test_resume_with_terminal_attempt_and_spent_budget_fails_retries_exhau
     assert row["failure_reason"].startswith(f"{FailureKind.RETRIES_EXHAUSTED.value} (3/3)")
 
 
+@pytest.mark.parametrize(
+    ("failure_kind", "failure_reason", "orphan_dir", "completes"),
+    [
+        (FailureKind.DATA_PLANE_TRANSIENT, "busy", False, True),
+        (FailureKind.DATA_PLANE_TRANSIENT, "busy", True, True),
+        (FailureKind.DATA_PLANE_TRANSIENT, "native job: Flight returned unavailable", False, False),
+        (FailureKind.NODE_FAIL, "NODE_FAIL (simulated)", False, False),
+    ],
+    ids=["busy-refusal", "busy-refusal-then-orphan-dir", "other-data-plane-failure", "node-fail"],
+)
+async def test_resume_after_a_busy_refusal_submits_although_the_budget_is_spent(
+    postgres_pool, slurm_ticket, tmp_path, failure_kind, failure_reason, orphan_dir, completes
+):
+    """A busy refusal never spent a retry, so a restart that finds the step's newest
+    attempt busy-refused submits a fresh one even with `retry_count == max_retries`,
+    also when a later attempt left only a directory (a crash before its submit was
+    recorded). Any other terminal attempt keeps the budget guard."""
+    from qiita_common.workspace import step_attempt_dir, ticket_workspace
+
+    from qiita_control_plane.testing.flight import REAL_BUSY_REFUSAL
+
+    if orphan_dir:
+        step_attempt_dir(ticket_workspace(tmp_path / "ws", slurm_ticket), "compute", 1).mkdir(
+            parents=True
+        )
+
+    if failure_reason == "busy":
+        failure_reason = f"native job 'x': {REAL_BUSY_REFUSAL}"
+    await _mark_processing(postgres_pool, slurm_ticket)
+    await _seed_submitted_step(postgres_pool, slurm_ticket, step_name="compute", slurm_job_id=906)
+    await step_progress.record_failed(
+        postgres_pool,
+        work_ticket_idx=slurm_ticket,
+        step_index=0,
+        attempt=0,
+        failure_kind=failure_kind.value,
+        failure_reason=failure_reason,
+    )
+    await postgres_pool.execute(
+        "UPDATE qiita.work_ticket SET retry_count = max_retries WHERE work_ticket_idx = $1",
+        slurm_ticket,
+    )
+
+    backend = FakeSlurmBackendClient(
+        status_script=[StepStatus.COMPLETED],
+        result_script=[{"result": "result.parquet"}],
+    )
+    if completes:
+        await _run(slurm_ticket, postgres_pool, backend, tmp_path / "ws", resume=True)
+    else:
+        with pytest.raises(BackendFailure) as exc:
+            await _run(slurm_ticket, postgres_pool, backend, tmp_path / "ws", resume=True)
+        assert exc.value.kind is FailureKind.RETRIES_EXHAUSTED
+
+    state = await postgres_pool.fetchval(
+        "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1", slurm_ticket
+    )
+    assert state == (WorkTicketState.COMPLETED.value if completes else WorkTicketState.FAILED.value)
+    assert backend.submit_calls == (1 if completes else 0)
+
+
 @pytest.mark.parametrize("retry_count", [0, None], ids=["control", "budget-spent"])
 async def test_resume_adopts_the_live_attempt_even_when_the_retry_budget_is_spent(
     postgres_pool, slurm_ticket, tmp_path, retry_count
@@ -5653,11 +5910,14 @@ async def test_infra_retry_bails_when_ticket_force_failed(postgres_pool, slurm_t
             self.submit_calls += 1
             await self._pool.execute(
                 "UPDATE qiita.work_ticket"
-                " SET state = 'failed', failure_type = 'permanent',"
-                "     failure_stage = 'submission', failure_reason = $2"
+                " SET state = $3, failure_type = $4,"
+                "     failure_stage = $5, failure_reason = $2"
                 " WHERE work_ticket_idx = $1",
                 self._idx,
                 "operator force-fail",
+                WorkTicketState.FAILED.value,
+                FailureType.PERMANENT.value,
+                WorkTicketFailureStage.SUBMISSION.value,
             )
             raise BackendFailure(
                 kind=FailureKind.ORCHESTRATOR_UNREACHABLE,
@@ -7459,13 +7719,15 @@ def test_qc_producer_follows_the_workflow_gates(steps, expected):
 
 
 def test_qc_producer_covers_every_per_sample_gate():
-    """A new finalize-*-sample gate must be mapped in `_workflow_qc_producer` before it
-    can fall through to an ungated `QcProducer.NONE`."""
+    """A new finalize-*-sample gate must be accounted for in `_workflow_qc_producer`
+    before it can fall through to an ungated `QcProducer.NONE`. Amplicon declares no QC
+    checks, so it intentionally takes the NONE fall-through."""
     gates = {p for p in LibraryPrimitive if p.startswith("finalize-") and p.endswith("-sample")}
     assert gates == {
         LibraryPrimitive.FINALIZE_ALIGNMENT_SAMPLE,
         LibraryPrimitive.FINALIZE_MASK_SAMPLE,
         LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE,
+        LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE,
     }
 
 

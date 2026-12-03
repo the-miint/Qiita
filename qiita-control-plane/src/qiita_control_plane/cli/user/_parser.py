@@ -88,9 +88,9 @@ from .amplicon import _handle_submit_golay_demux
 from .assembly import DEFAULT_EXPORT_KINDS, EXPORT_KINDS, _handle_assembly_export
 from .auth import _handle_login, _handle_profile_set, _handle_whoami
 from .biosample import (
+    _BIOSAMPLE_KEY_CHOICES,
     _BULK_CREATE_OUTPUT_FIELDS,
     _KEY_FLAG,
-    _LOOKUP_KEY_CHOICES,
     _LOOKUP_RETURN_KEY_BY_CHOICE,
     _OUTPUT_FLAG,
     _OWNER_BIOSAMPLE_ID_FIELD_NAME_FLAG,
@@ -98,6 +98,7 @@ from .biosample import (
     _TSV_FILE_FLAG,
     _UNIQUE_FIELD_NAME_FLAG,
     _handle_biosample_bulk_create,
+    _handle_biosample_bulk_link,
     _handle_biosample_create,
     _handle_biosample_lookup,
 )
@@ -148,6 +149,11 @@ from .sequencing import (
     _handle_sequenced_sample_create,
     _handle_sequencing_run_create,
     _handle_sequencing_run_lookup,
+)
+from .stored_feature_table import (
+    SELECT_KEY_CHOICES,
+    SELECT_METHOD_CHOICES,
+    _handle_feature_table_select,
 )
 from .study import (
     _handle_study_access_grant,
@@ -744,7 +750,7 @@ def _build_parser() -> argparse.ArgumentParser:
     lookup_key_group = p_biosample_lookup.add_mutually_exclusive_group(required=True)
     lookup_key_group.add_argument(
         _KEY_FLAG,
-        choices=_LOOKUP_KEY_CHOICES,
+        choices=_BIOSAMPLE_KEY_CHOICES,
         help="the identifier kind, which also heads its column",
     )
     lookup_key_group.add_argument(
@@ -808,7 +814,35 @@ def _build_parser() -> argparse.ArgumentParser:
         study_call_path=f"{PATH_STUDY_PREFIX}{PATH_BIOSAMPLE_STUDY_LINK}",
         study_call_model=None,
         study_call_kv_flags=(),
+        study_call_reuse_note="biosample {biosample_idx} was already linked to the study",
     )
+
+    p_biosample_bulk_link = p_biosample_sub.add_parser(
+        "bulk-link",
+        help=(
+            "Link into a study every existing biosample that a TSV file's column of"
+            " identifiers names, in one all-or-nothing request"
+            " (POST /study/{S}/biosample/bulk-link)"
+        ),
+    )
+    _add_study_arg(p_biosample_bulk_link)
+    p_biosample_bulk_link.add_argument(
+        _TSV_FILE_FLAG,
+        type=Path,
+        required=True,
+        help=(
+            f"tab-separated file with a header row; the column headed by the {_KEY_FLAG}"
+            " value holds one identifier per row, none repeated, and every other column is"
+            " ignored"
+        ),
+    )
+    p_biosample_bulk_link.add_argument(
+        _KEY_FLAG,
+        choices=_BIOSAMPLE_KEY_CHOICES,
+        default=EXPORT_ENTITY_ID,
+        help="the identifier kind, which also heads its column (default: %(default)s)",
+    )
+    p_biosample_bulk_link.set_defaults(handler=_handle_biosample_bulk_link)
 
     biosample_unique_field_path = f"{PATH_STUDY_PREFIX}{PATH_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD}"
     biosample_unique_field_metadata_path = (
@@ -1732,6 +1766,71 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_ft_build.set_defaults(handler=_handle_feature_table_build)
+
+    # `feature-table select` — a table of stored values over a cohort, read from
+    # `/feature-table` and written straight from its sparse rows.
+    p_ft_select = p_feature_table_sub.add_parser(
+        "select",
+        help=(
+            "Write a feature table of the values a method's runs stored, over a study's"
+            " prep_samples or the prep_samples of named biosamples, with the map needed to"
+            " read it"
+        ),
+    )
+    p_ft_select.add_argument(
+        "--method",
+        required=True,
+        choices=SELECT_METHOD_CHOICES,
+        help="The method whose stored values make the table.",
+    )
+    p_ft_select.add_argument(
+        "--parameter",
+        action="append",
+        metavar="KEY=VALUE",
+        help=(
+            "Draw only on runs with this setting (repeatable). The method's runs over the"
+            " cohort must agree on the settings that make features comparable; when they"
+            " do not, the refusal lists the ones found to choose from."
+        ),
+    )
+    select_cohort = p_ft_select.add_mutually_exclusive_group(required=True)
+    select_cohort.add_argument(
+        "--study",
+        metavar="VALUE",
+        help="Every prep_sample of this study that a matching run processed; --key names the kind.",
+    )
+    select_cohort.add_argument(
+        "--biosample",
+        metavar="VALUE",
+        nargs="+",
+        help=(
+            "Every prep_sample of these biosamples that a matching run processed, each named"
+            " by --key; a biosample with no prep_sample that a matching run processed is"
+            " refused."
+        ),
+    )
+    p_ft_select.add_argument(
+        _KEY_FLAG,
+        choices=SELECT_KEY_CHOICES,
+        help=f"The kind of identifier --study or --biosample names (default {EXPORT_ENTITY_ID}).",
+    )
+    p_ft_select.add_argument(
+        "--format",
+        choices=TABLE_FORMATS,
+        default=DEFAULT_TABLE_FORMAT,
+        help=f"Table format (default {DEFAULT_TABLE_FORMAT}).",
+    )
+    p_ft_select.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help=(
+            "Where to write the table. The rest of the bundle is named after it:"
+            " <stem>.exported-identifier.json, <stem>.manifest.json and"
+            " <stem>.sequences.parquet."
+        ),
+    )
+    p_ft_select.set_defaults(handler=_handle_feature_table_select)
 
     p_ticket = sub.add_parser("ticket", help="Work-ticket operations")
     p_ticket_sub = p_ticket.add_subparsers(dest="ticket_cmd", required=True)
