@@ -235,16 +235,9 @@ async def open_reference_phylogeny_stream(
     """Mint a whole-reference `reference_phylogeny` DoGet ticket (CO→CP) and stream
     the reference's tree rows (`read_newick`'s shape plus `reference_idx` and
     `feature_idx`) into `conn` as `relation`."""
-
-    async def _mint(http: httpx.AsyncClient) -> bytes:
-        return await fetch_reference_doget_ticket(
-            http=http,
-            reference_idx=reference_idx,
-            table="reference_phylogeny",
-            feature_idx=None,
-        )
-
-    async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
+    async with _open_whole_reference_stream(
+        conn, reference_idx=reference_idx, table="reference_phylogeny", relation=relation
+    ) as rel:
         yield rel
 
 
@@ -579,20 +572,11 @@ async def open_reference_sequences_stream(
     build per-genome length denominators for `genome_coverage`. Whole-reference
     (`feature_idx=None`) on purpose: the coverage denominator is the FULL genome
     length, so every contig's length is needed — including contigs with no
-    alignment in the cohort. Rides the shared `_open_ticket_stream` (CP client
-    closed once the ticket is minted; only the Flight stream stays open for the
-    body).
+    alignment in the cohort.
     """
-
-    async def _mint(http: httpx.AsyncClient) -> bytes:
-        return await fetch_reference_doget_ticket(
-            http=http,
-            reference_idx=reference_idx,
-            table="reference_sequences",
-            feature_idx=None,
-        )
-
-    async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
+    async with _open_whole_reference_stream(
+        conn, reference_idx=reference_idx, table="reference_sequences", relation=relation
+    ) as rel:
         yield rel
 
 
