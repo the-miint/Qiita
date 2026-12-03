@@ -3,6 +3,7 @@ cursor gets for the de novo genome-map export returns rows before it has read th
 table. `_export_cursor_statement` carries why and the live measurement."""
 
 import json
+import threading
 
 import asyncpg
 import pyarrow as pa
@@ -131,3 +132,36 @@ async def test_exports_of_different_columns_on_one_connection(postgres_url, tmp_
             assert pq.read_table(out).schema == schema
     finally:
         await pool.close()
+
+
+async def test_the_batch_conversion_and_write_run_off_the_event_loop(
+    postgres_pool, tmp_path, monkeypatch
+):
+    """Every Arrow conversion and Parquet write of an export runs in a thread other
+    than the event loop's."""
+    from qiita_control_plane.actions import library
+
+    loop_thread = threading.get_ident()
+    seen: list[int] = []
+    real_table, real_write = library.pa.table, library.pq.ParquetWriter.write_table
+
+    def table(*args, **kwargs):
+        seen.append(threading.get_ident())
+        return real_table(*args, **kwargs)
+
+    def write_table(self, *args, **kwargs):
+        seen.append(threading.get_ident())
+        return real_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(library.pa, "table", table)
+    monkeypatch.setattr(library.pq.ParquetWriter, "write_table", write_table)
+    await _export_query_to_parquet(
+        postgres_pool,
+        sql="SELECT g::bigint AS n FROM generate_series(1, $1::int) g",
+        params=(2 * _CHUNK_SIZE + 1,),
+        schema=pa.schema([("n", pa.int64())]),
+        sink=tmp_path / "threads.parquet",
+    )
+
+    assert len(seen) >= 4  # three batches converted, at least one row group written
+    assert loop_thread not in seen

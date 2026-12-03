@@ -1479,6 +1479,20 @@ async def _export_query_to_parquet(
                 buffered = []
                 buffered_bytes = 0
 
+        def add(batch: list[asyncpg.Record]) -> None:
+            nonlocal buffered_bytes
+            table = pa.table(
+                {name: [r[name] for r in batch] for name in schema.names},
+                schema=schema,
+            )
+            buffered.append(table)
+            buffered_bytes += table.nbytes
+            if buffered_bytes >= ROW_GROUP_SIZE_BYTES:
+                flush()
+
+        # Each batch's conversion and any row-group write run in a worker thread
+        # (`add`, `flush`), so the event loop the control plane serves from is free
+        # while they run; only the FETCH is awaited on the loop.
         async with pool.acquire() as conn, conn.transaction():
             await conn.execute(_export_cursor_statement(sql), *params)
             # Prepared here, not through `conn.fetch`: asyncpg's statement cache is
@@ -1487,17 +1501,10 @@ async def _export_query_to_parquet(
             # export of a different shape fails to decode.
             fetch = await conn.prepare(_EXPORT_FETCH_SQL)
             while batch := await fetch.fetch():
-                table = pa.table(
-                    {name: [r[name] for r in batch] for name in schema.names},
-                    schema=schema,
-                )
-                buffered.append(table)
-                buffered_bytes += table.nbytes
-                if buffered_bytes >= ROW_GROUP_SIZE_BYTES:
-                    flush()
-        flush()
+                await asyncio.to_thread(add, batch)
+        await asyncio.to_thread(flush)
     finally:
-        writer.close()
+        await asyncio.to_thread(writer.close)
 
 
 async def export_member_genome(pool: asyncpg.Pool, reference_idx: int, out_path: Path) -> None:

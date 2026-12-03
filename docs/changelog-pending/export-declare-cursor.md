@@ -12,3 +12,6 @@
   returns rows early; each `FETCH` is its own statement under the timeout. Cold, the
   de novo export's slowest fetch was 2.79 s, but the whole export took 174 s against
   32 s before. Only the de novo query was measured.
+- **These exports convert each batch to Arrow and write its Parquet row groups in a
+  worker thread (#N),** so the control plane keeps serving its other requests and
+  tickets while an export runs. Previously that work ran on the event loop.
