@@ -450,7 +450,10 @@ async def test_genome_quality_builds_its_parquet_off_the_event_loop(
     ctx, run, bin_quality, monkeypatch
 ):
     ps = run["prep_sample_idx"]
-    bin_quality["rows"] = [(ps, KIND_LCG, "contig_1", 97.5, 0.5)]
+    bin_quality["rows"] = [
+        (ps, KIND_LCG, "contig_1", 97.5, 0.5),
+        (ps, KIND_MAG, "bin.1", 60.0, 12.0),
+    ]
     loop_thread = threading.get_ident()
     seen: list[int] = []
 
