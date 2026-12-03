@@ -260,18 +260,17 @@ def range_refusal(
             existing, prep_sample_idx, work_ticket_idx, step_name=step_name
         )
     if existing.minted_by_work_ticket_state not in _REUSABLE_MINTER_STATES:
-        # Ownership is necessary but NOT sufficient — the minting ticket must also
-        # still be IN FLIGHT. A terminal minter means this attempt is stale: the
-        # ticket already finished (an orphaned SLURM job outliving the attempt that
-        # completed it), and if it COMPLETED then its reads are registered, so even
-        # its own attempt must not re-write the range.
+        # Owning the range is not enough: the minting ticket must also still be in
+        # flight. A minter that has ended means this attempt is out of date (an
+        # orphaned SLURM job outliving the attempt that ended the ticket), and a
+        # completed minter has registered its reads, so even its own attempt must not
+        # rewrite the range.
         state = existing.minted_by_work_ticket_state
-        # The recovery differs by state, so name it rather than just refusing —
-        # and only offer a redrive where the CP will actually accept one:
-        # REDRIVABLE_WORK_TICKET_STATES. `/run` 409s on `no_data` and 404s on a
-        # ticket row that is gone (state=None). So the three-way is not cosmetic: the
-        # fall-through arm exists because a fail-closed allowlist must land an
-        # UNANTICIPATED state on advice that works, not on advice that bounces.
+        # The recovery differs by state, so the reason names it, offering a re-drive
+        # only where the control plane accepts one (REDRIVABLE_WORK_TICKET_STATES):
+        # `/run` answers 409 for `no_data` and 404 for a ticket row that is gone
+        # (state=None). The last branch gives a state no list anticipated the advice
+        # that works for any state.
         if state in REDRIVABLE_WORK_TICKET_STATES:
             recovery = (
                 f"Re-drive this ticket with `qiita ticket run {work_ticket_idx}`, "
