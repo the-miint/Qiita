@@ -64,6 +64,11 @@ def _portal_without_counts(request, monkeypatch):
         monkeypatch.setattr(ingest_module, "_portal_counts", lambda run_accession: (None, None))
 
 
+async def _no_range(*, http, prep_sample_idx):
+    """A `get_sequence_range` fake: no range has been minted for any prep_sample."""
+    return None
+
+
 @pytest.fixture
 def fake_mint(monkeypatch):
     """Replace mint_sequence_range with a recorder. Returns the list of
@@ -79,9 +84,6 @@ def fake_mint(monkeypatch):
             sequence_idx_start=base,
             sequence_idx_stop=base + count - 1,
         )
-
-    async def _no_range(*, http, prep_sample_idx):
-        return None
 
     monkeypatch.setattr(retry_module, "mint_sequence_range", _fake)
     # No range before this step mints one, so a retry finds nothing to pin.
@@ -1035,9 +1037,6 @@ def test_permanent_mint_failure_fails_the_step_beside_a_good_run(monkeypatch, tm
                 reason="mint refused",
             )
         return 1
-
-    async def _no_range(*, http, prep_sample_idx):
-        return None
 
     monkeypatch.setattr(ingest_module, "mint_or_reuse_sequence_range", _mint)
     monkeypatch.setattr(retry_module, "get_sequence_range", _no_range)

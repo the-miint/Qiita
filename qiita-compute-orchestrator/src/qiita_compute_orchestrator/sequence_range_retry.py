@@ -254,7 +254,8 @@ def range_refusal(
 ) -> BackendFailure | None:
     """Why `work_ticket_idx` may not reuse `existing`, or None when it may: the range
     is its own and the ticket is still in flight. Another ticket's range is refused by
-    `_foreign_range_failure`; this ticket's own, when the ticket has ended, below."""
+    `_foreign_range_failure`; this ticket's own range is refused below once the ticket
+    has ended."""
     if existing.minted_by_work_ticket_idx != work_ticket_idx:
         return _foreign_range_failure(
             existing, prep_sample_idx, work_ticket_idx, step_name=step_name
@@ -269,8 +270,8 @@ def range_refusal(
         # The recovery differs by state, so the reason names it, offering a re-drive
         # only where the control plane accepts one (REDRIVABLE_WORK_TICKET_STATES):
         # `/run` answers 409 for `no_data` and 404 for a ticket row that is gone
-        # (state=None). The last branch gives a state no list anticipated the advice
-        # that works for any state.
+        # (state=None). The `else` branch gives a state that no list anticipated advice
+        # that works in every state: removing the pool.
         if state in REDRIVABLE_WORK_TICKET_STATES:
             recovery = (
                 f"Re-drive this ticket with `qiita ticket run {work_ticket_idx}`, "
