@@ -26,6 +26,7 @@
   (`fastq_md5`, `portal_counts` or `sra_checksums`), shown per run in
   `GET /ena-import-batch/{idx}` and as a count per source on the download ticket's
   digest row (`stored runs: 3 from SRA, 1 from ENA`). A run from either source is checked
-  by its spot and base counts against the Portal's `read_count` / `base_count`.
+  by its spot and base counts against the Portal's `read_count` / `base_count`, or by
+  its spot count alone where the Portal's `base_count` is 0 or missing.
 - **A `probe/sra-from-compute` row in `make verify-deploy` (#TBD)**: a compute node's
   HEAD of NCBI's SRA bucket.

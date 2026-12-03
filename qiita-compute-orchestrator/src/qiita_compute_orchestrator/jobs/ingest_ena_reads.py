@@ -325,15 +325,17 @@ def _check_portal_counts(
     """Compare a run's staged reads, from either source, against the Portal's
     `(read_count, base_count)`. False when there is nothing to compare: the Portal
     reports no reads for the run (an NCBI run ENA lacks, such as SRR32306058).
-    Otherwise True when the bases are equal and `read_count` is the spot count, or,
-    for a run with pairs, the read count: ENA counts reads for some paired runs
-    submitted to it (ERR13302205: `read_count` 216,058, NCBI's 108,029 spots, equal
-    bases). Raises `_SourceRefused` on a disagreement. A Portal with no record of the
-    run refuses both sources before either is read (`_no_portal_record`)."""
+    Otherwise True when `read_count` is the spot count, or, for a run with pairs, the
+    read count: ENA counts reads for some paired runs submitted to it (ERR13302205:
+    `read_count` 216,058, NCBI's 108,029 spots, equal bases); and the bases are equal,
+    unless the Portal reports no `base_count` (0 or none, as for SRR18371024, whose
+    `read_count` is 907,765), when only the read count is compared. Raises
+    `_SourceRefused` on a disagreement. A Portal with no record of the run refuses both
+    sources before either is read (`_no_portal_record`)."""
     read_count, base_count = portal
     if not read_count:
         return False
-    if base_count == bases and read_count in {spots, spots + paired}:
+    if (not base_count or base_count == bases) and read_count in {spots, spots + paired}:
         return True
     raise _SourceRefused(
         f"{source.name} run {run_accession}: {spots} spots ({paired} paired) and {bases} "

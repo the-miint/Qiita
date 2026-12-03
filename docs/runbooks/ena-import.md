@@ -529,8 +529,10 @@ the batch status and, as a count per source, on the download ticket's digest row
 
 **Integrity.** A run read from SRA must match the Portal's `read_count` and `base_count`
 (`portal_counts`), on top of the checksums `read_sra` verifies; a run the Portal reports
-no reads for has only those checksums (`sra_checksums`); a run read from ENA is checked
-against `fastq_md5` (below) and, when the Portal reports counts, against them too. The
+no reads for has only those checksums (`sra_checksums`), and one it reports a
+`read_count` but no `base_count` for (0 or none) is compared by its read count alone; a
+run read from ENA is checked against `fastq_md5` (below) and, when the Portal reports
+counts, against them too. The
 check applied is recorded beside the source (`download_integrity_check`). What each
 check covers and misses, including the read count ENA reports for some paired runs, is
 on `IntegrityCheck` and `_check_portal_counts`.

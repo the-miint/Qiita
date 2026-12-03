@@ -2239,8 +2239,20 @@ def test_sra_run_url_is_ncbis_open_data_object():
         # the Portal has no reads for the run, so nothing to compare against
         ((0, 0), 100, 100, 30000, IntegrityCheck.SRA_CHECKSUMS),
         ((None, None), 100, 100, 30000, IntegrityCheck.SRA_CHECKSUMS),
+        # a base_count of 0 or none is no base count: the read count is still compared
+        # (SRR18371024: read_count 907,765, base_count 0)
+        ((100, 0), 100, 100, 30000, IntegrityCheck.PORTAL_COUNTS),
+        ((100, None), 100, 100, 30000, IntegrityCheck.PORTAL_COUNTS),
     ],
-    ids=["paired", "single", "reads-not-spots", "portal-zero", "portal-null"],
+    ids=[
+        "paired",
+        "single",
+        "reads-not-spots",
+        "portal-zero",
+        "portal-null",
+        "bases-zero",
+        "bases-null",
+    ],
 )
 def test_sra_counts_that_agree_with_the_portal_pass(portal, spots, paired, bases, check):
     compared = ingest_module._check_portal_counts(
@@ -2256,8 +2268,11 @@ def test_sra_counts_that_agree_with_the_portal_pass(portal, spots, paired, bases
         ((100, 29999), 100, 100, 30000),
         # twice the spots is a read count only when the spots are pairs
         ((200, 15000), 100, 0, 15000),
+        # with no base count, the read count alone still has to agree
+        ((101, 0), 100, 100, 30000),
+        ((101, None), 100, 100, 30000),
     ],
-    ids=["spots", "bases", "reads-not-spots-on-single"],
+    ids=["spots", "bases", "reads-not-spots-on-single", "bases-zero", "bases-null"],
 )
 def test_sra_counts_that_disagree_with_the_portal_refuse_the_source(portal, spots, paired, bases):
     """A disagreement means SRA's object is not the run the Portal describes; the run

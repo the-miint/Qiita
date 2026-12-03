@@ -93,7 +93,8 @@ class IntegrityCheck(StrEnum):
       record whether counts were compared, nor a FASTQ miint read unchecked because ENA
       lists no `fastq_md5` for it.
     - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
-      Portal's `read_count` / `base_count`, on top of the checksums `read_sra` verifies.
+      Portal's `read_count` / `base_count`, on top of the checksums `read_sra` verifies;
+      the spot count alone where the Portal reports no `base_count` (0 or none).
     - `sra_checksums`: from SRA, only the checksums `read_sra` verifies, because the
       Portal reports no reads for the run.
 
