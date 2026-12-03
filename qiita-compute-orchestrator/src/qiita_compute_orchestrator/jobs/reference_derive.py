@@ -61,13 +61,12 @@ class Inputs(BaseModel):
     """Typed input contract for reference_derive.
 
     `derivation_roster` is derive-host-membership's output. `source_reference_idx`
-    comes from the ticket's context; `reference_idx` (the derived reference) and
-    `work_ticket_idx` are framework-injected scope scalars."""
+    comes from the ticket's context; `reference_idx` (the derived reference) is a
+    framework-injected scope scalar."""
 
     derivation_roster: Path
     source_reference_idx: int
     reference_idx: int
-    work_ticket_idx: int
 
 
 async def _write_taxonomy(conn: duckdb.DuckDBPyConnection, inputs: Inputs, out: str) -> None:

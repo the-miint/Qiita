@@ -47,8 +47,8 @@ _WORK_TICKET_TERMINAL_STATES = TERMINAL_WORK_TICKET_STATES
 
 class ReferenceDeleteBlocked(Exception):
     """Raised when a reference cannot be deleted. `alignment_definitions`,
-    `genome_derivations`, `derived_references`, `host_filter_profiles`,
-    `host_filter_profile_changes` and `krepp_builds` (krepp builds not yet removed) block
+    `genome_derivations`, `derived_references`, `host_filter_profiles` and
+    `krepp_builds` (krepp builds not yet removed) block
     unconditionally (even with force); `in_flight` work tickets always block;
     `terminal` work tickets block only when the caller did not pass force=True."""
 
@@ -62,7 +62,6 @@ class ReferenceDeleteBlocked(Exception):
         genome_derivations: int = 0,
         derived_references: int = 0,
         host_filter_profiles: int = 0,
-        host_filter_profile_changes: int = 0,
         krepp_builds: int = 0,
     ) -> None:
         self.reference_idx = reference_idx
@@ -72,7 +71,6 @@ class ReferenceDeleteBlocked(Exception):
         self.genome_derivations = genome_derivations
         self.derived_references = derived_references
         self.host_filter_profiles = host_filter_profiles
-        self.host_filter_profile_changes = host_filter_profile_changes
         self.krepp_builds = krepp_builds
         # Alignment definitions are the blocker the operator most needs to act on, so
         # they are reported first when present. The DuckLake `alignment` rows are keyed
@@ -103,15 +101,9 @@ class ReferenceDeleteBlocked(Exception):
             )
         elif host_filter_profiles:
             reason = (
-                f"{host_filter_profiles} host-filter profile(s) name it. Their change"
-                " history keeps naming it after a repoint, so a reference that a profile has"
-                " named is kept. Force does not override this"
-            )
-        elif host_filter_profile_changes:
-            reason = (
-                f"{host_filter_profile_changes} host-filter profile change(s) name it, and"
-                " that history is kept, so the reference is too. Force does not override"
-                " this"
+                f"{host_filter_profiles} host-filter profile(s) name it or have named it;"
+                " a profile's change history is kept, so the reference is too. Force"
+                " does not override this"
             )
         elif krepp_builds:
             reason = (
@@ -203,18 +195,18 @@ async def assert_reference_deletable(
         reference_idx,
     )
     # A profile names its builds, and a profile change names both sides of a repoint,
-    # by RESTRICT foreign key. Counted here so that a row present now refuses the
-    # delete before any data is removed, not at the final reference DELETE. Both
-    # block even with force.
+    # by RESTRICT foreign key. Counted here (the profiles that name it now or did
+    # once) so that the delete is refused before any data is removed, not at the
+    # final reference DELETE. Blocks even with force.
     host_filter_profiles = await conn.fetchval(
-        "SELECT count(*) FROM qiita.host_filter_profile"
-        " WHERE $1 IN (rype_reference_idx, minimap2_reference_idx)",
-        reference_idx,
-    )
-    host_filter_profile_changes = await conn.fetchval(
-        "SELECT count(*) FROM qiita.host_filter_profile_change"
-        " WHERE $1 IN (previous_rype_reference_idx, previous_minimap2_reference_idx,"
-        "              rype_reference_idx, minimap2_reference_idx)",
+        "SELECT count(*) FROM ("
+        "  SELECT idx FROM qiita.host_filter_profile"
+        "  WHERE $1 IN (rype_reference_idx, minimap2_reference_idx)"
+        "  UNION"
+        "  SELECT host_filter_profile_idx FROM qiita.host_filter_profile_change"
+        "  WHERE $1 IN (previous_rype_reference_idx, previous_minimap2_reference_idx,"
+        "               rype_reference_idx, minimap2_reference_idx)"
+        ") p",
         reference_idx,
     )
     # Tickets fixed to a krepp build (work_ticket.reference_index_idx) are not
@@ -234,7 +226,6 @@ async def assert_reference_deletable(
         or genome_derivations
         or derived_references
         or host_filter_profiles
-        or host_filter_profile_changes
         or krepp_builds
         or in_flight
         or (terminal and not force)
@@ -247,7 +238,6 @@ async def assert_reference_deletable(
             genome_derivations=genome_derivations,
             derived_references=derived_references,
             host_filter_profiles=host_filter_profiles,
-            host_filter_profile_changes=host_filter_profile_changes,
             krepp_builds=krepp_builds,
         )
     return status
@@ -488,12 +478,15 @@ async def transition_reference_status(
         " WHERE reference_idx = $2 AND status = ANY($3::text[])"
     )
     args: list[object] = [str(target), reference_idx, valid_sources]
-    if target == ReferenceStatus.LOADING:
-        # `pending → loading` belongs to a derived reference, whose membership is
-        # copied from an already-minted source; any other reference must hash and
-        # mint first, so the edge needs the reference_derivation row.
+    if target in (ReferenceStatus.LOADING, ReferenceStatus.HASHING):
+        # A reference leaves `pending` one of two ways, and its reference_derivation
+        # row says which: a derived one goes straight to `loading` (its membership
+        # is copied from an already-minted source), any other hashes and mints
+        # first. Each edge needs the matching answer, so neither ingest can run on
+        # a reference that belongs to the other.
+        derived = "EXISTS" if target == ReferenceStatus.LOADING else "NOT EXISTS"
         sql += (
-            " AND (status <> $4 OR EXISTS ("
+            f" AND (status <> $4 OR {derived} ("
             "   SELECT 1 FROM qiita.reference_derivation d WHERE d.reference_idx = $2))"
         )
         args.append(str(ReferenceStatus.PENDING))

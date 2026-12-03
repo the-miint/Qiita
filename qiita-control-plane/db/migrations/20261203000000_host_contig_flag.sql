@@ -53,6 +53,12 @@ CREATE UNIQUE INDEX host_contig_flag_active_uniq
     ON qiita.host_contig_flag (reference_idx, feature_idx)
     WHERE unflagged_at IS NULL;
 
+-- The member foreign key's own index. The partial index above cannot serve the
+-- RESTRICT check a membership delete runs (it has no unflagged_at predicate), so
+-- without this every member a reference delete removes would scan the flags.
+CREATE INDEX host_contig_flag_member_idx
+    ON qiita.host_contig_flag (reference_idx, feature_idx);
+
 COMMENT ON TABLE qiita.host_contig_flag IS
     'One flag event: a contig of a host reference curated as not-host (a contaminant). '
     'Scoped to one reference (the composite FK holds it to a member), unlike the global '

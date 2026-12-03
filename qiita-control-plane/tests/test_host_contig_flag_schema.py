@@ -6,27 +6,15 @@ rolled back, so nothing it seeds outlives the test.
 """
 
 import uuid
-from contextlib import asynccontextmanager
 
 import asyncpg
 import pytest
 from qiita_common.models import HOST_CONTIG_EXCLUSION
 
 from qiita_control_plane.testing.db_seeds import seed_host_reference_with_members
+from qiita_control_plane.testing.postgres import rolled_back
 
 pytestmark = pytest.mark.db
-
-
-@asynccontextmanager
-async def _rolled_back(pool):
-    conn = await pool.acquire()
-    tr = conn.transaction()
-    await tr.start()
-    try:
-        yield conn
-    finally:
-        await tr.rollback()
-        await pool.release(conn)
 
 
 async def _principal(conn) -> int:
@@ -70,7 +58,7 @@ async def _unflag(conn, host_contig_flag_idx: int) -> None:
 
 
 async def test_flag_must_name_a_member_of_its_reference(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         reference_idx, _ = await _host_reference_with_members(conn, 1)
         _, (foreign_feature,) = await _host_reference_with_members(conn, 1)
         with pytest.raises(asyncpg.ForeignKeyViolationError):
@@ -78,7 +66,7 @@ async def test_flag_must_name_a_member_of_its_reference(postgres_pool):
 
 
 async def test_one_active_flag_per_contig(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
         await _flag(conn, reference_idx, feature_idx)
         with pytest.raises(asyncpg.UniqueViolationError):
@@ -86,7 +74,7 @@ async def test_one_active_flag_per_contig(postgres_pool):
 
 
 async def test_reflag_after_unflag_keeps_both_records(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
         first = await _flag(conn, reference_idx, feature_idx)
         await _unflag(conn, first)
@@ -103,14 +91,14 @@ async def test_reflag_after_unflag_keeps_both_records(postgres_pool):
 
 @pytest.mark.parametrize("reason", ["", "x" * 2001], ids=["empty", "too-long"])
 async def test_flag_reason_is_bounded(postgres_pool, reason):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
         with pytest.raises(asyncpg.CheckViolationError):
             await _flag(conn, reference_idx, feature_idx, reason=reason)
 
 
 async def test_unflag_sets_when_and_who_together(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
         flag_idx = await _flag(conn, reference_idx, feature_idx)
         with pytest.raises(asyncpg.CheckViolationError):
@@ -122,7 +110,7 @@ async def test_unflag_sets_when_and_who_together(postgres_pool):
 
 
 async def test_flagged_member_cannot_be_dropped_from_membership(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
         await _flag(conn, reference_idx, feature_idx)
         with pytest.raises(asyncpg.ForeignKeyViolationError):
@@ -160,7 +148,7 @@ async def _snapshot(conn, reference_idx: int, source_reference_idx: int, flag_id
 
 
 async def test_derivation_records_source_and_snapshot(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         source_idx, (feature_idx, _) = await _host_reference_with_members(conn, 2)
         derived_idx, _ = await _host_reference_with_members(conn, 0)
         flag_idx = await _flag(conn, source_idx, feature_idx)
@@ -177,7 +165,7 @@ async def test_derivation_records_source_and_snapshot(postgres_pool):
 
 
 async def test_snapshot_holds_only_flags_of_the_source(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         source_idx, _ = await _host_reference_with_members(conn, 1)
         other_idx, (other_feature,) = await _host_reference_with_members(conn, 1)
         derived_idx, _ = await _host_reference_with_members(conn, 0)
@@ -194,14 +182,14 @@ async def test_snapshot_holds_only_flags_of_the_source(postgres_pool):
 
 
 async def test_derivation_is_never_from_itself(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         reference_idx, _ = await _host_reference_with_members(conn, 0)
         with pytest.raises(asyncpg.CheckViolationError):
             await _derive(conn, reference_idx, reference_idx, HOST_CONTIG_EXCLUSION)
 
 
 async def test_derivation_method_is_closed(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         source_idx, _ = await _host_reference_with_members(conn, 0)
         derived_idx, _ = await _host_reference_with_members(conn, 0)
         with pytest.raises(asyncpg.CheckViolationError):
@@ -209,7 +197,7 @@ async def test_derivation_method_is_closed(postgres_pool):
 
 
 async def test_one_derivation_per_reference(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         source_idx, _ = await _host_reference_with_members(conn, 0)
         other_source_idx, _ = await _host_reference_with_members(conn, 0)
         derived_idx, _ = await _host_reference_with_members(conn, 0)
@@ -221,7 +209,7 @@ async def test_one_derivation_per_reference(postgres_pool):
 async def test_snapshotted_flag_cannot_be_deleted(postgres_pool):
     """An unflag is a soft delete; a hard delete of a flag a derivation used would
     erase what that derived reference claims to exclude."""
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         source_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
         derived_idx, _ = await _host_reference_with_members(conn, 0)
         flag_idx = await _flag(conn, source_idx, feature_idx)
@@ -234,7 +222,7 @@ async def test_snapshotted_flag_cannot_be_deleted(postgres_pool):
 
 
 async def test_source_with_a_derivation_cannot_be_deleted(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         source_idx, _ = await _host_reference_with_members(conn, 0)
         derived_idx, _ = await _host_reference_with_members(conn, 0)
         await _derive(conn, derived_idx, source_idx, HOST_CONTIG_EXCLUSION)

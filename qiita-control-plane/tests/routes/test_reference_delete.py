@@ -18,6 +18,7 @@ from qiita_common.models.reference import GenomeSource, ReferenceStatus
 
 from qiita_control_plane.actions.reference import assert_reference_deletable
 from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
+from qiita_control_plane.repositories.host_contig_flag import flag_contigs, unflag_contigs
 from qiita_control_plane.repositories.host_filter_profile import (
     lock_host_filter_profile,
     repoint_host_filter_profile,
@@ -863,20 +864,18 @@ async def test_delete_host_reference_removes_its_contig_flags(client, postgres_p
         status=ReferenceStatus.ACTIVE,
     )
     client._created_refs.append(ref_idx)
-    for accession in ("chr1", "chrEBV"):
-        await postgres_pool.execute(
-            "INSERT INTO qiita.host_contig_flag"
-            " (reference_idx, feature_idx, reason, flagged_by_idx) VALUES ($1, $2, 'EBV', $3)",
-            ref_idx,
-            features[accession],
-            principal_idx,
-        )
-    await postgres_pool.execute(
-        "UPDATE qiita.host_contig_flag SET unflagged_at = now(), unflagged_by_idx = $2"
-        " WHERE reference_idx = $1 AND feature_idx = $3",
-        ref_idx,
-        principal_idx,
-        features["chr1"],
+    await flag_contigs(
+        postgres_pool,
+        reference_idx=ref_idx,
+        feature_idxs=[features["chr1"], features["chrEBV"]],
+        reason="EBV",
+        flagged_by_idx=principal_idx,
+    )
+    await unflag_contigs(
+        postgres_pool,
+        reference_idx=ref_idx,
+        feature_idxs=[features["chr1"]],
+        unflagged_by_idx=principal_idx,
     )
 
     resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
@@ -902,12 +901,12 @@ async def _derive_from_flagged_source(postgres_pool) -> tuple[int, int]:
         accessions=["chr1", "chrEBV"],
         status=ReferenceStatus.ACTIVE,
     )
-    await postgres_pool.execute(
-        "INSERT INTO qiita.host_contig_flag"
-        " (reference_idx, feature_idx, reason, flagged_by_idx) VALUES ($1, $2, 'EBV', $3)",
-        source_idx,
-        features["chrEBV"],
-        principal_idx,
+    await flag_contigs(
+        postgres_pool,
+        reference_idx=source_idx,
+        feature_idxs=[features["chrEBV"]],
+        reason="EBV",
+        flagged_by_idx=principal_idx,
     )
     async with postgres_pool.acquire() as conn, conn.transaction():
         derived_idx = await create_derived_reference(
@@ -1008,16 +1007,15 @@ async def test_delete_reference_blocked_by_a_host_filter_profile_or_its_history(
                 changed_by_idx=principal_idx,
             )
         # `old` is named only by the change row; `new` by the profile as well.
-        for reference_idx, detail in (
-            (old, "1 host-filter profile change(s)"),
-            (new, "1 host-filter profile(s) name it. Their change history"),
-        ):
+        for reference_idx in (old, new):
             for params in ({}, {"force": "true"}):
                 resp = await client.delete(
                     URL_REFERENCE_BY_IDX.format(reference_idx=reference_idx), params=params
                 )
                 assert resp.status_code == 409, resp.text
-                assert detail in resp.json()["detail"]
+                assert (
+                    "1 host-filter profile(s) name it or have named it" in (resp.json()["detail"])
+                )
         assert data_plane_calls == []
     finally:
         await delete_host_filter_profile(postgres_pool, profile_idx)

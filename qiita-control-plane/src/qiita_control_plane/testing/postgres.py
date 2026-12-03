@@ -247,3 +247,17 @@ async def cancel_unfinished(*tasks: asyncio.Task | None) -> None:
             task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await task
+
+
+@contextlib.asynccontextmanager
+async def rolled_back(pool: asyncpg.Pool):
+    """A connection inside a transaction that is always rolled back, for a test whose
+    rows must not outlive it (a schema test asserting a constraint fires)."""
+    conn = await pool.acquire()
+    tr = conn.transaction()
+    await tr.start()
+    try:
+        yield conn
+    finally:
+        await tr.rollback()
+        await pool.release(conn)

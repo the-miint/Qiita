@@ -457,8 +457,9 @@ class FeatureHashEntry(BaseModel):
 
 # Valid status transitions for references.
 VALID_STATUS_TRANSITIONS: dict[ReferenceStatus, set[ReferenceStatus]] = {
-    # `pending → loading` is a derived reference's edge; transition_reference_status
-    # (actions/reference.py) says when it is admitted.
+    # `pending → loading` is a derived reference's edge and `pending → hashing` every
+    # other reference's; transition_reference_status (actions/reference.py) holds
+    # each to its kind.
     ReferenceStatus.PENDING: {
         ReferenceStatus.HASHING,
         ReferenceStatus.LOADING,

@@ -90,7 +90,6 @@ def _inputs(module, tmp_path, roster):
         derivation_roster=_roster(tmp_path / "src" / "roster.parquet", roster),
         source_reference_idx=SOURCE,
         reference_idx=DERIVED,
-        work_ticket_idx=42,
     )
 
 
@@ -261,7 +260,6 @@ def test_missing_roster_raises(tmp_path, name):
         derivation_roster=tmp_path / "absent.parquet",
         source_reference_idx=SOURCE,
         reference_idx=DERIVED,
-        work_ticket_idx=42,
     )
     with pytest.raises(FileNotFoundError, match="derivation_roster"):
         asyncio.run(module.execute(inputs, tmp_path / "workspace"))

@@ -44,12 +44,17 @@ HOST_REFERENCE_DERIVE_ACTION_VERSION = "1.0.0"
 
 # The host-filter index types the workflow can build, each with its builder's
 # selection key in the action context and the build param `derive-host` carries
-# over from the source's index: (build key, param key, the source index's param).
+# over from the source's index: (build key, param key, the source index's param,
+# the option that overrides it).
 _HOST_INDEXES = {
-    HOST_FILTER_INDEX_TYPE_RYPE: ("build_rype", "rype_w", "w"),
-    HOST_FILTER_INDEX_TYPE_MINIMAP2: ("build_minimap2", "minimap2_preset", "preset"),
+    HOST_FILTER_INDEX_TYPE_RYPE: ("build_rype", "rype_w", "w", "--rype-w"),
+    HOST_FILTER_INDEX_TYPE_MINIMAP2: (
+        "build_minimap2",
+        "minimap2_preset",
+        "preset",
+        "--minimap2-preset",
+    ),
 }
-_OVERRIDE_FLAGS = {"rype_w": "--rype-w", "minimap2_preset": "--minimap2-preset"}
 
 
 def _source_host_indexes(rows: list[dict]) -> dict[str, dict]:
@@ -78,16 +83,13 @@ def _derive_context(
             f"reference {source_reference_idx} has no host index (rype or minimap2) to rebuild"
         )
     context: dict[str, Any] = {"source_reference_idx": source_reference_idx}
-    for index_type, (build_key, param_key, source_param) in _HOST_INDEXES.items():
+    for index_type, (build_key, param_key, source_param, flag) in _HOST_INDEXES.items():
         build = allowed[build_key] and index_type in source_indexes
         context[build_key] = build
         override = overrides[param_key]
         if not build:
             if override is not None:
-                raise ValueError(
-                    f"{_OVERRIDE_FLAGS[param_key]} was given but no {index_type} index"
-                    " will be built"
-                )
+                raise ValueError(f"{flag} was given but no {index_type} index will be built")
             continue
         if override is not None:
             context[param_key] = override
@@ -98,10 +100,10 @@ def _derive_context(
             raise ValueError(
                 f"reference {source_reference_idx}'s {index_type} index"
                 f" {source_index['reference_index_idx']} records no {source_param!r};"
-                f" give {_OVERRIDE_FLAGS[param_key]}"
+                f" give {flag}"
             )
         context[param_key] = source_index["params"][source_param]
-    if not any(context[build_key] for build_key, _, _ in _HOST_INDEXES.values()):
+    if not any(context[build_key] for build_key, *_ in _HOST_INDEXES.values()):
         raise ValueError(
             f"reference {source_reference_idx} has {sorted(source_indexes)}; with the"
             " --no-*-index flags given, the derive would build no index"

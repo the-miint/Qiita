@@ -14,11 +14,13 @@ from qiita_control_plane.actions.library import (
     DERIVATION_ROSTER_OUTPUT_BASENAME,
     derive_host_membership,
 )
+from qiita_control_plane.actions.reference import transition_reference_status
 from qiita_control_plane.repositories.host_contig_flag import flag_contigs, unflag_contigs
 from qiita_control_plane.repositories.reference_derivation import create_derived_reference
 from qiita_control_plane.testing.db_seeds import (
     delete_host_reference_graph,
     seed_host_reference_with_members,
+    seed_reference_membership,
 )
 
 pytestmark = pytest.mark.db
@@ -53,11 +55,7 @@ async def ctx(postgres_pool):
             version="1.1",
             created_by_idx=principal_idx,
         )
-    await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
-        derived_idx,
-        str(ReferenceStatus.LOADING),
-    )
+    await transition_reference_status(postgres_pool, derived_idx, ReferenceStatus.LOADING)
     yield {
         "pool": postgres_pool,
         "principal_idx": principal_idx,
@@ -147,12 +145,11 @@ async def test_refuses_a_target_not_in_loading(ctx, tmp_path):
 async def test_refuses_membership_that_disagrees_with_the_snapshot(ctx, tmp_path):
     """A replay finding membership it would not have written fails loudly rather
     than build an index over it."""
-    await ctx["pool"].execute(
-        "INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
-        " VALUES ($1, $2, $3)",
-        ctx["derived_idx"],
-        ctx["features"][_EBV],
-        _EBV,
+    await seed_reference_membership(
+        ctx["pool"],
+        reference_idx=ctx["derived_idx"],
+        feature_idx=ctx["features"][_EBV],
+        accession=_EBV,
     )
     with pytest.raises(RuntimeError, match="membership"):
         await derive_host_membership(ctx["pool"], ctx["derived_idx"], ctx["source_idx"], tmp_path)
