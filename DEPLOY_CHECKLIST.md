@@ -19,7 +19,11 @@ _None yet._
 
 ### 2. One-time host setup
 
-_None yet._
+- **[operator] Before the restart, review the `public` studies that no ENA import created (#972).** This deploy opens every `public`-default study's data (reads, alignments, assemblies, data tickets) to every signed-in user; until now `public` published only the study's record. ENA-created studies hold only ENA data (`20261120000000_ena_imported_studies_public.sql` checked that). For each study listed, confirm with its owner that its data may be open; if not, stop the deploy (no route lowers a study's `default_tier`).
+  ```bash
+  set -a; . /etc/qiita/control-plane.env; set +a
+  psql "$DATABASE_URL" -c "SELECT s.idx, s.title, s.owner_idx, s.created_at FROM qiita.study s WHERE s.default_tier = 'public' AND NOT EXISTS (SELECT 1 FROM qiita.ena_import_batch_item i WHERE i.study_idx = s.idx AND i.study_created) ORDER BY s.idx"
+  ```
 
 ### 3. Migrations
 
@@ -39,7 +43,7 @@ _None yet._
 
 ### Notes (no host action)
 
-_None yet._
+- A study whose `default_tier` is `public` now admits every signed-in caller to every read gated at `viewer` and to the data-ticket and `QM`/`QP` handle mints; writes keep their floor. Rule: `docs/architecture/data-model.md`, "Who reads a study's data" (#972).
 
 ## Deployed history
 
