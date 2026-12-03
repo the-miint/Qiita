@@ -1,0 +1,235 @@
+"""Schema-level invariants for qiita.host_contig_flag and the derivation tables that
+snapshot it (qiita.reference_derivation, qiita.reference_derivation_to_host_contig_flag).
+
+Talks to Postgres directly (no routes). Every test runs inside a transaction that is
+rolled back, so nothing it seeds outlives the test.
+"""
+
+import uuid
+from contextlib import asynccontextmanager
+
+import asyncpg
+import pytest
+
+from qiita_control_plane.testing.db_seeds import seed_host_reference
+
+pytestmark = pytest.mark.db
+
+
+@asynccontextmanager
+async def _rolled_back(pool):
+    conn = await pool.acquire()
+    tr = conn.transaction()
+    await tr.start()
+    try:
+        yield conn
+    finally:
+        await tr.rollback()
+        await pool.release(conn)
+
+
+async def _principal(conn) -> int:
+    return await conn.fetchval("SELECT MIN(idx) FROM qiita.principal")
+
+
+async def _host_reference_with_members(conn, n: int) -> tuple[int, list[int]]:
+    """A host reference holding `n` fresh features; returns (reference_idx, feature_idxs)."""
+    reference_idx = await seed_host_reference(
+        conn, name=f"hcf-schema-{uuid.uuid4()}", created_by_idx=await _principal(conn)
+    )
+    feature_idxs = []
+    for i in range(n):
+        feature_idx = await conn.fetchval(
+            "INSERT INTO qiita.feature (sequence_hash) VALUES (gen_random_uuid())"
+            " RETURNING feature_idx"
+        )
+        await conn.execute(
+            "INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
+            " VALUES ($1, $2, $3)",
+            reference_idx,
+            feature_idx,
+            f"contig{i}",
+        )
+        feature_idxs.append(feature_idx)
+    return reference_idx, feature_idxs
+
+
+async def _flag(conn, reference_idx: int, feature_idx: int, reason: str = "EBV") -> int:
+    return await conn.fetchval(
+        "INSERT INTO qiita.host_contig_flag (reference_idx, feature_idx, reason, flagged_by_idx)"
+        " VALUES ($1, $2, $3, $4) RETURNING host_contig_flag_idx",
+        reference_idx,
+        feature_idx,
+        reason,
+        await _principal(conn),
+    )
+
+
+async def _unflag(conn, host_contig_flag_idx: int) -> None:
+    await conn.execute(
+        "UPDATE qiita.host_contig_flag SET unflagged_at = now(), unflagged_by_idx = $2"
+        " WHERE host_contig_flag_idx = $1",
+        host_contig_flag_idx,
+        await _principal(conn),
+    )
+
+
+# ---------------------------------------------------------------------------
+# host_contig_flag
+# ---------------------------------------------------------------------------
+
+
+async def test_flag_must_name_a_member_of_its_reference(postgres_pool):
+    async with _rolled_back(postgres_pool) as conn:
+        reference_idx, _ = await _host_reference_with_members(conn, 1)
+        _, (foreign_feature,) = await _host_reference_with_members(conn, 1)
+        with pytest.raises(asyncpg.ForeignKeyViolationError):
+            await _flag(conn, reference_idx, foreign_feature)
+
+
+async def test_one_active_flag_per_contig(postgres_pool):
+    async with _rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        await _flag(conn, reference_idx, feature_idx)
+        with pytest.raises(asyncpg.UniqueViolationError):
+            await _flag(conn, reference_idx, feature_idx)
+
+
+async def test_reflag_after_unflag_keeps_both_records(postgres_pool):
+    async with _rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        first = await _flag(conn, reference_idx, feature_idx)
+        await _unflag(conn, first)
+        second = await _flag(conn, reference_idx, feature_idx, reason="EBV, re-confirmed")
+        assert second != first
+        assert (
+            await conn.fetchval(
+                "SELECT count(*) FROM qiita.host_contig_flag WHERE reference_idx = $1",
+                reference_idx,
+            )
+            == 2
+        )
+
+
+@pytest.mark.parametrize("reason", ["", "x" * 2001], ids=["empty", "too-long"])
+async def test_flag_reason_is_bounded(postgres_pool, reason):
+    async with _rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        with pytest.raises(asyncpg.CheckViolationError):
+            await _flag(conn, reference_idx, feature_idx, reason=reason)
+
+
+async def test_unflag_sets_when_and_who_together(postgres_pool):
+    async with _rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        flag_idx = await _flag(conn, reference_idx, feature_idx)
+        with pytest.raises(asyncpg.CheckViolationError):
+            await conn.execute(
+                "UPDATE qiita.host_contig_flag SET unflagged_at = now()"
+                " WHERE host_contig_flag_idx = $1",
+                flag_idx,
+            )
+
+
+async def test_flagged_member_cannot_be_dropped_from_membership(postgres_pool):
+    async with _rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        await _flag(conn, reference_idx, feature_idx)
+        with pytest.raises(asyncpg.ForeignKeyViolationError):
+            await conn.execute(
+                "DELETE FROM qiita.reference_membership"
+                " WHERE reference_idx = $1 AND feature_idx = $2",
+                reference_idx,
+                feature_idx,
+            )
+
+
+# ---------------------------------------------------------------------------
+# reference_derivation + its flag snapshot
+# ---------------------------------------------------------------------------
+
+
+async def _derive(conn, reference_idx: int, source_reference_idx: int, method: str) -> None:
+    await conn.execute(
+        "INSERT INTO qiita.reference_derivation (reference_idx, source_reference_idx, method)"
+        " VALUES ($1, $2, $3)",
+        reference_idx,
+        source_reference_idx,
+        method,
+    )
+
+
+async def test_derivation_records_source_and_snapshot(postgres_pool):
+    async with _rolled_back(postgres_pool) as conn:
+        source_idx, (feature_idx, _) = await _host_reference_with_members(conn, 2)
+        derived_idx, _ = await _host_reference_with_members(conn, 0)
+        flag_idx = await _flag(conn, source_idx, feature_idx)
+        await _derive(conn, derived_idx, source_idx, "host_contig_exclusion")
+        await conn.execute(
+            "INSERT INTO qiita.reference_derivation_to_host_contig_flag"
+            " (reference_idx, host_contig_flag_idx) VALUES ($1, $2)",
+            derived_idx,
+            flag_idx,
+        )
+        assert (
+            await conn.fetchval(
+                "SELECT source_reference_idx FROM qiita.reference_derivation"
+                " WHERE reference_idx = $1",
+                derived_idx,
+            )
+            == source_idx
+        )
+
+
+async def test_derivation_is_never_from_itself(postgres_pool):
+    async with _rolled_back(postgres_pool) as conn:
+        reference_idx, _ = await _host_reference_with_members(conn, 0)
+        with pytest.raises(asyncpg.CheckViolationError):
+            await _derive(conn, reference_idx, reference_idx, "host_contig_exclusion")
+
+
+async def test_derivation_method_is_closed(postgres_pool):
+    async with _rolled_back(postgres_pool) as conn:
+        source_idx, _ = await _host_reference_with_members(conn, 0)
+        derived_idx, _ = await _host_reference_with_members(conn, 0)
+        with pytest.raises(asyncpg.CheckViolationError):
+            await _derive(conn, derived_idx, source_idx, "something_else")
+
+
+async def test_one_derivation_per_reference(postgres_pool):
+    async with _rolled_back(postgres_pool) as conn:
+        source_idx, _ = await _host_reference_with_members(conn, 0)
+        other_source_idx, _ = await _host_reference_with_members(conn, 0)
+        derived_idx, _ = await _host_reference_with_members(conn, 0)
+        await _derive(conn, derived_idx, source_idx, "host_contig_exclusion")
+        with pytest.raises(asyncpg.UniqueViolationError):
+            await _derive(conn, derived_idx, other_source_idx, "host_contig_exclusion")
+
+
+async def test_snapshotted_flag_cannot_be_deleted(postgres_pool):
+    """An unflag is a soft delete; a hard delete of a flag a derivation used would
+    erase what that derived reference claims to exclude."""
+    async with _rolled_back(postgres_pool) as conn:
+        source_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        derived_idx, _ = await _host_reference_with_members(conn, 0)
+        flag_idx = await _flag(conn, source_idx, feature_idx)
+        await _derive(conn, derived_idx, source_idx, "host_contig_exclusion")
+        await conn.execute(
+            "INSERT INTO qiita.reference_derivation_to_host_contig_flag"
+            " (reference_idx, host_contig_flag_idx) VALUES ($1, $2)",
+            derived_idx,
+            flag_idx,
+        )
+        with pytest.raises(asyncpg.ForeignKeyViolationError):
+            await conn.execute(
+                "DELETE FROM qiita.host_contig_flag WHERE host_contig_flag_idx = $1", flag_idx
+            )
+
+
+async def test_source_with_a_derivation_cannot_be_deleted(postgres_pool):
+    async with _rolled_back(postgres_pool) as conn:
+        source_idx, _ = await _host_reference_with_members(conn, 0)
+        derived_idx, _ = await _host_reference_with_members(conn, 0)
+        await _derive(conn, derived_idx, source_idx, "host_contig_exclusion")
+        with pytest.raises(asyncpg.ForeignKeyViolationError):
+            await conn.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", source_idx)

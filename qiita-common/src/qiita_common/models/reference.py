@@ -449,7 +449,13 @@ class FeatureHashEntry(BaseModel):
 
 # Valid status transitions for references.
 VALID_STATUS_TRANSITIONS: dict[ReferenceStatus, set[ReferenceStatus]] = {
-    ReferenceStatus.PENDING: {ReferenceStatus.HASHING, ReferenceStatus.FAILED},
+    # `pending → loading` skips hashing and minting for a reference derived from
+    # one already minted (host-reference-derive copies its membership).
+    ReferenceStatus.PENDING: {
+        ReferenceStatus.HASHING,
+        ReferenceStatus.LOADING,
+        ReferenceStatus.FAILED,
+    },
     ReferenceStatus.HASHING: {ReferenceStatus.MINTING, ReferenceStatus.FAILED},
     ReferenceStatus.MINTING: {ReferenceStatus.LOADING, ReferenceStatus.FAILED},
     # `loading` keeps its direct `→ active` edge for regular references (which

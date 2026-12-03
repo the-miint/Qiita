@@ -201,9 +201,19 @@ from qiita_common.models.ena_import import (
     BatchItemState,
 )
 from qiita_common.models.health import HealthResponse, HealthStatus
+from qiita_common.models.host_contig_flag import (
+    MAX_HOST_CONTIG_FLAG_TARGETS,
+    HostContigFlag,
+    HostContigFlagCreateRequest,
+    HostContigFlagMutationResponse,
+    ReferenceDerivation,
+)
 from qiita_common.models.host_filter_profile import (
     HostFilterOutcome,
     HostFilterProfile,
+    HostFilterProfileChange,
+    HostFilterProfileRepointRequest,
+    HostFilterProfileRepointResponse,
     HostFilterResolution,
 )
 from qiita_common.models.output_equivalence import (
@@ -616,7 +626,16 @@ __all__ = [
     # Host filter.
     "HostFilterOutcome",
     "HostFilterProfile",
+    "HostFilterProfileChange",
+    "HostFilterProfileRepointRequest",
+    "HostFilterProfileRepointResponse",
     "HostFilterResolution",
+    # Host contig flag.
+    "MAX_HOST_CONTIG_FLAG_TARGETS",
+    "HostContigFlag",
+    "HostContigFlagCreateRequest",
+    "HostContigFlagMutationResponse",
+    "ReferenceDerivation",
     # Reference.
     "FeatureHashEntry",
     "FieldDataType",

@@ -1,0 +1,97 @@
+"""Request models for flagging host contigs and repointing a host-filter profile."""
+
+import pytest
+from pydantic import ValidationError
+
+from qiita_common.auth_constants import MAX_REASON_LENGTH
+from qiita_common.models import (
+    MAX_HOST_CONTIG_FLAG_TARGETS,
+    HostContigFlagCreateRequest,
+    HostFilterProfileRepointRequest,
+)
+
+
+def test_flag_request_accepts_accessions_with_pangenome_separators():
+    req = HostContigFlagCreateRequest(
+        accessions=["chrEBV", "HG02738#2#JBJXQK010000057.1"], reason="EBV contamination"
+    )
+    assert req.accessions == ["chrEBV", "HG02738#2#JBJXQK010000057.1"]
+    assert req.feature_idxs is None
+
+
+def test_flag_request_accepts_feature_idxs():
+    req = HostContigFlagCreateRequest(feature_idxs=[7, 9], reason="EBV contamination")
+    assert req.feature_idxs == [7, 9]
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [
+        {},
+        {"accessions": ["chrEBV"], "feature_idxs": [7]},
+    ],
+)
+def test_flag_request_needs_exactly_one_target_kind(targets):
+    with pytest.raises(ValidationError, match="exactly one of"):
+        HostContigFlagCreateRequest(**targets, reason="x")
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [
+        {"accessions": []},
+        {"feature_idxs": []},
+        {"accessions": ["   "]},
+        {"accessions": ["chr EBV"]},
+        {"feature_idxs": [0]},
+        {"accessions": ["chrEBV", "chrEBV"]},
+        {"feature_idxs": [7, 7]},
+        {"feature_idxs": list(range(1, MAX_HOST_CONTIG_FLAG_TARGETS + 2))},
+    ],
+)
+def test_flag_request_rejects_bad_targets(targets):
+    with pytest.raises(ValidationError):
+        HostContigFlagCreateRequest(**targets, reason="x")
+
+
+@pytest.mark.parametrize(
+    "reason", ["", "   ", "x" * (MAX_REASON_LENGTH + 1)], ids=["empty", "blank", "too-long"]
+)
+def test_flag_request_bounds_reason(reason):
+    with pytest.raises(ValidationError):
+        HostContigFlagCreateRequest(accessions=["chrEBV"], reason=reason)
+
+
+def test_flag_request_forbids_unknown_fields():
+    with pytest.raises(ValidationError):
+        HostContigFlagCreateRequest(accessions=["chrEBV"], reason="x", reference_idx=1)
+
+
+def test_repoint_request_requires_an_explicit_minimap2_choice():
+    """Omitting stage 2 must not silently clear it: null is a choice, absence is an error."""
+    with pytest.raises(ValidationError, match="minimap2_reference_idx"):
+        HostFilterProfileRepointRequest(rype_reference_idx=5, reason="EBV-clean rebuild")
+
+    cleared = HostFilterProfileRepointRequest(
+        rype_reference_idx=5, minimap2_reference_idx=None, reason="EBV-clean rebuild"
+    )
+    assert cleared.minimap2_reference_idx is None
+
+    kept = HostFilterProfileRepointRequest(
+        rype_reference_idx=5, minimap2_reference_idx=6, reason="EBV-clean rebuild"
+    )
+    assert kept.minimap2_reference_idx == 6
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"rype_reference_idx": 5, "minimap2_reference_idx": None},
+        {"rype_reference_idx": 5, "minimap2_reference_idx": None, "reason": "  "},
+        {"rype_reference_idx": 0, "minimap2_reference_idx": None, "reason": "x"},
+        {"minimap2_reference_idx": None, "reason": "x"},
+    ],
+)
+def test_repoint_request_rejects_bad_bodies(body):
+    with pytest.raises(ValidationError):
+        HostFilterProfileRepointRequest(**body)

@@ -13,9 +13,12 @@ roster reports a resolution per sample so an operator can see what a submission
 """
 
 from enum import StrEnum
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from qiita_common.auth_constants import MAX_REASON_LENGTH
+from qiita_common.models._base import NonBlankText
 from qiita_common.models.reference import Platform
 
 
@@ -40,6 +43,41 @@ class HostFilterProfile(BaseModel):
     platform: Platform
     rype_reference_idx: int
     minimap2_reference_idx: int | None = None
+
+
+class HostFilterProfileRepointRequest(BaseModel):
+    """Repoint a profile at new reference builds. `minimap2_reference_idx` has no
+    default: a body that omits it is refused rather than read as "clear stage 2",
+    so dropping the second stage is always an explicit `null`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rype_reference_idx: Annotated[int, Field(gt=0)]
+    minimap2_reference_idx: Annotated[int, Field(gt=0)] | None
+    reason: Annotated[NonBlankText, Field(max_length=MAX_REASON_LENGTH)]
+
+
+class HostFilterProfileChange(BaseModel):
+    """One row of `qiita.host_filter_profile_change`: a repoint, before and after."""
+
+    host_filter_profile_change_idx: int
+    host_filter_profile_idx: int
+    previous_rype_reference_idx: int
+    previous_minimap2_reference_idx: int | None = None
+    rype_reference_idx: int
+    minimap2_reference_idx: int | None = None
+    reason: str
+    changed_by_idx: int
+    changed_at: AwareDatetime
+
+
+class HostFilterProfileRepointResponse(BaseModel):
+    """The profile after a repoint. `change` is the history row written, or None when
+    the request named the builds the profile already pointed at."""
+
+    profile: HostFilterProfile
+    changed: bool
+    change: HostFilterProfileChange | None = None
 
 
 class HostFilterOutcome(StrEnum):

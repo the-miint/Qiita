@@ -6406,6 +6406,17 @@ _REDRIVE_REWALK_WORKFLOW = [
         "entrypoint": "/opt/qiita/load.sh",
         "target_status": "loading",
         "inputs": ["feature_map"],
+        "outputs": ["staged"],
+        "baseline_resources": {"cpu": 1, "mem_gb": 1, "walltime": "PT1M"},
+    },
+    {
+        "kind": "step",
+        "name": "s3",
+        "step_type": "singleton",
+        "container": REFERENCE_LOAD_CONTAINER,
+        "entrypoint": "/opt/qiita/load.sh",
+        "target_status": "indexing",
+        "inputs": ["staged"],
         "outputs": ["result"],
         "baseline_resources": {"cpu": 1, "mem_gb": 1, "walltime": "PT1M"},
     },
@@ -6418,11 +6429,13 @@ async def test_redrive_rewalks_status_fsm_for_completed_steps(
     """A `/run` redrive of a FAILED multi-transition reference workflow resets
     the reference to `pending` (its only legal exit from `failed`) while keeping
     the completed step rows. The runner must RE-WALK the FSM as it fast-forwards
-    those completed steps — `pending → hashing` (s0) then `hashing → minting`
-    (s1) — so the first re-run step (s2) can legally advance `minting → loading`.
-    Without the re-walk the reference is stuck at `pending` and s2's
-    `pending → loading` raises IllegalStatusTransition, dead-ending the redrive
-    (the bug). s0/s1 are fast-forwarded (reconstructed, not resubmitted); only s2
+    those completed steps — `pending → hashing` (s0), `hashing → minting` (s1),
+    `minting → loading` (s2) — so the first re-run step (s3) can legally advance
+    `loading → indexing`. Without the re-walk the reference is stuck at `pending`
+    and s3's `pending → indexing` raises IllegalStatusTransition, dead-ending the
+    redrive (the bug). The re-run step targets `indexing` because it is
+    unreachable from `pending`; `loading` is not (a derived reference enters it
+    directly). s0-s2 are fast-forwarded (reconstructed, not resubmitted); only s3
     submits fresh."""
     action_id = "slurm-redrive-rewalk"
     version = f"runner-test-{uuid.uuid4()}"
@@ -6471,13 +6484,20 @@ async def test_redrive_rewalks_status_fsm_for_completed_steps(
         await step_progress.record_completed(
             postgres_pool, work_ticket_idx=idx, step_index=1, attempt=0
         )
+        await _seed_submitted_step(
+            postgres_pool, idx, step_name="s2", slurm_job_id=972, step_index=2
+        )
+        await step_progress.record_completed(
+            postgres_pool, work_ticket_idx=idx, step_index=2, attempt=0
+        )
 
         backend = FakeSlurmBackendClient(
-            status_script=[StepStatus.COMPLETED],  # s2's only poll
-            # s0 + s1 reconstruct (fast-forward via result_step), then s2's fresh result.
+            status_script=[StepStatus.COMPLETED],  # s3's only poll
+            # s0-s2 reconstruct (fast-forward via result_step), then s3's fresh result.
             result_script=[
                 {"manifest": "manifest.parquet"},
                 {"feature_map": "feature_map.parquet"},
+                {"staged": "staged.parquet"},
                 {"result": "result.parquet"},
             ],
         )
@@ -6487,14 +6507,14 @@ async def test_redrive_rewalks_status_fsm_for_completed_steps(
             "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1", idx
         )
         assert state == "completed"
-        # The FSM was re-walked through the completed steps and on into s2: the
-        # reference ends at `loading` (no success_status on this action), proving
-        # `pending → hashing → minting → loading` all fired.
+        # The FSM was re-walked through the completed steps and on into s3: the
+        # reference ends at `indexing` (no success_status on this action), proving
+        # `pending → hashing → minting → loading → indexing` all fired.
         ref_status = await postgres_pool.fetchval(
             "SELECT status FROM qiita.reference WHERE reference_idx = $1", reference_idx
         )
-        assert ref_status == "loading"
-        assert backend.submit_calls == 1  # only s2 ran fresh; s0/s1 reconstructed
+        assert ref_status == "indexing"
+        assert backend.submit_calls == 1  # only s3 ran fresh; s0-s2 reconstructed
     finally:
         await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", idx)
         await postgres_pool.execute(
