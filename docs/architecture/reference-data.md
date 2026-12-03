@@ -61,6 +61,8 @@ Junction tables:
 
 A feature may belong to multiple references (e.g., the same contig in WoL3 and RS225). A genome may contain multiple features (e.g., a multi-contig assembly). A feature may also belong to multiple genomes: two organisms sharing an identical mobile element (a plasmid) resolve to one content-hash `feature_idx` under both `genome_idx` (`feature_genome` is a true many-to-many — the composite PK `(feature_idx, genome_idx)`, no standalone `UNIQUE(feature_idx)`). MD5-based deduplication ensures that if two references include the same sequence bytes, they share one `feature_idx` — no data is duplicated.
 
+The links are shared the same way: every reference holding a sequence sees every genome it is linked to. So a load whose genome map names an already-linked sequence only under genome names it does not carry is refused before any link is written (`actions.library._refuse_genome_link_conflicts`); a map that keeps one existing name may add others, and `qiita reference load --allow-genome-conflicts` writes the new names regardless.
+
 ## Control Plane vs. Data Plane Split
 
 All ID minting and membership management lives in the control plane (Postgres OLTP). Bulk sequence data, taxonomy, annotations, phylogeny, and analysis results live in the data plane (DuckLake OLAP).

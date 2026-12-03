@@ -171,6 +171,9 @@ _MAX_REPORTED = 20
 # Unmatched genome-map read_ids named in `_check_genome_map`'s error and warning.
 _GENOME_MAP_UNMATCHED_EXAMPLES = 5
 
+# How many conflicting features a refused genome map names (`_refuse_genome_link_conflicts`).
+_GENOME_LINK_CONFLICT_EXAMPLES = 20
+
 # Files library actions write into their attempt's directory; MINT_FEATURES' is
 # `qiita_common.actions.MINT_FEATURES_OUTPUT_BASENAME`. runner._reconstruct rebuilds
 # each bound one on resume without re-running the action. Each action has a directory
@@ -458,6 +461,98 @@ def _check_genome_map(genome_map_path: Path, manifest_path: Path, scope: str) ->
     return has_prep
 
 
+class GenomeLinkConflict(ValueError):
+    """A genome map names an already-linked sequence only under genome names it is not
+    linked to. Raised before any link of the map is written."""
+
+
+async def _refuse_genome_link_conflicts(
+    pool: asyncpg.Pool,
+    duck: duckdb.DuckDBPyConnection,
+    load_sql: str,
+    load_params: list[str],
+) -> None:
+    """Raise `GenomeLinkConflict` when some sequence of this load already has
+    `qiita.feature_genome` links and none of them names a genome this load gives it.
+
+    `qiita.feature_genome` is shared by every reference: `feature_idx` is the sequence's
+    content hash, so a second reference holding the same sequence links it again, and
+    every reference's genome map returns every genome the sequence is linked to. A
+    second name for one organism (`G000006865` beside `GCA_G000006865`) therefore splits
+    each read on that sequence between two rows of a feature table. A sequence may still
+    belong to two genomes (a plasmid): a load that names one genome the sequence already
+    has passes, and can add others. A load that resumes after a partial write also
+    passes, since the links it wrote name its own genomes. The caller skips this check
+    for a load whose new names are intended (`allow_genome_conflicts`).
+
+    The load's links are staged into a temporary table on one connection and compared
+    there, so a genome-scale map is never held in Python.
+    """
+    batches = converted_batches(
+        duck,
+        f"SELECT DISTINCT feature_idx, genome_source, genome_source_id, min(read_id)"
+        f" OVER (PARTITION BY feature_idx) AS read_id FROM ({load_sql})",
+        load_params,
+        _CHUNK_SIZE,
+        pa.RecordBatch.to_pydict,
+    )
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(
+            "CREATE TEMP TABLE genome_link_load (feature_idx BIGINT NOT NULL,"
+            " source TEXT NOT NULL, source_id TEXT NOT NULL, read_id TEXT NOT NULL)"
+            " ON COMMIT DROP"
+        )
+        async for cols in batches:
+            await conn.execute(
+                "INSERT INTO genome_link_load"
+                " SELECT * FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[])",
+                cols["feature_idx"],
+                cols["genome_source"],
+                cols["genome_source_id"],
+                cols["read_id"],
+            )
+        await conn.execute("CREATE INDEX ON genome_link_load (feature_idx)")
+        await conn.execute("ANALYZE genome_link_load")
+        rows = await conn.fetch(
+            "WITH linked AS ("
+            "  SELECT fg.feature_idx, g.source, g.source_id"
+            "  FROM qiita.feature_genome fg JOIN qiita.genome g USING (genome_idx)"
+            "  WHERE EXISTS (SELECT 1 FROM genome_link_load l"
+            "                WHERE l.feature_idx = fg.feature_idx)"
+            "), conflicting AS ("
+            "  SELECT DISTINCT l.feature_idx FROM genome_link_load l"
+            "  WHERE EXISTS (SELECT 1 FROM linked k WHERE k.feature_idx = l.feature_idx)"
+            "  AND NOT EXISTS (SELECT 1 FROM genome_link_load l2 JOIN linked k"
+            "                  ON k.feature_idx = l2.feature_idx AND k.source = l2.source"
+            "                  AND k.source_id = l2.source_id"
+            "                  WHERE l2.feature_idx = l.feature_idx)"
+            ")"
+            " SELECT count(*) OVER () AS total, c.feature_idx,"
+            "  (SELECT min(l.read_id) FROM genome_link_load l"
+            "   WHERE l.feature_idx = c.feature_idx) AS read_id,"
+            "  (SELECT array_agg(DISTINCT l.source || ':' || l.source_id)"
+            "   FROM genome_link_load l WHERE l.feature_idx = c.feature_idx) AS loaded,"
+            "  (SELECT array_agg(DISTINCT k.source || ':' || k.source_id)"
+            "   FROM linked k WHERE k.feature_idx = c.feature_idx) AS existing"
+            " FROM conflicting c ORDER BY c.feature_idx LIMIT $1",
+            _GENOME_LINK_CONFLICT_EXAMPLES,
+        )
+    if not rows:
+        return
+    examples = "; ".join(
+        f"{r['read_id']}: map says {sorted(r['loaded'])}, already linked to {sorted(r['existing'])}"
+        for r in rows
+    )
+    raise GenomeLinkConflict(
+        f"genome_map links {rows[0]['total']} sequence(s) that are already linked to"
+        f" genomes only under other genome names, which would give each a second genome"
+        f" in every reference that holds it and split its reads between them. Rename"
+        f" them in the genome map to the names they already carry, or, if the new names"
+        f" are intended (a sequence shared by two organisms), load with"
+        f" --allow-genome-conflicts. First {len(rows)}, by FASTA header: {examples}"
+    )
+
+
 async def _associate_genomes(
     pool: asyncpg.Pool,
     manifest_path: Path,
@@ -465,6 +560,7 @@ async def _associate_genomes(
     feature_map_path: Path,
     *,
     has_prep: bool,
+    allow_genome_conflicts: bool = False,
 ) -> None:
     """Write qiita.feature_genome (and qiita.genome) rows for `genome_map_path`.
 
@@ -477,17 +573,26 @@ async def _associate_genomes(
     `_CHUNK_SIZE` batches so a genome-scale map never materializes in Python.
 
     `has_prep` is `_check_genome_map`'s result; `mint_features` runs that check
-    before minting.
+    before minting. Unless `allow_genome_conflicts`, `_refuse_genome_link_conflicts`
+    runs before the first link is written.
     """
     with duckdb_connect() as duck:
         prep_select = "g.prep_sample_idx" if has_prep else "CAST(NULL AS BIGINT) AS prep_sample_idx"
-        batches = converted_batches(
-            duck,
-            f"SELECT fm.feature_idx, g.genome_source, g.genome_source_id, {prep_select}"
+        sources = [str(manifest_path), str(genome_map_path), str(feature_map_path)]
+        joined = (
+            "SELECT fm.feature_idx, g.genome_source, g.genome_source_id, {prep}, m.read_id"
             " FROM read_parquet(?) AS m"
             " JOIN read_parquet(?) AS g USING (read_id)"
-            " JOIN read_parquet(?) AS fm USING (sequence_hash)",
-            [str(manifest_path), str(genome_map_path), str(feature_map_path)],
+            " JOIN read_parquet(?) AS fm USING (sequence_hash)"
+        )
+        if not allow_genome_conflicts:
+            await _refuse_genome_link_conflicts(
+                pool, duck, joined.format(prep=prep_select), sources
+            )
+        batches = converted_batches(
+            duck,
+            joined.format(prep=prep_select),
+            sources,
             _CHUNK_SIZE,
             pa.RecordBatch.to_pydict,
         )
@@ -584,6 +689,7 @@ async def mint_features(
     genome_map_path: Path | None = None,
     output_basename: str = MINT_FEATURES_OUTPUT_BASENAME,
     scope: str = "mint-features",
+    allow_genome_conflicts: bool = False,
 ) -> tuple[Path, int, int]:
     """Mint feature_idx values for sequence hashes in a manifest Parquet file.
 
@@ -615,7 +721,9 @@ async def mint_features(
     `(read_id TEXT, genome_source TEXT, genome_source_id TEXT)`, JOINed on the
     manifest's read_id. `_check_genome_map` runs before anything is minted: a map
     matching no read_id raises ValueError, and a partial match logs a warning
-    tagged with `scope`.
+    tagged with `scope`. A map that names an already-linked sequence only under other
+    genome names raises `GenomeLinkConflict` before any link is written, unless
+    `allow_genome_conflicts`.
     """
     if not manifest_path.exists():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
@@ -690,7 +798,12 @@ async def mint_features(
 
     if genome_map_path is not None:
         await _associate_genomes(
-            pool, manifest_path, genome_map_path, feature_map_path, has_prep=has_prep
+            pool,
+            manifest_path,
+            genome_map_path,
+            feature_map_path,
+            has_prep=has_prep,
+            allow_genome_conflicts=allow_genome_conflicts,
         )
 
     return feature_map_path, total_minted, total_reused

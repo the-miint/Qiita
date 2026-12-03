@@ -545,6 +545,8 @@ async def _run_action_primitive(
             workspace,
             genome_map_path=Path(genome_map) if genome_map else None,
             scope=f"work_ticket {ctx.work_ticket_idx}",
+            # A workflow-context optional too, read the same way.
+            allow_genome_conflicts=bound.get("allow_genome_conflicts") is True,
         )
         _LOG.info("%d features: %d new, %d already known", minted + reused, minted, reused)
         summarize(features_new=minted, features_known=reused)
