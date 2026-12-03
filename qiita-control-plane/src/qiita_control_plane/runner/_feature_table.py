@@ -34,6 +34,7 @@ ticket already flows it to the job as a scope scalar
 collide with that injection.
 """
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -294,7 +295,7 @@ async def _stage_denovo_genome_quality(
     if unscored:
         raise _submission_bad_input(unscored_genome_detail(unscored, processing_idx=processing_idx))
     quality_path = workspace / "denovo_genome_quality.parquet"
-    _write_denovo_genome_quality(table, quality_path)
+    await asyncio.to_thread(_write_denovo_genome_quality, table, quality_path)
     return quality_path
 
 
