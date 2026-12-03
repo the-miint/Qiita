@@ -1,4 +1,4 @@
-"""Route tests for the two HUMAN-facing assembly reads over one run:
+"""Route tests for the HUMAN-facing assembly reads over one run:
 
 * ``POST /assembly/{prep_sample_idx}/{processing_idx}/ticket/doget`` — the
   scientist-facing DoGet mint, the counterpart of the service-account one pinned in
@@ -6,8 +6,10 @@
   may ask and how the run is authorized.
 * ``GET /assembly/{prep_sample_idx}/{processing_idx}/genome-map`` — that run's
   contig -> genome lookup, the de novo arm's twin of the reference genome map.
+* ``GET /assembly/{prep_sample_idx}/{processing_idx}/genome-quality/parquet`` — that
+  run's genomes with their CheckM scores, behind the genome map's gates.
 
-The two are together because they share an authorization ladder that runs in the
+They are together because they share an authorization ladder that runs in the
 opposite order to the alignment routes' — access first, existence second — and that
 ordering is a disclosure decision worth pinning in one place.
 """
@@ -16,6 +18,7 @@ import base64
 import json
 import secrets
 import struct
+import threading
 import uuid
 
 import pyarrow as pa
@@ -39,6 +42,7 @@ from qiita_common.assembly_constants import (
 )
 from qiita_common.auth_constants import Scope
 
+from qiita_control_plane.denovo_genome_quality import genome_quality_parquet
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.testing.db_seeds import (
     seed_bare_feature,
@@ -440,6 +444,24 @@ async def test_genome_quality_serves_each_genome_with_its_scores(ctx, run, bin_q
     assert bin_quality["filters"] == [
         (BIN_QUALITY_TABLE, {"prep_sample_idx": [ps], "processing_idx": [run["minted_run"]]})
     ]
+
+
+async def test_genome_quality_builds_its_parquet_off_the_event_loop(
+    ctx, run, bin_quality, monkeypatch
+):
+    ps = run["prep_sample_idx"]
+    bin_quality["rows"] = [(ps, KIND_LCG, "contig_1", 97.5, 0.5)]
+    loop_thread = threading.get_ident()
+    seen: list[int] = []
+
+    def recording(table):
+        seen.append(threading.get_ident())
+        return genome_quality_parquet(table)
+
+    monkeypatch.setattr("qiita_control_plane.routes.assembly.genome_quality_parquet", recording)
+    resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
+    assert resp.status_code == 200, resp.text
+    assert seen and loop_thread not in seen
 
 
 async def test_genome_quality_refuses_a_run_with_an_unscored_genome(ctx, run, bin_quality):

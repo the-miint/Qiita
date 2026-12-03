@@ -364,8 +364,8 @@ async def get_assembly_genome_quality_parquet(
     _scope: Principal = Depends(require_scope(Scope.ASSEMBLY_DOGET)),
 ) -> Response:
     """One assembly run's MAG and LCG genomes with their CheckM scores, as Parquet:
-    `genome_idx` plus `BIN_QUALITY_SCORE_COLUMNS`, one row per genome, read by
-    `fetch_denovo_genome_quality`.
+    `genome_idx` plus `BIN_QUALITY_SCORE_COLUMNS`, one row per genome: the rows
+    `fetch_denovo_genome_quality` returns.
 
     ``assembly:doget``, the scope that opens ``bin_quality`` to a human through
     the run mint. Runs the genome map's gates (``_authorize_assembly_genome_map``)

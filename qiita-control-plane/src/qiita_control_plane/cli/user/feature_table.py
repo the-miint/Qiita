@@ -670,10 +670,8 @@ def _stage_denovo_genome_map(
     import pyarrow as pa  # noqa: PLC0415
 
     # Spelled out rather than derived from the served schemas: importing them here
-    # would pull server-side modules into the CLI. A drift is caught by
-    # `test_an_empty_genome_map_still_stages_typed_relations` for the map, which
-    # stages through the empty branch, and by the genome-quality route's test, which
-    # pins the served types.
+    # would pull server-side modules into the CLI. Each must name the same columns,
+    # with the same types, as the Parquet its route serves, plus `prep_sample_idx`.
     map_schema = pa.schema(
         [
             ("prep_sample_idx", pa.int64()),
