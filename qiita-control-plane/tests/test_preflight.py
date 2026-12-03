@@ -104,7 +104,7 @@ def test_ref_from_record_fields_match_ref_fields(record_type, ref_model):
 def test_ref_from_record(record, entity, expected):
     """Tests the case where every field of a record is set: each value lands on
     the ref field of the same meaning."""
-    ref = ref_from_record(record, type(expected), sample_idx=1, entity=entity)
+    ref = ref_from_record(record, type(expected), entity=entity)
     assert ref == expected
 
 

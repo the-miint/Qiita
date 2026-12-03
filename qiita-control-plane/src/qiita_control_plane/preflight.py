@@ -83,12 +83,12 @@ class SampleRefs(NamedTuple):
 
 
 def ref_from_record[RefT: (BiosampleRef, StudyRef)](
-    record: NamedTuple, ref_model: type[RefT], *, sample_idx: int, entity: str
+    record: NamedTuple, ref_model: type[RefT], *, entity: str
 ) -> RefT:
     """Build `ref_model` from a kl-run-preflight identifier record.
 
-    RAISES `ValueError` naming the sample, the entity and each refused field
-    when the record holds a value that the ref refuses.
+    RAISES `ValueError` naming the entity and each refused field when the record
+    holds a value that the ref refuses.
     """
     fields = {_RECORD_FIELD_RENAMES.get(k, k): v for k, v in record._asdict().items()}
     try:
@@ -97,7 +97,7 @@ def ref_from_record[RefT: (BiosampleRef, StudyRef)](
         problems = "; ".join(
             f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in exc.errors()
         )
-        raise ValueError(f"sample_idx {sample_idx}: {entity} {problems}") from exc
+        raise ValueError(f"{entity} {problems}") from exc
     return ref
 
 
@@ -106,15 +106,16 @@ def sample_refs(info: PlatformSampleInfo) -> SampleRefs:
 
     RAISES `ValueError` when an identifier holds a value that its ref refuses.
     """
-    idx = info.sample_idx
-    biosample = ref_from_record(info.biosample, BiosampleRef, sample_idx=idx, entity="biosample")
-    primary_project = ref_from_record(
-        info.primary_project, StudyRef, sample_idx=idx, entity="primary_project"
-    )
-    secondary_projects = tuple(
-        ref_from_record(p, StudyRef, sample_idx=idx, entity="secondary_projects")
-        for p in info.secondary_projects
-    )
+    # Prefix any refusal with the sample's idx
+    try:
+        biosample = ref_from_record(info.biosample, BiosampleRef, entity="biosample")
+        primary_project = ref_from_record(info.primary_project, StudyRef, entity="primary_project")
+        secondary_projects = tuple(
+            ref_from_record(p, StudyRef, entity="secondary_projects")
+            for p in info.secondary_projects
+        )
+    except ValueError as exc:
+        raise ValueError(f"sample_idx {info.sample_idx}: {exc}") from exc
     refs = SampleRefs(biosample, primary_project, secondary_projects)
     return refs
 

@@ -65,10 +65,13 @@ LOOKUP_IDX_PATTERN = r"^[1-9][0-9]{0,17}$"
 # The name of a study-scoped lookup by a unique field of the study, outside a Literal type.
 UNIQUE_FIELD_KEY = "unique_field"
 
+# The name of a lookup by matrix tube id, outside a Literal type.
+MATRIX_TUBE_ID_KEY = "matrix_tube_id"
+
 # The lookup keys whose values must match a pattern, and that pattern; a key
 # not named here takes any non-blank text.
 _LOOKUP_VALUE_PATTERNS: dict[str, str] = {
-    "matrix_tube_id": MATRIX_TUBE_ID_PATTERN,
+    MATRIX_TUBE_ID_KEY: MATRIX_TUBE_ID_PATTERN,
     IDX_KEY: LOOKUP_IDX_PATTERN,
 }
 

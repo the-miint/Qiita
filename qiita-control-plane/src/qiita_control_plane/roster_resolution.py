@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 import asyncpg
 from qiita_common.models import (
+    MATRIX_TUBE_ID_KEY,
     BiosampleLookupKey,
     BiosampleRef,
     RequestItemProblem,
@@ -43,8 +44,8 @@ BIOSAMPLE_REF_SPEC = RefSpec(
     noun=EntityKind.BIOSAMPLE,
     ref_model=BiosampleRef,
     fetch=fetch_biosample_idxs_by_natural_key,
-    normalizers={"matrix_tube_id": normalize_matrix_tube_id},
-    miss_messages={"matrix_tube_id": "no {noun} has {label}; register it before submitting"},
+    normalizers={MATRIX_TUBE_ID_KEY: normalize_matrix_tube_id},
+    miss_messages={MATRIX_TUBE_ID_KEY: "no {noun} has {label}; register it before submitting"},
 )
 STUDY_REF_SPEC = RefSpec(
     noun=EntityKind.STUDY, ref_model=StudyRef, fetch=fetch_study_idxs_by_natural_key
@@ -92,15 +93,21 @@ def lookup_ref(
     hits: dict[str, int] = {}
     misses: list[tuple[str, str]] = []
     errors: list[tuple[str, str]] = []
+
+    # Visit each identifier kind in field order, skipping those that the ref leaves unset
     for key in spec.ref_model.model_fields:
         raw = getattr(ref, key)
         if raw is None:
             continue
+
+        # Normalize the value to its stored form; record a malformed one as an error
         try:
             value = _normalize(spec, key, raw)
         except ValueError as exc:
             errors.append((key, str(exc)))
             continue
+
+        # Look the value up among this kind's known values, recording a hit or a miss
         label = f"{key} {value!r}"
         idx = by_key.get(key, {}).get(value)
         if idx is None:
@@ -129,9 +136,9 @@ def resolve_ref(
     by_key: Mapping[str, dict[str, int]],
     problems: list[str],
 ) -> ResolvedRef | None:
-    """The entity every identifier on `ref` names, or None after appending why
-    to `problems`: an identifier that cannot be normalized or names nothing, or
-    identifiers that name different entities."""
+    """Resolve `ref` to the entity that every one of its identifiers names. When
+    an identifier cannot be normalized or names nothing, or the identifiers name
+    different entities, append why to `problems` and return None."""
     lookup = lookup_ref(ref, spec, by_key)
 
     # Report each failed identifier in field order, as the ref lists them

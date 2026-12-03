@@ -7,6 +7,7 @@ from qiita_common.models import (
     AllOrNothingFailure,
     BiosampleRef,
     RequestItemProblem,
+    RequestItemWarning,
     RosterProblem,
     RosterResolveFailure,
     RosterResolveRequest,
@@ -111,6 +112,14 @@ def test_failure_round_trips() -> None:
     )
     again = AllOrNothingFailure.model_validate(failure.model_dump(mode="json"))
     assert again == failure
+
+
+def test_AllOrNothingFailure_rejects_warning() -> None:
+    """Tests the case where a warning is passed as a problem: a warning is not a
+    problem, so the failure does not accept it."""
+    warning = RequestItemWarning(item_id="1", message="flagged do-not-use")
+    with pytest.raises(ValidationError):
+        AllOrNothingFailure(message="1 of 1 rows did not resolve", problems=[warning])
 
 
 def test_roster_failure_names_are_the_shared_models() -> None:
