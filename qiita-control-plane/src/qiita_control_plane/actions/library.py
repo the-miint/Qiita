@@ -1471,7 +1471,11 @@ async def _export_query_to_parquet(
     # control plane serves from is free while they run; only the cursor's statements
     # are awaited on the loop. One worker runs them in submission order: if the
     # export is cancelled while a batch is in the thread, the close queues behind it
-    # rather than running beside it.
+    # rather than running beside it. Not `miint.run_on_connection`'s gate and
+    # interrupt: a pyarrow conversion or write has nothing to interrupt, and the
+    # order of one private worker is all the close needs. A second cancellation
+    # during the awaited close returns before it runs; `shutdown(wait=False)` leaves
+    # the queued close to run (its default `cancel_futures=False`), after the task.
     loop = asyncio.get_running_loop()
     worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parquet-export")
     writer = pq.ParquetWriter(

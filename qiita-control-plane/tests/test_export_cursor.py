@@ -2,6 +2,7 @@
 cursor gets for the de novo genome-map export returns rows before it has read the
 table. `_export_cursor_statement` carries why and the live measurement."""
 
+import asyncio
 import json
 import threading
 
@@ -178,27 +179,25 @@ async def test_a_cancelled_export_closes_the_writer_after_the_batch_in_flight(
     postgres_pool, tmp_path, monkeypatch
 ):
     """Cancelled while a batch is converting in the worker thread, the export closes
-    the writer only once that batch has finished, never beside it."""
-    import asyncio
-    import time
-
+    the writer only once that batch has finished, never beside it. The first batch
+    is held in the thread until after the cancel."""
     from qiita_control_plane.actions import library
 
-    events: list[tuple[str, float]] = []
-    started = threading.Event()
+    events: list[str] = []
+    started, release = threading.Event(), threading.Event()
     real_table, real_close = library.pa.table, library.pq.ParquetWriter.close
 
-    def slow_table(*args, **kwargs):
+    def held_table(*args, **kwargs):
         started.set()
-        time.sleep(0.3)
-        events.append(("table_end", time.monotonic()))
+        assert release.wait(10)
+        events.append("table_end")
         return real_table(*args, **kwargs)
 
     def close(self, *args, **kwargs):
-        events.append(("close_start", time.monotonic()))
+        events.append("close_start")
         return real_close(self, *args, **kwargs)
 
-    monkeypatch.setattr(library.pa, "table", slow_table)
+    monkeypatch.setattr(library.pa, "table", held_table)
     monkeypatch.setattr(library.pq.ParquetWriter, "close", close)
     task = asyncio.create_task(
         _export_query_to_parquet(
@@ -209,11 +208,11 @@ async def test_a_cancelled_export_closes_the_writer_after_the_batch_in_flight(
             sink=tmp_path / "cancelled.parquet",
         )
     )
-    await asyncio.to_thread(started.wait, 10)
+    assert await asyncio.to_thread(started.wait, 10), "the first batch never reached the thread"
     task.cancel()
+    await asyncio.sleep(0.1)
+    release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    names = [name for name, _ in events]
-    assert names == ["table_end", "close_start"], events
-    assert events[1][1] >= events[0][1]
+    assert events == ["table_end", "close_start"]
