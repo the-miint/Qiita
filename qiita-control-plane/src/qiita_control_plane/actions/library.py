@@ -78,8 +78,8 @@ from ..repositories.alignment_definition import (
 )
 from ..repositories.amplicon import assert_pool_samples_completed, close_amplicon_samples
 from ..repositories.assembly import (
-    ASSEMBLY_GENOME_MAP_PAIRS_SQL,
     ASSEMBLY_GENOME_MAP_ROWS_SQL,
+    ASSEMBLY_MEMBER_GENOME_SQL,
     ASSEMBLY_MEMBERSHIP_ROWS_SQL,
     assembly_genome_source_id,
     insert_assembly_membership_rows,
@@ -1386,14 +1386,15 @@ def _do_get_reference_taxonomy(data_plane_url: str, ticket_bytes: bytes, out_pat
     return out_path
 
 
-# The cursor `_export_query_to_parquet` declares, one per transaction, and the
+# The cursor that `_export_query_to_parquet` declares, one per transaction, and the
 # statement that reads it in `_CHUNK_SIZE` batches.
 _EXPORT_CURSOR = "qiita_export"
 _EXPORT_FETCH_SQL = f"FETCH {_CHUNK_SIZE} FROM {_EXPORT_CURSOR}"
 
 
-def export_cursor_statement(sql: str) -> str:
-    """The `DECLARE` that `_export_query_to_parquet` runs `sql` through.
+def _export_cursor_statement(sql: str) -> str:
+    """The `DECLARE` that `_export_query_to_parquet` runs `sql` through. `sql` is
+    interpolated, not bound: it is a module-level query constant, never request input.
 
     A SQL-level cursor rather than asyncpg's `conn.cursor()`. asyncpg's cursor is a
     protocol-level portal (Bind, then Execute with a row count), which Postgres plans
@@ -1410,9 +1411,10 @@ def export_cursor_statement(sql: str) -> str:
     qiita.assembly_membership (4.6 GB) dropped from the DB VM's page cache: through
     the portal, a Seq Scan and HashAggregate, the first fetch took 31.87 s of 32.46 s
     in total; through `DECLARE`, an Index Scan on the primary key and an Incremental
-    Sort, the slowest fetch took 2.79 s, and 174.27 s in total. Warm, the first
-    fetch took 3.07 s and 0.02 s. The cold total is the cost: the index read is in
-    random order. Only that query was measured.
+    Sort, the slowest fetch took 2.79 s. `DECLARE` made the whole export take
+    174.27 s rather than 32.46 s, because it reads the primary-key index in random
+    order. Warm, the first fetch took 3.07 s through the portal and 0.02 s through
+    `DECLARE`. Only that query was measured.
     """
     return f"DECLARE {_EXPORT_CURSOR} NO SCROLL CURSOR FOR {sql}"
 
@@ -1428,7 +1430,7 @@ async def _export_query_to_parquet(
 ) -> None:
     """Stream a query's rows to a Parquet at `sink` in `_CHUNK_SIZE` batches.
 
-    A server-side cursor inside one transaction (`export_cursor_statement` says why
+    A server-side cursor inside one transaction (`_export_cursor_statement` says why
     it is a SQL-level `DECLARE`), never `fetch()`-all: a GG2-scale
     reference has millions of members, and the point of this shape is that this
     process never holds the whole ROW SET. A `Path` sink also never holds the whole
@@ -1478,7 +1480,7 @@ async def _export_query_to_parquet(
                 buffered_bytes = 0
 
         async with pool.acquire() as conn, conn.transaction():
-            await conn.execute(export_cursor_statement(sql), *params)
+            await conn.execute(_export_cursor_statement(sql), *params)
             # Prepared here, not through `conn.fetch`: asyncpg's statement cache is
             # keyed by query text, and `_EXPORT_FETCH_SQL`'s text is the same for every
             # export, so a cached FETCH keeps the first export's columns and the next
@@ -1628,14 +1630,6 @@ async def assembly_membership_parquet(
         compression=PARQUET_COMPRESSION,
     )
     return sink.getvalue().to_pybytes()
-
-
-# `export_assembly_member_genome`'s rows: $1 the cohort's prep_sample_idx list,
-# $2 the run's processing_idx.
-ASSEMBLY_MEMBER_GENOME_SQL = (
-    "SELECT DISTINCT am.prep_sample_idx, am.feature_idx, am.genome_idx"
-    + ASSEMBLY_GENOME_MAP_PAIRS_SQL
-)
 
 
 async def export_assembly_member_genome(

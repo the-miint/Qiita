@@ -1,8 +1,8 @@
 ### Fixed
 
 - **Control-plane Parquet exports read Postgres through a `DECLARE`d cursor, so the
-  first fetch no longer has to run the whole query (#N).** The workspace exports a
-  job reads (the reference and de novo genome maps, the subject genome map) and the
+  first fetch no longer has to run the whole query (#N).** The workspace exports
+  that a job reads (the reference and de novo genome maps, the subject genome map) and the
   Parquet bodies of the genome-map and assembly-membership routes previously ran their
   query through asyncpg's protocol-level cursor. Postgres plans that as a plain query,
   so for the de novo genome map the first 10,000-row fetch ran the whole scan and

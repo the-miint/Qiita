@@ -1,6 +1,6 @@
-"""`_export_query_to_parquet` reads through a `DECLARE`d cursor, and the plan that
+"""`_export_query_to_parquet` reads through a `DECLARE`d cursor, and the plan that the
 cursor gets for the de novo genome-map export returns rows before it has read the
-table. `export_cursor_statement` carries why and the live measurement."""
+table. `_export_cursor_statement` carries why and the live measurement."""
 
 import json
 
@@ -8,29 +8,30 @@ import asyncpg
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from qiita_common.assembly_constants import KIND_LCG, KIND_MAG, KIND_UNBINNED
 
 from qiita_control_plane.actions.library import (
     _CHUNK_SIZE,
-    ASSEMBLY_MEMBER_GENOME_SQL,
+    _export_cursor_statement,
     _export_query_to_parquet,
-    export_cursor_statement,
 )
+from qiita_control_plane.repositories.assembly import ASSEMBLY_MEMBER_GENOME_SQL
 
 pytestmark = pytest.mark.db
 
-# Shaped like the live table at a smaller scale: every prep_sample has rows of every
-# kind under each of three runs, and the cohort is a twentieth of the prep_samples.
-# At this size the plain plan already ends in a HashAggregate (checked below, so a
-# planner change that stops this from discriminating fails here rather than passing).
+# Shaped like the live table at a smaller scale: each prep_sample has rows of every
+# kind, all with a minted genome_idx, under one of three runs; the cohort is a
+# twentieth of the prep_samples, all under run 1. At this size the plain plan already
+# ends in a HashAggregate (checked below, so a planner change that stops this from
+# discriminating fails here rather than passing).
 _PREP_SAMPLES = 300
 _ROWS_PER_PREP_SAMPLE = 1_000
 _SEED_SQL = (
     "INSERT INTO pg_temp.am"
     " (prep_sample_idx, processing_idx, kind, bin_id, feature_idx, genome_idx, raw_name)"
     " SELECT ps, 1 + ps % 3,"
-    "        CASE WHEN i % 5 = 0 THEN 'UNBINNED' WHEN i % 2 = 0 THEN 'MAG' ELSE 'LCG' END,"
-    "        'bin.' || (i % 40), ps * 100000 + i,"
-    "        CASE WHEN i % 5 = 0 THEN NULL ELSE ps * 100 + i % 40 END,"
+    "        CASE WHEN i % 5 = 0 THEN $3 WHEN i % 2 = 0 THEN $4 ELSE $5 END,"
+    "        'bin.' || (i % 40), ps * 100000 + i, ps * 100 + i % 40,"
     "        repeat('x', 60) || i"
     " FROM generate_series(1, $1::int) ps, generate_series(1, $2::int) i"
 )
@@ -45,9 +46,11 @@ async def test_the_de_novo_export_cursor_starts_returning_rows_before_reading_th
     postgres_pool,
 ):
     """The plain plan of the de novo export ends in a HashAggregate: its first row
-    comes after the whole scan. The `DECLARE` the export runs gets a plan whose first
-    row costs a small fraction of the whole. Planned against a temporary copy of
-    qiita.assembly_membership with its indexes, so the seeded rows need no parents."""
+    comes after the whole scan. The `DECLARE` that the export runs gets a plan whose
+    first row costs a small fraction of the whole. Plain `EXPLAIN` stands in for
+    asyncpg's protocol cursor, which gets the same plan (seen through `auto_explain`
+    on this fixture). Planned against a temporary copy of qiita.assembly_membership
+    with its indexes and CHECK constraints, so the seeded rows need no parents."""
     temp_sql = ASSEMBLY_MEMBER_GENOME_SQL.replace("qiita.assembly_membership", "pg_temp.am")
     assert temp_sql.count("pg_temp.am") == 1
     cohort = [ps for ps in range(1, _PREP_SAMPLES + 1) if 1 + ps % 3 == 1][: _PREP_SAMPLES // 20]
@@ -57,14 +60,17 @@ async def test_the_de_novo_export_cursor_starts_returning_rows_before_reading_th
         await tr.start()
         try:
             await conn.execute(
-                "CREATE TEMP TABLE am (LIKE qiita.assembly_membership INCLUDING INDEXES)"
+                "CREATE TEMP TABLE am (LIKE qiita.assembly_membership"
+                " INCLUDING INDEXES INCLUDING CONSTRAINTS)"
                 " ON COMMIT DROP"
             )
-            await conn.execute(_SEED_SQL, _PREP_SAMPLES, _ROWS_PER_PREP_SAMPLE)
+            await conn.execute(
+                _SEED_SQL, _PREP_SAMPLES, _ROWS_PER_PREP_SAMPLE, KIND_UNBINNED, KIND_MAG, KIND_LCG
+            )
             await conn.execute("ANALYZE pg_temp.am")
 
             plain = await _plan_root(conn, temp_sql, cohort, 1)
-            declared = await _plan_root(conn, export_cursor_statement(temp_sql), cohort, 1)
+            declared = await _plan_root(conn, _export_cursor_statement(temp_sql), cohort, 1)
         finally:
             await tr.rollback()
 
