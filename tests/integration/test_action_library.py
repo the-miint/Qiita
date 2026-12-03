@@ -328,6 +328,7 @@ async def test_a_concurrent_load_waits_for_the_first_and_is_then_refused(
     import asyncpg
     from qiita_control_plane.actions import library
     from qiita_control_plane.actions.library import GenomeLinkConflict
+    from qiita_control_plane.testing.postgres import cancel_unfinished
 
     shared = _md5_uuid(f"S{uuid.uuid4()}")
     first, second = (f"G{uuid.uuid4().hex[:9]}" for _ in range(2))
@@ -348,11 +349,12 @@ async def test_a_concurrent_load_waits_for_the_first_and_is_then_refused(
     short_pool = await asyncpg.create_pool(
         postgres_url, min_size=1, max_size=4, command_timeout=1.0
     )
-    load_a = asyncio.create_task(
-        _load_genome_map(postgres_pool, tmp_path, "a", [shared], [("seq0", "genbank", first)])
-    )
-    await asyncio.wait_for(checked.wait(), 30)
+    load_a = load_b = None
     try:
+        load_a = asyncio.create_task(
+            _load_genome_map(postgres_pool, tmp_path, "a", [shared], [("seq0", "genbank", first)])
+        )
+        await asyncio.wait_for(checked.wait(), 30)
         load_b = asyncio.create_task(
             _load_genome_map(short_pool, tmp_path, "b", [shared], [("seq0", "genbank", second)])
         )
@@ -363,7 +365,9 @@ async def test_a_concurrent_load_waits_for_the_first_and_is_then_refused(
         with pytest.raises(GenomeLinkConflict):
             await asyncio.wait_for(load_b, 30)
     finally:
-        await short_pool.close()
+        release.set()
+        await cancel_unfinished(load_a, load_b)
+        short_pool.terminate()
     assert await _genome_names(postgres_pool, mapping[str(shared)]) == {first}
 
 
