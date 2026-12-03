@@ -1,0 +1,127 @@
+"""`_export_query_to_parquet` reads through a `DECLARE`d cursor, and the plan that
+cursor gets for the de novo genome-map export returns rows before it has read the
+table. `export_cursor_statement` carries why and the live measurement."""
+
+import json
+
+import asyncpg
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from qiita_control_plane.actions.library import (
+    _CHUNK_SIZE,
+    ASSEMBLY_MEMBER_GENOME_SQL,
+    _export_query_to_parquet,
+    export_cursor_statement,
+)
+
+pytestmark = pytest.mark.db
+
+# Shaped like the live table at a smaller scale: every prep_sample has rows of every
+# kind under each of three runs, and the cohort is a twentieth of the prep_samples.
+# At this size the plain plan already ends in a HashAggregate (checked below, so a
+# planner change that stops this from discriminating fails here rather than passing).
+_PREP_SAMPLES = 300
+_ROWS_PER_PREP_SAMPLE = 1_000
+_SEED_SQL = (
+    "INSERT INTO pg_temp.am"
+    " (prep_sample_idx, processing_idx, kind, bin_id, feature_idx, genome_idx, raw_name)"
+    " SELECT ps, 1 + ps % 3,"
+    "        CASE WHEN i % 5 = 0 THEN 'UNBINNED' WHEN i % 2 = 0 THEN 'MAG' ELSE 'LCG' END,"
+    "        'bin.' || (i % 40), ps * 100000 + i,"
+    "        CASE WHEN i % 5 = 0 THEN NULL ELSE ps * 100 + i % 40 END,"
+    "        repeat('x', 60) || i"
+    " FROM generate_series(1, $1::int) ps, generate_series(1, $2::int) i"
+)
+
+
+async def _plan_root(conn, sql: str, *params) -> dict:
+    plan = json.loads(await conn.fetchval("EXPLAIN (FORMAT JSON) " + sql, *params))
+    return plan[0]["Plan"]
+
+
+async def test_the_de_novo_export_cursor_starts_returning_rows_before_reading_the_table(
+    postgres_pool,
+):
+    """The plain plan of the de novo export ends in a HashAggregate: its first row
+    comes after the whole scan. The `DECLARE` the export runs gets a plan whose first
+    row costs a small fraction of the whole. Planned against a temporary copy of
+    qiita.assembly_membership with its indexes, so the seeded rows need no parents."""
+    temp_sql = ASSEMBLY_MEMBER_GENOME_SQL.replace("qiita.assembly_membership", "pg_temp.am")
+    assert temp_sql.count("pg_temp.am") == 1
+    cohort = [ps for ps in range(1, _PREP_SAMPLES + 1) if 1 + ps % 3 == 1][: _PREP_SAMPLES // 20]
+
+    async with postgres_pool.acquire() as conn:
+        tr = conn.transaction()
+        await tr.start()
+        try:
+            await conn.execute(
+                "CREATE TEMP TABLE am (LIKE qiita.assembly_membership INCLUDING INDEXES)"
+                " ON COMMIT DROP"
+            )
+            await conn.execute(_SEED_SQL, _PREP_SAMPLES, _ROWS_PER_PREP_SAMPLE)
+            await conn.execute("ANALYZE pg_temp.am")
+
+            plain = await _plan_root(conn, temp_sql, cohort, 1)
+            declared = await _plan_root(conn, export_cursor_statement(temp_sql), cohort, 1)
+        finally:
+            await tr.rollback()
+
+    assert plain["Node Type"] == "Aggregate" and plain["Strategy"] == "Hashed", plain
+    assert plain["Startup Cost"] > plain["Total Cost"] / 2, plain
+    assert declared["Startup Cost"] < declared["Total Cost"] / 10, declared
+
+
+async def test_an_export_of_several_fetches_returns_every_row_and_frees_the_cursor_name(
+    postgres_pool, tmp_path
+):
+    """More rows than one `FETCH`, twice on one pool: the cursor closes with its
+    transaction, so the next export can declare the same name."""
+    n = 2 * _CHUNK_SIZE + 1
+    schema = pa.schema([("n", pa.int64())])
+    for attempt in range(2):
+        out = tmp_path / f"export_{attempt}.parquet"
+        await _export_query_to_parquet(
+            postgres_pool,
+            sql="SELECT g::bigint AS n FROM generate_series(1, $1::int) g",
+            params=(n,),
+            schema=schema,
+            sink=out,
+        )
+        assert sorted(pq.read_table(out).column("n").to_pylist()) == list(range(1, n + 1))
+
+
+async def test_an_empty_export_still_writes_a_typed_parquet(postgres_pool, tmp_path):
+    out = tmp_path / "empty.parquet"
+    schema = pa.schema([("n", pa.int64())])
+    await _export_query_to_parquet(
+        postgres_pool,
+        sql="SELECT g::bigint AS n FROM generate_series(1, $1::int) g WHERE false",
+        params=(1,),
+        schema=schema,
+        sink=out,
+    )
+    table = pq.read_table(out)
+    assert table.num_rows == 0 and table.schema == schema
+
+
+async def test_exports_of_different_columns_on_one_connection(postgres_url, tmp_path):
+    """Every export's FETCH has the same text; a one-connection pool puts two
+    exports of different column counts on the same connection."""
+    pool = await asyncpg.create_pool(postgres_url, min_size=1, max_size=1)
+    try:
+        for columns in (("a", "b"), ("a", "b", "c"), ("a", "b")):
+            out = tmp_path / f"export_{len(columns)}.parquet"
+            schema = pa.schema([(c, pa.int64()) for c in columns])
+            select = ", ".join(f"g::bigint AS {c}" for c in columns)
+            await _export_query_to_parquet(
+                pool,
+                sql=f"SELECT {select} FROM generate_series(1, $1::int) g",
+                params=(3,),
+                schema=schema,
+                sink=out,
+            )
+            assert pq.read_table(out).schema == schema
+    finally:
+        await pool.close()

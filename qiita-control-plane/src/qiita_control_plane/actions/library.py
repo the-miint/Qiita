@@ -1386,6 +1386,37 @@ def _do_get_reference_taxonomy(data_plane_url: str, ticket_bytes: bytes, out_pat
     return out_path
 
 
+# The cursor `_export_query_to_parquet` declares, one per transaction, and the
+# statement that reads it in `_CHUNK_SIZE` batches.
+_EXPORT_CURSOR = "qiita_export"
+_EXPORT_FETCH_SQL = f"FETCH {_CHUNK_SIZE} FROM {_EXPORT_CURSOR}"
+
+
+def export_cursor_statement(sql: str) -> str:
+    """The `DECLARE` that `_export_query_to_parquet` runs `sql` through.
+
+    A SQL-level cursor rather than asyncpg's `conn.cursor()`. asyncpg's cursor is a
+    protocol-level portal (Bind, then Execute with a row count), which Postgres plans
+    as a plain query; a `DECLARE`d cursor is planned to return its first rows early
+    (`cursor_tuple_fraction`,
+    https://www.postgresql.org/docs/17/runtime-config-query.html#GUC-CURSOR-TUPLE-FRACTION).
+    Where the plain plan ends in a blocking node, a HashAggregate or a full Sort, the
+    portal's first fetch runs the whole query, and that fetch has to finish inside
+    the pool's `command_timeout` (`db.get_pool`). Each `FETCH` here is its own
+    statement under that timeout.
+
+    Measured on the live DB on 2026-12-02 with the de novo genome-map export
+    (`ASSEMBLY_MEMBER_GENOME_SQL`), 479 prep_samples, 1,600,032 rows, with
+    qiita.assembly_membership (4.6 GB) dropped from the DB VM's page cache: through
+    the portal, a Seq Scan and HashAggregate, the first fetch took 31.87 s of 32.46 s
+    in total; through `DECLARE`, an Index Scan on the primary key and an Incremental
+    Sort, the slowest fetch took 2.79 s, and 174.27 s in total. Warm, the first
+    fetch took 3.07 s and 0.02 s. The cold total is the cost: the index read is in
+    random order. Only that query was measured.
+    """
+    return f"DECLARE {_EXPORT_CURSOR} NO SCROLL CURSOR FOR {sql}"
+
+
 async def _export_query_to_parquet(
     pool: asyncpg.Pool,
     *,
@@ -1397,7 +1428,8 @@ async def _export_query_to_parquet(
 ) -> None:
     """Stream a query's rows to a Parquet at `sink` in `_CHUNK_SIZE` batches.
 
-    A server-side cursor inside one transaction, never `fetch()`-all: a GG2-scale
+    A server-side cursor inside one transaction (`export_cursor_statement` says why
+    it is a SQL-level `DECLARE`), never `fetch()`-all: a GG2-scale
     reference has millions of members, and the point of this shape is that this
     process never holds the whole ROW SET. A `Path` sink also never holds the whole
     output; an in-memory sink holds the encoded body by construction, which is the
@@ -1446,8 +1478,13 @@ async def _export_query_to_parquet(
                 buffered_bytes = 0
 
         async with pool.acquire() as conn, conn.transaction():
-            cursor = await conn.cursor(sql, *params)
-            while batch := await cursor.fetch(_CHUNK_SIZE):
+            await conn.execute(export_cursor_statement(sql), *params)
+            # Prepared here, not through `conn.fetch`: asyncpg's statement cache is
+            # keyed by query text, and `_EXPORT_FETCH_SQL`'s text is the same for every
+            # export, so a cached FETCH keeps the first export's columns and the next
+            # export of a different shape fails to decode.
+            fetch = await conn.prepare(_EXPORT_FETCH_SQL)
+            while batch := await fetch.fetch():
                 table = pa.table(
                     {name: [r[name] for r in batch] for name in schema.names},
                     schema=schema,
@@ -1593,6 +1630,14 @@ async def assembly_membership_parquet(
     return sink.getvalue().to_pybytes()
 
 
+# `export_assembly_member_genome`'s rows: $1 the cohort's prep_sample_idx list,
+# $2 the run's processing_idx.
+ASSEMBLY_MEMBER_GENOME_SQL = (
+    "SELECT DISTINCT am.prep_sample_idx, am.feature_idx, am.genome_idx"
+    + ASSEMBLY_GENOME_MAP_PAIRS_SQL
+)
+
+
 async def export_assembly_member_genome(
     pool: asyncpg.Pool,
     *,
@@ -1627,8 +1672,7 @@ async def export_assembly_member_genome(
     """
     await _export_query_to_parquet(
         pool,
-        sql="SELECT DISTINCT am.prep_sample_idx, am.feature_idx, am.genome_idx"
-        + ASSEMBLY_GENOME_MAP_PAIRS_SQL,
+        sql=ASSEMBLY_MEMBER_GENOME_SQL,
         params=(prep_sample_idx, processing_idx),
         schema=pa.schema(
             [
