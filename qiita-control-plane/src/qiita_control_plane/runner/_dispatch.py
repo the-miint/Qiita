@@ -673,14 +673,18 @@ async def _dispatch_step(
     # below corrects it. record_submitting is idempotent on re-entry, so a
     # recovery resuming this exact attempt doesn't reset the row.
     job_name = f"qiita-wt{ctx.work_ticket_idx}-{entry.name}-a{attempt}"
-    await step_progress.record_submitting(
-        ctx.pool,
+    await _retry_transient_db(
+        lambda: step_progress.record_submitting(
+            ctx.pool,
+            work_ticket_idx=ctx.work_ticket_idx,
+            step_index=step_index,
+            attempt=attempt,
+            step_name=entry.name,
+            compute_target=ComputeTarget.SLURM,
+            job_name=job_name,
+        ),
         work_ticket_idx=ctx.work_ticket_idx,
-        step_index=step_index,
-        attempt=attempt,
-        step_name=entry.name,
-        compute_target=ComputeTarget.SLURM,
-        job_name=job_name,
+        what="recording the step's write-ahead row",
     )
 
     handle = await _adopt_or_submit(
@@ -742,8 +746,12 @@ async def _dispatch_step(
             failure_reason=exc.reason[:2000],
         )
         raise
-    await step_progress.record_completed(
-        ctx.pool, work_ticket_idx=ctx.work_ticket_idx, step_index=step_index, attempt=attempt
+    await _retry_transient_db(
+        lambda: step_progress.record_completed(
+            ctx.pool, work_ticket_idx=ctx.work_ticket_idx, step_index=step_index, attempt=attempt
+        ),
+        work_ticket_idx=ctx.work_ticket_idx,
+        what="recording the step completed",
     )
     # Convention: the orchestrator's output dict keys match the YAML's
     # `outputs:` names exactly. A mismatch is a workflow authoring error and

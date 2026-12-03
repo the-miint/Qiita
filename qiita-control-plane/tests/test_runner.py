@@ -1919,6 +1919,7 @@ async def test_transient_db_error_marks_failed_as_retriable(
     permanent)."""
     from qiita_control_plane import runner as _runner
 
+    monkeypatch.setattr(_runner, "_RUNNER_DB_BACKOFF_SECONDS", 0.0)
     workspace_root = tmp_path / "ws"
     work_ticket_idx = pending_work_ticket["work_ticket_idx"]
     backend = FakeBackendClient()
@@ -5188,6 +5189,21 @@ async def _progress_rows(pool, work_ticket_idx):
     return await step_progress.load_step_progress(pool, work_ticket_idx)
 
 
+def _commits_then_transient(real):
+    """Wrap `real` so its first call runs it and then raises a bare TimeoutError, as
+    when a write commits and its reply is lost; later calls go through."""
+
+    async def wrapper(*args, **kwargs):
+        wrapper.calls += 1
+        result = await real(*args, **kwargs)
+        if wrapper.calls == 1:
+            raise TimeoutError
+        return result
+
+    wrapper.calls = 0
+    return wrapper
+
+
 def _transient_then(real, failures: int):
     """Wrap `real` so its first `failures` calls raise a bare TimeoutError (what an
     asyncpg `command_timeout` raises) and later calls go through. Records the
@@ -5206,16 +5222,18 @@ def _transient_then(real, failures: int):
 async def test_transient_db_errors_around_a_slurm_step_are_retried_in_place(
     postgres_pool, slurm_ticket, tmp_path, monkeypatch
 ):
-    """A transient DB error on recording the job id after a successful submit, or on
-    recording the step running, is retried in place: the ticket completes against
-    the one submitted job instead of being left in processing or failed."""
+    """A transient DB error on recording the job id after a successful submit, the
+    step running, or the step completed, is retried in place: the ticket completes
+    against the one submitted job instead of being left in processing or failed."""
     from qiita_control_plane import runner as _runner
 
     monkeypatch.setattr(_runner, "_RUNNER_DB_BACKOFF_SECONDS", 0.0)
     submitted = _transient_then(step_progress.record_submitted, _runner._RUNNER_DB_MAX_ATTEMPTS - 1)
     running = _transient_then(step_progress.record_running, _runner._RUNNER_DB_MAX_ATTEMPTS - 1)
+    completed = _transient_then(step_progress.record_completed, _runner._RUNNER_DB_MAX_ATTEMPTS - 1)
     monkeypatch.setattr(_runner.step_progress, "record_submitted", submitted)
     monkeypatch.setattr(_runner.step_progress, "record_running", running)
+    monkeypatch.setattr(_runner.step_progress, "record_completed", completed)
     backend = FakeSlurmBackendClient(
         status_script=[StepStatus.RUNNING, StepStatus.COMPLETED],
         result_script=[{"result": "result.parquet"}],
@@ -5228,7 +5246,7 @@ async def test_transient_db_errors_around_a_slurm_step_are_retried_in_place(
     )
     assert state == "completed"
     assert backend.submit_calls == 1
-    assert submitted.calls == running.calls == _runner._RUNNER_DB_MAX_ATTEMPTS
+    assert submitted.calls == running.calls == completed.calls == _runner._RUNNER_DB_MAX_ATTEMPTS
     rows = await _progress_rows(postgres_pool, slurm_ticket)
     assert [(r.state, r.slurm_job_id) for r in rows] == [(StepProgressState.COMPLETED, 4242)]
 
@@ -5261,7 +5279,8 @@ async def test_a_transient_db_error_marking_the_ticket_failed_is_retried(
     postgres_pool, pending_work_ticket, library_spy, tmp_path, monkeypatch
 ):
     """The catch-all's own write is retried in place too: a blip on marking the
-    ticket FAILED still leaves it FAILED, not in processing."""
+    ticket FAILED still leaves it FAILED, not in processing, and the original
+    exception is what propagates."""
     from qiita_control_plane import runner as _runner
     from qiita_control_plane.runner import _workflow
 
@@ -5282,6 +5301,62 @@ async def test_a_transient_db_error_marking_the_ticket_failed_is_retried(
     )
     assert state == "failed"
     assert to_failed.calls == 2
+
+
+async def test_a_failed_write_whose_reply_was_lost_is_repeated_without_error(
+    postgres_pool, pending_work_ticket, library_spy, tmp_path, monkeypatch
+):
+    """Marking the ticket FAILED commits, then its reply is lost: the repeat finds
+    the same failure already recorded and is a no-op, so the step's own exception
+    propagates, not a refused transition."""
+    from qiita_control_plane import runner as _runner
+    from qiita_control_plane.runner import _workflow
+
+    monkeypatch.setattr(_runner, "_RUNNER_DB_BACKOFF_SECONDS", 0.0)
+    to_failed = _commits_then_transient(_workflow._transition_to_failed)
+    monkeypatch.setattr(_workflow, "_transition_to_failed", to_failed)
+    workspace_root = tmp_path / "ws"
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    backend = FakeBackendClient()
+    _populate_step_outputs(backend, workspace_root / str(work_ticket_idx))
+    library_spy.state["fail_on"] = LibraryPrimitive.MINT_FEATURES
+
+    with pytest.raises(RuntimeError, match="simulated mint-features failure"):
+        await _run(work_ticket_idx, postgres_pool, backend, workspace_root)
+
+    row = await postgres_pool.fetchrow(
+        "SELECT state, failure_type FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    assert (row["state"], row["failure_type"]) == ("failed", "permanent")
+    assert to_failed.calls == 2
+
+
+async def test_marking_failed_still_refuses_a_ticket_failed_differently(
+    postgres_pool, pending_work_ticket
+):
+    """The repeat is a no-op only for the same failure: a ticket already FAILED with
+    another reason (an operator's force-fail) is still refused."""
+    from qiita_control_plane.runner import _transition_to_failed
+
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    first = dict(
+        failure_type=FailureType.PERMANENT,
+        failure_stage=WorkTicketFailureStage.STEP_RUN,
+        failure_step_name="hash",
+        failure_reason="first",
+    )
+    await _transition_to_failed(postgres_pool, work_ticket_idx, **first)
+    await _transition_to_failed(postgres_pool, work_ticket_idx, **first)
+    with pytest.raises(RuntimeError, match="mark FAILED"):
+        await _transition_to_failed(
+            postgres_pool, work_ticket_idx, **{**first, "failure_reason": "second"}
+        )
+    reason = await postgres_pool.fetchval(
+        "SELECT failure_reason FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    assert reason == "first"
 
 
 async def test_long_running_step_completes_without_timeout(postgres_pool, slurm_ticket, tmp_path):

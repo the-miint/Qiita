@@ -61,11 +61,13 @@ _INFRA_RETRY_BACKOFF_CAP_SECONDS = 60.0
 # pool drain race) surfaces as a `PostgresConnectionError` / `InterfaceError`.
 # None of these mean the step's WORK failed — the ticket's true state is fully
 # recoverable from the DB once it is reachable again — so the runner extends its
-# never-fail-on-outage rule to them: the runner's DB calls while a step is
-# submitted, polled and finished are retried in place (`_retry_transient_db`),
-# and if a transient DB error still escapes a runner DB call it is recorded
-# RETRIABLE (not PERMANENT) in run_workflow's catch-all so a `/run` redrive
-# re-attempts instead of the ticket being abandoned as a deterministic failure.
+# never-fail-on-outage rule to them: the runner's DB calls around a dispatched
+# step (`_dispatch_step`'s progress writes, the poll loop's reads and writes, the
+# in-place retry marker) and the catch-all's FAILED write are retried in place
+# (`_retry_transient_db`), and if a transient DB error still escapes a runner DB
+# call it is recorded RETRIABLE (not PERMANENT) in run_workflow's catch-all so a
+# `/run` redrive re-attempts instead of the ticket being abandoned as a
+# deterministic failure.
 # A real SQL error (constraint violation, query bug) is a `PostgresError` that is
 # NOT one of these, so it still propagates as permanent.
 #
@@ -102,8 +104,8 @@ def _is_transient_db_error(exc: BaseException) -> bool:
 
 # `_retry_transient_db`'s bound: attempts, and the backoff before the n-th retry
 # (n × this). The force-fail check also overrides the pool's 10 s `command_timeout`
-# with `_POLL_DB_READ_TIMEOUT_SECONDS`: it is one cheap read, and under a lock wait,
-# checkpoint or load spike 10 s was what abandoned a healthy in-flight job. The
+# with `_POLL_DB_READ_TIMEOUT_SECONDS`: it is one cheap read, and a lock wait,
+# checkpoint or load spike can hold it past 10 s while the job is healthy. The
 # total in-place wait (≈ attempts × timeout) stays well under any SLURM walltime.
 _POLL_DB_READ_TIMEOUT_SECONDS = 30.0
 _RUNNER_DB_MAX_ATTEMPTS = 3
@@ -141,13 +143,13 @@ async def _retry_transient_db[T](
 ) -> T:
     """Run one of the runner's own DB calls, `op`, retrying it in place up to
     `_RUNNER_DB_MAX_ATTEMPTS` on a transient DB error (`_TRANSIENT_DB_ERRORS`), with
-    a backoff between attempts. After the last attempt the error propagates, and
-    run_workflow's catch-all records the ticket RETRIABLE; a non-transient error
-    propagates on the first raise. `what` names the call in the warning.
+    a backoff between attempts. After the last attempt the error propagates; a
+    non-transient error propagates on the first raise. `what` names the call in the
+    warning.
 
     For calls that are safe to repeat: a statement whose first attempt committed
-    before its reply was lost runs again. Every wrapped call is a guarded write
-    that a repeat leaves unchanged, or a read.
+    before its reply was lost runs again, so `op` must be a read or a write that a
+    repeat with the same arguments leaves unchanged.
 
     Not the `_infra_backoff_delay` / `_note_transient_retry` machinery the
     compute-side retries use: this is a short, bounded retry, and it cannot record a
