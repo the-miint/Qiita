@@ -244,7 +244,7 @@ async def _pinned_source(
     http: object, source_file: Path, prep_sample_idx: int, work_ticket_idx: int
 ) -> DownloadSource | None:
     """The source an earlier attempt of this ticket numbered the run from, if one did.
-    Raises the `BackendFailure` `range_refusal` gives when this attempt may not reuse
+    Raises the `BackendFailure` that `range_refusal` returns when this attempt may not reuse
     the run's numbering: another ticket minted it, or this ticket is no longer running.
 
     Asked before the run is fetched or its `read_source.json` written, so an attempt
@@ -256,8 +256,8 @@ async def _pinned_source(
     reads ENA only (one started before records were written). A record of another
     ticket's beside this ticket's range pins nothing: the one-in-flight-per-pool index
     keeps two tickets from running the run at once, so only an orphaned attempt leaves
-    it, and the numbering guard then refuses a copy with another count. No range pins
-    nothing."""
+    it, and the numbering guard then refuses a copy with another count. With no range
+    minted for the run, nothing is pinned."""
     recorded = _read_read_source(source_file, prep_sample_idx) if source_file.exists() else None
     existing = await read_sequence_range(http, prep_sample_idx, step_name=YAML_STEP_NAME)
     if existing is None:
@@ -568,7 +568,8 @@ def _merge_unpaired(
 ) -> int:
     """Write the pairs staged at `pairs_path` and the unpaired spots in the `unpaired`
     FASTQs (with `sequence2` NULL) to `intermediate_path` in one COPY, numbering
-    `sequence_index` in spot order. Returns the row count (duckdb-miint#529).
+    `sequence_index` in spot order. Returns the row count. The unpaired FASTQs are the
+    ones `read_ena_sequences` skips (duckdb-miint#529).
 
     `read_sra` returns spots in ascending order
     (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`), so numbering by

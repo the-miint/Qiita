@@ -253,9 +253,8 @@ def range_refusal(
     step_name: str,
 ) -> BackendFailure | None:
     """Why `work_ticket_idx` may not reuse `existing`, or None when it may: the range
-    is its own and it is still in flight. A range another ticket minted is refused
-    (`_foreign_range_failure`); so is this ticket's own once the ticket is no longer
-    running, since the attempt asking is then out of date."""
+    is its own and the ticket is still in flight. Another ticket's range is refused by
+    `_foreign_range_failure`; this ticket's own, when the ticket has ended, below."""
     if existing.minted_by_work_ticket_idx != work_ticket_idx:
         return _foreign_range_failure(
             existing, prep_sample_idx, work_ticket_idx, step_name=step_name

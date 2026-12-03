@@ -1036,7 +1036,11 @@ def test_permanent_mint_failure_fails_the_step_beside_a_good_run(monkeypatch, tm
             )
         return 1
 
+    async def _no_range(*, http, prep_sample_idx):
+        return None
+
     monkeypatch.setattr(ingest_module, "mint_or_reuse_sequence_range", _mint)
+    monkeypatch.setattr(retry_module, "get_sequence_range", _no_range)
     inputs = _inputs(tmp_path, [(10, "ERR001"), (11, "ERR002")])
 
     with pytest.raises(BackendFailure, match="mint refused"):
