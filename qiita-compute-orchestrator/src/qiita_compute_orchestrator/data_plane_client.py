@@ -44,6 +44,7 @@ from qiita_common.assembly_constants import (
 )
 from qiita_common.duckdb_relation import registered
 from qiita_common.flight_stream import counted_doget
+from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
 from .config import get_settings
 from .cp_client import make_cp_client
@@ -109,11 +110,9 @@ def open_doget_stream(
     """Stream a signed DoGet ticket into `conn` as `relation`.
 
     Ticket-generic: it wraps whatever table the signed ticket authorizes into an
-    Arrow reader, so it backs the chunk stream (`open_reference_chunk_stream`), the
-    whole-reference metadata stream (`open_reference_sequences_stream`), and the
-    alignment-slice stream (`open_alignment_stream`) alike. Yields the registered
-    relation name; the caller runs its reassembly/materialization query inside the
-    `with` block (`SELECT feature_idx, string_agg(chunk_data, '' ORDER BY chunk_index)
+    Arrow reader, so it backs every `open_*_stream` opener in this module. Yields the
+    registered relation name; the caller runs its reassembly/materialization query
+    inside the `with` block (`SELECT feature_idx, string_agg(chunk_data, '' ORDER BY chunk_index)
     ...` for chunks; a plain `CREATE TABLE ... AS SELECT` for the flat
     alignment/metadata tables). The Arrow stream is pulled lazily by DuckDB as the
     query scans `relation`, so rows are never buffered in Python — the whole point of
@@ -225,6 +224,29 @@ async def open_reference_phylogeny_stream(
             http=http,
             reference_idx=reference_idx,
             table="reference_phylogeny",
+            feature_idx=None,
+        )
+
+    async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
+        yield rel
+
+
+@asynccontextmanager
+async def open_reference_taxonomy_stream(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    reference_idx: int,
+    relation: str = "reference_taxonomy",
+) -> AsyncIterator[str]:
+    """Mint a whole-reference ticket for the reference's taxonomy (CO→CP) and stream
+    its rows (`reference_taxonomy`'s shape) into `conn` as `relation`. Reads
+    `TAXONOMY_SOURCE_TABLE`, which says why it is the exclusion-aware view."""
+
+    async def _mint(http: httpx.AsyncClient) -> bytes:
+        return await fetch_reference_doget_ticket(
+            http=http,
+            reference_idx=reference_idx,
+            table=TAXONOMY_SOURCE_TABLE,
             feature_idx=None,
         )
 
