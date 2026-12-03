@@ -361,9 +361,8 @@ does not publish (`_published_genome_idxs`).
 compute-orchestrator's `estimate_feature_table` job.** Two consumers run the same
 analytic and must not disagree about it; they differ in where the inputs come from and
 how the result is written — which is why the package owns no connection and no
-streaming — and in one thing more: the de novo arm's CheckM quality gate, which the
-server-side job applies and this pipeline cannot reach the scores for. The
-`analytic` package docstring carries that. Its docstrings are the single copy of
+streaming. Both gate the de novo arm on the same CheckM rows, which this pipeline reads
+from `GET /assembly/{prep_sample_idx}/{processing_idx}/genome-quality/parquet`. Its docstrings are the single copy of
 *why* each step is shaped as it is; this section is the map, not a second copy. What a reader of the pipeline needs to know is that six of
 its properties are load-bearing rather than stylistic, and each is enforced and
 explained at exactly one place:
