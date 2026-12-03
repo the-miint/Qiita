@@ -282,6 +282,11 @@ async def _guarded_state_update(
             "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1",
             work_ticket_idx,
         )
+        if extra_guard and actual in allowed_states:
+            raise RuntimeError(
+                f"could not {action} work_ticket {work_ticket_idx}: state {actual!r}"
+                f" does not meet {extra_guard}"
+            )
         raise RuntimeError(
             f"could not {action} work_ticket {work_ticket_idx}: "
             f"expected state in {allowed_states}, got {actual!r}"

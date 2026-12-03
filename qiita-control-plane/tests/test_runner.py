@@ -5359,6 +5359,28 @@ async def test_marking_failed_still_refuses_a_ticket_failed_differently(
     assert reason == "first"
 
 
+async def test_marking_failed_repeats_a_submission_failure_with_no_step_name(
+    postgres_pool, pending_work_ticket
+):
+    """A failure before the step loop carries a NULL step name; its repeat is a
+    no-op too."""
+    from qiita_control_plane.runner import _transition_to_failed
+
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    failure = dict(
+        failure_type=FailureType.RETRIABLE,
+        failure_stage=WorkTicketFailureStage.SUBMISSION,
+        failure_step_name=None,
+        failure_reason="transient control-plane DB error: TimeoutError: ",
+    )
+    await _transition_to_failed(postgres_pool, work_ticket_idx, **failure)
+    await _transition_to_failed(postgres_pool, work_ticket_idx, **failure)
+    with pytest.raises(RuntimeError, match="does not meet"):
+        await _transition_to_failed(
+            postgres_pool, work_ticket_idx, **{**failure, "failure_reason": "other"}
+        )
+
+
 async def test_long_running_step_completes_without_timeout(postgres_pool, slurm_ticket, tmp_path):
     """The headline 600s-fix proof: a job observed RUNNING across dozens of
     status polls still completes. Impossible under the old held-connection

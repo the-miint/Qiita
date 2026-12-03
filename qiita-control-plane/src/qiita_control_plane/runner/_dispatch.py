@@ -702,12 +702,16 @@ async def _dispatch_step(
     # and use the outputs directly. Invariant (StepHandleWire): terminal_outputs
     # non-None ⇒ non-empty.
     if handle.terminal_outputs is not None:
-        await step_progress.record_synchronous_completion(
-            ctx.pool,
+        await _retry_transient_db(
+            lambda: step_progress.record_synchronous_completion(
+                ctx.pool,
+                work_ticket_idx=ctx.work_ticket_idx,
+                step_index=step_index,
+                attempt=attempt,
+                compute_target=handle.compute_target,
+            ),
             work_ticket_idx=ctx.work_ticket_idx,
-            step_index=step_index,
-            attempt=attempt,
-            compute_target=handle.compute_target,
+            what="recording the step completed",
         )
         raw_outputs = {k: Path(v) for k, v in handle.terminal_outputs.items()}
         return {name: raw_outputs[name] for name in entry.outputs}

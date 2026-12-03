@@ -62,8 +62,9 @@ _INFRA_RETRY_BACKOFF_CAP_SECONDS = 60.0
 # None of these mean the step's WORK failed — the ticket's true state is fully
 # recoverable from the DB once it is reachable again — so the runner extends its
 # never-fail-on-outage rule to them: the runner's DB calls around a dispatched
-# step (`_dispatch_step`'s progress writes, the poll loop's reads and writes, the
-# in-place retry marker) and the catch-all's FAILED write are retried in place
+# step (`_dispatch_step`'s progress writes other than the best-effort
+# `record_failed`, which a repeat would refuse; the poll loop's reads and writes;
+# the in-place retry marker) and the catch-all's FAILED write are retried in place
 # (`_retry_transient_db`), and if a transient DB error still escapes a runner DB
 # call it is recorded RETRIABLE (not PERMANENT) in run_workflow's catch-all so a
 # `/run` redrive re-attempts instead of the ticket being abandoned as a
