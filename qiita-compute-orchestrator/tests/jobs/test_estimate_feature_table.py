@@ -562,7 +562,7 @@ def _write_denovo_quality_parquet(
     path: Path, rows: list[tuple[int, int, float | None, float | None]]
 ) -> Path:
     """The resolver-staged de novo quality: (prep_sample_idx, genome_idx,
-    completeness, contamination), as `_write_denovo_genome_quality` writes it.
+    completeness, contamination), as the resolver writes it.
 
     The scores are nullable and stay so here: the resolver refuses a run with an
     unscored MAG/LCG subject, which is upstream of this shape rather than in it.

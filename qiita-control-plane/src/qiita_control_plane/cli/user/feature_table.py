@@ -31,6 +31,7 @@ from qiita_common.api_paths import (
     PATH_ALIGNMENT_COHORT_DOGET,
     PATH_ALIGNMENT_PREFIX,
     PATH_ASSEMBLY_GENOME_MAP_PARQUET,
+    PATH_ASSEMBLY_GENOME_QUALITY_PARQUET,
     PATH_ASSEMBLY_PREFIX,
     PATH_ASSEMBLY_RUN_DOGET,
     PATH_DEFINITION_GROUP_PREFIX,
@@ -49,7 +50,7 @@ from qiita_common.api_paths import (
     PATH_REFERENCE_GENOME_MAP_PARQUET,
     PATH_REFERENCE_PREFIX,
 )
-from qiita_common.assembly_constants import ASSEMBLED_SEQUENCE_TABLE
+from qiita_common.assembly_constants import ASSEMBLED_SEQUENCE_TABLE, BIN_QUALITY_SCORE_COLUMNS
 from qiita_common.duckdb_relation import registered
 from qiita_common.flight_stream import counted_doget
 from qiita_common.models import (
@@ -103,6 +104,7 @@ _MINT_SOURCE = "exported_identifier_response"
 _EXPORTED_FEATURE_SOURCE = "exported_feature_response"
 _EXCLUSION_SOURCE = "reference_exclusion_response"
 _DENOVO_GENOME_MAP_SOURCE = "denovo_genome_map_response"
+_DENOVO_GENOME_QUALITY_SOURCE = "denovo_genome_quality_response"
 
 # The relations each Flight stream is registered as, for the duration of the one
 # CREATE that drains it (see `staged_stream`).
@@ -161,6 +163,19 @@ def _fetch_assembly_genome_map(
     more of a smaller length than it did.
     """
     sub_path = PATH_ASSEMBLY_GENOME_MAP_PARQUET.format(
+        prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
+    )
+    return _fetch_map_parquet(base_url, token, f"{PATH_ASSEMBLY_PREFIX}{sub_path}")
+
+
+def _fetch_assembly_genome_quality(
+    base_url: str, token: str, *, prep_sample_idx: int, processing_idx: int
+) -> pa.Table:
+    """GET one assembly run's per-genome CheckM scores, `genome_idx` plus
+    `BIN_QUALITY_SCORE_COLUMNS`: the rows the server build gates on. One call per
+    prep_sample with a map, keyed as `_fetch_assembly_genome_map` is. Refusals
+    propagate; the route 422s a run with an unscored genome."""
+    sub_path = PATH_ASSEMBLY_GENOME_QUALITY_PARQUET.format(
         prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
     return _fetch_map_parquet(base_url, token, f"{PATH_ASSEMBLY_PREFIX}{sub_path}")
@@ -567,45 +582,123 @@ def _stage_genome_map(con, table: pa.Table) -> None:
         con.execute(ft.map_table_sql(_GENOME_MAP_SOURCE))
 
 
-def _stage_denovo_genome_map(con, per_sample: dict[int, pa.Table]) -> None:
-    """Stage the cohort's per-run genome maps into `DENOVO_MAP_TABLE`, one relation
-    keyed `(prep_sample_idx, feature_idx, genome_idx)`.
+def _with_prep_sample(per_sample: dict[int, pa.Table], schema: pa.Schema) -> pa.Table:
+    """`per_sample`'s tables, each projected to `schema`'s columns after
+    `prep_sample_idx` and given that key, as one table of `schema`.
 
-    **The prep_sample key is re-attached here**, because the REST route carries it in
-    the path rather than in each entry. `AssemblyGenomeMapResponse` states what goes
-    wrong without it.
+    The key is re-attached here because the REST routes carry it in the path rather
+    than in each row; `AssemblyGenomeMapResponse` states what goes wrong without it.
+    `concat_tables` takes no `schema=` (it reads only `promote_options` out of its
+    kwargs and drops the rest silently), and refuses an empty list outright, so the
+    no-run case is the `empty_table()` branch: a cohort that assembled nothing still
+    has to stage typed columns.
+    """
+    import pyarrow as pa  # noqa: PLC0415
+
+    columns = schema.names[1:]
+    tables = [
+        table.select(columns)
+        .cast(pa.schema([schema.field(column) for column in columns]))
+        .add_column(
+            0,
+            schema.field("prep_sample_idx"),
+            pa.array([prep_sample_idx] * table.num_rows, type=pa.int64()),
+        )
+        for prep_sample_idx, table in sorted(per_sample.items())
+    ]
+    return pa.concat_tables(tables) if tables else schema.empty_table()
+
+
+class _QualityGate(NamedTuple):
+    """The de novo arm's CheckM gate, on CheckM's percentage scale."""
+
+    min_completeness: float
+    max_contamination: float
+
+
+def _quality_gate_from_args(args: argparse.Namespace) -> _QualityGate | None:
+    """The CheckM gate the flags describe, or None for a reference-only build. An
+    omitted bound is the server job's default (`ft.DEFAULT_MIN_COMPLETENESS`,
+    `ft.DEFAULT_MAX_CONTAMINATION`), so a build that names neither gates as a server
+    build that names neither does. A bound given without `--denovo-alignment-idx`
+    is refused: a reference genome has no CheckM score, so it would gate nothing."""
+    given = [
+        flag
+        for flag, value in (
+            ("--min-completeness", args.min_completeness),
+            ("--max-contamination", args.max_contamination),
+        )
+        if value is not None
+    ]
+    if args.denovo_alignment_idx is None:
+        if given:
+            raise ValueError(
+                f"{' and '.join(given)} gate the de novo arm's genomes on their CheckM"
+                f" scores, so without --denovo-alignment-idx they gate nothing at all."
+            )
+        return None
+    gate = _QualityGate(
+        min_completeness=(
+            ft.DEFAULT_MIN_COMPLETENESS if args.min_completeness is None else args.min_completeness
+        ),
+        max_contamination=(
+            ft.DEFAULT_MAX_CONTAMINATION
+            if args.max_contamination is None
+            else args.max_contamination
+        ),
+    )
+    ft.validate_quality_gate(gate.min_completeness, gate.max_contamination)
+    return gate
+
+
+def _stage_denovo_genome_map(
+    con,
+    maps: dict[int, pa.Table],
+    qualities: dict[int, pa.Table],
+    *,
+    quality_gate: _QualityGate,
+) -> None:
+    """Stage the cohort's per-run genome maps into `DENOVO_MAP_TABLE`, gated on the
+    per-genome CheckM scores in `qualities` by `ft.denovo_map_statements`, the
+    statements the server build runs. Both are keyed by prep_sample, and both are
+    staged with that key re-attached.
 
     Neither `source` nor `source_id` is staged, for the reason its reference twin
     gives: the map's job here is the roll-up key.
     """
     import pyarrow as pa  # noqa: PLC0415
 
-    per_run = [
-        table.select(_MAP_KEY_COLUMNS).add_column(
-            0,
-            pa.field("prep_sample_idx", pa.int64()),
-            pa.array([prep_sample_idx] * table.num_rows, type=pa.int64()),
-        )
-        for prep_sample_idx, table in sorted(per_sample.items())
-    ]
-    # Spelled out rather than derived from the served schema: importing it here
-    # would pull a server-side action module into the CLI for three int64 columns.
+    # Spelled out rather than derived from the served schemas: importing them here
+    # would pull a server-side action module into the CLI.
     # `test_an_empty_genome_map_still_stages_typed_relations` is what catches a
-    # drift, since it stages through this branch.
-    schema = pa.schema(
+    # drift, since it stages through the empty branch.
+    map_schema = pa.schema(
         [
             ("prep_sample_idx", pa.int64()),
             ("feature_idx", pa.int64()),
             ("genome_idx", pa.int64()),
         ]
     )
-    # `concat_tables` takes no `schema=` (it reads only `promote_options` out of
-    # its kwargs and drops the rest silently), and refuses an empty list outright —
-    # so the no-run case is the `empty_table()` branch, not an argument. A cohort
-    # that assembled nothing still has to stage typed columns.
-    combined = pa.concat_tables(per_run) if per_run else schema.empty_table()
-    with registered(con, _DENOVO_GENOME_MAP_SOURCE, combined):
-        con.execute(ft.denovo_map_table_sql(_DENOVO_GENOME_MAP_SOURCE))
+    quality_schema = pa.schema(
+        [
+            ("prep_sample_idx", pa.int64()),
+            ("genome_idx", pa.int64()),
+            *((column, pa.float64()) for column in BIN_QUALITY_SCORE_COLUMNS),
+        ]
+    )
+    with (
+        registered(con, _DENOVO_GENOME_MAP_SOURCE, _with_prep_sample(maps, map_schema)),
+        registered(
+            con, _DENOVO_GENOME_QUALITY_SOURCE, _with_prep_sample(qualities, quality_schema)
+        ),
+    ):
+        for sql, parameters in ft.denovo_map_statements(
+            map_source=_DENOVO_GENOME_MAP_SOURCE,
+            quality_source=_DENOVO_GENOME_QUALITY_SOURCE,
+            min_completeness=quality_gate.min_completeness,
+            max_contamination=quality_gate.max_contamination,
+        ):
+            con.execute(sql, parameters)
 
 
 def _stage_blocked_features(con, entries: list[dict[str, Any]]) -> None:
@@ -1079,11 +1172,12 @@ def _manifest_parts(
 
 def _manifest_denovo(
     *,
-    requested: bool,
+    quality_gate: _QualityGate | None,
     record: dict[str, Any] | None,
     left_out: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
-    """The de novo arm's record, or None when the build never asked for one.
+    """The de novo arm's record, or None when the build never asked for one (no
+    `quality_gate`). `quality_gate` records the CheckM bounds the map was gated on.
 
     **`applied` is separate from the ask because the two come apart**: a caller can name
     a de novo alignment none of whose cohort has an arm, and the build then degrades to
@@ -1096,11 +1190,12 @@ def _manifest_denovo(
     for a deprecated de novo alignment read under --include-deprecated, lists the
     cohort's prep_samples that read left reference-only although they have a run on it.
     """
-    if not requested:
+    if quality_gate is None:
         return None
     record = record or {"parts": [], "sample_part": {}}
     return {
         "applied": bool(record["parts"]),
+        "quality_gate": quality_gate._asdict(),
         **record,
         "prep_samples_with_a_de_novo_arm": len(record["sample_part"]),
         **({"left_out": left_out} if left_out is not None else {}),
@@ -2014,7 +2109,12 @@ def _plan_denovo(
 
 
 def _run_build(
-    args: argparse.Namespace, token: str, con, *, gate: ft.AlignmentGate | None
+    args: argparse.Namespace,
+    token: str,
+    con,
+    *,
+    gate: ft.AlignmentGate | None,
+    quality_gate: _QualityGate | None,
 ) -> tuple[list[Path], int]:
     """The recipe, on an open connection: discover, resolve, stage, compute, relabel,
     write. Returns the files written and the published table's row count.
@@ -2097,24 +2197,28 @@ def _run_build(
         # One map per prep_sample with a de novo alignment, folded into one relation with
         # the prep_sample key re-attached. A prep_sample that assembled nothing 404s
         # (`_assembly_genome_map_or_none` returns None); it is left out of the map and
-        # counted against the reference alone.
-        _stage_denovo_genome_map(
-            con,
-            {
-                prep_sample_idx: entries
-                for part in denovo_parts
-                for prep_sample_idx in part.samples
-                if (
-                    entries := _assembly_genome_map_or_none(
-                        args.base_url,
-                        token,
-                        prep_sample_idx=prep_sample_idx,
-                        processing_idx=part.processing_idx,
-                    )
+        # counted against the reference alone. Each mapped prep_sample's genome scores
+        # are fetched from the same run, and the map is staged gated on them.
+        maps: dict[int, pa.Table] = {}
+        qualities: dict[int, pa.Table] = {}
+        for part in denovo_parts:
+            for prep_sample_idx in part.samples:
+                entries = _assembly_genome_map_or_none(
+                    args.base_url,
+                    token,
+                    prep_sample_idx=prep_sample_idx,
+                    processing_idx=part.processing_idx,
                 )
-                is not None
-            },
-        )
+                if entries is None:
+                    continue
+                maps[prep_sample_idx] = entries
+                qualities[prep_sample_idx] = _fetch_assembly_genome_quality(
+                    args.base_url,
+                    token,
+                    prep_sample_idx=prep_sample_idx,
+                    processing_idx=part.processing_idx,
+                )
+        _stage_denovo_genome_map(con, maps, qualities, quality_gate=quality_gate)
         # **The de novo arm's cohort is the prep_samples the MAP named, not the build's.**
         # Every de novo surface is asked for exactly these: the run-scoped lengths 404
         # for a prep_sample with no run, and the alignment mint refuses a cohort member with
@@ -2134,8 +2238,8 @@ def _run_build(
             print(
                 f"note: {len(cohort) - len(staged)} of {len(cohort)} prep_sample(s) have no"
                 f" de novo arm (no de novo alignment in the group of"
-                f" {args.denovo_alignment_idx}, or no contigs) and are reference-only in"
-                f" this table.",
+                f" {args.denovo_alignment_idx}, no contigs, or no genome that passes the"
+                f" CheckM gate) and are reference-only in this table.",
                 file=sys.stderr,
             )
         if not staged:
@@ -2362,7 +2466,7 @@ def _run_build(
             files=files,
             tools=tools,
             denovo=_manifest_denovo(
-                requested=requested_denovo, record=denovo_record, left_out=denovo_left_out
+                quality_gate=quality_gate, record=denovo_record, left_out=denovo_left_out
             ),
             decisions=(
                 None
@@ -2408,13 +2512,14 @@ def _handle_feature_table_build(args: argparse.Namespace, parser: argparse.Argum
         # `connect_with_miint` downloads a cold cache from the mirror — let alone a
         # cohort and a whole reference.
         gate = _gate_from_args(args)
+        quality_gate = _quality_gate_from_args(args)
         _bundle_targets(
             args.output,
             args.format,
             companions=_requested_companions(taxonomy=args.taxonomy, tree=args.tree),
         )
         with contextlib.closing(connect_with_miint()) as con:
-            written, rows = _run_build(args, token, con, gate=gate)
+            written, rows = _run_build(args, token, con, gate=gate, quality_gate=quality_gate)
     except _common.httpx.HTTPStatusError as exc:
         _common.print_http_status_error(exc.response)
         return 1

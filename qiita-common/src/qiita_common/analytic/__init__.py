@@ -5,10 +5,6 @@ cannot disagree about it. Callers differ in everything *around* the analytic, su
 where the inputs come from and how the result is written, so the SQL lives here and
 the streaming and I/O stay with each caller.
 
-They disagree about the analytic in exactly one place: `denovo_map_statements` gates
-the de novo arm on CheckM scores, and a client-built combined table calls
-`denovo_map_table_sql` ungated, because the client recipe does not read `bin_quality`.
-
 **Plain SQL text, so nothing here needs a connection of its own.** Callers execute
 these statements on a connection that has miint loaded. (Same shape as `chunking.py`'s
 expression builders and `parquet.py`'s option strings.) That is a choice about where
@@ -115,6 +111,7 @@ from .reconcile import (
     denovo_map_statements,
     denovo_map_table_sql,
     denovo_ogu_input_select_sql,
+    validate_quality_gate,
 )
 from .relations import (
     ALIGNMENT_TABLE,
@@ -315,5 +312,6 @@ __all__ = [
     "taxonomy_table_sql",
     "tree_copy_sql",
     "tree_diagnostics_sql",
+    "validate_quality_gate",
     "woltka_ogu_select_sql",
 ]

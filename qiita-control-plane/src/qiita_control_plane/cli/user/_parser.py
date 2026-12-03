@@ -9,6 +9,8 @@ from pathlib import Path
 from qiita_common.analytic import (
     CIRCULAR_MIN_COVERAGE,
     CIRCULAR_MIN_IDENTITY,
+    DEFAULT_MAX_CONTAMINATION,
+    DEFAULT_MIN_COMPLETENESS,
     CoverageScope,
 )
 from qiita_common.api_paths import (
@@ -1594,6 +1596,25 @@ def _build_parser() -> argparse.ArgumentParser:
             " combined with --circular-gate. A prep_sample with no de novo alignment in"
             " the group, or whose assembly produced no contigs, has no de novo arm and"
             " stays reference-only; it is not an error."
+        ),
+    )
+    p_ft_build.add_argument(
+        "--min-completeness",
+        type=float,
+        help=(
+            "With --denovo-alignment-idx: count a read against an assembled genome only"
+            " if CheckM scored that genome at least this complete, as a percentage"
+            f" (default {DEFAULT_MIN_COMPLETENESS:g}, the server build's). A read on a"
+            " genome that fails the gate is counted against the reference."
+        ),
+    )
+    p_ft_build.add_argument(
+        "--max-contamination",
+        type=float,
+        help=(
+            "With --denovo-alignment-idx: the most CheckM contamination, as a"
+            " percentage, an assembled genome may have and still count reads"
+            f" (default {DEFAULT_MAX_CONTAMINATION:g}, the server build's)."
         ),
     )
     _common.add_as_of_event_argument(p_ft_build)
