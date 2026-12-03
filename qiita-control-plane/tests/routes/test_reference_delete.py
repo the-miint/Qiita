@@ -13,14 +13,23 @@ import uuid
 import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_REFERENCE_BY_IDX, URL_REFERENCE_PREFIX
+from qiita_common.models import HOST_FILTER_INDEX_TYPE_RYPE, Platform
 from qiita_common.models.reference import GenomeSource, ReferenceStatus
 
 from qiita_control_plane.actions.reference import assert_reference_deletable
 from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
+from qiita_control_plane.repositories.host_filter_profile import (
+    lock_host_filter_profile,
+    repoint_host_filter_profile,
+)
 from qiita_control_plane.repositories.reference_derivation import create_derived_reference
 from qiita_control_plane.testing.db_seeds import (
+    delete_host_filter_profile,
     delete_host_reference_graph,
+    seed_host_filter_profile,
     seed_host_reference_with_members,
+    seed_ready_host_reference,
+    seed_unclaimed_host_term,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
@@ -954,3 +963,62 @@ async def test_delete_derived_reference_removes_its_derivation_and_snapshot(clie
         assert resp.status_code == 200, resp.text
     finally:
         await delete_host_reference_graph(postgres_pool, [derived_idx, source_idx])
+
+
+async def test_delete_reference_blocked_by_a_host_filter_profile_or_its_history(
+    client, postgres_pool, human_admin_session, monkeypatch
+):
+    """A profile names its builds and a profile change names both sides of a repoint,
+    each by RESTRICT foreign key. The gate refuses both, even with force, before the
+    data plane is asked to remove anything, rather than failing on the final DELETE
+    with the reference's data already gone."""
+    data_plane_calls = []
+
+    async def _record(*, reference_idx, signing_key, data_plane_url):
+        data_plane_calls.append(reference_idx)
+        return {"reference_idx": reference_idx}
+
+    monkeypatch.setattr("qiita_control_plane.routes.reference.delete_reference_data", _record)
+    principal_idx = human_admin_session["principal_idx"]
+    old, new = [
+        await seed_ready_host_reference(
+            postgres_pool,
+            name=f"del-profile-{label}-{uuid.uuid4()}",
+            created_by_idx=principal_idx,
+            index_types=(HOST_FILTER_INDEX_TYPE_RYPE,),
+        )
+        for label in ("old", "new")
+    ]
+    profile_idx = await seed_host_filter_profile(
+        postgres_pool,
+        host_term_idx=await seed_unclaimed_host_term(postgres_pool),
+        platform=Platform.ILLUMINA,
+        rype_reference_idx=old,
+        created_by_idx=principal_idx,
+    )
+    try:
+        async with postgres_pool.acquire() as conn, conn.transaction():
+            current = await lock_host_filter_profile(conn, profile_idx)
+            await repoint_host_filter_profile(
+                conn,
+                current=current,
+                rype_reference_idx=new,
+                minimap2_reference_idx=None,
+                reason="EBV-clean rebuild",
+                changed_by_idx=principal_idx,
+            )
+        # `old` is named only by the change row; `new` by the profile as well.
+        for reference_idx, detail in (
+            (old, "1 host-filter profile change(s)"),
+            (new, "1 host-filter profile(s) name it; repoint them"),
+        ):
+            for params in ({}, {"force": "true"}):
+                resp = await client.delete(
+                    URL_REFERENCE_BY_IDX.format(reference_idx=reference_idx), params=params
+                )
+                assert resp.status_code == 409, resp.text
+                assert detail in resp.json()["detail"]
+        assert data_plane_calls == []
+    finally:
+        await delete_host_filter_profile(postgres_pool, profile_idx)
+        await delete_host_reference_graph(postgres_pool, [old, new])

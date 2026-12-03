@@ -47,8 +47,9 @@ _WORK_TICKET_TERMINAL_STATES = TERMINAL_WORK_TICKET_STATES
 
 class ReferenceDeleteBlocked(Exception):
     """Raised when a reference cannot be deleted. `alignment_definitions`,
-    `genome_derivations`, `derived_references` and `krepp_builds` (krepp builds not
-    yet removed) block unconditionally (even with force); `in_flight` work tickets always block;
+    `genome_derivations`, `derived_references`, `host_filter_profiles`,
+    `host_filter_profile_changes` and `krepp_builds` (krepp builds not yet removed) block
+    unconditionally (even with force); `in_flight` work tickets always block;
     `terminal` work tickets block only when the caller did not pass force=True."""
 
     def __init__(
@@ -60,6 +61,8 @@ class ReferenceDeleteBlocked(Exception):
         alignment_definitions: int = 0,
         genome_derivations: int = 0,
         derived_references: int = 0,
+        host_filter_profiles: int = 0,
+        host_filter_profile_changes: int = 0,
         krepp_builds: int = 0,
     ) -> None:
         self.reference_idx = reference_idx
@@ -68,13 +71,14 @@ class ReferenceDeleteBlocked(Exception):
         self.alignment_definitions = alignment_definitions
         self.genome_derivations = genome_derivations
         self.derived_references = derived_references
+        self.host_filter_profiles = host_filter_profiles
+        self.host_filter_profile_changes = host_filter_profile_changes
         self.krepp_builds = krepp_builds
-        # Alignment definitions, genome derivations and krepp builds all block even with
-        # force; alignment definitions are the one the operator most needs to act on, so
-        # they are reported first when present. The DuckLake
-        # `alignment` rows are keyed on `feature_idx`, which this delete would
-        # orphan-GC, and no route deletes a completed alignment's rows, so a
-        # reference that has been aligned against is kept.
+        # Alignment definitions are the blocker the operator most needs to act on, so
+        # they are reported first when present. The DuckLake `alignment` rows are keyed
+        # on `feature_idx`, which this delete would orphan-GC, and no route deletes a
+        # completed alignment's rows, so a reference that has been aligned against is
+        # kept.
         if alignment_definitions:
             reason = (
                 f"{alignment_definitions} alignment definition(s) align against it; "
@@ -96,6 +100,17 @@ class ReferenceDeleteBlocked(Exception):
                 f"{derived_references} reference(s) derived from it name it as their"
                 " source, and their snapshots hold its host contig flags; delete those"
                 " first. Force does not override this"
+            )
+        elif host_filter_profiles:
+            reason = (
+                f"{host_filter_profiles} host-filter profile(s) name it; repoint them"
+                " first (`qiita-admin host-filter-profile repoint`)"
+            )
+        elif host_filter_profile_changes:
+            reason = (
+                f"{host_filter_profile_changes} host-filter profile change(s) name it, and"
+                " that history is kept, so the reference is too. Force does not override"
+                " this"
             )
         elif krepp_builds:
             reason = (
@@ -141,8 +156,9 @@ async def assert_reference_deletable(
     Returns the reference's current status on success. Raises
     ReferenceNotFound if it doesn't exist, or ReferenceDeleteBlocked if work
     tickets reference it (in-flight always; terminal unless force), if any
-    alignment definition aligns against it, if it asserts any genome derivation, or
-    if any reference was derived from it (all always, even with force). Run this
+    alignment definition aligns against it, if it asserts any genome derivation, if
+    any reference was derived from it, or if a host-filter profile or profile change
+    names it (all always, even with force). Run this
     *before* any destructive step so a blocked delete touches nothing.
 
     `hold=True` locks the reference row until the caller's transaction ends, which must
@@ -185,6 +201,21 @@ async def assert_reference_deletable(
         "SELECT count(*) FROM qiita.reference_derivation WHERE source_reference_idx = $1",
         reference_idx,
     )
+    # A profile names its builds, and a profile change names both sides of a repoint,
+    # by RESTRICT foreign key. Counted here so that a row present now refuses the
+    # delete before any data is removed, not at the final reference DELETE. Both
+    # block even with force.
+    host_filter_profiles = await conn.fetchval(
+        "SELECT count(*) FROM qiita.host_filter_profile"
+        " WHERE $1 IN (rype_reference_idx, minimap2_reference_idx)",
+        reference_idx,
+    )
+    host_filter_profile_changes = await conn.fetchval(
+        "SELECT count(*) FROM qiita.host_filter_profile_change"
+        " WHERE $1 IN (previous_rype_reference_idx, previous_minimap2_reference_idx,"
+        "              rype_reference_idx, minimap2_reference_idx)",
+        reference_idx,
+    )
     # Tickets fixed to a krepp build (work_ticket.reference_index_idx) are not
     # scoped to the reference, so the reference_idx gate above cannot see them; a
     # build is removed only once none of them runs on it
@@ -201,6 +232,8 @@ async def assert_reference_deletable(
         alignment_definitions
         or genome_derivations
         or derived_references
+        or host_filter_profiles
+        or host_filter_profile_changes
         or krepp_builds
         or in_flight
         or (terminal and not force)
@@ -212,6 +245,8 @@ async def assert_reference_deletable(
             alignment_definitions=alignment_definitions,
             genome_derivations=genome_derivations,
             derived_references=derived_references,
+            host_filter_profiles=host_filter_profiles,
+            host_filter_profile_changes=host_filter_profile_changes,
             krepp_builds=krepp_builds,
         )
     return status

@@ -38,7 +38,7 @@ CREATE TABLE qiita.host_filter_profile_change (
 );
 
 CREATE INDEX host_filter_profile_change_profile_idx
-    ON qiita.host_filter_profile_change (host_filter_profile_idx, changed_at);
+    ON qiita.host_filter_profile_change (host_filter_profile_idx, host_filter_profile_change_idx);
 
 COMMENT ON TABLE qiita.host_filter_profile_change IS
     'Append-only audit of host_filter_profile repoints (before/after reference idxs, '

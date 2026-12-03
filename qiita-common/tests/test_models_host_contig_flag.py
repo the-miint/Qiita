@@ -68,20 +68,22 @@ def test_flag_request_forbids_unknown_fields():
         HostContigFlagCreateRequest(accessions=["chrEBV"], reason="x", reference_idx=1)
 
 
-def test_repoint_request_requires_an_explicit_minimap2_choice():
-    """Omitting stage 2 must not silently clear it: null is a choice, absence is an error."""
-    with pytest.raises(ValidationError, match="minimap2_reference_idx"):
-        HostFilterProfileRepointRequest(rype_reference_idx=5, reason="EBV-clean rebuild")
+def test_repoint_request_tells_an_omitted_minimap2_from_a_null_one():
+    """Omitted keeps stage 2, null drops it: the route reads which from
+    `model_fields_set`, so the two must stay distinguishable."""
+    kept = HostFilterProfileRepointRequest(rype_reference_idx=5, reason="EBV-clean rebuild")
+    assert "minimap2_reference_idx" not in kept.model_fields_set
 
     cleared = HostFilterProfileRepointRequest(
         rype_reference_idx=5, minimap2_reference_idx=None, reason="EBV-clean rebuild"
     )
+    assert "minimap2_reference_idx" in cleared.model_fields_set
     assert cleared.minimap2_reference_idx is None
 
-    kept = HostFilterProfileRepointRequest(
+    named = HostFilterProfileRepointRequest(
         rype_reference_idx=5, minimap2_reference_idx=6, reason="EBV-clean rebuild"
     )
-    assert kept.minimap2_reference_idx == 6
+    assert named.minimap2_reference_idx == 6
 
 
 @pytest.mark.parametrize(
@@ -91,6 +93,11 @@ def test_repoint_request_requires_an_explicit_minimap2_choice():
         {"rype_reference_idx": 5, "minimap2_reference_idx": None, "reason": "  "},
         {"rype_reference_idx": 0, "minimap2_reference_idx": None, "reason": "x"},
         {"minimap2_reference_idx": None, "reason": "x"},
+        {"rype_reference_idx": 5, "reason": "x", "host_term_idx": 1},
+        {"rype_reference_idx": None, "reason": "x"},
+        {"rype_reference_idx": 5, "reason": None},
+        {"rype_reference_idx": 5, "minimap2_reference_idx": 0, "reason": "x"},
+        {"rype_reference_idx": 5, "reason": "x" * (MAX_REASON_LENGTH + 1)},
     ],
 )
 def test_repoint_request_rejects_bad_bodies(body):

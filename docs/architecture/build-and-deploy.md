@@ -60,7 +60,7 @@ qiita/
 │   │           ├── assembly.py              # per-run contig DoGet ticket minting
 │   │           ├── auth.py                  # login flow + PAT mint + handoff
 │   │           ├── biosample.py             # biosample import + study-scoped metadata / field routes
-│   │           ├── host_filter_profile.py   # read-only host-filter profile catalog
+│   │           ├── host_filter_profile.py   # host-filter profile catalog and its audited repoint
 │   │           ├── prep_protocol.py         # prep-protocol discovery for the bcl-convert flow
 │   │           ├── prep_sample.py           # prep-sample reads, retirement, study-local field CRUD
 │   │           ├── read.py                  # block-read DoGet ticket minting

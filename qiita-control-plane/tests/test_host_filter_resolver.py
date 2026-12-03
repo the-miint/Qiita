@@ -272,6 +272,66 @@ async def test_host_with_short_read_profile_filters_against_both_stages(ctx):
     assert res.minimap2_reference_idx == ctx["minimap2_idx"]
 
 
+async def test_a_repoint_moves_resolution_and_so_the_mask_identity(ctx):
+    """A host-DB rebuild reaches the next submission through the profile alone: after
+    a repoint the same biosample resolves to the new build, and the mask that it would
+    mint is a different one. Rolled back, so the shared human profile is left as it was."""
+    from qiita_control_plane.block_planner import _MASK_FILTER_VERSION, _MASK_FILTER_WORKFLOW
+    from qiita_control_plane.repositories.host_filter_profile import (
+        get_host_filter_profile,
+        repoint_host_filter_profile,
+    )
+    from qiita_control_plane.runner._mask import _build_mask_params
+
+    def mask_params(res):
+        return _build_mask_params(
+            action_id=_MASK_FILTER_WORKFLOW,
+            action_version=_MASK_FILTER_VERSION,
+            prep_protocol_idx=None,
+            instrument_model=None,
+            adapter_set_hash=None,
+            host_rype_reference_idx=res.rype_reference_idx,
+            host_minimap2_reference_idx=res.minimap2_reference_idx,
+            resolved_lima=None,
+            resolved_syndna=None,
+        )
+
+    bs_idx = await _make_biosample(ctx)
+    await _set_host_term(ctx, bs_idx, ctx["human_term_idx"])
+    async with ctx["pool"].acquire() as conn:
+        tr = conn.transaction()
+        await tr.start()
+        try:
+            new_rype = await seed_host_reference(
+                conn,
+                name=f"hfr-rebuilt-{secrets.token_hex(4)}",
+                created_by_idx=ctx["principal_idx"],
+            )
+            before = await resolve_host_filter(
+                conn, biosample_idx=bs_idx, platform=Platform.ILLUMINA
+            )
+            profile = await get_host_filter_profile(
+                conn, host_term_idx=ctx["human_term_idx"], platform=Platform.ILLUMINA
+            )
+            await repoint_host_filter_profile(
+                conn,
+                current=profile,
+                rype_reference_idx=new_rype,
+                minimap2_reference_idx=profile.minimap2_reference_idx,
+                reason="EBV-clean rebuild",
+                changed_by_idx=ctx["principal_idx"],
+            )
+            after = await resolve_host_filter(
+                conn, biosample_idx=bs_idx, platform=Platform.ILLUMINA
+            )
+        finally:
+            await tr.rollback()
+
+    assert (before.rype_reference_idx, after.rype_reference_idx) == (ctx["rype_idx"], new_rype)
+    assert after.minimap2_reference_idx == before.minimap2_reference_idx == ctx["minimap2_idx"]
+    assert mask_params(after) != mask_params(before)
+
+
 async def test_host_with_long_read_profile_has_no_minimap2_stage(ctx):
     """The same host on a long-read platform resolves to a rype-only profile.
     minimap2_reference_idx is None, not the illumina profile's value — the

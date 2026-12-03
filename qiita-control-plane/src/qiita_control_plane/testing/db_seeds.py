@@ -195,6 +195,71 @@ async def seed_host_reference_with_members(
     return reference_idx, features
 
 
+async def seed_ready_host_reference(
+    db: asyncpg.Pool | asyncpg.Connection,
+    *,
+    name: str,
+    created_by_idx: int,
+    index_types: tuple[str, ...] = (),
+) -> int:
+    """An active host reference with one registered whole-reference index row per
+    entry of `index_types`: what the submit-time readiness check accepts for that
+    stage. No members. Undo with `delete_host_reference_graph`."""
+    reference_idx, _ = await seed_host_reference_with_members(
+        db,
+        name=name,
+        created_by_idx=created_by_idx,
+        accessions=[],
+        status=ReferenceStatus.ACTIVE,
+    )
+    for index_type in index_types:
+        await db.execute(
+            "INSERT INTO qiita.reference_index (reference_idx, index_type, fs_path, params)"
+            " VALUES ($1, $2, $3, '{}'::jsonb)",
+            reference_idx,
+            index_type,
+            f"/derived/references/{reference_idx}/{index_type}",
+        )
+    return reference_idx
+
+
+_UNCLAIMED_HOST_TERM_PREFIX = "test-host-"
+
+
+async def seed_unclaimed_host_term(db: asyncpg.Pool | asyncpg.Connection) -> int:
+    """A fresh terminology term to hang a test host-filter profile on, so the profile
+    contends with no real host's (host_term_idx, platform) row. Delete the term after
+    the profile (`delete_host_filter_profile`)."""
+    term_id = f"{_UNCLAIMED_HOST_TERM_PREFIX}{uuid.uuid4()}"
+    return await db.fetchval(
+        "INSERT INTO qiita.terminology_term (terminology_idx, term_id, label)"
+        " SELECT MIN(idx), $1, $1 FROM qiita.terminology RETURNING idx",
+        term_id,
+    )
+
+
+async def delete_host_filter_profile(pool: asyncpg.Pool, host_filter_profile_idx: int) -> None:
+    """Delete a test profile with its change history, and its host term when
+    `seed_unclaimed_host_term` minted it (a real host's term is left)."""
+    term_idx = await pool.fetchval(
+        "SELECT host_term_idx FROM qiita.host_filter_profile WHERE idx = $1",
+        host_filter_profile_idx,
+    )
+    await pool.execute(
+        "DELETE FROM qiita.host_filter_profile_change WHERE host_filter_profile_idx = $1",
+        host_filter_profile_idx,
+    )
+    await pool.execute(
+        "DELETE FROM qiita.host_filter_profile WHERE idx = $1", host_filter_profile_idx
+    )
+    if term_idx is not None:
+        await pool.execute(
+            "DELETE FROM qiita.terminology_term WHERE idx = $1 AND starts_with(term_id, $2)",
+            term_idx,
+            _UNCLAIMED_HOST_TERM_PREFIX,
+        )
+
+
 async def delete_host_reference_graph(pool: asyncpg.Pool, reference_idxs: list[int]) -> None:
     """Delete host references with their derivations, flags, members and those
     members' features, in the order the RESTRICT foreign keys require. For seeds whose

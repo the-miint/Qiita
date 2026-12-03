@@ -73,6 +73,7 @@ from qiita_common.work_ticket_constants import (
 from ...fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT
 from .. import _common
 from .._host_contig_flag import add_user_host_contig_flag_subparsers
+from .._host_filter_profile import add_user_host_filter_profile_subparsers
 from .._reference_derivation import add_user_reference_derivation_subparsers
 from .._reference_exclusion import add_user_exclusion_subparsers
 from ._helpers import (
@@ -2298,6 +2299,8 @@ def _build_parser() -> argparse.ArgumentParser:
     # `reference host-contig-flag list`; add/remove live under qiita-admin.
     add_user_host_contig_flag_subparsers(p_reference_sub)
     add_user_reference_derivation_subparsers(p_reference_sub)
+    # `host-filter-profile list / history`; repoint lives under qiita-admin.
+    add_user_host_filter_profile_subparsers(sub)
 
     p_prep_protocol = sub.add_parser(
         "prep-protocol", help="Prep-protocol discovery (idxes for --prep-protocol-idx)"
