@@ -1,21 +1,20 @@
 """The de novo arm's per-genome CheckM scores: one assembly run's `bin_quality` rows
 joined onto the genomes minted from the subjects they score.
 
-Two callers: the feature-table runner resolver (`runner/_feature_table.py`), which
-stages the scores for a server-built table, and the assembly genome-quality route
-(`routes/assembly.py`), which serves them to `qiita feature-table build`. Both call
-`fetch_denovo_genome_quality`, so a client-built and a server-built table gate the
-de novo arm on the same rows, and both refuse a run with unscored genomes with
-`unscored_genome_detail`.
+One fetch and one refusal for every reader of the scores, so every feature table
+that gates the de novo arm gates it on the same rows.
 
 Two sources, joined here because neither store holds both halves: the scores are
 `bin_quality` in DuckLake, keyed by the subject CheckM scored; `genome_idx` is a
 Postgres column (`fetch_assembly_genome_subject` carries that).
 """
 
+import asyncio
+
 import asyncpg
 import pyarrow as pa
 import pyarrow.flight as flight
+import pyarrow.parquet as pq
 from qiita_common.assembly_constants import (
     BIN_QUALITY_SCORE_COLUMNS,
     BIN_QUALITY_SUBJECT_KEY,
@@ -24,6 +23,7 @@ from qiita_common.assembly_constants import (
 from qiita_common.flight_stream import read_all_counted
 
 from .auth.tickets import run_signed_flight_call, sign_ticket
+from .feature_table import MAX_REPORTED_IDS
 from .miint import duckdb_connect
 from .repositories.assembly import fetch_assembly_genome_subject
 
@@ -36,9 +36,6 @@ _SUBJECT_COLUMNS = (*BIN_QUALITY_SUBJECT_KEY, "genome_idx")
 _SUBJECT_ARROW_TYPES = {
     col: (pa.int64() if col.endswith("_idx") else pa.string()) for col in _SUBJECT_COLUMNS
 }
-
-# Cap on how many offending prep_sample_idx values the unscored refusal lists.
-_MAX_REPORTED = 20
 
 
 class BinQualityFetchError(Exception):
@@ -70,7 +67,7 @@ def join_denovo_genome_quality(
     """Join the quality rows onto the run's subject->genome bridge, returning
     `(prep_sample_idx, genome_idx)` plus `BIN_QUALITY_SCORE_COLUMNS`, one row per
     subject the bridge names, and the per-prep_sample count of subjects the join left
-    unscored. A caller uses the table only when that count is empty.
+    unscored. The table is complete only when that count is empty.
 
     **LEFT from the subject side, and the count of what it left NULL is returned.**
     The join is what makes an unscored subject visible at all: an inner join would
@@ -144,22 +141,20 @@ async def fetch_denovo_genome_quality(
     raises `BinQualityFetchError`, which each caller reports in its own error type.
 
     The ticket is signed in-process rather than through a route, so one stream
-    carries a whole cohort.
+    carries a whole cohort. The join runs on a worker thread.
 
-    A caller reads the run's genome map BEFORE this, in a separate transaction.
-    Nothing deletes from `qiita.assembly_membership` or `qiita.genome` on any
-    production path, so the two reads can only diverge by ADDING a subject between
-    them — leaving this side a superset of the map's genomes, never a subset. A
-    quality row for a genome the map omits is inert (nothing joins it); a mapped
-    genome missing from here would not be.
+    **Read the run's genome map before calling this.** Nothing deletes from
+    `qiita.assembly_membership` or `qiita.genome` on any production path, so the two
+    reads can only diverge by ADDING a subject between them, which leaves this side a
+    superset of the map's genomes, never a subset. A quality row for a genome the map
+    omits is inert (nothing joins it); a mapped genome missing from here would not be.
 
-    The lake read is a third snapshot, and the workflow does mint a run's genomes
-    before registering its `bin_quality` rows — `write-assembly-membership` runs
-    several steps ahead of `register-files`. Both callers read only a run whose
-    `qiita.assembly_sample` row reads `completed`, and `finalize-assembly-sample`
-    writes that state last, after `register-files`. So a run either caller reads has
-    its lake rows registered, and an unscored genome means CheckM did not score it
-    rather than a load still in flight.
+    **Call it only for a run whose `qiita.assembly_sample` row reads `completed`.**
+    The workflow mints a run's genomes before registering its `bin_quality` rows
+    (`write-assembly-membership` runs several steps ahead of `register-files`), and
+    `finalize-assembly-sample` writes `completed` last, after `register-files`. So a
+    completed run has its lake rows registered, and an unscored genome means CheckM
+    did not score it rather than a load still in flight.
     """
     subjects = await fetch_assembly_genome_subject(
         pool, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
@@ -181,7 +176,15 @@ async def fetch_denovo_genome_quality(
             f"could not fetch bin_quality for assembly run {processing_idx} from the "
             f"data plane: {type(exc).__name__}: {exc}"
         ) from exc
-    return join_denovo_genome_quality(subjects, quality)
+    return await asyncio.to_thread(join_denovo_genome_quality, subjects, quality)
+
+
+def genome_quality_parquet(table: pa.Table) -> bytes:
+    """`table` as a Parquet body without its `prep_sample_idx` column, which a
+    one-run route carries in its path. Run it off the event loop."""
+    sink = pa.BufferOutputStream()
+    pq.write_table(table.drop_columns(["prep_sample_idx"]), sink)
+    return sink.getvalue().to_pybytes()
 
 
 def unscored_genome_detail(unscored: dict[int, int], *, processing_idx: int) -> str:
@@ -199,7 +202,7 @@ def unscored_genome_detail(unscored: dict[int, int], *, processing_idx: int) -> 
     memberships (`1.0.1.yaml`), cannot trip this: `fetch_assembly_genome_subject`
     admits MAG/LCG.
     """
-    listed = sorted(unscored.items())[:_MAX_REPORTED]
+    listed = sorted(unscored.items())[:MAX_REPORTED_IDS]
     return (
         f"{len(unscored)} prep_sample(s) of assembly run {processing_idx} have "
         f"MAG/LCG subjects with no usable CheckM score, so a "

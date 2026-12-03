@@ -1826,8 +1826,8 @@ def test_a_combined_build_keys_the_map_and_the_lengths_by_sample(monkeypatch, tm
 def test_a_genome_below_the_checkm_gate_gives_its_reads_back_to_the_reference(
     monkeypatch, tmp_path
 ):
-    """Sample 1's genome scores below the default completeness floor, so read 2 is
-    counted on the reference genome that also placed it, and sample 2's genome, which
+    """Prep_sample 1's genome scores below the default completeness floor, so read 2 is
+    counted on the reference genome that also placed it, and prep_sample 2's genome, which
     passes, keeps its own read. Each mapped sample's scores are read from the same
     run as its map."""
     rec = _patched_combined(monkeypatch, quality={900: (40.0, 1.0)})

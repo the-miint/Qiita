@@ -39,7 +39,6 @@ from qiita_common.assembly_constants import (
 )
 from qiita_common.auth_constants import Scope
 
-from qiita_control_plane import denovo_genome_quality
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.testing.db_seeds import (
     seed_bare_feature,
@@ -47,6 +46,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+from qiita_control_plane.testing.flight import fake_bin_quality
 
 pytestmark = pytest.mark.db
 
@@ -407,34 +407,7 @@ def _quality_url(prep_sample_idx: int, processing_idx: int) -> str:
 
 @pytest.fixture
 def bin_quality(monkeypatch):
-    """Serve `state["rows"]`, `(prep_sample_idx, kind, bin_id, completeness,
-    contamination)` tuples, in place of the data plane's `bin_quality` DoGet, and
-    record each ticket's table and filter in `state["filters"]`."""
-    state = {"rows": [], "filters": [], "error": None}
-
-    def _fake_do_get(data_plane_url, ticket_bytes):
-        if state["error"] is not None:
-            raise state["error"]
-        rows = state["rows"]
-        return pa.table(
-            {
-                "prep_sample_idx": pa.array([r[0] for r in rows], pa.int64()),
-                "kind": pa.array([r[1] for r in rows], pa.string()),
-                "bin_id": pa.array([r[2] for r in rows], pa.string()),
-                "completeness": pa.array([r[3] for r in rows], pa.float64()),
-                "contamination": pa.array([r[4] for r in rows], pa.float64()),
-            }
-        )
-
-    real_sign = denovo_genome_quality.sign_ticket
-
-    def _recording_sign(**kwargs):
-        state["filters"].append((kwargs["table"], kwargs["filter"]))
-        return real_sign(**kwargs)
-
-    monkeypatch.setattr(denovo_genome_quality, "do_get_bin_quality", _fake_do_get)
-    monkeypatch.setattr(denovo_genome_quality, "sign_ticket", _recording_sign)
-    return state
+    return fake_bin_quality(monkeypatch)
 
 
 async def test_genome_quality_serves_each_genome_with_its_scores(ctx, run, bin_quality):
@@ -449,7 +422,14 @@ async def test_genome_quality_serves_each_genome_with_its_scores(ctx, run, bin_q
     resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
     assert resp.status_code == 200, resp.text
     table = pq.read_table(pa.BufferReader(pa.py_buffer(resp.content)))
-    assert table.column_names == ["genome_idx", "completeness", "contamination"]
+    # The types `qiita feature-table build` stages these columns as.
+    assert table.schema == pa.schema(
+        [
+            ("genome_idx", pa.int64()),
+            ("completeness", pa.float64()),
+            ("contamination", pa.float64()),
+        ]
+    )
     assert sorted(table.to_pylist(), key=lambda r: r["genome_idx"]) == sorted(
         [
             {"genome_idx": run["genomes"]["lcg"], "completeness": 97.5, "contamination": 0.5},

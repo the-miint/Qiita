@@ -50,6 +50,7 @@ from ..denovo_genome_quality import (
     unscored_genome_detail,
 )
 from ..feature_table import (
+    MAX_REPORTED_IDS,
     denovo_alignment_processing_idx,
     denovo_assembly_deprecation_error,
     parse_feature_table_denovo,
@@ -83,9 +84,6 @@ def _refuse_deprecated_alignment(row: asyncpg.Record) -> None:
 # The genome-map Parquet the compute job consumes as an input (feature_idx ->
 # genome_idx for the whole reference), staged by _resolve_feature_table_bindings.
 GENOME_MAP_PATH_BINDING = "genome_map_path"
-
-# Cap on how many offending prep_sample_idx values a completeness error lists.
-_MAX_REPORTED = 20
 
 
 # The de novo genome-map Parquet, staged beside the reference one for a combined
@@ -224,7 +222,7 @@ async def _apply_arm_gate(
     )
     expected, unusable = cohort.expected, cohort.unusable
     if unusable:
-        listed = sorted(unusable.items())[:_MAX_REPORTED]
+        listed = sorted(unusable.items())[:MAX_REPORTED_IDS]
         raise _submission_bad_input(
             f"assembly run {processing_idx}: {len(unusable)} of {len(prep_sample_idx)} "
             f"prep_sample(s) are neither 'completed' nor 'no_data' in assembly_sample, "
@@ -240,7 +238,7 @@ async def _apply_arm_gate(
             f"{len(expected)} assembled prep_sample(s) are not completed "
             f"(alignment_sample). These samples HAVE contigs, so leaving them out of "
             f"the de novo arm would answer reference-only for a prep_sample that "
-            f"should have had both arms: {incomplete[:_MAX_REPORTED]}"
+            f"should have had both arms: {incomplete[:MAX_REPORTED_IDS]}"
         )
 
 
@@ -347,7 +345,7 @@ async def _resolve_feature_table_bindings(
         raise _submission_bad_input(
             f"alignment {alignment_idx}: {len(incomplete)} of {len(prep_sample_idx)} "
             f"prep_sample(s) are not completed (alignment_sample) — cannot build a "
-            f"feature table over an incomplete cohort: {incomplete[:_MAX_REPORTED]}"
+            f"feature table over an incomplete cohort: {incomplete[:MAX_REPORTED_IDS]}"
         )
 
     workspace.mkdir(parents=True, exist_ok=True)
@@ -373,7 +371,7 @@ async def _resolve_feature_table_bindings(
         pool, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
     if unminted:
-        listed = sorted(unminted.items())[:_MAX_REPORTED]
+        listed = sorted(unminted.items())[:MAX_REPORTED_IDS]
         raise _submission_bad_input(
             f"{len(unminted)} prep_sample(s) of assembly run {processing_idx} have "
             f"membership rows with no genome_idx, so the de novo map would omit their "

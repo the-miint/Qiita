@@ -18,6 +18,9 @@ from typing import Any
 
 from qiita_common.models.processing import ProcessingStatus
 
+# How many offending ids a feature-table refusal lists.
+MAX_REPORTED_IDS = 20
+
 # The `params["subject"]` value a de novo alignment carries. Here rather than at the
 # runner that mints it, because this module is the one both the runner and the client
 # recipe import — the reverse direction is a cycle.

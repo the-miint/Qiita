@@ -23,6 +23,6 @@
 ### Changed
 
 - **The two comments on a de novo genome-map 404 in `qiita feature-table build` say
-  what happens to the sample (#N).** The feature-table recipe and `align_denovo` call
+  what happens to the prep_sample (#N).** The feature-table recipe and `align_denovo` call
   one shared `qiita_common.analytic.run_diagnostics`, which passes a diagnostics row to
   its check by column name.

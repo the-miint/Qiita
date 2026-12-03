@@ -9,14 +9,12 @@ else here is real Postgres.
 
 import uuid
 
-import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from qiita_common.assembly_constants import BIN_QUALITY_TABLE
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.models.processing import ProcessingStatus
 
-from qiita_control_plane import denovo_genome_quality
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
 from qiita_control_plane.repositories.block import (
     create_alignment_sample_pending,
@@ -37,6 +35,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+from qiita_control_plane.testing.flight import fake_bin_quality
 
 pytestmark = pytest.mark.db
 
@@ -45,50 +44,15 @@ pytestmark = pytest.mark.db
 _STUB_DP_URL = "grpc://stub:0"
 _STUB_SIGNING_KEY = b"\x00" * 32
 
-# The lake columns `bin_quality` actually carries, beyond the four the join needs.
-# Present in the stub so it is not narrower than the real stream: the resolver
-# projects to `completeness` / `contamination`, and a stub carrying only those
-# would pass whether or not it did.
-_BIN_QUALITY_EXTRA = {"marker_lineage": pa.string(), "strain_heterogeneity": pa.float64()}
-
 
 @pytest.fixture(autouse=True)
 def bin_quality(monkeypatch):
-    """Stub the `bin_quality` DoGet and capture the ticket scope it was signed with.
-
-    Autouse because every de novo test reaches it. `rows` starts empty, which is a run
-    with no CheckM score for any subject — the state the resolver REFUSES — so a test
-    about anything else has to score its subjects (`_all_scored`) and a test that forgets
-    to fails loudly rather than passing over an unexercised path.
-
-    Set `state["rows"]` to `(prep_sample_idx, kind, bin_id, completeness,
-    contamination)` tuples before calling the resolver. `state["filters"]` collects
-    what each `sign_ticket` call was scoped to.
-    """
-    state = {"rows": [], "filters": []}
-
-    def _fake_do_get(data_plane_url, ticket_bytes):
-        assert data_plane_url == _STUB_DP_URL
-        cols = {
-            "prep_sample_idx": pa.array([r[0] for r in state["rows"]], pa.int64()),
-            "kind": pa.array([r[1] for r in state["rows"]], pa.string()),
-            "bin_id": pa.array([r[2] for r in state["rows"]], pa.string()),
-            "completeness": pa.array([r[3] for r in state["rows"]], pa.float64()),
-            "contamination": pa.array([r[4] for r in state["rows"]], pa.float64()),
-        }
-        for name, typ in _BIN_QUALITY_EXTRA.items():
-            cols[name] = pa.array([None] * len(state["rows"]), typ)
-        return pa.table(cols)
-
-    real_sign = denovo_genome_quality.sign_ticket
-
-    def _recording_sign(**kwargs):
-        state["filters"].append((kwargs["table"], kwargs["filter"]))
-        return real_sign(**kwargs)
-
-    monkeypatch.setattr(denovo_genome_quality, "do_get_bin_quality", _fake_do_get)
-    monkeypatch.setattr(denovo_genome_quality, "sign_ticket", _recording_sign)
-    return state
+    """`fake_bin_quality`, autouse because every de novo test reaches it. `rows` starts
+    empty, which is a run with no CheckM score for any subject — the state the resolver
+    REFUSES — so a test about anything else has to score its subjects (`_all_scored`)
+    and a test that forgets to fails loudly rather than passing over an unexercised
+    path."""
+    return fake_bin_quality(monkeypatch, data_plane_url=_STUB_DP_URL)
 
 
 async def _seed_scenario(pool, *, n_features=2, n_samples=2, completed=2):

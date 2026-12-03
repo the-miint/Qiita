@@ -144,7 +144,7 @@ def _fetch_genome_map(base_url: str, token: str, *, reference_idx: int) -> pa.Ta
     because that form needs no cap at all.
     """
     sub_path = PATH_REFERENCE_GENOME_MAP_PARQUET.format(reference_idx=reference_idx)
-    return _fetch_map_parquet(base_url, token, f"{PATH_REFERENCE_PREFIX}{sub_path}")
+    return _fetch_parquet(base_url, token, f"{PATH_REFERENCE_PREFIX}{sub_path}")
 
 
 def _fetch_assembly_genome_map(
@@ -165,7 +165,7 @@ def _fetch_assembly_genome_map(
     sub_path = PATH_ASSEMBLY_GENOME_MAP_PARQUET.format(
         prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
-    return _fetch_map_parquet(base_url, token, f"{PATH_ASSEMBLY_PREFIX}{sub_path}")
+    return _fetch_parquet(base_url, token, f"{PATH_ASSEMBLY_PREFIX}{sub_path}")
 
 
 def _fetch_assembly_genome_quality(
@@ -178,7 +178,7 @@ def _fetch_assembly_genome_quality(
     sub_path = PATH_ASSEMBLY_GENOME_QUALITY_PARQUET.format(
         prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
-    return _fetch_map_parquet(base_url, token, f"{PATH_ASSEMBLY_PREFIX}{sub_path}")
+    return _fetch_parquet(base_url, token, f"{PATH_ASSEMBLY_PREFIX}{sub_path}")
 
 
 def _fetch_processing(base_url: str, token: str, *, processing_idx: int) -> dict:
@@ -280,8 +280,9 @@ def _pinned(resolution: DefinitionGroupResolveResponse, as_of_event: str | None)
     return as_of_event if resolution.decisions is None else resolution.decisions.decision_set
 
 
-def _fetch_map_parquet(base_url: str, token: str, path: str) -> pa.Table:
-    """The shared half of the two map fetches: read the Parquet body and decode it.
+def _fetch_parquet(base_url: str, token: str, path: str) -> pa.Table:
+    """The shared half of the Parquet fetches (the two maps, the genome scores): read
+    the body and decode it.
 
     **A refusal propagates.** There is nothing to fall back to — a lookup table
     silently missing rows produces a WRONG feature table rather than a short one —
@@ -301,11 +302,11 @@ def _fetch_map_parquet(base_url: str, token: str, path: str) -> pa.Table:
 def _assembly_genome_map_or_none(
     base_url: str, token: str, *, prep_sample_idx: int, processing_idx: int
 ) -> pa.Table | None:
-    """This sample's run-scoped genome map, or `None` when it assembled nothing.
+    """This prep_sample's run-scoped genome map, or `None` when it assembled nothing.
 
-    A 404 means the run's assembly produced no contigs, so the sample has no de novo
-    arm: this returns `None` and the build counts that sample against the reference
-    alone. Every other status propagates: a 422 on an unminted map and a 413 over the
+    A 404 means the run's assembly produced no contigs, so the prep_sample has no de
+    novo arm: this returns `None` and the build counts that prep_sample against the
+    reference alone. Every other status propagates: a 422 on an unminted map and a 413 over the
     cap end the build.
 
     The submit-time twin of this is the server-side resolver's arm gate, which reads
@@ -669,9 +670,10 @@ def _stage_denovo_genome_map(
     import pyarrow as pa  # noqa: PLC0415
 
     # Spelled out rather than derived from the served schemas: importing them here
-    # would pull a server-side action module into the CLI.
-    # `test_an_empty_genome_map_still_stages_typed_relations` is what catches a
-    # drift, since it stages through the empty branch.
+    # would pull server-side modules into the CLI. A drift is caught by
+    # `test_an_empty_genome_map_still_stages_typed_relations` for the map, which
+    # stages through the empty branch, and by the genome-quality route's test, which
+    # pins the served types.
     map_schema = pa.schema(
         [
             ("prep_sample_idx", pa.int64()),

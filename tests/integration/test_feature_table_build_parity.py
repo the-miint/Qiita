@@ -35,6 +35,8 @@ import duckdb
 import pytest
 from qiita_common.analytic import DEFAULT_MAX_CONTAMINATION, DEFAULT_MIN_COMPLETENESS
 from qiita_common.api_paths import LOOPBACK_HOST
+from qiita_common.assembly_constants import KIND_LCG, KIND_MAG
+from qiita_common.models import ScopeTargetKind, WorkTicketState
 from qiita_common.models.reference import Tier
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
 from qiita_control_plane.repositories.block import (
@@ -66,10 +68,10 @@ _REFERENCE = {"RA": 10_000, "RB": 1_000}
 # Assembled subjects: name -> (sample index, kind, bin_id, contig length,
 # (completeness, contamination)).
 _ASSEMBLED = {
-    "PASS_0": (0, "MAG", "bin.1", 1_000, (95.0, 1.0)),
-    "LOW_COMPLETENESS": (0, "LCG", "u7ctg", 1_000, (40.0, 1.0)),
-    "PASS_1": (1, "MAG", "bin.1", 1_000, (90.0, 5.0)),
-    "HIGH_CONTAMINATION": (1, "MAG", "bin.2", 1_000, (90.0, 20.0)),
+    "PASS_0": (0, KIND_MAG, "bin.1", 1_000, (95.0, 1.0)),
+    "LOW_COMPLETENESS": (0, KIND_LCG, "u7ctg", 1_000, (40.0, 1.0)),
+    "PASS_1": (1, KIND_MAG, "bin.1", 1_000, (90.0, 5.0)),
+    "HIGH_CONTAMINATION": (1, KIND_MAG, "bin.2", 1_000, (90.0, 20.0)),
 }
 _PASSING = {"PASS_0", "PASS_1"}
 _FAILING = {"LOW_COMPLETENESS", "HIGH_CONTAMINATION"}
@@ -496,10 +498,11 @@ async def test_client_and_server_builds_agree_on_a_combined_table(
         "INSERT INTO qiita.work_ticket ("
         "  action_id, action_version, originator_principal_idx,"
         "  scope_target_kind, reference_idx, action_context"
-        ") VALUES ($1, $2, $3, 'reference', $4, $5::jsonb) RETURNING work_ticket_idx",
+        ") VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING work_ticket_idx",
         action_id,
         action_version,
         seed["owner"],
+        ScopeTargetKind.REFERENCE.value,
         seed["reference_idx"],
         json.dumps(
             {
@@ -524,7 +527,7 @@ async def test_client_and_server_builds_agree_on_a_combined_table(
         "SELECT state, failure_reason FROM qiita.work_ticket WHERE work_ticket_idx = $1",
         work_ticket_idx,
     )
-    assert state == "completed", failure
+    assert state == WorkTicketState.COMPLETED, failure
     (server_table,) = workspace_root.rglob("ogu_table.parquet")
     server_rows = _read_rows(server_table, "prep_sample_idx, genome_idx, value")
 

@@ -211,8 +211,7 @@ def _quality_gate_predicate(
     quality relation still holds every score afterwards. `EXISTS` rather than a join
     because that relation is keyed per genome while the map is keyed per contig — a
     join would fan the map out if a genome ever carried two quality rows, which
-    `join_denovo_genome_quality` (control plane) documents as assumed rather than
-    enforced.
+    the producer of the quality relation assumes but does not enforce.
 
     The correlation carries `prep_sample_idx` as well as the genome because
     `bin_quality` keys on the pair; that function says why `bin_id` alone is not unique.
@@ -220,9 +219,8 @@ def _quality_gate_predicate(
     **An unscored genome does not pass, at every bound including the most permissive.**
     The predicate is the positive form, so three-valued logic excludes a NULL. Partial
     evidence still decides: a NULL completeness with 40% contamination fails on
-    contamination. That is why such a genome is refused before staging rather than handled
-    here — the control plane's `unscored_genome_detail` carries which runs
-    have them and why the score cannot be backfilled.
+    contamination. That is why a caller refuses a run with an unscored genome before staging,
+    rather than handing one to this predicate.
     """
     # Unpacked rather than indexed: the two axes are a floor and a ceiling and are not
     # interchangeable, so a member added to the constant must break this rather than

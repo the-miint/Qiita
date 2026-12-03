@@ -37,12 +37,11 @@ superseded rows (see ``DEPLOY_CHECKLIST.md``), which is why it is used below onl
 to answer "did this run assemble at all", never to bound what streams.
 """
 
+import asyncio
 import base64
 from typing import Annotated
 
 import asyncpg
-import pyarrow as pa
-import pyarrow.parquet as pq
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import Field
 from qiita_common.api_paths import (
@@ -88,6 +87,7 @@ from ..auth.tickets import sign_ticket
 from ..denovo_genome_quality import (
     BinQualityFetchError,
     fetch_denovo_genome_quality,
+    genome_quality_parquet,
     unscored_genome_detail,
 )
 from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
@@ -284,7 +284,8 @@ async def _authorize_assembly_genome_map(
     prep_sample_idx: int,
     processing_idx: int,
 ) -> None:
-    """Every gate both genome-map forms run, in the one order they run it.
+    """Every gate the genome-map forms and the genome-quality route run, in the one
+    order they run it.
 
     Shared rather than copied because the order carries a disclosure decision:
     access before completeness before mintedness, so a 422 naming this run's
@@ -363,9 +364,8 @@ async def get_assembly_genome_quality_parquet(
     _scope: Principal = Depends(require_scope(Scope.ASSEMBLY_DOGET)),
 ) -> Response:
     """One assembly run's MAG and LCG genomes with their CheckM scores, as Parquet:
-    `genome_idx` plus `BIN_QUALITY_SCORE_COLUMNS`, one row per genome. The client
-    feature-table build gates the de novo arm on these, as the server build does on
-    the same rows (`fetch_denovo_genome_quality`).
+    `genome_idx` plus `BIN_QUALITY_SCORE_COLUMNS`, one row per genome, read by
+    `fetch_denovo_genome_quality`.
 
     ``assembly:doget``, the scope that opens ``bin_quality`` to a human through
     the run mint. Runs the genome map's gates (``_authorize_assembly_genome_map``)
@@ -391,9 +391,8 @@ async def get_assembly_genome_quality_parquet(
             status_code=422,
             detail=unscored_genome_detail(unscored, processing_idx=processing_idx),
         )
-    sink = pa.BufferOutputStream()
-    pq.write_table(table.drop_columns(["prep_sample_idx"]), sink)
-    return Response(content=sink.getvalue().to_pybytes(), media_type=PARQUET_MEDIA_TYPE)
+    body = await asyncio.to_thread(genome_quality_parquet, table)
+    return Response(content=body, media_type=PARQUET_MEDIA_TYPE)
 
 
 @assembly_router.get(PATH_ASSEMBLY_GENOME_MAP)

@@ -1604,7 +1604,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "With --denovo-alignment-idx: count a read against an assembled genome only"
             " if CheckM scored that genome at least this complete, as a percentage"
-            f" (default {DEFAULT_MIN_COMPLETENESS:g}, the server build's). A read on a"
+            f" (default {DEFAULT_MIN_COMPLETENESS:g}, as in the estimate-feature-table"
+            " workflow). A read on a"
             " genome that fails the gate is counted against the reference."
         ),
     )
@@ -1614,7 +1615,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "With --denovo-alignment-idx: the most CheckM contamination, as a"
             " percentage, an assembled genome may have and still count reads"
-            f" (default {DEFAULT_MAX_CONTAMINATION:g}, the server build's)."
+            f" (default {DEFAULT_MAX_CONTAMINATION:g}, as in the estimate-feature-table"
+            " workflow)."
         ),
     )
     _common.add_as_of_event_argument(p_ft_build)
