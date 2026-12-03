@@ -126,8 +126,9 @@ YAML_STEP_NAME = "ingest_ena_reads"
 
 RUN_OUTCOMES_FILENAME = "run_outcomes.json"
 
-# The status `read_sra` writes into a fetch error's text (`_is_unavailable`), until it
-# keeps `status_code` (duckdb-miint#511).
+# The status `read_sra` writes into a fetch error's text (`_is_unavailable`), in builds
+# before duckdb-miint#511's fix (#512, 9acdaee), which keeps `status_code`. It goes once
+# a staged build contains 9acdaee.
 _HTTP_STATUS_IN_TEXT = re.compile(r"\(HTTP (\d{1,3})\b")
 
 # Default per-run fan-out (network-bound); `Inputs.run_concurrency` overrides it.
@@ -414,9 +415,10 @@ def _stage_run_reads(
     `intermediate_path`, on connections of its own (see module docstring). Returns the
     row count.
 
-    `read_ena_sequences` reads the run's FASTQs, except that for a paired run it reads
-    only `_1`/`_2` and skips any other file the Portal lists, which holds the run's
-    unpaired spots (docs/duckdb-miint.md, Open upstream gaps). Those files are
+    `read_ena_sequences` reads the run's FASTQs, except that for a paired run it was
+    observed to read only `_1`/`_2` and skip any other file the Portal lists, which
+    holds the run's unpaired spots; upstream does not document it (duckdb-miint#529).
+    Those files are
     downloaded and checked against their `fastq_md5` here (`_skipped_fastqs`,
     `_download_verified`) and merged in (`_merge_unpaired`), so ENA stores every spot,
     as SRA's `split_3` does.
@@ -469,9 +471,10 @@ def _skipped_fastqs(
 ) -> list[tuple[str, str]]:
     """`(URL, fastq_md5)` of each FASTQ the Portal lists for the run that
     `read_ena_sequences` does not read: for a PAIRED run listing more than two files of
-    which exactly two are `_1`/`_2`, the others, as miint decides it. The URL is made
-    as miint makes it: `https://` before a bare host path, `ftp://` replaced, an
-    http(s) URL kept. Two differences from miint, both because these reads would
+    which exactly two are `_1`/`_2`, the others. That rule, and the URL (`https://`
+    before a bare host path, `ftp://` replaced, an http(s) URL kept), are what miint was
+    observed to do; upstream documents neither (duckdb-miint#529). Two differences
+    from what was observed, both because these reads would
     otherwise go unchecked: where miint reads a run whose `fastq_md5` list does not
     match its files without md5 checks, this refuses ENA's copy (`_SourceRefused`), as
     it does for a skipped file with no `fastq_md5`; and the file is downloaded over
@@ -626,9 +629,10 @@ def _merge_unpaired(
 def _is_unavailable(exc: BaseException) -> bool:
     """True for a network-shaped error, or a transient or zero HTTP status; status 0
     means no usable HTTP status, so it retries. httpfs and miint's ENA client raise
-    duckdb.HTTPException with the status in `status_code`; `read_sra` keeps it only in
-    its error text (duckdb-miint#511; docs/duckdb-miint.md, `read_sra`), so the text
-    is read when the attribute is absent."""
+    duckdb.HTTPException with the status in `status_code`; `read_sra` before
+    duckdb-miint#511's fix (#512, 9acdaee) keeps it only in its error text
+    (docs/duckdb-miint.md, `read_sra`), so the text is read when the attribute is
+    absent, until a staged build contains 9acdaee."""
     status = getattr(exc, "status_code", None)
     if status is None and (match := _HTTP_STATUS_IN_TEXT.search(str(exc))):
         status = int(match.group(1))
