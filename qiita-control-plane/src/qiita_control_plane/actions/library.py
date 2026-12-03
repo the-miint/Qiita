@@ -617,7 +617,7 @@ async def _associate_genomes(
         # A session lock on a connection of its own: the check and each batch of
         # links commit in transactions of their own, which a transaction lock
         # cannot span. When an unlock does not run (a cancel), the pool's reset of
-        # the released connection frees it; a db-tier test pins that.
+        # the released connection frees it; an integration test pins that.
         async with pool.acquire() as lock_conn:
             waited = False
             while not await lock_conn.fetchval(
