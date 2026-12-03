@@ -251,11 +251,14 @@ async def _guarded_state_update(
     set_params: list[Any],
     allowed_states: list[str],
     action: str,
+    extra_guard: str | None = None,
 ) -> None:
     """Run a TOCTOU-safe work_ticket state UPDATE.
 
     Applies `set_clause` only when the row's current state is one of
-    `allowed_states`. Coupling the caller MUST honor: `set_clause` references
+    `allowed_states`, and `extra_guard` holds when given (a module-internal
+    constant predicate over the row and `set_params`, interpolated like
+    `set_clause`). Coupling the caller MUST honor: `set_clause` references
     exactly $1..$len(set_params); the helper appends the WHERE's $n+1
     (work_ticket_idx) and $n+2 (allowed_states) after them. If nothing matched, reads the
     actual state and raises — surfacing a stuck/racing ticket loudly instead of
@@ -268,7 +271,8 @@ async def _guarded_state_update(
         f"UPDATE qiita.work_ticket SET {set_clause}"
         f" WHERE work_ticket_idx = ${n + 1}"
         f"   AND state = ANY(${n + 2}::qiita.work_ticket_state[])"
-        " RETURNING work_ticket_idx",
+        + (f" AND {extra_guard}" if extra_guard else "")
+        + " RETURNING work_ticket_idx",
         *set_params,
         work_ticket_idx,
         allowed_states,
@@ -278,6 +282,11 @@ async def _guarded_state_update(
             "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1",
             work_ticket_idx,
         )
+        if extra_guard and actual in allowed_states:
+            raise RuntimeError(
+                f"could not {action} work_ticket {work_ticket_idx}: state {actual!r}"
+                f" does not meet {extra_guard}"
+            )
         raise RuntimeError(
             f"could not {action} work_ticket {work_ticket_idx}: "
             f"expected state in {allowed_states}, got {actual!r}"
@@ -363,7 +372,9 @@ async def _transition_to_failed(
     Accepts transition from any non-terminal state — the runner may be
     in PROCESSING (most common) or QUEUED (if a retry's QUEUED → PROCESSING
     transition raced with shutdown). Refuses already-terminal tickets so
-    a buggy second call doesn't overwrite a COMPLETED state.
+    a buggy second call doesn't overwrite a COMPLETED state, except a FAILED
+    ticket carrying exactly this failure: that repeat is a no-op, so the runner
+    can repeat the write when its reply was lost after it committed.
 
     A genuine failure ends any in-place-retry episode: the transient marker is
     cleared so the FAILED ticket shows only its real failure surface, not a
@@ -387,8 +398,15 @@ async def _transition_to_failed(
             failure_step_name,
             failure_reason,
         ],
-        allowed_states=_NON_TERMINAL_STATES,
+        allowed_states=[*_NON_TERMINAL_STATES, WorkTicketState.FAILED.value],
         action="mark FAILED",
+        extra_guard=(
+            f"(state <> '{WorkTicketState.FAILED.value}'"
+            " OR (failure_type = $2::qiita.failure_type"
+            " AND failure_stage = $3::qiita.work_ticket_failure_stage"
+            " AND failure_step_name IS NOT DISTINCT FROM $4"
+            " AND failure_reason = $5))"
+        ),
     )
 
 

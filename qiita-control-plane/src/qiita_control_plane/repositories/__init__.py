@@ -57,6 +57,8 @@ INT4_MASK = 0x7FFF_FFFF
 #   notify.sweeper                 1-arg key 4_310_290_147
 #   auth.cli_login_code_sweeper    1-arg key 4_310_290_148
 #   scratch_reclaim                1-arg key 4_310_290_150
+#   actions.library                1-arg key 4_310_290_151 (genome-link conflict check
+#                                  and link writes)
 # and, taken inside plpgsql (db/migrations/):
 #   qiita.mint_sequence_range      1-arg, hashtext('qiita.sequence_idx_seq') (the
 #                                  global range-allocation lock)

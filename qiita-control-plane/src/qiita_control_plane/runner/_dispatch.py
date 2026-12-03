@@ -43,6 +43,7 @@ from ._base import (
     _infra_retry_wait,
     _log,
     _raise_if_ticket_terminal,
+    _retry_transient_db,
 )
 from ._context import RunContext
 
@@ -672,14 +673,18 @@ async def _dispatch_step(
     # below corrects it. record_submitting is idempotent on re-entry, so a
     # recovery resuming this exact attempt doesn't reset the row.
     job_name = f"qiita-wt{ctx.work_ticket_idx}-{entry.name}-a{attempt}"
-    await step_progress.record_submitting(
-        ctx.pool,
+    await _retry_transient_db(
+        lambda: step_progress.record_submitting(
+            ctx.pool,
+            work_ticket_idx=ctx.work_ticket_idx,
+            step_index=step_index,
+            attempt=attempt,
+            step_name=entry.name,
+            compute_target=ComputeTarget.SLURM,
+            job_name=job_name,
+        ),
         work_ticket_idx=ctx.work_ticket_idx,
-        step_index=step_index,
-        attempt=attempt,
-        step_name=entry.name,
-        compute_target=ComputeTarget.SLURM,
-        job_name=job_name,
+        what="recording the step's write-ahead row",
     )
 
     handle = await _adopt_or_submit(
@@ -697,12 +702,16 @@ async def _dispatch_step(
     # and use the outputs directly. Invariant (StepHandleWire): terminal_outputs
     # non-None ⇒ non-empty.
     if handle.terminal_outputs is not None:
-        await step_progress.record_synchronous_completion(
-            ctx.pool,
+        await _retry_transient_db(
+            lambda: step_progress.record_synchronous_completion(
+                ctx.pool,
+                work_ticket_idx=ctx.work_ticket_idx,
+                step_index=step_index,
+                attempt=attempt,
+                compute_target=handle.compute_target,
+            ),
             work_ticket_idx=ctx.work_ticket_idx,
-            step_index=step_index,
-            attempt=attempt,
-            compute_target=handle.compute_target,
+            what="recording the step completed",
         )
         raw_outputs = {k: Path(v) for k, v in handle.terminal_outputs.items()}
         return {name: raw_outputs[name] for name in entry.outputs}
@@ -738,11 +747,15 @@ async def _dispatch_step(
             step_index=step_index,
             attempt=attempt,
             failure_kind=exc.kind.value,
-            failure_reason=exc.reason[:2000],
+            failure_reason=exc.reason[: step_progress.FAILURE_REASON_MAX_CHARS],
         )
         raise
-    await step_progress.record_completed(
-        ctx.pool, work_ticket_idx=ctx.work_ticket_idx, step_index=step_index, attempt=attempt
+    await _retry_transient_db(
+        lambda: step_progress.record_completed(
+            ctx.pool, work_ticket_idx=ctx.work_ticket_idx, step_index=step_index, attempt=attempt
+        ),
+        work_ticket_idx=ctx.work_ticket_idx,
+        what="recording the step completed",
     )
     # Convention: the orchestrator's output dict keys match the YAML's
     # `outputs:` names exactly. A mismatch is a workflow authoring error and
@@ -842,12 +855,16 @@ async def _adopt_or_submit(
                 found.slurm_job_id,
                 existing.job_name,
             )
-            await step_progress.record_submitted(
-                ctx.pool,
+            await _retry_transient_db(
+                lambda: step_progress.record_submitted(
+                    ctx.pool,
+                    work_ticket_idx=ctx.work_ticket_idx,
+                    step_index=step_index,
+                    attempt=attempt,
+                    slurm_job_id=found.slurm_job_id,
+                ),
                 work_ticket_idx=ctx.work_ticket_idx,
-                step_index=step_index,
-                attempt=attempt,
-                slurm_job_id=found.slurm_job_id,
+                what="recording the adopted job id",
             )
             return StepHandleWire(
                 compute_target=ComputeTarget.SLURM,
@@ -900,12 +917,16 @@ async def _adopt_or_submit(
     # (local) handle has no job id; the caller's terminal_outputs branch
     # corrects the row's compute_target instead.
     if handle.terminal_outputs is None:
-        await step_progress.record_submitted(
-            ctx.pool,
+        await _retry_transient_db(
+            lambda: step_progress.record_submitted(
+                ctx.pool,
+                work_ticket_idx=ctx.work_ticket_idx,
+                step_index=step_index,
+                attempt=attempt,
+                slurm_job_id=handle.slurm_job_id,
+            ),
             work_ticket_idx=ctx.work_ticket_idx,
-            step_index=step_index,
-            attempt=attempt,
-            slurm_job_id=handle.slurm_job_id,
+            what="recording the submitted job id",
         )
     return handle
 
@@ -1047,11 +1068,15 @@ async def _poll_until_terminal(
         if status.status in (StepStatus.COMPLETED, StepStatus.FAILED):
             return status
         if status.status is StepStatus.RUNNING and not recorded_running:
-            await step_progress.record_running(
-                pool,
+            await _retry_transient_db(
+                lambda: step_progress.record_running(
+                    pool,
+                    work_ticket_idx=work_ticket_idx,
+                    step_index=step_index,
+                    attempt=attempt,
+                ),
                 work_ticket_idx=work_ticket_idx,
-                step_index=step_index,
-                attempt=attempt,
+                what="recording the running step",
             )
             recorded_running = True
         # Normal poll cadence (a healthy in-flight job): flat, not backed off.

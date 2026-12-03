@@ -119,7 +119,7 @@ def _fetch_membership(base_url: str, token: str, *, prep_sample_idx: int, proces
     )
     path = f"{PATH_ASSEMBLY_PREFIX}{sub_path}"
     body, content_type = _common.fetch_binary(base_url, token, path, accept=PARQUET_MEDIA_TYPE)
-    if content_type.split(";")[0].strip().lower() != PARQUET_MEDIA_TYPE:
+    if _common.media_type(content_type) != PARQUET_MEDIA_TYPE:
         raise RuntimeError(f"{path}: expected {PARQUET_MEDIA_TYPE}, server sent {content_type!r}")
     return pq.read_table(pa.BufferReader(body))
 

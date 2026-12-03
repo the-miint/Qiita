@@ -540,6 +540,7 @@ async def do_reference_load(
     tree_path: Path | None = None,
     jplace_path: Path | None = None,
     genome_map_path: Path | None = None,
+    allow_genome_conflicts: bool = False,
     shard_index: bool = False,
     gff_path: Path | None = None,
     build_rype: bool = True,
@@ -627,6 +628,11 @@ async def do_reference_load(
         raise ValueError(
             "--host / --shard-index require --taxonomy: host uses it as the rype mapping"
             " authority, sharding as the lineage sort key"
+        )
+    if allow_genome_conflicts and genome_map_path is None:
+        raise ValueError(
+            "--allow-genome-conflicts lets a --genome-map link sequences under new genome"
+            " names; without --genome-map it changes nothing"
         )
     # Sharding requires a genome map (see the error below for rationale).
     if shard_index and genome_map_path is None:
@@ -851,6 +857,8 @@ async def do_reference_load(
     # auto-built router), so build_rype / rype_w are NOT forwarded here.
     # minimap2_preset rides only when the submitter set it (else the shard builder
     # uses its Inputs default).
+    if allow_genome_conflicts:
+        action_context["allow_genome_conflicts"] = True
     if shard_index:
         action_context["shard_index"] = True
         action_context["build_minimap2"] = build_minimap2
