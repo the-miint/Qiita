@@ -237,7 +237,7 @@ async def _apply_arm_gate(
         raise _submission_bad_input(
             f"de novo alignment {denovo_alignment_idx}: {len(incomplete)} of "
             f"{len(expected)} assembled prep_sample(s) are not completed "
-            f"(alignment_sample). These samples HAVE contigs, so leaving them out of "
+            f"(alignment_sample). These prep_samples have contigs, so leaving them out of "
             f"the de novo arm would answer reference-only for a prep_sample that "
             f"should have had both arms: {incomplete[:MAX_REPORTED_IDS]}"
         )
