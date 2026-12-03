@@ -747,7 +747,7 @@ async def _dispatch_step(
             step_index=step_index,
             attempt=attempt,
             failure_kind=exc.kind.value,
-            failure_reason=exc.reason[:2000],
+            failure_reason=exc.reason[: step_progress.FAILURE_REASON_MAX_CHARS],
         )
         raise
     await _retry_transient_db(

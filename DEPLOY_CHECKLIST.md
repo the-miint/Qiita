@@ -39,7 +39,7 @@ _None yet._
 
 ### Notes (no host action)
 
-_None yet._
+- (#984) The four reference-add workflows (`reference-add`, `local-reference-add`, `host-reference-add`, `local-host-reference-add`, all 1.0.0) accept an optional `allow_genome_conflicts` context key; `actions sync` in the deploy picks up the YAML. A reference load whose genome map names an already-linked sequence only under genome names it is not linked to is now refused before any link is written, listing the sequences; whoever loads references passes `qiita reference load --allow-genome-conflicts` when the new names are intended.
 
 ## Deployed history
 
