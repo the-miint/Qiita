@@ -6,17 +6,16 @@
 --
 -- A control biosample created from a pre-flight carries the SHA-256 of the
 -- uploaded pre-flight and the input sample's locator, so it can be traced back
--- to its input sample even if the pre-flight never recorded it due to a failure
--- in the recording process. It is readable at the admin tier only. ON CONFLICT
--- absorbs a re-run; a foreign row already holding this internal_name is left as is.
+-- to its input sample even if the pre-flight never recorded the sample's new
+-- biosample_export_entity_id due to a failure in the recording process.
+-- created_by_idx = 1 names the seeded system principal (SYSTEM_PRINCIPAL_IDX).
 INSERT INTO qiita.biosample_global_field
     (internal_name, display_name, description, data_type, default_tier, required,
      created_by_idx)
 VALUES
     ('control_source', 'control source',
-     'The pre-flight (by SHA-256 of its uploaded bytes) and input sample (by locator) this control biosample was created for.',
-     'text', 'admin', false, 1)
-ON CONFLICT (internal_name) DO NOTHING;
+     'The pre-flight (by SHA-256 of its uploaded bytes) and the input sample (by kl-run-preflight''s locator) that this control biosample was created for.',
+     'text', 'admin', false, 1);
 
 
 -- migrate:down

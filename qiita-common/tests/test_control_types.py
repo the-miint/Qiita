@@ -94,11 +94,19 @@ def test_wrong_keys_raise(text):
         ("            f: v", "            qiita_sample_type: a", "qiita_sample_type"),
         # A fixed value that is not text
         ("            f: v", "            f: 1", "'f'"),
+        # not_control given as text, not a list
+        ("not_control: [n]", "not_control: n", "not_control"),
+        # A not_control term that is not text
+        ("not_control: [n]", "not_control: [1]", "1"),
+        # A control term key that is not text
+        ("positive: {}", "positive: {1: {}}", "1"),
+        # A pre-flight sample_type key that is not text
+        ("      blank_x:", "      1:", "1"),
     ],
 )
-def test_parse_control_types_bad_template_raises(old, new, match):
-    """Tests the case where a pre-flight template is malformed: the whole file
-    is refused, naming the offending item."""
+def test_parse_control_types_malformed_raises(old, new, match):
+    """Tests the case where a term or a pre-flight template is malformed: the
+    whole file is refused, naming the offending item."""
     text = _VALID_TEXT.replace(old, new)
     assert text != _VALID_TEXT
     with pytest.raises(ValueError, match=match):

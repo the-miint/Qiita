@@ -1,7 +1,8 @@
 # Control classification of every `Qiita Sample Type` term_id; each appears exactly once.
-# A control term may list the pre-flight sample_types a new biosample of that term is
-# created for, each with its metadata checklist and its fixed metadata, keyed by global
-# field internal_name. Its qiita_sample_type is the term itself, so `fixed` may not set it.
+# A control term may list the pre-flight sample_types that it is the qiita_sample_type
+# for: a new biosample created for an input sample of such a type takes this term as its
+# qiita_sample_type, plus that type's metadata checklist and fixed metadata (keyed by
+# global field internal_name), which may not set qiita_sample_type itself.
 negative:
   control_blank:
     preflight_sample_types:

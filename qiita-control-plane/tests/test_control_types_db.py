@@ -9,6 +9,8 @@ from qiita_common.models import (
     BIOSAMPLE_FIELD_CONTROL_SOURCE,
     BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
     BIOSAMPLE_FIELD_TAXON_ID,
+    FieldDataType,
+    Tier,
 )
 
 from qiita_control_plane.repositories._sample_helpers import (
@@ -105,5 +107,9 @@ async def test_control_source_global_field(postgres_pool):
     )
 
     actual = None if row is None else dict(row)
-    expected = {"data_type": "text", "default_tier": "admin", "required": False}
+    expected = {
+        "data_type": FieldDataType.TEXT,
+        "default_tier": Tier.ADMIN,
+        "required": False,
+    }
     assert actual == expected

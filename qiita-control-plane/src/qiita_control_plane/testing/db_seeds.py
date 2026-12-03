@@ -7,9 +7,9 @@ between states, and look up the reference data every test DB carries. The study
 db_teardown, a caller's own parents by its own teardown, and integration tests
 may rely on a session-scoped truncate; the graphs that sweep does not reach —
 reference, terminology, action — are torn down by the helpers here, beside the
-seeders that build them. Helpers are pool-based and commit their writes — for
-repository-layer trigger tests that roll back, build the SQL inline against the
-open connection instead.
+seeders that build them. Most helpers take a pool and commit their writes; a
+helper that also takes a connection joins that connection's transaction, so a
+test that rolls back leaves none of its rows behind.
 """
 
 import json
@@ -457,7 +457,7 @@ async def seed_biosample(
 
 
 async def _insert_returning_idx(
-    pool: asyncpg.Pool,
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     table: str,
     columns: dict[str, object],
     *,
@@ -469,14 +469,14 @@ async def _insert_returning_idx(
     be literals, never input."""
     values = columns | {name: value for name, value in optional.items() if value is not None}
     placeholders = ", ".join(f"${i}" for i in range(1, len(values) + 1))
-    return await pool.fetchval(
+    return await pool_or_conn.fetchval(
         f"INSERT INTO {table} ({', '.join(values)}) VALUES ({placeholders}) RETURNING idx",
         *values.values(),
     )
 
 
 async def seed_study(
-    pool: asyncpg.Pool,
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
     owner_idx: int,
     title: str,
@@ -490,7 +490,7 @@ async def seed_study(
     """
     author_idx = owner_idx if created_by_idx is None else created_by_idx
     return await _insert_returning_idx(
-        pool,
+        pool_or_conn,
         "qiita.study",
         {"owner_idx": owner_idx, "title": title, "created_by_idx": author_idx},
         optional={"default_tier": default_tier},

@@ -27,9 +27,9 @@ class ControlKind(StrEnum):
 
 @dataclass(frozen=True)
 class PreflightControlTemplate:
-    """What a new biosample created for one pre-flight sample_type is given:
-    its `qiita_sample_type` term, its metadata checklist's name, and the fixed
-    metadata values keyed by global field internal_name."""
+    """What each new biosample created for an input sample of one pre-flight
+    sample_type is given: its `qiita_sample_type` term, its metadata checklist's
+    name, and the fixed metadata values keyed by global field internal_name."""
 
     qiita_sample_type_term_id: str
     metadata_checklist: str
@@ -66,7 +66,7 @@ def load_control_types() -> dict[str, ControlKind]:
 @cache
 def load_preflight_control_templates() -> dict[str, PreflightControlTemplate]:
     """Return the `pre-flight sample_type -> PreflightControlTemplate` map; a
-    sample_type the file gives no template is absent."""
+    sample_type with no template in the file is absent."""
     _kinds, templates = _parse_control_types_file(_read_packaged_file())
     return templates
 
@@ -74,8 +74,7 @@ def load_preflight_control_templates() -> dict[str, PreflightControlTemplate]:
 def parse_control_types(text: str) -> dict[str, ControlKind]:
     """Parse `control_types.yml` text into its term classification.
 
-    A term listed twice, a wrong key set, or any malformed pre-flight template
-    raises, so the file is refused as a whole.
+    Any malformed term or template raises, so the file is refused as a whole.
     """
     kinds, _templates = _parse_control_types_file(text)
     return kinds
@@ -104,12 +103,16 @@ def _parse_control_types_file(
 
         # not_control is a flat list; a control kind maps each term to its entry
         if kind is ControlKind.NOT_CONTROL:
+            if not isinstance(entries, list):
+                raise ValueError(f"{key!r} must be a list, got {entries!r}")
             term_entries = [(term_id, {}) for term_id in entries]
         else:
             term_entries = list(_require_mapping(entries, repr(key)).items())
 
         for term_id, entry in term_entries:
-            # Each term is classified exactly once across the file
+            # Each term is text, classified exactly once across the file
+            if not isinstance(term_id, str):
+                raise ValueError(f"term {term_id!r} under {key!r} must be text")
             if term_id in kinds:
                 first = kinds[term_id].value
                 raise ValueError(f"term {term_id!r} listed under {first!r} and {key!r}")
@@ -147,6 +150,8 @@ def _parse_template(
 ) -> PreflightControlTemplate:
     """Parse and check one pre-flight sample_type's template under `term_id`."""
     label = f"pre-flight sample_type {preflight_sample_type!r}"
+    if not isinstance(preflight_sample_type, str):
+        raise ValueError(f"{label} under term {term_id!r} must be text")
 
     # The template and its metadata each have exactly the expected keys
     template_raw = _require_keys(raw, _TEMPLATE_KEYS, f"{label} template")
@@ -154,7 +159,7 @@ def _parse_template(
         template_raw[_METADATA_KEY], _TEMPLATE_METADATA_KEYS, f"{label} metadata"
     )
 
-    # Fixed values are text keyed by internal_name, and never the implied sample type
+    # Fixed values are text, keyed by internal_name
     fixed = _require_mapping(metadata[_FIXED_KEY], f"{label} {_FIXED_KEY}")
     if BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE in fixed:
         raise ValueError(
