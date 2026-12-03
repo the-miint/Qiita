@@ -137,13 +137,14 @@ async def test_exports_of_different_columns_on_one_connection(postgres_url, tmp_
 async def test_the_batch_conversion_and_write_run_off_the_event_loop(
     postgres_pool, tmp_path, monkeypatch
 ):
-    """Every Arrow conversion and Parquet write of an export runs in a thread other
-    than the event loop's."""
+    """Every Arrow conversion, Parquet write and the writer's close run in a thread
+    other than the event loop's."""
     from qiita_control_plane.actions import library
 
     loop_thread = threading.get_ident()
     seen: list[int] = []
     real_table, real_write = library.pa.table, library.pq.ParquetWriter.write_table
+    real_close = library.pq.ParquetWriter.close
 
     def table(*args, **kwargs):
         seen.append(threading.get_ident())
@@ -153,7 +154,12 @@ async def test_the_batch_conversion_and_write_run_off_the_event_loop(
         seen.append(threading.get_ident())
         return real_write(self, *args, **kwargs)
 
+    def close(self, *args, **kwargs):
+        seen.append(threading.get_ident())
+        return real_close(self, *args, **kwargs)
+
     monkeypatch.setattr(library.pa, "table", table)
+    monkeypatch.setattr(library.pq.ParquetWriter, "close", close)
     monkeypatch.setattr(library.pq.ParquetWriter, "write_table", write_table)
     await _export_query_to_parquet(
         postgres_pool,
@@ -163,5 +169,51 @@ async def test_the_batch_conversion_and_write_run_off_the_event_loop(
         sink=tmp_path / "threads.parquet",
     )
 
-    assert len(seen) >= 4  # three batches converted, at least one row group written
+    # three batches converted, at least one row group written, the writer closed
+    assert len(seen) >= 5
     assert loop_thread not in seen
+
+
+async def test_a_cancelled_export_closes_the_writer_after_the_batch_in_flight(
+    postgres_pool, tmp_path, monkeypatch
+):
+    """Cancelled while a batch is converting in the worker thread, the export closes
+    the writer only once that batch has finished, never beside it."""
+    import asyncio
+    import time
+
+    from qiita_control_plane.actions import library
+
+    events: list[tuple[str, float]] = []
+    started = threading.Event()
+    real_table, real_close = library.pa.table, library.pq.ParquetWriter.close
+
+    def slow_table(*args, **kwargs):
+        started.set()
+        time.sleep(0.3)
+        events.append(("table_end", time.monotonic()))
+        return real_table(*args, **kwargs)
+
+    def close(self, *args, **kwargs):
+        events.append(("close_start", time.monotonic()))
+        return real_close(self, *args, **kwargs)
+
+    monkeypatch.setattr(library.pa, "table", slow_table)
+    monkeypatch.setattr(library.pq.ParquetWriter, "close", close)
+    task = asyncio.create_task(
+        _export_query_to_parquet(
+            postgres_pool,
+            sql="SELECT g::bigint AS n FROM generate_series(1, $1::int) g",
+            params=(2 * _CHUNK_SIZE + 1,),
+            schema=pa.schema([("n", pa.int64())]),
+            sink=tmp_path / "cancelled.parquet",
+        )
+    )
+    await asyncio.to_thread(started.wait, 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    names = [name for name, _ in events]
+    assert names == ["table_end", "close_start"], events
+    assert events[1][1] >= events[0][1]

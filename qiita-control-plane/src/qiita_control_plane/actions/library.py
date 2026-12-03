@@ -23,6 +23,7 @@ import itertools
 import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -1465,6 +1466,14 @@ async def _export_query_to_parquet(
     codec, the right trade for a file read once by the next pipeline phase; the wire
     bodies pass the other one. `qiita_common.parquet` argues that split, once.
     """
+    # Each batch's conversion and any row-group write (`add`, `flush`) and the
+    # writer's close run in this export's one worker thread, so the event loop the
+    # control plane serves from is free while they run; only the cursor's statements
+    # are awaited on the loop. One worker runs them in submission order: if the
+    # export is cancelled while a batch is in the thread, the close queues behind it
+    # rather than running beside it.
+    loop = asyncio.get_running_loop()
+    worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parquet-export")
     writer = pq.ParquetWriter(
         str(sink) if isinstance(sink, Path) else sink, schema, compression=compression
     )
@@ -1490,9 +1499,6 @@ async def _export_query_to_parquet(
             if buffered_bytes >= ROW_GROUP_SIZE_BYTES:
                 flush()
 
-        # Each batch's conversion and any row-group write run in a worker thread
-        # (`add`, `flush`), so the event loop the control plane serves from is free
-        # while they run; only the FETCH is awaited on the loop.
         async with pool.acquire() as conn, conn.transaction():
             await conn.execute(_export_cursor_statement(sql), *params)
             # Prepared here, not through `conn.fetch`: asyncpg's statement cache is
@@ -1501,10 +1507,13 @@ async def _export_query_to_parquet(
             # export of a different shape fails to decode.
             fetch = await conn.prepare(_EXPORT_FETCH_SQL)
             while batch := await fetch.fetch():
-                await asyncio.to_thread(add, batch)
-        await asyncio.to_thread(flush)
+                await loop.run_in_executor(worker, add, batch)
+        await loop.run_in_executor(worker, flush)
     finally:
-        await asyncio.to_thread(writer.close)
+        try:
+            await loop.run_in_executor(worker, writer.close)
+        finally:
+            worker.shutdown(wait=False)
 
 
 async def export_member_genome(pool: asyncpg.Pool, reference_idx: int, out_path: Path) -> None:
