@@ -51,13 +51,13 @@ from ..denovo_genome_quality import (
     unscored_genome_detail,
 )
 from ..feature_table import (
-    MAX_REPORTED_IDS,
     denovo_alignment_processing_idx,
     denovo_assembly_deprecation_error,
     parse_feature_table_denovo,
     parse_feature_table_scope,
 )
 from ..miint import duckdb_connect
+from ..problem_list import MAX_REPORTED_IDS
 from ..repositories.alignment_definition import fetch_alignment_definition_by_idx
 from ..repositories.assembly import (
     classify_denovo_arm_cohort,

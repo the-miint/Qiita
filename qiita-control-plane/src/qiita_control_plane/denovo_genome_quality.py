@@ -23,8 +23,8 @@ from qiita_common.assembly_constants import (
 from qiita_common.flight_stream import read_all_counted
 
 from .auth.tickets import run_signed_flight_call, sign_ticket
-from .feature_table import MAX_REPORTED_IDS
 from .miint import duckdb_connect
+from .problem_list import MAX_REPORTED_IDS
 from .repositories.assembly import fetch_assembly_genome_subject
 
 # The subject relation the quality join drives from: the shared subject key plus the
