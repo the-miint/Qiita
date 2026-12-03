@@ -328,7 +328,7 @@ def _read(path, columns):
         ).fetchall()
 
 
-_SILVA = ReferenceHandle(name="silva", version="2024.09")
+_GG2 = ReferenceHandle(name="greengenes2", version="2024.09")
 
 
 def test_a_named_reference_writes_each_features_lineage_beside_the_table(monkeypatch, tmp_path):
@@ -339,10 +339,10 @@ def test_a_named_reference_writes_each_features_lineage_beside_the_table(monkeyp
         tmp_path,
         _values([("QM1", "QF1", 5.0)]),
         _features([("QF1", "ACGT")]),
-        ["--taxonomy", "silva", "2024.09"],
-        taxonomy=(_SILVA, _lineage([("QF1", None)])),
+        ["--taxonomy", "greengenes2", "2024.09"],
+        taxonomy=(_GG2, _lineage([("QF1", None)])),
     )
-    assert sent[0]["taxonomy"] == {"name": "silva", "version": "2024.09"}
+    assert sent[0]["taxonomy"] == {"name": "greengenes2", "version": "2024.09"}
     assert _read(out.with_name("table.taxonomy.parquet"), "feature_id, domain") == [("QF1", None)]
     # The same columns `feature-table build --taxonomy` writes.
     with duckdb.connect() as con:
@@ -352,7 +352,7 @@ def test_a_named_reference_writes_each_features_lineage_beside_the_table(monkeyp
         ).fetchall()
     assert [r[0] for r in described] == ["feature_id", *RANK_COLUMNS]
     manifest = json.loads(out.with_name("table.manifest.json").read_text())
-    assert manifest["taxonomy"] == {"name": "silva", "version": "2024.09"}
+    assert manifest["taxonomy"] == {"name": "greengenes2", "version": "2024.09"}
     assert manifest["classified_only"] is None
 
 
@@ -369,7 +369,7 @@ def test_an_occupied_taxonomy_file_is_refused_before_anything_is_read(
         tmp_path,
         None,
         None,
-        ["--taxonomy", "silva", "2024.09"],
+        ["--taxonomy", "greengenes2", "2024.09"],
         fetch_binary=fetch_binary,
         rc=1,
     )
@@ -387,10 +387,10 @@ def test_classified_only_keeps_the_features_the_reference_classifies(monkeypatch
             [("QM1", "QF1", 5.0), ("QM1", "QF2", 1.0), ("QM2", "QF2", 3.0), ("QM2", "QF3", 2.0)]
         ),
         _features([("QF1", "ACGT"), ("QF2", "TTTT"), ("QF3", "GGGG")]),
-        ["--taxonomy", "silva", "2024.09", "--classified-only"],
+        ["--taxonomy", "greengenes2", "2024.09", "--classified-only"],
         # QF3 is classified at genus alone: any rank keeps a feature.
         taxonomy=(
-            _SILVA,
+            _GG2,
             _lineage([("QF1", "Bacteria"), ("QF2", None), ("QF3", None, "Bacillus")]),
         ),
     )
@@ -438,8 +438,8 @@ def test_classified_only_refuses_a_reference_that_classifies_nothing(monkeypatch
         tmp_path,
         _values([("QM1", "QF1", 5.0)]),
         _features([("QF1", "ACGT")]),
-        ["--taxonomy", "silva", "2024.09", "--classified-only"],
-        taxonomy=(_SILVA, _lineage([("QF1", None)])),
+        ["--taxonomy", "greengenes2", "2024.09", "--classified-only"],
+        taxonomy=(_GG2, _lineage([("QF1", None)])),
         rc=1,
     )
     assert "classifies none of this table's 1 feature(s)" in capsys.readouterr().err
@@ -456,8 +456,8 @@ def test_an_unsequenced_feature_is_refused_even_where_classified_only_would_drop
         tmp_path,
         _values([("QM1", "QF1", 5.0), ("QM1", "QF2", 1.0)]),
         _features([("QF1", "ACGT")]),
-        ["--taxonomy", "silva", "2024.09", "--classified-only"],
-        taxonomy=(_SILVA, _lineage([("QF1", "Bacteria"), ("QF2", None)])),
+        ["--taxonomy", "greengenes2", "2024.09", "--classified-only"],
+        taxonomy=(_GG2, _lineage([("QF1", "Bacteria"), ("QF2", None)])),
         rc=1,
     )
     assert "no sequence row" in capsys.readouterr().err
