@@ -30,13 +30,14 @@ Six tables, each keyed by `PLACEMENT_RUN_KEY`:
 - `placement_genome_status`: one row per subject, placed or not.
 - `placement_genome`: every candidate edge of each subject's genome-level placement.
 
-What a row does not carry is read from the assembly run (`placement_run`'s
-`assembly_processing_idx`) and the lake's `assembly_membership` for it:
+What a row does not carry is read from the run's own rows or the assembly run
+(`placement_run`'s `assembly_processing_idx`):
 
 - a contig's length is its assembled sequence's;
-- a subject's `kind` is its membership rows';
+- a subject's `kind` is its contigs' `placement_contig_status.kind`;
 - a subject's genome-level query is, for an LCG or an unbinned contig, its one contig;
-  for a MAG, its contigs except those that were placed and did not pass JEST
+  for a MAG, its contigs (`placement_contig_status.genome_idx`) except those that were
+  placed and did not pass JEST
   (`placement_contig_status.placed` and no `placement_genome_filter` row with
   `jest_pass`), or all of them where `cap_applied`. Its query's bases are those
   contigs' lengths, the N not counted.
@@ -188,11 +189,11 @@ PLACEMENT_RUN_COLUMNS: tuple[tuple[str, str], ...] = (
     ("placed_at", "TIMESTAMP WITH TIME ZONE"),
 )
 
-# `genome_idx` and `kind` are the contig's membership row when it was placed. They are
-# stored, not read from `assembly_membership`, because a re-run under the same
-# assembly processing upserts membership rows and deletes none
-# (`insert_assembly_membership_rows` in the control plane), so a contig can later
-# belong to more than one subject there.
+# `genome_idx` and `kind` hold the subject and kind from the contig's membership row
+# when it was placed. They are stored, not read from `assembly_membership`, because
+# the control plane adds membership rows on a re-run under the same assembly
+# processing and removes none, so a contig can later belong to more than one subject
+# there.
 PLACEMENT_CONTIG_STATUS_COLUMNS: tuple[tuple[str, str], ...] = (
     *_RUN_COLUMNS,
     ("feature_idx", "BIGINT"),
