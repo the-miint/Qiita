@@ -543,9 +543,11 @@ when the Portal reports no counts to check them against); while that source is d
 run waits, and the ticket retries. If that source refuses the run for good (its object
 gone, say), the run fails, its reason saying only that source was asked; getting it from
 the other source means removing the pool (`qiita delete-sequenced-pool --force`, which
-takes every prep_sample in the pool with it) and importing again. A ticket that numbered
-a run under the code before sources were recorded, which read ENA only, is kept on ENA
-the same way. If that run has unpaired spots, ENA now returns more reads than were
+takes every prep_sample in the pool with it) and importing again. Another ticket for
+the same pool is refused the run before it downloads anything, and leaves the record
+alone, so re-driving the ticket that numbered the run, as the refusal advises, still asks
+that ticket's source. A ticket that numbered a run under the code before sources were
+recorded, which read ENA only, and so left no record, is kept on ENA the same way. If that run has unpaired spots, ENA now returns more reads than were
 numbered, and the step fails on the numbering guard; that ticket's pool has to be
 removed and imported again.
 

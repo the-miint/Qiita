@@ -48,6 +48,7 @@ from qiita_common.models import (
 from qiita_common.work_ticket_constants import POOL_REMOVAL_RECOVERY
 
 from .sequence_range import (
+    MintedSequenceRange,
     PrepSampleNotEligibleForSequenceRange,
     SequenceRangeAlreadyExists,
     get_sequence_range,
@@ -145,18 +146,102 @@ def cp_call_failure(
     )
 
 
-async def range_minted_by(
-    http: httpx.AsyncClient, prep_sample_idx: int, work_ticket_idx: int, *, step_name: str
-) -> bool:
-    """True when `prep_sample_idx` has a range and `work_ticket_idx` minted it. Read
-    through `cp_call_with_retry`; a call that still fails maps as `cp_call_failure`."""
+async def read_sequence_range(
+    http: httpx.AsyncClient, prep_sample_idx: int, *, step_name: str
+) -> MintedSequenceRange | None:
+    """`prep_sample_idx`'s range, or None when it has none. Read through
+    `cp_call_with_retry`; a call that still fails maps as `cp_call_failure`."""
     try:
-        existing = await cp_call_with_retry(
+        return await cp_call_with_retry(
             lambda: get_sequence_range(http=http, prep_sample_idx=prep_sample_idx)
         )
     except (httpx.HTTPStatusError, httpx.TransportError) as exc:
         raise cp_call_failure(prep_sample_idx, exc, step_name=step_name) from exc
-    return existing is not None and existing.minted_by_work_ticket_idx == work_ticket_idx
+
+
+def foreign_range_failure(
+    existing: MintedSequenceRange,
+    prep_sample_idx: int,
+    work_ticket_idx: int,
+    *,
+    step_name: str,
+) -> BackendFailure:
+    """The refusal for a range a DIFFERENT ticket minted (or whose provenance is
+    unknown — NULL, which we read as not-mine), naming the recovery its minter's state
+    allows. Its reads may already be registered in the lake, so reusing the range could
+    register them a second time; DuckLake has no uniqueness, so the duplication would
+    be silent."""
+    owner = existing.minted_by_work_ticket_idx
+    state = existing.minted_by_work_ticket_state
+    if owner is not None and state in REDRIVABLE_WORK_TICKET_STATES:
+        # The minter failed or was cancelled. Whether it registered the reads
+        # depends on where it stopped, so this cannot say. Re-driving the
+        # minter resumes it with its own range, which is what an interrupted
+        # load needs; a deliberate re-load still means removing the pool.
+        return BackendFailure(
+            kind=FailureKind.UNKNOWN_PERMANENT,
+            stage=WorkTicketFailureStage.STEP_RUN,
+            step_name=step_name,
+            reason=(
+                f"prep_sample {prep_sample_idx}'s read numbering was reserved "
+                f"by ticket {owner}, which did not finish "
+                f"(state={state!r}), not by "
+                f"this one (ticket {work_ticket_idx}), so this step stopped "
+                "without writing anything; ticket "
+                f"{owner} may already have stored the reads. To finish that "
+                f"load, re-drive it with `qiita ticket run {owner}`. Loading "
+                "the reads again on purpose means removing the prep_sample's "
+                f"pool: {POOL_REMOVAL_RECOVERY}. Then submit again"
+            ),
+        )
+    if owner is not None and state in _REUSABLE_MINTER_STATES:
+        # The minter is still in flight, so its reads may not be stored yet;
+        # "already loaded" would be wrong, and so would the pool delete.
+        return BackendFailure(
+            kind=FailureKind.UNKNOWN_PERMANENT,
+            stage=WorkTicketFailureStage.STEP_RUN,
+            step_name=step_name,
+            reason=(
+                f"prep_sample {prep_sample_idx}'s read numbering was reserved "
+                f"by ticket {owner}, which is still running "
+                f"(state={state!r}), not by "
+                f"this one (ticket {work_ticket_idx}), so this step stopped "
+                f"without writing anything. Follow ticket {owner} with "
+                f"`qiita ticket status {owner}` rather than submitting again"
+            ),
+        )
+    # Only a COMPLETED minter is known to have stored the reads; any other
+    # minter that lands here (no_data, a ticket row that is gone, an
+    # unattributed range) may have.
+    if state == WorkTicketState.COMPLETED.value:
+        finding = (
+            f"prep_sample {prep_sample_idx}'s reads were already loaded by ticket "
+            f"{owner}, not by this one (ticket {work_ticket_idx}). Loading them "
+            "again would store every read twice"
+        )
+    else:
+        if owner is None:
+            minter = "a ticket Qiita cannot identify"
+        elif state is None:
+            minter = f"ticket {owner}, whose record is gone"
+        else:
+            minter = f"ticket {owner}, which ended as {state}"
+        finding = (
+            f"prep_sample {prep_sample_idx}'s read numbering was reserved by "
+            f"{minter}, not by this one (ticket {work_ticket_idx}); its reads may "
+            "already have been loaded. Loading them again could store every read "
+            "twice"
+        )
+    return BackendFailure(
+        kind=FailureKind.UNKNOWN_PERMANENT,
+        stage=WorkTicketFailureStage.STEP_RUN,
+        step_name=step_name,
+        reason=(
+            f"{finding}, so this step stopped without writing anything. Loading "
+            "them again on purpose means removing the prep_sample's pool: "
+            f"{POOL_REMOVAL_RECOVERY}. Then submit again"
+        ),
+    )
 
 
 async def mint_or_reuse_sequence_range(
@@ -226,12 +311,7 @@ async def mint_or_reuse_sequence_range(
     except SequenceRangeAlreadyExists as exc:
         # Reuse the range a prior crashed attempt left. The GET is gated on the
         # same `sequence_range:mint` scope the SA already holds.
-        try:
-            existing = await cp_call_with_retry(
-                lambda: get_sequence_range(http=http, prep_sample_idx=prep_sample_idx)
-            )
-        except (httpx.HTTPStatusError, httpx.TransportError) as get_exc:
-            raise cp_call_failure(prep_sample_idx, get_exc, step_name=step_name) from get_exc
+        existing = await read_sequence_range(http, prep_sample_idx, step_name=step_name)
         if existing is None:
             # 409 on mint but 404 on read-back: the range vanished between the two
             # calls. A range goes only with its prep_sample (ON DELETE CASCADE), and
@@ -251,84 +331,8 @@ async def mint_or_reuse_sequence_range(
                 ),
             ) from exc
         if existing.minted_by_work_ticket_idx != work_ticket_idx:
-            # A DIFFERENT ticket minted this range (or its provenance is unknown —
-            # NULL, which we read as not-mine). Its reads may already be registered
-            # in the lake, so reusing the range could register them a second time.
-            # DuckLake has no uniqueness: the duplication would be silent. Refuse.
-            owner = existing.minted_by_work_ticket_idx
-            if owner is not None and (
-                existing.minted_by_work_ticket_state in REDRIVABLE_WORK_TICKET_STATES
-            ):
-                # The minter failed or was cancelled. Whether it registered the reads
-                # depends on where it stopped, so this cannot say. Re-driving the
-                # minter resumes it with its own range, which is what an interrupted
-                # load needs; a deliberate re-load still means removing the pool.
-                raise BackendFailure(
-                    kind=FailureKind.UNKNOWN_PERMANENT,
-                    stage=WorkTicketFailureStage.STEP_RUN,
-                    step_name=step_name,
-                    reason=(
-                        f"prep_sample {prep_sample_idx}'s read numbering was reserved "
-                        f"by ticket {owner}, which did not finish "
-                        f"(state={existing.minted_by_work_ticket_state!r}), not by "
-                        f"this one (ticket {work_ticket_idx}), so this step stopped "
-                        "without writing anything; ticket "
-                        f"{owner} may already have stored the reads. To finish that "
-                        f"load, re-drive it with `qiita ticket run {owner}`. Loading "
-                        "the reads again on purpose means removing the prep_sample's "
-                        f"pool: {POOL_REMOVAL_RECOVERY}. Then submit again"
-                    ),
-                ) from exc
-            if owner is not None and (
-                existing.minted_by_work_ticket_state in _REUSABLE_MINTER_STATES
-            ):
-                # The minter is still in flight, so its reads may not be stored yet;
-                # "already loaded" would be wrong, and so would the pool delete.
-                raise BackendFailure(
-                    kind=FailureKind.UNKNOWN_PERMANENT,
-                    stage=WorkTicketFailureStage.STEP_RUN,
-                    step_name=step_name,
-                    reason=(
-                        f"prep_sample {prep_sample_idx}'s read numbering was reserved "
-                        f"by ticket {owner}, which is still running "
-                        f"(state={existing.minted_by_work_ticket_state!r}), not by "
-                        f"this one (ticket {work_ticket_idx}), so this step stopped "
-                        f"without writing anything. Follow ticket {owner} with "
-                        f"`qiita ticket status {owner}` rather than submitting again"
-                    ),
-                ) from exc
-            state = existing.minted_by_work_ticket_state
-            # Only a COMPLETED minter is known to have stored the reads; any other
-            # minter that lands here (no_data, a ticket row that is gone, an
-            # unattributed range) may have.
-            if state == WorkTicketState.COMPLETED.value:
-                finding = (
-                    f"prep_sample {prep_sample_idx}'s reads were already loaded by ticket "
-                    f"{owner}, not by this one (ticket {work_ticket_idx}). Loading them "
-                    "again would store every read twice"
-                )
-            else:
-                if owner is None:
-                    minter = "a ticket Qiita cannot identify"
-                elif state is None:
-                    minter = f"ticket {owner}, whose record is gone"
-                else:
-                    minter = f"ticket {owner}, which ended as {state}"
-                finding = (
-                    f"prep_sample {prep_sample_idx}'s read numbering was reserved by "
-                    f"{minter}, not by this one (ticket {work_ticket_idx}); its reads may "
-                    "already have been loaded. Loading them again could store every read "
-                    "twice"
-                )
-            raise BackendFailure(
-                kind=FailureKind.UNKNOWN_PERMANENT,
-                stage=WorkTicketFailureStage.STEP_RUN,
-                step_name=step_name,
-                reason=(
-                    f"{finding}, so this step stopped without writing anything. Loading "
-                    "them again on purpose means removing the prep_sample's pool: "
-                    f"{POOL_REMOVAL_RECOVERY}. Then submit again"
-                ),
+            raise foreign_range_failure(
+                existing, prep_sample_idx, work_ticket_idx, step_name=step_name
             ) from exc
         if existing.minted_by_work_ticket_state not in _REUSABLE_MINTER_STATES:
             # Ownership is necessary but NOT sufficient — the minting ticket must also
@@ -369,11 +373,11 @@ async def mint_or_reuse_sequence_range(
         if recovered_count != count:
             # The existing range was minted against a different read count than this
             # attempt's input — reusing it would write sequence_idx values that
-            # mismatch qiita.sequence_range at registration. The input is immutable
-            # between submit and execution (a job that can fetch its input from more
-            # than one source keeps a retry on the source the reads were numbered from,
-            # as `ingest_ena_reads` does), so this is unreachable in practice; fail
-            # loudly if it isn't.
+            # mismatch qiita.sequence_range at registration. Reachable when a retry
+            # reads a different copy of the input than the attempt that minted: a
+            # ticket in flight across a deploy that changes what its input yields
+            # (more reads from the same run, say), or a job whose input has more than
+            # one source that retries on another. Fail loudly rather than renumber.
             raise BackendFailure(
                 kind=FailureKind.BAD_INPUT,
                 stage=WorkTicketFailureStage.STEP_RUN,

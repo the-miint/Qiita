@@ -10,6 +10,7 @@ monkeypatched throughout, so this suite never touches live ENA or a real CP.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import threading
@@ -30,6 +31,7 @@ from qiita_common.models.ena_import import (
     MAX_ENA_DOWNLOAD_RUN_CONCURRENCY,
     DownloadSource,
     IntegrityCheck,
+    StoredRunOutcome,
 )
 
 import qiita_compute_orchestrator.jobs.ingest_ena_reads as ingest_module
@@ -1819,6 +1821,46 @@ def test_a_source_another_ticket_was_given_does_not_bind_this_one(cp_ranges, mon
     assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "sra"
 
 
+def test_a_ticket_refused_the_run_leaves_the_numbering_tickets_source(
+    cp_ranges, monkeypatch, tmp_path
+):
+    """Ticket 1 numbers the run from SRA's copy and dies before publishing it. Ticket 2
+    for the same pool, ENA only, is refused because ticket 1 holds the numbering. It
+    must be refused before it downloads anything, and must leave ticket 1's record as
+    it was: re-driven, ticket 1 has to read SRA again, since only SRA's copy has the
+    count its numbering covers."""
+    fakes = _Sources(
+        sra={"SRR001": _SRA_WITH_UNPAIRED},
+        ena={"SRR001": _ENA_PAIRS_ONLY},
+        portal={"SRR001": (None, None)},
+    ).install(monkeypatch)
+    first = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
+    second = first.model_copy(
+        update={"work_ticket_idx": 99, "download_source": (DownloadSource.ENA,)}
+    )
+    record = compute_read_source_path(first.reads_staging_root, 10)
+    _killed_after_the_mint(monkeypatch)
+    with pytest.raises(MemoryError):
+        _run(first, tmp_path / "ws1")
+    cp_ranges[10] = dataclasses.replace(cp_ranges[10], minted_by_work_ticket_state="failed")
+    first_record = record.read_bytes()
+    fakes.calls.clear()
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(second, tmp_path / "ws2")
+
+    assert f"ticket {_WORK_TICKET_IDX}" in exc.value.reason
+    assert fakes.calls == []
+    assert record.read_bytes() == first_record
+
+    cp_ranges[10] = dataclasses.replace(cp_ranges[10], minted_by_work_ticket_state="processing")
+    outputs = _run(first, tmp_path / "ws3")
+
+    assert fakes.calls == [("sra", "SRR001")]
+    assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "sra"
+    assert [idx for _, idx, _ in _durable_rows(first.reads_staging_root, 10)] == [10000, 10001]
+
+
 # ---------------------------------------------------------------------------
 # ENA: a paired run's unpaired FASTQ, and the Portal's counts
 # ---------------------------------------------------------------------------
@@ -2130,6 +2172,35 @@ def test_a_run_numbered_before_sources_were_recorded_stays_on_ena(cp_ranges, mon
 
     assert fakes.calls == [("ena", "SRR001")]
     assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "ena"
+
+
+def test_another_tickets_record_beside_this_tickets_numbering_is_not_read_as_ena(
+    cp_ranges, monkeypatch, tmp_path
+):
+    """Only a range with no record at all is the old code's, and so ENA's. A record
+    another ticket wrote says nothing about which copy this ticket numbered, so the
+    retry asks the sources in order, and the numbering guard refuses a copy whose
+    count differs."""
+    fakes = _Sources(sra={"SRR001": _SRA_ROWS}, ena={"SRR001": _ENA_ROWS}).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
+    _numbered_by_this_ticket_without_a_record(cp_ranges, inputs, len(_SRA_ROWS))
+    ingest_module._write_read_source(
+        compute_read_source_path(inputs.reads_staging_root, 10),
+        ingest_module._ReadSource(
+            work_ticket_idx=99,
+            outcome=StoredRunOutcome(
+                prep_sample_idx=10,
+                ena_run_accession="SRR001",
+                reads_source=DownloadSource.ENA,
+                download_integrity_check=IntegrityCheck.FASTQ_MD5,
+            ),
+        ),
+    )
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert fakes.calls == [("sra", "SRR001")]
+    assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "sra"
 
 
 @pytest.mark.parametrize("directory", [False, True], ids=["fresh", "directory-but-no-range"])

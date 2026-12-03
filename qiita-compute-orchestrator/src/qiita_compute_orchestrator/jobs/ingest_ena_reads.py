@@ -114,7 +114,11 @@ from ..miint import (
     open_miint_conn,
 )
 from ..read_staging import hardlink, per_slot_caps, read_roster_parquet, write_sorted_reads
-from ..sequence_range_retry import mint_or_reuse_sequence_range, range_minted_by
+from ..sequence_range_retry import (
+    foreign_range_failure,
+    mint_or_reuse_sequence_range,
+    read_sequence_range,
+)
 
 # Hard-coded (not derived from the YAML) so a rename diverging from the
 # `- step: ingest_ena_reads` entry fails loudly at BackendFailure attribution.
@@ -244,25 +248,36 @@ async def _pinned_source(
     *,
     directory_existed: bool,
 ) -> DownloadSource | None:
-    """The source an earlier attempt of this ticket numbered the run from, if one did,
-    and only when this ticket minted the run's range.
+    """The source an earlier attempt of this ticket numbered the run from, if one did.
+    Raises `foreign_range_failure` when another ticket holds the run's numbering.
 
-    A record of this ticket's names it; one with no range behind it (the attempt died
-    at the mint) pins nothing. A range this ticket minted with no record of this
-    ticket's means ENA: every attempt that can mint without writing a record first
-    reads ENA only (one started before records were written). Such an attempt made the
-    prep_sample's directory before minting, so with none (`directory_existed`) nothing
-    was minted and the control plane is not asked."""
+    Asked before the run is fetched or its record written, so a ticket refused the run
+    neither downloads it nor overwrites the record of the ticket that holds the
+    numbering, which that ticket's re-drive is pinned by.
+
+    With a range this ticket minted, a record of this ticket's names the source. No
+    record at all means ENA: every attempt that can mint without writing a record first
+    reads ENA only (one started before records were written). A record of another
+    ticket's beside this ticket's range pins nothing; only two tickets running the run
+    at once leave that, and the numbering guard then refuses a copy with another count.
+    A record with no range behind it (the attempt died at the mint) pins nothing. An
+    attempt that mints makes the prep_sample's directory first, so with none
+    (`directory_existed`) nothing was minted and the control plane is not asked."""
     recorded = _read_read_source(source_file, prep_sample_idx) if source_file.exists() else None
-    if recorded is not None and recorded.work_ticket_idx == work_ticket_idx:
-        pinned = recorded.outcome.reads_source
-    elif directory_existed:
-        pinned = DownloadSource.ENA
-    else:
+    if not directory_existed:
         return None
-    if not await range_minted_by(http, prep_sample_idx, work_ticket_idx, step_name=YAML_STEP_NAME):
+    existing = await read_sequence_range(http, prep_sample_idx, step_name=YAML_STEP_NAME)
+    if existing is None:
         return None
-    return pinned
+    if existing.minted_by_work_ticket_idx != work_ticket_idx:
+        raise foreign_range_failure(
+            existing, prep_sample_idx, work_ticket_idx, step_name=YAML_STEP_NAME
+        )
+    if recorded is None:
+        return DownloadSource.ENA
+    if recorded.work_ticket_idx == work_ticket_idx:
+        return recorded.outcome.reads_source
+    return None
 
 
 def _pinned_failure(failure: BackendFailure, pinned: DownloadSource) -> BackendFailure:
