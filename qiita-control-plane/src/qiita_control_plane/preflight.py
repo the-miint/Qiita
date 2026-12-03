@@ -82,7 +82,7 @@ class SampleRefs(NamedTuple):
     secondary_projects: tuple[StudyRef, ...]
 
 
-def _ref_from_record[RefT: (BiosampleRef, StudyRef)](
+def ref_from_record[RefT: (BiosampleRef, StudyRef)](
     record: NamedTuple, ref_model: type[RefT], *, sample_idx: int, entity: str
 ) -> RefT:
     """Build `ref_model` from a kl-run-preflight identifier record.
@@ -107,12 +107,12 @@ def sample_refs(info: PlatformSampleInfo) -> SampleRefs:
     RAISES `ValueError` when an identifier holds a value that its ref refuses.
     """
     idx = info.sample_idx
-    biosample = _ref_from_record(info.biosample, BiosampleRef, sample_idx=idx, entity="biosample")
-    primary_project = _ref_from_record(
+    biosample = ref_from_record(info.biosample, BiosampleRef, sample_idx=idx, entity="biosample")
+    primary_project = ref_from_record(
         info.primary_project, StudyRef, sample_idx=idx, entity="primary_project"
     )
     secondary_projects = tuple(
-        _ref_from_record(p, StudyRef, sample_idx=idx, entity="secondary_projects")
+        ref_from_record(p, StudyRef, sample_idx=idx, entity="secondary_projects")
         for p in info.secondary_projects
     )
     refs = SampleRefs(biosample, primary_project, secondary_projects)

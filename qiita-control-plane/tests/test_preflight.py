@@ -40,10 +40,10 @@ from qiita_control_plane.preflight import (
     AmpliconBarcode,
     AmpliconPreflightError,
     SampleRefs,
-    _ref_from_record,
     amplicon_barcode_from_blob,
     is_pacbio_sheet_type,
     pacbio_protocol_from_blob,
+    ref_from_record,
     sample_refs,
 )
 from qiita_control_plane.testing.parser import RaisingParser
@@ -63,7 +63,7 @@ _BLANK_OR_PADDED_VALUES = ("", "  ", " X1", "X1\t")
     ("record_type", "ref_model"),
     [(InputSampleIdentifiers, BiosampleRef), (ProjectIdentifiers, StudyRef)],
 )
-def test__ref_from_record_fields_match_ref_fields(record_type, ref_model):
+def test_ref_from_record_fields_match_ref_fields(record_type, ref_model):
     """Tests the case where a library identifier record's fields, renamed, are
     compared to its ref's: every record field has a ref field and vice versa."""
     renamed = {_RECORD_FIELD_RENAMES.get(f, f) for f in record_type._fields}
@@ -101,10 +101,10 @@ def test__ref_from_record_fields_match_ref_fields(record_type, ref_model):
         ),
     ],
 )
-def test__ref_from_record(record, entity, expected):
+def test_ref_from_record(record, entity, expected):
     """Tests the case where every field of a record is set: each value lands on
     the ref field of the same meaning."""
-    ref = _ref_from_record(record, type(expected), sample_idx=1, entity=entity)
+    ref = ref_from_record(record, type(expected), sample_idx=1, entity=entity)
     assert ref == expected
 
 

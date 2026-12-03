@@ -19,10 +19,12 @@ from qiita_common.models import (
 )
 
 from qiita_control_plane.roster_resolution import (
-    _BIOSAMPLE_SPEC,
-    _STUDY_SPEC,
+    BIOSAMPLE_REF_SPEC,
+    STUDY_REF_SPEC,
+    RefLookup,
     RosterFacts,
     classify_roster,
+    lookup_ref,
 )
 
 TUBE = "0363157924"
@@ -84,8 +86,8 @@ def test_ref_fields_match_lookup_keys(ref_model, lookup_key):
     assert set(ref_model.model_fields) == set(get_args(lookup_key))
 
 
-@pytest.mark.parametrize("spec", [_BIOSAMPLE_SPEC, _STUDY_SPEC])
-def test__RefSpec_keys_are_ref_fields(spec):
+@pytest.mark.parametrize("spec", [BIOSAMPLE_REF_SPEC, STUDY_REF_SPEC])
+def test_RefSpec_keys_are_ref_fields(spec):
     """Tests the case where a spec's per-key normalizers and miss messages are
     compared to its ref model: a key that is not a field would never apply."""
     spec_keys = set(spec.normalizers) | set(spec.miss_messages)
@@ -307,3 +309,55 @@ def test_classify_roster_request_order():
         RequestItemProblem(item_id="bad2", message="no study has export_entity_id 'QS404'"),
     ]
     assert result == ([_resolved("ok1", 21), _resolved("ok2", 22)], expected_problems)
+
+
+@pytest.mark.parametrize(
+    ("ref", "expected"),
+    [
+        # Every identifier names the same biosample
+        (
+            BiosampleRef(biosample_accession="SAMN1", matrix_tube_id=TUBE_RAW),
+            RefLookup(
+                hits={"biosample_accession 'SAMN1'": 21, f"matrix_tube_id '{TUBE}'": 21},
+                misses=[],
+                errors=[],
+            ),
+        ),
+        # One identifier names nothing beside one that resolves
+        (
+            BiosampleRef(biosample_accession="SAMN1", export_entity_id="QB99"),
+            RefLookup(
+                hits={"biosample_accession 'SAMN1'": 21},
+                misses=[("export_entity_id", "export_entity_id 'QB99'")],
+                errors=[],
+            ),
+        ),
+        # Two identifiers name different biosamples
+        (
+            BiosampleRef(biosample_accession="SAMN2", export_entity_id="QB21"),
+            RefLookup(
+                hits={"biosample_accession 'SAMN2'": 22, "export_entity_id 'QB21'": 21},
+                misses=[],
+                errors=[],
+            ),
+        ),
+    ],
+)
+def test_lookup_ref(ref, expected):
+    """Tests the case where a ref's identifiers are looked up: each hit, miss and
+    disagreement is reported as found, with no judgment of which ones matter."""
+    lookup = lookup_ref(ref, BIOSAMPLE_REF_SPEC, _facts().biosample_by_key)
+    assert lookup == expected
+
+
+def test_lookup_ref_malformed_tube():
+    """Tests the case where a tube id cannot be normalized: its message is
+    reported as an error, not as a miss."""
+    ref = BiosampleRef(matrix_tube_id="not-a-tube")
+    lookup = lookup_ref(ref, BIOSAMPLE_REF_SPEC, _facts().biosample_by_key)
+    expected = RefLookup(
+        hits={},
+        misses=[],
+        errors=[("matrix_tube_id", "'not-a-tube' is not a matrix tube id (1 to 10 digits)")],
+    )
+    assert lookup == expected
