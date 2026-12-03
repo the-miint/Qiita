@@ -2120,6 +2120,40 @@ def test_unpaired_spots_join_the_pairs_in_spot_order(tmp_path):
     ]
 
 
+def test_unpaired_spots_numbered_one_to_n_keep_their_spot_as_sequence_index(tmp_path):
+    """The usual run: spots 1..N between the two files. Each spot is then its own
+    `sequence_index` (the merge sorts nothing; `write_sorted_reads` orders the run), and
+    the rows are SRA's, as for spots with gaps."""
+    pairs = tmp_path / "pairs.parquet"
+    _write_intermediate(
+        pairs,
+        [
+            (1, "R.1", "AAAA", [40] * 4, "CCCC", [40] * 4),
+            (2, "R.3", "GGGG", [40] * 4, "TTTT", [40] * 4),
+            (3, "R.4", "ACAC", [40] * 4, "GTGT", [40] * 4),
+        ],
+    )
+    unpaired = tmp_path / "R.fastq.gz"
+    _write_fastq_gz(unpaired, [("R.5", "GT"), ("R.2", "AC")])
+    out = tmp_path / "merged.parquet"
+
+    count = ingest_module._merge_unpaired("R", pairs, [unpaired], out, tmp_path / "tmp", 1, 1)
+
+    with duckdb.connect(":memory:") as conn:
+        rows = conn.execute(
+            "SELECT sequence_index, read_id, sequence2 IS NULL "
+            f"FROM read_parquet('{out}') ORDER BY sequence_index"
+        ).fetchall()
+    assert count == 5
+    assert rows == [
+        (1, "R.1", False),
+        (2, "R.2", True),
+        (3, "R.3", False),
+        (4, "R.4", False),
+        (5, "R.5", True),
+    ]
+
+
 @pytest.mark.parametrize(
     "unpaired_ids", [["R.x"], ["S.2"], ["R.1"]], ids=["no-spot", "other-run", "spot-twice"]
 )

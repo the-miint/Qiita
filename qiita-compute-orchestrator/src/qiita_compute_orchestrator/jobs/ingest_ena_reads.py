@@ -576,31 +576,32 @@ def _merge_unpaired(
     threads: int,
 ) -> int:
     """Write the pairs staged at `pairs_path` and the unpaired spots in the `unpaired`
-    FASTQs (with `sequence2` NULL) to `intermediate_path` in spot order, renumbering
-    `sequence_index`. Returns the row count.
+    FASTQs (with `sequence2` NULL) to `intermediate_path` in one COPY, numbering
+    `sequence_index` in spot order. Returns the row count. Exists because
+    `read_ena_sequences` skips those FASTQs (duckdb-miint#529).
 
     `read_sra` returns spots in ascending order
-    (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`), so ordering by
-    the spot number in `<run>.<spot>` gives SRA's rows in SRA's order. Raises
-    `_SourceRefused` when a read is not named `<run>.<spot>` or a spot comes twice:
-    the order could not then be rebuilt."""
+    (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`), so numbering by
+    the spot number in `<run>.<spot>` gives SRA's rows SRA's `sequence_index`. The
+    check reads only the read ids (the pairs' `read_id` column and the unpaired
+    FASTQs). When the spots are exactly 1..N, each spot is its own `sequence_index`
+    and the COPY sorts nothing: `write_sorted_reads` orders the run once, after. Other
+    spot numbers are numbered densely in spot order, which sorts the run here too.
+    Raises `_SourceRefused` when a read is not named `<run>.<spot>` or a spot comes
+    twice: the order could not then be rebuilt."""
     pairs = validate_parquet_path(pairs_path)
     intermediate = validate_parquet_path(intermediate_path)
-    spotted = (
-        "WITH reads AS ("
-        f" SELECT read_id, sequence1, qual1, sequence2, qual2 FROM read_parquet('{pairs}')"
-        " UNION ALL"
-        " SELECT read_id, sequence1, qual1, NULL, NULL FROM read_fastx(?)"
-        "), spotted AS ("
-        " SELECT *, TRY_CAST(NULLIF(regexp_extract(read_id, ?, 1), '') AS BIGINT) AS spot"
-        " FROM reads) "
-    )
+    spot = "TRY_CAST(NULLIF(regexp_extract(read_id, ?, 1), '') AS BIGINT)"
     params = [[str(p) for p in unpaired], f"^{re.escape(run_accession)}\\.([0-9]+)$"]
     with open_miint_conn() as conn:
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
-        unnamed, repeated, example = conn.execute(
-            spotted + "SELECT count(*) - count(spot), count(spot) - count(DISTINCT spot), "
-            "min(read_id) FILTER (WHERE spot IS NULL) FROM spotted",
+        unnamed, repeated, example, from_one_to_n = conn.execute(
+            f"WITH ids AS (SELECT read_id FROM read_parquet('{pairs}')"
+            " UNION ALL SELECT read_id FROM read_fastx(?)"
+            f"), spotted AS (SELECT read_id, {spot} AS spot FROM ids) "
+            "SELECT count(*) - count(spot), count(spot) - count(DISTINCT spot), "
+            "min(read_id) FILTER (WHERE spot IS NULL), "
+            "min(spot) = 1 AND max(spot) = count(spot) FROM spotted",
             params,
         ).fetchone()
         problems = []
@@ -615,12 +616,15 @@ def _merge_unpaired(
                 f"ENA run {run_accession}: its unpaired spots cannot be put in spot order: "
                 + " and ".join(problems)
             )
+        index = "spot" if from_one_to_n else "row_number() OVER (ORDER BY spot)"
         (count,) = conn.execute(
-            "COPY ( "
-            + spotted
-            + "SELECT row_number() OVER (ORDER BY spot) AS sequence_index, read_id, sequence1, "
-            "qual1, sequence2, qual2 FROM spotted ) "
-            f"TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
+            "COPY ( WITH reads AS ("
+            f" SELECT read_id, sequence1, qual1, sequence2, qual2 FROM read_parquet('{pairs}')"
+            " UNION ALL"
+            " SELECT read_id, sequence1, qual1, NULL, NULL FROM read_fastx(?)"
+            f"), spotted AS (SELECT *, {spot} AS spot FROM reads) "
+            f"SELECT {index} AS sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
+            f"FROM spotted ) TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
             params,
         ).fetchone()
     return int(count)
