@@ -37,6 +37,7 @@ from qiita_common.models import (
     DefinitionSettingsEditKind,
     FailureType,
     FoundJobWire,
+    ReferenceStatus,
     ScopeTargetKind,
     StepHandleWire,
     StepProgressState,
@@ -6513,7 +6514,7 @@ async def test_redrive_rewalks_status_fsm_for_completed_steps(
         ref_status = await postgres_pool.fetchval(
             "SELECT status FROM qiita.reference WHERE reference_idx = $1", reference_idx
         )
-        assert ref_status == "indexing"
+        assert ref_status == ReferenceStatus.INDEXING
         assert backend.submit_calls == 1  # only s3 ran fresh; s0-s2 reconstructed
     finally:
         await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", idx)

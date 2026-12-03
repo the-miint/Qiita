@@ -214,7 +214,7 @@ async def delete_reference_cascade(
 
     The schema uses ON DELETE RESTRICT throughout (no cascades), so order is
     explicit: work_ticket (→ work_ticket_step CASCADEs) → reference_index →
-    reference_membership → annotation_to_term → reference_annotation → orphan
+    host_contig_flag → reference_membership → annotation_to_term → reference_annotation → orphan
     annotation_term → orphan feature_genome/feature → orphan genome → reference.
     Features, genomes and terms are deleted only when *orphaned* — claimed by
     nothing that outlives this delete — so a shared one survives. A feature has one
@@ -290,6 +290,13 @@ async def delete_reference_cascade(
     index_deleted = _rowcount(
         await conn.execute(
             "DELETE FROM qiita.reference_index WHERE reference_idx = $1", reference_idx
+        )
+    )
+    # Must precede the membership delete: a flag's composite FK names a member. A
+    # flag a derivation snapshotted is held by that derivation, which the gate refuses.
+    host_contig_flag_deleted = _rowcount(
+        await conn.execute(
+            "DELETE FROM qiita.host_contig_flag WHERE reference_idx = $1", reference_idx
         )
     )
     membership_deleted = _rowcount(
@@ -378,6 +385,7 @@ async def delete_reference_cascade(
     await conn.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", reference_idx)
 
     return {
+        "host_contig_flag_deleted": host_contig_flag_deleted,
         "membership_deleted": membership_deleted,
         "annotation_deleted": annotation_deleted,
         "annotation_term_link_deleted": annotation_term_link_deleted,
@@ -415,14 +423,21 @@ async def transition_reference_status(
     if not valid_sources:
         raise IllegalStatusTransition(current=None, target=target)
 
-    row = await pool.fetchrow(
+    sql = (
         "UPDATE qiita.reference SET status = $1"
         " WHERE reference_idx = $2 AND status = ANY($3::text[])"
-        f" RETURNING {REFERENCE_RETURNING}",
-        str(target),
-        reference_idx,
-        valid_sources,
     )
+    args: list[object] = [str(target), reference_idx, valid_sources]
+    if target == ReferenceStatus.LOADING:
+        # `pending → loading` belongs to a derived reference, whose membership is
+        # copied from an already-minted source; any other reference must hash and
+        # mint first, so the edge needs the reference_derivation row.
+        sql += (
+            " AND (status <> $4 OR EXISTS ("
+            "   SELECT 1 FROM qiita.reference_derivation d WHERE d.reference_idx = $2))"
+        )
+        args.append(str(ReferenceStatus.PENDING))
+    row = await pool.fetchrow(f"{sql} RETURNING {REFERENCE_RETURNING}", *args)
     if row is not None:
         return ReferenceResponse(**dict(row))
 

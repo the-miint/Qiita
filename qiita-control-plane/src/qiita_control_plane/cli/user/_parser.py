@@ -71,6 +71,7 @@ from qiita_common.work_ticket_constants import (
 
 from ...fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT
 from .. import _common
+from .._host_contig_flag import add_user_host_contig_flag_subparsers
 from .._reference_exclusion import add_user_exclusion_subparsers
 from ._helpers import (
     _UNSET,
@@ -2292,6 +2293,8 @@ def _build_parser() -> argparse.ArgumentParser:
     # run to see what the global blocklist filtered from their feature table
     # (add/remove live under qiita-admin; see cli/_reference_exclusion.py).
     add_user_exclusion_subparsers(p_reference_sub)
+    # `reference host-contig-flag list`; add/remove live under qiita-admin.
+    add_user_host_contig_flag_subparsers(p_reference_sub)
 
     p_prep_protocol = sub.add_parser(
         "prep-protocol", help="Prep-protocol discovery (idxes for --prep-protocol-idx)"

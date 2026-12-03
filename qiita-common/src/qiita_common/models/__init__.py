@@ -206,6 +206,7 @@ from qiita_common.models.host_contig_flag import (
     HostContigFlag,
     HostContigFlagCreateRequest,
     HostContigFlagMutationResponse,
+    HostContigTargets,
     ReferenceDerivation,
 )
 from qiita_common.models.host_filter_profile import (
@@ -635,6 +636,7 @@ __all__ = [
     "HostContigFlag",
     "HostContigFlagCreateRequest",
     "HostContigFlagMutationResponse",
+    "HostContigTargets",
     "ReferenceDerivation",
     # Reference.
     "FeatureHashEntry",

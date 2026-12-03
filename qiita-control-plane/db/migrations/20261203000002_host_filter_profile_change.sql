@@ -11,7 +11,8 @@
 -- The previous_* columns are stored rather than read from the prior change row
 -- because the live profile rows were seeded by SQL, so a profile's first change
 -- has no earlier row to read them from. The CHECK refuses a row that changes
--- nothing; a no-op repoint writes no history.
+-- nothing; a no-op repoint writes no history. The reason bound matches
+-- qiita_common.auth_constants.MAX_REASON_LENGTH.
 CREATE TABLE qiita.host_filter_profile_change (
     host_filter_profile_change_idx  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     host_filter_profile_idx         BIGINT      NOT NULL

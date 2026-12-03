@@ -76,7 +76,6 @@ class HostFilterProfileRepointResponse(BaseModel):
     the request named the builds the profile already pointed at."""
 
     profile: HostFilterProfile
-    changed: bool
     change: HostFilterProfileChange | None = None
 
 

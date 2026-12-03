@@ -167,6 +167,67 @@ async def seed_host_reference(
     )
 
 
+async def seed_host_reference_with_members(
+    db: asyncpg.Pool | asyncpg.Connection,
+    *,
+    name: str,
+    created_by_idx: int,
+    accessions: list[str],
+    status: ReferenceStatus | None = None,
+) -> tuple[int, dict[str, int]]:
+    """A host reference whose members are one fresh feature per accession; returns
+    `(reference_idx, {accession: feature_idx})`. `status` overrides the column's
+    `pending` default. Undo with `delete_host_reference_graph`."""
+    reference_idx = await seed_host_reference(db, name=name, created_by_idx=created_by_idx)
+    if status is not None:
+        await db.execute(
+            "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+            reference_idx,
+            str(status),
+        )
+    features = {}
+    for accession in accessions:
+        feature_idx = await seed_bare_feature(db)
+        await seed_reference_membership(
+            db, reference_idx=reference_idx, feature_idx=feature_idx, accession=accession
+        )
+        features[accession] = feature_idx
+    return reference_idx, features
+
+
+async def delete_host_reference_graph(pool: asyncpg.Pool, reference_idxs: list[int]) -> None:
+    """Delete host references with their derivations, flags, members and those
+    members' features, in the order the RESTRICT foreign keys require. For seeds whose
+    features no other reference holds (`seed_host_reference_with_members`)."""
+    feature_idxs = [
+        r["feature_idx"]
+        for r in await pool.fetch(
+            "SELECT feature_idx FROM qiita.reference_membership"
+            " WHERE reference_idx = ANY($1::bigint[])",
+            reference_idxs,
+        )
+    ]
+    for statement in (
+        "DELETE FROM qiita.reference_derivation_to_host_contig_flag"
+        " WHERE reference_idx = ANY($1::bigint[]) OR source_reference_idx = ANY($1::bigint[])",
+        "DELETE FROM qiita.reference_derivation"
+        " WHERE reference_idx = ANY($1::bigint[]) OR source_reference_idx = ANY($1::bigint[])",
+        "DELETE FROM qiita.host_contig_flag WHERE reference_idx = ANY($1::bigint[])",
+        "DELETE FROM qiita.reference_index WHERE reference_idx = ANY($1::bigint[])",
+        "DELETE FROM qiita.reference_membership WHERE reference_idx = ANY($1::bigint[])",
+    ):
+        await pool.execute(statement, reference_idxs)
+    await pool.execute(
+        "DELETE FROM qiita.feature f WHERE f.feature_idx = ANY($1::bigint[])"
+        " AND NOT EXISTS (SELECT 1 FROM qiita.reference_membership m"
+        "                 WHERE m.feature_idx = f.feature_idx)",
+        feature_idxs,
+    )
+    await pool.execute(
+        "DELETE FROM qiita.reference WHERE reference_idx = ANY($1::bigint[])", reference_idxs
+    )
+
+
 def canonical_sequence_hashes(sequences: list[str]) -> list[uuid.UUID]:
     """The `qiita.feature.sequence_hash` each sequence mints under.
 

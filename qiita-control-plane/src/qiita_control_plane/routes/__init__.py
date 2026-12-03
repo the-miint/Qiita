@@ -17,6 +17,7 @@ from .exported_feature import router as exported_feature_router
 from .exported_identifier import router as exported_identifier_router
 from .exported_processing import router as exported_processing_router
 from .feature_table import router as feature_table_router
+from .host_contig_flag import router as host_contig_flag_router
 from .host_filter_profile import router as host_filter_profile_router
 from .output_equivalence import router as output_equivalence_router
 from .prep_protocol import router as prep_protocol_router
@@ -46,6 +47,7 @@ from .work_ticket import router as work_ticket_router
 
 api_router = APIRouter(prefix=API_PREFIX)
 api_router.include_router(reference_router)
+api_router.include_router(host_contig_flag_router)
 api_router.include_router(host_filter_profile_router)
 api_router.include_router(biosample_router)
 api_router.include_router(biosample_top_level_router)

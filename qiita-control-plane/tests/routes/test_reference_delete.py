@@ -13,10 +13,11 @@ import uuid
 import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_REFERENCE_BY_IDX, URL_REFERENCE_PREFIX
-from qiita_common.models.reference import GenomeSource
+from qiita_common.models.reference import GenomeSource, ReferenceStatus
 
 from qiita_control_plane.actions.reference import assert_reference_deletable
 from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
+from qiita_control_plane.testing.db_seeds import seed_host_reference_with_members
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
@@ -833,4 +834,46 @@ async def test_delete_reference_data_plane_failure_returns_502(client, postgres_
             "SELECT 1 FROM qiita.reference WHERE reference_idx = $1", ref_idx
         )
         == 1
+    )
+
+
+async def test_delete_host_reference_removes_its_contig_flags(client, postgres_pool):
+    """A flag's composite FK names a member, so the cascade must clear flags (active
+    and unflagged alike) before membership, or the delete fails after the data-plane
+    purge has already run."""
+    principal_idx = await postgres_pool.fetchval("SELECT MIN(idx) FROM qiita.principal")
+    ref_idx, features = await seed_host_reference_with_members(
+        postgres_pool,
+        name=f"del-flagged-{uuid.uuid4()}",
+        created_by_idx=principal_idx,
+        accessions=["chr1", "chrEBV"],
+        status=ReferenceStatus.ACTIVE,
+    )
+    client._created_refs.append(ref_idx)
+    for accession in ("chr1", "chrEBV"):
+        await postgres_pool.execute(
+            "INSERT INTO qiita.host_contig_flag"
+            " (reference_idx, feature_idx, reason, flagged_by_idx) VALUES ($1, $2, 'EBV', $3)",
+            ref_idx,
+            features[accession],
+            principal_idx,
+        )
+    await postgres_pool.execute(
+        "UPDATE qiita.host_contig_flag SET unflagged_at = now(), unflagged_by_idx = $2"
+        " WHERE reference_idx = $1 AND feature_idx = $3",
+        ref_idx,
+        principal_idx,
+        features["chr1"],
+    )
+
+    resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["host_contig_flag_deleted"] == 2
+    assert resp.json()["orphan_feature_count"] == 2
+    assert (
+        await postgres_pool.fetchval(
+            "SELECT count(*) FROM qiita.host_contig_flag WHERE reference_idx = $1", ref_idx
+        )
+        == 0
     )

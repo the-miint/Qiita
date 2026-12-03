@@ -25,12 +25,12 @@ ContigAccession = Annotated[NonBlankText, Field(max_length=1000, pattern=r"^\S+$
 DerivationMethod = Literal["host_contig_exclusion"]
 
 
-class HostContigFlagCreateRequest(BaseModel):
-    """Flag contigs of one host reference (the reference is the path's). Names them
-    by exactly one of `accessions` (the reference's own FASTA-header ids) or
-    `feature_idxs`; the second exists because byte-identical contigs collapse to one
-    member under the lexicographically smallest header, so a contig's own name can
-    be absent from the reference. All-or-nothing: one unresolved target flags none."""
+class HostContigTargets(BaseModel):
+    """Contigs of one host reference (the reference is the path's), named by exactly
+    one of `accessions` (the reference's own FASTA-header ids) or `feature_idxs`. The
+    second exists because byte-identical contigs collapse to one member under the
+    lexicographically smallest header, so a contig's own header can be absent from
+    the reference. All-or-nothing: one unresolved target changes nothing."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -47,7 +47,6 @@ class HostContigFlagCreateRequest(BaseModel):
         ]
         | None
     ) = None
-    reason: Annotated[NonBlankText, Field(max_length=MAX_REASON_LENGTH)]
 
     @model_validator(mode="after")
     def _exactly_one_target_kind(self):
@@ -58,6 +57,12 @@ class HostContigFlagCreateRequest(BaseModel):
         else:
             check_no_repeats([str(i) for i in self.feature_idxs], field="feature_idxs")
         return self
+
+
+class HostContigFlagCreateRequest(HostContigTargets):
+    """Flag the targets as not-host, with why."""
+
+    reason: Annotated[NonBlankText, Field(max_length=MAX_REASON_LENGTH)]
 
 
 class HostContigFlag(BaseModel):

@@ -61,6 +61,7 @@ from ...scratch_reclaim import (
 )
 from ...workspace import WORK_TICKET_SUBDIR
 from .. import _common
+from .._host_contig_flag import add_admin_host_contig_flag_subparsers
 from .._reference_exclusion import add_admin_exclusion_subparsers
 from ._helpers import (
     _DB_CONNECT_TIMEOUT_SECONDS,
@@ -390,6 +391,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_reference = sub.add_parser("reference", help="Reference maintenance operations")
     p_reference_sub = p_reference.add_subparsers(dest="reference_cmd", required=True)
     add_admin_exclusion_subparsers(p_reference_sub)
+    add_admin_host_contig_flag_subparsers(p_reference_sub)
 
     p_backfill = sub.add_parser("backfill", help="One-off data backfills")
     p_backfill_sub = p_backfill.add_subparsers(dest="backfill_cmd", required=True)

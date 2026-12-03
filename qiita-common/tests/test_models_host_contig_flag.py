@@ -7,6 +7,7 @@ from qiita_common.auth_constants import MAX_REASON_LENGTH
 from qiita_common.models import (
     MAX_HOST_CONTIG_FLAG_TARGETS,
     HostContigFlagCreateRequest,
+    HostContigTargets,
     HostFilterProfileRepointRequest,
 )
 
@@ -95,3 +96,23 @@ def test_repoint_request_requires_an_explicit_minimap2_choice():
 def test_repoint_request_rejects_bad_bodies(body):
     with pytest.raises(ValidationError):
         HostFilterProfileRepointRequest(**body)
+
+
+def test_flag_request_accepts_targets_at_the_cap():
+    req = HostContigFlagCreateRequest(
+        feature_idxs=list(range(1, MAX_HOST_CONTIG_FLAG_TARGETS + 1)), reason="x"
+    )
+    assert len(req.feature_idxs) == MAX_HOST_CONTIG_FLAG_TARGETS
+
+
+def test_flag_request_bounds_accession_length():
+    HostContigFlagCreateRequest(accessions=["a" * 1000], reason="x")
+    with pytest.raises(ValidationError):
+        HostContigFlagCreateRequest(accessions=["a" * 1001], reason="x")
+
+
+def test_unflag_targets_take_no_reason():
+    """An unflag records who and when; the flag row already says why."""
+    assert HostContigTargets(accessions=["chrEBV"]).accessions == ["chrEBV"]
+    with pytest.raises(ValidationError):
+        HostContigTargets(accessions=["chrEBV"], reason="x")

@@ -414,9 +414,12 @@ class ReferenceDeleteResponse(BaseModel):
 
     `annotation_term_deleted` counts ORPHANED terms — a term is global, shared across
     every reference that cites it, so it goes only once no surviving annotation
-    anywhere still links to it. Same orphan rule `orphan_feature_count` reports."""
+    anywhere still links to it. Same orphan rule `orphan_feature_count` reports.
+    `host_contig_flag_deleted` counts the reference's host contig flags, active and
+    unflagged alike."""
 
     reference_idx: Annotated[int, Field(gt=0)]
+    host_contig_flag_deleted: int
     membership_deleted: int
     annotation_deleted: int
     annotation_term_link_deleted: int
@@ -450,7 +453,8 @@ class FeatureHashEntry(BaseModel):
 # Valid status transitions for references.
 VALID_STATUS_TRANSITIONS: dict[ReferenceStatus, set[ReferenceStatus]] = {
     # `pending → loading` skips hashing and minting for a reference derived from
-    # one already minted (host-reference-derive copies its membership).
+    # one already minted; transition_reference_status admits it only for a
+    # reference with a qiita.reference_derivation row.
     ReferenceStatus.PENDING: {
         ReferenceStatus.HASHING,
         ReferenceStatus.LOADING,
