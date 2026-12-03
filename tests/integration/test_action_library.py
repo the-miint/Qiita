@@ -315,13 +315,17 @@ async def test_allow_genome_conflicts_writes_the_second_name(postgres_pool, tmp_
 
 
 async def test_a_concurrent_load_waits_for_the_first_and_is_then_refused(
-    postgres_pool, tmp_path, monkeypatch
+    postgres_pool, postgres_url, tmp_path, monkeypatch
 ):
     """Two loads name one unlinked sequence under different genome names. The first is
     held after its check passes, before it writes; the second, started then, waits for
-    the first to finish and is refused, rather than passing the same empty check."""
+    the first to finish and is refused, rather than passing the same empty check.
+
+    The second runs on a pool with a `command_timeout` shorter than the hold, as the
+    service's pool has one, so a wait that is a single statement would time out."""
     import asyncio
 
+    import asyncpg
     from qiita_control_plane.actions import library
     from qiita_control_plane.actions.library import GenomeLinkConflict
 
@@ -340,20 +344,48 @@ async def test_a_concurrent_load_waits_for_the_first_and_is_then_refused(
             await release.wait()
 
     monkeypatch.setattr(library, "_refuse_genome_link_conflicts", held_check)
+    monkeypatch.setattr(library, "_GENOME_LINK_LOCK_POLL_SECONDS", 0.1)
+    short_pool = await asyncpg.create_pool(
+        postgres_url, min_size=1, max_size=4, command_timeout=1.0
+    )
     load_a = asyncio.create_task(
         _load_genome_map(postgres_pool, tmp_path, "a", [shared], [("seq0", "genbank", first)])
     )
     await asyncio.wait_for(checked.wait(), 30)
-    load_b = asyncio.create_task(
-        _load_genome_map(postgres_pool, tmp_path, "b", [shared], [("seq0", "genbank", second)])
-    )
-    await asyncio.sleep(0.5)
-    assert not load_b.done(), "the second load ran while the first held the check"
-    release.set()
-    mapping = await asyncio.wait_for(load_a, 30)
-    with pytest.raises(GenomeLinkConflict):
-        await asyncio.wait_for(load_b, 30)
+    try:
+        load_b = asyncio.create_task(
+            _load_genome_map(short_pool, tmp_path, "b", [shared], [("seq0", "genbank", second)])
+        )
+        await asyncio.sleep(2.0)
+        assert not load_b.done(), "the second load ran, or failed, while the first held the check"
+        release.set()
+        mapping = await asyncio.wait_for(load_a, 30)
+        with pytest.raises(GenomeLinkConflict):
+            await asyncio.wait_for(load_b, 30)
+    finally:
+        await short_pool.close()
     assert await _genome_names(postgres_pool, mapping[str(shared)]) == {first}
+
+
+async def test_releasing_a_pooled_connection_frees_its_session_advisory_lock(
+    postgres_pool, postgres_url
+):
+    """`_associate_genomes` relies on this when a cancel skips its unlock. The check runs
+    on a connection outside the pool: a session can always retake a lock it holds."""
+    import asyncpg
+    from qiita_control_plane.actions.library import _GENOME_LINK_ADVISORY_LOCK_KEY as key
+
+    other = await asyncpg.connect(postgres_url)
+    try:
+        async with postgres_pool.acquire() as conn:
+            assert await conn.fetchval("SELECT pg_try_advisory_lock($1)", key)
+            assert not await other.fetchval("SELECT pg_try_advisory_lock($1)", key)
+        taken = await other.fetchval("SELECT pg_try_advisory_lock($1)", key)
+        if taken:
+            await other.execute("SELECT pg_advisory_unlock($1)", key)
+    finally:
+        await other.close()
+    assert taken
 
 
 async def test_a_genome_map_that_keeps_a_linked_name_may_add_another(postgres_pool, tmp_path):

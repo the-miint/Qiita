@@ -61,7 +61,7 @@ Junction tables:
 
 A feature may belong to multiple references (e.g., the same contig in WoL3 and RS225). A genome may contain multiple features (e.g., a multi-contig assembly). A feature may also belong to multiple genomes: two organisms sharing an identical mobile element (a plasmid) resolve to one content-hash `feature_idx` under both `genome_idx` (`feature_genome` is a true many-to-many — the composite PK `(feature_idx, genome_idx)`, no standalone `UNIQUE(feature_idx)`). MD5-based deduplication ensures that if two references include the same sequence bytes, they share one `feature_idx` — no data is duplicated.
 
-The links are shared the same way: every reference holding a sequence sees every genome it is linked to. So a load whose genome map names an already-linked sequence only under genome names it does not carry is refused before any link is written (`actions.library._refuse_genome_link_conflicts`); a map that keeps one existing name may add others, and `qiita reference load --allow-genome-conflicts` writes the new names regardless.
+The links are shared the same way: every reference holding a sequence sees every genome it is linked to. So a load whose genome map names an already-linked sequence only under genome names it does not carry is refused before any link is written (`actions.library._refuse_genome_link_conflicts`); a map that keeps one existing name may add others, and `qiita reference load --allow-genome-conflicts` writes the new names regardless. A load holds one advisory lock from the check to its last link, and the WoL genome repair takes the same lock, so a second load waits for the first and is checked against its links.
 
 ## Control Plane vs. Data Plane Split
 

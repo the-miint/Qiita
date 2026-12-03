@@ -2166,7 +2166,7 @@ def _build_parser() -> argparse.ArgumentParser:
             " references, so the new name would become a second genome for the sequence"
             " in every reference that holds it. Use it when the new names are intended,"
             " such as a sequence shared by two organisms. To retry a refused load, pass"
-            " --reference-idx of the reference it created."
+            " --reference-idx set to the reference_idx the refused load printed."
         ),
     )
     # Index selection + build params, scoped by index type: rype knobs apply to

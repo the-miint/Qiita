@@ -182,6 +182,12 @@ _GENOME_LINK_CONFLICT_EXAMPLE_CHARS = 1400
 # pass the check. Distinct from every key in `repositories`' registry.
 _GENOME_LINK_ADVISORY_LOCK_KEY = 4_310_290_151
 
+# How often a load waiting on that lock asks for it again. The wait has no bound: a
+# second load waits for the first to finish its links. It polls with
+# `pg_try_advisory_lock` because a blocking `pg_advisory_lock` is a statement under the
+# pool's `command_timeout` (`db.get_pool`), which would end the wait early.
+_GENOME_LINK_LOCK_POLL_SECONDS = 1.0
+
 # Files library actions write into their attempt's directory; MINT_FEATURES' is
 # `qiita_common.actions.MINT_FEATURES_OUTPUT_BASENAME`. runner._reconstruct rebuilds
 # each bound one on resume without re-running the action. Each action has a directory
@@ -543,26 +549,36 @@ async def _refuse_genome_link_conflicts(
             " FROM conflicting c ORDER BY c.feature_idx LIMIT $1",
             _GENOME_LINK_CONFLICT_EXAMPLES,
         )
-    if not rows:
-        return
+    if rows:
+        raise GenomeLinkConflict(_genome_link_conflict_message(rows))
+
+
+def _genome_link_conflict_message(rows: list) -> str:
+    """The refusal for `rows`, each with `total`, `read_id`, `loaded` and `existing`.
+
+    The examples take at most `_GENOME_LINK_CONFLICT_EXAMPLE_CHARS`; the first is
+    always listed, cut to that length if it is longer on its own."""
     listed: list[str] = []
     for r in rows:
         example = (
             f"{r['read_id']}: map says {sorted(r['loaded'])},"
             f" already linked to {sorted(r['existing'])}"
         )
+        if not listed:
+            listed.append(example[:_GENOME_LINK_CONFLICT_EXAMPLE_CHARS])
+            continue
         if sum(len(e) + 2 for e in listed) + len(example) > _GENOME_LINK_CONFLICT_EXAMPLE_CHARS:
             break
         listed.append(example)
     examples = "; ".join(listed)
-    raise GenomeLinkConflict(
+    return (
         f"genome_map links {rows[0]['total']} sequence(s) that are already linked to"
         f" genomes only under other genome names, which would give each a second genome"
         f" in every reference that holds it and split its reads between them. Rename"
         f" them in the genome map to the names they already carry, or, if the new names"
         f" are intended (a sequence shared by two organisms), load again with"
-        f" --allow-genome-conflicts and --reference-idx of the reference this load"
-        f" created. First {len(listed)}, by FASTA header: {examples}"
+        f" --allow-genome-conflicts and --reference-idx set to the reference_idx this"
+        f" load printed. First {len(listed)}, by FASTA header: {examples}"
     )
 
 
@@ -600,9 +616,17 @@ async def _associate_genomes(
         )
         # A session lock on a connection of its own: the check and each batch of
         # links commit in transactions of their own, which a transaction lock
-        # cannot span.
+        # cannot span. When an unlock does not run (a cancel), the pool's reset of
+        # the released connection frees it; a db-tier test pins that.
         async with pool.acquire() as lock_conn:
-            await lock_conn.execute("SELECT pg_advisory_lock($1)", _GENOME_LINK_ADVISORY_LOCK_KEY)
+            waited = False
+            while not await lock_conn.fetchval(
+                "SELECT pg_try_advisory_lock($1)", _GENOME_LINK_ADVISORY_LOCK_KEY
+            ):
+                if not waited:
+                    _log.info("waiting for another reference load to finish its genome links")
+                    waited = True
+                await asyncio.sleep(_GENOME_LINK_LOCK_POLL_SECONDS)
             try:
                 if not allow_genome_conflicts:
                     await _refuse_genome_link_conflicts(
