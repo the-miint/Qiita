@@ -185,6 +185,7 @@ MINT_ANNOTATION_FEATURES_OUTPUT_BASENAME = "annotation_feature_map.parquet"
 MINT_ANNOTATION_MAP_OUTPUT_BASENAME = "annotation_map.parquet"
 MINT_GENE_FEATURES_OUTPUT_BASENAME = "gene_feature_map.parquet"
 SUBJECT_GENOME_MAP_OUTPUT_BASENAME = "subject_genome_map.parquet"
+DERIVATION_ROSTER_OUTPUT_BASENAME = "derivation_roster.parquet"
 
 # GFF3 attributes carrying cross-references into an annotation authority, in the two
 # spellings the common annotators use (`Dbxref` is GFF3-spec and what NCBI emits;
@@ -2010,6 +2011,101 @@ async def export_subject_genome_map(
     return out
 
 
+# The source features a derived reference's snapshot excludes ($1: the derived
+# reference). A flag names a member, so each is a member of the source.
+_SNAPSHOT_EXCLUDED_SQL = (
+    "SELECT f.feature_idx FROM qiita.reference_derivation_to_host_contig_flag s"
+    " JOIN qiita.host_contig_flag f ON f.host_contig_flag_idx = s.host_contig_flag_idx"
+    " WHERE s.reference_idx = $1"
+)
+
+
+async def derive_host_membership(
+    pool: asyncpg.Pool, reference_idx: int, source_reference_idx: int, output_dir: Path
+) -> Path:
+    """Copy a derived host reference's Postgres membership from its source, minus the
+    features its derivation snapshotted, and write the source's roster —
+    `(feature_idx, excluded)`, one row per source member — under
+    `DERIVATION_ROSTER_OUTPUT_BASENAME` for the job that copies the lake rows.
+
+    Reads the snapshot, never the source's current flags, so a replay writes what the
+    first run wrote however the flags have changed since. Raises when
+    `reference_idx` has no derivation or names another source, when it is not in
+    `loading`, when the source is not an active host reference, or when the
+    membership afterwards is not exactly the source's minus the snapshot (a row this
+    would not have written is refused, not indexed)."""
+    scope = f"derive-host-membership: reference {reference_idx}"
+    async with pool.acquire() as conn, conn.transaction():
+        recorded = await conn.fetchval(
+            "SELECT source_reference_idx FROM qiita.reference_derivation WHERE reference_idx = $1",
+            reference_idx,
+        )
+        if recorded is None:
+            raise RuntimeError(f"{scope} has no derivation")
+        if recorded != source_reference_idx:
+            raise RuntimeError(
+                f"{scope} is derived from reference {recorded}, not {source_reference_idx}"
+            )
+        # FOR SHARE on both: the delete gate's FOR UPDATE waits for this copy.
+        status = await conn.fetchval(
+            "SELECT status FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
+            reference_idx,
+        )
+        if status != ReferenceStatus.LOADING:
+            raise RuntimeError(f"{scope} is {status!r}; its membership is copied in 'loading'")
+        source = await conn.fetchrow(
+            "SELECT is_host, status FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
+            source_reference_idx,
+        )
+        if not source["is_host"] or source["status"] != ReferenceStatus.ACTIVE:
+            raise RuntimeError(
+                f"{scope}: source reference {source_reference_idx} is not an active host"
+                f" reference (is_host={source['is_host']}, status={source['status']!r})"
+            )
+        await conn.execute(
+            "INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
+            " SELECT $1, m.feature_idx, m.accession FROM qiita.reference_membership m"
+            " WHERE m.reference_idx = $2"
+            f"   AND m.feature_idx NOT IN ({_SNAPSHOT_EXCLUDED_SQL})"
+            " ON CONFLICT DO NOTHING",
+            reference_idx,
+            source_reference_idx,
+        )
+        missing, unexpected = await conn.fetchrow(
+            "WITH expected AS ("
+            "  SELECT m.feature_idx, m.accession FROM qiita.reference_membership m"
+            "  WHERE m.reference_idx = $2"
+            f"    AND m.feature_idx NOT IN ({_SNAPSHOT_EXCLUDED_SQL})),"
+            " actual AS ("
+            "  SELECT feature_idx, accession FROM qiita.reference_membership"
+            "  WHERE reference_idx = $1)"
+            " SELECT (SELECT count(*) FROM (TABLE expected EXCEPT TABLE actual) e),"
+            "        (SELECT count(*) FROM (TABLE actual EXCEPT TABLE expected) a)",
+            reference_idx,
+            source_reference_idx,
+        )
+        if missing or unexpected:
+            raise RuntimeError(
+                f"{scope}: membership is not the source's minus the snapshot"
+                f" ({missing} expected row(s) missing, {unexpected} unexpected)"
+            )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    out = output_dir / DERIVATION_ROSTER_OUTPUT_BASENAME
+    await _export_query_to_parquet(
+        pool,
+        sql=(
+            "SELECT m.feature_idx,"
+            f" m.feature_idx IN ({_SNAPSHOT_EXCLUDED_SQL}) AS excluded"
+            " FROM qiita.reference_membership m WHERE m.reference_idx = $2"
+            " ORDER BY m.feature_idx"
+        ),
+        params=(reference_idx, source_reference_idx),
+        schema=pa.schema([("feature_idx", pa.int64()), ("excluded", pa.bool_())]),
+        sink=out,
+    )
+    return out
+
+
 async def register_index(
     pool: asyncpg.Pool,
     reference_idx: int,
@@ -3741,6 +3837,7 @@ LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.WRITE_ASSEMBLY_MEMBERSHIP: write_assembly_membership,
     LibraryPrimitive.MINT_GENE_FEATURES: mint_gene_features,
     LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP: export_subject_genome_map,
+    LibraryPrimitive.DERIVE_HOST_MEMBERSHIP: derive_host_membership,
     LibraryPrimitive.ACTIVATE_KREPP_BUILD: activate_krepp_build_of_reference,
     LibraryPrimitive.REGISTER_FILES: register_files,
     LibraryPrimitive.REGISTER_INDEX: register_index,

@@ -10,8 +10,8 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from qiita_common.auth_constants import MAX_REASON_LENGTH
-from qiita_common.models._base import NonBlankText, check_no_repeats
+from qiita_common.auth_constants import MAX_REASON_LENGTH, MAX_VERSION_LENGTH
+from qiita_common.models._base import NonBlankName, NonBlankText, check_no_repeats
 
 # A request flags a curated handful of contigs, not a reference's worth; the cap
 # bounds the request, and with it the all-or-nothing transaction behind it.
@@ -87,6 +87,16 @@ class HostContigFlagMutationResponse(BaseModel):
     reference_idx: int
     changed: list[HostContigFlag]
     unchanged_feature_idxs: list[int]
+
+
+class ReferenceDeriveRequest(BaseModel):
+    """The derived reference's identity. Everything else (`is_host`, `kind`, which
+    contigs it leaves out) follows from the source and its active flags."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: NonBlankName
+    version: Annotated[NonBlankText, Field(max_length=MAX_VERSION_LENGTH)]
 
 
 class ReferenceDerivation(BaseModel):

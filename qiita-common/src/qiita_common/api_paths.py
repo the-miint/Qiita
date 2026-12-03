@@ -74,6 +74,10 @@ PATH_REFERENCE_HOST_CONTIG_FLAG = "/{reference_idx}/host-contig-flag"
 # Soft-unflag. A verb segment taking a body, not a DELETE with query parameters,
 # because a curated list of accessions does not fit in a URL.
 PATH_REFERENCE_HOST_CONTIG_FLAG_UNFLAG = "/{reference_idx}/host-contig-flag/unflag"
+# Derive a new host reference from this one, minus its active host contig flags (a
+# verb segment: it creates a different reference), and read where one came from.
+PATH_REFERENCE_DERIVE = "/{reference_idx}/derive"
+PATH_REFERENCE_DERIVATION = "/{reference_idx}/derivation"
 # Resolve a genome to its member features (feature_idx + accession) within one
 # reference — the inverse of export_member_genome, keyed on (reference_idx,
 # genome_idx) because the accession is per-(reference, feature) and a DoGet ticket
@@ -113,6 +117,8 @@ URL_REFERENCE_HOST_CONTIG_FLAG = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_HOST_CO
 URL_REFERENCE_HOST_CONTIG_FLAG_UNFLAG = (
     f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_HOST_CONTIG_FLAG_UNFLAG}"
 )
+URL_REFERENCE_DERIVE = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_DERIVE}"
+URL_REFERENCE_DERIVATION = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_DERIVATION}"
 URL_REFERENCE_GENOME_MEMBER = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MEMBER}"
 URL_REFERENCE_GENOME_MAP = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MAP}"
 URL_REFERENCE_GENOME_MAP_PARQUET = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MAP_PARQUET}"
@@ -177,6 +183,10 @@ class LibraryPrimitive(StrEnum):
     # for a job that has no database access. See
     # qiita_control_plane.actions.library.export_subject_genome_map.
     EXPORT_SUBJECT_GENOME_MAP = "export-subject-genome-map"
+    # Copy a derived host reference's membership from its source, minus the flags its
+    # derivation snapshotted. See
+    # qiita_control_plane.actions.library.derive_host_membership.
+    DERIVE_HOST_MEMBERSHIP = "derive-host-membership"
     REGISTER_FILES = "register-files"
     REGISTER_INDEX = "register-index"
     ACTIVATE_KREPP_BUILD = "activate-krepp-build"

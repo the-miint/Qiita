@@ -116,3 +116,15 @@ def test_unflag_targets_take_no_reason():
     assert HostContigTargets(accessions=["chrEBV"]).accessions == ["chrEBV"]
     with pytest.raises(ValidationError):
         HostContigTargets(accessions=["chrEBV"], reason="x")
+
+
+def test_derive_request_names_the_new_reference():
+    from qiita_common.models import ReferenceDeriveRequest
+
+    req = ReferenceDeriveRequest(name="  HPRCr2-hg38  ", version="1.1")
+    assert req.name == "HPRCr2-hg38"
+    for bad in ({"name": "", "version": "1.1"}, {"name": "x", "version": " "}, {"name": "x"}):
+        with pytest.raises(ValidationError):
+            ReferenceDeriveRequest(**bad)
+    with pytest.raises(ValidationError):
+        ReferenceDeriveRequest(name="x", version="1", is_host=False)

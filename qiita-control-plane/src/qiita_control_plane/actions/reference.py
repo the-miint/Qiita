@@ -46,9 +46,9 @@ _WORK_TICKET_TERMINAL_STATES = TERMINAL_WORK_TICKET_STATES
 
 
 class ReferenceDeleteBlocked(Exception):
-    """Raised when a reference cannot be deleted. `alignment_definitions` and
-    `genome_derivations` and `krepp_builds` (krepp builds not yet removed) block
-    unconditionally (even with force); `in_flight` work tickets always block;
+    """Raised when a reference cannot be deleted. `alignment_definitions`,
+    `genome_derivations`, `derived_references` and `krepp_builds` (krepp builds not
+    yet removed) block unconditionally (even with force); `in_flight` work tickets always block;
     `terminal` work tickets block only when the caller did not pass force=True."""
 
     def __init__(
@@ -59,6 +59,7 @@ class ReferenceDeleteBlocked(Exception):
         terminal: int,
         alignment_definitions: int = 0,
         genome_derivations: int = 0,
+        derived_references: int = 0,
         krepp_builds: int = 0,
     ) -> None:
         self.reference_idx = reference_idx
@@ -66,6 +67,7 @@ class ReferenceDeleteBlocked(Exception):
         self.terminal = terminal
         self.alignment_definitions = alignment_definitions
         self.genome_derivations = genome_derivations
+        self.derived_references = derived_references
         self.krepp_builds = krepp_builds
         # Alignment definitions, genome derivations and krepp builds all block even with
         # force; alignment definitions are the one the operator most needs to act on, so
@@ -88,6 +90,12 @@ class ReferenceDeleteBlocked(Exception):
             reason = (
                 f"it asserts {genome_derivations} genome derivation(s) "
                 "(qiita.genome_derivation), so it cannot be deleted, with or without force"
+            )
+        elif derived_references:
+            reason = (
+                f"{derived_references} reference(s) derived from it name it as their"
+                " source, and their snapshots hold its host contig flags; delete those"
+                " first. Force does not override this"
             )
         elif krepp_builds:
             reason = (
@@ -133,8 +141,8 @@ async def assert_reference_deletable(
     Returns the reference's current status on success. Raises
     ReferenceNotFound if it doesn't exist, or ReferenceDeleteBlocked if work
     tickets reference it (in-flight always; terminal unless force), if any
-    alignment definition aligns against it, or if it asserts any genome derivation
-    (both always, even with force). Run this
+    alignment definition aligns against it, if it asserts any genome derivation, or
+    if any reference was derived from it (all always, even with force). Run this
     *before* any destructive step so a blocked delete touches nothing.
 
     `hold=True` locks the reference row until the caller's transaction ends, which must
@@ -173,6 +181,10 @@ async def assert_reference_deletable(
         "SELECT count(*) FROM qiita.genome_derivation WHERE asserted_by_reference_idx = $1",
         reference_idx,
     )
+    derived_references = await conn.fetchval(
+        "SELECT count(*) FROM qiita.reference_derivation WHERE source_reference_idx = $1",
+        reference_idx,
+    )
     # Tickets fixed to a krepp build (work_ticket.reference_index_idx) are not
     # scoped to the reference, so the reference_idx gate above cannot see them; a
     # build is removed only once none of them runs on it
@@ -188,6 +200,7 @@ async def assert_reference_deletable(
     if (
         alignment_definitions
         or genome_derivations
+        or derived_references
         or krepp_builds
         or in_flight
         or (terminal and not force)
@@ -198,6 +211,7 @@ async def assert_reference_deletable(
             terminal=terminal,
             alignment_definitions=alignment_definitions,
             genome_derivations=genome_derivations,
+            derived_references=derived_references,
             krepp_builds=krepp_builds,
         )
     return status
@@ -214,7 +228,8 @@ async def delete_reference_cascade(
 
     The schema uses ON DELETE RESTRICT throughout (no cascades), so order is
     explicit: work_ticket (→ work_ticket_step CASCADEs) → reference_index →
-    host_contig_flag → reference_membership → annotation_to_term → reference_annotation → orphan
+    derivation snapshot → reference_derivation → host_contig_flag →
+    reference_membership → annotation_to_term → reference_annotation → orphan
     annotation_term → orphan feature_genome/feature → orphan genome → reference.
     Features, genomes and terms are deleted only when *orphaned* — claimed by
     nothing that outlives this delete — so a shared one survives. A feature has one
@@ -291,6 +306,15 @@ async def delete_reference_cascade(
         await conn.execute(
             "DELETE FROM qiita.reference_index WHERE reference_idx = $1", reference_idx
         )
+    )
+    # This reference's own provenance, if it was derived: the snapshot rows name the
+    # derivation row. A reference derived FROM this one is refused by the gate.
+    await conn.execute(
+        "DELETE FROM qiita.reference_derivation_to_host_contig_flag WHERE reference_idx = $1",
+        reference_idx,
+    )
+    await conn.execute(
+        "DELETE FROM qiita.reference_derivation WHERE reference_idx = $1", reference_idx
     )
     # Must precede the membership delete: a flag's composite FK names a member. A
     # flag a derivation snapshotted is held by that derivation, which the gate refuses.

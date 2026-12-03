@@ -29,6 +29,7 @@ from .processing import processing_router
 from .read import read_router
 from .read_masked import mask_definition_router, read_masked_router
 from .reference import router as reference_router
+from .reference_derivation import router as reference_derivation_router
 from .run_folder import router as run_folder_router
 from .sequence_range import router as sequence_range_router
 from .sequenced_sample import router as sequenced_sample_run_router
@@ -48,6 +49,7 @@ from .work_ticket import router as work_ticket_router
 api_router = APIRouter(prefix=API_PREFIX)
 api_router.include_router(reference_router)
 api_router.include_router(host_contig_flag_router)
+api_router.include_router(reference_derivation_router)
 api_router.include_router(host_filter_profile_router)
 api_router.include_router(biosample_router)
 api_router.include_router(biosample_top_level_router)

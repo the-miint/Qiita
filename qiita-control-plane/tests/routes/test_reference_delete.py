@@ -17,7 +17,11 @@ from qiita_common.models.reference import GenomeSource, ReferenceStatus
 
 from qiita_control_plane.actions.reference import assert_reference_deletable
 from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
-from qiita_control_plane.testing.db_seeds import seed_host_reference_with_members
+from qiita_control_plane.repositories.reference_derivation import create_derived_reference
+from qiita_control_plane.testing.db_seeds import (
+    delete_host_reference_graph,
+    seed_host_reference_with_members,
+)
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
@@ -877,3 +881,76 @@ async def test_delete_host_reference_removes_its_contig_flags(client, postgres_p
         )
         == 0
     )
+
+
+async def _derive_from_flagged_source(postgres_pool) -> tuple[int, int]:
+    """An active host source with one flagged contig, and a reference derived from it."""
+    principal_idx = await postgres_pool.fetchval("SELECT MIN(idx) FROM qiita.principal")
+    source_idx, features = await seed_host_reference_with_members(
+        postgres_pool,
+        name=f"del-derive-src-{uuid.uuid4()}",
+        created_by_idx=principal_idx,
+        accessions=["chr1", "chrEBV"],
+        status=ReferenceStatus.ACTIVE,
+    )
+    await postgres_pool.execute(
+        "INSERT INTO qiita.host_contig_flag"
+        " (reference_idx, feature_idx, reason, flagged_by_idx) VALUES ($1, $2, 'EBV', $3)",
+        source_idx,
+        features["chrEBV"],
+        principal_idx,
+    )
+    async with postgres_pool.acquire() as conn, conn.transaction():
+        derived_idx = await create_derived_reference(
+            conn,
+            source_reference_idx=source_idx,
+            name=f"del-derived-{uuid.uuid4()}",
+            version="1.1",
+            created_by_idx=principal_idx,
+        )
+    return source_idx, derived_idx
+
+
+async def test_delete_reference_blocked_by_its_derived_reference_even_with_force(
+    client, postgres_pool
+):
+    """A derived reference's snapshot names the source's flags, and its provenance names
+    the source: the source goes only after every reference derived from it."""
+    source_idx, derived_idx = await _derive_from_flagged_source(postgres_pool)
+    try:
+        for params in ({}, {"force": "true"}):
+            resp = await client.delete(
+                URL_REFERENCE_BY_IDX.format(reference_idx=source_idx), params=params
+            )
+            assert resp.status_code == 409, resp.text
+            assert "1 reference(s) derived from it" in resp.json()["detail"]
+    finally:
+        await delete_host_reference_graph(postgres_pool, [derived_idx, source_idx])
+
+
+async def test_delete_derived_reference_removes_its_derivation_and_snapshot(client, postgres_pool):
+    """Deleting the derived reference takes its provenance and snapshot rows with it and
+    leaves the source's flags; the source is then deletable."""
+    source_idx, derived_idx = await _derive_from_flagged_source(postgres_pool)
+    try:
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=derived_idx))
+        assert resp.status_code == 200, resp.text
+        for table in ("reference_derivation", "reference_derivation_to_host_contig_flag"):
+            assert (
+                await postgres_pool.fetchval(
+                    f"SELECT count(*) FROM qiita.{table} WHERE source_reference_idx = $1",
+                    source_idx,
+                )
+                == 0
+            )
+        assert (
+            await postgres_pool.fetchval(
+                "SELECT count(*) FROM qiita.host_contig_flag WHERE reference_idx = $1",
+                source_idx,
+            )
+            == 1
+        )
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=source_idx))
+        assert resp.status_code == 200, resp.text
+    finally:
+        await delete_host_reference_graph(postgres_pool, [derived_idx, source_idx])

@@ -10,11 +10,11 @@ import asyncpg
 
 # A flag row with its member's accession joined in. The accession is not a column
 # of host_contig_flag (the composite FK names the member that carries it).
-_FLAG_COLUMNS = (
+FLAG_COLUMNS = (
     "f.host_contig_flag_idx, f.reference_idx, f.feature_idx, m.accession, f.reason,"
     " f.flagged_by_idx, f.flagged_at, f.unflagged_at, f.unflagged_by_idx"
 )
-_FLAG_JOIN = (
+FLAG_JOIN = (
     "JOIN qiita.reference_membership m"
     " ON m.reference_idx = f.reference_idx AND m.feature_idx = f.feature_idx"
 )
@@ -101,7 +101,7 @@ async def flag_contigs(
         "  SELECT $1, t.feature_idx, $3, $4 FROM unnest($2::bigint[]) AS t(feature_idx)"
         "  ON CONFLICT DO NOTHING"
         "  RETURNING *"
-        f") SELECT {_FLAG_COLUMNS} FROM created f {_FLAG_JOIN} ORDER BY f.feature_idx",
+        f") SELECT {FLAG_COLUMNS} FROM created f {FLAG_JOIN} ORDER BY f.feature_idx",
         reference_idx,
         feature_idxs,
         reason,
@@ -126,7 +126,7 @@ async def unflag_contigs(
         "   WHERE reference_idx = $1 AND feature_idx = ANY($2::bigint[])"
         "     AND unflagged_at IS NULL"
         "  RETURNING *"
-        f") SELECT {_FLAG_COLUMNS} FROM unflagged f {_FLAG_JOIN} ORDER BY f.feature_idx",
+        f") SELECT {FLAG_COLUMNS} FROM unflagged f {FLAG_JOIN} ORDER BY f.feature_idx",
         reference_idx,
         feature_idxs,
         unflagged_by_idx,
@@ -143,7 +143,7 @@ async def list_host_contig_flags(
     feature then flag."""
     active_only = "" if include_unflagged else " AND f.unflagged_at IS NULL"
     return await db.fetch(
-        f"SELECT {_FLAG_COLUMNS} FROM qiita.host_contig_flag f {_FLAG_JOIN}"
+        f"SELECT {FLAG_COLUMNS} FROM qiita.host_contig_flag f {FLAG_JOIN}"
         f" WHERE f.reference_idx = $1{active_only}"
         " ORDER BY f.feature_idx, f.host_contig_flag_idx",
         reference_idx,

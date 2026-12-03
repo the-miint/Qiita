@@ -40,6 +40,7 @@ from qiita_common.step_log import COMPLETED_KIND, capture_to, receipt, summarize
 
 from .. import step_progress
 from ..actions.library import (
+    DERIVATION_ROSTER_OUTPUT_BASENAME,
     LIBRARY,
     MINT_ANNOTATION_MAP_OUTPUT_BASENAME,
     MINT_FEATURES_OUTPUT_BASENAME,
@@ -220,7 +221,8 @@ async def _reconstruct_completed_outputs(
 def _reconstruct_action_outputs(entry: WorkflowAction, attempt_workspace: Path) -> dict[str, Any]:
     """Deterministic output paths an `action:` primitive wrote, for resume.
     The minting primitives contribute a binding (the feature-map Parquet each wrote
-    into its workspace), as does export-subject-genome-map; the other primitives
+    into its workspace), as do export-subject-genome-map and derive-host-membership
+    (its roster); the other primitives
     produce no bound output.
     (`plan-shards` is handled separately in `_reconstruct_completed_outputs` —
     its bindings come from the DB, not a scratch path.)
@@ -242,6 +244,8 @@ def _reconstruct_action_outputs(entry: WorkflowAction, attempt_workspace: Path) 
         return {entry.outputs[0]: attempt_workspace / MINT_GENE_FEATURES_OUTPUT_BASENAME}
     if entry.name == LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP:
         return {entry.outputs[0]: attempt_workspace / SUBJECT_GENOME_MAP_OUTPUT_BASENAME}
+    if entry.name == LibraryPrimitive.DERIVE_HOST_MEMBERSHIP:
+        return {entry.outputs[0]: attempt_workspace / DERIVATION_ROSTER_OUTPUT_BASENAME}
     return {}
 
 
@@ -631,6 +635,17 @@ async def _run_action_primitive(
             workspace,
         )
         return {entry.outputs[0]: subject_genome_map_path}
+
+    if entry.name == LibraryPrimitive.DERIVE_HOST_MEMBERSHIP:
+        if entry.inputs:
+            raise RuntimeError(f"{entry.name} takes no inputs; got {entry.inputs!r}")
+        roster_path = await LIBRARY[LibraryPrimitive.DERIVE_HOST_MEMBERSHIP](
+            ctx.pool,
+            ctx.scope_target["reference_idx"],
+            int(bound["source_reference_idx"]),
+            workspace,
+        )
+        return {entry.outputs[0]: roster_path}
 
     if entry.name == LibraryPrimitive.ACTIVATE_KREPP_BUILD:
         if entry.inputs:
