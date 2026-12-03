@@ -23,7 +23,7 @@
   masks; masks already minted are unchanged.
 - **Runbook for rebuilding a host index without contaminated contigs (#PR):**
   [`docs/runbooks/host-index-rebuild.md`](../runbooks/host-index-rebuild.md), from
-  screening to re-masking, written for the Epstein–Barr virus contigs (`chrEBV`,
+  flagging to re-masking, written for the Epstein–Barr virus contigs (`chrEBV`,
   `HG02738#2#JBJXQK010000057.1`) in `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0.
 
 ### Changed
