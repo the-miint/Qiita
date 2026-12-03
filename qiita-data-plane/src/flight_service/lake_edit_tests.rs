@@ -116,7 +116,7 @@ fn delete_reference_deletes_its_placements_only() {
             "INSERT INTO qiita_lake.placement_run VALUES \
                  ({prep_sample}, {placement}, {assembly}, {reference}, MAP {{}}, 'fp', 1, now());
              INSERT INTO qiita_lake.placement_contig_status VALUES \
-                 ({prep_sample}, {placement}, 1, true, 1);
+                 ({prep_sample}, {placement}, 1, 9, 'MAG', true, 1);
              INSERT INTO qiita_lake.placement_contig VALUES \
                  ({prep_sample}, {placement}, 1, 7, -1.0, 1.0, 0.1, 0.2, 0.3);
              INSERT INTO qiita_lake.placement_genome_filter VALUES \

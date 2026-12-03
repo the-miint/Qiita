@@ -417,6 +417,11 @@ async def test_njoin_places_each_mag_once_on_the_same_krepp(build, tmp_path, pla
             ).fetchall()
         assert got == list(columns), table
         assert keys in ([(1, 6)], []), table
+    # Each contig keeps the subject and kind contig_place read from membership.
+    assert _rows(
+        staged / "placement_contig_status.parquet",
+        "SELECT feature_idx, genome_idx, kind FROM t ORDER BY 1",
+    ) == _rows(first["contig_status"], "SELECT feature_idx, genome_idx, kind FROM t ORDER BY 1")
     # Subjects: the MAG (joined), the LCG (its contig's placement).
     assert _rows(
         staged / "placement_genome_status.parquet",

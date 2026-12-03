@@ -1174,6 +1174,8 @@ pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::err
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
             feature_idx BIGINT NOT NULL,
+            genome_idx BIGINT NOT NULL,
+            kind VARCHAR NOT NULL,
             placed BOOLEAN NOT NULL,
             n_candidates INTEGER NOT NULL
         );

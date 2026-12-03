@@ -33,8 +33,7 @@ Six tables, each keyed by `PLACEMENT_RUN_KEY`:
 What a row does not carry is read from the assembly run (`placement_run`'s
 `assembly_processing_idx`) and the lake's `assembly_membership` for it:
 
-- a contig's subject (`genome_idx`) and `kind` are its membership row's, and its
-  length is its assembled sequence's;
+- a contig's length is its assembled sequence's;
 - a subject's `kind` is its membership rows';
 - a subject's genome-level query is, for an LCG or an unbinned contig, its one contig;
   for a MAG, its contigs except those that were placed and did not pass JEST
@@ -189,9 +188,16 @@ PLACEMENT_RUN_COLUMNS: tuple[tuple[str, str], ...] = (
     ("placed_at", "TIMESTAMP WITH TIME ZONE"),
 )
 
+# `genome_idx` and `kind` are the contig's membership row when it was placed. They are
+# stored, not read from `assembly_membership`, because a re-run under the same
+# assembly processing upserts membership rows and deletes none
+# (`insert_assembly_membership_rows` in the control plane), so a contig can later
+# belong to more than one subject there.
 PLACEMENT_CONTIG_STATUS_COLUMNS: tuple[tuple[str, str], ...] = (
     *_RUN_COLUMNS,
     ("feature_idx", "BIGINT"),
+    ("genome_idx", "BIGINT"),
+    ("kind", "VARCHAR"),
     ("placed", "BOOLEAN"),
     ("n_candidates", "INTEGER"),
 )

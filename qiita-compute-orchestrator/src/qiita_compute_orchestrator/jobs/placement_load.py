@@ -129,7 +129,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         _stage(
             conn,
             PLACEMENT_CONTIG_STATUS_TABLE,
-            f"SELECT {run}, feature_idx, placed, n_candidates FROM status CROSS JOIN run_key k",
+            f"SELECT {run}, feature_idx, genome_idx, kind, placed, n_candidates"
+            " FROM status CROSS JOIN run_key k",
             out,
         )
         _stage(
