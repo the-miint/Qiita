@@ -171,8 +171,16 @@ _MAX_REPORTED = 20
 # Unmatched genome-map read_ids named in `_check_genome_map`'s error and warning.
 _GENOME_MAP_UNMATCHED_EXAMPLES = 5
 
-# How many conflicting features a refused genome map names (`_refuse_genome_link_conflicts`).
+# How many conflicting features a refused genome map names, and the most characters
+# their listing may take: the runner stores a failure reason cut at 2000 characters
+# (`runner._reconstruct`), and the message's own text takes about 500 of them.
 _GENOME_LINK_CONFLICT_EXAMPLES = 20
+_GENOME_LINK_CONFLICT_EXAMPLE_CHARS = 1400
+
+# Held for the whole of `_associate_genomes`, from the conflict check to the last link
+# written, so two loads sharing an unlinked sequence under different names cannot both
+# pass the check. Distinct from every key in `repositories`' registry.
+_GENOME_LINK_ADVISORY_LOCK_KEY = 4_310_290_151
 
 # Files library actions write into their attempt's directory; MINT_FEATURES' is
 # `qiita_common.actions.MINT_FEATURES_OUTPUT_BASENAME`. runner._reconstruct rebuilds
@@ -482,16 +490,14 @@ async def _refuse_genome_link_conflicts(
     each read on that sequence between two rows of a feature table. A sequence may still
     belong to two genomes (a plasmid): a load that names one genome the sequence already
     has passes, and can add others. A load that resumes after a partial write also
-    passes, since the links it wrote name its own genomes. The caller skips this check
-    for a load whose new names are intended (`allow_genome_conflicts`).
+    passes, since the links it wrote name its own genomes.
 
     The load's links are staged into a temporary table on one connection and compared
     there, so a genome-scale map is never held in Python.
     """
     batches = converted_batches(
         duck,
-        f"SELECT DISTINCT feature_idx, genome_source, genome_source_id, min(read_id)"
-        f" OVER (PARTITION BY feature_idx) AS read_id FROM ({load_sql})",
+        f"SELECT DISTINCT feature_idx, genome_source, genome_source_id, read_id FROM ({load_sql})",
         load_params,
         _CHUNK_SIZE,
         pa.RecordBatch.to_pydict,
@@ -539,17 +545,24 @@ async def _refuse_genome_link_conflicts(
         )
     if not rows:
         return
-    examples = "; ".join(
-        f"{r['read_id']}: map says {sorted(r['loaded'])}, already linked to {sorted(r['existing'])}"
-        for r in rows
-    )
+    listed: list[str] = []
+    for r in rows:
+        example = (
+            f"{r['read_id']}: map says {sorted(r['loaded'])},"
+            f" already linked to {sorted(r['existing'])}"
+        )
+        if sum(len(e) + 2 for e in listed) + len(example) > _GENOME_LINK_CONFLICT_EXAMPLE_CHARS:
+            break
+        listed.append(example)
+    examples = "; ".join(listed)
     raise GenomeLinkConflict(
         f"genome_map links {rows[0]['total']} sequence(s) that are already linked to"
         f" genomes only under other genome names, which would give each a second genome"
         f" in every reference that holds it and split its reads between them. Rename"
         f" them in the genome map to the names they already carry, or, if the new names"
-        f" are intended (a sequence shared by two organisms), load with"
-        f" --allow-genome-conflicts. First {len(rows)}, by FASTA header: {examples}"
+        f" are intended (a sequence shared by two organisms), load again with"
+        f" --allow-genome-conflicts and --reference-idx of the reference this load"
+        f" created. First {len(listed)}, by FASTA header: {examples}"
     )
 
 
@@ -585,25 +598,35 @@ async def _associate_genomes(
             " JOIN read_parquet(?) AS g USING (read_id)"
             " JOIN read_parquet(?) AS fm USING (sequence_hash)"
         )
-        if not allow_genome_conflicts:
-            await _refuse_genome_link_conflicts(
-                pool, duck, joined.format(prep=prep_select), sources
-            )
-        batches = converted_batches(
-            duck,
-            joined.format(prep=prep_select),
-            sources,
-            _CHUNK_SIZE,
-            pa.RecordBatch.to_pydict,
-        )
-        async for cols in batches:
-            async with pool.acquire() as conn, conn.transaction():
-                await _write_genome_associations(
-                    conn,
-                    cols["feature_idx"],
-                    cols["genome_source"],
-                    cols["genome_source_id"],
-                    cols["prep_sample_idx"],
+        # A session lock on a connection of its own: the check and each batch of
+        # links commit in transactions of their own, which a transaction lock
+        # cannot span.
+        async with pool.acquire() as lock_conn:
+            await lock_conn.execute("SELECT pg_advisory_lock($1)", _GENOME_LINK_ADVISORY_LOCK_KEY)
+            try:
+                if not allow_genome_conflicts:
+                    await _refuse_genome_link_conflicts(
+                        pool, duck, joined.format(prep=prep_select), sources
+                    )
+                batches = converted_batches(
+                    duck,
+                    joined.format(prep=prep_select),
+                    sources,
+                    _CHUNK_SIZE,
+                    pa.RecordBatch.to_pydict,
+                )
+                async for cols in batches:
+                    async with pool.acquire() as conn, conn.transaction():
+                        await _write_genome_associations(
+                            conn,
+                            cols["feature_idx"],
+                            cols["genome_source"],
+                            cols["genome_source_id"],
+                            cols["prep_sample_idx"],
+                        )
+            finally:
+                await lock_conn.execute(
+                    "SELECT pg_advisory_unlock($1)", _GENOME_LINK_ADVISORY_LOCK_KEY
                 )
 
 

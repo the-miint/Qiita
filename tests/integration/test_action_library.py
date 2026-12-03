@@ -314,6 +314,48 @@ async def test_allow_genome_conflicts_writes_the_second_name(postgres_pool, tmp_
     assert await _genome_names(postgres_pool, mapping[str(shared)]) == {old, new}
 
 
+async def test_a_concurrent_load_waits_for_the_first_and_is_then_refused(
+    postgres_pool, tmp_path, monkeypatch
+):
+    """Two loads name one unlinked sequence under different genome names. The first is
+    held after its check passes, before it writes; the second, started then, waits for
+    the first to finish and is refused, rather than passing the same empty check."""
+    import asyncio
+
+    from qiita_control_plane.actions import library
+    from qiita_control_plane.actions.library import GenomeLinkConflict
+
+    shared = _md5_uuid(f"S{uuid.uuid4()}")
+    first, second = (f"G{uuid.uuid4().hex[:9]}" for _ in range(2))
+    checked, release = asyncio.Event(), asyncio.Event()
+    real_check = library._refuse_genome_link_conflicts
+    calls = 0
+
+    async def held_check(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        await real_check(*args, **kwargs)
+        if calls == 1:
+            checked.set()
+            await release.wait()
+
+    monkeypatch.setattr(library, "_refuse_genome_link_conflicts", held_check)
+    load_a = asyncio.create_task(
+        _load_genome_map(postgres_pool, tmp_path, "a", [shared], [("seq0", "genbank", first)])
+    )
+    await asyncio.wait_for(checked.wait(), 30)
+    load_b = asyncio.create_task(
+        _load_genome_map(postgres_pool, tmp_path, "b", [shared], [("seq0", "genbank", second)])
+    )
+    await asyncio.sleep(0.5)
+    assert not load_b.done(), "the second load ran while the first held the check"
+    release.set()
+    mapping = await asyncio.wait_for(load_a, 30)
+    with pytest.raises(GenomeLinkConflict):
+        await asyncio.wait_for(load_b, 30)
+    assert await _genome_names(postgres_pool, mapping[str(shared)]) == {first}
+
+
 async def test_a_genome_map_that_keeps_a_linked_name_may_add_another(postgres_pool, tmp_path):
     """A sequence shared by two organisms (a plasmid): the second load names the
     genome the sequence already has and a second one, and both are kept. Loading
