@@ -97,10 +97,11 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # PREP_SAMPLE_WRITE but not destroy them. Service accounts never
             # get it.
             Scope.SEQUENCED_POOL_DELETE,
-            # Deprecating a mask / withdrawing its runs, and repointing a
-            # host-filter profile, is system_admin-only: each decides which filter
-            # published results stand behind. Non-destructive, but not a
-            # judgment a service account or wet_lab_admin makes.
+            # Deprecating a mask / withdrawing its runs is system_admin-only: it
+            # decides that published results were produced by a filter we no
+            # longer stand behind. Repointing a host-filter profile rides the same
+            # scope: it decides what later masks filter against. Non-destructive,
+            # but not a judgment a service account or wet_lab_admin makes.
             Scope.MASK_DEFINITION_LIFECYCLE,
             # Deprecating an assembly run / withdrawing its per-sample results is
             # system_admin-only for the same reason as the mask twin above: it

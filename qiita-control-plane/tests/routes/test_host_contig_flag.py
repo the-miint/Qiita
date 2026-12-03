@@ -206,15 +206,9 @@ async def test_a_flag_waits_out_a_delete_of_its_reference(ctx):
     rather than passing the check and failing on the membership foreign key."""
     pool = ctx["pool"]
     host_idx = ctx["host_idx"]
-    try:
-        resp = await respond_during_reference_delete(
-            pool,
-            host_idx,
-            lambda: ctx["admin"].post(_url(host_idx), json={"accessions": [_EBV], "reason": "x"}),
-        )
-    finally:
-        await pool.execute(
-            "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])",
-            list(ctx["features"].values()),
-        )
+    resp = await respond_during_reference_delete(
+        pool,
+        host_idx,
+        lambda: ctx["admin"].post(_url(host_idx), json={"accessions": [_EBV], "reason": "x"}),
+    )
     assert resp.status_code == 404, resp.text

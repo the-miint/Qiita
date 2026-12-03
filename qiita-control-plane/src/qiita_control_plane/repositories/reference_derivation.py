@@ -75,13 +75,13 @@ async def create_derived_reference(
             f"reference {source_reference_idx} has no active host contig flag;"
             " a derivation would copy it unchanged"
         )
-    kept = await conn.fetchval(
-        "SELECT count(*) FROM qiita.reference_membership m"
-        f" WHERE m.reference_idx = $2 AND NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL}",
+    keeps_any = await conn.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM qiita.reference_membership m"
+        f" WHERE m.reference_idx = $2 AND NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL})",
         reference_idx,
         source_reference_idx,
     )
-    if kept == 0:
+    if not keeps_any:
         raise DerivationKeepsNothing(
             f"every member of reference {source_reference_idx} is flagged;"
             " a derivation would keep nothing"

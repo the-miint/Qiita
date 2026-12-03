@@ -5,8 +5,8 @@ Reads the roster derive-host-membership wrote (`derivation_roster`) and writes t
 kept features' chunks to `reference_sequence_chunks.parquet` for the index builders.
 It is not staged: `reference_derive`'s module docstring says why the derived
 reference registers no chunks. It is a step of its own because this file is a
-hand-off written with a transfer option set, while a step whose output register-files
-registers writes with no transfer option (`qiita_common.parquet` says why).
+hand-off written with a transfer option set, while a step whose output is registered
+by register-files writes it with no transfer option (`qiita_common.parquet` says why).
 
 The source is streamed whole and filtered with a SEMI JOIN: a kept-feature list can
 exceed what a DoGet ticket may name (`MAX_DOGET_FEATURE_IDX`). A streamed feature

@@ -123,9 +123,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         raise FileNotFoundError(f"derivation_roster not found: {inputs.derivation_roster}")
 
     # A directory holding only the two staged files: register-files registers every
-    # Parquet file and Parquet directory under `staging_dir`
-    # (`runner._reconstruct._staged_register_files`), and the workspace also holds
-    # DuckDB's spill directory.
+    # Parquet file and Parquet directory under `staging_dir`, and the workspace also
+    # holds DuckDB's spill directory.
     staging = workspace / "staging"
     staging.mkdir(parents=True)
     membership_out = validate_parquet_path(staging / REFERENCE_MEMBERSHIP_FILE)

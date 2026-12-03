@@ -13,7 +13,14 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_BY_IDX,
     URL_WORK_TICKET_PREFIX,
 )
-from qiita_common.models import HOST_CONTIG_EXCLUSION, ReferenceIndexState, WorkTicketState
+from qiita_common.models import (
+    HOST_CONTIG_EXCLUSION,
+    HOST_FILTER_INDEX_TYPE_MINIMAP2,
+    HOST_FILTER_INDEX_TYPE_RYPE,
+    ReferenceIndexState,
+    ScopeTargetKind,
+    WorkTicketState,
+)
 
 SOURCE = 4
 DERIVED = 9
@@ -65,8 +72,10 @@ def _index_row(idx, index_type, params, *, shard_id=None):
     }
 
 
-_RYPE = _index_row(2, "rype", {"k": 64, "w": 25, "bucket_name": "host"})
-_MINIMAP2 = _index_row(1, "minimap2", {"preset": "map-hifi", "num_subjects": 3})
+_RYPE = _index_row(2, HOST_FILTER_INDEX_TYPE_RYPE, {"k": 64, "w": 25, "bucket_name": "host"})
+_MINIMAP2 = _index_row(
+    1, HOST_FILTER_INDEX_TYPE_MINIMAP2, {"preset": "map-hifi", "num_subjects": 3}
+)
 
 
 def _transport(indexes, *, submit_status=202):
@@ -138,7 +147,7 @@ async def test_derive_host_rebuilds_the_sources_indexes_with_its_settings():
     assert _submitted(calls) == {
         "action_id": HOST_REFERENCE_DERIVE_ACTION_ID,
         "action_version": HOST_REFERENCE_DERIVE_ACTION_VERSION,
-        "scope_target": {"kind": "reference", "reference_idx": DERIVED},
+        "scope_target": {"kind": ScopeTargetKind.REFERENCE, "reference_idx": DERIVED},
         "action_context": {
             "source_reference_idx": SOURCE,
             "build_rype": True,
@@ -176,8 +185,8 @@ async def test_derive_host_reads_each_types_newest_whole_reference_index():
     """GET /reference/{idx}/index lists newest first; a shard row is not the host
     index the derived one rebuilds."""
     rows = [
-        _index_row(5, "rype", {"w": 40}, shard_id=0),
-        _index_row(3, "rype", {"w": 30}),
+        _index_row(5, HOST_FILTER_INDEX_TYPE_RYPE, {"w": 40}, shard_id=0),
+        _index_row(3, HOST_FILTER_INDEX_TYPE_RYPE, {"w": 30}),
         _RYPE,
         _MINIMAP2,
     ]
@@ -202,7 +211,10 @@ async def test_derive_host_flag_overrides_the_sources_setting():
             [_RYPE, _MINIMAP2], {"build_rype": False, "rype_w": 30}, "--rype-w", id="unbuilt-rype"
         ),
         pytest.param(
-            [_index_row(3, "rype", {"k": 64})], {}, "records no 'w'", id="source-setting-missing"
+            [_index_row(3, HOST_FILTER_INDEX_TYPE_RYPE, {"k": 64})],
+            {},
+            "records no 'w'",
+            id="source-setting-missing",
         ),
     ],
 )

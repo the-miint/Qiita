@@ -213,8 +213,7 @@ async def _open_whole_reference_stream(
     conn: duckdb.DuckDBPyConnection, *, reference_idx: int, table: str, relation: str
 ) -> AsyncIterator[str]:
     """Mint a whole-reference (`feature_idx=None`) DoGet ticket for `table` (CO→CP)
-    and stream its rows into `conn` as `relation`; the public `open_reference_*`
-    openers name the table and say what its rows are for."""
+    and stream its rows into `conn` as `relation`."""
 
     async def _mint(http: httpx.AsyncClient) -> bytes:
         return await fetch_reference_doget_ticket(

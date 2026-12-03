@@ -104,7 +104,7 @@ class ReferenceDeleteBlocked(Exception):
         elif host_filter_profiles:
             reason = (
                 f"{host_filter_profiles} host-filter profile(s) name it. Their change"
-                " history keeps naming it after a repoint, so a reference a profile has"
+                " history keeps naming it after a repoint, so a reference that a profile has"
                 " named is kept. Force does not override this"
             )
         elif host_filter_profile_changes:

@@ -204,11 +204,5 @@ async def test_derive_waits_out_a_delete_of_its_source(ctx):
     excludes: a derive racing a delete waits for it, then finds the source gone (404)
     rather than passing the check and failing on the derivation's foreign key."""
     pool = ctx["pool"]
-    try:
-        resp = await respond_during_reference_delete(pool, ctx["source_idx"], lambda: _derive(ctx))
-    finally:
-        await pool.execute(
-            "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])",
-            list(ctx["features"].values()),
-        )
+    resp = await respond_during_reference_delete(pool, ctx["source_idx"], lambda: _derive(ctx))
     assert resp.status_code == 404, resp.text

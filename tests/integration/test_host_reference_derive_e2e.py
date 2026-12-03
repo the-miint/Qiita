@@ -29,7 +29,12 @@ from qiita_common.api_paths import (
     URL_REFERENCE_BY_IDX,
     URL_REFERENCE_HOST_CONTIG_FLAG,
 )
-from qiita_common.models import ReferenceStatus, WorkTicketState
+from qiita_common.models import (
+    HOST_FILTER_INDEX_TYPE_MINIMAP2,
+    HOST_FILTER_INDEX_TYPE_RYPE,
+    ReferenceStatus,
+    WorkTicketState,
+)
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
 from _runner_helpers import LocalComputeBackendClient, signed_stream_opener
@@ -229,8 +234,10 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
         created.append(source)
         assert loaded["work_ticket"]["state"] == WorkTicketState.COMPLETED, loaded["work_ticket"]
         source_indexes = await _indexes(postgres_pool, source)
-        assert set(source_indexes) == {"rype", "minimap2"}
-        assert _host_reads(source_indexes["rype"][0], _EBV_READS | _HUMAN_READ) == {1, 2, 3, 4}
+        assert set(source_indexes) == {HOST_FILTER_INDEX_TYPE_RYPE, HOST_FILTER_INDEX_TYPE_MINIMAP2}
+        assert _host_reads(
+            source_indexes[HOST_FILTER_INDEX_TYPE_RYPE][0], _EBV_READS | _HUMAN_READ
+        ) == {1, 2, 3, 4}
         chunks_before = _chunk_counts(data_plane, source)
 
         flagged = await cp_client.post(
@@ -256,7 +263,7 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
             "build_rype": True,
             "build_minimap2": True,
             "rype_w": 25,
-            "minimap2_preset": source_indexes["minimap2"][1]["preset"],
+            "minimap2_preset": source_indexes[HOST_FILTER_INDEX_TYPE_MINIMAP2][1]["preset"],
         }
 
         reference = await postgres_pool.fetchrow(
@@ -264,15 +271,20 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
         )
         assert (reference["status"], reference["is_host"]) == (ReferenceStatus.ACTIVE, True)
         derived_indexes = await _indexes(postgres_pool, target)
-        assert set(derived_indexes) == {"rype", "minimap2"}
-        # The bucket is named after each reference; the build settings carry over.
-        assert {k: derived_indexes["rype"][1][k] for k in ("k", "w")} == {
-            k: source_indexes["rype"][1][k] for k in ("k", "w")
+        assert set(derived_indexes) == {
+            HOST_FILTER_INDEX_TYPE_RYPE,
+            HOST_FILTER_INDEX_TYPE_MINIMAP2,
         }
-        assert derived_indexes["minimap2"][1]["num_subjects"] == 3
+        # The bucket is named after each reference; the build settings carry over.
+        assert {k: derived_indexes[HOST_FILTER_INDEX_TYPE_RYPE][1][k] for k in ("k", "w")} == {
+            k: source_indexes[HOST_FILTER_INDEX_TYPE_RYPE][1][k] for k in ("k", "w")
+        }
+        assert derived_indexes[HOST_FILTER_INDEX_TYPE_MINIMAP2][1]["num_subjects"] == 3
 
         # The acceptance check: EBV is no longer host; the human contig still is.
-        assert _host_reads(derived_indexes["rype"][0], _EBV_READS | _HUMAN_READ) == {4}
+        assert _host_reads(
+            derived_indexes[HOST_FILTER_INDEX_TYPE_RYPE][0], _EBV_READS | _HUMAN_READ
+        ) == {4}
 
         kept = [
             r["feature_idx"]

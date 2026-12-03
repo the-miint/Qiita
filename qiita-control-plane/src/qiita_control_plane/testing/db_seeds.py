@@ -268,9 +268,10 @@ async def respond_during_reference_delete[T](
     """Run `send` (a request naming `reference_idx`) while another connection deletes
     the reference, as the delete route's teardown does: it locks the row FOR UPDATE,
     deletes its index and membership rows and the row itself, and holds the
-    transaction open until `send` is blocked on it, then commits. Returns what `send`
-    returned once the delete committed. The reference's features are left for the
-    caller to delete."""
+    transaction open until `send` is blocked on it, then commits, and deletes the
+    features no reference holds any more. Returns what `send` returned once the
+    delete committed. On a failure it rolls back, leaving the reference whole for the
+    caller's teardown."""
     from .postgres import cancel_unfinished, until_blocked_by
 
     task = None
@@ -280,6 +281,11 @@ async def respond_during_reference_delete[T](
         try:
             await deleter.execute(
                 "SELECT 1 FROM qiita.reference WHERE reference_idx = $1 FOR UPDATE", reference_idx
+            )
+            feature_idxs = await deleter.fetchval(
+                "SELECT coalesce(array_agg(feature_idx), '{}') FROM qiita.reference_membership"
+                " WHERE reference_idx = $1",
+                reference_idx,
             )
             for table in ("reference_index", "reference_membership", "reference"):
                 await deleter.execute(
@@ -294,7 +300,14 @@ async def respond_during_reference_delete[T](
             await held.rollback()
             raise
         await held.commit()
-    return await task
+    response = await task
+    await pool.execute(
+        "DELETE FROM qiita.feature f WHERE f.feature_idx = ANY($1::bigint[])"
+        " AND NOT EXISTS (SELECT 1 FROM qiita.reference_membership m"
+        "                 WHERE m.feature_idx = f.feature_idx)",
+        feature_idxs,
+    )
+    return response
 
 
 async def delete_host_reference_graph(pool: asyncpg.Pool, reference_idxs: list[int]) -> None:
