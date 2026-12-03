@@ -91,7 +91,7 @@ async def _require_filterable(
     reference, active, with that stage's whole-reference index built. The last two are
     the submit-time check, `_resolve_reference_index_path`, which the block planner
     also applies. Submit does not look at `is_host`, so this is what keeps a non-host
-    reference (a spike-in minimap2 build, say) out of a profile."""
+    reference out of a profile."""
     # FOR SHARE conflicts with the reference delete gate's FOR UPDATE, so a delete
     # cannot run between this check and the profile write.
     is_host = await conn.fetchval(

@@ -23,7 +23,7 @@ _None yet._
 
 ### 3. Migrations
 
-_None yet._
+- `[operator]` (#PR) Run `make migrate` — adds `20261203000000_host_contig_flag`, `20261203000001_reference_derivation` and `20261203000002_host_filter_profile_change`: three new, empty tables (contig flags, reference derivations with their flag snapshot, and the host-filter profile change history). No out-of-band setup; applies with the standard migrate step.
 
 ### 4. Deploy
 
@@ -31,7 +31,7 @@ _None yet._
 
 ### 5. Verify
 
-_None yet._
+- `[operator]` (#PR) `make verify-deploy`'s action list shows `host-reference-derive` 1.0.0.
 
 ### 6. After the deploy verifies green
 
@@ -39,7 +39,8 @@ _None yet._
 
 ### Notes (no host action)
 
-_None yet._
+- (#PR) Host references: contigs can be flagged not-host (`qiita-admin reference host-contig-flag`), a host reference derived without them (`qiita reference derive-host`, the new `host-reference-derive` workflow, synced by the usual `qiita-admin actions sync`), and a host-filter profile repointed through `qiita-admin host-filter-profile repoint` (PATCH `/host-filter-profile/{idx}`, `mask_definition:lifecycle`) rather than a SQL `UPDATE`. Procedure, including the EBV clean-up of `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0: `docs/runbooks/host-index-rebuild.md`. No new scopes; the PAT that runs it needs `reference:exclusion:write`, `reference:write` and `mask_definition:lifecycle`.
+- (#PR) `DELETE /reference/{idx}` now also refuses (`409`, even with `force`) a reference that a reference was derived from, that a host-filter profile points at, or that a profile's change history names.
 
 ## Deployed history
 
