@@ -14,8 +14,8 @@
   - A cohort with a prep_sample linked to a study that does not admit the caller is refused by
     the mints, and the discovery reads leave that prep_sample out.
   - A read under a study's path (`/api/v1/study/{idx}/…`) decides on that study alone, as it
-    already did for a grantee: through a public-default study, every signed-in caller reads the
-    record of a prep_sample that is also linked to a study they cannot read.
+    already did for a grantee: through a public-default study, every signed-in caller can read
+    the record of a prep_sample that is also linked to a study they cannot read.
   - `GET /api/v1/biosample/{biosample_idx}` admits a caller through any active link to a
     public-default study.
   - A public default admits no other write: field, metadata, link and field-exception writes

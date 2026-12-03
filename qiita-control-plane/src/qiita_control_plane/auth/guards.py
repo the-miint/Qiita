@@ -452,16 +452,21 @@ def _access_row_allows(
     own FK violation, and `require_study_access` 404s on the `None` row itself
     before calling here, so neither loses the error — they just own it.
 
-    **That fail-open branch is only safe while every caller sources its
-    `study_idx` from an FK-backed column, or answers a missing study itself.**
-    The study_idxs reaching the narrowing filter come from
-    `qiita.prep_sample_to_study` and `qiita.biosample_to_study`, whose
-    `REFERENCES qiita.study(idx) ON DELETE RESTRICT` makes a phantom study
-    unreachable. A caller that passes a
-    user-supplied study_idx inherits fail-open silently, which is the wrong
-    default for a read gate: it needs an existence check of its own, or a query
-    in the gate's snapshot that selects nothing for a missing study.
+    **That fail-open branch is only safe while every caller reads its
+    `study_idx` from a column that references `qiita.study`, or answers a
+    missing study itself.** A caller that passes a user-supplied study_idx
+    inherits fail-open silently, which is the wrong default for a read gate: it
+    needs an existence check of its own, or a query in the gate's snapshot that
+    selects nothing for a missing study. Each caller says where its idxs come
+    from.
+
+    `Anonymous` is refused at every tier, before the fail-open branch: a public
+    default admits signed-in callers only. Each gate answers `Anonymous` with its
+    own 401 before it calls here; this refusal keeps a gate that forgets to from
+    admitting it.
     """
+    if isinstance(caller, Anonymous):
+        return False
     if row is None:
         return True
     if row.default_tier is Tier.PUBLIC and tier_at_least(Tier.VIEWER, min_tier):

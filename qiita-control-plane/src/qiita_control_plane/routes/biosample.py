@@ -1715,9 +1715,10 @@ async def get_biosample(
             raise HTTPException(status_code=404, detail=f"biosample {biosample_idx} not found")
 
         # METADATA_BYPASS_ROLE and above are admitted, as is the biosample's
-        # owner; anyone else needs one active link to a study the read rule
-        # admits them to. The links come from this snapshot's FK-backed
-        # biosample_to_study, so every study they name exists.
+        # owner; anyone else needs one active link to a study whose data the
+        # read rule lets them read. The links come from biosample_to_study in
+        # this snapshot, whose study_idx references qiita.study, so every study
+        # they name exists.
         authorized = (
             user.has_role_at_least(METADATA_BYPASS_ROLE) or row["owner_idx"] == user.principal_idx
         )

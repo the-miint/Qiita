@@ -1428,8 +1428,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_processing_samples.set_defaults(handler=_handle_processing_samples)
 
     # `assembly export` — one run's genomes as FASTA plus metadata, built from
-    # requests that any caller the run's studies admit at viewer may make. See
-    # `cli/user/assembly.py` for what it writes.
+    # per-run reads gated at viewer. See `cli/user/assembly.py` for what it
+    # writes.
     p_assembly = sub.add_parser("assembly", help="Assembly-run output (read-only)")
     p_assembly_sub = p_assembly.add_subparsers(dest="assembly_cmd", required=True)
     p_assembly_export = p_assembly_sub.add_parser(

@@ -19,6 +19,7 @@ from qiita_common.models import StudyRecordView, Tier
 from qiita_control_plane.auth.guards import (
     _TIER_ORDER,
     OwnedResourceRefusal,
+    _access_row_allows,
     caller_effective_tier,
     caller_metadata_tiers,
     caller_tier_reaches,
@@ -1137,10 +1138,12 @@ _READ_RULE_CASES = [
 ]
 
 
-async def _gate_admits(gate: str, ctx, *, caller, min_tier: Tier) -> bool:
+async def _gate_admits(
+    gate: str, ctx, *, caller, min_tier: Tier, refusal_status: int = 403
+) -> bool:
     """Whether `gate` admits `caller` on ctx's study at `min_tier`: True when it
-    passes, False when it refuses (a 403 from the raising gates, the study left
-    out by the narrowing one)."""
+    passes, False when it refuses (`refusal_status` from the raising gates, the
+    study left out by the narrowing one)."""
     from qiita_control_plane.auth.guards import (
         filter_studies_caller_can_read,
         require_caller_has_tier_on_all_studies,
@@ -1161,7 +1164,7 @@ async def _gate_admits(gate: str, ctx, *, caller, min_tier: Tier) -> bool:
         else:
             await require_study_access(min_tier)(study_idx=study_idx, p=caller, pool=pool)
     except HTTPException as exc:
-        assert exc.status_code == 403, exc.detail
+        assert exc.status_code == refusal_status, exc.detail
         return False
     return True
 
@@ -1198,29 +1201,24 @@ async def test_a_public_default_does_not_admit_anonymous(study_access_ctx, gate)
     """A public default admits signed-in callers only: every gate refuses
     Anonymous on a public-default study, the raising gates with 401 and the
     narrowing one with the empty set."""
-    from qiita_control_plane.auth.guards import (
-        filter_studies_caller_can_read,
-        require_caller_has_tier_on_all_studies,
-        require_study_access,
+    await set_study_default_tier(
+        study_access_ctx["pool"], study_idx=study_access_ctx["study_idx"], tier=Tier.PUBLIC
     )
 
-    pool, study_idx = study_access_ctx["pool"], study_access_ctx["study_idx"]
-    await set_study_default_tier(pool, study_idx=study_idx, tier=Tier.PUBLIC)
+    got = await _gate_admits(
+        gate, study_access_ctx, caller=_anon(), min_tier=Tier.VIEWER, refusal_status=401
+    )
 
-    if gate == "filter_studies_caller_can_read":
-        got = await filter_studies_caller_can_read(
-            pool, caller=_anon(), study_idxs=[study_idx], min_tier=Tier.VIEWER
-        )
-        assert got == set()
-        return
-    with pytest.raises(HTTPException) as exc_info:
-        if gate == "require_caller_has_tier_on_all_studies":
-            await require_caller_has_tier_on_all_studies(
-                pool, caller=_anon(), study_idxs=[study_idx], min_tier=Tier.VIEWER
-            )
-        else:
-            await require_study_access(Tier.VIEWER)(study_idx=study_idx, p=_anon(), pool=pool)
-    assert exc_info.value.status_code == 401
+    assert got is False
+
+
+@pytest.mark.parametrize("row_default_tier", [Tier.PUBLIC, None], ids=["public-default", "no-row"])
+def test_access_row_allows_refuses_anonymous(row_default_tier):
+    """The predicate itself refuses Anonymous, on a public-default study and on
+    the missing-study row it otherwise admits, so a gate without its own 401
+    does not admit Anonymous."""
+    row = None if row_default_tier is None else _access_row(default_tier=row_default_tier)
+    assert _access_row_allows(row, caller=_anon(), min_tier=Tier.PUBLIC) is False
 
 
 # ---------------------------------------------------------------------------

@@ -2035,8 +2035,8 @@ async def test_get_biosample_missing_scope_403(ctx, no_biosample_read_client):
 
 async def test_get_biosample_no_access_403(ctx):
     # The regular user is not the biosample's owner and has no study_access
-    # row on any non-retired link. The repo predicate returns False, the
-    # route surfaces 403 (existence is already revealed by the prior 404
+    # row on any non-retired link, so it has no read path and the route
+    # surfaces 403 (existence is already revealed by the prior 404
     # path being skipped — admin-bypass and tier-mismatch share the 403
     # spelling per project conventions).
     owner_idx = ctx["wet_session"]["principal_idx"]
@@ -2073,6 +2073,26 @@ async def test_get_biosample_via_a_public_default(ctx, default_tier, retire_link
     resp = await ctx["user"].get(URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx))
 
     assert resp.status_code == expected_status, resp.text
+
+
+async def test_get_biosample_via_one_readable_link_among_unreadable_ones(ctx):
+    # The biosample is linked to a public-default study and to a member-default
+    # study the regular user holds nothing on. One active link to a study whose
+    # data the caller may read is a read path; the global read does not require
+    # every link, as the prep_sample cohort reads do.
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    public_idx = await _seed_study(
+        ctx, owner_idx=wet_idx, suffix="get-any-link-public", default_tier=Tier.PUBLIC
+    )
+    private_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="get-any-link-private")
+    bs_idx = await _seed_link_to_study(ctx, study_idx=private_idx, owner_idx=wet_idx)
+    await seed_biosample_to_study_link(
+        ctx["pool"], biosample_idx=bs_idx, study_idx=public_idx, created_by_idx=wet_idx
+    )
+
+    resp = await ctx["user"].get(URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx))
+
+    assert resp.status_code == 200, resp.text
 
 
 async def test_get_biosample_via_a_retired_link_to_a_granted_study_403(ctx):
