@@ -5188,6 +5188,102 @@ async def _progress_rows(pool, work_ticket_idx):
     return await step_progress.load_step_progress(pool, work_ticket_idx)
 
 
+def _transient_then(real, failures: int):
+    """Wrap `real` so its first `failures` calls raise a bare TimeoutError (what an
+    asyncpg `command_timeout` raises) and later calls go through. Records the
+    number of calls on `.calls`."""
+
+    async def wrapper(*args, **kwargs):
+        wrapper.calls += 1
+        if wrapper.calls <= failures:
+            raise TimeoutError
+        return await real(*args, **kwargs)
+
+    wrapper.calls = 0
+    return wrapper
+
+
+async def test_transient_db_errors_around_a_slurm_step_are_retried_in_place(
+    postgres_pool, slurm_ticket, tmp_path, monkeypatch
+):
+    """A transient DB error on recording the job id after a successful submit, or on
+    recording the step running, is retried in place: the ticket completes against
+    the one submitted job instead of being left in processing or failed."""
+    from qiita_control_plane import runner as _runner
+
+    monkeypatch.setattr(_runner, "_RUNNER_DB_BACKOFF_SECONDS", 0.0)
+    submitted = _transient_then(step_progress.record_submitted, _runner._RUNNER_DB_MAX_ATTEMPTS - 1)
+    running = _transient_then(step_progress.record_running, _runner._RUNNER_DB_MAX_ATTEMPTS - 1)
+    monkeypatch.setattr(_runner.step_progress, "record_submitted", submitted)
+    monkeypatch.setattr(_runner.step_progress, "record_running", running)
+    backend = FakeSlurmBackendClient(
+        status_script=[StepStatus.RUNNING, StepStatus.COMPLETED],
+        result_script=[{"result": "result.parquet"}],
+    )
+
+    await _run(slurm_ticket, postgres_pool, backend, tmp_path / "ws")
+
+    state = await postgres_pool.fetchval(
+        "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1", slurm_ticket
+    )
+    assert state == "completed"
+    assert backend.submit_calls == 1
+    assert submitted.calls == running.calls == _runner._RUNNER_DB_MAX_ATTEMPTS
+    rows = await _progress_rows(postgres_pool, slurm_ticket)
+    assert [(r.state, r.slurm_job_id) for r in rows] == [(StepProgressState.COMPLETED, 4242)]
+
+
+async def test_a_db_outage_past_the_retries_fails_the_ticket_retriable(
+    postgres_pool, slurm_ticket, tmp_path, monkeypatch
+):
+    """Once `_RUNNER_DB_MAX_ATTEMPTS` are spent on recording the job id, the error
+    reaches the catch-all, which records the ticket RETRIABLE so a redrive adopts
+    the job."""
+    from qiita_control_plane import runner as _runner
+
+    monkeypatch.setattr(_runner, "_RUNNER_DB_BACKOFF_SECONDS", 0.0)
+    submitted = _transient_then(step_progress.record_submitted, _runner._RUNNER_DB_MAX_ATTEMPTS)
+    monkeypatch.setattr(_runner.step_progress, "record_submitted", submitted)
+    backend = FakeSlurmBackendClient(status_script=[], result_script=[])
+
+    with pytest.raises(TimeoutError):
+        await _run(slurm_ticket, postgres_pool, backend, tmp_path / "ws")
+
+    row = await postgres_pool.fetchrow(
+        "SELECT state, failure_type FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        slurm_ticket,
+    )
+    assert (row["state"], row["failure_type"]) == ("failed", "retriable")
+    assert submitted.calls == _runner._RUNNER_DB_MAX_ATTEMPTS
+
+
+async def test_a_transient_db_error_marking_the_ticket_failed_is_retried(
+    postgres_pool, pending_work_ticket, library_spy, tmp_path, monkeypatch
+):
+    """The catch-all's own write is retried in place too: a blip on marking the
+    ticket FAILED still leaves it FAILED, not in processing."""
+    from qiita_control_plane import runner as _runner
+    from qiita_control_plane.runner import _workflow
+
+    monkeypatch.setattr(_runner, "_RUNNER_DB_BACKOFF_SECONDS", 0.0)
+    to_failed = _transient_then(_workflow._transition_to_failed, 1)
+    monkeypatch.setattr(_workflow, "_transition_to_failed", to_failed)
+    workspace_root = tmp_path / "ws"
+    work_ticket_idx = pending_work_ticket["work_ticket_idx"]
+    backend = FakeBackendClient()
+    _populate_step_outputs(backend, workspace_root / str(work_ticket_idx))
+    library_spy.state["fail_on"] = LibraryPrimitive.MINT_FEATURES
+
+    with pytest.raises(RuntimeError, match="simulated mint-features failure"):
+        await _run(work_ticket_idx, postgres_pool, backend, workspace_root)
+
+    state = await postgres_pool.fetchval(
+        "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1", work_ticket_idx
+    )
+    assert state == "failed"
+    assert to_failed.calls == 2
+
+
 async def test_long_running_step_completes_without_timeout(postgres_pool, slurm_ticket, tmp_path):
     """The headline 600s-fix proof: a job observed RUNNING across dozens of
     status polls still completes. Impossible under the old held-connection

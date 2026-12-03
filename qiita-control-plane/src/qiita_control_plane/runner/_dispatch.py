@@ -43,6 +43,7 @@ from ._base import (
     _infra_retry_wait,
     _log,
     _raise_if_ticket_terminal,
+    _retry_transient_db,
 )
 from ._context import RunContext
 
@@ -842,12 +843,16 @@ async def _adopt_or_submit(
                 found.slurm_job_id,
                 existing.job_name,
             )
-            await step_progress.record_submitted(
-                ctx.pool,
+            await _retry_transient_db(
+                lambda: step_progress.record_submitted(
+                    ctx.pool,
+                    work_ticket_idx=ctx.work_ticket_idx,
+                    step_index=step_index,
+                    attempt=attempt,
+                    slurm_job_id=found.slurm_job_id,
+                ),
                 work_ticket_idx=ctx.work_ticket_idx,
-                step_index=step_index,
-                attempt=attempt,
-                slurm_job_id=found.slurm_job_id,
+                what="recording the adopted job id",
             )
             return StepHandleWire(
                 compute_target=ComputeTarget.SLURM,
@@ -900,12 +905,16 @@ async def _adopt_or_submit(
     # (local) handle has no job id; the caller's terminal_outputs branch
     # corrects the row's compute_target instead.
     if handle.terminal_outputs is None:
-        await step_progress.record_submitted(
-            ctx.pool,
+        await _retry_transient_db(
+            lambda: step_progress.record_submitted(
+                ctx.pool,
+                work_ticket_idx=ctx.work_ticket_idx,
+                step_index=step_index,
+                attempt=attempt,
+                slurm_job_id=handle.slurm_job_id,
+            ),
             work_ticket_idx=ctx.work_ticket_idx,
-            step_index=step_index,
-            attempt=attempt,
-            slurm_job_id=handle.slurm_job_id,
+            what="recording the submitted job id",
         )
     return handle
 
@@ -1047,11 +1056,15 @@ async def _poll_until_terminal(
         if status.status in (StepStatus.COMPLETED, StepStatus.FAILED):
             return status
         if status.status is StepStatus.RUNNING and not recorded_running:
-            await step_progress.record_running(
-                pool,
+            await _retry_transient_db(
+                lambda: step_progress.record_running(
+                    pool,
+                    work_ticket_idx=work_ticket_idx,
+                    step_index=step_index,
+                    attempt=attempt,
+                ),
                 work_ticket_idx=work_ticket_idx,
-                step_index=step_index,
-                attempt=attempt,
+                what="recording the running step",
             )
             recorded_running = True
         # Normal poll cadence (a healthy in-flight job): flat, not backed off.

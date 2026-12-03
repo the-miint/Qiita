@@ -41,7 +41,7 @@ from qiita_common.models import (
 )
 
 from qiita_control_plane.runner import (
-    _POLL_DB_READ_MAX_ATTEMPTS,
+    _RUNNER_DB_MAX_ATTEMPTS,
     StepResourceFloor,
     WorkflowAborted,
     _attempt_is_terminal,
@@ -974,7 +974,7 @@ async def test_raise_if_ticket_terminal_retries_transient_db_error_then_succeeds
     """A transient DB error (command_timeout / connection blip) on the force-fail
     check is retried in place; a later success keeps the poll loop alive instead
     of abandoning a healthy job."""
-    monkeypatch.setattr("qiita_control_plane.runner._POLL_DB_READ_BACKOFF_SECONDS", 0.0)
+    monkeypatch.setattr("qiita_control_plane.runner._RUNNER_DB_BACKOFF_SECONDS", 0.0)
     pool = _FakePool(TimeoutError(), asyncpg.InterfaceError("blip"), "processing")
     await _raise_if_ticket_terminal(pool, 1)  # survives the two blips
     assert pool.calls == 3
@@ -983,11 +983,11 @@ async def test_raise_if_ticket_terminal_retries_transient_db_error_then_succeeds
 async def test_raise_if_ticket_terminal_reraises_after_exhausting_transient_retries(monkeypatch):
     """A sustained DB outage exhausts the bounded retries and re-raises, so the
     catch-all can record it RETRIABLE (not silently swallow it forever)."""
-    monkeypatch.setattr("qiita_control_plane.runner._POLL_DB_READ_BACKOFF_SECONDS", 0.0)
-    pool = _FakePool(*[TimeoutError() for _ in range(_POLL_DB_READ_MAX_ATTEMPTS)])
+    monkeypatch.setattr("qiita_control_plane.runner._RUNNER_DB_BACKOFF_SECONDS", 0.0)
+    pool = _FakePool(*[TimeoutError() for _ in range(_RUNNER_DB_MAX_ATTEMPTS)])
     with pytest.raises(TimeoutError):
         await _raise_if_ticket_terminal(pool, 1)
-    assert pool.calls == _POLL_DB_READ_MAX_ATTEMPTS
+    assert pool.calls == _RUNNER_DB_MAX_ATTEMPTS
 
 
 async def test_raise_if_ticket_terminal_propagates_non_transient_db_error():

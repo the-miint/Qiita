@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import random
 import time
 from collections.abc import Callable
@@ -51,6 +52,7 @@ from ._base import (
     _infra_backoff_delay,
     _is_transient_db_error,
     _log,
+    _retry_transient_db,
     _wait_in_place,
 )
 from ._context import RunContext
@@ -1047,13 +1049,18 @@ async def run_workflow(
                     "best-effort failure_status PATCH for work_ticket %d failed",
                     work_ticket_idx,
                 )
-        await _transition_to_failed(
-            pool,
-            work_ticket_idx,
-            failure_type=(FailureType.RETRIABLE if exc.transient else FailureType.PERMANENT),
-            failure_stage=exc.stage,
-            failure_step_name=exc.step_name,
-            failure_reason=exc.reason,
+        await _retry_transient_db(
+            functools.partial(
+                _transition_to_failed,
+                pool,
+                work_ticket_idx,
+                failure_type=(FailureType.RETRIABLE if exc.transient else FailureType.PERMANENT),
+                failure_stage=exc.stage,
+                failure_step_name=exc.step_name,
+                failure_reason=exc.reason,
+            ),
+            work_ticket_idx=work_ticket_idx,
+            what="marking the ticket failed",
         )
         raise
     except Exception as exc:
@@ -1070,9 +1077,10 @@ async def run_workflow(
         # failure of the step's work — the ticket's state is fully recoverable
         # once PG is reachable — so record it RETRIABLE (not PERMANENT) so a
         # `/run` redrive re-attempts instead of the ticket being abandoned (the
-        # healthy, often already-submitted SLURM job orphaned). The poll loop
-        # already retries the common case (the force-fail check) in place; this
-        # is the safety net for any other runner DB call.
+        # healthy, often already-submitted SLURM job orphaned). The runner's DB
+        # calls around a step retry in place first (`_retry_transient_db`); this
+        # is where one lands once those retries are spent, or from a call that
+        # does not retry.
         transient_db = _is_transient_db_error(exc)
         _log.exception("workflow %d failed (unwrapped exception)", work_ticket_idx)
         if action is not None and action.failure_status:
@@ -1089,20 +1097,25 @@ async def run_workflow(
         # loop is a STEP_RUN (index is the entry that raised; it stays None until
         # the loop's first iteration binds it).
         _failed_index = index
-        await _transition_to_failed(
-            pool,
-            work_ticket_idx,
-            failure_type=FailureType.RETRIABLE if transient_db else FailureType.PERMANENT,
-            failure_stage=(
-                WorkTicketFailureStage.STEP_RUN
-                if _failed_index is not None
-                else WorkTicketFailureStage.SUBMISSION
+        await _retry_transient_db(
+            functools.partial(
+                _transition_to_failed,
+                pool,
+                work_ticket_idx,
+                failure_type=FailureType.RETRIABLE if transient_db else FailureType.PERMANENT,
+                failure_stage=(
+                    WorkTicketFailureStage.STEP_RUN
+                    if _failed_index is not None
+                    else WorkTicketFailureStage.SUBMISSION
+                ),
+                failure_step_name=_safe_entry_name(action, _failed_index),
+                failure_reason=(
+                    ("transient control-plane DB error: " if transient_db else "")
+                    + f"{type(exc).__name__}: {exc!s}"
+                )[:2000],
             ),
-            failure_step_name=_safe_entry_name(action, _failed_index),
-            failure_reason=(
-                ("transient control-plane DB error: " if transient_db else "")
-                + f"{type(exc).__name__}: {exc!s}"
-            )[:2000],
+            work_ticket_idx=work_ticket_idx,
+            what="marking the ticket failed",
         )
         raise
 
