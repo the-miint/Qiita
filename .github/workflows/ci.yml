@@ -65,9 +65,7 @@ jobs:
   # Lint and test the Rust workspace in one job: clippy/fmt and the test build
   # share a checkout, toolchain, and warm rust-cache, and a single job avoids
   # two concurrent jobs racing to write the same cache. lint runs first, so a
-  # clippy/fmt failure still stops the job before the test compile (matching the
-  # old test-rust -> lint-rust dependency). The one gating change: test-workflows
-  # now waits on this whole job (lint + test) rather than the lint alone.
+  # clippy/fmt failure still stops the job before the test compile.
   rust:
     needs: config
     strategy:
@@ -99,8 +97,10 @@ jobs:
       - run: make lint-rust
       - run: make test-rust
 
+  # The test jobs start as soon as `config` has picked the OSes; none waits on a
+  # lint job or on another test job, so the run's wall-clock is its slowest job.
   test-python:
-    needs: [config, lint-python]
+    needs: config
     strategy:
       fail-fast: false
       matrix:
@@ -118,7 +118,7 @@ jobs:
       - run: make test-python
 
   test-control-plane-with-db:
-    needs: [config, lint-python]
+    needs: config
     strategy:
       fail-fast: false
       matrix:
@@ -135,14 +135,20 @@ jobs:
           python-version: "3.14"
       - uses: ./.github/actions/setup-host-postgres
         if: runner.os == 'macOS'
-      - run: make test-control-plane-with-db
+      # Only the `db` tests: test-python already runs the rest of the suite.
+      - run: make test-control-plane-with-db CP_WITH_DB_ARGS="-m db"
 
-  test-integration:
-    needs: [config, test-python, rust]
+  # The integration tests run in four jobs per OS, each with its own Postgres:
+  # the Python modules in two shards, and the Rust DuckLake tests in two (the
+  # registration tests, and the rest). Shard knobs are described above
+  # `test-integration` in the Makefile.
+  test-integration-python:
+    needs: config
     strategy:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.config.outputs.os) }}
+        shard: ["1/2", "2/2"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -153,11 +159,10 @@ jobs:
           # CPython it can find (3.15 once released) and pydantic-core's pyo3
           # build fails against a Python newer than pyo3 supports.
           python-version: "3.14"
-      # make test-integration builds the data-plane debug binary and the Rust
-      # DuckLake test binary, which without a cargo cache recompiles ~all deps
-      # (incl. the duckdb crate) cold — ~80s, the single largest slice of this
-      # job. Pin the toolchain + warm rust-cache + provide libduckdb (same setup
-      # as the `rust` job) so that compile is incremental on repeat runs.
+      # The Python tests spawn the data-plane debug binary, which without a
+      # cargo cache recompiles ~all deps (incl. the duckdb crate) cold. Pin the
+      # toolchain + warm rust-cache + provide libduckdb (same setup as the `rust`
+      # job) so that compile is incremental on repeat runs.
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -166,16 +171,48 @@ jobs:
           cache-bin: false  # see the rust job for rationale
       - uses: ./.github/actions/setup-libduckdb
         with:
-          runtime-libpath: "true"   # spawned data-plane + cargo test dlopen libduckdb
+          runtime-libpath: "true"   # the spawned data plane dlopens libduckdb
           cache-extensions: "true"
       - uses: ./.github/actions/setup-host-postgres
         if: runner.os == 'macOS'
         with:
           ducklake: "true"
-      - run: make test-integration
+      - run: make test-integration-python
+        env:
+          QIITA_INTEGRATION_SHARD: ${{ matrix.shard }}
+
+  test-integration-rust:
+    needs: config
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.config.outputs.os) }}
+        shard:
+          - name: registration
+            args: flight_service::registration
+          - name: rest
+            args: -- --skip flight_service::registration
+    name: test-integration-rust (${{ matrix.os }}, ${{ matrix.shard.name }})
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: qiita-data-plane
+          prefix-key: "v1"  # bump to invalidate stale bundled-feature cache
+          cache-bin: false  # see the rust job for rationale
+      - uses: ./.github/actions/setup-libduckdb
+        with:
+          runtime-libpath: "true"   # cargo test dlopens libduckdb
+          cache-extensions: "true"
+      - uses: ./.github/actions/setup-host-postgres
+        if: runner.os == 'macOS'
+        with:
+          ducklake: "true"
+      - run: make test-integration-rust RUST_INTEGRATION_ARGS="${{ matrix.shard.args }}"
 
   test-workflows:
-    needs: [lint-python, rust]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
