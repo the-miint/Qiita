@@ -159,7 +159,12 @@ def main(params_path: str, out_root: str, work_dir: str, threads: str) -> None:
                 kept,
                 n_threads,
                 str(work / "subgenome_error.txt"),
-                True,
+                # get_error: off. Nothing reads its error file, and JEST 0.3.2 computes
+                # it inside an `omp critical` block that copies the whole tree for each
+                # placement node, which serializes the threads. Measured on a
+                # 100,000-tip synthetic tree, 4 threads: 234.7 s with it, 46.1 s
+                # without, consensus and filter identical.
+                False,
                 False,
                 FIELDS,
                 str(mapper),
