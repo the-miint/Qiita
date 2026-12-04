@@ -184,11 +184,10 @@ _BLOCK_TARGET_READS_BY_PLATFORM: dict[str, int] = {
 def align_action_context(
     *, reference_idx: int, aligner: str, alignment_idx: int, mask_idx: int
 ) -> dict[str, Any]:
-    """The align block ticket's action_context: the sharded-index resolver keys on
-    align_reference_idx + aligner; alignment_idx rides through the step's params (+ is
-    stamped on every output row); align_mask_idx is a provenance mirror of the
-    ticket's mask_idx. The planner inserts the ticket without the submit gate, and a
-    redrive applies the gate to this context."""
+    """The align block ticket's action_context. The sharded-index resolver keys on
+    `align_reference_idx` and `aligner`. `alignment_idx` is passed in the step's params
+    and stamped on every output row. `align_mask_idx` mirrors the ticket's `mask_idx`
+    for provenance."""
     return {
         "align_reference_idx": reference_idx,
         "aligner": aligner,

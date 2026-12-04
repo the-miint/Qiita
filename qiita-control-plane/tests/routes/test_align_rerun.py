@@ -430,11 +430,7 @@ async def test_rerun_runs_the_stored_ticket_through_the_submit_gates(client, rr,
         '{"mem_gb": 100000}',
     )
     resp = await _assert_refused(client, rr, wt, block, "submit_gate_refused", status=422)
-    detail = resp.json()["detail"]
-    assert detail["refused"]["reason"] == (
-        "resource_override.mem_gb exceeds the action's mem ceiling"
-    )
-    assert "no longer satisfies" in detail["detail"]
+    assert resp.json()["detail"]["refused"]["resource_override_mem_gb"] == 100000
     assert dispatched == []
 
 

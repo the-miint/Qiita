@@ -13,7 +13,10 @@ short-read default is wrong for long reads by more than an order of magnitude.
 from pathlib import Path
 
 import pytest
+from qiita_common.auth_constants import SystemRole
+from qiita_common.models import BlockScopeTarget, ScopeTargetKind, WorkTicketCreateRequest
 
+from qiita_control_plane.actions import load_actions
 from qiita_control_plane.align_planner import (
     _ALIGNER_BY_PLATFORM,
     _BLOCK_TARGET_READS_BY_PLATFORM,
@@ -25,7 +28,10 @@ from qiita_control_plane.align_planner import (
     _block_target_for_platform,
     align_action_context,
 )
+from qiita_control_plane.auth.principal import HumanUser
 from qiita_control_plane.block_planner import _BLOCK_TARGET_READS
+from qiita_control_plane.config import Settings
+from qiita_control_plane.work_ticket_submit import _gate_submission
 
 
 def test_block_target_covers_every_aligned_platform():
@@ -96,14 +102,6 @@ async def test_a_planned_align_ticket_passes_the_submit_gates(aligner):
     rerun-block and `/run` apply the gate to it. The planner's context, on a block
     target, must pass the gate under the align action this planner pins, as a
     system_admin redrives it."""
-    from qiita_common.auth_constants import SystemRole
-    from qiita_common.models import BlockScopeTarget, ScopeTargetKind, WorkTicketCreateRequest
-
-    from qiita_control_plane.actions import load_actions
-    from qiita_control_plane.auth.principal import HumanUser
-    from qiita_control_plane.config import Settings
-    from qiita_control_plane.work_ticket_submit import _gate_submission
-
     (defn,) = [
         a
         for a in load_actions(Path(__file__).resolve().parents[2] / "workflows")

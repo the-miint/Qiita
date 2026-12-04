@@ -117,7 +117,7 @@ from ._helpers import (
     resolution_body,
     sees_resolution_tickets,
 )
-from .work_ticket import fetch_work_ticket_for_redrive
+from .work_ticket import fetch_work_ticket_row
 
 # The DuckLake relation this route signs DoGet tickets for: the exclusion-aware
 # VIEW (`alignment` ANTI JOIN the resolved blocklist), never the raw base table —
@@ -304,16 +304,15 @@ async def rerun_alignment_block_route(
     covers go back to `pending` until reconcile completes them. A FAILED re-run under
     a deprecated mask is retried with `allow_deprecated_mask` (`/run` refuses a
     deprecated mask). `actions/align_rerun.py` documents the checks; each refusal is
-    a 409 (404 for an unknown ticket, alignment or mask; 503 for the reasons in
-    `NOT_COMMITTED_REASONS`) whose detail carries a `reason` code and changes
-    nothing.
+    a 409 (404 for an unknown ticket, alignment or mask; 422 `submit_gate_refused`
+    when the stored ticket fails the submit gates, as `/run` applies them through
+    `authorize_redrive`; 503 for the reasons in `NOT_COMMITTED_REASONS`) whose detail
+    carries a `reason` code and changes nothing.
 
-    system_admin only (`alignment_definition:lifecycle`), and the stored ticket must
-    pass the submit gates as `/run` applies them (`authorize_redrive`); a gate's 422
-    carries the reason `submit_gate_refused`.
+    system_admin only (`alignment_definition:lifecycle`).
     """
     deadline = pre_txn_deadline()
-    fetched = await fetch_work_ticket_for_redrive(pool, body.work_ticket_idx)
+    fetched = await fetch_work_ticket_row(pool, body.work_ticket_idx)
     if fetched is None:
         raise HTTPException(
             status_code=404,

@@ -614,11 +614,11 @@ async def set_dispatch_cap(
     return _dispatch_cap_status(request)
 
 
-async def fetch_work_ticket_for_redrive(
+async def fetch_work_ticket_row(
     pool: asyncpg.Pool, work_ticket_idx: int
 ) -> tuple[WorkTicket, asyncpg.Record] | None:
-    """The ticket and its row, which adds the `resource_override` that
-    `authorize_redrive` gates, with no caller gate. None for a missing idx."""
+    """The ticket and its row, which adds `resource_override`, with no caller gate.
+    None for a missing idx."""
     row = await pool.fetchrow(
         f"SELECT {_WORK_TICKET_COLUMNS}, wt.resource_override{_WORK_TICKET_FROM}"
         " WHERE wt.work_ticket_idx = $1",
@@ -630,13 +630,13 @@ async def fetch_work_ticket_for_redrive(
 async def _fetch_visible_work_ticket(
     pool: asyncpg.Pool, principal: Principal, work_ticket_idx: int
 ) -> tuple[WorkTicket, asyncpg.Record]:
-    """`fetch_work_ticket_for_redrive` for the ticket's originator or a wet_lab_admin+;
+    """`fetch_work_ticket_row` for the ticket's originator or a wet_lab_admin+;
     404 for anyone else, as for a missing idx."""
     if isinstance(principal, Anonymous):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="authentication required"
         )
-    fetched = await fetch_work_ticket_for_redrive(pool, work_ticket_idx)
+    fetched = await fetch_work_ticket_row(pool, work_ticket_idx)
     if fetched is None or not (
         fetched[0].originator_principal_idx == principal.principal_idx
         or principal.has_role_at_least(SystemRole.WET_LAB_ADMIN)
