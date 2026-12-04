@@ -148,9 +148,9 @@ def _compressed_files(log_name: str) -> set[str]:
 
 
 def _inodes_added_by_compressing(names: set[str], plain_logs: set[str]) -> int:
-    """How many more inodes a `logs/` holding `names` keeps once `compress_log` has run
-    on each of `plain_logs`: each plain log and any `.partial` it left go, and its gzip
-    and tail stay, whether new or rewritten."""
+    """The change in the inode count of a `logs/` holding `names` once `compress_log`
+    has run on each of `plain_logs`: each plain log and any `.partial` it left go, and
+    its gzip and tail stay, whether new or rewritten."""
     added = 0
     for log_name in plain_logs:
         produced = _compressed_files(log_name)

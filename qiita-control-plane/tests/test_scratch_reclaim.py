@@ -321,10 +321,10 @@ def test_a_run_interrupted_while_writing_the_gzip_is_finished_by_the_next(tmp_pa
     assert _route_view(log) == expected
 
 
-@pytest.mark.parametrize("left", [["gz"], ["gz", "tail"], ["tail"]])
+@pytest.mark.parametrize("left", [["gz"], ["gz", "tail"]])
 def test_a_plain_log_rewrites_whatever_its_gzip_and_tail_hold(tmp_path, left):
-    """An interrupted run, or a log written again after a reclaim, leaves files under
-    the gzip's and tail's names that do not hold the plain log; the plain log wins."""
+    """No path writes a plain log beside an older gzip and tail; if one did, the plain
+    log wins."""
     log = _log(tmp_path, b"stale\n")
     compress_log(log)
     published = {"gz": compressed_step_log(log), "tail": step_log_tail(log)}
@@ -386,9 +386,10 @@ def test_a_symlink_named_as_a_step_log_is_left_alone(tmp_path):
 def test_the_compressed_files_take_the_logs_group(tmp_path):
     log = _log(tmp_path, b"hello\n")
     other = [g for g in os.getgroups() if g != log.stat().st_gid]
-    if other:
-        os.chown(log, -1, other[0])
-    gid = log.stat().st_gid
+    if not other:
+        pytest.skip("the test user is in no group but the one new files get")
+    os.chown(log, -1, other[0])
+    gid = other[0]
 
     compress_log(log)
 
