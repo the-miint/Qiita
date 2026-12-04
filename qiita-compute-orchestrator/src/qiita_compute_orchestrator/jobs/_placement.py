@@ -99,8 +99,8 @@ def require_placer_version(conn: duckdb.DuckDBPyConnection, minted: str) -> None
     placer version the placement's processing was minted for (`runner._placement` in
     the control plane, which reads the control plane's staged miint).
 
-    Read with `fetchall()`, not `fetchone()`: the caller next registers the contig
-    stream on `conn`, which a part-read result refuses (`qiita_common.duckdb_relation`)."""
+    Reads the result to the end, so it leaves no part-read result on `conn`
+    (`qiita_common.duckdb_relation`)."""
     rows = conn.execute(KREPP_VERSION_SQL).fetchall()
     if not rows:
         raise RuntimeError("the loaded miint reports no krepp-version row in miint_versions()")
