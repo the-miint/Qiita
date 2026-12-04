@@ -325,8 +325,9 @@ class WorkTicket(BaseModel):
     failure_step_name: str | None = Field(default=None, min_length=1, max_length=255)
     failure_reason: str | None = None
     # Why the ticket is waiting: set while the runner is stuck retrying an
-    # unreachable orchestrator/slurmrestd for this ticket, or while a `pending`
-    # ticket's dispatch waits on the data plane; NULL otherwise. Advisory and
+    # unreachable orchestrator/slurmrestd for this ticket or a step a busy data
+    # plane refused, or while a `pending` ticket's dispatch waits on the data plane;
+    # NULL otherwise. Advisory and
     # orthogonal to the failure_* surface — the ticket is not `failed`. Mirrors the
     # qiita.work_ticket columns of the same name; the status routes surface them so
     # a wedged-looking ticket is explainable instead of silent.

@@ -8,5 +8,6 @@
   dispatch slot, until the data plane has reported SERVING once since the start. A
   waiting ticket stays `pending`, and its `transient_reason` says it is waiting for
   the data plane; a database error writing that reason is logged and the dispatch
-  goes on. Once the data plane has been seen up, no
+  goes on. The `transient_reason` and `transient_since` column comments now name this
+  wait beside the runner's in-place retry. Once the data plane has been seen up, no
   dispatch waits on it again.
