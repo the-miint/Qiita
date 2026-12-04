@@ -202,18 +202,17 @@ async def _run_and_log(
         # either way so the asyncio task completes cleanly.
         _log.exception("dispatch_ticket %d failed", work_ticket_idx)
     finally:
-        # Completion hook: this ticket just reached a terminal state (COMPLETED /
-        # NO_DATA / FAILED, or an external abort). If it is a fan-out child, its
-        # terminal transition freed a slot in its cohort — top up so the next
-        # held ticket(s) release. On a child FAILURE the pump fail-stops the
-        # cohort (see fanout_dispatch); on success it refills. No-op for a
+        # Completion hooks. If the ticket is a fan-out child, top up its cohort so
+        # the next held ticket(s) release into any free slot. On a child FAILURE
+        # the pump fail-stops the cohort (see fanout_dispatch). No-op for a
         # non-fan-out ticket.
         #
         # The pump runs after a lost claim too. A released child cancelled before
         # its dispatch claimed it is terminal with no owner to pump for it, and if
         # it was its cohort's last in flight, nothing else would release the held
         # siblings. When another dispatch owns the ticket, the pump counts that
-        # ticket as in flight and releases nothing for it (see `top_up_dispatch`).
+        # ticket against the cap, so it does not release a second ticket into
+        # that slot (see `top_up_dispatch`).
         await _pump_ticket_cohort(app, work_ticket_idx)
         if owned:
             await _submit_follow_on(app, work_ticket_idx)
@@ -235,9 +234,9 @@ async def _submit_follow_on(app: FastAPI, work_ticket_idx: int) -> None:
 
 
 async def _pump_ticket_cohort(app: FastAPI, work_ticket_idx: int) -> None:
-    """Top up the fan-out cohort of a ticket that just went terminal.
+    """Top up the fan-out cohort of a ticket whose dispatch just ended.
 
-    Called from `_run_and_log`'s finally after every dispatch. Resolves the
+    Called from `_run_and_log`'s finally after every dispatch, a lost claim included. Resolves the
     ticket's cohort (shard / read-mask block / align block) from its columns and
     releases the next held ticket(s) up to the cap; a no-op if the ticket is not
     a fan-out child.

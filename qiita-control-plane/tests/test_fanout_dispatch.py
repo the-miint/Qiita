@@ -20,7 +20,7 @@ import secrets
 
 import pytest
 from qiita_common.actions import ALIGN_ACTION_ID, BLOCK_MASK_ACTION_ID, READ_MASK_ACTION_ID
-from qiita_common.models import FanoutCohortKind
+from qiita_common.models import FanoutCohortKind, WorkTicketState
 
 from qiita_control_plane import fanout_dispatch
 from qiita_control_plane.align_planner import ALIGN_ACTION_VERSION
@@ -494,7 +494,10 @@ async def test_a_child_cancelled_before_its_dispatch_claims_it_still_pumps_its_c
             postgres_pool, cohort, max_inflight=1, dispatch_cb=lambda _idx: None
         ) == [a]
         await postgres_pool.execute(
-            "UPDATE qiita.work_ticket SET state = 'cancelled' WHERE work_ticket_idx = $1", a
+            "UPDATE qiita.work_ticket SET state = $2::qiita.work_ticket_state"
+            " WHERE work_ticket_idx = $1",
+            a,
+            WorkTicketState.CANCELLED.value,
         )
         dispatched: list[int] = []
         monkeypatch.setattr(
