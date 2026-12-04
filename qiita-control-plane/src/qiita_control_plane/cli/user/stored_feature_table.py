@@ -35,7 +35,6 @@ from .. import _common
 from .biosample import _BIOSAMPLE_KEY_BY_CHOICE, _BIOSAMPLE_KEY_CHOICES
 from .feature_table import (
     _bundle_targets,
-    _cleared,
     _companions,
     _tool_versions,
     _write_bundle,
@@ -142,7 +141,7 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
 
     # Every feature the table counts needs its sequence, checked before --classified-only
     # narrows, so an unsequenced feature is refused even when the narrowing would drop it.
-    _cleared(
+    ft.run_diagnostics(
         con,
         ft.sequences_diagnostics_sql("stored_values", "feature", "stored_features", "feature"),
         ft.check_sequences_diagnostics,
@@ -191,7 +190,7 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
         # The server built this lineage one row per feature and checked it, so this
         # cannot refuse a well-formed answer; it runs because the bundle writer takes
         # only a cleared sidecar.
-        clearances["taxonomy"] = _cleared(
+        clearances["taxonomy"] = ft.run_diagnostics(
             con,
             ft.taxonomy_diagnostics_sql(
                 published=f"(SELECT DISTINCT feature_id FROM {ft.LABELED_RELATION})",
@@ -199,7 +198,7 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
             ),
             ft.check_taxonomy_diagnostics,
         )
-    clearances["sequences"] = _cleared(
+    clearances["sequences"] = ft.run_diagnostics(
         con, ft.sequences_diagnostics_sql(), ft.check_sequences_diagnostics
     )
     sizes = dict(
