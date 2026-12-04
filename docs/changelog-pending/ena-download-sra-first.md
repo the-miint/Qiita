@@ -1,7 +1,7 @@
 ### Changed
 
 - **ENA import downloads each run's reads from NCBI's SRA first, and from ENA when SRA
-  cannot supply it (#TBD).** `ingest_ena_reads` reads the run's public `.sra` object
+  cannot supply it (#966).** `ingest_ena_reads` reads the run's public `.sra` object
   with miint's `read_sra` and falls back to ENA's FASTQs per run: no object, a kind
   `read_sra` refuses (cSRA, SRA Lite, consensus databases), damage, no reads, counts
   that disagree with the ENA Portal's, or a transient error that outlasts DuckDB's
@@ -23,12 +23,12 @@
 
 ### Added
 
-- **Each stored ENA-import run records where its reads came from (#TBD).** New
+- **Each stored ENA-import run records where its reads came from (#966).** New
   `sequenced_sample.reads_source` (`sra` / `ena`) and `download_integrity_check`
   (`fastq_md5`, `portal_counts` or `sra_checksums`), shown per run in
   `GET /ena-import-batch/{idx}` and as a count per source on the download ticket's
   digest row (`stored runs: 3 from SRA, 1 from ENA`). A run from either source is checked
   by its spot and base counts against the Portal's `read_count` / `base_count`, or by
   its spot count alone where the Portal's `base_count` is 0 or missing.
-- **A `probe/sra-from-compute` row in `make verify-deploy` (#TBD)**: a compute node's
+- **A `probe/sra-from-compute` row in `make verify-deploy` (#966)**: a compute node's
   HEAD of NCBI's SRA bucket.
