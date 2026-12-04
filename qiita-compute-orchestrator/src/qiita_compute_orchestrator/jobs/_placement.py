@@ -97,14 +97,18 @@ def open_build(reference_index_idx: str, relpath: str, sums_sha256: str) -> Buil
 def require_placer_version(conn: duckdb.DuckDBPyConnection, minted: str) -> None:
     """Refuse unless the loaded miint's krepp (`KREPP_VERSION_SQL`) is `minted`, the
     placer version the placement's processing was minted for (`runner._placement` in
-    the control plane, which reads the control plane's staged miint)."""
-    row = conn.execute(KREPP_VERSION_SQL).fetchone()
-    if row is None:
+    the control plane, which reads the control plane's staged miint).
+
+    Reads the result to the end, so it leaves no part-read result on `conn`
+    (`qiita_common.duckdb_relation`)."""
+    rows = conn.execute(KREPP_VERSION_SQL).fetchall()
+    if not rows:
         raise RuntimeError("the loaded miint reports no krepp-version row in miint_versions()")
-    if row[0] != minted:
+    [(linked,)] = rows
+    if linked != minted:
         raise RuntimeError(
             f"the placement was minted for krepp {minted!r}; the miint loaded here links"
-            f" {row[0]!r}, and one placement uses one krepp"
+            f" {linked!r}, and one placement uses one krepp"
         )
 
 
