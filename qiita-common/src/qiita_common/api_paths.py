@@ -43,7 +43,8 @@ from qiita_common.auth_constants import API_PREFIX
 # IPv4 loopback. Used for test-fixture binds, CLI loopback servers (OAuth
 # return URLs), and dev-mode service URLs. A future "switch to ::1" or
 # "bind to 0.0.0.0 in container" change becomes a one-line edit here
-# rather than a cross-cutting find/replace.
+# rather than a cross-cutting find/replace. A literal, not "localhost": on macOS
+# "localhost" can resolve to ::1, which does not reach an IPv4-bound socket.
 LOOPBACK_HOST = "127.0.0.1"
 
 # =============================================================================
