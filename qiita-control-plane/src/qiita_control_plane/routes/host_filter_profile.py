@@ -124,9 +124,8 @@ async def repoint_host_filter_profile_route(
     """Point a profile at new reference builds, recording who and why.
 
     Every later submission for that host and platform resolves to the new builds and
-    so mints a new mask; masks already minted keep naming the old builds. That is
-    why the gate is `mask_definition:lifecycle` (system_admin), the scope that
-    deprecates masks, and not the profile list's.
+    so mints a new mask; masks already minted keep naming the old builds. Gated by
+    `mask_definition:lifecycle`; `auth/scopes.py` says why that scope.
 
     An omitted `minimap2_reference_idx` keeps the profile's second stage and `null`
     drops it. A request naming the builds that the profile already points at

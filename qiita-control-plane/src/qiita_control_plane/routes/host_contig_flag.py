@@ -1,9 +1,8 @@
 """Host contig flags: curate contigs of a host reference as not-host.
 
 POST /reference/{idx}/host-contig-flag and POST .../host-contig-flag/unflag flag
-and soft-unflag (system_admin, `reference:exclusion:write` — the same curatorial
-act as the global blocklist, on a narrower target); GET lists them
-(`reference:read`). What a flag does and does not change is stated on the
+and soft-unflag (`reference:exclusion:write`; `auth/scopes.py` says why that
+scope); GET lists them (`reference:read`). What a flag does and does not change is stated on the
 qiita.host_contig_flag migration.
 """
 
@@ -123,8 +122,8 @@ async def unflag_host_contig(
 ) -> HostContigFlagMutationResponse:
     """Soft-unflag contigs. All-or-nothing like the flag; a contig with no active
     flag is reported unchanged."""
-    await require_reference_exists(pool, reference_idx)
     async with pool.acquire() as conn, conn.transaction():
+        await lock_active_host_reference(conn, reference_idx, action="have contigs unflagged")
         targets = await _resolve(
             conn, reference_idx, accessions=body.accessions, feature_idxs=body.feature_idxs
         )

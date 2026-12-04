@@ -212,3 +212,20 @@ async def test_a_flag_waits_out_a_delete_of_its_reference(ctx):
         lambda: ctx["admin"].post(_url(host_idx), json={"accessions": [_EBV], "reason": "x"}),
     )
     assert resp.status_code == 404, resp.text
+
+
+async def test_an_unflag_waits_out_a_delete_of_its_reference(ctx):
+    """The unflag takes the same FOR SHARE as the flag: racing a delete, it waits for
+    it, then finds the reference gone (404), rather than resolving its accessions
+    against members the delete already removed (422)."""
+    pool = ctx["pool"]
+    host_idx = ctx["host_idx"]
+    resp = await respond_during_reference_delete(
+        pool,
+        host_idx,
+        lambda: ctx["admin"].post(
+            URL_REFERENCE_HOST_CONTIG_FLAG_UNFLAG.format(reference_idx=host_idx),
+            json={"accessions": [_EBV]},
+        ),
+    )
+    assert resp.status_code == 404, resp.text
