@@ -132,7 +132,7 @@ async def _watch_ena_import_batch(
             poll_interval_seconds=poll_interval_seconds,
             deadline=deadline,
         )
-        if body is None:
+        if body is _watch.DEADLINE_PASSED:
             break
         last_items = body["items"]
         for item in last_items:
@@ -179,7 +179,7 @@ async def do_submit_ena_import(
 
     resp = await http.post(
         URL_ENA_IMPORT_BATCH_PREFIX,
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_common._auth_headers(token),
         json={"accessions": accessions},
     )
     if resp.status_code != 202:

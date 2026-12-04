@@ -18,7 +18,7 @@ import httpx
 import pytest
 from qiita_common.api_paths import URL_UPLOAD_PREFIX, URL_WORK_TICKET_PREFIX
 
-from qiita_control_plane.cli.reference_load import (
+from qiita_control_plane.cli._watch import (
     DEFAULT_POLL_INTERVAL_SECONDS,
     DEFAULT_POLL_TIMEOUT_SECONDS,
 )
@@ -281,7 +281,7 @@ def test_parser_watch_defaults(argv_extra, expected):
         assert getattr(ns, key) == value
 
 
-@pytest.mark.parametrize("status", [503, 0])
+@pytest.mark.parametrize("status", [503, 408, 429, 0])
 async def test_watch_survives_a_failed_poll(cp_transport, fastq_r1, status, capsys):
     transport, _calls = cp_transport
     polls = fail_first_work_ticket_poll(transport, status)

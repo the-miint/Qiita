@@ -1,6 +1,6 @@
 """The CLI's `--watch` loops: which failed polls `watch_work_ticket` retries,
-what it reports when it runs out of time, and the watch flags every verb
-refuses."""
+what it reports when it runs out of time, and the watch flags that every
+verb refuses."""
 
 from __future__ import annotations
 
@@ -25,6 +25,17 @@ async def test_a_4xx_poll_ends_the_watch():
         with pytest.raises(httpx.HTTPStatusError):
             await watch_work_ticket(http, "t", 7, poll_interval_seconds=0.001)
     assert len(polls) == 1
+
+
+async def test_a_null_body_is_not_read_as_the_deadline():
+    from qiita_control_plane.cli.reference_load import watch_work_ticket
+
+    def handler(request):
+        return httpx.Response(200, content=b"null")
+
+    async with _client(handler) as http:
+        with pytest.raises(AttributeError):
+            await watch_work_ticket(http, "t", 7, poll_interval_seconds=0.001)
 
 
 async def test_an_outage_past_the_timeout_names_the_last_state_seen(capsys):

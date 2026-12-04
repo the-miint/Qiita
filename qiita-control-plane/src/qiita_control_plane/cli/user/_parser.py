@@ -74,6 +74,7 @@ from qiita_common.work_ticket_constants import (
 from ...fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT
 from .. import _common
 from .._reference_exclusion import add_user_exclusion_subparsers
+from .._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
 from ._helpers import (
     _UNSET,
     _handle_patch,
@@ -411,11 +412,6 @@ def _add_field_exception_subcommands(
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    # Local import: `..reference_load` pulls in TERMINAL_WORK_TICKET_STATES at
-    # its own module level, which must stay out of `cli.user`'s eager import
-    # closure (test_cli_venv_import_check.py).
-    from ..reference_load import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
-
     parser = argparse.ArgumentParser(prog="qiita", description="Qiita end-user CLI")
     _common.add_base_url_arg(parser)
     sub = parser.add_subparsers(dest="cmd", required=True)

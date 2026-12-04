@@ -106,13 +106,6 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-# Default poll cadence + ceiling for --watch. Two-second poll keeps the
-# CLI feeling responsive without hammering /work-ticket/{idx} on a slow
-# (multi-hour) reference build. 24 h ceiling matches the YAML's
-# action_ceiling.walltime upper bound for reference-add.
-DEFAULT_POLL_INTERVAL_SECONDS = 2.0
-DEFAULT_POLL_TIMEOUT_SECONDS = 24 * 3600
-
 # Action identifiers the CLI submits, by host-ness and ingest mode. Pinned
 # against the on-disk workflow YAML in tests/test_actions_loader.py so an
 # id/version drift fails at build time instead of 404ing at submit. All four
@@ -488,12 +481,12 @@ async def watch_work_ticket(
     token: str,
     work_ticket_idx: int,
     *,
-    poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
-    timeout_seconds: float = DEFAULT_POLL_TIMEOUT_SECONDS,
+    poll_interval_seconds: float = _watch.DEFAULT_POLL_INTERVAL_SECONDS,
+    timeout_seconds: float = _watch.DEFAULT_POLL_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Poll until terminal. Returns the final work_ticket body. Raises
-    TimeoutError after `timeout_seconds`, naming the state the last successful
-    poll saw. A failed poll is retried until then (`_watch.poll`).
+    TimeoutError after `timeout_seconds`, naming the state that the last
+    successful poll saw. A failed poll is retried until then (`_watch.poll`).
 
     Terminal means all THREE terminal states — NO_DATA is one, so a ticket that
     legitimately produced nothing ends the poll rather than running out the 24 h
@@ -514,7 +507,7 @@ async def watch_work_ticket(
             poll_interval_seconds=poll_interval_seconds,
             deadline=deadline,
         )
-        if body is None:
+        if body is _watch.DEADLINE_PASSED:
             break
         state = body.get("state")
         if state != last_state:
@@ -558,8 +551,8 @@ async def do_reference_load(
     rype_w: int | None = None,
     minimap2_preset: str | None = None,
     watch: bool = True,
-    poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
-    timeout_seconds: float = DEFAULT_POLL_TIMEOUT_SECONDS,
+    poll_interval_seconds: float = _watch.DEFAULT_POLL_INTERVAL_SECONDS,
+    timeout_seconds: float = _watch.DEFAULT_POLL_TIMEOUT_SECONDS,
     mem_gb: int | None = None,
 ) -> dict[str, Any]:
     """Programmatic entry point. Returns a dict with `reference_idx`,

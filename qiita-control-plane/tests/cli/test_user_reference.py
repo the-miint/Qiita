@@ -120,7 +120,7 @@ async def test_do_reference_load_happy_path(
     assert upload_state["slots"] == {100: "ready", 101: "ready"}
 
 
-@pytest.mark.parametrize("status", [503, 0])
+@pytest.mark.parametrize("status", [503, 408, 429, 0])
 async def test_do_reference_load_watch_survives_a_failed_poll(
     fasta_file, taxonomy_file, cp_transport, status, capsys
 ):
@@ -152,7 +152,7 @@ async def test_do_reference_load_watch_survives_a_failed_poll(
 
 
 def test_parser_watch_defaults():
-    from qiita_control_plane.cli.reference_load import (
+    from qiita_control_plane.cli._watch import (
         DEFAULT_POLL_INTERVAL_SECONDS,
         DEFAULT_POLL_TIMEOUT_SECONDS,
     )

@@ -191,8 +191,8 @@ def cp_transport(upload_state, reference_state):
 def fail_first_work_ticket_poll(transport: httpx.MockTransport, status: int) -> list[int]:
     """Wrap `cp_transport` so the first GET /work-ticket/{idx} fails as a
     restarting control plane would: answers `status`, or with 0 raises
-    `ConnectError`. Every later poll goes through. Returns the list the wrapper
-    appends each poll's status to."""
+    `ConnectError`. Every later poll goes through. Returns the list that the
+    wrapper appends each poll's status to."""
     inner = transport.handler
     polls: list[int] = []
 
