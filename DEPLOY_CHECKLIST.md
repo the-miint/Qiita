@@ -27,7 +27,7 @@ _None yet._
 
 ### 4. Deploy
 
-- **Before the restart: no `assembly-placement` or `long-read-assembly` ticket unfinished** (#TBD).
+- **Before the restart: no `assembly-placement` or `long-read-assembly` ticket unfinished** (#995).
   Each dispatch mints the ticket's placement processing with the restarted control plane's
   `JEST_VERSION`, and `njoin_place` and `placement_load` refuse what an earlier step recorded
   under 0.3.2, so a ticket past `contig_place` that is dispatched again after the restart fails.
@@ -40,7 +40,7 @@ _None yet._
 
 ### 5. Verify
 
-- The JEST 0.3.3 image was built and holds 0.3.3 (#TBD):
+- The JEST 0.3.3 image was built and holds 0.3.3 (#995):
   ```
   set -a; . /etc/qiita/compute-orchestrator.env; set +a
   cd /tmp && sudo -u qiita-orch apptainer exec --no-home "$PATH_DERIVED/images/assembly-placement-jest-0.3.3.sif" cat /opt/qiita/jest.pins   # Version: 0.3.3
@@ -50,7 +50,7 @@ _None yet._
 
 - Placements made with JEST 0.3.2 are no longer current, since `jest_version` is part of the
   placement processing; the dry run counts them as writable again. Re-run the placement backfill
-  ([krepp-index runbook](docs/runbooks/krepp-index.md) §4) (#TBD):
+  ([krepp-index runbook](docs/runbooks/krepp-index.md) §4) (#995):
   ```
   qiita-admin backfill assembly-placement             # dry run
   qiita-admin backfill assembly-placement --execute
@@ -60,7 +60,7 @@ _None yet._
 
 - `assembly-placement-jest-0.3.3.sif` is new and builds automatically at the deploy from the
   jest-phylo 0.3.3 wheel (PyPI, checked by sha256); `assembly-placement` 1.0.0 and
-  `long-read-assembly` 1.0.3 change to it in place, at the same versions (#TBD).
+  `long-read-assembly` 1.0.3 change to it in place, at the same versions (#995).
 
 ## Deployed history
 
