@@ -11,13 +11,14 @@ import json
 import secrets
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 from qiita_common.api_paths import LOOPBACK_HOST
+from qiita_common.testing.loopback import LoopbackHTTPServer
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +60,7 @@ class JwksHarness:
         self._private_key = self._gen_key()
         self._kid = f"kid-{secrets.token_hex(4)}"
         self._jwks = self._build_jwks(self._private_key, self._kid)
-        self._server = HTTPServer((LOOPBACK_HOST, 0), self._make_handler())
+        self._server = LoopbackHTTPServer((LOOPBACK_HOST, 0), self._make_handler())
         self.port = self._server.server_address[1]
         # poll_interval bounds how long shutdown() waits for the serve_forever
         # loop to notice the stop flag; the 0.5s default added ~0.5s of pure
