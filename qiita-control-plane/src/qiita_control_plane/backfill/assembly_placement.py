@@ -2,13 +2,15 @@
 placement is not current on a reference's active krepp build.
 
 A run's placement is **current** when a run of the placement processing minted for
-it with that build, the krepp that the control plane links and the backfill's cap
-fraction was placed over the membership the lake holds now
+it with that build, the krepp that the control plane links, the backfill's cap
+fraction and the JEST and N-join settings the control plane holds
+(`runner.placement_settings_params`) was placed over the membership the lake holds now
 (`GET /reference/{idx}/placement-run/current`, which asks the data plane). Every
 other completed run is a candidate: never placed, placed on another build, by
-another krepp or at another cap fraction, or placed before a re-assembly changed its
-membership. Placements of other builds, krepps and fractions stay in the lake beside
-the new one.
+another krepp, at another cap fraction or with other JEST or N-join settings, or
+placed before a re-assembly changed its membership. Each placement's rows are keyed
+by its own processing_idx (`placement_load`), so placements made with other settings
+stay in the lake beside the new one.
 
 Candidates are the runs whose `qiita.assembly_sample` gate reads `completed`, of any
 long-read-assembly version and any assembly processing that is not deprecated. A run

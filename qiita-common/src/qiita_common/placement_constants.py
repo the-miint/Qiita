@@ -103,7 +103,7 @@ PLACEMENT_SETTING_BINDINGS = (
 
 # The JEST the `jest_filter` image holds (`workflows/assembly-placement/jest.def`, whose
 # `version` label a test pins to this).
-JEST_VERSION = "0.3.2+139e3541b3"
+JEST_VERSION = "0.3.3"
 
 # JEST's two filters (pre-consensus and post-consensus) and the cap, as agreed with
 # the JEST developers: a contig is dropped when either p-value is above its alpha, unless
