@@ -1,5 +1,8 @@
 """Sample-family (biosample + prep_sample) cross-entity helpers."""
 
+import asyncio
+import difflib
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -12,6 +15,7 @@ from qiita_common.models import (
     MISSING_REASON_VALUE_COLUMN,
     TERMINOLOGY_TERM_VALUE_COLUMN,
     FieldDataType,
+    FieldNearMatchKind,
     FieldWriteOutcome,
     MetadataFieldScope,
     MissingReasonRef,
@@ -54,6 +58,12 @@ BOOLEAN_FALSE_TEXT = "false"
 # has nowhere to land.
 MAX_PG_NUMERIC_INTEGER_DIGITS = 131072
 MAX_PG_NUMERIC_SCALE_DIGITS = 16383
+
+# The lowest similarity ratio (difflib.SequenceMatcher, between normalized names)
+# at which a field name is offered as a near match for a column header that names
+# no field. At this value `colection_date` is offered for `collection_date`, and
+# `sample_time` is not offered for `sample_type`.
+NEAR_MATCH_MIN_SIMILARITY = 0.85
 
 # Maps each data_type to the qiita.*_metadata.value_* column carrying its typed
 # value. Every member of FieldDataType must appear: a data_type absent here has
@@ -215,6 +225,28 @@ class ResolvedField:
 
 # One resolved metadata column paired with the parsed value to write into it.
 type ResolvedFieldValue = tuple[ResolvedField, SampleMetadataValue]
+
+
+@dataclass(frozen=True, kw_only=True)
+class NearMatch:
+    """A field name that a column header naming no field resembles, and which of
+    the field namespaces that name belongs to."""
+
+    name: str
+    kind: FieldNearMatchKind
+
+
+@dataclass(frozen=True, kw_only=True)
+class MetadataColumnClassification:
+    """How each metadata column of an import would be used on one study.
+
+    resolved maps each column that names an existing field to that field, and
+    new_columns maps each column that names no field to the field names it
+    resembles (possibly none); both keep the columns' input order.
+    """
+
+    resolved: dict[str, ResolvedField]
+    new_columns: dict[str, list[NearMatch]]
 
 
 @dataclass(frozen=True)
@@ -3299,45 +3331,32 @@ async def fetch_fields_above_tier(
     return {row["key"]: Tier(row["field_tier"]) for row in rows}
 
 
-async def preflight_sample_metadata(
+async def _resolve_metadata_field_keys(
     conn: asyncpg.Connection,
     *,
     spec: EntityMetadataSpec,
     study_idx: int,
-    metadata: Mapping[str, str],
-    tiers: CallerMetadataTiers,
-    known_missing_reasons: Mapping[str, int] | None = None,
-    allow_local: bool = False,
-    global_internal_names: bool = False,
-) -> list[ResolvedFieldValue]:
-    """Resolve and parse metadata into one ordered list of (ResolvedField,
-    parsed_value) in caller input order; each entry's scope selects its write
-    path.
+    keys: Sequence[str],
+    allow_local: bool,
+    global_internal_names: bool,
+) -> tuple[dict[str, ResolvedField], list[str]]:
+    """Resolve each metadata key to the existing field it names on study_idx;
+    return the resolved keys and the keys that name no field, each in input order.
 
-    Global fields are matched on display_name by default, or on internal_name
-    when global_internal_names is set (globals are the only fields with an
-    internal_name). With allow_local False only global fields are accepted;
-    with allow_local True a name may also resolve to an existing study-local
-    field on study_idx (never created here). known_missing_reasons maps reason
-    name -> idx; None or empty disables marker recognition. Raises
-    MetadataUnknownFieldsError (name matches no field), StudyFieldConflictError
-    (a display-name-keyed name is a global field but also a study-local field
-    bound elsewhere — suppressed under global_internal_names, where a global's
-    internal_name and a study field's display_name are distinct namespaces),
-    MetadataFieldTierError (a name resolves to a field whose tier is above the
-    caller's tier on study_idx, per `tiers`),
-    DuplicateGlobalFieldTargetError (two columns target one global field),
-    OwnerSampleIdMetadataWriteError (a name resolves to a study-local field
-    serving as an owner-sample-id field, for a spec that defines one), or
-    MetadataParseError (value will not coerce to its field's data_type).
+    A key matches a global field on display_name, or on internal_name when
+    global_internal_names is set (only globals have one), before a study-local
+    field on display_name. With allow_local False only global fields match, and
+    any other key raises MetadataUnknownFieldsError at once. A display_name-keyed
+    global match raises StudyFieldConflictError when the study also has a field of
+    that display_name that is purely local or linked to a different global field.
     """
     # Resolve names against global fields first, on internal_name when the
     # caller keyed globals that way, else on display_name.
     global_key_column = "internal_name" if global_internal_names else "display_name"
     global_field_rows = await fetch_global_fields_by_keys(
-        conn, spec=spec, keys=metadata.keys(), key_column=global_key_column
+        conn, spec=spec, keys=keys, key_column=global_key_column
     )
-    non_global_names = [name for name in metadata if name not in global_field_rows]
+    non_global_names = [name for name in keys if name not in global_field_rows]
 
     # Strict mode (no local writes): reject any non-global names up front,
     # collecting every name into one error.
@@ -3346,7 +3365,7 @@ async def preflight_sample_metadata(
 
     # Local write mode: resolve names against the study's *existing* study-local fields.
     study_field_rows = await fetch_study_fields_by_display_names(
-        conn, spec=spec, study_idx=study_idx, display_names=metadata.keys()
+        conn, spec=spec, study_idx=study_idx, display_names=keys
     )
 
     # Partition each name into a ResolvedField carrying its write path. A direct
@@ -3355,7 +3374,7 @@ async def preflight_sample_metadata(
     # but records the existing alias row; a purely-local field writes locally.
     resolved: dict[str, ResolvedField] = {}
     unknown: list[str] = []
-    for curr_name in metadata:
+    for curr_name in keys:
         curr_global_field = global_field_rows.get(curr_name)
         curr_study_field = study_field_rows.get(curr_name)
         if curr_global_field is not None:
@@ -3400,13 +3419,22 @@ async def preflight_sample_metadata(
         else:
             unknown.append(curr_name)
 
-    if unknown:
-        raise MetadataUnknownFieldsError(spec.entity_kind, unknown)
+    return resolved, unknown
 
-    # A field above the caller's tier is refused before parsing, before any
-    # check that compares a stored value, and before anything is written. A
-    # parse error would name its type, and a uniqueness or slot collision would
-    # say what it holds.
+
+async def _require_resolved_fields_writable(
+    conn: asyncpg.Connection,
+    *,
+    spec: EntityMetadataSpec,
+    study_idx: int,
+    resolved: Mapping[str, ResolvedField],
+    tiers: CallerMetadataTiers,
+) -> None:
+    """Raise unless every resolved field may take ordinary metadata from this
+    caller on study_idx: MetadataFieldTierError for a field above the caller's
+    tier there, per `tiers`; OwnerSampleIdMetadataWriteError for a study-local
+    field that holds owner-sample-id values, for a spec that has them; and
+    DuplicateGlobalFieldTargetError for two keys targeting one global field."""
     caller_tier = tiers.tier_on(study_idx)
     refused = await fetch_fields_above_tier(
         conn,
@@ -3453,6 +3481,45 @@ async def preflight_sample_metadata(
                 field_keys=source_names,
             )
 
+
+async def preflight_sample_metadata(
+    conn: asyncpg.Connection,
+    *,
+    spec: EntityMetadataSpec,
+    study_idx: int,
+    metadata: Mapping[str, str],
+    tiers: CallerMetadataTiers,
+    known_missing_reasons: Mapping[str, int] | None = None,
+    allow_local: bool = False,
+    global_internal_names: bool = False,
+) -> list[ResolvedFieldValue]:
+    """Resolve, check and parse metadata into one ordered list of
+    (ResolvedField, parsed_value) in caller input order; each entry's scope
+    selects its write path.
+
+    known_missing_reasons maps reason name -> idx; None or empty disables
+    marker recognition. Raises MetadataUnknownFieldsError for a key that names
+    no field, MetadataParseError for a value that will not coerce to its
+    field's data_type, and any error from resolving or checking the keys'
+    fields.
+    """
+    resolved, unknown = await _resolve_metadata_field_keys(
+        conn,
+        spec=spec,
+        study_idx=study_idx,
+        keys=list(metadata),
+        allow_local=allow_local,
+        global_internal_names=global_internal_names,
+    )
+    if unknown:
+        raise MetadataUnknownFieldsError(spec.entity_kind, unknown)
+    # Check the fields' tiers before any value is parsed or written, so that no
+    # error about a field above the caller's tier names its type (as a parse
+    # error does) or what it holds (as a uniqueness or slot collision does).
+    await _require_resolved_fields_writable(
+        conn, spec=spec, study_idx=study_idx, resolved=resolved, tiers=tiers
+    )
+
     parsed_values = await _resolve_and_parse_metadata_values(
         conn,
         entity_kind=spec.entity_kind,
@@ -3464,6 +3531,108 @@ async def preflight_sample_metadata(
     # Emit one list in caller input order; scope on each ResolvedField carries
     # the global-vs-local discriminator.
     return [(resolved[name], parsed_values[name]) for name in metadata]
+
+
+def _near_match_key(name: str) -> str:
+    """Return `name` as near matching compares it: case ignored, and underscores
+    and runs of whitespace each read as one space."""
+    spaced = name.replace("_", " ").casefold()
+    key = " ".join(spaced.split())
+    return key
+
+
+def _is_near_match(header_key: str, name_key: str) -> bool:
+    """Return whether a field name resembles a column header closely enough to
+    offer it as a near match; both are given as `_near_match_key` returns them."""
+    # The two cheap upper bounds on the ratio rule out most pairs before it is
+    # computed.
+    matcher = difflib.SequenceMatcher(None, header_key, name_key)
+    is_near = (
+        matcher.real_quick_ratio() >= NEAR_MATCH_MIN_SIMILARITY
+        and matcher.quick_ratio() >= NEAR_MATCH_MIN_SIMILARITY
+        and matcher.ratio() >= NEAR_MATCH_MIN_SIMILARITY
+    )
+    return is_near
+
+
+def _near_matches_by_column(
+    columns: Sequence[str], candidates: Sequence[NearMatch]
+) -> dict[str, list[NearMatch]]:
+    """Map each of `columns`, in input order, to the `candidates` that it
+    resembles, in candidate order."""
+    keyed_candidates = [(_near_match_key(c.name), c) for c in candidates]
+    near_matches: dict[str, list[NearMatch]] = {}
+    for column in columns:
+        column_key = _near_match_key(column)
+        near_matches[column] = [
+            c for name_key, c in keyed_candidates if _is_near_match(column_key, name_key)
+        ]
+    return near_matches
+
+
+async def _fetch_near_matches(
+    conn: asyncpg.Connection,
+    *,
+    spec: EntityMetadataSpec,
+    study_idx: int,
+    columns: Sequence[str],
+) -> dict[str, list[NearMatch]]:
+    """Map each of `columns` to the field names it resembles, in input order:
+    every global field's display_name and internal_name, then every study_idx
+    field's display_name, kept in that order."""
+    if not columns:
+        return {}
+    global_rows = await fetch_global_fields(conn, spec=spec)
+    study_rows = await fetch_study_fields_for_study(conn, spec=spec, study_idx=study_idx)
+
+    # Every name a column could resemble, labeled by namespace.
+    candidates: list[NearMatch] = []
+    for row in global_rows:
+        candidates.append(NearMatch(name=row["display_name"], kind="global display_name"))
+        candidates.append(NearMatch(name=row["internal_name"], kind="global internal_name"))
+    for row in study_rows:
+        candidates.append(NearMatch(name=row["display_name"], kind="study-local display_name"))
+
+    # The comparison grows with the file's new columns times the field catalog,
+    # so it runs off the event loop.
+    near_matches = await asyncio.to_thread(_near_matches_by_column, columns, candidates)
+    return near_matches
+
+
+async def classify_metadata_columns(
+    conn: asyncpg.Connection,
+    *,
+    spec: EntityMetadataSpec,
+    study_idx: int,
+    columns: Sequence[str],
+    tiers: CallerMetadataTiers,
+    global_internal_names: bool = False,
+) -> MetadataColumnClassification:
+    """Classify metadata `columns` against the fields of study_idx: a column
+    that names a field, global or study-local, resolves to it, and any other
+    column is new, with the field names that it resembles. Raises ValueError
+    for a repeated column, and StudyFieldConflictError, MetadataFieldTierError,
+    OwnerSampleIdMetadataWriteError or DuplicateGlobalFieldTargetError for a
+    column that cannot take ordinary metadata."""
+    # A repeated column would collapse into one entry of each mapping below.
+    repeated = [column for column, count in Counter(columns).items() if count > 1]
+    if repeated:
+        raise ValueError(f"metadata columns must not repeat: {repeated}")
+
+    resolved, unknown = await _resolve_metadata_field_keys(
+        conn,
+        spec=spec,
+        study_idx=study_idx,
+        keys=columns,
+        allow_local=True,
+        global_internal_names=global_internal_names,
+    )
+    await _require_resolved_fields_writable(
+        conn, spec=spec, study_idx=study_idx, resolved=resolved, tiers=tiers
+    )
+    new_columns = await _fetch_near_matches(conn, spec=spec, study_idx=study_idx, columns=unknown)
+    classification = MetadataColumnClassification(resolved=resolved, new_columns=new_columns)
+    return classification
 
 
 async def fetch_entity_is_linked_to_study(
@@ -3786,8 +3955,8 @@ async def _fetch_keys_restricted_on_entity(
     exception on its field. For a global entry, it is an exception on the
     global field or on any of study_idx's fields linked to it: the study's
     value may be held through any of them, and an exception on one that the
-    write would not land on refuses too, which errs toward refusing. The
-    field's own tier is preflight_sample_metadata's check.
+    write would not land on refuses too, which errs toward refusing. It does
+    not check the field's own tier.
 
     An exception names its key whether or not a value is stored, so for the
     study's own values the answer does not show whether a value under an
@@ -3943,8 +4112,7 @@ async def write_sample_metadata(
     fields on internal_name rather than display_name (globals only; local fields
     are always keyed on display_name). on_conflict: "raise" (default) fails on a
     slot collision, "upsert" overwrites the caller's own study's value. tiers
-    is the caller's, which bounds the fields and values the write may touch
-    (see `preflight_sample_metadata` and `write_resolved_metadata_entries`).
+    is the caller's, which bounds the fields and values the write may touch.
 
     Caller owns the transaction (require_transaction raises otherwise) so
     every validation and write error propagates and rolls partial state back.
