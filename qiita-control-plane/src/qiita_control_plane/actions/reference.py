@@ -159,8 +159,10 @@ async def assert_reference_deletable(
     see what the wait was for). An INSERT of a row whose foreign key names the reference
     (a work ticket, a genome derivation) takes a key-share lock on it: one that has not
     committed yet makes this wait and then count its row, and one that starts later
-    waits for the delete. A write that leaves no such lock is not held out: a change to
-    an existing ticket's state, or an alignment definition, whose reference is JSON."""
+    waits for the delete. So does a write that reads the reference through
+    `routes._helpers.share_reference_row` first (a contig flag or unflag, a derive, a
+    profile repoint). A write that leaves no such lock is not held out: a change to an
+    existing ticket's state, or an alignment definition, whose reference is JSON."""
     lock = row_lock_clause(conn, "update" if hold else None)
     status = await conn.fetchval(
         f"SELECT status FROM qiita.reference WHERE reference_idx = $1{lock}", reference_idx

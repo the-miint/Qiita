@@ -863,11 +863,12 @@ async def delete_reference(
     Reclaiming DuckLake/disk bytes in that window is not yet automated.
     """
     # One transaction from the gate to the teardown, holding the reference row
-    # (`hold`) while the data plane and the orchestrator remove its data: a writer that
-    # names the reference by foreign key (a derive, a repoint, a flag, a new ticket)
-    # waits for the delete and is then refused, rather than landing between the gate
-    # and the removal on a reference whose data is gone. A failure in either removal
-    # rolls the transaction back, leaving every Postgres row for a retry.
+    # (`hold`) while the data plane and the orchestrator remove its data, so that no
+    # write the hold covers lands between the gate and the removal on a reference
+    # whose data is gone. `assert_reference_deletable` says which writes `hold`
+    # covers, and `routes._helpers.share_reference_row` what a waiting one gets. A
+    # failure in either removal rolls the transaction back, leaving every Postgres row
+    # for a retry.
     async with tx() as conn:
         try:
             await assert_reference_deletable(conn, reference_idx, force=force, hold=True)
@@ -917,7 +918,13 @@ async def delete_reference(
         try:
             await assert_reference_deletable(conn, reference_idx, force=True)
         except ReferenceDeleteBlocked as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{exc}. Its lake data and index files were already removed; the"
+                    " reference stays listed until a delete succeeds"
+                ),
+            ) from exc
         counts = await delete_reference_cascade(conn, reference_idx)
 
     return ReferenceDeleteResponse(

@@ -6,6 +6,7 @@ reference guards (unknown, not a host reference, not active), resolution failure
 the scope gate, and that an accession carrying pangenome `#` separators works.
 """
 
+import asyncio
 import secrets
 
 import pytest
@@ -214,10 +215,27 @@ async def test_a_flag_waits_out_a_delete_of_its_reference(ctx):
     assert resp.status_code == 404, resp.text
 
 
+async def test_a_flag_that_outwaits_the_lock_timeout_is_refused_to_retry(ctx, monkeypatch):
+    """A delete holds its reference through the data removal, which can outlast the
+    pool's statement timeout. A flag waiting on it gives up at the lock timeout with a
+    409 to retry, not the pool's timeout (a 500)."""
+    monkeypatch.setattr("qiita_control_plane.routes._helpers.REFERENCE_SHARE_LOCK_TIMEOUT", "100ms")
+    host_idx = ctx["host_idx"]
+    async with ctx["pool"].acquire() as deleter, deleter.transaction():
+        await deleter.execute(
+            "SELECT 1 FROM qiita.reference WHERE reference_idx = $1 FOR UPDATE", host_idx
+        )
+        resp = await asyncio.wait_for(
+            ctx["admin"].post(_url(host_idx), json={"accessions": [_EBV], "reason": "x"}), 10
+        )
+    assert resp.status_code == 409, resp.text
+    assert "retry" in resp.json()["detail"]
+
+
 async def test_an_unflag_waits_out_a_delete_of_its_reference(ctx):
     """The unflag takes the same FOR SHARE as the flag: racing a delete, it waits for
     it, then finds the reference gone (404), rather than resolving its accessions
-    against members the delete already removed (422)."""
+    against members that the delete already removed (422)."""
     pool = ctx["pool"]
     host_idx = ctx["host_idx"]
     resp = await respond_during_reference_delete(

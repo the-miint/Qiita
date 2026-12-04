@@ -33,8 +33,9 @@
   removed) a reference that a reference was derived from, that a host-filter profile
   points at, or that a profile's change history names.
 - **A reference delete holds the reference from its check to its teardown (#985).**
-  `DELETE /reference/{idx}` now checks, removes the lake data and index files, and tears
-  down the Postgres rows in one transaction holding the reference row. A write that
-  names the reference (a derive, a repoint, a flag or unflag, a new work ticket) waits
-  for the delete and is then refused, instead of landing after the check on a reference
-  whose data is being removed.
+  `DELETE /reference/{idx}` now holds the reference row in one Postgres transaction from
+  its check, across the removal of the lake data and index files, to the Postgres
+  teardown. A derive, repoint, flag, unflag or new work ticket naming the reference
+  waits for the delete instead of landing after the check on a reference whose data is
+  being removed; the first four answer `409` (retry) when the wait passes 5 s. A late
+  refusal after the removal now says the data is gone.

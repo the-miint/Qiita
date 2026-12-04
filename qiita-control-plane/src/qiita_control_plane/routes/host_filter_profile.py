@@ -52,6 +52,7 @@ from ..repositories.host_filter_profile import (
     repoint_host_filter_profile,
 )
 from ..runner import _resolve_reference_index_path
+from ._helpers import share_reference_row
 
 router = APIRouter(prefix=PATH_HOST_FILTER_PROFILE_PREFIX, tags=["host-filter-profile"])
 
@@ -92,17 +93,13 @@ async def _require_filterable(
     the submit-time check, `_resolve_reference_index_path`, which the block planner
     also applies. Submit does not look at `is_host`, so this is what keeps a non-host
     reference out of a profile."""
-    # FOR SHARE conflicts with the reference delete gate's FOR UPDATE, so a delete
-    # cannot run between this check and the profile write.
-    is_host = await conn.fetchval(
-        "SELECT is_host FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
-        reference_idx,
-    )
-    if is_host is None:
+    # `share_reference_row` says what its lock holds out until the profile write.
+    ref = await share_reference_row(conn, reference_idx, "is_host")
+    if ref is None:
         raise HTTPException(
             status_code=422, detail=resource_not_found_detail("reference", reference_idx)
         )
-    if not is_host:
+    if not ref["is_host"]:
         raise HTTPException(
             status_code=422, detail=f"reference {reference_idx} is not a host reference"
         )
