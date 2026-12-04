@@ -38,8 +38,7 @@ __all__ = [
     "ticket_workspace",
 ]
 
-# The most of a step log's end the step-logs route serves, and so the most scratch
-# reclaim keeps in plain text when it compresses the log.
+# The most of a step log's end the step-logs route serves.
 STEP_LOG_TAIL_MAX_BYTES = 256 * 1024
 COMPRESSED_STEP_LOG_SUFFIX = ".gz"
 STEP_LOG_TAIL_SUFFIX = ".tail"
@@ -63,8 +62,7 @@ def step_log_tail(log: Path) -> Path:
 def read_step_log_tail(log: Path, *, max_lines: int) -> tuple[str, bool]:
     """`read_text_tail` of `log`, or of the tail scratch reclaim kept once it
     compressed `log`. The tail appears only when complete and before the plain log
-    goes, so preferring it never reads a log mid-compression. A log with neither
-    reads as `("", False)`."""
+    goes, so preferring it never reads a log mid-compression."""
     tail = step_log_tail(log)
     source = tail if tail.exists() else log
     return read_text_tail(source, max_lines=max_lines, max_bytes=STEP_LOG_TAIL_MAX_BYTES)

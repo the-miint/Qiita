@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 import asyncpg
-from qiita_common.actions import STEP_LOGS_SUBDIR
+from qiita_common.actions import STEP_LOGS_SUBDIR, STEP_STDERR_FILENAME, STEP_STDOUT_FILENAME
 from qiita_common.models import TERMINAL_STEP_PROGRESS_STATES, WorkTicketState
 
 from .backfill.assembly_gene_call import RunStatus as GeneCallRunStatus
@@ -28,9 +28,7 @@ from .ena_import import DOWNLOAD_ENA_STUDY_ACTION_ID
 from .ena_import.registration import fetch_pool_download_ticket
 from .workspace import (
     ATTEMPT_DIR_PREFIX,
-    COMPRESSED_STEP_LOG_SUFFIX,
     STEP_LOG_TAIL_MAX_BYTES,
-    STEP_LOG_TAIL_SUFFIX,
     compressed_step_log,
     step_log_tail,
     ticket_workspace,
@@ -44,8 +42,7 @@ RECLAIM_LOCK_KEY = 4_310_290_150
 
 _MAX_BIGINT = 2**63 - 1
 
-# The fastest level: kept logs are mostly one message repeated, which barely shrinks
-# further at higher levels, and a reclaim over terabytes of them is bound by speed.
+# The fastest level: a reclaim over terabytes of kept logs is bound by gzip's speed.
 _LOG_GZIP_LEVEL = 1
 _PARTIAL_SUFFIX = ".partial"
 _COPY_CHUNK_BYTES = 1 << 20
@@ -142,7 +139,7 @@ def _attempt_dirs(ticket_dir: Path) -> list[Path]:
 
 
 def _is_uncompressed_log(name: str) -> bool:
-    return not name.endswith((COMPRESSED_STEP_LOG_SUFFIX, STEP_LOG_TAIL_SUFFIX, _PARTIAL_SUFFIX))
+    return name in (STEP_STDOUT_FILENAME, STEP_STDERR_FILENAME)
 
 
 def measure_workspace(ticket_root: Path, work_ticket_idx: int) -> Usage:
@@ -239,9 +236,9 @@ def _is_regular_file(path: Path) -> bool:
 def compress_log(log: Path) -> None:
     """Replace `log` with its gzip and a plain copy of its end.
 
-    The gzip, then the tail, then the plain log goes, so the route can read the log at
-    every point. A run interrupted part-way leaves at most a `.partial`, which the next
-    run rewrites, or finished files it keeps."""
+    Writes the gzip, then the tail, then removes the plain log, so the route can read
+    the log at every point. An interrupted run leaves finished files, which the next run
+    keeps, and at most one `.partial`, which it rewrites."""
     fd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as src:
         st = os.fstat(src.fileno())

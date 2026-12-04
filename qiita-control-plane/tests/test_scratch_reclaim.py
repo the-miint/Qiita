@@ -42,7 +42,7 @@ def _make_ticket(root, idx, *, attempts=2):
 
 
 def _kept_log(attempt_dir, name):
-    """A reclaimed log's bytes, read back from its gzip; the plain log is gone."""
+    """A reclaimed log's bytes, read back from its gzip."""
     logs = attempt_dir / "logs"
     assert not (logs / name).exists()
     return gzip.decompress((logs / f"{name}.gz").read_bytes())
@@ -245,6 +245,23 @@ def _log(tmp_path, data, mode=0o640):
     log.chmod(mode)
     os.utime(log, (1_700_000_000, 1_700_000_000))
     return log
+
+
+def test_reclaim_compresses_only_the_step_logs(tmp_path):
+    ticket = _make_ticket(tmp_path, 7, attempts=1)
+    other = ticket / "align" / "attempt-1" / "logs" / "other.log"
+    other.write_bytes(b"not a step log")
+
+    assert reclaim_workspace(tmp_path, 7) == []
+
+    assert sorted(p.name for p in other.parent.iterdir()) == [
+        "other.log",
+        "stderr.gz",
+        "stderr.tail",
+        "stdout.gz",
+        "stdout.tail",
+    ]
+    assert other.read_bytes() == b"not a step log"
 
 
 @pytest.mark.parametrize("data", _TAIL_CASES.values(), ids=_TAIL_CASES.keys())

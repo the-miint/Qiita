@@ -55,12 +55,18 @@ _None yet._
   qiita-admin backfill assembly-placement             # dry run
   qiita-admin backfill assembly-placement --execute
   ```
-- `[operator]` (#<PR>) **The first `qiita-admin scratch reclaim --execute` after this deploy runs
-  for hours.** Reclaim now gzips each kept step log, keeping its end in plain text for
-  `qiita ticket logs`, and that first run compresses the logs of every eligible ticket, including
-  tickets an earlier run reclaimed: on production that is most of the 18,708 GiB the 2026-11-13
-  dry run reported as logs kept. Read its dry run's `logs to compress` column first. It is safe to
-  stop and run again: the next run finishes any log it left half done.
+- `[admin]` (#<PR>) **Run `qiita-admin scratch reclaim --execute` only once bucket 5 is green,
+  and expect its first run to be long.** A compressed log's plain copy is gone, and a build
+  before this one reads only the plain copy, so after a rollback `qiita ticket logs` would show
+  nothing for that ticket. The first run compresses the logs of every eligible ticket, including
+  those that earlier runs reclaimed; on production, the 2026-11-13 dry run counted 18,708 GiB of
+  kept logs. Read the dry run's `logs to compress` column first. A stopped run is safe to rerun:
+  the next run finishes any log it left half done. Run both as the SLURM job user
+  (`sudo -u qiita-job`; see `docs/architecture/storage.md`):
+  ```
+  qiita-admin scratch reclaim --older-than DAYS             # dry run
+  qiita-admin scratch reclaim --older-than DAYS --execute
+  ```
 
 ### Notes (no host action)
 
