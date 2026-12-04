@@ -59,9 +59,9 @@ def step_log_tail(log: Path) -> Path:
 
 def read_step_log_tail(log: Path, *, max_lines: int) -> tuple[str, bool]:
     """`read_text_tail` of `log`, or, once scratch reclaim has removed `log`, of the
-    tail it kept. Reclaim publishes the tail complete before it removes the plain log,
-    so once a reclaimed `log` is gone its tail is in place; a log never written reads
-    as empty from both."""
+    tail it kept. `log` is checked after the read, so one removed mid-read falls
+    through to its tail, which reclaim publishes before it removes the plain log. A log
+    never written reads as empty, and so does its tail."""
     result = read_text_tail(log, max_lines=max_lines, max_bytes=STEP_LOG_TAIL_MAX_BYTES)
     if log.exists():
         return result
