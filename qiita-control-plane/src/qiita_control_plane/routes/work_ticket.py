@@ -617,8 +617,8 @@ async def set_dispatch_cap(
 async def fetch_work_ticket_row(
     pool: asyncpg.Pool, work_ticket_idx: int
 ) -> tuple[WorkTicket, asyncpg.Record] | None:
-    """The ticket and its row, which adds `resource_override`, with no caller gate.
-    None for a missing idx."""
+    """The ticket, and its row for the `resource_override` that `WorkTicket` lacks.
+    Checks no caller. None for a missing idx."""
     row = await pool.fetchrow(
         f"SELECT {_WORK_TICKET_COLUMNS}, wt.resource_override{_WORK_TICKET_FROM}"
         " WHERE wt.work_ticket_idx = $1",
