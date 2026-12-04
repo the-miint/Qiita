@@ -8,9 +8,11 @@ import re
 import shutil
 
 import duckdb
+import pyarrow as pa
 import pytest
 from helpers import krepp_genomes
 from qiita_common.assembly_constants import KIND_LCG, KIND_MAG, KIND_UNBINNED
+from qiita_common.duckdb_relation import registered
 from qiita_common.krepp import KREPP_VERSION_SQL
 from qiita_common.placement_constants import (
     JEST_POST_ALPHA,
@@ -60,10 +62,16 @@ def build(krepp_built_index, tmp_path, monkeypatch):
         monkeypatch.setattr(module, "open_build", lambda *_a: b)
 
     async def _stage(conn, *, prep_sample_idx, processing_idx, table):
-        conn.execute(f"CREATE TABLE {table} (read_id BIGINT, sequence1 VARCHAR)")
-        conn.executemany(
-            f"INSERT INTO {table} VALUES (?, ?)", [(f, s) for f, (_k, _g, s) in _CONTIGS.items()]
+        # Registered on `conn`, as the real stream is (`open_doget_stream`), so a
+        # SELECT the job leaves part-read before staging fails here too.
+        chunks = pa.table(
+            {
+                "read_id": pa.array(list(_CONTIGS), pa.int64()),
+                "sequence1": [s for _k, _g, s in _CONTIGS.values()],
+            }
         )
+        with registered(conn, "chunks", chunks):
+            conn.execute(f"CREATE TABLE {table} AS SELECT read_id, sequence1 FROM chunks")
         return len(_CONTIGS)
 
     for module in (contig_place, njoin_place):
