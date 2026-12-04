@@ -228,6 +228,18 @@ async def until_blocked_by(
     )
 
 
+async def until_any_blocked(pool: asyncpg.Pool, task: asyncio.Task) -> None:
+    """`until_blocked_by` for a blocker that the caller has no handle on (a route's own
+    transaction): return once some session in this database is waiting on another's
+    lock, or once `task` has ended without that happening."""
+    await _until(
+        pool,
+        task,
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity"
+        " WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
+    )
+
+
 async def _until(pool: asyncpg.Pool, task: asyncio.Task, query: str, *args) -> None:
     """Poll `query` until it returns true or `task` ends."""
     while not task.done():
@@ -247,3 +259,17 @@ async def cancel_unfinished(*tasks: asyncio.Task | None) -> None:
             task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await task
+
+
+@contextlib.asynccontextmanager
+async def rolled_back(pool: asyncpg.Pool):
+    """A connection inside a transaction that is always rolled back, for a test whose
+    rows must not outlive it (a schema test asserting a constraint fires)."""
+    conn = await pool.acquire()
+    tr = conn.transaction()
+    await tr.start()
+    try:
+        yield conn
+    finally:
+        await tr.rollback()
+        await pool.release(conn)

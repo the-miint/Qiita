@@ -14,9 +14,11 @@ reaches the system and whether the auth model can gate it:
                  auth system can't help (no admin exists yet, the API is
                  down, or you're recovering state).
 
-`token revoke-all` and `principal set-role` are HTTP+PAT and by the rule could
-live in `qiita`; they stay here for operator discoverability (beside
-`set-system-role`, in set-role's case), not because the split forces them.
+`token revoke-all`, `principal set-role`, `reference exclusion add / remove`,
+`reference host-contig-flag add / remove` and `host-filter-profile repoint` are
+HTTP+PAT and by the rule could live in `qiita`; they stay here for operator
+discoverability (beside `set-system-role`, in set-role's case; the curation writes
+sit together), not because the split forces them.
 
 For the subcommand list and per-flag details, run `qiita-admin --help` (or
 `qiita-admin <subcommand> --help`) — the argparse help is the ground truth, so
@@ -61,6 +63,8 @@ from ...scratch_reclaim import (
 )
 from ...workspace import WORK_TICKET_SUBDIR
 from .. import _common
+from .._host_contig_flag import add_admin_host_contig_flag_subparsers
+from .._host_filter_profile import add_admin_host_filter_profile_subparsers
 from .._reference_exclusion import add_admin_exclusion_subparsers
 from ._helpers import (
     _DB_CONNECT_TIMEOUT_SECONDS,
@@ -391,6 +395,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_reference = sub.add_parser("reference", help="Reference maintenance operations")
     p_reference_sub = p_reference.add_subparsers(dest="reference_cmd", required=True)
     add_admin_exclusion_subparsers(p_reference_sub)
+    add_admin_host_contig_flag_subparsers(p_reference_sub)
+    add_admin_host_filter_profile_subparsers(sub)
 
     p_backfill = sub.add_parser("backfill", help="One-off data backfills")
     p_backfill_sub = p_backfill.add_subparsers(dest="backfill_cmd", required=True)

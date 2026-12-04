@@ -149,10 +149,10 @@ _SHARD_PLAN_BP_PER_GB = 1_000_000_000
 class Inputs(BaseModel):
     """Typed input contract for build_minimap2_index.
 
-    `reference_sequence_chunks` is the feature-keyed chunk output of the `load`
-    step (a DIRECTORY of `part_*.parquet`, or a single Parquet file) — the SAME
-    binding `build_rype_index` consumes. It is REQUIRED in host mode and unused in
-    shard mode (the shard streams its chunks), hence `Path | None`. `reference_idx`
+    `reference_sequence_chunks` is the SAME binding `build_rype_index` consumes
+    (its `Inputs` says in which forms). It is REQUIRED in
+    host mode and unused in shard mode (the shard streams its chunks), hence
+    `Path | None`. `reference_idx`
     and `work_ticket_idx` are framework-injected scope scalars. `preset` is the
     minimap2 preset baked into the index.
 
@@ -227,8 +227,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         chunks = inputs.reference_sequence_chunks
         if not chunks.exists():
             raise FileNotFoundError(f"reference_sequence_chunks not found: {chunks}")
-        # reference_load emits chunks as a directory of part_*.parquet; accept a
-        # single file too (tests / future producers). Same resolution as build_rype_index.
+        # Either form build_rype_index's `Inputs` names, resolved the same way.
         read_target = chunks / "part_*.parquet" if chunks.is_dir() else chunks
 
     # Persistent index location under the derived-artifact root (PATH_DERIVED),

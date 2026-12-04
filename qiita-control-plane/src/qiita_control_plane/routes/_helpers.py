@@ -32,6 +32,7 @@ from qiita_common.models import (
     MetadataFieldWriteResult,
     MissingReasonRef,
     NaturalKeyLookupResponse,
+    ReferenceStatus,
     RequestItemProblem,
     SampleGlobalFieldResponse,
     SampleMetadataWriteResponse,
@@ -170,6 +171,63 @@ async def require_reference_exists(pool: asyncpg.Pool, reference_idx: int) -> No
     )
     if exists is None:
         raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
+
+
+# Below the pool's `command_timeout` (`db.get_pool`), so that a write waiting on a
+# reference that a delete holds gives up with a 409 to retry, not with the pool's
+# timeout, which would be a 500.
+REFERENCE_SHARE_LOCK_TIMEOUT = "5s"
+
+
+async def share_reference_row(
+    conn: asyncpg.Connection, reference_idx: int, columns: str
+) -> asyncpg.Record | None:
+    """Read `columns` of the reference row FOR SHARE, in the caller's transaction, or
+    None when there is no such row. FOR SHARE conflicts with the FOR UPDATE that a
+    reference delete holds from its gate to its teardown (`delete_reference`): a delete
+    cannot run between this read and the caller's write, and one already running makes
+    this wait and then find no row. A wait past `REFERENCE_SHARE_LOCK_TIMEOUT` is a
+    409."""
+    await conn.execute(f"SET LOCAL lock_timeout = '{REFERENCE_SHARE_LOCK_TIMEOUT}'")
+    try:
+        row = await conn.fetchrow(
+            f"SELECT {columns} FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
+            reference_idx,
+        )
+    except asyncpg.LockNotAvailableError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"reference {reference_idx} is held by another operation, such as a"
+                " delete in progress; retry once it ends"
+            ),
+        ) from exc
+    await conn.execute("SET LOCAL lock_timeout TO DEFAULT")
+    return row
+
+
+async def lock_active_host_reference(
+    conn: asyncpg.Connection, reference_idx: int, *, action: str
+) -> None:
+    """Refuse unless `reference_idx` is an active host reference: 404 unknown, 422 not
+    a host reference, 409 not active (the detail ends "only an active host reference
+    can {action}") or held past the lock timeout. Must run in the caller's
+    transaction; `share_reference_row` says what the lock holds out."""
+    ref = await share_reference_row(conn, reference_idx, "is_host, status")
+    if ref is None:
+        raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
+    if not ref["is_host"]:
+        raise HTTPException(
+            status_code=422, detail=f"reference {reference_idx} is not a host reference"
+        )
+    if ref["status"] != ReferenceStatus.ACTIVE:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"reference {reference_idx} is {ref['status']!r};"
+                f" only an active host reference can {action}"
+            ),
+        )
 
 
 # The one wording for "no such alignment", shared by every route that keys on an

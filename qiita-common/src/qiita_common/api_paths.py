@@ -69,6 +69,16 @@ PATH_REFERENCE_EXCLUSION = "/exclusion"
 PATH_REFERENCE_EXCLUSION_SYNC = "/exclusion/sync"
 # Reference-scoped read of what the blocklist filters from one reference.
 PATH_REFERENCE_EXCLUSION_BY_IDX = "/{reference_idx}/exclusion"
+# Contigs of one host reference curated as not-host (flag, unflag, list). Param
+# path, no literal shadow.
+PATH_REFERENCE_HOST_CONTIG_FLAG = "/{reference_idx}/host-contig-flag"
+# Soft-unflag. A verb segment taking a body, not a DELETE with query parameters,
+# because a curated list of accessions does not fit in a URL.
+PATH_REFERENCE_HOST_CONTIG_FLAG_UNFLAG = "/{reference_idx}/host-contig-flag/unflag"
+# Derive a new host reference from this one, minus its active host contig flags (a
+# verb segment: it creates a different reference), and read where one came from.
+PATH_REFERENCE_DERIVE = "/{reference_idx}/derive"
+PATH_REFERENCE_DERIVATION = "/{reference_idx}/derivation"
 # Resolve a genome to its member features (feature_idx + accession) within one
 # reference — the inverse of export_member_genome, keyed on (reference_idx,
 # genome_idx) because the accession is per-(reference, feature) and a DoGet ticket
@@ -108,6 +118,12 @@ URL_REFERENCE_DOGET = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_DOGET}"
 URL_REFERENCE_EXCLUSION = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_EXCLUSION}"
 URL_REFERENCE_EXCLUSION_SYNC = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_EXCLUSION_SYNC}"
 URL_REFERENCE_EXCLUSION_BY_IDX = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_EXCLUSION_BY_IDX}"
+URL_REFERENCE_HOST_CONTIG_FLAG = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_HOST_CONTIG_FLAG}"
+URL_REFERENCE_HOST_CONTIG_FLAG_UNFLAG = (
+    f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_HOST_CONTIG_FLAG_UNFLAG}"
+)
+URL_REFERENCE_DERIVE = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_DERIVE}"
+URL_REFERENCE_DERIVATION = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_DERIVATION}"
 URL_REFERENCE_GENOME_MEMBER = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MEMBER}"
 URL_REFERENCE_GENOME_MAP = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MAP}"
 URL_REFERENCE_GENOME_MAP_PARQUET = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MAP_PARQUET}"
@@ -125,9 +141,17 @@ URL_REFERENCE_PLACEMENT_RUN_CURRENT = (
 
 PATH_HOST_FILTER_PROFILE_PREFIX = "/host-filter-profile"
 PATH_HOST_FILTER_PROFILE_ROOT = ""  # list against the prefix itself
+PATH_HOST_FILTER_PROFILE_BY_IDX = "/{host_filter_profile_idx}"
+PATH_HOST_FILTER_PROFILE_CHANGE = "/{host_filter_profile_idx}/change"
 
 URL_HOST_FILTER_PROFILE_PREFIX = f"{API_PREFIX}{PATH_HOST_FILTER_PROFILE_PREFIX}"
 URL_HOST_FILTER_PROFILE_LIST = f"{URL_HOST_FILTER_PROFILE_PREFIX}{PATH_HOST_FILTER_PROFILE_ROOT}"
+URL_HOST_FILTER_PROFILE_BY_IDX = (
+    f"{URL_HOST_FILTER_PROFILE_PREFIX}{PATH_HOST_FILTER_PROFILE_BY_IDX}"
+)
+URL_HOST_FILTER_PROFILE_CHANGE = (
+    f"{URL_HOST_FILTER_PROFILE_PREFIX}{PATH_HOST_FILTER_PROFILE_CHANGE}"
+)
 
 # =============================================================================
 # /prep-protocol/*
@@ -175,6 +199,10 @@ class LibraryPrimitive(StrEnum):
     # for a job that has no database access. See
     # qiita_control_plane.actions.library.export_subject_genome_map.
     EXPORT_SUBJECT_GENOME_MAP = "export-subject-genome-map"
+    # Copy a derived host reference's membership from its source, minus the flags its
+    # derivation snapshotted. See
+    # qiita_control_plane.actions.library.derive_host_membership.
+    DERIVE_HOST_MEMBERSHIP = "derive-host-membership"
     # One assembly run's membership rows `(feature_idx, kind, bin_id, genome_idx)`, from
     # qiita.assembly_membership, for the placement steps. See
     # qiita_control_plane.actions.library.export_assembly_membership.

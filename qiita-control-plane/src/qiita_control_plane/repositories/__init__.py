@@ -29,13 +29,14 @@ _ROW_LOCK_CLAUSES: dict[RowLock, str] = {
     "key_share": " FOR KEY SHARE",
 }
 
-ExistsEntity = Literal["study", "sequencing_run", "prep_sample", "biosample"]
+ExistsEntity = Literal["study", "sequencing_run", "prep_sample", "biosample", "host_filter_profile"]
 
 _EXISTS_ENTITY_TABLES: dict[ExistsEntity, str] = {
     "study": "qiita.study",
     "sequencing_run": "qiita.sequencing_run",
     "prep_sample": "qiita.prep_sample",
     "biosample": "qiita.biosample",
+    "host_filter_profile": "qiita.host_filter_profile",
 }
 
 # pg advisory-lock keys are int4; mask a bigint (idx, cohort id) into positive

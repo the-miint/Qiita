@@ -46,8 +46,9 @@ _WORK_TICKET_TERMINAL_STATES = TERMINAL_WORK_TICKET_STATES
 
 
 class ReferenceDeleteBlocked(Exception):
-    """Raised when a reference cannot be deleted. `alignment_definitions` and
-    `genome_derivations` and `krepp_builds` (krepp builds not yet removed) block
+    """Raised when a reference cannot be deleted. `alignment_definitions`,
+    `genome_derivations`, `derived_references`, `host_filter_profiles` and
+    `krepp_builds` (krepp builds not yet removed) block
     unconditionally (even with force); `in_flight` work tickets always block;
     `terminal` work tickets block only when the caller did not pass force=True."""
 
@@ -59,6 +60,8 @@ class ReferenceDeleteBlocked(Exception):
         terminal: int,
         alignment_definitions: int = 0,
         genome_derivations: int = 0,
+        derived_references: int = 0,
+        host_filter_profiles: int = 0,
         krepp_builds: int = 0,
     ) -> None:
         self.reference_idx = reference_idx
@@ -66,13 +69,14 @@ class ReferenceDeleteBlocked(Exception):
         self.terminal = terminal
         self.alignment_definitions = alignment_definitions
         self.genome_derivations = genome_derivations
+        self.derived_references = derived_references
+        self.host_filter_profiles = host_filter_profiles
         self.krepp_builds = krepp_builds
-        # Alignment definitions, genome derivations and krepp builds all block even with
-        # force; alignment definitions are the one the operator most needs to act on, so
-        # they are reported first when present. The DuckLake
-        # `alignment` rows are keyed on `feature_idx`, which this delete would
-        # orphan-GC, and no route deletes a completed alignment's rows, so a
-        # reference that has been aligned against is kept.
+        # Alignment definitions are the blocker the operator most needs to act on, so
+        # they are reported first when present. The DuckLake `alignment` rows are keyed
+        # on `feature_idx`, which this delete would orphan-GC, and no route deletes a
+        # completed alignment's rows, so a reference that has been aligned against is
+        # kept.
         if alignment_definitions:
             reason = (
                 f"{alignment_definitions} alignment definition(s) align against it; "
@@ -88,6 +92,18 @@ class ReferenceDeleteBlocked(Exception):
             reason = (
                 f"it asserts {genome_derivations} genome derivation(s) "
                 "(qiita.genome_derivation), so it cannot be deleted, with or without force"
+            )
+        elif derived_references:
+            reason = (
+                f"{derived_references} reference(s) derived from it name it as their"
+                " source, and their snapshots hold its host contig flags; delete those"
+                " first. Force does not override this"
+            )
+        elif host_filter_profiles:
+            reason = (
+                f"{host_filter_profiles} host-filter profile(s) name it or have named it;"
+                " a profile's change history is kept, so the reference is too. Force"
+                " does not override this"
             )
         elif krepp_builds:
             reason = (
@@ -133,8 +149,9 @@ async def assert_reference_deletable(
     Returns the reference's current status on success. Raises
     ReferenceNotFound if it doesn't exist, or ReferenceDeleteBlocked if work
     tickets reference it (in-flight always; terminal unless force), if any
-    alignment definition aligns against it, or if it asserts any genome derivation
-    (both always, even with force). Run this
+    alignment definition aligns against it, if it asserts any genome derivation, if
+    any reference was derived from it, or if a host-filter profile or profile change
+    names it (all always, even with force). Run this
     *before* any destructive step so a blocked delete touches nothing.
 
     `hold=True` locks the reference row until the caller's transaction ends, which must
@@ -142,8 +159,10 @@ async def assert_reference_deletable(
     see what the wait was for). An INSERT of a row whose foreign key names the reference
     (a work ticket, a genome derivation) takes a key-share lock on it: one that has not
     committed yet makes this wait and then count its row, and one that starts later
-    waits for the delete. A write that leaves no such lock is not held out: a change to
-    an existing ticket's state, or an alignment definition, whose reference is JSON."""
+    waits for the delete. So does a write that reads the reference through
+    `routes._helpers.share_reference_row` first (a contig flag or unflag, a derive, a
+    profile repoint). A write that leaves no such lock is not held out: a change to an
+    existing ticket's state, or an alignment definition, whose reference is JSON."""
     lock = row_lock_clause(conn, "update" if hold else None)
     status = await conn.fetchval(
         f"SELECT status FROM qiita.reference WHERE reference_idx = $1{lock}", reference_idx
@@ -173,6 +192,25 @@ async def assert_reference_deletable(
         "SELECT count(*) FROM qiita.genome_derivation WHERE asserted_by_reference_idx = $1",
         reference_idx,
     )
+    derived_references = await conn.fetchval(
+        "SELECT count(*) FROM qiita.reference_derivation WHERE source_reference_idx = $1",
+        reference_idx,
+    )
+    # A profile names its builds, and a profile change names both sides of a repoint,
+    # by RESTRICT foreign key. Counted here (the profiles that name it now or did
+    # once) so that the delete is refused before any data is removed, not at the
+    # final reference DELETE. Blocks even with force.
+    host_filter_profiles = await conn.fetchval(
+        "SELECT count(*) FROM ("
+        "  SELECT idx FROM qiita.host_filter_profile"
+        "  WHERE $1 IN (rype_reference_idx, minimap2_reference_idx)"
+        "  UNION"
+        "  SELECT host_filter_profile_idx FROM qiita.host_filter_profile_change"
+        "  WHERE $1 IN (previous_rype_reference_idx, previous_minimap2_reference_idx,"
+        "               rype_reference_idx, minimap2_reference_idx)"
+        ") p",
+        reference_idx,
+    )
     # Tickets fixed to a krepp build (work_ticket.reference_index_idx) are not
     # scoped to the reference, so the reference_idx gate above cannot see them; a
     # build is removed only once none of them runs on it
@@ -188,6 +226,8 @@ async def assert_reference_deletable(
     if (
         alignment_definitions
         or genome_derivations
+        or derived_references
+        or host_filter_profiles
         or krepp_builds
         or in_flight
         or (terminal and not force)
@@ -198,6 +238,8 @@ async def assert_reference_deletable(
             terminal=terminal,
             alignment_definitions=alignment_definitions,
             genome_derivations=genome_derivations,
+            derived_references=derived_references,
+            host_filter_profiles=host_filter_profiles,
             krepp_builds=krepp_builds,
         )
     return status
@@ -214,6 +256,7 @@ async def delete_reference_cascade(
 
     The schema uses ON DELETE RESTRICT throughout (no cascades), so order is
     explicit: work_ticket (→ work_ticket_step CASCADEs) → reference_index →
+    derivation snapshot → reference_derivation → host_contig_flag →
     reference_membership → annotation_to_term → reference_annotation → orphan
     annotation_term → orphan feature_genome/feature → orphan genome → reference.
     Features, genomes and terms are deleted only when *orphaned* — claimed by
@@ -290,6 +333,22 @@ async def delete_reference_cascade(
     index_deleted = _rowcount(
         await conn.execute(
             "DELETE FROM qiita.reference_index WHERE reference_idx = $1", reference_idx
+        )
+    )
+    # This reference's own provenance, if it was derived: the snapshot rows name the
+    # derivation row. A reference derived FROM this one is refused by the gate.
+    await conn.execute(
+        "DELETE FROM qiita.reference_derivation_to_host_contig_flag WHERE reference_idx = $1",
+        reference_idx,
+    )
+    await conn.execute(
+        "DELETE FROM qiita.reference_derivation WHERE reference_idx = $1", reference_idx
+    )
+    # Must precede the membership delete: a flag's composite FK names a member. A
+    # flag that a derivation snapshotted is held by that derivation, which the gate refuses.
+    host_contig_flag_deleted = _rowcount(
+        await conn.execute(
+            "DELETE FROM qiita.host_contig_flag WHERE reference_idx = $1", reference_idx
         )
     )
     membership_deleted = _rowcount(
@@ -378,6 +437,7 @@ async def delete_reference_cascade(
     await conn.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", reference_idx)
 
     return {
+        "host_contig_flag_deleted": host_contig_flag_deleted,
         "membership_deleted": membership_deleted,
         "annotation_deleted": annotation_deleted,
         "annotation_term_link_deleted": annotation_term_link_deleted,
@@ -415,14 +475,24 @@ async def transition_reference_status(
     if not valid_sources:
         raise IllegalStatusTransition(current=None, target=target)
 
-    row = await pool.fetchrow(
+    sql = (
         "UPDATE qiita.reference SET status = $1"
         " WHERE reference_idx = $2 AND status = ANY($3::text[])"
-        f" RETURNING {REFERENCE_RETURNING}",
-        str(target),
-        reference_idx,
-        valid_sources,
     )
+    args: list[object] = [str(target), reference_idx, valid_sources]
+    if target in (ReferenceStatus.LOADING, ReferenceStatus.HASHING):
+        # A reference leaves `pending` one of two ways, and its reference_derivation
+        # row says which: a derived one goes straight to `loading` (its membership
+        # is copied from an already-minted source), any other hashes and mints
+        # first. Each edge needs the matching answer, so neither ingest can run on
+        # a reference that belongs to the other.
+        derived = "EXISTS" if target == ReferenceStatus.LOADING else "NOT EXISTS"
+        sql += (
+            f" AND (status <> $4 OR {derived} ("
+            "   SELECT 1 FROM qiita.reference_derivation d WHERE d.reference_idx = $2))"
+        )
+        args.append(str(ReferenceStatus.PENDING))
+    row = await pool.fetchrow(f"{sql} RETURNING {REFERENCE_RETURNING}", *args)
     if row is not None:
         return ReferenceResponse(**dict(row))
 
