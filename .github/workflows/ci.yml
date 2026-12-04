@@ -116,8 +116,6 @@ jobs:
           # build fails against a Python newer than pyo3 supports.
           python-version: "3.14"
       - run: make test-python
-        env:
-          PYTEST_ADDOPTS: "--durations=60 --durations-min=0.5"
 
   test-control-plane-with-db:
     needs: config
@@ -139,8 +137,6 @@ jobs:
         if: runner.os == 'macOS'
       # Only the `db` tests: test-python already runs the rest of the suite.
       - run: make test-control-plane-with-db CP_WITH_DB_ARGS="-m db"
-        env:
-          PYTEST_ADDOPTS: "--durations=60 --durations-min=0.5"
 
   # The integration tests run in four jobs per OS, each with its own Postgres:
   # the Python modules in two shards, and the Rust DuckLake tests in two (the
