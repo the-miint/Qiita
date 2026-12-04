@@ -1,0 +1,32 @@
+rfam-15.1-rrna.hmm.gz
+=====================
+
+Eight profile HMMs for the rRNA families the verify-data-type check classifies, built
+from the Rfam 15.1 seed alignments:
+
+  RF00177  SSU_rRNA_bacteria      RF02541  LSU_rRNA_bacteria
+  RF01959  SSU_rRNA_archaea       RF02540  LSU_rRNA_archaea
+  RF01960  SSU_rRNA_eukarya       RF02543  LSU_rRNA_eukarya
+  RF00001  5S_rRNA                RF00002  5_8S_rRNA
+
+Source: ftp.ebi.ac.uk/pub/databases/Rfam/15.1/Rfam.seed.gz
+
+Build (HMMER 3.4, Aug 2023; Easel `esl-afetch` from the same release):
+
+  esl-afetch Rfam.seed RF00177 RF01959 RF01960 RF02541 RF02540 RF02543 RF00001 RF00002 \
+      > rrna.seed.sto
+  hmmbuild --rna rfam_seed_rrna.hmm rrna.seed.sto
+
+`rrna.seed.sto` has sha256 6a736199f899d6a543d7f247cc493f61727e9e6e6eb9b400341b55492aeb816a.
+The decompressed model has sha256 b6f90923d3a2c3bb805a75ca7b70547d19dbdf0d445953c22a5c64b6e7497abd
+(`MODEL_SHA256` in jobs/marker_gene_check.py). hmmbuild stamps a DATE line into each
+model, so a rebuild gives different bytes: the image carries this file and never rebuilds
+it. Replacing it means updating `MODEL_SHA256` and `RFAM_RELEASE` in the job, the checksum
+in Apptainer.def, and the file name.
+
+License: Rfam data is released under CC0 1.0. The HMMs are derived from it and carry the
+same terms. HMMER is BSD-3-Clause and is installed from bioconda at image build, not
+stored here.
+
+Citation: Ontiveros-Palacios N, et al. Rfam 15: RNA families database in 2025.
+Nucleic Acids Res 53(D1):D258-D267 (2025). doi:10.1093/nar/gkae1023

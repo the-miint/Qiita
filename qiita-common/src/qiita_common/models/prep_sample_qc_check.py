@@ -5,6 +5,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, FiniteFloat
 
+from qiita_common.qc_metrics import DataTypeMetrics
+
 
 class QcCheck(StrEnum):
     """Mirrors the `prep_sample_qc_check_check_values` CHECK."""
@@ -52,6 +54,7 @@ class QcCheckResult(BaseModel):
     reason: str | None = None
     measured_value: FiniteFloat | None = None
     threshold: FiniteFloat | None = None
+    metrics: DataTypeMetrics | None = None
 
 
 class PrepSampleQcCheck(BaseModel):
@@ -62,6 +65,7 @@ class PrepSampleQcCheck(BaseModel):
     alignment_idx: int | None
     measured_value: float | None
     threshold: float | None
+    data_type_metric: DataTypeMetrics | None
     work_ticket_idx: int
     created_at: datetime
     state: QcCheckState

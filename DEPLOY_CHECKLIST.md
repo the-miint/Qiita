@@ -23,15 +23,22 @@ _None yet._
 
 ### 3. Migrations
 
-_None yet._
+- `20261130000002_prep_sample_data_type_metric` adds `qiita.prep_sample_data_type_metric`, empty,
+  one row per `data_type` QC check. `dbmate` applies it; there is nothing to backfill. (#912)
 
 ### 4. Deploy
 
-_None yet._
+- The new `verify-data-type` 1.0.0 workflow reaches `qiita.action` through `qiita-admin actions
+  sync` in `activate.sh`, and `deploy/build-sifs.sh` in `activate.sh` builds its
+  `hmmer-3.4-rfam-15.1-rrna.sif`. (#912)
 
 ### 5. Verify
 
-_None yet._
+- `verify-data-type` is registered and enabled (expect one row, `1.0.0`, `t`):
+  ```bash
+  psql "$DATABASE_URL" -tAc "SELECT version, enabled FROM qiita.action WHERE action_id = 'verify-data-type'"
+  ```
+  (#912)
 
 ### 6. After the deploy verifies green
 
