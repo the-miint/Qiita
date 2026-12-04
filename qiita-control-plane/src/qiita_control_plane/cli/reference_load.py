@@ -89,7 +89,6 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_BY_IDX,
     URL_WORK_TICKET_PREFIX,
 )
-from qiita_common.auth_constants import BEARER_PREFIX
 from qiita_common.chunking import (
     ANNOTATION_STRAND_WARNING,
     CHUNK_ROW_GROUP_SIZE,
@@ -100,7 +99,7 @@ from qiita_common.chunking import (
 )
 from qiita_common.models import TERMINAL_WORK_TICKET_STATES
 
-from . import _watch
+from . import _common, _watch
 
 if TYPE_CHECKING:
     import pyarrow.flight as flight
@@ -366,10 +365,6 @@ def _open_upload_stream(file_path: Path, role: str):
 # =============================================================================
 
 
-def _auth_headers(token: str) -> dict[str, str]:
-    return {"Authorization": f"{BEARER_PREFIX}{token}"}
-
-
 async def _post(
     http: httpx.AsyncClient,
     token: str,
@@ -381,7 +376,7 @@ async def _post(
     """Authenticated POST that asserts the response status and returns
     the decoded JSON body. `url` is the full path including API_PREFIX
     (e.g. `URL_UPLOAD_PREFIX`)."""
-    resp = await http.post(url, headers=_auth_headers(token), json=body or {})
+    resp = await http.post(url, headers=_common._auth_headers(token), json=body or {})
     if resp.status_code not in expected_status:
         raise httpx.HTTPStatusError(
             f"POST {url} expected {sorted(expected_status)}, got {resp.status_code}: {resp.text}",
@@ -396,7 +391,7 @@ async def _get(
     token: str,
     url: str,
 ) -> dict[str, Any]:
-    resp = await http.get(url, headers=_auth_headers(token))
+    resp = await http.get(url, headers=_common._auth_headers(token))
     resp.raise_for_status()
     return resp.json()
 
