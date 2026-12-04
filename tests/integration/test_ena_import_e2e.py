@@ -49,7 +49,12 @@ from qiita_control_plane.testing.unique_names import (
     unique_ena_accession,
 )
 
-from _ena_fakes import fake_stage_run_reads_factory, no_sra_object, portal_from
+from _ena_fakes import (
+    fake_stage_run_reads_factory,
+    local_get_sequence_range,
+    no_sra_object,
+    portal_from,
+)
 from conftest import cleanup_ena_study, ducklake_connect
 
 _DOWNLOAD_ENA_STUDY_YAML_PATH = (
@@ -484,6 +489,9 @@ async def test_batch_driver_to_register_files_to_ducklake_full_span(
         )
 
     monkeypatch.setattr(sequence_range_retry, "mint_sequence_range", _local_mint)
+    monkeypatch.setattr(
+        sequence_range_retry, "get_sequence_range", local_get_sequence_range(postgres_pool)
+    )
 
     ena_run_map_path = tmp_path / "ena_run_map.parquet"
     _write_ena_run_map(ena_run_map_path, roster)
@@ -627,6 +635,9 @@ async def test_run_list_import_ingests_only_the_listed_runs(
         )
 
     monkeypatch.setattr(sequence_range_retry, "mint_sequence_range", _local_mint)
+    monkeypatch.setattr(
+        sequence_range_retry, "get_sequence_range", local_get_sequence_range(postgres_pool)
+    )
 
     ena_run_map_path = tmp_path / "ena_run_map.parquet"
     _write_ena_run_map(ena_run_map_path, [(psi, run) for run, psi in roster])
@@ -730,6 +741,9 @@ async def test_pool_with_a_permanently_failed_run_lands_the_rest_and_reads_compl
         )
 
     monkeypatch.setattr(sequence_range_retry, "mint_sequence_range", _local_mint)
+    monkeypatch.setattr(
+        sequence_range_retry, "get_sequence_range", local_get_sequence_range(postgres_pool)
+    )
 
     ena_run_map_path = tmp_path / "ena_run_map.parquet"
     _write_ena_run_map(ena_run_map_path, [(psi, run) for run, psi in roster])

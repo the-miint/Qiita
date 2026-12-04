@@ -27,7 +27,12 @@ from qiita_common.actions import ActionDefinition, WorkflowAction
 from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 
-from _ena_fakes import fake_stage_run_reads_factory, no_sra_object, portal_from
+from _ena_fakes import (
+    fake_stage_run_reads_factory,
+    local_get_sequence_range,
+    no_sra_object,
+    portal_from,
+)
 from conftest import ducklake_connect
 
 _DOWNLOAD_ENA_STUDY_YAML_PATH = (
@@ -198,6 +203,9 @@ async def test_ena_reads_land_in_ducklake_read_via_register_files(
         )
 
     monkeypatch.setattr(sequence_range_retry, "mint_sequence_range", _local_mint)
+    monkeypatch.setattr(
+        sequence_range_retry, "get_sequence_range", local_get_sequence_range(postgres_pool)
+    )
 
     # No network, no checked-in fixture: the whole read_ena_sequences seam is
     # replaced with an inline DuckDB COPY of a few ENA-shaped rows.

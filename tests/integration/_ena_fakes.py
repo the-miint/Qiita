@@ -1,6 +1,7 @@
 """Fakes for `ingest_ena_reads`' fetch seams, shared by the ENA e2e tests: a staged
-ENA intermediate, an SRA with no object for any run, and a Portal whose counts agree
-with the faked rows. Patched onto the job module by each test (`monkeypatch.setattr`)."""
+ENA intermediate, an SRA with no object for any run, a Portal whose counts agree
+with the faked rows, and the control plane's sequence-range read. Patched onto the
+job module, or onto `sequence_range_retry`, by each test (`monkeypatch.setattr`)."""
 
 from __future__ import annotations
 
@@ -72,3 +73,29 @@ def portal_from(by_run: dict[str, list[tuple]]):
         return len(rows), sum(len(r[2]) + len(r[4] or "") for r in rows)
 
     return _portal_counts
+
+
+def local_get_sequence_range(postgres_pool):
+    """A `get_sequence_range` fake that reads, from the test's database, the row the
+    control plane's GET route reads (`fetch_sequence_range_by_prep_sample_idx`), as
+    the tests' `_local_mint` runs the control plane's mint SQL in-process. The job
+    reads a run's range before fetching it, so with no control plane listening, the
+    real client fails every run as `control_plane_unreachable`."""
+    from qiita_compute_orchestrator.sequence_range import MintedSequenceRange
+    from qiita_control_plane.repositories.sequence_range import (
+        fetch_sequence_range_by_prep_sample_idx,
+    )
+
+    async def _get(*, http, prep_sample_idx):
+        row = await fetch_sequence_range_by_prep_sample_idx(postgres_pool, prep_sample_idx)
+        if row is None:
+            return None
+        return MintedSequenceRange(
+            prep_sample_idx=row["prep_sample_idx"],
+            sequence_idx_start=row["sequence_idx_start"],
+            sequence_idx_stop=row["sequence_idx_stop"],
+            minted_by_work_ticket_idx=row["minted_by_work_ticket_idx"],
+            minted_by_work_ticket_state=row["minted_by_work_ticket_state"],
+        )
+
+    return _get
