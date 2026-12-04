@@ -65,7 +65,7 @@ _None yet._
   fetches the jest-phylo 0.3.2 wheel (PyPI) and JEST.py at the JEST repository's commit 139e3541b3 (GitHub), each
   checked by sha256 (#977).
 - `assembly-placement-jest-0.3.2.sif` rebuilds automatically at the deploy, under the same name, to
-  pick up `jest_filter.py` turning off JEST's consensus placement error (#TBD).
+  pick up `jest_filter.py` turning off JEST's consensus placement error (#992).
 - The six placement lake tables and their `_current` macros are created at data-plane start (#977).
   A placement mints a `qiita.processing` row with `workflow` `placement`; `GET /processing`
   leaves it out, and the processing roster and sample-status routes refuse it (422) (#977).
