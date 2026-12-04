@@ -5,4 +5,5 @@
   the default radius-1 table from 0.12 s to 0.02 s.
 - **macOS CI runs five jobs instead of eight (#997).** GitHub runs at most five macOS jobs
   of this repository at once, so the other three queued. `lint-python` and `rust` now run on
-  Ubuntu only, and on macOS the Rust lint, unit and integration tests share one job.
+  Ubuntu only (on macOS, the Rust lint and unit tests run in the second Python integration
+  shard), and the macOS Rust integration tests run in one job.
