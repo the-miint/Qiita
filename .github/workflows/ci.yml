@@ -115,6 +115,8 @@ jobs:
           # CPython it can find (3.15 once released) and pydantic-core's pyo3
           # build fails against a Python newer than pyo3 supports.
           python-version: "3.14"
+      - uses: ./.github/actions/macos-resolve-hostname
+        if: runner.os == 'macOS'
       - run: make test-python
         env:
           PYTEST_ADDOPTS: "--durations=60 --durations-min=0.5"
@@ -135,6 +137,8 @@ jobs:
           # CPython it can find (3.15 once released) and pydantic-core's pyo3
           # build fails against a Python newer than pyo3 supports.
           python-version: "3.14"
+      - uses: ./.github/actions/macos-resolve-hostname
+        if: runner.os == 'macOS'
       - uses: ./.github/actions/setup-host-postgres
         if: runner.os == 'macOS'
       # Only the `db` tests: test-python already runs the rest of the suite.
@@ -181,6 +185,8 @@ jobs:
         if: runner.os == 'macOS'
         with:
           ducklake: "true"
+      - uses: ./.github/actions/macos-resolve-hostname
+        if: runner.os == 'macOS'
       - run: make test-integration-python
         env:
           QIITA_INTEGRATION_SHARD: ${{ matrix.shard }}
