@@ -1,8 +1,6 @@
 """DB-tier checks of the preflight control templates in `control_types.yml`
 and of the `control_source` global field a created control carries."""
 
-import uuid
-
 import pytest
 from qiita_common.control_types import load_preflight_control_templates
 from qiita_common.models import (
@@ -12,15 +10,17 @@ from qiita_common.models import (
     FieldDataType,
     Tier,
 )
+from run_preflight import InputSampleIdentifiers, InputSampleIdentity
 
+from qiita_control_plane.preflight_presubmit import (
+    ControlBiosampleToCreate,
+    _create_control_biosample,
+)
 from qiita_control_plane.repositories._sample_helpers import (
     fetch_biosample_checklist_requirements,
     fetch_metadata_checklist_idx_by_name,
 )
-from qiita_control_plane.repositories.biosample import (
-    BiosampleImportResult,
-    import_biosample_from_owner_biosample_id,
-)
+from qiita_control_plane.repositories.biosample import fetch_biosamples_by_idxs
 from qiita_control_plane.testing.db_seeds import seed_study, seed_user_principal
 from qiita_control_plane.testing.postgres import rolled_back
 from qiita_control_plane.testing.tiers import ADMIN_EVERYWHERE
@@ -55,14 +55,20 @@ async def test_load_preflight_control_templates_cover_checklist(
 async def test_load_preflight_control_templates_create_biosample(
     postgres_pool, preflight_sample_type
 ):
-    """Tests the case where a biosample is created from a template the way a
-    new control is: every value is accepted by the write path. Rolled back."""
+    """Tests the case where a control biosample is created from a template:
+    every value is accepted by the write path, and the biosample carries the
+    template's checklist. Rolled back."""
     template = _TEMPLATES[preflight_sample_type]
-    metadata = {
-        **template.fixed_metadata,
-        BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE: template.qiita_sample_type_term_id,
-        BIOSAMPLE_FIELD_CONTROL_SOURCE: "preflight_sha256=0;input_sample_idx=1;run=R;plate=P",
-    }
+    identity = InputSampleIdentity(
+        input_sample_idx=1,
+        sample_name=None,
+        sample_type=preflight_sample_type,
+        biosample=InputSampleIdentifiers(None, None, None, None),
+        primary_project_idx=1,
+        secondary_project_idxs=(),
+        effective_do_not_use=False,
+        locator="input_sample_idx=1;run=R;plate=P",
+    )
 
     async with rolled_back(postgres_pool) as conn:
         # Seed the caller and study inside the transaction so nothing persists
@@ -71,26 +77,21 @@ async def test_load_preflight_control_templates_create_biosample(
         checklist_idx = await fetch_metadata_checklist_idx_by_name(
             conn, template.metadata_checklist
         )
-        result = await import_biosample_from_owner_biosample_id(
-            conn,
-            primary_study_idx=study_idx,
-            owner_idx=caller_idx,
-            owner_biosample_id_field_name="constructed_sample_name",
-            owner_biosample_id_value=str(uuid.uuid4()),
-            caller_idx=caller_idx,
-            metadata=metadata,
-            tiers=ADMIN_EVERYWHERE,
-            metadata_checklist_idx=checklist_idx,
-            global_internal_names=True,
-        )
+        control_biosample_to_create = ControlBiosampleToCreate(identity, study_idx, (), template)
 
-    expected = BiosampleImportResult(
-        biosample_idx=result.biosample_idx,
-        owner_id_biosample_study_field_idx=result.owner_id_biosample_study_field_idx,
-        owner_id_biosample_study_field_created=True,
-        deferred_metadata=None,
-    )
-    assert result == expected
+        biosample_idx = await _create_control_biosample(
+            conn,
+            control_biosample_to_create,
+            caller_idx=caller_idx,
+            tiers=ADMIN_EVERYWHERE,
+            preflight_sha256="0",
+            metadata_checklist_idx=checklist_idx,
+        )
+        rows = await fetch_biosamples_by_idxs(conn, [biosample_idx])
+
+    actual = {idx: row["metadata_checklist_name"] for idx, row in rows.items()}
+    expected = {biosample_idx: template.metadata_checklist}
+    assert actual == expected
 
 
 async def test_control_source_global_field(postgres_pool):

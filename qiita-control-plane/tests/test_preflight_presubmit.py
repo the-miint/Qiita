@@ -5,11 +5,21 @@ rule is exercised without Postgres. The reads are db-marked test by test, and
 each runs in a transaction that is rolled back.
 """
 
+import hashlib
+
 import asyncpg
 import pytest
 from qiita_common.auth_constants import MAX_ACCESSION_LENGTH
-from qiita_common.control_types import PreflightControlTemplate
-from qiita_common.models import RequestItemProblem, RequestItemWarning, normalize_matrix_tube_id
+from qiita_common.control_types import PreflightControlTemplate, load_preflight_control_templates
+from qiita_common.models import (
+    BIOSAMPLE_FIELD_CONTROL_SOURCE,
+    BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
+    MissingReasonRef,
+    RequestItemProblem,
+    RequestItemWarning,
+    TerminologyTermRef,
+    normalize_matrix_tube_id,
+)
 from qiita_common.models.biosample import MAX_ROSTER_TUBE_TEXT_LENGTH
 from run_preflight import (
     InputSampleIdentifiers,
@@ -26,18 +36,29 @@ from run_preflight.constants import SAMPLE_TYPE_STANDARD, InputSampleIdentifierK
 from run_preflight.db import ProjectIdentifiers
 
 from qiita_control_plane.preflight_presubmit import (
+    CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD,
     LEGACY_SAMPLE_NAME_DISPLAY_NAME,
     ControlBiosampleToCreate,
     MalformedPreflightError,
     PreflightPresubmitFacts,
     PreflightPresubmitPlan,
     PreflightPresubmitResult,
+    _create_control_biosample,
     classify_preflight,
     fetch_presubmit_facts,
     presubmit_preflight,
 )
-from qiita_control_plane.repositories._sample_helpers import MetadataUnknownFieldsError
-from qiita_control_plane.repositories.biosample import import_biosample_from_owner_biosample_id
+from qiita_control_plane.repositories._sample_helpers import (
+    MetadataUnknownFieldsError,
+    fetch_global_metadata,
+    fetch_local_metadata,
+    fetch_metadata_checklist_idx_by_name,
+)
+from qiita_control_plane.repositories.biosample import (
+    fetch_biosamples_by_idxs,
+    import_biosample_from_owner_biosample_id,
+)
+from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.study import insert_study
 from qiita_control_plane.testing.db_seeds import (
     retire_biosample,
@@ -69,9 +90,12 @@ NO_BIOSAMPLES = {
     "matrix_tube_id": {},
 }
 NO_STUDIES = {"bioproject_accession": {}, "ena_study_accession": {}, "export_entity_id": {}}
-# A standard sample and an extraction_blank control in the amplicon fixture
+# A standard sample and two extraction_blank controls in the amplicon fixture; the
+# first control's 9-digit tube is stored zero-padded
 AMPLICON_STANDARD_SAMPLE = "sample.00001"
 AMPLICON_CONTROL_SAMPLE = "BLANK.S4.4.D2"
+AMPLICON_SECOND_CONTROL_SAMPLE = "BLANK.S4.4.D9"
+AMPLICON_CONTROL_SAMPLE_STORED_TUBE = "0363343011"
 
 # Project 1 resolves by bioproject to study 101, project 2 by export id to 102;
 # project 3's bioproject names nothing, project 4 has no identifier at all,
@@ -389,6 +413,46 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
                 ]
             ),
             id="control-projects-share-a-study-created-with-it-once",
+        ),
+        pytest.param(
+            [
+                _sample(23, sample_type="extraction_blank", tube="404"),
+                _sample(24, sample_type="extraction_blank", tube="0000000404"),
+            ],
+            False,
+            PreflightPresubmitPlan(
+                control_biosamples_to_create=[
+                    ControlBiosampleToCreate(
+                        _sample(23, sample_type="extraction_blank", tube="404"),
+                        101,
+                        (),
+                        BLANK_TEMPLATE,
+                    ),
+                    ControlBiosampleToCreate(
+                        _sample(24, sample_type="extraction_blank", tube="0000000404"),
+                        101,
+                        (),
+                        BLANK_TEMPLATE,
+                    ),
+                ],
+                problems=[
+                    _item(
+                        RequestItemProblem,
+                        23,
+                        f"shares matrix_tube_id '0000000404' with {_locator(24)}, and"
+                        " presubmit cannot create a biosample for a tube that several"
+                        " controls share",
+                    ),
+                    _item(
+                        RequestItemProblem,
+                        24,
+                        f"shares matrix_tube_id '0000000404' with {_locator(23)}, and"
+                        " presubmit cannot create a biosample for a tube that several"
+                        " controls share",
+                    ),
+                ],
+            ),
+            id="controls-to-create-share-a-tube",
         ),
         pytest.param(
             [_sample(21, sample_type="extraction_blank", accession="SAMN8", secondaries=(6,))],
@@ -781,6 +845,41 @@ def _do_not_use_warnings(
     return warnings
 
 
+async def _presubmit(
+    conn: asyncpg.Connection,
+    preflight_bytes: bytes,
+    caller_idx: int,
+    *,
+    check_legacy_sample_name: bool = False,
+) -> PreflightPresubmitResult:
+    """Presubmit `preflight_bytes` as `caller_idx` with admin tiers everywhere."""
+    result = await presubmit_preflight(
+        conn,
+        preflight_bytes,
+        caller_idx=caller_idx,
+        tiers=ADMIN_EVERYWHERE,
+        check_legacy_sample_name=check_legacy_sample_name,
+    )
+    return result
+
+
+def _expected_success(
+    result: PreflightPresubmitResult,
+    input_sample_identities: list[InputSampleIdentity],
+    project_identities: dict[int, ProjectIdentity],
+) -> PreflightPresubmitResult:
+    """Return the successful result expected for a preflight with these
+    identities, warning about every do-not-use sample, with the presubmitted
+    bytes copied from `result`."""
+    expected = PreflightPresubmitResult(
+        presubmitted_preflight=result.presubmitted_preflight,
+        problems=[],
+        warnings=_do_not_use_warnings(input_sample_identities),
+        item_count=len(input_sample_identities) + len(project_identities),
+    )
+    return expected
+
+
 async def _fetch_active_linked_study_idxs(
     conn: asyncpg.Connection, biosample_idx: int
 ) -> list[int]:
@@ -792,6 +891,77 @@ async def _fetch_active_linked_study_idxs(
     )
     study_idxs = [row["study_idx"] for row in rows]
     return study_idxs
+
+
+async def _fetch_created_control(
+    conn: asyncpg.Connection, biosample_idx: int, primary_study_idx: int
+) -> dict[str, object]:
+    """Return, for biosample `biosample_idx`, a dict of its stored tube,
+    checklist name and owner, the studies it is actively linked to, its global
+    metadata with each value in text form, and its local metadata in
+    `primary_study_idx`."""
+    rows = await fetch_biosamples_by_idxs(conn, [biosample_idx])
+    row = rows[biosample_idx]
+    linked_study_idxs = await _fetch_active_linked_study_idxs(conn, biosample_idx)
+    global_rows = await fetch_global_metadata(
+        conn, spec=BIOSAMPLE_METADATA_SPEC, entity_idx=biosample_idx, tiers=ADMIN_EVERYWHERE
+    )
+    local_rows = await fetch_local_metadata(
+        conn,
+        spec=BIOSAMPLE_METADATA_SPEC,
+        entity_idx=biosample_idx,
+        study_idx=primary_study_idx,
+        tiers=ADMIN_EVERYWHERE,
+    )
+    created = {
+        "matrix_tube_id": row["matrix_tube_id"],
+        "metadata_checklist_name": row["metadata_checklist_name"],
+        "owner_idx": row["owner_idx"],
+        "linked_study_idxs": linked_study_idxs,
+        "global_metadata": {name: _metadata_text(r.value) for name, r in global_rows.items()},
+        "local_metadata": {name: r.value for name, r in local_rows.items()},
+    }
+    return created
+
+
+def _metadata_text(value: object) -> str:
+    """Return the text form of `value`: a missing-value reason's name, a term's
+    id, or the value as a string."""
+    if isinstance(value, MissingReasonRef):
+        return value.name
+    if isinstance(value, TerminologyTermRef):
+        return value.term_id
+    return str(value)
+
+
+def _expected_created_control(
+    created: dict[str, object],
+    *,
+    matrix_tube_id: str | None,
+    owner_idx: int,
+    linked_study_idxs: list[int],
+    control_source: str,
+) -> dict[str, object]:
+    """Return the dict expected for an extraction_blank control biosample: the
+    given tube, owner, study links and control_source; the ERC000011 checklist;
+    the template's metadata in text form; and a constructed_sample_name owner
+    id, whose generated value is copied from `created`."""
+    generated_owner_id = created["local_metadata"].get(CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD)
+    expected = {
+        "matrix_tube_id": matrix_tube_id,
+        "metadata_checklist_name": "ERC000011",
+        "owner_idx": owner_idx,
+        "linked_study_idxs": linked_study_idxs,
+        "global_metadata": {
+            "taxon_id": "256318",
+            "collection_date": "missing: control sample",
+            "geographic_location_country_or_sea": "missing: control sample",
+            BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE: "control_blank",
+            BIOSAMPLE_FIELD_CONTROL_SOURCE: control_source,
+        },
+        "local_metadata": {CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD: generated_owner_id},
+    }
+    return expected
 
 
 @pytest.mark.db
@@ -827,20 +997,9 @@ async def test_presubmit_preflight_legacy_write_back(postgres_pool, build_amplic
             biosample_idx,
         )
 
-        result = await presubmit_preflight(
-            conn,
-            preflight_bytes,
-            caller_idx=caller_idx,
-            tiers=ADMIN_EVERYWHERE,
-            check_legacy_sample_name=True,
-        )
+        result = await _presubmit(conn, preflight_bytes, caller_idx, check_legacy_sample_name=True)
 
-    expected = PreflightPresubmitResult(
-        presubmitted_preflight=result.presubmitted_preflight,
-        problems=[],
-        warnings=_do_not_use_warnings(input_sample_identities),
-        item_count=len(input_sample_identities) + len(project_identities),
-    )
+    expected = _expected_success(result, input_sample_identities, project_identities)
     assert result == expected
 
     # The written-back export id is the sample's only identifier
@@ -879,22 +1038,11 @@ async def test_presubmit_preflight_links_existing_control(postgres_pool, build_a
             matrix_tube_id=normalize_matrix_tube_id(control.biosample.matrix_tube_id),
         )
 
-        result = await presubmit_preflight(
-            conn,
-            preflight_bytes,
-            caller_idx=caller_idx,
-            tiers=ADMIN_EVERYWHERE,
-            check_legacy_sample_name=False,
-        )
+        result = await _presubmit(conn, preflight_bytes, caller_idx)
         linked_study_idxs = await _fetch_active_linked_study_idxs(conn, biosample_idx)
 
     expected = (
-        PreflightPresubmitResult(
-            presubmitted_preflight=result.presubmitted_preflight,
-            problems=[],
-            warnings=_do_not_use_warnings(input_sample_identities),
-            item_count=len(input_sample_identities) + len(project_identities),
-        ),
+        _expected_success(result, input_sample_identities, project_identities),
         sorted([study_idx, other_study_idx]),
     )
     assert (result, linked_study_idxs) == expected
@@ -907,20 +1055,120 @@ async def test_presubmit_preflight_links_existing_control(postgres_pool, build_a
 
 
 @pytest.mark.db
+@pytest.mark.parametrize(
+    ("cleared", "expected_tube"),
+    [
+        pytest.param(("biosample_accession", "matrix_tube_id"), None, id="no-identifier"),
+        pytest.param(
+            ("biosample_accession",), AMPLICON_CONTROL_SAMPLE_STORED_TUBE, id="unmatched-tube"
+        ),
+    ],
+)
+async def test_presubmit_preflight_creates_control(
+    postgres_pool, build_amplicon_preflight, cleared, expected_tube
+):
+    """Tests the case where a control has no identifier, or only a tube that no
+    biosample has: a biosample is created from its template, linked to the
+    project's study, and its export id is written into the returned preflight."""
+    original = build_amplicon_preflight().read_bytes()
+    original_identities, _ = _read_preflight(original)
+    control = _by_sample_name(original_identities, AMPLICON_CONTROL_SAMPLE)
+    preflight_bytes = _edit_preflight(
+        original, keep={control.input_sample_idx}, clear={control.input_sample_idx: cleared}
+    )
+    input_sample_identities, project_identities = _read_preflight(preflight_bytes)
+    (project_identity,) = project_identities.values()
+    uploaded_control = _by_sample_name(input_sample_identities, AMPLICON_CONTROL_SAMPLE)
+
+    async with rolled_back(postgres_pool) as conn:
+        caller_idx, study_idx, _ = await _seed_caller_and_study(
+            conn, project_identity.identifiers.bioproject_accession
+        )
+
+        result = await _presubmit(conn, preflight_bytes, caller_idx)
+
+        # Find the created biosample by the export id written back for the control
+        returned_identities, _ = _read_preflight(result.presubmitted_preflight)
+        returned_control = _by_sample_name(returned_identities, AMPLICON_CONTROL_SAMPLE)
+        export_id = returned_control.biosample.biosample_export_entity_id
+        biosample_idx = await conn.fetchval(
+            "SELECT biosample_idx FROM qiita.exported_entity WHERE export_entity_id = $1",
+            export_id,
+        )
+        created = await _fetch_created_control(conn, biosample_idx, study_idx)
+
+    preflight_sha256 = hashlib.sha256(preflight_bytes).hexdigest()
+    expected = (
+        _expected_success(result, input_sample_identities, project_identities),
+        uploaded_control.biosample._replace(biosample_export_entity_id=export_id),
+        _expected_created_control(
+            created,
+            matrix_tube_id=expected_tube,
+            owner_idx=caller_idx,
+            linked_study_idxs=[study_idx],
+            control_source=f"preflight_sha256={preflight_sha256};{uploaded_control.locator}",
+        ),
+    )
+    assert (result, returned_control.biosample, created) == expected
+
+
+@pytest.mark.db
+async def test__create_control_biosample_secondary_studies(postgres_pool):
+    """Tests the case where a control's projects name a second study: the new
+    biosample is linked to both, carries the template's metadata and the
+    control_source built from the hash and locator, and stores its tube
+    zero-padded."""
+    identity = _sample(7, name="BLANK.1", sample_type="extraction_blank", tube="12345")
+    template = load_preflight_control_templates()["extraction_blank"]
+    preflight_sha256 = "ab" * 32
+
+    async with rolled_back(postgres_pool) as conn:
+        caller_idx, primary_study_idx, _ = await _seed_caller_and_study(conn)
+        _, secondary_study_idx, _ = await _seed_caller_and_study(conn)
+        checklist_idx = await fetch_metadata_checklist_idx_by_name(
+            conn, template.metadata_checklist
+        )
+        control_biosample_to_create = ControlBiosampleToCreate(
+            identity, primary_study_idx, (secondary_study_idx,), template
+        )
+
+        biosample_idx = await _create_control_biosample(
+            conn,
+            control_biosample_to_create,
+            caller_idx=caller_idx,
+            tiers=ADMIN_EVERYWHERE,
+            preflight_sha256=preflight_sha256,
+            metadata_checklist_idx=checklist_idx,
+        )
+        created = await _fetch_created_control(conn, biosample_idx, primary_study_idx)
+
+    expected = _expected_created_control(
+        created,
+        matrix_tube_id="0000012345",
+        owner_idx=caller_idx,
+        linked_study_idxs=sorted([primary_study_idx, secondary_study_idx]),
+        control_source=f"preflight_sha256={preflight_sha256};{_locator(7)}",
+    )
+    assert created == expected
+
+
+@pytest.mark.db
 async def test_presubmit_preflight_problems(postgres_pool, build_amplicon_preflight):
     """Tests the case where a standard sample's accession names nothing: the
-    problem is returned with no preflight, and the link the control would
-    otherwise get is not added."""
+    problem is returned with no preflight, the link the control would otherwise
+    get is not added, and no biosample is created for the control without one."""
     original = build_amplicon_preflight().read_bytes()
     original_identities, _ = _read_preflight(original)
     standard = _by_sample_name(original_identities, AMPLICON_STANDARD_SAMPLE)
     control = _by_sample_name(original_identities, AMPLICON_CONTROL_SAMPLE)
+    second_control = _by_sample_name(original_identities, AMPLICON_SECOND_CONTROL_SAMPLE)
     preflight_bytes = _edit_preflight(
         original,
-        keep={standard.input_sample_idx, control.input_sample_idx},
+        keep={standard.input_sample_idx, control.input_sample_idx, second_control.input_sample_idx},
         clear={
             standard.input_sample_idx: ("matrix_tube_id",),
             control.input_sample_idx: ("biosample_accession",),
+            second_control.input_sample_idx: ("biosample_accession", "matrix_tube_id"),
         },
     )
     input_sample_identities, project_identities = _read_preflight(preflight_bytes)
@@ -938,15 +1186,11 @@ async def test_presubmit_preflight_problems(postgres_pool, build_amplicon_prefli
             primary_study_idx=other_study_idx,
             matrix_tube_id=normalize_matrix_tube_id(control.biosample.matrix_tube_id),
         )
+        biosample_count_before = await conn.fetchval("SELECT count(*) FROM qiita.biosample")
 
-        result = await presubmit_preflight(
-            conn,
-            preflight_bytes,
-            caller_idx=caller_idx,
-            tiers=ADMIN_EVERYWHERE,
-            check_legacy_sample_name=False,
-        )
+        result = await _presubmit(conn, preflight_bytes, caller_idx)
         linked_study_idxs = await _fetch_active_linked_study_idxs(conn, biosample_idx)
+        biosample_count_after = await conn.fetchval("SELECT count(*) FROM qiita.biosample")
 
     accession = standard.biosample.biosample_accession
     expected = (
@@ -963,8 +1207,9 @@ async def test_presubmit_preflight_problems(postgres_pool, build_amplicon_prefli
             item_count=len(input_sample_identities) + len(project_identities),
         ),
         [other_study_idx],
+        biosample_count_before,
     )
-    assert (result, linked_study_idxs) == expected
+    assert (result, linked_study_idxs, biosample_count_after) == expected
 
 
 @pytest.mark.db
@@ -978,10 +1223,4 @@ async def test_presubmit_preflight_malformed(postgres_pool, build_amplicon_prefl
     async with rolled_back(postgres_pool) as conn:
         caller_idx, _, _ = await _seed_caller_and_study(conn)
         with pytest.raises(MalformedPreflightError):
-            await presubmit_preflight(
-                conn,
-                preflight_bytes,
-                caller_idx=caller_idx,
-                tiers=ADMIN_EVERYWHERE,
-                check_legacy_sample_name=False,
-            )
+            await _presubmit(conn, preflight_bytes, caller_idx)

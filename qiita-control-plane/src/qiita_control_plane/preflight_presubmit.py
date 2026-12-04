@@ -5,12 +5,14 @@ study links, control biosamples and export-id write-backs presubmitting needs,
 and applies them.
 """
 
+import hashlib
 import sqlite3
 from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import NamedTuple
+from uuid import uuid4
 
 import asyncpg
 from qiita_common.control_types import (
@@ -18,6 +20,8 @@ from qiita_common.control_types import (
     load_preflight_control_templates,
 )
 from qiita_common.models import (
+    BIOSAMPLE_FIELD_CONTROL_SOURCE,
+    BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
     MATRIX_TUBE_ID_KEY,
     BiosampleLookupKey,
     BiosampleRef,
@@ -25,6 +29,7 @@ from qiita_common.models import (
     RequestItemWarning,
     StudyLookupKey,
     StudyRef,
+    normalize_matrix_tube_id,
 )
 from run_preflight import (
     InputSampleIdentity,
@@ -40,6 +45,7 @@ from run_preflight.constants import SAMPLE_TYPE_STANDARD
 from qiita_control_plane.preflight import open_blob, ref_from_record
 from qiita_control_plane.repositories import require_transaction
 from qiita_control_plane.repositories._sample_helpers import (
+    fetch_metadata_checklist_idx_by_name,
     insert_entity_to_study,
     resolve_unique_field_values,
 )
@@ -47,6 +53,7 @@ from qiita_control_plane.repositories.biosample import (
     fetch_biosample_idxs_by_natural_key,
     fetch_biosamples_by_idxs,
     fetch_study_idxs_by_biosample_idx,
+    import_biosample_from_owner_biosample_id,
 )
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.exported_entity import (
@@ -67,6 +74,7 @@ _BIOSAMPLE_REF_SPEC_WITH_RETIRED = replace(
     BIOSAMPLE_REF_SPEC, fetch=partial(fetch_biosample_idxs_by_natural_key, include_retired=True)
 )
 LEGACY_SAMPLE_NAME_DISPLAY_NAME = "sample_name"
+CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD = "constructed_sample_name"
 
 
 @dataclass(frozen=True)
@@ -165,7 +173,8 @@ def classify_preflight(
     resolves by its identifiers only and is linked to its project studies,
     unless its biosample is retired; a control named by nothing but an
     unmatched tube id, or by nothing at all, gets a new biosample from the
-    template for its sample_type.
+    template for its sample_type, unless another such control has the same
+    tube id (after normalization), which is treated as a problem for each of them.
     """
     plan = PreflightPresubmitPlan()
 
@@ -226,7 +235,38 @@ def classify_preflight(
             _classify_standard(
                 input_sample_identity, studies[0], facts, plan, check_legacy_sample_name
             )
+
+    # A tube names at most one biosample, so controls to create that share one are problems
+    _report_shared_tubes(plan)
     return plan
+
+
+def _report_shared_tubes(plan: PreflightPresubmitPlan) -> None:
+    """Add to `plan`'s problems each control to create whose normalized tube id
+    another control to create also has."""
+    # Group the controls to create by normalized tube
+    identities_by_tube: dict[str, list[InputSampleIdentity]] = {}
+    for control_biosample_to_create in plan.control_biosamples_to_create:
+        identity = control_biosample_to_create.identity
+        tube = identity.biosample.matrix_tube_id
+        if tube is not None:
+            normalized_tube = normalize_matrix_tube_id(tube)
+            identities_by_tube.setdefault(normalized_tube, []).append(identity)
+
+    # Each control in a group of two or more is a problem naming the others
+    for normalized_tube, identities in identities_by_tube.items():
+        if len(identities) < 2:
+            continue
+        for identity in identities:
+            others = ", ".join(o.locator for o in identities if o is not identity)
+            plan.problems.append(
+                _item(
+                    RequestItemProblem,
+                    identity,
+                    f"shares matrix_tube_id {normalized_tube!r} with {others}, and presubmit"
+                    " cannot create a biosample for a tube that several controls share",
+                )
+            )
 
 
 def _resolve_project(
@@ -400,15 +440,19 @@ async def presubmit_preflight(
     check_legacy_sample_name: bool,
 ) -> PreflightPresubmitResult:
     """Link each control's existing, unretired biosample to every study of the
-    control's projects that it has no link row with, and, for each input sample
-    found by the legacy sample_name lookup, write into the preflight
-    the export id of the biosample found for it. All writes are in `conn`'s
-    transaction.
+    control's projects that it has no link row with; create a biosample from
+    its sample_type's template for each control named by nothing, or only by a
+    tube id that no biosample has; and write into the preflight the export id
+    of each created biosample and of each biosample found by the legacy
+    sample_name lookup. All writes are in `conn`'s transaction.
 
+    `tiers` must hold admin on the primary study of every control whose
+    biosample is created; RuntimeError otherwise.
     When classification finds problems, return them with nothing written.
     Raises MalformedPreflightError when the bytes are not a readable preflight.
     """
     require_transaction(conn)
+    preflight_sha256 = hashlib.sha256(preflight_bytes).hexdigest()
     with ExitStack() as stack:
         # Open the preflight and read its samples and projects; an error here
         # means the uploaded file is not a readable preflight
@@ -450,12 +494,6 @@ async def presubmit_preflight(
                 item_count=item_count,
             )
             return result
-        if plan.control_biosamples_to_create:
-            raise NotImplementedError("control biosample creation")
-
-        # No row lock is taken. If a biosample is retired after the facts were read
-        # but before this link is made, the danger of any info being exposed is
-        # still minimal since downstream processes ignore retired biosamples.
 
         # No row lock is taken, so a biosample retired after the facts were read
         # could still be linked here, but downstream processes do not find
@@ -470,8 +508,29 @@ async def presubmit_preflight(
                 on_conflict="ignore",
             )
 
-        # Write each legacy sample_name match's export id into the preflight and serialize it
-        await _write_back_export_ids(sqlite_conn, conn, plan.export_ids_to_write_back)
+        # Create each control's biosample, looking up each template checklist's idx once
+        checklist_names = {c.template.metadata_checklist for c in plan.control_biosamples_to_create}
+        checklist_idx_by_name = {
+            name: await fetch_metadata_checklist_idx_by_name(conn, name) for name in checklist_names
+        }
+        created_biosample_idxs: dict[int, int] = {}
+        for control_biosample_to_create in plan.control_biosamples_to_create:
+            template = control_biosample_to_create.template
+            biosample_idx = await _create_control_biosample(
+                conn,
+                control_biosample_to_create,
+                caller_idx=caller_idx,
+                tiers=tiers,
+                preflight_sha256=preflight_sha256,
+                metadata_checklist_idx=checklist_idx_by_name[template.metadata_checklist],
+            )
+            input_sample_idx = control_biosample_to_create.identity.input_sample_idx
+            created_biosample_idxs[input_sample_idx] = biosample_idx
+
+        # Write the export id of each legacy sample_name match and each created
+        # control into the preflight, and serialize it
+        export_ids_to_write_back = {**plan.export_ids_to_write_back, **created_biosample_idxs}
+        await _write_back_export_ids(sqlite_conn, conn, export_ids_to_write_back)
         presubmitted_preflight = dump_db_bytes(sqlite_conn)
 
     result = PreflightPresubmitResult(
@@ -481,6 +540,54 @@ async def presubmit_preflight(
         item_count=item_count,
     )
     return result
+
+
+async def _create_control_biosample(
+    conn: asyncpg.Connection,
+    control_biosample_to_create: ControlBiosampleToCreate,
+    *,
+    caller_idx: int,
+    tiers: CallerMetadataTiers,
+    preflight_sha256: str,
+    metadata_checklist_idx: int,
+) -> int:
+    """Create the control biosample that `control_biosample_to_create`
+    describes, from its template, owned by the caller and linked to its primary
+    and secondary studies; return its idx."""
+    template = control_biosample_to_create.template
+    identity = control_biosample_to_create.identity
+
+    # control_source lets a user trace this biosample back to the control it was
+    # created for if its export id never reaches an updated preflight, which
+    # happens only when presubmit commits but the caller never receives the
+    # result. The caller then holds only the uploaded file, so the hash is of the
+    # bytes as uploaded, and the locator names the control within that file.
+    control_source = f"preflight_sha256={preflight_sha256};{identity.locator}"
+    metadata = {
+        **template.fixed_metadata,
+        BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE: template.qiita_sample_type_term_id,
+        BIOSAMPLE_FIELD_CONTROL_SOURCE: control_source,
+    }
+
+    # Store the tube, if any, in its normalized form
+    tube = identity.biosample.matrix_tube_id
+    matrix_tube_id = None if tube is None else normalize_matrix_tube_id(tube)
+
+    result = await import_biosample_from_owner_biosample_id(
+        conn,
+        primary_study_idx=control_biosample_to_create.primary_study_idx,
+        secondary_study_idxs=control_biosample_to_create.secondary_study_idxs,
+        owner_idx=caller_idx,
+        owner_biosample_id_field_name=CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD,
+        owner_biosample_id_value=str(uuid4()),
+        caller_idx=caller_idx,
+        metadata=metadata,
+        tiers=tiers,
+        metadata_checklist_idx=metadata_checklist_idx,
+        matrix_tube_id=matrix_tube_id,
+        global_internal_names=True,
+    )
+    return result.biosample_idx
 
 
 async def _write_back_export_ids(
