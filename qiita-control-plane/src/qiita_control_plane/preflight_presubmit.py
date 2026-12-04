@@ -236,7 +236,8 @@ def classify_preflight(
                 input_sample_identity, studies[0], facts, plan, check_legacy_sample_name
             )
 
-    # A tube names at most one biosample, so controls to create that share one are problems
+    # Controls to create that share a tube are problems; creating one biosample
+    # for them is not supported
     _report_shared_tubes(plan)
     return plan
 

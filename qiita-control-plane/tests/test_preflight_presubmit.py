@@ -536,21 +536,21 @@ async def _seed_biosample(
     caller_idx: int,
     primary_study_idx: int,
     secondary_study_idxs: tuple[int, ...] = (),
-    owner_id_field: str | None = None,
-    owner_id_value: str = "owner-id",
+    owner_biosample_id_field_name: str | None = None,
+    owner_biosample_id_value: str = "owner-id",
     biosample_accession: str | None = None,
     matrix_tube_id: str | None = None,
 ) -> int:
     """Seed a biosample in `primary_study_idx` (and linked to each secondary)
-    whose owner id `owner_id_value` sits in field `owner_id_field`, a fresh
-    name when None; return its idx."""
+    whose owner biosample id `owner_biosample_id_value` sits in field
+    `owner_biosample_id_field_name`, a fresh name when None; return its idx."""
     result = await import_biosample_from_owner_biosample_id(
         conn,
         primary_study_idx=primary_study_idx,
         secondary_study_idxs=secondary_study_idxs,
         owner_idx=caller_idx,
-        owner_biosample_id_field_name=owner_id_field or unique_field_name(),
-        owner_biosample_id_value=owner_id_value,
+        owner_biosample_id_field_name=owner_biosample_id_field_name or unique_field_name(),
+        owner_biosample_id_value=owner_biosample_id_value,
         caller_idx=caller_idx,
         metadata={},
         tiers=ADMIN_EVERYWHERE,
@@ -641,15 +641,15 @@ async def test_fetch_presubmit_facts_legacy_sample_name(postgres_pool):
             conn,
             caller_idx=caller_idx,
             primary_study_idx=study_idx,
-            owner_id_field=LEGACY_SAMPLE_NAME_DISPLAY_NAME,
-            owner_id_value="S1",
+            owner_biosample_id_field_name=LEGACY_SAMPLE_NAME_DISPLAY_NAME,
+            owner_biosample_id_value="S1",
         )
         await _seed_biosample(
             conn,
             caller_idx=caller_idx,
             primary_study_idx=study_idx,
-            owner_id_field=LEGACY_SAMPLE_NAME_DISPLAY_NAME,
-            owner_id_value="BLANK.1",
+            owner_biosample_id_field_name=LEGACY_SAMPLE_NAME_DISPLAY_NAME,
+            owner_biosample_id_value="BLANK.1",
         )
 
         input_sample_identities = [
@@ -945,8 +945,10 @@ def _expected_created_control(
     """Return the dict expected for an extraction_blank control biosample: the
     given tube, owner, study links and control_source; the ERC000011 checklist;
     the template's metadata in text form; and a constructed_sample_name owner
-    id, whose generated value is copied from `created`."""
-    generated_owner_id = created["local_metadata"].get(CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD)
+    biosample id, whose generated value is copied from `created`."""
+    generated_owner_biosample_id = created["local_metadata"].get(
+        CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD
+    )
     expected = {
         "matrix_tube_id": matrix_tube_id,
         "metadata_checklist_name": "ERC000011",
@@ -959,7 +961,7 @@ def _expected_created_control(
             BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE: "control_blank",
             BIOSAMPLE_FIELD_CONTROL_SOURCE: control_source,
         },
-        "local_metadata": {CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD: generated_owner_id},
+        "local_metadata": {CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD: generated_owner_biosample_id},
     }
     return expected
 
@@ -989,8 +991,8 @@ async def test_presubmit_preflight_legacy_write_back(postgres_pool, build_amplic
             conn,
             caller_idx=caller_idx,
             primary_study_idx=study_idx,
-            owner_id_field=LEGACY_SAMPLE_NAME_DISPLAY_NAME,
-            owner_id_value=standard.sample_name,
+            owner_biosample_id_field_name=LEGACY_SAMPLE_NAME_DISPLAY_NAME,
+            owner_biosample_id_value=standard.sample_name,
         )
         export_id = await conn.fetchval(
             "SELECT export_entity_id FROM qiita.exported_entity WHERE biosample_idx = $1",
