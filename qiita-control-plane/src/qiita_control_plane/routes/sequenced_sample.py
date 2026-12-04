@@ -619,11 +619,11 @@ async def list_sequenced_sample_idxs_in_study(
 ) -> IdxsListResponse:
     """List sequenced_sample idxs linked to the path's study, newest-linked first.
 
-    Caller must be a HumanUser with Scope.STUDY_READ; access to the
-    path's study_idx requires viewer tier or higher (wet_lab_admin and
-    system_admin bypass tier). require_study_exists composes alongside
-    require_study_access so admin-bypass callers still get 404 on a
-    non-existent study_idx rather than a silent empty list. Walks
+    Caller must be a HumanUser with Scope.STUDY_READ whom the path's study
+    admits at viewer (wet_lab_admin and system_admin bypass tier).
+    require_study_exists composes alongside require_study_access so
+    admin-bypass callers still get 404 on a non-existent study_idx rather
+    than a silent empty list. Walks
     prep_sample_to_study -> prep_sample -> sequenced_sample and excludes
     retired prep_sample_to_study links and retired prep_samples
     unconditionally; the sequenced_sample subtype has no own retirement
@@ -663,8 +663,8 @@ async def list_sequenced_pools_in_study(
     study.
 
     Same access contract as the sibling sequenced-sample listing: a HumanUser with
-    Scope.STUDY_READ and viewer tier or higher (wet_lab_admin and system_admin
-    bypass tier); require_study_exists composes alongside require_study_access so
+    Scope.STUDY_READ whom the study admits at viewer (wet_lab_admin and
+    system_admin bypass tier); require_study_exists composes alongside require_study_access so
     an admin-bypass caller still gets 404 on a non-existent study rather than a
     silent empty list. Excludes retired prep_sample_to_study links, retired
     prep_samples, and ena_status-flagged samples, matching the roster the sibling
@@ -789,8 +789,8 @@ async def get_sequenced_sample_in_study(
     prep_sample metadata, and this study's purely-local prep_sample metadata.
 
     Requires Tier.VIEWER on the study, or a wet_lab_admin+ role. 401 on
-    Anonymous, 403 on missing scope or on a caller who neither owns the study
-    nor holds a grant on it, 404 on a study that does not exist.
+    Anonymous, 403 on missing scope or on a caller that the study does not admit
+    at viewer, 404 on a study that does not exist.
     require_study_exists composes alongside require_study_access so a bypass
     caller still gets 404 on a non-existent study.
 

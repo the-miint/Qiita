@@ -63,6 +63,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_service_principal,
     seed_study,
     seed_user_principal,
+    set_study_default_tier,
 )
 from qiita_control_plane.testing.db_teardown import (
     delete_output_equivalences,
@@ -353,20 +354,39 @@ async def _grant_study_access(ctx, *, study_idx, principal_idx, tier, granted_by
     )
 
 
-async def _seed_study(ctx, *, owner_idx: int, suffix: str) -> int:
+async def _seed_study(ctx, *, owner_idx: int, suffix: str, default_tier: Tier | None = None) -> int:
     """Insert a minimal study owned by `owner_idx`, append its idx to
     `ctx['created']['study']` so the sweep is given it, and return the idx.
 
     The title is uniquified with `suffix` plus a random token so concurrent
-    tests never collide.
+    tests never collide. `default_tier` is the schema default (member) unless
+    given.
     """
     study_idx = await seed_study(
         ctx["pool"],
         owner_idx=owner_idx,
         title=f"route-study-{suffix}-{secrets.token_hex(4)}",
+        default_tier=default_tier,
     )
     ctx["created"]["study"].append(study_idx)
     return study_idx
+
+
+async def swap_grant_for_public_default(pool, *, study_idx: int, principal_idx: int) -> None:
+    """Make `principal_idx` read `study_idx` through its public default alone:
+    delete their grant and set the study's `default_tier` to public.
+
+    For a fixture that seeds a reader with a grant. Raises if the reader held
+    none, since then the swap would test nothing.
+    """
+    deleted = await pool.execute(
+        "DELETE FROM qiita.study_access WHERE study_idx = $1 AND principal_idx = $2",
+        study_idx,
+        principal_idx,
+    )
+    if deleted != "DELETE 1":
+        raise AssertionError(f"principal {principal_idx} held no grant on study {study_idx}")
+    await set_study_default_tier(pool, study_idx=study_idx, tier=Tier.PUBLIC)
 
 
 async def _finish(task: asyncio.Task):
@@ -625,6 +645,12 @@ async def _seed_field_global(ctx, *, surface: SampleFieldSurface, label: str) ->
     return global_idx
 
 
+# The access-matrix row whose study has a public default tier, read by a regular
+# user who holds no grant on it. A public default admits a read and no write, so
+# the row is allowed at the VIEWER floor and refused above it.
+PUBLIC_DEFAULT_CASE = "public_default"
+
+
 # case -> (study owner, tier granted to the regular user, calling client,
 # expected status). A None owner means no study is seeded, so the path idx
 # names a study that does not exist. A None status means the case is allowed
@@ -640,6 +666,7 @@ _STUDY_FIELD_MEMBER_FLOOR_AUTHZ: dict[str, tuple[str | None, str | None, str, in
     "member_grant": ("wet", "member", "user", None),
     "wet_lab_admin_bypass": ("user", None, "wet", None),
     "no_access": ("wet", None, "user", 403),
+    PUBLIC_DEFAULT_CASE: ("wet", None, "user", 403),
     "below_member_viewer": ("wet", "viewer", "user", 403),
     "missing_scope": ("user", None, "no_scope", 403),
     "nonexistent_study": (None, None, "wet", 404),
@@ -656,7 +683,8 @@ async def _seed_authz_case_study(ctx, *, owner_key: str | None, grant_tier, case
     A None owner_key seeds nothing and returns an idx above every existing
     study, so the caller exercises the missing-study 404. Otherwise the study is
     owned by ctx[f'{owner_key}_session'] and, when grant_tier is given, the
-    regular user gets a study_access row at that tier.
+    regular user gets a study_access row at that tier. The `PUBLIC_DEFAULT_CASE`
+    study's default tier is public; every other study's is the schema default.
     """
     if owner_key is None:
         max_idx = await ctx["pool"].fetchval("SELECT COALESCE(MAX(idx), 0) FROM qiita.study")
@@ -666,6 +694,7 @@ async def _seed_authz_case_study(ctx, *, owner_key: str | None, grant_tier, case
         ctx,
         owner_idx=ctx[f"{owner_key}_session"]["principal_idx"],
         suffix=f"authz-{case}",
+        default_tier=Tier.PUBLIC if case == PUBLIC_DEFAULT_CASE else None,
     )
     if grant_tier is not None:
         await _grant_study_access(
@@ -751,6 +780,7 @@ _STUDY_FIELD_LIST_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None
     "admin_grant": ("wet", "admin", "user", None),
     "wet_lab_admin_bypass": ("user", None, "wet", None),
     "no_access": ("wet", None, "user", 403),
+    PUBLIC_DEFAULT_CASE: ("wet", None, "user", None),
     "missing_scope": ("user", None, "no_scope", 403),
     "nonexistent_study": (None, None, "wet", 404),
 }
@@ -918,6 +948,7 @@ _STUDY_SCOPED_SAMPLE_READ_AUTHZ: dict[str, tuple[str | None, str | None, str, in
     "admin_grant": ("wet", "admin", "user", None),
     "wet_lab_admin_bypass": ("user", None, "wet", None),
     "no_access": ("wet", None, "user", 403),
+    PUBLIC_DEFAULT_CASE: ("wet", None, "user", None),
     "missing_scope": ("user", None, "no_scope", 403),
     "anonymous": ("user", None, "anon", 401),
     "nonexistent_study": (None, None, "wet", 404),
@@ -934,6 +965,7 @@ _STUDY_SCOPED_SAMPLE_WRITE_AUTHZ: dict[str, tuple[str | None, str | None, str, i
     "member_grant": ("wet", "member", "user", None),
     "wet_lab_admin_bypass": ("user", None, "wet", None),
     "no_access": ("wet", None, "user", 403),
+    PUBLIC_DEFAULT_CASE: ("wet", None, "user", 403),
     "below_member_viewer": ("wet", "viewer", "user", 403),
     "missing_scope": ("user", None, "no_scope", 403),
     "anonymous": ("user", None, "anon", 401),
@@ -1602,6 +1634,22 @@ async def pool_alignment_seed(role_keyed_clients):
     await db.execute("DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask_idx)
     await db.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
     await db.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
+
+
+@pytest_asyncio.fixture
+async def public_alignment_seed(pool_alignment_seed, role_keyed_clients):
+    """`pool_alignment_seed` with the reader's VIEWER grant on study_1 swapped for
+    study_1's public default, so the reader reads study_1 through that default
+    alone. study_2 keeps the member default and no grant: ps_b stays unreadable,
+    and ps_e, linked to both, is the cohort that mixes a public and a private
+    study.
+    """
+    await swap_grant_for_public_default(
+        role_keyed_clients["pool"],
+        study_idx=pool_alignment_seed["study_1"],
+        principal_idx=pool_alignment_seed["reader_idx"],
+    )
+    return pool_alignment_seed
 
 
 @pytest_asyncio.fixture

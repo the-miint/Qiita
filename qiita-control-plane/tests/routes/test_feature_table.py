@@ -38,6 +38,8 @@ from qiita_control_plane.testing.db_seeds import (
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 
+from .conftest import swap_grant_for_public_default
+
 pytestmark = pytest.mark.db
 
 ASV = "ACGTACGT"
@@ -435,6 +437,23 @@ async def test_refuses_a_partially_readable_cohort_whole(role_keyed_clients, amp
 
 async def test_a_study_names_its_processed_samples(role_keyed_clients, amplicon_run):
     run, db = amplicon_run, role_keyed_clients["pool"]
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
+    assert resp.status_code == 200, resp.text
+    assert [c["export_id"] for c in _answer(resp)[0]["samples"]] == [
+        await _qm(db, run["processing_idx"], p) for p in sorted([run["ps_a"], run["ps_c"]])
+    ]
+
+
+async def test_a_public_default_study_names_its_processed_samples_without_a_grant(
+    role_keyed_clients, amplicon_run
+):
+    """With the reader's grant on study_1 swapped for its public default, the read rule
+    admits them through that default (docs/architecture/data-model.md, "Who reads a
+    study's data"): the study's table is the one a grantee gets."""
+    run, db = amplicon_run, role_keyed_clients["pool"]
+    await swap_grant_for_public_default(
+        db, study_idx=run["study_1"], principal_idx=run["reader_idx"]
+    )
     resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
     assert resp.status_code == 200, resp.text
     assert [c["export_id"] for c in _answer(resp)[0]["samples"]] == [

@@ -64,7 +64,12 @@ from qiita_control_plane.testing.tiers import (
 )
 from qiita_control_plane.testing.unique_names import unique_field_name
 
-from .conftest import _grant_study_access, _seed_authz_case_study, _seed_study
+from .conftest import (
+    PUBLIC_DEFAULT_CASE,
+    _grant_study_access,
+    _seed_authz_case_study,
+    _seed_study,
+)
 
 pytestmark = pytest.mark.db
 
@@ -78,6 +83,9 @@ _CASES: dict[str, tuple[str, Tier | None, Tier]] = {
     "admin": ("wet", Tier.ADMIN, Tier.ADMIN),
     "owner": ("user", None, Tier.ADMIN),
     "wet_lab_admin": ("wet", None, Tier.ADMIN),
+    # No grant on a study whose default tier is public: the default admits the
+    # read, and the caller reads at public.
+    PUBLIC_DEFAULT_CASE: ("wet", None, Tier.PUBLIC),
 }
 
 
@@ -123,11 +131,10 @@ class _Corpus:
 
 
 async def _seed_study_for_case(ctx, case: str) -> int:
-    """Seed the study a case reads, owned and granted as the case says."""
+    """Seed the study a case reads, owned and granted as the case says; the
+    `PUBLIC_DEFAULT_CASE` study also has a public default tier."""
     owner_key, grant_tier, _ = _CASES[case]
-    return await _seed_authz_case_study(
-        ctx, owner_key=owner_key, grant_tier=grant_tier, case=f"vis-{case}"
-    )
+    return await _seed_authz_case_study(ctx, owner_key=owner_key, grant_tier=grant_tier, case=case)
 
 
 def _client_for_case(ctx, case: str):
@@ -219,11 +226,14 @@ async def _seed_tiered_values(ctx, spec, *, study_idx, entity_idx):
             exception_tier=Tier.ADMIN,
         ): Tier.ADMIN,
     }
+    study_default = Tier(
+        await ctx["pool"].fetchval("SELECT default_tier FROM qiita.study WHERE idx = $1", study_idx)
+    )
     local_keys = {
-        # The study's default (member) applies to a field with no override.
+        # The study's default applies to a field with no override.
         await _seed_local_value(
             ctx, spec, study_idx=study_idx, entity_idx=entity_idx, tier_override=None
-        ): Tier.MEMBER,
+        ): study_default,
         await _seed_local_value(
             ctx, spec, study_idx=study_idx, entity_idx=entity_idx, tier_override=Tier.VIEWER
         ): Tier.VIEWER,
@@ -338,9 +348,7 @@ async def test_study_scoped_biosample_read_shows_only_visible_values(ctx, case):
     assert set(body["local_metadata"]) == corpus.visible(corpus.local_keys, read_tier)
 
 
-# No study-owner case: this read admits by a grant on a linked study or by
-# owning the biosample, and the corpus's biosample is the wet_lab_admin's.
-@pytest.mark.parametrize("case", ("viewer", "member", "admin", "wet_lab_admin"))
+@pytest.mark.parametrize("case", tuple(_CASES))
 async def test_biosample_read_shows_only_visible_global_values(ctx, case):
     study_idx = await _seed_study_for_case(ctx, case)
     corpus = await _seed_biosample_corpus(ctx, study_idx)
@@ -371,6 +379,42 @@ async def test_biosample_owner_without_a_grant_reads_global_values_at_public(ctx
 
     assert resp.status_code == 200, resp.text
     assert set(resp.json()["global_metadata"]) == corpus.visible(corpus.global_keys, Tier.PUBLIC)
+
+
+async def test_lookup_by_unique_field_through_a_public_default_misses_the_owner_id(ctx):
+    """A caller admitted only by the study's public default reads at public, so
+    the owner-biosample-id is hidden from them: a lookup by it gets the same
+    answer as one by a value that no biosample carries."""
+    study_idx = await _seed_study_for_case(ctx, PUBLIC_DEFAULT_CASE)
+    corpus = await _seed_biosample_corpus(ctx, study_idx)
+
+    resp = await ctx["user"].post(
+        URL_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD.format(study_idx=study_idx),
+        json={
+            "unique_field_display_name": corpus.owner_id_field,
+            "unique_field_value": corpus.owner_id_value,
+        },
+    )
+
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["detail"] == detail_for_unique_field_miss(
+        noun="biosample",
+        study_idx=study_idx,
+        display_name=corpus.owner_id_field,
+        value=corpus.owner_id_value,
+    )
+
+    # The same lookup by a caller who can read every value finds the biosample, so
+    # the miss above is the value being hidden, not the lookup failing.
+    shown = await ctx["wet"].post(
+        URL_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD.format(study_idx=study_idx),
+        json={
+            "unique_field_display_name": corpus.owner_id_field,
+            "unique_field_value": corpus.owner_id_value,
+        },
+    )
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["biosample_idx"] == corpus.entity_idx
 
 
 async def test_lookup_by_unique_field_hidden_value_is_a_miss(ctx):

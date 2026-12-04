@@ -180,6 +180,28 @@ async def test_a_study_the_caller_cannot_read_is_refused_before_the_roster(ctx):
     assert resp.status_code == 403, resp.text
 
 
+async def test_a_public_default_admits_the_table(ctx):
+    """The caller holds no grant on a study whose default tier is public. The
+    default admits a read, by study and by a named prep_sample alike."""
+    mask_idx = await _seed_syndna_mask(ctx)
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["admin_session"]["principal_idx"],
+        suffix="public",
+        default_tier=Tier.PUBLIC,
+    )
+    ps, _ = await _counted_sample(ctx, mask_idx=mask_idx, study_idx=study_idx, counts=(5, 0))
+
+    by_study = await ctx["user"].get(_url(mask_idx), params={"study_idx": study_idx})
+    by_name = await ctx["user"].get(_url(mask_idx), params={"prep_sample_idx": [ps]})
+
+    for resp in (by_study, by_name):
+        assert resp.status_code == 200, resp.text
+        assert [(s["prep_sample_idx"], s["read_counts"]) for s in resp.json()["samples"]] == [
+            (ps, [5, 0])
+        ]
+
+
 async def test_a_caller_without_viewer_on_a_linked_study_is_refused(ctx):
     mask_idx = await _seed_syndna_mask(ctx)
     readable = await _viewer_study(ctx)
