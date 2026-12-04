@@ -90,6 +90,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_local_study_field,
     seed_prep_sample_global_field,
     seed_user_principal,
+    set_study_default_tier,
 )
 from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
@@ -2072,6 +2073,27 @@ async def test_list_sequenced_sample_idxs_in_study_owner_returns_payload(ctx):
     assert resp.json() == expected
 
 
+async def test_list_sequenced_sample_idxs_in_study_public_default_returns_payload(ctx):
+    # Regular user with no grant on a study whose default tier is public: the
+    # default admits a read, so the linked sequenced_sample surfaces.
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["admin_session"]["principal_idx"],
+        suffix="study-public",
+        default_tier=Tier.PUBLIC,
+    )
+    seeded = await _seed_sequenced_sample_linked_to_study(ctx, study_idx=study_idx, suffix="spub")
+
+    resp = await ctx["user"].get(URL_SEQUENCED_SAMPLE_LIST_BY_STUDY.format(study_idx=study_idx))
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "idxs": [seeded["sequenced_sample_idx"]],
+        "count": 1,
+        "truncated": False,
+        "caller_system_role": "user",
+    }
+
+
 async def test_list_sequenced_sample_idxs_in_study_viewer_access_returns_payload(ctx):
     # Regular user with an explicit viewer-tier study_access row passes the
     # tier check (viewer >= viewer); the empty study returns the zero-row
@@ -3668,6 +3690,37 @@ async def test_get_sequenced_sample_in_study_no_access_403(ctx):
     assert resp.status_code == 403, resp.text
 
 
+async def test_get_sequenced_sample_in_study_public_default_read(ctx):
+    """Tests the case where a regular user holds no grant on a study whose
+    default tier is public: the default admits a read, so the study-scoped GET
+    is 200.
+    """
+    seeded = await _seed_one_sequenced_sample(ctx, "get-public")
+    await set_study_default_tier(ctx["pool"], study_idx=seeded["study_idx"], tier=Tier.PUBLIC)
+
+    resp = await ctx["user"].get(
+        URL_SEQUENCED_SAMPLE_BY_STUDY_AND_IDX.format(
+            study_idx=seeded["study_idx"], sequenced_sample_idx=seeded["sequenced_sample_idx"]
+        )
+    )
+    assert resp.status_code == 200, resp.text
+
+
+async def test_get_sequenced_sample_by_idx_stays_wet_lab_admin_on_a_public_study(ctx):
+    """Tests the case where the sequenced_sample's study has a public default:
+    the global GET is a wet-lab read, gated on role rather than on study access,
+    so the default does not admit a regular user there.
+    """
+    seeded = await _seed_one_sequenced_sample(ctx, "get-global-public")
+    await set_study_default_tier(ctx["pool"], study_idx=seeded["study_idx"], tier=Tier.PUBLIC)
+
+    resp = await ctx["user"].get(
+        URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"])
+    )
+    assert resp.status_code == 403, resp.text
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
+
+
 async def test_get_sequenced_sample_in_study_anonymous_401(ctx):
     """Tests the case where no Authorization header is sent: require_human
     rejects with 401 before any study or sample read.
@@ -4240,6 +4293,19 @@ async def test_patch_sequenced_sample_metadata_no_access_403(ctx):
     the write is 403.
     """
     seeded = await _seed_one_sequenced_sample(ctx, "patch-noaccess")
+    resp = await _patch_sequenced_metadata(
+        ctx["user"], seeded["study_idx"], seeded["sequenced_sample_idx"], {"F": "x"}
+    )
+    assert resp.status_code == 403, resp.text
+
+
+async def test_patch_sequenced_sample_metadata_public_default_403(ctx):
+    """Tests the case where the study's default tier is public and the regular
+    user holds no grant: the default admits a read and no write, so the write
+    is 403.
+    """
+    seeded = await _seed_one_sequenced_sample(ctx, "patch-public")
+    await set_study_default_tier(ctx["pool"], study_idx=seeded["study_idx"], tier=Tier.PUBLIC)
     resp = await _patch_sequenced_metadata(
         ctx["user"], seeded["study_idx"], seeded["sequenced_sample_idx"], {"F": "x"}
     )
@@ -4984,6 +5050,25 @@ async def test_list_sequenced_pools_in_study_no_access_403(ctx):
     )
     resp = await ctx["user"].get(URL_SEQUENCED_POOL_BY_STUDY.format(study_idx=study_idx))
     assert resp.status_code == 403
+
+
+async def test_list_sequenced_pools_in_study_public_default_reads(ctx):
+    # Regular user with no grant on a study whose default tier is public: the
+    # default admits a read, so the pool listing is 200.
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["admin_session"]["principal_idx"],
+        suffix="pools-public",
+        default_tier=Tier.PUBLIC,
+    )
+    run_idx, pool_idx = await _seed_run_and_pool(ctx, "pp")
+    await _seed_ss_in_pool(
+        ctx, study_idx=study_idx, run_idx=run_idx, pool_idx=pool_idx, suffix="pp"
+    )
+
+    resp = await ctx["user"].get(URL_SEQUENCED_POOL_BY_STUDY.format(study_idx=study_idx))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["count"] == 1
 
 
 async def test_list_sequenced_pools_in_study_missing_scope_403(ctx, no_study_read_client):

@@ -24,6 +24,43 @@ from qiita_common.models import (
 
 from . import require_transaction
 
+# The columns `active_krepp_build` returns.
+KREPP_BUILD_COLUMNS = "reference_index_idx, reference_idx, fs_path, params, state"
+
+
+async def active_krepp_build(
+    conn: asyncpg.Connection | asyncpg.Pool, reference_idx: int, *, for_share: bool = False
+) -> asyncpg.Record | None:
+    """The reference's active krepp build (`KREPP_BUILD_COLUMNS`), or None. `for_share`
+    holds the row `FOR SHARE`, the lock a writer of `work_ticket.reference_index_idx`
+    takes (module docstring); it needs a transaction."""
+    return await conn.fetchrow(
+        f"SELECT {KREPP_BUILD_COLUMNS} FROM qiita.reference_index"
+        " WHERE reference_idx = $1 AND index_type = $2 AND state = $3"
+        + (" FOR SHARE" if for_share else ""),
+        reference_idx,
+        INDEX_TYPE_KREPP,
+        ReferenceIndexState.ACTIVE.value,
+    )
+
+
+async def unfinished_tickets_fixed_to_a_build(
+    conn: asyncpg.Connection, *, prep_sample_idx: int, other_than: int
+) -> list[int]:
+    """The prep_sample's unfinished tickets that are fixed to a krepp build (the
+    tickets placing it), except `other_than`."""
+    rows = await conn.fetch(
+        "SELECT work_ticket_idx FROM qiita.work_ticket"
+        " WHERE prep_sample_idx = $1 AND work_ticket_idx <> $2"
+        "   AND reference_index_idx IS NOT NULL"
+        "   AND state = ANY($3::qiita.work_ticket_state[])"
+        " ORDER BY work_ticket_idx",
+        prep_sample_idx,
+        other_than,
+        list(NON_TERMINAL_WORK_TICKET_STATES),
+    )
+    return [r["work_ticket_idx"] for r in rows]
+
 
 class KreppBuildNotFound(LookupError):
     """No krepp row has this reference_index_idx."""

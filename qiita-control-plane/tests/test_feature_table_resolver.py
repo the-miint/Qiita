@@ -9,7 +9,6 @@ else here is real Postgres.
 
 import uuid
 
-import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from qiita_common.assembly_constants import BIN_QUALITY_TABLE
@@ -24,7 +23,6 @@ from qiita_control_plane.repositories.block import (
 from qiita_control_plane.repositories.processing import transition_processing_status
 from qiita_control_plane.runner import (
     GENOME_MAP_PATH_BINDING,
-    _feature_table,
     _resolve_feature_table_bindings,
 )
 from qiita_control_plane.runner._feature_table import (
@@ -37,6 +35,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+from qiita_control_plane.testing.flight import fake_bin_quality
 
 pytestmark = pytest.mark.db
 
@@ -45,50 +44,15 @@ pytestmark = pytest.mark.db
 _STUB_DP_URL = "grpc://stub:0"
 _STUB_SIGNING_KEY = b"\x00" * 32
 
-# The lake columns `bin_quality` actually carries, beyond the four the join needs.
-# Present in the stub so it is not narrower than the real stream: the resolver
-# projects to `completeness` / `contamination`, and a stub carrying only those
-# would pass whether or not it did.
-_BIN_QUALITY_EXTRA = {"marker_lineage": pa.string(), "strain_heterogeneity": pa.float64()}
-
 
 @pytest.fixture(autouse=True)
 def bin_quality(monkeypatch):
-    """Stub the `bin_quality` DoGet and capture the ticket scope it was signed with.
-
-    Autouse because every de novo test reaches it. `rows` starts empty, which is a run
-    with no CheckM score for any subject — the state the resolver REFUSES — so a test
-    about anything else has to score its subjects (`_all_scored`) and a test that forgets
-    to fails loudly rather than passing over an unexercised path.
-
-    Set `state["rows"]` to `(prep_sample_idx, kind, bin_id, completeness,
-    contamination)` tuples before calling the resolver. `state["filters"]` collects
-    what each `sign_ticket` call was scoped to.
-    """
-    state = {"rows": [], "filters": []}
-
-    def _fake_do_get(data_plane_url, ticket_bytes):
-        assert data_plane_url == _STUB_DP_URL
-        cols = {
-            "prep_sample_idx": pa.array([r[0] for r in state["rows"]], pa.int64()),
-            "kind": pa.array([r[1] for r in state["rows"]], pa.string()),
-            "bin_id": pa.array([r[2] for r in state["rows"]], pa.string()),
-            "completeness": pa.array([r[3] for r in state["rows"]], pa.float64()),
-            "contamination": pa.array([r[4] for r in state["rows"]], pa.float64()),
-        }
-        for name, typ in _BIN_QUALITY_EXTRA.items():
-            cols[name] = pa.array([None] * len(state["rows"]), typ)
-        return pa.table(cols)
-
-    real_sign = _feature_table.sign_ticket
-
-    def _recording_sign(**kwargs):
-        state["filters"].append((kwargs["table"], kwargs["filter"]))
-        return real_sign(**kwargs)
-
-    monkeypatch.setattr(_feature_table, "_do_get_bin_quality", _fake_do_get)
-    monkeypatch.setattr(_feature_table, "sign_ticket", _recording_sign)
-    return state
+    """`fake_bin_quality`, autouse because every de novo test reaches it. `rows` starts
+    empty, which is a run with no CheckM score for any subject — the state the resolver
+    REFUSES — so a test about anything else has to score its subjects (`_all_scored`)
+    and a test that forgets to fails loudly rather than passing over an unexercised
+    path."""
+    return fake_bin_quality(monkeypatch, data_plane_url=_STUB_DP_URL)
 
 
 async def _seed_scenario(pool, *, n_features=2, n_samples=2, completed=2):
@@ -334,11 +298,11 @@ async def test_resolver_bad_action_context_raises(postgres_pool, tmp_path, actio
 # ---------------------------------------------------------------------------
 
 
-def _all_scored(s, *, completeness=90.0, contamination=1.0):
-    """A `bin_quality` row for every subject `_seed_denovo` creates — one
-    `('MAG', 'bin.1')` per prep_sample — which is the state of a run through the current
-    assembly pipeline, and the only state the resolver admits as a de novo arm."""
-    return [(ps, "MAG", "bin.1", completeness, contamination) for ps in s["prep_sample_idxs"]]
+def _all_scored(d, *, completeness=90.0, contamination=1.0):
+    """A `bin_quality` row for every genome `_seed_denovo` creates — one per assembled
+    prep_sample — which is the state of a run through the current assembly pipeline,
+    and the only state the resolver admits as a de novo arm."""
+    return [(ps, g, completeness, contamination) for ps, g in d["genome_of"].items()]
 
 
 async def _seed_processing_row(pool, *, version):
@@ -421,6 +385,7 @@ async def _seed_denovo(pool, s, *, mask_idx=1, assembly_states=None, aligned=Non
     # One contig per assembled sample, each its own qiita genome — the shape PR 1's
     # mint produces, which is what the de novo map reads.
     contigs: list[tuple[int, int]] = []
+    genome_of: dict[int, int] = {}
     for ps_idx, state in assembly_states.items():
         if state != "completed":
             continue
@@ -444,6 +409,7 @@ async def _seed_denovo(pool, s, *, mask_idx=1, assembly_states=None, aligned=Non
             genome_idx if minted else None,
         )
         contigs.append((feature_idx, genome_idx))
+        genome_of[ps_idx] = genome_idx
 
     expected = [ps for ps, st in assembly_states.items() if st == "completed"]
     to_align = expected if aligned is None else aligned
@@ -461,6 +427,7 @@ async def _seed_denovo(pool, s, *, mask_idx=1, assembly_states=None, aligned=Non
         "denovo_alignment_idx": denovo_alignment_idx,
         "processing_idx": processing_idx,
         "contigs": contigs,
+        "genome_of": genome_of,
     }
 
 
@@ -507,7 +474,7 @@ async def test_resolver_stages_the_denovo_map_keyed_by_sample(postgres_pool, tmp
     """
     s = await _seed_scenario(postgres_pool, completed=2)
     d = await _seed_denovo(postgres_pool, s)
-    bin_quality["rows"] = _all_scored(s)
+    bin_quality["rows"] = _all_scored(d)
     try:
         result = await _resolve_feature_table_bindings(
             postgres_pool,
@@ -553,17 +520,15 @@ def _quality_rows(path):
 
 
 async def test_resolver_stages_quality_keyed_by_genome(postgres_pool, tmp_path, bin_quality):
-    """The scores arrive keyed by the SUBJECT CheckM scored and leave keyed by
-    genome. That re-key is the whole point of this staging pass: `bin_quality` has
-    no `genome_idx` (it is a lake table and the column is Postgres-only) and the
-    feature table is genome-keyed, so without the bridge the two never meet.
+    """Each genome of the map gets the scores of the `bin_quality` row carrying its
+    `genome_idx`, and the staged Parquet is keyed by genome.
     """
     s = await _seed_scenario(postgres_pool, completed=2)
     d = await _seed_denovo(postgres_pool, s)
-    # `_seed_denovo` gives each assembled sample one MAG named 'bin.1' — the same
-    # bin_id across samples, which is why the join carries prep_sample_idx.
+    # `_seed_denovo` gives each assembled sample one MAG named 'bin.1', and the fake
+    # stream gives every row that subject too, so only the genome tells them apart.
     scored = {ps: (90.0 + i, 1.5 + i) for i, ps in enumerate(s["prep_sample_idxs"])}
-    bin_quality["rows"] = [(ps, "MAG", "bin.1", c, x) for ps, (c, x) in scored.items()]
+    bin_quality["rows"] = [(ps, d["genome_of"][ps], c, x) for ps, (c, x) in scored.items()]
     try:
         result = await _resolve_feature_table_bindings(
             postgres_pool,
@@ -577,9 +542,7 @@ async def test_resolver_stages_quality_keyed_by_genome(postgres_pool, tmp_path, 
         # One row per genome the de novo map admits, and no more: the map's genomes
         # and the quality's are the same set by construction (one shared predicate).
         assert set(got) == {genome_idx for _, genome_idx in d["contigs"]}
-        # Each sample's own scores landed on its own genome. Reading them back
-        # through the genome rather than the bin is what proves the bridge held:
-        # 'bin.1' alone is ambiguous across the cohort.
+        # Each sample's own scores landed on its own genome.
         by_sample = {
             ps: got[genome_idx] for ps, (_, genome_idx) in zip(s["prep_sample_idxs"], d["contigs"])
         }
@@ -589,8 +552,9 @@ async def test_resolver_stages_quality_keyed_by_genome(postgres_pool, tmp_path, 
         await _cleanup(postgres_pool, s)
 
 
-async def test_an_unscored_subject_refuses_the_submission(postgres_pool, tmp_path, bin_quality):
-    """A MAG or LCG with no `bin_quality` row refuses the ticket, naming the prep_samples.
+async def test_an_unscored_genome_refuses_the_submission(postgres_pool, tmp_path, bin_quality):
+    """A MAG or LCG genome with no `bin_quality` row refuses the ticket, naming the
+    prep_samples.
 
     The gate's predicate is the positive form, so such a genome is excluded at every
     bound — including the most permissive one. Refusing is what keeps that from being a
@@ -604,7 +568,7 @@ async def test_an_unscored_subject_refuses_the_submission(postgres_pool, tmp_pat
     s = await _seed_scenario(postgres_pool, completed=2)
     d = await _seed_denovo(postgres_pool, s)
     scored_sample = s["prep_sample_idxs"][0]
-    bin_quality["rows"] = [(scored_sample, "MAG", "bin.1", 77.0, 2.0)]
+    bin_quality["rows"] = [(scored_sample, d["genome_of"][scored_sample], 77.0, 2.0)]
     try:
         with pytest.raises(BackendFailure) as exc:
             await _resolve_feature_table_bindings(
@@ -636,7 +600,7 @@ async def test_a_deprecated_assembly_run_refuses_the_submission(
     """
     s = await _seed_scenario(postgres_pool, completed=2)
     d = await _seed_denovo(postgres_pool, s)
-    bin_quality["rows"] = _all_scored(s)
+    bin_quality["rows"] = _all_scored(d)
     replacement_idx = await _seed_processing_row(postgres_pool, version="1.0.1")
     try:
         await _seed_deprecation(postgres_pool, s, d, superseded_by=replacement_idx)
@@ -667,7 +631,7 @@ async def test_deprecation_is_refused_before_the_unscored_check(
 ):
     """A run that is BOTH deprecated and unscored reports the deprecation.
 
-    This is the ordering `_write_denovo_genome_quality`'s comment rests on — that the
+    This is the ordering `_stage_denovo_genome_quality`'s docstring rests on — that the
     runs predating circular-genome scoring are turned away by status before anything
     reads their scores. Without it the caller is told to fix the scores of a run whose
     replacement already exists.
@@ -704,7 +668,7 @@ async def test_a_deprecated_run_with_no_replacement_says_so(postgres_pool, tmp_p
     rather than a reference to run `None`."""
     s = await _seed_scenario(postgres_pool, completed=2)
     d = await _seed_denovo(postgres_pool, s)
-    bin_quality["rows"] = _all_scored(s)
+    bin_quality["rows"] = _all_scored(d)
     try:
         await _seed_deprecation(postgres_pool, s, d, superseded_by=None)
         with pytest.raises(BackendFailure) as exc:
@@ -765,7 +729,7 @@ async def test_the_quality_ticket_is_scoped_to_the_run_and_the_cohort(
     """
     s = await _seed_scenario(postgres_pool, completed=2)
     d = await _seed_denovo(postgres_pool, s)
-    bin_quality["rows"] = _all_scored(s)
+    bin_quality["rows"] = _all_scored(d)
     try:
         await _resolve_feature_table_bindings(
             postgres_pool,
@@ -865,7 +829,7 @@ async def test_a_sample_that_assembled_nothing_is_reference_only_not_a_refusal(
     d = await _seed_denovo(
         postgres_pool, s, assembly_states={first: "completed", second: "no_data"}
     )
-    bin_quality["rows"] = _all_scored(s)
+    bin_quality["rows"] = _all_scored(d)
     try:
         result = await _resolve_feature_table_bindings(
             postgres_pool,

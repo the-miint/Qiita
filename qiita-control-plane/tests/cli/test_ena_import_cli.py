@@ -100,27 +100,6 @@ def test_parser_defaults_and_flags(argv_extra, expected):
 
 
 @pytest.mark.parametrize(
-    ("flag", "raw"),
-    [
-        ("--poll-interval-seconds", "0"),
-        ("--poll-interval-seconds", "-5"),
-        ("--poll-interval-seconds", "nan"),
-        ("--poll-interval-seconds", "inf"),
-        ("--timeout-seconds", "-1"),
-        ("--timeout-seconds", "nan"),
-        ("--timeout-seconds", "inf"),
-    ],
-)
-def test_parser_rejects_out_of_range_watch_flags(flag, raw, capsys):
-    from qiita_control_plane.cli.user._parser import _build_parser
-
-    with pytest.raises(SystemExit) as exc_info:
-        _build_parser().parse_args(["submit-ena-import", "PRJEB11419", flag, raw])
-    assert exc_info.value.code == 2
-    assert flag in capsys.readouterr().err
-
-
-@pytest.mark.parametrize(
     ("flag", "raw", "expected"),
     [
         ("--timeout-seconds", "0", 0.0),

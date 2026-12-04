@@ -126,8 +126,8 @@ async def drop_dead_step_rows(
         the id, nothing polls it, and no later redrive can reclaim it.
       * in-flight WITHOUT a job id (a `submitting` write-ahead row) — dropped. Its
         only handle is the deterministic `job_name`, and the find-by-name orphan
-        closer that would use it runs solely under `resume=True`; a redrive
-        dispatches with resume=False, so a kept row would fall through to a fresh
+        closer that would use it runs solely on a startup resume; a redrive is a
+        fresh dispatch, so a kept row would fall through to a fresh
         submit writing into the same attempt dir a possibly-live orphan is already
         using. Dropping it restores the advance-to-a-fresh-dir guard.
 

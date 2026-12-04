@@ -3,10 +3,16 @@
 A `processing_idx` is the canonical-params hash identifying one processing run.
 The runner mints it before the step loop, so there is no POST here: at HTTP
 submit time there is nothing to key on. What this router carries is the surface
-that was missing around that identity — three reads and the two lifecycle
-PATCHes. Today the only workflow threading a `processing_idx` is
-`long-read-assembly`, which is why the gate these reads report is
-`qiita.assembly_sample`.
+around that identity — three reads and the two lifecycle PATCHes.
+
+`qiita.processing` holds three kinds of row: an assembly run's (`long-read-assembly`,
+gated per sample by `qiita.assembly_sample`), an amplicon run's (gated by
+`qiita.amplicon_sample`), and a placement's (`workflow`
+`qiita_common.placement_constants.PLACEMENT_PROCESSING_WORKFLOW`), which has no
+per-sample gate. The tallies, the roster and the sample-status PATCH read and write
+`qiita.assembly_sample`. The run list leaves placements out, and the roster and the
+sample-status PATCH refuse one (422). The single-run read and the config-status PATCH
+take any kind.
 
 **The three GETs are the human read surface.** They answer which runs exist, what
 params a run encodes, and which samples it assembled. They carry run metadata and
@@ -70,9 +76,11 @@ from ..repositories.processing import (
 )
 from ._helpers import (
     GATE_ROSTER_HARD_CAP,
+    PLACEMENT_HAS_NO_GATE,
     cap_rows,
     equivalence_refused_http,
     gate_roster_narrowing_idx,
+    refuse_placement_processing,
 )
 
 _MSG_PROCESSING_NOT_FOUND = "Processing run not found"
@@ -86,6 +94,13 @@ _MSG_PROCESSING_NOT_FOUND = "Processing run not found"
 _PROCESSING_LIST_HARD_CAP = 1_000
 
 processing_router = APIRouter(prefix=PATH_PROCESSING_PREFIX, tags=["processing"])
+
+
+async def _refuse_placement(pool: asyncpg.Pool, processing_idx: int) -> None:
+    """404 when `processing_idx` names no processing; 422 when it names a placement
+    (`_helpers.refuse_placement_processing`)."""
+    if await refuse_placement_processing(pool, processing_idx, why=PLACEMENT_HAS_NO_GATE) is None:
+        raise HTTPException(status_code=404, detail=_MSG_PROCESSING_NOT_FOUND)
 
 
 def _processing_record_fields(row: asyncpg.Record) -> dict:
@@ -184,7 +199,8 @@ async def get_processing_route(
     _caller: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
 ) -> Processing:
-    """Read one assembly run's params and lifecycle. 404 if it does not exist.
+    """Read one processing's params and lifecycle, an assembly run's or a
+    placement's. 404 if it does not exist.
 
     `params` is what the identity was hashed from, so this is how a caller states
     which mask's pass-set a contig set was assembled from, and with which
@@ -223,14 +239,14 @@ async def list_processing_prep_samples_route(
     gate row is absent from this roster rather than shown in some other state.
 
     Existence is checked before the roster read, so a typo'd processing_idx 404s
-    rather than returning an empty roster. An empty roster on a real run means no
-    sample the caller may see is gated under it.
+    rather than returning an empty roster, and a placement's 422s
+    (`_refuse_placement`). An empty roster on a real run means no sample the
+    caller may see is gated under it.
 
     Caller must be a HumanUser with `Scope.PREP_SAMPLE_READ`. Below wet_lab_admin
     the roster narrows to samples the caller has study-admin on.
     """
-    if await fetch_processing_by_idx(pool, processing_idx) is None:
-        raise HTTPException(status_code=404, detail=_MSG_PROCESSING_NOT_FOUND)
+    await _refuse_placement(pool, processing_idx)
     rows, truncated = cap_rows(
         await fetch_processing_prep_samples(
             pool,
@@ -323,12 +339,12 @@ async def update_assembly_sample_status_route(
     Bulk, because the judgment is made per cohort. Idempotent, and the response
     separates what changed from what already held the state, what has no gate row
     under this run, and the two states left alone; which states those are, and
-    why, is on `repositories.processing.set_assembly_sample_states`.
+    why, is on `repositories.processing.set_assembly_sample_states`. 404 for an
+    unknown run, 422 for a placement (`_refuse_placement`).
 
     system_admin only (`processing:lifecycle`).
     """
-    if await fetch_processing_by_idx(pool, processing_idx) is None:
-        raise HTTPException(status_code=404, detail=_MSG_PROCESSING_NOT_FOUND)
+    await _refuse_placement(pool, processing_idx)
     async with tx() as conn:
         outcome = await set_assembly_sample_states(
             conn,

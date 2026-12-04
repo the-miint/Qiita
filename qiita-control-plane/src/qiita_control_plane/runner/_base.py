@@ -199,10 +199,9 @@ async def _raise_if_ticket_terminal(pool: asyncpg.Pool, work_ticket_idx: int) ->
 
 
 async def _note_transient_retry(pool: asyncpg.Pool, work_ticket_idx: int, reason: str) -> None:
-    """Surface *why* the runner is retrying in place, for the status routes:
-    refresh `transient_reason` and stamp `transient_since` on the first
-    retry of this episode (COALESCE preserves the original start time).
-    Through `_retry_transient_db`."""
+    """Record why the ticket is waiting, for the status routes: refresh
+    `transient_reason` and stamp `transient_since` at the start of the wait
+    (COALESCE keeps the original start time). Through `_retry_transient_db`."""
     await _retry_transient_db(
         lambda: pool.execute(
             "UPDATE qiita.work_ticket"
@@ -217,8 +216,7 @@ async def _note_transient_retry(pool: asyncpg.Pool, work_ticket_idx: int, reason
 
 
 async def _clear_transient_retry(pool: asyncpg.Pool, work_ticket_idx: int) -> None:
-    """Clear the in-place-retry marker once the runner makes progress (a
-    backend call succeeds) or the ticket fails. Guarded so it's a no-op write
+    """Clear the waiting marker when the wait ends. Guarded so it's a no-op write
     when nothing is set. Through `_retry_transient_db`."""
     await _retry_transient_db(
         lambda: pool.execute(

@@ -278,7 +278,7 @@ def _classify(row: asyncpg.Record, *, ticket_root: Path, retry_failed: bool) -> 
     if state in (ASSEMBLY_SAMPLE_NO_DATA, ASSEMBLY_SAMPLE_INVALIDATED):
         return Run(**key, status=RunStatus.SKIPPED, reason=f"assembly is {state}")
     if state == ASSEMBLY_SAMPLE_PENDING:
-        # Not assembled yet: a ticket that completes it runs 1.0.2, which calls the genes.
+        # Not assembled yet: a ticket that completes it runs 1.0.2 or later, which calls the genes.
         return Run(**key, status=RunStatus.SKIPPED, reason="assembly is pending")
     if state != ASSEMBLY_SAMPLE_COMPLETED:
         raise ValueError(f"assembly_sample state {state!r} is not one this backfill knows")

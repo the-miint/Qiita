@@ -69,6 +69,42 @@ from _pg_env import (
 setup_miint_test_env("integration")
 
 
+def _parse_shard(spec: str) -> tuple[int, int]:
+    """Parse QIITA_INTEGRATION_SHARD's `<index>/<total>` (1-based)."""
+    index_text, sep, total_text = spec.partition("/")
+    try:
+        index, total = int(index_text), int(total_text)
+    except ValueError:
+        index = total = 0
+    if not sep or total < 1 or not 1 <= index <= total:
+        raise pytest.UsageError(
+            f"QIITA_INTEGRATION_SHARD={spec!r}: expected <index>/<total> with "
+            f"1 <= index <= total, e.g. 1/2"
+        )
+    return index, total
+
+
+def pytest_collection_modifyitems(config, items):
+    """Keep only this shard's test modules when QIITA_INTEGRATION_SHARD is set.
+
+    Modules are dealt round-robin in sorted order, so every module lands in
+    exactly one shard and a new module needs no assignment. A whole module goes
+    to one shard because the `data_plane` fixture is module-scoped. Each shard
+    runs against its own Postgres (CI gives each its own job).
+    """
+    spec = os.environ.get("QIITA_INTEGRATION_SHARD")
+    if not spec:
+        return
+    index, total = _parse_shard(spec)
+    modules = sorted({item.nodeid.split("::", 1)[0] for item in items})
+    mine = set(modules[index - 1 :: total])
+    kept = [item for item in items if item.nodeid.split("::", 1)[0] in mine]
+    dropped = [item for item in items if item.nodeid.split("::", 1)[0] not in mine]
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+    items[:] = kept
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _stage_miint_extension():
     """Stage miint once into the per-suite extension dir so the LOAD-only job
@@ -384,6 +420,7 @@ async def cli_cp_client(postgres_pool, signing_key, human_admin_session, data_pl
     from qiita_control_plane.config import Settings as CPSettings
     from qiita_control_plane.dispatch import build_dispatch_semaphore
     from qiita_control_plane.main import app as cp_app
+    from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 
     from _runner_helpers import LocalComputeBackendClient
 
@@ -398,6 +435,7 @@ async def cli_cp_client(postgres_pool, signing_key, human_admin_session, data_pl
     cp_app.state.compute_backend_client = LocalComputeBackendClient()
     cp_app.state.running_dispatches = set()
     cp_app.state.dispatch_semaphore = build_dispatch_semaphore()
+    cp_app.state.data_plane_gate = opened_data_plane_gate()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=cp_app),
         base_url="http://test",

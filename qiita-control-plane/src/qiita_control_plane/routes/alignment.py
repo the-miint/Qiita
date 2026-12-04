@@ -57,6 +57,7 @@ from ..actions.align_abandon import AlignPlanInFlight, AlignPlanRearmed, abandon
 from ..actions.align_rerun import (
     AlignRerunRefused,
     SampleGated,
+    fetch_align_ticket,
     pre_txn_deadline,
     purge_alignment_sample_rows,
     rerun_align_block,
@@ -104,7 +105,7 @@ from ..repositories.processing import fetch_processing_by_idx
 from ..runner import _fetch_action
 from ..ticket_redrive import sees_reap_note
 from ..work_ticket_submit import (
-    authorize_redrive_action,
+    authorize_redrive,
     require_compute_backend_client_dependency,
 )
 from ._helpers import (
@@ -117,6 +118,7 @@ from ._helpers import (
     resolution_body,
     sees_resolution_tickets,
 )
+from .work_ticket import fetch_work_ticket_row
 
 # The DuckLake relation this route signs DoGet tickets for: the exclusion-aware
 # VIEW (`alignment` ANTI JOIN the resolved blocklist), never the raw base table —
@@ -286,6 +288,12 @@ async def abandon_alignment_plan_route(
     return AlignmentPlanAbandonResponse(**outcome)
 
 
+def _rerun_refused(exc: AlignRerunRefused) -> HTTPException:
+    return HTTPException(
+        status_code=exc.status, detail={"reason": exc.reason, "detail": exc.detail, **exc.extra}
+    )
+
+
 @alignment_definition_router.post(PATH_ALIGNMENT_DEFINITION_RERUN_BLOCK)
 async def rerun_alignment_block_route(
     alignment_idx: Annotated[int, Field(gt=0)],
@@ -303,19 +311,16 @@ async def rerun_alignment_block_route(
     covers go back to `pending` until reconcile completes them. A FAILED re-run under
     a deprecated mask is retried with `allow_deprecated_mask` (`/run` refuses a
     deprecated mask). `actions/align_rerun.py` documents the checks; each refusal is
-    a 409 (404 for an unknown ticket, alignment or mask; 503 for the reasons in
-    `NOT_COMMITTED_REASONS`) whose detail carries a `reason` code and changes
-    nothing.
+    a 409 (404 for an unknown ticket, alignment or mask; 422 `submit_gate_refused`
+    when the stored ticket fails the submit gates, as `/run` applies them through
+    `authorize_redrive`; 503 for the reasons in `NOT_COMMITTED_REASONS`) whose detail
+    carries a `reason` code and changes nothing.
 
-    system_admin only (`alignment_definition:lifecycle`), plus the align action's own
-    audience and scopes (`authorize_redrive_action`).
+    system_admin only (`alignment_definition:lifecycle`).
     """
     deadline = pre_txn_deadline()
-    ticket = await pool.fetchrow(
-        "SELECT action_id, action_version FROM qiita.work_ticket WHERE work_ticket_idx = $1",
-        body.work_ticket_idx,
-    )
-    if ticket is None:
+    fetched = await fetch_work_ticket_row(pool, body.work_ticket_idx)
+    if fetched is None:
         raise HTTPException(
             status_code=404,
             detail={
@@ -323,14 +328,36 @@ async def rerun_alignment_block_route(
                 "detail": f"work_ticket {body.work_ticket_idx} not found",
             },
         )
-    disabled = f"action {ticket['action_id']!r}/{ticket['action_version']!r} is not enabled"
-    if not await authorize_redrive_action(
-        pool, caller, ticket["action_id"], ticket["action_version"]
-    ):
+    # The ticket's own checks answer before the gate, so a ticket of another action
+    # or alignment is told so rather than which of that action's gates it fails.
+    try:
+        await fetch_align_ticket(
+            pool, work_ticket_idx=body.work_ticket_idx, alignment_idx=alignment_idx
+        )
+    except AlignRerunRefused as exc:
+        raise _rerun_refused(exc) from exc
+    ticket, row = fetched
+    disabled = f"action {ticket.action_id!r}/{ticket.action_version!r} is not enabled"
+    try:
+        authorized = await authorize_redrive(
+            pool, request.app.state.settings, caller, ticket, row["resource_override"]
+        )
+    except HTTPException as exc:
+        if exc.status_code != 422:
+            raise
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "reason": "submit_gate_refused",
+                "detail": f"{exc.detail['reason']} (docs/runbooks/align-block-rerun.md)",
+                "refused": exc.detail["refused"],
+            },
+        ) from exc
+    if not authorized:
         raise HTTPException(
             status_code=409, detail={"reason": "action_disabled", "detail": disabled}
         )
-    definition = await _fetch_action(pool, ticket["action_id"], ticket["action_version"])
+    definition = await _fetch_action(pool, ticket.action_id, ticket.action_version)
     if definition is None:
         raise HTTPException(
             status_code=409, detail={"reason": "action_disabled", "detail": disabled}
@@ -354,10 +381,7 @@ async def rerun_alignment_block_route(
             action_steps=definition.steps,
         )
     except AlignRerunRefused as exc:
-        raise HTTPException(
-            status_code=exc.status,
-            detail={"reason": exc.reason, "detail": exc.detail, **exc.extra},
-        ) from exc
+        raise _rerun_refused(exc) from exc
     schedule_dispatch(request.app, body.work_ticket_idx)
     return AlignmentRerunBlockResponse(**outcome)
 

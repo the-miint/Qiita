@@ -56,7 +56,12 @@ from ..repositories.output_equivalence import (
     fetch_equivalence_events,
     list_equivalences,
 )
-from ._helpers import cap_rows, equivalence_refused_http, raise_transient_retry
+from ._helpers import (
+    cap_rows,
+    equivalence_refused_http,
+    raise_transient_retry,
+    refuse_grouping_a_placement,
+)
 
 router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["output-equivalence"])
 
@@ -136,10 +141,12 @@ async def open_output_equivalence_route(
 ) -> OutputEquivalence:
     """Open a pending equivalence of two definitions of one kind (201), or return the equivalence
     already recorded for them (200). Refused (409) across comparison scopes and when
-    the two have the same params; 404 when a definition does not exist."""
+    the two have the same params; 404 when a definition does not exist; 422 when either
+    is a placement's processing (`_helpers.refuse_grouping_a_placement`)."""
     check_scope(caller, KIND_LIFECYCLE_SCOPE[body.definition_kind])
     try:
         async with tx() as conn:
+            await refuse_grouping_a_placement(conn, body.definition_kind, body.definition_idx)
             row, created = await open_equivalence(
                 conn,
                 kind=body.definition_kind,
@@ -186,8 +193,14 @@ async def decide_output_equivalence_route(
 ) -> OutputEquivalence:
     """Decide an output equivalence (`same`, `similar`, `different` or
     `not_benchmarked`), with a reason. Re-deciding a decided output equivalence replaces
-    its decision; the earlier one stays in the history."""
-    await _fetch_equivalence_for_caller(pool, output_equivalence_idx, caller)
+    its decision; the earlier one stays in the history. 422 when either side is a
+    placement's processing (`_helpers.refuse_grouping_a_placement`)."""
+    equivalence = await _fetch_equivalence_for_caller(pool, output_equivalence_idx, caller)
+    await refuse_grouping_a_placement(
+        pool,
+        DefinitionKind(equivalence["definition_kind"]),
+        (equivalence["low_definition_idx"], equivalence["high_definition_idx"]),
+    )
     try:
         async with tx() as conn:
             row = await decide_equivalence(

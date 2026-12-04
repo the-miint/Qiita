@@ -159,11 +159,34 @@ async def _mint_processing_idx(
     params = _build_processing_params(
         action_id, action_version, bound, assembler_default=assembler_default
     )
+    row = await _mint_processing_row(
+        pool,
+        workflow=action_id,
+        version=action_version,
+        params=params,
+        work_ticket_idx=work_ticket_idx,
+    )
+    bindings: dict[str, Any] = {PROCESSING_IDX_BINDING: row["processing_idx"]}
+    # absent for non-assembly workflows; only bind when it was hashed.
+    if params.get("assembler") is not None:
+        bindings[ASSEMBLER_BINDING] = params["assembler"]
+    return bindings
+
+
+async def _mint_processing_row(
+    pool: asyncpg.Pool,
+    *,
+    workflow: str,
+    version: str,
+    params: dict[str, Any],
+    work_ticket_idx: int | None = None,
+) -> asyncpg.Record:
+    """Mint (or resolve) the qiita.processing row for `params` (`_mint_and_hold`), and
+    with `work_ticket_idx` record it on the ticket in the same transaction, as
+    `_mint_processing_idx` says. A deprecated row is refused as bad submission input."""
     try:
         async with pool.acquire() as conn, conn.transaction():
-            row = await _mint_and_hold(
-                conn, workflow=action_id, version=action_version, params=params
-            )
+            row = await _mint_and_hold(conn, workflow=workflow, version=version, params=params)
             if work_ticket_idx is not None:
                 await record_minted(
                     conn,
@@ -179,11 +202,7 @@ async def _mint_processing_idx(
         # run_workflow's catch-all and is recorded as UNKNOWN_PERMANENT, which tells
         # the operator nothing. Same shape as the mask twin in `_mask.py`.
         raise _submission_bad_input(exc.detail) from exc
-    bindings: dict[str, Any] = {PROCESSING_IDX_BINDING: row["processing_idx"]}
-    # absent for non-assembly workflows; only bind when it was hashed.
-    if params.get("assembler") is not None:
-        bindings[ASSEMBLER_BINDING] = params["assembler"]
-    return bindings
+    return row
 
 
 async def _mint_and_hold(

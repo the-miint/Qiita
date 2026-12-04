@@ -89,7 +89,6 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_BY_IDX,
     URL_WORK_TICKET_PREFIX,
 )
-from qiita_common.auth_constants import BEARER_PREFIX
 from qiita_common.chunking import (
     ANNOTATION_STRAND_WARNING,
     CHUNK_ROW_GROUP_SIZE,
@@ -100,17 +99,12 @@ from qiita_common.chunking import (
 )
 from qiita_common.models import TERMINAL_WORK_TICKET_STATES
 
+from . import _common, _watch
+
 if TYPE_CHECKING:
     import pyarrow.flight as flight
 
 _log = logging.getLogger(__name__)
-
-# Default poll cadence + ceiling for --watch. Two-second poll keeps the
-# CLI feeling responsive without hammering /work-ticket/{idx} on a slow
-# (multi-hour) reference build. 24 h ceiling matches the YAML's
-# action_ceiling.walltime upper bound for reference-add.
-DEFAULT_POLL_INTERVAL_SECONDS = 2.0
-DEFAULT_POLL_TIMEOUT_SECONDS = 24 * 3600
 
 # Action identifiers the CLI submits, by host-ness and ingest mode. Pinned
 # against the on-disk workflow YAML in tests/test_actions_loader.py so an
@@ -364,10 +358,6 @@ def _open_upload_stream(file_path: Path, role: str):
 # =============================================================================
 
 
-def _auth_headers(token: str) -> dict[str, str]:
-    return {"Authorization": f"{BEARER_PREFIX}{token}"}
-
-
 async def _post(
     http: httpx.AsyncClient,
     token: str,
@@ -379,7 +369,7 @@ async def _post(
     """Authenticated POST that asserts the response status and returns
     the decoded JSON body. `url` is the full path including API_PREFIX
     (e.g. `URL_UPLOAD_PREFIX`)."""
-    resp = await http.post(url, headers=_auth_headers(token), json=body or {})
+    resp = await http.post(url, headers=_common._auth_headers(token), json=body or {})
     if resp.status_code not in expected_status:
         raise httpx.HTTPStatusError(
             f"POST {url} expected {sorted(expected_status)}, got {resp.status_code}: {resp.text}",
@@ -394,7 +384,7 @@ async def _get(
     token: str,
     url: str,
 ) -> dict[str, Any]:
-    resp = await http.get(url, headers=_auth_headers(token))
+    resp = await http.get(url, headers=_common._auth_headers(token))
     resp.raise_for_status()
     return resp.json()
 
@@ -491,24 +481,34 @@ async def watch_work_ticket(
     token: str,
     work_ticket_idx: int,
     *,
-    poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
-    timeout_seconds: float = DEFAULT_POLL_TIMEOUT_SECONDS,
+    poll_interval_seconds: float = _watch.DEFAULT_POLL_INTERVAL_SECONDS,
+    timeout_seconds: float = _watch.DEFAULT_POLL_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Poll until terminal. Returns the final work_ticket body. Raises
-    TimeoutError after `timeout_seconds`.
+    TimeoutError after `timeout_seconds`, naming the state that the last
+    successful poll saw. A failed poll is retried until then (`_watch.poll`).
 
     Terminal means all THREE terminal states — NO_DATA is one, so a ticket that
     legitimately produced nothing ends the poll rather than running out the 24 h
     ceiling and being reported as never having finished.
     """
-    import asyncio
     import time
 
     by_idx_url = URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=work_ticket_idx)
+    label = f"work_ticket {work_ticket_idx}"
     deadline = time.monotonic() + timeout_seconds
     last_state: str | None = None
     while True:
-        body = await _get(http, token, by_idx_url)
+        body = await _watch.poll(
+            http,
+            token,
+            by_idx_url,
+            label=label,
+            poll_interval_seconds=poll_interval_seconds,
+            deadline=deadline,
+        )
+        if body is _watch.DEADLINE_PASSED:
+            break
         state = body.get("state")
         if state != last_state:
             _log.info("work_ticket %d state=%s", work_ticket_idx, state)
@@ -516,11 +516,13 @@ async def watch_work_ticket(
         if state in TERMINAL_WORK_TICKET_STATES:
             return body
         if time.monotonic() >= deadline:
-            raise TimeoutError(
-                f"work_ticket {work_ticket_idx} did not reach a terminal state "
-                f"within {timeout_seconds:.0f}s (last state: {state!r})"
-            )
-        await asyncio.sleep(poll_interval_seconds)
+            break
+        await _watch.sleep_until_next_poll(poll_interval_seconds, deadline)
+
+    raise TimeoutError(
+        f"{label} did not reach a terminal state "
+        f"within {timeout_seconds:.0f}s (last state: {last_state!r})"
+    )
 
 
 async def do_reference_load(
@@ -549,8 +551,8 @@ async def do_reference_load(
     rype_w: int | None = None,
     minimap2_preset: str | None = None,
     watch: bool = True,
-    poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
-    timeout_seconds: float = DEFAULT_POLL_TIMEOUT_SECONDS,
+    poll_interval_seconds: float = _watch.DEFAULT_POLL_INTERVAL_SECONDS,
+    timeout_seconds: float = _watch.DEFAULT_POLL_TIMEOUT_SECONDS,
     mem_gb: int | None = None,
 ) -> dict[str, Any]:
     """Programmatic entry point. Returns a dict with `reference_idx`,

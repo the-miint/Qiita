@@ -37,6 +37,7 @@ superseded rows (see ``DEPLOY_CHECKLIST.md``), which is why it is used below onl
 to answer "did this run assemble at all", never to bound what streams.
 """
 
+import asyncio
 import base64
 from typing import Annotated
 
@@ -47,6 +48,7 @@ from qiita_common.api_paths import (
     PATH_ASSEMBLY_DOGET,
     PATH_ASSEMBLY_GENOME_MAP,
     PATH_ASSEMBLY_GENOME_MAP_PARQUET,
+    PATH_ASSEMBLY_GENOME_QUALITY_PARQUET,
     PATH_ASSEMBLY_MEMBERSHIP,
     PATH_ASSEMBLY_MEMBERSHIP_PARQUET,
     PATH_ASSEMBLY_PREFIX,
@@ -82,7 +84,13 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal, ServiceAccount
 from ..auth.tickets import sign_ticket
-from ..deps import get_db_pool, get_flight_signing_key
+from ..denovo_genome_quality import (
+    BinQualityFetchError,
+    fetch_denovo_genome_quality,
+    genome_quality_parquet,
+    unscored_genome_detail,
+)
+from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
 from ..repositories.assembly import (
     ASSEMBLY_SAMPLE_COMPLETED,
     ASSEMBLY_SAMPLE_NO_DATA,
@@ -93,8 +101,14 @@ from ..repositories.assembly import (
     fetch_assembly_membership,
     fetch_assembly_sample_state,
 )
-from ..repositories.processing import fetch_processing_by_idx, fetch_processing_prep_samples
-from ._helpers import GATE_ROSTER_HARD_CAP, GENOME_MAP_HARD_CAP, authorize_prep_sample_cohort
+from ..repositories.processing import fetch_processing_prep_samples
+from ._helpers import (
+    GATE_ROSTER_HARD_CAP,
+    GENOME_MAP_HARD_CAP,
+    PLACEMENT_HAS_NO_GATE,
+    authorize_prep_sample_cohort,
+    refuse_placement_processing,
+)
 
 ASSEMBLY_DOGET_TABLES = frozenset({ASSEMBLED_SEQUENCE_TABLE, ASSEMBLED_SEQUENCE_CHUNKS_TABLE})
 # What the HUMAN mint signs: the two sequence surfaces plus the run's CheckM rows.
@@ -276,7 +290,8 @@ async def _authorize_assembly_genome_map(
     prep_sample_idx: int,
     processing_idx: int,
 ) -> None:
-    """Every gate both genome-map forms run, in the one order they run it.
+    """Every gate the genome-map forms and the genome-quality route run, in the one
+    order they run it.
 
     Shared rather than copied because the order carries a disclosure decision:
     access before completeness before mintedness, so a 422 naming this run's
@@ -337,6 +352,52 @@ async def get_assembly_genome_map_parquet(
     body = await assembly_genome_map_parquet(
         pool, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
+    return Response(content=body, media_type=PARQUET_MEDIA_TYPE)
+
+
+@assembly_router.get(
+    PATH_ASSEMBLY_GENOME_QUALITY_PARQUET,
+    response_class=Response,
+    responses=PARQUET_RESPONSES,
+)
+async def get_assembly_genome_quality_parquet(
+    prep_sample_idx: Annotated[int, Field(gt=0)],
+    processing_idx: Annotated[int, Field(gt=0)],
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    signing_key: bytes = Depends(get_flight_signing_key),
+    data_plane_url: str = Depends(get_data_plane_url),
+    caller: HumanUser = Depends(require_complete_profile),
+    _scope: Principal = Depends(require_scope(Scope.ASSEMBLY_DOGET)),
+) -> Response:
+    """One assembly run's MAG and LCG genomes with their CheckM scores, as Parquet:
+    `genome_idx` plus `BIN_QUALITY_SCORE_COLUMNS`, one row per genome: the rows
+    `fetch_denovo_genome_quality` returns.
+
+    ``assembly:doget``, the scope that opens ``bin_quality`` to a human through
+    the run mint. Runs the genome map's gates (``_authorize_assembly_genome_map``)
+    first, so a 404 and a 422 here mean what they mean there. 422 also when a
+    genome has no usable score (`unscored_genome_detail`); 502 when the data plane
+    read fails. `prep_sample_idx` is in the path and not in the rows, as on the map.
+    """
+    await _authorize_assembly_genome_map(
+        pool, caller=caller, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
+    )
+    try:
+        quality = await fetch_denovo_genome_quality(
+            pool,
+            prep_sample_idx=[prep_sample_idx],
+            processing_idx=processing_idx,
+            data_plane_url=data_plane_url,
+            signing_key=signing_key,
+        )
+    except BinQualityFetchError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if quality.unscored:
+        raise HTTPException(
+            status_code=422,
+            detail=unscored_genome_detail(quality, processing_idx=processing_idx),
+        )
+    body = await asyncio.to_thread(genome_quality_parquet, quality.table)
     return Response(content=body, media_type=PARQUET_MEDIA_TYPE)
 
 
@@ -498,13 +559,14 @@ async def list_assembly_export_roster(
     ``prep_sample_idx`` is authorized all-or-nothing instead, ahead of any lookup,
     so a 403 rather than an empty list answers a sample the caller cannot read.
 
-    404 when the run does not exist. 413 above the cap rather than a short list.
+    404 when the run does not exist, 422 for a placement. 413 above the cap rather
+    than a short list.
     """
     if prep_sample_idx is not None:
         await authorize_prep_sample_cohort(
             pool, caller=caller, prep_sample_idx=[prep_sample_idx], min_tier=COHORT_MIN_TIER
         )
-    if await fetch_processing_by_idx(pool, processing_idx) is None:
+    if await refuse_placement_processing(pool, processing_idx, why=PLACEMENT_HAS_NO_GATE) is None:
         raise HTTPException(status_code=404, detail=f"processing {processing_idx} not found")
     rows = await fetch_processing_prep_samples(
         pool,

@@ -1092,18 +1092,19 @@ def test_a_repeated_chunk_position_raises_naming_it():
 
 def test_the_repeated_position_list_is_capped_but_the_count_is_not():
     """A reference whose every position repeats reports all of them in the count
-    and at most _MAX_REPORTED in the list, so one bad reference cannot write an
+    and at most MAX_REPORTED_IDS in the list, so one bad reference cannot write an
     unbounded string into work_ticket.failure_reason."""
-    from qiita_control_plane.runner._reference import _MAX_REPORTED, _write_adapter_parquet
+    from qiita_control_plane.problem_list import MAX_REPORTED_IDS
+    from qiita_control_plane.runner._reference import _write_adapter_parquet
 
-    repeats = _MAX_REPORTED + 5
+    repeats = MAX_REPORTED_IDS + 5
     rows = [(feature, 0, "ACGT") for feature in range(repeats) for _ in range(2)]
     with tempfile.TemporaryDirectory() as tmp:
         with pytest.raises(ValueError) as ei:
             _write_adapter_parquet(rows, Path(tmp) / "adapters.parquet")
     message = str(ei.value)
     assert f"{repeats} chunk position(s)" in message
-    assert message.count("feature_idx") == _MAX_REPORTED
+    assert message.count("feature_idx") == MAX_REPORTED_IDS
 
 
 def test_an_empty_adapter_set_raises_before_writing_anything():

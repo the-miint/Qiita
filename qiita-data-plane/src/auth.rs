@@ -499,6 +499,55 @@ pub fn verify_mask_metrics(
     serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
 }
 
+/// Parsed payload for the `current_placement_runs` DoAction.
+///
+/// Wire shape pinned by
+/// `qiita_control_plane.actions.library.current_placement_runs`:
+/// `{"action": "current_placement_runs", "processing_idxs": [N, ...]}`: the
+/// placements (`qiita.processing` rows) whose current runs the caller asks for
+/// (`ducklake::ensure_placement_current_macros`).
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurrentPlacementRunsPayload {
+    pub action: String,
+    /// The placements' `qiita.processing.processing_idx`.
+    pub processing_idxs: Vec<i64>,
+}
+
+/// Verify a `current_placement_runs` DoAction token and return its parsed payload.
+pub fn verify_current_placement_runs(
+    ticket: &[u8],
+    verifying_key: &VerifyingKey,
+) -> Result<CurrentPlacementRunsPayload, AuthError> {
+    let payload_bytes = verify_ticket_raw(ticket, verifying_key)?;
+    serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
+}
+
+/// Parsed payload for the `membership_fingerprint` DoAction.
+///
+/// Wire shape pinned by
+/// `qiita_control_plane.actions.library.lake_membership_fingerprint`:
+/// `{"action": "membership_fingerprint", "prep_sample_idx": N, "processing_idx": M}`:
+/// the fingerprint of one assembly run's lake `assembly_membership`
+/// (`ducklake::PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL`), which returns a hash and no
+/// rows.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MembershipFingerprintPayload {
+    pub action: String,
+    pub prep_sample_idx: i64,
+    pub processing_idx: i64,
+}
+
+/// Verify a `membership_fingerprint` DoAction token and return its parsed payload.
+pub fn verify_membership_fingerprint(
+    ticket: &[u8],
+    verifying_key: &VerifyingKey,
+) -> Result<MembershipFingerprintPayload, AuthError> {
+    let payload_bytes = verify_ticket_raw(ticket, verifying_key)?;
+    serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
+}
+
 /// Parsed DoPut ticket payload.
 ///
 /// Wire shape pinned by `qiita_control_plane.auth.tickets.sign_doput`:

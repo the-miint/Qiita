@@ -39,7 +39,6 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#984) The four reference-add workflows (`reference-add`, `local-reference-add`, `host-reference-add`, `local-host-reference-add`, all 1.0.0) accept an optional `allow_genome_conflicts` context key; `actions sync` in the deploy picks up the YAML. A reference load whose genome map names an already-linked sequence only under genome names it is not linked to is now refused before any link is written, listing the sequences; whoever loads references passes `qiita reference load --allow-genome-conflicts` when the new names are intended.
 - (#985) Host references: contigs can be flagged not-host (`qiita-admin reference host-contig-flag`), a host reference derived without them (`qiita reference derive-host`, the new `host-reference-derive` workflow, synced by the usual `qiita-admin actions sync`), and a host-filter profile repointed through `qiita-admin host-filter-profile repoint` (PATCH `/host-filter-profile/{idx}`, `mask_definition:lifecycle`) rather than a SQL `UPDATE`. Procedure, including the EBV clean-up of `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0: `docs/runbooks/host-index-rebuild.md`. No new scopes; the PAT that runs it needs `reference:read`, `reference:write`, `reference:exclusion:write`, `mask_definition:lifecycle` and `prep_sample:write`.
 - (#985) `DELETE /reference/{idx}` now also refuses (`409`, even with `force`) a reference that a reference was derived from, that a host-filter profile points at, or that a profile's change history names.
 

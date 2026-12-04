@@ -25,8 +25,8 @@ nothing below runs and the resolver's behavior is unchanged.
 
 That arm also stages a THIRD Parquet the reference arm has no counterpart for — the
 assembled genomes' CheckM scores — and it is the one thing here that reads the data
-plane as well as Postgres, because neither store holds the whole of it.
-``_stage_denovo_genome_quality`` carries why.
+plane as well as Postgres, because neither store holds the whole of it
+(``denovo_genome_quality`` carries why).
 
 ``reference_idx`` is deliberately NOT injected as a binding: a reference-scoped
 ticket already flows it to the job as a scope scalar
@@ -34,24 +34,22 @@ ticket already flows it to the job as a scope scalar
 collide with that injection.
 """
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
 
 import asyncpg
 import pyarrow as pa
-import pyarrow.flight as flight
-from qiita_common.assembly_constants import (
-    BIN_QUALITY_SCORE_COLUMNS,
-    BIN_QUALITY_SUBJECT_KEY,
-    BIN_QUALITY_TABLE,
-)
-from qiita_common.flight_stream import read_all_counted
 from qiita_common.models import AlignmentDefinitionStatus
 from qiita_common.parquet import PARQUET_OPTS_INTERMEDIATE, validate_parquet_path
 
 from ..actions.library import export_assembly_member_genome, export_member_genome
-from ..auth.tickets import run_signed_flight_call, sign_ticket
+from ..denovo_genome_quality import (
+    BinQualityFetchError,
+    fetch_denovo_genome_quality,
+    unscored_genome_detail,
+)
 from ..feature_table import (
     denovo_alignment_processing_idx,
     denovo_assembly_deprecation_error,
@@ -59,11 +57,11 @@ from ..feature_table import (
     parse_feature_table_scope,
 )
 from ..miint import duckdb_connect
+from ..problem_list import MAX_REPORTED_IDS
 from ..repositories.alignment_definition import fetch_alignment_definition_by_idx
 from ..repositories.assembly import (
     classify_denovo_arm_cohort,
     count_assembly_membership_without_genome,
-    fetch_assembly_genome_subject,
 )
 from ..repositories.block import list_incomplete_alignment_samples
 from ..repositories.processing import fetch_processing_by_idx
@@ -88,9 +86,6 @@ def _refuse_deprecated_alignment(row: asyncpg.Record) -> None:
 # genome_idx for the whole reference), staged by _resolve_feature_table_bindings.
 GENOME_MAP_PATH_BINDING = "genome_map_path"
 
-# Cap on how many offending prep_sample_idx values a completeness error lists.
-_MAX_REPORTED = 20
-
 
 # The de novo genome-map Parquet, staged beside the reference one for a combined
 # table. A separate binding rather than a wider file: the two maps have different
@@ -107,7 +102,7 @@ DENOVO_PROCESSING_IDX_BINDING = "denovo_processing_idx"
 
 # The de novo arm's per-genome quality Parquet: one row per genome of the run,
 # carrying the CheckM scores of the subject that genome was minted from. A superset
-# of the map's genomes rather than exactly them — `_stage_denovo_genome_quality`
+# of the map's genomes rather than exactly them — `fetch_denovo_genome_quality`
 # says when the two can differ and why the extra rows are inert.
 #
 # A THIRD file rather than more columns on the de novo map, because that map's row
@@ -115,16 +110,6 @@ DENOVO_PROCESSING_IDX_BINDING = "denovo_processing_idx"
 # so widening it would either change that response or fork the shared SQL. The
 # shapes differ anyway: the map is per CONTIG and this is per GENOME.
 DENOVO_GENOME_QUALITY_PATH_BINDING = "denovo_genome_quality_path"
-
-# The subject relation the quality join drives from: the shared subject key plus the
-# genome it bridges to. The types come from `BIN_QUALITY_SUBJECT_KEY`'s own `_idx`
-# rule rather than a table spelled here, so this cannot say string where the DDL pin
-# says BIGINT — a disagreement that would bind through an implicit cast and match
-# nothing, which is the failure the pin exists to catch one layer up.
-_SUBJECT_COLUMNS = (*BIN_QUALITY_SUBJECT_KEY, "genome_idx")
-_SUBJECT_ARROW_TYPES = {
-    col: (pa.int64() if col.endswith("_idx") else pa.string()) for col in _SUBJECT_COLUMNS
-}
 
 
 async def _validate_denovo_arm(
@@ -238,7 +223,7 @@ async def _apply_arm_gate(
     )
     expected, unusable = cohort.expected, cohort.unusable
     if unusable:
-        listed = sorted(unusable.items())[:_MAX_REPORTED]
+        listed = sorted(unusable.items())[:MAX_REPORTED_IDS]
         raise _submission_bad_input(
             f"assembly run {processing_idx}: {len(unusable)} of {len(prep_sample_idx)} "
             f"prep_sample(s) are neither 'completed' nor 'no_data' in assembly_sample, "
@@ -252,126 +237,31 @@ async def _apply_arm_gate(
         raise _submission_bad_input(
             f"de novo alignment {denovo_alignment_idx}: {len(incomplete)} of "
             f"{len(expected)} assembled prep_sample(s) are not completed "
-            f"(alignment_sample). These samples HAVE contigs, so leaving them out of "
+            f"(alignment_sample). These prep_samples have contigs, so leaving them out of "
             f"the de novo arm would answer reference-only for a prep_sample that "
-            f"should have had both arms: {incomplete[:_MAX_REPORTED]}"
+            f"should have had both arms: {incomplete[:MAX_REPORTED_IDS]}"
         )
 
 
-def _do_get_bin_quality(data_plane_url: str, ticket_bytes: bytes) -> pa.Table:
-    """Synchronous Flight DoGet of one assembly run's per-subject quality rows —
-    runs in a thread executor (pyarrow.flight is sync). A module function so tests
-    patch this attribute; unlike `_reference._do_get_reference_sequence_chunks` it is
-    not re-exported from the package, so a `_runner_pkg.`-style patch would miss it.
-
-    `read_all()` where the taxonomy export streams: that one is a row per feature of
-    a GG2-scale reference, this one a row per assembled subject. Measured on the
-    deploy 2026-09-04 — the whole lake's `bin_quality` is 23,027 rows / ~2.2 MB
-    across four runs, and the largest single run is 9,030. A cohort is a subset of
-    one run, so this fits in memory by a wide margin.
-
-    The ticket scopes to a run and cannot narrow by `kind` (not a filterable column),
-    so the UNBINNED rows the join later drops arrive too. That is 5.6% of the table —
-    799 rows on the largest run — so narrowing it would buy nothing.
-    """
-    with flight.FlightClient(data_plane_url) as client:
-        return read_all_counted(client, ticket_bytes, name="bin_quality")
-
-
-def _write_denovo_genome_quality(
-    subjects: list[asyncpg.Record], quality: pa.Table, out_path: Path
-) -> dict[int, int]:
-    """Join the streamed quality rows onto the run's subject->genome bridge, returning
-    the per-prep_sample count of subjects the join left unscored — and writing
-    `(prep_sample_idx, genome_idx)` plus `BIN_QUALITY_SCORE_COLUMNS` to `out_path`, one
-    row per subject the bridge names, only when that count is empty. A non-empty return
-    means no file was written.
-
-    Both sides are already in memory and neither is bound to a step, so they are
-    registered as Arrow relations on one connection rather than staged as files: an
-    intermediate written to the ticket workspace only to be read back three
-    statements later is a shared-filesystem dependency bought for nothing, and a file
-    nothing declares is one nothing cleans up.
-
-    **LEFT from the subject side, and the count of what it left NULL is what this
-    returns.** The join is what makes an unscored subject visible at all: an inner join would
-    drop it, leaving nothing to count and nothing to refuse. On an empty count the same
-    join is the file, so every genome the map admits has a row there too. The caller
-    turns a non-empty count into a refusal — `_stage_denovo_genome_quality` carries why —
-    and no file is written in that case.
-
-    **The join carries `prep_sample_idx` because `bin_id` is only unique within a
-    prep_sample.** It is a refined bin's FASTA stem for a MAG and the assembler's
-    contig id for an LCG, and both restart per prep_sample — every one of them has a
-    `bin.1`, and contig ids collide the same way — so without that term one
-    prep_sample's scores land on its neighbor's genome. (A different reason from the
-    one `reconcile.denovo_map_join` gives for its own prep_sample term: that one is
-    about a content-addressed `feature_idx`, which does not apply to a key made of
-    names.)
-
-    **One quality row per subject is assumed, not enforced.** Two rows for one
-    `BIN_QUALITY_SUBJECT_KEY` would fan this join out to two rows for one genome,
-    silently. The upstream writer joins CheckM's lineage and qa tables on their Bin Id
-    column and LEFT-joins DAS_Tool's summary, so a duplicate key in any of the three
-    would reach here. None ever has: on the deploy 2026-09-04 the lake held 23,027
-    `bin_quality` rows under 23,027 distinct subject keys across every run. That is
-    evidence the tools do not duplicate in practice, not a proof they cannot, which is
-    why this stays an assumption — but a `DISTINCT` here would hide such a load rather
-    than fix it.
-    """
-    scores = ", ".join(f"q.{c}" for c in BIN_QUALITY_SCORE_COLUMNS)
-    on = " AND ".join(f"q.{c} = s.{c}" for c in BIN_QUALITY_SUBJECT_KEY)
-    missing = " OR ".join(f"{c} IS NULL" for c in BIN_QUALITY_SCORE_COLUMNS)
+def _write_denovo_genome_quality(table: pa.Table, out_path: Path) -> None:
+    """Write `join_denovo_genome_quality`'s table to `out_path`. A half-written file is
+    removed, for the reason `_resolve_qc_adapters` unlinks its own: the next resume
+    rebinds this path without rewriting it."""
     out_sql = validate_parquet_path(out_path)
-    # Both the ON clause above and this relation's key columns come from the one
-    # constant: a member added to it must appear on both sides of the join, and
-    # spelling them here by hand would instead bind `q.<new> = s.<new>` against a
-    # relation that has no such column.
-    subject_table = pa.table(
-        {
-            col: pa.array([r[col] for r in subjects], _SUBJECT_ARROW_TYPES[col])
-            for col in _SUBJECT_COLUMNS
-        }
-    )
     with duckdb_connect() as con:
         # `PARQUET_OPTS_INTERMEDIATE` requires this (its own comment says why);
         # safe here because nothing reads this file in row order.
         con.execute("SET preserve_insertion_order=false")
-        con.register("assembly_subject", subject_table)
-        con.register("bin_quality_stream", quality)
-        # Staged once, and both readers below select from it, so the count and the file
-        # describe the same rows by construction.
-        con.execute(
-            f"CREATE TEMP VIEW subject_quality AS"
-            f" SELECT s.prep_sample_idx, s.genome_idx, {scores}"
-            f" FROM assembly_subject s"
-            f" LEFT JOIN bin_quality_stream q ON {on}"
-        )
-        unscored = {
-            row[0]: row[1]
-            for row in con.execute(
-                f"SELECT prep_sample_idx, count(*) FROM subject_quality"
-                f" WHERE {missing} GROUP BY prep_sample_idx"
-            ).fetchall()
-        }
-        # Counted before the write, and the write skipped on a non-empty count: the
-        # caller turns that into a refusal, and a refused submission must not leave a
-        # Parquet behind that no binding points at and nothing cleans up.
-        if unscored:
-            return unscored
+        con.register("genome_quality", table)
         success = False
         try:
             con.execute(
-                f"COPY (SELECT * FROM subject_quality) TO '{out_sql}' ({PARQUET_OPTS_INTERMEDIATE})"
+                f"COPY (SELECT * FROM genome_quality) TO '{out_sql}' ({PARQUET_OPTS_INTERMEDIATE})"
             )
             success = True
         finally:
-            # A half-written file left where the binding would have pointed, for the
-            # reason `_resolve_qc_adapters` unlinks its own: the next resume rebinds
-            # this path without rewriting it.
             if not success:
                 out_path.unlink(missing_ok=True)
-    return {}
 
 
 async def _stage_denovo_genome_quality(
@@ -383,79 +273,29 @@ async def _stage_denovo_genome_quality(
     data_plane_url: str,
     signing_key: bytes,
 ) -> Path:
-    """Stage the de novo arm's per-genome CheckM scores as a workspace Parquet.
+    """Stage the de novo arm's per-genome CheckM scores as a workspace Parquet,
+    through `fetch_denovo_genome_quality`, after the map export. A run with unscored
+    genomes is refused and no file is written: a refused submission must not leave a
+    Parquet behind that no binding points at and nothing cleans up.
 
-    Two sources, joined here because neither store holds both halves: the scores are
-    `bin_quality` in DuckLake, keyed by the subject CheckM scored; `genome_idx` is a
-    Postgres column (`fetch_assembly_genome_subject` carries that).
-
-    Signed in-process rather than through a route, like the adapter set and the shard
-    roster: the one route that mints a `bin_quality` ticket is the human assembly run
-    mint, one prep_sample per ticket, where this reads a whole cohort in one stream.
-
-    Read AFTER the map export, in a separate transaction. Nothing deletes from
-    `qiita.assembly_membership` or `qiita.genome` on any production path, so the two
-    reads can only diverge by ADDING a subject between them — leaving this side a
-    superset of the map's genomes, never a subset. A quality row for a genome the map
-    omits is inert (nothing joins it); a mapped genome missing from here would not be,
-    which is why the order is this way round rather than the reverse.
-
-    The lake read is a third snapshot, and the workflow does mint a run's genomes
-    before registering its `bin_quality` rows — `write-assembly-membership` runs
-    several steps ahead of `register-files`. That window is not reachable from here:
-    `finalize-assembly-sample` writes the `completed` state LAST, after
-    `register-files`, and `_validate_denovo_arm` refuses any prep_sample not in that
-    state. So a run nameable as a de novo arm has its lake rows registered, and an
-    unscored genome here means CheckM did not score it rather than a load still in
-    flight.
+    `_refuse_deprecated_assembly` turns away a run at a version that predates scoring
+    every class only because an operator deprecated it; one left active would still
+    reach the unscored refusal, which `unscored_genome_detail` describes.
     """
-    subjects = await fetch_assembly_genome_subject(
-        pool, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
-    )
     try:
-        quality = await run_signed_flight_call(
-            lambda: sign_ticket(
-                table=BIN_QUALITY_TABLE,
-                filter={
-                    "prep_sample_idx": prep_sample_idx,
-                    "processing_idx": [processing_idx],
-                },
-                secret=signing_key,
-            ),
-            lambda ticket: _do_get_bin_quality(data_plane_url, ticket),
+        quality = await fetch_denovo_genome_quality(
+            pool,
+            prep_sample_idx=prep_sample_idx,
+            processing_idx=processing_idx,
+            data_plane_url=data_plane_url,
+            signing_key=signing_key,
         )
-    except Exception as exc:
-        raise _submission_dp_fetch_failure(
-            f"could not fetch bin_quality for assembly run {processing_idx} from the "
-            f"data plane: {type(exc).__name__}: {exc}",
-            exc,
-        ) from exc
+    except BinQualityFetchError as exc:
+        raise _submission_dp_fetch_failure(str(exc), exc.__cause__) from exc
+    if quality.unscored:
+        raise _submission_bad_input(unscored_genome_detail(quality, processing_idx=processing_idx))
     quality_path = workspace / "denovo_genome_quality.parquet"
-    unscored = _write_denovo_genome_quality(subjects, quality, quality_path)
-    # Refused rather than staged, for the reason the unminted-genome check above it
-    # gives: the gate's predicate is the positive form, so a genome with no usable
-    # score is excluded at every bound including the most permissive one, and the
-    # omission shows up as a class quietly missing from the table rather than as an
-    # error.
-    #
-    # Not defensive: `checkm.sh` scored only the refined bins until circular genomes
-    # were added on 2026-09-01, while membership wrote every class, so a run at a
-    # version predating that carries MAG/LCG subjects with no `bin_quality` row.
-    # `_refuse_deprecated_assembly` turns those away first only because an operator
-    # deprecated them; one left active at such a version would still arrive here. Every
-    # ENABLED version now scores all three classes, which is what makes this a backstop.
-    # UNBINNED, whose quality rows are deliberately a subset of its memberships
-    # (`1.0.1.yaml`), cannot trip it: `fetch_assembly_genome_subject` admits MAG/LCG.
-    if unscored:
-        listed = sorted(unscored.items())[:_MAX_REPORTED]
-        raise _submission_bad_input(
-            f"{len(unscored)} prep_sample(s) of assembly run {processing_idx} have "
-            f"MAG/LCG subjects with no usable CheckM score, so a "
-            f"completeness/contamination gate would drop those genomes without "
-            f"reporting them. CheckM runs only as a step of the assembly workflow, so "
-            f"nothing scores an existing run's bins: use the superseding run if there "
-            f"is one, or assemble again at the enabled version: {listed}"
-        )
+    await asyncio.to_thread(_write_denovo_genome_quality, quality.table, quality_path)
     return quality_path
 
 
@@ -506,7 +346,7 @@ async def _resolve_feature_table_bindings(
         raise _submission_bad_input(
             f"alignment {alignment_idx}: {len(incomplete)} of {len(prep_sample_idx)} "
             f"prep_sample(s) are not completed (alignment_sample) — cannot build a "
-            f"feature table over an incomplete cohort: {incomplete[:_MAX_REPORTED]}"
+            f"feature table over an incomplete cohort: {incomplete[:MAX_REPORTED_IDS]}"
         )
 
     workspace.mkdir(parents=True, exist_ok=True)
@@ -532,7 +372,7 @@ async def _resolve_feature_table_bindings(
         pool, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
     if unminted:
-        listed = sorted(unminted.items())[:_MAX_REPORTED]
+        listed = sorted(unminted.items())[:MAX_REPORTED_IDS]
         raise _submission_bad_input(
             f"{len(unminted)} prep_sample(s) of assembly run {processing_idx} have "
             f"membership rows with no genome_idx, so the de novo map would omit their "

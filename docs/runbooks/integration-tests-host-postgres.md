@@ -113,7 +113,7 @@ psql -d postgres -c "DROP USER IF EXISTS qiita;"
 | `QIITA_USE_HOST_POSTGRES` | Makefile | unset → Docker mode | `docker compose` runs, conflicts with host Postgres |
 | `QIITA_TEST_POSTGRES_URL` | `tests/integration/_pg_env.py:27` | `postgresql://qiita:qiita@localhost:5433/qiita_test?sslmode=disable` | dbmate / Python tests try `:5433`, fail with "connection refused" |
 | `DUCKLAKE_CATALOG_CONNSTR` | `tests/integration/_pg_env.py:31`, Rust DuckLake tests | `dbname=qiita_ducklake host=localhost port=5433 user=qiita password=qiita sslmode=disable` | Rust tests panic with "Failed to attach DuckLake MetaData" on `:5433` |
-| `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD` | `psql` invocations in Makefile's `test-integration` recipe | libpq's own defaults (often wrong) | catalog reset between Python and Rust phases fails silently or runs against the wrong server |
+| `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD` | `psql` invocations in Makefile's `test-integration-rust` recipe | libpq's own defaults (often wrong) | catalog reset between Python and Rust phases fails silently or runs against the wrong server |
 
 ## Troubleshooting
 
@@ -151,7 +151,7 @@ sync until the broader cleanup happens:
   — DB-name literals in the catalog-reset SQL
 - [`qiita-data-plane/src/ducklake.rs`](../../qiita-data-plane/src/ducklake.rs)
   — Rust test-fixture connection string fallback
-- [`Makefile`](../../Makefile) — `PG_PSQL`, `test-integration` recipe SQL,
+- [`Makefile`](../../Makefile) — `PG_PSQL`, `test-integration-rust` recipe SQL,
   the `dev-setup` Postgres install hint
 - [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) — the macOS
   provisioning steps mirror the setup block above
