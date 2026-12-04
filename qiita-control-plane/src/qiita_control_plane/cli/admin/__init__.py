@@ -527,12 +527,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_scratch_sub = p_scratch.add_subparsers(dest="scratch_cmd", required=True)
     p_scratch_reclaim = p_scratch_sub.add_parser(
         "reclaim",
-        help="Delete finished tickets' scratch workspaces, keeping their logs",
+        help="Delete finished tickets' scratch workspaces, keeping their logs gzipped",
         description=(
             "Delete everything under PATH_SCRATCH/ticket/<idx>/<step>/attempt-<n>/ except logs/,"
             " for tickets that are completed or no_data, or failed/cancelled download-ena-study"
             " tickets a newer download ticket has superseded, with no step still submitting or"
-            " running. Tickets the SynDNA read-count backfill would still write are skipped."
+            " running. Gzip each step log (stdout, stderr) in logs/, keeping its end in plain"
+            " text for `qiita ticket logs`. Tickets the SynDNA read-count backfill would still"
+            " write, and tickets the gene-call recovery can still recover or is recovering, are"
+            " skipped."
             " Workspaces with no work_ticket row are reported, and deleted only with"
             " --include-orphans. Dry-run by default. Exit codes: 0 ok, 1 a workspace failed, 2 bad"
             " configuration, 3 another run holds the lock. Needs DATABASE_URL and PATH_SCRATCH."
@@ -559,7 +562,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_scratch_reclaim.add_argument(
         "--execute",
         action="store_true",
-        help="Delete (default: dry-run, report only, no writes).",
+        help="Delete and compress (default: dry-run, report only, no writes).",
     )
     p_scratch_reclaim.set_defaults(handler=_handle_scratch_reclaim)
 
@@ -1184,17 +1187,24 @@ def _handle_scratch_reclaim(
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    groups: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0])
+    groups: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0, 0])
     for t in plan.tickets:
         g = groups[(t.action_id, t.state)]
         g[0] += 1
         g[1] += t.usage.total_bytes
         g[2] += t.usage.reclaimable_bytes
         g[3] += t.usage.log_bytes
-        g[4] += t.usage.kept_inodes
-    print("action_id / state: tickets, total, reclaimable, logs kept, inodes left behind")
-    for (action_id, state), (n, total, freeable, logs, left) in sorted(groups.items()):
-        print(f"  {action_id} {state}: {n}, {_gib(total)}, {_gib(freeable)}, {_gib(logs)}, {left}")
+        g[4] += t.usage.uncompressed_log_bytes
+        g[5] += t.usage.kept_inodes
+    print(
+        "action_id / state: tickets, total, reclaimable, logs kept,"
+        " logs to compress, inodes left behind"
+    )
+    for (action_id, state), (n, total, freeable, logs, plain, left) in sorted(groups.items()):
+        print(
+            f"  {action_id} {state}: {n}, {_gib(total)}, {_gib(freeable)}, {_gib(logs)},"
+            f" {_gib(plain)}, {left}"
+        )
     print(f"eligible tickets : {len(plan.tickets)}")
     for t in plan.tickets:
         if t.error:

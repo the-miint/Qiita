@@ -4867,6 +4867,52 @@ async def test_get_step_logs_missing_log_file_is_empty_not_error(
     assert resp.json()["stderr"] == "only stderr here"
 
 
+@pytest.mark.parametrize("tail_lines", [200, 5000])
+async def test_get_step_logs_after_scratch_reclaim_serves_the_same_tail(
+    wt_client, postgres_pool, admin_token, reference_action, reference_idx, tmp_path, tail_lines
+):
+    """Reclaim gzips the logs; the route serves the same text and truncation flags
+    from the tail it kept, with a stderr past the byte cap and a stdout under it."""
+    from qiita_control_plane.scratch_reclaim import reclaim_workspace
+
+    token, _ = admin_token
+    idx = await _seed_ticket_with_step_logs(
+        wt_client,
+        postgres_pool,
+        token,
+        reference_action,
+        reference_idx,
+        tmp_path,
+        stderr_by_attempt={0: "".join(f"binning warning {i}\n" for i in range(100_000))},
+        stdout_by_attempt={0: '{"status": "ok"}\n'},
+    )
+
+    async def logs() -> dict:
+        resp = await wt_client.get(
+            URL_WORK_TICKET_STEP_LOGS.format(work_ticket_idx=idx, step_index=0),
+            params={"tail_lines": tail_lines},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    before = await logs()
+    assert reclaim_workspace(tmp_path, idx) == []
+    logs_dir = tmp_path / str(idx) / _LOGS_STEP_NAME / "attempt-0" / "logs"
+    assert sorted(p.name for p in logs_dir.iterdir()) == [
+        "stderr.gz",
+        "stderr.tail",
+        "stdout.gz",
+        "stdout.tail",
+    ]
+
+    after = await logs()
+
+    assert after == before
+    assert before["stderr_truncated"] is True
+    assert before["stderr"].endswith("binning warning 99999")
+
+
 async def test_get_step_logs_unknown_step_or_attempt_404(
     wt_client, postgres_pool, admin_token, reference_action, reference_idx, tmp_path
 ):
