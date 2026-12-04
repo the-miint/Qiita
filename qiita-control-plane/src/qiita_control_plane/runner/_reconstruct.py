@@ -40,8 +40,8 @@ from qiita_common.step_log import COMPLETED_KIND, capture_to, receipt, summarize
 
 from .. import step_progress
 from ..actions.library import (
-    DERIVATION_ROSTER_OUTPUT_BASENAME,
     ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME,
+    DERIVATION_ROSTER_OUTPUT_BASENAME,
     LIBRARY,
     MINT_ANNOTATION_MAP_OUTPUT_BASENAME,
     MINT_FEATURES_OUTPUT_BASENAME,

@@ -133,13 +133,8 @@ async def do_host_reference_derive(
 
     The index selection is settled before anything is created, so a source with no
     host index, or flags that would build none, leaves nothing behind."""
-    from .reference_load import (
-        DEFAULT_POLL_INTERVAL_SECONDS,
-        DEFAULT_POLL_TIMEOUT_SECONDS,
-        _get,
-        _post,
-        watch_work_ticket,
-    )
+    from ._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
+    from .reference_load import _get, _post, watch_work_ticket
 
     rows = await _get(http, token, URL_REFERENCE_INDEX.format(reference_idx=source_reference_idx))
     action_context = _derive_context(
@@ -283,7 +278,7 @@ def _handle_derivation(args: argparse.Namespace, parser: argparse.ArgumentParser
 
 def add_user_reference_derivation_subparsers(reference_sub) -> None:
     """Register `derive-host` and `derivation` under `qiita reference`."""
-    from .reference_load import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
+    from ._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
 
     d = reference_sub.add_parser(
         "derive-host",
