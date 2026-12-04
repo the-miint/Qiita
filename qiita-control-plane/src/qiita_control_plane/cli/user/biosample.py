@@ -93,6 +93,7 @@ def _handle_biosample_create(args: argparse.Namespace, parser: argparse.Argument
     args.metadata = _common.parse_kv_pairs(args.metadata, parser, flag="--metadata")
 
     def _run(token: str) -> dict:
+        _common.resolve_study_idx(args, parser, args.base_url, token)
         _common.resolve_owner_idx(args, args.base_url, token)
         body = _build_body(BiosampleImportRequest, args, parser)
         return _post_biosample(args.base_url, token, args.study_idx, body)
