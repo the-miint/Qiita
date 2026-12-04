@@ -69,6 +69,42 @@ from _pg_env import (
 setup_miint_test_env("integration")
 
 
+def _parse_shard(spec: str) -> tuple[int, int]:
+    """Parse QIITA_INTEGRATION_SHARD's `<index>/<total>` (1-based)."""
+    index_text, sep, total_text = spec.partition("/")
+    try:
+        index, total = int(index_text), int(total_text)
+    except ValueError:
+        index = total = 0
+    if not sep or total < 1 or not 1 <= index <= total:
+        raise pytest.UsageError(
+            f"QIITA_INTEGRATION_SHARD={spec!r}: expected <index>/<total> with "
+            f"1 <= index <= total, e.g. 1/2"
+        )
+    return index, total
+
+
+def pytest_collection_modifyitems(config, items):
+    """Keep only this shard's test modules when QIITA_INTEGRATION_SHARD is set.
+
+    Modules are dealt round-robin in sorted order, so every module lands in
+    exactly one shard and a new module needs no assignment. A whole module goes
+    to one shard because the `data_plane` fixture is module-scoped. Each shard
+    runs against its own Postgres (CI gives each its own job).
+    """
+    spec = os.environ.get("QIITA_INTEGRATION_SHARD")
+    if not spec:
+        return
+    index, total = _parse_shard(spec)
+    modules = sorted({item.nodeid.split("::", 1)[0] for item in items})
+    mine = set(modules[index - 1 :: total])
+    kept = [item for item in items if item.nodeid.split("::", 1)[0] in mine]
+    dropped = [item for item in items if item.nodeid.split("::", 1)[0] not in mine]
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+    items[:] = kept
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _stage_miint_extension():
     """Stage miint once into the per-suite extension dir so the LOAD-only job
