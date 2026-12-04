@@ -3265,9 +3265,40 @@ async def test_run_of_a_ticket_the_current_definition_refuses_is_422_and_says_so
     resp = await _run(wt_client, token, idx)
     assert resp.status_code == 422, resp.text
     detail = resp.json()["detail"]
-    assert "submit the work again" in detail["reason"]
+    assert "no longer satisfies" in detail["reason"]
     assert detail["refused"]["reason"] == "action_context does not match action.context_schema"
     assert dispatched == []
+
+
+async def test_run_of_a_ticket_whose_stored_override_no_longer_validates_is_422(
+    wt_client,
+    postgres_pool,
+    regular_token,
+    reference_action_open,
+    reference_idx,
+    dispatched,
+):
+    token, user_idx = regular_token
+    idx = await _seed_scoped_ticket(
+        wt_client,
+        postgres_pool,
+        action=reference_action_open,
+        originator_idx=user_idx,
+        kind=ScopeTargetKind.REFERENCE,
+        idx=reference_idx,
+        state=WorkTicketState.FAILED,
+    )
+    await postgres_pool.execute(
+        "UPDATE qiita.work_ticket SET resource_override = $2::jsonb WHERE work_ticket_idx = $1",
+        idx,
+        '{"mem_gb": 0}',
+    )
+    resp = await _run(wt_client, token, idx)
+    assert resp.status_code == 422, resp.text
+    (error,) = resp.json()["detail"]["refused"]["errors"]
+    assert error["loc"] == ["mem_gb"]
+    assert dispatched == []
+    assert await _state(postgres_pool, idx) == WorkTicketState.FAILED.value
 
 
 async def test_run_answers_a_state_409_before_the_gates(

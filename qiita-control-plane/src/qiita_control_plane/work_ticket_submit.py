@@ -16,6 +16,7 @@ from typing import Any
 
 import asyncpg
 from fastapi import FastAPI, HTTPException, Request, status
+from pydantic import ValidationError
 from qiita_common.actions import (
     FASTQ_PATH_CONTEXT_KEYS,
     PATH_SUFFIX,
@@ -601,20 +602,6 @@ def require_compute_backend_client_dependency(request: Request) -> None:
     require_compute_backend_client(request.app)
 
 
-async def authorize_redrive_action(
-    pool: asyncpg.Pool, principal: Principal, action_id: str, action_version: str
-) -> bool:
-    """Apply the action's audience and scopes to a caller who runs an existing ticket
-    again, so knowing a ticket idx is not enough to run its work. Returns False when
-    the action is missing or disabled: both leave the ticket unreachable."""
-    action = await _fetch_action_for_submission(pool, action_id, action_version)
-    if action is None or not action["enabled"]:
-        return False
-    _check_audience(principal, action["audience"])
-    _check_scopes(principal, action["scopes"])
-    return True
-
-
 async def authorize_redrive(
     pool: asyncpg.Pool,
     settings: Settings,
@@ -624,42 +611,52 @@ async def authorize_redrive(
 ) -> bool:
     """Run `_gate_submission` on `ticket`'s stored request, against the action's current
     definition. The follow-on gate, the in-flight dedupe and `force` do not run. False
-    when the action is missing or disabled."""
+    when the action is missing or disabled; 422 when the stored request fails a gate
+    or no longer validates."""
     action = await _fetch_action_for_submission(pool, ticket.action_id, ticket.action_version)
     if action is None or not action["enabled"]:
         return False
     try:
-        await _gate_submission(
-            pool=pool,
-            settings=settings,
-            principal=principal,
-            body=WorkTicketCreateRequest(
-                action_id=ticket.action_id,
-                action_version=ticket.action_version,
-                scope_target=ticket.scope_target,
-                action_context=ticket.action_context,
-                resource_override=(
-                    None
-                    if resource_override is None
-                    else ResourceOverride.model_validate_json(resource_override)
-                ),
+        body = WorkTicketCreateRequest(
+            action_id=ticket.action_id,
+            action_version=ticket.action_version,
+            scope_target=ticket.scope_target,
+            action_context=ticket.action_context,
+            resource_override=(
+                None
+                if resource_override is None
+                else ResourceOverride.model_validate_json(resource_override)
             ),
-            action=action,
+        )
+    except ValidationError as exc:
+        raise _stored_request_refused(
+            {
+                "reason": "the stored request does not validate",
+                "errors": json.loads(exc.json(include_url=False)),
+            }
+        ) from exc
+    try:
+        await _gate_submission(
+            pool=pool, settings=settings, principal=principal, body=body, action=action
         )
     except HTTPException as exc:
         if exc.status_code != status.HTTP_422_UNPROCESSABLE_CONTENT:
             raise
-        raise HTTPException(
-            status_code=exc.status_code,
-            detail={
-                "reason": (
-                    "the stored ticket no longer satisfies the action's current definition;"
-                    " submit the work again"
-                ),
-                "refused": exc.detail,
-            },
-        ) from exc
+        raise _stored_request_refused(exc.detail) from exc
     return True
+
+
+def _stored_request_refused(refused: Any) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail={
+            "reason": (
+                "the stored ticket no longer satisfies the action's current definition,"
+                " so it cannot run as stored"
+            ),
+            "refused": refused,
+        },
+    )
 
 
 async def _check_active_krepp_build(pool: asyncpg.Pool, reference_idx: int) -> None:
