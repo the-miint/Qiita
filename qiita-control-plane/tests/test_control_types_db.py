@@ -22,6 +22,7 @@ from qiita_control_plane.repositories.biosample import (
     import_biosample_from_owner_biosample_id,
 )
 from qiita_control_plane.testing.db_seeds import seed_study, seed_user_principal
+from qiita_control_plane.testing.postgres import rolled_back
 from qiita_control_plane.testing.tiers import ADMIN_EVERYWHERE
 
 pytestmark = pytest.mark.db
@@ -63,30 +64,25 @@ async def test_load_preflight_control_templates_create_biosample(
         BIOSAMPLE_FIELD_CONTROL_SOURCE: "preflight_sha256=0;input_sample_idx=1;run=R;plate=P",
     }
 
-    async with postgres_pool.acquire() as conn:
-        transaction = conn.transaction()
-        await transaction.start()
-        try:
-            # Seed the caller and study inside the transaction so nothing persists
-            caller_idx = await seed_user_principal(conn, prefix="ctdb", suffix="caller")
-            study_idx = await seed_study(conn, owner_idx=caller_idx, title="control templates")
-            checklist_idx = await fetch_metadata_checklist_idx_by_name(
-                conn, template.metadata_checklist
-            )
-            result = await import_biosample_from_owner_biosample_id(
-                conn,
-                primary_study_idx=study_idx,
-                owner_idx=caller_idx,
-                owner_biosample_id_field_name="constructed_sample_name",
-                owner_biosample_id_value=str(uuid.uuid4()),
-                caller_idx=caller_idx,
-                metadata=metadata,
-                tiers=ADMIN_EVERYWHERE,
-                metadata_checklist_idx=checklist_idx,
-                global_internal_names=True,
-            )
-        finally:
-            await transaction.rollback()
+    async with rolled_back(postgres_pool) as conn:
+        # Seed the caller and study inside the transaction so nothing persists
+        caller_idx = await seed_user_principal(conn, prefix="ctdb", suffix="caller")
+        study_idx = await seed_study(conn, owner_idx=caller_idx, title="control templates")
+        checklist_idx = await fetch_metadata_checklist_idx_by_name(
+            conn, template.metadata_checklist
+        )
+        result = await import_biosample_from_owner_biosample_id(
+            conn,
+            primary_study_idx=study_idx,
+            owner_idx=caller_idx,
+            owner_biosample_id_field_name="constructed_sample_name",
+            owner_biosample_id_value=str(uuid.uuid4()),
+            caller_idx=caller_idx,
+            metadata=metadata,
+            tiers=ADMIN_EVERYWHERE,
+            metadata_checklist_idx=checklist_idx,
+            global_internal_names=True,
+        )
 
     expected = BiosampleImportResult(
         biosample_idx=result.biosample_idx,

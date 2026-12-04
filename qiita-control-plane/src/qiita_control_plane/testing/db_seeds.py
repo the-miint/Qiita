@@ -984,7 +984,7 @@ async def seed_biosample_to_study_link(
 
 
 async def retire_biosample_to_study_link(
-    pool: asyncpg.Pool,
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
     biosample_idx: int,
     study_idx: int,
@@ -996,9 +996,10 @@ async def retire_biosample_to_study_link(
     biosample_to_study_retirement_consistent CHECK passes; retire_reason
     is left NULL (the CHECK allows it). Caller supplies retired_by_idx
     explicitly so the helper does not need to know which test fixture
-    owns the action.
+    owns the action. On a connection inside a transaction, the change rolls
+    back with that transaction.
     """
-    await pool.execute(
+    await pool_or_conn.execute(
         "UPDATE qiita.biosample_to_study"
         " SET retired = true, retired_at = now(), retired_by_idx = $3"
         " WHERE biosample_idx = $1 AND study_idx = $2",
@@ -1058,7 +1059,7 @@ async def retire_prep_sample_to_study_link(
 
 
 async def retire_biosample(
-    pool: asyncpg.Pool,
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
     biosample_idx: int,
     retired_by_idx: int,
@@ -1068,9 +1069,11 @@ async def retire_biosample(
     Populates retired, retired_at, and retired_by_idx together so the
     biosample_retirement_consistent CHECK passes; retire_reason is left
     NULL (the CHECK allows it). Distinct from retiring a single
-    biosample_to_study link — this withdraws the sample everywhere.
+    biosample_to_study link — this withdraws the sample everywhere. On a
+    connection inside a transaction, the change rolls back with that
+    transaction.
     """
-    await pool.execute(
+    await pool_or_conn.execute(
         "UPDATE qiita.biosample"
         " SET retired = true, retired_at = now(), retired_by_idx = $2"
         " WHERE idx = $1",

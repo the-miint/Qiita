@@ -1,15 +1,11 @@
 """Postgres fixtures and helpers for control-plane tests.
 
-Exposes the connection-string resolver (with QIITA_TEST_POSTGRES_URL override),
-the session-scoped fixtures `postgres_url`, `_run_db_migrations`, and
-`postgres_pool`; `until_advisory_lock_awaited`, which waits for a session to
-block on an advisory lock; `until_blocked_by`, which waits for one to block on
-a lock that a given connection holds; and `cancel_unfinished`, which reaps the
-tasks a failed concurrency test left running. Migrations are run once per
-session via dbmate against the directory provided by the consumer's
-`migrations_dir` fixture — the consumer is responsible for declaring that
-fixture (each conftest.py walks the filesystem from its own location, which
-works regardless of how this package is installed).
+The connection string can be overridden with QIITA_TEST_POSTGRES_URL.
+Migrations are run once per session via dbmate against the directory
+provided by the consumer's `migrations_dir` fixture — the consumer is
+responsible for declaring that fixture (each conftest.py walks the
+filesystem from its own location, which works regardless of how this
+package is installed).
 """
 
 import asyncio
@@ -17,6 +13,7 @@ import contextlib
 import os
 import shutil
 import subprocess
+from collections.abc import AsyncIterator
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
@@ -247,3 +244,16 @@ async def cancel_unfinished(*tasks: asyncio.Task | None) -> None:
             task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await task
+
+
+@contextlib.asynccontextmanager
+async def rolled_back(pool: asyncpg.Pool) -> AsyncIterator[asyncpg.Connection]:
+    """Yield a connection inside a transaction that is rolled back on exit, so
+    nothing that the test writes through it persists."""
+    async with pool.acquire() as conn:
+        transaction = conn.transaction()
+        await transaction.start()
+        try:
+            yield conn
+        finally:
+            await transaction.rollback()

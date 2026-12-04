@@ -216,7 +216,14 @@ async def fetch_by_key(
     spec: RefSpec,
     refs: list[BiosampleRef] | list[StudyRef],
 ) -> dict[str, dict[str, int]]:
-    """{lookup key: {normalized value: idx}} over every identifier on `refs`."""
+    """Look up every identifier on `refs`, one query per identifier kind, and
+    return {identifier kind: {stored value: idx}}.
+
+    Every identifier kind of `spec`'s ref model is a key, and a value that names
+    nothing is absent. A value is first normalized by its kind's normalizer in
+    `spec`, if it has one; a value that its normalizer raises on, such as a tube
+    id that is not in the valid digit range, is left out of the query.
+    """
     by_key: dict[str, dict[str, int]] = {}
     for key in spec.ref_model.model_fields:
         values: set[str] = set()
@@ -227,7 +234,7 @@ async def fetch_by_key(
             try:
                 values.add(_normalize(spec, key, raw))
             except ValueError:
-                continue  # classify_roster reports it
+                continue
         by_key[key] = await spec.fetch(conn, key=key, values=sorted(values))
     return by_key
 
