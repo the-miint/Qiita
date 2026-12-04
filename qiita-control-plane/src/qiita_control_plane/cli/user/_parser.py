@@ -1,7 +1,4 @@
-"""qiita user CLI — argparse parser construction.
-
-Split out of the former single-file ``cli.user`` module; behavior unchanged.
-"""
+"""qiita user CLI — argparse parser construction."""
 
 import argparse
 from pathlib import Path
