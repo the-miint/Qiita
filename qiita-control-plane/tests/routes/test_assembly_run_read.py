@@ -416,12 +416,12 @@ def bin_quality(monkeypatch):
 
 async def test_genome_quality_serves_each_genome_with_its_scores(ctx, run, bin_quality):
     """One row per MAG/LCG genome of the run, keyed by `genome_idx`, with the
-    scores of the subject it was minted from; the ticket names this run and
-    prep_sample only."""
+    scores of the `bin_quality` row carrying that genome; the ticket names this run
+    and prep_sample only."""
     ps = run["prep_sample_idx"]
     bin_quality["rows"] = [
-        (ps, KIND_LCG, "contig_1", 97.5, 0.5),
-        (ps, KIND_MAG, "bin.1", 60.0, 12.0),
+        (ps, run["genomes"]["lcg"], 97.5, 0.5),
+        (ps, run["genomes"]["mag"], 60.0, 12.0),
     ]
     resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
     assert resp.status_code == 200, resp.text
@@ -451,8 +451,8 @@ async def test_genome_quality_builds_its_parquet_off_the_event_loop(
 ):
     ps = run["prep_sample_idx"]
     bin_quality["rows"] = [
-        (ps, KIND_LCG, "contig_1", 97.5, 0.5),
-        (ps, KIND_MAG, "bin.1", 60.0, 12.0),
+        (ps, run["genomes"]["lcg"], 97.5, 0.5),
+        (ps, run["genomes"]["mag"], 60.0, 12.0),
     ]
     loop_thread = threading.get_ident()
     seen: list[int] = []
@@ -470,10 +470,23 @@ async def test_genome_quality_builds_its_parquet_off_the_event_loop(
 async def test_genome_quality_refuses_a_run_with_an_unscored_genome(ctx, run, bin_quality):
     """The MAG has a score and the LCG does not: 422, not a table one genome short."""
     ps = run["prep_sample_idx"]
-    bin_quality["rows"] = [(ps, KIND_MAG, "bin.1", 60.0, 12.0)]
+    bin_quality["rows"] = [(ps, run["genomes"]["mag"], 60.0, 12.0)]
     resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
     assert resp.status_code == 422, resp.text
     assert "no usable CheckM score" in resp.json()["detail"]
+    assert "backfill" not in resp.json()["detail"]
+
+
+async def test_genome_quality_refuses_rows_loaded_without_a_genome_idx(ctx, run, bin_quality):
+    """Rows loaded before `bin_quality` had `genome_idx` match no genome: 422, and the
+    detail names the backfill that rewrites them."""
+    ps = run["prep_sample_idx"]
+    bin_quality["rows"] = [(ps, None, 97.5, 0.5), (ps, None, 60.0, 12.0)]
+    resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"]
+    assert "2 of the run's CheckM rows were loaded before each row recorded its genome" in detail
+    assert "assembly-gene-call backfill on the host" in detail
 
 
 async def test_genome_quality_runs_the_genome_map_gates_before_reading_the_lake(

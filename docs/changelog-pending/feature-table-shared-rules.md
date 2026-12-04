@@ -26,3 +26,9 @@
   what happens to the prep_sample (#983).** The feature-table recipe and `align_denovo` call
   one shared `qiita_common.analytic.run_diagnostics`, which passes a diagnostics row to
   its check by column name.
+- **Both feature-table builds match a de novo genome to its CheckM scores on
+  `bin_quality.genome_idx` (#983),** in place of the `(prep_sample_idx, kind, bin_id)`
+  subject joined through `qiita.assembly_membership`. A run whose `bin_quality` rows were
+  loaded before that column existed is refused as unscored, and the message points to
+  the operator's `qiita-admin backfill assembly-gene-call`, which rewrites them for a
+  run that is neither deprecated nor invalidated and whose step outputs remain.

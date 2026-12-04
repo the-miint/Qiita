@@ -278,11 +278,12 @@ async def combined_cohort(postgres_pool, human_admin_session, regular_user_sessi
         )
         lake.execute(
             "INSERT INTO qiita_lake.bin_quality"
-            " (prep_sample_idx, processing_idx, kind, bin_id, completeness, contamination)"
-            " VALUES "
+            " (prep_sample_idx, processing_idx, kind, bin_id, completeness, contamination,"
+            " genome_idx) VALUES "
             + ", ".join(
-                f"({prep_sample_idxs[s]}, {processing_idx}, '{kind}', '{bin_id}', {c}, {x})"
-                for s, kind, bin_id, _, (c, x) in _ASSEMBLED.values()
+                f"({prep_sample_idxs[s]}, {processing_idx}, '{kind}', '{bin_id}', {c}, {x},"
+                f" {genomes[n]})"
+                for n, (s, kind, bin_id, _, (c, x)) in _ASSEMBLED.items()
             )
         )
         # (alignment_idx, prep_sample_idx, sequence_idx, feature_idx, flags, position,

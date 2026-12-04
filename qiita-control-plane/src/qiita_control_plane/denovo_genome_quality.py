@@ -1,23 +1,23 @@
 """The de novo arm's per-genome CheckM scores: one assembly run's `bin_quality` rows
-joined onto the genomes minted from the subjects they score.
+matched to the genomes its genome map admits.
 
 One fetch and one refusal for every reader of the scores, so every feature table
 that gates the de novo arm gates it on the same rows.
 
-Two sources, joined here because neither store holds both halves: the scores are
-`bin_quality` in DuckLake, keyed by the subject CheckM scored; `genome_idx` is a
-Postgres column (`fetch_assembly_genome_subject` carries that).
+The genomes come from Postgres (`fetch_assembly_run_genome`) and the scores from
+the lake; `bin_quality.genome_idx` is the key between them.
 """
 
 import asyncio
+from typing import NamedTuple
 
 import asyncpg
 import pyarrow as pa
 import pyarrow.flight as flight
 import pyarrow.parquet as pq
 from qiita_common.assembly_constants import (
+    BIN_QUALITY_GENOME_KEY,
     BIN_QUALITY_SCORE_COLUMNS,
-    BIN_QUALITY_SUBJECT_KEY,
     BIN_QUALITY_TABLE,
 )
 from qiita_common.flight_stream import read_all_counted
@@ -25,17 +25,20 @@ from qiita_common.flight_stream import read_all_counted
 from .auth.tickets import run_signed_flight_call, sign_ticket
 from .miint import duckdb_connect
 from .problem_list import MAX_REPORTED_IDS
-from .repositories.assembly import fetch_assembly_genome_subject
+from .repositories.assembly import fetch_assembly_run_genome
 
-# The subject relation the quality join drives from: the shared subject key plus the
-# genome it bridges to. The types come from `BIN_QUALITY_SUBJECT_KEY`'s own `_idx`
-# rule rather than a table spelled here, so this cannot say string where the DDL pin
-# says BIGINT — a disagreement that would bind through an implicit cast and match
-# nothing, which is the failure the pin exists to catch one layer up.
-_SUBJECT_COLUMNS = (*BIN_QUALITY_SUBJECT_KEY, "genome_idx")
-_SUBJECT_ARROW_TYPES = {
-    col: (pa.int64() if col.endswith("_idx") else pa.string()) for col in _SUBJECT_COLUMNS
-}
+
+class DenovoGenomeQuality(NamedTuple):
+    """`join_denovo_genome_quality`'s answer. `table` is complete only when
+    `unscored` is empty."""
+
+    # `(prep_sample_idx, genome_idx)` plus `BIN_QUALITY_SCORE_COLUMNS`, one row per
+    # genome of the run.
+    table: pa.Table
+    # Per prep_sample, how many of its genomes have no usable score.
+    unscored: dict[int, int]
+    # The run's `bin_quality` rows with no `genome_idx`, which match no genome.
+    keyless_rows: int
 
 
 class BinQualityFetchError(Exception):
@@ -62,70 +65,61 @@ def do_get_bin_quality(data_plane_url: str, ticket_bytes: bytes) -> pa.Table:
 
 
 def join_denovo_genome_quality(
-    subjects: list[asyncpg.Record], quality: pa.Table
-) -> tuple[pa.Table, dict[int, int]]:
-    """Join the quality rows onto the run's subject->genome bridge, returning
-    `(prep_sample_idx, genome_idx)` plus `BIN_QUALITY_SCORE_COLUMNS`, one row per
-    subject the bridge names, and the per-prep_sample count of subjects the join left
-    unscored. The table is complete only when that count is empty.
+    genomes: list[asyncpg.Record], quality: pa.Table
+) -> DenovoGenomeQuality:
+    """Match the run's `bin_quality` rows to its `(prep_sample_idx, genome_idx)`
+    `genomes` on `BIN_QUALITY_GENOME_KEY`.
 
-    **LEFT from the subject side, and the count of what it left NULL is returned.**
-    The join is what makes an unscored subject visible at all: an inner join would
-    drop it, leaving nothing to count and nothing to refuse. On an empty count every
-    genome the map admits has a row in the table.
+    **LEFT from the genome side, and the count of what it left NULL is returned.**
+    The join is what makes an unscored genome visible at all: an inner join would
+    drop it, leaving nothing to count and nothing to refuse. A quality row with a
+    NULL key matches nothing: the genome it scored is left unmatched and counted
+    unscored, and the row is counted in `keyless_rows`. UNBINNED rows carry a key
+    and match no MAG/LCG genome.
 
-    **The join carries `prep_sample_idx` because `bin_id` is only unique within a
-    prep_sample.** It is a refined bin's FASTA stem for a MAG and the assembler's
-    contig id for an LCG, and both restart per prep_sample — every one of them has a
-    `bin.1`, and contig ids collide the same way — so without that term one
-    prep_sample's scores land on its neighbor's genome. (A different reason from the
-    one `reconcile.denovo_map_join` gives for its own prep_sample term: that one is
-    about a content-addressed `feature_idx`, which does not apply to a key made of
-    names.)
-
-    **One quality row per subject is assumed, not enforced.** Two rows for one
-    `BIN_QUALITY_SUBJECT_KEY` would fan this join out to two rows for one genome,
-    silently. The upstream writer joins CheckM's lineage and qa tables on their Bin Id
-    column and LEFT-joins DAS_Tool's summary, so a duplicate key in any of the three
-    would reach here. None ever has: on the deploy 2026-09-04 the lake held 23,027
-    `bin_quality` rows under 23,027 distinct subject keys across every run. That is
-    evidence the tools do not duplicate in practice, not a proof they cannot, which is
-    why this stays an assumption — but a `DISTINCT` here would hide such a load rather
-    than fix it.
+    **One quality row per genome is assumed, not enforced.** Two rows for one
+    `genome_idx` would fan this join out to two rows for one genome, silently.
+    `assembly_load` names each row's genome from the `(kind, bin_id)` subject it
+    scores, and the upstream writer joins CheckM's lineage and qa tables on their
+    Bin Id column and LEFT-joins DAS_Tool's summary, so a duplicate subject in any
+    of the three would reach here. None ever has: on the deploy 2026-09-04 the lake
+    held 23,027 `bin_quality` rows under 23,027 distinct subject keys across every
+    run. That is evidence the tools do not duplicate in practice, not a proof they
+    cannot, which is why this stays an assumption — but a `DISTINCT` here would hide
+    such a load rather than fix it.
     """
+    key = BIN_QUALITY_GENOME_KEY
     scores = ", ".join(f"q.{c}" for c in BIN_QUALITY_SCORE_COLUMNS)
-    on = " AND ".join(f"q.{c} = s.{c}" for c in BIN_QUALITY_SUBJECT_KEY)
     missing = " OR ".join(f"{c} IS NULL" for c in BIN_QUALITY_SCORE_COLUMNS)
-    # Both the ON clause above and this relation's key columns come from the one
-    # constant: a member added to it must appear on both sides of the join, and
-    # spelling them here by hand would instead bind `q.<new> = s.<new>` against a
-    # relation that has no such column.
-    subject_table = pa.table(
+    genome_table = pa.table(
         {
-            col: pa.array([r[col] for r in subjects], _SUBJECT_ARROW_TYPES[col])
-            for col in _SUBJECT_COLUMNS
+            "prep_sample_idx": pa.array([r["prep_sample_idx"] for r in genomes], pa.int64()),
+            key: pa.array([r["genome_idx"] for r in genomes], pa.int64()),
         }
     )
     with duckdb_connect() as con:
-        con.register("assembly_subject", subject_table)
+        con.register("run_genome", genome_table)
         con.register("bin_quality_stream", quality)
         # Staged once, and both readers below select from it, so the count and the
         # table describe the same rows by construction.
         con.execute(
-            f"CREATE TEMP TABLE subject_quality AS"
-            f" SELECT s.prep_sample_idx, s.genome_idx, {scores}"
-            f" FROM assembly_subject s"
-            f" LEFT JOIN bin_quality_stream q ON {on}"
+            f"CREATE TEMP TABLE genome_quality AS"
+            f" SELECT g.prep_sample_idx, g.{key}, {scores}"
+            f" FROM run_genome g"
+            f" LEFT JOIN bin_quality_stream q ON q.{key} = g.{key}"
         )
         unscored = {
             row[0]: row[1]
             for row in con.execute(
-                f"SELECT prep_sample_idx, count(*) FROM subject_quality"
+                f"SELECT prep_sample_idx, count(*) FROM genome_quality"
                 f" WHERE {missing} GROUP BY prep_sample_idx"
             ).fetchall()
         }
-        table = con.sql("SELECT * FROM subject_quality").to_arrow_table()
-    return table, unscored
+        [(keyless_rows,)] = con.execute(
+            f"SELECT count(*) FROM bin_quality_stream WHERE {key} IS NULL"
+        ).fetchall()
+        table = con.sql("SELECT * FROM genome_quality").to_arrow_table()
+    return DenovoGenomeQuality(table, unscored, keyless_rows)
 
 
 async def fetch_denovo_genome_quality(
@@ -135,8 +129,8 @@ async def fetch_denovo_genome_quality(
     processing_idx: int,
     data_plane_url: str,
     signing_key: bytes,
-) -> tuple[pa.Table, dict[int, int]]:
-    """Read one assembly run's subjects for `prep_sample_idx` and their `bin_quality`
+) -> DenovoGenomeQuality:
+    """Read one assembly run's genomes for `prep_sample_idx` and their `bin_quality`
     rows, and return `join_denovo_genome_quality` over them. A failed data-plane read
     raises `BinQualityFetchError`, which each caller reports in its own error type.
 
@@ -145,7 +139,7 @@ async def fetch_denovo_genome_quality(
 
     **Read the run's genome map before calling this.** Nothing deletes from
     `qiita.assembly_membership` or `qiita.genome` on any production path, so the two
-    reads can only diverge by ADDING a subject between them, which leaves this side a
+    reads can only diverge by ADDING a genome between them, which leaves this side a
     superset of the map's genomes, never a subset. A quality row for a genome the map
     omits is inert (nothing joins it); a mapped genome missing from here would not be.
 
@@ -156,7 +150,7 @@ async def fetch_denovo_genome_quality(
     completed run has its lake rows registered, and an unscored genome means CheckM
     did not score it rather than a load still in flight.
     """
-    subjects = await fetch_assembly_genome_subject(
+    genomes = await fetch_assembly_run_genome(
         pool, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
     try:
@@ -176,7 +170,7 @@ async def fetch_denovo_genome_quality(
             f"could not fetch bin_quality for assembly run {processing_idx} from the "
             f"data plane: {type(exc).__name__}: {exc}"
         ) from exc
-    return await asyncio.to_thread(join_denovo_genome_quality, subjects, quality)
+    return await asyncio.to_thread(join_denovo_genome_quality, genomes, quality)
 
 
 def genome_quality_parquet(table: pa.Table) -> bytes:
@@ -187,27 +181,46 @@ def genome_quality_parquet(table: pa.Table) -> bytes:
     return sink.getvalue().to_pybytes()
 
 
-def unscored_genome_detail(unscored: dict[int, int], *, processing_idx: int) -> str:
-    """The refusal for a run whose MAG/LCG subjects lack a CheckM score.
+def unscored_genome_detail(quality: DenovoGenomeQuality, *, processing_idx: int) -> str:
+    """The refusal for a run whose MAG/LCG genomes lack a CheckM score.
 
     Refused rather than served: the gate's predicate is the positive form, so a
     genome with no usable score is excluded at every bound including the most
     permissive one, and the omission shows up as a class missing from the table
     rather than as an error.
 
-    `checkm.sh` scored only the refined bins until circular genomes were added on
-    2026-09-01, while membership wrote every class, so a run at a version predating
-    that carries MAG/LCG subjects with no `bin_quality` row. Every enabled version
-    now scores all three classes. UNBINNED, whose quality rows are a subset of its
-    memberships (`1.0.1.yaml`), cannot trip this: `fetch_assembly_genome_subject`
-    admits MAG/LCG.
+    Two causes, which one run can carry together, so the message names the
+    backfill whenever the rows show keyless ones and the rerun always:
+
+    * **Rows with no `genome_idx`.** `bin_quality` gained the column after runs had
+      been loaded; `qiita-admin backfill assembly-gene-call`, which an operator runs on
+      the host, rewrites such a run's rows with it. It skips a deprecated run and
+      lists as residue one whose step outputs are gone, and either keeps its keyless
+      rows. The keyless rows cannot say which genome each scored, so the message does
+      not split the count.
+    * **No row at all.** `checkm.sh` scored only the refined bins until circular
+      genomes were added on 2026-09-01, while membership wrote every class, so a run
+      at a version predating that carries MAG/LCG genomes with no `bin_quality` row.
+      Every enabled version now scores all three classes.
     """
-    listed = sorted(unscored.items())[:MAX_REPORTED_IDS]
-    return (
-        f"{len(unscored)} prep_sample(s) of assembly run {processing_idx} have "
-        f"MAG/LCG subjects with no usable CheckM score, so a "
+    listed = sorted(quality.unscored.items())[:MAX_REPORTED_IDS]
+    message = (
+        f"{len(quality.unscored)} prep_sample(s) of assembly run {processing_idx} have "
+        f"MAG/LCG genomes with no usable CheckM score, so a "
         f"completeness/contamination gate would drop those genomes without "
-        f"reporting them. CheckM runs only as a step of the assembly workflow, so "
-        f"nothing scores an existing run's bins: use the superseding run if there "
-        f"is one, or assemble again at the enabled version: {listed}"
+        f"reporting them: {listed}."
+    )
+    if quality.keyless_rows:
+        message += (
+            f" {quality.keyless_rows} of the run's CheckM rows were loaded before each "
+            f"row recorded its genome. An operator can rewrite them by running the "
+            f"assembly-gene-call backfill on the host (`qiita-admin` is host-side, so "
+            f"it is not something this caller can run); a deprecated run, or one whose "
+            f"step outputs are gone, keeps them. A genome still unscored after the "
+            f"backfill was not scored by CheckM."
+        )
+    return message + (
+        " CheckM runs only as a step of the assembly workflow, so nothing scores an "
+        "existing run's bins: use the superseding run if there is one, or assemble "
+        "again at the enabled version."
     )

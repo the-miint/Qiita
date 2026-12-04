@@ -1669,8 +1669,8 @@ async def export_assembly_member_genome(
 
     The row set is `ASSEMBLY_GENOME_MAP_PAIRS_SQL`, shared verbatim with the REST map
     the client-side recipe reads, so the two drivers cannot disagree about which
-    contigs have a genome. `fetch_assembly_genome_subject` selects through the same
-    predicate for the per-subject bridge, one projection up — that shares which
+    contigs have a genome. `fetch_assembly_run_genome` selects through the same
+    predicate for the per-genome quality join, one projection up — that shares which
     GENOMES exist, not which contigs. That row set admits MAG and LCG rows only, so a
     contig can be absent from this map and present in `qiita.assembly_membership`.
 

@@ -40,12 +40,15 @@ def fake_bin_quality(monkeypatch, *, data_plane_url: str | None = None) -> dict:
     """Replace `denovo_genome_quality`'s `bin_quality` DoGet with rows from the
     returned state, and record each signed ticket's table and filter.
 
-    The rows carry two lake columns of `bin_quality` beyond the five the join reads,
-    so the stand-in is not narrower than the real stream: the join projects to the
-    score columns, and a stand-in carrying only those would pass whether or not it did.
+    The join reads three stream columns (`genome_idx`, `completeness`,
+    `contamination`); the rows also carry `prep_sample_idx`, `kind`, `bin_id`,
+    `marker_lineage` and `strain_heterogeneity`, so the stand-in is not narrower than
+    the real stream: the join projects to the score columns, and a stand-in carrying
+    only those would pass whether or not it did.
 
-    Set `state["rows"]` to `(prep_sample_idx, kind, bin_id, completeness,
-    contamination)` tuples, or `state["error"]` to an exception the DoGet raises.
+    Set `state["rows"]` to `(prep_sample_idx, genome_idx, completeness,
+    contamination)` tuples (`genome_idx` None for a row loaded before the column
+    existed), or `state["error"]` to an exception the DoGet raises.
     `state["filters"]` collects `(table, filter)` per `sign_ticket` call. With
     `data_plane_url`, a DoGet at any other URL fails the test.
     """
@@ -64,12 +67,13 @@ def fake_bin_quality(monkeypatch, *, data_plane_url: str | None = None) -> dict:
         return pa.table(
             {
                 "prep_sample_idx": pa.array([r[0] for r in rows], pa.int64()),
-                "kind": pa.array([r[1] for r in rows], pa.string()),
-                "bin_id": pa.array([r[2] for r in rows], pa.string()),
-                "completeness": pa.array([r[3] for r in rows], pa.float64()),
-                "contamination": pa.array([r[4] for r in rows], pa.float64()),
+                "kind": pa.array(["MAG"] * len(rows), pa.string()),
+                "bin_id": pa.array(["bin.1"] * len(rows), pa.string()),
+                "completeness": pa.array([r[2] for r in rows], pa.float64()),
+                "contamination": pa.array([r[3] for r in rows], pa.float64()),
                 "marker_lineage": pa.array([None] * len(rows), pa.string()),
                 "strain_heterogeneity": pa.array([None] * len(rows), pa.float64()),
+                "genome_idx": pa.array([r[1] for r in rows], pa.int64()),
             }
         )
 

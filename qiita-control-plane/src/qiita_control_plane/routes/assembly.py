@@ -377,7 +377,7 @@ async def get_assembly_genome_quality_parquet(
         pool, caller=caller, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
     try:
-        table, unscored = await fetch_denovo_genome_quality(
+        quality = await fetch_denovo_genome_quality(
             pool,
             prep_sample_idx=[prep_sample_idx],
             processing_idx=processing_idx,
@@ -386,12 +386,12 @@ async def get_assembly_genome_quality_parquet(
         )
     except BinQualityFetchError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    if unscored:
+    if quality.unscored:
         raise HTTPException(
             status_code=422,
-            detail=unscored_genome_detail(unscored, processing_idx=processing_idx),
+            detail=unscored_genome_detail(quality, processing_idx=processing_idx),
         )
-    body = await asyncio.to_thread(genome_quality_parquet, table)
+    body = await asyncio.to_thread(genome_quality_parquet, quality.table)
     return Response(content=body, media_type=PARQUET_MEDIA_TYPE)
 
 

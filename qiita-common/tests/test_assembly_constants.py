@@ -12,8 +12,8 @@ import pytest
 
 from qiita_common.assembly_constants import (
     BIN_QUALITY_COLUMNS,
+    BIN_QUALITY_GENOME_KEY,
     BIN_QUALITY_SCORE_COLUMNS,
-    BIN_QUALITY_SUBJECT_KEY,
     BIN_QUALITY_TABLE,
     CONTIG_ATTRIBUTE_COLUMNS,
     CONTIG_ATTRIBUTE_REPRESENTATIVE_SQL,
@@ -225,7 +225,7 @@ def test_bin_quality_columns_match_the_lake_ddl_exactly(lake_table_ddl):
 
 
 def test_the_columns_the_resolver_binds_are_bin_quality_columns():
-    """The two subsets the feature-table resolver names — the join key and the scores
+    """The columns the feature-table resolver names — the genome key and the scores
     it projects — have to be drawn from the table above.
 
     Checked against the constant rather than the DDL directly: the test above already
@@ -233,16 +233,12 @@ def test_the_columns_the_resolver_binds_are_bin_quality_columns():
     when someone edits either list.
     """
     declared = dict(BIN_QUALITY_COLUMNS)
-    missing = (set(BIN_QUALITY_SUBJECT_KEY) | set(BIN_QUALITY_SCORE_COLUMNS)) - set(declared)
+    missing = ({BIN_QUALITY_GENOME_KEY} | set(BIN_QUALITY_SCORE_COLUMNS)) - set(declared)
     assert not missing, f"the resolver binds {sorted(missing)}, which {BIN_QUALITY_TABLE} lacks"
 
-    # Types as well as names: what the resolver does with these columns is a JOIN
-    # against Arrow arrays built from Postgres rows, so a `kind VARCHAR -> BIGINT`
-    # drift would keep the name, bind through an implicit cast, and match nothing.
-    # `BIN_QUALITY_SUBJECT_KEY`'s own `_idx` rule is what the Arrow builder types
-    # from, so it is the rule checked here.
-    expected = {c: "DOUBLE" for c in BIN_QUALITY_SCORE_COLUMNS} | {
-        c: ("BIGINT" if c.endswith("_idx") else "VARCHAR") for c in BIN_QUALITY_SUBJECT_KEY
-    }
+    # Types as well as names: the resolver joins the key against an int64 Arrow array
+    # built from Postgres rows, so a `genome_idx BIGINT -> VARCHAR` drift would keep
+    # the name, bind through an implicit cast, and match nothing.
+    expected = {c: "DOUBLE" for c in BIN_QUALITY_SCORE_COLUMNS} | {BIN_QUALITY_GENOME_KEY: "BIGINT"}
     drifted = {c: (declared[c], want) for c, want in expected.items() if declared[c] != want}
     assert not drifted, f"type drift on {BIN_QUALITY_TABLE} (got, expected): {drifted}"

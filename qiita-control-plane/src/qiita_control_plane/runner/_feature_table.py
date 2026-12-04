@@ -252,11 +252,11 @@ def _write_denovo_genome_quality(table: pa.Table, out_path: Path) -> None:
         # `PARQUET_OPTS_INTERMEDIATE` requires this (its own comment says why);
         # safe here because nothing reads this file in row order.
         con.execute("SET preserve_insertion_order=false")
-        con.register("subject_quality", table)
+        con.register("genome_quality", table)
         success = False
         try:
             con.execute(
-                f"COPY (SELECT * FROM subject_quality) TO '{out_sql}' ({PARQUET_OPTS_INTERMEDIATE})"
+                f"COPY (SELECT * FROM genome_quality) TO '{out_sql}' ({PARQUET_OPTS_INTERMEDIATE})"
             )
             success = True
         finally:
@@ -283,7 +283,7 @@ async def _stage_denovo_genome_quality(
     reach the unscored refusal, which `unscored_genome_detail` describes.
     """
     try:
-        table, unscored = await fetch_denovo_genome_quality(
+        quality = await fetch_denovo_genome_quality(
             pool,
             prep_sample_idx=prep_sample_idx,
             processing_idx=processing_idx,
@@ -292,10 +292,10 @@ async def _stage_denovo_genome_quality(
         )
     except BinQualityFetchError as exc:
         raise _submission_dp_fetch_failure(str(exc), exc.__cause__) from exc
-    if unscored:
-        raise _submission_bad_input(unscored_genome_detail(unscored, processing_idx=processing_idx))
+    if quality.unscored:
+        raise _submission_bad_input(unscored_genome_detail(quality, processing_idx=processing_idx))
     quality_path = workspace / "denovo_genome_quality.parquet"
-    await asyncio.to_thread(_write_denovo_genome_quality, table, quality_path)
+    await asyncio.to_thread(_write_denovo_genome_quality, quality.table, quality_path)
     return quality_path
 
 
