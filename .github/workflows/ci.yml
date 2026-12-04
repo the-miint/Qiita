@@ -175,6 +175,11 @@ jobs:
         with:
           workspaces: qiita-data-plane
           prefix-key: "v1"  # bump to invalidate stale bundled-feature cache
+          # One cache per shard: rust-cache saves only on a key miss, so with a
+          # shared key the clippy and unit-test build that only macOS shard 2/2
+          # makes was never saved (run 47413876842: both shards restored one
+          # key, and neither saved).
+          key: shard-${{ strategy.job-index }}
           # macOS preinstalls a `cargo` shim that is actually rustup-init,
           # and ~/.cargo/bin/ isn't first on PATH. Caching that directory
           # can shadow the toolchain dtolnay just installed and break
@@ -188,11 +193,13 @@ jobs:
         if: runner.os == 'macOS'
         with:
           ducklake: "true"
-      - run: make lint-rust test-rust
-        if: runner.os == 'macOS' && matrix.shard == '2/2'
       - run: make test-integration-python
         env:
           QIITA_INTEGRATION_SHARD: ${{ matrix.shard }}
+      # After the Python tests, and run even when they fail, so neither step's
+      # failure hides the other's results.
+      - run: make lint-rust test-rust
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.shard == '2/2' }}
 
   test-integration-rust:
     needs: config
