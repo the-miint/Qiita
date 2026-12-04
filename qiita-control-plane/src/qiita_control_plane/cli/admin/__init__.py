@@ -530,7 +530,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Delete finished tickets' scratch workspaces, keeping their logs gzipped",
         description=(
             "Delete everything under PATH_SCRATCH/ticket/<idx>/<step>/attempt-<n>/ except logs/,"
-            " and gzip each log in logs/ (keeping its end in plain text for `qiita ticket logs`),"
+            " and gzip each step log (stdout, stderr) in logs/, keeping its end in plain text for"
+            " `qiita ticket logs`,"
             " for tickets that are completed or no_data, or failed/cancelled download-ena-study"
             " tickets a newer download ticket has superseded, with no step still submitting or"
             " running. Tickets the SynDNA read-count backfill would still write are skipped."

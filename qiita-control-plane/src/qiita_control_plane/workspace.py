@@ -23,9 +23,7 @@ from qiita_common.workspace import (
 
 __all__ = [
     "ATTEMPT_DIR_PREFIX",
-    "COMPRESSED_STEP_LOG_SUFFIX",
     "STEP_LOG_TAIL_MAX_BYTES",
-    "STEP_LOG_TAIL_SUFFIX",
     "STEP_MANIFEST_FILENAME",
     "WORK_TICKET_SUBDIR",
     "action_payload_record",
@@ -38,10 +36,10 @@ __all__ = [
     "ticket_workspace",
 ]
 
-# The most of a step log's end the step-logs route serves.
+# The largest part of a step log's end, in bytes, that the step-logs route serves.
 STEP_LOG_TAIL_MAX_BYTES = 256 * 1024
-COMPRESSED_STEP_LOG_SUFFIX = ".gz"
-STEP_LOG_TAIL_SUFFIX = ".tail"
+_COMPRESSED_STEP_LOG_SUFFIX = ".gz"
+_STEP_LOG_TAIL_SUFFIX = ".tail"
 
 
 def step_logs_dir(attempt_dir: Path) -> Path:
@@ -51,12 +49,12 @@ def step_logs_dir(attempt_dir: Path) -> Path:
 
 def compressed_step_log(log: Path) -> Path:
     """Where scratch reclaim keeps the whole of `log`, gzipped."""
-    return log.with_name(log.name + COMPRESSED_STEP_LOG_SUFFIX)
+    return log.with_name(log.name + _COMPRESSED_STEP_LOG_SUFFIX)
 
 
 def step_log_tail(log: Path) -> Path:
     """Where scratch reclaim keeps the end of `log` in plain text, beside its gzip."""
-    return log.with_name(log.name + STEP_LOG_TAIL_SUFFIX)
+    return log.with_name(log.name + _STEP_LOG_TAIL_SUFFIX)
 
 
 def read_step_log_tail(log: Path, *, max_lines: int) -> tuple[str, bool]:

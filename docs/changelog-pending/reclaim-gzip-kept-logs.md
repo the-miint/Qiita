@@ -1,7 +1,7 @@
 ### Changed
 
-- **`qiita-admin scratch reclaim` gzips the step logs it keeps.** Each log in a reclaimed
-  attempt's `logs/` becomes `<name>.gz`, with its last 256 KiB kept beside it as
+- **`qiita-admin scratch reclaim` gzips the step logs it keeps.** A reclaimed attempt's
+  `logs/stdout` and `logs/stderr` each become `<name>.gz`, with its last 256 KiB kept beside it as
   `<name>.tail`, so `qiita ticket logs` and the step-logs route return the same text and
   truncation flags as before reclaim. The dry run reports how many log bytes a run would
   compress. A run stopped part-way is finished by the next one. Kept logs were most of

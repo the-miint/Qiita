@@ -42,7 +42,7 @@ RECLAIM_LOCK_KEY = 4_310_290_150
 
 _MAX_BIGINT = 2**63 - 1
 
-# The fastest level: a reclaim over terabytes of kept logs is bound by gzip's speed.
+# The fastest level, chosen for speed over ratio.
 _LOG_GZIP_LEVEL = 1
 _PARTIAL_SUFFIX = ".partial"
 _COPY_CHUNK_BYTES = 1 << 20
@@ -284,7 +284,7 @@ def _compress_logs(logs_dir: str, collect) -> None:
 
 
 def reclaim_workspace(ticket_root: Path, work_ticket_idx: int) -> list[str]:
-    """Delete everything under each attempt except `logs/`, and compress each log in
+    """Delete everything under each attempt except `logs/`, and compress each step log in
     `logs/`; return the failures, not raise."""
     errors: list[str] = []
 
