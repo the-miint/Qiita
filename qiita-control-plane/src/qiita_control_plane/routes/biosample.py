@@ -115,6 +115,7 @@ from ..repositories._sample_helpers import (
     fetch_visible_metadata_last_change,
     insert_entity_to_study,
     insert_new_entities_metadata_batch,
+    resolve_unique_field_values,
     write_resolved_metadata_entries,
 )
 from ..repositories.biosample import (
@@ -149,6 +150,7 @@ from ._helpers import (
     GENERIC_FK_VIOLATION,
     SAMPLE_METADATA_WRITE_ERRORS,
     SAMPLE_STUDIES_HARD_CAP,
+    UNIQUE_FIELD_LOOKUP_ERRORS,
     build_idxs_list_response,
     cap_rows,
     create_and_map_study_field,
@@ -163,6 +165,7 @@ from ._helpers import (
     raise_all_or_nothing_failure,
     raise_for_unique_violation,
     raise_http_for_sample_metadata_write_error,
+    raise_http_for_unique_field_lookup_error,
     raise_transient_retry,
     read_and_map_study_field,
     read_study_scoped_entity,
@@ -173,7 +176,6 @@ from ._helpers import (
     resolve_metadata_checklist_idx,
     resolve_natural_keys,
     resolve_study_entity_by_unique_field,
-    resolve_unique_field_values,
 )
 
 router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["biosample"])
@@ -917,15 +919,19 @@ async def resolve_biosample_idxs_by_kind(
     if key == UNIQUE_FIELD_KEY:
         if unique_field_display_name is None:
             raise ValueError("key unique_field needs unique_field_display_name")
-        resolved = await resolve_unique_field_values(
-            conn,
-            spec=BIOSAMPLE_METADATA_SPEC,
-            study_idx=study_idx,
-            display_name=unique_field_display_name,
-            values=values,
-            noun=BIOSAMPLE_METADATA_SPEC.entity_kind,
-            tiers=tiers,
-        )
+        try:
+            resolved = await resolve_unique_field_values(
+                conn,
+                spec=BIOSAMPLE_METADATA_SPEC,
+                study_idx=study_idx,
+                display_name=unique_field_display_name,
+                values=values,
+                tiers=tiers,
+            )
+        except UNIQUE_FIELD_LOOKUP_ERRORS as exc:
+            raise_http_for_unique_field_lookup_error(
+                exc, noun=BIOSAMPLE_METADATA_SPEC.entity_kind, study_idx=study_idx
+            )
     else:
         resolved = await fetch_biosample_idxs_by_identifier(
             conn, key=key, values=values, include_retired=True

@@ -10,7 +10,6 @@ from typing import get_args
 import asyncpg
 import pytest
 import pytest_asyncio
-from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_BIOSAMPLE_BULK_BY_STUDY,
@@ -5507,7 +5506,12 @@ async def test_patch_biosample_metadata_unique_field_resend_200(ctx):
 
 
 # ---------------------------------------------------------------------------
-# resolve_unique_field_values (route helper) / resolve_biosample_idxs_by_kind
+# resolve_unique_field_values / resolve_biosample_idxs_by_kind
+#
+# resolve_unique_field_values is a repository function, but its tests stay here
+# because they seed the study's unique field and its values through this
+# module's API-backed helpers (_seed_study_with_unique_field and the metadata
+# PATCH).
 # ---------------------------------------------------------------------------
 
 
@@ -5525,42 +5529,54 @@ async def test_resolve_unique_field_values(ctx):
         )
         assert written.status_code == 200, written.text
 
-    async with ctx["pool"].acquire() as conn:
-        resolved = await route_helpers.resolve_unique_field_values(
-            conn,
-            spec=BIOSAMPLE_METADATA_SPEC,
-            study_idx=study_idx,
-            display_name=display_name,
-            values=["S-1", "S-2", "S-3"],
-            noun=EntityKind.BIOSAMPLE,
-            tiers=ADMIN_EVERYWHERE,
-        )
+    resolved = await sample_helpers.resolve_unique_field_values(
+        ctx["pool"],
+        spec=BIOSAMPLE_METADATA_SPEC,
+        study_idx=study_idx,
+        display_name=display_name,
+        values=["S-1", "S-2", "S-3"],
+        tiers=ADMIN_EVERYWHERE,
+    )
 
     assert resolved == {"S-1": first_idx, "S-2": second_idx}
 
 
 @pytest.mark.parametrize("field_state", ["absent", "not-unique"])
-async def test_resolve_unique_field_values_bad_field_422(ctx, field_state):
+async def test_resolve_unique_field_values_bad_field_raises(ctx, field_state):
     """Tests the case where the named field does not exist on the study, or
-    exists without declaring unique_in_study: either is refused with 422."""
-    study_idx, display_name, _ = await _seed_study_with_unique_field(
+    exists without declaring unique_in_study: each raises the exception that
+    names its condition."""
+    study_idx, display_name, field_idx = await _seed_study_with_unique_field(
         ctx, suffix=f"ufv-{field_state}", unique_in_study=field_state != "not-unique"
     )
     named = unique_field_name("Missing") if field_state == "absent" else display_name
 
-    async with ctx["pool"].acquire() as conn:
-        with pytest.raises(HTTPException) as caught:
-            await route_helpers.resolve_unique_field_values(
-                conn,
-                spec=BIOSAMPLE_METADATA_SPEC,
-                study_idx=study_idx,
-                display_name=named,
-                values=["S-1"],
-                noun=EntityKind.BIOSAMPLE,
-                tiers=ADMIN_EVERYWHERE,
-            )
+    with pytest.raises(
+        (sample_helpers.MetadataUnknownFieldsError, sample_helpers.StudyFieldNotUniqueInStudyError)
+    ) as caught:
+        await sample_helpers.resolve_unique_field_values(
+            ctx["pool"],
+            spec=BIOSAMPLE_METADATA_SPEC,
+            study_idx=study_idx,
+            display_name=named,
+            values=["S-1"],
+            tiers=ADMIN_EVERYWHERE,
+        )
 
-    assert caught.value.status_code == 422
+    # Compare the exception's type and every attribute it carries
+    if field_state == "absent":
+        expected = (sample_helpers.MetadataUnknownFieldsError, {"field_keys": [named]})
+    else:
+        expected = (
+            sample_helpers.StudyFieldNotUniqueInStudyError,
+            {
+                "entity_kind": sample_helpers.SampleEntityKind.BIOSAMPLE,
+                "study_idx": study_idx,
+                "display_name": display_name,
+                "study_field_idx": field_idx,
+            },
+        )
+    assert (type(caught.value), vars(caught.value)) == expected
 
 
 async def _seed_biosample_named_by_kind(ctx, *, key, study_idx, display_name):

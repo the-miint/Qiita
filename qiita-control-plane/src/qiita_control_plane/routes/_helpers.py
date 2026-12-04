@@ -6,8 +6,7 @@ endpoints — same input shape, same on-the-wire output.
 
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
-from decimal import Decimal
+from datetime import datetime
 from typing import NoReturn
 
 import asyncpg
@@ -84,13 +83,13 @@ from ..repositories._sample_helpers import (
     SlotOccupiedError,
     StudyFieldAlreadyExistsError,
     StudyFieldConflictError,
+    StudyFieldNotUniqueInStudyError,
     StudyUniqueValueConflictError,
     TransientWriteRaceError,
     UniqueInStudyViolation,
     ValueRewriteOnUniqueFieldError,
     classify_unique_in_study_violation,
     create_study_field_and_read_back,
-    fetch_entity_idxs_by_unique_field_values,
     fetch_entity_is_linked_to_study,
     fetch_global_metadata,
     fetch_local_metadata,
@@ -99,8 +98,7 @@ from ..repositories._sample_helpers import (
     fetch_study_field,
     fetch_study_field_has_exceptions,
     fetch_study_field_tier,
-    fetch_study_fields_by_display_names,
-    parse_text_for_data_type,
+    resolve_unique_field_values,
     update_study_field,
     widen_study_field_to_text,
     write_sample_metadata,
@@ -183,6 +181,9 @@ GENOME_MAP_HARD_CAP = 250_000
 # any single sample's roster while bounding per-response payload size; both
 # entities' rosters are the same kind of list, so they share it.
 SAMPLE_STUDIES_HARD_CAP = 500_000
+
+# The exceptions a lookup by a field's values raises for an unusable field
+UNIQUE_FIELD_LOOKUP_ERRORS = (MetadataUnknownFieldsError, StudyFieldNotUniqueInStudyError)
 
 
 def alignment_exact_read(alignment: asyncpg.Record, *, include_deprecated: bool) -> bool:
@@ -759,15 +760,17 @@ async def resolve_study_entity_by_unique_field(
     still resolves; the caller applies its own gate afterwards and decides what
     retirement means for the operation it is performing.
     """
-    entity_idxs = await resolve_unique_field_values(
-        conn,
-        spec=spec,
-        study_idx=study_idx,
-        display_name=display_name,
-        values=[value],
-        noun=noun,
-        tiers=tiers,
-    )
+    try:
+        entity_idxs = await resolve_unique_field_values(
+            conn,
+            spec=spec,
+            study_idx=study_idx,
+            display_name=display_name,
+            values=[value],
+            tiers=tiers,
+        )
+    except UNIQUE_FIELD_LOOKUP_ERRORS as exc:
+        raise_http_for_unique_field_lookup_error(exc, noun=noun, study_idx=study_idx)
     entity_idx = entity_idxs.get(value)
     if entity_idx is None:
         raise HTTPException(
@@ -779,72 +782,30 @@ async def resolve_study_entity_by_unique_field(
     return entity_idx
 
 
-async def resolve_unique_field_values(
-    conn: asyncpg.Connection,
+def raise_http_for_unique_field_lookup_error(
+    exc: MetadataUnknownFieldsError | StudyFieldNotUniqueInStudyError,
     *,
-    spec: EntityMetadataSpec,
-    study_idx: int,
-    display_name: str,
-    values: list[str],
     noun: str,
-    tiers: CallerMetadataTiers,
-) -> dict[str, int]:
-    """Resolve values of one of the study's fields to the entities that carry
-    them, keyed by each value as sent.
-
-    display_name names one of the study's fields, which must declare
-    unique_in_study; one that does not is refused (422), as is a name the
-    study does not use. A value that no entity carries, and one whose match is
-    hidden from `tiers`, are both absent from the result. Retirement is not
-    consulted; the caller decides what it means for its operation.
-    """
-    field_rows = await fetch_study_fields_by_display_names(
-        conn, spec=spec, study_idx=study_idx, display_names=[display_name]
-    )
-    field_row = field_rows.get(display_name)
-    if field_row is None:
+    study_idx: int,
+) -> NoReturn:
+    """Raise a 422 that names the field when a lookup by a field's values
+    names a field the study does not have, or a field that does not declare
+    unique_in_study."""
+    if isinstance(exc, MetadataUnknownFieldsError):
+        names = ", ".join(repr(key) for key in exc.field_keys)
         raise HTTPException(
             status_code=422,
-            detail=f"{noun} field {display_name!r} does not exist on study {study_idx}",
+            detail=f"{noun} field {names} does not exist on study {study_idx}",
         )
-
-    # Without the flag the value may repeat, and picking one of the matches
-    # would silently act on a sample the caller did not mean.
-    if not field_row.unique_in_study:
+    if isinstance(exc, StudyFieldNotUniqueInStudyError):
         raise HTTPException(
             status_code=422,
             detail=(
-                f"{noun} field {display_name!r} is not unique within the study,"
+                f"{noun} field {exc.display_name!r} is not unique within the study,"
                 f" so its values cannot identify a single {noun}"
             ),
         )
-
-    # Parse against the field's type so each value handed to the query below is
-    # in the form the column stores. The API lets only a text field declare
-    # unique_in_study, and text parses to itself; a wider type, which the
-    # schema allows, would let one unparseable value fail the whole request.
-    # Two values sent may parse alike.
-    sent_by_parsed: dict[str | Decimal | date | bool, list[str]] = {}
-    for value in values:
-        parsed = parse_text_for_data_type(display_name, field_row.data_type, value)
-        sent_by_parsed[parsed] = [*sent_by_parsed.get(parsed, []), value]
-
-    entity_idxs = await fetch_entity_idxs_by_unique_field_values(
-        conn,
-        spec=spec,
-        study_field_idx=field_row.idx,
-        data_type=field_row.data_type,
-        values=list(sent_by_parsed),
-        tiers=tiers,
-    )
-
-    # Key each match by the value or values as sent
-    resolved = {
-        sent: entity_idx
-        for parsed, entity_idx in entity_idxs.items()
-        for sent in sent_by_parsed[parsed]
-    }
-    return resolved
+    raise exc
 
 
 # Sample-family metadata-write exceptions carrying one shared HTTP mapping.
