@@ -319,14 +319,6 @@ async def rerun_alignment_block_route(
     system_admin only (`alignment_definition:lifecycle`).
     """
     deadline = pre_txn_deadline()
-    # The ticket's own checks answer first, so a ticket of another action or
-    # alignment is told so rather than which of that action's gates it fails.
-    try:
-        await fetch_align_ticket(
-            pool, work_ticket_idx=body.work_ticket_idx, alignment_idx=alignment_idx
-        )
-    except AlignRerunRefused as exc:
-        raise _rerun_refused(exc) from exc
     fetched = await fetch_work_ticket_row(pool, body.work_ticket_idx)
     if fetched is None:
         raise HTTPException(
@@ -336,6 +328,14 @@ async def rerun_alignment_block_route(
                 "detail": f"work_ticket {body.work_ticket_idx} not found",
             },
         )
+    # The ticket's own checks answer before the gate, so a ticket of another action
+    # or alignment is told so rather than which of that action's gates it fails.
+    try:
+        await fetch_align_ticket(
+            pool, work_ticket_idx=body.work_ticket_idx, alignment_idx=alignment_idx
+        )
+    except AlignRerunRefused as exc:
+        raise _rerun_refused(exc) from exc
     ticket, row = fetched
     disabled = f"action {ticket.action_id!r}/{ticket.action_version!r} is not enabled"
     try:

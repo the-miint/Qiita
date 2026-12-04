@@ -82,15 +82,17 @@ and prints a JSON report. Exit 0 means every ticket was re-armed and completed.
 - **Refused locally** (`not_in_baseline`, `changed_since_baseline`): not POSTed.
 - **Refused** (409, or 503 with `deadline_passed`, `statement_timeout` or
   `scratch_timeout`, each with a `reason`): nothing changed. Fix the cause or move the ticket to a later batch.
-- **`submit_gate_refused`** (422; `qiita ticket run` gets the same refusal): the
+- **`submit_gate_refused`** (422; the same check refuses `qiita ticket run`): the
   ticket's stored request no longer passes the align action's current definition.
   Nothing changed; the response's `refused` names the check that failed. Nothing
   else re-runs the block: abandon-plan leaves a completed block alone, and the
-  planner refuses a prep_sample with a completed gate. Fix the cause, then put the
-  ticket in a later batch. A `context_schema`, target kind or mem ceiling edited in
-  the align workflow YAML is restored so the planner's tickets pass it, and synced.
-  A stored `resource_override` (the planner sets none) is cleared on the ticket's
-  row, which changes `updated_at`, so that ticket needs `--force-rearm`.
+  planner will not plan a prep_sample with a completed gate again. Fix the cause,
+  then put the ticket in a later batch:
+  - an edit to the align workflow YAML (e.g. its `context_schema` or target kind):
+    restore it so the planner's tickets pass, then sync the actions;
+  - a stored `resource_override` (the planner sets none; no route changes it):
+    clear it on the ticket's row in Postgres, or restore the mem ceiling it fits
+    under. Clearing it changes `updated_at`, so that ticket needs `--force-rearm`.
 - **`unknown`** (any other 5xx, a timeout or a dropped connection): the batch
   stopped. Wait `unknown_decide_after_s` (in the report) after the request, then
   decide in `lake-shell`: the re-arm landed if the ticket's state is no longer the
