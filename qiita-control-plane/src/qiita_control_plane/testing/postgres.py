@@ -229,7 +229,7 @@ async def until_blocked_by(
 
 
 async def until_any_blocked(pool: asyncpg.Pool, task: asyncio.Task) -> None:
-    """`until_blocked_by` for a blocker the caller has no handle on (a route's own
+    """`until_blocked_by` for a blocker that the caller has no handle on (a route's own
     transaction): return once some session in this database is waiting on another's
     lock, or once `task` has ended without that happening."""
     await _until(

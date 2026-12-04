@@ -131,7 +131,7 @@ FROM qiita_cp.qiita.reference_membership
 WHERE reference_idx IN (<S>, <D>)
 GROUP BY ALL;
 
--- The build host filtering uses: the newest, as the resolver picks it.
+-- The build that host filtering uses: the newest one, which is the one a submission picks.
 SELECT DISTINCT ON (reference_idx) reference_idx, fs_path
 FROM qiita_cp.qiita.reference_index
 WHERE reference_idx IN (<S>, <D>) AND index_type = 'rype' AND shard_id IS NULL

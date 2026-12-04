@@ -98,7 +98,8 @@ async def test_change_reason_is_bounded(postgres_pool, reason):
 
 
 async def test_change_reason_at_the_model_cap_is_admitted(postgres_pool):
-    """The CHECK and `MAX_REASON_LENGTH` state one bound twice; a drift fails here."""
+    """The CHECK and `MAX_REASON_LENGTH` state one bound twice; if the two drift apart,
+    this test fails."""
     async with rolled_back(postgres_pool) as conn:
         s = await _seed_profile(conn)
         await _record(

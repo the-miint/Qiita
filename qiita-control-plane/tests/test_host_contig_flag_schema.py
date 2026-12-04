@@ -99,7 +99,8 @@ async def test_flag_reason_is_bounded(postgres_pool, reason):
 
 
 async def test_flag_reason_at_the_model_cap_is_admitted(postgres_pool):
-    """The CHECK and `MAX_REASON_LENGTH` state one bound twice; a drift fails here."""
+    """The CHECK and `MAX_REASON_LENGTH` state one bound twice; if the two drift apart,
+    this test fails."""
     async with rolled_back(postgres_pool) as conn:
         reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
         await _flag(conn, reference_idx, feature_idx, reason="x" * MAX_REASON_LENGTH)
