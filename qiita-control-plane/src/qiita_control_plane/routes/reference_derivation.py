@@ -49,9 +49,11 @@ async def _derivation(conn: asyncpg.Connection, reference_idx: int):
     if derivation is None:
         return None
     excluded = await list_derivation_snapshot(conn, reference_idx)
-    return ReferenceDerivation(
-        **dict(derivation),
-        excluded=[HostContigFlag.model_validate(dict(r)) for r in excluded],
+    return ReferenceDerivation.model_validate(
+        {
+            **dict(derivation),
+            "excluded": [HostContigFlag.model_validate(dict(r)) for r in excluded],
+        }
     )
 
 

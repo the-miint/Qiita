@@ -9,6 +9,7 @@ import uuid
 
 import asyncpg
 import pytest
+from qiita_common.auth_constants import MAX_REASON_LENGTH
 from qiita_common.models import HOST_CONTIG_EXCLUSION
 
 from qiita_control_plane.testing.db_seeds import seed_host_reference_with_members
@@ -89,12 +90,19 @@ async def test_reflag_after_unflag_keeps_both_records(postgres_pool):
         )
 
 
-@pytest.mark.parametrize("reason", ["", "x" * 2001], ids=["empty", "too-long"])
+@pytest.mark.parametrize("reason", ["", "x" * (MAX_REASON_LENGTH + 1)], ids=["empty", "too-long"])
 async def test_flag_reason_is_bounded(postgres_pool, reason):
     async with rolled_back(postgres_pool) as conn:
         reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
         with pytest.raises(asyncpg.CheckViolationError):
             await _flag(conn, reference_idx, feature_idx, reason=reason)
+
+
+async def test_flag_reason_at_the_model_cap_is_admitted(postgres_pool):
+    """The CHECK and `MAX_REASON_LENGTH` state one bound twice; a drift fails here."""
+    async with rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        await _flag(conn, reference_idx, feature_idx, reason="x" * MAX_REASON_LENGTH)
 
 
 async def test_unflag_sets_when_and_who_together(postgres_pool):

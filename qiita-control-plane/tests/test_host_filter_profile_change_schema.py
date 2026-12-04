@@ -10,6 +10,7 @@ import uuid
 
 import asyncpg
 import pytest
+from qiita_common.auth_constants import MAX_REASON_LENGTH
 from qiita_common.models import Platform
 
 from qiita_control_plane.repositories.host_filter_profile import insert_host_filter_profile
@@ -88,12 +89,21 @@ async def test_clearing_stage_two_is_a_change(postgres_pool):
         await _record(conn, s, rype=s["old_rype"], minimap2=None)
 
 
-@pytest.mark.parametrize("reason", ["", "x" * 2001], ids=["empty", "too-long"])
+@pytest.mark.parametrize("reason", ["", "x" * (MAX_REASON_LENGTH + 1)], ids=["empty", "too-long"])
 async def test_change_reason_is_bounded(postgres_pool, reason):
     async with rolled_back(postgres_pool) as conn:
         s = await _seed_profile(conn)
         with pytest.raises(asyncpg.CheckViolationError):
             await _record(conn, s, rype=s["new_rype"], minimap2=s["minimap2"], reason=reason)
+
+
+async def test_change_reason_at_the_model_cap_is_admitted(postgres_pool):
+    """The CHECK and `MAX_REASON_LENGTH` state one bound twice; a drift fails here."""
+    async with rolled_back(postgres_pool) as conn:
+        s = await _seed_profile(conn)
+        await _record(
+            conn, s, rype=s["new_rype"], minimap2=s["minimap2"], reason="x" * MAX_REASON_LENGTH
+        )
 
 
 async def test_profile_with_history_cannot_be_deleted(postgres_pool):

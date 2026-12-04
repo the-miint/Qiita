@@ -33,6 +33,8 @@ from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.backend_failure import BackendFailure, FailureKind, StepNoData
 from qiita_common.models import (
     HOST_CONTIG_EXCLUSION,
+    HOST_FILTER_INDEX_TYPE_MINIMAP2,
+    HOST_FILTER_INDEX_TYPE_RYPE,
     ComputeTarget,
     DefinitionKind,
     DefinitionSettingsEditKind,
@@ -3554,7 +3556,10 @@ class _DeriveBackend(FakeBackendClient):
             chunks = out / "reference_sequence_chunks.parquet"
             chunks.touch()
             return {"reference_sequence_chunks": chunks}
-        index_type = {"build_rype_index": "rype", "build_minimap2_index": "minimap2"}[step_name]
+        index_type = {
+            "build_rype_index": HOST_FILTER_INDEX_TYPE_RYPE,
+            "build_minimap2_index": HOST_FILTER_INDEX_TYPE_MINIMAP2,
+        }[step_name]
         meta = out / f"{index_type}_index_meta.json"
         _write_index_meta(meta, index_type)
         return {f"{index_type}_index_meta": meta}
@@ -3655,7 +3660,10 @@ async def test_host_reference_derive_walks_the_reference_to_active(
         "reference_membership.parquet": "reference_membership",
         "reference_taxonomy.parquet": "reference_taxonomy",
     }
-    assert {t for t, _ in register_index_spy} == {"rype", "minimap2"}
+    assert {t for t, _ in register_index_spy} == {
+        HOST_FILTER_INDEX_TYPE_RYPE,
+        HOST_FILTER_INDEX_TYPE_MINIMAP2,
+    }
     assert (
         await postgres_pool.fetchval(
             "SELECT status FROM qiita.reference WHERE reference_idx = $1", reference_idx
