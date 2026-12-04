@@ -22,8 +22,8 @@
 # SKIP_PREFLIGHT (the last passes through to preflight.sh).
 # SKIP_ENA_REACHABILITY skips the CONTROL-PLANE row only; its compute-node
 # counterpart (probe/ena-from-compute) rides the SLURM probe job and goes with
-# SKIP_SLURM_PROBE, which also drops native-import, the miint probes and
-# shared-fs. See docs/runbooks/redeploy.md.
+# SKIP_SLURM_PROBE, which also drops sra-from-compute, native-import, the miint
+# probes and shared-fs. See docs/runbooks/redeploy.md.
 
 set -euo pipefail
 

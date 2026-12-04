@@ -289,14 +289,25 @@ def test_probe_script_checks_ena_reachability_from_compute():
     assert "ena-from-compute=fail err=$MODULE_PROBE_ERR" in script
 
 
+def test_probe_script_checks_sra_reachability_from_compute():
+    """The compute node's egress to NCBI's SRA bucket, where downloads go first, on its
+    own row: a blocked bucket sends every run to ENA rather than failing imports, so it
+    must not turn the ENA row red."""
+    script = cr.build_probe_script(path_scratch="/scratch/qiita")
+    assert "run_module_probe qiita_compute_orchestrator.sra_reachability_check" in script
+    assert "sra-from-compute=ok" in script
+    assert "sra-from-compute=fail err=$MODULE_PROBE_ERR" in script
+
+
 def test_probe_script_runs_every_module_probe_through_one_helper():
-    """native-import, ena-from-compute and node-cache share one capture path, so they cannot
-    drift into different ideas of what reaches the operator's `err=` field. The
+    """native-import, ena-from-compute, sra-from-compute and node-cache share one capture
+    path, so they cannot drift into different ideas of what reaches the operator's `err=`
+    field. The
     row names stay literals at the call sites — `_parse_probe_log` and the
     script-vs-parser parity test both read them out of the script's text."""
     script = cr.build_probe_script(path_scratch="/scratch/qiita")
     assert script.count("run_module_probe() {") == 1
-    assert script.count("run_module_probe qiita_compute_orchestrator.") == 3
+    assert script.count("run_module_probe qiita_compute_orchestrator.") == 4
     # No call site re-implements the capture the helper owns.
     assert "-P -m" not in script.split("run_module_probe() {", 1)[1].split("}", 1)[1]
 

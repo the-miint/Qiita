@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
+from qiita_common.duckdb_miint import MIINT_ENA_PORTAL_URL_BASE_VAR
 from qiita_common.testing.loopback import serve_on_loopback
 
 from qiita_control_plane.ena_submission import catalog as catalog_module
@@ -41,7 +42,6 @@ from .conftest import (
 _SUBMIT_PATH = "/submit"
 _PORTAL_BASE_PATH = "/portal/api"
 _CHECKLIST_BASE_PATH = "/browser/api/xml"
-_PORTAL_BASE_ENV = "MIINT_ENA_PORTAL_URL_BASE"
 _CHECKLIST_BASE_ENV = "MIINT_ENA_CHECKLIST_URL_BASE"
 
 # Per envelope key: the receipt element, its primary and secondary accession
@@ -190,7 +190,7 @@ def contract_catalog(monkeypatch, password_file: Path):
     answering for ENA; enter one to submit."""
     with serve_on_loopback(_EnaStandInHandler) as port:
         base_url = f"http://{LOOPBACK_HOST}:{port}"
-        monkeypatch.setenv(_PORTAL_BASE_ENV, f"{base_url}{_PORTAL_BASE_PATH}")
+        monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"{base_url}{_PORTAL_BASE_PATH}")
         monkeypatch.setenv(_CHECKLIST_BASE_ENV, f"{base_url}{_CHECKLIST_BASE_PATH}")
 
         # Point the real session opener at the stand-in; everything else is unchanged

@@ -23,7 +23,7 @@ from qiita_common.actions import ActionDefinition, WorkflowAction
 from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_common.auth_constants import SystemRole
 from qiita_common.models import FailureType, WorkTicketState
-from qiita_common.models.ena_import import BatchItemState
+from qiita_common.models.ena_import import BatchItemState, DownloadSource, IntegrityCheck
 from qiita_control_plane.auth.principal import HumanUser
 from qiita_control_plane.dispatch import build_dispatch_semaphore
 from qiita_control_plane.ena_import import (
@@ -49,6 +49,12 @@ from qiita_control_plane.testing.unique_names import (
     unique_ena_accession,
 )
 
+from _ena_fakes import (
+    fake_stage_run_reads_factory,
+    local_get_sequence_range,
+    no_sra_object,
+    portal_from,
+)
 from conftest import cleanup_ena_study, ducklake_connect
 
 _DOWNLOAD_ENA_STUDY_YAML_PATH = (
@@ -169,47 +175,6 @@ def _write_ena_run_map(path: Path, roster: list[tuple[int, str]]) -> None:
             "COPY (SELECT * FROM (VALUES " + rows + ") AS t(prep_sample_idx, ena_run_accession)) "
             f"TO '{path}' (FORMAT parquet)"
         )
-
-
-def _write_intermediate(
-    path: Path,
-    rows: list[tuple[int, str, str, list[int] | None, str | None, list[int] | None]],
-) -> None:
-    """Write the `_stage_run_reads` intermediate shape."""
-    with duckdb.connect(":memory:") as conn:
-        values = ", ".join(
-            "(CAST(? AS BIGINT), CAST(? AS VARCHAR), CAST(? AS VARCHAR), "
-            "CAST(? AS UTINYINT[]), CAST(? AS VARCHAR), CAST(? AS UTINYINT[]))"
-            for _ in rows
-        )
-        params: list = []
-        for sidx, rid, s1, q1, s2, q2 in rows:
-            params.extend([sidx, rid, s1, q1, s2, q2])
-        conn.execute(
-            f"COPY (SELECT * FROM (VALUES {values}) "
-            "AS t(sequence_index, read_id, sequence1, qual1, sequence2, qual2)) "
-            f"TO '{path}' (FORMAT PARQUET)",
-            params,
-        )
-
-
-def _fake_stage_run_reads_factory(by_run: dict[str, list[tuple]]):
-    """Build a `_stage_run_reads`-shaped fake keyed by run_accession; each entry
-    is the run's rows."""
-
-    def _fake(
-        run_accession,
-        download_method,
-        intermediate_path,
-        duckdb_tmp,
-        memory_gb,
-        threads,
-    ):
-        rows = by_run[run_accession]
-        _write_intermediate(intermediate_path, rows)
-        return len(rows)
-
-    return _fake
 
 
 def _data_plane_url(data_plane) -> str:
@@ -502,7 +467,9 @@ async def test_batch_driver_to_register_files_to_ducklake_full_span(
     from qiita_compute_orchestrator.jobs import ingest_ena_reads
     from qiita_compute_orchestrator.sequence_range import MintedSequenceRange
 
-    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", fake_stage_run_reads_factory(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", no_sra_object)
+    monkeypatch.setattr(ingest_ena_reads, "_portal_counts", portal_from(by_run))
 
     mint_calls: list[tuple[int, int]] = []
 
@@ -522,6 +489,9 @@ async def test_batch_driver_to_register_files_to_ducklake_full_span(
         )
 
     monkeypatch.setattr(sequence_range_retry, "mint_sequence_range", _local_mint)
+    monkeypatch.setattr(
+        sequence_range_retry, "get_sequence_range", local_get_sequence_range(postgres_pool)
+    )
 
     ena_run_map_path = tmp_path / "ena_run_map.parquet"
     _write_ena_run_map(ena_run_map_path, roster)
@@ -646,7 +616,9 @@ async def test_run_list_import_ingests_only_the_listed_runs(
     from qiita_compute_orchestrator.jobs import ingest_ena_reads
     from qiita_compute_orchestrator.sequence_range import MintedSequenceRange
 
-    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", fake_stage_run_reads_factory(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", no_sra_object)
+    monkeypatch.setattr(ingest_ena_reads, "_portal_counts", portal_from(by_run))
 
     async def _local_mint(*, http, prep_sample_idx, count, work_ticket_idx):
         row = await postgres_pool.fetchrow(
@@ -663,6 +635,9 @@ async def test_run_list_import_ingests_only_the_listed_runs(
         )
 
     monkeypatch.setattr(sequence_range_retry, "mint_sequence_range", _local_mint)
+    monkeypatch.setattr(
+        sequence_range_retry, "get_sequence_range", local_get_sequence_range(postgres_pool)
+    )
 
     ena_run_map_path = tmp_path / "ena_run_map.parquet"
     _write_ena_run_map(ena_run_map_path, [(psi, run) for run, psi in roster])
@@ -738,7 +713,7 @@ async def test_pool_with_a_permanently_failed_run_lands_the_rest_and_reads_compl
     from qiita_compute_orchestrator.jobs import ingest_ena_reads
     from qiita_compute_orchestrator.sequence_range import MintedSequenceRange
 
-    good_fake = _fake_stage_run_reads_factory({good_run: _RUN1_ROWS})
+    good_fake = fake_stage_run_reads_factory({good_run: _RUN1_ROWS})
 
     def _stage(run_accession, *args):
         if run_accession == bad_run:
@@ -748,6 +723,8 @@ async def test_pool_with_a_permanently_failed_run_lands_the_rest_and_reads_compl
         return good_fake(run_accession, *args)
 
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", _stage)
+    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", no_sra_object)
+    monkeypatch.setattr(ingest_ena_reads, "_portal_counts", portal_from({good_run: _RUN1_ROWS}))
 
     async def _local_mint(*, http, prep_sample_idx, count, work_ticket_idx):
         row = await postgres_pool.fetchrow(
@@ -764,6 +741,9 @@ async def test_pool_with_a_permanently_failed_run_lands_the_rest_and_reads_compl
         )
 
     monkeypatch.setattr(sequence_range_retry, "mint_sequence_range", _local_mint)
+    monkeypatch.setattr(
+        sequence_range_retry, "get_sequence_range", local_get_sequence_range(postgres_pool)
+    )
 
     ena_run_map_path = tmp_path / "ena_run_map.parquet"
     _write_ena_run_map(ena_run_map_path, [(psi, run) for run, psi in roster])
@@ -814,6 +794,9 @@ async def test_pool_with_a_permanently_failed_run_lands_the_rest_and_reads_compl
         (bad_run, FailureType.PERMANENT)
     ]
     assert "no sequence data found" in recorded[0]["download_failure_reason"]
+    # SRA had neither run, so the bad run's reason gives both answers, and the good
+    # run is recorded as ENA's.
+    assert "SRA run" in recorded[0]["download_failure_reason"]
 
     await postgres_pool.execute(
         "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
@@ -826,3 +809,8 @@ async def test_pool_with_a_permanently_failed_run_lands_the_rest_and_reads_compl
     assert by_run[bad_run].status == EnaRunRegistrationStatus.DOWNLOAD_FAILED.value
     assert by_run[bad_run].failure_type == FailureType.PERMANENT
     assert by_run[good_run].status == EnaRunRegistrationStatus.REGISTERED.value
+    assert (by_run[good_run].reads_source, by_run[good_run].download_integrity_check) == (
+        DownloadSource.ENA,
+        IntegrityCheck.FASTQ_MD5,
+    )
+    assert by_run[bad_run].reads_source is None

@@ -72,6 +72,10 @@ def miint_repo() -> str:
 # each of the five places that reach for it.
 MIINT_EXTENSION_DIRECTORY_VAR = "MIINT_EXTENSION_DIRECTORY"
 
+# miint reads ENA's Portal from this base instead of ENA's when it is set: a local
+# stand-in, in tests and the e2e harness.
+MIINT_ENA_PORTAL_URL_BASE_VAR = "MIINT_ENA_PORTAL_URL_BASE"
+
 
 def miint_connect_config() -> dict[str, str]:
     """DuckDB `connect()` config for loading miint. miint always installs from

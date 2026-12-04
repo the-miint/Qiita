@@ -333,9 +333,11 @@ env file it actually needs:
   metadata resolve. Its compute-node counterpart is the
   `probe/ena-from-compute` row above, which HEADs `www.ebi.ac.uk` and
   `ftp.sra.ebi.ac.uk` from a compute node and, red, means every import's
-  download step fails. Both answer for egress only — the fetch itself runs
-  through DuckDB httpfs, so a proxy or CA problem confined to httpfs still
-  surfaces first at the import.
+  download step fails. Beside it, `probe/sra-from-compute` HEADs NCBI's SRA
+  bucket (`sra-pub-run-odp.s3.amazonaws.com`); red, it means every run is
+  downloaded from ENA instead, so imports still land, more slowly. All answer
+  for egress only — the fetch itself runs through DuckDB httpfs, so a proxy or
+  CA problem confined to httpfs still surfaces first at the import.
 
 Then the `deploy/preflight.sh` fingerprint summary, as its own row.
 
@@ -345,7 +347,7 @@ diagnosed, never to make a red deploy read green. `SKIP_HEALTH`, `SKIP_ACTIONS`,
 `SKIP_COMPUTE_READINESS`, `SKIP_CP_MIINT`, `SKIP_ENA_REACHABILITY`,
 `SKIP_PREFLIGHT` (passed through to `preflight.sh`), and `SKIP_SLURM_PROBE`,
 which drops the whole SLURM probe job — every `probe/*` row, including
-`ena-from-compute`, `native-import`, the miint probes and shared-fs. There is no
+`ena-from-compute`, `sra-from-compute`, `native-import`, the miint probes and shared-fs. There is no
 per-row hatch on the compute side: `SKIP_ENA_REACHABILITY` skips the
 control-plane row only. A skipped row prints as `skip`, not `pass`, and
 `verify.sh` exits non-zero only on an *attempted* check that failed.
