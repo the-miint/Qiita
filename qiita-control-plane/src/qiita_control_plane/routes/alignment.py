@@ -57,6 +57,7 @@ from ..actions.align_abandon import AlignPlanInFlight, AlignPlanRearmed, abandon
 from ..actions.align_rerun import (
     AlignRerunRefused,
     SampleGated,
+    fetch_align_ticket,
     pre_txn_deadline,
     purge_alignment_sample_rows,
     rerun_align_block,
@@ -287,6 +288,12 @@ async def abandon_alignment_plan_route(
     return AlignmentPlanAbandonResponse(**outcome)
 
 
+def _rerun_refused(exc: AlignRerunRefused) -> HTTPException:
+    return HTTPException(
+        status_code=exc.status, detail={"reason": exc.reason, "detail": exc.detail, **exc.extra}
+    )
+
+
 @alignment_definition_router.post(PATH_ALIGNMENT_DEFINITION_RERUN_BLOCK)
 async def rerun_alignment_block_route(
     alignment_idx: Annotated[int, Field(gt=0)],
@@ -312,6 +319,14 @@ async def rerun_alignment_block_route(
     system_admin only (`alignment_definition:lifecycle`).
     """
     deadline = pre_txn_deadline()
+    # The ticket's own checks answer first, so a ticket of another action or
+    # alignment is told so rather than which of that action's gates it fails.
+    try:
+        await fetch_align_ticket(
+            pool, work_ticket_idx=body.work_ticket_idx, alignment_idx=alignment_idx
+        )
+    except AlignRerunRefused as exc:
+        raise _rerun_refused(exc) from exc
     fetched = await fetch_work_ticket_row(pool, body.work_ticket_idx)
     if fetched is None:
         raise HTTPException(
@@ -334,7 +349,7 @@ async def rerun_alignment_block_route(
             status_code=422,
             detail={
                 "reason": "submit_gate_refused",
-                "detail": exc.detail["reason"],
+                "detail": f"{exc.detail['reason']} (docs/runbooks/align-block-rerun.md)",
                 "refused": exc.detail["refused"],
             },
         ) from exc
@@ -366,10 +381,7 @@ async def rerun_alignment_block_route(
             action_steps=definition.steps,
         )
     except AlignRerunRefused as exc:
-        raise HTTPException(
-            status_code=exc.status,
-            detail={"reason": exc.reason, "detail": exc.detail, **exc.extra},
-        ) from exc
+        raise _rerun_refused(exc) from exc
     schedule_dispatch(request.app, body.work_ticket_idx)
     return AlignmentRerunBlockResponse(**outcome)
 
