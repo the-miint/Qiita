@@ -371,13 +371,23 @@ def visible_reap_note(ticket: WorkTicket, principal: Principal) -> WorkTicket:
 
 
 async def fetch_work_ticket(pool: asyncpg.Pool, work_ticket_idx: int) -> WorkTicket | None:
-    """Read one ticket with no caller gate, for in-process callers that already
-    own it. Routes gate before calling this."""
+    """`fetch_work_ticket_row`'s ticket, for in-process callers that already own it.
+    Routes gate before calling this."""
+    fetched = await fetch_work_ticket_row(pool, work_ticket_idx)
+    return None if fetched is None else fetched[0]
+
+
+async def fetch_work_ticket_row(
+    pool: asyncpg.Pool, work_ticket_idx: int
+) -> tuple[WorkTicket, asyncpg.Record] | None:
+    """The ticket, and its row for the `resource_override` that `WorkTicket` lacks.
+    Checks no caller. None for a missing idx."""
     row = await pool.fetchrow(
-        f"SELECT {_WORK_TICKET_COLUMNS}{_WORK_TICKET_FROM} WHERE wt.work_ticket_idx = $1",
+        f"SELECT {_WORK_TICKET_COLUMNS}, wt.resource_override{_WORK_TICKET_FROM}"
+        " WHERE wt.work_ticket_idx = $1",
         work_ticket_idx,
     )
-    return None if row is None else _row_to_work_ticket(row)
+    return None if row is None else (_row_to_work_ticket(row), row)
 
 
 def _row_to_work_ticket_summary(row: asyncpg.Record) -> WorkTicketSummary:
@@ -612,19 +622,6 @@ async def set_dispatch_cap(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
     return _dispatch_cap_status(request)
-
-
-async def fetch_work_ticket_row(
-    pool: asyncpg.Pool, work_ticket_idx: int
-) -> tuple[WorkTicket, asyncpg.Record] | None:
-    """The ticket, and its row for the `resource_override` that `WorkTicket` lacks.
-    Checks no caller. None for a missing idx."""
-    row = await pool.fetchrow(
-        f"SELECT {_WORK_TICKET_COLUMNS}, wt.resource_override{_WORK_TICKET_FROM}"
-        " WHERE wt.work_ticket_idx = $1",
-        work_ticket_idx,
-    )
-    return None if row is None else (_row_to_work_ticket(row), row)
 
 
 async def _fetch_visible_work_ticket(
