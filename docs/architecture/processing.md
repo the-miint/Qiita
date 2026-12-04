@@ -132,7 +132,7 @@ Work ticket fields (per `qiita.work_ticket` migration `20260504000001_work_ticke
 - `state` — `pending` / `queued` / `processing` / `completed` / `failed`
 - `retry_count` — number of retry attempts so far (incremented on each PROCESSING → QUEUED retry)
 - `max_retries` — per-ticket retry budget (default 3, max 100)
-- `transient_reason` / `transient_since` — set while the runner is retrying a step in place: the reason, and when the current in-place retry began; both NULL when the ticket is not mid-retry
+- `transient_reason` / `transient_since` — set while the runner is retrying a step in place, or while a dispatch waits on the data plane gate: the reason, and when the current wait began; both NULL otherwise
 - `failure_type` — `retriable` or `permanent`; non-NULL on FAILED, NULL otherwise (CHECK enforced)
 - `failure_stage` — coarse stage enum: `submission` / `step_run` / `finalize`
 - `failure_step_name` — YAML step name when `failure_stage = step_run`; NULL otherwise (CHECK enforced)
@@ -162,15 +162,17 @@ Manual restart (`POST /api/v1/work-ticket/{idx}/run` on a `FAILED` ticket):
 
 **Dispatch concurrency.** Every dispatch path (route submit, ENA batch submit, startup reconcile, fan-out pump release) goes through `schedule_dispatch`, whose task holds one slot of the process-wide dispatch cap for its whole workflow — an hours-long download poll, or a wait for a busy data plane, included. Tasks past the cap queue FIFO and start as slots free, logging `queued behind the dispatch cap` when they start waiting and `dispatched after waiting` when they get one; nothing fails while it waits. Bounding in-flight workflows, not just connections, is the deliberate consequence: it is what keeps a burst of submits from pressuring the connection pool after `_STUDY_CONCURRENCY`'s permit has already been released at submit. Two behaviors follow that an operator should expect: a restart with more tickets in flight than the cap re-attaches the first cap's worth (lowest `work_ticket_idx` first) and queues the rest, and `/run` queues behind the same slots as ordinary submits. The cap is `DISPATCH_MAX_INFLIGHT` at boot, one of a fixed set of values because it also sizes the control plane's connection pool; `qiita-admin dispatch-cap` (`GET`/`PATCH /work-ticket/dispatch-cap`) reads it and sets a runtime override, which a restart drops. The override goes up to `DISPATCH_MAX_INFLIGHT_CEILING`, which then sizes the pool in place of `DISPATCH_MAX_INFLIGHT`; unset, up to what the pool sized from `DISPATCH_MAX_INFLIGHT` carries. How it is sized against the pool and `FANOUT_MAX_INFLIGHT` is in the comment above `dispatch_cap_fits_pool` in `dispatch.py`.
 
+**Data plane gate.** Every dispatch also waits, before it takes a slot, until the data plane has reported SERVING once since the control plane started. A waiting ticket stays PENDING with `transient_reason` saying why. Why the wait sits at dispatch, and why it never closes again, is on `dispatch.data_plane_gate`.
+
 **Single-CP-process contract.** The control plane runs as a single
 `qiita-control-plane.service` instance. Dispatch tasks are bound to the
 asyncio loop of the process that submitted them; a CP restart loses
 those tasks. To recover, the lifespan startup hook calls
 `reconcile_inflight_tickets`, which **re-attaches** rather than fails:
-in a background task, once the data plane reports SERVING (so a CP that starts first
-doesn't fail every ticket at submission), it schedules `run_workflow(resume=True)`
-for every non-terminal (PENDING / QUEUED / PROCESSING) ticket not changed in the
-meantime (a `/run` that dispatched one is not doubled). The resume fast-forwards entries a prior run already
+in a background task, once the data plane gate opens, it schedules a resume
+(`run_workflow(resume_from=...)`) for every non-terminal (PENDING / QUEUED / PROCESSING)
+ticket. A resume runs a ticket only if it is unchanged since startup, so one that a `/run`
+or another dispatch has claimed meanwhile runs once (`runner._claim_for_dispatch`). The resume fast-forwards entries a prior run already
 completed (rebuilding their `bound` outputs from the shared workspace),
 re-attaches a still-running SLURM job by its persisted `slurm_job_id` (or
 adopts an orphan by its deterministic name via `find-by-name`), finalizes a

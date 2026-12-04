@@ -182,6 +182,7 @@ async def cli_cp_client(postgres_pool, signing_key, human_admin_session, data_pl
     from qiita_control_plane.config import Settings as CPSettings
     from qiita_control_plane.dispatch import build_dispatch_semaphore
     from qiita_control_plane.main import app as cp_app
+    from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 
     cp_app.state.pool = postgres_pool
     cp_app.state.settings = CPSettings(
@@ -194,6 +195,7 @@ async def cli_cp_client(postgres_pool, signing_key, human_admin_session, data_pl
     cp_app.state.compute_backend_client = LocalComputeBackendClient()
     cp_app.state.running_dispatches = set()
     cp_app.state.dispatch_semaphore = build_dispatch_semaphore()
+    cp_app.state.data_plane_gate = opened_data_plane_gate()
 
     async with AsyncClient(
         transport=ASGITransport(app=cp_app),

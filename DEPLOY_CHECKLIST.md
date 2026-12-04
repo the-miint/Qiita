@@ -27,7 +27,10 @@ _None yet._
 
 ### 3. Migrations
 
-_None yet._
+- `20261205000000_work_ticket_transient_comment.sql` — plain `make migrate`, no
+  out-of-band setup. Comment only, no schema change: the `qiita.work_ticket.transient_reason`
+  and `transient_since` column comments now name the data plane gate wait on a pending ticket
+  beside the runner's in-place retry. (#1000)
 
 ### 4. Deploy
 

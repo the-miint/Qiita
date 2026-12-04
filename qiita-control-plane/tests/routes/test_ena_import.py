@@ -34,6 +34,7 @@ from qiita_control_plane.testing.db_teardown import (
     resolve_ena_study_idxs,
     teardown_ena_study_graph,
 )
+from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 from qiita_control_plane.testing.unique_names import unique_ena_accession
 
 pytestmark = pytest.mark.db
@@ -138,6 +139,7 @@ async def eib_client(postgres_pool, stub_compute_backend_client):
     app.state.running_ena_import_batches = set()
     app.state.ena_import_study_semaphore = build_ena_import_study_semaphore()
     app.state.dispatch_semaphore = build_dispatch_semaphore()
+    app.state.data_plane_gate = opened_data_plane_gate()
 
     created_principals: list[int] = []
     created_batches: list[int] = []
