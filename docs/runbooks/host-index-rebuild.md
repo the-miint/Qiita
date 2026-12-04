@@ -43,10 +43,12 @@ host contig with a short contaminant-like stretch is a host contig, and flagging
 would drop host sequence from the filter. Leave it, and raise it with whoever curates
 the source assemblies.
 
-The profile's second stage, its `minimap2_reference_idx`, is a separate reference.
-If the screen did not cover its contigs, screen them too. If it holds contaminated
-contigs, clean it the same way (steps 2–4 against it) and pass its derived reference
-to step 5 with `--minimap2-reference-idx`; otherwise step 5 leaves it as it is.
+The profile's second stage, its `minimap2_reference_idx`, needs the same care. It
+is often the same reference as the first stage (`host-reference-add` builds both
+indexes on one reference), and then step 5 moves both stages to the derived one. If
+it is a different reference, the screen must have covered its contigs too; if any
+of them are contaminated, clean it the same way (steps 2–4 against it) and pass its
+derived reference to step 5.
 
 ## 1. Find the reference and the profile
 
@@ -66,7 +68,8 @@ JOIN qiita_cp.qiita.terminology_term t ON t.idx = p.host_term_idx
 WHERE p.platform = 'illumina';
 ```
 
-That profile's `rype_reference_idx` is `S`.
+That profile's `rype_reference_idx` is `S`. Note whether its `minimap2_reference_idx`
+is `S` too (step 5).
 
 ## 2. Flag the contigs
 
@@ -128,9 +131,11 @@ FROM qiita_cp.qiita.reference_membership
 WHERE reference_idx IN (<S>, <D>)
 GROUP BY ALL;
 
-SELECT reference_idx, fs_path
+-- The build host filtering uses: the newest, as the resolver picks it.
+SELECT DISTINCT ON (reference_idx) reference_idx, fs_path
 FROM qiita_cp.qiita.reference_index
-WHERE reference_idx IN (<S>, <D>) AND index_type = 'rype' AND shard_id IS NULL;
+WHERE reference_idx IN (<S>, <D>) AND index_type = 'rype' AND shard_id IS NULL
+ORDER BY reference_idx, created_at DESC, reference_index_idx DESC;
 
 CREATE TABLE ebv AS
     SELECT read_id, sequence1 FROM read_fastx('/path/to/NC_007605.1.fasta');
@@ -150,13 +155,17 @@ contig) as a control: it must be host against both.
 ## 5. Point the profile at the derived reference
 
 ```bash
-qiita-admin host-filter-profile repoint --profile-idx <P> --rype-reference-idx <D> \
+qiita-admin host-filter-profile repoint --profile-idx <P> \
+    --rype-reference-idx <D> --minimap2-reference-idx <D> \
     --reason "EBV contigs removed: chrEBV, HG02738#2#JBJXQK010000057.1"
 qiita host-filter-profile history --profile-idx <P>
 ```
 
-Without a minimap2 option the second stage stays as it is (`--minimap2-reference-idx
-N` replaces it, `--no-minimap2` drops it). The repoint refuses a reference that is
+This is for a profile whose two stages both name `S` (step 1); `D` has both
+indexes, because step 3 rebuilt each index type `S` has. Leaving out the minimap2
+option keeps the second stage as it is, which here would leave it on `S`, EBV
+contigs included. Where the second stage is a different, clean reference, leave the
+option out; `--no-minimap2` drops the second stage. The repoint refuses a reference that is
 not a host reference, not active, or lacks that stage's index, and records who
 changed what and why. To roll back, repoint to `S`; the history records that too.
 
