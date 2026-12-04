@@ -73,7 +73,7 @@ from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE, genome_lineage_select_s
 
 from ..auth.tickets import run_signed_flight_call, sign_action, sign_ticket
 from ..miint import converted_batches, duckdb_connect, run_on_connection
-from ..problem_list import capped
+from ..problem_list import MAX_REPORTED_IDS, capped
 from ..repositories import require_transaction
 from ..repositories.alignment_definition import (
     ALIGNMENT_SAMPLE_COMPLETED,
@@ -164,11 +164,6 @@ _ANNOTATION_MAP_COLUMNS = (
     "annotation_type",
     "strand",
 )
-
-# How many collapsed record groups the membership warning names before it says it
-# cut the list. Same name and value as runner/_reference.py and
-# runner/_feature_table.py, which cap their own reports.
-_MAX_REPORTED = 20
 
 # Unmatched genome-map read_ids named in `_check_genome_map`'s error and warning.
 _GENOME_MAP_UNMATCHED_EXAMPLES = 5
@@ -1367,10 +1362,10 @@ def _warn_on_collapsed_records(scope: str, manifest_path: Path) -> int:
         # to `collapsed`.
         groups = duck.execute(
             MANIFEST_COLLAPSED_RECORDS_SQL,
-            [str(manifest_path), _MAX_REPORTED + 1],
+            [str(manifest_path), MAX_REPORTED_IDS + 1],
         ).fetchall()
-    elided = " (truncated)" if len(groups) > _MAX_REPORTED else ""
-    listed = "; ".join(", ".join(read_ids) for (read_ids,) in groups[:_MAX_REPORTED])
+    elided = " (truncated)" if len(groups) > MAX_REPORTED_IDS else ""
+    listed = "; ".join(", ".join(read_ids) for (read_ids,) in groups[:MAX_REPORTED_IDS])
     _log.warning(
         "%s: %s submitted record(s) collapsed to %s feature(s) — %s record(s) are absent. "
         "Records sharing a canonical hash: %s%s",
@@ -1838,8 +1833,8 @@ async def export_assembly_member_genome(
 
     The row set is `ASSEMBLY_GENOME_MAP_PAIRS_SQL`, shared verbatim with the REST map
     the client-side recipe reads, so the two drivers cannot disagree about which
-    contigs have a genome. `fetch_assembly_genome_subject` selects through the same
-    predicate for the per-subject bridge, one projection up — that shares which
+    contigs have a genome. `fetch_assembly_run_genome` selects through the same
+    predicate for the per-genome quality join, one projection up — that shares which
     GENOMES exist, not which contigs. That row set admits MAG and LCG rows only, so a
     contig can be absent from this map and present in `qiita.assembly_membership`.
 
@@ -2882,7 +2877,7 @@ async def persist_qc_checks(
         if c.reason is not None and c.reason not in allowed[c.check]:
             problems.append(f"{c.check}: reason {c.reason!r} is not listed in qc_reasons.yml")
     if problems:
-        raise ValueError(f"invalid qc_checks: {'; '.join(capped(problems, _MAX_REPORTED))}")
+        raise ValueError(f"invalid qc_checks: {'; '.join(capped(problems, MAX_REPORTED_IDS))}")
     async with pool.acquire() as conn, conn.transaction():
         ticket = await conn.fetchrow(
             "SELECT mask_idx, alignment_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",

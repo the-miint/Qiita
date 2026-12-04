@@ -261,3 +261,18 @@ def _stub_post(
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
     monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+
+
+def genome_quality_table(scores):
+    """One run's per-genome CheckM scores as the client receives them from the
+    genome-quality route: `scores` maps `genome_idx` to `(completeness,
+    contamination)`."""
+    import pyarrow as pa
+
+    return pa.table(
+        {
+            "genome_idx": pa.array(list(scores), pa.int64()),
+            "completeness": pa.array([c for c, _ in scores.values()], pa.float64()),
+            "contamination": pa.array([x for _, x in scores.values()], pa.float64()),
+        }
+    )
