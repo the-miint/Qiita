@@ -794,7 +794,7 @@ async def _adopt_or_submit(
     The write-ahead 'submitting' window (find-by-name closer): if a prior
     process crashed between a successful `submit_step` and its
     `record_submitted`, its progress row is left in `submitting` with no job
-    id but WITH the deterministic `job_name`. On a resume (`resume=True`) we
+    id but WITH the deterministic `job_name`. On a resume (`ctx.resume`) we
     look that job up by name before re-submitting — if slurmrestd still has it
     we adopt the orphan (persist its id, reconstruct the handle) instead of
     launching a duplicate at the same `attempt-N/output` dir. This lookup runs

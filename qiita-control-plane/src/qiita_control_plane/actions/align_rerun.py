@@ -247,17 +247,11 @@ async def rerun_align_block(
     return outcome
 
 
-async def _rearm(
-    conn: asyncpg.Connection,
-    *,
-    alignment_idx: int,
-    work_ticket_idx: int,
-    allow_deprecated_mask: bool,
-    show_reap_note: bool,
-    ticket_root: Path,
-    action_steps: list,
-    produce_step: str,
-) -> dict:
+async def fetch_align_ticket(
+    conn: asyncpg.Pool | asyncpg.Connection, *, work_ticket_idx: int, alignment_idx: int
+) -> asyncpg.Record:
+    """The ticket's row, refused (`not_found`, `wrong_action`, `wrong_alignment`) unless
+    it is an align block ticket of `alignment_idx`."""
     wt = await conn.fetchrow(
         "SELECT action_id, state::text AS state, block_idx, mask_idx, alignment_idx,"
         "       action_context->>'alignment_idx' AS context_alignment_idx"
@@ -279,6 +273,23 @@ async def _rearm(
             f"work_ticket {work_ticket_idx} records alignment {wt['alignment_idx']}"
             f" (action_context {wt['context_alignment_idx']}), not {alignment_idx}",
         )
+    return wt
+
+
+async def _rearm(
+    conn: asyncpg.Connection,
+    *,
+    alignment_idx: int,
+    work_ticket_idx: int,
+    allow_deprecated_mask: bool,
+    show_reap_note: bool,
+    ticket_root: Path,
+    action_steps: list,
+    produce_step: str,
+) -> dict:
+    wt = await fetch_align_ticket(
+        conn, work_ticket_idx=work_ticket_idx, alignment_idx=alignment_idx
+    )
     state = wt["state"]
     if state in (WorkTicketState.COMPLETED, WorkTicketState.FAILED):
         rerun_of = WorkTicketState(state)

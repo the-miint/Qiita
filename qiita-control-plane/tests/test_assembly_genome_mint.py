@@ -21,6 +21,7 @@ import duckdb
 import pytest
 from qiita_common.assembly_constants import KIND_LCG, KIND_MAG, KIND_UNBINNED
 from qiita_common.models import GenomeSource
+from qiita_common.placement_constants import MEMBERSHIP_FINGERPRINT_SQL
 
 from qiita_control_plane.actions import library as lib
 from qiita_control_plane.actions.sequenced_pool import (
@@ -788,6 +789,84 @@ async def test_subject_genome_map_names_each_subject_by_its_minted_genome(postgr
         expected = {k: g for k, (g, _n) in (await _subjects(postgres_pool, prep)).items()}
         assert {(k, b): g for k, b, g in rows} == expected
         assert len(rows) == len(expected), "one row per subject"
+    finally:
+        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+
+
+def _fingerprint(rows) -> str:
+    """MEMBERSHIP_FINGERPRINT_SQL over `(feature_idx, kind, bin_id)` rows: what the data
+    plane's DoAction answers for a lake that holds them."""
+    with duckdb.connect(":memory:") as con:
+        con.execute("CREATE TABLE m (feature_idx BIGINT, kind VARCHAR, bin_id VARCHAR)")
+        con.executemany("INSERT INTO m VALUES (?, ?, ?)", rows)
+        return con.execute(f"SELECT {MEMBERSHIP_FINGERPRINT_SQL} FROM m").fetchone()[0]
+
+
+async def test_assembly_membership_export_names_each_contigs_subject_and_genome(
+    postgres_pool, tmp_path, monkeypatch
+):
+    """export-assembly-membership writes the run's membership rows with the genome
+    write_assembly_membership stamped on each, when the lake's rows are the same; it
+    refuses when the lake puts a contig in another subject, and a run with a row without
+    a genome or with no rows."""
+    principal_idx, prep, proc, ref, feats, paths = await _setup(
+        postgres_pool, tmp_path, label="agm-export-membership"
+    )
+    lake: list[tuple] = []
+
+    async def lake_fingerprint(**_kwargs):
+        return _fingerprint(lake) if lake else None
+
+    monkeypatch.setattr(lib, "lake_membership_fingerprint", lake_fingerprint)
+    keys = {"signing_key": b"\x00" * 32, "data_plane_url": "grpc://unused:0"}
+    try:
+        await lib.write_assembly_membership(postgres_pool, prep, proc, *paths)
+        expected = await postgres_pool.fetch(
+            "SELECT feature_idx, kind, bin_id, genome_idx FROM qiita.assembly_membership"
+            " WHERE prep_sample_idx = $1 AND processing_idx = $2",
+            prep,
+            proc,
+        )
+        lake.extend((r["feature_idx"], r["kind"], r["bin_id"]) for r in expected)
+        out_dir = tmp_path / "export"
+        out_dir.mkdir()
+        out = await lib.export_assembly_membership(postgres_pool, prep, proc, out_dir, **keys)
+
+        assert out == out_dir / lib.ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME
+        with duckdb.connect(":memory:") as con:
+            rows = con.execute(
+                f"SELECT feature_idx, kind, bin_id, genome_idx FROM read_parquet('{out}')"
+            ).fetchall()
+        assert sorted(rows) == sorted(tuple(r) for r in expected)
+        assert rows and all(g is not None for *_, g in rows)
+
+        # The lake holds the same contigs, one of them in another subject.
+        feature, kind, bin_id = lake[0]
+        other = KIND_LCG if kind != KIND_LCG else KIND_MAG
+        lake[0] = (feature, other, bin_id)
+        with pytest.raises(RuntimeError, match="disagree on which contigs"):
+            await lib.export_assembly_membership(postgres_pool, prep, proc, out_dir, **keys)
+        lake[0] = (feature, kind, bin_id + "x")
+        with pytest.raises(RuntimeError, match="disagree on which contigs"):
+            await lib.export_assembly_membership(postgres_pool, prep, proc, out_dir, **keys)
+        held = list(lake)
+        lake.clear()
+        with pytest.raises(RuntimeError, match="no membership rows in the lake"):
+            await lib.export_assembly_membership(postgres_pool, prep, proc, out_dir, **keys)
+        lake.extend(held)
+
+        await postgres_pool.execute(
+            "UPDATE qiita.assembly_membership SET genome_idx = NULL"
+            " WHERE prep_sample_idx = $1 AND kind = $2",
+            prep,
+            KIND_LCG,
+        )
+        with pytest.raises(RuntimeError, match="1 without a genome_idx"):
+            await lib.export_assembly_membership(postgres_pool, prep, proc, tmp_path, **keys)
+        with pytest.raises(RuntimeError, match="0 membership row"):
+            await lib.export_assembly_membership(
+                postgres_pool, prep, proc + 10_000_000, tmp_path, **keys
+            )
     finally:
         await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
 

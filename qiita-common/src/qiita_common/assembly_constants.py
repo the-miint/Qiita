@@ -50,17 +50,11 @@ BIN_QUALITY_TABLE = "bin_quality"
 # lake's schema. `marker_lineage` and the DAS_Tool provenance stay in the lake.
 BIN_QUALITY_SCORE_COLUMNS = ("completeness", "contamination")
 
-# The subject a `bin_quality` row describes, minus the run. `processing_idx` is not
-# here: a consumer has already scoped its read to one run, so what remains to join on
-# is the subject within it. Named because the resolver's join and the DDL pin in
-# `tests/test_assembly_constants.py` must agree on the spelling, and the lake DDL
-# they are checked against lives in another component's Rust.
-#
-# **A member ending `_idx` is an integer identifier; every other member is text.**
-# Both readers type these columns from that one rule rather than from a per-column
-# table of their own — the resolver into Arrow, the pin into the lake's SQL types —
-# so a member added here cannot get one type on one side and another on the other.
-BIN_QUALITY_SUBJECT_KEY = ("prep_sample_idx", "kind", "bin_id")
+# The column a consumer matches a `bin_quality` row to its genome on: the genome
+# `assembly_load` named the scored subject by. Named because the resolver's join and
+# the DDL pin in `tests/test_assembly_constants.py` must agree on the spelling, and
+# the lake DDL they are checked against lives in another component's Rust.
+BIN_QUALITY_GENOME_KEY = "genome_idx"
 
 # The lake table's full column list, in DDL ORDER with DDL TYPES. Both are
 # load-bearing: `assembly_load` writes the staging Parquet register-files hands to

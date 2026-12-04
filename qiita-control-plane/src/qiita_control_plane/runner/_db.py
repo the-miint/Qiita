@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import asyncpg
@@ -313,21 +313,46 @@ async def _atomic_transition(
     )
 
 
-async def _transition_to_processing_for_resume(pool: asyncpg.Pool, work_ticket_idx: int) -> None:
-    """Move a ticket to PROCESSING from any non-terminal state, for startup
-    recovery re-driving an in-flight ticket. Unlike `_atomic_transition`
-    (single expected state), this accepts PENDING / QUEUED / PROCESSING so
-    recovery doesn't need to know exactly where the crash left it; a
-    PROCESSING → PROCESSING is a harmless no-op. Raises on a terminal ticket
-    — recovery should never be handed one."""
-    await _guarded_state_update(
-        pool,
-        work_ticket_idx,
-        set_clause="state = $1::qiita.work_ticket_state",
-        set_params=[WorkTicketState.PROCESSING.value],
-        allowed_states=_NON_TERMINAL_STATES,
-        action="resume to processing",
+async def _claim_for_dispatch(
+    pool: asyncpg.Pool, work_ticket_idx: int, *, resume_from: datetime | None
+) -> bool:
+    """Claim the ticket for this dispatch by moving it to PROCESSING. Returns False,
+    having written nothing, when the ticket is not this dispatch's to run.
+
+    A fresh dispatch (`resume_from` None) claims only a PENDING ticket. A startup
+    resume claims a ticket from whichever non-terminal state the stop left it in,
+    but only while its `updated_at` still equals `resume_from`, the value that
+    recovery read. The trigger moves `updated_at` on every write, so a `/run` that
+    dispatched the ticket, or a cancel, since that read makes the claim fail. Without
+    that condition a resume would accept a PROCESSING ticket that another dispatch
+    had just claimed, and run it a second time. It also means a write that does not
+    dispatch must leave a non-terminal ticket alone, or its resume waits for the next
+    start.
+
+    The claim clears `transient_reason`: a reason that a cancelled wait could not
+    clear describes a run that no longer exists."""
+    claim = (
+        "UPDATE qiita.work_ticket SET state = $1::qiita.work_ticket_state,"
+        " transient_reason = NULL, transient_since = NULL"
+        " WHERE work_ticket_idx = $2"
     )
+    if resume_from is None:
+        claimed = await pool.fetchval(
+            claim + " AND state = $3::qiita.work_ticket_state RETURNING work_ticket_idx",
+            WorkTicketState.PROCESSING.value,
+            work_ticket_idx,
+            WorkTicketState.PENDING.value,
+        )
+    else:
+        claimed = await pool.fetchval(
+            claim + " AND state = ANY($3::qiita.work_ticket_state[]) AND updated_at = $4"
+            " RETURNING work_ticket_idx",
+            WorkTicketState.PROCESSING.value,
+            work_ticket_idx,
+            _NON_TERMINAL_STATES,
+            resume_from,
+        )
+    return claimed is not None
 
 
 async def _retry_count(pool: asyncpg.Pool, work_ticket_idx: int) -> int:

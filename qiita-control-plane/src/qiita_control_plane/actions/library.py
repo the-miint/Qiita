@@ -51,6 +51,7 @@ from qiita_common.models import (
     INDEX_TYPE_RYPE_ROUTER,
     FeatureHashEntry,
     GenomeSource,
+    PlacementRunKey,
     QcCheckResult,
     ReadMaskBucket,
     ReadMaskReason,
@@ -66,12 +67,13 @@ from qiita_common.parquet import (
     ROW_GROUP_SIZE_BYTES,
     validate_parquet_path,
 )
+from qiita_common.placement_constants import MEMBERSHIP_FINGERPRINT_SQL
 from qiita_common.qc_reasons import load_qc_reasons
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE, genome_lineage_select_sql
 
 from ..auth.tickets import run_signed_flight_call, sign_action, sign_ticket
 from ..miint import converted_batches, duckdb_connect, run_on_connection
-from ..problem_list import capped
+from ..problem_list import MAX_REPORTED_IDS, capped
 from ..repositories import require_transaction
 from ..repositories.alignment_definition import (
     ALIGNMENT_SAMPLE_COMPLETED,
@@ -164,11 +166,6 @@ _ANNOTATION_MAP_COLUMNS = (
     "strand",
 )
 
-# How many collapsed record groups the membership warning names before it says it
-# cut the list. Same name and value as runner/_reference.py and
-# runner/_feature_table.py, which cap their own reports.
-_MAX_REPORTED = 20
-
 # Unmatched genome-map read_ids named in `_check_genome_map`'s error and warning.
 _GENOME_MAP_UNMATCHED_EXAMPLES = 5
 
@@ -205,6 +202,7 @@ MINT_ANNOTATION_FEATURES_OUTPUT_BASENAME = "annotation_feature_map.parquet"
 MINT_ANNOTATION_MAP_OUTPUT_BASENAME = "annotation_map.parquet"
 MINT_GENE_FEATURES_OUTPUT_BASENAME = "gene_feature_map.parquet"
 SUBJECT_GENOME_MAP_OUTPUT_BASENAME = "subject_genome_map.parquet"
+ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME = "assembly_membership.parquet"
 
 # GFF3 attributes carrying cross-references into an annotation authority, in the two
 # spellings the common annotators use (`Dbxref` is GFF3-spec and what NCBI emits;
@@ -1365,10 +1363,10 @@ def _warn_on_collapsed_records(scope: str, manifest_path: Path) -> int:
         # to `collapsed`.
         groups = duck.execute(
             MANIFEST_COLLAPSED_RECORDS_SQL,
-            [str(manifest_path), _MAX_REPORTED + 1],
+            [str(manifest_path), MAX_REPORTED_IDS + 1],
         ).fetchall()
-    elided = " (truncated)" if len(groups) > _MAX_REPORTED else ""
-    listed = "; ".join(", ".join(read_ids) for (read_ids,) in groups[:_MAX_REPORTED])
+    elided = " (truncated)" if len(groups) > MAX_REPORTED_IDS else ""
+    listed = "; ".join(", ".join(read_ids) for (read_ids,) in groups[:MAX_REPORTED_IDS])
     _log.warning(
         "%s: %s submitted record(s) collapsed to %s feature(s) — %s record(s) are absent. "
         "Records sharing a canonical hash: %s%s",
@@ -1836,8 +1834,8 @@ async def export_assembly_member_genome(
 
     The row set is `ASSEMBLY_GENOME_MAP_PAIRS_SQL`, shared verbatim with the REST map
     the client-side recipe reads, so the two drivers cannot disagree about which
-    contigs have a genome. `fetch_assembly_genome_subject` selects through the same
-    predicate for the per-subject bridge, one projection up — that shares which
+    contigs have a genome. `fetch_assembly_run_genome` selects through the same
+    predicate for the per-genome quality join, one projection up — that shares which
     GENOMES exist, not which contigs. That row set admits MAG and LCG rows only, so a
     contig can be absent from this map and present in `qiita.assembly_membership`.
 
@@ -2187,19 +2185,12 @@ async def mint_gene_features(
     )
 
 
-async def export_subject_genome_map(
-    pool: asyncpg.Pool, prep_sample_idx: int, processing_idx: int, output_dir: Path
-) -> Path:
-    """One assembly run's subjects and their genomes, `(kind, bin_id, genome_idx)`,
-    from qiita.assembly_membership, as a Parquet under
-    `SUBJECT_GENOME_MAP_OUTPUT_BASENAME`: how a job, which has no database access,
-    names a subject by its genome. `write_assembly_membership` mints the genomes;
-    Postgres holds one genome per subject of a run.
-
-    Raises when the run has no membership rows, or when any row has no genome (a
-    row written before genomes were minted, which `backfill/assembly_genome.py`
-    fills): a subject left out of the map would leave its rows unnamed downstream.
-    """
+async def _require_run_membership_with_genomes(
+    pool: asyncpg.Pool, primitive: str, prep_sample_idx: int, processing_idx: int
+) -> None:
+    """Raise unless the run has membership rows and every one has a genome: a row
+    without one (written before genomes were minted, which `backfill/assembly_genome.py`
+    fills) would leave its contig's subject unnamed downstream."""
     async with pool.acquire() as conn:
         missing, total = await conn.fetchrow(
             "SELECT count(*) FILTER (WHERE genome_idx IS NULL), count(*)"
@@ -2210,10 +2201,26 @@ async def export_subject_genome_map(
         )
     if total == 0 or missing:
         raise RuntimeError(
-            f"export-subject-genome-map: assembly run (prep_sample {prep_sample_idx},"
+            f"{primitive}: assembly run (prep_sample {prep_sample_idx},"
             f" processing {processing_idx}) has {total} membership row(s), {missing}"
             " without a genome_idx"
         )
+
+
+async def export_subject_genome_map(
+    pool: asyncpg.Pool, prep_sample_idx: int, processing_idx: int, output_dir: Path
+) -> Path:
+    """One assembly run's subjects and their genomes, `(kind, bin_id, genome_idx)`,
+    from qiita.assembly_membership, as a Parquet under
+    `SUBJECT_GENOME_MAP_OUTPUT_BASENAME`: how a job, which has no database access,
+    names a subject by its genome. `write_assembly_membership` mints the genomes;
+    Postgres holds one genome per subject of a run.
+
+    Raises as `_require_run_membership_with_genomes` says.
+    """
+    await _require_run_membership_with_genomes(
+        pool, "export-subject-genome-map", prep_sample_idx, processing_idx
+    )
     out = output_dir / SUBJECT_GENOME_MAP_OUTPUT_BASENAME
     await _export_query_to_parquet(
         pool,
@@ -2227,6 +2234,100 @@ async def export_subject_genome_map(
         ),
         sink=out,
     )
+    return out
+
+
+async def lake_membership_fingerprint(
+    *, prep_sample_idx: int, processing_idx: int, signing_key: bytes, data_plane_url: str
+) -> str | None:
+    """The fingerprint (`qiita_common.placement_constants.MEMBERSHIP_FINGERPRINT_SQL`) of
+    one assembly run's lake `assembly_membership`, from the data plane's
+    `membership_fingerprint` DoAction; None when the lake holds no row of the run.
+    Raises pyarrow.flight.FlightError on transport / data-plane failure."""
+    results = await run_signed_flight_call(
+        lambda: sign_action(
+            action="membership_fingerprint",
+            payload={"prep_sample_idx": prep_sample_idx, "processing_idx": processing_idx},
+            secret=signing_key,
+        ),
+        lambda token: _do_action("membership_fingerprint", data_plane_url, token),
+    )
+    if not results:
+        raise RuntimeError("membership_fingerprint DoAction returned no result")
+    return json.loads(results[0].body.to_pybytes())["membership_fingerprint"]
+
+
+def _parquet_membership_fingerprint(path: Path) -> str:
+    """`MEMBERSHIP_FINGERPRINT_SQL` over a membership Parquet's rows; blocking."""
+    with duckdb_connect() as conn:
+        return conn.execute(
+            f"SELECT {MEMBERSHIP_FINGERPRINT_SQL} FROM read_parquet(?)", [str(path)]
+        ).fetchone()[0]
+
+
+async def export_assembly_membership(
+    pool: asyncpg.Pool,
+    prep_sample_idx: int,
+    processing_idx: int,
+    output_dir: Path,
+    *,
+    signing_key: bytes,
+    data_plane_url: str,
+) -> Path:
+    """One assembly run's membership rows, `(feature_idx, kind, bin_id, genome_idx)`,
+    from qiita.assembly_membership, as a Parquet under
+    `ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME`: which subject each contig of the run belongs
+    to, for a job that has no database access.
+
+    Postgres keeps a row the lake's copy has since replaced
+    (`repositories.assembly.ASSEMBLY_MEMBERSHIP_ROWS_SQL`). A placement records the
+    fingerprint of these rows, and the lake's `_current` macros compare it with the
+    fingerprint of the lake's rows, so the export is refused unless the two
+    fingerprints are equal: the rows are the lake's, kind and bin_id included.
+
+    Raises as `_require_run_membership_with_genomes` says, and when the fingerprints
+    differ.
+    """
+    await _require_run_membership_with_genomes(
+        pool, "export-assembly-membership", prep_sample_idx, processing_idx
+    )
+    out = output_dir / ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME
+    await _export_query_to_parquet(
+        pool,
+        sql=(
+            "SELECT feature_idx, kind, bin_id, genome_idx FROM qiita.assembly_membership"
+            " WHERE prep_sample_idx = $1 AND processing_idx = $2"
+        ),
+        params=(prep_sample_idx, processing_idx),
+        schema=pa.schema(
+            [
+                ("feature_idx", pa.int64()),
+                ("kind", pa.string()),
+                ("bin_id", pa.string()),
+                ("genome_idx", pa.int64()),
+            ]
+        ),
+        sink=out,
+    )
+    exported = await asyncio.to_thread(_parquet_membership_fingerprint, out)
+    lake = await lake_membership_fingerprint(
+        prep_sample_idx=prep_sample_idx,
+        processing_idx=processing_idx,
+        signing_key=signing_key,
+        data_plane_url=data_plane_url,
+    )
+    if lake is None:
+        raise RuntimeError(
+            f"export-assembly-membership: assembly run (prep_sample {prep_sample_idx},"
+            f" processing {processing_idx}) has no membership rows in the lake"
+        )
+    if exported != lake:
+        raise RuntimeError(
+            f"export-assembly-membership: assembly run (prep_sample {prep_sample_idx},"
+            f" processing {processing_idx}): the Postgres membership's fingerprint is"
+            f" {exported}, the lake's is {lake}; the two disagree on which contigs the run"
+            " holds or which subject one belongs to"
+        )
     return out
 
 
@@ -2791,7 +2892,7 @@ async def persist_qc_checks(
         if c.reason is not None and c.reason not in allowed[c.check]:
             problems.append(f"{c.check}: reason {c.reason!r} is not listed in qc_reasons.yml")
     if problems:
-        raise ValueError(f"invalid qc_checks: {'; '.join(capped(problems, _MAX_REPORTED))}")
+        raise ValueError(f"invalid qc_checks: {'; '.join(capped(problems, MAX_REPORTED_IDS))}")
     async with pool.acquire() as conn, conn.transaction():
         ticket = await conn.fetchrow(
             "SELECT mask_idx, alignment_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
@@ -3176,6 +3277,31 @@ async def mask_metrics_data(
     if not results:
         raise RuntimeError("mask_metrics DoAction returned no result")
     return json.loads(results[0].body.to_pybytes())
+
+
+async def current_placement_runs(
+    *,
+    processing_idxs: list[int],
+    signing_key: bytes,
+    data_plane_url: str,
+) -> list[PlacementRunKey]:
+    """The current runs of the placements `processing_idxs` names (placed over the
+    membership the lake holds now), from the data plane's `current_placement_runs`
+    DoAction. Raises pyarrow.flight.FlightError on transport / data-plane failure."""
+    results = await run_signed_flight_call(
+        lambda: sign_action(
+            action="current_placement_runs",
+            payload={"processing_idxs": processing_idxs},
+            secret=signing_key,
+        ),
+        lambda token: _do_action("current_placement_runs", data_plane_url, token),
+    )
+    if not results:
+        raise RuntimeError("current_placement_runs DoAction returned no result")
+    return [
+        PlacementRunKey.model_validate(run)
+        for run in json.loads(results[0].body.to_pybytes())["runs"]
+    ]
 
 
 async def delete_read_mask_block_data(
@@ -3975,6 +4101,7 @@ LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.WRITE_ASSEMBLY_MEMBERSHIP: write_assembly_membership,
     LibraryPrimitive.MINT_GENE_FEATURES: mint_gene_features,
     LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP: export_subject_genome_map,
+    LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP: export_assembly_membership,
     LibraryPrimitive.ACTIVATE_KREPP_BUILD: activate_krepp_build_of_reference,
     LibraryPrimitive.REGISTER_FILES: register_files,
     LibraryPrimitive.REGISTER_INDEX: register_index,

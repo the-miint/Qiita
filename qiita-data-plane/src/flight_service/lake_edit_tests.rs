@@ -94,6 +94,79 @@ fn delete_reference_drops_orphans_keeps_shared() {
     ));
 }
 
+/// A reference delete deletes the placement runs on its builds, in every placement
+/// table, and leaves another reference's placement of the same assembly run alone.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn delete_reference_deletes_its_placements_only() {
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+    let conn = Connection::open_in_memory().unwrap();
+    ducklake::connect_ducklake(&conn, &connstr, &data_path).unwrap();
+    setup_full_lake(&conn);
+
+    let (ref_a, ref_b): (i64, i64) = (912_000, 912_001);
+    let prep_sample: i64 = 912_010;
+    let assembly: i64 = 912_020;
+    // One placement processing per reference, of the same assembly run.
+    let (placement_a, placement_b): (i64, i64) = (912_030, 912_031);
+    for (reference, placement) in [(ref_a, placement_a), (ref_b, placement_b)] {
+        conn.execute_batch(&format!(
+            "INSERT INTO qiita_lake.placement_run VALUES \
+                 ({prep_sample}, {placement}, {assembly}, {reference}, MAP {{}}, 'fp', 1, now());
+             INSERT INTO qiita_lake.placement_contig_status VALUES \
+                 ({prep_sample}, {placement}, 1, 9, 'MAG', true, 1);
+             INSERT INTO qiita_lake.placement_contig VALUES \
+                 ({prep_sample}, {placement}, 1, 7, -1.0, 1.0, 0.1, 0.2, 0.3);
+             INSERT INTO qiita_lake.placement_genome_filter VALUES \
+                 ({prep_sample}, {placement}, 9, 1, 0.5, 0.5, true);
+             INSERT INTO qiita_lake.placement_genome_status VALUES \
+                 ({prep_sample}, {placement}, 9, true, false, 7);
+             INSERT INTO qiita_lake.placement_genome VALUES \
+                 ({prep_sample}, {placement}, 9, 7, -1.0, 1.0, 0.1, 0.2, 0.3);"
+        ))
+        .unwrap();
+    }
+
+    let counts = delete_reference(&attached_writer(&connstr, &data_path), ref_a)
+        .expect("delete_reference failed");
+    assert_eq!(
+        counts["subject_placements_deleted"],
+        ducklake::PLACEMENT_TABLES.len(),
+        "one row of each placement table"
+    );
+    for table in ducklake::PLACEMENT_TABLES {
+        let left = |placement: i64| -> i64 {
+            conn.query_row(
+                &format!(
+                    "SELECT count(*) FROM qiita_lake.{table} \
+                     WHERE prep_sample_idx = {prep_sample} AND processing_idx = {placement}"
+                ),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            left(placement_a),
+            0,
+            "{table}: reference A's placement deleted"
+        );
+        assert_eq!(
+            left(placement_b),
+            1,
+            "{table}: reference B's placement kept"
+        );
+    }
+
+    let cleanup: String = ducklake::PLACEMENT_TABLES
+        .iter()
+        .map(|t| format!("DELETE FROM qiita_lake.{t} WHERE prep_sample_idx = {prep_sample};"))
+        .collect();
+    let _ = conn.execute_batch(&cleanup);
+}
+
 /// A reference delete whose COMMIT answer is lost succeeds and reports the rows
 /// it deleted, rather than the zeros a re-run of the deletes would count.
 #[test]

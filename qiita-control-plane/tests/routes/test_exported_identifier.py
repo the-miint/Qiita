@@ -67,6 +67,20 @@ async def test_mints_a_qm_identifier_per_sample(role_keyed_clients, pool_alignme
     assert entry["biosample_accession"] == "SAMN00000001"
 
 
+async def test_mints_an_identifier_for_a_sample_read_through_a_public_default(
+    role_keyed_clients, public_alignment_seed
+):
+    """The reader holds no grant on study_1, whose default tier is public. The
+    default admits a read of ps_a, and the mint shares the read's gate, so it
+    names ps_a."""
+    seed = public_alignment_seed
+    resp = await role_keyed_clients["user"].post(
+        URL_EXPORTED_IDENTIFIER, json=_body(seed, seed["ps_a"])
+    )
+    assert resp.status_code == 201, resp.text
+    assert [e["prep_sample_idx"] for e in resp.json()["identifiers"]] == [seed["ps_a"]]
+
+
 async def test_identifier_is_stable_across_requests(role_keyed_clients, pool_alignment_seed):
     """The mint is idempotent, and that is the contract: an export_id is published,
     so the same processed sample must resolve the same way forever. A second

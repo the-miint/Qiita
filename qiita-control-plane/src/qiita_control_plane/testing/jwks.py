@@ -4,25 +4,20 @@ Provides the `JwksHarness` helper class — an in-process HTTP server that
 serves a JWKS document and signs JWTs against a private RSA key — and the
 function-scoped `jwks_harness` fixture that lifecycle-manages it.
 
-Counts JWKS fetches so callers can assert caching/refresh behavior. Used by
-control-plane unit tests of the OIDC verifier and by integration/control-plane
-tests that exercise the full auth resolver / endpoint stack.
+Counts JWKS fetches so callers can assert caching/refresh behavior.
 """
 
 import json
 import secrets
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
-
-# Pinned IPv4 (not "localhost") so the server bind and the issuer URL agree
-# byte-for-byte. On macOS "localhost" can resolve to ::1, which wouldn't
-# reach the IPv4-bound socket.
-_LOOPBACK_HOST = "127.0.0.1"
+from qiita_common.api_paths import LOOPBACK_HOST
+from qiita_common.loopback_http import LoopbackHTTPServer
 
 # Prefix for generated JWK key ids; the suffix is random hex per harness
 # instance and per rotation, so kid values collide across runs only if the
@@ -33,7 +28,7 @@ _KID_PREFIX = "kid-"
 class JwksHarness:
     """Local HTTP server that serves a JWKS document and signs JWTs.
 
-    Use as a context manager or via the `jwks_harness` pytest fixture.
+    Use via the `jwks_harness` pytest fixture.
     Counts JWKS fetches so tests can assert caching/refresh behavior.
     """
 
@@ -43,7 +38,7 @@ class JwksHarness:
         self._private_key = self._gen_key()
         self._kid = f"{_KID_PREFIX}{secrets.token_hex(4)}"
         self._jwks = self._build_jwks(self._private_key, self._kid)
-        self._server = HTTPServer((_LOOPBACK_HOST, 0), self._make_handler())
+        self._server = LoopbackHTTPServer((LOOPBACK_HOST, 0), self._make_handler())
         self.port = self._server.server_address[1]
         # poll_interval bounds how long shutdown() blocks waiting for the
         # serve_forever loop to observe the stop flag. The 0.5s default added
@@ -57,7 +52,7 @@ class JwksHarness:
 
     @property
     def issuer(self) -> str:
-        return f"http://{_LOOPBACK_HOST}:{self.port}"
+        return f"http://{LOOPBACK_HOST}:{self.port}"
 
     @property
     def jwks_url(self) -> str:

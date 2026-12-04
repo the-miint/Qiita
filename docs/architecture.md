@@ -40,6 +40,7 @@ Three-level identity model, taxonomy, phylogeny, exclusion, aligner indices, hos
 - [Reference exclusion (curated blocklist)](architecture/reference-data.md#reference-exclusion-curated-blocklist)
 - [Aligner Index Storage](architecture/reference-data.md#aligner-index-storage)
 - [krepp placement index builds](architecture/reference-data.md#krepp-placement-index-builds)
+- [Placements of assembly subjects](architecture/reference-data.md#placements-of-assembly-subjects)
 - [Shard planner](architecture/reference-data.md#shard-planner)
 - [Reference sequence streaming (build jobs)](architecture/reference-data.md#reference-sequence-streaming-build-jobs)
 - [Sharded-index fan-out](architecture/reference-data.md#sharded-index-fan-out)

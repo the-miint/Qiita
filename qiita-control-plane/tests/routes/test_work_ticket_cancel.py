@@ -22,6 +22,7 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.models import WorkTicketState
 
+from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 from qiita_control_plane.ticket_redrive import ReapPending, reset_ticket_to_pending
 from qiita_control_plane.work_ticket_cancel import cancel_work_ticket
 
@@ -64,6 +65,7 @@ async def ctx(postgres_pool):
     app.state.compute_backend_client = backend
     app.state.running_dispatches = set()
     app.state.dispatch_semaphore = build_dispatch_semaphore()
+    app.state.data_plane_gate = opened_data_plane_gate()
 
     suffix = uuid.uuid4().hex[:8]
     admin_idx = await postgres_pool.fetchval(

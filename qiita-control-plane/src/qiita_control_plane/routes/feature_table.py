@@ -26,6 +26,8 @@ from qiita_common.auth_constants import Scope
 from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE
 from qiita_common.flight_stream import StreamRowCountMismatch
 from qiita_common.models.feature_table import FeatureTableRequest
+from qiita_common.models.reference import CLASSIFYING_REFERENCE_KINDS, ReferenceHandle
+from qiita_common.models.step import MAX_DOGET_FEATURE_IDX
 
 from ..auth.guards import (
     COHORT_MIN_TIER,
@@ -42,15 +44,17 @@ from ..stored_feature_table import (
     Cohort,
     CohortError,
     ReadSkewError,
+    ReferenceTaxonomyError,
     StagedTable,
     StoredDataError,
     mint_feature_labels,
     open_table,
+    open_taxonomy,
     resolve_cohort,
     resolve_scope,
     source_of,
 )
-from ._helpers import authorize_prep_sample_cohort
+from ._helpers import authorize_prep_sample_cohort, require_servable_reference
 
 router = APIRouter(prefix=PATH_FEATURE_TABLE_PREFIX, tags=["feature-table"])
 _log = logging.getLogger(__name__)
@@ -92,8 +96,11 @@ async def _authorized_cohort(
     return cohort
 
 
-def _stage(staged: StagedTable, data_plane_url: str, signing_key: bytes) -> list[int]:
-    """Read the cohort's values and sequences into `staged`; the features to name."""
+def _stage(
+    staged: StagedTable, reference_idx: int | None, data_plane_url: str, signing_key: bytes
+) -> list[int]:
+    """Read the cohort's values and sequences into `staged`, and the named reference's
+    lineage for their features; return the features that the mint must name."""
     cohort = staged.cohort
 
     def opened(table: str):
@@ -105,7 +112,46 @@ def _stage(staged: StagedTable, data_plane_url: str, signing_key: bytes) -> list
         opened(cohort.source.values_table) as values,
         opened(cohort.source.sequences_table) as sequences,
     ):
-        return staged.read(values, sequences)
+        features = staged.read(values, sequences)
+    # One read per chunk of features, each within the cap every feature-scoped ticket
+    # takes.
+    if reference_idx is not None:
+        staged.read_taxonomy(
+            open_taxonomy(
+                data_plane_url=data_plane_url,
+                signing_key=signing_key,
+                reference_idx=reference_idx,
+                feature_idxs=features[i : i + MAX_DOGET_FEATURE_IDX],
+            )
+            for i in range(0, len(features), MAX_DOGET_FEATURE_IDX)
+        )
+    return features
+
+
+async def _classifying_reference(pool: asyncpg.Pool, handle: ReferenceHandle) -> int:
+    """The `reference_idx` of the reference that `handle` names, refused unless its data
+    is servable (`require_servable_reference`) and it carries a taxonomy: its kind is in
+    `CLASSIFYING_REFERENCE_KINDS`, and it is not a host reference, which is used to remove
+    host reads and has no taxonomy."""
+    row = await pool.fetchrow(
+        "SELECT reference_idx, status, kind, is_host FROM qiita.reference"
+        " WHERE name = $1 AND version = $2",
+        handle.name,
+        handle.version,
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=404, detail=f"no reference named ({handle.name!r}, {handle.version!r})"
+        )
+    require_servable_reference(row["status"])
+    if row["kind"] not in CLASSIFYING_REFERENCE_KINDS or row["is_host"]:
+        what = "a host reference" if row["is_host"] else f"a {row['kind']!r} reference"
+        raise HTTPException(
+            status_code=409,
+            detail=f"reference ({handle.name!r}, {handle.version!r}) is {what}, which"
+            " classifies nothing",
+        )
+    return row["reference_idx"]
 
 
 @router.post(
@@ -121,13 +167,19 @@ async def feature_table(
     caller: HumanUser = Depends(require_complete_profile),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
 ) -> StreamingResponse:
-    """The cohort's feature table: its columns, values and features, as one stream."""
+    """The cohort's feature table: its columns, values and features, and each feature's
+    lineage when the request names a reference, as one stream."""
     cohort = await _authorized_cohort(pool, caller, request)
+    reference_idx = None
+    if request.taxonomy is not None:
+        # Before any read: an unknown, unservable or unclassifying reference refuses the
+        # whole request.
+        reference_idx = await _classifying_reference(pool, request.taxonomy)
     staged = StagedTable(cohort)
     try:
         try:
             feature_idx = await run_on_connection(
-                staged.con, _stage, staged, data_plane_url, signing_key
+                staged.con, _stage, staged, reference_idx, data_plane_url, signing_key
             )
         except (flight.FlightError, StreamRowCountMismatch) as exc:
             raise HTTPException(
@@ -158,6 +210,14 @@ async def feature_table(
                 " names them.",
             ) from exc
         await run_on_connection(staged.con, staged.relabel, labels)
+    except ReferenceTaxonomyError as exc:
+        staged.close()
+        handle = request.taxonomy
+        raise HTTPException(
+            status_code=500,
+            detail=f"reference ({handle.name!r}, {handle.version!r}) cannot classify the"
+            f" table: {exc}",
+        ) from exc
     except StoredDataError as exc:
         staged.close()
         raise HTTPException(

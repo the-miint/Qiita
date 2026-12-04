@@ -129,7 +129,6 @@ from ._db import (
     _safe_entry_name,
     _transition_to_failed,
     _transition_to_no_data,
-    _transition_to_processing_for_resume,
 )
 from ._dispatch import (
     _OOM_MEMORY_GROWTH,
@@ -171,6 +170,7 @@ from ._mask import (
     _workflow_needs_mask,
     mask_params_both_derivations,
 )
+from ._placement import placement_processing_params, placement_settings_params
 from ._processing import (
     _mint_processing_idx,
     _workflow_needs_processing,
@@ -251,6 +251,8 @@ from ._workflow import (
 )
 
 __all__: list[str] = [
+    "placement_processing_params",
+    "placement_settings_params",
     "ActionCeiling",
     "ActionDefinition",
     "Any",
@@ -385,7 +387,6 @@ __all__: list[str] = [
     "_submission_bad_input",
     "_transition_to_failed",
     "_transition_to_no_data",
-    "_transition_to_processing_for_resume",
     "_workflow_declares_input",
     "_workflow_needs_adapters",
     "_workflow_needs_mask",

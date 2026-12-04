@@ -18,7 +18,12 @@ import httpx
 import pytest
 from qiita_common.api_paths import URL_UPLOAD_PREFIX, URL_WORK_TICKET_PREFIX
 
-from .conftest import FakeFlightClient
+from qiita_control_plane.cli._watch import (
+    DEFAULT_POLL_INTERVAL_SECONDS,
+    DEFAULT_POLL_TIMEOUT_SECONDS,
+)
+
+from .conftest import FakeFlightClient, fail_first_work_ticket_poll
 
 
 def _client(transport) -> httpx.AsyncClient:
@@ -254,7 +259,14 @@ def test_parser_requires_one_read_source():
 @pytest.mark.parametrize(
     ("argv_extra", "expected"),
     [
-        ([], {"no_watch": False, "poll_interval_seconds": 2.0, "timeout_seconds": 24 * 3600}),
+        (
+            [],
+            {
+                "no_watch": False,
+                "poll_interval_seconds": DEFAULT_POLL_INTERVAL_SECONDS,
+                "timeout_seconds": DEFAULT_POLL_TIMEOUT_SECONDS,
+            },
+        ),
         (["--no-watch"], {"no_watch": True}),
         (["--poll-interval-seconds", "0.5"], {"poll_interval_seconds": 0.5}),
     ],
@@ -267,6 +279,20 @@ def test_parser_watch_defaults(argv_extra, expected):
     )
     for key, value in expected.items():
         assert getattr(ns, key) == value
+
+
+@pytest.mark.parametrize("status", [503, 408, 429, 0])
+async def test_watch_survives_a_failed_poll(cp_transport, fastq_r1, status, capsys):
+    transport, _calls = cp_transport
+    polls = fail_first_work_ticket_poll(transport, status)
+    flight = FakeFlightClient()
+    flight.queue_response(100)
+
+    result = await _run(transport, flight, forward=fastq_r1, watch=True)
+
+    assert result["work_ticket"]["state"] == "completed"
+    assert polls == [status, 200]
+    assert "work_ticket 4242: " in capsys.readouterr().err
 
 
 def test_handler_requires_data_plane_url(tmp_path, capsys):

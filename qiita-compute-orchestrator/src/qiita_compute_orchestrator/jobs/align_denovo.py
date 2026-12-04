@@ -93,6 +93,7 @@ from qiita_common.analytic import (
     feature_topology_view_sql,
     gate_diagnostics_sql,
     gate_parameters,
+    run_diagnostics,
     secondary_parameters,
     secondary_predicate_sql,
 )
@@ -395,13 +396,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
 
             # Diagnose, then gate: `circular_predicate_sql` takes the clearance
             # `check_gate_diagnostics` returns, so the refusals cannot be skipped.
-            diagnostics = conn.execute(gate_diagnostics_sql(gate))
-            names = [column[0] for column in diagnostics.description]
-            # By NAME, not position: `gate_diagnostics_sql` emits three different SELECT
-            # shapes, and a reorder would hand one count to another's parameter — both
-            # ints, both plausible. The client-side consumer binds the same way.
-            clearance = check_gate_diagnostics(
-                gate, **dict(zip(names, diagnostics.fetchone(), strict=True))
+            clearance = run_diagnostics(
+                conn, gate_diagnostics_sql(gate), check_gate_diagnostics, gate
             )
 
             conn.execute(circular_alignments_view_sql())

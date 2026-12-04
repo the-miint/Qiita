@@ -21,13 +21,21 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
+    URL_ASSEMBLY_GENOME_MAP,
+    URL_ASSEMBLY_GENOME_MAP_PARQUET,
     URL_ASSEMBLY_MEMBERSHIP,
     URL_ASSEMBLY_MEMBERSHIP_PARQUET,
     URL_ASSEMBLY_PREP_SAMPLE,
     URL_ASSEMBLY_RUN_DOGET,
     URL_PROCESSING_PREP_SAMPLE,
 )
-from qiita_common.assembly_constants import BIN_QUALITY_TABLE, KIND_LCG, KIND_MAG, KIND_UNBINNED
+from qiita_common.assembly_constants import (
+    ASSEMBLED_SEQUENCE_TABLE,
+    BIN_QUALITY_TABLE,
+    KIND_LCG,
+    KIND_MAG,
+    KIND_UNBINNED,
+)
 
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.testing.db_seeds import (
@@ -39,6 +47,8 @@ from qiita_control_plane.testing.db_seeds import (
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+
+from .conftest import swap_grant_for_public_default
 
 pytestmark = pytest.mark.db
 
@@ -381,3 +391,69 @@ async def test_roster_refuses_over_its_cap_rather_than_truncating(ctx, export, m
     monkeypatch.setattr("qiita_control_plane.routes.assembly.GATE_ROSTER_HARD_CAP", 1)
     resp = await ctx["admin"].get(_roster_url(export["p"]))
     assert resp.status_code == 413, resp.text
+
+
+# ---------------------------------------------------------------------------
+# A public default (the read rule)
+# ---------------------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def public_export(postgres_pool, regular_user_session, export):
+    """`export` with the viewer's grant on the viewed study swapped for that
+    study's public default, so the viewer reads `a` and `b` through the default
+    alone. The other study keeps the member default: `c` stays unreadable."""
+    await swap_grant_for_public_default(
+        postgres_pool,
+        study_idx=export["viewed"],
+        principal_idx=regular_user_session["principal_idx"],
+    )
+    return export
+
+
+def _run_read(route: str, prep_sample_idx: int, processing_idx: int):
+    """(method, url, body) for one of the reads over a single assembly run."""
+    pair = {"prep_sample_idx": prep_sample_idx, "processing_idx": processing_idx}
+    if route.startswith("doget-"):
+        table = BIN_QUALITY_TABLE if route == "doget-bin_quality" else ASSEMBLED_SEQUENCE_TABLE
+        return "POST", URL_ASSEMBLY_RUN_DOGET.format(**pair), {"table": table}
+    url = {
+        "membership": URL_ASSEMBLY_MEMBERSHIP,
+        "membership-parquet": URL_ASSEMBLY_MEMBERSHIP_PARQUET,
+        "genome-map": URL_ASSEMBLY_GENOME_MAP,
+        "genome-map-parquet": URL_ASSEMBLY_GENOME_MAP_PARQUET,
+    }[route]
+    return "GET", url.format(**pair), None
+
+
+# The genome map answers 422 here, past the access gate: no membership row in
+# `export` carries a genome_idx.
+@pytest.mark.parametrize(
+    ("route", "expected_status"),
+    [
+        ("doget-assembled_sequence", 201),
+        ("doget-bin_quality", 201),
+        ("membership", 200),
+        ("membership-parquet", 200),
+        ("genome-map", 422),
+        ("genome-map-parquet", 422),
+    ],
+)
+async def test_a_public_default_admits_every_run_read(ctx, public_export, route, expected_status):
+    """The viewer holds no grant on the viewed study, whose default tier is
+    public. The default admits a read, so every read over `a`'s run gets past
+    the access gate, and `c`, in the member-default study, is still refused."""
+    p = public_export["p"]
+    for sample, status in (("a", expected_status), ("c", 403)):
+        method, url, body = _run_read(route, public_export["samples"][sample], p)
+        resp = await ctx["viewer"].request(method, url, json=body)
+        assert resp.status_code == status, (sample, resp.text)
+
+
+async def test_roster_narrows_through_a_public_default(ctx, public_export):
+    """The roster lists `a` and `b`, read through the viewed study's public
+    default, and leaves out `c`."""
+    s = public_export["samples"]
+    resp = await ctx["viewer"].get(_roster_url(public_export["p"]))
+    assert resp.status_code == 200, resp.text
+    assert sorted(x["prep_sample_idx"] for x in resp.json()["samples"]) == sorted([s["a"], s["b"]])

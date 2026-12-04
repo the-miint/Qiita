@@ -35,7 +35,6 @@ from qiita_control_plane.repositories.biosample import (
     fetch_biosample_idxs_by_natural_key,
     fetch_biosample_idxs_for_study,
     fetch_biosamples_by_idxs,
-    fetch_caller_has_biosample_access,
     fetch_study_idxs_by_biosample_idx,
     import_biosample_from_owner_biosample_id,
     insert_biosample,
@@ -1648,95 +1647,6 @@ async def test_fetch_biosample_lock_share_admits_fk_insert(ctx):
                 await tr.rollback()
 
     assert link_count == 1
-
-
-# ---------------------------------------------------------------------------
-# fetch_caller_has_biosample_access
-# ---------------------------------------------------------------------------
-
-
-async def _seed_study_access_row(ctx, *, study_idx, principal_idx, access_tier):
-    """Insert a qiita.study_access row and track it for fixture cleanup."""
-    sa_idx = await ctx["pool"].fetchval(
-        "INSERT INTO qiita.study_access"
-        "  (study_idx, principal_idx, access_tier)"
-        " VALUES ($1, $2, $3) RETURNING idx",
-        study_idx,
-        principal_idx,
-        access_tier,
-    )
-    return sa_idx
-
-
-async def test_fetch_caller_has_biosample_access_owner(ctx):
-    # The biosample's owner has a path regardless of any study-side access.
-    # No biosample_to_study link is needed and no study_access row exists.
-    bs_idx = await _create_biosample_with_link(ctx)
-
-    has_access = await fetch_caller_has_biosample_access(
-        ctx["pool"],
-        principal_idx=ctx["principal_idx"],
-        biosample_idx=bs_idx,
-    )
-    assert has_access is True
-
-
-async def test_fetch_caller_has_biosample_access_via_study_access_row(ctx):
-    # The peer principal is NOT the owner; access must come through a
-    # qiita.study_access row on the (active) biosample_to_study link.
-    bs_idx = await _create_biosample_with_link(ctx)
-    await _seed_study_access_row(
-        ctx,
-        study_idx=ctx["study_idx"],
-        principal_idx=ctx["biosample_owner_idx"],
-        access_tier="viewer",
-    )
-
-    has_access = await fetch_caller_has_biosample_access(
-        ctx["pool"],
-        principal_idx=ctx["biosample_owner_idx"],
-        biosample_idx=bs_idx,
-    )
-    assert has_access is True
-
-
-async def test_fetch_caller_has_biosample_access_no_access(ctx):
-    # The peer principal is neither the biosample's owner nor on a
-    # study_access row of the linked study; the predicate returns False.
-    bs_idx = await _create_biosample_with_link(ctx)
-
-    has_access = await fetch_caller_has_biosample_access(
-        ctx["pool"],
-        principal_idx=ctx["biosample_owner_idx"],
-        biosample_idx=bs_idx,
-    )
-    assert has_access is False
-
-
-async def test_fetch_caller_has_biosample_access_excludes_retired_link(ctx):
-    # The peer principal has a study_access row, but the only link tying
-    # the biosample to that study has been retired. The predicate must
-    # treat the retired link as no path at all.
-    bs_idx = await _create_biosample_with_link(ctx)
-    await _seed_study_access_row(
-        ctx,
-        study_idx=ctx["study_idx"],
-        principal_idx=ctx["biosample_owner_idx"],
-        access_tier="viewer",
-    )
-    await retire_biosample_to_study_link(
-        ctx["pool"],
-        biosample_idx=bs_idx,
-        study_idx=ctx["study_idx"],
-        retired_by_idx=ctx["principal_idx"],
-    )
-
-    has_access = await fetch_caller_has_biosample_access(
-        ctx["pool"],
-        principal_idx=ctx["biosample_owner_idx"],
-        biosample_idx=bs_idx,
-    )
-    assert has_access is False
 
 
 # ---------------------------------------------------------------------------

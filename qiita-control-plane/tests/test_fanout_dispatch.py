@@ -20,7 +20,7 @@ import secrets
 
 import pytest
 from qiita_common.actions import ALIGN_ACTION_ID, BLOCK_MASK_ACTION_ID, READ_MASK_ACTION_ID
-from qiita_common.models import FanoutCohortKind
+from qiita_common.models import FanoutCohortKind, WorkTicketState
 
 from qiita_control_plane import fanout_dispatch
 from qiita_control_plane.align_planner import ALIGN_ACTION_VERSION
@@ -46,6 +46,7 @@ from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
     seed_action_if_absent,
 )
+from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 
 # The (action_id -> version) pairs these fixtures seed. Taken from the planners
 # that actually mint these tickets, so a submitter version bump reaches the tests
@@ -404,10 +405,6 @@ async def test_a_restart_drops_overrides_asymmetrically(
         fanout_dispatch._OVERRIDES.clear()
         monkeypatch.setattr(dispatch_mod, "schedule_dispatch", lambda *_a, **_kw: None)
 
-        async def _dp_ready(*_a, **_kw):
-            return None
-
-        monkeypatch.setattr(dispatch_mod, "wait_for_data_plane", _dp_ready)
         app = SimpleNamespace(
             state=SimpleNamespace(
                 pool=postgres_pool,
@@ -417,6 +414,7 @@ async def test_a_restart_drops_overrides_asymmetrically(
                 ),
                 running_dispatches=set(),
                 reconcile_resume_task=None,
+                data_plane_gate=opened_data_plane_gate(),
             )
         )
         await dispatch_mod.reconcile_inflight_tickets(app)
@@ -473,6 +471,57 @@ async def test_top_up_refills_as_running_drains(postgres_pool):
         )
         assert refilled == [idxs[2]]
         assert await _held_count(postgres_pool, ref) == 2  # idxs[3], idxs[4] still held
+    finally:
+        await _cleanup(postgres_pool, ref)
+
+
+@pytest.mark.db
+async def test_a_child_cancelled_before_its_dispatch_claims_it_still_pumps_its_cohort(
+    postgres_pool, monkeypatch, tmp_path
+):
+    """The cancelled child's dispatch loses the claim, and its cohort's pump still runs:
+    the child was its cohort's last in flight, so nothing else would release B."""
+    from types import SimpleNamespace
+
+    from qiita_control_plane import dispatch as dispatch_mod
+
+    sc = await _scaffold(postgres_pool)
+    ref = sc["reference_idx"]
+    try:
+        a, b = await _insert_held_shard_tickets(postgres_pool, sc, 2)
+        cohort = shard_cohort(ref)
+        assert await top_up_dispatch(
+            postgres_pool, cohort, max_inflight=1, dispatch_cb=lambda _idx: None
+        ) == [a]
+        await postgres_pool.execute(
+            "UPDATE qiita.work_ticket SET state = $2::qiita.work_ticket_state"
+            " WHERE work_ticket_idx = $1",
+            a,
+            WorkTicketState.CANCELLED.value,
+        )
+        dispatched: list[int] = []
+        monkeypatch.setattr(
+            dispatch_mod, "schedule_dispatch", lambda _app, idx, **_kw: dispatched.append(idx)
+        )
+        app = SimpleNamespace(
+            state=SimpleNamespace(
+                pool=postgres_pool,
+                compute_backend_client=object(),
+                settings=SimpleNamespace(
+                    path_scratch_ticket=tmp_path / "ticket",
+                    path_scratch_staging=tmp_path / "staging",
+                    flight_signing_key=b"\x00" * 32,
+                    data_plane_url="grpc://unused:0",
+                    default_adapter_reference_idx=None,
+                    fanout_max_inflight=1,
+                ),
+            )
+        )
+
+        await dispatch_mod._run_and_log(app, a)
+
+        assert dispatched == [b]
+        assert await _held_count(postgres_pool, ref) == 0
     finally:
         await _cleanup(postgres_pool, ref)
 

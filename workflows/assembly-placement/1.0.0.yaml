@@ -1,0 +1,135 @@
+action_id: assembly-placement
+version: 1.0.0
+target_kind: prep_sample
+
+description: >
+  Place the subjects of one completed long-read-assembly run (any version) on the
+  active krepp build of a reference, and load the result into the placement lake
+  tables (`qiita_common.placement_constants`). Every contig of every subject is
+  placed on its own; JEST filters each MAG's contigs; each MAG's kept contigs are
+  joined and placed once more. long-read-assembly 1.0.3 runs the same steps after
+  it assembles; this workflow places a run that completed without them, or places
+  one again on another build or with another krepp (`qiita-admin backfill
+  assembly-placement`).
+
+  The control plane fixes the ticket to the reference's active build before the
+  first step and reads it back on every later dispatch, mints the placement's own
+  processing (`runner._placement`), and refuses the ticket unless the run's assembly
+  gate reads 'completed' and no older unfinished ticket places the same prep_sample.
+
+scopes:
+  - prep_sample:write
+
+audience:
+  service: false
+  human_roles: [wet_lab_admin, system_admin]
+
+context_schema:
+  type: object
+  required: [assembly_processing_idx, placement_reference_idx]
+  properties:
+    # The completed long-read-assembly run whose subjects are placed.
+    assembly_processing_idx:
+      type: integer
+      minimum: 1
+    # The reference whose active krepp build places them.
+    placement_reference_idx:
+      type: integer
+      minimum: 1
+    # The cap fraction of JEST's filter (qiita_common.placement_constants says what it
+    # is and how it is recorded).
+    cap_fraction:
+      type: number
+      exclusiveMinimum: 0
+      maximum: 1
+      default: 0.33
+
+steps:
+  - action: export-assembly-membership
+    inputs: []
+    outputs: [assembly_membership]
+
+  # contig_place.BATCH_BASES carries the measurement these resources rest on.
+  - step: contig_place
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.contig_place
+    inputs: [assembly_membership]
+    params:
+      assembly_processing_idx: assembly_processing_idx
+      placement_build_idx: placement_build_idx
+      placement_build_path: placement_build_path
+      placement_build_sums_sha256: placement_build_sums_sha256
+      placer_version: placer_version
+      jest_version: jest_version
+      jest_pre_alpha: jest_pre_alpha
+      jest_post_alpha: jest_post_alpha
+    outputs: [placements, contig_status, jest_inputs, placement_info]
+    baseline_resources:
+      cpu: 8
+      mem_gb: 230
+      walltime: PT3H
+
+  # JEST runs in its own image, which reads files: the three inputs are contig_place's
+  # files, a handoff between two steps through the shared workspace. Measured on one
+  # assembly run of 142 MAGs on w43_r0-25: 17 min, 2.0 GB max RSS.
+  - step: jest_filter
+    step_type: singleton
+    container: assembly-placement-jest-0.3.3.sif
+    entrypoint: /opt/qiita/jest_filter.sh
+    inputs: [placements, contig_status, jest_inputs]
+    outputs: [jest_result]
+    baseline_resources:
+      cpu: 4
+      mem_gb: 8
+      walltime: PT2H
+
+  # njoin_place.BATCH_SIZE carries the measurement these resources rest on.
+  - step: njoin_place
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.njoin_place
+    inputs: [contig_status, jest_result, placement_info]
+    params:
+      assembly_processing_idx: assembly_processing_idx
+      placement_build_idx: placement_build_idx
+      placement_build_path: placement_build_path
+      placement_build_sums_sha256: placement_build_sums_sha256
+      placer_version: placer_version
+      cap_fraction: cap_fraction
+      jest_version: jest_version
+      jest_pre_alpha: jest_pre_alpha
+      jest_post_alpha: jest_post_alpha
+      njoin_gap_bases: njoin_gap_bases
+    outputs: [njoin_placements, njoin_status, njoin_info]
+    baseline_resources:
+      cpu: 8
+      mem_gb: 230
+      walltime: PT3H
+
+  # Not measured. Reads only the steps' Parquet outputs, one assembly run's rows.
+  - step: placement_load
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.placement_load
+    inputs: [placements, contig_status, jest_result, njoin_placements, njoin_status, njoin_info]
+    params:
+      assembly_processing_idx: assembly_processing_idx
+      placement_reference_idx: placement_reference_idx
+      placement_processing_idx: placement_processing_idx
+      placer_version: placer_version
+      jest_version: jest_version
+      jest_pre_alpha: jest_pre_alpha
+      jest_post_alpha: jest_post_alpha
+      njoin_gap_bases: njoin_gap_bases
+    outputs: [placement_staging]
+    baseline_resources:
+      cpu: 1
+      mem_gb: 8
+      walltime: PT1H
+
+  - action: register-files
+    inputs: [placement_staging]
+    outputs: []
+
+action_ceiling:
+  cpu: 8
+  mem_gb: 500
+  walltime: PT12H

@@ -990,12 +990,10 @@ def test_warn_on_collapsed_records_marks_a_truncated_group_list(tmp_path, caplog
     count itself still covers every collapsed record."""
     import logging
 
-    from qiita_control_plane.actions.library import (
-        _MAX_REPORTED,
-        _warn_on_collapsed_records,
-    )
+    from qiita_control_plane.actions.library import _warn_on_collapsed_records
+    from qiita_control_plane.problem_list import MAX_REPORTED_IDS
 
-    pairs = _MAX_REPORTED + 3
+    pairs = MAX_REPORTED_IDS + 3
     read_ids, sequences = [], []
     for i in range(pairs):
         # Distinct per pair, and non-palindromic so each pair folds on strand.
@@ -1012,7 +1010,7 @@ def test_warn_on_collapsed_records_marks_a_truncated_group_list(tmp_path, caplog
     assert collapsed == pairs
     message = caplog.records[0].getMessage()
     assert message.endswith("(truncated)")
-    assert message.count(";") == _MAX_REPORTED - 1
+    assert message.count(";") == MAX_REPORTED_IDS - 1
 
 
 def test_warn_on_collapsed_records_leads_with_the_caller_s_scope(tmp_path, caplog):

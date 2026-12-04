@@ -16,6 +16,7 @@ from typing import Any
 
 import asyncpg
 from fastapi import FastAPI, HTTPException, Request, status
+from pydantic import ValidationError
 from qiita_common.actions import (
     FASTQ_PATH_CONTEXT_KEYS,
     PATH_SUFFIX,
@@ -23,6 +24,7 @@ from qiita_common.actions import (
     Audience,
 )
 from qiita_common.auth_constants import SystemRole
+from qiita_common.krepp import PLACEMENT_REFERENCE_IDX_BINDING
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
     ReferenceStatus,
@@ -48,6 +50,7 @@ from .config import Settings
 from .dispatch import schedule_dispatch
 from .ingest_path import IngestPathError, named_host_paths, resolve_ingest_path
 from .repositories.prep_sample import fetch_active_study_idxs_for_prep_sample
+from .repositories.reference_index import active_krepp_build
 
 _log = logging.getLogger(__name__)
 
@@ -599,20 +602,6 @@ def require_compute_backend_client_dependency(request: Request) -> None:
     require_compute_backend_client(request.app)
 
 
-async def authorize_redrive_action(
-    pool: asyncpg.Pool, principal: Principal, action_id: str, action_version: str
-) -> bool:
-    """Apply the action's audience and scopes to a caller who runs an existing ticket
-    again, so knowing a ticket idx is not enough to run its work. Returns False when
-    the action is missing or disabled: both leave the ticket unreachable."""
-    action = await _fetch_action_for_submission(pool, action_id, action_version)
-    if action is None or not action["enabled"]:
-        return False
-    _check_audience(principal, action["audience"])
-    _check_scopes(principal, action["scopes"])
-    return True
-
-
 async def authorize_redrive(
     pool: asyncpg.Pool,
     settings: Settings,
@@ -622,42 +611,67 @@ async def authorize_redrive(
 ) -> bool:
     """Run `_gate_submission` on `ticket`'s stored request, against the action's current
     definition. The follow-on gate, the in-flight dedupe and `force` do not run. False
-    when the action is missing or disabled."""
+    when the action is missing or disabled; 422 when the stored request fails a gate
+    or no longer validates."""
     action = await _fetch_action_for_submission(pool, ticket.action_id, ticket.action_version)
     if action is None or not action["enabled"]:
         return False
     try:
-        await _gate_submission(
-            pool=pool,
-            settings=settings,
-            principal=principal,
-            body=WorkTicketCreateRequest(
-                action_id=ticket.action_id,
-                action_version=ticket.action_version,
-                scope_target=ticket.scope_target,
-                action_context=ticket.action_context,
-                resource_override=(
-                    None
-                    if resource_override is None
-                    else ResourceOverride.model_validate_json(resource_override)
-                ),
+        body = WorkTicketCreateRequest(
+            action_id=ticket.action_id,
+            action_version=ticket.action_version,
+            scope_target=ticket.scope_target,
+            action_context=ticket.action_context,
+            resource_override=(
+                None
+                if resource_override is None
+                else ResourceOverride.model_validate_json(resource_override)
             ),
-            action=action,
+        )
+    except ValidationError as exc:
+        raise _stored_request_refused(
+            {
+                "reason": "the stored request does not validate",
+                "errors": json.loads(exc.json(include_url=False)),
+            }
+        ) from exc
+    try:
+        await _gate_submission(
+            pool=pool, settings=settings, principal=principal, body=body, action=action
         )
     except HTTPException as exc:
         if exc.status_code != status.HTTP_422_UNPROCESSABLE_CONTENT:
             raise
+        raise _stored_request_refused(exc.detail) from exc
+    return True
+
+
+def _stored_request_refused(refused: Any) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail={
+            "reason": (
+                "the stored ticket no longer satisfies the action's current definition,"
+                " so it cannot run as stored"
+            ),
+            "refused": refused,
+        },
+    )
+
+
+async def _check_active_krepp_build(pool: asyncpg.Pool, reference_idx: int) -> None:
+    """422 unless the reference has an active krepp build to place on."""
+    if await active_krepp_build(pool, reference_idx) is None:
         raise HTTPException(
-            status_code=exc.status_code,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
                 "reason": (
-                    "the stored ticket no longer satisfies the action's current definition;"
-                    " submit the work again"
+                    f"reference {reference_idx} has no active krepp build to place on"
+                    " (docs/runbooks/krepp-index.md)"
                 ),
-                "refused": exc.detail,
+                PLACEMENT_REFERENCE_IDX_BINDING: reference_idx,
             },
-        ) from exc
-    return True
+        )
 
 
 async def _gate_submission(
@@ -796,6 +810,16 @@ async def _gate_submission(
         action_context=body.action_context,
         roots=settings.path_ingest_roots,
     )
+
+    # A placement names the reference whose active krepp build it places on. The
+    # runner fixes the ticket to that build before its first step
+    # (`runner._placement`); this refuses a submission it would fail. A redrive of a
+    # ticket fixed to a since-retired build passes: activation retires a build only by
+    # activating another, so the reference still has an active one.
+    if body.action_context.get(PLACEMENT_REFERENCE_IDX_BINDING) is not None:
+        await _check_active_krepp_build(
+            pool, int(body.action_context[PLACEMENT_REFERENCE_IDX_BINDING])
+        )
 
     # A fastq path in the (now schema-valid) action_context must carry a
     # basename prefixed by the prep_sample's sequenced_pool_item_id.

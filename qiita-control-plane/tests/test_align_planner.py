@@ -10,17 +10,28 @@ that can be aligned needs a block size, and the *reason* it needs one is that th
 short-read default is wrong for long reads by more than an order of magnitude.
 """
 
-import pytest
+from pathlib import Path
 
+import pytest
+from qiita_common.auth_constants import SystemRole
+from qiita_common.models import BlockScopeTarget, ScopeTargetKind, WorkTicketCreateRequest
+
+from qiita_control_plane.actions import load_actions
 from qiita_control_plane.align_planner import (
     _ALIGNER_BY_PLATFORM,
     _BLOCK_TARGET_READS_BY_PLATFORM,
     _LONG_READ_BLOCK_TARGET_READS,
+    ALIGN_ACTION_ID,
+    ALIGN_ACTION_VERSION,
     AlignUnsupportedPlatform,
     _aligner_for_platform,
     _block_target_for_platform,
+    align_action_context,
 )
+from qiita_control_plane.auth.principal import HumanUser
 from qiita_control_plane.block_planner import _BLOCK_TARGET_READS
+from qiita_control_plane.config import Settings
+from qiita_control_plane.work_ticket_submit import _gate_submission
 
 
 def test_block_target_covers_every_aligned_platform():
@@ -83,3 +94,51 @@ def test_unsupported_platform_has_no_aligner():
     the aligner lookup, before any sizing question is asked."""
     with pytest.raises(AlignUnsupportedPlatform, match="no sharded aligner"):
         _aligner_for_platform("ls454")
+
+
+@pytest.mark.parametrize("aligner", sorted(set(_ALIGNER_BY_PLATFORM.values())))
+async def test_a_planned_align_ticket_passes_the_submit_gates(aligner):
+    """The planner inserts an align block ticket without the submit gate, and
+    rerun-block and `/run` apply the gate to it. The planner's context, on a block
+    target, must pass the gate under the align action this planner pins, as a
+    system_admin redrives it."""
+    (defn,) = [
+        a
+        for a in load_actions(Path(__file__).resolve().parents[2] / "workflows")
+        if (a.action_id, a.version) == (ALIGN_ACTION_ID, ALIGN_ACTION_VERSION)
+    ]
+    action = {
+        "target_kind": defn.target_kind.value,
+        "target_processing_kinds": [k.value for k in defn.target_processing_kinds],
+        "scopes": defn.scopes,
+        "audience": defn.audience,
+        "context_schema": defn.context_schema,
+        "enabled": True,
+        "mem_ceiling_gb": defn.action_ceiling.mem_gb,
+    }
+    admin = HumanUser(
+        principal_idx=1,
+        email="admin@example.com",
+        system_role=SystemRole.SYSTEM_ADMIN,
+        scopes=frozenset(defn.scopes),
+        profile_complete=True,
+        disabled=False,
+        retired=False,
+    )
+    body = WorkTicketCreateRequest(
+        action_id=ALIGN_ACTION_ID,
+        action_version=ALIGN_ACTION_VERSION,
+        scope_target=BlockScopeTarget(kind=ScopeTargetKind.BLOCK, block_idx=1),
+        action_context=align_action_context(
+            reference_idx=1, aligner=aligner, alignment_idx=2, mask_idx=3
+        ),
+    )
+    await _gate_submission(
+        pool=None,
+        settings=Settings(
+            database_url="unused", flight_signing_key=b"\x00" * 32, data_plane_url="unused"
+        ),
+        principal=admin,
+        body=body,
+        action=action,
+    )
