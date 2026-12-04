@@ -55,7 +55,7 @@ _None yet._
   qiita-admin backfill assembly-placement             # dry run
   qiita-admin backfill assembly-placement --execute
   ```
-- `[admin]` (#<PR>) **The first `qiita-admin scratch reclaim --execute` after this deploy
+- `[admin]` (#999) **The first `qiita-admin scratch reclaim --execute` after this deploy
   compresses every kept step log, and a rollback past it loses `qiita ticket logs` for those
   tickets.** Reclaim removes the plain log once it is compressed, and a build before this one
   reads only the plain log. The first run covers every eligible ticket, including those that

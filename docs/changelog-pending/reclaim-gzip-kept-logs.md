@@ -6,4 +6,4 @@
   truncation flags as before reclaim. The dry run reports how many log bytes a run would
   compress. A run stopped part-way is finished by the next one. Kept logs were most of
   the scratch reclaim left behind: 18,708 GiB on production, mostly long-read-assembly
-  `binning` stderr, which is highly repetitive. (#<PR>)
+  `binning` stderr, which is highly repetitive. (#999)
