@@ -476,6 +476,54 @@ async def test_top_up_refills_as_running_drains(postgres_pool):
 
 
 @pytest.mark.db
+async def test_a_child_cancelled_before_its_dispatch_claims_it_still_pumps_its_cohort(
+    postgres_pool, monkeypatch, tmp_path
+):
+    """The cancelled child's dispatch loses the claim, and its cohort's pump still runs:
+    the child was its cohort's last in flight, so nothing else would release B."""
+    from types import SimpleNamespace
+
+    from qiita_control_plane import dispatch as dispatch_mod
+
+    sc = await _scaffold(postgres_pool)
+    ref = sc["reference_idx"]
+    try:
+        a, b = await _insert_held_shard_tickets(postgres_pool, sc, 2)
+        cohort = shard_cohort(ref)
+        assert await top_up_dispatch(
+            postgres_pool, cohort, max_inflight=1, dispatch_cb=lambda _idx: None
+        ) == [a]
+        await postgres_pool.execute(
+            "UPDATE qiita.work_ticket SET state = 'cancelled' WHERE work_ticket_idx = $1", a
+        )
+        dispatched: list[int] = []
+        monkeypatch.setattr(
+            dispatch_mod, "schedule_dispatch", lambda _app, idx, **_kw: dispatched.append(idx)
+        )
+        app = SimpleNamespace(
+            state=SimpleNamespace(
+                pool=postgres_pool,
+                compute_backend_client=object(),
+                settings=SimpleNamespace(
+                    path_scratch_ticket=tmp_path / "ticket",
+                    path_scratch_staging=tmp_path / "staging",
+                    flight_signing_key=b"\x00" * 32,
+                    data_plane_url="grpc://unused:0",
+                    default_adapter_reference_idx=None,
+                    fanout_max_inflight=1,
+                ),
+            )
+        )
+
+        await dispatch_mod._run_and_log(app, a)
+
+        assert dispatched == [b]
+        assert await _held_count(postgres_pool, ref) == 0
+    finally:
+        await _cleanup(postgres_pool, ref)
+
+
+@pytest.mark.db
 async def test_top_up_fail_stops_on_a_failed_ticket(postgres_pool):
     sc = await _scaffold(postgres_pool)
     ref = sc["reference_idx"]

@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -159,8 +160,8 @@ async def _run_and_log(
     `resume_from` is forwarded to `run_workflow` — set by startup reconcile to
     re-attach an in-flight ticket instead of requiring it be PENDING.
 
-    A dispatch that lost the ticket's claim skips the completion hooks: the
-    dispatch that owns the ticket runs them."""
+    A dispatch that lost the ticket's claim still pumps the ticket's cohort, but
+    leaves the follow-on to the dispatch that owns the ticket."""
     workspace_root = app.state.settings.path_scratch_ticket
     upload_staging_root = app.state.settings.path_scratch_staging
     if workspace_root is None or upload_staging_root is None:
@@ -207,8 +208,14 @@ async def _run_and_log(
         # held ticket(s) release. On a child FAILURE the pump fail-stops the
         # cohort (see fanout_dispatch); on success it refills. No-op for a
         # non-fan-out ticket.
+        #
+        # The pump runs after a lost claim too. A released child cancelled before
+        # its dispatch claimed it is terminal with no owner to pump for it, and if
+        # it was its cohort's last in flight, nothing else would release the held
+        # siblings. When another dispatch owns the ticket, the pump counts that
+        # ticket as in flight and releases nothing for it (see `top_up_dispatch`).
+        await _pump_ticket_cohort(app, work_ticket_idx)
         if owned:
-            await _pump_ticket_cohort(app, work_ticket_idx)
             await _submit_follow_on(app, work_ticket_idx)
 
 
@@ -282,7 +289,7 @@ def data_plane_gate(app: FastAPI) -> asyncio.Event:
     retry. The control plane can start first on any deploy, and startup re-drives
     and API submissions all dispatch through `schedule_dispatch`, so the wait is
     here rather than on each path. `open_data_plane_gate` opens it once; it never
-    closes, so a data plane lost later fails a submission as before."""
+    closes, so a data plane lost later still fails a submission at its first call."""
     gate = getattr(app.state, "data_plane_gate", None)
     if gate is None:
         raise RuntimeError(
@@ -303,16 +310,40 @@ async def open_data_plane_gate(app: FastAPI) -> None:
 
 async def _wait_for_data_plane_gate(app: FastAPI, work_ticket_idx: int) -> None:
     """Hold a dispatch until the gate opens, with the ticket's `transient_reason`
-    saying why. The reason is cleared however the wait ends, shutdown included."""
+    saying why. The reason is cleared however the wait ends, shutdown included.
+
+    Both writes only report the wait, so a DB error on either is logged and the
+    dispatch goes on. Raised here, it would end the task with the ticket still
+    `pending` and nothing left to run it. A reason that a failed clear leaves behind
+    is cleared by the claim (`runner._claim_for_dispatch`)."""
     gate = data_plane_gate(app)
     if gate.is_set():
         return
     _log.info("work_ticket %d waits for the data plane before dispatch", work_ticket_idx)
     try:
-        await _note_transient_retry(app.state.pool, work_ticket_idx, DATA_PLANE_GATE_REASON)
+        await _gate_reason_write(
+            _note_transient_retry(app.state.pool, work_ticket_idx, DATA_PLANE_GATE_REASON),
+            work_ticket_idx,
+            "record",
+        )
         await gate.wait()
     finally:
-        await _clear_transient_retry(app.state.pool, work_ticket_idx)
+        await _gate_reason_write(
+            _clear_transient_retry(app.state.pool, work_ticket_idx), work_ticket_idx, "clear"
+        )
+
+
+async def _gate_reason_write(write: Awaitable[None], work_ticket_idx: int, verb: str) -> None:
+    """Await one of the gate's `transient_reason` writes, logging a failure instead
+    of raising it (see `_wait_for_data_plane_gate`)."""
+    try:
+        await write
+    except Exception:
+        _log.exception(
+            "work_ticket %d: could not %s its data plane wait reason; the dispatch goes on",
+            work_ticket_idx,
+            verb,
+        )
 
 
 def schedule_dispatch(

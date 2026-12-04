@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import asyncpg
 import pytest
 from qiita_common.models import DEFAULT_DISPATCH_MAX_INFLIGHT, DISPATCH_MAX_INFLIGHT_CHOICES
 
@@ -246,6 +247,45 @@ async def test_a_dispatch_waits_on_a_closed_gate_without_holding_a_slot(monkeypa
     assert pool.writes[1:] == [(False, (7,))]
 
 
+class _FailingPool:
+    """A pool whose every write fails as a dropped connection does."""
+
+    def __init__(self):
+        self.attempts = 0
+
+    async def execute(self, sql, *args):
+        self.attempts += 1
+        raise asyncpg.ConnectionDoesNotExistError("connection was closed")
+
+
+async def test_a_dispatch_runs_when_the_gate_cannot_write_its_reason(monkeypatch, caplog):
+    """Both gate writes fail past their retries; the dispatch still runs once the gate
+    opens, rather than its task ending with the ticket `pending`."""
+    from qiita_control_plane import runner as runner_pkg
+
+    monkeypatch.setattr(runner_pkg, "_RUNNER_DB_BACKOFF_SECONDS", 0)
+    pool = _FailingPool()
+    gate = asyncio.Event()
+    app = _fake_app(pool=pool, gate=gate)
+    ran: list[int] = []
+
+    async def _fake_run(_app, idx, **_kwargs):
+        ran.append(idx)
+
+    monkeypatch.setattr("qiita_control_plane.dispatch._run_and_log", _fake_run)
+
+    task = schedule_dispatch(app, work_ticket_idx=7)
+    await asyncio.sleep(0.01)
+    assert ran == []
+    gate.set()
+    await task
+
+    assert ran == [7]
+    assert pool.attempts == 2 * runner_pkg._RUNNER_DB_MAX_ATTEMPTS
+    assert "could not record its data plane wait reason" in caplog.text
+    assert "could not clear its data plane wait reason" in caplog.text
+
+
 async def test_a_dispatch_through_an_open_gate_writes_nothing(monkeypatch):
     """`pool=object()` has no `execute`: any gate bookkeeping would raise."""
     app = _fake_app()
@@ -426,11 +466,12 @@ async def test_run_and_log_swallows_runner_exception(monkeypatch, caplog):
 
 
 @pytest.mark.parametrize("owned", [True, False])
-async def test_run_and_log_runs_the_completion_hooks_only_for_the_owning_dispatch(
+async def test_run_and_log_pumps_after_any_claim_and_submits_the_follow_on_only_when_owned(
     monkeypatch, owned
 ):
-    """The cohort pump and the follow-on submit belong to the dispatch that ran the
-    ticket; one that lost the claim (`run_workflow` returned False) skips them."""
+    """A dispatch that lost the claim (`run_workflow` returned False) still pumps the
+    cohort, since the ticket may have been cancelled before any dispatch claimed it;
+    the follow-on submit belongs to the dispatch that ran the ticket."""
     from qiita_control_plane import dispatch as dispatch_mod
 
     hooks: list[str] = []
@@ -450,7 +491,7 @@ async def test_run_and_log_runs_the_completion_hooks_only_for_the_owning_dispatc
 
     await dispatch_mod._run_and_log(_fake_app(), 17)
 
-    assert hooks == (["pump", "follow-on"] if owned else [])
+    assert hooks == (["pump", "follow-on"] if owned else ["pump"])
 
 
 # ---------------------------------------------------------------------------

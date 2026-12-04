@@ -8,4 +8,5 @@
   the running ticket `failed`. Every dispatch now claims its ticket before it runs: a
   fresh dispatch claims a `pending` ticket, and a resume claims one only if it is
   unchanged since startup. The dispatch that loses the claim exits without writing to
-  the ticket.
+  the ticket. It still tops up the ticket's fan-out cohort, so a child cancelled before
+  its dispatch claimed it still releases its held siblings.
