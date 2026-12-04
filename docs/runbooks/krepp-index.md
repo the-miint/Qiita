@@ -64,7 +64,8 @@ to the nodes.
 Once a build is active, long-read-assembly 1.0.3 places every run it assembles on it
 (`placement_reference_idx` is a required context key, with no default; `cap_fraction`
 is optional, default 0.33). To place runs that completed without placement, on another
-build, with another krepp or at another cap fraction, or whose membership changed
+build, with another krepp, at another cap fraction or with other JEST or N-join
+settings (`runner.placement_settings_params`), or whose membership changed
 since:
 
 ```
