@@ -1,6 +1,6 @@
 ### Fixed
 
-- **A dispatch that loses the race for a ticket no longer runs it or fails it (#N).**
+- **A dispatch that loses the race for a ticket no longer runs it or fails it (#1000).**
   The startup resume moved a ticket to `processing` from any unfinished state, and
   treated one already `processing` as its own, so a `pending` ticket that `/run`
   dispatched while its resume waited for a dispatch slot ran twice at once. Two fresh dispatches of one

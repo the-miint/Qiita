@@ -1,6 +1,6 @@
 ### Fixed
 
-- **Every dispatch waits for the data plane after a control-plane start (#N).** Only
+- **Every dispatch waits for the data plane after a control-plane start (#1000).** Only
   the startup resume of in-flight tickets waited for the data plane to report SERVING.
   A follow-on or ENA import batch re-driven at startup, or a ticket submitted through
   the API, was dispatched at once. If the data plane was not up yet, the ticket failed
