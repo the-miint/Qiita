@@ -1,33 +1,16 @@
 """A local HTTP server for tests that need a stand-in for a remote service."""
 
-import socketserver
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 
 from qiita_common.api_paths import LOOPBACK_HOST
+from qiita_common.loopback_http import LoopbackHTTPServer
 
 # How long shutdown() waits for the serve_forever loop to notice the stop flag;
 # the 0.5s default adds ~0.5s of pure wall-clock wait to every teardown.
 _POLL_INTERVAL_SECONDS = 0.01
-
-
-class LoopbackHTTPServer(HTTPServer):
-    """An `HTTPServer` whose bind does not look up its host's name.
-
-    `HTTPServer.server_bind` sets `server_name` from `socket.getfqdn(host)`, a
-    reverse lookup. On GitHub's macos-latest runners that lookup of `127.0.0.1`
-    took 35 s, so every test that started a server waited 35 s. Nothing here
-    reads `server_name`; it is set to the bound host as given.
-    """
-
-    def server_bind(self) -> None:
-        # HTTPServer.server_bind's parent, so the bind is unchanged.
-        socketserver.TCPServer.server_bind(self)
-        host, port = self.server_address[:2]
-        self.server_name = host
-        self.server_port = port
 
 
 @contextmanager

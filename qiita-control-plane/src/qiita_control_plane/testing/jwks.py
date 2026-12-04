@@ -18,7 +18,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
-from qiita_common.testing.loopback import LoopbackHTTPServer
+from qiita_common.loopback_http import LoopbackHTTPServer
 
 # Pinned IPv4 (not "localhost") so the server bind and the issuer URL agree
 # byte-for-byte. On macOS "localhost" can resolve to ::1, which wouldn't

@@ -57,6 +57,7 @@ from qiita_common.auth_constants import (
     STALE_TOKEN_SCOPE_HEADER,
 )
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
+from qiita_common.loopback_http import LoopbackHTTPServer
 from qiita_common.models import (
     EXPORT_ENTITY_ID,
     IDX_KEY,
@@ -925,7 +926,7 @@ def loopback_handler_factory(result: LoopbackResult):
     return Handler
 
 
-def bind_loopback(*, preferred_ports: tuple[int, ...] = ()) -> tuple[http.server.HTTPServer, int]:
+def bind_loopback(*, preferred_ports: tuple[int, ...] = ()) -> tuple[LoopbackHTTPServer, int]:
     """Bind a loopback HTTP server.
 
     AuthRocket realms vary in how strictly they validate `redirect_uri`:
@@ -938,11 +939,11 @@ def bind_loopback(*, preferred_ports: tuple[int, ...] = ()) -> tuple[http.server
     """
     for port in preferred_ports:
         try:
-            srv = http.server.HTTPServer((LOOPBACK_HOST, port), http.server.BaseHTTPRequestHandler)
+            srv = LoopbackHTTPServer((LOOPBACK_HOST, port), http.server.BaseHTTPRequestHandler)
             return srv, port
         except OSError:
             continue
-    srv = http.server.HTTPServer((LOOPBACK_HOST, 0), http.server.BaseHTTPRequestHandler)
+    srv = LoopbackHTTPServer((LOOPBACK_HOST, 0), http.server.BaseHTTPRequestHandler)
     return srv, srv.server_address[1]
 
 
