@@ -37,7 +37,7 @@ from qiita_control_plane.cli.user import feature_table as ftc
 from qiita_control_plane.cli.user._helpers import _UNSET
 from qiita_control_plane.miint import connect_with_miint
 
-from .conftest import genome_map_table
+from .conftest import genome_map_table, genome_quality_table
 
 # One 1000 bp genome fully covered in sample 1, and one 10 000 bp genome each sample
 # covers 0.6% of — extending halves, so 1.2% pooled. At a 1% threshold that genome
@@ -250,6 +250,8 @@ def _namespace(tmp_path, **overrides) -> argparse.Namespace:
         # Reference-only by default: the combined arm is opt-in, and every existing
         # test here is about the analytic the reference arm alone produces.
         "denovo_alignment_idx": None,
+        "min_completeness": None,
+        "max_contamination": None,
         "prep_sample_idx": None,
         "coverage_scope": ft.CoverageScope.POOLED.value,
         "coverage_threshold": 0.01,
@@ -1608,11 +1610,17 @@ _DENOVO_ALIGNMENT = [
     (2, 9, 50, 0, 0, 500, "500="),  # sample 2's own, on the same contig
 ]
 _DENOVO_LENGTHS = [(50, 1000)]
+# CheckM scores that clear the default gate.
+_PASSING_SCORES = (95.0, 1.0)
 
 
-def _patched_combined(monkeypatch, *, denovo_map=None, denovo_alignment=None, resolve=None):
-    """`_patched`, plus the three de novo seams. Returns the same recorder, with
-    `denovo_map_samples`, `denovo_lengths_samples` and `arm_tickets` added."""
+def _patched_combined(
+    monkeypatch, *, denovo_map=None, denovo_alignment=None, resolve=None, quality=None
+):
+    """`_patched`, plus the four de novo seams. Returns the same recorder, with
+    `denovo_map_samples`, `denovo_quality_samples`, `denovo_lengths_samples` and
+    `arm_tickets` added. `quality` maps a genome_idx to its `(completeness,
+    contamination)`; a genome it does not name scores `_PASSING_SCORES`."""
     # The exported-feature mint has to answer for BOTH arms' genomes: a qiita genome
     # is minted a handle exactly as a reference one is, which is the point of the two
     # arms sharing one `qiita.genome` space.
@@ -1655,6 +1663,18 @@ def _patched_combined(monkeypatch, *, denovo_map=None, denovo_alignment=None, re
         return genome_map_table(the_map[prep_sample_idx])
 
     monkeypatch.setattr(ftc, "_fetch_assembly_genome_map", _assembly_map)
+    rec["denovo_quality_samples"] = []
+
+    def _assembly_quality(base_url, token, *, prep_sample_idx, processing_idx):
+        rec["denovo_quality_samples"].append((prep_sample_idx, processing_idx))
+        return genome_quality_table(
+            {
+                e["genome_idx"]: (quality or {}).get(e["genome_idx"], _PASSING_SCORES)
+                for e in the_map[prep_sample_idx]
+            }
+        )
+
+    monkeypatch.setattr(ftc, "_fetch_assembly_genome_quality", _assembly_quality)
 
     def _assembly_ticket(base_url, token, *, prep_sample_idx, processing_idx, table):
         rec["denovo_lengths_samples"].append(prep_sample_idx)
@@ -1803,9 +1823,60 @@ def test_a_combined_build_keys_the_map_and_the_lengths_by_sample(monkeypatch, tm
     assert rec["denovo_lengths_table"] == "assembled_sequence"
 
 
+def test_a_genome_below_the_checkm_gate_gives_its_reads_back_to_the_reference(
+    monkeypatch, tmp_path
+):
+    """Prep_sample 1's genome scores below the default completeness floor, so read 2 is
+    counted on the reference genome that also placed it, and prep_sample 2's genome, which
+    passes, keeps its own read. Each mapped prep_sample's scores are read from the
+    same run as its map."""
+    rec = _patched_combined(monkeypatch, quality={900: (40.0, 1.0)})
+    args = _namespace(tmp_path, denovo_alignment_idx=4)
+
+    assert ftc._handle_feature_table_build(args, parser=None) == 0
+    assert rec["denovo_quality_samples"] == [(1, 11), (2, 11)]
+    rows = _table_rows(args.output)
+    assert not any(genome == "qiita-900" for _, genome, _ in rows)
+    assert ("QM1", "GCF_200", 1.0) in rows
+    assert ("QM2", "qiita-901", 1.0) in rows
+
+
+def test_the_checkm_bounds_are_flags_and_the_manifest_records_them(monkeypatch, tmp_path):
+    """A lower floor admits the genome the default gate drops, and the manifest
+    records the bounds the map was gated on."""
+    _patched_combined(monkeypatch, quality={900: (40.0, 1.0)})
+    args = _namespace(tmp_path, denovo_alignment_idx=4, min_completeness=30.0)
+
+    assert ftc._handle_feature_table_build(args, parser=None) == 0
+    assert ("QM1", "qiita-900", 1.0) in _table_rows(args.output)
+    denovo = json.loads((tmp_path / "table.manifest.json").read_text())["table"]["denovo"]
+    assert denovo["quality_gate"] == {"min_completeness": 30.0, "max_contamination": 10.0}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"min_completeness": 60.0}, "without --denovo-alignment-idx"),
+        ({"max_contamination": 5.0}, "without --denovo-alignment-idx"),
+        ({"denovo_alignment_idx": 4, "min_completeness": 150.0}, "min_completeness"),
+        ({"denovo_alignment_idx": 4, "max_contamination": float("nan")}, "max_contamination"),
+    ],
+)
+def test_a_checkm_bound_that_gates_nothing_or_is_not_a_percentage_is_refused_first(
+    monkeypatch, tmp_path, capsys, overrides, message
+):
+    """Refused from the flags alone, before any request: no fake is installed, so a
+    request would fail on the network with a different message."""
+    monkeypatch.setattr(ftc._common, "read_token", lambda: "token")
+    args = _namespace(tmp_path, **overrides)
+
+    assert ftc._handle_feature_table_build(args, parser=None) == 1
+    assert message in capsys.readouterr().err
+
+
 def test_a_sample_that_assembled_nothing_stays_reference_only(monkeypatch, tmp_path):
-    """The 404 on that sample's map is the design's graceful path, not an error: the
-    build succeeds and the sample keeps its reference placement.
+    """A 404 on that sample's map leaves it without a de novo arm: the build
+    succeeds and the sample keeps its reference placement.
 
     Run at threshold 0 so breadth of coverage does not confound the point — at 1% it
     does, and that is the subject of the test below rather than of this one.
@@ -1910,6 +1981,7 @@ def test_a_cohort_where_nothing_assembled_degrades_to_a_reference_only_build(
     denovo = json.loads((tmp_path / "table.manifest.json").read_text())["table"]["denovo"]
     assert denovo == {
         "applied": False,
+        "quality_gate": {"min_completeness": 50.0, "max_contamination": 10.0},
         "parts": [],
         "sample_part": {},
         "prep_samples_with_a_de_novo_arm": 0,
@@ -2069,6 +2141,13 @@ def _patched_two_pools(
         return genome_map_table(the_map[(prep_sample_idx, processing_idx)])
 
     monkeypatch.setattr(ftc, "_fetch_assembly_genome_map", _assembly_map)
+    monkeypatch.setattr(
+        ftc,
+        "_fetch_assembly_genome_quality",
+        lambda base_url, token, *, prep_sample_idx, processing_idx: genome_quality_table(
+            {e["genome_idx"]: _PASSING_SCORES for e in the_map[(prep_sample_idx, processing_idx)]}
+        ),
+    )
     rec["denovo_lengths"] = []
 
     def _assembly_ticket(base_url, token, *, prep_sample_idx, processing_idx, table):

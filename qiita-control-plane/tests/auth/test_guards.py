@@ -19,6 +19,7 @@ from qiita_common.models import StudyRecordView, Tier
 from qiita_control_plane.auth.guards import (
     _TIER_ORDER,
     OwnedResourceRefusal,
+    _access_row_allows,
     caller_effective_tier,
     caller_metadata_tiers,
     caller_tier_reaches,
@@ -33,7 +34,7 @@ from qiita_control_plane.repositories.study_access import (
     CallerMetadataTiers,
     CallerStudyAccessRow,
 )
-from qiita_control_plane.testing.db_seeds import seed_study
+from qiita_control_plane.testing.db_seeds import seed_study, set_study_default_tier
 from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
     delete_principal,
@@ -1114,6 +1115,113 @@ async def test_filter_studies_empty_input_is_empty(study_access_ctx):
 
 
 # ---------------------------------------------------------------------------
+# The read rule: a public default admits a read by a caller with no grant
+# ---------------------------------------------------------------------------
+
+# (the study's default tier, the gate's minimum tier, whether a caller who
+# neither owns the study nor holds a grant on it passes). Such a caller ranks
+# public on every study, so they pass a PUBLIC minimum anywhere. Only a public
+# default also admits them at VIEWER, and nothing admits them above it. The
+# viewer- and admin-default rows show that the default must be public, not
+# merely at or below the minimum.
+_READ_RULE_CASES = [
+    pytest.param(Tier.PUBLIC, Tier.PUBLIC, True, id="public-default-at-public"),
+    pytest.param(Tier.PUBLIC, Tier.VIEWER, True, id="public-default-at-viewer"),
+    pytest.param(Tier.PUBLIC, Tier.MEMBER, False, id="public-default-at-member"),
+    pytest.param(Tier.PUBLIC, Tier.ADMIN, False, id="public-default-at-admin"),
+    pytest.param(Tier.VIEWER, Tier.VIEWER, False, id="viewer-default-at-viewer"),
+    pytest.param(Tier.MEMBER, Tier.PUBLIC, True, id="member-default-at-public"),
+    pytest.param(Tier.MEMBER, Tier.VIEWER, False, id="member-default-at-viewer"),
+    pytest.param(Tier.MEMBER, Tier.MEMBER, False, id="member-default-at-member"),
+    pytest.param(Tier.MEMBER, Tier.ADMIN, False, id="member-default-at-admin"),
+    pytest.param(Tier.ADMIN, Tier.VIEWER, False, id="admin-default-at-viewer"),
+]
+
+
+async def _gate_admits(
+    gate: str, ctx, *, caller, min_tier: Tier, refusal_status: int = 403
+) -> bool:
+    """Whether `gate` admits `caller` on ctx's study at `min_tier`: True when it
+    passes, False when it refuses (`refusal_status` from the raising gates, the
+    study left out by the narrowing one)."""
+    from qiita_control_plane.auth.guards import (
+        filter_studies_caller_can_read,
+        require_caller_has_tier_on_all_studies,
+        require_study_access,
+    )
+
+    study_idx, pool = ctx["study_idx"], ctx["pool"]
+    if gate == "filter_studies_caller_can_read":
+        got = await filter_studies_caller_can_read(
+            pool, caller=caller, study_idxs=[study_idx], min_tier=min_tier
+        )
+        return got == {study_idx}
+    try:
+        if gate == "require_caller_has_tier_on_all_studies":
+            await require_caller_has_tier_on_all_studies(
+                pool, caller=caller, study_idxs=[study_idx], min_tier=min_tier
+            )
+        else:
+            await require_study_access(min_tier)(study_idx=study_idx, p=caller, pool=pool)
+    except HTTPException as exc:
+        assert exc.status_code == refusal_status, exc.detail
+        return False
+    return True
+
+
+_READ_RULE_GATES = [
+    "filter_studies_caller_can_read",
+    "require_caller_has_tier_on_all_studies",
+    "require_study_access",
+]
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("gate", _READ_RULE_GATES)
+@pytest.mark.parametrize(("default_tier", "min_tier", "admitted"), _READ_RULE_CASES)
+async def test_a_public_default_admits_a_no_grant_caller_to_a_read(
+    study_access_ctx, gate, default_tier, min_tier, admitted
+):
+    """Every gate that decides study access agrees on the read rule: a caller
+    with no grant reads a study whose default tier is public, and is refused
+    anything above a read there, and anything above public everywhere else."""
+    await set_study_default_tier(
+        study_access_ctx["pool"], study_idx=study_access_ctx["study_idx"], tier=default_tier
+    )
+    caller = _human_with_idx(study_access_ctx["caller_idx"])
+
+    got = await _gate_admits(gate, study_access_ctx, caller=caller, min_tier=min_tier)
+
+    assert got is admitted
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("gate", _READ_RULE_GATES)
+async def test_a_public_default_does_not_admit_anonymous(study_access_ctx, gate):
+    """A public default admits signed-in callers only: every gate refuses
+    Anonymous on a public-default study, the raising gates with 401 and the
+    narrowing one with the empty set."""
+    await set_study_default_tier(
+        study_access_ctx["pool"], study_idx=study_access_ctx["study_idx"], tier=Tier.PUBLIC
+    )
+
+    got = await _gate_admits(
+        gate, study_access_ctx, caller=_anon(), min_tier=Tier.VIEWER, refusal_status=401
+    )
+
+    assert got is False
+
+
+@pytest.mark.parametrize("row_default_tier", [Tier.PUBLIC, None], ids=["public-default", "no-row"])
+def test_access_row_allows_refuses_anonymous(row_default_tier):
+    """The predicate itself refuses Anonymous, on a public-default study and on
+    the missing-study row it otherwise admits, so a gate without its own 401
+    does not admit Anonymous."""
+    row = None if row_default_tier is None else _access_row(default_tier=row_default_tier)
+    assert _access_row_allows(row, caller=_anon(), min_tier=Tier.PUBLIC) is False
+
+
+# ---------------------------------------------------------------------------
 # Study-record read rule (study_record_view, caller_effective_tier, caller_tier_reaches)
 # ---------------------------------------------------------------------------
 
@@ -1189,6 +1297,16 @@ def test_caller_tier_reaches_ignores_a_bypass_role():
     shared = _access_row(access_tier=Tier.MEMBER)
     assert caller_tier_reaches(shared, caller=caller, tier=Tier.MEMBER)
     assert not caller_tier_reaches(shared, caller=caller, tier=Tier.ADMIN)
+
+
+def test_caller_tier_reaches_ignores_a_public_default():
+    """min_tier filters on the caller's own tier, so a public default, which
+    admits every signed-in caller to a read, does not lift a caller with no
+    grant to `viewer`. They rank public there, as everywhere else."""
+    public_study = _access_row(default_tier=Tier.PUBLIC)
+    caller = _human_with_idx(7)
+    assert caller_tier_reaches(public_study, caller=caller, tier=Tier.PUBLIC)
+    assert not caller_tier_reaches(public_study, caller=caller, tier=Tier.VIEWER)
 
 
 @pytest.mark.parametrize(

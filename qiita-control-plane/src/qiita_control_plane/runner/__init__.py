@@ -96,9 +96,9 @@ from ._base import (
     _INFRA_RETRY_BACKOFF_CAP_SECONDS,
     _INFRA_UNREACHABLE_KINDS,
     _PATH_SUFFIX,
-    _POLL_DB_READ_BACKOFF_SECONDS,
-    _POLL_DB_READ_MAX_ATTEMPTS,
     _POLL_DB_READ_TIMEOUT_SECONDS,
+    _RUNNER_DB_BACKOFF_SECONDS,
+    _RUNNER_DB_MAX_ATTEMPTS,
     _STEP_POLL_INTERVAL_SECONDS,
     _TRANSIENT_DB_ERRORS,
     _UPLOAD_IDX_SUFFIX,
@@ -129,7 +129,6 @@ from ._db import (
     _safe_entry_name,
     _transition_to_failed,
     _transition_to_no_data,
-    _transition_to_processing_for_resume,
 )
 from ._dispatch import (
     _OOM_MEMORY_GROWTH,
@@ -171,6 +170,7 @@ from ._mask import (
     _workflow_needs_mask,
     mask_params_both_derivations,
 )
+from ._placement import placement_processing_params, placement_settings_params
 from ._processing import (
     _mint_processing_idx,
     _workflow_needs_processing,
@@ -251,6 +251,8 @@ from ._workflow import (
 )
 
 __all__: list[str] = [
+    "placement_processing_params",
+    "placement_settings_params",
     "ActionCeiling",
     "ActionDefinition",
     "Any",
@@ -302,12 +304,12 @@ __all__: list[str] = [
     "_NO_STEP_FLOOR",
     "_OOM_MEMORY_GROWTH",
     "_PATH_SUFFIX",
-    "_POLL_DB_READ_BACKOFF_SECONDS",
-    "_POLL_DB_READ_MAX_ATTEMPTS",
     "_POLL_DB_READ_TIMEOUT_SECONDS",
     "_QC_RESOLVED_FILTER_TAIL",
     "_QC_RESOLVED_MIN_LENGTH",
     "_REFERENCE_CHUNKS_TABLE",
+    "_RUNNER_DB_BACKOFF_SECONDS",
+    "_RUNNER_DB_MAX_ATTEMPTS",
     "_STEP_POLL_INTERVAL_SECONDS",
     "_TIMEOUT_WALLTIME_GROWTH",
     "_TRANSIENT_DB_ERRORS",
@@ -385,7 +387,6 @@ __all__: list[str] = [
     "_submission_bad_input",
     "_transition_to_failed",
     "_transition_to_no_data",
-    "_transition_to_processing_for_resume",
     "_workflow_declares_input",
     "_workflow_needs_adapters",
     "_workflow_needs_mask",

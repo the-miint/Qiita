@@ -8,16 +8,31 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
+    URL_PROCESSING_STATUS,
     URL_REFERENCE_INDEX_REMOVE,
+    URL_REFERENCE_PLACEMENT_RUN_CURRENT,
     URL_WORK_TICKET_RUN,
 )
-from qiita_common.models import INDEX_TYPE_KREPP, ReferenceIndexState
+from qiita_common.models import (
+    INDEX_TYPE_KREPP,
+    PlacementRunKey,
+    ProcessingStatus,
+    ReferenceIndexState,
+)
+from qiita_common.placement_constants import (
+    PLACEMENT_PROCESSING_VERSION,
+    PLACEMENT_PROCESSING_WORKFLOW,
+)
+
+from qiita_control_plane.repositories.processing import mint_processing
+from qiita_control_plane.runner import placement_processing_params
 
 pytestmark = pytest.mark.db
 
 _ACTION_ID = "krepp-redrive-test"
 _VERSION = "1.0.0"
 _WT = "qiita_control_plane.routes.work_ticket"
+_REF = "qiita_control_plane.routes.reference"
 
 
 @pytest_asyncio.fixture
@@ -168,3 +183,96 @@ async def test_remove_404s_a_build_of_another_reference(client, failed_ticket_on
     w = failed_ticket_on_build
     resp = await client.post(_remove_url(w, reference_idx=w["reference_idx"] + 100000))
     assert resp.status_code == 404
+
+
+async def test_current_placement_runs_asks_the_data_plane_about_the_active_build(
+    client, failed_ticket_on_build, monkeypatch
+):
+    """The route asks the data plane about the placements minted for the reference's
+    active build, the linked krepp and the cap fraction, and no other; it 404s a
+    reference with no active build and 422s a fraction outside (0, 1]."""
+    w = failed_ticket_on_build
+    url = URL_REFERENCE_PLACEMENT_RUN_CURRENT.format(reference_idx=w["reference_idx"])
+    asked = []
+
+    async def fake_runs(**kwargs):
+        asked.append(kwargs)
+        return [
+            PlacementRunKey(prep_sample_idx=11, processing_idx=p, assembly_processing_idx=900 + i)
+            for i, p in enumerate(kwargs["processing_idxs"])
+        ]
+
+    monkeypatch.setattr(_REF + ".current_placement_runs", fake_runs)
+    monkeypatch.setattr(_REF + ".linked_krepp_version", lambda: "v0.12.3")
+
+    resp = await client.get(url, params={"cap_fraction": 0.5})
+    assert resp.status_code == 404, "the only build is retired"
+
+    await w["pool"].execute(
+        "UPDATE qiita.reference_index SET state = $2 WHERE reference_index_idx = $1",
+        w["build"],
+        ReferenceIndexState.ACTIVE,
+    )
+    for bad in (0, 1.5, "a"):
+        resp = await client.get(url, params={"cap_fraction": bad})
+        assert resp.status_code == 422, bad
+
+    resp = await client.get(url, params={"cap_fraction": 0.5})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["processing_idxs"] == [] and resp.json()["runs"] == []
+    assert asked == [], "no placement minted with these settings: nothing to ask"
+
+    # Two assembly runs placed with the route's settings, one at another fraction, one
+    # by another krepp, one with other placer settings (an object the lookup's `{}`
+    # is contained in), and one deprecated. Assembly processing_idxs are random:
+    # params are unique fleet-wide in the test database.
+    base = secrets.randbelow(10**12)
+    minted = {}
+    for assembly, krepp, fraction, placer_settings in [
+        (base, "v0.12.3", 0.5, None),
+        (base + 1, "v0.12.3", 0.5, None),
+        (base, "v0.12.3", 0.33, None),
+        (base, "v0.13.0", 0.5, None),
+        (base, "v0.12.3", 0.5, {"chisq": "0.5"}),
+        (base + 2, "v0.12.3", 0.5, None),
+    ]:
+        params = placement_processing_params(
+            assembly_processing_idx=assembly,
+            reference_index_idx=w["build"],
+            placer_version=krepp,
+            cap_fraction=fraction,
+        )
+        if placer_settings is not None:
+            params["placer_settings"] = placer_settings
+        row = await mint_processing(
+            w["pool"],
+            workflow=PLACEMENT_PROCESSING_WORKFLOW,
+            version=PLACEMENT_PROCESSING_VERSION,
+            params=params,
+        )
+        minted[(assembly, krepp, fraction, placer_settings is None)] = row["processing_idx"]
+    deprecated = minted[(base + 2, "v0.12.3", 0.5, True)]
+    resp = await client.patch(
+        URL_PROCESSING_STATUS.format(processing_idx=deprecated),
+        json={
+            "status": ProcessingStatus.DEPRECATED,
+            "reason": "a placement deprecated in the test",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    expected = {minted[(base, "v0.12.3", 0.5, True)], minted[(base + 1, "v0.12.3", 0.5, True)]}
+
+    resp = await client.get(url, params={"cap_fraction": 0.5})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert set(body.pop("processing_idxs")) == expected
+    runs = body.pop("runs")
+    assert body == {
+        "reference_idx": w["reference_idx"],
+        "reference_index_idx": w["build"],
+        "placer": "krepp",
+        "placer_version": "v0.12.3",
+        "cap_fraction": 0.5,
+    }
+    assert {r["processing_idx"] for r in runs} == expected
+    assert [set(a["processing_idxs"]) for a in asked] == [expected]

@@ -1,12 +1,22 @@
+import gzip
 import os
+import stat
 
 import pytest
+from qiita_common.log_tail import read_text_tail
 
 from qiita_control_plane.routes.work_ticket import _RUN_APPLICABLE_STATES
 from qiita_control_plane.scratch_reclaim import (
     RECLAIMABLE_STATES,
+    compress_log,
     measure_workspace,
     reclaim_workspace,
+)
+from qiita_control_plane.workspace import (
+    STEP_LOG_TAIL_MAX_BYTES,
+    compressed_step_log,
+    read_step_log_tail,
+    step_log_tail,
 )
 
 
@@ -32,6 +42,13 @@ def _make_ticket(root, idx, *, attempts=2):
     return ticket
 
 
+def _kept_log(attempt_dir, name):
+    """A reclaimed log's bytes, read back from its gzip."""
+    logs = attempt_dir / "logs"
+    assert not (logs / name).exists()
+    return gzip.decompress((logs / f"{name}.gz").read_bytes())
+
+
 def test_reclaim_keeps_every_attempts_logs_and_removes_the_rest(tmp_path):
     ticket = _make_ticket(tmp_path, 7)
 
@@ -40,8 +57,8 @@ def test_reclaim_keeps_every_attempts_logs_and_removes_the_rest(tmp_path):
     for attempt in (1, 2):
         attempt_dir = ticket / "align" / f"attempt-{attempt}"
         assert sorted(p.name for p in attempt_dir.iterdir()) == ["logs"]
-        assert (attempt_dir / "logs" / "stdout").read_bytes() == f"out-{attempt}".encode()
-        assert (attempt_dir / "logs" / "stderr").exists()
+        assert _kept_log(attempt_dir, "stdout") == f"out-{attempt}".encode()
+        assert _kept_log(attempt_dir, "stderr") == b""
 
 
 def test_a_file_that_cannot_be_unlinked_does_not_stop_the_other_attempts(tmp_path, monkeypatch):
@@ -117,9 +134,24 @@ def test_measure_reports_the_inodes_the_reclaim_leaves_behind(tmp_path):
 
     usage = measure_workspace(tmp_path, 7)
 
-    # ticket/, align/, attempt-1/, logs/, stdout, stderr
-    assert usage.kept_inodes == 6
+    # ticket/, align/, attempt-1/, logs/, and a gzip and a tail for each of stdout, stderr
+    assert usage.kept_inodes == 8
+    assert usage.uncompressed_log_bytes == usage.log_bytes == 5
     assert usage.inodes > usage.kept_inodes
+
+
+@pytest.mark.parametrize("left", [["gz"], ["gz", "tail"], ["gz.partial"], ["gz", "tail.partial"]])
+def test_measure_after_an_interrupted_run_counts_what_the_next_run_leaves(tmp_path, left):
+    ticket = _make_ticket(tmp_path, 7, attempts=1)
+    logs = ticket / "align" / "attempt-1" / "logs"
+    for suffix in left:
+        (logs / f"stdout.{suffix}").write_bytes(b"left by a stopped run")
+    planned = measure_workspace(tmp_path, 7)
+
+    assert reclaim_workspace(tmp_path, 7) == []
+
+    after = measure_workspace(tmp_path, 7)
+    assert planned.kept_inodes == after.inodes == after.kept_inodes == 8
 
 
 def _lock_tree(root):
@@ -154,7 +186,7 @@ def test_read_only_container_output_dirs_are_reclaimed_and_logs_untouched(tmp_pa
     assert reclaim_workspace(tmp_path, 7) == []
 
     assert sorted(p.name for p in attempt_dir.iterdir()) == ["logs"]
-    assert (attempt_dir / "logs" / "stdout").exists()
+    assert _kept_log(attempt_dir, "stdout") == b"out-1"
     assert (attempt_dir / "logs").stat().st_mode == logs_mode
 
 
@@ -182,7 +214,7 @@ def test_a_dir_that_cannot_be_made_writable_is_reported_and_the_rest_still_goes(
     assert errors and any("locked" in e for e in errors)
     assert (locked / "f").exists()
     assert not (attempt_dir / "tmp").exists()
-    assert (attempt_dir / "logs" / "stdout").exists()
+    assert _kept_log(attempt_dir, "stdout") == b"out-1"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
@@ -202,6 +234,183 @@ def test_a_read_only_dir_the_user_does_not_own_is_reported_not_chmodded(
     errors = reclaim_workspace(tmp_path, 7)
 
     assert errors and any("locked" in e for e in errors)
-    assert chmods == []
+    assert [a for a in chmods if (attempt_dir / "logs") not in a[0].parents] == []
     assert (locked / "f").exists()
-    assert (attempt_dir / "logs" / "stdout").exists()
+    assert (attempt_dir / "logs" / "stdout.gz").exists()
+
+
+# Around the route's byte cap, and over its line cap with short lines.
+_TAIL_CASES = {
+    "small": b"one\ntwo\nthree\n",
+    "no trailing newline": b"one\ntwo",
+    "at the byte cap": b"x" * (STEP_LOG_TAIL_MAX_BYTES - 2) + b"\nz",
+    "one over the byte cap": b"x" * (STEP_LOG_TAIL_MAX_BYTES - 2) + b"\nyz",
+    "two over the byte cap": b"x" * (STEP_LOG_TAIL_MAX_BYTES - 2) + b"\nyzw",
+    "well over the byte cap": b"".join(b"line %d\n" % i for i in range(100_000)),
+    "over the line cap": b"".join(b"%d\n" % i for i in range(6000)),
+    "empty": b"",
+}
+
+
+def _log(tmp_path, data, mode=0o640):
+    logs = tmp_path / "logs"
+    logs.mkdir(exist_ok=True)
+    log = logs / "stderr"
+    log.write_bytes(data)
+    log.chmod(mode)
+    os.utime(log, (1_700_000_000, 1_700_000_000))
+    return log
+
+
+def test_reclaim_compresses_only_the_step_logs(tmp_path):
+    ticket = _make_ticket(tmp_path, 7, attempts=1)
+    other = ticket / "align" / "attempt-1" / "logs" / "other.log"
+    other.write_bytes(b"not a step log")
+
+    assert reclaim_workspace(tmp_path, 7) == []
+
+    assert sorted(p.name for p in other.parent.iterdir()) == [
+        "other.log",
+        "stderr.gz",
+        "stderr.tail",
+        "stdout.gz",
+        "stdout.tail",
+    ]
+    assert other.read_bytes() == b"not a step log"
+
+
+@pytest.mark.parametrize("data", _TAIL_CASES.values(), ids=_TAIL_CASES.keys())
+@pytest.mark.parametrize("max_lines", [1, 200, 5000])
+def test_a_compressed_log_serves_the_same_tail_and_keeps_every_byte(tmp_path, data, max_lines):
+    log = _log(tmp_path, data)
+    before = read_step_log_tail(log, max_lines=max_lines)
+
+    compress_log(log)
+
+    assert not log.exists()
+    assert gzip.decompress(compressed_step_log(log).read_bytes()) == data
+    assert read_step_log_tail(log, max_lines=max_lines) == before
+
+
+def test_the_compressed_files_keep_the_logs_permissions_and_times(tmp_path):
+    log = _log(tmp_path, b"hello\n", mode=0o640)
+
+    compress_log(log)
+
+    for kept in (compressed_step_log(log), step_log_tail(log)):
+        st = kept.stat()
+        assert stat.S_IMODE(st.st_mode) == 0o640
+        assert st.st_mtime == 1_700_000_000
+
+
+def _route_view(log):
+    return read_step_log_tail(log, max_lines=5000)
+
+
+def test_a_run_interrupted_while_writing_the_gzip_is_finished_by_the_next(tmp_path):
+    data = _TAIL_CASES["well over the byte cap"]
+    log = _log(tmp_path, data)
+    expected = _route_view(log)
+    (log.parent / "stderr.gz.partial").write_bytes(b"half a gzip")
+    assert _route_view(log) == expected
+
+    compress_log(log)
+
+    assert gzip.decompress(compressed_step_log(log).read_bytes()) == data
+    assert sorted(p.name for p in log.parent.iterdir()) == ["stderr.gz", "stderr.tail"]
+    assert _route_view(log) == expected
+
+
+@pytest.mark.parametrize("left", [["gz"], ["gz", "tail"]])
+def test_a_plain_log_rewrites_whatever_its_gzip_and_tail_hold(tmp_path, left):
+    """No path writes a plain log beside an older gzip and tail; if one did, the plain
+    log wins."""
+    log = _log(tmp_path, b"stale\n")
+    compress_log(log)
+    published = {"gz": compressed_step_log(log), "tail": step_log_tail(log)}
+    for k in {"gz", "tail"} - set(left):
+        published[k].unlink()
+    data = _TAIL_CASES["well over the byte cap"]
+    log.write_bytes(data)
+    expected = read_text_tail(log, max_lines=5000, max_bytes=STEP_LOG_TAIL_MAX_BYTES)
+
+    compress_log(log)
+
+    assert not log.exists()
+    assert gzip.decompress(compressed_step_log(log).read_bytes()) == data
+    assert _route_view(log) == expected
+
+
+def test_a_stdout_gz_that_is_not_a_gzip_is_replaced(tmp_path):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    log = logs / "stdout"
+    log.write_bytes(b"the real stdout\n")
+    compressed_step_log(log).write_bytes(b"not a gzip")
+
+    compress_log(log)
+
+    assert gzip.decompress(compressed_step_log(log).read_bytes()) == b"the real stdout\n"
+    assert _route_view(log) == ("the real stdout", False)
+
+
+def test_reclaiming_a_reclaimed_ticket_changes_nothing(tmp_path):
+    ticket = _make_ticket(tmp_path, 7, attempts=1)
+    assert reclaim_workspace(tmp_path, 7) == []
+    logs = ticket / "align" / "attempt-1" / "logs"
+    snapshot = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in logs.iterdir()}
+
+    assert reclaim_workspace(tmp_path, 7) == []
+
+    assert {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in logs.iterdir()} == snapshot
+    assert measure_workspace(tmp_path, 7).uncompressed_log_bytes == 0
+
+
+def test_a_symlink_named_as_a_step_log_is_left_alone(tmp_path):
+    root = tmp_path / "ticket"
+    ticket = _make_ticket(root, 7, attempts=1)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep")
+    logs = ticket / "align" / "attempt-1" / "logs"
+    (logs / "stdout").unlink()
+    (logs / "stdout").symlink_to(outside)
+
+    assert reclaim_workspace(root, 7) == []
+
+    assert (logs / "stdout").is_symlink()
+    assert outside.read_text() == "keep"
+    assert not compressed_step_log(logs / "stdout").exists()
+    assert not step_log_tail(logs / "stdout").exists()
+
+
+def test_the_compressed_files_take_the_logs_group(tmp_path):
+    log = _log(tmp_path, b"hello\n")
+    other = [g for g in os.getgroups() if g != log.stat().st_gid]
+    if not other:
+        pytest.skip("the test user is in no group but the one new files get")
+    os.chown(log, -1, other[0])
+    gid = other[0]
+
+    compress_log(log)
+
+    assert compressed_step_log(log).stat().st_gid == gid
+    assert step_log_tail(log).stat().st_gid == gid
+
+
+def test_a_log_reclaim_removes_while_the_route_reads_it_is_read_from_its_tail(
+    tmp_path, monkeypatch
+):
+    import qiita_control_plane.workspace as workspace
+
+    log = _log(tmp_path, _TAIL_CASES["well over the byte cap"])
+    expected = _route_view(log)
+    real = workspace.read_text_tail
+
+    def reclaim_first(path, **kwargs):
+        if path == log:
+            compress_log(log)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(workspace, "read_text_tail", reclaim_first)
+
+    assert _route_view(log) == expected

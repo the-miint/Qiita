@@ -174,6 +174,39 @@ async def test_human_mint_denies_a_sample_shared_into_an_unreadable_study_403(
     assert str(pool_alignment_seed["study_1"]) not in detail
 
 
+async def test_human_mint_signs_a_cohort_read_through_a_public_default(ctx, public_alignment_seed):
+    """The reader holds no grant on study_1, whose default tier is public. The
+    default admits a read, so the mint signs ps_a as it would for a grantee."""
+    seed = public_alignment_seed
+    resp = await ctx["user"].post(
+        _mint_url(seed["align_1"]),
+        json={"prep_sample_idx": [seed["ps_a"]], "columns": _COLUMNS},
+    )
+    assert resp.status_code == 201, resp.text
+    assert _decode_ticket_payload(resp.json()["ticket"])["filter"]["prep_sample_idx"] == [
+        seed["ps_a"]
+    ]
+
+
+async def test_human_mint_refuses_a_cohort_mixing_a_public_and_a_private_study_403(
+    ctx, public_alignment_seed
+):
+    """ps_e is linked to study_1 (public default) and study_2 (member default, no
+    grant). The rule must hold on every study a prep_sample links to, so the
+    public default on one does not open the other: 403, naming study_2. Adding a
+    readable prep_sample to the request does not narrow it to that one."""
+    seed = public_alignment_seed
+    for cohort in ([seed["ps_e"]], [seed["ps_a"], seed["ps_e"]]):
+        resp = await ctx["user"].post(
+            _mint_url(seed["align_1"]),
+            json={"prep_sample_idx": cohort, "columns": _COLUMNS},
+        )
+        assert resp.status_code == 403, resp.text
+        detail = resp.json()["detail"]
+        assert str(seed["study_2"]) in detail
+        assert str(seed["study_1"]) not in detail
+
+
 async def test_human_mint_403_names_the_offending_study(ctx, pool_alignment_seed):
     """The 403 has to be actionable: it names the study the caller lacks, so a
     scientist can go ask for access rather than guess."""

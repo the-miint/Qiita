@@ -334,6 +334,34 @@ async def test_record_completed_is_idempotent(postgres_pool):
         await _cleanup(postgres_pool, wt_idx, *rest)
 
 
+async def test_record_submitted_repeats_for_the_same_job_id_only(postgres_pool):
+    """A repeat with the job id already recorded leaves the row as it is (the runner
+    repeats the write when its reply was lost); another job id still raises."""
+    wt_idx, *rest = await _seed_work_ticket(postgres_pool)
+    try:
+        await step_progress.record_submitting(
+            postgres_pool,
+            work_ticket_idx=wt_idx,
+            step_index=0,
+            attempt=0,
+            step_name="align",
+            compute_target=ComputeTarget.SLURM,
+            job_name=f"qiita-wt{wt_idx}-align-a0",
+        )
+        for _ in range(2):
+            await step_progress.record_submitted(
+                postgres_pool, work_ticket_idx=wt_idx, step_index=0, attempt=0, slurm_job_id=99
+            )
+        with pytest.raises(RuntimeError, match="actual state 'submitted'"):
+            await step_progress.record_submitted(
+                postgres_pool, work_ticket_idx=wt_idx, step_index=0, attempt=0, slurm_job_id=100
+            )
+        rows = await step_progress.load_step_progress(postgres_pool, wt_idx)
+        assert [(r.state, r.slurm_job_id) for r in rows] == [(StepProgressState.SUBMITTED, 99)]
+    finally:
+        await _cleanup(postgres_pool, wt_idx, *rest)
+
+
 async def test_in_process_entry_rejects_job_id_at_db(postgres_pool):
     """Defense-in-depth: handing a job id to an in-process (control_plane)
     entry trips the slurm-fields CHECK loudly instead of recording a

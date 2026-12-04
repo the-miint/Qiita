@@ -31,6 +31,7 @@ from typing import Literal
 import asyncpg
 from qiita_common.hashing import canonical_params_hash
 from qiita_common.models import ProcessingStatus
+from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
 
 from . import require_transaction
 from ._sample_scope import sample_scope_sql
@@ -123,6 +124,30 @@ async def mint_processing(
         raise ProcessingDeprecated(str(exc)) from exc
 
 
+async def processing_idxs_containing(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, params: dict
+) -> list[int]:
+    """The processing_idx of every active qiita.processing row whose params hold each
+    top-level key of `params` with that value: the processings that share the
+    settings `params` names and differ in the others. A deprecated one is left out.
+
+    jsonb `@>` alone would match an object or array value by containment, and an
+    empty object is contained in every object; each such value is also compared by
+    equality."""
+    args: list = [json.dumps(params), ProcessingStatus.ACTIVE.value]
+    whole = []
+    for key, value in params.items():
+        if isinstance(value, dict | list):
+            args += [key, json.dumps(value)]
+            whole.append(f" AND params -> ${len(args) - 1}::text = ${len(args)}::jsonb")
+    rows = await pool_or_conn.fetch(
+        "SELECT processing_idx FROM qiita.processing WHERE params @> $1::jsonb AND status = $2"
+        + "".join(whole),
+        *args,
+    )
+    return [r["processing_idx"] for r in rows]
+
+
 async def fetch_processing_by_idx(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     processing_idx: int,
@@ -148,7 +173,8 @@ async def list_processing(
     limit: int,
 ) -> list[asyncpg.Record]:
     """Return up to `limit` qiita.processing rows, newest first, each with its
-    per-run sample tally under the same narrowings.
+    per-run sample tally under the same narrowings. A placement's processing
+    (`PLACEMENT_PROCESSING_WORKFLOW`) is left out: it has no per-sample gate.
 
     `visible_to_principal_idx` has no default: None means "see every sample", so a
     caller that omitted it by accident would get fleet-wide visibility silently.
@@ -189,20 +215,26 @@ async def list_processing(
         prep_sample_idx=prep_sample_idx,
         visible_to_principal_idx=visible_to_principal_idx,
     )
+    args.append(PLACEMENT_PROCESSING_WORKFLOW)
+    workflow_predicate = f"p.workflow <> ${len(args)}"
     status_predicate = ""
     if status is not None:
         args.append(status.value)
         status_predicate = f"p.status = ${len(args)}"
     args.append(limit)
     limit_param = f"${len(args)}"
-    # `narrowed` and `status` are independent WHERE sources, so the connective is
-    # computed rather than baked into either fragment.
+    # The WHERE joins the workflow predicate, which is always present, with the
+    # narrowing and the status predicates, each present only when asked for.
     where_parts = [
         part
-        for part in ("t.processing_idx IS NOT NULL" if narrowed else "", status_predicate)
+        for part in (
+            workflow_predicate,
+            "t.processing_idx IS NOT NULL" if narrowed else "",
+            status_predicate,
+        )
         if part
     ]
-    where_sql = ("  WHERE " + " AND ".join(where_parts)) if where_parts else ""
+    where_sql = "  WHERE " + " AND ".join(where_parts)
     query = (
         "WITH tally AS ("
         f"    SELECT {_ROSTER_ALIAS}.processing_idx,"

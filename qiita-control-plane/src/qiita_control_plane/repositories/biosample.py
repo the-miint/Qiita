@@ -259,35 +259,6 @@ async def resolve_or_import_biosample_by_ena_accession(
     return result.biosample_idx, True
 
 
-async def fetch_caller_has_biosample_access(
-    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
-    *,
-    principal_idx: int,
-    biosample_idx: int,
-) -> bool:
-    """Return True iff the caller has a non-admin read path to the biosample.
-
-    A read path exists when the caller is the biosample's owner OR
-    has any qiita.study_access row on a non-retired
-    biosample_to_study link. The "any qiita.study_access row" check
-    captures viewer-or-higher tier because public-by-absence callers
-    have no row at all. Role-based bypass is out of scope here.
-    """
-    return await pool_or_conn.fetchval(
-        "SELECT EXISTS ("
-        "    SELECT 1 FROM qiita.biosample b"
-        "     WHERE b.idx = $2 AND b.owner_idx = $1"
-        ") OR EXISTS ("
-        "    SELECT 1 FROM qiita.biosample_to_study bts"
-        "      JOIN qiita.study_access sa"
-        "        ON sa.study_idx = bts.study_idx AND sa.principal_idx = $1"
-        "     WHERE bts.biosample_idx = $2 AND bts.retired = false"
-        ")",
-        principal_idx,
-        biosample_idx,
-    )
-
-
 async def fetch_biosample_idxs_for_study(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,

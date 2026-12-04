@@ -127,6 +127,21 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
     // (`qiita_common.gene_call_constants.GENE_CALL_RUN_KEY`).
     ReplaceKey::borrows("gene_call_contig", "assembly_membership"),
     ReplaceKey::borrows("gene_call", "assembly_membership"),
+    // The placement tables (`ducklake::ensure_placement_tables`), keyed like
+    // assembly_membership on the run, where processing_idx is the placement's own
+    // processing. `placement_load` derives every file from its own workspace and
+    // writes one placement_run row per run, so placement_run is never empty; the other
+    // five can be (no subject placed, no MAG) and borrow its keys, as bin_quality
+    // borrows assembly_membership's. A re-placement with the same params resolves to
+    // the same processing_idx and replaces the run's rows; one with other params
+    // (`qiita_control_plane.runner._placement.placement_processing_params`) is a
+    // processing of its own.
+    ReplaceKey::own("placement_run", &["prep_sample_idx", "processing_idx"]),
+    ReplaceKey::borrows("placement_contig_status", "placement_run"),
+    ReplaceKey::borrows("placement_contig", "placement_run"),
+    ReplaceKey::borrows("placement_genome_filter", "placement_run"),
+    ReplaceKey::borrows("placement_genome_status", "placement_run"),
+    ReplaceKey::borrows("placement_genome", "placement_run"),
     // amplicon's twin of assembly_membership: same key, same argument. amplicon_load
     // derives the whole run's rows from its own workspace and never reads the lake
     // back, and a re-run resolves to the same processing_idx, so a --force resubmit

@@ -181,6 +181,19 @@ _BLOCK_TARGET_READS_BY_PLATFORM: dict[str, int] = {
 }
 
 
+def align_action_context(
+    *, reference_idx: int, aligner: str, alignment_idx: int, mask_idx: int
+) -> dict[str, Any]:
+    """The align block ticket's action_context; the align workflow's `context_schema`
+    (`workflows/align/`) says what each key is for."""
+    return {
+        "align_reference_idx": reference_idx,
+        "aligner": aligner,
+        "alignment_idx": alignment_idx,
+        "align_mask_idx": mask_idx,
+    }
+
+
 def _aligner_for_platform(platform: str) -> str:
     """Map a `qiita.platform` value to its sharded aligner, or raise
     AlignUnsupportedPlatform for a platform with no defined mapping (fail-loud)."""
@@ -519,17 +532,13 @@ async def plan_and_submit_alignments(
                     alignment_idx=alignment_idx,
                     prep_sample_idxs=[s.prep_sample_idx for s in samples],
                 )
-                # The align block ticket's action_context: the sharded-index resolver
-                # keys on align_reference_idx + aligner; alignment_idx rides through the
-                # step's params (+ is stamped on every output row); align_mask_idx is a
-                # provenance mirror of the ticket's mask_idx.
                 action_context_json = json.dumps(
-                    {
-                        "align_reference_idx": reference_idx,
-                        "aligner": aligner,
-                        "alignment_idx": alignment_idx,
-                        "align_mask_idx": mask_idx,
-                    }
+                    align_action_context(
+                        reference_idx=reference_idx,
+                        aligner=aligner,
+                        alignment_idx=alignment_idx,
+                        mask_idx=mask_idx,
+                    )
                 )
                 blocks = tile_partition(
                     [s.sample_range for s in samples], target_reads=target_reads

@@ -27,7 +27,7 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_PREFIX,
 )
 
-from .conftest import FakeFlightClient
+from .conftest import FakeFlightClient, fail_first_work_ticket_poll
 
 
 @pytest.fixture
@@ -118,6 +118,51 @@ async def test_do_reference_load_happy_path(
     assert flight_client.calls == [b"signed-ticket-for-100", b"signed-ticket-for-101"]
     # Slots both ended at ready (the /done call fired for each).
     assert upload_state["slots"] == {100: "ready", 101: "ready"}
+
+
+@pytest.mark.parametrize("status", [503, 408, 429, 0])
+async def test_do_reference_load_watch_survives_a_failed_poll(
+    fasta_file, taxonomy_file, cp_transport, status, capsys
+):
+    from qiita_control_plane.cli.reference_load import do_reference_load
+
+    transport, _calls = cp_transport
+    polls = fail_first_work_ticket_poll(transport, status)
+    flight_client = FakeFlightClient()
+    flight_client.queue_response(100)
+    flight_client.queue_response(101)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://cp.test") as http:
+        result = await do_reference_load(
+            http=http,
+            token="test-pat",
+            flight_client=flight_client,
+            fasta_path=fasta_file,
+            taxonomy_path=taxonomy_file,
+            name="cli-test",
+            version="1.0",
+            kind="sequence_reference",
+            watch=True,
+            poll_interval_seconds=0.01,
+        )
+
+    assert result["work_ticket"]["state"] == "completed"
+    assert polls == [status, 200]
+    assert "work_ticket 4242: " in capsys.readouterr().err
+
+
+def test_parser_watch_defaults():
+    from qiita_control_plane.cli._watch import (
+        DEFAULT_POLL_INTERVAL_SECONDS,
+        DEFAULT_POLL_TIMEOUT_SECONDS,
+    )
+    from qiita_control_plane.cli.user._parser import _build_parser
+
+    ns = _build_parser().parse_args(
+        ["reference", "load", "--name", "n", "--version", "1", "--fasta", "/a.fa"]
+    )
+    assert ns.poll_interval == DEFAULT_POLL_INTERVAL_SECONDS
+    assert ns.timeout == DEFAULT_POLL_TIMEOUT_SECONDS
 
 
 async def test_do_reference_load_warns_when_a_gff_rides_along(
@@ -351,6 +396,60 @@ async def test_do_reference_load_shard_index_requires_genome_map(
                 name="shard-ref",
                 version="1.0",
                 shard_index=True,
+                watch=False,
+            )
+    assert calls == []
+
+
+async def test_do_reference_load_allow_genome_conflicts_rides_the_context(
+    fasta_file, tmp_path, cp_transport, upload_state
+):
+    """`--allow-genome-conflicts` is a context flag beside the genome map, read by
+    mint-features; absent, the key is not written."""
+    from qiita_control_plane.cli.reference_load import do_reference_load
+
+    transport, calls = cp_transport
+    flight_client = FakeFlightClient()
+    flight_client.queue_response(100)  # FASTA
+    flight_client.queue_response(101)  # genome_map
+    genome_map = tmp_path / "gmap.parquet"
+    pq.write_table(pa.table({"feature_idx": pa.array([1], type=pa.int64())}), genome_map)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://cp.test") as http:
+        await do_reference_load(
+            http=http,
+            token="t",
+            flight_client=flight_client,
+            fasta_path=fasta_file,
+            genome_map_path=genome_map,
+            allow_genome_conflicts=True,
+            name="conflict-ref",
+            version="1.0",
+            watch=False,
+        )
+
+    submit_call = next(c for c in calls if c[1] == URL_WORK_TICKET_PREFIX and c[0] == "POST")
+    assert submit_call[2]["action_context"]["allow_genome_conflicts"] is True
+    assert submit_call[2]["action_context"]["genome_map_upload_idx"] == 101
+
+
+async def test_do_reference_load_allow_genome_conflicts_requires_genome_map(
+    fasta_file, cp_transport
+):
+    """Refused before any network call: without a genome map there is no link to allow."""
+    from qiita_control_plane.cli.reference_load import do_reference_load
+
+    transport, calls = cp_transport
+    async with httpx.AsyncClient(transport=transport, base_url="http://cp.test") as http:
+        with pytest.raises(ValueError, match="--allow-genome-conflicts"):
+            await do_reference_load(
+                http=http,
+                token="t",
+                flight_client=FakeFlightClient(),
+                fasta_path=fasta_file,
+                allow_genome_conflicts=True,
+                name="conflict-ref",
+                version="1.0",
                 watch=False,
             )
     assert calls == []

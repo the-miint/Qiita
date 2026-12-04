@@ -17,10 +17,7 @@ EnvironmentFile=/etc/qiita/control-plane.env
 # footer. Kept separate from the operator-managed control-plane.env above.
 EnvironmentFile=-/opt/qiita/control-plane/build.env
 
-# Give the lifespan-shutdown hook room to drain in-flight dispatch
-# tasks. The CP itself bounds drain at 60s (see _DISPATCH_DRAIN_TIMEOUT_SECONDS
-# in main.py); 90s here leaves headroom for uvicorn's own shutdown path
-# before systemd escalates to SIGKILL.
+# Must exceed the shutdown drain bound; see _DRAIN_TIMEOUT_SECONDS in main.py.
 TimeoutStopSec=90s
 
 [Install]
