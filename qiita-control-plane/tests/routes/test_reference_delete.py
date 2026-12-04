@@ -12,7 +12,11 @@ import uuid
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from qiita_common.api_paths import URL_REFERENCE_BY_IDX, URL_REFERENCE_PREFIX
+from qiita_common.api_paths import (
+    URL_HOST_FILTER_PROFILE_BY_IDX,
+    URL_REFERENCE_BY_IDX,
+    URL_REFERENCE_PREFIX,
+)
 from qiita_common.models import HOST_FILTER_INDEX_TYPE_RYPE, Platform
 from qiita_common.models.reference import GenomeSource, ReferenceStatus
 
@@ -33,7 +37,11 @@ from qiita_control_plane.testing.db_seeds import (
     seed_unclaimed_host_term,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
-from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
+from qiita_control_plane.testing.postgres import (
+    cancel_unfinished,
+    until_any_blocked,
+    until_blocked_by,
+)
 
 pytestmark = pytest.mark.db
 
@@ -634,9 +642,10 @@ async def test_delete_reference_not_blocked_by_another_references_derivation(cli
 async def test_delete_reference_waits_for_an_uncommitted_derivation_and_refuses(
     client, postgres_pool
 ):
-    """A derivation written while the delete runs (the WoL repair records them in one
-    long transaction) passes the precheck unseen. The re-gate must wait for that writer
-    and then refuse, not tear down a reference the derivation's foreign key holds."""
+    """A derivation not yet committed when the delete starts (the WoL repair records
+    them in one long transaction) is invisible to a count. The gate must wait for that
+    writer and then refuse, not tear down a reference the derivation's foreign key
+    holds."""
     ref_idx = await _create_ref(client, f"del-racing-derivation-{uuid.uuid4()}")
     genome_idx = await _derivation_genome(postgres_pool)
     delete = None
@@ -1020,3 +1029,60 @@ async def test_delete_reference_blocked_by_a_host_filter_profile_or_its_history(
     finally:
         await delete_host_filter_profile(postgres_pool, profile_idx)
         await delete_host_reference_graph(postgres_pool, [old, new])
+
+
+async def test_a_repoint_during_the_data_removal_waits_and_is_refused(
+    client, postgres_pool, human_admin_session, monkeypatch
+):
+    """A write naming the reference that arrives while the data plane removes its data
+    must wait for the delete and then be refused. Landing first would leave the
+    reference active, its data gone, and the delete refused by the late re-gate."""
+    principal_idx = human_admin_session["principal_idx"]
+    kept, doomed = [
+        await seed_ready_host_reference(
+            postgres_pool,
+            name=f"del-race-{label}-{uuid.uuid4()}",
+            created_by_idx=principal_idx,
+            index_types=(HOST_FILTER_INDEX_TYPE_RYPE,),
+        )
+        for label in ("kept", "doomed")
+    ]
+    profile_idx = await seed_host_filter_profile(
+        postgres_pool,
+        host_term_idx=await seed_unclaimed_host_term(postgres_pool),
+        platform=Platform.ILLUMINA,
+        rype_reference_idx=kept,
+        created_by_idx=principal_idx,
+    )
+    repoint = None
+
+    async def _repoint_while_removing(*, reference_idx, signing_key, data_plane_url):
+        nonlocal repoint
+        repoint = asyncio.create_task(
+            client.patch(
+                URL_HOST_FILTER_PROFILE_BY_IDX.format(host_filter_profile_idx=profile_idx),
+                json={"rype_reference_idx": doomed, "reason": "lands during the delete"},
+            )
+        )
+        await asyncio.wait_for(until_any_blocked(postgres_pool, repoint), 10)
+        return {"reference_idx": reference_idx}
+
+    monkeypatch.setattr(
+        "qiita_control_plane.routes.reference.delete_reference_data", _repoint_while_removing
+    )
+    try:
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=doomed))
+        assert resp.status_code == 200, resp.text
+        refused = await repoint
+        assert refused.status_code == 422, refused.text
+        assert (
+            await postgres_pool.fetchval(
+                "SELECT rype_reference_idx FROM qiita.host_filter_profile WHERE idx = $1",
+                profile_idx,
+            )
+            == kept
+        )
+    finally:
+        await cancel_unfinished(repoint)
+        await delete_host_filter_profile(postgres_pool, profile_idx)
+        await delete_host_reference_graph(postgres_pool, [kept, doomed])

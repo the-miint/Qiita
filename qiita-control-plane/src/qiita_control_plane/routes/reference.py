@@ -838,7 +838,6 @@ async def delete_reference(
     reference_idx: Annotated[int, Field(gt=0)],
     request: Request,
     force: bool = False,
-    pool: asyncpg.Pool = Depends(get_db_pool),
     tx: TxConnFactory = Depends(get_tx_conn_factory),
     signing_key: bytes = Depends(get_flight_signing_key),
     data_plane_url: str = Depends(get_data_plane_url),
@@ -863,58 +862,60 @@ async def delete_reference(
     (Postgres membership is still intact, so its orphan GC stays correct).
     Reclaiming DuckLake/disk bytes in that window is not yet automated.
     """
-    try:
-        await assert_reference_deletable(pool, reference_idx, force=force)
-    except ReferenceNotFound:
-        raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
-    except ReferenceDeleteBlocked as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-
-    # DuckLake data (idempotent, atomic delete-by-reference_idx in the data plane).
-    try:
-        await delete_reference_data(
-            reference_idx=reference_idx,
-            signing_key=signing_key,
-            data_plane_url=data_plane_url,
-        )
-    except _flight.FlightError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=f"data plane reference delete failed; nothing removed yet: {exc}",
-        ) from exc
-
-    # On-disk index artifacts (orchestrator-side; only it can reach
-    # PATH_DERIVED). Skipped when no orchestrator is configured (CP-only/dev),
-    # in which case there are no compute-built indexes to remove anyway. An
-    # orchestrator transport/5xx error here surfaces as a 502 (not an unhandled
-    # 500): DuckLake data is already gone, but the reference row still exists,
-    # so the operator can re-run the idempotent DELETE to finish cleanup.
-    artifacts_removed = False
-    client = getattr(request.app.state, "compute_backend_client", None)
-    if client is not None:
-        try:
-            purge = await client.purge_reference_artifacts(reference_idx)
-        except httpx.HTTPError as exc:
-            raise HTTPException(
-                status_code=502,
-                detail=(
-                    "orchestrator on-disk artifact cleanup failed after DuckLake"
-                    f" data was removed; re-run the delete to finish: {exc}"
-                ),
-            ) from exc
-        artifacts_removed = purge.removed
-
-    # Re-gate inside the teardown transaction to close the precheck→cascade
-    # window: a blocker that appeared since the precheck (a work ticket gone
-    # in-flight, a derivation committed) must abort the teardown (and 409 loudly)
-    # rather than be silently deleted by the cascade. force=True here because
-    # terminal tickets are still the cascade's to delete; every other blocker
-    # aborts. `hold`: `assert_reference_deletable` says which writers it holds out.
+    # One transaction from the gate to the teardown, holding the reference row
+    # (`hold`) while the data plane and the orchestrator remove its data: a writer that
+    # names the reference by foreign key (a derive, a repoint, a flag, a new ticket)
+    # waits for the delete and is then refused, rather than landing between the gate
+    # and the removal on a reference whose data is gone. A failure in either removal
+    # rolls the transaction back, leaving every Postgres row for a retry.
     async with tx() as conn:
         try:
-            await assert_reference_deletable(conn, reference_idx, force=True, hold=True)
+            await assert_reference_deletable(conn, reference_idx, force=force, hold=True)
         except ReferenceNotFound:
             raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
+        except ReferenceDeleteBlocked as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+
+        # DuckLake data (idempotent, atomic delete-by-reference_idx in the data plane).
+        try:
+            await delete_reference_data(
+                reference_idx=reference_idx,
+                signing_key=signing_key,
+                data_plane_url=data_plane_url,
+            )
+        except _flight.FlightError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"data plane reference delete failed; nothing removed yet: {exc}",
+            ) from exc
+
+        # On-disk index artifacts (orchestrator-side; only it can reach
+        # PATH_DERIVED). Skipped when no orchestrator is configured (CP-only/dev),
+        # in which case there are no compute-built indexes to remove anyway. An
+        # orchestrator transport/5xx error here surfaces as a 502 (not an unhandled
+        # 500): DuckLake data is already gone, but the reference row still exists,
+        # so the operator can re-run the idempotent DELETE to finish cleanup.
+        artifacts_removed = False
+        client = getattr(request.app.state, "compute_backend_client", None)
+        if client is not None:
+            try:
+                purge = await client.purge_reference_artifacts(reference_idx)
+            except httpx.HTTPError as exc:
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        "orchestrator on-disk artifact cleanup failed after DuckLake"
+                        f" data was removed; re-run the delete to finish: {exc}"
+                    ),
+                ) from exc
+            artifacts_removed = purge.removed
+
+        # Re-gate before the cascade for what the hold does not hold out (a change to
+        # an existing ticket's state, an alignment definition: `hold` says which).
+        # force=True here because terminal tickets are still the cascade's to delete;
+        # every other blocker aborts.
+        try:
+            await assert_reference_deletable(conn, reference_idx, force=True)
         except ReferenceDeleteBlocked as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         counts = await delete_reference_cascade(conn, reference_idx)
