@@ -21,11 +21,8 @@ import uuid
 from pathlib import Path
 
 import duckdb
-import pyarrow.flight as flight
 import pytest
-from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
-    LOOPBACK_HOST,
     URL_REFERENCE_BY_IDX,
     URL_REFERENCE_HOST_CONTIG_FLAG,
 )
@@ -37,7 +34,7 @@ from qiita_common.models import (
 )
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
-from _runner_helpers import LocalComputeBackendClient, signed_stream_opener
+from _runner_helpers import signed_stream_opener
 from conftest import ducklake_connect
 
 _WORKFLOWS = Path(__file__).resolve().parents[2] / "workflows"
@@ -105,47 +102,6 @@ async def synced_host_actions(postgres_pool, tmp_path):
         )
 
 
-@pytest.fixture
-def flight_client(data_plane):
-    client = flight.FlightClient(f"grpc://{LOOPBACK_HOST}:{data_plane['port']}")
-    yield client
-    client.close()
-
-
-@pytest.fixture
-async def cp_client(postgres_pool, signing_key, human_admin_session, data_plane):
-    """The control plane over ASGI, dispatching work tickets to an in-process
-    LocalBackend, with the system admin's token."""
-    import asyncio
-
-    from qiita_control_plane.config import Settings as CPSettings
-    from qiita_control_plane.dispatch import build_dispatch_semaphore
-    from qiita_control_plane.main import app as cp_app
-
-    cp_app.state.pool = postgres_pool
-    cp_app.state.settings = CPSettings(
-        database_url="unused-in-test",
-        flight_signing_key=signing_key,
-        data_plane_url=f"grpc://{LOOPBACK_HOST}:{data_plane['port']}",
-        path_scratch_staging=Path(data_plane["upload_staging_root"]),
-        path_scratch_ticket=Path(data_plane["workspace_root"]),
-    )
-    cp_app.state.compute_backend_client = LocalComputeBackendClient()
-    cp_app.state.running_dispatches = set()
-    cp_app.state.dispatch_semaphore = build_dispatch_semaphore()
-    async with AsyncClient(
-        transport=ASGITransport(app=cp_app),
-        base_url="http://test",
-        headers={"Authorization": f"Bearer {human_admin_session['token']}"},
-    ) as client:
-        yield client
-    pending = list(cp_app.state.running_dispatches)
-    if pending:
-        _, leftover = await asyncio.wait(pending, timeout=5)
-        for task in leftover:
-            task.cancel()
-
-
 def _host_reads(index_path: str, reads: dict[int, str]) -> set[int]:
     """The reads host_filter's rype stage calls host against `index_path`."""
     from qiita_compute_orchestrator.jobs.host_filter import _RYPE_THRESHOLD, _run_rype_classify
@@ -192,7 +148,7 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
     synced_host_actions,
     source_files,
     flight_client,
-    cp_client,
+    cli_cp_client,
     human_admin_session,
     monkeypatch,
     tmp_path,
@@ -217,7 +173,7 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
     created: list[int] = []
     try:
         loaded = await do_reference_load(
-            http=cp_client,
+            http=cli_cp_client,
             token=token,
             flight_client=flight_client,
             fasta_path=fasta,
@@ -240,14 +196,14 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
         ) == {1, 2, 3, 4}
         chunks_before = _chunk_counts(data_plane, source)
 
-        flagged = await cp_client.post(
+        flagged = await cli_cp_client.post(
             URL_REFERENCE_HOST_CONTIG_FLAG.format(reference_idx=source),
             json={"accessions": _FLAGGED, "reason": "Epstein-Barr virus contamination"},
         )
         assert flagged.status_code == 201, flagged.text
 
         derived = await do_host_reference_derive(
-            http=cp_client,
+            http=cli_cp_client,
             token=token,
             source_reference_idx=source,
             name=f"derive-e2e-{uuid.uuid4()}",
@@ -330,7 +286,7 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
 
         monkeypatch.setattr(cp_app.state, "compute_backend_client", None)
         for reference_idx in reversed(created):
-            resp = await cp_client.delete(
+            resp = await cli_cp_client.delete(
                 URL_REFERENCE_BY_IDX.format(reference_idx=reference_idx), params={"force": "true"}
             )
             assert resp.status_code == 200, resp.text

@@ -266,12 +266,11 @@ async def respond_during_reference_delete[T](
     pool: asyncpg.Pool, reference_idx: int, send: Callable[[], Awaitable[T]]
 ) -> T:
     """Run `send` (a request naming `reference_idx`) while another connection deletes
-    the reference, as the delete route's teardown does: it locks the row FOR UPDATE,
-    deletes its index and membership rows and the row itself, and holds the
-    transaction open until `send` is blocked on it, then commits, and deletes the
-    features no reference holds any more. Returns what `send` returned once the
-    delete committed. On a failure it rolls back, leaving the reference whole for the
-    caller's teardown."""
+    the reference with the delete route's own gate and teardown, holding the
+    transaction open until `send` is blocked on it, then committing. Returns what
+    `send` returned once the delete committed. On a failure it rolls back, leaving
+    the reference whole for the caller's teardown."""
+    from ..actions.reference import assert_reference_deletable, delete_reference_cascade
     from .postgres import cancel_unfinished, until_blocked_by
 
     task = None
@@ -279,18 +278,8 @@ async def respond_during_reference_delete[T](
         held = deleter.transaction()
         await held.start()
         try:
-            await deleter.execute(
-                "SELECT 1 FROM qiita.reference WHERE reference_idx = $1 FOR UPDATE", reference_idx
-            )
-            feature_idxs = await deleter.fetchval(
-                "SELECT coalesce(array_agg(feature_idx), '{}') FROM qiita.reference_membership"
-                " WHERE reference_idx = $1",
-                reference_idx,
-            )
-            for table in ("reference_index", "reference_membership", "reference"):
-                await deleter.execute(
-                    f"DELETE FROM qiita.{table} WHERE reference_idx = $1", reference_idx
-                )
+            await assert_reference_deletable(deleter, reference_idx, force=True, hold=True)
+            await delete_reference_cascade(deleter, reference_idx)
             task = asyncio.create_task(send())
             await asyncio.wait_for(until_blocked_by(pool, deleter, task), 10)
             if task.done():
@@ -300,47 +289,34 @@ async def respond_during_reference_delete[T](
             await held.rollback()
             raise
         await held.commit()
-    response = await task
-    await pool.execute(
-        "DELETE FROM qiita.feature f WHERE f.feature_idx = ANY($1::bigint[])"
-        " AND NOT EXISTS (SELECT 1 FROM qiita.reference_membership m"
-        "                 WHERE m.feature_idx = f.feature_idx)",
-        feature_idxs,
-    )
-    return response
+    return await task
 
 
 async def delete_host_reference_graph(pool: asyncpg.Pool, reference_idxs: list[int]) -> None:
-    """Delete host references with their derivations, flags, members and those
-    members' features, in the order the RESTRICT foreign keys require. For seeds whose
-    features no other reference holds (`seed_host_reference_with_members`)."""
-    feature_idxs = [
-        r["feature_idx"]
-        for r in await pool.fetch(
-            "SELECT feature_idx FROM qiita.reference_membership"
-            " WHERE reference_idx = ANY($1::bigint[])",
-            reference_idxs,
-        )
-    ]
-    for statement in (
-        "DELETE FROM qiita.reference_derivation_to_host_contig_flag"
-        " WHERE reference_idx = ANY($1::bigint[]) OR source_reference_idx = ANY($1::bigint[])",
-        "DELETE FROM qiita.reference_derivation"
-        " WHERE reference_idx = ANY($1::bigint[]) OR source_reference_idx = ANY($1::bigint[])",
-        "DELETE FROM qiita.host_contig_flag WHERE reference_idx = ANY($1::bigint[])",
-        "DELETE FROM qiita.reference_index WHERE reference_idx = ANY($1::bigint[])",
-        "DELETE FROM qiita.reference_membership WHERE reference_idx = ANY($1::bigint[])",
-    ):
-        await pool.execute(statement, reference_idxs)
-    await pool.execute(
-        "DELETE FROM qiita.feature f WHERE f.feature_idx = ANY($1::bigint[])"
-        " AND NOT EXISTS (SELECT 1 FROM qiita.reference_membership m"
-        "                 WHERE m.feature_idx = f.feature_idx)",
-        feature_idxs,
-    )
-    await pool.execute(
-        "DELETE FROM qiita.reference WHERE reference_idx = ANY($1::bigint[])", reference_idxs
-    )
+    """Delete host references with their derivations, flags, members and the features
+    no other reference holds, through the delete route's cascade: each derived
+    reference before the reference it was derived from, which the cascade's caller
+    must order. References already gone are skipped. Ungated: a test's teardown
+    removes what the route would refuse to."""
+    from ..actions.reference import delete_reference_cascade
+
+    remaining = set(reference_idxs)
+    async with pool.acquire() as conn, conn.transaction():
+        while remaining:
+            sources = {
+                r["source_reference_idx"]
+                for r in await conn.fetch(
+                    "SELECT source_reference_idx FROM qiita.reference_derivation"
+                    " WHERE reference_idx = ANY($1::bigint[])",
+                    list(remaining),
+                )
+            }
+            leaves = remaining - sources
+            if not leaves:
+                raise AssertionError(f"derivation cycle among references {sorted(remaining)}")
+            for reference_idx in sorted(leaves):
+                await delete_reference_cascade(conn, reference_idx)
+            remaining -= leaves
 
 
 def canonical_sequence_hashes(sequences: list[str]) -> list[uuid.UUID]:
