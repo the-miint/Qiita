@@ -23,7 +23,7 @@ _None yet._
 
 ### 3. Migrations
 
-- `[operator]` (#985) Run `make migrate` — adds `20261203000000_host_contig_flag`, `20261203000001_reference_derivation` and `20261203000002_host_filter_profile_change`: three new, empty tables (contig flags, reference derivations with their flag snapshot, and the host-filter profile change history). No out-of-band setup; applies with the standard migrate step.
+- `[operator]` (#985) Run `make migrate` — adds `20261206000000_host_contig_flag`, `20261206000001_reference_derivation` and `20261206000002_host_filter_profile_change`: three new, empty tables (contig flags, reference derivations with their flag snapshot, and the host-filter profile change history). No out-of-band setup; applies with the standard migrate step.
 
 ### 4. Deploy
 
