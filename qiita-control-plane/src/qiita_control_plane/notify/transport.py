@@ -62,9 +62,7 @@ def message_id_for(sender: str) -> str:
     """A Message-ID whose domain is the sender address's domain.
 
     `email.utils.make_msgid()` without a domain looks up the host's name with
-    `socket.getfqdn()`; on GitHub's macos-latest runners each lookup took 35 s,
-    once per email a test sent. The part before the `@` is make_msgid's own
-    (time, pid, random), so uniqueness does not depend on the domain.
+    `socket.getfqdn()`; passing the sender's domain skips that lookup.
     """
     return email.utils.make_msgid(domain=sender.rpartition("@")[2])
 

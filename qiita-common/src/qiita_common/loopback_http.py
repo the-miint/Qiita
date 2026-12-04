@@ -8,9 +8,8 @@ class LoopbackHTTPServer(HTTPServer):
     """An `HTTPServer` whose bind does not look up its host's name.
 
     `HTTPServer.server_bind` sets `server_name` from `socket.getfqdn(host)`, a
-    reverse lookup. On GitHub's macos-latest runners each start of a test's
-    loopback server waited 35 s. Nothing reads `server_name` here; it is set to
-    the bound host as given.
+    reverse lookup. This bind sets `server_name` to the bound host as given,
+    with no lookup.
     """
 
     def server_bind(self) -> None:
