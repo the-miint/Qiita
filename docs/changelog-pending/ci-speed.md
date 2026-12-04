@@ -1,6 +1,6 @@
 ### Changed
 
-- **CI runs its test jobs side by side, and the integration tests in shards (#TBD).** No
+- **CI runs its test jobs side by side, and the integration tests in shards (#994).** No
   test job waits on a lint job or on another test job. The integration tests run as two
   Python shards (`QIITA_INTEGRATION_SHARD=<i>/<n>`) and two Rust shards (the registration
   tests, and the rest), each with its own Postgres, through the new
