@@ -267,6 +267,7 @@ from qiita_common.models.reference import (
     MAX_EXPORTED_FEATURE_ENTITIES,
     NODE_CACHED_INDEX_TYPES,
     READ_MASK_BUCKET,
+    SERVABLE_REFERENCE_STATUSES,
     STORABLE_ACCESS_TIERS,
     VALID_STATUS_TRANSITIONS,
     AssemblyGenomeMapResponse,
@@ -656,6 +657,7 @@ __all__ = [
     "ReferenceShardIndexStatus",
     "ReferenceStatus",
     "ReferenceStatusUpdate",
+    "SERVABLE_REFERENCE_STATUSES",
     "Tier",
     "STORABLE_ACCESS_TIERS",
     # Terminology.

@@ -1,9 +1,10 @@
 """qiita user CLI — `qiita feature-table select`, a feature table of stored values.
 
 The control plane's `/feature-table` route answers the cohort's columns, its values as
-sparse COO `(sample, feature, value)` and its features' sequences, and this writes them
-as a bundle with `feature-table build`'s writer. The route is the one implementation;
-this writes what it answers.
+sparse COO `(sample, feature, value)`, its features' sequences and, when a reference
+is named, their lineage, and this writes them as a bundle with `feature-table build`'s
+writer. The route is the one implementation; this writes what it answers, narrowed on
+this machine by `--classified-only` to the features that the named reference classifies.
 
 The table is written straight from its COO rows — BIOM and Parquet both take
 `(feature_id, sample_id, value)` — so it is never made dense on the way to disk.
@@ -26,12 +27,15 @@ from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_fea
 from qiita_common.models import EXPORT_ENTITY_ID
 from qiita_common.models.biosample import StudyLookupKey
 from qiita_common.models.feature_table import FeatureTableRequest
+from qiita_common.models.reference import ReferenceHandle
+from qiita_common.taxonomy import QUOTED_RANK_COLUMNS, rank_columns_sql
 
 from ...stored_feature_table import SOURCES
 from .. import _common
 from .biosample import _BIOSAMPLE_KEY_BY_CHOICE, _BIOSAMPLE_KEY_CHOICES
 from .feature_table import (
     _bundle_targets,
+    _cleared,
     _companions,
     _tool_versions,
     _write_bundle,
@@ -50,6 +54,9 @@ SELECT_METHOD_CHOICES = tuple(sorted(SOURCES))
 SELECT_KEY_CHOICES = tuple(
     dict.fromkeys((EXPORT_ENTITY_ID, *get_args(StudyLookupKey), *_BIOSAMPLE_KEY_CHOICES))
 )
+
+# What each companion that this command writes carries, for its closing summary.
+_CARRIES = {"sequences": "sequence", "taxonomy": "taxonomic lineage"}
 
 MAP_NOTE = (
     "This file maps each column of the table beside it, named by its QM (export_id), to"
@@ -76,11 +83,18 @@ def _request(args: argparse.Namespace) -> FeatureTableRequest:
         if args.study is not None
         else {"biosample": {**named, "values": args.biosample}}
     )
+    taxonomy = (
+        None
+        if args.taxonomy is None
+        else ReferenceHandle(name=args.taxonomy[0], version=args.taxonomy[1])
+    )
     parameters = [_parameter(p) for p in args.parameter or ()]
     repeated = sorted(k for k, n in Counter(k for k, _ in parameters).items() if n > 1)
     if repeated:
         raise ValueError(f"--parameter names {', '.join(repeated)} more than once")
-    return FeatureTableRequest(method=args.method, parameters=dict(parameters), **cohort)
+    return FeatureTableRequest(
+        method=args.method, parameters=dict(parameters), taxonomy=taxonomy, **cohort
+    )
 
 
 def _decoded(table):
@@ -107,22 +121,86 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
     if _common.media_type(content_type) != FEATURE_TABLE_MEDIA_TYPE:
         raise RuntimeError(f"/feature-table answered {content_type!r}, not a feature table")
     columns, rows = read_feature_table(body)
-    rows = _decoded(rows)
-    # One row per value, carrying its feature's sequence: the table and its sequences
-    # companion are both read from it.
-    with registered(con, "stored_rows", rows):
+    taxonomy = columns.taxonomy
+    # One row per value, carrying its feature's sequence and, under --taxonomy, its
+    # lineage: the table and each companion are read from it.
+    with registered(con, "stored_rows", _decoded(rows)):
         con.execute(
-            f"CREATE TEMP TABLE {ft.LABELED_RELATION} AS"
-            " SELECT feature AS feature_id, sample AS sample_id, value"
-            " FROM stored_rows"
+            "CREATE TEMP TABLE stored_values AS SELECT sample, feature, value FROM stored_rows"
         )
         con.execute(
-            f"CREATE TEMP TABLE {ft.FEATURE_SEQUENCE_TABLE} AS"
+            # A row whose sequence is NULL names an unsequenced feature, refused below.
+            "CREATE TEMP TABLE stored_features AS"
             " SELECT DISTINCT feature, sequence, length, md5 FROM stored_rows"
+            " WHERE sequence IS NOT NULL"
         )
-    cur = con.execute(ft.sequences_diagnostics_sql())
-    sequences = ft.check_sequences_diagnostics(
-        **dict(zip((c[0] for c in cur.description), cur.fetchone(), strict=True))
+        if taxonomy is not None:
+            con.execute(
+                "CREATE TEMP TABLE stored_taxonomy AS"
+                f" SELECT DISTINCT feature, {', '.join(QUOTED_RANK_COLUMNS)} FROM stored_rows"
+            )
+
+    # Every feature the table counts needs its sequence, checked before --classified-only
+    # narrows, so an unsequenced feature is refused even when the narrowing would drop it.
+    _cleared(
+        con,
+        ft.sequences_diagnostics_sql("stored_values", "feature", "stored_features", "feature"),
+        ft.check_sequences_diagnostics,
+    )
+    clearances: dict[str, Any] = {}
+    dropped = None
+    values_from, features_from = "stored_values", "stored_features"
+    if args.classified_only:
+        # Narrowed here, so the table, its sequences and its lineage lose the same
+        # features; `docs/architecture/flight.md` says why the narrowing is the client's.
+        con.execute(
+            "CREATE TEMP TABLE classified AS SELECT feature FROM stored_taxonomy"
+            f" WHERE coalesce({rank_columns_sql()}) IS NOT NULL"
+        )
+        values_from, features_from = (
+            f"{relation} SEMI JOIN classified USING (feature)"
+            for relation in (values_from, features_from)
+        )
+    con.execute(
+        f"CREATE TEMP TABLE {ft.LABELED_RELATION} AS"
+        " SELECT feature AS feature_id, sample AS sample_id, value"
+        f" FROM {values_from}"
+    )
+    con.execute(f"CREATE TEMP TABLE {ft.FEATURE_SEQUENCE_TABLE} AS SELECT * FROM {features_from}")
+    if args.classified_only:
+        # fetchall, not fetchone: a pending result would block the next `register`.
+        [(asked, kept)] = con.execute(
+            "SELECT (SELECT count(DISTINCT feature) FROM stored_values),"
+            f" (SELECT count(DISTINCT feature_id) FROM {ft.LABELED_RELATION})"
+        ).fetchall()
+        # A reference that classifies none of the table's features would empty it
+        # without a word, so that is refused rather than written.
+        if asked and not kept:
+            raise ValueError(
+                f"--classified-only would keep nothing: reference ({taxonomy.name!r},"
+                f" {taxonomy.version!r}) classifies none of this table's {asked} feature(s)"
+            )
+        dropped = asked - kept
+    if taxonomy is not None:
+        # The table's features only, so equal counts below mean equal sets.
+        con.execute(
+            f"CREATE TEMP TABLE {ft.TAXONOMY_SIDECAR_RELATION} AS"
+            " SELECT t.feature AS feature_id, t.* EXCLUDE (feature) FROM stored_taxonomy t"
+            f" SEMI JOIN {ft.LABELED_RELATION} l ON l.feature_id = t.feature"
+        )
+        # The server built this lineage one row per feature and checked it, so this
+        # cannot refuse a well-formed answer; it runs because the bundle writer takes
+        # only a cleared sidecar.
+        clearances["taxonomy"] = _cleared(
+            con,
+            ft.taxonomy_diagnostics_sql(
+                published=f"(SELECT DISTINCT feature_id FROM {ft.LABELED_RELATION})",
+                repeated="SELECT count(*) - count(DISTINCT feature) FROM stored_taxonomy",
+            ),
+            ft.check_taxonomy_diagnostics,
+        )
+    clearances["sequences"] = _cleared(
+        con, ft.sequences_diagnostics_sql(), ft.check_sequences_diagnostics
     )
     sizes = dict(
         zip(
@@ -143,6 +221,12 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
             "kind": columns.method,
             "value_kind": columns.value_kind,
             "parameters": columns.parameters,
+            # The reference that classified the lineage beside the table, when one did:
+            # the same features classify differently under another reference, so this is
+            # what makes the lineage reproducible.
+            "taxonomy": None if columns.taxonomy is None else columns.taxonomy.model_dump(),
+            # How many features --classified-only dropped, when it was asked.
+            "classified_only": None if dropped is None else {"dropped_features": dropped},
             "feature_id": SOURCES[columns.method].feature_id_note,
             # Each column's QM, not the request's idxs: a published manifest carries
             # only handles a reader can resolve. Sorted so the record does not depend
@@ -159,7 +243,7 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
         fmt=args.format,
         identifiers=identifiers,
         manifest=manifest,
-        clearances={"sequences": sequences},
+        clearances=clearances,
         map_note=MAP_NOTE,
     )
     return written, sizes
@@ -182,7 +266,13 @@ def _handle_feature_table_select(args: argparse.Namespace, parser: argparse.Argu
         # The refusals that need only the flags, before a connection or a read; the
         # write checks the whole bundle again.
         _request(args)
-        _bundle_targets(args.output, args.format, companions=_companions("sequences"))
+        if args.classified_only and args.taxonomy is None:
+            raise ValueError(
+                "--classified-only needs --taxonomy NAME VERSION: it keeps the features"
+                " that reference classifies"
+            )
+        companions = ("sequences", "taxonomy") if args.taxonomy else ("sequences",)
+        _bundle_targets(args.output, args.format, companions=_companions(*companions))
         with contextlib.closing(connect_with_miint()) as con:
             written, sizes = _build(args, token, con)
     except ValidationError as exc:
@@ -209,5 +299,6 @@ def _handle_feature_table_select(args: argparse.Namespace, parser: argparse.Argu
     print(f"and the map needed to read it: {map_path}")
     print(f"and the record of what produced it: {manifest_path}")
     for path in companions:
-        print(f"and each feature's sequence: {path}")
+        name = next(c.name for c in _companions(*_CARRIES) if path.name.endswith(c.suffix))
+        print(f"and each feature's {_CARRIES[name]}: {path}")
     return 0

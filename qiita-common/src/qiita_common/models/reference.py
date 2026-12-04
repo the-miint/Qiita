@@ -32,6 +32,22 @@ class ReferenceStatus(StrEnum):
     FAILED = "failed"
 
 
+# The statuses whose data is servable over Flight: `active` (loaded) or `indexing` (a
+# sharded reference whose data is loaded while its per-shard indexes build). Any other
+# status may hold partial or stale rows.
+SERVABLE_REFERENCE_STATUSES = (ReferenceStatus.ACTIVE, ReferenceStatus.INDEXING)
+
+
+class ReferenceHandle(BaseModel):
+    """A reference by its public `(name, version)` handle, as `GET /reference` lists it
+    and as someone reproducing a result would cite it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[str, Field(min_length=1, max_length=MAX_NAME_LENGTH)]
+    version: Annotated[str, Field(min_length=1, max_length=MAX_VERSION_LENGTH)]
+
+
 class ReadMaskReason(StrEnum):
     """Why a read is kept or dropped by a read mask.
 
@@ -220,6 +236,13 @@ ReferenceKind = Literal["sequence_reference", "taxonomy_authority", "artifact_se
 an indexless set of artifact sequences (e.g. the canonical adapter set the QC
 step trims against): ingested through the same kind-agnostic reference-add flow,
 but carries no taxonomy and builds no rype/minimap2 index."""
+
+# The kinds whose reference carries a taxonomy keyed by feature: a sequence reference's
+# own, and a taxonomy authority's (NCBI, GTDB, …). An allowlist, so a kind added later is
+# refused until someone says it classifies.
+CLASSIFYING_REFERENCE_KINDS: frozenset[ReferenceKind] = frozenset(
+    {"sequence_reference", "taxonomy_authority"}
+)
 
 
 class ReferenceCreateRequest(BaseModel):
