@@ -1,4 +1,4 @@
-"""The presubmit rules for a pre-flight, and the database reads behind them.
+"""The presubmit rules for a preflight, and the database reads behind them.
 
 The rules are pure: the facts the database would supply are handed in, so every
 rule is exercised without Postgres. The reads are db-marked test by test, and
@@ -9,19 +9,32 @@ import asyncpg
 import pytest
 from qiita_common.auth_constants import MAX_ACCESSION_LENGTH
 from qiita_common.control_types import PreflightControlTemplate
-from qiita_common.models import RequestItemProblem, RequestItemWarning
+from qiita_common.models import RequestItemProblem, RequestItemWarning, normalize_matrix_tube_id
 from qiita_common.models.biosample import MAX_ROSTER_TUBE_TEXT_LENGTH
-from run_preflight import InputSampleIdentifiers, InputSampleIdentity, ProjectIdentity
-from run_preflight.constants import SAMPLE_TYPE_STANDARD
+from run_preflight import (
+    InputSampleIdentifiers,
+    InputSampleIdentity,
+    ProjectIdentity,
+    dump_db_bytes,
+    get_input_sample_identities,
+    get_project_identities,
+    load_db_bytes,
+    set_input_sample_do_not_use,
+    set_input_sample_identifier,
+)
+from run_preflight.constants import SAMPLE_TYPE_STANDARD, InputSampleIdentifierKind
 from run_preflight.db import ProjectIdentifiers
 
 from qiita_control_plane.preflight_presubmit import (
     LEGACY_SAMPLE_NAME_DISPLAY_NAME,
     ControlBiosampleToCreate,
+    MalformedPreflightError,
     PreflightPresubmitFacts,
     PreflightPresubmitPlan,
+    PreflightPresubmitResult,
     classify_preflight,
     fetch_presubmit_facts,
+    presubmit_preflight,
 )
 from qiita_control_plane.repositories._sample_helpers import MetadataUnknownFieldsError
 from qiita_control_plane.repositories.biosample import import_biosample_from_owner_biosample_id
@@ -56,6 +69,9 @@ NO_BIOSAMPLES = {
     "matrix_tube_id": {},
 }
 NO_STUDIES = {"bioproject_accession": {}, "ena_study_accession": {}, "export_entity_id": {}}
+# A standard sample and an extraction_blank control in the amplicon fixture
+AMPLICON_STANDARD_SAMPLE = "sample.00001"
+AMPLICON_CONTROL_SAMPLE = "BLANK.S4.4.D2"
 
 # Project 1 resolves by bioproject to study 101, project 2 by export id to 102;
 # project 3's bioproject names nothing, project 4 has no identifier at all,
@@ -427,17 +443,19 @@ def test_classify_preflight_project_not_in_run_raises():
     lacks: the inputs are inconsistent, so classification raises naming it."""
     sample = _sample(20, primary=99)
 
-    with pytest.raises(ValueError, match="project_idx 99"):
+    with pytest.raises(MalformedPreflightError, match="project_idx 99"):
         classify_preflight(
             [sample], PROJECT_IDENTITIES, TEMPLATES, FACTS, check_legacy_sample_name=False
         )
 
 
-async def _seed_caller_and_study(conn: asyncpg.Connection) -> tuple[int, int, str]:
-    """Seed a caller and a study named by a bioproject accession; return
-    (caller_idx, study_idx, bioproject_accession)."""
+async def _seed_caller_and_study(
+    conn: asyncpg.Connection, bioproject: str | None = None
+) -> tuple[int, int, str]:
+    """Seed a caller and a study named by `bioproject`, or by a fresh bioproject
+    accession when None; return (caller_idx, study_idx, bioproject_accession)."""
     caller_idx = await seed_user_principal(conn, prefix="psf", suffix="caller")
-    bioproject = unique_ena_accession("PRJNA")
+    bioproject = bioproject or unique_ena_accession("PRJNA")
     study_idx = await insert_study(
         conn,
         owner_idx=caller_idx,
@@ -648,13 +666,13 @@ async def test_fetch_presubmit_facts_legacy_sample_name_field_missing_raises(pos
 async def test_fetch_presubmit_facts_legacy_sample_name_absent_raises(postgres_pool):
     """Tests the case where the legacy sample_name lookup is on and a standard
     sample has neither a biosample identifier nor a sample_name, which the
-    pre-flight's schema forbids: the read raises, naming the sample by locator."""
+    preflight's schema forbids: the read raises, naming the sample by locator."""
     async with rolled_back(postgres_pool) as conn:
         _, _, bioproject = await _seed_caller_and_study(conn)
         project_identities = {
             1: ProjectIdentity(1, "P1", ProjectIdentifiers(bioproject, None, None))
         }
-        with pytest.raises(ValueError) as caught:
+        with pytest.raises(MalformedPreflightError) as caught:
             await fetch_presubmit_facts(
                 conn,
                 [_sample(1)],
@@ -692,3 +710,278 @@ async def test_fetch_presubmit_facts_legacy_sample_name_project_missing(postgres
         links_of_retired_biosamples={},
     )
     assert facts == expected
+
+
+def _edit_preflight(
+    preflight_bytes: bytes,
+    *,
+    keep: set[int],
+    clear: dict[int, tuple[InputSampleIdentifierKind, ...]],
+) -> bytes:
+    """Return `preflight_bytes` with every input sample outside `keep` flagged
+    do-not-use and, for each input_sample_idx in `clear`, those identifier
+    kinds cleared."""
+    sqlite_conn = load_db_bytes(preflight_bytes)
+    try:
+        for input_sample_identity in get_input_sample_identities(
+            sqlite_conn, include_do_not_use=True
+        ):
+            if input_sample_identity.input_sample_idx not in keep:
+                set_input_sample_do_not_use(sqlite_conn, input_sample_identity.input_sample_idx)
+        for input_sample_idx, identifier_kinds in clear.items():
+            for identifier_kind in identifier_kinds:
+                set_input_sample_identifier(
+                    sqlite_conn, identifier_kind, None, input_sample_idx=input_sample_idx
+                )
+        edited = dump_db_bytes(sqlite_conn)
+    finally:
+        sqlite_conn.close()
+    return edited
+
+
+def _read_preflight(
+    preflight_bytes: bytes,
+) -> tuple[list[InputSampleIdentity], dict[int, ProjectIdentity]]:
+    """Return every input sample's identity, do-not-use ones included, and the
+    project identities of `preflight_bytes`."""
+    sqlite_conn = load_db_bytes(preflight_bytes)
+    try:
+        input_sample_identities = get_input_sample_identities(sqlite_conn, include_do_not_use=True)
+        project_identities = get_project_identities(sqlite_conn)
+    finally:
+        sqlite_conn.close()
+    return input_sample_identities, project_identities
+
+
+def _by_sample_name(
+    input_sample_identities: list[InputSampleIdentity], sample_name: str
+) -> InputSampleIdentity:
+    """Return the input sample whose sample_name is `sample_name`."""
+    (named,) = (
+        input_sample_identity
+        for input_sample_identity in input_sample_identities
+        if input_sample_identity.sample_name == sample_name
+    )
+    return named
+
+
+def _do_not_use_warnings(
+    input_sample_identities: list[InputSampleIdentity],
+) -> list[RequestItemWarning]:
+    """Return the warning presubmit gives each do-not-use sample, in order."""
+    warnings = [
+        RequestItemWarning(
+            item_id=input_sample_identity.locator,
+            message=f"sample_name {input_sample_identity.sample_name!r}: is flagged"
+            " do-not-use, so presubmit leaves it out",
+        )
+        for input_sample_identity in input_sample_identities
+        if input_sample_identity.effective_do_not_use
+    ]
+    return warnings
+
+
+async def _fetch_active_linked_study_idxs(
+    conn: asyncpg.Connection, biosample_idx: int
+) -> list[int]:
+    """Return the study_idxs that `biosample_idx` has an active link to, ascending."""
+    rows = await conn.fetch(
+        "SELECT study_idx FROM qiita.biosample_to_study"
+        " WHERE biosample_idx = $1 AND NOT retired ORDER BY study_idx",
+        biosample_idx,
+    )
+    study_idxs = [row["study_idx"] for row in rows]
+    return study_idxs
+
+
+@pytest.mark.db
+async def test_presubmit_preflight_legacy_write_back(postgres_pool, build_amplicon_preflight):
+    """Tests the case where a standard sample is named only by its sample_name
+    and the legacy lookup is on: the returned preflight carries the matched
+    biosample's export id, and every do-not-use sample gets a warning."""
+    original = build_amplicon_preflight().read_bytes()
+    original_identities, _ = _read_preflight(original)
+    standard = _by_sample_name(original_identities, AMPLICON_STANDARD_SAMPLE)
+    preflight_bytes = _edit_preflight(
+        original,
+        keep={standard.input_sample_idx},
+        clear={standard.input_sample_idx: ("biosample_accession", "matrix_tube_id")},
+    )
+    input_sample_identities, project_identities = _read_preflight(preflight_bytes)
+    (project_identity,) = project_identities.values()
+
+    async with rolled_back(postgres_pool) as conn:
+        # A biosample whose sample_name field in the project's study holds the name
+        caller_idx, study_idx, _ = await _seed_caller_and_study(
+            conn, project_identity.identifiers.bioproject_accession
+        )
+        biosample_idx = await _seed_biosample(
+            conn,
+            caller_idx=caller_idx,
+            primary_study_idx=study_idx,
+            owner_id_field=LEGACY_SAMPLE_NAME_DISPLAY_NAME,
+            owner_id_value=standard.sample_name,
+        )
+        export_id = await conn.fetchval(
+            "SELECT export_entity_id FROM qiita.exported_entity WHERE biosample_idx = $1",
+            biosample_idx,
+        )
+
+        result = await presubmit_preflight(
+            conn,
+            preflight_bytes,
+            caller_idx=caller_idx,
+            tiers=ADMIN_EVERYWHERE,
+            check_legacy_sample_name=True,
+        )
+
+    expected = PreflightPresubmitResult(
+        presubmitted_preflight=result.presubmitted_preflight,
+        problems=[],
+        warnings=_do_not_use_warnings(input_sample_identities),
+        item_count=len(input_sample_identities) + len(project_identities),
+    )
+    assert result == expected
+
+    # The written-back export id is the sample's only identifier
+    returned_identities, _ = _read_preflight(result.presubmitted_preflight)
+    returned_by_idx = {i.input_sample_idx: i for i in returned_identities}
+    actual_identifiers = returned_by_idx[standard.input_sample_idx].biosample
+    assert actual_identifiers == InputSampleIdentifiers(None, None, export_id, None)
+
+
+@pytest.mark.db
+async def test_presubmit_preflight_links_existing_control(postgres_pool, build_amplicon_preflight):
+    """Tests the case where a control's tube names an existing active biosample
+    linked elsewhere: that biosample is linked to the project's study, and the
+    preflight is returned."""
+    original = build_amplicon_preflight().read_bytes()
+    original_identities, _ = _read_preflight(original)
+    control = _by_sample_name(original_identities, AMPLICON_CONTROL_SAMPLE)
+    preflight_bytes = _edit_preflight(
+        original,
+        keep={control.input_sample_idx},
+        clear={control.input_sample_idx: ("biosample_accession",)},
+    )
+    input_sample_identities, project_identities = _read_preflight(preflight_bytes)
+    (project_identity,) = project_identities.values()
+
+    async with rolled_back(postgres_pool) as conn:
+        # The control's biosample exists, linked only to another study
+        caller_idx, study_idx, _ = await _seed_caller_and_study(
+            conn, project_identity.identifiers.bioproject_accession
+        )
+        _, other_study_idx, _ = await _seed_caller_and_study(conn)
+        biosample_idx = await _seed_biosample(
+            conn,
+            caller_idx=caller_idx,
+            primary_study_idx=other_study_idx,
+            matrix_tube_id=normalize_matrix_tube_id(control.biosample.matrix_tube_id),
+        )
+
+        result = await presubmit_preflight(
+            conn,
+            preflight_bytes,
+            caller_idx=caller_idx,
+            tiers=ADMIN_EVERYWHERE,
+            check_legacy_sample_name=False,
+        )
+        linked_study_idxs = await _fetch_active_linked_study_idxs(conn, biosample_idx)
+
+    expected = (
+        PreflightPresubmitResult(
+            presubmitted_preflight=result.presubmitted_preflight,
+            problems=[],
+            warnings=_do_not_use_warnings(input_sample_identities),
+            item_count=len(input_sample_identities) + len(project_identities),
+        ),
+        sorted([study_idx, other_study_idx]),
+    )
+    assert (result, linked_study_idxs) == expected
+
+    # The existing control keeps exactly the identifiers it was uploaded with
+    returned_identities, _ = _read_preflight(result.presubmitted_preflight)
+    uploaded_control = _by_sample_name(input_sample_identities, AMPLICON_CONTROL_SAMPLE)
+    returned_control = _by_sample_name(returned_identities, AMPLICON_CONTROL_SAMPLE)
+    assert returned_control.biosample == uploaded_control.biosample
+
+
+@pytest.mark.db
+async def test_presubmit_preflight_problems(postgres_pool, build_amplicon_preflight):
+    """Tests the case where a standard sample's accession names nothing: the
+    problem is returned with no preflight, and the link the control would
+    otherwise get is not added."""
+    original = build_amplicon_preflight().read_bytes()
+    original_identities, _ = _read_preflight(original)
+    standard = _by_sample_name(original_identities, AMPLICON_STANDARD_SAMPLE)
+    control = _by_sample_name(original_identities, AMPLICON_CONTROL_SAMPLE)
+    preflight_bytes = _edit_preflight(
+        original,
+        keep={standard.input_sample_idx, control.input_sample_idx},
+        clear={
+            standard.input_sample_idx: ("matrix_tube_id",),
+            control.input_sample_idx: ("biosample_accession",),
+        },
+    )
+    input_sample_identities, project_identities = _read_preflight(preflight_bytes)
+    (project_identity,) = project_identities.values()
+
+    async with rolled_back(postgres_pool) as conn:
+        # The control's biosample exists in another study; the standard's does not
+        caller_idx, _, _ = await _seed_caller_and_study(
+            conn, project_identity.identifiers.bioproject_accession
+        )
+        _, other_study_idx, _ = await _seed_caller_and_study(conn)
+        biosample_idx = await _seed_biosample(
+            conn,
+            caller_idx=caller_idx,
+            primary_study_idx=other_study_idx,
+            matrix_tube_id=normalize_matrix_tube_id(control.biosample.matrix_tube_id),
+        )
+
+        result = await presubmit_preflight(
+            conn,
+            preflight_bytes,
+            caller_idx=caller_idx,
+            tiers=ADMIN_EVERYWHERE,
+            check_legacy_sample_name=False,
+        )
+        linked_study_idxs = await _fetch_active_linked_study_idxs(conn, biosample_idx)
+
+    accession = standard.biosample.biosample_accession
+    expected = (
+        PreflightPresubmitResult(
+            presubmitted_preflight=None,
+            problems=[
+                RequestItemProblem(
+                    item_id=standard.locator,
+                    message=f"sample_name {standard.sample_name!r}: no biosample has"
+                    f" biosample_accession {accession!r}",
+                )
+            ],
+            warnings=_do_not_use_warnings(input_sample_identities),
+            item_count=len(input_sample_identities) + len(project_identities),
+        ),
+        [other_study_idx],
+    )
+    assert (result, linked_study_idxs) == expected
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("kind", ["not-sqlite", "truncated"])
+async def test_presubmit_preflight_malformed(postgres_pool, build_amplicon_preflight, kind):
+    """Tests the case where the uploaded bytes are not a SQLite database, or are
+    one cut short: MalformedPreflightError is raised."""
+    whole = build_amplicon_preflight().read_bytes()
+    preflight_bytes = b"not a preflight" if kind == "not-sqlite" else whole[:4096]
+
+    async with rolled_back(postgres_pool) as conn:
+        caller_idx, _, _ = await _seed_caller_and_study(conn)
+        with pytest.raises(MalformedPreflightError):
+            await presubmit_preflight(
+                conn,
+                preflight_bytes,
+                caller_idx=caller_idx,
+                tiers=ADMIN_EVERYWHERE,
+                check_legacy_sample_name=False,
+            )

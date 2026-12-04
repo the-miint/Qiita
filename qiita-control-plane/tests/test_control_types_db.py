@@ -1,4 +1,4 @@
-"""DB-tier checks of the pre-flight control templates in `control_types.yml`
+"""DB-tier checks of the preflight control templates in `control_types.yml`
 and of the `control_source` global field a created control carries."""
 
 import uuid

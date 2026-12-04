@@ -47,7 +47,7 @@ def test_load_control_types_loaders_are_cached(loader):
 
 def test_parse_control_types():
     """Tests the case where a valid file is parsed: every term maps to its kind,
-    whether or not it carries pre-flight templates."""
+    whether or not it carries preflight templates."""
     assert parse_control_types(_VALID_TEXT) == {
         "a": ControlKind.NEGATIVE,
         "n": ControlKind.NOT_CONTROL,
@@ -82,7 +82,7 @@ def test_wrong_keys_raise(text):
 @pytest.mark.parametrize(
     ("old", "new", "match"),
     [
-        # A pre-flight sample_type claimed by two control terms
+        # A preflight sample_type claimed by two control terms
         ("positive: {}", "positive: {b: {preflight_sample_types: {blank_x: {}}}}", "blank_x"),
         # An unknown key on a control term
         ("    preflight_sample_types:", "    other: 1\n    preflight_sample_types:", "other"),
@@ -100,12 +100,12 @@ def test_wrong_keys_raise(text):
         ("not_control: [n]", "not_control: [1]", "1"),
         # A control term key that is not text
         ("positive: {}", "positive: {1: {}}", "1"),
-        # A pre-flight sample_type key that is not text
+        # A preflight sample_type key that is not text
         ("      blank_x:", "      1:", "1"),
     ],
 )
 def test_parse_control_types_malformed_raises(old, new, match):
-    """Tests the case where a term or a pre-flight template is malformed: the
+    """Tests the case where a term or a preflight template is malformed: the
     whole file is refused, naming the offending item."""
     text = _VALID_TEXT.replace(old, new)
     assert text != _VALID_TEXT
@@ -115,7 +115,7 @@ def test_parse_control_types_malformed_raises(old, new, match):
 
 def test_load_preflight_control_templates():
     """Tests the case where the packaged file is read for templates: only the
-    pre-flight sample_types it gives a template appear, each with its term."""
+    preflight sample_types it gives a template appear, each with its term."""
     expected = {
         "extraction_blank": PreflightControlTemplate(
             qiita_sample_type_term_id="control_blank",

@@ -1,18 +1,22 @@
-"""Presubmit a pre-flight: name a biosample for every usable input sample.
+"""Presubmit a preflight: name a biosample for every usable input sample.
 
-`classify_preflight` holds the rules and is pure: given what the database knows
-about the pre-flight's identifiers, it says which study links to add, which
-control biosamples to create, which export ids to write back, and every problem
-and warning.
+Decides, from what the database knows about the preflight's identifiers, which
+study links, control biosamples and export-id write-backs presubmitting needs,
+and applies them.
 """
 
+import sqlite3
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import NamedTuple
 
 import asyncpg
-from qiita_common.control_types import PreflightControlTemplate
+from qiita_common.control_types import (
+    PreflightControlTemplate,
+    load_preflight_control_templates,
+)
 from qiita_common.models import (
     MATRIX_TUBE_ID_KEY,
     BiosampleLookupKey,
@@ -22,17 +26,33 @@ from qiita_common.models import (
     StudyLookupKey,
     StudyRef,
 )
-from run_preflight import InputSampleIdentity, ProjectIdentity
+from run_preflight import (
+    InputSampleIdentity,
+    ProjectIdentity,
+    SchemaVersionTooNewError,
+    dump_db_bytes,
+    get_input_sample_identities,
+    get_project_identities,
+    set_input_sample_identifier,
+)
 from run_preflight.constants import SAMPLE_TYPE_STANDARD
 
-from qiita_control_plane.preflight import ref_from_record
-from qiita_control_plane.repositories._sample_helpers import resolve_unique_field_values
+from qiita_control_plane.preflight import open_blob, ref_from_record
+from qiita_control_plane.repositories import require_transaction
+from qiita_control_plane.repositories._sample_helpers import (
+    insert_entity_to_study,
+    resolve_unique_field_values,
+)
 from qiita_control_plane.repositories.biosample import (
     fetch_biosample_idxs_by_natural_key,
     fetch_biosamples_by_idxs,
     fetch_study_idxs_by_biosample_idx,
 )
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
+from qiita_control_plane.repositories.exported_entity import (
+    EntityKind,
+    fetch_export_entity_ids_by_idx,
+)
 from qiita_control_plane.repositories.study_access import CallerMetadataTiers
 from qiita_control_plane.roster_resolution import (
     BIOSAMPLE_REF_SPEC,
@@ -51,10 +71,10 @@ LEGACY_SAMPLE_NAME_DISPLAY_NAME = "sample_name"
 
 @dataclass(frozen=True)
 class PreflightPresubmitFacts:
-    """What the database knows about a pre-flight's identifiers.
+    """What the database knows about a preflight's identifiers.
 
     `biosample_by_key` and `study_by_key` map each identifier kind to {stored
-    value: idx} for the pre-flight's values that name a biosample or a study,
+    value: idx} for the preflight's values that name a biosample or a study,
     retired biosamples included. Every identifier kind is a key, and a value
     that names nothing is absent. For example, a biosample_by_key of
 
@@ -87,7 +107,7 @@ class ControlBiosampleToCreate:
 
 @dataclass(frozen=True)
 class PreflightPresubmitPlan:
-    """What presubmitting a pre-flight would change, or why it cannot be done.
+    """What presubmitting a preflight would change, or why it cannot be done.
 
     `study_links_to_add` holds (biosample_idx, study_idx) pairs.
     `export_ids_to_write_back` maps an input_sample_idx to the biosample whose
@@ -100,6 +120,32 @@ class PreflightPresubmitPlan:
     export_ids_to_write_back: dict[int, int] = field(default_factory=dict)
     problems: list[RequestItemProblem] = field(default_factory=list)
     warnings: list[RequestItemWarning] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class PreflightPresubmitResult:
+    """The presubmitted preflight, or the problems that stopped presubmit,
+    together with presubmit's warnings.
+
+    On success, `presubmitted_preflight` holds the uploaded preflight's bytes
+    with a biosample_export_entity_id written into each input sample whose
+    biosample presubmit found by legacy sample_name or created as a control,
+    and `problems` is empty. When `problems` is non-empty,
+    `presubmitted_preflight` is None and nothing was written to the database.
+    `warnings` is filled either way: each sample flagged do-not-use, and each
+    study that a retired control biosample was not linked to. `item_count` is
+    the number of input samples plus the number of projects checked.
+    """
+
+    presubmitted_preflight: bytes | None
+    problems: list[RequestItemProblem]
+    warnings: list[RequestItemWarning]
+    item_count: int
+
+
+class MalformedPreflightError(Exception):
+    """Raised when uploaded preflight bytes cannot be read as a preflight, or
+    hold content that a well-formed preflight cannot."""
 
 
 def classify_preflight(
@@ -165,7 +211,7 @@ def classify_preflight(
         )
         missing_project_idxs = [p for p in project_idxs if p not in project_identities]
         if missing_project_idxs:
-            raise ValueError(
+            raise MalformedPreflightError(
                 f"input sample {input_sample_identity.locator} names project_idx"
                 f" {', '.join(map(str, missing_project_idxs))}, which the run's projects lack"
             )
@@ -345,6 +391,119 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
     return item
 
 
+async def presubmit_preflight(
+    conn: asyncpg.Connection,
+    preflight_bytes: bytes,
+    *,
+    caller_idx: int,
+    tiers: CallerMetadataTiers,
+    check_legacy_sample_name: bool,
+) -> PreflightPresubmitResult:
+    """Link each control's existing, unretired biosample to every study of the
+    control's projects that it has no link row with, and, for each input sample
+    found by the legacy sample_name lookup, write into the preflight
+    the export id of the biosample found for it. All writes are in `conn`'s
+    transaction.
+
+    When classification finds problems, return them with nothing written.
+    Raises MalformedPreflightError when the bytes are not a readable preflight.
+    """
+    require_transaction(conn)
+    with ExitStack() as stack:
+        # Open the preflight and read its samples and projects; an error here
+        # means the uploaded file is not a readable preflight
+        try:
+            sqlite_conn = stack.enter_context(open_blob(preflight_bytes))
+            input_sample_identities = get_input_sample_identities(
+                sqlite_conn, include_do_not_use=True
+            )
+            project_identities = get_project_identities(sqlite_conn)
+        except SchemaVersionTooNewError as exc:
+            raise MalformedPreflightError(
+                f"the preflight was written by a newer kl-run-preflight than this"
+                f" deployment has: {exc}"
+            ) from exc
+        except (ValueError, sqlite3.DatabaseError) as exc:
+            raise MalformedPreflightError(str(exc)) from exc
+
+        # Decide what presubmitting would change; with problems, change nothing
+        facts = await fetch_presubmit_facts(
+            conn,
+            input_sample_identities,
+            project_identities,
+            check_legacy_sample_name=check_legacy_sample_name,
+            tiers=tiers,
+        )
+        plan = classify_preflight(
+            input_sample_identities,
+            project_identities,
+            load_preflight_control_templates(),
+            facts,
+            check_legacy_sample_name=check_legacy_sample_name,
+        )
+        item_count = len(input_sample_identities) + len(project_identities)
+        if plan.problems:
+            result = PreflightPresubmitResult(
+                presubmitted_preflight=None,
+                problems=plan.problems,
+                warnings=plan.warnings,
+                item_count=item_count,
+            )
+            return result
+        if plan.control_biosamples_to_create:
+            raise NotImplementedError("control biosample creation")
+
+        # No row lock is taken. If a biosample is retired after the facts were read
+        # but before this link is made, the danger of any info being exposed is
+        # still minimal since downstream processes ignore retired biosamples.
+
+        # No row lock is taken, so a biosample retired after the facts were read
+        # could still be linked here, but downstream processes do not find
+        # retired biosamples, so that link would never be used
+        for biosample_idx, study_idx in plan.study_links_to_add:
+            await insert_entity_to_study(
+                conn,
+                spec=BIOSAMPLE_METADATA_SPEC,
+                entity_idx=biosample_idx,
+                study_idx=study_idx,
+                created_by_idx=caller_idx,
+                on_conflict="ignore",
+            )
+
+        # Write each legacy sample_name match's export id into the preflight and serialize it
+        await _write_back_export_ids(sqlite_conn, conn, plan.export_ids_to_write_back)
+        presubmitted_preflight = dump_db_bytes(sqlite_conn)
+
+    result = PreflightPresubmitResult(
+        presubmitted_preflight=presubmitted_preflight,
+        problems=[],
+        warnings=plan.warnings,
+        item_count=item_count,
+    )
+    return result
+
+
+async def _write_back_export_ids(
+    sqlite_conn: sqlite3.Connection,
+    conn: asyncpg.Connection,
+    biosample_idx_by_input_sample_idx: Mapping[int, int],
+) -> None:
+    """Set each input sample's biosample_export_entity_id in the preflight to
+    the export id of the biosample it maps to."""
+    export_id_by_biosample_idx = await fetch_export_entity_ids_by_idx(
+        conn,
+        kind=EntityKind.BIOSAMPLE,
+        idxs=list(biosample_idx_by_input_sample_idx.values()),
+    )
+    for input_sample_idx, biosample_idx in biosample_idx_by_input_sample_idx.items():
+        set_input_sample_identifier(
+            sqlite_conn,
+            "biosample_export_entity_id",
+            export_id_by_biosample_idx[biosample_idx],
+            input_sample_idx=input_sample_idx,
+        )
+
+
 async def fetch_presubmit_facts(
     conn: asyncpg.Connection,
     input_sample_identities: list[InputSampleIdentity],
@@ -421,7 +580,7 @@ async def _fetch_legacy_sample_name_matches(
         if not is_standard or _has_identifier(input_sample_identity):
             continue
         if input_sample_identity.sample_name is None:
-            raise ValueError(
+            raise MalformedPreflightError(
                 f"input sample {input_sample_identity.locator} has neither a biosample"
                 " identifier nor a sample_name"
             )

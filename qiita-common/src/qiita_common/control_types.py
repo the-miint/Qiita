@@ -1,4 +1,4 @@
-"""Control classification of `Qiita Sample Type` terms, and the pre-flight control
+"""Control classification of `Qiita Sample Type` terms, and the preflight control
 templates filed under them, loaded from `data/control_types.yml`."""
 
 from dataclasses import dataclass
@@ -27,7 +27,7 @@ class ControlKind(StrEnum):
 
 @dataclass(frozen=True)
 class PreflightControlTemplate:
-    """What each new biosample created for an input sample of one pre-flight
+    """What each new biosample created for an input sample of one preflight
     sample_type is given: its `qiita_sample_type` term, its metadata checklist's
     name, and the fixed metadata values keyed by global field internal_name."""
 
@@ -65,7 +65,7 @@ def load_control_types() -> dict[str, ControlKind]:
 
 @cache
 def load_preflight_control_templates() -> dict[str, PreflightControlTemplate]:
-    """Return the `pre-flight sample_type -> PreflightControlTemplate` map; a
+    """Return the `preflight sample_type -> PreflightControlTemplate` map; a
     sample_type with no template in the file is absent."""
     _kinds, templates = _parse_control_types_file(_read_packaged_file())
     return templates
@@ -118,12 +118,12 @@ def _parse_control_types_file(
                 raise ValueError(f"term {term_id!r} listed under {first!r} and {key!r}")
             kinds[term_id] = kind
 
-            # Collect the term's templates; each pre-flight sample_type has one term
+            # Collect the term's templates; each preflight sample_type has one term
             for preflight_sample_type, template in _term_templates(term_id, entry).items():
                 if preflight_sample_type in templates:
                     first_term = templates[preflight_sample_type].qiita_sample_type_term_id
                     raise ValueError(
-                        f"pre-flight sample_type {preflight_sample_type!r} listed under"
+                        f"preflight sample_type {preflight_sample_type!r} listed under"
                         f" {first_term!r} and {term_id!r}"
                     )
                 templates[preflight_sample_type] = template
@@ -131,7 +131,7 @@ def _parse_control_types_file(
 
 
 def _term_templates(term_id: str, entry: object) -> dict[str, PreflightControlTemplate]:
-    """Parse one control term's entry into its templates, keyed by pre-flight sample_type."""
+    """Parse one control term's entry into its templates, keyed by preflight sample_type."""
     label = f"term {term_id!r}"
     checked_entry = _require_keys(entry, _TERM_ENTRY_KEYS, label, all_required=False)
     raw_templates = _require_mapping(
@@ -148,8 +148,8 @@ def _term_templates(term_id: str, entry: object) -> dict[str, PreflightControlTe
 def _parse_template(
     term_id: str, preflight_sample_type: str, raw: object
 ) -> PreflightControlTemplate:
-    """Parse and check one pre-flight sample_type's template under `term_id`."""
-    label = f"pre-flight sample_type {preflight_sample_type!r}"
+    """Parse and check one preflight sample_type's template under `term_id`."""
+    label = f"preflight sample_type {preflight_sample_type!r}"
     if not isinstance(preflight_sample_type, str):
         raise ValueError(f"{label} under term {term_id!r} must be text")
 
