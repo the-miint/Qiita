@@ -15,13 +15,14 @@ from qiita_common.http_status import is_transient_http_status
 from . import _common
 
 # Default poll cadence and ceiling for every `--watch` verb. A two-second poll
-# keeps the CLI responsive without hammering the control plane on a multi-hour
-# reference build; 24 h matches the reference-add action's walltime ceiling.
+# keeps the CLI responsive without hammering the control plane. The 24 h ceiling
+# bounds the watch, not the ticket: a longer job keeps running, and `--timeout`
+# raises it.
 DEFAULT_POLL_INTERVAL_SECONDS = 2.0
 DEFAULT_POLL_TIMEOUT_SECONDS = 24 * 3600
 
-# What `poll` returns once `deadline` has passed. A response body cannot be this
-# object, where it can be None.
+# What `poll` returns once `deadline` has passed. A JSON body can be `null`, so
+# None cannot mark the deadline; nothing `resp.json()` returns is this object.
 DEADLINE_PASSED: Any = object()
 
 
