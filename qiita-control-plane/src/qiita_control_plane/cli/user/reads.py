@@ -158,7 +158,7 @@ async def do_submit_reads(
 
     resp = await http.post(
         URL_WORK_TICKET_PREFIX,
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_common._auth_headers(token),
         json=ticket_body,
     )
     if resp.status_code != 202:
