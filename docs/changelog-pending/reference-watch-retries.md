@@ -6,4 +6,4 @@
   as `qiita submit-ena-import` already did; a 4xx still ends the watch. Their
   `--poll-interval[-seconds]` and `--timeout[-seconds]` flags now refuse `nan`,
   infinite and negative values (and a zero interval), where a `nan` timeout
-  used to make the watch run forever.
+  used to make the watch run forever (#996).
