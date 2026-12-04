@@ -175,8 +175,18 @@ def library_spy(monkeypatch):
     calls: list[tuple] = []
     state = {"fail_on": None}
 
-    async def mint_features(pool, manifest_path, output_dir, *, genome_map_path=None, scope):
-        calls.append(("mint-features", manifest_path, output_dir, genome_map_path))
+    async def mint_features(
+        pool,
+        manifest_path,
+        output_dir,
+        *,
+        genome_map_path=None,
+        scope,
+        allow_genome_conflicts=False,
+    ):
+        calls.append(
+            ("mint-features", manifest_path, output_dir, genome_map_path, allow_genome_conflicts)
+        )
         if state["fail_on"] == LibraryPrimitive.MINT_FEATURES:
             raise RuntimeError("simulated mint-features failure")
         feature_map = output_dir / "feature_map.parquet"
@@ -7011,6 +7021,7 @@ async def local_pending_work_ticket(
         "fasta_manifest_path": str(manifest),
         "taxonomy_path": str(taxonomy),
         "genome_map_path": str(genome_map),
+        "allow_genome_conflicts": True,
     }
     idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.work_ticket ("
@@ -7077,7 +7088,8 @@ async def test_runner_local_passthrough_threads_paths(
       * stage_local_fasta's `fasta_path` output threads into hash_sequences'
         `inputs:[fasta_path]`;
       * the raw `taxonomy_path` reaches the load step via optional_inputs;
-      * the raw `genome_map_path` reaches mint-features via bound.get(...);
+      * the raw `genome_map_path` and `allow_genome_conflicts` reach mint-features
+        via bound.get(...);
       * the ticket completes and the reference goes active.
     """
     workspace_root = tmp_path / "ws"
@@ -7116,6 +7128,7 @@ async def test_runner_local_passthrough_threads_paths(
     # in the library_spy record).
     mint_call = next(c for c in library_spy.calls if c[0] == "mint-features")
     assert mint_call[3] == wt["genome_map_path"]
+    assert mint_call[4] is True
 
     # No upload rows were consumed — the local path mints/uploads nothing.
     assert [c[0] for c in library_spy.calls] == [

@@ -2160,6 +2160,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_reference_load.add_argument("--tree", type=Path)
     p_reference_load.add_argument("--jplace", type=Path)
     p_reference_load.add_argument("--genome-map", type=Path, dest="genome_map")
+    p_reference_load.add_argument(
+        "--allow-genome-conflicts",
+        action="store_true",
+        help=(
+            "Write --genome-map's links even for a sequence that is already linked to"
+            " genomes only under other names. Without it such a load is refused before"
+            " any link is written, listing the sequences: sequences are shared across"
+            " references, so the new name would become a second genome for the sequence"
+            " in every reference that holds it. Use it when the new names are intended,"
+            " such as a sequence shared by two organisms. To retry a refused load, pass"
+            " --reference-idx set to the reference_idx the refused load printed."
+        ),
+    )
     # Index selection + build params, scoped by index type: rype knobs apply to
     # --host ONLY (a sharded reference's routing index is the auto-built
     # whole-reference router, not a per-shard rype); minimap2 knobs to --host OR

@@ -27,7 +27,9 @@ def _ctx():
 
 
 async def test_mint_features_summarizes_new_and_known(tmp_path, monkeypatch):
-    async def _fake_mint(pool, manifest_path, workspace, *, genome_map_path, scope):
+    async def _fake_mint(
+        pool, manifest_path, workspace, *, genome_map_path, scope, allow_genome_conflicts
+    ):
         return Path("feature_map.parquet"), 5, 2
 
     monkeypatch.setitem(_reconstruct.LIBRARY, LibraryPrimitive.MINT_FEATURES, _fake_mint)
