@@ -19,11 +19,30 @@ _None yet._
 
 ### 2. One-time host setup
 
-_None yet._
+- `[operator]` **Before `make migrate`, record the studies the bucket-3 migration deletes:** the
+  empty studies that failed ENA imports left, which have been `public` since the last deploy.
+  This runs the migration's own definition of them, read-only. Keep the output: their `QS`
+  handles stop resolving. (#930)
+  ```bash
+  # [operator] in the pulled checkout; DATABASE_URL set as in docs/runbooks/redeploy.md (migrate step)
+  cd ~/qiita-miint/qiita-control-plane
+  sed -n '/^CREATE OR REPLACE VIEW qiita.empty_ena_imported_study AS$/,/;$/p' db/migrations/20261130000000_delete_empty_ena_imported_studies.sql | sed 1d | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+  ```
 
 ### 3. Migrations
 
-_None yet._
+- `20261130000000_delete_empty_ena_imported_studies` adds the view `qiita.empty_ena_imported_study`
+  and deletes every study it lists: one an ENA import created, with no biosample or prep_sample
+  link, work ticket, tag or child study, and no import of it still running. Each goes with its `QS` handle, grants and
+  study-local fields; the import items that named it keep their state, lose the `study_idx`, and
+  say so in their reason. It restates `qiita.exported_entity`'s table comment, which said no
+  handle is ever deleted. Deleting is irreversible; its down step drops the view and puts the
+  old comment back.
+  `dbmate` applies it. (#930)
+- `20261130000001_principal_must_be_user_shared_lock` replaces `qiita.tg_principal_must_be_user`
+  so it takes its per-principal advisory lock shared: two writes naming the same user as a
+  study or biosample owner or PI no longer wait on each other, and a `qiita.user` delete still
+  waits on both. No row changes. `dbmate` applies it. (#930)
 
 ### 4. Deploy
 
@@ -35,11 +54,25 @@ _None yet._
 
 ### 6. After the deploy verifies green
 
-_None yet._
+- `[operator]` **Re-run the empty-ENA-study migration's idempotent `migrate:up` block** right after
+  the restart, for a study that an import on the old build left empty between `make migrate` and
+  the restart, or that an import still running at `make migrate` (which the migration skips)
+  left empty when it failed. Then expect 0. (#930)
+  ```bash
+  # [operator] in the pulled checkout; DATABASE_URL set as in docs/runbooks/redeploy.md (migrate step)
+  cd ~/qiita-miint/qiita-control-plane
+  sed -n '/^-- migrate:up/,/^-- migrate:down/p' db/migrations/20261130000000_delete_empty_ena_imported_studies.sql | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+  psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.empty_ena_imported_study"
+  ```
 
 ### Notes (no host action)
 
-_None yet._
+- (#930) `POST /api/v1/study` and `PATCH /api/v1/study/{study_idx}` answer 409 when the accession
+  or `study_idx` they name is held by a study another transaction has not committed, most often
+  an ENA import creating it, and the wait passes 3 s; they used to wait and fail with a 500 after
+  10 s. The detail says another transaction holds it; if that import rolls back, the same request
+  then succeeds.
+
 
 ## Deployed history
 
