@@ -30,6 +30,7 @@ from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX
 from qiita_common.models import (
     MISSING_REASON_VALUE_COLUMN,
     FieldDataType,
+    FieldNearMatch,
     FieldWriteOutcome,
     MissingReasonRef,
     TerminologyTermRef,
@@ -62,7 +63,6 @@ from qiita_control_plane.repositories._sample_helpers import (
     MetadataParseError,
     MetadataRow,
     MetadataUnknownFieldsError,
-    NearMatch,
     OwnerSampleIdMetadataWriteError,
     ResolvedField,
     SampleEntityKind,
@@ -5008,7 +5008,7 @@ async def test_classify_metadata_columns(ctx, spec):
     # A new name with no near match, one equal to a global field's names once
     # normalized, and a typo of the local field's name.
     unrelated_column = unique_field_name("brand_new")
-    resembling_column = gf_resembled.display_name.upper()
+    resembling_column = gf_resembled.display_name.replace(" ", "_").upper()
     typo_column = local_name[:-1]
     columns = [
         unrelated_column,
@@ -5048,10 +5048,10 @@ async def test_classify_metadata_columns(ctx, spec):
         new_columns={
             unrelated_column: [],
             resembling_column: [
-                NearMatch(name=gf_resembled.display_name, kind="global display_name"),
-                NearMatch(name=gf_resembled.internal_name, kind="global internal_name"),
+                FieldNearMatch(name=gf_resembled.display_name, kind="global display_name"),
+                FieldNearMatch(name=gf_resembled.internal_name, kind="global internal_name"),
             ],
-            typo_column: [NearMatch(name=local_name, kind="study-local display_name")],
+            typo_column: [FieldNearMatch(name=local_name, kind="study-local display_name")],
         },
     )
     expected_orders = (
@@ -5092,8 +5092,8 @@ async def test_classify_metadata_columns_global_internal_names(ctx, spec):
         },
         new_columns={
             gf_displayed.display_name: [
-                NearMatch(name=gf_displayed.display_name, kind="global display_name"),
-                NearMatch(name=gf_displayed.internal_name, kind="global internal_name"),
+                FieldNearMatch(name=gf_displayed.display_name, kind="global display_name"),
+                FieldNearMatch(name=gf_displayed.internal_name, kind="global internal_name"),
             ]
         },
     )

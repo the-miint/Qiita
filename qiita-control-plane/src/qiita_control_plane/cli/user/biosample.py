@@ -252,8 +252,10 @@ def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.Arg
         _common.resolve_study_idx(args, parser, args.base_url, token)
         _common.resolve_owner_idx(args, args.base_url, token)
         request_rows = _bulk_create_rows(tsv_rows, owner_biosample_id_column, args)
-        rows_namespace = argparse.Namespace(rows=request_rows)
-        body = _build_body(BiosampleBulkImportRequest, rows_namespace, parser)
+        # Every column but the owner_biosample_id one, including any blank in every row.
+        columns = [name for name in tsv_rows[0] if name != owner_biosample_id_column]
+        request_namespace = argparse.Namespace(rows=request_rows, columns=columns)
+        body = _build_body(BiosampleBulkImportRequest, request_namespace, parser)
         bulk_path = f"{PATH_STUDY_PREFIX}{PATH_BIOSAMPLE_BULK_BY_STUDY}".format(
             study_idx=args.study_idx
         )

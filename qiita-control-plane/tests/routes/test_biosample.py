@@ -32,6 +32,7 @@ from qiita_common.api_paths import (
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
 from qiita_common.models import (
+    BIOSAMPLE_ATTRIBUTE_FIELDS,
     EXPORT_ENTITY_ID,
     IDX_KEY,
     UNIQUE_FIELD_KEY,
@@ -6237,9 +6238,19 @@ async def test_patch_biosample_metadata_by_unique_field_authz(
 # ===========================================================================
 
 
+def _bulk_columns(rows: list[dict]) -> list[str]:
+    """The columns of a file that `rows` came from: every metadata key and every
+    attribute that a row sets, in the order of first appearance."""
+    columns: dict[str, None] = {}
+    for row in rows:
+        row_keys = [*row.get("metadata", {}), *(a for a in BIOSAMPLE_ATTRIBUTE_FIELDS if a in row)]
+        columns.update(dict.fromkeys(row_keys))
+    return list(columns)
+
+
 async def _post_biosamples_bulk(client, ctx, study_idx: int, rows: list[dict]):
     """POST the bulk route and, on 201, track every created biosample for teardown."""
-    payload = {"rows": rows}
+    payload = {"rows": rows, "columns": _bulk_columns(rows)}
     resp = await client.post(URL_BIOSAMPLE_BULK_BY_STUDY.format(study_idx=study_idx), json=payload)
     if resp.status_code == 201:
         for result in resp.json()["results"]:
@@ -6383,7 +6394,8 @@ async def test_bulk_import_over_a_size_cap_is_a_small_422(ctx, too_many):
         row["metadata"] = {f"k{k}": "x" for k in range(keys)}
 
     resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_BULK_BY_STUDY.format(study_idx=study_idx), json={"rows": rows}
+        URL_BIOSAMPLE_BULK_BY_STUDY.format(study_idx=study_idx),
+        json={"rows": rows, "columns": _bulk_columns(rows)},
     )
     assert resp.status_code == 422, resp.text[:300]
     assert len(resp.content) < 2048
@@ -6544,7 +6556,8 @@ async def test_bulk_import_without_biosample_write_scope_403(ctx, no_biosample_w
                     "owner_biosample_id_field_name": unique_field_name("BulkId"),
                     "owner_biosample_id_value": "X",
                 }
-            ]
+            ],
+            "columns": [],
         },
     )
     assert resp.status_code == 403
@@ -6557,7 +6570,7 @@ async def test_bulk_import_empty_rows_422(ctx):
         ctx, owner_idx=ctx["wet_session"]["principal_idx"], suffix="bulk-empty"
     )
     resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_BULK_BY_STUDY.format(study_idx=study_idx), json={"rows": []}
+        URL_BIOSAMPLE_BULK_BY_STUDY.format(study_idx=study_idx), json={"rows": [], "columns": []}
     )
     assert resp.status_code == 422, resp.text
 

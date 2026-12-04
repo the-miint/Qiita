@@ -15,7 +15,8 @@ from qiita_common.models import (
     MISSING_REASON_VALUE_COLUMN,
     TERMINOLOGY_TERM_VALUE_COLUMN,
     FieldDataType,
-    FieldNearMatchKind,
+    FieldKeyColumn,
+    FieldNearMatch,
     FieldWriteOutcome,
     MetadataFieldScope,
     MissingReasonRef,
@@ -228,15 +229,6 @@ type ResolvedFieldValue = tuple[ResolvedField, SampleMetadataValue]
 
 
 @dataclass(frozen=True, kw_only=True)
-class NearMatch:
-    """A field name that a column header naming no field resembles, and which of
-    the field namespaces that name belongs to."""
-
-    name: str
-    kind: FieldNearMatchKind
-
-
-@dataclass(frozen=True, kw_only=True)
 class MetadataColumnClassification:
     """How each metadata column of an import would be used on one study.
 
@@ -246,7 +238,7 @@ class MetadataColumnClassification:
     """
 
     resolved: dict[str, ResolvedField]
-    new_columns: dict[str, list[NearMatch]]
+    new_columns: dict[str, list[FieldNearMatch]]
 
 
 @dataclass(frozen=True)
@@ -906,7 +898,6 @@ _STUDY_FIELD_INHERITED_COLUMNS: frozenset[str] = frozenset(
 # The columns a global-field lookup may key on. A closed mapping from the
 # public Literal to its SQL column name, so the interpolated identifier is
 # never reached by caller input (the value is unbindable as a placeholder).
-type FieldKeyColumn = Literal["display_name", "internal_name"]
 _GLOBAL_FIELD_KEY_COLUMN: dict[FieldKeyColumn, str] = {
     "display_name": "display_name",
     "internal_name": "internal_name",
@@ -3556,12 +3547,12 @@ def _is_near_match(header_key: str, name_key: str) -> bool:
 
 
 def _near_matches_by_column(
-    columns: Sequence[str], candidates: Sequence[NearMatch]
-) -> dict[str, list[NearMatch]]:
+    columns: Sequence[str], candidates: Sequence[FieldNearMatch]
+) -> dict[str, list[FieldNearMatch]]:
     """Map each of `columns`, in input order, to the `candidates` that it
     resembles, in candidate order."""
     keyed_candidates = [(_near_match_key(c.name), c) for c in candidates]
-    near_matches: dict[str, list[NearMatch]] = {}
+    near_matches: dict[str, list[FieldNearMatch]] = {}
     for column in columns:
         column_key = _near_match_key(column)
         near_matches[column] = [
@@ -3576,7 +3567,7 @@ async def _fetch_near_matches(
     spec: EntityMetadataSpec,
     study_idx: int,
     columns: Sequence[str],
-) -> dict[str, list[NearMatch]]:
+) -> dict[str, list[FieldNearMatch]]:
     """Map each of `columns` to the field names it resembles, in input order:
     every global field's display_name and internal_name, then every study_idx
     field's display_name, kept in that order."""
@@ -3586,12 +3577,12 @@ async def _fetch_near_matches(
     study_rows = await fetch_study_fields_for_study(conn, spec=spec, study_idx=study_idx)
 
     # Every name a column could resemble, labeled by namespace.
-    candidates: list[NearMatch] = []
+    candidates: list[FieldNearMatch] = []
     for row in global_rows:
-        candidates.append(NearMatch(name=row["display_name"], kind="global display_name"))
-        candidates.append(NearMatch(name=row["internal_name"], kind="global internal_name"))
+        candidates.append(FieldNearMatch(name=row["display_name"], kind="global display_name"))
+        candidates.append(FieldNearMatch(name=row["internal_name"], kind="global internal_name"))
     for row in study_rows:
-        candidates.append(NearMatch(name=row["display_name"], kind="study-local display_name"))
+        candidates.append(FieldNearMatch(name=row["display_name"], kind="study-local display_name"))
 
     # The comparison grows with the file's new columns times the field catalog,
     # so it runs off the event loop.

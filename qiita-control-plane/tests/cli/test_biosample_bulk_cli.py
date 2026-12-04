@@ -142,6 +142,16 @@ def _expected_rows(
     ]
 
 
+def _expected_body(
+    owner_idx: int, owner_biosample_id_column: str = _OWNER_BIOSAMPLE_ID_COLUMN, **extra
+) -> dict:
+    """The request body `_TSV_TEXT` becomes, as `_expected_rows` describes its rows."""
+    return {
+        "columns": ["matrix_tube_id", "biosample_accession", "host taxon id", "depth"],
+        "rows": _expected_rows(owner_idx, owner_biosample_id_column, **extra),
+    }
+
+
 def _bulk_create_argv(
     tsv_file: Path,
     *study_args: str,
@@ -187,9 +197,30 @@ def test__handle_biosample_bulk_create(monkeypatch, tmp_path):
     calls = [(r["method"], r["url"], r["json"]) for r in captured["requests"]]
     expected_calls = [
         ("GET", _BASE + URL_AUTH_WHOAMI, None),
-        ("POST", _BASE + _BULK_URL, {"rows": _expected_rows(42)}),
+        ("POST", _BASE + _BULK_URL, _expected_body(42)),
     ]
     assert (rc, calls, _read_output(tmp_path)) == (0, expected_calls, _EXPECTED_OUTPUT)
+
+
+def test__handle_biosample_bulk_create_lists_column_blank_in_every_row(monkeypatch, tmp_path):
+    """Tests the case where the file has a column that is blank in every row:
+    no row carries it, but the request's columns still list it in file order."""
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json=_BULK_RESPONSE, whoami_idx=42)
+    tsv_text = "sample_name\tnotes\tdepth\nSMK-001\t\t5\nSMK-002\t \t6\n"
+
+    rc = main(_bulk_create_argv(_write_tsv_file(tmp_path, tsv_text)))
+
+    posted = [r["json"] for r in captured["requests"] if r["method"] == "POST"]
+    common = {"owner_idx": 42, "owner_biosample_id_field_name": _OWNER_BIOSAMPLE_ID_COLUMN}
+    expected_body = {
+        "columns": ["notes", "depth"],
+        "rows": [
+            {**common, "owner_biosample_id_value": "SMK-001", "metadata": {"depth": "5"}},
+            {**common, "owner_biosample_id_value": "SMK-002", "metadata": {"depth": "6"}},
+        ],
+    }
+    assert (rc, posted) == (0, [expected_body])
 
 
 @pytest.mark.parametrize("blank_line", ["\n", "\t\t\t\t\n"], ids=["empty-line", "tab-only-line"])
@@ -205,7 +236,7 @@ def test__handle_biosample_bulk_create_ignores_trailing_blank_line(
     rc = main(_bulk_create_argv(_write_tsv_file(tmp_path, _TSV_TEXT + blank_line)))
 
     posted = [r["json"] for r in captured["requests"] if r["method"] == "POST"]
-    expected = (0, [{"rows": _expected_rows(42)}], _EXPECTED_OUTPUT)
+    expected = (0, [_expected_body(42)], _EXPECTED_OUTPUT)
     assert (rc, posted, _read_output(tmp_path)) == expected
 
 
@@ -221,8 +252,8 @@ def test__handle_biosample_bulk_create_explicit_owner_and_internal_names(monkeyp
     rc = main(argv)
 
     calls = [(r["method"], r["url"], r["json"]) for r in captured["requests"]]
-    expected_rows = _expected_rows(11, global_internal_names=True)
-    expected_calls = [("POST", _BASE + _BULK_URL, {"rows": expected_rows})]
+    expected_body = _expected_body(11, global_internal_names=True)
+    expected_calls = [("POST", _BASE + _BULK_URL, expected_body)]
     assert (rc, calls, _read_output(tmp_path)) == (0, expected_calls, _EXPECTED_OUTPUT)
 
 
@@ -243,7 +274,7 @@ def test__handle_biosample_bulk_create_accepts_owner_biosample_id_column_contain
     calls = [(r["method"], r["url"], r["json"]) for r in captured["requests"]]
     expected_calls = [
         ("GET", _BASE + URL_AUTH_WHOAMI, None),
-        ("POST", _BASE + _BULK_URL, {"rows": _expected_rows(42, owner_biosample_id_column)}),
+        ("POST", _BASE + _BULK_URL, _expected_body(42, owner_biosample_id_column)),
     ]
     expected_output = _EXPECTED_OUTPUT.replace(
         _OWNER_BIOSAMPLE_ID_COLUMN, owner_biosample_id_column, 1
@@ -401,7 +432,7 @@ def test__handle_biosample_bulk_create_by_study_export_id(monkeypatch, tmp_path)
             {"key": EXPORT_ENTITY_ID, "values": ["QS7"], "return_key": IDX_KEY},
         ),
         ("GET", _BASE + URL_AUTH_WHOAMI, None),
-        ("POST", _BASE + _BULK_URL, {"rows": _expected_rows(42)}),
+        ("POST", _BASE + _BULK_URL, _expected_body(42)),
     ]
     assert (rc, calls, _read_output(tmp_path)) == (0, expected_calls, _EXPECTED_OUTPUT)
 

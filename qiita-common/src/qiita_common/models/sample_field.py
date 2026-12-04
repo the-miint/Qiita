@@ -41,10 +41,23 @@ NOT_SETTABLE_ON_LINKED_FIELD = (
 # Defined here so the wire models and the repository layer share one definition.
 type MetadataFieldScope = Literal["global", "local"]
 
+# The name a metadata key is matched on for a global field.
+type FieldKeyColumn = Literal["display_name", "internal_name"]
+
 # Which field name a near-match hint for a column header matched.
 type FieldNearMatchKind = Literal[
     "global display_name", "global internal_name", "study-local display_name"
 ]
+
+
+class FieldNearMatch(BaseModel):
+    """A field name that a column header naming no field resembles, and which of
+    the field namespaces that name belongs to."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    kind: FieldNearMatchKind
 
 
 def derive_metadata_field_scope(global_link: object) -> MetadataFieldScope:
