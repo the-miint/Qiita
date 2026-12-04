@@ -30,6 +30,7 @@ from qiita_common.models import (
     WorkTicketFailureStage,
     WorkTicketState,
 )
+from qiita_common.placement_constants import CAP_FRACTION_BINDING
 
 from .. import step_progress
 from ..fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT
@@ -99,6 +100,12 @@ from ._mask import (
     _resolved_syndna,
     _workflow_needs_mask,
     _workflow_writes_mask_gate,
+)
+from ._placement import (
+    _mint_placement_processing,
+    _resolve_cap_fraction,
+    _resolve_placement_build,
+    _workflow_places,
 )
 from ._processing import (
     ASSEMBLER_BINDING,
@@ -648,6 +655,33 @@ async def run_workflow(
                 )
             )
 
+        # Placement build: a workflow whose steps thread the krepp build's path is
+        # fixed to its reference's active build on the first dispatch and reads that
+        # build back on every later one (`_placement`). Resolved before the
+        # processing mint so a reference without an active build fails the ticket
+        # before any step runs. A placement of an existing run (its context names
+        # the run) also needs that run's gate to read 'completed'.
+        if _workflow_places(action.steps):
+            if scope_target["kind"] != ScopeTargetKind.PREP_SAMPLE.value:
+                raise _submission_bad_input(
+                    f"a placement workflow must be prep_sample-scoped; got {scope_target['kind']!r}"
+                )
+            if bound.get(ASSEMBLY_PROCESSING_IDX_BINDING) is not None:
+                await _require_assembly_subject(
+                    pool,
+                    processing_idx=int(bound[ASSEMBLY_PROCESSING_IDX_BINDING]),
+                    prep_sample_idx=scope_target["prep_sample_idx"],
+                )
+            bound[CAP_FRACTION_BINDING] = _resolve_cap_fraction(bound, action.context_schema)
+            bound.update(
+                await _resolve_placement_build(
+                    pool,
+                    work_ticket_idx=work_ticket_idx,
+                    prep_sample_idx=scope_target["prep_sample_idx"],
+                    bound=bound,
+                )
+            )
+
         # Processing identity: when a step threads `processing_idx` (the assembly
         # membership + load steps), mint the run's processing_idx before the loop —
         # the canonical-params hash of {workflow, version, result-affecting knobs
@@ -670,6 +704,11 @@ async def run_workflow(
             )
             bound.update(processing_bindings)
             minted_processing_idx = processing_bindings[PROCESSING_IDX_BINDING]
+
+        # Placement identity: after the assembly mint, which a long-read-assembly
+        # ticket's placement names (`_placement`).
+        if _workflow_places(action.steps):
+            bound.update(await _mint_placement_processing(pool, bound))
 
         # Completion gate: a workflow declaring the terminal
         # `finalize-assembly-sample` action gets its qiita.assembly_sample row

@@ -1,0 +1,69 @@
+Bootstrap: docker
+From: mambaorg/micromamba:1.5.8
+
+# Image for the assembly-placement `jest_filter` step: JEST's outlier filters over
+# each MAG's contig placements. Invoked as `apptainer exec <sif> /opt/qiita/jest_filter.sh`;
+# the %runscript is unused.
+#
+# JEST is jest-phylo 0.3.2 from PyPI with JEST/JEST.py replaced by the file at
+# the JEST repository's commit 139e3541b3 (a one-line fix to the post-consensus filter,
+# which picked contigs by position). No release carries that commit. The wheel ships
+# a prebuilt `_CTree.so` (x86-64 Linux) and declares no dependencies, so its imports
+# are installed from conda. jest_filter.py calls `_CTree` itself and matches p-values
+# to contigs by name.
+
+%labels
+    workflow assembly-placement
+    tool jest
+    version 0.3.2+139e3541b3
+
+%files
+    ../_shared/manifest_writer.py /opt/qiita/manifest_writer.py
+    ../_shared/_lib.sh /opt/qiita/_lib.sh
+    jest_filter.sh /opt/qiita/jest_filter.sh
+    jest_filter.py /opt/qiita/jest_filter.py
+
+%environment
+    export MAMBA_ROOT_PREFIX=/opt/conda
+    export PATH=/opt/conda/bin:${PATH}
+
+%post
+    set -e
+    export MAMBA_ROOT_PREFIX=/opt/conda
+    # python 3.12: the interpreter the wheel's _CTree.so loads under (probed on
+    # linux/amd64 with this base image). treeswift is on bioconda. jq and python are
+    # what _lib.sh needs (params.json, manifest_writer.py).
+    micromamba install -y -n base -c conda-forge -c bioconda \
+        python=3.12 numpy scipy treeswift typer python-duckdb=2.0.0 pip jq findutils
+    JEST_WHEEL="https://files.pythonhosted.org/packages/79/70/d874ecd75ca0448ee51d433530843eff764c75031b192c8480c5532cadfd/jest_phylo-0.3.2-py3-none-any.whl"
+    JEST_WHEEL_SHA256="fb09b5d93ef093f32995816c7a5e3cedd0be6c6ff43ef51f2cb09192775721b5"
+    JEST_FIX_URL="https://raw.githubusercontent.com/AZA-2003/JEST/139e3541b3eee717c752cb5a58096d5ffac1f58c/JEST/JEST.py"
+    JEST_FIX_SHA256="4dbff82272d00b0aab0894ebdf6ddd33e834847222b2d3099895d472400c3bb5"
+    /opt/conda/bin/pip install --no-deps "${JEST_WHEEL}#sha256=${JEST_WHEEL_SHA256}"
+    site="$(/opt/conda/bin/python -c 'import importlib.util, os; print(os.path.dirname(importlib.util.find_spec("JEST").origin))')"
+    /opt/conda/bin/python -c "import urllib.request, sys; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" \
+        "${JEST_FIX_URL}" "${site}/JEST.py"
+    echo "${JEST_FIX_SHA256}  ${site}/JEST.py" | sha256sum -c -
+    /opt/conda/bin/pip show jest-phylo | grep '^Version:' > /opt/qiita/jest.pins
+    echo "JEST.py ${JEST_FIX_SHA256}" >> /opt/qiita/jest.pins
+
+    chmod 0755 /opt/qiita/_lib.sh /opt/qiita/jest_filter.sh
+    chmod 0644 /opt/qiita/manifest_writer.py /opt/qiita/jest_filter.py /opt/qiita/jest.pins
+    micromamba clean -a -y
+
+%test
+    set -e
+    # A writable HOME, as bin_refine.def's %test says why.
+    export HOME="$(mktemp -d)"
+    grep -x -F 'Version: 0.3.2' /opt/qiita/jest.pins
+    python3 -c "from JEST import _CTree"
+    python3 -c "import duckdb; assert duckdb.__version__ == '2.0.0', duckdb.__version__"
+    jq --version
+    python3 -c "import importlib.util as u; s=u.spec_from_file_location('mw','/opt/qiita/manifest_writer.py'); m=u.module_from_spec(s); s.loader.exec_module(m)"
+    grep -q 'python3 /opt/qiita/manifest_writer\.py' /opt/qiita/_lib.sh
+    grep -q '/opt/qiita/jest_filter\.py' /opt/qiita/jest_filter.sh
+
+%runscript
+    echo "assembly-placement jest image: invoke the step entrypoint, e.g." >&2
+    echo "  apptainer exec <sif> /opt/qiita/jest_filter.sh" >&2
+    exit 64

@@ -9,6 +9,7 @@ from qiita_common.actions import PROCESSING_IDX_BINDING, WorkflowAction
 from qiita_common.api_paths import LibraryPrimitive
 
 from qiita_control_plane.actions.library import (
+    ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME,
     MINT_GENE_FEATURES_OUTPUT_BASENAME,
     SUBJECT_GENOME_MAP_OUTPUT_BASENAME,
 )
@@ -31,6 +32,11 @@ from qiita_control_plane.runner._reconstruct import (
             LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP,
             "subject_genome_map",
             SUBJECT_GENOME_MAP_OUTPUT_BASENAME,
+        ),
+        (
+            LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP,
+            "assembly_membership",
+            ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME,
         ),
     ],
 )

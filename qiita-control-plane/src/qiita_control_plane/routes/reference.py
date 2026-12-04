@@ -13,6 +13,7 @@ generic POST /api/v1/library/{name} dispatch (routes/library.py) so
 workflow runners and HTTP callers share one transport.
 """
 
+import asyncio
 import base64
 import json
 from pathlib import Path
@@ -39,6 +40,7 @@ from qiita_common.api_paths import (
     PATH_REFERENCE_INDEX,
     PATH_REFERENCE_INDEX_REMOVE,
     PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID,
+    PATH_REFERENCE_PLACEMENT_RUN_CURRENT,
     PATH_REFERENCE_PREFIX,
     PATH_REFERENCE_ROOT,
     PATH_REFERENCE_SHARD_INDEX_STATUS,
@@ -51,6 +53,7 @@ from qiita_common.assembly_constants import (
 )
 from qiita_common.auth_constants import Scope
 from qiita_common.models import (
+    CurrentPlacementRuns,
     DoGetTicketRequest,
     DoGetTicketResponse,
     GenomeMapEntry,
@@ -74,6 +77,7 @@ from qiita_common.models import (
 from qiita_common.parquet import PARQUET_MEDIA_TYPE, PARQUET_RESPONSES
 
 from ..actions.library import (
+    current_placement_runs,
     delete_reference_data,
     genome_map_parquet,
     mint_phylogeny_edge_id_data,
@@ -108,6 +112,8 @@ from ..deps import (
     get_scratch_staging,
     get_tx_conn_factory,
 )
+from ..miint import linked_krepp_version
+from ..repositories.processing import processing_idxs_containing
 from ..repositories.reference_exclusion import (
     add_exclusion,
     list_for_reference,
@@ -116,6 +122,7 @@ from ..repositories.reference_exclusion import (
 from ..repositories.reference_index import (
     KreppBuildNotFound,
     KreppBuildTransitionRefused,
+    active_krepp_build,
     remove_krepp_build,
 )
 from ..repositories.reference_membership import (
@@ -123,6 +130,7 @@ from ..repositories.reference_membership import (
     count_reference_shards,
     fetch_genome_map,
 )
+from ..runner import placement_settings_params
 from ..shard_orchestration import (
     BUILD_SHARD_INDEX_ACTION_ID,
     expected_shard_index_types,
@@ -248,6 +256,58 @@ async def remove_reference_krepp_build(
     )
     row["params"] = json.loads(row["params"])
     return ReferenceIndex(**row)
+
+
+@router.get(PATH_REFERENCE_PLACEMENT_RUN_CURRENT)
+async def get_current_placement_runs(
+    reference_idx: Annotated[int, Field(gt=0)],
+    # The range `qiita_common.placement_constants.require_cap_fraction` checks.
+    cap_fraction: Annotated[float, Query(gt=0, le=1)],
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    signing_key: bytes = Depends(get_flight_signing_key),
+    data_plane_url: str = Depends(get_data_plane_url),
+    _scope: Principal = Depends(require_scope(Scope.REFERENCE_WRITE)),
+) -> CurrentPlacementRuns:
+    """The placement runs that are current on the reference's active krepp build, by
+    the krepp that the control plane's staged miint links, at the cap fraction the
+    query names (`qiita_common.models.CurrentPlacementRuns`; docs/auth.md has the
+    scope): the active placements minted with those settings
+    (`runner.placement_settings_params`), asked of the data plane for their runs that
+    are current. 422 for a fraction outside (0, 1]; 404 when the reference has no
+    active krepp build; 502 when the data plane cannot answer."""
+    await require_reference_exists(pool, reference_idx)
+    active = await active_krepp_build(pool, reference_idx)
+    if active is None:
+        raise HTTPException(
+            status_code=404, detail=f"reference {reference_idx} has no active krepp build"
+        )
+    build = active["reference_index_idx"]
+    krepp = await asyncio.to_thread(linked_krepp_version)
+    settings = placement_settings_params(
+        reference_index_idx=build, placer_version=krepp, cap_fraction=cap_fraction
+    )
+    placements = await processing_idxs_containing(pool, settings)
+    runs = []
+    if placements:
+        try:
+            runs = await current_placement_runs(
+                processing_idxs=placements,
+                signing_key=signing_key,
+                data_plane_url=data_plane_url,
+            )
+        except _flight.FlightError as exc:
+            raise HTTPException(
+                status_code=502, detail=f"data plane current_placement_runs failed: {exc}"
+            ) from exc
+    return CurrentPlacementRuns(
+        reference_idx=reference_idx,
+        reference_index_idx=build,
+        placer=settings["placer"],
+        placer_version=krepp,
+        cap_fraction=cap_fraction,
+        processing_idxs=placements,
+        runs=runs,
+    )
 
 
 @router.get(PATH_REFERENCE_INDEX)

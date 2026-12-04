@@ -93,6 +93,10 @@ PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID = "/{reference_idx}/phylogeny/mint-edge-id
 # Operator: mark a registered or retired krepp build removed. A verb segment on one
 # index row. Param path, 4 segments, no literal shadow.
 PATH_REFERENCE_INDEX_REMOVE = "/{reference_idx}/index/{reference_index_idx}/remove"
+# Operator: the assembly runs whose placement on the reference's active krepp build is
+# current for the krepp that the control plane links. Param path, 3 segments, no
+# literal shadow.
+PATH_REFERENCE_PLACEMENT_RUN_CURRENT = "/{reference_idx}/placement-run/current"
 
 URL_REFERENCE_PREFIX = f"{API_PREFIX}{PATH_REFERENCE_PREFIX}"
 URL_REFERENCE_BY_IDX = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_BY_IDX}"
@@ -110,6 +114,9 @@ URL_REFERENCE_PHYLOGENY_MINT_EDGE_ID = (
     f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID}"
 )
 URL_REFERENCE_INDEX_REMOVE = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_INDEX_REMOVE}"
+URL_REFERENCE_PLACEMENT_RUN_CURRENT = (
+    f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_PLACEMENT_RUN_CURRENT}"
+)
 
 # =============================================================================
 # /host-filter-profile/*
@@ -167,6 +174,10 @@ class LibraryPrimitive(StrEnum):
     # for a job that has no database access. See
     # qiita_control_plane.actions.library.export_subject_genome_map.
     EXPORT_SUBJECT_GENOME_MAP = "export-subject-genome-map"
+    # One assembly run's membership rows `(feature_idx, kind, bin_id, genome_idx)`, from
+    # qiita.assembly_membership, for the placement steps. See
+    # qiita_control_plane.actions.library.export_assembly_membership.
+    EXPORT_ASSEMBLY_MEMBERSHIP = "export-assembly-membership"
     REGISTER_FILES = "register-files"
     REGISTER_INDEX = "register-index"
     ACTIVATE_KREPP_BUILD = "activate-krepp-build"

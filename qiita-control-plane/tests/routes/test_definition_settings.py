@@ -28,6 +28,10 @@ from qiita_common.models import (
     WorkTicketFailureStage,
     WorkTicketState,
 )
+from qiita_common.placement_constants import (
+    PLACEMENT_PROCESSING_VERSION,
+    PLACEMENT_PROCESSING_WORKFLOW,
+)
 
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
 from qiita_control_plane.repositories.mask_definition import mint_mask_definition
@@ -1029,3 +1033,72 @@ async def test_a_ticket_recording_another_mask_or_alignment_is_refused_at_the_mi
         )
     finally:
         await _drop_processing_ticket(postgres_pool, ticket, block_idx, created, [])
+
+
+async def test_a_placements_settings_edit_is_refused(postgres_pool, clients):
+    """A placement's processing is refused (422) before any edit step, and its params
+    are left as minted."""
+    params = {
+        "workflow": PLACEMENT_PROCESSING_WORKFLOW,
+        "version": PLACEMENT_PROCESSING_VERSION,
+        "cap_fraction": 0.5,
+        "probe": secrets.token_hex(4),
+    }
+    async with postgres_pool.acquire() as conn:
+        row = await mint_processing(
+            conn,
+            workflow=PLACEMENT_PROCESSING_WORKFLOW,
+            version=PLACEMENT_PROCESSING_VERSION,
+            params=params,
+        )
+    idx = row["processing_idx"]
+    try:
+        resp = await clients["admin"].patch(
+            _url(DefinitionKind.PROCESSING, idx),
+            json={"params": {**params, "cap_fraction": 0.25}, "reason": _REASON},
+        )
+        assert resp.status_code == 422, resp.text
+        assert "placement" in resp.json()["detail"]
+        assert await _params(postgres_pool, DefinitionKind.PROCESSING, idx) == params
+    finally:
+        await postgres_pool.execute("DELETE FROM qiita.processing WHERE processing_idx = $1", idx)
+
+
+@pytest.mark.parametrize("in_params", [True, False])
+async def test_an_edit_into_the_placement_workflow_is_refused(
+    clients, defs, postgres_pool, in_params
+):
+    """An edit that would set a non-placement processing's workflow column to the
+    placement one is refused (422), whether params carry the matching key or omit it,
+    and the row keeps its workflow; an edit to another non-placement workflow is
+    accepted. Params naming the placement workflow against another column value are
+    refused earlier, as any column/params disagreement is."""
+    idx = await defs["make"](DefinitionKind.PROCESSING, threshold=1)
+    minted = await _params(postgres_pool, DefinitionKind.PROCESSING, idx)
+    params = {**minted, "threshold": 2}
+    if in_params:
+        params["workflow"] = PLACEMENT_PROCESSING_WORKFLOW
+    else:
+        del params["workflow"]
+    resp = await clients["admin"].patch(
+        _url(DefinitionKind.PROCESSING, idx),
+        json={"params": params, "reason": _REASON, "workflow": PLACEMENT_PROCESSING_WORKFLOW},
+    )
+    assert resp.status_code == 422, resp.text
+    assert "placements are not grouped by output equivalence" in resp.json()["detail"]
+    assert await _params(postgres_pool, DefinitionKind.PROCESSING, idx) == minted
+
+    params = {**minted, "threshold": 2, "workflow": "short-read-assembly"}
+    if not in_params:
+        del params["workflow"]
+    resp = await clients["admin"].patch(
+        _url(DefinitionKind.PROCESSING, idx),
+        json={"params": params, "reason": _REASON, "workflow": "short-read-assembly"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert (
+        await postgres_pool.fetchval(
+            "SELECT workflow FROM qiita.processing WHERE processing_idx = $1", idx
+        )
+        == "short-read-assembly"
+    )

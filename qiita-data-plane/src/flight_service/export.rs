@@ -127,6 +127,98 @@ impl QiitaFlightService {
 
         Self::action_response(&counts)
     }
+
+    /// The fingerprint of one assembly run's lake membership
+    /// (`membership_fingerprint`), so the control plane can check that the membership
+    /// it exports for placement is the lake's. Read-only.
+    pub(super) async fn membership_fingerprint_action(
+        &self,
+        action: &Action,
+    ) -> Result<Response<<Self as FlightService>::DoActionStream>, Status> {
+        let payload =
+            self.verify_action_payload(action, auth::verify_membership_fingerprint, |p| {
+                p.action.as_str()
+            })?;
+        let fingerprint = self
+            .blocking_lake("membership_fingerprint", move |conn| {
+                membership_fingerprint(conn, payload.prep_sample_idx, payload.processing_idx)
+            })
+            .await?;
+        Self::action_response(&serde_json::json!({ "membership_fingerprint": fingerprint }))
+    }
+
+    /// Every placement run of the placements the caller names that is current
+    /// (`ducklake::ensure_placement_current_macros`). Read-only.
+    pub(super) async fn current_placement_runs_action(
+        &self,
+        action: &Action,
+    ) -> Result<Response<<Self as FlightService>::DoActionStream>, Status> {
+        let payload =
+            self.verify_action_payload(action, auth::verify_current_placement_runs, |p| {
+                p.action.as_str()
+            })?;
+        let runs = self
+            .blocking_lake("current_placement_runs", move |conn| {
+                current_placement_runs(conn, &payload.processing_idxs)
+            })
+            .await?;
+        Self::action_response(&serde_json::json!({ "runs": runs }))
+    }
+}
+
+/// `membership_fingerprint_action`'s query, on a borrowed instance: the fingerprint
+/// of one run's lake `assembly_membership`, None when the lake holds no row of it.
+pub(super) fn membership_fingerprint(
+    conn: &Connection,
+    prep_sample_idx: i64,
+    processing_idx: i64,
+) -> Result<Option<String>, Status> {
+    conn.query_row(
+        &format!(
+            "SELECT {} FROM qiita_lake.assembly_membership \
+             WHERE prep_sample_idx = ? AND processing_idx = ?",
+            crate::ducklake::PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL
+        ),
+        duckdb::params![prep_sample_idx, processing_idx],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .map_err(|e| Status::internal(format!("membership_fingerprint query failed: {e}")))
+}
+
+/// One current placement run, as `current_placement_runs_action` answers it.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub(super) struct PlacementRunKey {
+    pub prep_sample_idx: i64,
+    pub processing_idx: i64,
+    pub assembly_processing_idx: i64,
+}
+
+/// `current_placement_runs_action`'s query, on a borrowed instance: the current runs
+/// of the placements `processing_idxs` names.
+pub(super) fn current_placement_runs(
+    conn: &Connection,
+    processing_idxs: &[i64],
+) -> Result<Vec<PlacementRunKey>, Status> {
+    // The list goes in as its text, cast to BIGINT[] by DuckDB.
+    let asked = serde_json::to_string(processing_idxs)
+        .map_err(|e| Status::internal(format!("current_placement_runs list failed: {e}")))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT prep_sample_idx, processing_idx, assembly_processing_idx \
+             FROM qiita_lake.placement_run_current(?::BIGINT[])",
+        )
+        .map_err(|e| Status::internal(format!("current_placement_runs prepare failed: {e}")))?;
+    let rows = stmt
+        .query_map(duckdb::params![asked], |r| {
+            Ok(PlacementRunKey {
+                prep_sample_idx: r.get(0)?,
+                processing_idx: r.get(1)?,
+                assembly_processing_idx: r.get(2)?,
+            })
+        })
+        .map_err(|e| Status::internal(format!("current_placement_runs query failed: {e}")))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Status::internal(format!("current_placement_runs row failed: {e}")))
 }
 
 /// Canonical Parquet write options for an exported reads file: a copy of

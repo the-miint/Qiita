@@ -328,6 +328,31 @@ class ReferenceIndexState(StrEnum):
     REMOVED = "removed"
 
 
+class PlacementRunKey(BaseModel):
+    """One placement run: the placement's processing applied to one prep_sample, and
+    the assembly processing it placed."""
+
+    prep_sample_idx: int
+    processing_idx: int
+    assembly_processing_idx: int
+
+
+class CurrentPlacementRuns(BaseModel):
+    """The placement runs that are current for one reference: placed on its active
+    krepp build (`reference_index_idx`) by `placer` `placer_version` (the version the
+    control plane's miint links) at `cap_fraction`, over the membership the lake holds
+    now. `processing_idxs` are the placements (`qiita.processing`) those settings name,
+    one per assembly processing placed with them."""
+
+    reference_idx: int
+    reference_index_idx: int
+    placer: str
+    placer_version: str
+    cap_fraction: float
+    processing_idxs: list[int]
+    runs: list[PlacementRunKey]
+
+
 class ReferenceIndex(BaseModel):
     """A built search index for a reference (e.g. a rype `.ryxdi` directory).
 

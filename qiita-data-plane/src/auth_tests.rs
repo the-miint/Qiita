@@ -302,6 +302,49 @@ fn verify_ticket_defaults_members_when_absent() {
     assert!(parsed.members.is_empty());
 }
 
+// -------------------- current_placement_runs --------------------
+
+#[test]
+fn verify_current_placement_runs_round_trip_and_rejects_extra_fields() {
+    let payload = br#"{"action":"current_placement_runs","processing_idxs":[3,5]}"#;
+    let parsed = verify_current_placement_runs(
+        &build_ticket(payload, &test_signing_key(), future_expiry(300)),
+        &test_vk(),
+    )
+    .expect("valid token should verify");
+    assert_eq!(parsed.action, "current_placement_runs");
+    assert_eq!(parsed.processing_idxs, [3, 5]);
+
+    let extra = br#"{"action":"current_placement_runs","processing_idxs":[3],"x":1}"#;
+    assert!(matches!(
+        verify_current_placement_runs(
+            &build_ticket(extra, &test_signing_key(), future_expiry(300)),
+            &test_vk()
+        )
+        .unwrap_err(),
+        AuthError::MalformedPayload(_)
+    ));
+}
+
+// -------------------- membership_fingerprint --------------------
+
+#[test]
+fn verify_membership_fingerprint_round_trip_and_rejects_extra_fields() {
+    let payload = br#"{"action":"membership_fingerprint","prep_sample_idx":7,"processing_idx":9}"#;
+    let ticket = build_ticket(payload, &test_signing_key(), future_expiry(300));
+    let parsed =
+        verify_membership_fingerprint(&ticket, &test_vk()).expect("valid token should verify");
+    assert_eq!((parsed.prep_sample_idx, parsed.processing_idx), (7, 9));
+
+    let extra =
+        br#"{"action":"membership_fingerprint","prep_sample_idx":7,"processing_idx":9,"x":1}"#;
+    let ticket = build_ticket(extra, &test_signing_key(), future_expiry(300));
+    assert!(matches!(
+        verify_membership_fingerprint(&ticket, &test_vk()).unwrap_err(),
+        AuthError::MalformedPayload(_)
+    ));
+}
+
 // -------------------- mask_metrics --------------------
 
 #[test]
