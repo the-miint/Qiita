@@ -88,20 +88,28 @@ def _bits_to_dna(word: int) -> str:
     return "".join(_BITS_TO_NT[(word >> (2 * (11 - p))) & 0b11] for p in range(12))
 
 
+# A 12-bit half-word to its 6 nt, so the cloud below encodes a word with two
+# lookups instead of twelve.
+_HALF_TO_DNA = tuple(_bits_to_dna(half)[6:] for half in range(1 << 12))
+
+
 def _golay_cloud_rows(max_errors: int) -> list[tuple[str, str, int]]:
     """(raw, corrected, errors) for every codeword and its neighbors within
     `max_errors` flips. neighbors are unique for max_errors<=3, so no dedup.
     default threshold 1.5 gives radius 1 and 102,400 rows."""
+    flips = [
+        (k, sum(1 << bit for bit in combo))
+        for k in range(max_errors + 1)
+        for combo in itertools.combinations(range(24), k)
+    ]
     rows: list[tuple[str, str, int]] = []
     for message in range(4096):
         codeword = _golay_codeword(message)
-        corrected = _bits_to_dna(codeword)
-        for k in range(max_errors + 1):
-            for combo in itertools.combinations(range(24), k):
-                word = codeword
-                for bit in combo:
-                    word ^= 1 << bit
-                rows.append((_bits_to_dna(word), corrected, k))
+        corrected = _HALF_TO_DNA[codeword >> 12] + _HALF_TO_DNA[codeword & 0xFFF]
+        rows.extend(
+            (_HALF_TO_DNA[word >> 12] + _HALF_TO_DNA[word & 0xFFF], corrected, k)
+            for k, word in ((k, codeword ^ mask) for k, mask in flips)
+        )
     return rows
 
 

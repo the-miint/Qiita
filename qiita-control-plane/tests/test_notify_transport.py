@@ -1,5 +1,6 @@
 """Unit tests for the email transports. aiosmtplib is mocked — no network."""
 
+import socket
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -22,10 +23,18 @@ _RENDERED = RenderedEmail(
 
 
 async def test_noop_returns_message_id_and_sends_nothing():
-    t = NoOpTransport()
+    t = NoOpTransport(sender="donotreply@ucsd.edu")
     assert t.name == "noop"
     message_id = await t.send(to="pi@example.org", rendered=_RENDERED)
-    assert message_id.startswith("<") and message_id.endswith(">")
+    assert message_id.startswith("<") and message_id.endswith("@ucsd.edu>")
+
+
+def test_a_message_id_takes_the_senders_domain_without_a_host_lookup(monkeypatch):
+    def no_lookup(*args):
+        raise AssertionError("socket.getfqdn was called")
+
+    monkeypatch.setattr(socket, "getfqdn", no_lookup)
+    assert transport_mod.message_id_for("donotreply@ucsd.edu").endswith("@ucsd.edu>")
 
 
 async def test_capture_records_sends():
@@ -66,6 +75,7 @@ async def test_smtp_builds_multipart_and_headers(monkeypatch):
     assert msg["Reply-To"] == "qiita-help@ucsd.edu"
     assert msg["Subject"] == _RENDERED.subject
     assert msg["Message-ID"] == message_id
+    assert message_id.endswith("@ucsd.edu>")
     # Multipart: text + html alternative.
     assert msg.is_multipart()
     subtypes = {part.get_content_subtype() for part in msg.iter_parts()}

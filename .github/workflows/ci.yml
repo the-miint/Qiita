@@ -28,29 +28,40 @@ jobs:
   # use it for anything touching shared test fixtures or cross-test DB state.
   #
   # Emitted as a JSON array string for `fromJSON` in each matrix below.
+  #
+  # GitHub runs at most five macOS jobs of this repository at once (measured: in
+  # a run with eight, the other three started only as earlier ones finished, and
+  # the last-started set the run's wall-clock). So the macOS side is five jobs:
+  # test-python, test-control-plane-with-db, the two Python integration shards
+  # (the second also runs `make lint-rust test-rust`, the `rust` job's work), and
+  # one Rust integration job. `rust_integration` is that last matrix: two shards
+  # on Ubuntu, one on macOS.
   config:
     runs-on: ubuntu-latest
     outputs:
       os: ${{ steps.os.outputs.os }}
+      rust_integration: ${{ steps.os.outputs.rust_integration }}
     steps:
       - id: os
         env:
           WANT_MACOS: ${{ github.event_name != 'pull_request'
             || contains(github.event.pull_request.labels.*.name, 'ci-macos') }}
         run: |
+          reg='{"os": "ubuntu-latest", "name": "registration", "args": "flight_service::registration"}'
+          rest='{"os": "ubuntu-latest", "name": "rest", "args": "-- --skip flight_service::registration"}'
+          mac='{"os": "macos-latest", "name": "all", "args": ""}'
           if [ "$WANT_MACOS" = "true" ]; then
             echo 'os=["ubuntu-latest", "macos-latest"]' >> "$GITHUB_OUTPUT"
+            echo "rust_integration=[$reg, $rest, $mac]" >> "$GITHUB_OUTPUT"
           else
             echo 'os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+            echo "rust_integration=[$reg, $rest]" >> "$GITHUB_OUTPUT"
           fi
 
+  # Ubuntu only: ruff reads the same files at the same locked version on either
+  # OS, and a macOS copy would take one of the five macOS slots (see config).
   lint-python:
-    needs: config
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.config.outputs.os) }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
@@ -65,14 +76,12 @@ jobs:
   # Lint and test the Rust workspace in one job: clippy/fmt and the test build
   # share a checkout, toolchain, and warm rust-cache, and a single job avoids
   # two concurrent jobs racing to write the same cache. lint runs first, so a
-  # clippy/fmt failure still stops the job before the test compile.
+  # clippy/fmt failure still stops the job before the test compile. On macOS the
+  # same two targets run in test-integration-python's second shard instead (see
+  # config); clippy has to run there too, since registration.rs has
+  # macOS-only code.
   rust:
-    needs: config
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.config.outputs.os) }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -85,11 +94,7 @@ jobs:
         with:
           workspaces: qiita-data-plane
           prefix-key: "v1"  # bump to invalidate stale bundled-feature cache
-          # macOS preinstalls a `cargo` shim that is actually rustup-init,
-          # and ~/.cargo/bin/ isn't first on PATH. Caching that directory
-          # can shadow the toolchain dtolnay just installed and break
-          # `cargo clippy` on cache restore. Disable bin caching here.
-          cache-bin: false
+          cache-bin: false  # see test-integration-python
       - uses: ./.github/actions/setup-libduckdb
         with:
           runtime-libpath: "true"   # cargo test dlopens libduckdb
@@ -138,10 +143,10 @@ jobs:
       # Only the `db` tests: test-python already runs the rest of the suite.
       - run: make test-control-plane-with-db CP_WITH_DB_ARGS="-m db"
 
-  # The integration tests run in four jobs per OS, each with its own Postgres:
-  # the Python modules in two shards, and the Rust DuckLake tests in two (the
-  # registration tests, and the rest). Shard knobs are described above
-  # `test-integration` in the Makefile.
+  # The integration tests run in jobs of their own, each with its own Postgres:
+  # the Python modules in two shards, and the Rust DuckLake tests in two on
+  # Ubuntu (the registration tests, and the rest) and one on macOS (see config).
+  # Shard knobs are described above `test-integration` in the Makefile.
   test-integration-python:
     needs: config
     strategy:
@@ -164,11 +169,22 @@ jobs:
       # toolchain + warm rust-cache + provide libduckdb (same setup as the `rust`
       # job) so that compile is incremental on repeat runs.
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt  # for lint-rust on macOS, below
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: qiita-data-plane
           prefix-key: "v1"  # bump to invalidate stale bundled-feature cache
-          cache-bin: false  # see the rust job for rationale
+          # One cache per shard: rust-cache saves only on a key miss, so with a
+          # shared key the clippy and unit-test build that only macOS shard 2/2
+          # makes was never saved (run 47413876842: both shards restored one
+          # key, and neither saved).
+          key: shard-${{ strategy.job-index }}
+          # macOS preinstalls a `cargo` shim that is actually rustup-init,
+          # and ~/.cargo/bin/ isn't first on PATH. Caching that directory
+          # can shadow the toolchain dtolnay just installed and break
+          # `cargo clippy` on cache restore. Disable bin caching here.
+          cache-bin: false
       - uses: ./.github/actions/setup-libduckdb
         with:
           runtime-libpath: "true"   # the spawned data plane dlopens libduckdb
@@ -180,19 +196,18 @@ jobs:
       - run: make test-integration-python
         env:
           QIITA_INTEGRATION_SHARD: ${{ matrix.shard }}
+      # After the Python tests, and run even when they fail, so neither step's
+      # failure hides the other's results.
+      - run: make lint-rust test-rust
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.shard == '2/2' }}
 
   test-integration-rust:
     needs: config
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.config.outputs.os) }}
-        shard:
-          - name: registration
-            args: flight_service::registration
-          - name: rest
-            args: -- --skip flight_service::registration
-    name: test-integration-rust (${{ matrix.os }}, ${{ matrix.shard.name }})
+        include: ${{ fromJSON(needs.config.outputs.rust_integration) }}
+    name: test-integration-rust (${{ matrix.os }}, ${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -201,7 +216,7 @@ jobs:
         with:
           workspaces: qiita-data-plane
           prefix-key: "v1"  # bump to invalidate stale bundled-feature cache
-          cache-bin: false  # see the rust job for rationale
+          cache-bin: false  # see test-integration-python
       - uses: ./.github/actions/setup-libduckdb
         with:
           runtime-libpath: "true"   # cargo test dlopens libduckdb
@@ -210,7 +225,7 @@ jobs:
         if: runner.os == 'macOS'
         with:
           ducklake: "true"
-      - run: make test-integration-rust RUST_INTEGRATION_ARGS="${{ matrix.shard.args }}"
+      - run: make test-integration-rust RUST_INTEGRATION_ARGS="${{ matrix.args }}"
 
   test-workflows:
     runs-on: ubuntu-latest

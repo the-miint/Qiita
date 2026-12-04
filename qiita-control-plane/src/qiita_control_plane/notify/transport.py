@@ -58,6 +58,15 @@ class Transport(Protocol):
     async def send(self, *, to: str, rendered: RenderedEmail) -> str: ...
 
 
+def message_id_for(sender: str) -> str:
+    """A Message-ID whose domain is the sender address's domain.
+
+    `email.utils.make_msgid()` without a domain looks up the host's name with
+    `socket.getfqdn()`; passing the sender's domain skips that lookup.
+    """
+    return email.utils.make_msgid(domain=sender.rpartition("@")[2])
+
+
 def build_message(
     *,
     sender: str,
@@ -75,7 +84,7 @@ def build_message(
     msg["To"] = to
     if reply_to:
         msg["Reply-To"] = reply_to
-    msg["Message-ID"] = email.utils.make_msgid()
+    msg["Message-ID"] = message_id_for(sender)
     msg["Date"] = email.utils.formatdate(localtime=True)
     msg.set_content(rendered.text)
     if rendered.html:
@@ -137,8 +146,11 @@ class NoOpTransport:
 
     name = "noop"
 
+    def __init__(self, *, sender: str) -> None:
+        self._sender = sender
+
     async def send(self, *, to: str, rendered: RenderedEmail) -> str:
-        message_id = email.utils.make_msgid()
+        message_id = message_id_for(self._sender)
         _log.info(
             "NoOpTransport: would send email to %s subject=%r (message_id=%s)",
             to,
@@ -155,9 +167,10 @@ class CaptureTransport:
 
     name: str = "capture"
     sent: list[tuple[str, RenderedEmail, str]] = field(default_factory=list)
+    sender: str = "capture@example.org"
 
     async def send(self, *, to: str, rendered: RenderedEmail) -> str:
-        message_id = email.utils.make_msgid()
+        message_id = message_id_for(self.sender)
         self.sent.append((to, rendered, message_id))
         return message_id
 
@@ -174,4 +187,4 @@ def build_transport(settings: Settings) -> Transport:
             starttls=settings.smtp_starttls,
             timeout_seconds=settings.smtp_timeout_seconds,
         )
-    return NoOpTransport()
+    return NoOpTransport(sender=settings.smtp_from)
