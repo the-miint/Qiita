@@ -23,7 +23,7 @@ _None yet._
 
 ### 3. Migrations
 
-- `20261204000000_sequenced_sample_reads_source.sql`: two nullable columns on `qiita.sequenced_sample`; plain `make migrate`, no setup. (#TBD)
+- `20261205000001_sequenced_sample_reads_source.sql`: two nullable columns on `qiita.sequenced_sample`; plain `make migrate`, no setup. (#TBD)
 
 ### 4. Deploy
 
