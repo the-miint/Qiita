@@ -3,6 +3,7 @@ import os
 import stat
 
 import pytest
+from qiita_common.log_tail import read_text_tail
 
 from qiita_control_plane.routes.work_ticket import _RUN_APPLICABLE_STATES
 from qiita_control_plane.scratch_reclaim import (
@@ -137,6 +138,20 @@ def test_measure_reports_the_inodes_the_reclaim_leaves_behind(tmp_path):
     assert usage.kept_inodes == 8
     assert usage.uncompressed_log_bytes == usage.log_bytes == 5
     assert usage.inodes > usage.kept_inodes
+
+
+@pytest.mark.parametrize("left", [["gz"], ["gz", "tail"], ["gz.partial"], ["gz", "tail.partial"]])
+def test_measure_after_an_interrupted_run_counts_what_the_next_run_leaves(tmp_path, left):
+    ticket = _make_ticket(tmp_path, 7, attempts=1)
+    logs = ticket / "align" / "attempt-1" / "logs"
+    for suffix in left:
+        (logs / f"stdout.{suffix}").write_bytes(b"left by a stopped run")
+    planned = measure_workspace(tmp_path, 7)
+
+    assert reclaim_workspace(tmp_path, 7) == []
+
+    after = measure_workspace(tmp_path, 7)
+    assert planned.kept_inodes == after.inodes == after.kept_inodes == 8
 
 
 def _lock_tree(root):
@@ -306,25 +321,37 @@ def test_a_run_interrupted_while_writing_the_gzip_is_finished_by_the_next(tmp_pa
     assert _route_view(log) == expected
 
 
-@pytest.mark.parametrize("finished", [["gz"], ["gz", "tail"]])
-def test_a_run_interrupted_after_a_file_was_published_keeps_it_and_finishes(tmp_path, finished):
-    data = _TAIL_CASES["well over the byte cap"]
-    log = _log(tmp_path, data)
-    expected = _route_view(log)
+@pytest.mark.parametrize("left", [["gz"], ["gz", "tail"], ["tail"]])
+def test_a_plain_log_rewrites_whatever_its_gzip_and_tail_hold(tmp_path, left):
+    """An interrupted run, or a log written again after a reclaim, leaves files under
+    the gzip's and tail's names that do not hold the plain log; the plain log wins."""
+    log = _log(tmp_path, b"stale\n")
     compress_log(log)
     published = {"gz": compressed_step_log(log), "tail": step_log_tail(log)}
-    contents = {k: published[k].read_bytes() for k in finished}
-    for k in {"gz", "tail"} - set(finished):
+    for k in {"gz", "tail"} - set(left):
         published[k].unlink()
+    data = _TAIL_CASES["well over the byte cap"]
     log.write_bytes(data)
-    assert _route_view(log) == expected
+    expected = read_text_tail(log, max_lines=5000, max_bytes=STEP_LOG_TAIL_MAX_BYTES)
 
     compress_log(log)
 
     assert not log.exists()
-    assert {k: published[k].read_bytes() for k in finished} == contents
     assert gzip.decompress(compressed_step_log(log).read_bytes()) == data
     assert _route_view(log) == expected
+
+
+def test_a_stdout_gz_that_is_not_a_gzip_is_replaced(tmp_path):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    log = logs / "stdout"
+    log.write_bytes(b"the real stdout\n")
+    compressed_step_log(log).write_bytes(b"not a gzip")
+
+    compress_log(log)
+
+    assert gzip.decompress(compressed_step_log(log).read_bytes()) == b"the real stdout\n"
+    assert _route_view(log) == ("the real stdout", False)
 
 
 def test_reclaiming_a_reclaimed_ticket_changes_nothing(tmp_path):
@@ -339,16 +366,50 @@ def test_reclaiming_a_reclaimed_ticket_changes_nothing(tmp_path):
     assert measure_workspace(tmp_path, 7).uncompressed_log_bytes == 0
 
 
-def test_a_symlink_in_logs_is_left_alone(tmp_path):
+def test_a_symlink_named_as_a_step_log_is_left_alone(tmp_path):
     root = tmp_path / "ticket"
     ticket = _make_ticket(root, 7, attempts=1)
     outside = tmp_path / "outside.txt"
     outside.write_text("keep")
     logs = ticket / "align" / "attempt-1" / "logs"
-    (logs / "planted").symlink_to(outside)
+    (logs / "stdout").unlink()
+    (logs / "stdout").symlink_to(outside)
 
     assert reclaim_workspace(root, 7) == []
 
-    assert (logs / "planted").is_symlink()
+    assert (logs / "stdout").is_symlink()
     assert outside.read_text() == "keep"
-    assert not (logs / "planted.gz").exists()
+    assert not compressed_step_log(logs / "stdout").exists()
+    assert not step_log_tail(logs / "stdout").exists()
+
+
+def test_the_compressed_files_take_the_logs_group(tmp_path):
+    log = _log(tmp_path, b"hello\n")
+    other = [g for g in os.getgroups() if g != log.stat().st_gid]
+    if other:
+        os.chown(log, -1, other[0])
+    gid = log.stat().st_gid
+
+    compress_log(log)
+
+    assert compressed_step_log(log).stat().st_gid == gid
+    assert step_log_tail(log).stat().st_gid == gid
+
+
+def test_a_log_reclaim_removes_while_the_route_reads_it_is_read_from_its_tail(
+    tmp_path, monkeypatch
+):
+    import qiita_control_plane.workspace as workspace
+
+    log = _log(tmp_path, _TAIL_CASES["well over the byte cap"])
+    expected = _route_view(log)
+    real = workspace.read_text_tail
+
+    def reclaim_first(path, **kwargs):
+        if path == log:
+            compress_log(log)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(workspace, "read_text_tail", reclaim_first)
+
+    assert _route_view(log) == expected

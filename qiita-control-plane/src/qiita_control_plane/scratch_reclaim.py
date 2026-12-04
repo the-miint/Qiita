@@ -11,6 +11,7 @@ import gzip
 import os
 import shutil
 import stat
+from collections import defaultdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -142,17 +143,34 @@ def _is_uncompressed_log(name: str) -> bool:
     return name in (STEP_STDOUT_FILENAME, STEP_STDERR_FILENAME)
 
 
+def _compressed_files(log_name: str) -> set[str]:
+    return {compressed_step_log(Path(log_name)).name, step_log_tail(Path(log_name)).name}
+
+
+def _inodes_added_by_compressing(names: set[str], plain_logs: set[str]) -> int:
+    """How many more inodes a `logs/` holding `names` keeps once `compress_log` has run
+    on each of `plain_logs`: each plain log and any `.partial` it left go, and its gzip
+    and tail stay, whether new or rewritten."""
+    added = 0
+    for log_name in plain_logs:
+        produced = _compressed_files(log_name)
+        partials = {name + _PARTIAL_SUFFIX for name in produced}
+        added += len(produced - names) - 1 - len(partials & names)
+    return added
+
+
 def measure_workspace(ticket_root: Path, work_ticket_idx: int) -> Usage:
     """Size one workspace per inode. An inode is reclaimable only when every one of its
-    links sits in the deleted area; the rest of its bytes are still held elsewhere. A
-    log not yet compressed counts twice toward the inodes left behind: its gzip and
-    its tail replace it."""
+    links sits in the deleted area; the rest of its bytes are still held elsewhere. The
+    inodes left behind are counted as the logs will stand once compressed."""
     ticket_dir = _workspace_dir(ticket_root, work_ticket_idx)
     seen: dict[tuple[int, int], os.stat_result] = {}
     freed_links: dict[tuple[int, int], int] = {}
     kept: set[tuple[int, int]] = set()
     in_logs: set[tuple[int, int]] = set()
     uncompressed: set[tuple[int, int]] = set()
+    log_names: dict[tuple[str, ...], set[str]] = defaultdict(set)
+    plain_logs: dict[tuple[str, ...], set[str]] = defaultdict(set)
 
     def visit(path: str, parts: tuple[str, ...]) -> None:
         st = os.lstat(path)
@@ -165,8 +183,11 @@ def measure_workspace(ticket_root: Path, work_ticket_idx: int) -> Usage:
         kept.add(key)
         if under_attempt:
             in_logs.add(key)
-            if len(parts) == 4 and stat.S_ISREG(st.st_mode) and _is_uncompressed_log(parts[3]):
-                uncompressed.add(key)
+            if len(parts) == 4:
+                log_names[parts[:3]].add(parts[3])
+                if stat.S_ISREG(st.st_mode) and _is_uncompressed_log(parts[3]):
+                    uncompressed.add(key)
+                    plain_logs[parts[:3]].add(parts[3])
 
     visit(str(ticket_dir), ())
     for dirpath, dirnames, filenames in os.walk(ticket_dir, onerror=_raise):
@@ -183,7 +204,8 @@ def measure_workspace(ticket_root: Path, work_ticket_idx: int) -> Usage:
         log_bytes=sum(st.st_size for k, st in files.items() if k in in_logs),
         uncompressed_log_bytes=sum(st.st_size for k, st in files.items() if k in uncompressed),
         inodes=len(seen),
-        kept_inodes=len(kept) + len(uncompressed),
+        kept_inodes=len(kept)
+        + sum(_inodes_added_by_compressing(log_names[d], logs) for d, logs in plain_logs.items()),
     )
 
 
@@ -214,57 +236,51 @@ def _remove_tree(path: str, collect) -> None:
 
 def _publish(dest: Path, like: os.stat_result, write) -> None:
     """Write `dest` through a `.partial` sibling and rename it into place, so `dest`
-    only ever exists complete; it takes the permissions and times of `like`."""
+    only ever exists complete; it takes the group, permissions and times of `like`, so
+    whoever could read the plain log can read what replaces it."""
     partial = dest.with_name(dest.name + _PARTIAL_SUFFIX)
     fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as fh:
         write(fh)
         fh.flush()
         os.fsync(fh.fileno())
+    os.chown(partial, -1, like.st_gid)
     os.chmod(partial, stat.S_IMODE(like.st_mode))
     os.utime(partial, ns=(like.st_atime_ns, like.st_mtime_ns))
     os.replace(partial, dest)
-
-
-def _is_regular_file(path: Path) -> bool:
-    try:
-        return stat.S_ISREG(os.lstat(path).st_mode)
-    except FileNotFoundError:
-        return False
 
 
 def compress_log(log: Path) -> None:
     """Replace `log` with its gzip and a plain copy of its end.
 
     Writes the gzip, then the tail, then removes the plain log, so the route can read
-    the log at every point. An interrupted run leaves finished files, which the next run
-    keeps, and at most one `.partial`, which it rewrites."""
+    the log at every point. While the plain log exists it is the whole log: both files
+    are rewritten from it, whatever an interrupted run or anything else left under
+    their names."""
     fd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as src:
         st = os.fstat(src.fileno())
-        if not _is_regular_file(compressed_step_log(log)):
 
-            def write_gzip(fh) -> None:
-                with gzip.GzipFile(
-                    filename=log.name,
-                    mode="wb",
-                    compresslevel=_LOG_GZIP_LEVEL,
-                    fileobj=fh,
-                    mtime=int(st.st_mtime),
-                ) as gz:
-                    shutil.copyfileobj(src, gz, _COPY_CHUNK_BYTES)
+        def write_gzip(fh) -> None:
+            with gzip.GzipFile(
+                filename=log.name,
+                mode="wb",
+                compresslevel=_LOG_GZIP_LEVEL,
+                fileobj=fh,
+                mtime=int(st.st_mtime),
+            ) as gz:
+                shutil.copyfileobj(src, gz, _COPY_CHUNK_BYTES)
 
-            _publish(compressed_step_log(log), st, write_gzip)
-        if not _is_regular_file(step_log_tail(log)):
-            # One byte more than the route reads, so reading the tail drops a partial
-            # first line and flags truncation exactly as reading the whole log did.
-            keep = min(st.st_size, STEP_LOG_TAIL_MAX_BYTES + 1)
+        _publish(compressed_step_log(log), st, write_gzip)
+        # One byte more than the route reads, so reading the tail drops a partial
+        # first line and flags truncation exactly as reading the whole log did.
+        keep = min(st.st_size, STEP_LOG_TAIL_MAX_BYTES + 1)
 
-            def write_tail(fh) -> None:
-                src.seek(st.st_size - keep)
-                fh.write(src.read(keep))
+        def write_tail(fh) -> None:
+            src.seek(st.st_size - keep)
+            fh.write(src.read(keep))
 
-            _publish(step_log_tail(log), st, write_tail)
+        _publish(step_log_tail(log), st, write_tail)
     os.unlink(log)
 
 

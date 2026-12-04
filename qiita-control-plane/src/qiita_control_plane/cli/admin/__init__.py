@@ -530,11 +530,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Delete finished tickets' scratch workspaces, keeping their logs gzipped",
         description=(
             "Delete everything under PATH_SCRATCH/ticket/<idx>/<step>/attempt-<n>/ except logs/,"
-            " and gzip each step log (stdout, stderr) in logs/, keeping its end in plain text for"
-            " `qiita ticket logs`,"
             " for tickets that are completed or no_data, or failed/cancelled download-ena-study"
             " tickets a newer download ticket has superseded, with no step still submitting or"
-            " running. Tickets the SynDNA read-count backfill would still write are skipped."
+            " running. Gzip each step log (stdout, stderr) in logs/, keeping its end in plain"
+            " text for `qiita ticket logs`. Tickets the SynDNA read-count backfill would still"
+            " write, and tickets the gene-call recovery can still recover or is recovering, are"
+            " skipped."
             " Workspaces with no work_ticket row are reported, and deleted only with"
             " --include-orphans. Dry-run by default. Exit codes: 0 ok, 1 a workspace failed, 2 bad"
             " configuration, 3 another run holds the lock. Needs DATABASE_URL and PATH_SCRATCH."

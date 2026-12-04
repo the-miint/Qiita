@@ -58,12 +58,15 @@ def step_log_tail(log: Path) -> Path:
 
 
 def read_step_log_tail(log: Path, *, max_lines: int) -> tuple[str, bool]:
-    """`read_text_tail` of `log`, or of the tail scratch reclaim kept once it
-    compressed `log`. The tail appears only when complete and before the plain log
-    goes, so preferring it never reads a log mid-compression."""
-    tail = step_log_tail(log)
-    source = tail if tail.exists() else log
-    return read_text_tail(source, max_lines=max_lines, max_bytes=STEP_LOG_TAIL_MAX_BYTES)
+    """`read_text_tail` of `log`, or, once scratch reclaim has removed `log`, of the
+    tail it kept. Reclaim publishes the tail complete before it removes the plain log,
+    so a `log` found missing after the read means its tail is in place."""
+    result = read_text_tail(log, max_lines=max_lines, max_bytes=STEP_LOG_TAIL_MAX_BYTES)
+    if log.exists():
+        return result
+    return read_text_tail(
+        step_log_tail(log), max_lines=max_lines, max_bytes=STEP_LOG_TAIL_MAX_BYTES
+    )
 
 
 def action_payload_record(attempt_dir: Path, key: str) -> Path:
