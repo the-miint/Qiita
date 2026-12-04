@@ -93,11 +93,7 @@ jobs:
         with:
           workspaces: qiita-data-plane
           prefix-key: "v1"  # bump to invalidate stale bundled-feature cache
-          # macOS preinstalls a `cargo` shim that is actually rustup-init,
-          # and ~/.cargo/bin/ isn't first on PATH. Caching that directory
-          # can shadow the toolchain dtolnay just installed and break
-          # `cargo clippy` on cache restore. Disable bin caching here.
-          cache-bin: false
+          cache-bin: false  # see test-integration-rust
       - uses: ./.github/actions/setup-libduckdb
         with:
           runtime-libpath: "true"   # cargo test dlopens libduckdb
@@ -176,7 +172,7 @@ jobs:
         with:
           workspaces: qiita-data-plane
           prefix-key: "v1"  # bump to invalidate stale bundled-feature cache
-          cache-bin: false  # see the rust job for rationale
+          cache-bin: false  # see test-integration-rust
       - uses: ./.github/actions/setup-libduckdb
         with:
           runtime-libpath: "true"   # the spawned data plane dlopens libduckdb
@@ -206,7 +202,11 @@ jobs:
         with:
           workspaces: qiita-data-plane
           prefix-key: "v1"  # bump to invalidate stale bundled-feature cache
-          cache-bin: false  # see the rust job for rationale
+          # macOS preinstalls a `cargo` shim that is actually rustup-init,
+          # and ~/.cargo/bin/ isn't first on PATH. Caching that directory
+          # can shadow the toolchain dtolnay just installed and break
+          # `cargo clippy` on cache restore. Disable bin caching here.
+          cache-bin: false
       - uses: ./.github/actions/setup-libduckdb
         with:
           runtime-libpath: "true"   # cargo test dlopens libduckdb
