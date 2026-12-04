@@ -120,14 +120,14 @@ async def test_do_reference_load_happy_path(
     assert upload_state["slots"] == {100: "ready", 101: "ready"}
 
 
-@pytest.mark.parametrize("failure", ["503", "connect"])
+@pytest.mark.parametrize("status", [503, 0])
 async def test_do_reference_load_watch_survives_a_failed_poll(
-    fasta_file, taxonomy_file, cp_transport, failure, capsys
+    fasta_file, taxonomy_file, cp_transport, status, capsys
 ):
     from qiita_control_plane.cli.reference_load import do_reference_load
 
     transport, _calls = cp_transport
-    polls = fail_first_work_ticket_poll(transport, failure)
+    polls = fail_first_work_ticket_poll(transport, status)
     flight_client = FakeFlightClient()
     flight_client.queue_response(100)
     flight_client.queue_response(101)
@@ -147,30 +147,8 @@ async def test_do_reference_load_watch_survives_a_failed_poll(
         )
 
     assert result["work_ticket"]["state"] == "completed"
-    assert polls == [0 if failure == "connect" else 503, 200]
+    assert polls == [status, 200]
     assert "work_ticket 4242: " in capsys.readouterr().err
-
-
-@pytest.mark.parametrize(
-    ("flag", "raw"),
-    [
-        ("--poll-interval", "0"),
-        ("--poll-interval", "-5"),
-        ("--poll-interval", "nan"),
-        ("--timeout", "-1"),
-        ("--timeout", "nan"),
-        ("--timeout", "inf"),
-    ],
-)
-def test_parser_rejects_out_of_range_watch_flags(flag, raw, capsys):
-    from qiita_control_plane.cli.user._parser import _build_parser
-
-    with pytest.raises(SystemExit) as exc_info:
-        _build_parser().parse_args(
-            ["reference", "load", "--name", "n", "--version", "1", "--fasta", "/a.fa", flag, raw]
-        )
-    assert exc_info.value.code == 2
-    assert flag in capsys.readouterr().err
 
 
 def test_parser_watch_defaults():

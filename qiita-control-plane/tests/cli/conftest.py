@@ -188,11 +188,11 @@ def cp_transport(upload_state, reference_state):
     return transport, calls
 
 
-def fail_first_work_ticket_poll(transport: httpx.MockTransport, failure: str) -> list[int]:
+def fail_first_work_ticket_poll(transport: httpx.MockTransport, status: int) -> list[int]:
     """Wrap `cp_transport` so the first GET /work-ticket/{idx} fails as a
-    restarting control plane would: `"503"` answers 503, `"connect"` raises
+    restarting control plane would: answers `status`, or with 0 raises
     `ConnectError`. Every later poll goes through. Returns the list the wrapper
-    appends each poll's status to (0 for the dropped connection)."""
+    appends each poll's status to."""
     inner = transport.handler
     polls: list[int] = []
 
@@ -201,10 +201,10 @@ def fail_first_work_ticket_poll(transport: httpx.MockTransport, failure: str) ->
             f"{URL_WORK_TICKET_PREFIX}/"
         )
         if is_poll and not polls:
-            polls.append(0 if failure == "connect" else 503)
-            if failure == "connect":
+            polls.append(status)
+            if status == 0:
                 raise httpx.ConnectError("connection refused", request=request)
-            return httpx.Response(503, text="control plane restarting")
+            return httpx.Response(status, text="control plane restarting")
         resp = inner(request)
         if is_poll:
             polls.append(resp.status_code)

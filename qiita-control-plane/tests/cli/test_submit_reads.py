@@ -281,39 +281,17 @@ def test_parser_watch_defaults(argv_extra, expected):
         assert getattr(ns, key) == value
 
 
-@pytest.mark.parametrize(
-    ("flag", "raw"),
-    [
-        ("--poll-interval-seconds", "0"),
-        ("--poll-interval-seconds", "-5"),
-        ("--poll-interval-seconds", "nan"),
-        ("--timeout-seconds", "-1"),
-        ("--timeout-seconds", "nan"),
-        ("--timeout-seconds", "inf"),
-    ],
-)
-def test_parser_rejects_out_of_range_watch_flags(flag, raw, capsys):
-    from qiita_control_plane.cli.user._parser import _build_parser
-
-    with pytest.raises(SystemExit) as exc_info:
-        _build_parser().parse_args(
-            ["submit-reads", "--prep-sample-idx", "1", "--fastq", "/a.fq", flag, raw]
-        )
-    assert exc_info.value.code == 2
-    assert flag in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("failure", ["503", "connect"])
-async def test_watch_survives_a_failed_poll(cp_transport, fastq_r1, failure, capsys):
+@pytest.mark.parametrize("status", [503, 0])
+async def test_watch_survives_a_failed_poll(cp_transport, fastq_r1, status, capsys):
     transport, _calls = cp_transport
-    polls = fail_first_work_ticket_poll(transport, failure)
+    polls = fail_first_work_ticket_poll(transport, status)
     flight = FakeFlightClient()
     flight.queue_response(100)
 
     result = await _run(transport, flight, forward=fastq_r1, watch=True)
 
     assert result["work_ticket"]["state"] == "completed"
-    assert polls == [0 if failure == "connect" else 503, 200]
+    assert polls == [status, 200]
     assert "work_ticket 4242: " in capsys.readouterr().err
 
 

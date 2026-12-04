@@ -493,8 +493,7 @@ async def watch_work_ticket(
 ) -> dict[str, Any]:
     """Poll until terminal. Returns the final work_ticket body. Raises
     TimeoutError after `timeout_seconds`, naming the state the last successful
-    poll saw. A failed poll is retried until then, or propagates, as
-    `_watch.poll` classifies it.
+    poll saw. A failed poll is retried until then (`_watch.poll`).
 
     Terminal means all THREE terminal states — NO_DATA is one, so a ticket that
     legitimately produced nothing ends the poll rather than running out the 24 h
@@ -507,12 +506,15 @@ async def watch_work_ticket(
     deadline = time.monotonic() + timeout_seconds
     last_state: str | None = None
     while True:
-        body, cause = await _watch.poll(http, token, by_idx_url)
-        if cause is not None:
-            if await _watch.wait_to_retry(
-                label, cause, poll_interval_seconds=poll_interval_seconds, deadline=deadline
-            ):
-                continue
+        body = await _watch.poll(
+            http,
+            token,
+            by_idx_url,
+            label=label,
+            poll_interval_seconds=poll_interval_seconds,
+            deadline=deadline,
+        )
+        if body is None:
             break
         state = body.get("state")
         if state != last_state:

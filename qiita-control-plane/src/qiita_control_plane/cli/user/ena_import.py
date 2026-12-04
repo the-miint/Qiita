@@ -114,25 +114,26 @@ async def _watch_ena_import_batch(
 ) -> dict:
     """Poll until every item is terminal.
 
-    A failed poll is retried until `timeout_seconds` elapses, or propagates,
-    as `_watch.poll` classifies it. Raises TimeoutError naming each still-pending item's
-    last known state — from the last successful poll, or `seed_items` if none
-    succeeded — otherwise returns the final status body.
+    A failed poll is retried until `timeout_seconds` elapses (`_watch.poll`).
+    Raises TimeoutError naming each still-pending item's last known state —
+    from the last successful poll, or `seed_items` if none succeeded —
+    otherwise returns the final status body.
     """
     url = URL_ENA_IMPORT_BATCH_BY_IDX.format(ena_import_batch_idx=batch_idx)
-    label = f"ena_import_batch {batch_idx}"
     deadline = time.monotonic() + timeout_seconds
     last_states: dict[int, str] = {}
     last_items = seed_items
     while True:
-        body, cause = await _watch.poll(http, token, url)
-        if cause is not None:
-            if await _watch.wait_to_retry(
-                label, cause, poll_interval_seconds=poll_interval_seconds, deadline=deadline
-            ):
-                continue
+        body = await _watch.poll(
+            http,
+            token,
+            url,
+            label=f"ena_import_batch {batch_idx}",
+            poll_interval_seconds=poll_interval_seconds,
+            deadline=deadline,
+        )
+        if body is None:
             break
-
         last_items = body["items"]
         for item in last_items:
             if last_states.get(item["idx"]) != item["state"]:
