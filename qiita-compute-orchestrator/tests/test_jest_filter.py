@@ -31,12 +31,14 @@ class _Recorder:
 
     def __init__(self):
         self.maps: list[str] = []
+        self.get_error: list[bool] = []
 
     def get_uncertainty_pvalue(self, lab, tree, placements, null, threads, out, fields, flag):
         return {p["n"][0]: 0.0 for p in placements}
 
-    def subgenome_consensus(self, lab, tree, kept, threads, out, a, b, fields, mapper, c):
+    def subgenome_consensus(self, lab, tree, kept, threads, out, get_error, b, fields, mapper, c):
         self.maps.append(Path(mapper).read_text())
+        self.get_error.append(get_error)
         first = {}
         for line in Path(mapper).read_text().splitlines():
             name, genome, _bp = line.split("\t")
@@ -121,6 +123,13 @@ def test_jest_weights_each_contig_by_its_length(run):
     recorder, _out = run
     expected = "1\t900\t50000\n2\t900\t20000\n3\t900\t5000\n4\t901\t70000\n"
     assert recorder.maps == [expected, expected]
+
+
+def test_jest_consensus_skips_the_placement_error(run):
+    """The driver turns off `subgenome_consensus`'s get_error (the comment at the call
+    says why); turning it back on fails here."""
+    recorder, _out = run
+    assert recorder.get_error == [False]
 
 
 def test_jest_results_are_matched_to_contigs_by_name(run):
