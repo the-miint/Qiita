@@ -202,7 +202,7 @@ test-control-plane-without-db: build-control-plane
 
 test-control-plane-with-db: build-control-plane $(DBMATE_BIN)
 	(cd $(PG_COMPOSE_DIR) && $(PG_BRINGUP)) && \
-	  ((cd qiita-control-plane && uv run pytest -n auto --dist worksteal); PY_EC=$$?; \
+	  ((cd qiita-control-plane && uv run pytest -n auto --dist worksteal $(CP_WITH_DB_ARGS)); PY_EC=$$?; \
 	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
 	   exit $$PY_EC)
 
@@ -210,7 +210,7 @@ test-data-plane:
 	cd qiita-data-plane && DUCKDB_DOWNLOAD_LIB=1 cargo test
 
 test-compute-orchestrator: build-compute-orchestrator
-	cd qiita-compute-orchestrator && uv run pytest
+	cd qiita-compute-orchestrator && uv run pytest -n auto --dist worksteal
 
 test-workflows:
 	@if ! command -v apptainer > /dev/null 2>&1; then \
@@ -222,16 +222,26 @@ test-workflows:
 	mkdir -p "$$smoke_derived/images"; \
 	PATH_DERIVED="$$smoke_derived" bash scripts/build-sif.sh _sif-build-smoke
 
-test-integration: build-data-plane-debug build-integration $(DBMATE_BIN)
+test-integration:
+	$(MAKE) test-integration-python; PY_EC=$$?; \
+	  $(MAKE) test-integration-rust; RS_EC=$$?; \
+	  exit $$(( PY_EC > RS_EC ? PY_EC : RS_EC ))
+
+test-integration-python: build-data-plane-debug build-integration $(DBMATE_BIN)
 	(cd $(PG_COMPOSE_DIR) && $(PG_BRINGUP)) && \
 	  ((cd tests/integration && uv run pytest -m 'not system'); PY_EC=$$?; \
-	   (cd $(PG_COMPOSE_DIR) && $(PG_PSQL) -d postgres \
+	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
+	   exit $$PY_EC)
+
+test-integration-rust:
+	(cd $(PG_COMPOSE_DIR) && $(PG_BRINGUP)) && \
+	  ((cd $(PG_COMPOSE_DIR) && $(PG_PSQL) -d postgres \
 	     -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'qiita_ducklake' AND pid != pg_backend_pid()" \
 	     -c "DROP DATABASE IF EXISTS qiita_ducklake" \
-	     -c "CREATE DATABASE qiita_ducklake OWNER qiita"); \
-	   (cd qiita-data-plane && DUCKDB_DOWNLOAD_LIB=1 cargo test --features integration); RS_EC=$$?; \
+	     -c "CREATE DATABASE qiita_ducklake OWNER qiita") && \
+	   (cd qiita-data-plane && DUCKDB_DOWNLOAD_LIB=1 cargo test --features integration $(RUST_INTEGRATION_ARGS)); RS_EC=$$?; \
 	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
-	   exit $$(( PY_EC > RS_EC ? PY_EC : RS_EC )))
+	   exit $$RS_EC)
 
 test-system: build-data-plane-debug build-integration
 	(cd $(PG_COMPOSE_DIR) && $(PG_BRINGUP)) && \
@@ -310,6 +320,6 @@ clean:
 
 CI is two workflows. [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) lints, builds and tests. [`.github/workflows/review-loop-check.yml`](../../.github/workflows/review-loop-check.yml) checks the pull request description. Where a workflow's comments give the reason for a job or step, that comment is the one place it is written, so this section does not copy it. What the files cannot say about themselves:
 
-- **Jobs.** In `ci.yml`, the `config` job runs first and picks the OS list. `lint-python` and `rust` follow, then `test-python`, `test-control-plane-with-db`, `test-integration` and `test-workflows`, each waiting on the jobs named in its `needs:`. `deploy-note-check` and `changelog-check` run on pull requests only. `review-loop-check.yml` has the one job of that name, also on pull requests only. It requires the `## Reviewer loop` block in the description (see "Reviewing a branch" in `CLAUDE.md`).
+- **Jobs.** In `ci.yml`, the `config` job runs first and picks the OS list. `lint-python`, `rust`, `test-python`, `test-control-plane-with-db`, `test-integration-python` (two shards) and `test-integration-rust` (two shards) each need only `config`; `test-workflows`, `deploy-note-check` and `changelog-check` need nothing. No test job waits on a lint job or on another test job. `deploy-note-check` and `changelog-check` run on pull requests only. `review-loop-check.yml` has the one job of that name, also on pull requests only. It requires the `## Reviewer loop` block in the description (see "Reviewing a branch" in `CLAUDE.md`).
 - **OS matrix.** A pull request runs the matrix jobs on Ubuntu only. A push to `main` runs them on Ubuntu and macOS. `test-workflows` is always Ubuntu-only.
 - **Labels.** `ci-macos` adds macOS to a pull request's matrix. `no-deploy-note` skips `deploy-note-check`, `no-changelog` skips `changelog-check`, and `no-agent-review` skips `review-loop-check`.

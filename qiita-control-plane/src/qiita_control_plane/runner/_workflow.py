@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import random
 import time
 from collections.abc import Callable
@@ -29,6 +30,7 @@ from qiita_common.models import (
     WorkTicketFailureStage,
     WorkTicketState,
 )
+from qiita_common.placement_constants import CAP_FRACTION_BINDING
 
 from .. import step_progress
 from ..fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT
@@ -51,6 +53,7 @@ from ._base import (
     _infra_backoff_delay,
     _is_transient_db_error,
     _log,
+    _retry_transient_db,
     _wait_in_place,
 )
 from ._context import RunContext
@@ -97,6 +100,12 @@ from ._mask import (
     _resolved_syndna,
     _workflow_needs_mask,
     _workflow_writes_mask_gate,
+)
+from ._placement import (
+    _mint_placement_processing,
+    _resolve_cap_fraction,
+    _resolve_placement_build,
+    _workflow_places,
 )
 from ._processing import (
     ASSEMBLER_BINDING,
@@ -646,6 +655,33 @@ async def run_workflow(
                 )
             )
 
+        # Placement build: a workflow whose steps thread the krepp build's path is
+        # fixed to its reference's active build on the first dispatch and reads that
+        # build back on every later one (`_placement`). Resolved before the
+        # processing mint so a reference without an active build fails the ticket
+        # before any step runs. A placement of an existing run (its context names
+        # the run) also needs that run's gate to read 'completed'.
+        if _workflow_places(action.steps):
+            if scope_target["kind"] != ScopeTargetKind.PREP_SAMPLE.value:
+                raise _submission_bad_input(
+                    f"a placement workflow must be prep_sample-scoped; got {scope_target['kind']!r}"
+                )
+            if bound.get(ASSEMBLY_PROCESSING_IDX_BINDING) is not None:
+                await _require_assembly_subject(
+                    pool,
+                    processing_idx=int(bound[ASSEMBLY_PROCESSING_IDX_BINDING]),
+                    prep_sample_idx=scope_target["prep_sample_idx"],
+                )
+            bound[CAP_FRACTION_BINDING] = _resolve_cap_fraction(bound, action.context_schema)
+            bound.update(
+                await _resolve_placement_build(
+                    pool,
+                    work_ticket_idx=work_ticket_idx,
+                    prep_sample_idx=scope_target["prep_sample_idx"],
+                    bound=bound,
+                )
+            )
+
         # Processing identity: when a step threads `processing_idx` (the assembly
         # membership + load steps), mint the run's processing_idx before the loop —
         # the canonical-params hash of {workflow, version, result-affecting knobs
@@ -668,6 +704,11 @@ async def run_workflow(
             )
             bound.update(processing_bindings)
             minted_processing_idx = processing_bindings[PROCESSING_IDX_BINDING]
+
+        # Placement identity: after the assembly mint, which a long-read-assembly
+        # ticket's placement names (`_placement`).
+        if _workflow_places(action.steps):
+            bound.update(await _mint_placement_processing(pool, bound))
 
         # Completion gate: a workflow declaring the terminal
         # `finalize-assembly-sample` action gets its qiita.assembly_sample row
@@ -909,7 +950,7 @@ async def run_workflow(
             bound.update(outputs)
 
         # Anything below this line is "finalize" stage — failures here
-        # must classify as FINALIZE (with NULL step_name) to honour the
+        # must classify as FINALIZE (with NULL step_name) to honor the
         # `work_ticket_failure_step_name_consistent` DB CHECK. The inner
         # try wraps the success path so a BackendFailure raised by
         # `_atomic_transition` (e.g. PROCESSING → COMPLETED couldn't fire
@@ -951,7 +992,7 @@ async def run_workflow(
                 kind=FailureKind.UNKNOWN_PERMANENT,
                 stage=WorkTicketFailureStage.FINALIZE,
                 step_name=None,
-                reason=f"{type(exc).__name__}: {exc!s}"[:2000],
+                reason=f"{type(exc).__name__}: {exc!s}"[: step_progress.FAILURE_REASON_MAX_CHARS],
             ) from exc
 
         _log.info("workflow %d completed", work_ticket_idx)
@@ -1047,13 +1088,18 @@ async def run_workflow(
                     "best-effort failure_status PATCH for work_ticket %d failed",
                     work_ticket_idx,
                 )
-        await _transition_to_failed(
-            pool,
-            work_ticket_idx,
-            failure_type=(FailureType.RETRIABLE if exc.transient else FailureType.PERMANENT),
-            failure_stage=exc.stage,
-            failure_step_name=exc.step_name,
-            failure_reason=exc.reason,
+        await _retry_transient_db(
+            functools.partial(
+                _transition_to_failed,
+                pool,
+                work_ticket_idx,
+                failure_type=(FailureType.RETRIABLE if exc.transient else FailureType.PERMANENT),
+                failure_stage=exc.stage,
+                failure_step_name=exc.step_name,
+                failure_reason=exc.reason,
+            ),
+            work_ticket_idx=work_ticket_idx,
+            what="marking the ticket failed",
         )
         raise
     except Exception as exc:
@@ -1070,9 +1116,10 @@ async def run_workflow(
         # failure of the step's work — the ticket's state is fully recoverable
         # once PG is reachable — so record it RETRIABLE (not PERMANENT) so a
         # `/run` redrive re-attempts instead of the ticket being abandoned (the
-        # healthy, often already-submitted SLURM job orphaned). The poll loop
-        # already retries the common case (the force-fail check) in place; this
-        # is the safety net for any other runner DB call.
+        # healthy, often already-submitted SLURM job orphaned). The runner's DB
+        # calls around a step retry in place first (`_retry_transient_db`); this
+        # is where one lands once those retries are spent, or from a call that
+        # does not retry.
         transient_db = _is_transient_db_error(exc)
         _log.exception("workflow %d failed (unwrapped exception)", work_ticket_idx)
         if action is not None and action.failure_status:
@@ -1089,20 +1136,25 @@ async def run_workflow(
         # loop is a STEP_RUN (index is the entry that raised; it stays None until
         # the loop's first iteration binds it).
         _failed_index = index
-        await _transition_to_failed(
-            pool,
-            work_ticket_idx,
-            failure_type=FailureType.RETRIABLE if transient_db else FailureType.PERMANENT,
-            failure_stage=(
-                WorkTicketFailureStage.STEP_RUN
-                if _failed_index is not None
-                else WorkTicketFailureStage.SUBMISSION
+        await _retry_transient_db(
+            functools.partial(
+                _transition_to_failed,
+                pool,
+                work_ticket_idx,
+                failure_type=FailureType.RETRIABLE if transient_db else FailureType.PERMANENT,
+                failure_stage=(
+                    WorkTicketFailureStage.STEP_RUN
+                    if _failed_index is not None
+                    else WorkTicketFailureStage.SUBMISSION
+                ),
+                failure_step_name=_safe_entry_name(action, _failed_index),
+                failure_reason=(
+                    ("transient control-plane DB error: " if transient_db else "")
+                    + f"{type(exc).__name__}: {exc!s}"
+                )[: step_progress.FAILURE_REASON_MAX_CHARS],
             ),
-            failure_step_name=_safe_entry_name(action, _failed_index),
-            failure_reason=(
-                ("transient control-plane DB error: " if transient_db else "")
-                + f"{type(exc).__name__}: {exc!s}"
-            )[:2000],
+            work_ticket_idx=work_ticket_idx,
+            what="marking the ticket failed",
         )
         raise
 
@@ -1234,7 +1286,7 @@ async def _run_entry_with_retry(
     attempt = 0
     # How many already-terminal attempts this invocation skipped past. Non-zero
     # only on a resume/redrive, and it means the fresh submit below was never
-    # authorised by the retry budget — see the guard after the skip branches.
+    # authorized by the retry budget — see the guard after the skip branches.
     skipped_terminal_attempts = 0
     # Escalating memory floor: starts at the HIGHER of the ticket's static
     # override and whatever a prior run's ladder already escalated this step to
@@ -1321,7 +1373,7 @@ async def _run_entry_with_retry(
             attempt += 1
             continue
         # Skipping dead attempts lands us on a FRESH submit, which the retry
-        # budget has not authorised: `max_retries` is enforced in the
+        # budget has not authorized: `max_retries` is enforced in the
         # `except BackendFailure` arm below, and we never went through it. The
         # gap is reachable when a prior process recorded the attempt `failed`
         # and died before transitioning the ticket — reconcile then re-drives a

@@ -20,7 +20,7 @@ from .. import _common
 _PATH = f"{PATH_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_DISPATCH_CAP}"
 
 
-def _summarise(status: dict) -> str:
+def _summarize(status: dict) -> str:
     cap = f"cap {status.get('max_inflight')}"
     if status.get("override") is not None:
         cap += f" (override; DISPATCH_MAX_INFLIGHT={status.get('default')} after a restart)"
@@ -35,7 +35,7 @@ def _summarise(status: dict) -> str:
 def _render(body: dict | list) -> None:
     print(json.dumps(body, indent=2))
     if isinstance(body, dict):
-        print(_summarise(body), file=sys.stderr)
+        print(_summarize(body), file=sys.stderr)
 
 
 def _handle_dispatch_cap(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:

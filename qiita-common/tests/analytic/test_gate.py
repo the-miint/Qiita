@@ -3,6 +3,7 @@ query-coverage predicate, and the refusals that make a silent mis-gate impossibl
 
 from __future__ import annotations
 
+import duckdb
 import pytest
 
 from qiita_common import analytic as ft
@@ -89,7 +90,7 @@ def test_the_pooled_partition_keys_on_the_placement_not_just_the_read():
     """The window must pool a PLACEMENT, not a read — see `PAIRED_PLACEMENT_PARTITION`
     for why each part of the key is there. Asserted here because the alternative
     (pooling by read) is valid SQL that scores a concatenation of unrelated
-    placements; the behavioural half is in the control-plane suite.
+    placements; the behavioral half is in the control-plane suite.
     """
     sql = _gated_sql(ft.AlignmentGate(min_identity=0.9, paired=True))
     partition = sql.split("PARTITION BY")[1]
@@ -285,7 +286,7 @@ def test_the_gate_sql_is_unreachable_without_a_clearance():
 
 
 @pytest.mark.parametrize("threshold", [0.0, 1.0])
-def test_a_zero_or_one_threshold_is_honoured_not_treated_as_absent(threshold):
+def test_a_zero_or_one_threshold_is_honored_not_treated_as_absent(threshold):
     """0.0 is falsy but not absent: it keeps only rows the scorer can score, which is
     a real filter (it drops NULL-identity rows). Every check in this module tests
     `is not None` for exactly this reason, and a "simplification" to truthiness would
@@ -575,3 +576,19 @@ def test_a_circular_gate_needs_no_explicit_threshold():
 def test_a_circular_threshold_outside_zero_to_one_is_refused(kwargs):
     with pytest.raises(ValueError, match="proportion"):
         ft.AlignmentGate(circular=True, **kwargs)
+
+
+def test_run_diagnostics_binds_the_row_by_column_name():
+    """The SELECT lists the columns in an order other than the check's parameters,
+    and each value still reaches the parameter its column names."""
+    con = duckdb.connect()
+    received = ft.run_diagnostics(
+        con, "SELECT 2 AS b, 1 AS a", lambda prefix, *, a, b: (prefix, a, b), "p"
+    )
+    assert received == ("p", 1, 2)
+
+
+def test_run_diagnostics_refuses_a_column_the_check_does_not_name():
+    con = duckdb.connect()
+    with pytest.raises(TypeError, match="c"):
+        ft.run_diagnostics(con, "SELECT 1 AS a, 2 AS c", lambda *, a, b: (a, b))

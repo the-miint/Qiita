@@ -38,6 +38,7 @@ a worker thread so that a cancelled caller interrupts it, and `converted_batches
 from __future__ import annotations
 
 import asyncio
+import functools
 import threading
 from collections.abc import AsyncIterator, Callable, Sequence
 from typing import TYPE_CHECKING
@@ -49,6 +50,7 @@ from qiita_common.duckdb_miint import (
     miint_load_sql,
     require_staged_extension_directory,
 )
+from qiita_common.krepp import KREPP_VERSION_SQL
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -189,6 +191,19 @@ def connect_with_miint() -> duckdb.DuckDBPyConnection:
                 _installed = True
     conn.execute(miint_load_sql())
     return conn
+
+
+@functools.cache
+def linked_krepp_version() -> str:
+    """krepp's own version string as the staged miint reports it
+    (`qiita_common.krepp.KREPP_VERSION_SQL`), read once per process: the staged
+    directory is the one that the compute orchestrator's jobs load (`make preflight` compares
+    the two), and it changes only with a deploy, which restarts the process."""
+    with connect_with_miint_staged() as conn:
+        row = conn.execute(KREPP_VERSION_SQL).fetchone()
+    if row is None:
+        raise RuntimeError("the staged miint reports no krepp-version row in miint_versions()")
+    return row[0]
 
 
 def connect_with_miint_staged() -> duckdb.DuckDBPyConnection:

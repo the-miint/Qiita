@@ -37,6 +37,8 @@ from ..data_plane_client import open_reference_phylogeny_stream
 from ..derived_store import KREPP_INDEX_SUBDIR, krepp_build_relpath, relative_path_under
 from ..krepp_build import (
     JEST_LABELLED_TREE,
+    KREPP_VERSION_KEY,
+    MANIFEST_SETTINGS_KEY,
     KreppBuildInvalid,
     inventory_index,
     write_build_files,
@@ -126,7 +128,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         build_label=inputs.build_label,
         threads=threads,
     )
-    settings = manifest["settings"]
+    settings = manifest[MANIFEST_SETTINGS_KEY]
     meta = {
         "index_type": INDEX_TYPE_KREPP,
         "fs_path": relpath,
@@ -134,7 +136,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         "params": {
             SHA256SUMS_SHA256_PARAM: sums_sha256,
             "build_label": inputs.build_label,
-            "krepp_version": settings["krepp version"],
+            "krepp_version": settings[KREPP_VERSION_KEY],
             "k": int(settings["k"]),
             "w": int(settings["w"]),
             "h": int(settings["h"]),

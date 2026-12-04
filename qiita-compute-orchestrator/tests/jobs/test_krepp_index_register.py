@@ -85,6 +85,25 @@ async def test_refuses_a_tree_numbered_another_way(derived, tmp_path):
     assert not (derived.folder / "SHA256SUMS").exists()
 
 
+async def test_registers_a_build_whose_lengths_are_an_ulp_from_the_references(derived, tmp_path):
+    # See BRANCH_LENGTH_RELATIVE_TOLERANCE.
+    derived.state["lake_sql"] = (
+        "SELECT * REPLACE (node_index AS edge_id, nextafter(branch_length, 2.0) AS branch_length)"
+        " FROM read_newick('{nwk}')"
+    )
+    meta = await _run(tmp_path)
+    assert meta["state"] == ReferenceIndexState.REGISTERED
+
+
+async def test_refuses_a_tree_whose_lengths_differ(derived, tmp_path):
+    derived.state["lake_sql"] = (
+        "SELECT * REPLACE (node_index AS edge_id, branch_length * (1 + 1e-8) AS branch_length)"
+        " FROM read_newick('{nwk}')"
+    )
+    with pytest.raises(KreppBuildInvalid, match="is not reference 18's tree"):
+        await _run(tmp_path)
+
+
 async def test_refuses_a_reference_tree_without_edge_numbers(derived, tmp_path):
     derived.state["lake_sql"] = (
         "SELECT * REPLACE (NULL::BIGINT AS edge_id) FROM read_newick('{nwk}')"

@@ -40,6 +40,7 @@ from qiita_common.step_log import COMPLETED_KIND, capture_to, receipt, summarize
 
 from .. import step_progress
 from ..actions.library import (
+    ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME,
     LIBRARY,
     MINT_ANNOTATION_MAP_OUTPUT_BASENAME,
     MINT_FEATURES_OUTPUT_BASENAME,
@@ -242,6 +243,8 @@ def _reconstruct_action_outputs(entry: WorkflowAction, attempt_workspace: Path) 
         return {entry.outputs[0]: attempt_workspace / MINT_GENE_FEATURES_OUTPUT_BASENAME}
     if entry.name == LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP:
         return {entry.outputs[0]: attempt_workspace / SUBJECT_GENOME_MAP_OUTPUT_BASENAME}
+    if entry.name == LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP:
+        return {entry.outputs[0]: attempt_workspace / ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME}
     return {}
 
 
@@ -307,7 +310,7 @@ def _staged_register_files(staging_dir: Path) -> dict[str, str]:
         file's stem (single-file table).
       - Top-level subdirs containing `*.parquet` files register each part as the
         table named after the directory (multi-file table). The filename carries
-        the subdir prefix relative to staging_dir; the data plane normalises to
+        the subdir prefix relative to staging_dir; the data plane normalizes to
         basename when placing each part in the permanent per-table directory.
 
     The multi-file form exists for `reference_sequence_chunks` — at GG2 scale a
@@ -395,7 +398,7 @@ async def _dispatch_action(
     A primitive raising (plain Python or BackendFailure) marks this attempt's
     progress row failed before the exception propagates to the retry / outer
     handler — which owns the work_ticket-level FAILED transition. A data-plane
-    failure `is_data_plane_transient` recognises is raised as a transient
+    failure `is_data_plane_transient` recognizes is raised as a transient
     `DATA_PLANE_TRANSIENT` BackendFailure, so the retry loop re-runs the entry;
     any other exception is re-raised unchanged."""
     await step_progress.record_submitting(
@@ -416,7 +419,7 @@ async def _dispatch_action(
 
     async def _record_failure(kind: str, reason: str) -> None:
         # One failure path for all three arms: the receipt carries the full reason,
-        # the progress row the 2000-char-bounded copy. The progress row is the
+        # the progress row the bounded copy. The progress row is the
         # authoritative outcome; the receipt is the ticket-log display.
         _LOG.error("failed after %.0fs: %s", time.monotonic() - started, reason)
         write_receipt(logs_dir, receipt(kind, entry.name, reason=reason))
@@ -426,7 +429,7 @@ async def _dispatch_action(
             step_index=step_index,
             attempt=attempt,
             failure_kind=kind,
-            failure_reason=reason[:2000],
+            failure_reason=reason[: step_progress.FAILURE_REASON_MAX_CHARS],
         )
 
     with capture_to(logs_dir, entry.name) as scope:
@@ -444,7 +447,7 @@ async def _dispatch_action(
                     kind=FailureKind.DATA_PLANE_TRANSIENT,
                     stage=WorkTicketFailureStage.STEP_RUN,
                     step_name=entry.name,
-                    reason=reason[:2000],
+                    reason=reason[: step_progress.FAILURE_REASON_MAX_CHARS],
                 ) from exc
             # Plain Python from a LIBRARY primitive (untyped failure / bug), or a
             # data-plane failure this entry is not re-run on. The outer run_workflow
@@ -545,6 +548,8 @@ async def _run_action_primitive(
             workspace,
             genome_map_path=Path(genome_map) if genome_map else None,
             scope=f"work_ticket {ctx.work_ticket_idx}",
+            # A workflow-context optional too, read the same way.
+            allow_genome_conflicts=bound.get("allow_genome_conflicts") is True,
         )
         _LOG.info("%d features: %d new, %d already known", minted + reused, minted, reused)
         summarize(features_new=minted, features_known=reused)
@@ -588,7 +593,7 @@ async def _run_action_primitive(
         return {}
 
     if entry.name == LibraryPrimitive.WRITE_ASSEMBLY_MEMBERSHIP:
-        # Assembly analogue of write-membership: link this prep_sample's
+        # Assembly analog of write-membership: link this prep_sample's
         # assembly-run contigs to qiita.assembly_membership, tagged by
         # (kind, bin_id). Inputs are resolved by their fixed binding names — not
         # positionally — so a YAML reorder can't silently swap them. bin_map +
@@ -631,6 +636,19 @@ async def _run_action_primitive(
             workspace,
         )
         return {entry.outputs[0]: subject_genome_map_path}
+
+    if entry.name == LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP:
+        if entry.inputs:
+            raise RuntimeError(f"{entry.name} takes no inputs; got {entry.inputs!r}")
+        membership_path = await LIBRARY[LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP](
+            ctx.pool,
+            ctx.scope_target["prep_sample_idx"],
+            _assembly_processing_idx(bound),
+            workspace,
+            signing_key=ctx.signing_key,
+            data_plane_url=ctx.data_plane_url,
+        )
+        return {entry.outputs[0]: membership_path}
 
     if entry.name == LibraryPrimitive.ACTIVATE_KREPP_BUILD:
         if entry.inputs:

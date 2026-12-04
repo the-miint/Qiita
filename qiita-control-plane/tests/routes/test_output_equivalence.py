@@ -33,6 +33,10 @@ from qiita_common.models import (
     OutputEquivalenceRefusal,
     OutputEquivalenceVerdict,
 )
+from qiita_common.placement_constants import (
+    PLACEMENT_PROCESSING_VERSION,
+    PLACEMENT_PROCESSING_WORKFLOW,
+)
 
 from qiita_control_plane.definition_similarity import decide_equivalence, load_groups
 from qiita_control_plane.repositories import output_equivalence as equivalence_repo
@@ -129,9 +133,28 @@ async def defs(postgres_pool, human_admin_session):
         made["alignment"].append(row["alignment_idx"])
         return row["alignment_idx"]
 
+    async def make_placement(assembly_processing_idx: int, *, cap_fraction=0.5) -> int:
+        params = {
+            "workflow": PLACEMENT_PROCESSING_WORKFLOW,
+            "version": PLACEMENT_PROCESSING_VERSION,
+            "assembly_processing_idx": assembly_processing_idx,
+            "cap_fraction": cap_fraction,
+            "probe": suffix,
+        }
+        async with postgres_pool.acquire() as conn:
+            row = await mint_processing(
+                conn,
+                workflow=PLACEMENT_PROCESSING_WORKFLOW,
+                version=PLACEMENT_PROCESSING_VERSION,
+                params=params,
+            )
+        made["processing"].append(row["processing_idx"])
+        return row["processing_idx"]
+
     yield {
         "mask": make_mask,
         "assembly": make_assembly,
+        "placement": make_placement,
         "block": make_block,
         "owner": owner,
         "made": made,
@@ -446,6 +469,48 @@ async def test_open_refuses_an_unknown_definition_and_a_cross_scope_equivalence(
         OutputEquivalenceRefusal.CROSS_SCOPE,
     )
     assert (await _open(clients["admin"], DefinitionKind.MASK, m1, m1)).status_code == 422
+
+
+async def test_open_refuses_a_placement(clients, defs):
+    """Two placements of one assembly run at two cap fractions differ in params and
+    share a comparison scope; the route refuses them (422) before the rules run, as it
+    does a placement beside an assembly run."""
+    assembly = await defs["assembly"](await defs["mask"](rype=0.05))
+    low = await defs["placement"](assembly)
+    high = await defs["placement"](assembly, cap_fraction=0.25)
+    for pair in ((low, high), (assembly, low)):
+        resp = await _open(clients["admin"], DefinitionKind.PROCESSING, *pair)
+        assert resp.status_code == 422, resp.text
+        assert "placement" in resp.json()["detail"]
+
+
+async def test_decide_refuses_an_equivalence_naming_a_placement(postgres_pool, clients, defs):
+    """An equivalence of two placements written past the open route is refused at the
+    decision (422) and stays pending."""
+    assembly = await defs["assembly"](await defs["mask"](rype=0.05))
+    low = await defs["placement"](assembly)
+    high = await defs["placement"](assembly, cap_fraction=0.25)
+    async with postgres_pool.acquire() as conn, conn.transaction():
+        row, _created = await equivalence_repo.insert_equivalence(
+            conn,
+            kind=DefinitionKind.PROCESSING,
+            low_idx=low,
+            high_idx=high,
+            change={"cap_fraction": [0.5, 0.25]},
+            derived_only=False,
+            opened_by_idx=defs["owner"],
+        )
+    equivalence_idx = row["output_equivalence_idx"]
+    resp = await _decide(clients["admin"], equivalence_idx, OutputEquivalenceVerdict.SAME)
+    assert resp.status_code == 422, resp.text
+    assert "placement" in resp.json()["detail"]
+    assert (
+        await postgres_pool.fetchval(
+            "SELECT verdict FROM qiita.output_equivalence WHERE output_equivalence_idx = $1",
+            equivalence_idx,
+        )
+        == OutputEquivalenceVerdict.PENDING
+    )
 
 
 @pytest.mark.parametrize("verdict", [*_JOINING, *_NON_JOINING], ids=str)

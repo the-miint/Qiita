@@ -1,6 +1,6 @@
 """Repository functions for qiita.assembly_membership and qiita.assembly_sample.
 
-The assembly analogue of the reference_membership INSERT that
+The assembly analog of the reference_membership INSERT that
 `qiita_control_plane.actions.library.write_membership` performs inline: a bulk,
 idempotent link of a prep_sample's assembly RUN (processing_idx) contigs — each a
 qiita.feature minted via the SHARED mint-features path — to the bin they belong to
@@ -192,7 +192,7 @@ async def create_assembly_sample_pending(
     identity has not finished, so leaving it would have the gate answer for a run
     that is still going — and answer 'no_data' about a run that may go on to FAIL.
 
-    'invalidated' is left standing for a third reason: a withdrawal is a judgement
+    'invalidated' is left standing for a third reason: a withdrawal is a judgment
     someone made about a stored contig set, and a redrive does not quietly
     overturn it. The re-run proceeds, and its terminal write is what refuses —
     see `upsert_assembly_sample_completed`.
@@ -225,7 +225,7 @@ class AssemblySampleInvalidated(Exception):
     """Raised when an assembly run tries to complete a `(processing_idx,
     prep_sample)` pair whose previous run was withdrawn.
 
-    Withdrawal is a judgement someone made about a stored contig set, so a
+    Withdrawal is a judgment someone made about a stored contig set, so a
     redrive does not quietly overturn it: the fresh contigs land in DuckLake, the
     gate stays 'invalidated', and consumers keep refusing until someone restores
     the pair via PATCH /processing/{processing_idx}/sample-status. The
@@ -308,7 +308,7 @@ async def upsert_assembly_sample_no_data(
         there. The gate then reads 'completed' while the ticket that just ended
         reads NO_DATA over the same (run, sample).
       * 'invalidated' — someone withdrew this pair, and a re-run does not
-        overturn that judgement (`AssemblySampleInvalidated` states why for the
+        overturn that judgment (`AssemblySampleInvalidated` states why for the
         completing twin).
 
     Unlike the mask twin (`repositories.block.upsert_mask_sample_completed`) this
@@ -354,7 +354,7 @@ async def fetch_assembly_sample_state(
     'completed' at the terminal `finalize-assembly-sample` action, or 'no_data'
     when assembly_hash found no contig of any kind and the ticket ended NO_DATA.
     A fourth, 'invalidated', is written by an operator withdrawing a completed
-    run whose contigs are not trustworthy — a judgement about one RUN, distinct
+    run whose contigs are not trustworthy — a judgment about one RUN, distinct
     from deprecating the CONFIG (`ProcessingStatus`).
 
     The invariant: completion is read from this state, never from the presence of
@@ -554,42 +554,39 @@ ASSEMBLY_GENOME_MAP_ROWS_SQL = (
     + " ORDER BY am.feature_idx, am.genome_idx"
 )
 
+# A cohort's de novo genome map: the distinct (prep_sample_idx, feature_idx,
+# genome_idx) rows of `ASSEMBLY_GENOME_MAP_PAIRS_SQL`. $1 the cohort's
+# prep_sample_idx list, $2 the run's processing_idx.
+ASSEMBLY_MEMBER_GENOME_SQL = (
+    "SELECT DISTINCT am.prep_sample_idx, am.feature_idx, am.genome_idx"
+    + ASSEMBLY_GENOME_MAP_PAIRS_SQL
+)
 
-async def fetch_assembly_genome_subject(
+
+async def fetch_assembly_run_genome(
     db: asyncpg.Pool | asyncpg.Connection,
     *,
     prep_sample_idx: list[int],
     processing_idx: int,
 ) -> list[asyncpg.Record]:
-    """One assembly run's `(prep_sample_idx, kind, bin_id, genome_idx)` subjects for a
-    whole cohort.
-
-    **The bridge the lake cannot cross.** CheckM scores a SUBJECT, and the DuckLake
-    `bin_quality` rows it produces are keyed `(prep_sample_idx, processing_idx, kind,
-    bin_id)` with no `feature_idx`; `genome_idx` is this column, here. A consumer
-    holding streamed quality rows and a genome-keyed relation has no column joining
-    them until this supplies one.
+    """One assembly run's `(prep_sample_idx, genome_idx)` genomes for a whole cohort.
 
     The same PREDICATE as `fetch_assembly_genome_map` and the cohort export —
-    `ASSEMBLY_GENOME_MAP_PAIRS_SQL`, not a copy of it — so the subjects this returns
-    speak for exactly the genomes those admit. The row sets differ in cardinality
-    (this one is per subject, theirs per contig); what must not differ is which
-    genomes exist, because a genome on the map that this misses reaches a consumer
-    with no scores and no way to tell that from a subject CheckM did not score.
+    `ASSEMBLY_GENOME_MAP_PAIRS_SQL`, not a copy of it — so the genomes this returns
+    are exactly the ones those admit. The row sets differ in cardinality (this one
+    is per genome, theirs per contig); what must not differ is which genomes exist,
+    because a genome on the map that this misses reaches a consumer with no scores
+    and no way to tell that from a genome CheckM did not score.
 
-    DISTINCT collapses a subject's contigs to one row: the mint is keyed on
-    `(prep_sample_idx, processing_idx, kind, bin_id)`, so a refined bin's hundreds of
-    contigs carry one genome between them. Two rows surviving for one subject would
-    mean a stored `genome_idx` disagreeing with the key it was minted from, which
-    nothing constrains — this column's own migration comment says so.
+    DISTINCT collapses a genome's contigs to one row: a refined bin's hundreds of
+    contigs carry one genome between them.
 
     No `limit`, unlike `fetch_assembly_genome_map`: that one answers a REST read and
     caps what a client can pull, this one feeds a join whose left side must be the
     whole cohort or the join silently drops genomes.
     """
     return await db.fetch(
-        "SELECT DISTINCT am.prep_sample_idx, am.kind, am.bin_id, am.genome_idx"
-        + ASSEMBLY_GENOME_MAP_PAIRS_SQL,
+        "SELECT DISTINCT am.prep_sample_idx, am.genome_idx" + ASSEMBLY_GENOME_MAP_PAIRS_SQL,
         prep_sample_idx,
         processing_idx,
     )

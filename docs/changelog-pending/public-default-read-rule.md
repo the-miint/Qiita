@@ -8,8 +8,8 @@
     assembly export roster, and the pool alignment listings.
   - The same caller can mint the alignment cohort and assembly run DoGet tickets
     (`bin_quality` included) and the `QM`/`QP` handles (`POST /api/v1/exported-identifier`,
-    `POST /api/v1/exported-processing`), for prep_samples whose every linked study admits
-    them. A study admits a caller who owns it, holds a grant at `viewer` or above, or reads it
+    `POST /api/v1/exported-processing`), and can request a feature table
+    (`POST /api/v1/feature-table`), for prep_samples whose every linked study admits them. A study admits a caller who owns it, holds a grant at `viewer` or above, or reads it
     through its public default.
   - A cohort with a prep_sample linked to a study that does not admit the caller is refused by
     the mints, and the discovery reads leave that prep_sample out.

@@ -3,7 +3,7 @@
 Shared by routes, tests, and clients so a deploy-time URL change or a
 new library primitive lands in one place.
 
-Two flavours per path:
+Two flavors per path:
 
 - ``PATH_*`` — sub-path relative to the router prefix (and the router
   prefix itself, ``PATH_<TAG>_PREFIX``). Used by FastAPI route decorators
@@ -15,7 +15,7 @@ Two flavours per path:
   via ``client.post(URL_MEMBERSHIP.format(reference_idx=42), ...)`` or
   by f-string composition for unparameterized paths.
 
-Adding a route requires both flavours so the router and its callers
+Adding a route requires both flavors so the router and its callers
 stay in lockstep; removing one without the other will surface as a name
 error at import time rather than a silent route mismatch at runtime.
 
@@ -82,7 +82,7 @@ PATH_REFERENCE_GENOME_MAP = "/{reference_idx}/genome-map"
 # The same rows as GENOME_MAP, as a Parquet body, with no cap. A sub-resource
 # segment rather than an Accept header on the path above: the two forms differ in
 # more than encoding — this one has no size ceiling and therefore no 413 — and one
-# path with one behaviour is what the api_paths triple can express. Param path,
+# path with one behavior is what the api_paths triple can express. Param path,
 # 3 segments, no literal shadow.
 PATH_REFERENCE_GENOME_MAP_PARQUET = "/{reference_idx}/genome-map/parquet"
 # Operator maintenance: give one reference's phylogeny rows the edge numbering
@@ -93,6 +93,10 @@ PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID = "/{reference_idx}/phylogeny/mint-edge-id
 # Operator: mark a registered or retired krepp build removed. A verb segment on one
 # index row. Param path, 4 segments, no literal shadow.
 PATH_REFERENCE_INDEX_REMOVE = "/{reference_idx}/index/{reference_index_idx}/remove"
+# Operator: the assembly runs whose placement on the reference's active krepp build is
+# current for the krepp that the control plane links. Param path, 3 segments, no
+# literal shadow.
+PATH_REFERENCE_PLACEMENT_RUN_CURRENT = "/{reference_idx}/placement-run/current"
 
 URL_REFERENCE_PREFIX = f"{API_PREFIX}{PATH_REFERENCE_PREFIX}"
 URL_REFERENCE_BY_IDX = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_BY_IDX}"
@@ -110,6 +114,9 @@ URL_REFERENCE_PHYLOGENY_MINT_EDGE_ID = (
     f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID}"
 )
 URL_REFERENCE_INDEX_REMOVE = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_INDEX_REMOVE}"
+URL_REFERENCE_PLACEMENT_RUN_CURRENT = (
+    f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_PLACEMENT_RUN_CURRENT}"
+)
 
 # =============================================================================
 # /host-filter-profile/*
@@ -154,7 +161,7 @@ class LibraryPrimitive(StrEnum):
     # write-membership. See qiita_control_plane.actions.library.mint_annotation_features.
     MINT_ANNOTATION_FEATURES = "mint-annotation-features"
     WRITE_MEMBERSHIP = "write-membership"
-    # Assembly analogue of write-membership: link a prep_sample's assembly RUN
+    # Assembly analog of write-membership: link a prep_sample's assembly RUN
     # (processing_idx) contigs — already minted against the shared qiita.feature —
     # to qiita.assembly_membership, tagged by (kind, bin_id). See
     # qiita_control_plane.actions.library.write_assembly_membership.
@@ -167,6 +174,10 @@ class LibraryPrimitive(StrEnum):
     # for a job that has no database access. See
     # qiita_control_plane.actions.library.export_subject_genome_map.
     EXPORT_SUBJECT_GENOME_MAP = "export-subject-genome-map"
+    # One assembly run's membership rows `(feature_idx, kind, bin_id, genome_idx)`, from
+    # qiita.assembly_membership, for the placement steps. See
+    # qiita_control_plane.actions.library.export_assembly_membership.
+    EXPORT_ASSEMBLY_MEMBERSHIP = "export-assembly-membership"
     REGISTER_FILES = "register-files"
     REGISTER_INDEX = "register-index"
     ACTIVATE_KREPP_BUILD = "activate-krepp-build"
@@ -494,7 +505,7 @@ PATH_MASK_DEFINITION_PREP_SAMPLE = "/{mask_idx}/prep-sample"  # GET the per-samp
 # PATH_REFERENCE_STATUS; a deprecated config cannot be minted against.
 PATH_MASK_DEFINITION_STATUS = "/{mask_idx}/status"
 # PATCH specific RUNS of the config (completed <-> invalidated), naming the
-# prep_samples in the body. Bulk because the judgement is made per cohort, not per
+# prep_samples in the body. Bulk because the judgment is made per cohort, not per
 # sample. Distinct from the route above: config lifecycle and run lifecycle are
 # different questions (see qiita_common.models.MaskDefinitionStatus).
 PATH_MASK_DEFINITION_SAMPLE_STATUS = "/{mask_idx}/sample-status"
@@ -674,6 +685,9 @@ PATH_ASSEMBLY_GENOME_MAP = "/{prep_sample_idx}/{processing_idx}/genome-map"
 # The Parquet form, uncapped — the de novo twin of
 # PATH_REFERENCE_GENOME_MAP_PARQUET, which carries why it is a segment.
 PATH_ASSEMBLY_GENOME_MAP_PARQUET = "/{prep_sample_idx}/{processing_idx}/genome-map/parquet"
+# One run's per-genome CheckM scores, as Parquet: a control-plane read for the reason
+# PATH_ASSEMBLY_GENOME_MAP is one, joined there to the run's bin_quality rows.
+PATH_ASSEMBLY_GENOME_QUALITY_PARQUET = "/{prep_sample_idx}/{processing_idx}/genome-quality/parquet"
 PATH_ASSEMBLY_MEMBERSHIP = "/{prep_sample_idx}/{processing_idx}/membership"
 PATH_ASSEMBLY_MEMBERSHIP_PARQUET = "/{prep_sample_idx}/{processing_idx}/membership/parquet"
 PATH_ASSEMBLY_PREP_SAMPLE = "/{processing_idx}/prep-sample"
@@ -683,6 +697,7 @@ URL_ASSEMBLY_DOGET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_DOGET}"
 URL_ASSEMBLY_RUN_DOGET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_RUN_DOGET}"
 URL_ASSEMBLY_GENOME_MAP = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_GENOME_MAP}"
 URL_ASSEMBLY_GENOME_MAP_PARQUET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_GENOME_MAP_PARQUET}"
+URL_ASSEMBLY_GENOME_QUALITY_PARQUET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_GENOME_QUALITY_PARQUET}"
 URL_ASSEMBLY_MEMBERSHIP = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_MEMBERSHIP}"
 URL_ASSEMBLY_MEMBERSHIP_PARQUET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_MEMBERSHIP_PARQUET}"
 URL_ASSEMBLY_PREP_SAMPLE = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_PREP_SAMPLE}"
@@ -710,7 +725,7 @@ PATH_PROCESSING_PREP_SAMPLE = "/{processing_idx}/prep-sample"  # GET the per-sam
 # PATH_MASK_DEFINITION_STATUS; a deprecated run cannot be minted against.
 PATH_PROCESSING_STATUS = "/{processing_idx}/status"
 # PATCH specific RUNS of the config (completed <-> invalidated), naming the
-# prep_samples in the body. Bulk because the judgement is made per cohort, not
+# prep_samples in the body. Bulk because the judgment is made per cohort, not
 # per sample. Distinct from the route above, which is the CONFIG's lifecycle.
 PATH_PROCESSING_SAMPLE_STATUS = "/{processing_idx}/sample-status"
 
@@ -1232,3 +1247,11 @@ URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX = f"{API_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIE
 URL_PREP_SAMPLE_GLOBAL_FIELD_LIST = (
     f"{URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT}"
 )
+
+# =============================================================================
+# /feature-table — a feature table of stored values over a cohort
+# =============================================================================
+PATH_FEATURE_TABLE_PREFIX = "/feature-table"
+PATH_FEATURE_TABLE_ROOT = ""  # POST against the prefix itself
+URL_FEATURE_TABLE_PREFIX = f"{API_PREFIX}{PATH_FEATURE_TABLE_PREFIX}"
+URL_FEATURE_TABLE = f"{URL_FEATURE_TABLE_PREFIX}{PATH_FEATURE_TABLE_ROOT}"

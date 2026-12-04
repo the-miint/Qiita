@@ -47,6 +47,8 @@ from qiita_common.models import (
     field_wire_name,
     unique_in_study_rejection_reason,
 )
+from qiita_common.models.reference import SERVABLE_REFERENCE_STATUSES
+from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
 
 from ..auth.guards import (
     COHORT_MIN_TIER,
@@ -112,6 +114,7 @@ from ..repositories.alignment_definition import (
 from ..repositories.block import list_incomplete_alignment_samples
 from ..repositories.exported_entity import EntityKind, fetch_export_entity_ids_by_idx
 from ..repositories.mask_definition import MaskHasLiveWork, fetch_mask_definition_by_idx
+from ..repositories.processing import fetch_processing_by_idx
 from ..repositories.study_access import CallerMetadataTiers
 
 REFERENCE_NOT_FOUND_DETAIL = "Reference not found"
@@ -141,6 +144,21 @@ _METADATA_LOCKING_PATCH_FIELDS = frozenset({"unique_in_study", "data_type"})
 _WIDEN_REFUSAL_UNWIDENABLE_TYPE = "unwidenable_type"
 _WIDEN_REFUSAL_GLOBALLY_LINKED = "globally_linked"
 _WIDEN_REFUSAL_NOT_FOUND = "not_found"
+
+
+def require_servable_reference(status: str | None) -> None:
+    """404 for a reference that does not exist (`status` None), 409 for one whose data
+    is not servable over Flight (`SERVABLE_REFERENCE_STATUSES`)."""
+    if status is None:
+        raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
+    if status not in SERVABLE_REFERENCE_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Reference status is {status!r}, must be one of "
+                f"{[s.value for s in SERVABLE_REFERENCE_STATUSES]}"
+            ),
+        )
 
 
 async def require_reference_exists(pool: asyncpg.Pool, reference_idx: int) -> None:
@@ -1889,7 +1907,7 @@ async def detail_for_slot_collision(
             f" the typed row must be deleted before a missing-reason"
             f" marker can be written"
         )
-    # Fallback: an unrecognised subclass means the exception hierarchy
+    # Fallback: an unrecognized subclass means the exception hierarchy
     # grew without the dispatch above being extended. Surface a generic
     # message rather than crashing the route; the maintainer can find
     # the missing branch via this string.
@@ -1991,6 +2009,42 @@ def raise_all_or_nothing_failure(
         message=f"{failing_item_count} of {item_count} {outcome}", problems=problems
     )
     raise HTTPException(status_code=422, detail=failure.model_dump(mode="json"))
+
+
+# `refuse_placement_processing`'s `why`, for the routes that read or write the
+# per-sample gate (`qiita.assembly_sample`), which a placement has none of.
+PLACEMENT_HAS_NO_GATE = "it has no per-sample gate"
+
+
+async def refuse_placement_processing(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, processing_idx: int, *, why: str
+) -> asyncpg.Record | None:
+    """`processing_idx`'s qiita.processing row, or None when no row exists. 422 when
+    the row is a placement's (`PLACEMENT_PROCESSING_WORKFLOW`); `why` says what the
+    route cannot do with one."""
+    row = await fetch_processing_by_idx(pool_or_conn, processing_idx)
+    if row is not None and row["workflow"] == PLACEMENT_PROCESSING_WORKFLOW:
+        raise HTTPException(
+            status_code=422, detail=f"processing {processing_idx} is a placement; {why}"
+        )
+    return row
+
+
+async def refuse_grouping_a_placement(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
+    kind: DefinitionKind,
+    definition_idxs: Iterable[int],
+) -> None:
+    """422 when a processing among `definition_idxs` is a placement's
+    (`PLACEMENT_PROCESSING_WORKFLOW`). Placements are not grouped by output equivalence:
+    the definition-similarity rules and comparison scopes are written for assembly and
+    amplicon runs."""
+    if kind is not DefinitionKind.PROCESSING:
+        return
+    for idx in definition_idxs:
+        await refuse_placement_processing(
+            pool_or_conn, idx, why="placements are not grouped by output equivalence"
+        )
 
 
 def equivalence_refused_http(exc: EquivalenceRefused) -> HTTPException:

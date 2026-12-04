@@ -467,7 +467,7 @@ pub fn ensure_read_tables(conn: &Connection) -> Result<(), Box<dyn std::error::E
         -- that means `every prep_sample`, so the macro has no whole-table form to
         -- construct. THIS IS THE ONE SITE THAT ENFORCES THAT, and every other
         -- comment on the subject points here. The control plane's mandatory-filter
-        -- invariant (routes/read_masked.py) stays as defence in depth but is no
+        -- invariant (routes/read_masked.py) stays as defense in depth but is no
         -- longer the only thing between a mis-signed ticket and every study's reads.
         --
         -- Needs DuckDB >= 1.5: on 1.4 this CREATE fails
@@ -616,7 +616,7 @@ pub fn ensure_alignment_tables(conn: &Connection) -> Result<(), Box<dyn std::err
         -- it — more when the read is longer than the contig and wraps past the
         -- origin more than once. Identity and mapq do not separate those records
         -- from any other good alignment; query coverage does, because each covers
-        -- only its own share of the read. Upstream documents the behaviour and
+        -- only its own share of the read. Upstream documents the behavior and
         -- ships the aggregate that pools it —
         -- https://the-miint.github.io/duckdb-miint/alignment_analysis/#circular-query-coverage
         -- — and `test_origin_spanning_read_splits_into_one_record_per_side` pins
@@ -740,11 +740,13 @@ pub fn ensure_alignment_tables(conn: &Connection) -> Result<(), Box<dyn std::err
 /// plane recomputes and ships it WHOLESALE via the `sync_reference_exclusion`
 /// DoAction; here it is just a one-column table the views anti-join against.
 ///
-/// `alignment_visible` / `reference_taxonomy_visible` are the ONLY
-/// exclusion-aware read surfaces: each is its base table minus every row whose
-/// `feature_idx` is blocked (an `ANTI JOIN` — cheap in DuckDB; the build side is
-/// a tiny curated list). A blocked genome/feature therefore never reaches an OGU
-/// feature table or a taxonomy lineage, even though it stays in the base table:
+/// `alignment_visible` / `reference_taxonomy_visible` / `amplicon_membership_visible`
+/// are the ONLY exclusion-aware read surfaces: each is its base table minus every
+/// row whose `feature_idx` is blocked (an `ANTI JOIN` — cheap in DuckDB; the build
+/// side is a tiny curated list). An ASV shares the one `feature_idx` space, so a
+/// direct ASV block (or a reference-intersected ASV of a blocked genome) is anti-joined
+/// by the same list. A blocked genome/feature therefore never reaches an OGU or
+/// amplicon feature table or a taxonomy lineage, even though it stays in the base table:
 /// exclusion is read-time only, so no aligner index is rebuilt. Phylogeny is
 /// deliberately NOT viewed here — `reference_phylogeny` is not row-independent
 /// (a node carries parent/child structure; `feature_idx` is on tips only), so a
@@ -752,7 +754,7 @@ pub fn ensure_alignment_tables(conn: &Connection) -> Result<(), Box<dyn std::err
 /// contract instead is that a tree consumer shears the tree to the keep-set
 /// (`tips WHERE feature_idx NOT IN reference_exclusion`) with miint's
 /// `shear_tree`, so no phylogeny view is built. The consumer today is the
-/// client-side `qiita feature-table build --tree`, which honours that keep-set by
+/// client-side `qiita feature-table build --tree`, which honors that keep-set by
 /// reading the blocklist over REST — this being the one read surface that cannot
 /// hand it an exclusion-aware view — and intersects it with the genomes its table
 /// publishes. Neither set implies the other: a curator can block one contig of a
@@ -763,8 +765,8 @@ pub fn ensure_alignment_tables(conn: &Connection) -> Result<(), Box<dyn std::err
 /// anti-join predicate IS the enforcement surface, so a definition change must
 /// reconcile on every DP startup rather than silently keep a stale view on an
 /// already-attached catalog. Must run AFTER `ensure_reference_tables` +
-/// `ensure_alignment_tables` (the views reference `reference_taxonomy` +
-/// `alignment`).
+/// `ensure_alignment_tables` + `ensure_amplicon_tables` (the views reference
+/// `reference_taxonomy`, `alignment` and `amplicon_membership`).
 pub fn ensure_exclusion_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.execute_batch(
         "-- Resolved excluded feature_idx set, mirrored wholesale from the CP
@@ -782,12 +784,17 @@ pub fn ensure_exclusion_tables(conn: &Connection) -> Result<(), Box<dyn std::err
         CREATE OR REPLACE VIEW qiita_lake.reference_taxonomy_visible AS
         SELECT t.*
         FROM qiita_lake.reference_taxonomy t
+        ANTI JOIN qiita_lake.reference_exclusion x USING (feature_idx);
+
+        CREATE OR REPLACE VIEW qiita_lake.amplicon_membership_visible AS
+        SELECT m.*
+        FROM qiita_lake.amplicon_membership m
         ANTI JOIN qiita_lake.reference_exclusion x USING (feature_idx);",
     )?;
     Ok(())
 }
 
-/// Create the assembly-result tables in DuckLake — the assembly analogue of the
+/// Create the assembly-result tables in DuckLake — the assembly analog of the
 /// reference-sequence tables, following the SAME chunked + content-hashed model.
 ///
 /// A contig is stored ONCE, deduped by content hash and keyed by the CP-minted
@@ -1114,6 +1121,153 @@ pub fn ensure_gene_call_tables(conn: &Connection) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+/// The placement tables, in the order `ensure_placement_tables` creates them;
+/// `placement_run` first. A reference delete empties each of the reference's rows
+/// (`flight_service::lake_edit`).
+pub(crate) const PLACEMENT_TABLES: &[&str] = &[
+    "placement_run",
+    "placement_contig_status",
+    "placement_contig",
+    "placement_genome_filter",
+    "placement_genome_status",
+    "placement_genome",
+];
+
+/// Create the placement tables: where each subject of an assembly run sits on a
+/// reference's tree. What each table and column means, and how the columns a row does
+/// not carry are read from the assembly run, is stated once in
+/// `qiita_common.placement_constants`, which also holds the column lists the writer
+/// uses; a qiita-common test pins those, and this table list, against the DDL below.
+///
+/// Every table is keyed on the placement run, `(prep_sample_idx, processing_idx)`,
+/// where `processing_idx` is the placement's own `qiita.processing` row (its params are
+/// listed once, on `qiita_control_plane.runner._placement.placement_processing_params`).
+/// `placement_run` also records the assembly processing it placed, which the macros
+/// read, and the reference, which a reference delete reads.
+///
+/// Each table has a `<table>_current(processing_idxs)` table macro
+/// (`ensure_placement_current_macros`) holding the rows of the runs of those
+/// placements that are current: placed over the membership the lake holds now for
+/// the assembly run (the run's fingerprint, `PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL`,
+/// equals the one computed over `assembly_membership`). A run placed before a
+/// re-assembly keeps its rows and is left out.
+///
+/// All six are replaced per placement run at register time, on the keys read from
+/// the same registration's `placement_run`
+/// (`flight_service::registration::REPLACE_KEY_TABLES`). A reference delete deletes
+/// the runs whose `placement_run.reference_idx` is the reference
+/// (`flight_service::lake_edit`). None is Flight-readable.
+pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS qiita_lake.placement_run (
+            prep_sample_idx BIGINT NOT NULL,
+            processing_idx BIGINT NOT NULL,
+            assembly_processing_idx BIGINT NOT NULL,
+            reference_idx BIGINT NOT NULL,
+            placer_batch_settings MAP(VARCHAR, VARCHAR) NOT NULL,
+            membership_fingerprint VARCHAR NOT NULL,
+            work_ticket_idx BIGINT NOT NULL,
+            placed_at TIMESTAMP WITH TIME ZONE NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS qiita_lake.placement_contig_status (
+            prep_sample_idx BIGINT NOT NULL,
+            processing_idx BIGINT NOT NULL,
+            feature_idx BIGINT NOT NULL,
+            genome_idx BIGINT NOT NULL,
+            kind VARCHAR NOT NULL,
+            placed BOOLEAN NOT NULL,
+            n_candidates INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS qiita_lake.placement_contig (
+            prep_sample_idx BIGINT NOT NULL,
+            processing_idx BIGINT NOT NULL,
+            feature_idx BIGINT NOT NULL,
+            edge_num BIGINT NOT NULL,
+            likelihood DOUBLE NOT NULL,
+            like_weight_ratio DOUBLE NOT NULL,
+            distal_length DOUBLE NOT NULL,
+            pendant_length DOUBLE NOT NULL,
+            distance DOUBLE NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS qiita_lake.placement_genome_filter (
+            prep_sample_idx BIGINT NOT NULL,
+            processing_idx BIGINT NOT NULL,
+            genome_idx BIGINT NOT NULL,
+            feature_idx BIGINT NOT NULL,
+            pre_p DOUBLE NOT NULL,
+            post_p DOUBLE,
+            jest_pass BOOLEAN NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS qiita_lake.placement_genome_status (
+            prep_sample_idx BIGINT NOT NULL,
+            processing_idx BIGINT NOT NULL,
+            genome_idx BIGINT NOT NULL,
+            placed BOOLEAN NOT NULL,
+            cap_applied BOOLEAN,
+            jest_consensus_edge BIGINT
+        );
+
+        CREATE TABLE IF NOT EXISTS qiita_lake.placement_genome (
+            prep_sample_idx BIGINT NOT NULL,
+            processing_idx BIGINT NOT NULL,
+            genome_idx BIGINT NOT NULL,
+            edge_num BIGINT NOT NULL,
+            likelihood DOUBLE NOT NULL,
+            like_weight_ratio DOUBLE NOT NULL,
+            distal_length DOUBLE NOT NULL,
+            pendant_length DOUBLE NOT NULL,
+            distance DOUBLE NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+/// The membership fingerprint of an assembly run, over `assembly_membership`
+/// rows grouped by run: `qiita_common.placement_constants.MEMBERSHIP_FINGERPRINT_SQL`,
+/// which a qiita-common test pins equal to this text.
+pub(crate) const PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL: &str = "sha256(string_agg(feature_idx::VARCHAR || chr(9) || kind || chr(9) || bin_id, chr(10) ORDER BY feature_idx, kind, bin_id))";
+
+/// Create the placement tables' `<table>_current(processing_idxs)` macros
+/// (`ensure_placement_tables` says what they hold). `processing_idxs` is a
+/// `BIGINT[]` of placement processings, the ones the caller counts as current for
+/// the build, placer version and cap fraction it asks about; the lake does not hold
+/// those params. CREATE OR REPLACE, as `read_masked`: a macro holds no data, so a
+/// definition change is reconciled on every start.
+pub fn ensure_placement_current_macros(
+    conn: &Connection,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for table in PLACEMENT_TABLES {
+        conn.execute_batch(&format!(
+            "CREATE OR REPLACE MACRO qiita_lake.{table}_current(processing_idxs) AS TABLE \
+             WITH asked_run AS ( \
+                 SELECT r.prep_sample_idx, r.processing_idx, r.assembly_processing_idx, \
+                        r.membership_fingerprint \
+                 FROM qiita_lake.placement_run r \
+                 SEMI JOIN (SELECT unnest(processing_idxs) AS processing_idx) p \
+                   USING (processing_idx)), \
+             lake_membership AS ( \
+                 SELECT m.prep_sample_idx, m.processing_idx AS assembly_processing_idx, \
+                        {PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL} AS membership_fingerprint \
+                 FROM qiita_lake.assembly_membership m \
+                 SEMI JOIN asked_run a \
+                   ON m.prep_sample_idx = a.prep_sample_idx \
+                  AND m.processing_idx = a.assembly_processing_idx \
+                 GROUP BY m.prep_sample_idx, m.processing_idx), \
+             current_run AS ( \
+                 SELECT a.prep_sample_idx, a.processing_idx FROM asked_run a \
+                 SEMI JOIN lake_membership \
+                   USING (prep_sample_idx, assembly_processing_idx, membership_fingerprint)) \
+             SELECT t.* FROM qiita_lake.{table} t \
+             SEMI JOIN current_run USING (prep_sample_idx, processing_idx);"
+        ))?;
+    }
+    Ok(())
+}
+
 /// per-sample ASV feature counts from a deblur run: feature membership plus
 /// abundance, keyed by `processing_idx` (the run) and `feature_idx` (the ASV);
 /// plus the ASV sequences themselves (`amplicon_sequence`, keyed by feature_idx)
@@ -1228,6 +1382,9 @@ pub fn ensure_lake_tables(conn: &Connection) -> Result<(), Box<dyn std::error::E
     ensure_assembly_tables(conn)?;
     ensure_myloasm_tables(conn)?;
     ensure_gene_call_tables(conn)?;
+    ensure_placement_tables(conn)?;
+    // After the assembly and placement tables, which the macros read.
+    ensure_placement_current_macros(conn)?;
     ensure_amplicon_tables(conn)?;
     ensure_registered_file_table(conn)?;
     // Must run after reference + alignment tables — the `_visible` views join them.
@@ -1838,6 +1995,7 @@ mod tests {
         let conn = setup_conn();
         ensure_reference_tables(&conn).unwrap();
         ensure_alignment_tables(&conn).unwrap();
+        ensure_amplicon_tables(&conn).unwrap();
         ensure_exclusion_tables(&conn).expect("first ensure_exclusion_tables");
         ensure_exclusion_tables(&conn).expect("second ensure_exclusion_tables (idempotent)");
 
@@ -1845,6 +2003,7 @@ mod tests {
             "reference_exclusion",
             "alignment_visible",
             "reference_taxonomy_visible",
+            "amplicon_membership_visible",
         ] {
             let mut stmt = conn
                 .prepare(&format!(
@@ -1868,10 +2027,12 @@ mod tests {
         let conn = setup_conn();
         ensure_reference_tables(&conn).unwrap();
         ensure_alignment_tables(&conn).unwrap();
+        ensure_amplicon_tables(&conn).unwrap();
         ensure_exclusion_tables(&conn).unwrap();
 
         let alignment_idx = next_test_id();
         let reference_idx = next_test_id();
+        let processing_idx = next_test_id();
         let feat_kept = next_test_id();
         let feat_blocked = next_test_id();
 
@@ -1893,6 +2054,12 @@ mod tests {
             column: "feature_idx",
             id: feat_blocked,
         };
+        let _c_amp = Cleanup {
+            conn: &conn,
+            table: "amplicon_membership",
+            column: "processing_idx",
+            id: processing_idx,
+        };
 
         conn.execute_batch(&format!(
             "INSERT INTO qiita_lake.alignment
@@ -1901,6 +2068,10 @@ mod tests {
                       ({alignment_idx}, 1, 2, {feat_blocked});
              INSERT INTO qiita_lake.reference_taxonomy (reference_idx, feature_idx)
                VALUES ({reference_idx}, {feat_kept}), ({reference_idx}, {feat_blocked});
+             INSERT INTO qiita_lake.amplicon_membership
+                 (prep_sample_idx, processing_idx, feature_idx, count)
+               VALUES (1, {processing_idx}, {feat_kept}, 5),
+                      (1, {processing_idx}, {feat_blocked}, 7);
              INSERT INTO qiita_lake.reference_exclusion (feature_idx)
                VALUES ({feat_blocked});"
         ))
@@ -1951,6 +2122,24 @@ mod tests {
             vec![feat_kept],
             "reference_taxonomy_visible excludes the blocked feature"
         );
+
+        let vis_amp: Vec<i64> = {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT feature_idx FROM qiita_lake.amplicon_membership_visible \
+                     WHERE processing_idx = {processing_idx} ORDER BY feature_idx"
+                ))
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(
+            vis_amp,
+            vec![feat_kept],
+            "amplicon_membership_visible excludes the blocked ASV"
+        );
     }
 
     /// The `_visible` views are catalog-stored, not session-local: a fresh ATTACH
@@ -1970,6 +2159,7 @@ mod tests {
             let conn1 = setup_conn();
             ensure_reference_tables(&conn1).unwrap();
             ensure_alignment_tables(&conn1).unwrap();
+            ensure_amplicon_tables(&conn1).unwrap();
             ensure_exclusion_tables(&conn1).unwrap();
             conn1
                 .execute_batch(&format!(
@@ -2226,6 +2416,34 @@ mod tests {
                     ("processing_idx", "BIGINT", "NO")
                 ],
                 "{table} must lead with the run key"
+            );
+        }
+    }
+
+    #[test]
+    #[serial]
+    #[cfg(feature = "integration")]
+    fn ensure_placement_tables_is_idempotent() {
+        // Re-running on every DP restart must be a no-op, and every table must exist
+        // afterwards, led by the placement run key.
+        let conn = setup_conn();
+        ensure_placement_tables(&conn).expect("first ensure_placement_tables");
+        ensure_placement_tables(&conn).expect("second ensure_placement_tables (idempotent)");
+
+        for table in PLACEMENT_TABLES {
+            let cols = table_schema(&conn, table);
+            let lead: Vec<(&str, &str, &str)> = cols
+                .iter()
+                .take(2)
+                .map(|(n, t, null)| (n.as_str(), t.as_str(), null.as_str()))
+                .collect();
+            assert_eq!(
+                lead,
+                [
+                    ("prep_sample_idx", "BIGINT", "NO"),
+                    ("processing_idx", "BIGINT", "NO"),
+                ],
+                "{table} must lead with the placement run key"
             );
         }
     }
@@ -2848,7 +3066,7 @@ mod tests {
         let _ = conn.execute_batch(&format!("DROP TYPE {enum_type};"));
 
         // Recorded either way: this is a fact about DuckDB we are pinning, not a
-        // behaviour we require. A change here is a signal to re-measure, which is
+        // behavior we require. A change here is a signal to re-measure, which is
         // why the failure message says so rather than just asserting.
         let domain = schema.field_with_name("domain").expect("domain column");
         assert!(
@@ -2869,7 +3087,7 @@ mod tests {
     /// through the join and showed 1-4 inversions; that is the distinction.
     ///
     /// Uses `stream_arrow`, the streaming form `stream_ducklake_batches` uses in
-    /// production — the materialising `query_arrow` is a different execution mode
+    /// production — the materializing `query_arrow` is a different execution mode
     /// and could order differently.
     ///
     /// This runs at DuckDB's default, `preserve_insertion_order=true`, which is
@@ -2892,7 +3110,7 @@ mod tests {
         .expect("create probe tables");
         // One INSERT per group, so each lands in its own DuckLake file — the
         // layout a partitioned writer produces, and the one a parallel scan can
-        // interleave. Large enough that DuckDB actually parallelises.
+        // interleave. Large enough that DuckDB actually parallelizes.
         const GROUPS: i64 = 16;
         const PER_GROUP: i64 = 100_000;
         for group in 0..GROUPS {

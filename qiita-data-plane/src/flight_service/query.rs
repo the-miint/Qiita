@@ -89,6 +89,12 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     // the MINTED namespace, which is the join into the shared feature space this
     // table cannot make.
     "bin_quality",
+    // The amplicon feature-table surfaces. `amplicon_membership` is served only as
+    // its exclusion-aware view, like `alignment_visible`, so a blocked ASV cannot
+    // reach a feature table; `amplicon_sequence` is scoped by
+    // `build_amplicon_sequence_query`.
+    "amplicon_membership_visible",
+    "amplicon_sequence",
 ];
 
 /// Allowed column names for filter clauses. All identifier columns that can
@@ -251,7 +257,7 @@ fn select_list_for(table: &str, columns: &[String]) -> Result<String, Status> {
 /// they are interpolated into SQL — the same defense-in-depth argument
 /// `ALLOWED_FILTER_COLUMNS` makes. A repeated name is refused rather than
 /// deduped: it produces two identically-named Arrow fields, which consumers
-/// collapse or reject inconsistently, and picking a behaviour for them would be
+/// collapse or reject inconsistently, and picking a behavior for them would be
 /// guessing.
 fn check_projection_columns(allowed: &[&str], columns: &[String]) -> Result<(), Status> {
     let mut seen: Vec<&str> = Vec::with_capacity(columns.len());
@@ -454,10 +460,10 @@ fn is_alignment_doget_surface(table: &str) -> bool {
 ///
 /// The `reference_*` tables are broadly readable by design (an unfiltered SELECT
 /// there mirrors the anonymous REST `GET /reference/{idx}`), so the refusal is
-/// per-table rather than global. What is listed is the one table an empty filter
-/// would turn into the whole alignment sink. The assembly surfaces are not
-/// listed and do not need to be: like `read_masked`, their scope IS their query
-/// shape (`build_assembly_run_query`), which has no empty form to refuse.
+/// per-table rather than global. What is listed is the view an empty filter
+/// would turn into a whole sink: the alignment. The assembly and amplicon surfaces
+/// are not listed and do not need to be: like `read_masked`, their scope IS their
+/// query shape, which has no empty form to refuse.
 fn requires_scoped_filter(table: &str) -> bool {
     is_alignment_doget_surface(table)
 }
@@ -480,6 +486,15 @@ fn is_assembly_run_surface(table: &str) -> bool {
 /// and needs none of the `assembly_membership` semi join those two require.
 fn is_bin_quality_surface(table: &str) -> bool {
     table == "bin_quality"
+}
+
+/// The amplicon feature-table surfaces, each scoped by `amplicon_cohort_where`.
+fn is_amplicon_counts_surface(table: &str) -> bool {
+    table == "amplicon_membership_visible"
+}
+
+fn is_amplicon_sequence_surface(table: &str) -> bool {
+    table == "amplicon_sequence"
 }
 
 /// The query a verified DoGet ticket selects: what `do_get` streams and what
@@ -554,6 +569,17 @@ pub(super) fn build_query(
     // Scoped by a run it carries itself, and refused outright without one.
     if is_bin_quality_surface(table) {
         return build_bin_quality_query(filter);
+    }
+
+    if is_amplicon_counts_surface(table) {
+        let cohort = amplicon_cohort_where(table, filter)?;
+        return Ok((
+            format!("SELECT * FROM {full_table} WHERE {cohort}"),
+            full_table,
+        ));
+    }
+    if is_amplicon_sequence_surface(table) {
+        return build_amplicon_sequence_query(filter);
     }
 
     if filter.is_empty() {
@@ -687,7 +713,7 @@ pub(super) fn build_query(
 /// `prep_sample_idx` set — which is what every control-plane signing site produces
 /// (deliberately not enumerated: the list drifts, and `grep 'read_masked'` on the
 /// control plane is exact). Any other column is refused rather than appended as an
-/// outer filter: on the human-read surface an unrecognised scope column is a
+/// outer filter: on the human-read surface an unrecognized scope column is a
 /// control-plane bug, and quietly reading "the macro's scope, plus whatever else"
 /// is how an under-scoped read would pass.
 fn build_read_masked_query(
@@ -759,6 +785,62 @@ fn build_assembly_run_query(
     ))
 }
 
+/// The WHERE clause an amplicon ticket selects its cohort by: the ticket's
+/// `processing_idx` runs over its `prep_sample_idx`s, both lists, and nothing else.
+///
+/// Both halves are required, as for `bin_quality`: either alone widens past the
+/// cohort (`processing_idx` alone is every prep_sample those runs counted,
+/// `prep_sample_idx` alone is every run those prep_samples ever had), and a
+/// `feature_idx` riding along would name ASVs across every study holding them. The
+/// `filter.len()` check is what stops a third column from riding along unnoticed.
+fn amplicon_cohort_where(table: &str, filter: &auth::TicketFilter) -> Result<String, Status> {
+    let processing = i64_list_filter(filter, "processing_idx")?;
+    let preps = i64_list_filter(filter, "prep_sample_idx")?;
+    if filter.len() != 2 {
+        return Err(Status::invalid_argument(format!(
+            "{table} accepts only processing_idx and prep_sample_idx, got {} columns",
+            filter.len()
+        )));
+    }
+    let csv = |values: &[i64]| {
+        values
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    Ok(format!(
+        "processing_idx IN ({}) AND prep_sample_idx IN ({})",
+        csv(&processing),
+        csv(&preps)
+    ))
+}
+
+/// Build the amplicon ASV-sequence DoGet: the cohort's sequences, selected by a
+/// semi join against `amplicon_membership_visible` rather than a roster the ticket
+/// carries.
+///
+/// `amplicon_sequence` has no cohort column — a sequence is stored once,
+/// content-deduped by `feature_idx` — so the cohort is resolved through the
+/// membership VIEW, which also anti-joins the blocklist, so a blocked ASV's bytes are
+/// never streamed. No ticket names sequences directly (`amplicon_cohort_where`).
+///
+/// A `SEMI JOIN`, not a literal roster, for the dynamic-filter plan
+/// `build_assembly_run_query` documents.
+fn build_amplicon_sequence_query(filter: &auth::TicketFilter) -> Result<(String, String), Status> {
+    let cohort = amplicon_cohort_where("amplicon_sequence", filter)?;
+    let full_table = "qiita_lake.amplicon_sequence".to_string();
+    Ok((
+        format!(
+            "SELECT feature_idx, sequence, sequence_length_bp FROM {full_table} \
+             SEMI JOIN (\
+             SELECT feature_idx FROM qiita_lake.amplicon_membership_visible WHERE {cohort}\
+             ) USING (feature_idx)"
+        ),
+        full_table,
+    ))
+}
+
 /// Build the run-scoped SELECT for `bin_quality`.
 ///
 /// One assembly RUN, over a cohort: exactly one `processing_idx`, a non-empty
@@ -771,7 +853,7 @@ fn build_assembly_run_query(
 /// A cohort where `build_assembly_run_query` takes one prep_sample: this table's rows
 /// are per subject rather than per contig, so a whole cohort answers in one
 /// stream. The rows carry `prep_sample_idx`, so a prep_sample that scored nothing is
-/// absent from the result rather than merged into a neighbour's rows.
+/// absent from the result rather than merged into a neighbor's rows.
 fn build_bin_quality_query(filter: &auth::TicketFilter) -> Result<(String, String), Status> {
     let processing_idx = single_i64_filter(filter, "processing_idx")?;
     let prep_sample_idx = i64_list_filter(filter, "prep_sample_idx")?;
