@@ -264,7 +264,7 @@ async def test_shutdown_cancels_dispatches_only_while_the_gate_is_closed(
     monkeypatch, tmp_path, gate_open
 ):
     """With the gate closed every dispatch waits on it, so the drain would only spend
-    its bound; with it open, dispatches drain as before."""
+    its bound; with it open, the drain waits for dispatches up to that bound."""
     from qiita_control_plane import main as cp_main
 
     _stub_lifespan(monkeypatch, tmp_path, cp_main)

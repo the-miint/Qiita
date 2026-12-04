@@ -321,15 +321,16 @@ async def _claim_for_dispatch(
 
     A fresh dispatch (`resume_from` None) claims only a PENDING ticket. A startup
     resume claims a ticket from whichever non-terminal state the stop left it in,
-    but only while its `updated_at` still equals `resume_from`, the value recovery
-    read. The trigger moves `updated_at` on every write, so a `/run` that dispatched
-    the ticket, or a cancel, since that read makes the claim fail. Without that
-    condition a resume would accept a PROCESSING ticket another dispatch had just
-    claimed, and run it a second time. It also means a write that does not dispatch
-    must leave a non-terminal ticket alone, or its resume waits for the next start.
+    but only while its `updated_at` still equals `resume_from`, the value that
+    recovery read. The trigger moves `updated_at` on every write, so a `/run` that
+    dispatched the ticket, or a cancel, since that read makes the claim fail. Without
+    that condition a resume would accept a PROCESSING ticket that another dispatch
+    had just claimed, and run it a second time. It also means a write that does not
+    dispatch must leave a non-terminal ticket alone, or its resume waits for the next
+    start.
 
-    The claim clears `transient_reason`: a reason a cancelled wait could not clear
-    describes a run that no longer exists."""
+    The claim clears `transient_reason`: a reason that a cancelled wait could not
+    clear describes a run that no longer exists."""
     claim = (
         "UPDATE qiita.work_ticket SET state = $1::qiita.work_ticket_state,"
         " transient_reason = NULL, transient_since = NULL"

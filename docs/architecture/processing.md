@@ -171,7 +171,7 @@ those tasks. To recover, the lifespan startup hook calls
 `reconcile_inflight_tickets`, which **re-attaches** rather than fails:
 in a background task, once the data plane gate opens, it schedules a resume
 (`run_workflow(resume_from=...)`) for every non-terminal (PENDING / QUEUED / PROCESSING)
-ticket. A resume runs a ticket only if it is unchanged since startup, so one a `/run`
+ticket. A resume runs a ticket only if it is unchanged since startup, so one that a `/run`
 or another dispatch has claimed meanwhile runs once (`runner._claim_for_dispatch`). The resume fast-forwards entries a prior run already
 completed (rebuilding their `bound` outputs from the shared workspace),
 re-attaches a still-running SLURM job by its persisted `slurm_job_id` (or

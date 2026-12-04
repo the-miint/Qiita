@@ -35,9 +35,8 @@ A download-ena-study redrive re-runs every step against the live roster. It is
 refused (409) when a newer download ticket exists for the pool, and when a FAILED
 ticket still has a live job holding the old roster.
 
-The atomic state transition guard inside `runner._atomic_transition`
-prevents double-dispatch even if `/run` races with the implicit dispatch
-fired by submission.
+The claim inside `runner._claim_for_dispatch` prevents double-dispatch even if
+`/run` races with the implicit dispatch fired by submission.
 
 Auth: every route here requires the caller to be in the action's
 `audience` (humans by `system_role`, or service accounts) AND to hold
