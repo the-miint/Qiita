@@ -45,6 +45,8 @@ from run_preflight.constants import SAMPLE_TYPE_STANDARD
 from qiita_control_plane.preflight import open_blob, ref_from_record
 from qiita_control_plane.repositories import require_transaction
 from qiita_control_plane.repositories._sample_helpers import (
+    MetadataUnknownFieldsError,
+    StudyFieldNotUniqueInStudyError,
     fetch_metadata_checklist_idx_by_name,
     insert_entity_to_study,
     resolve_unique_field_values,
@@ -140,9 +142,9 @@ class PreflightPresubmitResult:
     biosample presubmit found by legacy sample_name or created as a control,
     and `problems` is empty. When `problems` is non-empty,
     `presubmitted_preflight` is None and nothing was written to the database.
-    `warnings` is filled either way: each sample flagged do-not-use, and each
-    study that a retired control biosample was not linked to. `item_count` is
-    the number of input samples plus the number of projects checked.
+    `warnings` is filled either way: each input sample flagged do-not-use, and
+    each study that a retired control biosample was not linked to. `item_count`
+    is the number of input samples plus the number of projects checked.
     """
 
     presubmitted_preflight: bytes | None
@@ -156,6 +158,12 @@ class MalformedPreflightError(Exception):
     hold content that a well-formed preflight cannot."""
 
 
+class LegacySampleNameFieldError(Exception):
+    """Raised when the legacy sample_name lookup cannot run on a study: the
+    study has no biosample field named sample_name, or one that is not unique
+    within the study."""
+
+
 def classify_preflight(
     input_sample_identities: list[InputSampleIdentity],
     project_identities: dict[int, ProjectIdentity],
@@ -166,8 +174,8 @@ def classify_preflight(
 ) -> PreflightPresubmitPlan:
     """Apply the presubmit rules to every input sample and project.
 
-    A sample flagged do-not-use is left out with a warning. A standard sample
-    must resolve, by its identifiers or, when it has none and
+    An input sample flagged do-not-use is left out with a warning. A standard
+    input sample must resolve, by its identifiers or, when it has none and
     `check_legacy_sample_name` is set, by its sample_name in its primary study;
     that lookup is a legacy fallback whose use is discouraged. A control
     resolves by its identifiers only and is linked to its project studies,
@@ -186,7 +194,7 @@ def classify_preflight(
             study_by_project_idx[project_idx] = study
 
     for input_sample_identity in input_sample_identities:
-        # A do-not-use sample is left out
+        # A do-not-use input sample is left out
         if input_sample_identity.effective_do_not_use:
             plan.warnings.append(
                 _item(
@@ -211,9 +219,9 @@ def classify_preflight(
             )
             continue
 
-        # Find the sample's studies; a sample whose project did not resolve gets no
-        # study links or new biosample in the plan; the plan already holds the
-        # project's problem
+        # Find the input sample's studies; an input sample whose project did not
+        # resolve gets no study links or new biosample in the plan; the plan
+        # already holds the project's problem
         project_idxs = (
             input_sample_identity.primary_project_idx,
             *input_sample_identity.secondary_project_idxs,
@@ -302,14 +310,15 @@ def _classify_standard(
     plan: PreflightPresubmitPlan,
     check_legacy_sample_name: bool,
 ) -> None:
-    """Add a standard sample's problem or write-back to `plan`, if it has one."""
-    # A sample with identifiers must resolve by them, every one agreeing
+    """Add a standard input sample's problem or write-back to `plan`, if it has
+    one."""
+    # An input sample with identifiers must resolve by them, every one agreeing
     if _has_identifier(identity):
         _resolve_sample(identity, facts, plan)
         return
 
-    # With no biosample identifiers, find the sample by its sample_name in its
-    # primary study, if the legacy sample_name lookup is on
+    # With no biosample identifiers, find the input sample by its sample_name in
+    # its primary study, if the legacy sample_name lookup is on
     if not check_legacy_sample_name:
         plan.problems.append(
             _item(
@@ -355,7 +364,7 @@ def _classify_control(
             )
         return
 
-    # Otherwise it must resolve by its identifiers, as a standard sample does
+    # Otherwise it must resolve by its identifiers, as a standard input sample does
     biosample = _resolve_sample(identity, facts, plan)
     if biosample is None or not studies_resolved:
         return
@@ -450,13 +459,15 @@ async def presubmit_preflight(
     `tiers` must hold admin on the primary study of every control whose
     biosample is created; RuntimeError otherwise.
     When classification finds problems, return them with nothing written.
-    Raises MalformedPreflightError when the bytes are not a readable preflight.
+    Raises MalformedPreflightError when the bytes are not a readable preflight,
+    and LegacySampleNameFieldError when `check_legacy_sample_name` is set and a
+    primary study has no unique sample_name field.
     """
     require_transaction(conn)
     preflight_sha256 = hashlib.sha256(preflight_bytes).hexdigest()
     with ExitStack() as stack:
-        # Open the preflight and read its samples and projects; an error here
-        # means the uploaded file is not a readable preflight
+        # Open the preflight and read its input samples and projects; an error
+        # here means the uploaded file is not a readable preflight
         try:
             sqlite_conn = stack.enter_context(open_blob(preflight_bytes))
             input_sample_identities = get_input_sample_identities(
@@ -624,8 +635,7 @@ async def fetch_presubmit_facts(
     projects' identifiers name, retired biosamples included, and every study
     link of each retired biosample among them. With `check_legacy_sample_name`
     set, also read the legacy sample_name matches; a primary study with no
-    unique sample_name field raises MetadataUnknownFieldsError or
-    StudyFieldNotUniqueInStudyError.
+    unique sample_name field raises LegacySampleNameFieldError.
     """
     usable_input_sample_identities = [
         input_sample_identity
@@ -672,17 +682,18 @@ async def _fetch_legacy_sample_name_matches(
     study_by_key: Mapping[str, dict[str, int]],
     tiers: CallerMetadataTiers,
 ) -> dict[int, dict[str, int]]:
-    """Find, for each standard sample with no biosample identifier, the
-    biosample whose sample_name field in the sample's primary study holds the
-    sample's sample_name, as {study_idx: {sample_name: biosample_idx}}.
+    """Find, for each standard input sample with no biosample identifier, the
+    biosample whose sample_name field in the input sample's primary study holds
+    the input sample's sample_name, as {study_idx: {sample_name: biosample_idx}}.
 
     A fallback for samples identified only by sample_name, which is being
     phased out: new samples carry an external identifier instead, and this
     lookup runs only when the caller explicitly opts in to legacy behavior.
     """
-    # Group the sample_names by primary study, leaving out a sample whose
+    # Group the sample_names by primary study, leaving out an input sample whose
     # primary project is not among project_identities or names no study
     names_by_study_idx: dict[int, set[str]] = {}
+    description_by_study_idx: dict[int, str] = {}
     for input_sample_identity in usable_input_sample_identities:
         is_standard = input_sample_identity.sample_type == SAMPLE_TYPE_STANDARD
         if not is_standard or _has_identifier(input_sample_identity):
@@ -698,18 +709,34 @@ async def _fetch_legacy_sample_name_matches(
         study = _resolve_project(project_identity, study_by_key, [])
         if study is not None:
             names_by_study_idx.setdefault(study.idx, set()).add(input_sample_identity.sample_name)
+            description_by_study_idx.setdefault(study.idx, study.description)
 
-    # One batched lookup per study
+    # One batched lookup per study; a study whose sample_name field is missing or
+    # not unique stops the lookup, named as the preflight's project names it
     matches: dict[int, dict[str, int]] = {}
     for study_idx, names in names_by_study_idx.items():
-        matches[study_idx] = await resolve_unique_field_values(
-            conn,
-            spec=BIOSAMPLE_METADATA_SPEC,
-            study_idx=study_idx,
-            display_name=LEGACY_SAMPLE_NAME_DISPLAY_NAME,
-            values=sorted(names),
-            tiers=tiers,
-        )
+        study_description = description_by_study_idx[study_idx]
+        try:
+            matches[study_idx] = await resolve_unique_field_values(
+                conn,
+                spec=BIOSAMPLE_METADATA_SPEC,
+                study_idx=study_idx,
+                display_name=LEGACY_SAMPLE_NAME_DISPLAY_NAME,
+                values=sorted(names),
+                tiers=tiers,
+            )
+        except MetadataUnknownFieldsError as exc:
+            raise LegacySampleNameFieldError(
+                f"{study_description} has no biosample field"
+                f" {LEGACY_SAMPLE_NAME_DISPLAY_NAME!r}, so the legacy sample_name lookup"
+                " cannot run there"
+            ) from exc
+        except StudyFieldNotUniqueInStudyError as exc:
+            raise LegacySampleNameFieldError(
+                f"{study_description}'s biosample field {LEGACY_SAMPLE_NAME_DISPLAY_NAME!r}"
+                " is not unique within the study, so the legacy sample_name lookup cannot"
+                " run there"
+            ) from exc
     return matches
 
 

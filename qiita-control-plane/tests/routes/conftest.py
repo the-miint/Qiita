@@ -354,19 +354,27 @@ async def _grant_study_access(ctx, *, study_idx, principal_idx, tier, granted_by
     )
 
 
-async def _seed_study(ctx, *, owner_idx: int, suffix: str, default_tier: Tier | None = None) -> int:
+async def _seed_study(
+    ctx,
+    *,
+    owner_idx: int,
+    suffix: str,
+    default_tier: Tier | None = None,
+    bioproject_accession: str | None = None,
+) -> int:
     """Insert a minimal study owned by `owner_idx`, append its idx to
     `ctx['created']['study']` so the sweep is given it, and return the idx.
 
     The title is uniquified with `suffix` plus a random token so concurrent
     tests never collide. `default_tier` is the schema default (member) unless
-    given.
+    given; `bioproject_accession` is NULL unless given.
     """
     study_idx = await seed_study(
         ctx["pool"],
         owner_idx=owner_idx,
         title=f"route-study-{suffix}-{secrets.token_hex(4)}",
         default_tier=default_tier,
+        bioproject_accession=bioproject_accession,
     )
     ctx["created"]["study"].append(study_idx)
     return study_idx

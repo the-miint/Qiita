@@ -1,6 +1,7 @@
 """Integration tests for the biosample routes."""
 
 import asyncio
+import base64
 import secrets
 from collections.abc import Awaitable, Callable
 from datetime import date
@@ -25,6 +26,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_LOOKUP_BY_STUDY,
     URL_BIOSAMPLE_METADATA_BY_STUDY,
     URL_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
+    URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
     URL_BIOSAMPLE_RESOLVE_ROSTER,
     URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
     URL_BIOSAMPLE_STUDY_LINK,
@@ -41,6 +43,7 @@ from qiita_common.models import (
     LookupReturnKey,
     Tier,
 )
+from run_preflight import InputSampleIdentifiers, InputSampleIdentity, load_db_bytes
 
 from qiita_control_plane.auth.guards import resource_not_owned_detail
 from qiita_control_plane.repositories import _sample_helpers as sample_helpers
@@ -64,6 +67,14 @@ from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
     delete_principal,
     teardown_entity_graph,
+)
+from qiita_control_plane.testing.preflight import (
+    AMPLICON_CONTROL_SAMPLE,
+    AMPLICON_STANDARD_SAMPLE,
+    by_sample_name,
+    do_not_use_warnings,
+    edit_preflight,
+    read_preflight,
 )
 from qiita_control_plane.testing.tiers import ADMIN_EVERYWHERE
 from qiita_control_plane.testing.unique_names import (
@@ -3566,6 +3577,205 @@ async def test_resolve_roster_anonymous_401(ctx):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
         resp = await anon.post(URL_BIOSAMPLE_RESOLVE_ROSTER, json=_MINIMAL_ROSTER_BODY)
     assert resp.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# POST /api/v1/biosample/presubmit-preflight
+# ---------------------------------------------------------------------------
+# The route: the 200 shape, each 422 it maps, and its role and scopes.
+
+
+def _presubmit_body(preflight_bytes: bytes, **fields) -> dict:
+    """Return a presubmit request body carrying `preflight_bytes` base64-encoded."""
+    body = {"preflight": base64.b64encode(preflight_bytes).decode(), **fields}
+    return body
+
+
+def _amplicon_preflight_with_one_usable_sample(
+    build_amplicon_preflight, sample_name: str, cleared: tuple[str, ...]
+) -> tuple[bytes, list[InputSampleIdentity], str]:
+    """Return the amplicon fixture with every input sample except `sample_name`
+    flagged do-not-use and that sample's `cleared` identifiers cleared, together
+    with its input sample identities and its one project's bioproject
+    accession."""
+    original = build_amplicon_preflight().read_bytes()
+    original_identities, _ = read_preflight(original)
+    usable = by_sample_name(original_identities, sample_name)
+    preflight_bytes = edit_preflight(
+        original, keep={usable.input_sample_idx}, clear={usable.input_sample_idx: cleared}
+    )
+    input_sample_identities, project_identities = read_preflight(preflight_bytes)
+    (project_identity,) = project_identities.values()
+    bioproject = project_identity.identifiers.bioproject_accession
+    return preflight_bytes, input_sample_identities, bioproject
+
+
+async def test_presubmit_preflight_route_creates_control(ctx, build_amplicon_preflight):
+    """Tests the case where the only usable input sample is a control with no
+    identifier: the route answers 200 with the preflight carrying the new
+    biosample's export id, and a warning for each do-not-use input sample."""
+    preflight_bytes, input_sample_identities, bioproject = (
+        _amplicon_preflight_with_one_usable_sample(
+            build_amplicon_preflight,
+            AMPLICON_CONTROL_SAMPLE,
+            ("biosample_accession", "matrix_tube_id"),
+        )
+    )
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(preflight_bytes)
+    )
+
+    # Hand the sweep whatever biosample the route linked to the study, before asserting
+    rows = await ctx["pool"].fetch(
+        "SELECT biosample_idx FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    created_idxs = [row["biosample_idx"] for row in rows]
+    ctx["created"]["biosample"].extend(created_idxs)
+    assert resp.status_code == 200, resp.text
+    (biosample_idx,) = created_idxs
+    export_id = await ctx["pool"].fetchval(
+        "SELECT export_entity_id FROM qiita.exported_entity WHERE biosample_idx = $1",
+        biosample_idx,
+    )
+
+    # The control comes back named only by the new biosample's export id
+    body = resp.json()
+    returned_identities, _ = read_preflight(base64.b64decode(body["presubmitted_preflight"]))
+    returned_control = by_sample_name(returned_identities, AMPLICON_CONTROL_SAMPLE)
+    expected = (
+        {
+            "presubmitted_preflight": body["presubmitted_preflight"],
+            "warnings": [
+                warning.model_dump(mode="json")
+                for warning in do_not_use_warnings(input_sample_identities)
+            ],
+        },
+        InputSampleIdentifiers(None, None, export_id, None),
+    )
+    assert (body, returned_control.biosample) == expected
+
+
+async def test_presubmit_preflight_route_problems_422(ctx, build_amplicon_preflight):
+    """Tests the case where a standard input sample's accession names nothing:
+    the route answers 422 with an AllOrNothingFailure naming the problem."""
+    preflight_bytes, input_sample_identities, bioproject = (
+        _amplicon_preflight_with_one_usable_sample(
+            build_amplicon_preflight, AMPLICON_STANDARD_SAMPLE, ("matrix_tube_id",)
+        )
+    )
+    await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+    standard = by_sample_name(input_sample_identities, AMPLICON_STANDARD_SAMPLE)
+
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(preflight_bytes)
+    )
+
+    accession = standard.biosample.biosample_accession
+    expected = (
+        422,
+        {
+            "detail": {
+                "message": f"1 of {len(input_sample_identities) + 1} items have problems",
+                "problems": [
+                    {
+                        "item_id": standard.locator,
+                        "message": f"sample_name {standard.sample_name!r}: no biosample has"
+                        f" biosample_accession {accession!r}",
+                    }
+                ],
+            }
+        },
+    )
+    assert (resp.status_code, resp.json()) == expected
+
+
+async def test_presubmit_preflight_route_malformed_422(ctx):
+    """Tests the case where the uploaded bytes are not a SQLite database: the
+    route answers 422 saying the file is not a readable preflight."""
+    with pytest.raises(ValueError) as reading_error:
+        load_db_bytes(b"not a preflight")
+
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(b"not a preflight")
+    )
+
+    expected = (
+        422,
+        {"detail": f"the uploaded file is not a readable preflight: {reading_error.value}"},
+    )
+    assert (resp.status_code, resp.json()) == expected
+
+
+async def test_presubmit_preflight_route_legacy_field_missing_422(ctx, build_amplicon_preflight):
+    """Tests the case where the legacy sample_name lookup is on and the study has
+    no sample_name field: the route answers 422 naming the study by its
+    bioproject accession."""
+    preflight_bytes, _, bioproject = _amplicon_preflight_with_one_usable_sample(
+        build_amplicon_preflight,
+        AMPLICON_STANDARD_SAMPLE,
+        ("biosample_accession", "matrix_tube_id"),
+    )
+    await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
+        json=_presubmit_body(preflight_bytes, check_legacy_sample_name=True),
+    )
+
+    expected = (
+        422,
+        {
+            "detail": f"the study with bioproject_accession {bioproject!r} has no biosample"
+            " field 'sample_name', so the legacy sample_name lookup cannot run there"
+        },
+    )
+    assert (resp.status_code, resp.json()) == expected
+
+
+async def test_presubmit_preflight_route_regular_user_403(ctx):
+    """Tests the case where the caller is below wet_lab_admin: the route
+    answers 403."""
+    resp = await ctx["user"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(b"not a preflight")
+    )
+    assert resp.status_code == 403, resp.text
+
+
+@pytest.mark.parametrize(
+    "missing_scope", [Scope.BIOSAMPLE_WRITE, Scope.STUDY_READ, Scope.STUDY_WRITE]
+)
+async def test_presubmit_preflight_route_needs_each_scope(make_pat_client, missing_scope):
+    """Tests the case where the caller's token lacks one of the route's scopes:
+    the route answers 403 naming it."""
+    scopes = [
+        scope
+        for scope in (Scope.BIOSAMPLE_WRITE, Scope.STUDY_READ, Scope.STUDY_WRITE)
+        if scope != missing_scope
+    ]
+    client = await make_pat_client(label="presubmit-scope", scopes=scopes)
+
+    resp = await client.post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(b"not a preflight")
+    )
+
+    assert (resp.status_code, str(missing_scope) in resp.json()["detail"]) == (403, True)
 
 
 # ===========================================================================

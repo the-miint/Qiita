@@ -17,6 +17,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.types import Base64Bytes
 
 from qiita_common.auth_constants import SystemRole
 from qiita_common.models._base import (
@@ -32,6 +33,7 @@ from qiita_common.models._base import (
     PatchRequestModel,
     ReadCounts,
     RequestItemProblem,
+    RequestItemWarning,
     check_no_repeats,
 )
 from qiita_common.models.host_filter_profile import HostFilterResolution
@@ -936,6 +938,41 @@ class RosterResolveResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     rows: list[RosterResolvedRow]
+
+
+class PreflightPresubmitRequest(BaseModel):
+    """Body for POST /api/v1/biosample/presubmit-preflight.
+
+    `preflight` is the preflight SQLite file, base64-encoded in the JSON and
+    decoded by Pydantic. `check_legacy_sample_name` turns on the legacy lookup:
+    each standard input sample that has no biosample identifier is looked up by
+    its sample_name in its primary project's study. The lookup is being phased
+    out.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    preflight: Base64Bytes = Field(min_length=1)
+    check_legacy_sample_name: bool = False
+
+
+class PreflightPresubmitResponse(BaseModel):
+    """Returned by POST /api/v1/biosample/presubmit-preflight when presubmit
+    found no problems.
+
+    `presubmitted_preflight` is the uploaded preflight with a
+    biosample_export_entity_id written into two kinds of input sample: each
+    control whose biosample presubmit created, and each standard input sample
+    whose biosample the legacy sample_name lookup found.
+    `warnings` names each input sample flagged do-not-use, which presubmit
+    skipped, and each study that a control's existing biosample was not linked
+    to because that biosample is retired.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    presubmitted_preflight: Base64Bytes
+    warnings: list[RequestItemWarning]
 
 
 # Roster-specific names for the shared all-or-nothing models.

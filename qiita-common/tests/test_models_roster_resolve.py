@@ -1,4 +1,5 @@
-"""Wire shapes for POST /biosample/resolve-roster and the tube normalizer."""
+"""Wire shapes for POST /biosample/resolve-roster and POST
+/biosample/presubmit-preflight, and the tube normalizer."""
 
 import pytest
 from pydantic import ValidationError
@@ -6,6 +7,7 @@ from pydantic import ValidationError
 from qiita_common.models import (
     AllOrNothingFailure,
     BiosampleRef,
+    PreflightPresubmitRequest,
     RequestItemProblem,
     RequestItemWarning,
     RosterProblem,
@@ -126,3 +128,24 @@ def test_roster_failure_names_are_the_shared_models() -> None:
     """Tests the case where the roster-specific names are compared with the shared
     all-or-nothing models: each is the shared model itself."""
     assert (RosterProblem, RosterResolveFailure) == (RequestItemProblem, AllOrNothingFailure)
+
+
+def test_PreflightPresubmitRequest_decodes_preflight() -> None:
+    """Tests the case where the preflight is one byte, base64-encoded: it is
+    decoded, and the legacy lookup defaults to off."""
+    request = PreflightPresubmitRequest.model_validate({"preflight": "AA=="})
+
+    expected = PreflightPresubmitRequest.model_construct(
+        preflight=b"\x00", check_legacy_sample_name=False
+    )
+    assert request == expected
+
+
+def test_PreflightPresubmitRequest_rejects_empty_preflight() -> None:
+    """Tests the case where the preflight is empty: validation fails on the
+    decoded length."""
+    with pytest.raises(ValidationError) as caught:
+        PreflightPresubmitRequest.model_validate({"preflight": ""})
+
+    error_types = [(error["loc"], error["type"]) for error in caught.value.errors()]
+    assert error_types == [(("preflight",), "bytes_too_short")]

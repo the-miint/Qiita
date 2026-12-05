@@ -4,6 +4,7 @@ Writes apply their mutation inside one connection-scoped transaction,
 delegating multi-table work to the biosample composer.
 """
 
+import base64
 import contextlib
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
@@ -31,6 +32,7 @@ from qiita_common.api_paths import (
     PATH_BIOSAMPLE_METADATA_BY_STUDY,
     PATH_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
     PATH_BIOSAMPLE_PREFIX,
+    PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
     PATH_BIOSAMPLE_RESOLVE_ROSTER,
     PATH_BIOSAMPLE_STUDY_FIELD_BY_IDX,
     PATH_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
@@ -65,6 +67,8 @@ from qiita_common.models import (
     MetadataChecklistRef,
     MetadataEntry,
     NaturalKeyLookupResponse,
+    PreflightPresubmitRequest,
+    PreflightPresubmitResponse,
     RequestItemProblem,
     RosterResolveRequest,
     RosterResolveResponse,
@@ -101,6 +105,11 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
+from ..preflight_presubmit import (
+    LegacySampleNameFieldError,
+    MalformedPreflightError,
+    presubmit_preflight,
+)
 from ..repositories._sample_helpers import (
     LocalWriteOnGloballyLinkedFieldError,
     ResolvedFieldValue,
@@ -1871,6 +1880,71 @@ async def resolve_biosample_roster(
             problems, item_count=len(body.rows), outcome="roster rows did not resolve"
         )
     return RosterResolveResponse(rows=resolved)
+
+
+@biosample_router.post(
+    PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
+    responses={422: {"description": "The preflight cannot be presubmitted"}},
+)
+async def presubmit_preflight_route(
+    body: PreflightPresubmitRequest,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    user: HumanUser = Depends(require_human),
+    _biosample_scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_WRITE)),
+    _study_read_scope: Principal = Depends(require_scope(Scope.STUDY_READ)),
+    _study_write_scope: Principal = Depends(require_scope(Scope.STUDY_WRITE)),
+    _role: Principal = Depends(require_role_at_least(SystemRole.WET_LAB_ADMIN)),
+) -> PreflightPresubmitResponse:
+    """Presubmit a preflight, skipping every input sample flagged do-not-use.
+
+    Controls are the only input samples for which biosamples are created. A
+    control whose identifiers name an existing, unretired biosample has that
+    biosample linked to each study of the control's projects that it has no link
+    row with. A control named by nothing, or only by a tube id that no biosample
+    has, gets a new biosample built from its sample_type's template and linked
+    to those studies. Standard input samples are only checked: each must name an
+    existing biosample, or, with `check_legacy_sample_name`, be found by its
+    sample_name in its primary project's study. The response carries
+    presubmit's warnings and the preflight, with the export id of each created
+    biosample and of each legacy sample_name match written into it.
+
+    Auth: a human at wet_lab_admin or above, with `biosample:write`,
+    `study:read` and `study:write`. A wet_lab_admin reads metadata at the admin
+    tier on every study, which creating a control biosample requires.
+
+    All writes run in one transaction. When presubmit finds problems, nothing
+    is written and the route answers 422 with an `AllOrNothingFailure` naming
+    every problem. It also answers 422, with a message and nothing written,
+    when the uploaded file is not a readable preflight, or when the legacy
+    sample_name lookup cannot run on a study.
+    """
+    async with tx() as conn:
+        tiers = await caller_metadata_tiers(conn, user)
+        try:
+            result = await presubmit_preflight(
+                conn,
+                body.preflight,
+                caller_idx=user.principal_idx,
+                tiers=tiers,
+                check_legacy_sample_name=body.check_legacy_sample_name,
+            )
+        except MalformedPreflightError as exc:
+            raise HTTPException(
+                status_code=422, detail=f"the uploaded file is not a readable preflight: {exc}"
+            ) from exc
+        except LegacySampleNameFieldError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if result.problems:
+        raise_all_or_nothing_failure(
+            result.problems, item_count=result.item_count, outcome="items have problems"
+        )
+
+    # Base64Bytes decodes on construction, so the response is built from the encoded bytes
+    encoded_preflight = base64.b64encode(result.presubmitted_preflight)
+    response = PreflightPresubmitResponse(
+        presubmitted_preflight=encoded_preflight, warnings=result.warnings
+    )
+    return response
 
 
 # Substring of the asyncpg.RaiseError message thrown by the role-typed FK

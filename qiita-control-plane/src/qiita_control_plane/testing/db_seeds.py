@@ -482,18 +482,20 @@ async def seed_study(
     title: str,
     created_by_idx: int | None = None,
     default_tier: Tier | None = None,
+    bioproject_accession: str | None = None,
 ) -> int:
     """Insert a minimal qiita.study row; return its idx.
 
-    `created_by_idx` defaults to `owner_idx`. `default_tier` is written only
-    when given; otherwise it and every other column carry their schema default.
+    `created_by_idx` defaults to `owner_idx`. `default_tier` and
+    `bioproject_accession` are written only when given; otherwise they and every
+    other column carry their schema default.
     """
     author_idx = owner_idx if created_by_idx is None else created_by_idx
     return await _insert_returning_idx(
         pool_or_conn,
         "qiita.study",
         {"owner_idx": owner_idx, "title": title, "created_by_idx": author_idx},
-        optional={"default_tier": default_tier},
+        optional={"default_tier": default_tier, "bioproject_accession": bioproject_accession},
     )
 
 
