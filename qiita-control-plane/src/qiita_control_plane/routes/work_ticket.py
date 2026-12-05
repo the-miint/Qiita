@@ -35,9 +35,8 @@ A download-ena-study redrive re-runs every step against the live roster. It is
 refused (409) when a newer download ticket exists for the pool, and when a FAILED
 ticket still has a live job holding the old roster.
 
-The atomic state transition guard inside `runner._atomic_transition`
-prevents double-dispatch even if `/run` races with the implicit dispatch
-fired by submission.
+The claim inside `runner._claim_for_dispatch` prevents double-dispatch even if
+`/run` races with the implicit dispatch fired by submission.
 
 Auth: every route here requires the caller to be in the action's
 `audience` (humans by `system_role`, or service accounts) AND to hold
@@ -71,7 +70,6 @@ from qiita_common.api_paths import (
     PATH_WORK_TICKET_STEP_LOGS,
 )
 from qiita_common.auth_constants import Scope, SystemRole
-from qiita_common.log_tail import read_text_tail
 from qiita_common.models import (
     DISPATCH_MAX_INFLIGHT_CHOICES,
     NON_TERMINAL_WORK_TICKET_STATES,
@@ -139,16 +137,16 @@ from ..work_ticket_submit import (
     require_compute_backend_client_dependency,
     submit_work_ticket_core,
 )
-from ..workspace import step_attempt_dir, step_logs_dir, ticket_workspace
+from ..workspace import read_step_log_tail, step_attempt_dir, step_logs_dir, ticket_workspace
 from ._helpers import cap_rows
 
 _log = logging.getLogger(__name__)
 
 # Step-logs tail bounds. Defaults err small so a routine `qiita ticket logs`
-# stays readable; the caller can widen `tail_lines` up to the byte ceiling.
+# stays readable; the caller can widen `tail_lines` up to the byte ceiling
+# (`STEP_LOG_TAIL_MAX_BYTES`).
 _STEP_LOGS_DEFAULT_TAIL_LINES = 200
 _STEP_LOGS_MAX_TAIL_LINES = 5000
-_STEP_LOGS_MAX_TAIL_BYTES = 256 * 1024
 
 # /run applies to a PENDING ticket that was never dispatched and the redrivable
 # terminal states (REDRIVABLE_WORK_TICKET_STATES). Everything else is refused. The
@@ -371,13 +369,23 @@ def visible_reap_note(ticket: WorkTicket, principal: Principal) -> WorkTicket:
 
 
 async def fetch_work_ticket(pool: asyncpg.Pool, work_ticket_idx: int) -> WorkTicket | None:
-    """Read one ticket with no caller gate, for in-process callers that already
-    own it. Routes gate before calling this."""
+    """`fetch_work_ticket_row`'s ticket, for in-process callers that already own it.
+    Routes gate before calling this."""
+    fetched = await fetch_work_ticket_row(pool, work_ticket_idx)
+    return None if fetched is None else fetched[0]
+
+
+async def fetch_work_ticket_row(
+    pool: asyncpg.Pool, work_ticket_idx: int
+) -> tuple[WorkTicket, asyncpg.Record] | None:
+    """The ticket, and its row for the `resource_override` that `WorkTicket` lacks.
+    Checks no caller. None for a missing idx."""
     row = await pool.fetchrow(
-        f"SELECT {_WORK_TICKET_COLUMNS}{_WORK_TICKET_FROM} WHERE wt.work_ticket_idx = $1",
+        f"SELECT {_WORK_TICKET_COLUMNS}, wt.resource_override{_WORK_TICKET_FROM}"
+        " WHERE wt.work_ticket_idx = $1",
         work_ticket_idx,
     )
-    return None if row is None else _row_to_work_ticket(row)
+    return None if row is None else (_row_to_work_ticket(row), row)
 
 
 def _row_to_work_ticket_summary(row: asyncpg.Record) -> WorkTicketSummary:
@@ -617,26 +625,22 @@ async def set_dispatch_cap(
 async def _fetch_visible_work_ticket(
     pool: asyncpg.Pool, principal: Principal, work_ticket_idx: int
 ) -> tuple[WorkTicket, asyncpg.Record]:
-    """The ticket and its row (with `resource_override`) for its originator or a
-    wet_lab_admin+; 404 for anyone else, as for a missing idx."""
+    """`fetch_work_ticket_row` for the ticket's originator or a wet_lab_admin+;
+    404 for anyone else, as for a missing idx."""
     if isinstance(principal, Anonymous):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="authentication required"
         )
-    row = await pool.fetchrow(
-        f"SELECT {_WORK_TICKET_COLUMNS}, wt.resource_override{_WORK_TICKET_FROM}"
-        " WHERE wt.work_ticket_idx = $1",
-        work_ticket_idx,
-    )
-    if row is None or not (
-        row["originator_principal_idx"] == principal.principal_idx
+    fetched = await fetch_work_ticket_row(pool, work_ticket_idx)
+    if fetched is None or not (
+        fetched[0].originator_principal_idx == principal.principal_idx
         or principal.has_role_at_least(SystemRole.WET_LAB_ADMIN)
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"work_ticket {work_ticket_idx} not found",
         )
-    return _row_to_work_ticket(row), row
+    return fetched
 
 
 @router.get(
@@ -838,7 +842,8 @@ async def get_work_ticket_step_logs(
 ) -> WorkTicketStepLogs:
     """Read a bounded tail of a step attempt's stdout/stderr.
 
-    The logs live in the attempt's `logs/` directory (layout: `workspace.py`). A
+    The logs live in the attempt's `logs/` directory (layout: `workspace.py`); once
+    scratch reclaim has compressed one, the tail it kept is served instead. A
     native step's logs are written by the orchestrator (owned
     `qiita-orch:qiita-pipeline`, mode 2770), which the CP reads off shared scratch
     (its service account is in `qiita-pipeline`); an in-process `action:` step's logs
@@ -911,11 +916,11 @@ async def get_work_ticket_step_logs(
             ticket_workspace(ticket_root, work_ticket_idx), chosen.step_name, chosen.attempt
         )
     )
-    stdout, stdout_truncated = read_text_tail(
-        logs_dir / STEP_STDOUT_FILENAME, max_lines=tail_lines, max_bytes=_STEP_LOGS_MAX_TAIL_BYTES
+    stdout, stdout_truncated = read_step_log_tail(
+        logs_dir / STEP_STDOUT_FILENAME, max_lines=tail_lines
     )
-    stderr, stderr_truncated = read_text_tail(
-        logs_dir / STEP_STDERR_FILENAME, max_lines=tail_lines, max_bytes=_STEP_LOGS_MAX_TAIL_BYTES
+    stderr, stderr_truncated = read_step_log_tail(
+        logs_dir / STEP_STDERR_FILENAME, max_lines=tail_lines
     )
     return WorkTicketStepLogs(
         work_ticket_idx=work_ticket_idx,

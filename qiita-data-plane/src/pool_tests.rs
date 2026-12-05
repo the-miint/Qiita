@@ -594,7 +594,10 @@ fn a_lake_write_runs_ordered_on_one_thread_and_the_baseline_comes_back() {
 /// parallel insert (duckdb/ducklake#1356), the first assertion fails and the
 /// one-thread setting can be reconsidered. The parallel insert is tried up to five
 /// times, because whether it reorders depends on scheduling: measured with this
-/// source, 20 of 20 inserts at eight threads reordered, and 16 of 20 at two.
+/// 1M-row source at eight threads, 40 of 40 inserts reordered (20 into a fresh
+/// catalog, 20 into one that the rest of the suite had written to), against 16 of 20 at
+/// 500k rows and 7 of 20 at 250k. The single-thread insert's time grows with the
+/// rows: 3.3 s at 1M and 13.7 s at 4M, measured locally into the written-to catalog.
 #[test]
 #[cfg(feature = "integration")]
 #[serial_test::serial]
@@ -606,7 +609,7 @@ fn a_parallel_insert_into_the_lake_loses_order_and_the_writer_keeps_it() {
     let conn = Connection::open_in_memory().expect("open");
     crate::ducklake::connect_ducklake(&conn, &connstr, &data_path).expect("attach DuckLake");
     conn.execute_batch(&format!(
-        "COPY (SELECT range AS k, md5(range::VARCHAR) AS pad FROM range(4000000) ORDER BY k)
+        "COPY (SELECT range AS k, md5(range::VARCHAR) AS pad FROM range(1000000) ORDER BY k)
              TO '{}' (FORMAT PARQUET);",
         source.display()
     ))

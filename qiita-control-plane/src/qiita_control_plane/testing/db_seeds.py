@@ -485,6 +485,17 @@ async def seed_study(
     )
 
 
+async def set_study_default_tier(pool: asyncpg.Pool, *, study_idx: int, tier: Tier) -> None:
+    """Set an already-seeded study's `default_tier`. Raises if no study has
+    that idx, since then the caller's test would run against the default it
+    meant to change."""
+    status = await pool.execute(
+        "UPDATE qiita.study SET default_tier = $2::qiita.tier WHERE idx = $1", study_idx, tier
+    )
+    if status != "UPDATE 1":
+        raise AssertionError(f"no study {study_idx} to set default_tier on")
+
+
 async def seed_exported_entity_probe(
     pool: asyncpg.Pool,
     *,

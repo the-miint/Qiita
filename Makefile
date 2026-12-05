@@ -1,4 +1,4 @@
-.PHONY: build test test-python test-rust test-integration test-workflows lint lint-python lint-rust deploy migrate sync-actions clean verify-health verify-deploy preflight redeploy lake-shell dev-setup install-hooks
+.PHONY: build test test-python test-rust test-integration test-integration-python test-integration-rust test-workflows lint lint-python lint-rust deploy migrate sync-actions clean verify-health verify-deploy preflight redeploy lake-shell dev-setup install-hooks
 .PHONY: build-common build-control-plane build-data-plane build-data-plane-debug build-compute-orchestrator build-integration build-workflows
 .PHONY: test-common test-control-plane-without-db test-control-plane-with-db test-data-plane test-compute-orchestrator
 .PHONY: lint-common lint-control-plane lint-data-plane lint-compute-orchestrator lint-repo-python
@@ -116,9 +116,12 @@ test-control-plane-without-db: build-control-plane
 # catalog state. `--dist worksteal` lets an idle worker pull queued tests from a
 # busy one, avoiding an end-of-run straggler where the default `load` scheduler
 # strands a block of slow DB tests on a single worker.
+#
+# CP_WITH_DB_ARGS is passed to pytest. CI sets it to `-m db`, because its
+# test-python job already runs the `not db` tests.
 test-control-plane-with-db: build-control-plane $(DBMATE_BIN)
 	(cd $(PG_COMPOSE_DIR) && $(PG_BRINGUP)) && \
-	  ((cd qiita-control-plane && uv run pytest -n auto --dist worksteal); PY_EC=$$?; \
+	  ((cd qiita-control-plane && uv run pytest -n auto --dist worksteal $(CP_WITH_DB_ARGS)); PY_EC=$$?; \
 	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
 	   exit $$PY_EC)
 
@@ -126,7 +129,7 @@ test-data-plane:
 	cd qiita-data-plane && DUCKDB_DOWNLOAD_LIB=1 cargo test
 
 test-compute-orchestrator: build-compute-orchestrator
-	cd qiita-compute-orchestrator && uv run pytest
+	cd qiita-compute-orchestrator && uv run pytest -n auto --dist worksteal
 
 # Smoke-test workflow containers (requires apptainer; skips gracefully if absent)
 # The apptainer guard and everything it guards are ONE recipe line: `exit 0` ends
@@ -158,30 +161,49 @@ test-workflows:
 # Run integration tests (requires Docker for Postgres, OR set
 # QIITA_USE_HOST_POSTGRES=1 to use a Postgres provisioned outside this Makefile
 # — useful on macOS where Docker isn't available; CI uses this on macos-latest).
-# Runs Python integration tests + Rust DuckLake tests (which need Postgres).
-# System tests (real GG2 data) are excluded — use make test-system.
-# Builds the data plane debug binary first so Python tests can spawn it
-# without shelling out to cargo.
+# Runs the Python integration tests, then the Rust DuckLake tests (which need
+# Postgres). The Rust half runs even when the Python half fails; the exit status
+# is the worse of the two. System tests (real GG2 data) are excluded — use
+# make test-system.
+#
+# Each half brings Postgres up and tears it down itself, so CI runs them as
+# separate jobs and shards each one:
+#   QIITA_INTEGRATION_SHARD=<i>/<n>  the i-th of n slices of the Python test
+#                                    modules (tests/integration/conftest.py).
+#   RUST_INTEGRATION_ARGS=<args>     passed to `cargo test --features
+#                                    integration`: a test-name filter, or
+#                                    `-- --skip <filter>`.
 #
 # Set QIITA_DP_START_TIMEOUT_S to widen the data-plane gRPC-startup wait (default
 # 30s) on a slow/loaded runner — the poll returns the instant the port opens, so
 # raising it is free on success.
-#
-# The qiita_ducklake catalog is dropped/recreated between the Python and Rust
-# phases because DuckLake pins DATA_PATH into the catalog, and the two suites
-# use different DATA_PATH values (Python picks a pytest tmp_path_factory dir,
-# Rust defaults to /tmp/qiita-integration-ducklake-data). Mirrors the Python
-# reset_ducklake_catalog() helper in tests/integration/conftest.py.
-test-integration: build-data-plane-debug build-integration $(DBMATE_BIN)
+test-integration:
+	$(MAKE) test-integration-python; PY_EC=$$?; \
+	  $(MAKE) test-integration-rust; RS_EC=$$?; \
+	  exit $$(( PY_EC > RS_EC ? PY_EC : RS_EC ))
+
+# Builds the data plane debug binary first so the Python tests can spawn it
+# without shelling out to cargo.
+test-integration-python: build-data-plane-debug build-integration $(DBMATE_BIN)
 	(cd $(PG_COMPOSE_DIR) && $(PG_BRINGUP)) && \
 	  ((cd tests/integration && uv run pytest -m 'not system'); PY_EC=$$?; \
-	   (cd $(PG_COMPOSE_DIR) && $(PG_PSQL) -d postgres \
+	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
+	   exit $$PY_EC)
+
+# The qiita_ducklake catalog is dropped/recreated first because DuckLake pins
+# DATA_PATH into the catalog: a host-mode Postgres keeps the catalog that the
+# Python half left, whose DATA_PATH is a pytest tmp_path_factory dir, while Rust
+# defaults to /tmp/qiita-integration-ducklake-data. Mirrors the Python
+# reset_ducklake_catalog() helper in tests/integration/conftest.py.
+test-integration-rust:
+	(cd $(PG_COMPOSE_DIR) && $(PG_BRINGUP)) && \
+	  ((cd $(PG_COMPOSE_DIR) && $(PG_PSQL) -d postgres \
 	     -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'qiita_ducklake' AND pid != pg_backend_pid()" \
 	     -c "DROP DATABASE IF EXISTS qiita_ducklake" \
-	     -c "CREATE DATABASE qiita_ducklake OWNER qiita"); \
-	   (cd qiita-data-plane && DUCKDB_DOWNLOAD_LIB=1 cargo test --features integration); RS_EC=$$?; \
+	     -c "CREATE DATABASE qiita_ducklake OWNER qiita") && \
+	   (cd qiita-data-plane && DUCKDB_DOWNLOAD_LIB=1 cargo test --features integration $(RUST_INTEGRATION_ARGS)); RS_EC=$$?; \
 	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
-	   exit $$(( PY_EC > RS_EC ? PY_EC : RS_EC )))
+	   exit $$RS_EC)
 
 # Run system tests with real GG2 backbone data. Intended to be invoked
 # manually before cutting a release candidate — not part of the default

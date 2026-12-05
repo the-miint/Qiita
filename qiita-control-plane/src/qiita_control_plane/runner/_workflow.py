@@ -6,7 +6,7 @@ import functools
 import random
 import time
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,7 @@ from qiita_common.models import (
     WorkTicketFailureStage,
     WorkTicketState,
 )
+from qiita_common.placement_constants import CAP_FRACTION_BINDING
 
 from .. import step_progress
 from ..fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT
@@ -61,6 +62,7 @@ from ._db import (
     StepResourceFloor,
     _atomic_transition,
     _bump_retry_and_requeue,
+    _claim_for_dispatch,
     _fetch_action,
     _fetch_work_ticket,
     _parse_escalated_floor,
@@ -69,7 +71,6 @@ from ._db import (
     _safe_entry_name,
     _transition_to_failed,
     _transition_to_no_data,
-    _transition_to_processing_for_resume,
 )
 from ._dispatch import (
     _advance_completed_step_status,
@@ -99,6 +100,12 @@ from ._mask import (
     _resolved_syndna,
     _workflow_needs_mask,
     _workflow_writes_mask_gate,
+)
+from ._placement import (
+    _mint_placement_processing,
+    _resolve_cap_fraction,
+    _resolve_placement_build,
+    _workflow_places,
 )
 from ._processing import (
     ASSEMBLER_BINDING,
@@ -177,10 +184,10 @@ async def run_workflow(
     upload_staging_root: Path,
     default_adapter_reference_idx: int | None = None,
     poll_interval_seconds: float = _STEP_POLL_INTERVAL_SECONDS,
-    resume: bool = False,
+    resume_from: datetime | None = None,
     dispatch_cb: Callable[[int], Any] | None = None,
     max_inflight: int = DEFAULT_FANOUT_MAX_INFLIGHT,
-) -> None:
+) -> bool:
     """Execute (or resume) the workflow attached to one work ticket.
 
     Reads the ticket and its action from the DB, transitions to PROCESSING,
@@ -189,7 +196,7 @@ async def run_workflow(
     FAILED, best-effort PATCHes the resource to ``action.failure_status``,
     and re-raises.
 
-    **Resume (`resume=True`).** Startup recovery re-drives an in-flight ticket
+    **Resume (`resume_from` set).** Startup recovery re-drives an in-flight ticket
     here instead of failing it (deploys stop/start the CP without draining).
     The loop re-walks from entry 0, but any entry already marked COMPLETED in
     `qiita.work_ticket_step` is *fast-forwarded* — its outputs are rebuilt from
@@ -201,10 +208,10 @@ async def run_workflow(
     This same fast-forward also makes a `/run` redrive of a FAILED ticket skip
     its already-completed entries.
 
+    Returns False, having written nothing, when the run loses the ticket's claim
+    (`_claim_for_dispatch`); every other outcome returns True or raises.
+
     Pre-conditions:
-        * Without `resume`, the ticket must be 'pending' (a leftover PROCESSING
-          means a crashed run — the runner refuses to silently re-run). With
-          `resume`, any non-terminal state is accepted and moved to PROCESSING.
         * Action ``(action_id, version)`` must exist in qiita.action with
           ``enabled=true``.
     """
@@ -217,11 +224,7 @@ async def run_workflow(
     # result on an OOM-killed retry.
     _override = work_ticket.get("resource_override")
     mem_gb_override = _override.get("mem_gb") if isinstance(_override, dict) else None
-    if not resume and work_ticket["state"] != WorkTicketState.PENDING.value:
-        raise RuntimeError(
-            f"work_ticket {work_ticket_idx} is in state {work_ticket['state']!r}, "
-            f"must be {WorkTicketState.PENDING.value!r}; manual recovery required"
-        )
+    resume = resume_from is not None
 
     # Bound BEFORE the try because the except handlers below dereference these:
     # scope_target unconditionally, `action`/`index` guarded. They are reads of
@@ -251,7 +254,7 @@ async def run_workflow(
     minted_mask_idx: int | None = None
 
     try:
-        # Everything from the action fetch through the step loop is INSIDE the
+        # Everything from the claim through the step loop is INSIDE the
         # try so ANY pre-loop failure — an action disabled between submit and
         # dispatch, a DB blip on the PROCESSING transition, a filesystem error
         # on mkdir, a bad upload handle — lands in the outer FAILED-transition
@@ -259,24 +262,22 @@ async def run_workflow(
         # failure recorded (and a misleading "marked FAILED" dispatch log). A
         # pre-loop failure is attributed to the SUBMISSION stage (no step ran
         # yet), which the failure-step-name CHECK requires to carry a NULL name.
+        # A lost claim returns before that handler can touch a ticket another
+        # dispatch owns.
+        if not await _claim_for_dispatch(pool, work_ticket_idx, resume_from=resume_from):
+            _log.warning(
+                "work_ticket %d not run: %s",
+                work_ticket_idx,
+                "the resume found it changed since startup"
+                if resume
+                else "the dispatch found it no longer pending",
+            )
+            return False
         action = await _fetch_action(pool, work_ticket["action_id"], work_ticket["action_version"])
         if action is None:
             raise RuntimeError(
                 f"action ({work_ticket['action_id']!r}, "
                 f"{work_ticket['action_version']!r}) not found or disabled"
-            )
-
-        if resume:
-            # Re-drive from any non-terminal state (PENDING/QUEUED/PROCESSING) →
-            # PROCESSING. Idempotent if already PROCESSING; raises on a terminal
-            # ticket (shouldn't be in the recovery set).
-            await _transition_to_processing_for_resume(pool, work_ticket_idx)
-        else:
-            await _atomic_transition(
-                pool,
-                work_ticket_idx,
-                expected=WorkTicketState.PENDING,
-                new=WorkTicketState.PROCESSING,
             )
 
         workspace.mkdir(parents=True, exist_ok=True)
@@ -648,6 +649,33 @@ async def run_workflow(
                 )
             )
 
+        # Placement build: a workflow whose steps thread the krepp build's path is
+        # fixed to its reference's active build on the first dispatch and reads that
+        # build back on every later one (`_placement`). Resolved before the
+        # processing mint so a reference without an active build fails the ticket
+        # before any step runs. A placement of an existing run (its context names
+        # the run) also needs that run's gate to read 'completed'.
+        if _workflow_places(action.steps):
+            if scope_target["kind"] != ScopeTargetKind.PREP_SAMPLE.value:
+                raise _submission_bad_input(
+                    f"a placement workflow must be prep_sample-scoped; got {scope_target['kind']!r}"
+                )
+            if bound.get(ASSEMBLY_PROCESSING_IDX_BINDING) is not None:
+                await _require_assembly_subject(
+                    pool,
+                    processing_idx=int(bound[ASSEMBLY_PROCESSING_IDX_BINDING]),
+                    prep_sample_idx=scope_target["prep_sample_idx"],
+                )
+            bound[CAP_FRACTION_BINDING] = _resolve_cap_fraction(bound, action.context_schema)
+            bound.update(
+                await _resolve_placement_build(
+                    pool,
+                    work_ticket_idx=work_ticket_idx,
+                    prep_sample_idx=scope_target["prep_sample_idx"],
+                    bound=bound,
+                )
+            )
+
         # Processing identity: when a step threads `processing_idx` (the assembly
         # membership + load steps), mint the run's processing_idx before the loop —
         # the canonical-params hash of {workflow, version, result-affecting knobs
@@ -670,6 +698,11 @@ async def run_workflow(
             )
             bound.update(processing_bindings)
             minted_processing_idx = processing_bindings[PROCESSING_IDX_BINDING]
+
+        # Placement identity: after the assembly mint, which a long-read-assembly
+        # ticket's placement names (`_placement`).
+        if _workflow_places(action.steps):
+            bound.update(await _mint_placement_processing(pool, bound))
 
         # Completion gate: a workflow declaring the terminal
         # `finalize-assembly-sample` action gets its qiita.assembly_sample row
@@ -953,10 +986,11 @@ async def run_workflow(
                 kind=FailureKind.UNKNOWN_PERMANENT,
                 stage=WorkTicketFailureStage.FINALIZE,
                 step_name=None,
-                reason=f"{type(exc).__name__}: {exc!s}"[:2000],
+                reason=f"{type(exc).__name__}: {exc!s}"[: step_progress.FAILURE_REASON_MAX_CHARS],
             ) from exc
 
         _log.info("workflow %d completed", work_ticket_idx)
+        return True
     except WorkflowAborted as exc:
         # The ticket went terminal in the DB out from under us — an operator
         # force-fail/cancel. The terminal state + failure surface were set
@@ -973,7 +1007,7 @@ async def run_workflow(
         # misread). Safe: transient_* is orthogonal to state/failure_*, and the
         # write is guarded to a no-op when nothing is set.
         await _clear_transient_retry(pool, work_ticket_idx)
-        return
+        return True
     except StepNoData as exc:
         # Terminal no-data outcome (an empty FASTQ well) — NOT a failure. The
         # step minted no identifiers and wrote no output; transition the ticket
@@ -988,7 +1022,7 @@ async def run_workflow(
         # `except` handler, so this try's other handlers never see it: it escapes
         # to `dispatch._run_and_log` and the ticket stays PROCESSING with NULL
         # failure_*. Two things move it from there — a startup reconcile re-drive
-        # (`resume=True`), and an operator cancel followed by `/run`; `/run` alone
+        # (`resume_from`), and an operator cancel followed by `/run`; `/run` alone
         # 409s on PROCESSING. Either re-drive reaches this write again, because
         # assembly_hash re-raises StepNoData deterministically. Transitioning
         # first would leave a terminal NO_DATA ticket instead — reconcile skips
@@ -1033,7 +1067,7 @@ async def run_workflow(
                 sequenced_pool_idx=scope_target["sequenced_pool_idx"],
             )
         await _transition_to_no_data(pool, work_ticket_idx)
-        return
+        return True
     except BackendFailure as exc:
         # Permanent (including RETRIES_EXHAUSTED); a transient failure reaches
         # here only from outside the retry loop (pre-loop resolvers, fast-forward
@@ -1112,7 +1146,7 @@ async def run_workflow(
                 failure_reason=(
                     ("transient control-plane DB error: " if transient_db else "")
                     + f"{type(exc).__name__}: {exc!s}"
-                )[:2000],
+                )[: step_progress.FAILURE_REASON_MAX_CHARS],
             ),
             work_ticket_idx=work_ticket_idx,
             what="marking the ticket failed",

@@ -8,13 +8,15 @@ sidecar maps that handle to its sequence and md5.
 
 The caller names a method, its parameters and a cohort, never a run: which runs answer
 is the server's to choose, and they merge only when their features compare
-(`Source.merge_keys`). Three steps, each testable alone:
+(`Source.merge_keys`). The steps, each testable alone:
   * `source_of` checks the method and its parameters, `resolve_scope` looks up the study
     or biosamples the request names by any of their identifiers, and `resolve_cohort`
     picks the processed samples of the matching runs among them, each a column under
     its QM;
   * `open_table` streams their values, or their features' sequences, under one signed
     scope, into a `StagedTable`;
+  * when the request names a reference, `open_taxonomy` streams its lineage for the
+    table's features into the same `StagedTable`;
   * `mint_feature_labels` names each feature, and `StagedTable.relabel` relabels the
     reads on `ft.FEATURE_AXIS` into public handles only, through `stage_values` /
     `stage_features`, before `StagedTable.chunks` streams the answer.
@@ -26,11 +28,12 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
 import asyncpg
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.flight as flight
 from qiita_common import analytic as ft
 from qiita_common.amplicon_constants import (
@@ -40,7 +43,7 @@ from qiita_common.amplicon_constants import (
     TRIM_BINDING,
 )
 from qiita_common.duckdb_relation import registered
-from qiita_common.feature_table_stream import STREAM_SCHEMA, ipc_chunks, stream_schema
+from qiita_common.feature_table_stream import ipc_chunks, stream_schema
 from qiita_common.flight_stream import counted_doget
 from qiita_common.models import MAX_COHORT_PREP_SAMPLE_IDX
 from qiita_common.models.feature_table import (
@@ -51,6 +54,8 @@ from qiita_common.models.feature_table import (
     FeatureTableValueKind,
 )
 from qiita_common.models.processing import ProcessingStatus
+from qiita_common.models.reference import ReferenceHandle
+from qiita_common.taxonomy import RANK_COLUMNS, TAXONOMY_SOURCE_TABLE, quote_rank
 
 from .auth.tickets import sign_ticket
 from .miint import duckdb_connect
@@ -135,6 +140,8 @@ class Cohort:
     # The settings the runs share (`FeatureTableSamples.parameters`).
     parameters: dict[str, FeatureTableParameter | None]
     samples: list[ProcessedSample]
+    # The reference to classify the features against, when the request named one.
+    taxonomy: ReferenceHandle | None = None
 
     @property
     def prep_sample_idxs(self) -> list[int]:
@@ -304,7 +311,13 @@ async def resolve_cohort(
         )
         for r in processed
     ]
-    cohort = Cohort(source=source, runs=runs, parameters=parameters, samples=samples)
+    cohort = Cohort(
+        source=source,
+        runs=runs,
+        parameters=parameters,
+        samples=samples,
+        taxonomy=request.taxonomy,
+    )
     # A study cohort has no bound, and a biosample may have several prep_samples, while
     # the route reads the cohort under one signed ticket and stages it whole, so refuse a
     # cohort too large for one ticket rather than stage an unbounded table. Narrowing is
@@ -336,6 +349,24 @@ def open_table(
         yield reader
 
 
+@contextlib.contextmanager
+def open_taxonomy(
+    *, data_plane_url: str, signing_key: bytes, reference_idx: int, feature_idxs: list[int]
+) -> Iterator[pa.RecordBatchReader]:
+    """Stream the reference's taxonomy rows for `feature_idxs`, under a ticket scoped to
+    both, as `open_table` streams a table."""
+    ticket = sign_ticket(
+        table=TAXONOMY_SOURCE_TABLE,
+        filter={"reference_idx": [reference_idx], "feature_idx": feature_idxs},
+        secret=signing_key,
+    )
+    with (
+        flight.FlightClient(data_plane_url) as client,
+        counted_doget(client, ticket, name=TAXONOMY_SOURCE_TABLE) as reader,
+    ):
+        yield reader
+
+
 # The relation `stage_values` creates on the caller's connection (`stage_features`
 # creates `ft.FEATURE_SEQUENCE_TABLE`).
 VALUE_RELATION = "stored_value"
@@ -363,6 +394,11 @@ class ReadSkewError(Exception):
 class StoredDataError(ValueError):
     """The stored rows break an invariant their writers keep, so a retry fails the same
     way."""
+
+
+class ReferenceTaxonomyError(ValueError):
+    """The named reference's stored taxonomy breaks an invariant its loader keeps, so a
+    retry fails the same way."""
 
 
 def stage_cohort_values(con, *, source: Source, names: str, values: str) -> list[int]:
@@ -488,6 +524,9 @@ class StagedTable:
         self.con = duckdb_connect()
         self._dictionaries: pa.Table | None = None
         self.rows = 0
+        # Whether a lineage was asked for; `read_taxonomy` stages it.
+        self.lineage_requested = cohort.taxonomy is not None
+        self._taxonomy_staged = False
 
     def close(self) -> None:
         self.con.close()
@@ -507,12 +546,39 @@ class StagedTable:
         check_cohort_sequences(con, sequences=_STAGED_SEQUENCES)
         return features
 
+    def read_taxonomy(
+        self, reads: Iterable[contextlib.AbstractContextManager[pa.RecordBatchReader]]
+    ) -> None:
+        """Stage the named reference's lineage for the table's features, from one read
+        per chunk of them, refusing a reference that holds two rows for one feature
+        before anything is minted."""
+        con = self.con
+        i = -1
+        for i, read in enumerate(reads):
+            with read as taxonomy, registered(con, "taxonomy_stream", taxonomy):
+                if i == 0:
+                    con.execute(ft.taxonomy_table_sql("taxonomy_stream"))
+                else:
+                    con.execute(ft.taxonomy_append_sql("taxonomy_stream"))
+        if i < 0:
+            # No reads: the table names no feature, and a ticket cannot name none, so its
+            # rank columns come back empty.
+            return
+        [(repeated,)] = con.execute(ft.repeated_features_sql()).fetchall()
+        try:
+            ft.refuse_repeated_features(repeated)
+        except ValueError as exc:
+            raise ReferenceTaxonomyError(str(exc)) from exc
+        self._taxonomy_staged = True
+
     def relabel(self, labels: pa.Table) -> None:
         """Relabel the staged values and features, and code them for streaming."""
         con, cohort = self.con, self.cohort
         with registered(con, "names", names_table(cohort)), registered(con, "labels", labels):
             stage_values(con, names="names", labels="labels")
             stage_features(con, sequences=_STAGED_SEQUENCES)
+            if self._taxonomy_staged:
+                con.execute(ft.feature_taxonomy_sidecar_sql())
         # Only the relabeled relations are streamed; the rest would be held until the
         # client has read the whole answer.
         con.execute(f"DROP VIEW {ft.LABELED_RELATION}")
@@ -526,15 +592,32 @@ class StagedTable:
         )
         with registered(con, "samples", samples):
             con.execute(f"CREATE TEMP TABLE {_SAMPLE_CODE} AS SELECT * FROM samples")
+        ranks, lineage = "", ""
+        if self._taxonomy_staged:
+            # A feature the reference does not classify keeps its row, with NULL ranks. A
+            # blocked feature does not get here: the values view drops it through the same
+            # blocklist that hides its taxonomy. The two are read apart, so a feature
+            # blocked between the reads would read as unclassified in this one answer.
+            ranks = "".join(f", t.{quote_rank(r)}" for r in RANK_COLUMNS)
+            lineage = f" LEFT JOIN {ft.TAXONOMY_SIDECAR_RELATION} t ON t.feature_id = f.feature"
+        elif self.lineage_requested:
+            # A lineage was asked for, but the table names no feature, so `read_taxonomy`
+            # read none.
+            ranks = "".join(f", NULL::VARCHAR AS {quote_rank(r)}" for r in RANK_COLUMNS)
         con.execute(
             f"CREATE TEMP TABLE {_FEATURE_CODE} AS"
-            " SELECT feature, sequence, length, md5,"
+            f" SELECT f.feature, f.sequence, f.length, f.md5{ranks},"
             "        (row_number() OVER () - 1)::INTEGER AS code"
-            f" FROM {ft.FEATURE_SEQUENCE_TABLE}"
+            f" FROM {ft.FEATURE_SEQUENCE_TABLE} f{lineage}"
         )
+        if self._taxonomy_staged:
+            con.execute(f"DROP VIEW {ft.TAXONOMY_SIDECAR_RELATION}")
+            con.execute(f"DROP TABLE {ft.TAXONOMY_TABLE}")
         con.execute(f"DROP TABLE {ft.FEATURE_SEQUENCE_TABLE}")
+        # Ordered by code because `batches` reads a feature's dictionary entries by
+        # position: entry i must be the feature coded i.
         self._dictionaries = con.sql(
-            f"SELECT feature, sequence, length, md5 FROM {_FEATURE_CODE} ORDER BY code"
+            f"SELECT * EXCLUDE (code) FROM {_FEATURE_CODE} ORDER BY code"
         ).to_arrow_table()
         [(self.rows,)] = con.execute(f"SELECT count(*) FROM {VALUE_RELATION}").fetchall()
 
@@ -554,6 +637,10 @@ class StagedTable:
             f" JOIN {_SAMPLE_CODE} s ON s.sample = v.sample"
             f" JOIN {_FEATURE_CODE} f ON f.feature = v.feature"
         ).to_arrow_reader(STREAM_BATCH_ROWS)
+        rank_names = [
+            features.column(r).combine_chunks() for r in RANK_COLUMNS if self.lineage_requested
+        ]
+        schema = stream_schema(_samples(self.cohort), self.rows)
         for batch in reader:
             samples, codes = batch.column("sample"), batch.column("feature")
             yield pa.RecordBatch.from_arrays(
@@ -564,8 +651,9 @@ class StagedTable:
                     pa.DictionaryArray.from_arrays(codes, sequences),
                     lengths.take(codes),
                     pa.DictionaryArray.from_arrays(codes, md5s),
+                    *(_coded(codes, names) for names in rank_names),
                 ],
-                schema=STREAM_SCHEMA,
+                schema=schema,
             )
 
     def chunks(self) -> Iterator[bytes]:
@@ -576,11 +664,21 @@ class StagedTable:
             self.close()
 
 
+def _coded(codes: pa.Array, names: pa.Array) -> pa.DictionaryArray:
+    """`codes` against `names`, NULL where the coded feature's entry in `names` is NULL:
+    a rank that the reference does not classify."""
+    unclassified = names.is_null().take(codes)
+    return pa.DictionaryArray.from_arrays(
+        pc.if_else(unclassified, pa.scalar(None, codes.type), codes), names.fill_null("")
+    )
+
+
 def _samples(cohort: Cohort) -> FeatureTableSamples:
     """The table's columns, as the answer's metadata carries them."""
     return FeatureTableSamples(
         method=cohort.source.method,
         value_kind=cohort.source.value_kind,
         parameters=cohort.parameters,
+        taxonomy=cohort.taxonomy,
         samples=[s.column for s in cohort.samples],
     )

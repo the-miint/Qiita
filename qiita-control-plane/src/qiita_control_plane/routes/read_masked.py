@@ -413,8 +413,8 @@ async def get_syndna_read_count_route(
     response is marked `deprecated`.
 
     **Authorization is all-or-nothing, never narrowed**, because the response is a
-    table: the caller needs ``Tier.VIEWER`` on every study each selected prep_sample
-    is linked to (403 otherwise; wet_lab_admin and above bypass). A named study and
+    table: every study that a selected prep_sample is linked to must admit the
+    caller at ``Tier.VIEWER`` (403 otherwise; wet_lab_admin and above bypass). A named study and
     named prep_samples are authorized before any lookup, so a 403 rather than a 404
     or 409 answers a selector the caller cannot read (a study that does not exist
     selects nothing: 404, or 409 when prep_samples are also named). A pool-only

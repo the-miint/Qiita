@@ -1,10 +1,15 @@
 """Processing-run identity and its lifecycle.
 
 A `processing_idx` is the identity of one processing RUN — the canonical-params
-hash over the workflow, its version, and the result-affecting inputs. Today the
-only workflow that mints one is `long-read-assembly`, whose contigs
-(`qiita.assembly_membership` and the DuckLake assembly tables) are stamped with
-it, so it is what a published contig set is attributable to.
+hash over the workflow, its version, and the result-affecting inputs. Three kinds
+of run mint one: an assembly run (`long-read-assembly`; its contigs, in
+`qiita.assembly_membership` and the DuckLake assembly tables, are stamped with it),
+an amplicon run (gated per sample by `qiita.amplicon_sample`), and a placement of
+an assembly run on a krepp build (`workflow`
+`qiita_common.placement_constants.PLACEMENT_PROCESSING_WORKFLOW`; the placement
+tables are keyed on it). The control plane's runner builds each kind's params:
+`qiita_control_plane.runner._processing` for assembly and amplicon,
+`qiita_control_plane.runner.placement_processing_params` for a placement.
 
 The lifecycle models here are the twin of the mask ones in
 `qiita_common.models.sequencing`, at the same two granularities.
@@ -50,7 +55,8 @@ finished. The canonical statement of the gate contract lives on
 
 
 class ProcessingStatus(StrEnum):
-    """Lifecycle of an assembly run CONFIG (`qiita.processing.status`).
+    """Lifecycle of a processing CONFIG (`qiita.processing.status`), of any kind
+    the module docstring lists.
 
     Mirrors a TEXT + CHECK column, NOT a Postgres `CREATE TYPE ... AS ENUM` —
     per the enum-parity carve-out in CLAUDE.md it therefore has no `ENUM_PAIRS`
@@ -58,7 +64,7 @@ class ProcessingStatus(StrEnum):
     the CHECK constraint that also declares it, so the two move together by hand.
 
     `DEPRECATED` is enforced at `qiita.mint_processing`, which refuses to return
-    the row; it says nothing about any individual run, which is
+    the row; it says nothing about any individual run of an assembly, which is
     `AssemblySampleState` `'invalidated'` instead.
     """
 
@@ -70,14 +76,13 @@ class Processing(BaseModel):
     """Returned by GET /api/v1/processing/{processing_idx} and by the two PATCH
     routes.
 
-    `params` carries the canonical params the identity was hashed from — the
-    workflow, its version, the `mask_idx` whose pass-set was assembled, and the
-    assembler — so a `processing_idx` is self-describing without recomputing the
-    hash.
+    `params` carries the canonical params the identity was hashed from (which ones
+    each kind holds is where the module docstring says they are built), so a
+    `processing_idx` is self-describing without recomputing the hash.
 
     Scope: `params` covers the result-affecting inputs at the time the run was
     minted. It does not cover the code that consumed them, so two runs with
-    identical `params` can have assembled differently if the workflow's
+    identical `params` can have produced different output if the workflow's
     containers changed between them.
     """
 

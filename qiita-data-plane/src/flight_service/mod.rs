@@ -13,8 +13,8 @@
 //!   SQL for each ticket surface, including the block-read filter helpers.
 //! - `doput`: the staging path an upload lands at, and staging an uploaded Arrow
 //!   stream as Parquet.
-//! - `export`: the `export_read`, `count_masked`, `count_doget` and `mask_metrics`
-//!   DoActions.
+//! - `export`: the `export_read`, `count_masked`, `count_doget`, `mask_metrics`,
+//!   `current_placement_runs` and `membership_fingerprint` DoActions.
 //! - `registration`: the `register_files` DoAction, the lake commit retry, which
 //!   lake locks a registration takes, and placing files in lake storage.
 //! - `lake_edit`: the DoActions that change the lake other than registration: the
@@ -239,6 +239,8 @@ const REPLAY_SAFE_ACTIONS: &[&str] = &[
     "count_masked",
     "count_doget",
     "mask_metrics",
+    "current_placement_runs",
+    "membership_fingerprint",
     "sync_reference_exclusion",
     "mint_phylogeny_edge_id",
 ];
@@ -389,6 +391,8 @@ impl FlightService for QiitaFlightService {
             "count_masked" => self.count_masked_action(&action).await,
             "count_doget" => self.count_doget_action(&action).await,
             "mask_metrics" => self.mask_metrics_action(&action).await,
+            "current_placement_runs" => self.current_placement_runs_action(&action).await,
+            "membership_fingerprint" => self.membership_fingerprint_action(&action).await,
             "sync_reference_exclusion" => self.sync_reference_exclusion_action(&action).await,
             "mint_phylogeny_edge_id" => self.mint_phylogeny_edge_id_action(&action).await,
             other => Err(Status::invalid_argument(format!(

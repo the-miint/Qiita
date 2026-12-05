@@ -32,6 +32,10 @@ import asyncpg
 from qiita_common.actions import BLOCK_MASK_ACTION_ID, WorkflowAction, WorkflowStep
 from qiita_common.models import ComputeTarget, StepProgressState
 
+# The runner cuts each failure reason it stores, on a step's progress row or on the
+# ticket, to this many characters; the full text goes to the step's receipt.
+FAILURE_REASON_MAX_CHARS = 2000
+
 # asyncpg accepts either a pool (auto-acquires a transient connection per
 # call) or a live connection. Writers take both so the runner can fold a
 # progress write into the same transaction as a ticket transition.

@@ -417,11 +417,60 @@ async def test_rerun_unknown_ticket_is_404(client, rr, dispatched):
     assert resp.json()["detail"]["reason"] == "not_found"
 
 
+async def test_rerun_runs_the_stored_ticket_through_the_submit_gates(client, rr, dispatched):
+    """A stored resource_override above the action's current mem ceiling is refused
+    by the submit gate, as `/run` refuses it, and nothing is re-armed."""
+    a = rr.samples[0]
+    block, wt = await rr.make_block([(a, 1, 100)])
+    await rr.full_steps(wt)
+    await rr.set_gate(a, "completed")
+    await rr.pool.execute(
+        "UPDATE qiita.work_ticket SET resource_override = $2::jsonb WHERE work_ticket_idx = $1",
+        wt,
+        '{"mem_gb": 100000}',
+    )
+    resp = await _assert_refused(client, rr, wt, block, "submit_gate_refused", status=422)
+    assert resp.json()["detail"]["refused"]["resource_override_mem_gb"] == 100000
+    assert dispatched == []
+
+
+async def test_rerun_refuses_a_stored_request_that_no_longer_validates(client, rr, dispatched):
+    """A stored resource_override `ResourceOverride` rejects is the gate's 422, not a 500."""
+    a = rr.samples[0]
+    block, wt = await rr.make_block([(a, 1, 100)])
+    await rr.full_steps(wt)
+    await rr.set_gate(a, "completed")
+    await rr.pool.execute(
+        "UPDATE qiita.work_ticket SET resource_override = $2::jsonb WHERE work_ticket_idx = $1",
+        wt,
+        '{"mem_gb": 0}',
+    )
+    resp = await _assert_refused(client, rr, wt, block, "submit_gate_refused", status=422)
+    (error,) = resp.json()["detail"]["refused"]["errors"]
+    assert error["loc"] == ["mem_gb"]
+    assert dispatched == []
+
+
 async def test_rerun_refuses_a_ticket_that_is_not_align(client, rr, dispatched):
     a = rr.samples[0]
     block, wt = await rr.make_block([(a, 1, 100)], action_id=BLOCK_MASK_ACTION_ID)
     await rr.full_steps(wt)
     await rr.set_gate(a, "completed")
+    await _assert_refused(client, rr, wt, block, "wrong_action")
+
+
+async def test_rerun_answers_wrong_action_before_the_submit_gates(client, rr, dispatched):
+    """A ticket of another action whose stored request fails a gate is still told it
+    is the wrong action."""
+    a = rr.samples[0]
+    block, wt = await rr.make_block([(a, 1, 100)], action_id=BLOCK_MASK_ACTION_ID)
+    await rr.full_steps(wt)
+    await rr.set_gate(a, "completed")
+    await rr.pool.execute(
+        "UPDATE qiita.work_ticket SET resource_override = $2::jsonb WHERE work_ticket_idx = $1",
+        wt,
+        '{"mem_gb": 100000}',
+    )
     await _assert_refused(client, rr, wt, block, "wrong_action")
 
 

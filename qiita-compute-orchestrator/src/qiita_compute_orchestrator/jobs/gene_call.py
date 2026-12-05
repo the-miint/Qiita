@@ -58,17 +58,12 @@ from ..miint import (
     resolve_duckdb_memory_gb,
 )
 from ._assembly import READ_FASTX_MAX_BATCH_BYTES
+from ._assembly_subjects import MIN_RESIDUE_LENGTH_BP
 from .assembly_hash import _file_meta
 
 _LOG = logging.getLogger(__name__)
 
 YAML_STEP_NAME = "gene_call"
-
-# The shortest unbinned contig CheckM scores. `residue_split.py` owns the value and why
-# (it runs in the CheckM container and cannot import this package); a test pins the two
-# equal, since a contig scored by one and not called by the other is a subject CheckM
-# calls Prodigal on itself.
-MIN_RESIDUE_LENGTH_BP = 300_000
 
 # CheckM's switch from single to metagenomic mode, on the subject's total length.
 _CHECKM_META_BELOW_BP = 100_000

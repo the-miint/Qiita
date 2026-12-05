@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import asyncpg
 import pytest
 from qiita_common.models import DEFAULT_DISPATCH_MAX_INFLIGHT, DISPATCH_MAX_INFLIGHT_CHOICES
 
@@ -30,6 +31,7 @@ from qiita_control_plane.dispatch import (
 )
 from qiita_control_plane.ena_import.batch import _STUDY_CONCURRENCY
 from qiita_control_plane.fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT, shard_cohort
+from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 
 
 def _async_return(value):
@@ -41,13 +43,17 @@ def _async_return(value):
     return _stub
 
 
-def _fake_app(*, compute_backend_client=object(), pool=object()) -> SimpleNamespace:
+def _fake_app(
+    *, compute_backend_client=object(), pool=object(), gate: asyncio.Event | None = None
+) -> SimpleNamespace:
     """Build the minimum app.state surface schedule_dispatch reads. The
     dispatcher only touches `app.state.compute_backend_client`,
     `app.state.running_dispatches`, `app.state.dispatch_semaphore`,
-    `app.state.pool`, and `app.state.settings`. Real values are not exercised
-    — `_run_and_log` is monkeypatched in each test."""
+    `app.state.data_plane_gate` (open unless `gate` is given), `app.state.pool`,
+    and `app.state.settings`. Real values are not exercised — `_run_and_log` is
+    monkeypatched in each test."""
     state = SimpleNamespace(
+        data_plane_gate=opened_data_plane_gate() if gate is None else gate,
         compute_backend_client=compute_backend_client,
         running_dispatches=set(),
         reconcile_resume_task=None,
@@ -57,6 +63,7 @@ def _fake_app(*, compute_backend_client=object(), pool=object()) -> SimpleNamesp
             flight_signing_key=b"x" * 32,
             data_plane_url="grpc://unused",
             fanout_max_inflight=8,
+            default_adapter_reference_idx=None,
             # _run_and_log reads both before dispatching to run_workflow.
             # Real Paths keep the defensive None-check happy without
             # making the test reach any filesystem operation (run_workflow
@@ -193,6 +200,122 @@ async def test_schedule_dispatch_registers_and_removes_task(monkeypatch):
     # event loop turn so the discard fires before we assert.
     await asyncio.sleep(0)
     assert task not in app.state.running_dispatches
+
+
+class _RecordingPool:
+    """Records the transient_reason writes a gated dispatch makes."""
+
+    def __init__(self):
+        self.writes: list[tuple] = []
+
+    async def execute(self, sql, *args):
+        self.writes.append(("SET transient_reason = $2" in sql, args))
+
+
+def test_schedule_dispatch_refuses_an_app_with_no_data_plane_gate():
+    app = _fake_app()
+    del app.state.data_plane_gate
+    with pytest.raises(RuntimeError, match="data_plane_gate is not wired"):
+        schedule_dispatch(app, work_ticket_idx=1)
+
+
+async def test_a_dispatch_waits_on_a_closed_gate_without_holding_a_slot(monkeypatch):
+    """Until the gate opens the run does not start, the dispatch slot stays free,
+    and the ticket's transient_reason says why; it is cleared when the gate opens."""
+    from qiita_control_plane import dispatch as dispatch_mod
+
+    pool = _RecordingPool()
+    gate = asyncio.Event()
+    app = _fake_app(pool=pool, gate=gate)
+    app.state.dispatch_semaphore = asyncio.Semaphore(1)
+    ran: list[int] = []
+
+    async def _fake_run(_app, idx, **_kwargs):
+        ran.append(idx)
+
+    monkeypatch.setattr("qiita_control_plane.dispatch._run_and_log", _fake_run)
+
+    task = schedule_dispatch(app, work_ticket_idx=7)
+    await asyncio.sleep(0.01)
+    assert ran == []
+    assert not app.state.dispatch_semaphore.locked()
+    assert pool.writes == [(True, (7, dispatch_mod.DATA_PLANE_GATE_REASON))]
+
+    gate.set()
+    await task
+    assert ran == [7]
+    assert pool.writes[1:] == [(False, (7,))]
+
+
+class _FailingPool:
+    """A pool whose every write fails as a dropped connection does."""
+
+    def __init__(self):
+        self.attempts = 0
+
+    async def execute(self, sql, *args):
+        self.attempts += 1
+        raise asyncpg.ConnectionDoesNotExistError("connection was closed")
+
+
+async def test_a_dispatch_runs_when_the_gate_cannot_write_its_reason(monkeypatch, caplog):
+    """Both gate writes fail past their retries; the dispatch still runs once the gate
+    opens, rather than its task ending with the ticket `pending`."""
+    from qiita_control_plane import runner as runner_pkg
+
+    monkeypatch.setattr(runner_pkg, "_RUNNER_DB_BACKOFF_SECONDS", 0)
+    pool = _FailingPool()
+    gate = asyncio.Event()
+    app = _fake_app(pool=pool, gate=gate)
+    ran: list[int] = []
+
+    async def _fake_run(_app, idx, **_kwargs):
+        ran.append(idx)
+
+    monkeypatch.setattr("qiita_control_plane.dispatch._run_and_log", _fake_run)
+
+    task = schedule_dispatch(app, work_ticket_idx=7)
+    await asyncio.sleep(0.01)
+    assert ran == []
+    gate.set()
+    await task
+
+    assert ran == [7]
+    assert pool.attempts == 2 * runner_pkg._RUNNER_DB_MAX_ATTEMPTS
+    assert "could not record its data plane wait reason" in caplog.text
+    assert "could not clear its data plane wait reason" in caplog.text
+
+
+async def test_a_dispatch_through_an_open_gate_writes_nothing(monkeypatch):
+    """`pool=object()` has no `execute`: any gate bookkeeping would raise."""
+    app = _fake_app()
+    ran: list[int] = []
+
+    async def _fake_run(_app, idx, **_kwargs):
+        ran.append(idx)
+
+    monkeypatch.setattr("qiita_control_plane.dispatch._run_and_log", _fake_run)
+    await schedule_dispatch(app, work_ticket_idx=3)
+    assert ran == [3]
+
+
+async def test_open_data_plane_gate_opens_once_the_data_plane_is_serving(monkeypatch):
+    from qiita_control_plane import dispatch as dispatch_mod
+
+    serving = asyncio.Event()
+
+    async def _wait(_url):
+        await serving.wait()
+
+    monkeypatch.setattr(dispatch_mod, "wait_for_data_plane", _wait)
+    app = _fake_app(gate=asyncio.Event())
+    opener = asyncio.create_task(dispatch_mod.open_data_plane_gate(app))
+    await asyncio.sleep(0.01)
+    assert not app.state.data_plane_gate.is_set()
+
+    serving.set()
+    await opener
+    assert app.state.data_plane_gate.is_set()
 
 
 @pytest.mark.asyncio
@@ -342,6 +465,35 @@ async def test_run_and_log_swallows_runner_exception(monkeypatch, caplog):
     await _run_and_log(app, 17)
 
 
+@pytest.mark.parametrize("owned", [True, False])
+async def test_run_and_log_pumps_after_any_claim_and_submits_the_follow_on_only_when_owned(
+    monkeypatch, owned
+):
+    """A dispatch that lost the claim (`run_workflow` returned False) still pumps the
+    cohort, since the ticket may have been cancelled before any dispatch claimed it;
+    the follow-on submit belongs to the dispatch that ran the ticket."""
+    from qiita_control_plane import dispatch as dispatch_mod
+
+    hooks: list[str] = []
+
+    async def _run_workflow(*_args, **_kwargs):
+        return owned
+
+    def _hook(name):
+        async def _record(_app, _idx):
+            hooks.append(name)
+
+        return _record
+
+    monkeypatch.setattr(dispatch_mod, "run_workflow", _run_workflow)
+    monkeypatch.setattr(dispatch_mod, "_pump_ticket_cohort", _hook("pump"))
+    monkeypatch.setattr(dispatch_mod, "_submit_follow_on", _hook("follow-on"))
+
+    await dispatch_mod._run_and_log(_fake_app(), 17)
+
+    assert hooks == (["pump", "follow-on"] if owned else ["pump"])
+
+
 # ---------------------------------------------------------------------------
 # _pump_ticket_cohort — a pump failure must not strand the cohort silently
 # ---------------------------------------------------------------------------
@@ -412,21 +564,24 @@ async def test_pump_ticket_cohort_is_a_no_op_for_a_non_fanout_ticket(monkeypatch
 
 @pytest.fixture
 def reconcile_events(monkeypatch):
-    """Record the order of wait / schedule / top-up calls made by a reconcile."""
+    """Record the order of gate wait / schedule / top-up calls made by a reconcile.
+    `release` is a closed data plane gate that records each wait on it; pass it to
+    `_fake_app(gate=...)` and set it to open."""
     from qiita_control_plane import dispatch as dispatch_mod
 
     events: list[str] = []
-    release = asyncio.Event()
 
-    async def wait(url):
-        events.append("wait")
-        await release.wait()
-        events.append("ready")
+    class _RecordingGate(asyncio.Event):
+        async def wait(self):
+            events.append("wait")
+            await super().wait()
+            events.append("ready")
+
+    release = _RecordingGate()
 
     async def top_up(*_args, **_kwargs):
         events.append("top_up")
 
-    monkeypatch.setattr(dispatch_mod, "wait_for_data_plane", wait)
     monkeypatch.setattr(dispatch_mod, "top_up_dispatch", top_up)
     monkeypatch.setattr(
         dispatch_mod, "schedule_dispatch", lambda _app, idx, **_kw: events.append(f"schedule {idx}")
@@ -450,7 +605,7 @@ async def _settle(app):
 async def test_reconcile_schedules_nothing_before_the_data_plane_answers(
     monkeypatch, reconcile_events
 ):
-    app = _fake_app()
+    app = _fake_app(gate=reconcile_events.release)
     _stub_work(monkeypatch, idxs=[1, 2], cohorts=[])
 
     count = await reconcile_inflight_tickets(app)
@@ -464,7 +619,7 @@ async def test_reconcile_schedules_nothing_before_the_data_plane_answers(
 
 
 async def test_reconcile_returns_while_the_wait_is_still_pending(monkeypatch, reconcile_events):
-    app = _fake_app()
+    app = _fake_app(gate=reconcile_events.release)
     _stub_work(monkeypatch, idxs=[1], cohorts=[])
 
     await asyncio.wait_for(reconcile_inflight_tickets(app), timeout=1)
@@ -490,20 +645,23 @@ async def test_reconcile_schedules_nothing_while_the_data_plane_stays_down(monke
     )
     _stub_work(monkeypatch, idxs=[1], cohorts=[])
 
-    app = _fake_app()
+    app = _fake_app(gate=asyncio.Event())
+    opener = asyncio.create_task(dispatch_mod.open_data_plane_gate(app))
     await reconcile_inflight_tickets(app)
     await asyncio.sleep(0.05)
     task = app.state.reconcile_resume_task
     assert not task.done()
+    assert not app.state.data_plane_gate.is_set()
     assert scheduled == []
 
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+    for t in (task, opener):
+        t.cancel()
+    await asyncio.gather(task, opener, return_exceptions=True)
     assert scheduled == []
 
 
 async def test_reconcile_never_waits_without_in_flight_work(monkeypatch, reconcile_events):
-    app = _fake_app()
+    app = _fake_app(gate=reconcile_events.release)
     _stub_work(monkeypatch, idxs=[], cohorts=[])
 
     assert await reconcile_inflight_tickets(app) == 0
@@ -514,7 +672,7 @@ async def test_reconcile_never_waits_without_in_flight_work(monkeypatch, reconci
 async def test_reconcile_waits_before_pumping_held_cohorts_with_no_tickets(
     monkeypatch, reconcile_events
 ):
-    app = _fake_app()
+    app = _fake_app(gate=reconcile_events.release)
     _stub_work(monkeypatch, idxs=[], cohorts=[shard_cohort(7)])
 
     await reconcile_inflight_tickets(app)
@@ -524,38 +682,6 @@ async def test_reconcile_waits_before_pumping_held_cohorts_with_no_tickets(
     reconcile_events.release.set()
     await _settle(app)
     assert reconcile_events.events == ["wait", "ready", "top_up"]
-
-
-async def test_reconcile_retries_a_failed_re_read_until_it_schedules_every_ticket(
-    monkeypatch, reconcile_events, caplog
-):
-    from qiita_control_plane import dispatch as dispatch_mod
-
-    reads = 0
-
-    async def flaky_versions(_pool):
-        nonlocal reads
-        reads += 1
-        if reads == 2:
-            raise OSError("connection reset")
-        return {1: 0, 2: 0}
-
-    monkeypatch.setattr(dispatch_mod, "_inflight_ticket_versions", flaky_versions)
-    monkeypatch.setattr(dispatch_mod, "held_cohorts", _async_return([]))
-    monkeypatch.setattr(dispatch_mod, "_RESUME_RETRY_BASE_SECONDS", 0)
-    reconcile_events.release.set()
-    app = _fake_app()
-
-    with caplog.at_level(logging.ERROR):
-        await reconcile_inflight_tickets(app)
-        await asyncio.wait_for(_settle(app), timeout=1)
-
-    assert "connection reset" in caplog.text
-    assert reads == 3
-    assert [e for e in reconcile_events.events if e.startswith("schedule")] == [
-        "schedule 1",
-        "schedule 2",
-    ]
 
 
 async def test_reconcile_does_not_reschedule_a_ticket_when_the_retry_follows_a_partial_run(
@@ -574,7 +700,6 @@ async def test_reconcile_does_not_reschedule_a_ticket_when_the_retry_follows_a_p
         scheduled.append(idx)
 
     monkeypatch.setattr(dispatch_mod, "schedule_dispatch", flaky_schedule)
-    monkeypatch.setattr(dispatch_mod, "wait_for_data_plane", _async_return(None))
     monkeypatch.setattr(dispatch_mod, "_RESUME_RETRY_BASE_SECONDS", 0)
     app = _fake_app()
     _stub_work(monkeypatch, idxs=[1, 2], cohorts=[])

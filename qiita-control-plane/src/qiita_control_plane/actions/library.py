@@ -51,6 +51,7 @@ from qiita_common.models import (
     INDEX_TYPE_RYPE_ROUTER,
     FeatureHashEntry,
     GenomeSource,
+    PlacementRunKey,
     QcCheckResult,
     ReadMaskBucket,
     ReadMaskReason,
@@ -66,12 +67,13 @@ from qiita_common.parquet import (
     ROW_GROUP_SIZE_BYTES,
     validate_parquet_path,
 )
+from qiita_common.placement_constants import MEMBERSHIP_FINGERPRINT_SQL
 from qiita_common.qc_reasons import load_qc_reasons
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE, genome_lineage_select_sql
 
 from ..auth.tickets import run_signed_flight_call, sign_action, sign_ticket
 from ..miint import converted_batches, duckdb_connect, run_on_connection
-from ..problem_list import capped
+from ..problem_list import MAX_REPORTED_IDS, capped
 from ..repositories import require_transaction
 from ..repositories.alignment_definition import (
     ALIGNMENT_SAMPLE_COMPLETED,
@@ -163,13 +165,26 @@ _ANNOTATION_MAP_COLUMNS = (
     "strand",
 )
 
-# How many collapsed record groups the membership warning names before it says it
-# cut the list. Same name and value as runner/_reference.py and
-# runner/_feature_table.py, which cap their own reports.
-_MAX_REPORTED = 20
-
 # Unmatched genome-map read_ids named in `_check_genome_map`'s error and warning.
 _GENOME_MAP_UNMATCHED_EXAMPLES = 5
+
+# How many conflicting features a refused genome map names, and the most characters
+# their listing may take: the runner stores a failure reason cut at
+# `step_progress.FAILURE_REASON_MAX_CHARS`, and the message's own text takes about
+# 500 characters.
+_GENOME_LINK_CONFLICT_EXAMPLES = 20
+_GENOME_LINK_CONFLICT_EXAMPLE_CHARS = 1400
+
+# Held for the whole of `_associate_genomes`, from the conflict check to the last link
+# written, so two loads sharing an unlinked sequence under different names cannot both
+# pass the check. Distinct from every key in `repositories`' registry.
+_GENOME_LINK_ADVISORY_LOCK_KEY = 4_310_290_151
+
+# How often a load waiting on that lock asks for it again. The wait has no bound: a
+# second load waits for the first to finish its links. It polls with
+# `pg_try_advisory_lock` because a blocking `pg_advisory_lock` is a statement under the
+# pool's `command_timeout` (`db.get_pool`), which would end the wait early.
+_GENOME_LINK_LOCK_POLL_SECONDS = 1.0
 
 # Files library actions write into their attempt's directory; MINT_FEATURES' is
 # `qiita_common.actions.MINT_FEATURES_OUTPUT_BASENAME`. runner._reconstruct rebuilds
@@ -186,6 +201,7 @@ MINT_ANNOTATION_FEATURES_OUTPUT_BASENAME = "annotation_feature_map.parquet"
 MINT_ANNOTATION_MAP_OUTPUT_BASENAME = "annotation_map.parquet"
 MINT_GENE_FEATURES_OUTPUT_BASENAME = "gene_feature_map.parquet"
 SUBJECT_GENOME_MAP_OUTPUT_BASENAME = "subject_genome_map.parquet"
+ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME = "assembly_membership.parquet"
 
 # GFF3 attributes carrying cross-references into an annotation authority, in the two
 # spellings the common annotators use (`Dbxref` is GFF3-spec and what NCBI emits;
@@ -458,6 +474,113 @@ def _check_genome_map(genome_map_path: Path, manifest_path: Path, scope: str) ->
     return has_prep
 
 
+class GenomeLinkConflict(ValueError):
+    """A genome map names an already-linked sequence only under genome names it is not
+    linked to. Raised before any link of the map is written."""
+
+
+async def _refuse_genome_link_conflicts(
+    pool: asyncpg.Pool,
+    duck: duckdb.DuckDBPyConnection,
+    load_sql: str,
+    load_params: list[str],
+) -> None:
+    """Raise `GenomeLinkConflict` when some sequence of this load already has
+    `qiita.feature_genome` links and none of them names a genome this load gives it.
+
+    `qiita.feature_genome` is shared by every reference: `feature_idx` is the sequence's
+    content hash, so a second reference holding the same sequence links it again, and
+    every reference's genome map returns every genome the sequence is linked to. A
+    second name for one organism (`G000006865` beside `GCA_G000006865`) therefore splits
+    each read on that sequence between two rows of a feature table. A sequence may still
+    belong to two genomes (a plasmid): a load that names one genome the sequence already
+    has passes, and can add others. A load that resumes after a partial write also
+    passes, since the links it wrote name its own genomes.
+
+    The load's links are staged into a temporary table on one connection and compared
+    there, so a genome-scale map is never held in Python.
+    """
+    batches = converted_batches(
+        duck,
+        f"SELECT DISTINCT feature_idx, genome_source, genome_source_id, read_id FROM ({load_sql})",
+        load_params,
+        _CHUNK_SIZE,
+        pa.RecordBatch.to_pydict,
+    )
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(
+            "CREATE TEMP TABLE genome_link_load (feature_idx BIGINT NOT NULL,"
+            " source TEXT NOT NULL, source_id TEXT NOT NULL, read_id TEXT NOT NULL)"
+            " ON COMMIT DROP"
+        )
+        async for cols in batches:
+            await conn.execute(
+                "INSERT INTO genome_link_load"
+                " SELECT * FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[])",
+                cols["feature_idx"],
+                cols["genome_source"],
+                cols["genome_source_id"],
+                cols["read_id"],
+            )
+        await conn.execute("CREATE INDEX ON genome_link_load (feature_idx)")
+        await conn.execute("ANALYZE genome_link_load")
+        rows = await conn.fetch(
+            "WITH linked AS ("
+            "  SELECT fg.feature_idx, g.source, g.source_id"
+            "  FROM qiita.feature_genome fg JOIN qiita.genome g USING (genome_idx)"
+            "  WHERE EXISTS (SELECT 1 FROM genome_link_load l"
+            "                WHERE l.feature_idx = fg.feature_idx)"
+            "), conflicting AS ("
+            "  SELECT DISTINCT l.feature_idx FROM genome_link_load l"
+            "  WHERE EXISTS (SELECT 1 FROM linked k WHERE k.feature_idx = l.feature_idx)"
+            "  AND NOT EXISTS (SELECT 1 FROM genome_link_load l2 JOIN linked k"
+            "                  ON k.feature_idx = l2.feature_idx AND k.source = l2.source"
+            "                  AND k.source_id = l2.source_id"
+            "                  WHERE l2.feature_idx = l.feature_idx)"
+            ")"
+            " SELECT count(*) OVER () AS total, c.feature_idx,"
+            "  (SELECT min(l.read_id) FROM genome_link_load l"
+            "   WHERE l.feature_idx = c.feature_idx) AS read_id,"
+            "  (SELECT array_agg(DISTINCT l.source || ':' || l.source_id)"
+            "   FROM genome_link_load l WHERE l.feature_idx = c.feature_idx) AS loaded,"
+            "  (SELECT array_agg(DISTINCT k.source || ':' || k.source_id)"
+            "   FROM linked k WHERE k.feature_idx = c.feature_idx) AS existing"
+            " FROM conflicting c ORDER BY c.feature_idx LIMIT $1",
+            _GENOME_LINK_CONFLICT_EXAMPLES,
+        )
+    if rows:
+        raise GenomeLinkConflict(_genome_link_conflict_message(rows))
+
+
+def _genome_link_conflict_message(rows: list) -> str:
+    """The refusal for `rows`, each with `total`, `read_id`, `loaded` and `existing`.
+
+    The examples take at most `_GENOME_LINK_CONFLICT_EXAMPLE_CHARS`; the first is
+    always listed, cut to that length if it is longer on its own."""
+    listed: list[str] = []
+    for r in rows:
+        example = (
+            f"{r['read_id']}: map says {sorted(r['loaded'])},"
+            f" already linked to {sorted(r['existing'])}"
+        )
+        if not listed:
+            listed.append(example[:_GENOME_LINK_CONFLICT_EXAMPLE_CHARS])
+            continue
+        if sum(len(e) + 2 for e in listed) + len(example) > _GENOME_LINK_CONFLICT_EXAMPLE_CHARS:
+            break
+        listed.append(example)
+    examples = "; ".join(listed)
+    return (
+        f"genome_map links {rows[0]['total']} sequence(s) that are already linked to"
+        f" genomes only under other genome names, which would give each a second genome"
+        f" in every reference that holds it and split its reads between them. Rename"
+        f" them in the genome map to the names they already carry, or, if the new names"
+        f" are intended (a sequence shared by two organisms), load again with"
+        f" --allow-genome-conflicts and --reference-idx set to the reference_idx this"
+        f" load printed. First {len(listed)}, by FASTA header: {examples}"
+    )
+
+
 async def _associate_genomes(
     pool: asyncpg.Pool,
     manifest_path: Path,
@@ -465,6 +588,7 @@ async def _associate_genomes(
     feature_map_path: Path,
     *,
     has_prep: bool,
+    allow_genome_conflicts: bool = False,
 ) -> None:
     """Write qiita.feature_genome (and qiita.genome) rows for `genome_map_path`.
 
@@ -477,28 +601,55 @@ async def _associate_genomes(
     `_CHUNK_SIZE` batches so a genome-scale map never materializes in Python.
 
     `has_prep` is `_check_genome_map`'s result; `mint_features` runs that check
-    before minting.
+    before minting. Unless `allow_genome_conflicts`, `_refuse_genome_link_conflicts`
+    runs before the first link is written.
     """
     with duckdb_connect() as duck:
         prep_select = "g.prep_sample_idx" if has_prep else "CAST(NULL AS BIGINT) AS prep_sample_idx"
-        batches = converted_batches(
-            duck,
-            f"SELECT fm.feature_idx, g.genome_source, g.genome_source_id, {prep_select}"
+        sources = [str(manifest_path), str(genome_map_path), str(feature_map_path)]
+        joined = (
+            "SELECT fm.feature_idx, g.genome_source, g.genome_source_id, {prep}, m.read_id"
             " FROM read_parquet(?) AS m"
             " JOIN read_parquet(?) AS g USING (read_id)"
-            " JOIN read_parquet(?) AS fm USING (sequence_hash)",
-            [str(manifest_path), str(genome_map_path), str(feature_map_path)],
-            _CHUNK_SIZE,
-            pa.RecordBatch.to_pydict,
+            " JOIN read_parquet(?) AS fm USING (sequence_hash)"
         )
-        async for cols in batches:
-            async with pool.acquire() as conn, conn.transaction():
-                await _write_genome_associations(
-                    conn,
-                    cols["feature_idx"],
-                    cols["genome_source"],
-                    cols["genome_source_id"],
-                    cols["prep_sample_idx"],
+        # A session lock on a connection of its own: the check and each batch of
+        # links commit in transactions of their own, which a transaction lock
+        # cannot span. When an unlock does not run (a cancel), the pool's reset of
+        # the released connection frees it; an integration test pins that.
+        async with pool.acquire() as lock_conn:
+            waited = False
+            while not await lock_conn.fetchval(
+                "SELECT pg_try_advisory_lock($1)", _GENOME_LINK_ADVISORY_LOCK_KEY
+            ):
+                if not waited:
+                    _log.info("waiting for another reference load to finish its genome links")
+                    waited = True
+                await asyncio.sleep(_GENOME_LINK_LOCK_POLL_SECONDS)
+            try:
+                if not allow_genome_conflicts:
+                    await _refuse_genome_link_conflicts(
+                        pool, duck, joined.format(prep=prep_select), sources
+                    )
+                batches = converted_batches(
+                    duck,
+                    joined.format(prep=prep_select),
+                    sources,
+                    _CHUNK_SIZE,
+                    pa.RecordBatch.to_pydict,
+                )
+                async for cols in batches:
+                    async with pool.acquire() as conn, conn.transaction():
+                        await _write_genome_associations(
+                            conn,
+                            cols["feature_idx"],
+                            cols["genome_source"],
+                            cols["genome_source_id"],
+                            cols["prep_sample_idx"],
+                        )
+            finally:
+                await lock_conn.execute(
+                    "SELECT pg_advisory_unlock($1)", _GENOME_LINK_ADVISORY_LOCK_KEY
                 )
 
 
@@ -584,6 +735,7 @@ async def mint_features(
     genome_map_path: Path | None = None,
     output_basename: str = MINT_FEATURES_OUTPUT_BASENAME,
     scope: str = "mint-features",
+    allow_genome_conflicts: bool = False,
 ) -> tuple[Path, int, int]:
     """Mint feature_idx values for sequence hashes in a manifest Parquet file.
 
@@ -615,7 +767,9 @@ async def mint_features(
     `(read_id TEXT, genome_source TEXT, genome_source_id TEXT)`, JOINed on the
     manifest's read_id. `_check_genome_map` runs before anything is minted: a map
     matching no read_id raises ValueError, and a partial match logs a warning
-    tagged with `scope`.
+    tagged with `scope`. A map that names an already-linked sequence only under other
+    genome names raises `GenomeLinkConflict` before any link is written, unless
+    `allow_genome_conflicts`.
     """
     if not manifest_path.exists():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
@@ -690,7 +844,12 @@ async def mint_features(
 
     if genome_map_path is not None:
         await _associate_genomes(
-            pool, manifest_path, genome_map_path, feature_map_path, has_prep=has_prep
+            pool,
+            manifest_path,
+            genome_map_path,
+            feature_map_path,
+            has_prep=has_prep,
+            allow_genome_conflicts=allow_genome_conflicts,
         )
 
     return feature_map_path, total_minted, total_reused
@@ -1203,10 +1362,10 @@ def _warn_on_collapsed_records(scope: str, manifest_path: Path) -> int:
         # to `collapsed`.
         groups = duck.execute(
             MANIFEST_COLLAPSED_RECORDS_SQL,
-            [str(manifest_path), _MAX_REPORTED + 1],
+            [str(manifest_path), MAX_REPORTED_IDS + 1],
         ).fetchall()
-    elided = " (truncated)" if len(groups) > _MAX_REPORTED else ""
-    listed = "; ".join(", ".join(read_ids) for (read_ids,) in groups[:_MAX_REPORTED])
+    elided = " (truncated)" if len(groups) > MAX_REPORTED_IDS else ""
+    listed = "; ".join(", ".join(read_ids) for (read_ids,) in groups[:MAX_REPORTED_IDS])
     _log.warning(
         "%s: %s submitted record(s) collapsed to %s feature(s) — %s record(s) are absent. "
         "Records sharing a canonical hash: %s%s",
@@ -1674,8 +1833,8 @@ async def export_assembly_member_genome(
 
     The row set is `ASSEMBLY_GENOME_MAP_PAIRS_SQL`, shared verbatim with the REST map
     the client-side recipe reads, so the two drivers cannot disagree about which
-    contigs have a genome. `fetch_assembly_genome_subject` selects through the same
-    predicate for the per-subject bridge, one projection up — that shares which
+    contigs have a genome. `fetch_assembly_run_genome` selects through the same
+    predicate for the per-genome quality join, one projection up — that shares which
     GENOMES exist, not which contigs. That row set admits MAG and LCG rows only, so a
     contig can be absent from this map and present in `qiita.assembly_membership`.
 
@@ -2025,19 +2184,12 @@ async def mint_gene_features(
     )
 
 
-async def export_subject_genome_map(
-    pool: asyncpg.Pool, prep_sample_idx: int, processing_idx: int, output_dir: Path
-) -> Path:
-    """One assembly run's subjects and their genomes, `(kind, bin_id, genome_idx)`,
-    from qiita.assembly_membership, as a Parquet under
-    `SUBJECT_GENOME_MAP_OUTPUT_BASENAME`: how a job, which has no database access,
-    names a subject by its genome. `write_assembly_membership` mints the genomes;
-    Postgres holds one genome per subject of a run.
-
-    Raises when the run has no membership rows, or when any row has no genome (a
-    row written before genomes were minted, which `backfill/assembly_genome.py`
-    fills): a subject left out of the map would leave its rows unnamed downstream.
-    """
+async def _require_run_membership_with_genomes(
+    pool: asyncpg.Pool, primitive: str, prep_sample_idx: int, processing_idx: int
+) -> None:
+    """Raise unless the run has membership rows and every one has a genome: a row
+    without one (written before genomes were minted, which `backfill/assembly_genome.py`
+    fills) would leave its contig's subject unnamed downstream."""
     async with pool.acquire() as conn:
         missing, total = await conn.fetchrow(
             "SELECT count(*) FILTER (WHERE genome_idx IS NULL), count(*)"
@@ -2048,10 +2200,26 @@ async def export_subject_genome_map(
         )
     if total == 0 or missing:
         raise RuntimeError(
-            f"export-subject-genome-map: assembly run (prep_sample {prep_sample_idx},"
+            f"{primitive}: assembly run (prep_sample {prep_sample_idx},"
             f" processing {processing_idx}) has {total} membership row(s), {missing}"
             " without a genome_idx"
         )
+
+
+async def export_subject_genome_map(
+    pool: asyncpg.Pool, prep_sample_idx: int, processing_idx: int, output_dir: Path
+) -> Path:
+    """One assembly run's subjects and their genomes, `(kind, bin_id, genome_idx)`,
+    from qiita.assembly_membership, as a Parquet under
+    `SUBJECT_GENOME_MAP_OUTPUT_BASENAME`: how a job, which has no database access,
+    names a subject by its genome. `write_assembly_membership` mints the genomes;
+    Postgres holds one genome per subject of a run.
+
+    Raises as `_require_run_membership_with_genomes` says.
+    """
+    await _require_run_membership_with_genomes(
+        pool, "export-subject-genome-map", prep_sample_idx, processing_idx
+    )
     out = output_dir / SUBJECT_GENOME_MAP_OUTPUT_BASENAME
     await _export_query_to_parquet(
         pool,
@@ -2065,6 +2233,100 @@ async def export_subject_genome_map(
         ),
         sink=out,
     )
+    return out
+
+
+async def lake_membership_fingerprint(
+    *, prep_sample_idx: int, processing_idx: int, signing_key: bytes, data_plane_url: str
+) -> str | None:
+    """The fingerprint (`qiita_common.placement_constants.MEMBERSHIP_FINGERPRINT_SQL`) of
+    one assembly run's lake `assembly_membership`, from the data plane's
+    `membership_fingerprint` DoAction; None when the lake holds no row of the run.
+    Raises pyarrow.flight.FlightError on transport / data-plane failure."""
+    results = await run_signed_flight_call(
+        lambda: sign_action(
+            action="membership_fingerprint",
+            payload={"prep_sample_idx": prep_sample_idx, "processing_idx": processing_idx},
+            secret=signing_key,
+        ),
+        lambda token: _do_action("membership_fingerprint", data_plane_url, token),
+    )
+    if not results:
+        raise RuntimeError("membership_fingerprint DoAction returned no result")
+    return json.loads(results[0].body.to_pybytes())["membership_fingerprint"]
+
+
+def _parquet_membership_fingerprint(path: Path) -> str:
+    """`MEMBERSHIP_FINGERPRINT_SQL` over a membership Parquet's rows; blocking."""
+    with duckdb_connect() as conn:
+        return conn.execute(
+            f"SELECT {MEMBERSHIP_FINGERPRINT_SQL} FROM read_parquet(?)", [str(path)]
+        ).fetchone()[0]
+
+
+async def export_assembly_membership(
+    pool: asyncpg.Pool,
+    prep_sample_idx: int,
+    processing_idx: int,
+    output_dir: Path,
+    *,
+    signing_key: bytes,
+    data_plane_url: str,
+) -> Path:
+    """One assembly run's membership rows, `(feature_idx, kind, bin_id, genome_idx)`,
+    from qiita.assembly_membership, as a Parquet under
+    `ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME`: which subject each contig of the run belongs
+    to, for a job that has no database access.
+
+    Postgres keeps a row the lake's copy has since replaced
+    (`repositories.assembly.ASSEMBLY_MEMBERSHIP_ROWS_SQL`). A placement records the
+    fingerprint of these rows, and the lake's `_current` macros compare it with the
+    fingerprint of the lake's rows, so the export is refused unless the two
+    fingerprints are equal: the rows are the lake's, kind and bin_id included.
+
+    Raises as `_require_run_membership_with_genomes` says, and when the fingerprints
+    differ.
+    """
+    await _require_run_membership_with_genomes(
+        pool, "export-assembly-membership", prep_sample_idx, processing_idx
+    )
+    out = output_dir / ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME
+    await _export_query_to_parquet(
+        pool,
+        sql=(
+            "SELECT feature_idx, kind, bin_id, genome_idx FROM qiita.assembly_membership"
+            " WHERE prep_sample_idx = $1 AND processing_idx = $2"
+        ),
+        params=(prep_sample_idx, processing_idx),
+        schema=pa.schema(
+            [
+                ("feature_idx", pa.int64()),
+                ("kind", pa.string()),
+                ("bin_id", pa.string()),
+                ("genome_idx", pa.int64()),
+            ]
+        ),
+        sink=out,
+    )
+    exported = await asyncio.to_thread(_parquet_membership_fingerprint, out)
+    lake = await lake_membership_fingerprint(
+        prep_sample_idx=prep_sample_idx,
+        processing_idx=processing_idx,
+        signing_key=signing_key,
+        data_plane_url=data_plane_url,
+    )
+    if lake is None:
+        raise RuntimeError(
+            f"export-assembly-membership: assembly run (prep_sample {prep_sample_idx},"
+            f" processing {processing_idx}) has no membership rows in the lake"
+        )
+    if exported != lake:
+        raise RuntimeError(
+            f"export-assembly-membership: assembly run (prep_sample {prep_sample_idx},"
+            f" processing {processing_idx}): the Postgres membership's fingerprint is"
+            f" {exported}, the lake's is {lake}; the two disagree on which contigs the run"
+            " holds or which subject one belongs to"
+        )
     return out
 
 
@@ -2615,7 +2877,7 @@ async def persist_qc_checks(
         if c.reason is not None and c.reason not in allowed[c.check]:
             problems.append(f"{c.check}: reason {c.reason!r} is not listed in qc_reasons.yml")
     if problems:
-        raise ValueError(f"invalid qc_checks: {'; '.join(capped(problems, _MAX_REPORTED))}")
+        raise ValueError(f"invalid qc_checks: {'; '.join(capped(problems, MAX_REPORTED_IDS))}")
     async with pool.acquire() as conn, conn.transaction():
         ticket = await conn.fetchrow(
             "SELECT mask_idx, alignment_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
@@ -3000,6 +3262,31 @@ async def mask_metrics_data(
     if not results:
         raise RuntimeError("mask_metrics DoAction returned no result")
     return json.loads(results[0].body.to_pybytes())
+
+
+async def current_placement_runs(
+    *,
+    processing_idxs: list[int],
+    signing_key: bytes,
+    data_plane_url: str,
+) -> list[PlacementRunKey]:
+    """The current runs of the placements `processing_idxs` names (placed over the
+    membership the lake holds now), from the data plane's `current_placement_runs`
+    DoAction. Raises pyarrow.flight.FlightError on transport / data-plane failure."""
+    results = await run_signed_flight_call(
+        lambda: sign_action(
+            action="current_placement_runs",
+            payload={"processing_idxs": processing_idxs},
+            secret=signing_key,
+        ),
+        lambda token: _do_action("current_placement_runs", data_plane_url, token),
+    )
+    if not results:
+        raise RuntimeError("current_placement_runs DoAction returned no result")
+    return [
+        PlacementRunKey.model_validate(run)
+        for run in json.loads(results[0].body.to_pybytes())["runs"]
+    ]
 
 
 async def delete_read_mask_block_data(
@@ -3799,6 +4086,7 @@ LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.WRITE_ASSEMBLY_MEMBERSHIP: write_assembly_membership,
     LibraryPrimitive.MINT_GENE_FEATURES: mint_gene_features,
     LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP: export_subject_genome_map,
+    LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP: export_assembly_membership,
     LibraryPrimitive.ACTIVATE_KREPP_BUILD: activate_krepp_build_of_reference,
     LibraryPrimitive.REGISTER_FILES: register_files,
     LibraryPrimitive.REGISTER_INDEX: register_index,

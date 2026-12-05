@@ -15,18 +15,21 @@ caller's gate CTE. Nothing else about the gate is assumed.
 from qiita_common.models import Tier
 
 # The per-study narrowing predicate for a plain user: a correlated NOT EXISTS over
-# the roster's `prep_sample_idx`, admitting a sample only when no linked study
-# denies it.
+# the roster's `prep_sample_idx`, admitting a prep_sample only when no linked
+# study denies it.
 #
 # SQL restatement of the policy the submission gate applies in Python
 # (`auth.guards.require_caller_has_admin_on_all_studies`, as reached from
 # work_ticket_submit.py). Arm for arm: the caller must hold Tier.ADMIN — or own the
 # study — on EVERY non-retired link; a study row that does not exist is skipped
-# (inner JOIN); a sample whose links are all retired is admitted (vacuous NOT
-# EXISTS). Nothing pins the two together, so a change to either belongs in a PR
-# that changes both — the guard carries the reciprocal note.
+# (inner JOIN); a prep_sample whose links are all retired is admitted (vacuous
+# NOT EXISTS). Nothing pins the two together, so a change to either belongs in a PR
+# that changes both — the guard carries the reciprocal note. The read rule's
+# public-default arm (`auth.guards._access_row_allows`) has no counterpart here:
+# the predicate is bound at Tier.ADMIN (`sample_scope_sql`), and a public
+# default admits no caller at a minimum above `viewer`.
 #
-# Composition note: as a GATE the orphan case means "you already named the sample".
+# Composition note: as a GATE the orphan case means "you already named the prep_sample".
 # As a FILTER it means every study-less prep_sample is visible to every caller.
 #
 # `{caller}` is the positional parameter holding the caller's principal_idx;
