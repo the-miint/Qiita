@@ -91,6 +91,7 @@ from .amplicon import _handle_submit_golay_demux
 from .assembly import DEFAULT_EXPORT_KINDS, EXPORT_KINDS, _handle_assembly_export
 from .auth import _handle_login, _handle_profile_set, _handle_whoami
 from .biosample import (
+    _APPROVAL_CODE_FLAG,
     _BIOSAMPLE_KEY_CHOICES,
     _BULK_CREATE_OUTPUT_FIELDS,
     _KEY_FLAG,
@@ -717,7 +718,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "tab-separated file with a header row, one biosample per row; columns named"
             f" {', '.join(BIOSAMPLE_ATTRIBUTE_FIELDS)} set those attributes, the"
             f" column that {_OWNER_BIOSAMPLE_ID_FIELD_NAME_FLAG} names sets the owner_biosample_id,"
-            " and every other column is metadata keyed on its header"
+            " and every other column is metadata keyed on its header; a column that names"
+            " no field and has a value becomes a new study-local text field"
         ),
     )
     p_biosample_bulk_create.add_argument(
@@ -743,6 +745,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "TSV file to write the created biosamples' identifiers to, one row per biosample"
             " in the input file's row order; it must not exist, and is written only on success"
+        ),
+    )
+    p_biosample_bulk_create.add_argument(
+        _APPROVAL_CODE_FLAG,
+        help=(
+            "the code printed at the top of a run's report; rerun with it to approve the"
+            " report and create the biosamples (if the file or the study's fields changed"
+            " since, nothing is created and a new report is printed)"
         ),
     )
     _add_global_internal_names_arg(p_biosample_bulk_create, keys="the TSV file's column headers")

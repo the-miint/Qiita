@@ -234,15 +234,8 @@ _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
 _APPROVAL_CODE_HEX_LENGTH = 12
 _AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
 _MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
-_MSG_BULK_IMPORT_APPROVAL_STALE = (
-    "nothing was created: the file's classification changed since approval code"
-    " {old_code} was issued."
-)
-_MSG_BULK_IMPORT_APPROVAL_STEPS = (
-    "If every column in {report} is used as you intend, approve by resending with"
-    " approval_code {code}. If not, change the file or the study's fields and send"
-    " it again for a new report."
-)
+_MSG_BULK_IMPORT_APPROVAL_STALE = "nothing was created: the file's classification changed since approval code {old_code} was issued."  # noqa: E501
+_MSG_BULK_IMPORT_APPROVAL_STEPS = "If every column in {report} is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
 
 
 @router.post(PATH_BIOSAMPLE_BY_STUDY, status_code=201)

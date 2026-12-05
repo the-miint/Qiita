@@ -6888,7 +6888,7 @@ async def test_import_biosamples_bulk_preview(ctx, matched_on, global_internal_n
         "empty_columns": [empty_column],
     }
     code = detail["approval_code"]
-    message = f"nothing was created: this file needs approval. If every column in the report is used as you intend, approve by resending with approval_code {code}. If not, change the file or the study's fields and send it again for a new report."  # noqa: E501
+    message = f"nothing was created: this file needs approval. If every column in the report is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
     assert detail == {"message": message, "approval_code": code, "report": report}
     assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
 
@@ -6943,7 +6943,7 @@ async def test_import_biosamples_bulk_approval_code_stale(ctx):
         "study_local_field_columns": [{"column": new_column, "data_type": FieldDataType.TEXT}],
     }
     code = detail["approval_code"]
-    message = f"nothing was created: the file's classification changed since approval code {old_code} was issued. If every column in the new report is used as you intend, approve by resending with approval_code {code}. If not, change the file or the study's fields and send it again for a new report."  # noqa: E501
+    message = f"nothing was created: the file's classification changed since approval code {old_code} was issued. If every column in the new report is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
     assert detail == {"message": message, "approval_code": code, "report": report}
     assert detail["approval_code"] != old_code
     assert await _bulk_study_counts(ctx, study_idx) == (0, 2)
@@ -6978,7 +6978,7 @@ async def test_import_biosamples_bulk_approval_code_wrong(ctx):
             }
         ],
     }
-    message = f"nothing was created: the file's classification changed since approval code {_WRONG_APPROVAL_CODE} was issued. If every column in the new report is used as you intend, approve by resending with approval_code {code}. If not, change the file or the study's fields and send it again for a new report."  # noqa: E501
+    message = f"nothing was created: the file's classification changed since approval code {_WRONG_APPROVAL_CODE} was issued. If every column in the new report is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
     assert resp.json()["detail"] == {"message": message, "approval_code": code, "report": report}
     assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
 
