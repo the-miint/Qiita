@@ -71,6 +71,7 @@ from qiita_common.models import (
     BiosampleStudyLinkResponse,
     BiosampleStudyLookupKey,
     BiosampleStudyLookupRequest,
+    FieldDataType,
     IdxsListResponse,
     MetadataChecklistRef,
     MetadataEntry,
@@ -231,6 +232,7 @@ _CHECK_VIOLATION_MESSAGES: dict[str, str] = {
 }
 _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
 _APPROVAL_CODE_HEX_LENGTH = 12
+_AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
 _MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
 _MSG_BULK_IMPORT_APPROVAL_STALE = (
     "nothing was created: the file's classification changed since approval code"
@@ -604,25 +606,25 @@ def _bulk_import_approval_code(
     return digest[:_APPROVAL_CODE_HEX_LENGTH]
 
 
-async def _require_bulk_import_approval(
+async def _approved_bulk_import_report(
     conn: asyncpg.Connection,
     *,
     study_idx: int,
     body: BiosampleBulkImportRequest,
     tiers: CallerMetadataTiers,
-) -> None:
-    """Raise a 409 whose detail is a `BiosampleBulkImportPreview` unless the
-    bulk import's report is empty or `body.approval_code` approves it. A code
-    sent for an empty report is ignored."""
+) -> BiosampleBulkImportReport:
+    """Return the bulk import's report when it is empty or `body.approval_code`
+    approves it; otherwise raise a 409 whose detail is a
+    `BiosampleBulkImportPreview`. A code sent for an empty report is ignored."""
     report = await _bulk_import_report(conn, study_idx=study_idx, body=body, tiers=tiers)
     report_lists = report.model_dump().values()
     if not any(report_lists):
-        return
+        return report
     code = _bulk_import_approval_code(
         report, study_idx=study_idx, global_internal_names=body.rows[0].global_internal_names
     )
     if body.approval_code == code:
-        return
+        return report
 
     # Word the answer by whether a code was sent at all.
     if body.approval_code is None:
@@ -635,6 +637,32 @@ async def _require_bulk_import_approval(
         message=f"{opening} {steps}", approval_code=code, report=report
     )
     raise HTTPException(status_code=409, detail=preview.model_dump(mode="json"))
+
+
+async def _create_new_column_fields(
+    conn: asyncpg.Connection,
+    *,
+    study_idx: int,
+    report: BiosampleBulkImportReport,
+    caller_idx: int,
+    tiers: CallerMetadataTiers,
+) -> None:
+    """Create a study-local field on study_idx for each column that `report`
+    lists as new, named for the column, with the auto-created field's data type
+    and every other attribute at its default."""
+    for new_column in report.new_study_local_field_columns:
+        create_request = BiosampleStudyFieldCreateRequest(
+            display_name=new_column.column, data_type=_AUTO_CREATED_FIELD_DATA_TYPE
+        )
+        await create_and_map_study_field(
+            conn,
+            spec=BIOSAMPLE_METADATA_SPEC,
+            study_idx=study_idx,
+            body=create_request,
+            caller_idx=caller_idx,
+            tiers=tiers,
+            response_model=BiosampleStudyFieldResponse,
+        )
 
 
 @router.post(PATH_BIOSAMPLE_BULK_BY_STUDY, status_code=201)
@@ -662,7 +690,8 @@ async def import_biosamples_bulk(
     Before any row is imported, the batch's columns are classified and reported.
     Unless that report is empty or `approval_code` matches the code it issues,
     the answer is a 409 whose detail is a `BiosampleBulkImportPreview`, and
-    nothing is created.
+    nothing is created. An approved run first creates a study-local text field
+    for each column that the report lists as new, in the same transaction.
     """
     # Two rows naming the same owner id would collide on the id field's unique
     # index mid-write, and the error would blame "another biosample" that is in
@@ -682,7 +711,12 @@ async def import_biosamples_bulk(
     async with tx() as conn:
         await _require_eligible_import_owner(conn, body.rows[0].owner_idx)
         tiers = await caller_metadata_tiers(conn, user)
-        await _require_bulk_import_approval(conn, study_idx=study_idx, body=body, tiers=tiers)
+        report = await _approved_bulk_import_report(
+            conn, study_idx=study_idx, body=body, tiers=tiers
+        )
+        await _create_new_column_fields(
+            conn, study_idx=study_idx, report=report, caller_idx=user.principal_idx, tiers=tiers
+        )
         checklist_idx_for: dict[str | None, int | None] = {}
         results: list[BiosampleImportResponse] = []
         deferred: list[tuple[int, Sequence[ResolvedFieldValue]]] = []

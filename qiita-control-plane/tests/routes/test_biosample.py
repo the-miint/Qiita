@@ -6373,15 +6373,23 @@ def _preview_approval_code(resp) -> str | None:
     return approval_code
 
 
-async def _post_biosamples_bulk(client, ctx, study_idx: int, rows: list[dict]):
-    """POST the bulk route, resend once with the approval code if it answers with a
-    preview, and return the last answer as it came."""
-    payload = {"rows": rows, "columns": _bulk_columns(rows)}
+async def _post_bulk_payload_approved(client, ctx, study_idx: int, payload: dict):
+    """POST `payload` to the bulk route, resend once with the approval code if it
+    answers with a preview, and return the last answer as it came."""
     resp = await _post_bulk_payload(client, ctx, study_idx, payload)
     approval_code = _preview_approval_code(resp)
     if approval_code is not None:
         approved_payload = {**payload, "approval_code": approval_code}
         resp = await _post_bulk_payload(client, ctx, study_idx, approved_payload)
+    return resp
+
+
+async def _post_biosamples_bulk(client, ctx, study_idx: int, rows: list[dict]):
+    """POST `rows` to the bulk route with the columns that the rows fill, resend
+    once with the approval code if it answers with a preview, and return the last
+    answer as it came."""
+    payload = {"rows": rows, "columns": _bulk_columns(rows)}
+    resp = await _post_bulk_payload_approved(client, ctx, study_idx, payload)
     return resp
 
 
@@ -6862,10 +6870,10 @@ async def test_import_biosamples_bulk_preview(ctx, matched_on, global_internal_n
                 "matched_on": matched_on,
                 "internal_name": global_field["internal_name"],
                 "display_name": global_field["display_name"],
-                "data_type": "text",
+                "data_type": FieldDataType.TEXT,
             }
         ],
-        "study_local_field_columns": [{"column": local_name, "data_type": "text"}],
+        "study_local_field_columns": [{"column": local_name, "data_type": FieldDataType.TEXT}],
         "new_study_local_field_columns": [
             {
                 "column": new_column,
@@ -6932,7 +6940,7 @@ async def test_import_biosamples_bulk_approval_code_stale(ctx):
     detail = resp.json()["detail"]
     report = {
         **_EMPTY_BULK_REPORT,
-        "study_local_field_columns": [{"column": new_column, "data_type": "text"}],
+        "study_local_field_columns": [{"column": new_column, "data_type": FieldDataType.TEXT}],
     }
     code = detail["approval_code"]
     message = f"nothing was created: the file's classification changed since approval code {old_code} was issued. If every column in the new report is used as you intend, approve by resending with approval_code {code}. If not, change the file or the study's fields and send it again for a new report."  # noqa: E501
@@ -6966,7 +6974,7 @@ async def test_import_biosamples_bulk_approval_code_wrong(ctx):
                 "matched_on": "display_name",
                 "internal_name": global_field["internal_name"],
                 "display_name": global_field["display_name"],
-                "data_type": "text",
+                "data_type": FieldDataType.TEXT,
             }
         ],
     }
@@ -6998,13 +7006,100 @@ async def test_import_biosamples_bulk_preview_attribute_named_metadata_column(ct
     assert preview.status_code == 409, preview.text
     report = {
         **_EMPTY_BULK_REPORT,
-        "study_local_field_columns": [{"column": "matrix_tube_id", "data_type": "text"}],
+        "study_local_field_columns": [
+            {"column": "matrix_tube_id", "data_type": FieldDataType.TEXT}
+        ],
         "blank_cells": [{"column": "matrix_tube_id", "blank_count": 1, "row_count": 2}],
     }
     assert preview.json()["detail"]["report"] == report
     approved_payload = {**payload, "approval_code": preview.json()["detail"]["approval_code"]}
     resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, approved_payload)
     assert resp.status_code == 201, resp.text
+
+
+async def test_import_biosamples_bulk_creates_new_column_fields(ctx):
+    """Tests the case where an approved file has a column that names no field, a
+    column blank in every row, and a global column: the new column becomes a
+    purely-local text field with every other attribute at its default, and holds
+    each row's value; the empty column gets no field."""
+    study_idx, global_field, local_name = await _seed_bulk_report_study(
+        ctx, suffix="bulk-new-fields"
+    )
+    id_field = unique_field_name("BulkId")
+    new_column = unique_field_name("New")
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], id_field, ["A", "B"])
+    for i, row in enumerate(rows):
+        row["metadata"] = {new_column: f"n{i}", global_field["display_name"]: f"g{i}"}
+    columns = [new_column, unique_field_name("Empty"), global_field["display_name"]]
+    payload = {"rows": rows, "columns": columns}
+
+    resp = await _post_bulk_payload_approved(ctx["wet"], ctx, study_idx, payload)
+
+    assert resp.status_code == 201, resp.text
+    fields = await ctx["pool"].fetch(
+        "SELECT display_name, biosample_global_field_idx, data_type::text, required,"
+        " description, tier_override::text, unique_in_study"
+        " FROM qiita.biosample_study_field"
+        " WHERE study_idx = $1 AND display_name <> ALL($2::text[]) ORDER BY display_name",
+        study_idx,
+        [id_field, local_name],
+    )
+    expected_fields = sorted(
+        [
+            {
+                "display_name": new_column,
+                "biosample_global_field_idx": None,
+                "data_type": FieldDataType.TEXT,
+                "required": False,
+                "description": None,
+                "tier_override": None,
+                "unique_in_study": False,
+            },
+            {
+                "display_name": global_field["display_name"],
+                "biosample_global_field_idx": global_field["idx"],
+                "data_type": None,
+                "required": None,
+                "description": None,
+                "tier_override": None,
+                "unique_in_study": False,
+            },
+        ],
+        key=lambda field: field["display_name"],
+    )
+    assert [dict(field) for field in fields] == expected_fields
+    biosample_idxs = [result["biosample_idx"] for result in resp.json()["results"]]
+    stored = await ctx["pool"].fetch(
+        "SELECT m.biosample_idx, m.value_text FROM qiita.biosample_metadata m"
+        " JOIN qiita.biosample_study_field f ON f.idx = m.biosample_study_field_idx"
+        " WHERE f.study_idx = $1 AND f.display_name = $2 ORDER BY m.biosample_idx",
+        study_idx,
+        new_column,
+    )
+    expected_stored = [(idx, f"n{i}") for i, idx in enumerate(biosample_idxs)]
+    assert [(r["biosample_idx"], r["value_text"]) for r in stored] == expected_stored
+
+
+async def test_import_biosamples_bulk_new_column_fields_roll_back(ctx):
+    """Tests the case where an approved run creates a field for a new column and
+    a later row then fails: the batch rolls back, the created field with it, and
+    the study is left with only the field it had before."""
+    study_idx, _, _ = await _seed_bulk_report_study(ctx, suffix="bulk-new-fields-rollback")
+    new_column = unique_field_name("New")
+    rows = _bulk_rows(
+        ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A", "not applicable"]
+    )
+    for row in rows:
+        row["metadata"] = {new_column: "n"}
+    payload = {"rows": rows, "columns": [new_column]}
+
+    resp = await _post_bulk_payload_approved(ctx["wet"], ctx, study_idx, payload)
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"].startswith(
+        "row 1 (counting from 0; owner_biosample_id_value='not applicable'): "
+    )
+    assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
 
 
 @pytest.mark.parametrize(
