@@ -205,9 +205,12 @@ class BiosampleBulkImportRequest(BaseModel):
     `columns` names every metadata and attribute column of the file, in file
     order and without the owner_biosample_id column; every metadata key and
     attribute that a row carries is among them, so a column that no row carries
-    was blank in every row. `approval_code`, when given, is the `approval_code`
-    of a `BiosampleBulkImportPreview` that an earlier request with the same file
-    was answered with.
+    was blank in every row. A column that a row carries as a metadata key is a
+    metadata column even when it is named like an attribute, and no row may then
+    set that attribute; a column named like an attribute that no row carries as
+    a metadata key is that attribute's column. `approval_code`, when given, is
+    the `approval_code` of a `BiosampleBulkImportPreview` that an earlier
+    request with the same file was answered with.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -262,12 +265,27 @@ class BiosampleBulkImportRequest(BaseModel):
 
         # A row's columns are its metadata keys and the attributes that it sets.
         listed = set(self.columns)
+        attribute_row_for: dict[str, int] = {}
+        metadata_row_for: dict[str, int] = {}
         for i, row in enumerate(self.rows):
             set_attributes = [a for a in BIOSAMPLE_ATTRIBUTE_FIELDS if getattr(row, a) is not None]
             unlisted = [c for c in [*row.metadata, *set_attributes] if c not in listed]
             if unlisted:
                 raise ValueError(
                     f"row {i} (rows count from 0) has column(s) not in columns: {unlisted}"
+                )
+            for attribute in set_attributes:
+                attribute_row_for.setdefault(attribute, i)
+            for key in row.metadata:
+                metadata_row_for.setdefault(key, i)
+
+        # A column is one kind throughout, since the report gives it one entry.
+        for column, i in attribute_row_for.items():
+            if column in metadata_row_for:
+                raise ValueError(
+                    f"column {column!r} is set as a biosample attribute in row {i} and"
+                    f" carried as a metadata key in row {metadata_row_for[column]} (rows"
+                    " count from 0); a column must be one or the other"
                 )
         return self
 

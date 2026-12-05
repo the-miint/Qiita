@@ -904,6 +904,12 @@ _GLOBAL_FIELD_KEY_COLUMN: dict[FieldKeyColumn, str] = {
 }
 
 
+def global_field_key_column(global_internal_names: bool) -> FieldKeyColumn:
+    """Return the name that a metadata key matches a global field on: its
+    internal_name when global_internal_names is set, else its display_name."""
+    return "internal_name" if global_internal_names else "display_name"
+
+
 def _field_rows_by_key(
     rows: list[asyncpg.Record], *, key_column: str = "display_name"
 ) -> dict[str, FieldRow]:
@@ -3343,7 +3349,7 @@ async def _resolve_metadata_field_keys(
     """
     # Resolve names against global fields first, on internal_name when the
     # caller keyed globals that way, else on display_name.
-    global_key_column = "internal_name" if global_internal_names else "display_name"
+    global_key_column = global_field_key_column(global_internal_names)
     global_field_rows = await fetch_global_fields_by_keys(
         conn, spec=spec, keys=keys, key_column=global_key_column
     )

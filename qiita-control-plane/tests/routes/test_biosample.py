@@ -1,10 +1,12 @@
 """Integration tests for the biosample routes."""
 
 import asyncio
+import re
 import secrets
 from collections.abc import Awaitable, Callable
 from datetime import date
 from decimal import Decimal
+from functools import partial
 from typing import get_args
 
 import asyncpg
@@ -37,6 +39,7 @@ from qiita_common.models import (
     IDX_KEY,
     UNIQUE_FIELD_KEY,
     BiosampleAccessionField,
+    BiosampleBulkImportReport,
     BiosampleStudyLinkResponse,
     BiosampleStudyLookupKey,
     FieldDataType,
@@ -6248,13 +6251,35 @@ def _bulk_columns(rows: list[dict]) -> list[str]:
     return list(columns)
 
 
-async def _post_biosamples_bulk(client, ctx, study_idx: int, rows: list[dict]):
-    """POST the bulk route and, on 201, track every created biosample for teardown."""
-    payload = {"rows": rows, "columns": _bulk_columns(rows)}
+async def _post_bulk_payload(client, ctx, study_idx: int, payload: dict):
+    """POST `payload` to the bulk route and, on 201, track every created biosample
+    for teardown."""
     resp = await client.post(URL_BIOSAMPLE_BULK_BY_STUDY.format(study_idx=study_idx), json=payload)
     if resp.status_code == 201:
         for result in resp.json()["results"]:
             ctx["created"]["biosample"].append(result["biosample_idx"])
+    return resp
+
+
+def _preview_approval_code(resp) -> str | None:
+    """Return the approval code of a bulk import answered with a preview, or None
+    for any other answer."""
+    if resp.status_code != 409:
+        return None
+    detail = resp.json()["detail"]
+    approval_code = detail.get("approval_code") if isinstance(detail, dict) else None
+    return approval_code
+
+
+async def _post_biosamples_bulk(client, ctx, study_idx: int, rows: list[dict]):
+    """POST the bulk route, resend once with the approval code if it answers with a
+    preview, and return the last answer as it came."""
+    payload = {"rows": rows, "columns": _bulk_columns(rows)}
+    resp = await _post_bulk_payload(client, ctx, study_idx, payload)
+    approval_code = _preview_approval_code(resp)
+    if approval_code is not None:
+        approved_payload = {**payload, "approval_code": approval_code}
+        resp = await _post_bulk_payload(client, ctx, study_idx, approved_payload)
     return resp
 
 
@@ -6644,3 +6669,312 @@ async def test_bulk_import_conflict_found_at_write_falls_back_and_names_the_row(
         "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
     )
     assert links == 0
+
+
+# ---------------------------------------------------------------------------
+# Bulk import — the pre-approval report and the approval code
+# ---------------------------------------------------------------------------
+
+_WRONG_APPROVAL_CODE = "0" * routes_biosample._APPROVAL_CODE_HEX_LENGTH
+_EMPTY_BULK_REPORT = {
+    "global_field_columns": [],
+    "study_local_field_columns": [],
+    "new_study_local_field_columns": [],
+    "blank_cells": [],
+    "blank_attribute_cells": [],
+    "empty_columns": [],
+}
+
+
+async def _seed_bulk_report_study(ctx, *, suffix: str) -> tuple[int, dict, str]:
+    """Seed a wet-owned study carrying one purely-local text field, plus one global
+    text field. Returns (study_idx, the global field's names and idx, the local
+    field's display_name)."""
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix=suffix)
+    token = secrets.token_hex(4)
+    global_field = {"display_name": f"Field {token}", "internal_name": f"field_{token}"}
+    global_field["idx"] = await seed_biosample_global_field(
+        ctx["pool"],
+        internal_name=global_field["internal_name"],
+        display_name=global_field["display_name"],
+        data_type=FieldDataType.TEXT,
+        created_by_idx=SYSTEM_PRINCIPAL_IDX,
+    )
+    ctx["created"]["biosample_global_field"].append(global_field["idx"])
+    local_name = unique_field_name("Local")
+    await seed_local_study_field(
+        ctx["pool"],
+        spec=BIOSAMPLE_METADATA_SPEC,
+        study_idx=study_idx,
+        display_name=local_name,
+        created_by_idx=wet_idx,
+    )
+    return study_idx, global_field, local_name
+
+
+async def _bulk_study_counts(ctx, study_idx: int) -> tuple[int, int]:
+    """Return the number of biosample links and of study fields on study_idx."""
+    links = await ctx["pool"].fetchval(
+        "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    fields = await ctx["pool"].fetchval(
+        "SELECT count(*) FROM qiita.biosample_study_field WHERE study_idx = $1", study_idx
+    )
+    return links, fields
+
+
+@pytest.mark.parametrize(
+    ("matched_on", "global_internal_names"),
+    [("display_name", False), ("internal_name", True)],
+)
+async def test_import_biosamples_bulk_preview(ctx, matched_on, global_internal_names):
+    """Tests the case where a file with metadata and attribute columns is sent
+    without an approval code: the route answers 409 with the report of how each
+    column would be used, in the run's global namespace, and creates nothing."""
+    study_idx, global_field, local_name = await _seed_bulk_report_study(
+        ctx, suffix=f"bulk-preview-{matched_on}"
+    )
+    global_column = global_field[matched_on]
+    new_column = global_field["display_name"].replace("Field", "Fild")
+    empty_column = unique_field_name("Empty")
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A", "B"])
+    rows[0]["metadata"] = {global_column: "g0", local_name: "l0", new_column: "n0"}
+    rows[1]["metadata"] = {global_column: "g1", new_column: "n1"}
+    rows[0]["matrix_tube_id"] = unique_matrix_tube_id()
+    for row in rows:
+        row["global_internal_names"] = global_internal_names
+    payload = {
+        "rows": rows,
+        "columns": [global_column, local_name, new_column, empty_column, "matrix_tube_id"],
+    }
+
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    report = {
+        "global_field_columns": [
+            {
+                "column": global_column,
+                "matched_on": matched_on,
+                "internal_name": global_field["internal_name"],
+                "display_name": global_field["display_name"],
+                "data_type": "text",
+            }
+        ],
+        "study_local_field_columns": [{"column": local_name, "data_type": "text"}],
+        "new_study_local_field_columns": [
+            {
+                "column": new_column,
+                "near_matches": [
+                    {"name": global_field["display_name"], "kind": "global display_name"},
+                    {"name": global_field["internal_name"], "kind": "global internal_name"},
+                ],
+            }
+        ],
+        "blank_cells": [{"column": local_name, "blank_count": 1, "row_count": 2}],
+        "blank_attribute_cells": [{"column": "matrix_tube_id", "blank_count": 1, "row_count": 2}],
+        "empty_columns": [empty_column],
+    }
+    code = detail["approval_code"]
+    message = f"nothing was created: this file needs approval. If every column in the report is used as you intend, approve by resending with approval_code {code}. If not, change the file or the study's fields and send it again for a new report."  # noqa: E501
+    assert detail == {"message": message, "approval_code": code, "report": report}
+    assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
+
+
+async def test_import_biosamples_bulk_approval_code_matches(ctx):
+    """Tests the case where a file is resent with the approval code of its report:
+    every row is created."""
+    study_idx, global_field, local_name = await _seed_bulk_report_study(ctx, suffix="bulk-approved")
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A", "B"])
+    rows[0]["metadata"] = {global_field["display_name"]: "g0", local_name: "l0"}
+    rows[1]["metadata"] = {global_field["display_name"]: "g1"}
+    payload = {"rows": rows, "columns": [global_field["display_name"], local_name]}
+    preview = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+    assert preview.status_code == 409, preview.text
+    approved_payload = {**payload, "approval_code": preview.json()["detail"]["approval_code"]}
+
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, approved_payload)
+
+    assert resp.status_code == 201, resp.text
+    links, _ = await _bulk_study_counts(ctx, study_idx)
+    assert links == 2
+
+
+async def test_import_biosamples_bulk_approval_code_stale(ctx):
+    """Tests the case where the study's fields change between the report and the
+    approved run: the old code no longer matches, so the route answers with the new
+    report and a new code, and creates nothing."""
+    study_idx, _, _ = await _seed_bulk_report_study(ctx, suffix="bulk-stale")
+    new_column = unique_field_name("New")
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A"])
+    rows[0]["metadata"] = {new_column: "n0"}
+    payload = {"rows": rows, "columns": [new_column]}
+    preview = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+    assert preview.status_code == 409, preview.text
+    old_code = preview.json()["detail"]["approval_code"]
+    await seed_local_study_field(
+        ctx["pool"],
+        spec=BIOSAMPLE_METADATA_SPEC,
+        study_idx=study_idx,
+        display_name=new_column,
+        created_by_idx=ctx["wet_session"]["principal_idx"],
+    )
+
+    resp = await _post_bulk_payload(
+        ctx["wet"], ctx, study_idx, {**payload, "approval_code": old_code}
+    )
+
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    report = {
+        **_EMPTY_BULK_REPORT,
+        "study_local_field_columns": [{"column": new_column, "data_type": "text"}],
+    }
+    code = detail["approval_code"]
+    message = f"nothing was created: the file's classification changed since approval code {old_code} was issued. If every column in the new report is used as you intend, approve by resending with approval_code {code}. If not, change the file or the study's fields and send it again for a new report."  # noqa: E501
+    assert detail == {"message": message, "approval_code": code, "report": report}
+    assert detail["approval_code"] != old_code
+    assert await _bulk_study_counts(ctx, study_idx) == (0, 2)
+
+
+async def test_import_biosamples_bulk_approval_code_wrong(ctx):
+    """Tests the case where a file is sent with a code that no report issued: the
+    route answers with the report and the same code that a request without one
+    gets, and creates nothing."""
+    study_idx, global_field, _ = await _seed_bulk_report_study(ctx, suffix="bulk-wrong-code")
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A"])
+    rows[0]["metadata"] = {global_field["display_name"]: "g0"}
+    payload = {"rows": rows, "columns": [global_field["display_name"]]}
+    preview = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+    assert preview.status_code == 409, preview.text
+    code = preview.json()["detail"]["approval_code"]
+
+    resp = await _post_bulk_payload(
+        ctx["wet"], ctx, study_idx, {**payload, "approval_code": _WRONG_APPROVAL_CODE}
+    )
+
+    assert resp.status_code == 409, resp.text
+    report = {
+        **_EMPTY_BULK_REPORT,
+        "global_field_columns": [
+            {
+                "column": global_field["display_name"],
+                "matched_on": "display_name",
+                "internal_name": global_field["internal_name"],
+                "display_name": global_field["display_name"],
+                "data_type": "text",
+            }
+        ],
+    }
+    message = f"nothing was created: the file's classification changed since approval code {_WRONG_APPROVAL_CODE} was issued. If every column in the new report is used as you intend, approve by resending with approval_code {code}. If not, change the file or the study's fields and send it again for a new report."  # noqa: E501
+    assert resp.json()["detail"] == {"message": message, "approval_code": code, "report": report}
+    assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
+
+
+async def test_import_biosamples_bulk_preview_attribute_named_metadata_column(ctx):
+    """Tests the case where the rows carry a column named like a biosample
+    attribute only as a metadata key, one row leaving it blank: it is reported as
+    the study field of that name, its blank cell as metadata, and the approved run
+    creates the rows."""
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="bulk-attr-named")
+    await seed_local_study_field(
+        ctx["pool"],
+        spec=BIOSAMPLE_METADATA_SPEC,
+        study_idx=study_idx,
+        display_name="matrix_tube_id",
+        created_by_idx=wet_idx,
+    )
+    rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), ["A", "B"])
+    rows[0]["metadata"] = {"matrix_tube_id": "rack 3"}
+    payload = {"rows": rows, "columns": ["matrix_tube_id"]}
+
+    preview = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+
+    assert preview.status_code == 409, preview.text
+    report = {
+        **_EMPTY_BULK_REPORT,
+        "study_local_field_columns": [{"column": "matrix_tube_id", "data_type": "text"}],
+        "blank_cells": [{"column": "matrix_tube_id", "blank_count": 1, "row_count": 2}],
+    }
+    assert preview.json()["detail"]["report"] == report
+    approved_payload = {**payload, "approval_code": preview.json()["detail"]["approval_code"]}
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, approved_payload)
+    assert resp.status_code == 201, resp.text
+
+
+@pytest.mark.parametrize(
+    ("attribute_column", "approval_code"),
+    [(False, None), (True, None), (False, _WRONG_APPROVAL_CODE)],
+    ids=["no-columns", "filled-attribute-column", "code-ignored"],
+)
+async def test_import_biosamples_bulk_no_report(ctx, attribute_column, approval_code):
+    """Tests the case where a file's report would be empty (no columns besides the
+    owner id, or only attribute columns with every cell filled): the rows are
+    created on the first call, and an approval code sent with it is ignored."""
+    study_idx = await _seed_study(
+        ctx, owner_idx=ctx["wet_session"]["principal_idx"], suffix="bulk-no-report"
+    )
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A", "B"])
+    if attribute_column:
+        for row in rows:
+            row["matrix_tube_id"] = unique_matrix_tube_id()
+    payload = {"rows": rows, "columns": _bulk_columns(rows)}
+    if approval_code is not None:
+        payload["approval_code"] = approval_code
+
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+
+    assert resp.status_code == 201, resp.text
+    links, _ = await _bulk_study_counts(ctx, study_idx)
+    assert links == 2
+
+
+async def test_import_biosamples_bulk_preview_classification_error(ctx):
+    """Tests the case where two columns of a file resolve to one global field: the
+    request without an approval code is refused with the classification's 422, not
+    a report, and nothing is created."""
+    study_idx, global_field, _ = await _seed_bulk_report_study(ctx, suffix="bulk-preview-err")
+    alias = unique_field_name("Alias")
+    await seed_globally_linked_study_field(
+        ctx["pool"],
+        spec=BIOSAMPLE_METADATA_SPEC,
+        study_idx=study_idx,
+        global_field_idx=global_field["idx"],
+        display_name=alias,
+        created_by_idx=ctx["wet_session"]["principal_idx"],
+    )
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A"])
+    rows[0]["metadata"] = {global_field["display_name"]: "g0", alias: "a0"}
+    payload = {"rows": rows, "columns": [global_field["display_name"], alias]}
+
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+
+    expected_detail = (
+        f"metadata fields {[global_field['display_name'], alias]!r}"
+        " all resolve to the same global field"
+    )
+    assert (resp.status_code, resp.json()["detail"]) == (422, expected_detail)
+    assert await _bulk_study_counts(ctx, study_idx) == (0, 2)
+
+
+def test__bulk_import_approval_code():
+    """Tests the case where the same report is coded for different studies and
+    global namespaces: the code is a fixed-length hex string that is the same for
+    equal inputs and differs when the study or the namespace differs."""
+    report = BiosampleBulkImportReport.model_validate(
+        {**_EMPTY_BULK_REPORT, "empty_columns": ["Empty"]}
+    )
+    code = partial(routes_biosample._bulk_import_approval_code, report)
+
+    codes = [
+        code(study_idx=1, global_internal_names=False),
+        code(study_idx=1, global_internal_names=False),
+        code(study_idx=2, global_internal_names=False),
+        code(study_idx=1, global_internal_names=True),
+    ]
+
+    assert re.fullmatch(f"[0-9a-f]{{{routes_biosample._APPROVAL_CODE_HEX_LENGTH}}}", codes[0])
+    assert (codes[0] == codes[1], len(set(codes))) == (True, 3)

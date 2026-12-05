@@ -5,6 +5,8 @@ delegating multi-table work to the biosample composer.
 """
 
 import contextlib
+import hashlib
+from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from functools import partial
@@ -39,12 +41,20 @@ from qiita_common.api_paths import (
     PATH_STUDY_PREFIX,
 )
 from qiita_common.auth_constants import Scope, SystemRole
+from qiita_common.hashing import canonical_json
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
+    BIOSAMPLE_ATTRIBUTE_FIELDS,
     IDX_KEY,
     UNIQUE_FIELD_KEY,
+    BiosampleBulkImportBlankCells,
+    BiosampleBulkImportGlobalFieldColumn,
+    BiosampleBulkImportNewStudyFieldColumn,
+    BiosampleBulkImportPreview,
+    BiosampleBulkImportReport,
     BiosampleBulkImportRequest,
     BiosampleBulkImportResponse,
+    BiosampleBulkImportStudyFieldColumn,
     BiosampleBulkLinkRequest,
     BiosampleBulkLinkResponse,
     BiosampleGlobalFieldResponse,
@@ -106,6 +116,7 @@ from ..repositories._sample_helpers import (
     StudyFieldDataTypeNotTextError,
     StudyFieldNotUniqueInStudyError,
     UniqueInStudyViolation,
+    classify_metadata_columns,
     classify_unique_in_study_violation,
     fetch_active_studies_for_entity,
     fetch_entity_to_study_links_by_entity_idxs,
@@ -113,6 +124,7 @@ from ..repositories._sample_helpers import (
     fetch_global_metadata,
     fetch_study_fields_for_study,
     fetch_visible_metadata_last_change,
+    global_field_key_column,
     insert_entity_to_study,
     insert_new_entities_metadata_batch,
     write_resolved_metadata_entries,
@@ -217,6 +229,17 @@ _CHECK_VIOLATION_MESSAGES: dict[str, str] = {
     "biosample_matrix_tube_id_format": ("matrix_tube_id must be exactly 10 digits"),
 }
 _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
+_APPROVAL_CODE_HEX_LENGTH = 12
+_MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
+_MSG_BULK_IMPORT_APPROVAL_STALE = (
+    "nothing was created: the file's classification changed since approval code"
+    " {old_code} was issued."
+)
+_MSG_BULK_IMPORT_APPROVAL_STEPS = (
+    "If every column in {report} is used as you intend, approve by resending with"
+    " approval_code {code}. If not, change the file or the study's fields and send"
+    " it again for a new report."
+)
 
 
 @router.post(PATH_BIOSAMPLE_BY_STUDY, status_code=201)
@@ -483,6 +506,136 @@ async def _named_row_errors(i: int, row: BiosampleImportRequest, study_idx: int)
         raise
 
 
+async def _bulk_import_report(
+    conn: asyncpg.Connection,
+    *,
+    study_idx: int,
+    body: BiosampleBulkImportRequest,
+    tiers: CallerMetadataTiers,
+) -> BiosampleBulkImportReport:
+    """Report how a bulk import would use each of `body.columns` on study_idx; a
+    column that the classification refuses is answered with that refusal's HTTP
+    error, and nothing is reported."""
+    # A column that some row carries as a metadata key is metadata, whatever its
+    # name; any other column named like an attribute is that attribute.
+    row_count = len(body.rows)
+    filled_counts = Counter(key for row in body.rows for key in row.metadata)
+    attribute_columns = [
+        c for c in body.columns if c in BIOSAMPLE_ATTRIBUTE_FIELDS and c not in filled_counts
+    ]
+    metadata_columns = [c for c in body.columns if c not in attribute_columns]
+
+    # Count each column's blank cells from the cells that the rows fill.
+    for attribute in attribute_columns:
+        filled_counts[attribute] = sum(getattr(row, attribute) is not None for row in body.rows)
+    blank_counts = {c: row_count - filled_counts[c] for c in body.columns}
+    empty_columns = [c for c in metadata_columns if blank_counts[c] == row_count]
+
+    # Partly blank metadata columns, and attribute columns with any blank cell.
+    blank_cells = [
+        BiosampleBulkImportBlankCells(column=c, blank_count=n, row_count=row_count)
+        for c, n in blank_counts.items()
+        if n and c not in empty_columns
+    ]
+
+    # Classify the metadata columns that some row fills.
+    global_internal_names = body.rows[0].global_internal_names
+    filled_columns = [c for c in metadata_columns if c not in empty_columns]
+    classification = await _with_import_error_mapping(
+        conn,
+        body.rows[0],
+        tiers,
+        lambda: classify_metadata_columns(
+            conn,
+            spec=BIOSAMPLE_METADATA_SPEC,
+            study_idx=study_idx,
+            columns=filled_columns,
+            tiers=tiers,
+            global_internal_names=global_internal_names,
+        ),
+    )
+
+    # A direct global match has no study field yet; any other match is a study field.
+    matched_on = global_field_key_column(global_internal_names)
+    global_field_columns: list[BiosampleBulkImportGlobalFieldColumn] = []
+    study_local_field_columns: list[BiosampleBulkImportStudyFieldColumn] = []
+    for column, field in classification.resolved.items():
+        if field.study_field_idx is None:
+            global_column = BiosampleBulkImportGlobalFieldColumn(
+                column=column,
+                matched_on=matched_on,
+                internal_name=field.internal_name,
+                display_name=field.canonical_display,
+                data_type=field.data_type,
+            )
+            global_field_columns.append(global_column)
+        else:
+            study_column = BiosampleBulkImportStudyFieldColumn(
+                column=column, data_type=field.data_type
+            )
+            study_local_field_columns.append(study_column)
+
+    report = BiosampleBulkImportReport(
+        global_field_columns=global_field_columns,
+        study_local_field_columns=study_local_field_columns,
+        new_study_local_field_columns=[
+            BiosampleBulkImportNewStudyFieldColumn(column=c, near_matches=near_matches)
+            for c, near_matches in classification.new_columns.items()
+        ],
+        blank_cells=[b for b in blank_cells if b.column not in attribute_columns],
+        blank_attribute_cells=[b for b in blank_cells if b.column in attribute_columns],
+        empty_columns=empty_columns,
+    )
+    return report
+
+
+def _bulk_import_approval_code(
+    report: BiosampleBulkImportReport, *, study_idx: int, global_internal_names: bool
+) -> str:
+    """Return the approval code of `report` for study_idx under the given global
+    namespace: a prefix of the hex SHA-256 of their canonical JSON."""
+    coded = {
+        "report": report.model_dump(mode="json"),
+        "study_idx": study_idx,
+        "global_internal_names": global_internal_names,
+    }
+    digest = hashlib.sha256(canonical_json(coded)).hexdigest()
+    return digest[:_APPROVAL_CODE_HEX_LENGTH]
+
+
+async def _require_bulk_import_approval(
+    conn: asyncpg.Connection,
+    *,
+    study_idx: int,
+    body: BiosampleBulkImportRequest,
+    tiers: CallerMetadataTiers,
+) -> None:
+    """Raise a 409 whose detail is a `BiosampleBulkImportPreview` unless the
+    bulk import's report is empty or `body.approval_code` approves it. A code
+    sent for an empty report is ignored."""
+    report = await _bulk_import_report(conn, study_idx=study_idx, body=body, tiers=tiers)
+    report_lists = report.model_dump().values()
+    if not any(report_lists):
+        return
+    code = _bulk_import_approval_code(
+        report, study_idx=study_idx, global_internal_names=body.rows[0].global_internal_names
+    )
+    if body.approval_code == code:
+        return
+
+    # Word the answer by whether a code was sent at all.
+    if body.approval_code is None:
+        opening, report_noun = _MSG_BULK_IMPORT_NEEDS_APPROVAL, "the report"
+    else:
+        opening = _MSG_BULK_IMPORT_APPROVAL_STALE.format(old_code=body.approval_code)
+        report_noun = "the new report"
+    steps = _MSG_BULK_IMPORT_APPROVAL_STEPS.format(report=report_noun, code=code)
+    preview = BiosampleBulkImportPreview(
+        message=f"{opening} {steps}", approval_code=code, report=report
+    )
+    raise HTTPException(status_code=409, detail=preview.model_dump(mode="json"))
+
+
 @router.post(PATH_BIOSAMPLE_BULK_BY_STUDY, status_code=201)
 async def import_biosamples_bulk(
     study_idx: Annotated[int, Field(gt=0)],
@@ -504,6 +657,11 @@ async def import_biosamples_bulk(
     names the failing row (counting from 0) and its owner_biosample_id_value so
     the caller can fix the sheet and resubmit. The request model enforces one
     owner and one id field per batch, and the size caps.
+
+    Before any row is imported, the batch's columns are classified and reported.
+    Unless that report is empty or `approval_code` matches the code it issues,
+    the answer is a 409 whose detail is a `BiosampleBulkImportPreview`, and
+    nothing is created.
     """
     # Two rows naming the same owner id would collide on the id field's unique
     # index mid-write, and the error would blame "another biosample" that is in
@@ -523,6 +681,7 @@ async def import_biosamples_bulk(
     async with tx() as conn:
         await _require_eligible_import_owner(conn, body.rows[0].owner_idx)
         tiers = await caller_metadata_tiers(conn, user)
+        await _require_bulk_import_approval(conn, study_idx=study_idx, body=body, tiers=tiers)
         checklist_idx_for: dict[str | None, int | None] = {}
         results: list[BiosampleImportResponse] = []
         deferred: list[tuple[int, Sequence[ResolvedFieldValue]]] = []

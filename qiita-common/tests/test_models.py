@@ -1886,6 +1886,36 @@ def test_bulk_import_request_caps_columns():
     assert accepted.model_dump() == expected
 
 
+def test_bulk_import_request_accepts_attribute_named_metadata_column():
+    """Tests the case where every row that fills a column named like a biosample
+    attribute carries it as a metadata key: the request is accepted as sent."""
+    rows = [{**_bulk_row("a"), "metadata": {"matrix_tube_id": "rack 3"}}, _bulk_row("b")]
+
+    accepted = BiosampleBulkImportRequest(rows=rows, columns=["matrix_tube_id"])
+
+    expected = {
+        "rows": [BiosampleImportRequest.model_validate(row).model_dump() for row in rows],
+        "columns": ["matrix_tube_id"],
+        "approval_code": None,
+    }
+    assert accepted.model_dump() == expected
+
+
+@pytest.mark.parametrize("metadata_row", [0, 1], ids=["same-row", "other-row"])
+def test_bulk_import_request_refuses_column_used_both_ways(metadata_row):
+    """Tests the case where rows use one column both as a biosample attribute and
+    as a metadata key: the request is refused, naming the column and both rows."""
+    rows = [{**_bulk_row("a"), "matrix_tube_id": "0012345678"}, _bulk_row("b")]
+    rows[metadata_row]["metadata"] = {"matrix_tube_id": "rack 3"}
+
+    refusal = (
+        f"column 'matrix_tube_id' is set as a biosample attribute in row 0 and"
+        f" carried as a metadata key in row {metadata_row}"
+    )
+    with pytest.raises(ValidationError, match=refusal):
+        BiosampleBulkImportRequest(rows=rows, columns=["matrix_tube_id"])
+
+
 def test_bulk_import_request_accepts_column_blank_in_every_row():
     """Tests the case where `columns` lists a metadata column that no row fills
     and an attribute column that only one row sets: the request is accepted as
