@@ -352,9 +352,9 @@ async def fetch_read_masked_doget_ticket(
     `columns`, when given, is signed as the ticket's projection, in that order;
     omitted, no key is sent and the ticket streams the macro's full shape.
 
-    Transport and error mapping are the module's (see the header). The status worth
-    naming here is **409**: the mask-completion gate, described on
-    `open_read_masked_stream`.
+    Raises `httpx.HTTPStatusError` on any non-2xx; `_open_ticket_stream` maps it
+    (`cp_retry.classify_cp_error`). The status worth naming here is **409**: the
+    mask-completion gate, described on `open_read_masked_stream`.
     """
     body: dict[str, object] = {"prep_sample_idx": prep_sample_idx, "mask_idx": mask_idx}
     if columns is not None:
