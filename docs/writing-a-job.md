@@ -131,6 +131,7 @@ Raise the right thing; the dispatcher maps it:
 | `StepNoData` | `NO_DATA` (terminal, not a failure) | — |
 | a pyarrow/Flight error that is a recoverable data-plane condition (`qiita_common.data_plane_errors`) | `DATA_PLANE_TRANSIENT` | yes |
 | any other `pyarrow.ArrowException` / `FlightError` | propagates (logged with traceback) | — |
+| `cp_retry.ControlPlaneUnreachable` (a CO→CP call that failed on a transient condition on every in-job attempt) | `CONTROL_PLANE_UNREACHABLE` | yes |
 | `NotImplementedError` | `UNKNOWN_PERMANENT` | no |
 | `FileNotFoundError`, `ValueError` | `BAD_INPUT` (permanent) | no |
 | anything else | propagates (logged with traceback) | — |

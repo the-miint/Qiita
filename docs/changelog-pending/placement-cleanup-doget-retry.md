@@ -1,0 +1,11 @@
+### Fixed
+
+- **A transient control-plane error while minting a DoGet ticket no longer fails the step permanently (#TBD).** A native step that streams from the data plane first asks the control plane for a signed ticket. A 5xx, 408 or 429 there, or a transport error (a proxy 502 during a control-plane restart, for one), is now retried in the job, and one that persists ends the step as `control_plane_unreachable`, which the runner retries. A 4xx is not retried and stays permanent. Closes #993.
+
+### Changed
+
+- **The control plane and the placement steps read the linked krepp version through one helper (#TBD).** `qiita_common.krepp.linked_krepp_version` reads the result to the end and raises unless there is exactly one row.
+
+### Removed
+
+- **The placement steps no longer check each candidate edge against the build's tree (#TBD).** The check guarded against duckdb-miint#522 (krepp wraps an edge number outside its unsigned 32-bit range). Qiita does not build krepp indexes. With the check gone, a registered build whose reference tree carries an edge number outside that range places on the wrapped number with no error. Registration still compares the build's tree with the reference's, edge for edge.

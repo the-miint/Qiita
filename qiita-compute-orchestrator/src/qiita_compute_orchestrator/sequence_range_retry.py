@@ -7,11 +7,9 @@ transport error like a connection reset / read timeout) must not discard the who
 multi-hour ingest: the mint is idempotent on retry (a minted-but-unwritten range is
 read back and reused), so re-driving the call is safe.
 
-This module is the single home for that retry + classification, shared by every
-such job so they can't diverge:
+The retry itself is `cp_retry.cp_call_with_retry`. This module classifies what is
+left, for every such job so they can't diverge:
 
-  - `cp_call_with_retry` retries a transient call a few times in-job, so a blip
-    self-heals without ever failing the step.
   - `cp_call_failure` maps an *exhausted* transient error to a RETRIABLE
     `CONTROL_PLANE_UNREACHABLE` BackendFailure (the runner re-dispatches the
     idempotent step) — the exact mirror of `ORCHESTRATOR_UNREACHABLE` for the
@@ -33,9 +31,6 @@ handles them uniformly for every job.
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Awaitable, Callable
-
 import httpx
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.http_status import is_transient_http_status
@@ -47,19 +42,13 @@ from qiita_common.models import (
 )
 from qiita_common.work_ticket_constants import POOL_REMOVAL_RECOVERY
 
+from .cp_retry import cp_call_with_retry
 from .sequence_range import (
     PrepSampleNotEligibleForSequenceRange,
     SequenceRangeAlreadyExists,
     get_sequence_range,
     mint_sequence_range,
 )
-
-# Attempts and exponential backoff for a transient CP sequence-range callback.
-# 401/403 and any other 4xx that `is_transient_http_status` rejects are not
-# retried (a token/scope misconfig or a missing prep_sample can't self-heal).
-# Tests zero the backoff to avoid sleeps.
-CP_RETRY_MAX_ATTEMPTS = 3
-CP_RETRY_BACKOFF_BASE_S = 0.5
 
 # The states a minting ticket may be in for its range to be REUSABLE: an ALLOWLIST,
 # derived from the canonical split so it cannot drift into a hand-maintained copy of
@@ -68,38 +57,6 @@ CP_RETRY_BACKOFF_BASE_S = 0.5
 # denylist ("everything except completed") would let a work_ticket_state added later
 # fall through to the permissive path by default, so the default is refusal.
 _REUSABLE_MINTER_STATES: frozenset[str] = frozenset(NON_TERMINAL_WORK_TICKET_STATES)
-
-
-def is_transient_cp_error(exc: httpx.HTTPStatusError | httpx.TransportError) -> bool:
-    """True for a CP sequence-range error a retry can self-heal: a transient HTTP
-    status (5xx / 408 / 429, per `is_transient_http_status`) or a pure transport
-    error (connect reset / read timeout — these raise before `raise_for_status`).
-    A 401/403 or any other 4xx is a permanent client-side condition → False."""
-    if isinstance(exc, httpx.HTTPStatusError):
-        return is_transient_http_status(exc.response.status_code)
-    return isinstance(exc, httpx.TransportError)
-
-
-async def cp_call_with_retry[T](call: Callable[[], Awaitable[T]]) -> T:
-    """Await `call()` (a thunk returning a *fresh* coroutine — a coroutine can't
-    be re-awaited), retrying a transient 5xx / transport error up to
-    `CP_RETRY_MAX_ATTEMPTS` with exponential backoff. A non-transient httpx
-    error (401/403, other 4xx) — and the typed 409/404 mint exceptions, which
-    aren't httpx errors — propagate on the first raise. The final transient
-    error propagates after the last attempt for the caller to classify via
-    `cp_call_failure` (→ CONTROL_PLANE_UNREACHABLE, retriable)."""
-    last_exc: httpx.HTTPStatusError | httpx.TransportError | None = None
-    for attempt in range(1, CP_RETRY_MAX_ATTEMPTS + 1):
-        try:
-            return await call()
-        except (httpx.HTTPStatusError, httpx.TransportError) as exc:
-            if not is_transient_cp_error(exc):
-                raise
-            last_exc = exc
-            if attempt < CP_RETRY_MAX_ATTEMPTS:
-                await asyncio.sleep(CP_RETRY_BACKOFF_BASE_S * 2 ** (attempt - 1))
-    assert last_exc is not None  # only reached after a recorded transient failure
-    raise last_exc
 
 
 def cp_call_failure(

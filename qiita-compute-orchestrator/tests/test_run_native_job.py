@@ -245,6 +245,21 @@ async def test_busy_data_plane_maps_to_a_retriable_failure(monkeypatch, tmp_path
     assert DATA_PLANE_BUSY_SIGNATURE in ei.value.reason
 
 
+async def test_an_unreachable_control_plane_maps_to_a_retriable_failure(monkeypatch, tmp_path):
+    from qiita_compute_orchestrator.cp_retry import ControlPlaneUnreachable
+
+    async def execute(inputs, workspace):
+        raise ControlPlaneUnreachable("minting a DoGet ticket failed with HTTP 502")
+
+    name = _install_stub(monkeypatch, short_name="cp_down", inputs_cls=_Inputs, execute_fn=execute)
+    with pytest.raises(BackendFailure) as ei:
+        await run_native_job(name, {"x": 1}, tmp_path, step_name="step")
+    assert ei.value.kind is FailureKind.CONTROL_PLANE_UNREACHABLE
+    assert ei.value.transient is True
+    assert ei.value.step_name == "step"
+    assert "HTTP 502" in ei.value.reason
+
+
 async def test_a_value_error_that_merely_mentions_the_data_plane_stays_permanent(
     monkeypatch, tmp_path
 ):

@@ -33,6 +33,8 @@ from qiita_common.assembly_constants import (
 from qiita_common.flight_stream import StreamRowCountMismatch
 
 import qiita_compute_orchestrator.data_plane_client as dpc
+from qiita_compute_orchestrator import cp_retry
+from qiita_compute_orchestrator.cp_retry import ControlPlaneUnreachable
 from qiita_compute_orchestrator.data_plane_client import (
     fetch_alignment_doget_ticket,
     fetch_assembly_doget_ticket,
@@ -720,3 +722,79 @@ def test_open_doget_stream_refuses_a_stream_shorter_than_the_count():
                 conn, data_plane_url=server.url, ticket_bytes=b"signed", relation="r"
             ) as rel:
                 conn.execute(f"CREATE TABLE t AS SELECT * FROM {rel}")
+
+
+# ---------------------------------------------------------------------------
+# The mint inside every `open_*_stream`: a transient CP error is retried in-job,
+# and one that persists ends as `ControlPlaneUnreachable` (retriable once the
+# dispatcher maps it); a 4xx is not retried.
+# ---------------------------------------------------------------------------
+
+
+def _open_assembly_with_cp(monkeypatch, handler):
+    """Open the assembly chunk stream against a CP served by `handler`, with the
+    real mint (`fetch_assembly_doget_ticket`) and a fake Flight stream."""
+
+    @asynccontextmanager
+    async def cp_client():
+        async with _client(handler) as http:
+            yield http
+
+    @contextmanager
+    def fake_stream(conn, *, data_plane_url, ticket_bytes, relation, require_drained=False):
+        assert ticket_bytes == _RAW_TICKET
+        yield relation
+
+    class _Settings:
+        data_plane_url = "grpc://dp.test:50051"
+
+    monkeypatch.setattr(cp_retry, "CP_RETRY_BACKOFF_BASE_S", 0)
+    monkeypatch.setattr(dpc, "make_cp_client", cp_client)
+    monkeypatch.setattr(dpc, "open_doget_stream", fake_stream)
+    monkeypatch.setattr(dpc, "get_settings", lambda: _Settings())
+    return dpc.open_assembly_chunk_stream(object(), prep_sample_idx=11, processing_idx=22)
+
+
+async def test_a_transient_mint_error_is_retried_and_the_stream_opens(monkeypatch):
+    calls: list[int] = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(502) if len(calls) == 1 else _ticket_response()
+
+    async with _open_assembly_with_cp(monkeypatch, handler) as rel:
+        assert rel == "assembly_chunks"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("failure", ["502", "transport"])
+async def test_a_persistent_transient_mint_error_raises_control_plane_unreachable(
+    monkeypatch, failure
+):
+    calls: list[int] = []
+
+    def handler(request):
+        calls.append(1)
+        if failure == "transport":
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(502)
+
+    with pytest.raises(ControlPlaneUnreachable, match="assembly_chunks") as ei:
+        async with _open_assembly_with_cp(monkeypatch, handler):
+            pass
+    assert len(calls) == cp_retry.CP_RETRY_MAX_ATTEMPTS
+    assert ("HTTP 502" if failure == "502" else "ConnectError") in str(ei.value)
+
+
+@pytest.mark.parametrize("status", [403, 404, 422])
+async def test_a_4xx_mint_error_is_not_retried(monkeypatch, status):
+    calls: list[int] = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(status)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        async with _open_assembly_with_cp(monkeypatch, handler):
+            pass
+    assert len(calls) == 1

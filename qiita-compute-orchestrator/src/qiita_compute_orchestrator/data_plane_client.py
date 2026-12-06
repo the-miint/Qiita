@@ -31,6 +31,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequen
 from contextlib import asynccontextmanager, contextmanager
 from typing import TYPE_CHECKING
 
+import httpx
 from qiita_common.api_paths import (
     URL_ALIGNMENT_DOGET,
     URL_ASSEMBLY_DOGET,
@@ -47,6 +48,12 @@ from qiita_common.flight_stream import counted_doget
 
 from .config import get_settings
 from .cp_client import make_cp_client
+from .cp_retry import (
+    CP_RETRY_MAX_ATTEMPTS,
+    ControlPlaneUnreachable,
+    cp_call_with_retry,
+    is_transient_cp_error,
+)
 
 # Acero (pyarrow's C++ compute engine) warns on every Flight-sourced Arrow
 # buffer whose base address is not 64-byte aligned. The misalignment is
@@ -61,7 +68,6 @@ os.environ.setdefault("ACERO_ALIGNMENT_HANDLING", "ignore")
 
 if TYPE_CHECKING:
     import duckdb
-    import httpx
 
 
 async def fetch_reference_doget_ticket(
@@ -161,9 +167,25 @@ async def _open_ticket_stream(
     body's query scans `relation`), torn down on exit. `data_plane_url` resolves from
     `get_settings()` (the lifespan-installed value on the service, the propagated
     `DATA_PLANE_URL` on a compute node).
+
+    The mint is retried on a transient error (`cp_retry.cp_call_with_retry`); one that
+    persists raises `ControlPlaneUnreachable`, and any other error propagates as is.
     """
     async with make_cp_client() as http:
-        ticket = await mint(http)
+        try:
+            ticket = await cp_call_with_retry(lambda: mint(http))
+        except (httpx.HTTPStatusError, httpx.TransportError) as exc:
+            if not is_transient_cp_error(exc):
+                raise
+            detail = (
+                f"HTTP {exc.response.status_code}"
+                if isinstance(exc, httpx.HTTPStatusError)
+                else f"a transport error ({type(exc).__name__})"
+            )
+            raise ControlPlaneUnreachable(
+                f"minting a DoGet ticket for {relation!r} failed with {detail}"
+                f" on each of {CP_RETRY_MAX_ATTEMPTS} attempts"
+            ) from exc
     with open_doget_stream(
         conn,
         data_plane_url=get_settings().data_plane_url,
