@@ -174,6 +174,38 @@ anything is written. Deleting a batch (which cascades its items) discards the re
 that the import created the study, so a later re-import of that accession is refused
 as well.
 
+An item that creates its study registers it in the same transaction, so when its
+registration fails, or every run fails or none maps to a pool, nothing is committed: the
+study, its owner grant and its pools are gone, and the item is `failed` with no
+`study_idx` and a reason ending `the import-created study was rolled back`. Re-importing
+creates the study afresh, under a new idx and `QS` handle. The rolled-back ones leave gaps
+in both numberings. Concurrent imports of one accession take
+turns: the second waits for the first to commit or roll back, and gives up after 90 s,
+failing its item with `another import holds <accession>; gave up waiting 90s for it`.
+A native `POST /study` or `PATCH /study/{idx}` naming the accession meanwhile waits 3 s, then
+answers 409. If the import then rolls back, the same request succeeds.
+
+An item whose reason ends `the empty study it named was deleted later` has no
+`study_idx`: migration `20261207000000_delete_empty_ena_imported_studies` deleted the
+empty study it named, which a failed first import had left, with its `QS` handle, grants
+and study-local fields.
+Re-import the accession to create the study afresh. The migration's view
+`qiita.empty_ena_imported_study` defines such a study (what it checks is in the
+migration's header) and should list none:
+
+```sql
+SELECT * FROM qiita.empty_ena_imported_study;
+```
+
+If it lists any, an import on an older build left them. The migration's `migrate:up`
+block is idempotent; re-run it to delete them:
+
+```bash
+# [operator] in the checkout; DATABASE_URL set as in docs/runbooks/redeploy.md (migrate step)
+cd ~/qiita-miint/qiita-control-plane
+sed -n '/^-- migrate:up/,/^-- migrate:down/p' db/migrations/20261207000000_delete_empty_ena_imported_studies.sql | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+```
+
 A study matched by either the incoming `bioproject_accession` or `ena_study_accession`
 is reused, and is still subject to the import-created guard above. If the pair
 identifies two different studies, or contradicts the accession the one study it
@@ -207,7 +239,9 @@ the item still ends up `excluded`, `unsupported` and/or `failed` — none reache
 `registered`/`skipped_already_present` — the item fails with "every run failed to
 register", grouping those runs by reason (see *Metadata
 harmonization* below); if no platform ever mapped, no pool
-exists and the item instead fails with "no run mapped to a downloadable pool".
+exists and the item instead fails with "no run mapped to a downloadable pool". When the
+import created the study, either reason ends with "the import-created study was rolled
+back"; into an existing study it is prefixed "study registered but" instead.
 
 Resolution only sees public records (see `qiita_common.models.ena`), so these checks
 rarely fire in practice; they enforce the rule rather than assume it.

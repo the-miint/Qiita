@@ -70,6 +70,7 @@ from ._helpers import (
     GENERIC_FK_VIOLATION,
     etag_for_updated_at,
     raise_for_unique_violation,
+    raise_transient_retry,
     require_etag_match,
     require_if_match,
     resolve_natural_keys,
@@ -96,6 +97,18 @@ _UNIQUE_VIOLATION_MESSAGES: dict[str, str] = {
     "study_pkey": "study_idx already in use",
 }
 _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing study"
+
+# Bounds a study INSERT or UPDATE's wait on another transaction's uncommitted
+# study holding the same accession or idx. A first ENA import holds the study it
+# creates uncommitted until registration ends (`ena_import.batch._process_one_study`),
+# which can outlast the app pool's command_timeout (`db.get_pool`) and end the
+# request in a 500. Set below that, so the wait answers 409 instead.
+_ACCESSION_WRITE_LOCK_TIMEOUT_MS = 3_000
+_MSG_DEADLOCK = "the study write lost a deadlock with a concurrent write; re-issue the request"
+_MSG_ACCESSION_HELD = (
+    "a study with this accession or study_idx is being created (most likely by an ENA"
+    " import); retry once it finishes"
+)
 
 # GET /study page size. Bounded so a wet_lab_admin (who may read every study)
 # cannot ask for the whole table in one response. What a page costs is in
@@ -131,6 +144,23 @@ def _study_response_from_row(row: asyncpg.Record) -> StudyResponse:
     )
 
 
+def _accession_held() -> HTTPException:
+    """The answer to a write whose wait under `_bound_accession_wait` ran out.
+
+    409, not `raise_transient_retry`'s 503: the accession is held by another
+    study's in-flight registration, which usually commits, so the client treats
+    it like the unique violation it usually becomes.
+    """
+    return HTTPException(status_code=409, detail=_MSG_ACCESSION_HELD)
+
+
+async def _bound_accession_wait(conn: asyncpg.Connection) -> None:
+    """Bound every lock wait for the rest of the caller's transaction by
+    `_ACCESSION_WRITE_LOCK_TIMEOUT_MS`; a wait that runs out raises
+    LockNotAvailableError."""
+    await conn.execute(f"SET LOCAL lock_timeout = '{_ACCESSION_WRITE_LOCK_TIMEOUT_MS}ms'")
+
+
 @router.post(PATH_STUDY_ROOT, status_code=201)
 async def create_study_route(
     body: StudyCreate,
@@ -147,7 +177,9 @@ async def create_study_route(
     recorded as `created_by_idx`; only the owner is transferred when
     on-behalf creation is in play. An explicit `body.study_idx` (the band
     reserved for studies carried over from legacy Qiita) requires
-    system_admin; one already in use is a 409.
+    system_admin; one already in use is a 409. A study another transaction
+    holds uncommitted under the same accession or idx (an ENA import creating
+    it) is a 409 once `_ACCESSION_WRITE_LOCK_TIMEOUT_MS` runs out.
     """
     # Resolve the effective owner: caller's principal_idx when the body
     # leaves it null, otherwise the body value.
@@ -174,6 +206,7 @@ async def create_study_route(
 
         # Map known FK / trigger / unique violations to user-friendly responses.
         try:
+            await _bound_accession_wait(conn)
             row = await create_study(
                 conn,
                 owner_idx=effective_owner_idx,
@@ -197,6 +230,10 @@ async def create_study_route(
                 constraint_messages=_UNIQUE_VIOLATION_MESSAGES,
                 generic=_GENERIC_UNIQUE_VIOLATION,
             )
+        except asyncpg.LockNotAvailableError:
+            raise _accession_held()
+        except asyncpg.DeadlockDetectedError:
+            raise_transient_retry(_MSG_DEADLOCK)
         except asyncpg.ForeignKeyViolationError:
             raise HTTPException(status_code=422, detail=GENERIC_FK_VIOLATION)
         except asyncpg.RaiseError as exc:
@@ -415,7 +452,9 @@ async def patch_study(
     row serialize at the preflight: the second caller blocks until
     the first commits, then sees the post-commit `updated_at` and
     412s on its now-stale If-Match header. Uniqueness violations on
-    ena_study_accession map to 409 via the shared helper; FK violations
+    ena_study_accession map to 409 via the shared helper, and a wait on an
+    uncommitted study holding the accession (an ENA import creating it)
+    that outlasts `_ACCESSION_WRITE_LOCK_TIMEOUT_MS` to 409; FK violations
     to the generic 422; the role-typed FK trigger on
     principal_investigator_idx (a candidate non-user principal) to a
     disambiguated 422.
@@ -449,6 +488,9 @@ async def patch_study(
             # and surfaces as the same 404 the preflight emits, so an
             # invariant violation (someone removing the lock without
             # rethinking) fails loudly rather than indexing into None.
+            # Bounded only from here: the preflight's wait on a concurrent
+            # PATCH of this row stays unbounded, so that PATCH still answers 412.
+            await _bound_accession_wait(conn)
             updated_row = await update_study(conn, study_idx, fields=fields)
             if updated_row is None:
                 raise HTTPException(status_code=404, detail=f"study {study_idx} not found")
@@ -458,6 +500,10 @@ async def patch_study(
                 constraint_messages=_UNIQUE_VIOLATION_MESSAGES,
                 generic=_GENERIC_UNIQUE_VIOLATION,
             )
+        except asyncpg.LockNotAvailableError:
+            raise _accession_held()
+        except asyncpg.DeadlockDetectedError:
+            raise_transient_retry(_MSG_DEADLOCK)
         except asyncpg.ForeignKeyViolationError:
             raise HTTPException(status_code=422, detail=GENERIC_FK_VIOLATION)
         except asyncpg.RaiseError as exc:
