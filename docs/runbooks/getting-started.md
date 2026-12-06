@@ -26,15 +26,33 @@ Qiita your email address.
 
 ## 0. Get the CLI and log in
 
-Qiita has no web interface. Everything below is the `qiita` command, which has to
-be installed and on your `$PATH`.
+Qiita has no web interface. Everything below uses the `qiita` command-line program.
+Run `qiita --help` to see whether it is installed. On a shared analysis host it
+usually is; if the command is not found there, ask your operator where it is
+installed and run it by that path. Do not put `uv run` in front of a `qiita` that
+someone else installed: it tries to reinstall the project and fails.
 
-On a shared analysis host it is usually installed already; if `qiita` is not found,
-ask your operator for its path and run it by that path. To install it on your own
-machine you need a git clone of the Qiita repository, and then
-`uv tool install ./qiita-control-plane` from the top of it — ask your operator
-which revision your site is running. Do not put `uv run` in front of a `qiita`
-that someone else installed: it tries to reinstall the project and fails.
+To install it on your own machine you need `uv`, a tool that installs Python
+command-line programs together with the Python version they need. `uv --version`
+prints a version number if it is installed; if it is not, follow
+[uv's installation guide](https://docs.astral.sh/uv/getting-started/installation/).
+Then download Qiita's code and install the command from it:
+
+```bash
+git clone https://github.com/the-miint/Qiita.git
+cd Qiita
+uv tool install ./qiita-control-plane
+```
+
+Most `qiita` commands print their result as JSON. The examples keep an identifier
+from that output in a shell variable with `jq`, a small program that pulls one
+value out of JSON: `jq -r .study_idx` prints the value of the `study_idx` key.
+Many machines do not have `jq`; `jq --version` tells you. If it is missing, install
+it from [jq's download page](https://jqlang.org/download/). A few commands print
+for reading instead of parsing: `qiita ticket logs` prints a job's output as-is,
+and so do `feature-table build` and `reference export`.
+
+Then log in:
 
 ```bash
 export QIITA_CONTROL_PLANE_URL=https://qiita-miint.ucsd.edu/
@@ -47,7 +65,8 @@ This opens your browser to log in, then writes your access token to
 It needs a browser **and** the `qiita` command on the same machine, so it cannot
 finish over SSH, on a cluster login node, or in CI — a browser on your laptop
 would send the token back to your laptop, not to the machine you are typing on.
-If that is where you are working, see *Working on a remote machine* below.
+If that is where you are working, see
+[Appendix A](#appendix-a-working-on-a-remote-machine).
 
 Set `QIITA_CONTROL_PLANE_URL` in every shell you use `qiita` from. Logging in
 saves your token but not the address of the site, and with no address the command
@@ -58,33 +77,11 @@ Tokens expire, and are revocable. If a command that worked yesterday comes back
 `401`, that is what happened: run `qiita login` again (or re-copy the token, if
 you are working from a remote machine).
 
-### Working on a remote machine
-
-Log in once where you do have a browser, then carry the token across:
-
-```bash
-# On your laptop, once:
-qiita login && cat ~/.qiita/token
-
-# On the remote machine:
-export QIITA_CONTROL_PLANE_URL=https://qiita-miint.ucsd.edu/
-export QIITA_TOKEN='<paste the token string>'
-qiita whoami          # no login needed here
-```
-
-The token is what identifies you, whatever Unix account you are using — so
-`sudo -u qiita env QIITA_TOKEN=… qiita …` still acts as you.
-
-Most commands print their result as JSON, so you can pull out an identifier with
-`| jq -r .study_idx` and similar. A few print for reading instead of parsing —
-`qiita ticket logs` prints a job's output as-is, and so do `feature-table build`
-and `reference export`.
-
 ## 1. Fill in your profile (once)
 
-Qiita will not create studies or biosamples for you, or issue you a token, until
-your profile has an affiliation, an address and a phone number. Logging in does
-not check, which is why you can do it after logging in.
+Qiita will not create studies or biosamples for you until your profile has an
+affiliation, an address and a phone number. Logging in does not check, so do this
+right after you first log in.
 
 ```bash
 qiita profile set \
@@ -101,8 +98,12 @@ are optional.
 
 ```bash
 STUDY=$(qiita study create \
-    --title "My first study" \
-    --bioproject-accession PRJNA123456)
+    --title "Gut microbiome development in preterm infants during the first month of life" \
+    --alias "NICU gut 2026" \
+    --description "Weekly stool samples from 40 preterm infants in the UCSD NICU, collected from birth to day 28, for 16S rRNA and shotgun metagenomic sequencing." \
+    --abstract "Preterm infants acquire their gut microbiota in an environment shaped by antibiotics, feeding regimen and hospital exposure. We follow how the community assembles over the first four weeks of life and how it differs between feeding groups." \
+    --funding "NIH R01 HD000000" \
+    --notes "Stool tubes are stored at -80 C, freezer B, rack 3.")
 STUDY_IDX=$(jq -r .study_idx <<<"$STUDY")
 STUDY_EXPORT_ID=$(jq -r .export_entity_id <<<"$STUDY")
 ```
@@ -111,13 +112,27 @@ STUDY_EXPORT_ID=$(jq -r .export_entity_id <<<"$STUDY")
 and its `export_entity_id`, a value such as `QS12` that Qiita assigns; later commands
 name the study by one or the other.
 
-`--bioproject-accession` is one way a pre-flight can name this study; step 4
-lists them all. No two studies may share an accession.
+The values describe the study:
 
-BioProject accessions can come *only* from registering with NCBI BioProject. Do not invent
-one: an accession is a handle someone reading your published data will try to resolve,
-and a made-up value resolves to nothing. The *identical* string then goes into the
-pre-flight file.
+- `--title` (the only required one): the study's full title.
+- `--alias`: a short name to recognize it by.
+- `--description`: what was sampled, how, and why, in a few sentences.
+- `--abstract`: the abstract of the study's paper or proposal.
+- `--funding`: grant numbers or other funding sources.
+- `--notes`: anything else for the people working on the study. Unlike the values
+  above, it is never shown with the study's public view.
+- `--bioproject-accession` and `--ena-study-accession`: the study's accessions,
+  once it is registered with NCBI BioProject or ENA. These accessions can come
+  *only* from registering with NCBI BioProject or ENA. Do not invent one: an
+  accession is a handle someone reading your published data will try to resolve,
+  and a made-up value resolves to nothing. No two studies may share an accession.
+- `--default-tier`: leave it unset unless the study should be public. Unset, only
+  you, the people you share the study with, and `wet_lab_admin`s can read it.
+  `public` lets every signed-in Qiita user read the study and its biosamples' data,
+  including the values of any metadata fields you create for the study without a
+  tier of their own.
+
+`qiita study create --help` lists every option.
 
 The study is yours: you can do everything below on it without anyone granting you
 access. To let someone else in, they log in to Qiita once, then:
@@ -538,3 +553,20 @@ page they will work from.
   `submit-align-pool`, `feature-table build`.
 - **Loading reference databases** — reserved for `wet_lab_admin` and above;
   everybody else uses the references already loaded.
+
+## Appendix A: Working on a remote machine
+
+Log in once where you do have a browser, then carry the token across:
+
+```bash
+# On your laptop, once:
+qiita login && cat ~/.qiita/token
+
+# On the remote machine:
+export QIITA_CONTROL_PLANE_URL=https://qiita-miint.ucsd.edu/
+export QIITA_TOKEN='<paste the token string>'
+qiita whoami          # no login needed here
+```
+
+The token is what identifies you, whatever Unix account you are using — so
+`sudo -u qiita env QIITA_TOKEN=… qiita …` still acts as you.
