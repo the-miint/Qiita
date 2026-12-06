@@ -34,7 +34,7 @@ steps:
       mem_gb: 6
       walltime: PT30M
 
-  # Container step until duckdb-miint#56 (`align_hmmer`) lands; see docs/duckdb-miint.md.
+  # Container step until duckdb-miint#56 (`search_sequences_hmmsearch`) lands; see docs/duckdb-miint.md.
   - step: marker_scan
     step_type: singleton
     container: hmmer-3.4-rfam-15.1-rrna.sif
