@@ -1,8 +1,9 @@
 """qiita user CLI — `qiita assembly export`: one assembly run's genomes as FASTA.
 
-Composes the per-run reads a VIEWER holds into files on the caller's machine: the
-export roster names the prep_samples, and per prep_sample the membership read (Postgres) says
-which contig belongs to which subject, while three run-scoped DoGet streams carry
+Builds files on the caller's machine from per-run reads, each gated at viewer
+(docs/architecture/data-model.md, "Who reads a study's data"). The export roster names
+the prep_samples the caller may read, and per prep_sample the membership read (Postgres)
+says which contig belongs to which subject, while three run-scoped DoGet streams carry
 the contig lengths, the CheckM rows and the contig bytes. Nothing is computed
 server-side.
 
@@ -119,7 +120,7 @@ def _fetch_membership(base_url: str, token: str, *, prep_sample_idx: int, proces
     )
     path = f"{PATH_ASSEMBLY_PREFIX}{sub_path}"
     body, content_type = _common.fetch_binary(base_url, token, path, accept=PARQUET_MEDIA_TYPE)
-    if content_type.split(";")[0].strip().lower() != PARQUET_MEDIA_TYPE:
+    if _common.media_type(content_type) != PARQUET_MEDIA_TYPE:
         raise RuntimeError(f"{path}: expected {PARQUET_MEDIA_TYPE}, server sent {content_type!r}")
     return pq.read_table(pa.BufferReader(body))
 

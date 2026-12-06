@@ -56,6 +56,24 @@ async def test_a_processing_is_named_with_a_minted_handle(role_keyed_clients, se
         await _drop(db, seeded["align_1"])
 
 
+async def test_a_processing_read_through_a_public_default_is_named(
+    role_keyed_clients, public_alignment_seed
+):
+    """The reader holds no grant on study_1, whose default tier is public. The
+    default admits a read of ps_a, so a caller who could build the table gets
+    its handle."""
+    seed, db = public_alignment_seed, role_keyed_clients["pool"]
+    try:
+        resp = await role_keyed_clients["user"].post(
+            URL_EXPORTED_PROCESSING,
+            json={"alignment_idx": seed["align_1"], "prep_sample_idx": [seed["ps_a"]]},
+        )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["export_processing_id"].startswith("QP")
+    finally:
+        await _drop(db, seed["align_1"])
+
+
 async def test_the_handle_is_stable_across_requests(role_keyed_clients, seeded):
     """Idempotent, and that is the contract rather than an optimization: two tables
     built from one processing must cite it identically, or nobody can tell they share

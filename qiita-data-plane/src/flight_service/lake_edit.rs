@@ -194,8 +194,13 @@ pub(super) fn locked_delete_reference<W: std::borrow::Borrow<LakeWriter>>(
 ///
 /// Scoping rules mirror the identifier hierarchy:
 /// - `reference_taxonomy`, `reference_phylogeny`, `reference_placements`,
-///   `reference_annotation`, and `reference_membership` carry `reference_idx`
-///   directly → deleted by a plain `WHERE reference_idx = ?`.
+///   `reference_annotation`, `reference_membership`, and `placement_run` carry
+///   `reference_idx` directly → deleted by a plain `WHERE reference_idx = ?`.
+/// - The other placement tables (`ducklake::ensure_placement_tables`: assembly
+///   subjects placed on one of the reference's krepp builds) are keyed by the
+///   placement's `processing_idx`, which names one build and so one reference →
+///   deleted by the `processing_idx` of the reference's `placement_run` rows, before
+///   those rows.
 /// - `reference_sequences` / `reference_sequence_chunks` are keyed by
 ///   `feature_idx` and **shared across references** (a feature deduplicates by
 ///   sequence hash). Only *orphan* features — owned by this reference and no
@@ -216,7 +221,7 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
             .map_err(|e| Status::internal(format!("delete failed ({sql}): {e}")))
     };
 
-    // All seven deletes are one DuckLake transaction so the action is
+    // All the deletes are one DuckLake transaction so the action is
     // all-or-nothing: a mid-delete failure rolls every table back rather than
     // leaving a half-purged reference. That atomicity is what lets the control
     // plane safely retry — a failed call leaves DuckLake membership fully
@@ -297,6 +302,25 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
                 "DELETE FROM qiita_lake.reference_annotation WHERE reference_idx = ?",
                 &[reference_idx],
             )?;
+            let (run_table, run_children) = crate::ducklake::PLACEMENT_TABLES
+                .split_first()
+                .expect("PLACEMENT_TABLES leads with placement_run");
+            let mut subject_placements_deleted = 0usize;
+            for table in run_children {
+                subject_placements_deleted += exec(
+                    &format!(
+                        "DELETE FROM qiita_lake.{table} \
+                         USING (SELECT processing_idx FROM qiita_lake.{run_table} \
+                                WHERE reference_idx = ?) r \
+                         WHERE {table}.processing_idx = r.processing_idx"
+                    ),
+                    &[reference_idx],
+                )?;
+            }
+            subject_placements_deleted += exec(
+                &format!("DELETE FROM qiita_lake.{run_table} WHERE reference_idx = ?"),
+                &[reference_idx],
+            )?;
             Ok((
                 serde_json::json!({
                     "sequences_deleted": sequences_deleted,
@@ -306,6 +330,7 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
                     "phylogeny_deleted": phylogeny_deleted,
                     "placements_deleted": placements_deleted,
                     "annotations_deleted": annotations_deleted,
+                    "subject_placements_deleted": subject_placements_deleted,
                 }),
                 String::new(),
             ))
@@ -314,7 +339,8 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
             // The deletes commit together, so none of the reference's rows left in
             // the tables keyed by it means the reference is deleted: by this
             // attempt, or by a delete of the same reference that committed first,
-            // whose counts this one then reports.
+            // whose counts this one then reports. The placement tables other than
+            // `placement_run` are keyed by it, so its rows stand for theirs.
             let mut remaining = 0i64;
             for table in [
                 "reference_membership",
@@ -322,7 +348,10 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
                 "reference_phylogeny",
                 "reference_placements",
                 "reference_annotation",
-            ] {
+            ]
+            .into_iter()
+            .chain(crate::ducklake::PLACEMENT_TABLES.first().copied())
+            {
                 remaining += conn
                     .query_row(
                         &format!("SELECT count(*) FROM qiita_lake.{table} WHERE reference_idx = ?"),

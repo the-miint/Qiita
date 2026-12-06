@@ -43,7 +43,8 @@ from qiita_common.auth_constants import API_PREFIX
 # IPv4 loopback. Used for test-fixture binds, CLI loopback servers (OAuth
 # return URLs), and dev-mode service URLs. A future "switch to ::1" or
 # "bind to 0.0.0.0 in container" change becomes a one-line edit here
-# rather than a cross-cutting find/replace.
+# rather than a cross-cutting find/replace. A literal, not "localhost": on macOS
+# "localhost" can resolve to ::1, which does not reach an IPv4-bound socket.
 LOOPBACK_HOST = "127.0.0.1"
 
 # =============================================================================
@@ -93,6 +94,10 @@ PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID = "/{reference_idx}/phylogeny/mint-edge-id
 # Operator: mark a registered or retired krepp build removed. A verb segment on one
 # index row. Param path, 4 segments, no literal shadow.
 PATH_REFERENCE_INDEX_REMOVE = "/{reference_idx}/index/{reference_index_idx}/remove"
+# Operator: the assembly runs whose placement on the reference's active krepp build is
+# current for the krepp that the control plane links. Param path, 3 segments, no
+# literal shadow.
+PATH_REFERENCE_PLACEMENT_RUN_CURRENT = "/{reference_idx}/placement-run/current"
 
 URL_REFERENCE_PREFIX = f"{API_PREFIX}{PATH_REFERENCE_PREFIX}"
 URL_REFERENCE_BY_IDX = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_BY_IDX}"
@@ -110,6 +115,9 @@ URL_REFERENCE_PHYLOGENY_MINT_EDGE_ID = (
     f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID}"
 )
 URL_REFERENCE_INDEX_REMOVE = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_INDEX_REMOVE}"
+URL_REFERENCE_PLACEMENT_RUN_CURRENT = (
+    f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_PLACEMENT_RUN_CURRENT}"
+)
 
 # =============================================================================
 # /host-filter-profile/*
@@ -167,6 +175,10 @@ class LibraryPrimitive(StrEnum):
     # for a job that has no database access. See
     # qiita_control_plane.actions.library.export_subject_genome_map.
     EXPORT_SUBJECT_GENOME_MAP = "export-subject-genome-map"
+    # One assembly run's membership rows `(feature_idx, kind, bin_id, genome_idx)`, from
+    # qiita.assembly_membership, for the placement steps. See
+    # qiita_control_plane.actions.library.export_assembly_membership.
+    EXPORT_ASSEMBLY_MEMBERSHIP = "export-assembly-membership"
     REGISTER_FILES = "register-files"
     REGISTER_INDEX = "register-index"
     ACTIVATE_KREPP_BUILD = "activate-krepp-build"
@@ -674,6 +686,9 @@ PATH_ASSEMBLY_GENOME_MAP = "/{prep_sample_idx}/{processing_idx}/genome-map"
 # The Parquet form, uncapped — the de novo twin of
 # PATH_REFERENCE_GENOME_MAP_PARQUET, which carries why it is a segment.
 PATH_ASSEMBLY_GENOME_MAP_PARQUET = "/{prep_sample_idx}/{processing_idx}/genome-map/parquet"
+# One run's per-genome CheckM scores, as Parquet: a control-plane read for the reason
+# PATH_ASSEMBLY_GENOME_MAP is one, joined there to the run's bin_quality rows.
+PATH_ASSEMBLY_GENOME_QUALITY_PARQUET = "/{prep_sample_idx}/{processing_idx}/genome-quality/parquet"
 PATH_ASSEMBLY_MEMBERSHIP = "/{prep_sample_idx}/{processing_idx}/membership"
 PATH_ASSEMBLY_MEMBERSHIP_PARQUET = "/{prep_sample_idx}/{processing_idx}/membership/parquet"
 PATH_ASSEMBLY_PREP_SAMPLE = "/{processing_idx}/prep-sample"
@@ -683,6 +698,7 @@ URL_ASSEMBLY_DOGET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_DOGET}"
 URL_ASSEMBLY_RUN_DOGET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_RUN_DOGET}"
 URL_ASSEMBLY_GENOME_MAP = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_GENOME_MAP}"
 URL_ASSEMBLY_GENOME_MAP_PARQUET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_GENOME_MAP_PARQUET}"
+URL_ASSEMBLY_GENOME_QUALITY_PARQUET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_GENOME_QUALITY_PARQUET}"
 URL_ASSEMBLY_MEMBERSHIP = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_MEMBERSHIP}"
 URL_ASSEMBLY_MEMBERSHIP_PARQUET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_MEMBERSHIP_PARQUET}"
 URL_ASSEMBLY_PREP_SAMPLE = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_PREP_SAMPLE}"
@@ -1232,3 +1248,11 @@ URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX = f"{API_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIE
 URL_PREP_SAMPLE_GLOBAL_FIELD_LIST = (
     f"{URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT}"
 )
+
+# =============================================================================
+# /feature-table — a feature table of stored values over a cohort
+# =============================================================================
+PATH_FEATURE_TABLE_PREFIX = "/feature-table"
+PATH_FEATURE_TABLE_ROOT = ""  # POST against the prefix itself
+URL_FEATURE_TABLE_PREFIX = f"{API_PREFIX}{PATH_FEATURE_TABLE_PREFIX}"
+URL_FEATURE_TABLE = f"{URL_FEATURE_TABLE_PREFIX}{PATH_FEATURE_TABLE_ROOT}"

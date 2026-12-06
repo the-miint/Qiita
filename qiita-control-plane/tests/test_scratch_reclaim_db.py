@@ -1,6 +1,7 @@
 """Assertions are about this test's own tickets; the DB is shared with other tests."""
 
 import asyncio
+import gzip
 import os
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -162,6 +163,12 @@ def make_workspace(root, idx):
 def tree(root) -> list[tuple[str, int]]:
     return sorted(
         (str(p.relative_to(root)), p.stat().st_size if p.is_file() else -1) for p in root.rglob("*")
+    )
+
+
+def kept_log(root, idx) -> bytes:
+    return gzip.decompress(
+        (root / str(idx) / "step" / "attempt-1" / "logs" / "stdout.gz").read_bytes()
     )
 
 
@@ -422,11 +429,13 @@ async def test_a_dry_run_changes_nothing_and_execute_deletes(
 
     assert await _cli(monkeypatch, postgres_url, world["root"], *base) == 0
     assert tree(world["root"]) == before
-    assert "DRY RUN" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "DRY RUN" in out
+    assert "logs to compress" in out
 
     assert await _cli(monkeypatch, postgres_url, world["root"], *base, "--execute") == 0
     assert not kept(world["root"], idx)
-    assert (world["root"] / str(idx) / "step" / "attempt-1" / "logs" / "stdout").exists()
+    assert kept_log(world["root"], idx) == b"x" * 10
 
 
 async def test_execute_exits_1_when_a_workspace_fails_and_still_reclaims_the_rest(
@@ -519,7 +528,7 @@ async def test_an_orphan_is_reclaimed_with_the_flag_and_keeps_its_logs(world):
 
     assert [o.work_ticket_idx for o in result.reclaimed] == [orphan]
     assert not kept(world["root"], orphan)
-    assert (world["root"] / str(orphan) / "step" / "attempt-1" / "logs" / "stdout").exists()
+    assert kept_log(world["root"], orphan) == b"x" * 10
     assert (world["root"] / "not-a-ticket").is_dir()
 
 

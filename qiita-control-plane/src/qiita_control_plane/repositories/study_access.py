@@ -23,8 +23,8 @@ class CallerStudyAccessRow(NamedTuple):
     caller's tier on that study, or None when the caller has no
     qiita.study_access row (effective tier 'public' by absence; the
     interpretation is policy-layer, not data-layer). `default_tier` is
-    the study's own default access tier, used by guards that resolve
-    their `min_tier` per-study rather than per-route.
+    the study's own default access tier, which the policy layer interprets
+    too.
     """
 
     owner_idx: int

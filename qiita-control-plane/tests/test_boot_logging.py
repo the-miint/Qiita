@@ -14,6 +14,7 @@ lines could not be distinguished from a service still carrying the bug.
 
 import asyncio
 import base64
+import contextlib
 import logging
 import secrets
 
@@ -162,10 +163,17 @@ async def test_boot_sizes_the_pool_from_the_dispatch_ceiling(
     assert logged in boot[0]
 
 
-async def test_shutdown_cancels_the_reconcile_resume_task_before_the_drain(monkeypatch, tmp_path):
-    """Cancelled first, the waiting resume cannot register dispatches behind the drain."""
-    from qiita_control_plane import main as cp_main
+async def _forever(*a, **k):
+    await asyncio.Event().wait()
 
+
+async def _noop(*a, **k):
+    return None
+
+
+def _stub_lifespan(monkeypatch, tmp_path, cp_main):
+    """Boot the lifespan with no postgres, data plane, sweepers or reconciles, so a
+    test can run it through to shutdown."""
     _minimal_boot_env(monkeypatch, tmp_path)
     monkeypatch.setattr(cp_main, "configure_logging", lambda *a, **k: "INFO")
     monkeypatch.setattr(cp_main, "install_authorization_scrub", lambda *a, **k: None)
@@ -177,11 +185,20 @@ async def test_shutdown_cancels_the_reconcile_resume_task_before_the_drain(monke
     async def _get_pool(*a, **k):
         return _Pool()
 
-    async def _forever(*a, **k):
-        await asyncio.Event().wait()
+    for name in ("run_sweeper", "run_cli_login_code_sweeper", "run_follow_on_sweeper"):
+        monkeypatch.setattr(cp_main, name, _forever)
+    monkeypatch.setattr(cp_main, "get_pool", _get_pool)
+    monkeypatch.setattr(cp_main, "reconcile_inflight_tickets", _noop)
+    monkeypatch.setattr(cp_main, "reconcile_follow_ons", _noop)
+    monkeypatch.setattr(cp_main, "reconcile_inflight_batches", _noop)
+    monkeypatch.setattr(cp_main, "open_data_plane_gate", _forever)
 
-    async def _noop(*a, **k):
-        return None
+
+async def test_shutdown_cancels_the_reconcile_resume_task_before_the_drain(monkeypatch, tmp_path):
+    """Cancelled first, the waiting resume cannot register dispatches behind the drain."""
+    from qiita_control_plane import main as cp_main
+
+    _stub_lifespan(monkeypatch, tmp_path, cp_main)
 
     async def _reconcile(app):
         app.state.reconcile_resume_task = asyncio.create_task(_forever())
@@ -191,12 +208,7 @@ async def test_shutdown_cancels_the_reconcile_resume_task_before_the_drain(monke
     async def _drain(*a, **k):
         resume_task_state_at_drain.append(app.state.reconcile_resume_task.cancelled())
 
-    for name in ("run_sweeper", "run_cli_login_code_sweeper", "run_follow_on_sweeper"):
-        monkeypatch.setattr(cp_main, name, _forever)
-    monkeypatch.setattr(cp_main, "get_pool", _get_pool)
     monkeypatch.setattr(cp_main, "reconcile_inflight_tickets", _reconcile)
-    monkeypatch.setattr(cp_main, "reconcile_follow_ons", _noop)
-    monkeypatch.setattr(cp_main, "reconcile_inflight_batches", _noop)
     monkeypatch.setattr(cp_main, "drain_running_dispatches", _drain)
 
     app = FastAPI()
@@ -204,3 +216,79 @@ async def test_shutdown_cancels_the_reconcile_resume_task_before_the_drain(monke
         assert not app.state.reconcile_resume_task.done()
 
     assert resume_task_state_at_drain == [True, True]
+
+
+async def test_shutdown_drains_dispatches_and_ena_batches_concurrently(monkeypatch, tmp_path):
+    """Each drain waits until both have started. Run one after the other, the first
+    would wait for a second that has not begun, and the test fails."""
+    from qiita_control_plane import main as cp_main
+
+    _stub_lifespan(monkeypatch, tmp_path, cp_main)
+    started: list[set] = []
+    both_started = asyncio.Event()
+
+    async def _drain(running, **k):
+        started.append(running)
+        if len(started) == 2:
+            both_started.set()
+        await asyncio.wait_for(both_started.wait(), timeout=5)
+
+    monkeypatch.setattr(cp_main, "drain_running_dispatches", _drain)
+
+    app = FastAPI()
+    async with cp_main.lifespan(app):
+        pass
+
+    assert {id(r) for r in started} == {
+        id(app.state.running_dispatches),
+        id(app.state.running_ena_import_batches),
+    }
+
+
+def test_the_drain_bound_is_under_the_units_stop_timeout():
+    """`_DRAIN_TIMEOUT_SECONDS` is under the unit's `TimeoutStopSec`."""
+    import re
+    from pathlib import Path
+
+    from qiita_control_plane import main as cp_main
+
+    unit = (
+        Path(__file__).resolve().parents[2] / "deploy/systemd/qiita-control-plane.service"
+    ).read_text()
+    (stop,) = re.findall(r"^TimeoutStopSec=(\d+)s$", unit, flags=re.MULTILINE)
+    assert cp_main._DRAIN_TIMEOUT_SECONDS < int(stop)
+
+
+@pytest.mark.parametrize("gate_open", [False, True])
+async def test_shutdown_cancels_dispatches_only_while_the_gate_is_closed(
+    monkeypatch, tmp_path, gate_open
+):
+    """With the gate closed every dispatch waits on it, so the drain would only spend
+    its bound; with it open, the drain waits for dispatches up to that bound."""
+    from qiita_control_plane import main as cp_main
+
+    _stub_lifespan(monkeypatch, tmp_path, cp_main)
+
+    async def _open_gate(app):
+        if gate_open:
+            app.state.data_plane_gate.set()
+        await _forever()
+
+    cancelling_at_drain: list[int] = []
+
+    async def _drain(running, **k):
+        cancelling_at_drain.extend(t.cancelling() for t in running)
+
+    monkeypatch.setattr(cp_main, "open_data_plane_gate", _open_gate)
+    monkeypatch.setattr(cp_main, "drain_running_dispatches", _drain)
+
+    app = FastAPI()
+    async with cp_main.lifespan(app):
+        await asyncio.sleep(0)
+        dispatch = asyncio.create_task(_forever())
+        app.state.running_dispatches.add(dispatch)
+
+    assert cancelling_at_drain == [0 if gate_open else 1]
+    dispatch.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await dispatch

@@ -77,6 +77,27 @@ async def test_pool_alignment_list_counts_only_the_callers_readable_samples(ctx,
     assert by_idx[seeded["align_1"]]["params"]["aligner"] == "minimap2"
 
 
+async def test_pool_alignment_discovery_narrows_through_a_public_default(
+    ctx, public_alignment_seed
+):
+    """study_1 is read through its public default instead of a grant, and the
+    discovery reads narrow as they do for a grantee: alignment_1 reports 1 of 2
+    (ps_a and the pending ps_c; ps_e is shared into the private study_2), its
+    cohort is ps_a alone, and alignment_2, which touches only study_2, is not
+    listed."""
+    seeded = public_alignment_seed
+    listing = await ctx["user"].get(_list_url(seeded))
+    assert listing.status_code == 200, listing.text
+    by_idx = {a["alignment_idx"]: a for a in listing.json()["alignments"]}
+    assert seeded["align_2"] not in by_idx
+    assert by_idx[seeded["align_1"]]["samples_completed"] == 1
+    assert by_idx[seeded["align_1"]]["samples_total"] == 2
+
+    cohort = await ctx["user"].get(_cohort_url(seeded, seeded["align_1"]))
+    assert cohort.status_code == 200, cohort.text
+    assert cohort.json()["prep_sample_idx"] == [seeded["ps_a"]]
+
+
 async def test_pool_alignment_list_reports_a_params_hash_the_caller_can_recompute(ctx, seeded):
     """The digest the server dedups the definition on, so a client can prove the
     `params` it received are the ones that were hashed.

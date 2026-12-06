@@ -46,7 +46,9 @@ checks of this path, as deprecation's live-work check is of its route.
 Before any of these, the request itself is checked (`SettingsEditInvalid`): an
 alignment has no workflow or version column, and a mask's or processing's workflow and
 version columns must equal the same-named keys in `params` when `params` carries them,
-as the mint writes both. params_hash is recomputed from `params` with
+as the mint writes both. An edit that would set a processing's workflow column to
+`PLACEMENT_PROCESSING_WORKFLOW` is refused: placements are not grouped by output
+equivalence. params_hash is recomputed from `params` with
 `canonical_params_hash`, as the mint does, after checking the params survive jsonb
 storage unchanged.
 """
@@ -63,6 +65,7 @@ from qiita_common.models import (
     DefinitionSettingsRefusal,
     OutputEquivalenceRefusal,
 )
+from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
 
 from .definition_similarity import (
     DefinitionNotFound,
@@ -91,7 +94,8 @@ __all__ = [
 
 class SettingsEditInvalid(Exception):
     """A request that cannot describe the definition: a workflow or version for an
-    alignment, or a workflow / version column that disagrees with `params`."""
+    alignment, a workflow / version column that disagrees with `params`, or an edit
+    that would set a processing's workflow to `PLACEMENT_PROCESSING_WORKFLOW`."""
 
 
 class SettingsEditRefused(Exception):
@@ -147,6 +151,15 @@ async def edit_definition_settings(
             )
             + ". The column and the params key are written together at the mint; give"
             " both the same value"
+        )
+    if (
+        kind is DefinitionKind.PROCESSING
+        and columns[t.workflow_column] == PLACEMENT_PROCESSING_WORKFLOW
+    ):
+        raise SettingsEditInvalid(
+            f"processing {idx}: the edit would make its workflow"
+            f" {PLACEMENT_PROCESSING_WORKFLOW!r}; placements are not grouped by output"
+            " equivalence"
         )
     joined = await fetch_joining_equivalences_naming(conn, kind, idx)
     if joined:

@@ -952,7 +952,7 @@ def _stage_labels(conn, *, feature_handles, handles) -> None:
         + _values(handles, "prep_sample_idx, export_id", "?::BIGINT, ?::VARCHAR"),
         [x for r in handles for x in r],
     )
-    conn.execute(ft.genome_label_table_sql("_exported_feature_src"))
+    conn.execute(ft.feature_label_table_sql("_exported_feature_src"))
     conn.execute(ft.sample_label_table_sql("_mint_src"))
 
 
@@ -1941,8 +1941,7 @@ def test_a_permissive_gate_admits_every_scored_genome():
     """`min_completeness=0` with a large `max_contamination` admits every SCORED genome.
 
     Not an ungated map: the positive predicate excludes a NULL at every bound, which is
-    why an unscored subject is refused at submit instead
-    (`runner/_feature_table.py::_stage_denovo_genome_quality`)."""
+    why a run with an unscored subject is refused before staging instead."""
     poor = [(1, 900, 0.5, 90.0), (2, 901, 0.5, 90.0)]
     values = _combined_table(quality=poor, min_completeness=0.0, max_contamination=1000.0)
     assert {(s, g) for s, g, _ in values} >= {(1, 900), (2, 901)}

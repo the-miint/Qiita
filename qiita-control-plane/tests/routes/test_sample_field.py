@@ -16,7 +16,7 @@ from qiita_common.models import FieldDataType, Tier
 from qiita_common.models.biosample import BIOSAMPLE_DISPLAY_HOST_TAXON_ID
 
 from qiita_control_plane.routes import _helpers as route_helpers
-from qiita_control_plane.testing.db_seeds import seed_terminology
+from qiita_control_plane.testing.db_seeds import seed_terminology, set_study_default_tier
 from qiita_control_plane.testing.db_teardown import delete_idxs, teardown_entity_graph
 from qiita_control_plane.testing.unique_names import unique_field_name
 
@@ -1269,9 +1269,7 @@ async def test_create_local_field_above_caller_tier_refused(ctx, surface):
     study_idx = await _seed_authz_case_study(
         ctx, owner_key="wet", grant_tier=Tier.MEMBER, case="tier-create-admin-default"
     )
-    await ctx["pool"].execute(
-        "UPDATE qiita.study SET default_tier = $2::qiita.tier WHERE idx = $1", study_idx, Tier.ADMIN
-    )
+    await set_study_default_tier(ctx["pool"], study_idx=study_idx, tier=Tier.ADMIN)
     display_name = unique_field_name("AboveTier")
 
     resp = await post_study_field(

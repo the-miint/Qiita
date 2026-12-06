@@ -46,7 +46,9 @@ Order does not matter. Opening one that already exists returns it. The response'
 `change` maps each param path that differs (a JSON Pointer, such as `/rype` or
 `/qc/min_length`) to `[low value, high value]`; that is what you are deciding on. Two
 definitions in different comparison scopes (`cross_scope`) or with the same params
-(`no_difference`) cannot be compared.
+(`no_difference`) cannot be compared. Opening one that names a placement's processing
+(workflow `placement`) is refused with 422: placements are not grouped by output
+equivalence.
 
 An output equivalence with `derived_only: true` changes only upstream references; it
 can be decided non-joining only. So can two masks that count SynDNA against different
@@ -198,6 +200,8 @@ and the reason. It is refused while a joining output equivalence names the defin
 (revoke it first), while unfinished work tickets run under it (wait, or cancel them),
 while a public handle that is not retired cites it (a `QP<n>` naming it, or a `QM<n>`
 minted under it: a published output names the settings it was built under), when
-another definition already has those params, and when it changes nothing.
+another definition already has those params, and when it changes nothing. An edit of a
+placement's processing, or one that would make a processing's workflow `placement`, is
+refused with 422: placements are not grouped by output equivalence.
 The `change` of each `pending` or non-joining output equivalence naming the definition
 is recomputed from the new params; their verdicts stay.

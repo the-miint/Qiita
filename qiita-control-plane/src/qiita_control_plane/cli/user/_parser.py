@@ -9,6 +9,8 @@ from pathlib import Path
 from qiita_common.analytic import (
     CIRCULAR_MIN_COVERAGE,
     CIRCULAR_MIN_IDENTITY,
+    DEFAULT_MAX_CONTAMINATION,
+    DEFAULT_MIN_COMPLETENESS,
     CoverageScope,
 )
 from qiita_common.api_paths import (
@@ -72,6 +74,7 @@ from qiita_common.work_ticket_constants import (
 from ...fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT
 from .. import _common
 from .._reference_exclusion import add_user_exclusion_subparsers
+from .._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
 from ._helpers import (
     _UNSET,
     _handle_patch,
@@ -149,6 +152,11 @@ from .sequencing import (
     _handle_sequenced_sample_create,
     _handle_sequencing_run_create,
     _handle_sequencing_run_lookup,
+)
+from .stored_feature_table import (
+    SELECT_KEY_CHOICES,
+    SELECT_METHOD_CHOICES,
+    _handle_feature_table_select,
 )
 from .study import (
     _handle_study_access_grant,
@@ -404,11 +412,6 @@ def _add_field_exception_subcommands(
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    # Local import: `..reference_load` pulls in TERMINAL_WORK_TICKET_STATES at
-    # its own module level, which must stay out of `cli.user`'s eager import
-    # closure (test_cli_venv_import_check.py).
-    from ..reference_load import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
-
     parser = argparse.ArgumentParser(prog="qiita", description="Qiita end-user CLI")
     _common.add_base_url_arg(parser)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1303,8 +1306,9 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Counts are reads with a mapped primary alignment to each insert of the"
             " mask's SynDNA reference, ungated — the table classic Qiita publishes as"
-            " syndna.biom. The selection filters intersect; name at least one. Needs"
-            " viewer (or above) on every study each selected prep_sample is linked to."
+            " syndna.biom. The selection filters intersect; name at least one. Every"
+            " study that a selected prep_sample is linked to must admit you at viewer:"
+            " you own it, hold a grant at viewer or above, or it is public."
             " Each prep_sample is read under the mask of --mask-idx's similarity group"
             " it resolves to; one that is incomplete or not processed there is left"
             " out of the table and listed on stderr. Each prep_sample's sample_id is"
@@ -1426,8 +1430,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_processing_samples.set_defaults(handler=_handle_processing_samples)
 
-    # `assembly export` — one run's genomes as FASTA plus metadata, composed from the
-    # reads a VIEWER holds. See `cli/user/assembly.py` for what it writes.
+    # `assembly export` — one run's genomes as FASTA plus metadata, built from
+    # per-run reads gated at viewer. See `cli/user/assembly.py` for what it
+    # writes.
     p_assembly = sub.add_parser("assembly", help="Assembly-run output (read-only)")
     p_assembly_sub = p_assembly.add_subparsers(dest="assembly_cmd", required=True)
     p_assembly_export = p_assembly_sub.add_parser(
@@ -1589,6 +1594,27 @@ def _build_parser() -> argparse.ArgumentParser:
             " combined with --circular-gate. A prep_sample with no de novo alignment in"
             " the group, or whose assembly produced no contigs, has no de novo arm and"
             " stays reference-only; it is not an error."
+        ),
+    )
+    p_ft_build.add_argument(
+        "--min-completeness",
+        type=float,
+        help=(
+            "With --denovo-alignment-idx: count a read against an assembled genome only"
+            " if CheckM scored that genome at least this complete, as a percentage"
+            f" (default {DEFAULT_MIN_COMPLETENESS:g}, as in the estimate-feature-table"
+            " workflow). A read on a"
+            " genome that fails the gate is counted against the reference."
+        ),
+    )
+    p_ft_build.add_argument(
+        "--max-contamination",
+        type=float,
+        help=(
+            "With --denovo-alignment-idx: the most CheckM contamination, as a"
+            " percentage, an assembled genome may have and still count reads"
+            f" (default {DEFAULT_MAX_CONTAMINATION:g}, as in the estimate-feature-table"
+            " workflow)."
         ),
     )
     _common.add_as_of_event_argument(p_ft_build)
@@ -1761,6 +1787,91 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_ft_build.set_defaults(handler=_handle_feature_table_build)
+
+    # `feature-table select` — a table of stored values over a cohort, read from
+    # `/feature-table` and written straight from its sparse rows.
+    p_ft_select = p_feature_table_sub.add_parser(
+        "select",
+        help=(
+            "Write a feature table of the values a method's runs stored, over a study's"
+            " prep_samples or the prep_samples of named biosamples, with the map needed to"
+            " read it"
+        ),
+    )
+    p_ft_select.add_argument(
+        "--method",
+        required=True,
+        choices=SELECT_METHOD_CHOICES,
+        help="The method whose stored values make the table.",
+    )
+    p_ft_select.add_argument(
+        "--parameter",
+        action="append",
+        metavar="KEY=VALUE",
+        help=(
+            "Draw only on runs with this setting (repeatable). The method's runs over the"
+            " cohort must agree on the settings that make features comparable; when they"
+            " do not, the refusal lists the ones found to choose from."
+        ),
+    )
+    select_cohort = p_ft_select.add_mutually_exclusive_group(required=True)
+    select_cohort.add_argument(
+        "--study",
+        metavar="VALUE",
+        help="Every prep_sample of this study that a matching run processed; --key names the kind.",
+    )
+    select_cohort.add_argument(
+        "--biosample",
+        metavar="VALUE",
+        nargs="+",
+        help=(
+            "Every prep_sample of these biosamples that a matching run processed, each named"
+            " by --key; a biosample with no prep_sample that a matching run processed is"
+            " refused."
+        ),
+    )
+    p_ft_select.add_argument(
+        "--taxonomy",
+        nargs=2,
+        metavar=("NAME", "VERSION"),
+        help=(
+            "Also write <stem>.taxonomy.parquet: each feature's lineage under the reference"
+            " with this name and version (`qiita reference list`). A feature the reference"
+            " does not classify has NULL ranks rather than being left out."
+        ),
+    )
+    p_ft_select.add_argument(
+        "--classified-only",
+        action="store_true",
+        help=(
+            "Keep only the features that the --taxonomy reference classifies at one rank or"
+            " more, in the table, its sequences and its lineage. Done on this machine, on"
+            " the table it downloaded; the identifier map still names every column, and"
+            " the manifest records how many features were dropped."
+        ),
+    )
+    p_ft_select.add_argument(
+        _KEY_FLAG,
+        choices=SELECT_KEY_CHOICES,
+        help=f"The kind of identifier --study or --biosample names (default {EXPORT_ENTITY_ID}).",
+    )
+    p_ft_select.add_argument(
+        "--format",
+        choices=TABLE_FORMATS,
+        default=DEFAULT_TABLE_FORMAT,
+        help=f"Table format (default {DEFAULT_TABLE_FORMAT}).",
+    )
+    p_ft_select.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help=(
+            "Where to write the table. The rest of the bundle is named after it:"
+            " <stem>.exported-identifier.json, <stem>.manifest.json,"
+            " <stem>.sequences.parquet and, with --taxonomy, <stem>.taxonomy.parquet."
+        ),
+    )
+    p_ft_select.set_defaults(handler=_handle_feature_table_select)
 
     p_ticket = sub.add_parser("ticket", help="Work-ticket operations")
     p_ticket_sub = p_ticket.add_subparsers(dest="ticket_cmd", required=True)
@@ -2086,6 +2197,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_reference_load.add_argument("--tree", type=Path)
     p_reference_load.add_argument("--jplace", type=Path)
     p_reference_load.add_argument("--genome-map", type=Path, dest="genome_map")
+    p_reference_load.add_argument(
+        "--allow-genome-conflicts",
+        action="store_true",
+        help=(
+            "Write --genome-map's links even for a sequence that is already linked to"
+            " genomes only under other names. Without it such a load is refused before"
+            " any link is written, listing the sequences: sequences are shared across"
+            " references, so the new name would become a second genome for the sequence"
+            " in every reference that holds it. Use it when the new names are intended,"
+            " such as a sequence shared by two organisms. To retry a refused load, pass"
+            " --reference-idx set to the reference_idx the refused load printed."
+        ),
+    )
     # Index selection + build params, scoped by index type: rype knobs apply to
     # --host ONLY (a sharded reference's routing index is the auto-built
     # whole-reference router, not a per-shard rype); minimap2 knobs to --host OR
@@ -2152,15 +2276,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_reference_load.add_argument(
         "--poll-interval",
-        type=float,
-        default=2.0,
-        help="Seconds between work_ticket polls under --watch (default: 2.0)",
+        type=_positive_seconds_arg,
+        default=DEFAULT_POLL_INTERVAL_SECONDS,
+        help="Seconds between work_ticket polls under --watch (default: %(default)s)",
     )
     p_reference_load.add_argument(
         "--timeout",
-        type=float,
-        default=24 * 3600,
-        help="Max seconds to wait for the work_ticket under --watch (default: 86400)",
+        type=_non_negative_seconds_arg,
+        default=DEFAULT_POLL_TIMEOUT_SECONDS,
+        help="Max seconds to wait for the work_ticket under --watch (default: %(default)s)",
     )
     p_reference_load.add_argument(
         "--mem-gb",
@@ -2366,15 +2490,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_submit_reads.add_argument(
         "--poll-interval-seconds",
-        type=float,
-        default=2.0,
-        help="Seconds between work_ticket polls under --watch (default: 2.0)",
+        type=_positive_seconds_arg,
+        default=DEFAULT_POLL_INTERVAL_SECONDS,
+        help="Seconds between work_ticket polls under --watch (default: %(default)s)",
     )
     p_submit_reads.add_argument(
         "--timeout-seconds",
-        type=float,
-        default=24 * 3600,
-        help="Max seconds to wait for the work_ticket under --watch (default: 86400)",
+        type=_non_negative_seconds_arg,
+        default=DEFAULT_POLL_TIMEOUT_SECONDS,
+        help="Max seconds to wait for the work_ticket under --watch (default: %(default)s)",
     )
     p_submit_reads.set_defaults(handler=_handle_submit_reads)
 

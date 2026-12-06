@@ -19,6 +19,7 @@ import pytest
 from qiita_common.models import DEFAULT_DISPATCH_MAX_INFLIGHT
 
 from qiita_control_plane.dispatch import build_dispatch_semaphore, schedule_dispatch
+from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 
 pytestmark = pytest.mark.db
 
@@ -57,6 +58,7 @@ async def test_request_acquires_a_connection_while_many_tickets_dispatch(postgre
             compute_backend_client=object(),
             running_dispatches=set(),
             dispatch_semaphore=build_dispatch_semaphore(),
+            data_plane_gate=opened_data_plane_gate(),
         )
     )
 
