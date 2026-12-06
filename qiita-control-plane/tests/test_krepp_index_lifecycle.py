@@ -3,17 +3,33 @@ the krepp_index_lifecycle migration adds, `register_index`'s krepp refusals, the
 state changes in `repositories.reference_index`, and the reference-delete gate."""
 
 import asyncio
+import json
 import uuid
 
 import asyncpg
 import pytest
-from qiita_common.krepp import SHA256SUMS_SHA256_PARAM
+from qiita_common.backend_failure import BackendFailure
+from qiita_common.krepp import (
+    PLACEMENT_BUILD_IDX_BINDING,
+    PLACEMENT_BUILD_PATH_BINDING,
+    PLACEMENT_BUILD_SUMS_SHA256_BINDING,
+    PLACEMENT_REFERENCE_IDX_BINDING,
+    SHA256SUMS_SHA256_PARAM,
+)
 from qiita_common.models import (
     INDEX_TYPE_KREPP,
     NODE_CACHED_INDEX_TYPES,
     ReferenceIndexState,
     ScopeTargetKind,
     WorkTicketState,
+)
+from qiita_common.placement_constants import (
+    CAP_FRACTION_BINDING,
+    PLACEMENT_PROCESSING_IDX_BINDING,
+    PLACEMENT_PROCESSING_VERSION,
+    PLACEMENT_PROCESSING_WORKFLOW,
+    PLACEMENT_SETTING_BINDINGS,
+    PLACER_VERSION_BINDING,
 )
 
 from qiita_control_plane.actions.library import register_index
@@ -28,6 +44,10 @@ from qiita_control_plane.repositories.reference_index import (
     removed_build_of_ticket,
 )
 from qiita_control_plane.runner import _resolve_reference_index_path
+from qiita_control_plane.runner._placement import (
+    _mint_placement_processing,
+    _resolve_placement_build,
+)
 
 pytestmark = pytest.mark.db
 
@@ -113,7 +133,7 @@ async def _remove(pool, reference_index_idx: int):
         return await remove_krepp_build(conn, reference_index_idx)
 
 
-async def _ticket(world, reference_index_idx: int, state: WorkTicketState) -> int:
+async def _ticket(world, reference_index_idx: int | None, state: WorkTicketState) -> int:
     # A failed ticket carries its failure columns (work_ticket_failure_consistent).
     failed = state == WorkTicketState.FAILED
     return await world["pool"].fetchval(
@@ -508,3 +528,307 @@ async def test_an_activate_ticket_runs_to_completed_through_the_runner(world, tm
     )
     assert state == WorkTicketState.COMPLETED
     assert await _state(pool, a) == ReferenceIndexState.ACTIVE
+
+
+# --- the build a placement ticket is fixed to -----------------------------------
+
+
+async def _resolve(
+    world, ticket: int, reference_idx: int | None = None, prep_sample_idx: int = -1
+) -> dict:
+    return await _resolve_placement_build(
+        world["pool"],
+        work_ticket_idx=ticket,
+        prep_sample_idx=prep_sample_idx,
+        bound={PLACEMENT_REFERENCE_IDX_BINDING: reference_idx or world["reference_idx"]},
+    )
+
+
+async def _fixed_build(pool, ticket: int) -> int | None:
+    return await pool.fetchval(
+        "SELECT reference_index_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1", ticket
+    )
+
+
+async def test_a_placement_ticket_is_fixed_to_the_active_build_once(world, monkeypatch):
+    """The first resolution fixes the ticket to the active build; a later one, after
+    another build is activated, still binds the first. The placer version is the
+    control plane's linked krepp."""
+    monkeypatch.setattr(
+        "qiita_control_plane.runner._placement.linked_krepp_version", lambda: "v0.12.3"
+    )
+    pool = world["pool"]
+    a = await _register(world, "a", "a" * 64)
+    b = await _register(world, "b", "b" * 64)
+    await _activate(pool, a)
+    ticket = await _ticket(world, None, WorkTicketState.PROCESSING)
+
+    first = await _resolve(world, ticket)
+    assert first == {
+        PLACEMENT_BUILD_IDX_BINDING: str(a),
+        PLACEMENT_BUILD_PATH_BINDING: f"references/{world['reference_idx']}/krepp/a",
+        PLACEMENT_BUILD_SUMS_SHA256_BINDING: "a" * 64,
+        PLACER_VERSION_BINDING: "v0.12.3",
+    }
+    assert await _fixed_build(pool, ticket) == a
+
+    await _activate(pool, b)
+    assert await _resolve(world, ticket) == first, "a retired build still serves its ticket"
+    assert await _fixed_build(pool, ticket) == a
+
+
+async def test_a_placement_submission_needs_an_active_build(world):
+    """The submit gate refuses a reference without an active build, and admits one
+    once a build is active."""
+    from fastapi import HTTPException
+
+    from qiita_control_plane.work_ticket_submit import _check_active_krepp_build
+
+    pool = world["pool"]
+    a = await _register(world, "a")
+    with pytest.raises(HTTPException) as exc:
+        await _check_active_krepp_build(pool, world["reference_idx"])
+    assert exc.value.status_code == 422
+    await _activate(pool, a)
+    await _check_active_krepp_build(pool, world["reference_idx"])
+
+
+async def test_a_placement_ticket_is_refused_without_an_active_build(world):
+    a = await _register(world, "a")
+    ticket = await _ticket(world, None, WorkTicketState.PROCESSING)
+    with pytest.raises(BackendFailure, match="no active krepp build"):
+        await _resolve(world, ticket)
+    assert await _fixed_build(world["pool"], ticket) is None
+    assert await _state(world["pool"], a) == ReferenceIndexState.REGISTERED
+
+
+async def test_a_placement_ticket_is_refused_for_another_reference_or_a_removed_build(world):
+    pool = world["pool"]
+    a = await _register(world, "a", "a" * 64)
+    b = await _register(world, "b", "b" * 64)
+    await _activate(pool, a)
+    ticket = await _ticket(world, None, WorkTicketState.PROCESSING)
+    await _resolve(world, ticket)
+    with pytest.raises(BackendFailure, match="but its context names reference"):
+        await _resolve(world, ticket, reference_idx=world["reference_idx"] + 1_000_000)
+
+    await pool.execute(
+        "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
+        ticket,
+        WorkTicketState.COMPLETED,
+    )
+    await _activate(pool, b)
+    await _remove(pool, a)
+    with pytest.raises(BackendFailure, match="was removed"):
+        await _resolve(world, ticket)
+
+
+async def test_a_placement_is_refused_while_another_ticket_places_the_prep_sample(world):
+    """A ticket of the prep_sample that is unfinished and fixed to a build refuses
+    another placement, before the other is fixed to anything; a finished one, or one
+    fixed to nothing, does not. Run order does not matter: a redriven older ticket is
+    refused by a newer one placing."""
+    from qiita_control_plane.testing.db_seeds import (
+        seed_action_if_absent,
+        seed_biosample_with_sequenced_prep_sample,
+        seed_user_principal,
+    )
+    from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+
+    pool = world["pool"]
+    a = await _register(world, "a")
+    await _activate(pool, a)
+    action_id = "krepp-placement-concurrency-test"
+    # One prep_sample holds one unfinished ticket per action version
+    # (work_ticket_one_in_flight_per_prep_sample), so each ticket has its own.
+    versions = ["1.0.0", "1.0.1", "1.0.2"]
+    for v in versions:
+        await seed_action_if_absent(
+            pool, action_id=action_id, version=v, target_kind=ScopeTargetKind.PREP_SAMPLE
+        )
+    owner = await seed_user_principal(pool, prefix="krepp-conc", suffix=uuid.uuid4().hex[:8])
+    biosample_idx, prep = await seed_biosample_with_sequenced_prep_sample(pool, owner_idx=owner)
+
+    async def ticket(v: str, state: WorkTicketState, build: int | None) -> int:
+        return await pool.fetchval(
+            "INSERT INTO qiita.work_ticket (action_id, action_version, originator_principal_idx,"
+            " scope_target_kind, prep_sample_idx, action_context, state, reference_index_idx)"
+            " VALUES ($1, $2, $3, $7, $4, '{}'::jsonb, $5, $6)"
+            " RETURNING work_ticket_idx",
+            action_id,
+            v,
+            world["principal_idx"],
+            prep,
+            state,
+            build,
+            ScopeTargetKind.PREP_SAMPLE,
+        )
+
+    try:
+        older = await ticket(versions[0], WorkTicketState.PROCESSING, None)
+        await ticket(versions[1], WorkTicketState.COMPLETED, a)
+        await _resolve(world, older, prep_sample_idx=prep)
+        newer = await ticket(versions[2], WorkTicketState.PROCESSING, None)
+        with pytest.raises(BackendFailure, match="is being placed"):
+            await _resolve(world, newer, prep_sample_idx=prep)
+        assert await _fixed_build(pool, newer) is None
+        await pool.execute(
+            "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
+            older,
+            WorkTicketState.COMPLETED,
+        )
+        await _resolve(world, newer, prep_sample_idx=prep)
+        await pool.execute(
+            "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
+            older,
+            WorkTicketState.PROCESSING,
+        )
+        with pytest.raises(BackendFailure, match="is being placed"):
+            await _resolve(world, older, prep_sample_idx=prep)
+    finally:
+        await pool.execute("DELETE FROM qiita.work_ticket WHERE prep_sample_idx = $1", prep)
+        await teardown_entity_graph(
+            pool, study_idxs=[], biosample_idxs=[biosample_idx], prep_sample_idxs=[prep]
+        )
+        await delete_principal(pool, owner)
+
+
+async def test_two_pins_of_one_prep_sample_take_turns(world):
+    """A pin waits while another transaction holds the prep_sample's row lock, and
+    proceeds once it commits."""
+    from qiita_control_plane.testing.db_seeds import (
+        seed_action_if_absent,
+        seed_biosample_with_sequenced_prep_sample,
+        seed_user_principal,
+    )
+    from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+
+    pool = world["pool"]
+    a = await _register(world, "a")
+    await _activate(pool, a)
+    action_id = "krepp-placement-lock-test"
+    for v in ("1.0.0", "1.0.1"):
+        await seed_action_if_absent(
+            pool, action_id=action_id, version=v, target_kind=ScopeTargetKind.PREP_SAMPLE
+        )
+    owner = await seed_user_principal(pool, prefix="krepp-lock", suffix=uuid.uuid4().hex[:8])
+    biosample_idx, prep = await seed_biosample_with_sequenced_prep_sample(pool, owner_idx=owner)
+
+    async def ticket(v: str) -> int:
+        return await pool.fetchval(
+            "INSERT INTO qiita.work_ticket (action_id, action_version, originator_principal_idx,"
+            " scope_target_kind, prep_sample_idx, action_context, state)"
+            " VALUES ($1, $2, $3, $6, $4, '{}'::jsonb, $5) RETURNING work_ticket_idx",
+            action_id,
+            v,
+            world["principal_idx"],
+            prep,
+            WorkTicketState.PROCESSING,
+            ScopeTargetKind.PREP_SAMPLE,
+        )
+
+    try:
+        first = await ticket("1.0.0")
+        async with pool.acquire() as holder:
+            tx = holder.transaction()
+            await tx.start()
+            await holder.execute(
+                "SELECT 1 FROM qiita.prep_sample WHERE idx = $1 FOR NO KEY UPDATE", prep
+            )
+            pin = asyncio.create_task(_resolve(world, first, prep_sample_idx=prep))
+            await asyncio.sleep(0.5)
+            assert not pin.done(), "the pin waits for the prep_sample's lock"
+            await tx.commit()
+        await asyncio.wait_for(pin, timeout=10)
+        assert await _fixed_build(pool, first) == a
+    finally:
+        await pool.execute("DELETE FROM qiita.work_ticket WHERE prep_sample_idx = $1", prep)
+        await teardown_entity_graph(
+            pool, study_idxs=[], biosample_idxs=[biosample_idx], prep_sample_idxs=[prep]
+        )
+        await delete_principal(pool, owner)
+
+
+# --- the placement's processing --------------------------------------------------
+
+
+async def test_a_placement_resolves_to_one_processing_whichever_workflow_runs_it(world):
+    """A long-read-assembly ticket names its assembly run as `processing_idx`, an
+    assembly-placement ticket as `assembly_processing_idx`; the same placement from
+    either is one processing, and its row names no workflow that ran it. Another cap
+    fraction, placer version or build is another processing."""
+    import secrets
+
+    from qiita_control_plane.runner import ASSEMBLY_PROCESSING_IDX_BINDING
+
+    pool = world["pool"]
+    # Params are unique fleet-wide in the test database.
+    assembly = secrets.randbelow(10**12)
+    settings = {
+        PLACEMENT_BUILD_IDX_BINDING: "41",
+        PLACER_VERSION_BINDING: "v0.12.3",
+        CAP_FRACTION_BINDING: 0.33,
+    }
+
+    async def mint(**bound) -> int:
+        out = await _mint_placement_processing(pool, {**settings, **bound})
+        return out[PLACEMENT_PROCESSING_IDX_BINDING]
+
+    from_backfill = await mint(**{ASSEMBLY_PROCESSING_IDX_BINDING: assembly})
+    from_assembly = await mint(processing_idx=assembly)
+    assert from_backfill == from_assembly
+
+    row = await pool.fetchrow(
+        "SELECT workflow, version, params FROM qiita.processing WHERE processing_idx = $1",
+        from_backfill,
+    )
+    assert (row["workflow"], row["version"]) == (
+        PLACEMENT_PROCESSING_WORKFLOW,
+        PLACEMENT_PROCESSING_VERSION,
+    )
+    params = json.loads(row["params"])
+    assert params["assembly_processing_idx"] == assembly
+    assert params["reference_index_idx"] == 41
+    assert (params["placer"], params["placer_version"]) == ("krepp", "v0.12.3")
+    assert params["cap_fraction"] == 0.33
+    bindings = await _mint_placement_processing(
+        pool, {**settings, ASSEMBLY_PROCESSING_IDX_BINDING: assembly}
+    )
+    assert {k: bindings[k] for k in PLACEMENT_SETTING_BINDINGS} == {
+        k: params[k] for k in PLACEMENT_SETTING_BINDINGS
+    }, "the steps are bound the settings the placement was minted with"
+
+    others = {
+        await mint(processing_idx=assembly, **{CAP_FRACTION_BINDING: 0.5}),
+        await mint(processing_idx=assembly, **{PLACER_VERSION_BINDING: "v0.13.0"}),
+        await mint(processing_idx=assembly, **{PLACEMENT_BUILD_IDX_BINDING: "42"}),
+        await mint(processing_idx=assembly + 1),
+    }
+    assert len(others) == 4 and from_backfill not in others
+
+
+async def test_a_redrive_after_a_jest_setting_changed_mints_and_binds_the_new_one(
+    world, monkeypatch
+):
+    """The runner mints on every dispatch from the control plane's settings: after the
+    JEST alpha changes, the same ticket's placement is another processing, and the
+    steps are bound the new alpha, which the orchestrator's steps then refuse to mix
+    with the outputs of steps kept from the first dispatch."""
+    import secrets
+
+    from qiita_common.placement_constants import JEST_PRE_ALPHA, JEST_PRE_ALPHA_BINDING
+
+    from qiita_control_plane.runner import ASSEMBLY_PROCESSING_IDX_BINDING
+
+    bound = {
+        ASSEMBLY_PROCESSING_IDX_BINDING: secrets.randbelow(10**12),
+        PLACEMENT_BUILD_IDX_BINDING: "41",
+        PLACER_VERSION_BINDING: "v0.12.3",
+        CAP_FRACTION_BINDING: 0.33,
+    }
+    first = await _mint_placement_processing(world["pool"], dict(bound))
+    monkeypatch.setattr("qiita_control_plane.runner._placement.JEST_PRE_ALPHA", 0.01)
+    second = await _mint_placement_processing(world["pool"], dict(bound))
+    assert second[PLACEMENT_PROCESSING_IDX_BINDING] != first[PLACEMENT_PROCESSING_IDX_BINDING]
+    assert first[JEST_PRE_ALPHA_BINDING] == JEST_PRE_ALPHA
+    assert second[JEST_PRE_ALPHA_BINDING] == 0.01

@@ -13,7 +13,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import asyncpg
-from qiita_common.models import BiosampleLookupKey, FieldDataType, Tier
+from qiita_common.models import (
+    IDX_KEY,
+    BiosampleIdentifierKey,
+    BiosampleLookupKey,
+    FieldDataType,
+    Tier,
+)
 
 from . import RowLock, require_transaction, row_lock_clause, update_row
 from ._sample_helpers import (
@@ -253,35 +259,6 @@ async def resolve_or_import_biosample_by_ena_accession(
     return result.biosample_idx, True
 
 
-async def fetch_caller_has_biosample_access(
-    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
-    *,
-    principal_idx: int,
-    biosample_idx: int,
-) -> bool:
-    """Return True iff the caller has a non-admin read path to the biosample.
-
-    A read path exists when the caller is the biosample's owner OR
-    has any qiita.study_access row on a non-retired
-    biosample_to_study link. The "any qiita.study_access row" check
-    captures viewer-or-higher tier because public-by-absence callers
-    have no row at all. Role-based bypass is out of scope here.
-    """
-    return await pool_or_conn.fetchval(
-        "SELECT EXISTS ("
-        "    SELECT 1 FROM qiita.biosample b"
-        "     WHERE b.idx = $2 AND b.owner_idx = $1"
-        ") OR EXISTS ("
-        "    SELECT 1 FROM qiita.biosample_to_study bts"
-        "      JOIN qiita.study_access sa"
-        "        ON sa.study_idx = bts.study_idx AND sa.principal_idx = $1"
-        "     WHERE bts.biosample_idx = $2 AND bts.retired = false"
-        ")",
-        principal_idx,
-        biosample_idx,
-    )
-
-
 async def fetch_biosample_idxs_for_study(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
@@ -355,6 +332,23 @@ async def fetch_biosample_idxs_by_natural_key(
     )
     resolved = {r["lookup_value"]: r["idx"] for r in rows}
     return resolved
+
+
+async def fetch_biosample_idxs_by_identifier(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
+    *,
+    key: BiosampleIdentifierKey,
+    values: list[str],
+    include_retired: bool = False,
+) -> dict[str, int]:
+    """`fetch_biosample_idxs_by_natural_key`, also taking a biosample's idx as the key.
+    Under `idx`, each value maps to itself as a number, whether or not a biosample has
+    it."""
+    if key == IDX_KEY:
+        return {value: int(value) for value in values}
+    return await fetch_biosample_idxs_by_natural_key(
+        pool_or_conn, key=key, values=values, include_retired=include_retired
+    )
 
 
 async def fetch_active_study_idxs_by_biosample_idx(

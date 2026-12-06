@@ -18,7 +18,7 @@ from qiita_control_plane.repositories.study_access import (
     fetch_caller_study_access,
     fetch_caller_study_access_all,
 )
-from qiita_control_plane.testing.db_seeds import seed_study
+from qiita_control_plane.testing.db_seeds import seed_study, set_study_default_tier
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
 
 pytestmark = pytest.mark.db
@@ -131,10 +131,8 @@ async def test_fetch_caller_study_access_returns_owner_idx_for_owner_caller(acce
 async def test_fetch_caller_study_access_surfaces_non_default_default_tier(access_ctx):
     # Set the study's default_tier to a non-default value and verify
     # the JOIN returns it on the row alongside the caller's access_tier.
-    await access_ctx["pool"].execute(
-        "UPDATE qiita.study SET default_tier = $1 WHERE idx = $2",
-        Tier.VIEWER,
-        access_ctx["study_idx"],
+    await set_study_default_tier(
+        access_ctx["pool"], study_idx=access_ctx["study_idx"], tier=Tier.VIEWER
     )
 
     row = await fetch_caller_study_access(

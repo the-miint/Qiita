@@ -188,6 +188,32 @@ def cp_transport(upload_state, reference_state):
     return transport, calls
 
 
+def fail_first_work_ticket_poll(transport: httpx.MockTransport, status: int) -> list[int]:
+    """Wrap `cp_transport` so the first GET /work-ticket/{idx} fails as a
+    restarting control plane would: answers `status`, or with 0 raises
+    `ConnectError`. Every later poll goes through. Returns the list that the
+    wrapper appends each poll's status to."""
+    inner = transport.handler
+    polls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        is_poll = request.method == "GET" and request.url.path.startswith(
+            f"{URL_WORK_TICKET_PREFIX}/"
+        )
+        if is_poll and not polls:
+            polls.append(status)
+            if status == 0:
+                raise httpx.ConnectError("connection refused", request=request)
+            return httpx.Response(status, text="control plane restarting")
+        resp = inner(request)
+        if is_poll:
+            polls.append(resp.status_code)
+        return resp
+
+    transport.handler = handler
+    return polls
+
+
 def genome_map_table(entries):
     """The genome map as the client now receives it — an Arrow table read out of a
     Parquet body rather than a list of JSON entries.
@@ -261,3 +287,18 @@ def _stub_post(
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
     monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+
+
+def genome_quality_table(scores):
+    """One run's per-genome CheckM scores as the client receives them from the
+    genome-quality route: `scores` maps `genome_idx` to `(completeness,
+    contamination)`."""
+    import pyarrow as pa
+
+    return pa.table(
+        {
+            "genome_idx": pa.array(list(scores), pa.int64()),
+            "completeness": pa.array([c for c, _ in scores.values()], pa.float64()),
+            "contamination": pa.array([x for _, x in scores.values()], pa.float64()),
+        }
+    )

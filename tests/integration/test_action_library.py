@@ -239,6 +239,174 @@ async def test_library_mint_features_writes_genome_associations(postgres_pool, t
     assert no_genome == 0
 
 
+async def _genome_names(pool, feature_idx: int) -> set[str]:
+    rows = await pool.fetch(
+        "SELECT g.source_id FROM qiita.feature_genome fg JOIN qiita.genome g USING (genome_idx)"
+        " WHERE fg.feature_idx = $1",
+        feature_idx,
+    )
+    return {r["source_id"] for r in rows}
+
+
+async def _load_genome_map(pool, tmp_path, tag, hashes, entries, **kwargs):
+    """Run mint-features over `hashes` (read_ids seq0..) with a genome map of
+    `entries`, in a directory of its own."""
+    from qiita_common.api_paths import LibraryPrimitive
+    from qiita_control_plane.actions import LIBRARY
+
+    work = tmp_path / tag
+    work.mkdir()
+    _write_manifest(work / "manifest.parquet", hashes)
+    _write_genome_map(work / "genome_map.parquet", entries)
+    feature_map_path, _, _ = await LIBRARY[LibraryPrimitive.MINT_FEATURES](
+        pool, work / "manifest.parquet", work, work / "genome_map.parquet", **kwargs
+    )
+    return _read_feature_map(feature_map_path)
+
+
+async def test_a_genome_map_naming_a_linked_sequence_only_under_a_new_name_is_refused(
+    postgres_pool, tmp_path
+):
+    """A second load names a linked sequence under a different genome name: refused
+    before any of its links is written, naming the sequence by its FASTA header and
+    both names. Its other sequence, new to the database, is not linked either."""
+    from qiita_control_plane.actions.library import GenomeLinkConflict
+
+    shared, fresh = _md5_uuid(f"S{uuid.uuid4()}"), _md5_uuid(f"F{uuid.uuid4()}")
+    old, new, other = (f"G{uuid.uuid4().hex[:9]}" for _ in range(3))
+    mapping = await _load_genome_map(
+        postgres_pool, tmp_path, "first", [shared], [("seq0", "genbank", old)]
+    )
+    with pytest.raises(GenomeLinkConflict) as raised:
+        await _load_genome_map(
+            postgres_pool,
+            tmp_path,
+            "second",
+            [shared, fresh],
+            [("seq0", "genbank", new), ("seq1", "genbank", other)],
+        )
+    message = str(raised.value)
+    assert "1 sequence(s)" in message
+    assert f"seq0: map says ['genbank:{new}'], already linked to ['genbank:{old}']" in message
+    assert await _genome_names(postgres_pool, mapping[str(shared)]) == {old}
+    assert (
+        await postgres_pool.fetchval(
+            "SELECT count(*) FROM qiita.genome WHERE source_id = ANY($1::text[])", [new, other]
+        )
+        == 0
+    )
+
+
+async def test_allow_genome_conflicts_writes_the_second_name(postgres_pool, tmp_path):
+    shared = _md5_uuid(f"S{uuid.uuid4()}")
+    old, new = (f"G{uuid.uuid4().hex[:9]}" for _ in range(2))
+    mapping = await _load_genome_map(
+        postgres_pool, tmp_path, "first", [shared], [("seq0", "genbank", old)]
+    )
+    await _load_genome_map(
+        postgres_pool,
+        tmp_path,
+        "second",
+        [shared],
+        [("seq0", "genbank", new)],
+        allow_genome_conflicts=True,
+    )
+    assert await _genome_names(postgres_pool, mapping[str(shared)]) == {old, new}
+
+
+async def test_a_concurrent_load_waits_for_the_first_and_is_then_refused(
+    postgres_pool, postgres_url, tmp_path, monkeypatch
+):
+    """Two loads name one unlinked sequence under different genome names. The first is
+    held after its check passes, before it writes; the second, started then, waits for
+    the first to finish and is refused, rather than passing the same empty check.
+
+    The second runs on a pool with a `command_timeout` shorter than the hold, as the
+    service's pool has one, so a wait that is a single statement would time out."""
+    import asyncio
+
+    import asyncpg
+    from qiita_control_plane.actions import library
+    from qiita_control_plane.actions.library import GenomeLinkConflict
+    from qiita_control_plane.testing.postgres import cancel_unfinished
+
+    shared = _md5_uuid(f"S{uuid.uuid4()}")
+    first, second = (f"G{uuid.uuid4().hex[:9]}" for _ in range(2))
+    checked, release = asyncio.Event(), asyncio.Event()
+    real_check = library._refuse_genome_link_conflicts
+    calls = 0
+
+    async def held_check(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        await real_check(*args, **kwargs)
+        if calls == 1:
+            checked.set()
+            await release.wait()
+
+    monkeypatch.setattr(library, "_refuse_genome_link_conflicts", held_check)
+    monkeypatch.setattr(library, "_GENOME_LINK_LOCK_POLL_SECONDS", 0.1)
+    short_pool = await asyncpg.create_pool(
+        postgres_url, min_size=1, max_size=4, command_timeout=1.0
+    )
+    load_a = load_b = None
+    try:
+        load_a = asyncio.create_task(
+            _load_genome_map(postgres_pool, tmp_path, "a", [shared], [("seq0", "genbank", first)])
+        )
+        await asyncio.wait_for(checked.wait(), 30)
+        load_b = asyncio.create_task(
+            _load_genome_map(short_pool, tmp_path, "b", [shared], [("seq0", "genbank", second)])
+        )
+        await asyncio.sleep(2.0)
+        assert not load_b.done(), "the second load ran, or failed, while the first held the check"
+        release.set()
+        mapping = await asyncio.wait_for(load_a, 30)
+        with pytest.raises(GenomeLinkConflict):
+            await asyncio.wait_for(load_b, 30)
+    finally:
+        release.set()
+        await cancel_unfinished(load_a, load_b)
+        short_pool.terminate()
+    assert await _genome_names(postgres_pool, mapping[str(shared)]) == {first}
+
+
+async def test_releasing_a_pooled_connection_frees_its_session_advisory_lock(
+    postgres_pool, postgres_url
+):
+    """`_associate_genomes` relies on this when a cancel skips its unlock. The check runs
+    on a connection outside the pool: a session can always retake a lock it holds."""
+    import asyncpg
+    from qiita_control_plane.actions.library import _GENOME_LINK_ADVISORY_LOCK_KEY as key
+
+    other = await asyncpg.connect(postgres_url)
+    try:
+        async with postgres_pool.acquire() as conn:
+            assert await conn.fetchval("SELECT pg_try_advisory_lock($1)", key)
+            assert not await other.fetchval("SELECT pg_try_advisory_lock($1)", key)
+        taken = await other.fetchval("SELECT pg_try_advisory_lock($1)", key)
+        if taken:
+            await other.execute("SELECT pg_advisory_unlock($1)", key)
+    finally:
+        await other.close()
+    assert taken
+
+
+async def test_a_genome_map_that_keeps_a_linked_name_may_add_another(postgres_pool, tmp_path):
+    """A sequence shared by two organisms (a plasmid): the second load names the
+    genome the sequence already has and a second one, and both are kept. Loading
+    the same map again changes nothing and is not refused."""
+    shared = _md5_uuid(f"S{uuid.uuid4()}")
+    first, second = (f"G{uuid.uuid4().hex[:9]}" for _ in range(2))
+    mapping = await _load_genome_map(
+        postgres_pool, tmp_path, "first", [shared], [("seq0", "genbank", first)]
+    )
+    both = [("seq0", "genbank", first), ("seq0", "genbank", second)]
+    await _load_genome_map(postgres_pool, tmp_path, "second", [shared], both)
+    await _load_genome_map(postgres_pool, tmp_path, "again", [shared], both)
+    assert await _genome_names(postgres_pool, mapping[str(shared)]) == {first, second}
+
+
 async def test_library_write_membership_raises_on_unknown_feature_idx(
     postgres_pool, tmp_path, fresh_reference
 ):

@@ -432,6 +432,21 @@ fn gene_call_tables_are_replaced_per_run_on_assembly_membership_keys() {
     }
 }
 
+/// Every placement table is replaced per placement run, and all but
+/// `placement_run` read their delete keys from it (why: the placement entries of
+/// `REPLACE_KEY_TABLES`).
+#[test]
+fn placement_tables_are_replaced_per_run_on_the_placement_run_keys() {
+    for table in crate::ducklake::PLACEMENT_TABLES {
+        let entry = REPLACE_KEY_TABLES
+            .iter()
+            .find(|entry| entry.table == *table)
+            .unwrap_or_else(|| panic!("{table} is not replace-keyed"));
+        assert_eq!(entry.key, &["prep_sample_idx", "processing_idx"], "{table}");
+        assert_eq!(entry.key_source, "placement_run", "{table}");
+    }
+}
+
 /// A table that borrows its replace keys is refused without its `key_source`
 /// (an empty one would delete nothing), and passes with it; a table that is its
 /// own source, or one not replace-keyed, needs nothing else.
@@ -2763,6 +2778,336 @@ fn empty_gene_call_tables_still_supersede_the_runs_rows() {
     let _ = reader.execute_batch(&cleanup);
 }
 
+/// A re-placement supersedes every placement table of the run, including one that
+/// is empty this time: the delete keys come from `placement_run`. Another placement
+/// of the same prep_sample (another processing: another build, placer version or cap
+/// fraction) is a run of its own and keeps its rows.
+///
+/// The control for the empty table is `placement_run` itself, superseded in the
+/// same call.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn an_empty_placement_table_still_supersedes_the_runs_rows() {
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+
+    let prep_sample: i64 = 977_010;
+    let assembly: i64 = 977_020;
+    let contig: i64 = 977_030;
+    let (placement_a, placement_b): (i64, i64) = (977_040, 977_041);
+    let base_ticket: i64 = 977_000_000 + std::process::id() as i64;
+    let cleanup = format!(
+        "DELETE FROM qiita_lake.placement_run WHERE prep_sample_idx = {prep_sample};
+         DELETE FROM qiita_lake.placement_contig WHERE prep_sample_idx = {prep_sample};"
+    );
+
+    {
+        let conn = Connection::open_in_memory().unwrap();
+        ducklake::connect_ducklake(&conn, &connstr, &data_path).unwrap();
+        ducklake::ensure_placement_tables(&conn).unwrap();
+        ducklake::ensure_registered_file_table(&conn).unwrap();
+        conn.execute_batch(&cleanup).unwrap();
+    }
+
+    let run_values = |placement: i64| {
+        format!(
+            "SELECT * FROM (VALUES \
+                 ({prep_sample}::BIGINT, {placement}::BIGINT, {assembly}::BIGINT, 18::BIGINT, \
+                  MAP {{'batch_bases': '1000000'}}, 'fp', 1::BIGINT, now()::TIMESTAMPTZ)) \
+                 t(prep_sample_idx, processing_idx, assembly_processing_idx, reference_idx, \
+                   placer_batch_settings, membership_fingerprint, work_ticket_idx, placed_at)"
+        )
+    };
+    let placement_values = |placement: i64, suffix: &str| {
+        format!(
+            "SELECT * FROM (VALUES \
+                 ({prep_sample}::BIGINT, {placement}::BIGINT, {contig}::BIGINT, 7::BIGINT, \
+                  -1.0::DOUBLE, 1.0::DOUBLE, 0.1::DOUBLE, 0.2::DOUBLE, 0.3::DOUBLE)) \
+                 t(prep_sample_idx, processing_idx, feature_idx, edge_num, likelihood, \
+                   like_weight_ratio, distal_length, pendant_length, distance){suffix}"
+        )
+    };
+
+    let reader = Connection::open_in_memory().unwrap();
+    ducklake::connect_ducklake(&reader, &connstr, &data_path).unwrap();
+    let count = |table: &str, placement: i64| {
+        lake_count(
+            &reader,
+            &format!(
+                "SELECT count(*) FROM qiita_lake.{table} \
+                 WHERE prep_sample_idx = {prep_sample} AND processing_idx = {placement}"
+            ),
+        )
+    };
+
+    for (placement, ticket) in [(placement_a, base_ticket), (placement_b, base_ticket + 1)] {
+        register_parquets(
+            &connstr,
+            &data_path,
+            &[
+                ("placement_run", &run_values(placement)),
+                ("placement_contig", &placement_values(placement, "")),
+            ],
+            ticket,
+        );
+    }
+    assert_eq!(
+        count("placement_contig", placement_a),
+        1,
+        "placement A loaded"
+    );
+    assert_eq!(
+        count("placement_contig", placement_b),
+        1,
+        "placement B loaded"
+    );
+
+    // Placement A again, with no contig placed this time.
+    let replaced = register_parquets(
+        &connstr,
+        &data_path,
+        &[
+            ("placement_run", &run_values(placement_a)),
+            (
+                "placement_contig",
+                &placement_values(placement_a, " WHERE FALSE"),
+            ),
+        ],
+        base_ticket + 2,
+    )
+    .replaced;
+
+    assert_eq!(
+        replaced.get("placement_run").copied(),
+        Some(1),
+        "control: the re-placement supersedes placement A's run row only",
+    );
+    assert_eq!(replaced.get("placement_contig").copied(), Some(1));
+    assert_eq!(
+        count("placement_contig", placement_a),
+        0,
+        "no placement A row left behind"
+    );
+    assert_eq!(
+        count("placement_contig", placement_b),
+        1,
+        "placement B's rows untouched"
+    );
+    assert_eq!(
+        count("placement_run", placement_b),
+        1,
+        "placement B's run untouched"
+    );
+
+    let _ = reader.execute_batch(&cleanup);
+}
+
+/// `placement_run_current` and `placement_contig_current` hold the rows of the runs
+/// of the placements asked for, and only while a run's recorded fingerprint is the
+/// one the lake's membership of its assembly run gives now: a re-assembly (another
+/// membership) leaves them out, and the rows stay in the tables.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn placement_current_macros_follow_membership_and_the_placements_asked_for() {
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+
+    let prep_sample: i64 = 978_010;
+    let assembly: i64 = 978_020;
+    let contig: i64 = 978_030;
+    // Two placements of the one assembly run (two cap fractions, say), and one that
+    // placed nothing here.
+    let (placement_a, placement_b, placement_none): (i64, i64, i64) = (978_040, 978_041, 978_042);
+    let base_ticket: i64 = 978_000_000 + std::process::id() as i64;
+    let cleanup = format!(
+        "DELETE FROM qiita_lake.assembly_membership WHERE prep_sample_idx = {prep_sample};
+         DELETE FROM qiita_lake.placement_run WHERE prep_sample_idx = {prep_sample};
+         DELETE FROM qiita_lake.placement_contig WHERE prep_sample_idx = {prep_sample};"
+    );
+    {
+        let conn = Connection::open_in_memory().unwrap();
+        ducklake::connect_ducklake(&conn, &connstr, &data_path).unwrap();
+        ducklake::ensure_lake_tables(&conn).unwrap();
+        conn.execute_batch(&cleanup).unwrap();
+    }
+
+    let membership_values = |kind: &str| {
+        format!(
+            "SELECT * FROM (VALUES \
+                 ({prep_sample}::BIGINT, {assembly}::BIGINT, '{kind}', 'bin.1', {contig}::BIGINT, \
+                  NULL::VARCHAR, NULL::VARCHAR, NULL::DOUBLE, NULL::DOUBLE, 9002::BIGINT)) \
+                 t(prep_sample_idx, processing_idx, kind, bin_id, feature_idx, \
+                   raw_name, circularity, depth, mult, genome_idx)"
+        )
+    };
+    let fingerprint: String = Connection::open_in_memory()
+        .unwrap()
+        .query_row(
+            &format!(
+                "SELECT {} FROM (VALUES ({contig}::BIGINT, 'MAG', 'bin.1')) \
+                 t(feature_idx, kind, bin_id)",
+                ducklake::PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let run_values = |placement: i64| {
+        format!(
+            "SELECT * FROM (VALUES \
+                 ({prep_sample}::BIGINT, {placement}::BIGINT, {assembly}::BIGINT, 18::BIGINT, \
+                  MAP {{'batch_bases': '1000000'}}, '{fingerprint}', 1::BIGINT, \
+                  now()::TIMESTAMPTZ)) \
+                 t(prep_sample_idx, processing_idx, assembly_processing_idx, reference_idx, \
+                   placer_batch_settings, membership_fingerprint, work_ticket_idx, placed_at)"
+        )
+    };
+    let placement_values = |placement: i64| {
+        format!(
+            "SELECT * FROM (VALUES \
+                 ({prep_sample}::BIGINT, {placement}::BIGINT, {contig}::BIGINT, 7::BIGINT, \
+                  -1.0::DOUBLE, 1.0::DOUBLE, 0.1::DOUBLE, 0.2::DOUBLE, 0.3::DOUBLE)) \
+                 t(prep_sample_idx, processing_idx, feature_idx, edge_num, likelihood, \
+                   like_weight_ratio, distal_length, pendant_length, distance)"
+        )
+    };
+
+    register_parquets(
+        &connstr,
+        &data_path,
+        &[("assembly_membership", &membership_values("MAG"))],
+        base_ticket,
+    );
+    for (placement, ticket) in [
+        (placement_a, base_ticket + 1),
+        (placement_b, base_ticket + 3),
+    ] {
+        register_parquets(
+            &connstr,
+            &data_path,
+            &[
+                ("placement_run", &run_values(placement)),
+                ("placement_contig", &placement_values(placement)),
+            ],
+            ticket,
+        );
+    }
+
+    let reader = Connection::open_in_memory().unwrap();
+    ducklake::connect_ducklake(&reader, &connstr, &data_path).unwrap();
+    assert_eq!(
+        crate::flight_service::export::membership_fingerprint(&reader, prep_sample, assembly)
+            .unwrap(),
+        Some(fingerprint.clone()),
+        "the DoAction's fingerprint of the lake membership is the job's"
+    );
+    assert_eq!(
+        crate::flight_service::export::membership_fingerprint(&reader, prep_sample, assembly + 1)
+            .unwrap(),
+        None
+    );
+    let current = |table: &str, placements: &str| {
+        lake_count(
+            &reader,
+            &format!(
+                "SELECT count(*) FROM qiita_lake.{table}_current({placements}::BIGINT[]) \
+                 WHERE prep_sample_idx = {prep_sample}"
+            ),
+        )
+    };
+    assert_eq!(
+        lake_count(
+            &reader,
+            &format!(
+                "SELECT count(*) FROM qiita_lake.placement_contig \
+                 WHERE prep_sample_idx = {prep_sample}"
+            ),
+        ),
+        2,
+        "both placements' rows are in the table"
+    );
+    for placement in [placement_a, placement_b] {
+        assert_eq!(
+            current("placement_run", &format!("[{placement}]")),
+            1,
+            "current run of {placement}"
+        );
+        assert_eq!(
+            current("placement_contig", &format!("[{placement}]")),
+            1,
+            "only the rows of {placement}"
+        );
+    }
+    assert_eq!(
+        current(
+            "placement_contig",
+            &format!("[{placement_a}, {placement_b}]")
+        ),
+        2
+    );
+    assert_eq!(
+        current("placement_contig", &format!("[{placement_none}]")),
+        0,
+        "a placement with no run here"
+    );
+    assert_eq!(
+        current("placement_contig", "[]"),
+        0,
+        "no placement asked for"
+    );
+    let runs = |placements: &[i64]| {
+        crate::flight_service::export::current_placement_runs(&reader, placements)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.prep_sample_idx == prep_sample)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        runs(&[placement_b, placement_none]),
+        vec![crate::flight_service::export::PlacementRunKey {
+            prep_sample_idx: prep_sample,
+            processing_idx: placement_b,
+            assembly_processing_idx: assembly,
+        }]
+    );
+    assert!(runs(&[placement_none]).is_empty());
+
+    // Re-assembly: the same contig is now in another subject.
+    register_parquets(
+        &connstr,
+        &data_path,
+        &[("assembly_membership", &membership_values("UNBINNED"))],
+        base_ticket + 2,
+    );
+    assert_eq!(
+        current(
+            "placement_contig",
+            &format!("[{placement_a}, {placement_b}]")
+        ),
+        0,
+        "stale after re-assembly"
+    );
+    assert!(
+        runs(&[placement_a, placement_b]).is_empty(),
+        "the backfill sees the runs as stale"
+    );
+    assert_eq!(
+        lake_count(
+            &reader,
+            &format!(
+                "SELECT count(*) FROM qiita_lake.placement_contig \
+                 WHERE prep_sample_idx = {prep_sample}"
+            ),
+        ),
+        2,
+        "the stale rows stay in the table"
+    );
+
+    let _ = reader.execute_batch(&cleanup);
+}
+
 /// A re-registered myloasm run supersedes every one of its tables, including one
 /// that is empty this time: the delete keys come from `myloasm_run`, so an empty
 /// `myloasm_mapping` still removes the earlier run's mapping rows.
@@ -3664,6 +4009,11 @@ fn lost_beside_new_runs(base: i64, rounds: i64, locks: &[LakeLocks]) -> u32 {
 
 /// A registration that replaces a run and those inserting new runs into its table
 /// all hold the global lock, so none loses a COMMIT; without it, they do.
+///
+/// Measured locally (10 cores, Postgres 17 in Docker): every one of 24 rounds
+/// without the lock lost 12 to 26 COMMITs, and none of 40 rounds with it lost one,
+/// so one locked round and two unlocked rounds tell the locked writers
+/// from the unlocked ones.
 #[test]
 #[serial_test::serial]
 #[cfg(feature = "integration")]
@@ -3671,12 +4021,12 @@ fn a_replace_beside_new_runs_of_its_table_loses_no_commit() {
     prepare_amplicon_and_assembly_tables();
     let base = 978_000_000 + (std::process::id() as i64 % 1000) * 1000;
 
-    let lost = lost_beside_new_runs(base, 3, &locks_per_writer(9, LakeLocks::new));
+    let lost = lost_beside_new_runs(base, 1, &locks_per_writer(9, LakeLocks::new));
     assert_eq!(lost, 0, "writers under the global lock lost {lost} COMMITs");
 
     let lost = lost_beside_new_runs(
         base + 500,
-        5,
+        2,
         &locks_per_writer(9, LakeLocks::without_global_lock),
     );
     assert!(lost > 0, "a replace beside 8 new runs lost no COMMIT");

@@ -23,6 +23,7 @@ from qiita_common.actions import (
     PROCESSING_IDX_BINDING,
     action_threads_processing_idx,
 )
+from qiita_common.amplicon_constants import ORIENT_PRIMER_BINDING, TRIM_BINDING
 from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.hashing import canonical_params_hash
 
@@ -113,11 +114,11 @@ def _build_processing_params(
     # here, and primer is hashed ONLY when orienting — otherwise it's a no-op knob
     # (`_set_session_vars` ignores it) and an omitted-vs-explicit primer must not
     # split the identity.
-    if bound.get("trim") is not None:
-        orient = bool(bound.get("orient_primer"))
-        candidates["trim"] = bound.get("trim")
+    if bound.get(TRIM_BINDING) is not None:
+        orient = bool(bound.get(ORIENT_PRIMER_BINDING))
+        candidates[TRIM_BINDING] = bound.get(TRIM_BINDING)
         candidates["sortmerna_reference_idx"] = bound.get("sortmerna_reference_idx")
-        candidates["orient_primer"] = orient
+        candidates[ORIENT_PRIMER_BINDING] = orient
         if orient:
             candidates["primer"] = bound.get("primer")
     params: dict[str, Any] = {"workflow": action_id, "version": action_version}
@@ -158,11 +159,34 @@ async def _mint_processing_idx(
     params = _build_processing_params(
         action_id, action_version, bound, assembler_default=assembler_default
     )
+    row = await _mint_processing_row(
+        pool,
+        workflow=action_id,
+        version=action_version,
+        params=params,
+        work_ticket_idx=work_ticket_idx,
+    )
+    bindings: dict[str, Any] = {PROCESSING_IDX_BINDING: row["processing_idx"]}
+    # absent for non-assembly workflows; only bind when it was hashed.
+    if params.get("assembler") is not None:
+        bindings[ASSEMBLER_BINDING] = params["assembler"]
+    return bindings
+
+
+async def _mint_processing_row(
+    pool: asyncpg.Pool,
+    *,
+    workflow: str,
+    version: str,
+    params: dict[str, Any],
+    work_ticket_idx: int | None = None,
+) -> asyncpg.Record:
+    """Mint (or resolve) the qiita.processing row for `params` (`_mint_and_hold`), and
+    with `work_ticket_idx` record it on the ticket in the same transaction, as
+    `_mint_processing_idx` says. A deprecated row is refused as bad submission input."""
     try:
         async with pool.acquire() as conn, conn.transaction():
-            row = await _mint_and_hold(
-                conn, workflow=action_id, version=action_version, params=params
-            )
+            row = await _mint_and_hold(conn, workflow=workflow, version=version, params=params)
             if work_ticket_idx is not None:
                 await record_minted(
                     conn,
@@ -178,11 +202,7 @@ async def _mint_processing_idx(
         # run_workflow's catch-all and is recorded as UNKNOWN_PERMANENT, which tells
         # the operator nothing. Same shape as the mask twin in `_mask.py`.
         raise _submission_bad_input(exc.detail) from exc
-    bindings: dict[str, Any] = {PROCESSING_IDX_BINDING: row["processing_idx"]}
-    # absent for non-assembly workflows; only bind when it was hashed.
-    if params.get("assembler") is not None:
-        bindings[ASSEMBLER_BINDING] = params["assembler"]
-    return bindings
+    return row
 
 
 async def _mint_and_hold(

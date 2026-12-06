@@ -51,7 +51,7 @@ import asyncpg
 import duckdb
 from qiita_common.models.reference import GenomeSource
 
-from ..actions.library import _write_genome_associations
+from ..actions.library import _GENOME_LINK_ADVISORY_LOCK_KEY, _write_genome_associations
 from ..delimited_text import read_headed_tsv
 from ..repositories import RowLock, row_lock_clause
 
@@ -709,8 +709,13 @@ def _check_manifest_path(manifest_path: Path) -> Path:
 
 
 async def _lock(conn: asyncpg.Connection, reference_idx: int) -> None:
-    """Hold the reference row, then the tables the repair reads and writes, waiting at
-    most `_LOCK_TIMEOUT` for either.
+    """Hold the genome-link lock, the reference row, then the tables the repair reads
+    and writes, waiting at most `_LOCK_TIMEOUT` for each.
+
+    The genome-link lock is the one a reference load holds from its conflict check to
+    its last link (`actions.library._associate_genomes`); without it the repair could
+    rewrite links between a load's check and its writes. It comes first because a
+    load takes it before it writes to the tables.
 
     The row comes first because the reference delete takes it first
     (`assert_reference_deletable`) and then the tables, so whichever of the two comes
@@ -719,11 +724,13 @@ async def _lock(conn: asyncpg.Connection, reference_idx: int) -> None:
     change) free."""
     await conn.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'")
     try:
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", _GENOME_LINK_ADVISORY_LOCK_KEY)
         await _require_reference(conn, reference_idx, "key_share")
         await conn.execute(f"LOCK TABLE {', '.join(_LOCKED_TABLES)} IN SHARE ROW EXCLUSIVE MODE")
     except (asyncpg.LockNotAvailableError, asyncpg.DeadlockDetectedError) as exc:
         raise RepairRefused(
-            f"reference {reference_idx} or a table that the repair locks is held by another"
+            f"a reference load's genome links, reference {reference_idx}, or a table that the"
+            f" repair locks is held by another"
             f" session ({exc}; the lock timeout is {_LOCK_TIMEOUT}). Nothing was written;"
             " run it again once that session has finished"
         ) from exc

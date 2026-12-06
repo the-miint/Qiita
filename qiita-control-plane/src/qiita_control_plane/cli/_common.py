@@ -57,6 +57,7 @@ from qiita_common.auth_constants import (
     STALE_TOKEN_SCOPE_HEADER,
 )
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
+from qiita_common.loopback_http import LoopbackHTTPServer
 from qiita_common.models import (
     EXPORT_ENTITY_ID,
     IDX_KEY,
@@ -414,6 +415,12 @@ def _below_floor(received: int, elapsed: float, slack: float, floor_rate: int) -
     return elapsed > slack and received / elapsed < floor_rate
 
 
+def media_type(content_type: str) -> str:
+    """`content_type`'s bare media type: without parameters (`; charset=`), which are not
+    part of the type, and lowercased, since media types are case-insensitive."""
+    return content_type.split(";")[0].strip().lower()
+
+
 def fetch_binary(
     base_url: str,
     token: str,
@@ -423,8 +430,10 @@ def fetch_binary(
     timeout: float = BULK_READ_HTTP_TIMEOUT_SECONDS,
     floor_rate: int = BULK_READ_FLOOR_BYTES_PER_SECOND,
     slack: float = BULK_READ_TRANSFER_SLACK_SECONDS,
+    json: dict | None = None,
 ) -> tuple[bytes, str]:
-    """GET a bulk binary body, refusing to wait on a link that will not finish.
+    """GET a bulk binary body, refusing to wait on a link that will not finish; with
+    `json`, POST `json` as the request instead of a GET.
 
     Returns `(body, content_type)`. The type is handed back rather than checked
     here because only the caller knows what it asked for; `PARQUET_MEDIA_TYPE`'s
@@ -449,9 +458,10 @@ def fetch_binary(
     check, which httpx raises when a peer closes early against a declared length.
     """
     with httpx.stream(
-        "GET",
+        "GET" if json is None else "POST",
         _api_url(base_url, path),
         headers=_auth_headers(token, Accept=accept),
+        json=json,
         # Only the READ phase gets the longer budget — it is the server building
         # the body. Every other phase keeps the shared one: connecting is no
         # slower here than on any other call, and a bare float would set all four,
@@ -916,7 +926,7 @@ def loopback_handler_factory(result: LoopbackResult):
     return Handler
 
 
-def bind_loopback(*, preferred_ports: tuple[int, ...] = ()) -> tuple[http.server.HTTPServer, int]:
+def bind_loopback(*, preferred_ports: tuple[int, ...] = ()) -> tuple[LoopbackHTTPServer, int]:
     """Bind a loopback HTTP server.
 
     AuthRocket realms vary in how strictly they validate `redirect_uri`:
@@ -929,11 +939,11 @@ def bind_loopback(*, preferred_ports: tuple[int, ...] = ()) -> tuple[http.server
     """
     for port in preferred_ports:
         try:
-            srv = http.server.HTTPServer((LOOPBACK_HOST, port), http.server.BaseHTTPRequestHandler)
+            srv = LoopbackHTTPServer((LOOPBACK_HOST, port), http.server.BaseHTTPRequestHandler)
             return srv, port
         except OSError:
             continue
-    srv = http.server.HTTPServer((LOOPBACK_HOST, 0), http.server.BaseHTTPRequestHandler)
+    srv = LoopbackHTTPServer((LOOPBACK_HOST, 0), http.server.BaseHTTPRequestHandler)
     return srv, srv.server_address[1]
 
 

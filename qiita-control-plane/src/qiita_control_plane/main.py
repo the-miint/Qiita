@@ -31,6 +31,7 @@ from .dispatch import (
     dispatch_max_inflight_ceiling,
     dispatch_semaphore,
     drain_running_dispatches,
+    open_data_plane_gate,
     production_pool_max_size,
     reconcile_inflight_tickets,
 )
@@ -46,10 +47,11 @@ _log = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-# Bound on how long we wait for in-flight background tasks at shutdown (both the
-# dispatch set and ena_import_batch's own set). systemd's default TimeoutStopSec
-# is 90s; staying under that lets us cancel cleanly before SIGKILL. Unfinished
-# tasks are re-attached by the matching reconcile on the next startup.
+# Bound on how long shutdown waits for the dispatch and ena_import_batch task sets,
+# drained concurrently. It stays under the unit's TimeoutStopSec
+# (deploy/systemd/qiita-control-plane.service), leaving room for uvicorn's own
+# shutdown before SIGKILL. Unfinished tasks are re-attached by the matching reconcile
+# on the next startup.
 _DRAIN_TIMEOUT_SECONDS = 60.0
 
 
@@ -110,6 +112,11 @@ async def lifespan(app: FastAPI):
     # the first route, or in the fan-out pump where a raise strands a released
     # ticket that no later pump counts.
     dispatch_semaphore(app)
+    # See dispatch.data_plane_gate.
+    app.state.data_plane_gate = asyncio.Event()
+    app.state.data_plane_gate_task = asyncio.create_task(
+        open_data_plane_gate(app), name="open_data_plane_gate"
+    )
     # Re-attach any tickets left in non-terminal state by a previous CP
     # process — they have no live owner. Resumed in-place (re-attach to a
     # live SLURM job, finalize one that finished while we were down, or fail
@@ -175,6 +182,14 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        app.state.data_plane_gate_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await app.state.data_plane_gate_task
+        if not app.state.data_plane_gate.is_set():
+            # Every dispatch is waiting on a gate that can no longer open; draining
+            # them would only spend the bound.
+            for task in app.state.running_dispatches:
+                task.cancel()
         if app.state.reconcile_resume_task is not None:
             app.state.reconcile_resume_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -189,15 +204,17 @@ async def lifespan(app: FastAPI):
         with suppress(asyncio.CancelledError):
             await app.state.notify_sweeper_task
         await close_pool(app.state.notify_pool)
-        await drain_running_dispatches(
-            app.state.running_dispatches,
-            timeout_seconds=_DRAIN_TIMEOUT_SECONDS,
-        )
-        await drain_running_dispatches(
-            app.state.running_ena_import_batches,
-            timeout_seconds=_DRAIN_TIMEOUT_SECONDS,
-            label="ena_import_batch",
-            reconcile_note="reconcile_inflight_batches",
+        await asyncio.gather(
+            drain_running_dispatches(
+                app.state.running_dispatches,
+                timeout_seconds=_DRAIN_TIMEOUT_SECONDS,
+            ),
+            drain_running_dispatches(
+                app.state.running_ena_import_batches,
+                timeout_seconds=_DRAIN_TIMEOUT_SECONDS,
+                label="ena_import_batch",
+                reconcile_note="reconcile_inflight_batches",
+            ),
         )
         if app.state.compute_backend_client is not None:
             await app.state.compute_backend_client.close()
@@ -223,15 +240,24 @@ app.include_router(api_router)
 # A 422 echoes each offending value back as `input`, which helps for a bad
 # field and is wrong for an oversized list: a bulk request over its row cap
 # would come back at its own size. Same response as FastAPI's default handler,
-# minus any `input` larger than this.
+# minus any `input` larger than this, and any `input` strict JSON cannot carry: a
+# body may hold NaN or Infinity (Python's parser accepts them), and echoing one
+# would fail the response itself, turning the 422 into a 500.
 _MAX_ECHOED_INPUT_BYTES = 1024
+
+
+def _echoable(value: object) -> bool:
+    try:
+        return len(json.dumps(value, allow_nan=False)) <= _MAX_ECHOED_INPUT_BYTES
+    except ValueError:
+        return False
 
 
 @app.exception_handler(RequestValidationError)
 async def _request_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     errors = jsonable_encoder(exc.errors())
     for error in errors:
-        if "input" in error and len(json.dumps(error["input"])) > _MAX_ECHOED_INPUT_BYTES:
+        if "input" in error and not _echoable(error["input"]):
             del error["input"]
     return JSONResponse(status_code=422, content={"detail": errors})
 

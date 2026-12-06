@@ -1,23 +1,17 @@
 """Tests for the OIDC JWT verifier.
 
-The JwksHarness fixture starts a real local HTTP server on 127.0.0.1:<random>,
-generates an RSA keypair, and serves a JWKS document at /connect/jwks. Tests
-sign JWTs against this private key and verify them through JwtVerifier; the
-verifier fetches the JWKS over the loopback HTTP path, exercising the same
-code path that runs in production.
+The `jwks_harness` fixture (`qiita_control_plane.testing.jwks`, loaded by
+`tests/conftest.py`) serves a JWKS document from a local HTTP server and signs
+JWTs against its private key; the verifier fetches the JWKS over loopback HTTP,
+the same code path that runs in production.
 """
 
-import json
 import secrets
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jwt.algorithms import RSAAlgorithm
-from qiita_common.api_paths import LOOPBACK_HOST
 
 
 @pytest.fixture(autouse=True)
@@ -28,7 +22,6 @@ def _workspace_root_env(monkeypatch):
     LOGIN_COOKIE_SECRET_KEY. Set defaults so those tests can focus on the OIDC
     surface they actually care about."""
     import base64
-    import secrets
 
     monkeypatch.setenv("PATH_SCRATCH", "/tmp/qiita-test-scratch-unused")
     monkeypatch.setenv("PATH_INGEST_ROOTS", "/tmp/qiita-test-ingest-unused")
@@ -39,115 +32,6 @@ def _workspace_root_env(monkeypatch):
     monkeypatch.setenv(
         "LOGIN_COOKIE_SECRET_KEY", base64.b64encode(secrets.token_bytes(32)).decode()
     )
-
-
-# ---------------------------------------------------------------------------
-# JWKS harness
-# ---------------------------------------------------------------------------
-
-
-class JwksHarness:
-    """Local HTTP server that serves a JWKS document and signs JWTs.
-
-    Use as a context manager or via the `jwks_harness` pytest fixture.
-    Counts JWKS fetches so tests can assert caching/refresh behavior.
-    """
-
-    def __init__(self) -> None:
-        self.fetch_count = 0
-        self._lock = threading.Lock()
-        self._private_key = self._gen_key()
-        self._kid = f"kid-{secrets.token_hex(4)}"
-        self._jwks = self._build_jwks(self._private_key, self._kid)
-        self._server = HTTPServer((LOOPBACK_HOST, 0), self._make_handler())
-        self.port = self._server.server_address[1]
-        # poll_interval bounds how long shutdown() waits for the serve_forever
-        # loop to notice the stop flag; the 0.5s default added ~0.5s of pure
-        # wall-clock wait to every teardown that takes this fixture.
-        self._thread = threading.Thread(
-            target=self._server.serve_forever, args=(0.01,), daemon=True
-        )
-        self._thread.start()
-
-    @property
-    def issuer(self) -> str:
-        return f"http://{LOOPBACK_HOST}:{self.port}"
-
-    @property
-    def jwks_url(self) -> str:
-        return f"{self.issuer}/connect/jwks"
-
-    def sign(
-        self,
-        claims: dict,
-        *,
-        kid: str | None = None,
-        key=None,
-    ) -> str:
-        """Sign a JWT with the harness's private key (or a caller-supplied one)."""
-        return jwt.encode(
-            claims,
-            key or self._private_key,
-            algorithm="RS256",
-            headers={"kid": kid or self._kid},
-        )
-
-    def rotate_key(self) -> str:
-        """Replace the served key. Returns the new kid."""
-        with self._lock:
-            self._private_key = self._gen_key()
-            self._kid = f"kid-{secrets.token_hex(4)}"
-            self._jwks = self._build_jwks(self._private_key, self._kid)
-        return self._kid
-
-    @property
-    def current_kid(self) -> str:
-        return self._kid
-
-    def shutdown(self) -> None:
-        self._server.shutdown()
-        self._server.server_close()
-        self._thread.join(timeout=2)
-
-    @staticmethod
-    def _gen_key():
-        return rsa.generate_private_key(public_exponent=65537, key_size=2048)
-
-    @staticmethod
-    def _build_jwks(private_key, kid: str) -> dict:
-        public_jwk = json.loads(RSAAlgorithm.to_jwk(private_key.public_key()))
-        return {"keys": [{**public_jwk, "kid": kid, "alg": "RS256", "use": "sig"}]}
-
-    def _make_handler(self):
-        harness = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                if self.path == "/connect/jwks":
-                    with harness._lock:
-                        harness.fetch_count += 1
-                        body = json.dumps(harness._jwks).encode()
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Cache-Control", "no-cache")
-                    self.end_headers()
-                    self.wfile.write(body)
-                else:
-                    self.send_error(404)
-
-            def log_message(self, *args, **kwargs):
-                # Silence the access log; tests assert via fetch_count.
-                pass
-
-        return Handler
-
-
-@pytest.fixture
-def jwks_harness():
-    h = JwksHarness()
-    yield h
-    h.shutdown()
 
 
 # ---------------------------------------------------------------------------

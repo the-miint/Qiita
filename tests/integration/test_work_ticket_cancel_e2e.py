@@ -38,6 +38,7 @@ async def cancel_world(postgres_pool, human_admin_session, tmp_path):
     from qiita_control_plane.config import Settings
     from qiita_control_plane.dispatch import build_dispatch_semaphore
     from qiita_control_plane.main import app as cp_app
+    from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 
     orch_app.state.backend = LocalBackend()
     orch_app.state.cp_to_co_token = _CP_TO_CO_TOKEN
@@ -52,6 +53,7 @@ async def cancel_world(postgres_pool, human_admin_session, tmp_path):
     )
     cp_app.state.running_dispatches = set()
     cp_app.state.dispatch_semaphore = build_dispatch_semaphore()
+    cp_app.state.data_plane_gate = opened_data_plane_gate()
     saved_client = getattr(cp_app.state, "compute_backend_client", None)
 
     created = await seed_action_if_absent(

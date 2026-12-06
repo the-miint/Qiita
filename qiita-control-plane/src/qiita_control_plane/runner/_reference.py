@@ -27,6 +27,7 @@ from ..actions.reference import (
 )
 from ..auth.tickets import run_signed_flight_call, sign_ticket
 from ..miint import connect_with_miint_staged
+from ..problem_list import MAX_REPORTED_IDS
 from ._read_ingest import _workflow_declares_input
 from ._upload import _submission_bad_input, _submission_dp_fetch_failure
 
@@ -487,9 +488,6 @@ QC_ADAPTER_BINDING = "adapter_parquet"
 # route's _DOGET_ALLOWED_TABLES.
 _REFERENCE_CHUNKS_TABLE = "reference_sequence_chunks"
 
-# Cap on how many repeated chunk positions the adapter reassembly error lists.
-_MAX_REPORTED = 20
-
 
 def _do_get_reference_sequence_chunks(
     data_plane_url: str, ticket_bytes: bytes
@@ -553,7 +551,7 @@ def _write_adapter_parquet(rows: list[tuple[int, int, str]], out_path: Path) -> 
     if repeated:
         positions = [
             f"(feature_idx {feature}, chunk_index {index})"
-            for feature, index in sorted(repeated)[:_MAX_REPORTED]
+            for feature, index in sorted(repeated)[:MAX_REPORTED_IDS]
         ]
         raise ValueError(
             f"{len(repeated)} chunk position(s) carry more than one row: "

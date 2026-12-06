@@ -498,6 +498,20 @@ def _circular_gated_sql(clearance: GateClearance) -> str:
     )
 
 
+def run_diagnostics(con, diagnostics_sql: str, check, *args):
+    """Run a `*_diagnostics_sql` on DuckDB connection `con` and pass its single row to
+    the matching `check_*` after `args`, returning what the check returns.
+
+    The row is passed by name: the query's column names are the check's parameter
+    names, so a rename on either side raises `TypeError` here. Unpacked by position, a
+    reordered SELECT would hand one count to another's parameter, and the counts are
+    all integers; `gate_diagnostics_sql` builds its SELECT in more than one shape.
+    """
+    cursor = con.execute(diagnostics_sql)
+    names = [column[0] for column in cursor.description]
+    return check(*args, **dict(zip(names, cursor.fetchone(), strict=True)))
+
+
 def gate_diagnostics_sql(gate: AlignmentGate, *, source: str = STREAMED_ALIGNMENT_TABLE) -> str:
     """One row for `check_gate_diagnostics`, over `source`: by default
     `STREAMED_ALIGNMENT_TABLE`, or a view that holds some of that table's rows with

@@ -47,6 +47,10 @@ _EXPECTED_ENTRYPOINTS = {
     ("long-read-assembly", "binning"),
     ("long-read-assembly", "bin_refine"),
     ("long-read-assembly", "checkm"),
+    # long-read-assembly 1.0.3 runs assembly-placement's JEST image, so its entrypoint
+    # script lives in workflows/assembly-placement/.
+    ("long-read-assembly", "jest_filter"),
+    ("assembly-placement", "jest_filter"),
     ("read-mask", "lima"),
 }
 

@@ -41,6 +41,11 @@ context_schema:
     tree_path: {type: string, pattern: "^/"}
     jplace_path: {type: string, pattern: "^/"}
     genome_map_path: {type: string, pattern: "^/"}
+    # Write a genome map's links even where it names an already-linked sequence only
+    # under genome names it is not linked to; refused otherwise
+    # (`actions.library._refuse_genome_link_conflicts`). Read by mint-features from
+    # the bound context, as the genome map is.
+    allow_genome_conflicts: {type: boolean}
     # Analysis sharding (opt-in, default OFF) — identical semantics to
     # reference-add's shard_index: after register-files, `plan-shards` assigns
     # reference_membership.shard_id and fans out one build-shard-index ticket per

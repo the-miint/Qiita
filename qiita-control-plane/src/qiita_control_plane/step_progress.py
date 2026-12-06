@@ -32,6 +32,10 @@ import asyncpg
 from qiita_common.actions import BLOCK_MASK_ACTION_ID, WorkflowAction, WorkflowStep
 from qiita_common.models import ComputeTarget, StepProgressState
 
+# The runner cuts each failure reason it stores, on a step's progress row or on the
+# ticket, to this many characters; the full text goes to the step's receipt.
+FAILURE_REASON_MAX_CHARS = 2000
+
 # asyncpg accepts either a pool (auto-acquires a transient connection per
 # call) or a live connection. Writers take both so the runner can fold a
 # progress write into the same transaction as a ticket transition.
@@ -125,7 +129,10 @@ async def record_submitted(
     attempt: int,
     slurm_job_id: int,
 ) -> None:
-    """Record the SLURM job id the backend returned: `submitting → submitted`."""
+    """Record the SLURM job id the backend returned: `submitting → submitted`.
+    Idempotent for the same job id (allowed from `submitted` when the row already
+    holds it), so the runner can repeat a write whose reply was lost after it
+    committed; a different job id on a `submitted` row still raises."""
     await _guarded_update(
         executor,
         work_ticket_idx=work_ticket_idx,
@@ -133,7 +140,8 @@ async def record_submitted(
         attempt=attempt,
         set_clause="state = $4, slurm_job_id = $5",
         extra_args=(StepProgressState.SUBMITTED.value, slurm_job_id),
-        allowed=(StepProgressState.SUBMITTING,),
+        allowed=(StepProgressState.SUBMITTING, StepProgressState.SUBMITTED),
+        extra_guard="(slurm_job_id IS NULL OR slurm_job_id = $5)",
     )
 
 
@@ -261,17 +269,19 @@ async def _guarded_update(
     set_clause: str,
     extra_args: tuple,
     allowed: Sequence[StepProgressState],
+    extra_guard: str | None = None,
 ) -> None:
     """Run a TOCTOU-safe UPDATE guarded on the current state being one of
-    `allowed`. Raises if no row matched — surfacing a missing row or an
+    `allowed`, and on `extra_guard` when given (a predicate over the row and
+    `extra_args`' parameters). Raises if no row matched — surfacing a missing row or an
     illegal transition loudly instead of silently overwriting (mirrors
     `runner._atomic_transition`). $1..$3 are the primary key; $4.. are
     `extra_args` referenced by `set_clause`; the allowed-state list is bound
     last as an array.
 
-    `set_clause` is interpolated into the SQL text, NOT bound — it MUST be a
-    module-internal compile-time constant (every caller above passes a string
-    literal). Never route caller-controlled data through it; only column
+    `set_clause` and `extra_guard` are interpolated into the SQL text, NOT bound —
+    each MUST be a module-internal compile-time constant (every caller above passes
+    a string literal). Never route caller-controlled data through them; only column
     values reach the query as bound `$n` parameters."""
     allowed_values = [s.value for s in allowed]
     args = (work_ticket_idx, step_index, attempt, *extra_args, allowed_values)
@@ -280,7 +290,8 @@ async def _guarded_update(
         f"UPDATE qiita.work_ticket_step SET {set_clause}"
         " WHERE work_ticket_idx = $1 AND step_index = $2 AND attempt = $3"
         f"   AND state = ANY(${guard_param}::text[])"
-        " RETURNING work_ticket_idx",
+        + (f" AND {extra_guard}" if extra_guard else "")
+        + " RETURNING work_ticket_idx",
         *args,
     )
     if updated is None:

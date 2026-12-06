@@ -64,6 +64,11 @@ from qiita_control_plane.testing.db_teardown import (
     resolve_ena_study_idxs,
     teardown_ena_study_graph,
 )
+from qiita_control_plane.testing.dispatch import (
+    closed_data_plane_gate,
+    opened_data_plane_gate,
+    wait_until_gated,
+)
 from qiita_control_plane.testing.postgres import POSTGRES_POOL_MAX_SIZE
 from qiita_control_plane.testing.unique_names import (
     unique_accession,
@@ -173,6 +178,7 @@ async def batch_app(postgres_pool):
     app.state.running_ena_import_batches = set()
     app.state.ena_import_study_semaphore = build_ena_import_study_semaphore()
     app.state.dispatch_semaphore = build_dispatch_semaphore()
+    app.state.data_plane_gate = opened_data_plane_gate()
 
     yield app
 
@@ -1076,6 +1082,45 @@ async def test_reconcile_inflight_batches_redrives_pending_items(
         batch_idx,
     )
     assert item_row["state"] == BatchItemState.DOWNLOADING.value
+
+    await _cleanup_study(postgres_pool, accession)
+
+
+async def test_a_batch_redriven_before_the_data_plane_is_up_dispatches_once_it_is(
+    batch_app, postgres_pool, admin_principal, download_ena_study_action, batch_cleanup, monkeypatch
+):
+    """The startup re-drive registers the study and submits its download tickets while
+    the data plane gate is closed; the tickets wait PENDING and run once it opens."""
+    accession = unique_ena_accession("PRJNA")
+    batch_idx, _items = await create_ena_import_batch(
+        postgres_pool,
+        accessions=[accession],
+        principal=admin_principal,
+    )
+    batch_cleanup.append(batch_idx)
+    ran: list[int] = []
+
+    async def _record(_app, idx, **_kwargs):
+        ran.append(idx)
+
+    monkeypatch.setattr("qiita_control_plane.dispatch._run_and_log", _record)
+
+    async with closed_data_plane_gate(batch_app) as gate:
+        assert await reconcile_inflight_batches(batch_app) == 1
+        await asyncio.gather(*batch_app.state.running_ena_import_batches)
+        tickets = await postgres_pool.fetchval(
+            "SELECT download_work_ticket_idxs FROM qiita.ena_import_batch_item"
+            " WHERE batch_idx = $1",
+            batch_idx,
+        )
+        assert tickets
+        for idx in tickets:
+            await wait_until_gated(postgres_pool, idx)
+        assert ran == []
+
+        gate.set()
+        await asyncio.gather(*batch_app.state.running_dispatches)
+    assert sorted(ran) == sorted(tickets)
 
     await _cleanup_study(postgres_pool, accession)
 

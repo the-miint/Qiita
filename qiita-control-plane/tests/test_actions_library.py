@@ -966,12 +966,10 @@ def test_warn_on_collapsed_records_marks_a_truncated_group_list(tmp_path, caplog
     count itself still covers every collapsed record."""
     import logging
 
-    from qiita_control_plane.actions.library import (
-        _MAX_REPORTED,
-        _warn_on_collapsed_records,
-    )
+    from qiita_control_plane.actions.library import _warn_on_collapsed_records
+    from qiita_control_plane.problem_list import MAX_REPORTED_IDS
 
-    pairs = _MAX_REPORTED + 3
+    pairs = MAX_REPORTED_IDS + 3
     read_ids, sequences = [], []
     for i in range(pairs):
         # Distinct per pair, and non-palindromic so each pair folds on strand.
@@ -988,7 +986,7 @@ def test_warn_on_collapsed_records_marks_a_truncated_group_list(tmp_path, caplog
     assert collapsed == pairs
     message = caplog.records[0].getMessage()
     assert message.endswith("(truncated)")
-    assert message.count(";") == _MAX_REPORTED - 1
+    assert message.count(";") == MAX_REPORTED_IDS - 1
 
 
 def test_warn_on_collapsed_records_leads_with_the_caller_s_scope(tmp_path, caplog):
@@ -1142,3 +1140,43 @@ def test_append_arrow_matches_columns_by_name_and_refuses_an_unknown_one():
         assert con.sql("SELECT a, b FROM t").fetchall() == [(2, 1)]
         with pytest.raises(duckdb.BinderException):
             lib._append_arrow(con, "t", pa.table({"a": [3], "c": [4]}))
+
+
+def _conflict_rows(n: int, *, read_id_chars: int) -> list[dict]:
+    return [
+        {
+            "total": n,
+            "read_id": f"r{i}".ljust(read_id_chars, "x"),
+            "loaded": ["genbank:G2"],
+            "existing": ["genbank:G1"],
+        }
+        for i in range(n)
+    ]
+
+
+def test_a_genome_link_conflict_message_fits_the_stored_failure_reason():
+    """Many conflicts with long headers: the message stays within what the runner keeps
+    of a failure reason, and names the total."""
+    from qiita_control_plane.actions.library import _genome_link_conflict_message
+    from qiita_control_plane.step_progress import FAILURE_REASON_MAX_CHARS
+
+    message = _genome_link_conflict_message(_conflict_rows(20, read_id_chars=300))
+    assert len(message) <= FAILURE_REASON_MAX_CHARS
+    assert message.startswith("genome_map links 20 sequence(s)")
+    listed = message.count(": map says ")
+    assert 1 < listed < 20
+    assert f"First {listed}, by FASTA header: r0" in message
+
+
+def test_a_genome_link_conflict_longer_than_the_listing_cap_is_still_listed():
+    from qiita_control_plane.actions.library import (
+        _GENOME_LINK_CONFLICT_EXAMPLE_CHARS,
+        _genome_link_conflict_message,
+    )
+    from qiita_control_plane.step_progress import FAILURE_REASON_MAX_CHARS
+
+    message = _genome_link_conflict_message(
+        _conflict_rows(2, read_id_chars=_GENOME_LINK_CONFLICT_EXAMPLE_CHARS + 100)
+    )
+    assert len(message) <= FAILURE_REASON_MAX_CHARS
+    assert "First 1, by FASTA header: r0xxx" in message
