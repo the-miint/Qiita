@@ -40,8 +40,8 @@ KREPP_VERSION_KEY = "krepp version"
 RECORDED_METADATA_KEYS = (KREPP_VERSION_KEY, "k", "w", "h", "m", "frac")
 # The manifest field holding the recorded metadata.
 MANIFEST_SETTINGS_KEY = "settings"
-# The manifest field naming the index's tree file, the one registration compared with
-# the reference's tree, relative to the build folder.
+# The manifest field naming the index's tree file (relative to the build folder),
+# which registration compares with the reference's tree.
 MANIFEST_TREE_FILE_KEY = "tree_file"
 
 

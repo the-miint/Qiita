@@ -20,7 +20,8 @@ KREPP_VERSION_SQL = "SELECT version FROM miint_versions() WHERE library = 'krepp
 
 
 def linked_krepp_version(conn: duckdb.DuckDBPyConnection) -> str:
-    """The krepp version that the miint loaded on `conn` links (`KREPP_VERSION_SQL`).
+    """The version of krepp linked into the miint extension that is loaded on `conn`
+    (`KREPP_VERSION_SQL`).
 
     Reads the result to the end, so it leaves no part-read result on `conn`
     (`qiita_common.duckdb_relation`). Raises unless there is exactly one row."""

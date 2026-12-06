@@ -85,7 +85,7 @@ def cp_call_failure(
         if status in (401, 403):
             kind = FailureKind.CONTRACT_VIOLATION
             detail = (
-                f"HTTP {status} — compute SA PAT misconfigured "
+                f"{detail} — compute SA PAT misconfigured "
                 "(see docs/runbooks/compute-service-account-provisioning.md)"
             )
         elif is_transient_http_status(status):
