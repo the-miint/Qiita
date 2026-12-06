@@ -49,6 +49,7 @@ from .pool import (
 )
 from .reference import _run_reference_load, _serializable
 from .sequencing import (
+    _post_preflight_presubmit,
     _post_preflight_update_lane,
     _post_sequenced_pool,
     _post_sequenced_sample,
@@ -88,6 +89,7 @@ __all__ = [
     "_list_work_tickets",
     "_patch_user_me",
     "_post_biosample",
+    "_post_preflight_presubmit",
     "_post_preflight_update_lane",
     "_post_sequenced_pool",
     "_post_sequenced_sample",

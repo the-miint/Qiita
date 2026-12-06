@@ -146,6 +146,7 @@ from .reference import (
 from .sequencing import (
     _handle_prep_protocol_list,
     _handle_prep_sample_retire,
+    _handle_run_preflight_presubmit,
     _handle_run_preflight_update_lane,
     _handle_sequenced_pool_create,
     _handle_sequenced_pool_list,
@@ -1090,6 +1091,35 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Audit reason recorded in the preflight change_log (required)",
     )
     p_rp_update_lane.set_defaults(handler=_handle_run_preflight_update_lane)
+    p_rp_presubmit = p_run_preflight_sub.add_parser(
+        "presubmit",
+        help=(
+            "Prepare a preflight for submission (POST /biosample/presubmit-preflight);"
+            " wet_lab_admin+. Links each control's existing biosample to its"
+            " projects' studies, creates a biosample for each control that has none,"
+            " checks that each standard input sample names an existing biosample, and"
+            " writes the preflight with the new biosamples' export ids to --output"
+        ),
+    )
+    p_rp_presubmit.add_argument(
+        "preflight", type=Path, help="The preflight file (kl-run-preflight SQLite) to send"
+    )
+    p_rp_presubmit.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="Where to write the returned preflight; must not exist and must not be the input",
+    )
+    p_rp_presubmit.add_argument(
+        "--check-legacy-sample-name",
+        action="store_true",
+        dest="check_legacy_sample_name",
+        help=(
+            "Look up each standard input sample that has no biosample identifier by its"
+            " sample_name in its primary project's study (legacy; being phased out)"
+        ),
+    )
+    p_rp_presubmit.set_defaults(handler=_handle_run_preflight_presubmit)
 
     p_seqsample = sub.add_parser("sequenced-sample", help="Sequenced-sample operations")
     p_seqsample_sub = p_seqsample.add_subparsers(dest="sequenced_sample_cmd", required=True)

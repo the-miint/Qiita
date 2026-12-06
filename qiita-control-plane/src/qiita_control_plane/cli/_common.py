@@ -334,11 +334,29 @@ def write_tsv_output(
 
     Raises what `write_tsv` raises, FileExistsError, or OSError from the rename.
     """
+    _write_new_output(path, lambda partial: write_tsv(partial, columns, rows))
+
+
+def write_bytes_output(path: Path, data: bytes) -> None:
+    """Write `data` to the file at `path` all at once: it is written to
+    `<path>.partial` and renamed into place, so a failed write leaves no file at
+    `path` and no partial behind.
+
+    Raises FileExistsError when `path` appears while the data is written, or
+    OSError from the write or the rename.
+    """
+    _write_new_output(path, lambda partial: partial.write_bytes(data))
+
+
+def _write_new_output(path: Path, write_partial: Callable[[Path], object]) -> None:
+    """Write a new file at `path` by calling `write_partial` on `<path>.partial`,
+    then renaming the partial into place; a file that appears at `path` in the
+    meantime is left as it was, and the partial is removed."""
     # The partial lives in the same directory, so the rename cannot cross filesystems.
     partial = path.with_name(path.name + ".partial")
 
     def _write() -> None:
-        write_tsv(partial, columns, rows)
+        write_partial(partial)
         # The rename would replace a file that appeared since the caller checked.
         if path.exists(follow_symlinks=False):
             raise FileExistsError(f"{path} appeared while the output was written; left as it was")

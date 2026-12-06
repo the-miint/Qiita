@@ -1,14 +1,15 @@
-"""qiita user CLI — sequencing-run / sequenced-pool / sequenced-sample / prep subcommands.
-
-Split out of the former single-file ``cli.user`` module; behavior unchanged.
-"""
+"""qiita user CLI — sequencing-run / sequenced-pool / sequenced-sample / prep and
+run-preflight subcommands."""
 
 import argparse
 import base64
+import sys
 from pathlib import Path
 
 from pydantic import ValidationError
 from qiita_common.api_paths import (
+    PATH_BIOSAMPLE_PREFIX,
+    PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
     PATH_PREP_PROTOCOL_PREFIX,
     PATH_PREP_SAMPLE_PREFIX,
     PATH_PREP_SAMPLE_RETIRED,
@@ -17,6 +18,8 @@ from qiita_common.api_paths import (
     PATH_SEQUENCING_RUN_SEQUENCED_POOL,
 )
 from qiita_common.models import (
+    PreflightPresubmitRequest,
+    PreflightPresubmitResponse,
     SequencedPoolCreateRequest,
     SequencedPoolPreflightUpdateLaneRequest,
     SequencedSampleCreateRequest,
@@ -25,6 +28,7 @@ from qiita_common.models import (
 
 from .. import _common
 from ._helpers import _build_body
+from .biosample import _require_new_output
 
 
 def _post_sequencing_run(base_url: str, token: str, body: dict) -> dict:
@@ -75,6 +79,30 @@ def _post_preflight_update_lane(
         f"/sequencing-run/{run_idx}/sequenced-pool/{pool_idx}/preflight/update-lane",
         json=body,
     )
+
+
+def _post_preflight_presubmit(base_url: str, token: str, body: dict) -> dict:
+    """Send `body` to the presubmit-preflight route and return the response
+    body. A 422 that lists problems prints each one, labeled by its item_id, and
+    exits 1; a 413 prints that the preflight is larger than the server accepts
+    and exits 1."""
+    try:
+        response_body = _common.call_all_or_nothing(
+            "POST",
+            base_url,
+            token,
+            f"{PATH_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT}",
+            json=body,
+            label_for=str,
+            advice="nothing was written; fix these problems and re-run.",
+        )
+    except _common.httpx.HTTPStatusError as exc:
+        # The route sets no size cap, so a 413 is the proxy refusing the upload
+        if exc.response.status_code != 413:
+            raise
+        print("error: the preflight is larger than the server accepts (HTTP 413)", file=sys.stderr)
+        sys.exit(1)
+    return response_body
 
 
 def _post_sequenced_sample(
@@ -193,6 +221,70 @@ def _handle_run_preflight_update_lane(
             args.base_url, t, args.sequencing_run_idx, args.sequenced_pool_idx, body
         )
     )
+
+
+def _handle_run_preflight_presubmit(
+    args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> int:
+    """Send a preflight file to the presubmit-preflight route, write the
+    returned preflight to --output, and print the output path and the route's
+    warnings as JSON.
+
+    When the preflight file cannot be read, or --output is the input file,
+    already exists, or is in a directory that cannot be written into, the
+    command exits with an error naming the path and sends nothing. The body is
+    validated locally with the shared request model. When writing --output fails
+    after the route has made its changes, the returned preflight is printed to
+    stderr, base64-encoded, and the command exits 1.
+    """
+    # Stop, before sending anything, when --output could not take a new file
+    if args.output.resolve() == args.preflight.resolve():
+        parser.error(f"--output {args.output} is the input file; choose a new path")
+    _require_new_output(args.output, parser)
+
+    # Build and check the request body from the input file
+    try:
+        preflight_bytes = args.preflight.read_bytes()
+    except OSError as exc:
+        parser.error(f"{args.preflight}: {exc}")
+    encoded_preflight = base64.b64encode(preflight_bytes)
+    try:
+        request = PreflightPresubmitRequest(
+            preflight=encoded_preflight,
+            check_legacy_sample_name=args.check_legacy_sample_name,
+        )
+    except ValidationError as exc:
+        parser.error(
+            f"invalid {PreflightPresubmitRequest.__name__}: {_common.validation_messages(exc)}"
+        )
+    body = request.model_dump(mode="json")
+
+    def _run(token: str) -> dict:
+        # Send the preflight, then write the returned preflight to --output
+        response_body = _post_preflight_presubmit(args.base_url, token, body)
+        response = PreflightPresubmitResponse.model_validate(response_body)
+        try:
+            _common.write_bytes_output(args.output, response.presubmitted_preflight)
+        except OSError as exc:
+            # The server's changes are committed, so the returned preflight must not be lost
+            print(f"error: writing --output {args.output} failed: {exc}", file=sys.stderr)
+            print(
+                "The server's changes are already made: any control biosamples it linked or"
+                " created stay, and sending the same input again would create another"
+                " biosample for each control named by nothing. The returned preflight"
+                " follows, base64-encoded; save it with base64 -d:",
+                file=sys.stderr,
+            )
+            print(response_body["presubmitted_preflight"], file=sys.stderr)
+            sys.exit(1)
+        summary = {
+            "output": str(args.output),
+            "warnings": [warning.model_dump(mode="json") for warning in response.warnings],
+        }
+        return summary
+
+    exit_code = _common.run_http_subcommand(_run)
+    return exit_code
 
 
 def _handle_sequenced_sample_create(

@@ -7,6 +7,7 @@ dispatch.
 """
 
 import argparse
+import base64
 import json
 import sqlite3
 import sys
@@ -14,6 +15,7 @@ import types
 from pathlib import Path
 from typing import NamedTuple
 
+import httpx
 import pytest
 from qiita_common.api_paths import (
     URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
@@ -24,6 +26,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_GLOBAL_FIELD_LIST,
     URL_BIOSAMPLE_LIST_BY_STUDY,
     URL_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
+    URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
     URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
     URL_BIOSAMPLE_STUDY_LINK,
     URL_BIOSAMPLE_STUDY_LIST,
@@ -53,7 +56,9 @@ from qiita_common.models import (
     EXPORT_ENTITY_ID,
     IDX_KEY,
     LEGACY_IDX_RESERVED_CEILING,
+    AllOrNothingFailure,
     BiosampleRef,
+    RequestItemProblem,
     StudyRef,
 )
 from run_preflight.constants import InputSampleIdentifierKind, ProjectIdentifierKind
@@ -64,6 +69,7 @@ from run_preflight.db import (
     ProjectIdentifiers,
 )
 
+from qiita_control_plane.cli import _common as cli_common
 from qiita_control_plane.cli.user import _read_preflight_rows, main
 from qiita_control_plane.preflight import SampleRefs
 
@@ -5009,6 +5015,243 @@ def test_run_preflight_update_lane_blank_reason_errors(monkeypatch, capsys):
         )
     assert exc_info.value.code == 2
     assert "reason" in capsys.readouterr().err
+
+
+def _presubmit_argv(preflight: Path, output: Path, *extra: str) -> list[str]:
+    """Return the argv for `qiita run-preflight presubmit` on these paths."""
+    argv = [
+        "--base-url",
+        _BASE,
+        "run-preflight",
+        "presubmit",
+        str(preflight),
+        "--output",
+        str(output),
+        *extra,
+    ]
+    return argv
+
+
+def _fake_presubmit_route(monkeypatch, response: httpx.Response) -> list[dict]:
+    """Patch the CLI's HTTP request to answer `response`; return the list that
+    records each request's method, url and json."""
+    requests: list[dict] = []
+
+    def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
+        requests.append({"method": method, "url": url, "json": json})
+        response.request = httpx.Request(method, url)
+        return response
+
+    monkeypatch.setattr(cli_common.httpx, "request", fake_request)
+    monkeypatch.setenv(cli_common.QIITA_TOKEN_ENV, "qk_test")
+    return requests
+
+
+def test__handle_run_preflight_presubmit_writes_output(monkeypatch, tmp_path, capsys):
+    """Tests the case where the route accepts the preflight: the request carries
+    the input file base64-encoded and the legacy flag, the returned preflight is
+    written to --output, and the output path and warnings are printed as JSON."""
+    preflight = tmp_path / "in.db"
+    preflight.write_bytes(b"uploaded preflight")
+    output = tmp_path / "out.db"
+    warnings = [{"item_id": "input_sample_idx=3;run=R;plate=P", "message": "is flagged"}]
+    requests = _fake_presubmit_route(
+        monkeypatch,
+        httpx.Response(
+            200,
+            json={
+                "presubmitted_preflight": base64.b64encode(b"returned preflight").decode(),
+                "warnings": warnings,
+            },
+        ),
+    )
+
+    rc = main(_presubmit_argv(preflight, output, "--check-legacy-sample-name"))
+
+    expected = (
+        0,
+        [
+            {
+                "method": "POST",
+                "url": f"{_BASE}{URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT}",
+                "json": {
+                    "preflight": base64.b64encode(b"uploaded preflight").decode(),
+                    "check_legacy_sample_name": True,
+                },
+            }
+        ],
+        b"returned preflight",
+        {"output": str(output), "warnings": warnings},
+    )
+    actual = (rc, requests, output.read_bytes(), json.loads(capsys.readouterr().out))
+    assert actual == expected
+
+
+def test__handle_run_preflight_presubmit_problems(monkeypatch, tmp_path, capsys):
+    """Tests the case where the route answers 422 with a list of problems: each
+    is printed against its item_id, the command exits 1, and no output file is
+    written."""
+    preflight = tmp_path / "in.db"
+    preflight.write_bytes(b"uploaded preflight")
+    output = tmp_path / "out.db"
+    failure = AllOrNothingFailure(
+        message="1 of 2 items have problems",
+        problems=[RequestItemProblem(item_id="P1", message="has no study identifier")],
+    )
+    _fake_presubmit_route(
+        monkeypatch, httpx.Response(422, json={"detail": failure.model_dump(mode="json")})
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(_presubmit_argv(preflight, output))
+
+    expected = (
+        1,
+        "error: 1 of 2 items have problems:\n"
+        "  - P1: has no study identifier\n"
+        "nothing was written; fix these problems and re-run.\n",
+        False,
+    )
+    actual = (exit_info.value.code, capsys.readouterr().err, output.exists())
+    assert actual == expected
+
+
+@pytest.mark.parametrize("output_kind", ["existing", "input", "missing-directory"])
+def test__handle_run_preflight_presubmit_unusable_output(
+    monkeypatch, tmp_path, capsys, output_kind
+):
+    """Tests the case where --output already exists, names the input file, or is
+    in a directory that does not exist: the command exits 2 naming the path,
+    sends nothing, and leaves any file there as it was."""
+    preflight = tmp_path / "in.db"
+    preflight.write_bytes(b"uploaded preflight")
+    output = {
+        "existing": tmp_path / "out.db",
+        "input": preflight,
+        "missing-directory": tmp_path / "missing" / "out.db",
+    }[output_kind]
+    if output_kind == "existing":
+        output.write_bytes(b"an earlier output")
+    requests = _fake_presubmit_route(monkeypatch, httpx.Response(500))
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(_presubmit_argv(preflight, output))
+
+    actual = (
+        exit_info.value.code,
+        str(output) in capsys.readouterr().err,
+        requests,
+        output.read_bytes() if output.exists() else None,
+    )
+    expected_contents = {
+        "existing": b"an earlier output",
+        "input": b"uploaded preflight",
+        "missing-directory": None,
+    }[output_kind]
+    assert actual == (2, True, [], expected_contents)
+
+
+@pytest.mark.parametrize("input_kind", ["missing", "directory"])
+def test__handle_run_preflight_presubmit_unreadable_input(
+    monkeypatch, tmp_path, capsys, input_kind
+):
+    """Tests the case where the preflight path names no file, or a directory:
+    the command exits 2 naming the path and sends nothing."""
+    preflight = tmp_path / "in.db"
+    if input_kind == "directory":
+        preflight.mkdir()
+    output = tmp_path / "out.db"
+    requests = _fake_presubmit_route(monkeypatch, httpx.Response(500))
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(_presubmit_argv(preflight, output))
+
+    actual = (exit_info.value.code, str(preflight) in capsys.readouterr().err, requests)
+    assert actual == (2, True, [])
+
+
+def test_write_bytes_output(tmp_path):
+    """Tests the case where the path is free: the data lands there and no
+    partial file is left behind."""
+    path = tmp_path / "out.db"
+
+    cli_common.write_bytes_output(path, b"returned preflight")
+
+    actual = (path.read_bytes(), path.with_name("out.db.partial").exists())
+    assert actual == (b"returned preflight", False)
+
+
+def test_write_bytes_output_path_taken(tmp_path):
+    """Tests the case where a file is at the path when the data is written:
+    FileExistsError is raised, the file is left as it was, and no partial file
+    is left behind."""
+    path = tmp_path / "out.db"
+    path.write_bytes(b"an earlier output")
+
+    with pytest.raises(FileExistsError, match="appeared while the output was written"):
+        cli_common.write_bytes_output(path, b"returned preflight")
+
+    actual = (path.read_bytes(), path.with_name("out.db.partial").exists())
+    assert actual == (b"an earlier output", False)
+
+
+def test__handle_run_preflight_presubmit_write_fails(monkeypatch, tmp_path, capsys):
+    """Tests the case where writing --output fails after the server has made its
+    changes: the command says so, warns that sending the same input again would
+    create more control biosamples, prints the returned preflight base64-encoded,
+    and exits 1."""
+    preflight = tmp_path / "in.db"
+    preflight.write_bytes(b"uploaded preflight")
+    output = tmp_path / "out.db"
+    encoded = base64.b64encode(b"returned preflight").decode()
+    _fake_presubmit_route(
+        monkeypatch,
+        httpx.Response(200, json={"presubmitted_preflight": encoded, "warnings": []}),
+    )
+
+    def _failing_write(path, data):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli_common, "write_bytes_output", _failing_write)
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(_presubmit_argv(preflight, output))
+
+    expected = (
+        1,
+        f"error: writing --output {output} failed: disk full\n"
+        "The server's changes are already made: any control biosamples it linked or"
+        " created stay, and sending the same input again would create another biosample"
+        " for each control named by nothing. The returned preflight follows,"
+        " base64-encoded; save it with base64 -d:\n"
+        f"{encoded}\n",
+        False,
+    )
+    actual = (exit_info.value.code, capsys.readouterr().err, output.exists())
+    assert actual == expected
+
+
+def test__handle_run_preflight_presubmit_too_large(monkeypatch, tmp_path, capsys):
+    """Tests the case where the server refuses the upload as too large (HTTP
+    413, with the proxy's HTML page): the command says the preflight is larger
+    than the server accepts, exits 1, and writes no output file."""
+    preflight = tmp_path / "in.db"
+    preflight.write_bytes(b"uploaded preflight")
+    output = tmp_path / "out.db"
+    _fake_presubmit_route(
+        monkeypatch, httpx.Response(413, text="<html>413 Request Entity Too Large</html>")
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(_presubmit_argv(preflight, output))
+
+    expected = (
+        1,
+        "error: the preflight is larger than the server accepts (HTTP 413)\n",
+        False,
+    )
+    actual = (exit_info.value.code, capsys.readouterr().err, output.exists())
+    assert actual == expected
 
 
 # ---------------------------------------------------------------------------
