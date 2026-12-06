@@ -188,9 +188,8 @@ async def run_native_job(
     - `execute` raises one of the data plane's recoverable conditions
       (`qiita_common.data_plane_errors.is_data_plane_transient`) →
       DATA_PLANE_TRANSIENT (the runner re-dispatches the step).
-    - `execute` raises `cp_retry.ControlPlaneUnreachable` (a CO→CP call that failed
-      on a transient condition on every in-job attempt) → CONTROL_PLANE_UNREACHABLE
-      (the runner re-dispatches the step).
+    - `execute` raises `cp_retry.ControlPlaneCallFailed` (a CO→CP call that failed
+      after the in-job retries) → its own kind (`cp_retry.classify_cp_error`).
     - `execute` raises a `NotImplementedError` that is not a pyarrow one →
       UNKNOWN_PERMANENT (the job module is a skeleton; auto-retry would not
       help).
@@ -222,7 +221,7 @@ async def run_native_job(
 
     # Deferred so that importing this package does not load httpx (`cp_retry`
     # imports it); nothing else on this package's import path does.
-    from ..cp_retry import ControlPlaneUnreachable  # noqa: PLC0415
+    from ..cp_retry import ControlPlaneCallFailed  # noqa: PLC0415
 
     if not module_name.startswith(NATIVE_MODULE_PREFIX):
         raise _contract_violation(
@@ -278,9 +277,9 @@ async def run_native_job(
         # NO_DATA transition. Must sit ABOVE the generic `except ValueError`
         # below so empty input is never reclassified as BAD_INPUT.
         raise
-    except ControlPlaneUnreachable as exc:
+    except ControlPlaneCallFailed as exc:
         raise BackendFailure(
-            kind=FailureKind.CONTROL_PLANE_UNREACHABLE,
+            kind=exc.kind,
             stage=WorkTicketFailureStage.STEP_RUN,
             step_name=step_name,
             reason=f"native job {module_name!r}: {exc}",

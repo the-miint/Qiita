@@ -50,9 +50,9 @@ from .config import get_settings
 from .cp_client import make_cp_client
 from .cp_retry import (
     CP_RETRY_MAX_ATTEMPTS,
-    ControlPlaneUnreachable,
+    ControlPlaneCallFailed,
+    classify_cp_error,
     cp_call_with_retry,
-    describe_cp_error,
     is_transient_cp_error,
 )
 
@@ -169,18 +169,22 @@ async def _open_ticket_stream(
     `get_settings()` (the lifespan-installed value on the service, the propagated
     `DATA_PLANE_URL` on a compute node).
 
-    The mint is retried on a transient error (`cp_retry.cp_call_with_retry`); one that
-    persists raises `ControlPlaneUnreachable`, and any other error propagates as is.
+    The mint is retried on a transient error (`cp_retry.cp_call_with_retry`); an HTTP
+    or transport error that ends the retries raises `ControlPlaneCallFailed`,
+    classified by `cp_retry.classify_cp_error`.
     """
     async with make_cp_client() as http:
         try:
             ticket = await cp_call_with_retry(lambda: mint(http))
         except (httpx.HTTPStatusError, httpx.TransportError) as exc:
-            if not is_transient_cp_error(exc):
-                raise
-            raise ControlPlaneUnreachable(
-                f"minting a DoGet ticket for {relation!r} failed on a transient error"
-                f" {CP_RETRY_MAX_ATTEMPTS} times; the last was {describe_cp_error(exc)}"
+            kind, detail = classify_cp_error(exc)
+            tried = (
+                f" on each of {CP_RETRY_MAX_ATTEMPTS} attempts, the last with"
+                if is_transient_cp_error(exc)
+                else " with"
+            )
+            raise ControlPlaneCallFailed(
+                kind, f"minting a DoGet ticket for {relation!r} failed{tried} {detail}"
             ) from exc
     with open_doget_stream(
         conn,
@@ -385,10 +389,11 @@ async def open_read_masked_stream(
     that to the named subset, in that order.
 
     **Completion gate, requiring no code here.** The CP refuses to sign unless
-    `mask_sample.state = 'completed'` for this pair, so a 409 is what a caller gets
-    for a mask still in flight ('pending'), a withdrawn run ('invalidated'), or no
-    gate row at all — each of which would otherwise yield an absent or silently
-    partial pass-set. A consumer does not re-derive that check.
+    `mask_sample.state = 'completed'` for this pair, so the mint fails with a 409
+    (`ControlPlaneCallFailed`, UNKNOWN_PERMANENT) for a mask still in flight
+    ('pending'), a withdrawn run ('invalidated'), or no gate row at all — each of
+    which would otherwise yield an absent or silently partial pass-set. A consumer
+    does not re-derive that check.
 
     **Reference the relation exactly ONCE**, the same constraint
     `open_read_block_stream` documents above. Handing the name straight to a miint

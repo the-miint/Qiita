@@ -30,11 +30,12 @@ from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
     ASSEMBLED_SEQUENCE_TABLE,
 )
+from qiita_common.backend_failure import FailureKind
 from qiita_common.flight_stream import StreamRowCountMismatch
 
 import qiita_compute_orchestrator.data_plane_client as dpc
 from qiita_compute_orchestrator import cp_retry
-from qiita_compute_orchestrator.cp_retry import ControlPlaneUnreachable
+from qiita_compute_orchestrator.cp_retry import ControlPlaneCallFailed
 from qiita_compute_orchestrator.data_plane_client import (
     fetch_alignment_doget_ticket,
     fetch_assembly_doget_ticket,
@@ -663,10 +664,11 @@ async def test_open_read_masked_stream_mint_failure_never_opens_the_stream(monke
     monkeypatch.setattr(dpc, "open_doget_stream", fake_stream)
     monkeypatch.setattr(dpc, "get_settings", lambda: _Settings())
 
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(ControlPlaneCallFailed, match="HTTP 409") as ei:
         async with dpc.open_read_masked_stream(object(), prep_sample_idx=7, mask_idx=3):
             raise AssertionError("body ran despite a refused mint")
 
+    assert ei.value.kind is FailureKind.UNKNOWN_PERMANENT
     assert opened == []
 
 
@@ -725,9 +727,9 @@ def test_open_doget_stream_refuses_a_stream_shorter_than_the_count():
 
 
 # ---------------------------------------------------------------------------
-# The mint inside every `open_*_stream`: a transient CP error is retried in-job,
-# and one that persists ends as `ControlPlaneUnreachable` (retriable once the
-# dispatcher maps it); a 4xx is not retried.
+# The mint inside every `open_*_stream`: a transient CP error is retried in-job; an
+# error that ends the retries raises `ControlPlaneCallFailed` with its kind
+# (`cp_retry.classify_cp_error`), and a 4xx is not retried.
 # ---------------------------------------------------------------------------
 
 
@@ -768,7 +770,7 @@ async def test_a_transient_mint_error_is_retried_and_the_stream_opens(monkeypatc
 
 
 @pytest.mark.parametrize("failure", ["502", "transport"])
-async def test_a_persistent_transient_mint_error_raises_control_plane_unreachable(
+async def test_a_persistent_transient_mint_error_ends_as_control_plane_unreachable(
     monkeypatch, failure
 ):
     calls: list[int] = []
@@ -779,22 +781,36 @@ async def test_a_persistent_transient_mint_error_raises_control_plane_unreachabl
             raise httpx.ConnectError("connection refused", request=request)
         return httpx.Response(502)
 
-    with pytest.raises(ControlPlaneUnreachable, match="assembly_chunks") as ei:
+    with pytest.raises(ControlPlaneCallFailed, match="assembly_chunks") as ei:
         async with _open_assembly_with_cp(monkeypatch, handler):
             pass
     assert len(calls) == cp_retry.CP_RETRY_MAX_ATTEMPTS
+    assert ei.value.kind is FailureKind.CONTROL_PLANE_UNREACHABLE
     assert ("HTTP 502" if failure == "502" else "ConnectError") in str(ei.value)
 
 
-@pytest.mark.parametrize("status", [403, 404, 422])
-async def test_a_4xx_mint_error_is_not_retried(monkeypatch, status):
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [
+        (401, FailureKind.CONTRACT_VIOLATION),
+        (403, FailureKind.CONTRACT_VIOLATION),
+        (404, FailureKind.UNKNOWN_PERMANENT),
+        (422, FailureKind.UNKNOWN_PERMANENT),
+    ],
+)
+async def test_a_4xx_mint_error_is_not_retried_and_is_classified(monkeypatch, status, kind):
     calls: list[int] = []
 
     def handler(request):
         calls.append(1)
         return httpx.Response(status)
 
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(ControlPlaneCallFailed) as ei:
         async with _open_assembly_with_cp(monkeypatch, handler):
             pass
     assert len(calls) == 1
+    assert ei.value.kind is kind
+    assert f"HTTP {status}" in str(ei.value)
+    assert ("compute-service-account-provisioning" in str(ei.value)) is (
+        kind is FailureKind.CONTRACT_VIOLATION
+    )

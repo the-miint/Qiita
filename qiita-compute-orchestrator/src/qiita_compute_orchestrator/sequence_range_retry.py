@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import httpx
 from qiita_common.backend_failure import BackendFailure, FailureKind
-from qiita_common.http_status import is_transient_http_status
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
     REDRIVABLE_WORK_TICKET_STATES,
@@ -42,7 +41,7 @@ from qiita_common.models import (
 )
 from qiita_common.work_ticket_constants import POOL_REMOVAL_RECOVERY
 
-from .cp_retry import cp_call_with_retry, describe_cp_error
+from .cp_retry import classify_cp_error, cp_call_with_retry
 from .sequence_range import (
     PrepSampleNotEligibleForSequenceRange,
     SequenceRangeAlreadyExists,
@@ -66,32 +65,9 @@ def cp_call_failure(
     step_name: str,
 ) -> BackendFailure:
     """Map a CP sequence-range call (mint or read-back) that failed *after* the
-    in-job retries to a BackendFailure carrying the caller's `step_name`:
-
-      - transport error or a transient HTTP status (5xx / 408 / 429) →
-        CONTROL_PLANE_UNREACHABLE (retriable): an infra-reachability blip on one
-        per-sample callback, never a statement that the step's work is broken.
-        The runner re-dispatches the whole (idempotent) step. Mirrors
-        ORCHESTRATOR_UNREACHABLE for the reverse hop.
-      - 401/403 → CONTRACT_VIOLATION (permanent): the compute SA PAT is missing
-        / wrong or its scope ceiling was lowered — a deploy misconfig a retry
-        can't fix.
-      - any other 4xx → UNKNOWN_PERMANENT (permanent)."""
-    detail = describe_cp_error(exc)
-    if isinstance(exc, httpx.TransportError):
-        kind = FailureKind.CONTROL_PLANE_UNREACHABLE
-    else:
-        status = exc.response.status_code
-        if status in (401, 403):
-            kind = FailureKind.CONTRACT_VIOLATION
-            detail = (
-                f"{detail} — compute SA PAT misconfigured "
-                "(see docs/runbooks/compute-service-account-provisioning.md)"
-            )
-        elif is_transient_http_status(status):
-            kind = FailureKind.CONTROL_PLANE_UNREACHABLE
-        else:
-            kind = FailureKind.UNKNOWN_PERMANENT
+    in-job retries to a BackendFailure carrying the caller's `step_name`, classified
+    by `cp_retry.classify_cp_error`."""
+    kind, detail = classify_cp_error(exc)
     return BackendFailure(
         kind=kind,
         stage=WorkTicketFailureStage.STEP_RUN,

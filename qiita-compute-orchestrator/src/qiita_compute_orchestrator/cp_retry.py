@@ -3,8 +3,9 @@
 A CO→CP call can fail on a transient condition: an HTTP 5xx from the proxy while the
 CP restarts, a 408 / 429, or a transport error (connection reset, read timeout).
 `cp_call_with_retry` retries such a call a few times with backoff, so a blip does not
-fail the step. The last transient error propagates for the caller to classify; a
-caller raises `ControlPlaneUnreachable` to end the step as CONTROL_PLANE_UNREACHABLE.
+fail the step. The error that ends the retries propagates for the caller to classify
+with `classify_cp_error`; a caller raises `ControlPlaneCallFailed` to end the step with
+that classification.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 
 import httpx
+from qiita_common.backend_failure import FailureKind
 from qiita_common.http_status import is_transient_http_status
 
 # Attempts and exponential backoff for a transient CP call. 401/403 and any other 4xx
@@ -22,17 +24,41 @@ CP_RETRY_MAX_ATTEMPTS = 3
 CP_RETRY_BACKOFF_BASE_S = 0.5
 
 
-class ControlPlaneUnreachable(Exception):
-    """A CP call failed on a transient condition on every attempt of
-    `cp_call_with_retry`. `jobs.run_native_job` maps it to a retriable
-    CONTROL_PLANE_UNREACHABLE failure carrying the step's name."""
+class ControlPlaneCallFailed(Exception):
+    """A CP call failed after `cp_call_with_retry`, as `classify_cp_error` classified
+    it. `jobs.run_native_job` maps it to a BackendFailure of `kind` carrying the step's
+    name."""
+
+    def __init__(self, kind: FailureKind, reason: str):
+        super().__init__(reason)
+        self.kind = kind
 
 
-def describe_cp_error(exc: httpx.HTTPStatusError | httpx.TransportError) -> str:
-    """`HTTP <status>` for a status error, `a transport error (<class>)` otherwise."""
-    if isinstance(exc, httpx.HTTPStatusError):
-        return f"HTTP {exc.response.status_code}"
-    return f"a transport error ({type(exc).__name__})"
+def classify_cp_error(
+    exc: httpx.HTTPStatusError | httpx.TransportError,
+) -> tuple[FailureKind, str]:
+    """The failure kind of a CP call that failed after the in-job retries, and a
+    description of the error for the failure's reason:
+
+      - transport error or a transient HTTP status (5xx / 408 / 429) →
+        CONTROL_PLANE_UNREACHABLE (retriable): an infra-reachability blip, never a
+        statement that the step's work is broken. The runner re-dispatches the step.
+        Mirrors ORCHESTRATOR_UNREACHABLE for the reverse hop.
+      - 401/403 → CONTRACT_VIOLATION (permanent): the compute SA PAT is missing or
+        wrong, or its scope ceiling was lowered, a deploy misconfig a retry can't fix.
+      - any other 4xx → UNKNOWN_PERMANENT (permanent)."""
+    if isinstance(exc, httpx.TransportError):
+        return FailureKind.CONTROL_PLANE_UNREACHABLE, f"a transport error ({type(exc).__name__})"
+    status = exc.response.status_code
+    detail = f"HTTP {status}"
+    if status in (401, 403):
+        return FailureKind.CONTRACT_VIOLATION, (
+            f"{detail} — compute SA PAT misconfigured "
+            "(see docs/runbooks/compute-service-account-provisioning.md)"
+        )
+    if is_transient_http_status(status):
+        return FailureKind.CONTROL_PLANE_UNREACHABLE, detail
+    return FailureKind.UNKNOWN_PERMANENT, detail
 
 
 def is_transient_cp_error(exc: httpx.HTTPStatusError | httpx.TransportError) -> bool:
