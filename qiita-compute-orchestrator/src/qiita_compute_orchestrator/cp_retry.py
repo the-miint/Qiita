@@ -3,9 +3,8 @@
 A CO→CP call can fail on a transient condition: an HTTP 5xx from the proxy while the
 CP restarts, a 408 / 429, or a transport error (connection reset, read timeout).
 `cp_call_with_retry` retries such a call a few times with backoff, so a blip does not
-fail the step. What remains after the last attempt is the caller's to classify:
-`sequence_range_retry.cp_call_failure` for the sequence-range callbacks, and
-`ControlPlaneUnreachable` (mapped by `jobs.run_native_job`) for the rest.
+fail the step. The last transient error propagates for the caller to classify; a
+caller raises `ControlPlaneUnreachable` to end the step as CONTROL_PLANE_UNREACHABLE.
 """
 
 from __future__ import annotations
@@ -27,6 +26,13 @@ class ControlPlaneUnreachable(Exception):
     """A CP call failed on a transient condition on every attempt of
     `cp_call_with_retry`. `jobs.run_native_job` maps it to a retriable
     CONTROL_PLANE_UNREACHABLE failure carrying the step's name."""
+
+
+def describe_cp_error(exc: httpx.HTTPStatusError | httpx.TransportError) -> str:
+    """`HTTP <status>` for a status error, `a transport error (<class>)` otherwise."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    return f"a transport error ({type(exc).__name__})"
 
 
 def is_transient_cp_error(exc: httpx.HTTPStatusError | httpx.TransportError) -> bool:

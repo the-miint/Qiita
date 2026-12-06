@@ -220,8 +220,8 @@ async def run_native_job(
     import pyarrow  # noqa: PLC0415
     import pyarrow.flight  # noqa: PLC0415
 
-    # Deferred for the same reason: `cp_retry` imports httpx, which importing this
-    # package does not otherwise load.
+    # Deferred so that importing this package does not load httpx (`cp_retry`
+    # imports it); nothing else on this package's import path does.
     from ..cp_retry import ControlPlaneUnreachable  # noqa: PLC0415
 
     if not module_name.startswith(NATIVE_MODULE_PREFIX):

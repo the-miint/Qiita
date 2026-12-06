@@ -52,6 +52,7 @@ from .cp_retry import (
     CP_RETRY_MAX_ATTEMPTS,
     ControlPlaneUnreachable,
     cp_call_with_retry,
+    describe_cp_error,
     is_transient_cp_error,
 )
 
@@ -177,14 +178,9 @@ async def _open_ticket_stream(
         except (httpx.HTTPStatusError, httpx.TransportError) as exc:
             if not is_transient_cp_error(exc):
                 raise
-            detail = (
-                f"HTTP {exc.response.status_code}"
-                if isinstance(exc, httpx.HTTPStatusError)
-                else f"a transport error ({type(exc).__name__})"
-            )
             raise ControlPlaneUnreachable(
-                f"minting a DoGet ticket for {relation!r} failed with {detail}"
-                f" on each of {CP_RETRY_MAX_ATTEMPTS} attempts"
+                f"minting a DoGet ticket for {relation!r} failed on a transient error"
+                f" {CP_RETRY_MAX_ATTEMPTS} times; the last was {describe_cp_error(exc)}"
             ) from exc
     with open_doget_stream(
         conn,

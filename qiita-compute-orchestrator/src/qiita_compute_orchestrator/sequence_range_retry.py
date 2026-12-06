@@ -42,7 +42,7 @@ from qiita_common.models import (
 )
 from qiita_common.work_ticket_constants import POOL_REMOVAL_RECOVERY
 
-from .cp_retry import cp_call_with_retry
+from .cp_retry import cp_call_with_retry, describe_cp_error
 from .sequence_range import (
     PrepSampleNotEligibleForSequenceRange,
     SequenceRangeAlreadyExists,
@@ -77,9 +77,9 @@ def cp_call_failure(
         / wrong or its scope ceiling was lowered — a deploy misconfig a retry
         can't fix.
       - any other 4xx → UNKNOWN_PERMANENT (permanent)."""
+    detail = describe_cp_error(exc)
     if isinstance(exc, httpx.TransportError):
         kind = FailureKind.CONTROL_PLANE_UNREACHABLE
-        detail = f"a transport error ({type(exc).__name__})"
     else:
         status = exc.response.status_code
         if status in (401, 403):
@@ -90,10 +90,8 @@ def cp_call_failure(
             )
         elif is_transient_http_status(status):
             kind = FailureKind.CONTROL_PLANE_UNREACHABLE
-            detail = f"HTTP {status}"
         else:
             kind = FailureKind.UNKNOWN_PERMANENT
-            detail = f"HTTP {status}"
     return BackendFailure(
         kind=kind,
         stage=WorkTicketFailureStage.STEP_RUN,
