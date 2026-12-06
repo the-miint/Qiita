@@ -26,12 +26,12 @@ _None yet._
   ```bash
   # [operator] in the pulled checkout; DATABASE_URL set as in docs/runbooks/redeploy.md (migrate step)
   cd ~/qiita-miint/qiita-control-plane
-  sed -n '/^CREATE OR REPLACE VIEW qiita.empty_ena_imported_study AS$/,/;$/p' db/migrations/20261130000000_delete_empty_ena_imported_studies.sql | sed 1d | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+  sed -n '/^CREATE OR REPLACE VIEW qiita.empty_ena_imported_study AS$/,/;$/p' db/migrations/20261207000000_delete_empty_ena_imported_studies.sql | sed 1d | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
   ```
 
 ### 3. Migrations
 
-- `20261130000000_delete_empty_ena_imported_studies` adds the view `qiita.empty_ena_imported_study`
+- `20261207000000_delete_empty_ena_imported_studies` adds the view `qiita.empty_ena_imported_study`
   and deletes every study it lists: one an ENA import created, with no biosample or prep_sample
   link, work ticket, tag or child study, and no import of it still running. Each goes with its `QS` handle, grants and
   study-local fields; the import items that named it keep their state, lose the `study_idx`, and
@@ -39,7 +39,7 @@ _None yet._
   handle is ever deleted. Deleting is irreversible; its down step drops the view and puts the
   old comment back.
   `dbmate` applies it. (#930)
-- `20261130000001_principal_must_be_user_shared_lock` replaces `qiita.tg_principal_must_be_user`
+- `20261207000001_principal_must_be_user_shared_lock` replaces `qiita.tg_principal_must_be_user`
   so it takes its per-principal advisory lock shared: two writes naming the same user as a
   study or biosample owner or PI no longer wait on each other, and a `qiita.user` delete still
   waits on both. No row changes. `dbmate` applies it. (#930)
@@ -61,7 +61,7 @@ _None yet._
   ```bash
   # [operator] in the pulled checkout; DATABASE_URL set as in docs/runbooks/redeploy.md (migrate step)
   cd ~/qiita-miint/qiita-control-plane
-  sed -n '/^-- migrate:up/,/^-- migrate:down/p' db/migrations/20261130000000_delete_empty_ena_imported_studies.sql | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+  sed -n '/^-- migrate:up/,/^-- migrate:down/p' db/migrations/20261207000000_delete_empty_ena_imported_studies.sql | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
   psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.empty_ena_imported_study"
   ```
 

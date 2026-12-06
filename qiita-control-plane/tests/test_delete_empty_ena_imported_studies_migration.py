@@ -2,7 +2,7 @@
 
 Before a first import registered its study in the same transaction that created it,
 an item that failed after the creation commit left the study behind with nothing in
-it. The migration (db/migrations/20261130000000_delete_empty_ena_imported_studies.sql)
+it. The migration (db/migrations/20261207000000_delete_empty_ena_imported_studies.sql)
 defines those studies once, as the view `qiita.empty_ena_imported_study`, and deletes
 each one with every row hanging off it. A study is kept when anything was put in it,
 when no import created it, or while an import of it is still running.
@@ -52,7 +52,7 @@ from qiita_control_plane.testing.unique_names import unique_ena_accession
 
 pytestmark = pytest.mark.db
 
-_MIGRATION = MIGRATIONS_DIR / "20261130000000_delete_empty_ena_imported_studies.sql"
+_MIGRATION = MIGRATIONS_DIR / "20261207000000_delete_empty_ena_imported_studies.sql"
 _FAILURE_REASON = "study registered but no run mapped to a downloadable pool"
 _TICKET_ACTION = ("empty-ena-study-migration-test", "1.0.0")
 _EXPORTED_ENTITY_COMMENT = "SELECT obj_description('qiita.exported_entity'::regclass, 'pg_class')"

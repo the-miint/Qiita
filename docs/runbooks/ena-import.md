@@ -186,7 +186,7 @@ A native `POST /study` or `PATCH /study/{idx}` naming the accession meanwhile wa
 answers 409. If the import then rolls back, the same request succeeds.
 
 An item whose reason ends `the empty study it named was deleted later` has no
-`study_idx`: migration `20261130000000_delete_empty_ena_imported_studies` deleted the
+`study_idx`: migration `20261207000000_delete_empty_ena_imported_studies` deleted the
 empty study it named, which a failed first import had left, with its `QS` handle, grants
 and study-local fields.
 Re-import the accession to create the study afresh. The migration's view
@@ -203,7 +203,7 @@ block is idempotent; re-run it to delete them:
 ```bash
 # [operator] in the checkout; DATABASE_URL set as in docs/runbooks/redeploy.md (migrate step)
 cd ~/qiita-miint/qiita-control-plane
-sed -n '/^-- migrate:up/,/^-- migrate:down/p' db/migrations/20261130000000_delete_empty_ena_imported_studies.sql | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+sed -n '/^-- migrate:up/,/^-- migrate:down/p' db/migrations/20261207000000_delete_empty_ena_imported_studies.sql | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
 ```
 
 A study matched by either the incoming `bioproject_accession` or `ena_study_accession`
