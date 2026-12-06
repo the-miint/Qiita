@@ -7,14 +7,12 @@ transport error like a connection reset / read timeout) must not discard the who
 multi-hour ingest: the mint is idempotent on retry (a minted-but-unwritten range is
 read back and reused), so re-driving the call is safe.
 
-The retry itself is `cp_retry.cp_call_with_retry`. This module classifies what is
-left, for every such job so they can't diverge:
+The retry itself is `cp_retry.cp_call_with_retry`, and its classification of what is
+left is `cp_retry.classify_cp_error`. This module holds, for every such job so they
+can't diverge:
 
-  - `cp_call_failure` maps an *exhausted* transient error to a RETRIABLE
-    `CONTROL_PLANE_UNREACHABLE` BackendFailure (the runner re-dispatches the
-    idempotent step) — the exact mirror of `ORCHESTRATOR_UNREACHABLE` for the
-    CO→CP direction. 401/403 → CONTRACT_VIOLATION (a deploy misconfig a retry
-    can't fix); any other 4xx → UNKNOWN_PERMANENT.
+  - `cp_call_failure` builds the BackendFailure for a sequence-range call that
+    failed after the retries, of the kind `classify_cp_error` gives.
 
   - `mint_or_reuse_sequence_range` is the one mint entry point every reads job
     calls. It makes the mint idempotent across runner retries by reading an

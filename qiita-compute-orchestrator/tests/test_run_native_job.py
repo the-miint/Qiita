@@ -246,18 +246,20 @@ async def test_busy_data_plane_maps_to_a_retriable_failure(monkeypatch, tmp_path
 
 
 @pytest.mark.parametrize(
-    ("kind", "transient"),
+    ("kind", "transient", "status"),
     [
-        (FailureKind.CONTROL_PLANE_UNREACHABLE, True),
-        (FailureKind.CONTRACT_VIOLATION, False),
-        (FailureKind.UNKNOWN_PERMANENT, False),
+        (FailureKind.CONTROL_PLANE_UNREACHABLE, True, 502),
+        (FailureKind.CONTRACT_VIOLATION, False, 403),
+        (FailureKind.UNKNOWN_PERMANENT, False, 404),
     ],
 )
-async def test_a_failed_control_plane_call_keeps_its_kind(monkeypatch, tmp_path, kind, transient):
+async def test_a_failed_control_plane_call_keeps_its_kind(
+    monkeypatch, tmp_path, kind, transient, status
+):
     from qiita_compute_orchestrator.cp_retry import ControlPlaneCallFailed
 
     async def execute(inputs, workspace):
-        raise ControlPlaneCallFailed(kind, "minting a DoGet ticket failed with HTTP 502")
+        raise ControlPlaneCallFailed(kind, f"minting a DoGet ticket failed with HTTP {status}")
 
     name = _install_stub(monkeypatch, short_name="cp_call", inputs_cls=_Inputs, execute_fn=execute)
     with pytest.raises(BackendFailure) as ei:
@@ -265,7 +267,7 @@ async def test_a_failed_control_plane_call_keeps_its_kind(monkeypatch, tmp_path,
     assert ei.value.kind is kind
     assert ei.value.transient is transient
     assert ei.value.step_name == "step"
-    assert "HTTP 502" in ei.value.reason
+    assert f"HTTP {status}" in ei.value.reason
 
 
 async def test_a_value_error_that_merely_mentions_the_data_plane_stays_permanent(

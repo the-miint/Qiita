@@ -46,7 +46,7 @@ def classify_cp_error(
         Mirrors ORCHESTRATOR_UNREACHABLE for the reverse hop.
       - 401/403 → CONTRACT_VIOLATION (permanent): the compute SA PAT is missing or
         wrong, or its scope ceiling was lowered, a deploy misconfig a retry can't fix.
-      - any other 4xx → UNKNOWN_PERMANENT (permanent)."""
+      - any other status → UNKNOWN_PERMANENT (permanent)."""
     if isinstance(exc, httpx.TransportError):
         return FailureKind.CONTROL_PLANE_UNREACHABLE, f"a transport error ({type(exc).__name__})"
     status = exc.response.status_code
