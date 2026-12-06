@@ -751,8 +751,8 @@ def _build_parser() -> argparse.ArgumentParser:
         _APPROVAL_CODE_FLAG,
         help=(
             "the code printed at the top of a run's report; rerun with it to approve the"
-            " report and create the biosamples (if the file or the study's fields changed"
-            " since, nothing is created and a new report is printed)"
+            " report and create the biosamples (if the report has changed since, nothing is"
+            " created and a new report is printed)"
         ),
     )
     _add_global_internal_names_arg(p_biosample_bulk_create, keys="the TSV file's column headers")

@@ -1,0 +1,20 @@
+### Added
+
+- **`qiita biosample bulk-create` shows how each column of a file would be used, and
+  creates nothing until that report is approved (#N).** A run without
+  `--approval-code` prints the report — the columns that would fill a global or
+  existing study field, those that would become new fields (with near-matching field
+  names), blank cells, and columns blank in every row — and exits 1. Rerunning with
+  the printed code creates the biosamples; a column that names no field becomes a
+  new study-local `text` field in the same transaction.
+- **Biosample CLI subcommands name a study by `--study-export-id`, and
+  `create-field` names the global field to link by its internal name (#N).**
+
+### Changed
+
+- **The bulk biosample import (`POST /api/v1/study/{study_idx}/biosample/bulk`)
+  requires `columns` and an approval code (#N).** A request lists its file's columns.
+  Unless its `approval_code` matches the file's report, the route answers 409 with
+  that report as `detail` and creates nothing; a file whose report is empty imports
+  without one. A column that the rows use both as an attribute and as a metadata key
+  is refused.
