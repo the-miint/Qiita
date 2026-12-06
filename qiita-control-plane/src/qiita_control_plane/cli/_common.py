@@ -748,10 +748,9 @@ def structured_detail_from[M: BaseModel](
 
     An error answer's `detail` may be a plain string, a list of request-validation
     errors, or a dict that some route sends as a structured refusal. `marker_key`
-    is a key that only that dict carries, and it is how the refusal is recognized:
-    "problems" for a 422 `AllOrNothingFailure`, "approval_code" for a bulk
-    biosample import's 409 `BiosampleBulkImportPreview`. A dict that holds
-    `marker_key` but does not fit `model` raises ValidationError.
+    is a key that only that dict carries, and it is how the refusal is recognized;
+    for example, a 422 `AllOrNothingFailure` is recognized by its "problems" key.
+    A dict that holds `marker_key` but does not fit `model` raises ValidationError.
     """
     if exc.response.status_code != status_code:
         return None

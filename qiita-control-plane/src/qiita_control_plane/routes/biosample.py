@@ -91,6 +91,10 @@ from qiita_common.models import (
     StudyScopedBiosampleResponse,
     Tier,
 )
+from qiita_common.models.biosample import (
+    BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH,
+    BIOSAMPLE_BULK_IMPORT_STALE_CODE,
+)
 
 from ..auth.guards import (
     METADATA_BYPASS_ROLE,
@@ -231,10 +235,9 @@ _CHECK_VIOLATION_MESSAGES: dict[str, str] = {
     "biosample_matrix_tube_id_format": ("matrix_tube_id must be exactly 10 digits"),
 }
 _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
-_APPROVAL_CODE_HEX_LENGTH = 12
 _AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
 _MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
-_MSG_BULK_IMPORT_APPROVAL_STALE = "nothing was created: the file's classification changed since approval code {old_code} was issued."  # noqa: E501
+_MSG_BULK_IMPORT_APPROVAL_STALE = f"nothing was created. {BIOSAMPLE_BULK_IMPORT_STALE_CODE}"
 _MSG_BULK_IMPORT_APPROVAL_STEPS = "If every column in {report} is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
 
 
@@ -596,7 +599,7 @@ def _bulk_import_approval_code(
         "global_internal_names": global_internal_names,
     }
     digest = hashlib.sha256(canonical_json(coded)).hexdigest()
-    return digest[:_APPROVAL_CODE_HEX_LENGTH]
+    return digest[:BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH]
 
 
 async def _approved_bulk_import_report(
@@ -624,7 +627,7 @@ async def _approved_bulk_import_report(
         opening, report_noun = _MSG_BULK_IMPORT_NEEDS_APPROVAL, "the report"
     else:
         opening = _MSG_BULK_IMPORT_APPROVAL_STALE.format(old_code=body.approval_code)
-        report_noun = "the new report"
+        report_noun = "the current report"
     steps = _MSG_BULK_IMPORT_APPROVAL_STEPS.format(report=report_noun, code=code)
     preview = BiosampleBulkImportPreview(
         message=f"{opening} {steps}", approval_code=code, report=report

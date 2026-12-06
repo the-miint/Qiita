@@ -39,7 +39,7 @@ _None yet._
 
 ### Notes (no host action)
 
-- The bulk biosample import route now requires `columns` and answers 409 with a pre-approval report until the request carries the report's `approval_code`. `qiita biosample bulk-create` handles this; any other API client must send the file twice (#N).
+- The bulk biosample import route now requires `columns` and answers 409 with a pre-approval report until the request carries the report's `approval_code`. `qiita biosample bulk-create` handles this; any other API client must send the file again with that code, unless the report is empty, in which case the file imports on the first request (#N).
 
 ## Deployed history
 

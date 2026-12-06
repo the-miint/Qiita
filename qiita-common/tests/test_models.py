@@ -34,6 +34,7 @@ from qiita_common.models._base import (
     check_no_repeats,
 )
 from qiita_common.models.biosample import (
+    BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH,
     BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS,
     BIOSAMPLE_BULK_LINK_MAX_VALUES,
     LOOKUP_IDX_PATTERN,
@@ -1816,7 +1817,7 @@ def test_bulk_import_request_refuses_one_over_a_cap(over):
         ]
         rows.append(_bulk_row("one-more", keys=1))
         columns = [f"k{k}" for k in range(keys)]
-    with pytest.raises(ValidationError, match="send the sheet in several requests"):
+    with pytest.raises(ValidationError, match="send the file in several requests"):
         BiosampleBulkImportRequest(rows=rows, columns=columns)
 
 
@@ -1934,6 +1935,39 @@ def test_bulk_import_request_accepts_column_blank_in_every_row():
         "approval_code": None,
     }
     assert accepted.model_dump() == expected
+
+
+def test_bulk_import_request_accepts_approval_code():
+    """Tests the case where `approval_code` is lowercase hex of exactly the code
+    length: the request is accepted as sent."""
+    row = _bulk_row("a")
+    code = "0123456789abcdef"[:BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH]
+
+    accepted = BiosampleBulkImportRequest(rows=[row], columns=[], approval_code=code)
+
+    expected = {
+        "rows": [BiosampleImportRequest.model_validate(row).model_dump()],
+        "columns": [],
+        "approval_code": code,
+    }
+    assert accepted.model_dump() == expected
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "a" * (BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH - 1),
+        "a" * (BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH + 1),
+        "A" * BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH,
+        "g" * BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH,
+    ],
+    ids=["one-short", "one-long", "uppercase", "not-hex"],
+)
+def test_bulk_import_request_refuses_malformed_approval_code(code):
+    """Tests the case where `approval_code` is not lowercase hex of exactly the
+    code length: the request is refused."""
+    with pytest.raises(ValidationError, match="approval_code"):
+        BiosampleBulkImportRequest(rows=[_bulk_row("a")], columns=[], approval_code=code)
 
 
 @pytest.mark.parametrize(

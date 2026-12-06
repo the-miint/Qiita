@@ -46,6 +46,7 @@ from qiita_common.models import (
     LookupReturnKey,
     Tier,
 )
+from qiita_common.models.biosample import BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH
 
 from qiita_control_plane.auth.guards import resource_not_owned_detail
 from qiita_control_plane.repositories import _sample_helpers as sample_helpers
@@ -6534,7 +6535,7 @@ async def test_bulk_import_over_a_size_cap_is_a_small_422(ctx, too_many):
     )
     assert resp.status_code == 422, resp.text[:300]
     assert len(resp.content) < 2048
-    assert "send the sheet in several requests" in resp.text
+    assert "send the file in several requests" in resp.text
 
 
 async def test_bulk_import_transient_failure_keeps_retry_after(ctx, monkeypatch):
@@ -6785,7 +6786,7 @@ async def test_bulk_import_conflict_found_at_write_falls_back_and_names_the_row(
 # Bulk import — the pre-approval report and the approval code
 # ---------------------------------------------------------------------------
 
-_WRONG_APPROVAL_CODE = "0" * routes_biosample._APPROVAL_CODE_HEX_LENGTH
+_WRONG_APPROVAL_CODE = "0" * BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH
 _EMPTY_BULK_REPORT = {
     "global_field_columns": [],
     "study_local_field_columns": [],
@@ -6943,7 +6944,7 @@ async def test_import_biosamples_bulk_approval_code_stale(ctx):
         "study_local_field_columns": [{"column": new_column, "data_type": FieldDataType.TEXT}],
     }
     code = detail["approval_code"]
-    message = f"nothing was created: the file's classification changed since approval code {old_code} was issued. If every column in the new report is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
+    message = f"nothing was created. Approval code {old_code} does not match the file's current report. If every column in the current report is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
     assert detail == {"message": message, "approval_code": code, "report": report}
     assert detail["approval_code"] != old_code
     assert await _bulk_study_counts(ctx, study_idx) == (0, 2)
@@ -6978,7 +6979,7 @@ async def test_import_biosamples_bulk_approval_code_wrong(ctx):
             }
         ],
     }
-    message = f"nothing was created: the file's classification changed since approval code {_WRONG_APPROVAL_CODE} was issued. If every column in the new report is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
+    message = f"nothing was created. Approval code {_WRONG_APPROVAL_CODE} does not match the file's current report. If every column in the current report is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
     assert resp.json()["detail"] == {"message": message, "approval_code": code, "report": report}
     assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
 
@@ -7173,5 +7174,5 @@ def test__bulk_import_approval_code():
         code(study_idx=1, global_internal_names=True),
     ]
 
-    assert re.fullmatch(f"[0-9a-f]{{{routes_biosample._APPROVAL_CODE_HEX_LENGTH}}}", codes[0])
+    assert re.fullmatch(f"[0-9a-f]{{{BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH}}}", codes[0])
     assert (codes[0] == codes[1], len(set(codes))) == (True, 3)

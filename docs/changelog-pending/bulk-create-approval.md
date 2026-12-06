@@ -7,8 +7,11 @@
   names), blank cells, and columns blank in every row — and exits 1. Rerunning with
   the printed code creates the biosamples; a column that names no field becomes a
   new study-local `text` field in the same transaction.
-- **Biosample CLI subcommands name a study by `--study-export-id`, and
-  `create-field` names the global field to link by its internal name (#N).**
+- **Biosample and prep-sample CLI subcommands can name a study by
+  `--study-export-id`, and `create-field` can name the global field to link by its
+  internal name (#N).** `--study-export-id` is an alternative to `--study-idx`, and
+  `--biosample-global-field-internal-name` / `--prep-sample-global-field-internal-name`
+  are alternatives to the matching `--…-global-field-idx` flag.
 
 ### Changed
 

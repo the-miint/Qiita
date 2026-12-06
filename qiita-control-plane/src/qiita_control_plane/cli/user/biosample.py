@@ -31,6 +31,7 @@ from qiita_common.models import (
     BiosampleImportRequest,
     BiosampleStudyLookupRequest,
 )
+from qiita_common.models.biosample import BIOSAMPLE_BULK_IMPORT_STALE_CODE
 
 from ...delimited_text import count_data_lines, read_headed_tsv
 from .. import _common
@@ -46,9 +47,6 @@ _RETURN_KEY_FLAG = "--return-key"
 _APPROVAL_CODE_FLAG = "--approval-code"
 # Only a bulk import's pre-approval report carries this key in a 409 detail.
 _BULK_IMPORT_PREVIEW_MARKER_KEY = "approval_code"
-_BULK_IMPORT_STALE_CODE_LINE = (
-    "The file's classification changed since approval code {old_code} was issued."
-)
 _BULK_IMPORT_PREVIEW_HEADER = (
     "Nothing was created. The report below shows how each column of the file would be used.\n"
     f"If every column is used as you intend, approve it by rerunning this command with {_APPROVAL_CODE_FLAG} {{code}}.\n"  # noqa: E501
@@ -280,7 +278,9 @@ def _format_bulk_import_preview(
         (_EMPTY_COLUMNS_TITLE, report.empty_columns),
     ]
 
-    lines = [] if sent_code is None else [_BULK_IMPORT_STALE_CODE_LINE.format(old_code=sent_code)]
+    lines = (
+        [] if sent_code is None else [BIOSAMPLE_BULK_IMPORT_STALE_CODE.format(old_code=sent_code)]
+    )
     lines += [_BULK_IMPORT_PREVIEW_HEADER.format(code=preview.approval_code), ""]
     for title, entries in sections:
         if entries:

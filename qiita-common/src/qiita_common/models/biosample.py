@@ -158,20 +158,27 @@ class BiosampleStudyLinkResponse(BaseModel):
 # location, finish well inside the gateway's 60 s read timeout, and not hold the
 # per-owner insert lock (taken by each biosample INSERT until commit) past the
 # pool's 10 s command timeout, which would fail other imports for that owner.
-# The request body binds first: a real sheet runs ~34 bytes per metadata value,
+# The request body binds first: a real file runs ~34 bytes per metadata value,
 # so 25,000 values is ~0.85 MiB. With the batch writing its metadata in a few
-# statements, a 75-column sheet imports at ~9 ms per row, so that is ~3 s. The
-# row cap bounds batches of very narrow rows. A sheet over either cap is sent
+# statements, a 75-column file imports at ~9 ms per row, so that is ~3 s. The
+# row cap bounds batches of very narrow rows. A file over either cap is sent
 # in several requests.
 BIOSAMPLE_BULK_IMPORT_MAX_ROWS = 2_000
 BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES = 25_000
 
 # A batch's column list is capped too, since a column blank in every row costs
-# nothing in `rows`. Each new column costs ~1 ms (classified, then created as a
-# study field) and ~26 bytes of the request body (test-measured with 14 global
-# biosample fields).  The limit is set based on what a realistic user could
-# manually review, not on technical limits.
+# nothing in `rows`. The limit is set based on what a realistic user could
+# manually review, not on technical limits: each new column costs ~1 ms
+# (classified, then created as a study field) and ~26 bytes of the request body
+# (test-measured with 14 global biosample fields), so 200 columns add ~0.2 s and
+# ~5 KB, well inside the time and body limits above.
 BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS = 200
+
+BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH = 12
+_BULK_IMPORT_APPROVAL_CODE_PATTERN = rf"^[0-9a-f]{{{BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH}}}$"
+BIOSAMPLE_BULK_IMPORT_STALE_CODE = (
+    "Approval code {old_code} does not match the file's current report."
+)
 
 # The row settings that every row of one bulk biosample import must share.
 _BULK_IMPORT_SHARED_ROW_SETTINGS = (
@@ -185,19 +192,19 @@ class BiosampleBulkImportRequest(BaseModel):
     """Body for POST /api/v1/study/{study_idx}/biosample/bulk.
 
     One `rows` entry per biosample, each the SAME shape as the single-biosample
-    import — so a sheet of N biosamples loads in one call instead of N, one row per
+    import — so a file of N biosamples loads in one call instead of N, one row per
     biosample and one text cell per (biosample, field). The route applies the rows
     in ONE transaction — all succeed or nothing is written — and a failing row is
-    named by its index (counting from 0) so the caller can fix the sheet and
+    named by its index (counting from 0) so the caller can fix the file and
     resubmit. See `BiosampleImportRequest` for the per-row contract (text-valued
     metadata keyed on a field display_name, owner id, accessions,
     matrix_tube_id).
 
-    A batch is one sheet from one owner: every row names the same `owner_idx`,
+    A batch is one file from one owner: every row names the same `owner_idx`,
     the same `owner_biosample_id_field_name` and the same `global_internal_names`.
     One owner means the batch takes one per-owner insert lock, so two concurrent
     batches cannot take two owners' locks in opposite orders and deadlock; one
-    id field means a sheet's id column becomes one unique field on the study,
+    id field means a file's id column becomes one unique field on the study,
     not several. A batch's rows and metadata values are capped by
     `BIOSAMPLE_BULK_IMPORT_MAX_ROWS` and `BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES`,
     and its columns by `BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS`.
@@ -210,14 +217,16 @@ class BiosampleBulkImportRequest(BaseModel):
     set that attribute; a column named like an attribute that no row carries as
     a metadata key is that attribute's column. `approval_code`, when given, is
     the `approval_code` of a `BiosampleBulkImportPreview` that an earlier
-    request with the same file was answered with.
+    request was answered with; it approves that preview's report, so any file
+    that produces the same report on the same study, with the same
+    `global_internal_names` setting, is approved by it.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     rows: list[BiosampleImportRequest] = Field(min_length=1)
     columns: list[NonBlankName] = Field(max_length=BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS)
-    approval_code: NonBlankText | None = None
+    approval_code: Annotated[str, Field(pattern=_BULK_IMPORT_APPROVAL_CODE_PATTERN)] | None = None
 
     @field_validator("rows", mode="before")
     @classmethod
@@ -228,7 +237,7 @@ class BiosampleBulkImportRequest(BaseModel):
         if len(rows) > BIOSAMPLE_BULK_IMPORT_MAX_ROWS:
             raise ValueError(
                 f"at most {BIOSAMPLE_BULK_IMPORT_MAX_ROWS} rows per request, got"
-                f" {len(rows)}; send the sheet in several requests"
+                f" {len(rows)}; send the file in several requests"
             )
         values = sum(
             len(row["metadata"])
@@ -238,7 +247,7 @@ class BiosampleBulkImportRequest(BaseModel):
         if values > BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES:
             raise ValueError(
                 f"at most {BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES} metadata values"
-                f" per request, got {values} across {len(rows)} rows; send the sheet"
+                f" per request, got {values} across {len(rows)} rows; send the file"
                 " in several requests"
             )
         return rows
@@ -350,7 +359,8 @@ class BiosampleBulkImportReport(BaseModel):
 
 class BiosampleBulkImportPreview(BaseModel):
     """The `detail` of a bulk biosample import that needs approval and created
-    nothing: the report, and the approval code that approves exactly it."""
+    nothing: the report, and the approval code that approves that report and
+    no other."""
 
     model_config = ConfigDict(extra="forbid")
 

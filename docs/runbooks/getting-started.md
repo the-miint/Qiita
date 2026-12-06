@@ -223,7 +223,7 @@ The first run of `bulk-create` on a file creates nothing, unless its report woul
 empty (only the owner's names and fully filled attribute columns). It prints a report
 to stderr of how each column would be used — the columns that would fill a global
 field or an existing study field, with each field's data type; those that would become
-new `text` fields, with any field names they resemble, to catch a misspelled header;
+new `text` fields, with any field names that they resemble, to catch a misspelled header;
 the columns with blank cells; and the columns blank in every row, which are skipped —
 and exits with status 1. The report's first lines carry an approval code.
 
@@ -239,11 +239,11 @@ code.
 Three stool samples and one extraction blank, each with a matrix tube id:
 
 ```text
-sample_id	matrix_tube_id	qiita_sample_type	host_taxon_id
-NICU01-D07	0362915847	feces	9606
-NICU01-D14	0362915848	feces	9606
-NICU02-D07	0362915851	feces	9606
-BLANK-01	0362915860	control_blank
+sample_id	qiita_sample_type	host_taxon_id	matrix_tube_id
+NICU01-D07	feces	9606	0362915847
+NICU01-D14	feces	9606	0362915848
+NICU02-D07	feces	9606	0362915851
+BLANK-01	control_blank		0362915860
 ```
 
 The `qiita_sample_type` and `host_taxon_id` headers are global fields' internal names,
@@ -301,12 +301,12 @@ BLANK-01	1044	QB520
 ### Example 2: a collection date and your own columns
 
 ```text
-sample_code	qiita_sample_type	host_taxon_id	biosample_accession	Collection Date	sample_position	sampling_timepoint	notes
-GUT-0101	feces	9606	SAMN00000001	2026-03-02	A1	day 7
-GUT-0102	feces	9606		2026-03-09	A2	day 14	tube underfilled
-GUT-0103	feces	9606		2026-03-16	A3	day 21
-GUT-0104	feces	9606	SAMN00000002	2026-03	A4		collection day not recorded
-BLANK-0101	control_blank			not applicable	H12	not applicable	extraction blank
+sample_code	qiita_sample_type	host_taxon_id	biosample_accession	Collection Date	sampling_timepoint	notes	sample_position
+GUT-0101	feces	9606	SAMN00000001	2026-03-02	day 7		A1
+GUT-0102	feces	9606		2026-03-09	day 14	tube underfilled	A2
+GUT-0103	feces	9606		2026-03-16	day 21		A3
+GUT-0104	feces	9606	SAMN00000002	2026-03		collection day not recorded	A4
+BLANK-0101	control_blank			not applicable	not applicable	extraction blank	H12
 ```
 
 Run it the same way, with `--owner-biosample-id-field-name sample_code` and
@@ -322,9 +322,9 @@ Columns that would fill a global field:
   - host_taxon_id: global field 'host taxon id' (internal_name 'host_taxon_id'), matched on internal_name; data type terminology
 Columns that would become new study-local text fields:
   - Collection Date (resembles 'collection date' [global display_name], 'collection_date' [global internal_name])
-  - sample_position
   - sampling_timepoint
   - notes
+  - sample_position
 Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):
   - host_taxon_id: 1 of 5 cells blank
   - sampling_timepoint: 1 of 5 cells blank
@@ -344,9 +344,9 @@ Columns that would fill a global field:
   - host_taxon_id: global field 'host taxon id' (internal_name 'host_taxon_id'), matched on internal_name; data type terminology
   - collection_date: global field 'collection date' (internal_name 'collection_date'), matched on internal_name; data type text
 Columns that would become new study-local text fields:
-  - sample_position
   - sampling_timepoint
   - notes
+  - sample_position
 ```
 
 (followed by the same blank-cell sections). The report has a new code; rerun with it to

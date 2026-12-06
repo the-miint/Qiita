@@ -21,6 +21,7 @@ from qiita_common.models import (
     IDX_KEY,
     UNIQUE_FIELD_KEY,
     AllOrNothingFailure,
+    BiosampleBulkImportPreview,
     FieldDataType,
 )
 from qiita_common.models.biosample import (
@@ -29,6 +30,7 @@ from qiita_common.models.biosample import (
 )
 
 from qiita_control_plane.cli import _common as cli_common
+from qiita_control_plane.cli.user import biosample as cli_biosample
 from qiita_control_plane.cli.user import main
 
 from .conftest import _stub_post
@@ -279,6 +281,12 @@ def test__handle_biosample_bulk_create_prints_preview(monkeypatch, tmp_path, cap
     assert (exc_info.value.code, output_written, stderr) == expected
 
 
+def test__handle_biosample_bulk_create_preview_marker_key():
+    """Tests the case where the key that marks a 409 detail as a pre-approval
+    report is checked against the preview model: it is one of its fields."""
+    assert cli_biosample._BULK_IMPORT_PREVIEW_MARKER_KEY in BiosampleBulkImportPreview.model_fields
+
+
 def test__handle_biosample_bulk_create_sends_approval_code(monkeypatch, tmp_path):
     """Tests the case where --approval-code is given: the request carries it, and
     the created biosamples are written as usual."""
@@ -295,8 +303,8 @@ def test__handle_biosample_bulk_create_sends_approval_code(monkeypatch, tmp_path
 
 def test__handle_biosample_bulk_create_stale_approval_code(monkeypatch, tmp_path, capsys):
     """Tests the case where --approval-code is given and the route still answers
-    with a report: the stderr text first says that the classification changed
-    since that code was issued."""
+    with a report: the stderr text first says that the code does not match the
+    file's current report."""
     captured: dict = {}
     _stub_post(
         monkeypatch, captured, response_json={"detail": _PREVIEW_DETAIL}, status=409, whoami_idx=42
@@ -307,7 +315,7 @@ def test__handle_biosample_bulk_create_stale_approval_code(monkeypatch, tmp_path
         main(_bulk_create_argv(_write_tsv_file(tmp_path), extra=("--approval-code", old_code)))
 
     stderr = capsys.readouterr().err
-    stale_line = f"The file's classification changed since approval code {old_code} was issued.\n"
+    stale_line = f"Approval code {old_code} does not match the file's current report.\n"
     expected = (1, stale_line + _PREVIEW_HEADER_TEXT + _PREVIEW_REPORT_TEXT)
     assert (exc_info.value.code, stderr) == expected
 

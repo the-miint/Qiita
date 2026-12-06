@@ -233,8 +233,8 @@ class MetadataColumnClassification:
     """How each metadata column of an import would be used on one study.
 
     resolved maps each column that names an existing field to that field, and
-    new_columns maps each column that names no field to the field names it
-    resembles (possibly none); both keep the columns' input order.
+    new_columns maps each column that names no field to the field names that
+    it resembles (possibly none); both keep the columns' input order.
     """
 
     resolved: dict[str, ResolvedField]
@@ -3337,7 +3337,7 @@ async def _resolve_metadata_field_keys(
     allow_local: bool,
     global_internal_names: bool,
 ) -> tuple[dict[str, ResolvedField], list[str]]:
-    """Resolve each metadata key to the existing field it names on study_idx;
+    """Resolve each metadata key to the existing field that it names on study_idx;
     return the resolved keys and the keys that name no field, each in input order.
 
     A key matches a global field on display_name, or on internal_name when
@@ -3574,7 +3574,7 @@ async def _fetch_near_matches(
     study_idx: int,
     columns: Sequence[str],
 ) -> dict[str, list[FieldNearMatch]]:
-    """Map each of `columns` to the field names it resembles, in input order:
+    """Map each of `columns` to the field names that it resembles, in input order:
     every global field's display_name and internal_name, then every study_idx
     field's display_name, kept in that order."""
     if not columns:
