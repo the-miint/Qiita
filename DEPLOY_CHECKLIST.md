@@ -43,14 +43,22 @@ _None yet._
   so it takes its per-principal advisory lock shared: two writes naming the same user as a
   study or biosample owner or PI no longer wait on each other, and a `qiita.user` delete still
   waits on both. No row changes. `dbmate` applies it. (#930)
+- `20261207000002_prep_sample_data_type_metric` adds `qiita.prep_sample_data_type_metric`, empty,
+  one row per `data_type` QC check. `dbmate` applies it; there is nothing to backfill. (#912)
 
 ### 4. Deploy
 
-_None yet._
+- The new `verify-data-type` 1.0.0 workflow reaches `qiita.action` through `qiita-admin actions
+  sync` in `activate.sh`, and `deploy/build-sifs.sh` in `activate.sh` builds its
+  `hmmer-3.4-rfam-15.1-rrna.sif`. (#912)
 
 ### 5. Verify
 
-_None yet._
+- `verify-data-type` is registered and enabled (expect one row, `1.0.0`, `t`):
+  ```bash
+  psql "$DATABASE_URL" -tAc "SELECT version, enabled FROM qiita.action WHERE action_id = 'verify-data-type'"
+  ```
+  (#912)
 
 ### 6. After the deploy verifies green
 

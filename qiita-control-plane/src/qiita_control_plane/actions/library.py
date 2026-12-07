@@ -2858,8 +2858,9 @@ async def persist_qc_checks(
     expected_producer: QcProducer,
 ) -> int:
     """Upsert the checks in `qc_checks_path` for `prep_sample_idx` under the producer the
-    workflow declares, taken from the ticket; nothing is written if any entry is bad
-    or the ticket lost its producer."""
+    workflow declares, taken from the ticket, with the `data_type` check's metrics; nothing is
+    written if any entry is bad (`upsert_qc_checks` refuses metrics that do not match their
+    check) or the ticket lost its producer."""
     if not qc_checks_path.exists():
         raise FileNotFoundError(f"qc_checks file not found: {qc_checks_path}")
     checks = TypeAdapter(list[QcCheckResult]).validate_json(qc_checks_path.read_bytes())

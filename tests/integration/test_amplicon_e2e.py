@@ -178,6 +178,53 @@ action_ceiling:
 """
 
 
+# verify-data-type with the marker_scan container step dropped, and its two outputs
+# (marker_hits, marker_model) promoted to context inputs, so it runs under LocalBackend.
+# marker_sample and verify_data_type are the shipped steps.
+_VERIFY_DATA_TYPE_E2E_YAML = """\
+action_id: verify-data-type
+version: 1.0.0
+target_kind: prep_sample
+target_processing_kinds: [sequenced]
+description: >
+  Test-only trimmed verify-data-type (native steps) driven against a hand-written
+  nhmmer table. Not the shipped workflow.
+scopes:
+  - prep_sample:write
+audience:
+  service: false
+  human_roles: [wet_lab_admin, system_admin]
+context_schema:
+  type: object
+  required: [marker_hits, marker_model]
+  properties:
+    marker_hits: {type: string, minLength: 1, pattern: "^/"}
+    marker_model: {type: string, minLength: 1, pattern: "^/"}
+steps:
+  - step: marker_sample
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.read_subsample_fasta
+    inputs: [reads]
+    params: {prep_protocol: prep_protocol}
+    outputs: [marker_sample_fasta]
+    baseline_resources: {cpu: 2, mem_gb: 6, walltime: PT30M}
+  - step: verify_data_type
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.marker_gene_check
+    inputs: [marker_sample_fasta, marker_hits, marker_model]
+    params: {prep_protocol: prep_protocol}
+    outputs: [qc_checks]
+    baseline_resources: {cpu: 1, mem_gb: 4, walltime: PT15M}
+  - action: persist-qc-checks
+    inputs: [qc_checks]
+    outputs: []
+action_ceiling:
+  cpu: 4
+  mem_gb: 8
+  walltime: PT4H
+"""
+
+
 async def _sync_workflow_yaml(postgres_pool, tmp_dir: Path, name: str, content: str) -> None:
     """Write `content` as workflows/<name>/1.0.0.yaml under a temp tree and sync it
     into qiita.action."""
@@ -206,6 +253,21 @@ async def synced_amplicon_actions(postgres_pool, tmp_path):
     )
     yield
     for action_id in ("golay-demux", "amplicon"):
+        await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE action_id = $1", action_id)
+        await postgres_pool.execute("DELETE FROM qiita.action WHERE action_id = $1", action_id)
+
+
+@pytest.fixture
+async def synced_verify_data_type_actions(postgres_pool, tmp_path):
+    """Sync the trimmed golay-demux and verify-data-type; clean both up."""
+    await _sync_workflow_yaml(
+        postgres_pool, tmp_path / "golay", "golay-demux", _GOLAY_DEMUX_E2E_YAML
+    )
+    await _sync_workflow_yaml(
+        postgres_pool, tmp_path / "vdt", "verify-data-type", _VERIFY_DATA_TYPE_E2E_YAML
+    )
+    yield
+    for action_id in ("golay-demux", "verify-data-type"):
         await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE action_id = $1", action_id)
         await postgres_pool.execute("DELETE FROM qiita.action WHERE action_id = $1", action_id)
 
@@ -249,9 +311,11 @@ async def seeded_pool(postgres_pool, human_admin_session, tmp_path):
 
     prep_idxs = [p for _, p, _ in samples]
     bio_idxs = [b for b, _, _ in samples]
-    # Work tickets FK the pool; drop them before the pool they scope.
+    # Work tickets FK the pool and the prep_samples; drop them before what they scope.
     await postgres_pool.execute(
-        "DELETE FROM qiita.work_ticket WHERE sequenced_pool_idx = $1", pool_idx
+        "DELETE FROM qiita.work_ticket WHERE sequenced_pool_idx = $1 OR prep_sample_idx = ANY($2)",
+        pool_idx,
+        prep_idxs,
     )
     await teardown_entity_graph(
         postgres_pool,
@@ -396,19 +460,35 @@ def _build_convert_dir(dest: Path) -> Path:
     return dest
 
 
-async def _run(postgres_pool, data_plane, *, action_id, pool_idx, owner, action_context) -> int:
-    """Seed a sequenced_pool work_ticket and drive it through the runner."""
+async def _run(
+    postgres_pool,
+    data_plane,
+    *,
+    action_id,
+    owner,
+    action_context,
+    pool_idx=None,
+    prep_sample_idx=None,
+) -> int:
+    """Seed a sequenced_pool (or, with `prep_sample_idx`, prep_sample) work_ticket and
+    drive it through the runner."""
     from qiita_control_plane.runner import run_workflow
 
+    scope_kind, scope_column, scope_idx = (
+        ("prep_sample", "prep_sample_idx", prep_sample_idx)
+        if prep_sample_idx is not None
+        else ("sequenced_pool", "sequenced_pool_idx", pool_idx)
+    )
     work_ticket_idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.work_ticket ("
-        "  action_id, action_version, originator_principal_idx,"
-        "  scope_target_kind, sequenced_pool_idx, action_context"
-        ") VALUES ($1, '1.0.0', $2, 'sequenced_pool', $3, $4::jsonb)"
+        "  action_id, action_version, originator_principal_idx, scope_target_kind,"
+        f"  {scope_column}, action_context"
+        ") VALUES ($1, '1.0.0', $2, $3, $4, $5::jsonb)"
         " RETURNING work_ticket_idx",
         action_id,
         owner,
-        pool_idx,
+        scope_kind,
+        scope_idx,
         json.dumps(action_context),
     )
     await run_workflow(
@@ -421,6 +501,12 @@ async def _run(postgres_pool, data_plane, *, action_id, pool_idx, owner, action_
         upload_staging_root=Path(data_plane["upload_staging_root"]),
     )
     return work_ticket_idx
+
+
+async def _ticket_state(postgres_pool, work_ticket_idx: int) -> str:
+    return await postgres_pool.fetchval(
+        "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1", work_ticket_idx
+    )
 
 
 async def test_golay_demux_then_amplicon(
@@ -531,3 +617,109 @@ async def test_golay_demux_then_amplicon(
     assert {r[0] for r in rows} == set(prep_idxs)
     assert len({r[1] for r in rows}) == 1  # one processing_idx for the whole run
     assert all(r[3] > 0 for r in rows)
+
+
+_NHMMER_OPTION_LINE = (
+    "# Option settings: nhmmer -o /dev/null --tblout hits.tbl -E 1e-3 -Z 1.5 --cpu 2 "
+    "rfam-15.1-rrna.hmm sample.fa"
+)
+
+
+def _tblout_of_16s_hits(sample_fasta: Path) -> str:
+    """A tblout with one full-span bacterial 16S hit for every read in the sample."""
+    from qiita_compute_orchestrator.miint import open_miint_conn
+
+    with open_miint_conn() as conn:
+        reads = conn.execute(
+            "SELECT read_id, length(sequence1) FROM read_fastx(?)", [str(sample_fasta)]
+        ).fetchall()
+    hits = [
+        f"{read_id} - SSU_rRNA_bacteria RF00177 1 {n} 1 {n} 1 {n} {n} + 1e-30 100.0 0.0 -"
+        for read_id, n in reads
+    ]
+    return "\n".join([_NHMMER_OPTION_LINE, *hits]) + "\n"
+
+
+async def test_golay_demux_then_verify_data_type(
+    postgres_pool,
+    data_plane,
+    synced_verify_data_type_actions,
+    seeded_pool,
+    co_cp_bridge,
+    human_admin_session,
+    tmp_path,
+):
+    from qiita_common.models import QcCheck, QcSeverity, WorkTicketState
+    from qiita_common.workspace import ticket_workspace
+    from qiita_compute_orchestrator.jobs.marker_gene_check import MODEL_SHA256, RFAM_RELEASE
+
+    owner = human_admin_session["principal_idx"]
+    prep_idxs = [p for _, p, _ in seeded_pool["samples"]]
+    barcode_map = [
+        {"prep_sample_idx": prep_idx, "barcode": barcode, "barcodes_are_rc": True}
+        for prep_idx, barcode in zip(prep_idxs, _BARCODES, strict=True)
+    ]
+    golay_ticket = await _run(
+        postgres_pool,
+        data_plane,
+        action_id="golay-demux",
+        pool_idx=seeded_pool["pool_idx"],
+        owner=owner,
+        action_context={
+            "convert_dir": str(_build_convert_dir(tmp_path / "convert")),
+            "barcode_map": barcode_map,
+        },
+    )
+    assert await _ticket_state(postgres_pool, golay_ticket) == WorkTicketState.COMPLETED
+
+    prep_sample_idx = prep_idxs[0]
+    await postgres_pool.execute(
+        "UPDATE qiita.prep_sample SET prep_protocol_idx ="
+        " (SELECT idx FROM qiita.prep_protocol WHERE name = 'short_read_amplicon')"
+        " WHERE idx = $1",
+        prep_sample_idx,
+    )
+
+    marker_model = tmp_path / "marker_model.json"
+    marker_model.write_text(
+        json.dumps({"model_sha256": MODEL_SHA256, "hmmer_version": "HMMER 3.4 (Aug 2023)"})
+    )
+
+    async def verify(tblout: str) -> int:
+        marker_hits = tmp_path / "marker_hits.tbl"
+        marker_hits.write_text(tblout)
+        return await _run(
+            postgres_pool,
+            data_plane,
+            action_id="verify-data-type",
+            prep_sample_idx=prep_sample_idx,
+            owner=owner,
+            action_context={"marker_hits": str(marker_hits), "marker_model": str(marker_model)},
+        )
+
+    async def data_type_rows():
+        return await postgres_pool.fetch(
+            "SELECT c.severity, c.reason, c.work_ticket_idx, m.*"
+            " FROM qiita.prep_sample_qc_check c"
+            " JOIN qiita.prep_sample_data_type_metric m ON m.qc_check_idx = c.idx"
+            ' WHERE c.prep_sample_idx = $1 AND c."check" = $2',
+            prep_sample_idx,
+            QcCheck.DATA_TYPE,
+        )
+
+    first = await verify(_NHMMER_OPTION_LINE + "\n")
+    assert await _ticket_state(postgres_pool, first) == WorkTicketState.COMPLETED
+    (row,) = await data_type_rows()
+    assert (row["severity"], row["reason"]) == (QcSeverity.INFO, "insufficient_reads")
+    assert row["work_ticket_idx"] == first
+    assert row["n_sampled"] == row["unclassified_n"] == _READS_PER_SAMPLE
+    assert (row["rfam_release"], row["model_sha256"]) == (RFAM_RELEASE, MODEL_SHA256)
+
+    first_workspace = ticket_workspace(Path(data_plane["workspace_root"]), first)
+    (sample_fasta,) = first_workspace.rglob("marker_sample.fasta")
+    second = await verify(_tblout_of_16s_hits(sample_fasta))
+    assert await _ticket_state(postgres_pool, second) == WorkTicketState.COMPLETED
+    (row,) = await data_type_rows()
+    assert row["work_ticket_idx"] == second
+    assert row["marker_16s_n"] == _READS_PER_SAMPLE
+    assert row["unclassified_n"] == 0
