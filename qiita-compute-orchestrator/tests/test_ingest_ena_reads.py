@@ -1268,11 +1268,13 @@ def _outcomes_by_run(outputs) -> dict[str, dict]:
     return {o["ena_run_accession"]: o for o in json.loads(outputs["run_outcomes"].read_text())}
 
 
-# A 503 that outlasted httpfs's retries, as `read_sra` reports it (docs/duckdb-miint.md).
-_SRA_503 = duckdb.IOException(
-    "IO Error: read_sra: SRR001: HTTP GET error on "
+# A 503 that outlasted httpfs's retries, as `read_sra` reports it from duckdb-miint
+# `9acdaee` on: an HTTPException with the status in `status_code`.
+_SRA_503_TEXT = (
+    "HTTP Error: read_sra: SRR001: HTTP GET error on "
     "'https://sra-pub-run-odp.s3.amazonaws.com/sra/SRR001/SRR001' (HTTP 503 Service Unavailable)"
 )
+_SRA_503 = _http_error(503, _SRA_503_TEXT)
 _SRA_ROWS = [(1, "SRR001.1", "ACGT", [30] * 4, "TTTT", [30] * 4)]
 # The same run from ENA: the same counts as SRA's copy, other bases so a test can tell
 # which source was stored.
@@ -1466,6 +1468,22 @@ def test_a_transient_sra_failure_keeps_a_run_retriable_when_ena_lacks_it(
         _run(inputs, tmp_path / "ws")
     assert exc.value.transient is True
     assert "SRA run SRR001" in exc.value.reason and "ENA run SRR001" in exc.value.reason
+
+
+def test_an_sra_status_only_in_the_error_text_is_not_read(fake_mint, monkeypatch, tmp_path):
+    """Retriability comes from `status_code`, which every staged build (duckdb-miint
+    `9acdaee` on) sets; a status that appears only in the message is not parsed, so
+    upstream rewording an error cannot change how a run is classified."""
+    _Sources(
+        sra={"SRR001": duckdb.IOException(_SRA_503_TEXT)},
+        ena={"SRR001": duckdb.IOException("read_ena_sequences: no sequence data found")},
+    ).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(inputs, tmp_path / "ws")
+    assert exc.value.transient is False
+    assert exc.value.kind is FailureKind.BAD_INPUT
 
 
 @pytest.mark.parametrize(

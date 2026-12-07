@@ -126,10 +126,6 @@ YAML_STEP_NAME = "ingest_ena_reads"
 
 RUN_OUTCOMES_FILENAME = "run_outcomes.json"
 
-# The status `read_sra` writes into a fetch error's text (`_is_unavailable`), in builds
-# without duckdb-miint#511's fix (docs/duckdb-miint.md, Open upstream gaps).
-_HTTP_STATUS_IN_TEXT = re.compile(r"\(HTTP (\d{1,3})\b")
-
 # Default per-run fan-out (network-bound); `Inputs.run_concurrency` overrides it.
 # Per-slot DuckDB caps come from `per_slot_caps`; the two _DUCKDB_* values are
 # the off-SLURM (test/local) per-slot fallback.
@@ -624,14 +620,9 @@ def _merge_unpaired(
 
 def _is_unavailable(exc: BaseException) -> bool:
     """True for a network-shaped error, or a transient or zero HTTP status; status 0
-    means no usable HTTP status, so it retries. httpfs and miint's ENA client raise
-    duckdb.HTTPException with the status in `status_code`; `read_sra` in builds
-    without duckdb-miint#511's fix keeps it only in its error text
-    (docs/duckdb-miint.md, Open upstream gaps), so the text is read when the attribute
-    is absent."""
+    means no usable HTTP status, so it retries. httpfs, miint's ENA client and
+    `read_sra` raise duckdb.HTTPException with the status in `status_code`."""
     status = getattr(exc, "status_code", None)
-    if status is None and (match := _HTTP_STATUS_IN_TEXT.search(str(exc))):
-        status = int(match.group(1))
     return is_transient_error_text(str(exc)) or (
         status is not None and (status == 0 or is_transient_http_status(status))
     )
