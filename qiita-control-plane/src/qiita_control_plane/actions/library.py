@@ -3008,6 +3008,12 @@ class MirrorSyncNoAnswer(RuntimeError):
     loaded."""
 
 
+class MirrorSyncRefused(RuntimeError):
+    """The data plane refused a mirror sync's DoAction. A refusal (a failed
+    precondition, an invalid argument) reaches pyarrow 23 as an `ArrowException` that
+    is not a `FlightError` (`ArrowInvalid`); the cause is chained."""
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class _MirrorSync:
     """One lake mirror's sync settings: its DoAction, the advisory-lock key that
@@ -3044,21 +3050,29 @@ async def _sync_lake_mirror(
     `spec.action` DoAction replaces the mirror from it. Returns the count the data
     plane loaded. `sync_reference_exclusion_data` says why the lock is held across
     the read, the write and the DoAction, and why both ends are bounded. Raises
-    pyarrow.flight.FlightError on a transport or data-plane failure,
-    asyncpg.LockNotAvailableError when another sync holds the lock past
-    `spec.lock_timeout_ms`, and MirrorSyncNoAnswer when the data plane answers no
-    body."""
+    pyarrow.flight.FlightError on a transport or data-plane failure, MirrorSyncRefused
+    when the data plane refuses the DoAction, asyncpg.LockNotAvailableError when
+    another sync holds the lock past `spec.lock_timeout_ms`, and MirrorSyncNoAnswer
+    when the data plane answers no body."""
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute(f"SET LOCAL lock_timeout = '{spec.lock_timeout_ms}ms'")
         await conn.execute("SELECT pg_advisory_xact_lock($1)", spec.lock_key)
         dest.parent.mkdir(parents=True, exist_ok=True)
         await write_rows(conn, dest)
-        results = await run_signed_flight_call(
-            lambda: sign_action(
-                action=spec.action, payload={"dest": str(dest)}, secret=signing_key
-            ),
-            lambda token: _do_action(spec.action, data_plane_url, token, spec.do_action_timeout_s),
-        )
+        try:
+            results = await run_signed_flight_call(
+                lambda: sign_action(
+                    action=spec.action, payload={"dest": str(dest)}, secret=signing_key
+                ),
+                lambda token: _do_action(
+                    spec.action, data_plane_url, token, spec.do_action_timeout_s
+                ),
+            )
+        except _flight.FlightError:
+            # Every concrete FlightError is also an ArrowException; it stays as it is.
+            raise
+        except pa.ArrowException as exc:
+            raise MirrorSyncRefused(f"{spec.action} was refused: {exc}") from exc
     if not results:
         raise MirrorSyncNoAnswer(f"{spec.action} returned no result body")
     return json.loads(results[0].body.to_pybytes())[spec.answer_key]
@@ -3302,12 +3316,18 @@ async def _post_load_sync(
     sync: Awaitable[int], *, mirror: str, consequence: str, recovery: str
 ) -> int | None:
     """The count a reference load's mirror sync loaded, or None when it failed
-    transiently (a `FlightError`, a lock timeout or `MirrorSyncNoAnswer`),
+    transiently (a `FlightError`, a lock timeout, `MirrorSyncRefused` or
+    `MirrorSyncNoAnswer`),
     which is logged and swallowed: `sync_reference_exclusion` says why a tail step
     must not fail the load. A non-transient error propagates."""
     try:
         return await sync
-    except (_flight.FlightError, asyncpg.LockNotAvailableError, MirrorSyncNoAnswer) as exc:
+    except (
+        _flight.FlightError,
+        asyncpg.LockNotAvailableError,
+        MirrorSyncRefused,
+        MirrorSyncNoAnswer,
+    ) as exc:
         _log.warning(
             "post-load %s mirror sync failed transiently (%s: %s); the reference load is"
             " unaffected, but %s until it is synced: %s.",

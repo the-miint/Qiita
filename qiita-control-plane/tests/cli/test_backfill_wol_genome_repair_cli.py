@@ -10,6 +10,7 @@ import asyncpg
 import pyarrow.flight as flight
 import pytest
 
+from qiita_control_plane.actions.library import MirrorSyncRefused
 from qiita_control_plane.backfill.wol_genome_repair import (
     RepairCounts,
     RepairPlan,
@@ -135,14 +136,23 @@ def test_execute_applies_the_plan_and_names_the_manifest(stubbed, tmp_path, caps
     assert "feature_genome mirror replaced: 298423 row(s)" in out
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        flight.FlightUnavailableError("data plane down"),
+        MirrorSyncRefused("sync_feature_genome was refused: data plane down"),
+    ],
+    ids=["transport", "refusal"],
+)
 def test_a_failed_mirror_sync_after_the_repair_exits_non_zero_and_says_what_to_run(
-    stubbed, monkeypatch, tmp_path, capsys
+    stubbed, monkeypatch, tmp_path, capsys, error
 ):
-    """The repair is committed when the sync fails: the operator is told so, and which
-    command replaces the mirror."""
+    """The repair is committed when the sync fails, whether the data plane is
+    unreachable or refuses: the operator is told so, and which command replaces the
+    mirror."""
 
     async def _fail(**_):
-        raise flight.FlightUnavailableError("data plane down")
+        raise error
 
     monkeypatch.setattr(cli, "sync_feature_genome_data", _fail)
     assert main(_args(stubbed, "--execute", "--manifest", str(tmp_path / "m.csv"))) == 1

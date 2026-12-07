@@ -1307,13 +1307,19 @@ async def test_sync_feature_genome_data_writes_the_parquet_off_the_event_loop(
     assert loop_thread not in write_threads
 
 
-async def test_sync_feature_genome_primitive_swallows_a_transient_failure(tmp_path, monkeypatch):
-    """The post-load step logs a data-plane failure rather than failing the load."""
+@pytest.mark.parametrize("refused", [False, True], ids=["transport", "refusal"])
+async def test_sync_feature_genome_primitive_swallows_a_transient_failure(
+    tmp_path, monkeypatch, refused
+):
+    """The post-load step logs a data-plane failure, an unreachable data plane or a
+    refusal, rather than failing the load."""
     import pyarrow.flight as flight
 
     from qiita_control_plane.actions import library as lib
 
     async def _boom(**kwargs):
+        if refused:
+            raise lib.MirrorSyncRefused("sync_feature_genome was refused: lake busy")
         raise flight.FlightUnavailableError("data plane down")
 
     monkeypatch.setattr(lib, "sync_feature_genome_data", _boom)
@@ -1321,3 +1327,35 @@ async def test_sync_feature_genome_primitive_swallows_a_transient_failure(tmp_pa
         object(), dest=tmp_path / "f.parquet", signing_key=b"k", data_plane_url="grpc://dp:1"
     )
     assert out == {"synced_row_count": None, "synced": False}
+
+
+async def test_a_data_plane_refusal_of_a_mirror_sync_raises_mirror_sync_refused(
+    tmp_path, monkeypatch
+):
+    """A refusal reaches pyarrow as an `ArrowException` (here `ArrowInvalid`), not a
+    `FlightError`; the sync raises it as `MirrorSyncRefused`, which the routes answer
+    502 and the post-load step swallows. Control: a `FlightError` passes unchanged."""
+    import pyarrow as pa
+    import pyarrow.flight as flight
+
+    from qiita_control_plane.actions import library as lib
+
+    for raised, expected in (
+        (pa.ArrowInvalid("staged subject has a NULL column"), lib.MirrorSyncRefused),
+        (flight.FlightUnavailableError("data plane down"), flight.FlightUnavailableError),
+    ):
+
+        def _do_action(*args, _raised=raised, **kwargs):
+            raise _raised
+
+        monkeypatch.setattr(lib, "_do_action", _do_action)
+        with pytest.raises(expected) as exc:
+            await lib.sync_feature_genome_data(
+                pool=_FakeFeatureGenomePool([]),
+                dest=tmp_path / "feature_genome.parquet",
+                signing_key=b"\x00" * 32,
+                data_plane_url="grpc://dp:50051",
+            )
+        if expected is lib.MirrorSyncRefused:
+            assert exc.value.__cause__ is raised
+            assert "sync_feature_genome was refused" in str(exc.value)

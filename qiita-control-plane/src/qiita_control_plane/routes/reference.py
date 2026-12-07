@@ -84,6 +84,7 @@ from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
 
 from ..actions.library import (
     MirrorSyncNoAnswer,
+    MirrorSyncRefused,
     current_placement_runs,
     delete_reference_data,
     feature_genome_sync_dest,
@@ -649,7 +650,7 @@ async def _sync_exclusion_to_lake(
 async def _mirror_sync_or_http_error(sync: Awaitable[int], *, mirror: str, done: str) -> int:
     """`sync`'s loaded count, with its failures as retriable statuses: 503 when another
     sync held the serialization lock past its timeout (a concurrent call or a stuck
-    post-load sync), 502 when the data plane failed or answered no body. `done` says
+    post-load sync), 502 when the data plane failed, refused or answered no body. `done` says
     what the request already committed, or is empty. The replace is whole, so
     re-issuing the request retries the sync."""
     try:
@@ -662,7 +663,7 @@ async def _mirror_sync_or_http_error(sync: Awaitable[int], *, mirror: str, done:
                 " to retry the sync"
             ),
         ) from exc
-    except (_flight.FlightError, MirrorSyncNoAnswer) as exc:
+    except (_flight.FlightError, MirrorSyncRefused, MirrorSyncNoAnswer) as exc:
         raise HTTPException(
             status_code=502,
             detail=(

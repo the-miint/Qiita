@@ -9,6 +9,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_REFERENCE_FEATURE_GENOME_SYNC
 
+from qiita_control_plane.actions.library import MirrorSyncRefused
+
 pytestmark = pytest.mark.db
 
 _STAGING = Path("/tmp/qiita-feature-genome-test-staging")
@@ -66,9 +68,19 @@ async def test_sync_without_scratch_is_503(postgres_pool, human_admin_session, c
     assert calls == []
 
 
-async def test_sync_data_plane_failure_is_502(postgres_pool, human_admin_session, monkeypatch):
+@pytest.mark.parametrize(
+    "error",
+    [
+        flight.FlightUnavailableError("data plane down"),
+        MirrorSyncRefused("sync_feature_genome was refused: data plane down"),
+    ],
+    ids=["transport", "refusal"],
+)
+async def test_sync_data_plane_failure_is_502(
+    postgres_pool, human_admin_session, monkeypatch, error
+):
     async def _boom(*, pool, dest, signing_key, data_plane_url):
-        raise flight.FlightUnavailableError("data plane down")
+        raise error
 
     monkeypatch.setattr("qiita_control_plane.routes.reference.sync_feature_genome_data", _boom)
     async with await _client(postgres_pool, human_admin_session["token"]) as client:
