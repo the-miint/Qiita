@@ -2582,8 +2582,9 @@ def _run_build(
                 f" placement settings at cap fraction {cap}. The table's de novo assembly"
                 f" processings have {placements_under_other_settings} other placement(s):"
                 " under other settings, on another krepp build, or at another cap"
-                " fraction, which --placement-cap-fraction reads. An operator places"
-                " them with `qiita-admin backfill assembly-placement"
+                " fraction. A placement at another cap fraction is read with"
+                " --placement-cap-fraction. An operator places them with"
+                " `qiita-admin backfill assembly-placement"
                 f" --reference-idx {reference_idx} --cap-fraction {cap}`; or re-run with"
                 " --tree-without-denovo-placement to build the tree without them."
             )

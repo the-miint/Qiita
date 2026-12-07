@@ -1896,8 +1896,8 @@ def test_a_combined_tree_refuses_an_assembly_with_no_current_placement(
     assert "2 published de novo genome(s) come from assembly runs that have not been placed" in err
     assert (
         "The table's de novo assembly processings have 3 other placement(s): under other"
-        " settings, on another krepp build, or at another cap fraction, which"
-        " --placement-cap-fraction reads." in err
+        " settings, on another krepp build, or at another cap fraction. A placement at"
+        " another cap fraction is read with --placement-cap-fraction." in err
     )
     assert (
         f"qiita-admin backfill assembly-placement --reference-idx 9"

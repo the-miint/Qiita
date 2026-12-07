@@ -53,9 +53,9 @@ from .runner import placement_processing_params
 PLACEMENT_ANSWER_SCHEMA = denovo_placement_arrow_schema()
 
 # The Arrow type of each column of `PLACEMENT_GENOME_CANDIDATE_COLUMNS`: the answer's
-# type for the columns the answer carries, and the run key and status besides.
-# `pa.table(..., schema=...)` casts a column it can parse (a string "7" to int64), so
-# `_split` compares these before the answer is built.
+# type for the columns the answer carries, and `processing_idx` and `run_status`
+# besides. `_split` refuses a column of another type, so the answer is never built by
+# converting one.
 CANDIDATE_TYPES = {
     name: PLACEMENT_ANSWER_SCHEMA.field(name).type
     if name in PLACEMENT_ANSWER_SCHEMA.names
@@ -106,8 +106,8 @@ async def _current_placement(
 def _split(candidates: pa.Table) -> tuple[pa.Table, list[int], list[int]]:
     """The candidates of the current runs, and the prep_samples of the `stale` and
     `unplaced` rows (`PLACEMENT_RUN_STATUS_*`). Raises ValueError when the columns are
-    not `PLACEMENT_GENOME_CANDIDATE_COLUMNS` of `CANDIDATE_TYPES`, or a row's
-    `run_status` is none of the three."""
+    not `PLACEMENT_GENOME_CANDIDATE_COLUMNS`, or not of the types in `CANDIDATE_TYPES`,
+    or a row's `run_status` is none of the three."""
     if tuple(candidates.column_names) != PLACEMENT_GENOME_CANDIDATE_COLUMNS:
         raise ValueError(
             f"{PLACEMENT_GENOME_CANDIDATE_TABLE} answered columns {candidates.column_names},"
@@ -225,18 +225,18 @@ async def fetch_denovo_placement(
             lambda ticket: do_get_placement(data_plane_url, ticket),
         )
         placed, stale, unplaced = await asyncio.to_thread(_split, candidates)
-        return await asyncio.to_thread(
-            functools.partial(
-                _answer,
-                placed,
-                params_hash.hex(),
-                stale=stale,
-                unplaced=unplaced,
-                other_settings=len(every - {processing_idx}),
-            )
-        )
     except Exception as exc:
         raise PlacementFetchError(
             f"could not read the placements of assembly processing {assembly_processing_idx}"
             f" from the data plane: {type(exc).__name__}: {exc}"
         ) from exc
+    return await asyncio.to_thread(
+        functools.partial(
+            _answer,
+            placed,
+            params_hash.hex(),
+            stale=stale,
+            unplaced=unplaced,
+            other_settings=len(every - {processing_idx}),
+        )
+    )
