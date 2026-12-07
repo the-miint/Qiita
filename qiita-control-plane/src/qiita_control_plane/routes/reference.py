@@ -604,11 +604,8 @@ def _require_exclusion_sync_dest(staging_root: Path | None) -> Path:
     updating Postgres only. Checked BEFORE any Postgres write so the mutation is
     fail-fast.
 
-    The filename is fixed (not per-call-unique): concurrent writers to it are
-    impossible because `sync_reference_exclusion_data` serializes every sync under
-    a transaction-scoped advisory lock held across the parquet write and the
-    data-plane read, so exactly one writer touches this path at a time and the
-    next sync's overwrite can't race a reader."""
+    The filename is fixed: `_sync_lake_mirror` (`actions/library.py`) admits one
+    writer of it at a time."""
     if staging_root is None:
         raise HTTPException(
             status_code=503,
@@ -626,19 +623,8 @@ async def _sync_exclusion_to_lake(
     """Re-materialize the resolved blocklist into the data-plane mirror. A Flight
     failure is a 502, NOT a 500: the Postgres blocklist row was already written,
     so the state is degraded-but-consistent-on-retry — re-issuing the (idempotent)
-    request re-runs the wholesale sync.
-
-    Concurrency: the mirror is a BLIND wholesale replace from a CP-resolved
-    snapshot (not commutative), so overlapping mutations — or a mutation racing a
-    reference load's post-load sync — must not commit at the data plane out of
-    resolve order, or a stale snapshot could clobber a fresher block (fail-OPEN).
-    `sync_reference_exclusion_data` prevents this by holding a transaction-scoped
-    Postgres advisory lock across the whole resolve → replace (a DB-level lock, so
-    it serializes across a multi-instance CP, unlike an in-process asyncio.Lock);
-    the last sync to run resolves the latest committed Postgres state and commits
-    last, reflecting Postgres exactly. A Flight failure is still a bare 502 (same
-    degraded-but-safe handling `delete_reference` uses for its DuckLake purge); the
-    caller retries the idempotent request."""
+    request re-runs the wholesale sync. How overlapping syncs are ordered is
+    `_sync_lake_mirror`'s (`actions/library.py`)."""
     return await _mirror_sync_or_http_error(
         sync_reference_exclusion_data(
             pool=pool, dest=dest, signing_key=signing_key, data_plane_url=data_plane_url
