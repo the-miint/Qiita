@@ -31,7 +31,6 @@ _None yet._
 
 ### 3. Migrations
 
-- `[operator]` (#985) Run `make migrate` — adds `20261206000000_host_contig_flag`, `20261206000001_reference_derivation` and `20261206000002_host_filter_profile_change`: three new, empty tables (contig flags, reference derivations with their flag snapshot, and the host-filter profile change history). No out-of-band setup; applies with the standard migrate step.
 - `20261207000000_delete_empty_ena_imported_studies` adds the view `qiita.empty_ena_imported_study`
   and deletes every study it lists: one an ENA import created, with no biosample or prep_sample
   link, work ticket, tag or child study, and no import of it still running. Each goes with its `QS` handle, grants and
@@ -47,6 +46,7 @@ _None yet._
 - `20261207000002_prep_sample_data_type_metric` adds `qiita.prep_sample_data_type_metric`, empty,
   one row per `data_type` QC check. `dbmate` applies it; there is nothing to backfill. (#912)
 - `20261207000003_sequenced_sample_reads_source.sql`: two nullable columns on `qiita.sequenced_sample`; plain `make migrate`, no setup. (#966)
+- `[operator]` (#985) Run `make migrate` — adds `20261207000004_host_contig_flag`, `20261207000005_reference_derivation` and `20261207000006_host_filter_profile_change`: three new, empty tables (contig flags, reference derivations with their flag snapshot, and the host-filter profile change history). No out-of-band setup; applies with the standard migrate step.
 
 ### 4. Deploy
 
