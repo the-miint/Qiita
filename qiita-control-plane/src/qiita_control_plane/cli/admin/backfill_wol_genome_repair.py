@@ -144,4 +144,10 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser, database_
     print()
     _print_counts(f"repaired reference {plan.reference_idx}", done, done=True)
     print(f"manifest: {args.manifest}")
+    # The repair changed `qiita.feature_genome`, which the data plane serves from a
+    # mirror; until it is synced a genome map of this reference is refused.
+    print(
+        "next: replace the data plane's feature_genome mirror with"
+        " `qiita-admin backfill feature-genome --execute`"
+    )
     return 0

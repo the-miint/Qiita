@@ -553,6 +553,24 @@ class ReferenceExclusionMutationResponse(BaseModel):
     synced_feature_count: int
 
 
+class ReferenceFeatureGenomeSyncResponse(BaseModel):
+    """Result of POST /reference/feature-genome/sync: the rows of the data plane's
+    `feature_genome` mirror after it was replaced from `qiita.feature_genome`."""
+
+    synced_row_count: int
+
+
+class ReferenceGenomeMapTicketResponse(BaseModel):
+    """POST /reference/{reference_idx}/genome-map/doget: a DoGet ticket for the
+    reference's `reference_genome_map` surface, and how many `(feature_idx,
+    genome_idx)` pairs Postgres holds for it. The surface reads the lake's
+    `feature_genome` mirror, so a stream with another row count is a mirror out of
+    step with Postgres, which the reader refuses."""
+
+    ticket: str
+    pair_count: int
+
+
 class ReferenceExclusionSyncResponse(BaseModel):
     """Result of a force-resync (POST /reference/exclusion/sync): the number of
     excluded feature_idx now materialized in the data plane's exclusion mirror

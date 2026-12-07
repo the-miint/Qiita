@@ -118,12 +118,10 @@ GENOME_MAP_PAIRS_SQL = _GENOME_MAP_PAIRS_FROM + _GENOME_MAP_PAIRS_WHERE
 # 1M-member reference, for an answer that could not differ.
 _GENOME_SOURCE_JOIN = " JOIN qiita.genome g ON g.genome_idx = fg.genome_idx"
 
-# The four-column, ordered row set BOTH map forms serve — the capped JSON read
-# (this module's `fetch_genome_map`, which appends its LIMIT as `$2`) and the
-# uncapped Parquet body (`actions.library.genome_map_parquet`, which binds no
-# further placeholder). Shared as text for the reason `GENOME_MAP_PAIRS_SQL` is:
-# the two forms answer the same question, and a client that got a different
-# answer from each would have no way to tell which one built its feature table.
+# The four-column, ordered row set the capped JSON read serves (this module's
+# `fetch_genome_map`, which appends its LIMIT as `$2`). The uncapped form is the data
+# plane's `reference_genome_map` surface over the lake's `feature_genome` mirror, whose
+# row count the ticket route checks against `count_genome_map`.
 GENOME_MAP_ROWS_SQL = (
     "SELECT rm.feature_idx, fg.genome_idx, g.source, g.source_id"
     + _GENOME_MAP_PAIRS_FROM

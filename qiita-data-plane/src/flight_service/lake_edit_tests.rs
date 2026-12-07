@@ -1206,3 +1206,82 @@ fn a_reference_delete_waits_for_the_lake_lock() {
     assert_eq!(counts["membership_deleted"], 1);
     assert_eq!(members(), 0);
 }
+
+/// `sync_feature_genome` replaces the `feature_genome` mirror wholesale, a rerun
+/// converges, and the `reference_genome_map` surface reads one reference's members
+/// joined to it: a member with no genome has no row, a pair whose feature is not a
+/// member of the reference is not served, and a feature of two genomes gives two rows.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn sync_feature_genome_replaces_the_mirror_and_the_map_reads_it() {
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+    let conn = Connection::open_in_memory().unwrap();
+    ducklake::connect_ducklake(&conn, &connstr, &data_path).unwrap();
+    ducklake::ensure_reference_tables(&conn).unwrap();
+    ducklake::ensure_feature_genome_table(&conn).unwrap();
+
+    let reference: i64 = 975_000;
+    let (f1, f2, f3, other) = (975_001_i64, 975_002_i64, 975_003_i64, 975_004_i64);
+    let stale: i64 = 975_099;
+    conn.execute_batch(&format!(
+        "DELETE FROM qiita_lake.reference_membership WHERE reference_idx = {reference};
+         INSERT INTO qiita_lake.reference_membership (reference_idx, feature_idx)
+         VALUES ({reference}, {f1}), ({reference}, {f2}), ({reference}, {f3});
+         DELETE FROM qiita_lake.feature_genome;
+         INSERT INTO qiita_lake.feature_genome VALUES ({stale}, 1);"
+    ))
+    .unwrap();
+
+    // f1 in genome 10, f2 in genomes 20 and 21, f3 in none; `other` is not a member.
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("feature_genome.parquet");
+    Connection::open_in_memory()
+        .unwrap()
+        .execute_batch(&format!(
+            "COPY (SELECT * FROM (VALUES ({f1}::BIGINT, 10::BIGINT), ({f2}, 20), ({f2}, 21), \
+                 ({other}, 30)) t(feature_idx, genome_idx)) TO '{}' (FORMAT PARQUET)",
+            src.to_str().unwrap()
+        ))
+        .unwrap();
+
+    let map = || -> Vec<(i64, i64)> {
+        let (sql, _) = crate::flight_service::query::build_query(
+            "reference_genome_map",
+            &crate::flight_service::test_support::filter_of(&[(
+                "reference_idx",
+                vec![serde_json::json!(reference)],
+            )]),
+            &[],
+            &[],
+        )
+        .unwrap();
+        let mut stmt = conn.prepare(&format!("{sql} ORDER BY ALL")).unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        rows
+    };
+    let mirror_rows = || -> i64 {
+        conn.query_row("SELECT count(*) FROM qiita_lake.feature_genome", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+
+    for attempt in ["first", "rerun"] {
+        let out = sync_feature_genome(&attached_writer(&connstr, &data_path), &src, dir.path())
+            .expect("sync");
+        assert_eq!(out["row_count"], 4, "{attempt}");
+        assert_eq!(mirror_rows(), 4, "{attempt}: the stale row is gone");
+        assert_eq!(map(), vec![(f1, 10), (f2, 20), (f2, 21)], "{attempt}");
+    }
+
+    let _ = conn.execute_batch(&format!(
+        "DELETE FROM qiita_lake.reference_membership WHERE reference_idx = {reference};
+         DELETE FROM qiita_lake.feature_genome;"
+    ));
+}

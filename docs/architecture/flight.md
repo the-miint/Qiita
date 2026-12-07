@@ -254,69 +254,30 @@ pairing is its entire purpose, and it is what must not be shipped onward.
 **The genome map ships in two forms**. The JSON form **refuses with a 413** above its
 cap instead of truncating: a lookup table silently missing rows drops those features
 from the caller's roll-up, producing a *wrong* feature table rather than a partial
-one, and nobody checks a `truncated` flag on a map. The uncapped form has no cap and
-needs none: the reference map is a Parquet body (`GET /reference/{idx}/genome-map/parquet`),
-whose footer at the tail makes a body cut short fail to parse instead of reading back
-as a shorter map, and an assembly run's is a Flight stream
-(`POST .../genome-map/doget`), whose row count the reader checks against the data
-plane's. A
-GG2-scale reference is millions of rows, and `routes/_helpers.GENOME_MAP_HARD_CAP`
-records which of the deploy's references already exceed it — which is what the
-second form exists for.
-
-**It is Parquet and not an Arrow IPC stream.** IPC is what Flight already carries
-and what the client already stages through
-`qiita_common.duckdb_relation.registered`, so it is where a reader would start. An
-IPC stream cut at a record-batch boundary reads back short *and silent* — one
-batch of three comes back as a third of the rows with nothing raised. A cut
-landing mid-message does raise, so the silent case needs the cut to fall on a
-boundary; that is a narrower hazard than "any truncation", and it is still one no
-caller can detect. Parquet raises on both. A contract test pins each.
-
-**Per-request memory is now unbounded, and nothing bounds concurrent requests
-either.** `GENOME_MAP_HARD_CAP` incidentally capped what one JSON request could
-cost; the Parquet form removes that and replaces it with nothing, so the cost
-grows with the reference. Measured through the shipped path, peak RSS above
-baseline is ~100 MB at 392,122 pairs and ~379 MB at 10M, for bodies of 3.5 MB and
-81 MB. Roughly 60 MB of the first is the row-group buffer, which
-`_export_query_to_parquet` carries as an explicit trade against wire bytes.
-
-For scale against the route that has always been there: the JSON route materializes
-`GENOME_MAP_HARD_CAP + 1` rows before it can refuse, measured at ~290 MB above
-baseline — and then 413s, so it spends that to return nothing. **That cost is
-fixed by the cap and the Parquet route's is not**: at 392,122 pairs the Parquet
-route is the cheaper of the two, and by 10M it costs more than the JSON route ever
-will. Where the two cross lies between those points and has not been measured. What
-the Parquet route buys at 10M is an answer at all, where the JSON route at that size
-returns a 413. Neither route bounds how many concurrent readers there are.
-
-The body is built whole and the DB connection released before it is sent, rather
-than streamed from a live cursor: a streamed body would hold a pool connection for
-the length of the client's download, and `httpx` has no total-request timeout to
-bound that. The ceiling that binds first is the gateway's 60 s `proxy_read_timeout`
-on time-to-first-byte (`cli/_common.GATEWAY_READ_TIMEOUT_SECONDS` records the
-measurement); extrapolating the measured build time, a reference somewhere past
-10-20M pairs would reach it. Raising it would be an nginx change —
-`deploy/nginx/qiita.conf` sets no `proxy_read_timeout` on the REST location, where
-the gRPC location raises its own `grpc_read_timeout` to 3600s for the same reason.
+one, and nobody checks a `truncated` flag on a map. The uncapped form is a Flight
+stream for both maps: the reference map's ticket (`POST /reference/{idx}/genome-map/doget`)
+reads the data plane's `reference_genome_map` surface, `reference_membership` joined to
+the lake's `feature_genome` mirror ([reference data](reference-data.md#the-feature_genome-mirror)),
+and an assembly run's (`POST .../genome-map/doget`) reads its `assembly_genome_map`.
+A stream cut short is caught by its row count: the reference map's against the pair
+count the ticket route read from Postgres, which also catches a mirror out of step, and
+every stream's against the data plane's `count_doget`. A GG2-scale reference is millions
+of rows, and `routes/_helpers.GENOME_MAP_HARD_CAP` records which of the deploy's
+references already exceed the JSON form's cap.
 
 ### When a control-plane read may ship a columnar body
 
-Three classes of read. The third exists so that "add a
-Parquet route" does not become the cheapest way to ship any bulk read, including
-ones whose columns *do* live in the lake and belong behind a signed ticket.
+Three classes of read. Table data in a REST body is none of them (`CLAUDE.md`,
+"Serving table data to a client").
 
 | class | answer | mechanism | today |
 |---|---|---|---|
 | **Listing** — browsable, truncation is a valid answer | JSON + `truncated` | `cap_rows` | processing, mask, biosample, prep_sample, sequenced-pool |
 | **Bounded lookup** — complete-or-nothing, bounded by choosing a cap | JSON, 413 above cap | `GENOME_MAP_HARD_CAP` | the two genome maps' JSON form |
-| **Unbounded lookup** — complete-or-nothing, no natural bound | columnar body, no cap | buffered Parquet | the two genome maps' Parquet form |
+| **Unbounded lookup** — complete-or-nothing, no natural bound | a DoGet ticket, row count checked | Flight stream | the two genome maps' DoGet form |
 
-A columnar body is admissible only when all three hold: the read is
-complete-or-nothing, it has no bound the data can be trusted to respect, **and the
-data plane cannot resolve its columns**. If the columns live in the lake it is a
-Flight ticket, with no exception. `routes/_helpers.py` (`cap_rows`) draws the
-listing-vs-lookup line in prose.
+An unbounded lookup whose columns the lake does not hold gets a lake mirror, not a
+REST body. `routes/_helpers.py` (`cap_rows`) draws the listing-vs-lookup line in prose.
 
 The genome map's row set is `export_member_genome`'s widened with the genome
 columns, deliberately: the compute side consumes that Parquet and the client
@@ -343,7 +304,7 @@ alignment slice  ───Flight DoGet (projected)──┐
 reference lengths ──Flight DoGet (whole ref)──┤
 reference taxonomy ─Flight DoGet (whole ref)──┤──> coverage filter ──> woltka_ogu
 reference phylogeny Flight DoGet (whole ref)──┤                            │
-genome map ─────────REST─────────────────────>┤                            v
+genome map ─────────Flight DoGet (whole ref)──┤                            v
 de novo placements Flight DoGet (--tree)─────>┤
 exported identifiers REST (mint)─────────────>┘        exported features ──REST (mint)
                                                        exported processing REST (mint)

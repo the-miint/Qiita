@@ -47,7 +47,7 @@ from qiita_common.api_paths import (
     PATH_REFERENCE_BY_IDX,
     PATH_REFERENCE_DOGET,
     PATH_REFERENCE_EXCLUSION_BY_IDX,
-    PATH_REFERENCE_GENOME_MAP_PARQUET,
+    PATH_REFERENCE_GENOME_MAP_DOGET,
     PATH_REFERENCE_PREFIX,
 )
 from qiita_common.assembly_constants import (
@@ -76,6 +76,7 @@ from qiita_common.models import (
     ExportedFeatureRequest,
     ExportedIdentifierRequest,
     ExportedProcessingRequest,
+    ReferenceGenomeMapTicketResponse,
     SampleResolution,
     SampleResolutionReason,
     SampleResolutionState,
@@ -83,7 +84,6 @@ from qiita_common.models import (
     deprecated_read_refusal,
 )
 from qiita_common.models._base import MAX_COHORT_PREP_SAMPLE_IDX
-from qiita_common.parquet import PARQUET_MEDIA_TYPE
 from qiita_common.placement_constants import DEFAULT_CAP_FRACTION
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
@@ -157,16 +157,16 @@ _TAXONOMY_TABLE = TAXONOMY_SOURCE_TABLE
 _PHYLOGENY_TABLE = "reference_phylogeny"
 
 
-def _fetch_genome_map(base_url: str, token: str, *, reference_idx: int) -> pa.Table:
-    """GET the whole reference's `feature_idx → genome` map as an Arrow table: one
-    row per (feature, genome) pair with the genome's `source` / `source_id`.
-
-    The Parquet form, because the JSON one caps at `GENOME_MAP_HARD_CAP` — which
-    `routes/_helpers.py` records the deploy's references as exceeding — and
-    because that form needs no cap at all.
-    """
-    sub_path = PATH_REFERENCE_GENOME_MAP_PARQUET.format(reference_idx=reference_idx)
-    return _fetch_parquet(base_url, token, f"{PATH_REFERENCE_PREFIX}{sub_path}")
+def _create_genome_map_ticket(
+    base_url: str, token: str, *, reference_idx: int
+) -> ReferenceGenomeMapTicketResponse:
+    """Mint the DoGet ticket for the whole reference's `(feature_idx, genome_idx)`
+    map, with the pair count Postgres holds for it. Not the JSON route, which caps at
+    `GENOME_MAP_HARD_CAP`, past which the deploy's references are."""
+    sub_path = PATH_REFERENCE_GENOME_MAP_DOGET.format(reference_idx=reference_idx)
+    return ReferenceGenomeMapTicketResponse.model_validate(
+        _common.call("POST", base_url, token, f"{PATH_REFERENCE_PREFIX}{sub_path}")
+    )
 
 
 def _fetch_assembly_placement(
@@ -385,27 +385,6 @@ def _pinned(resolution: DefinitionGroupResolveResponse, as_of_event: str | None)
     """The decision set a build's later resolves and DoGets are sent: the one the anchor
     resolved under, or `--as-of-event` when the anchor was read exactly (no resolve)."""
     return as_of_event if resolution.decisions is None else resolution.decisions.decision_set
-
-
-def _fetch_parquet(base_url: str, token: str, path: str, *, json: dict | None = None) -> pa.Table:
-    """The shared half of the Parquet fetches (the two maps, the genome scores, the
-    placements): read the body, POSTing `json` when given, and decode it.
-
-    **A refusal propagates.** There is nothing to fall back to — a lookup table
-    silently missing rows produces a WRONG feature table rather than a short one —
-    so any non-2xx travels up to whoever can show the user what happened.
-    """
-    import pyarrow as pa  # noqa: PLC0415
-    import pyarrow.parquet as pq  # noqa: PLC0415
-
-    body, content_type = _common.fetch_binary(
-        base_url, token, path, accept=PARQUET_MEDIA_TYPE, json=json
-    )
-    # A body that is not Parquet fails in `read_table` anyway, but with an Arrow error
-    # about magic bytes rather than a statement of what the server actually sent.
-    if _common.media_type(content_type) != PARQUET_MEDIA_TYPE:
-        raise RuntimeError(f"{path}: expected {PARQUET_MEDIA_TYPE}, server sent {content_type!r}")
-    return pq.read_table(pa.BufferReader(body))
 
 
 def _mint_assembly_genome_tickets(
@@ -748,23 +727,31 @@ def _stage_response(
         con.execute(table_sql(relation))
 
 
-def _stage_genome_map(con, table: pa.Table) -> None:
-    """Stage the genome-map Parquet into the roll-up key, `MAP_TABLE`.
+def _stage_genome_map(
+    con, flight_client, minted: ReferenceGenomeMapTicketResponse, *, reference_idx: int
+) -> None:
+    """Stream the reference's genome map into the roll-up key, `MAP_TABLE`, and refuse
+    it unless it holds the pair count the ticket route read from Postgres.
 
-    Neither `source` nor `source_id` is staged. The map's job here is the roll-up key;
-    what a published row is NAMED comes from the exported-feature mint, which is the
-    only authority on whether a genome's accession is unique in the published namespace.
-
-    The projection happens on the Arrow table rather than in the CREATE, so the two
-    columns nobody stages are dropped before DuckDB ever sees them. The Parquet
-    schema is typed, so an empty map stages BIGINT columns rather than NULL-typed
-    ones the first join would reject.
+    The surface serves only `(feature_idx, genome_idx)`: what a published row is NAMED
+    comes from the exported-feature mint, the only authority on whether a genome's
+    accession is unique in the published namespace. It reads the lake's
+    `feature_genome` mirror, so another count is a mirror out of step with Postgres,
+    and a map short by a pair would roll that feature up to no genome.
     """
-    # Released as soon as it is copied: the genome map is the largest staged input by
-    # far, and uncapped, so holding it alongside the relations copied out of it would
-    # double that for nothing.
-    with registered(con, _GENOME_MAP_SOURCE, table.select(_MAP_KEY_COLUMNS)):
-        con.execute(ft.map_table_sql(_GENOME_MAP_SOURCE))
+    with staged_stream(
+        con, flight_client, base64.b64decode(minted.ticket), relation=_GENOME_MAP_SOURCE
+    ) as source:
+        con.execute(ft.map_table_sql(source))
+    # fetchall: an open fetchone result makes the next `register` on `con` refuse.
+    [(rows,)] = con.execute(f"SELECT count(*) FROM {ft.MAP_TABLE}").fetchall()
+    if rows != minted.pair_count:
+        raise RuntimeError(
+            f"reference {reference_idx}'s genome map streamed {rows} pair(s), but the"
+            f" control plane holds {minted.pair_count}: the data plane's feature_genome"
+            " mirror is out of step with it. An operator resyncs it with"
+            " `POST /api/v1/reference/feature-genome/sync`; then build the table again."
+        )
 
 
 def _with_prep_sample(per_sample: dict[int, pa.Table], schema: pa.Schema) -> pa.Table:
@@ -2397,7 +2384,13 @@ def _run_build(
             as_of_event=pinned,
         )
 
-    _stage_genome_map(con, _fetch_genome_map(args.base_url, token, reference_idx=reference_idx))
+    with flight.FlightClient(args.data_plane_url) as map_client:
+        _stage_genome_map(
+            con,
+            map_client,
+            _create_genome_map_ticket(args.base_url, token, reference_idx=reference_idx),
+            reference_idx=reference_idx,
+        )
     if requested_denovo:
         # One map per prep_sample with a de novo alignment, folded into one relation with
         # the prep_sample key re-attached. A prep_sample that assembled nothing 404s

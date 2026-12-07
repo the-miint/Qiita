@@ -74,14 +74,3 @@ def validate_parquet_path(path: Path) -> str:
     if "'" in text or "\\" in text or any(ord(c) < 0x20 for c in text):
         raise ValueError(f"Output path contains unsafe characters: {text}")
     return text
-
-
-# Media type for a Parquet response body. Apache registered
-# `application/vnd.apache.parquet` in 2024; it is what the genome-map routes
-# serve and what a client asserts it received. Lives here, beside the write
-# options, so the server and the CLI name one string.
-PARQUET_MEDIA_TYPE: str = "application/vnd.apache.parquet"
-
-# The OpenAPI `responses=` a Parquet route declares, so the schema says what the
-# body actually is instead of defaulting to JSON.
-PARQUET_RESPONSES: dict = {200: {"content": {PARQUET_MEDIA_TYPE: {}}}}

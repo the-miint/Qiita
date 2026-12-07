@@ -61,7 +61,6 @@ from qiita_common.models import (
 )
 from qiita_common.models.ena_import import FailedRunOutcome
 from qiita_common.parquet import (
-    PARQUET_COMPRESSION,
     PARQUET_COMPRESSION_INTERMEDIATE,
     PARQUET_OPTS_TRANSFER,
     ROW_GROUP_SIZE_BYTES,
@@ -113,7 +112,6 @@ from ..repositories.reference_exclusion import resolve_excluded_features
 from ..repositories.reference_index import activate_krepp_build
 from ..repositories.reference_membership import (
     GENOME_MAP_PAIRS_SQL,
-    GENOME_MAP_ROWS_SQL,
     count_reference_shards,
 )
 from ..repositories.sequence_range import (
@@ -1699,69 +1697,6 @@ async def export_member_genome(pool: asyncpg.Pool, reference_idx: int, out_path:
     )
 
 
-# The genome map's Parquet schema — the four columns `GenomeMapEntry` carries.
-# Both map routes serve it, so a consumer that handles one handles the other.
-# Column ORDER here is what the file gets; `_export_query_to_parquet` reads each
-# batch by name, so it does not have to match the SELECT list.
-#
-# Here rather than beside `PARQUET_MEDIA_TYPE` in qiita-common, which is where the
-# rest of the shared Parquet vocabulary lives: pyarrow is not a qiita-common
-# dependency, and nothing on the client side needs the schema — the CLI reads the
-# body with `read_table` and names the columns it joins on. Moving it there buys a
-# home at the cost of pyarrow at import time in both services.
-GENOME_MAP_PARQUET_SCHEMA = pa.schema(
-    [
-        ("feature_idx", pa.int64()),
-        ("genome_idx", pa.int64()),
-        ("source", pa.string()),
-        ("source_id", pa.string()),
-    ]
-)
-
-
-async def _genome_map_parquet_body(pool: asyncpg.Pool, *, sql: str, params: tuple) -> bytes:
-    """One genome map, whichever one, as a Parquet body — the shared half of the
-    two public builders below, which differ only in the query they run.
-
-    **Why this form has no cap, stated here because this is where it is decided.**
-    The JSON routes refuse above `GENOME_MAP_HARD_CAP` (`routes/_helpers.py`)
-    because a lookup table short by a row yields a WRONG feature table, and a
-    short JSON list is indistinguishable from a complete one. Parquet keeps its
-    footer at the tail, so a body cut short fails to parse instead of reading back
-    as a shorter map. Completeness stops being a promise a caller has to check.
-
-    **Built whole rather than streamed from the cursor**, and the pool connection
-    is released before any byte is sent: a streamed body would hold that
-    connection for the length of the client's download, in the process that serves
-    every other route, and `httpx` has no total-request timeout for a client to
-    bound it with (`cli/_common.fetch_binary` carries what the client does
-    instead).
-
-    zstd rather than the snappy the workspace exports use: this crosses a network
-    rather than a filesystem. On the same 392,122-pair map `_export_query_to_parquet`
-    records its figures for, snappy is 2.1x the wire bytes.
-    """
-    sink = pa.BufferOutputStream()
-    await _export_query_to_parquet(
-        pool,
-        sql=sql,
-        params=params,
-        schema=GENOME_MAP_PARQUET_SCHEMA,
-        sink=sink,
-        compression=PARQUET_COMPRESSION,
-    )
-    return sink.getvalue().to_pybytes()
-
-
-async def genome_map_parquet(pool: asyncpg.Pool, reference_idx: int) -> bytes:
-    """The whole reference's genome map as a Parquet body, uncapped.
-
-    `GENOME_MAP_ROWS_SQL` verbatim — the same rows, columns and order the capped
-    JSON route serves, minus its LIMIT.
-    """
-    return await _genome_map_parquet_body(pool, sql=GENOME_MAP_ROWS_SQL, params=(reference_idx,))
-
-
 async def export_assembly_member_genome(
     pool: asyncpg.Pool,
     *,
@@ -3079,6 +3014,84 @@ async def sync_reference_exclusion_data(
     return json.loads(results[0].body.to_pybytes()).get("feature_count", 0)
 
 
+# Serializes every `feature_genome` mirror sync, for the reason
+# `_EXCLUSION_SYNC_ADVISORY_LOCK_KEY` serializes the blocklist's: a blind wholesale
+# replace from a snapshot is not commutative. Distinct from the other keys.
+_FEATURE_GENOME_SYNC_ADVISORY_LOCK_KEY = 4_310_290_150
+# The mirror is the whole of `qiita.feature_genome` (298,423 rows on the deploy,
+# 2026-12-07), so its replace gets a longer bound than the blocklist's; a bound, not
+# a measurement.
+_FEATURE_GENOME_SYNC_DO_ACTION_TIMEOUT_S = 120.0
+_FEATURE_GENOME_SYNC_LOCK_TIMEOUT_MS = 180_000
+_FEATURE_GENOME_SCHEMA = pa.schema([("feature_idx", pa.int64()), ("genome_idx", pa.int64())])
+
+
+async def sync_feature_genome_data(
+    *,
+    pool: asyncpg.Pool,
+    dest: Path,
+    signing_key: bytes,
+    data_plane_url: str,
+) -> int:
+    """Replace the data plane's `feature_genome` mirror with the whole of
+    `qiita.feature_genome`, and return the row count the data plane loaded.
+
+    Writes every `(feature_idx, genome_idx)` row to a Parquet at `dest`, under the
+    shared PATH_SCRATCH tree, and signs a `sync_feature_genome` DoAction that replaces
+    the mirror from it in one lake transaction. The same pattern, lock discipline and
+    reasons as `sync_reference_exclusion_data`: a transaction-scoped advisory lock
+    held across the read, the write and the DoAction, so syncs commit in the order
+    they read Postgres. The rows are read with a server-side cursor in `_CHUNK_SIZE`
+    batches. Raises pyarrow.flight.FlightError on a transport or data-plane failure,
+    and asyncpg.LockNotAvailableError when another sync holds the lock past
+    `_FEATURE_GENOME_SYNC_LOCK_TIMEOUT_MS`."""
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(f"SET LOCAL lock_timeout = '{_FEATURE_GENOME_SYNC_LOCK_TIMEOUT_MS}ms'")
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock($1)", _FEATURE_GENOME_SYNC_ADVISORY_LOCK_KEY
+        )
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        writer = pq.ParquetWriter(
+            str(dest), _FEATURE_GENOME_SCHEMA, compression=PARQUET_COMPRESSION_INTERMEDIATE
+        )
+        try:
+            cursor = conn.cursor("SELECT feature_idx, genome_idx FROM qiita.feature_genome")
+            batch: list[asyncpg.Record] = []
+            async for row in cursor:
+                batch.append(row)
+                if len(batch) == _CHUNK_SIZE:
+                    writer.write_table(_feature_genome_batch(batch))
+                    batch = []
+            if batch:
+                writer.write_table(_feature_genome_batch(batch))
+        finally:
+            writer.close()
+        results = await run_signed_flight_call(
+            lambda: sign_action(
+                action="sync_feature_genome", payload={"dest": str(dest)}, secret=signing_key
+            ),
+            lambda token: _do_action(
+                "sync_feature_genome",
+                data_plane_url,
+                token,
+                _FEATURE_GENOME_SYNC_DO_ACTION_TIMEOUT_S,
+            ),
+        )
+    if not results:
+        raise RuntimeError("sync_feature_genome returned no result body")
+    return json.loads(results[0].body.to_pybytes())["row_count"]
+
+
+def _feature_genome_batch(rows: list[asyncpg.Record]) -> pa.Table:
+    return pa.table(
+        {
+            "feature_idx": pa.array([r["feature_idx"] for r in rows], pa.int64()),
+            "genome_idx": pa.array([r["genome_idx"] for r in rows], pa.int64()),
+        },
+        schema=_FEATURE_GENOME_SCHEMA,
+    )
+
+
 # An UPDATE rewrites every DuckLake data file it touches, and this one covers a
 # whole reference's phylogeny rows — the trees it has to cover run to a few hundred
 # thousand nodes. This is a bound, not a measurement: nothing has been timed at that
@@ -3249,6 +3262,40 @@ async def sync_reference_exclusion(
         )
         return {"synced_feature_count": None, "synced": False}
     return {"synced_feature_count": feature_count, "synced": True}
+
+
+async def sync_feature_genome(
+    pool: asyncpg.Pool,
+    *,
+    dest: Path,
+    signing_key: bytes,
+    data_plane_url: str,
+) -> dict[str, Any]:
+    """Workflow-primitive wrapper around `sync_feature_genome_data`, the tail step of
+    every reference-load workflow, after `sync-reference-exclusion`: the load wrote
+    `qiita.feature_genome` links, and the reference genome map is served from the
+    lake mirror. Returns `{synced_row_count, synced}`. A transient failure is logged
+    and swallowed, for the reasons `sync_reference_exclusion` gives; the cost here is
+    that a genome map read before the next sync refuses, because the route's pair
+    count no longer matches the mirror's rows. The operator recovery is
+    `POST /reference/feature-genome/sync`."""
+    try:
+        row_count = await sync_feature_genome_data(
+            pool=pool,
+            dest=dest,
+            signing_key=signing_key,
+            data_plane_url=data_plane_url,
+        )
+    except (_flight.FlightError, asyncpg.LockNotAvailableError) as exc:
+        _log.warning(
+            "post-load feature_genome mirror sync failed transiently (%s: %s); the"
+            " reference load is unaffected but its genome map is refused until the"
+            " mirror is synced: POST /reference/feature-genome/sync.",
+            type(exc).__name__,
+            exc,
+        )
+        return {"synced_row_count": None, "synced": False}
+    return {"synced_row_count": row_count, "synced": True}
 
 
 async def mask_metrics_data(
@@ -4126,6 +4173,7 @@ LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.DELETE_ALIGNMENT_SAMPLE: delete_alignment_sample,
     LibraryPrimitive.RECONCILE_ALIGNMENT_BLOCK: reconcile_alignment_block,
     LibraryPrimitive.SYNC_REFERENCE_EXCLUSION: sync_reference_exclusion,
+    LibraryPrimitive.SYNC_FEATURE_GENOME: sync_feature_genome,
     LibraryPrimitive.MINT_AMPLICON_IDENTIFIERS: mint_amplicon_identifiers,
     LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE: finalize_amplicon_sample,
 }

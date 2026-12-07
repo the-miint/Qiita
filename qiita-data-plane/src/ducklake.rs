@@ -1470,6 +1470,24 @@ pub fn ensure_lake_tables(conn: &Connection) -> Result<(), Box<dyn std::error::E
     ensure_registered_file_table(conn)?;
     // Must run after reference + alignment tables — the `_visible` views join them.
     ensure_exclusion_tables(conn)?;
+    ensure_feature_genome_table(conn)?;
+    Ok(())
+}
+
+/// Create `feature_genome`, the lake mirror of the control plane's
+/// `qiita.feature_genome`: which genome each reference feature belongs to. The
+/// control plane owns the table and ships it whole through the `sync_feature_genome`
+/// DoAction (`flight_service::lake_edit`), as it ships `reference_exclusion`; the
+/// lake holds it so the `reference_genome_map` Flight surface can join it to
+/// `reference_membership`. No PK/UNIQUE/FK, as the sibling tables: Postgres owns its
+/// integrity and a sync is a full replace.
+pub fn ensure_feature_genome_table(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS qiita_lake.feature_genome (
+            feature_idx BIGINT NOT NULL,
+            genome_idx BIGINT NOT NULL
+        );",
+    )?;
     Ok(())
 }
 

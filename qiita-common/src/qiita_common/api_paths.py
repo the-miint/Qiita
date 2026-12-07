@@ -67,6 +67,10 @@ PATH_REFERENCE_EXCLUSION = "/exclusion"
 # sync / rebuilt catalog / fresh data plane). A longer literal than /exclusion, so
 # unambiguous; still a literal, registered before the `/{reference_idx}` routes.
 PATH_REFERENCE_EXCLUSION_SYNC = "/exclusion/sync"
+# Operator force-resync of the data plane's `feature_genome` mirror from Postgres,
+# the reference genome map's source, with no Postgres change. A literal, registered
+# before the `/{reference_idx}` routes.
+PATH_REFERENCE_FEATURE_GENOME_SYNC = "/feature-genome/sync"
 # Reference-scoped read of what the blocklist filters from one reference.
 PATH_REFERENCE_EXCLUSION_BY_IDX = "/{reference_idx}/exclusion"
 # Resolve a genome to its member features (feature_idx + accession) within one
@@ -80,12 +84,9 @@ PATH_REFERENCE_GENOME_MEMBER = "/{reference_idx}/genome/{genome_idx}/member"
 # listing of genomes — it is the join table a client rolls alignment rows up
 # through. Param path, 2 segments, no literal shadow.
 PATH_REFERENCE_GENOME_MAP = "/{reference_idx}/genome-map"
-# The same rows as GENOME_MAP, as a Parquet body, with no cap. A sub-resource
-# segment rather than an Accept header on the path above: the two forms differ in
-# more than encoding — this one has no size ceiling and therefore no 413 — and one
-# path with one behavior is what the api_paths triple can express. Param path,
-# 3 segments, no literal shadow.
-PATH_REFERENCE_GENOME_MAP_PARQUET = "/{reference_idx}/genome-map/parquet"
+# The same pairs as GENOME_MAP, uncapped, as a DoGet ticket for the data plane's
+# `reference_genome_map` surface. Param path, 3 segments, no literal shadow.
+PATH_REFERENCE_GENOME_MAP_DOGET = "/{reference_idx}/genome-map/doget"
 # Operator maintenance: give one reference's phylogeny rows the edge numbering
 # placements join on, for a tree loaded before the loader minted it. A verb segment
 # (like /revoke-all-tokens) because it is an action on the tree, not a sub-resource
@@ -107,10 +108,11 @@ URL_REFERENCE_SHARD_INDEX_STATUS = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_SHARD
 URL_REFERENCE_DOGET = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_DOGET}"
 URL_REFERENCE_EXCLUSION = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_EXCLUSION}"
 URL_REFERENCE_EXCLUSION_SYNC = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_EXCLUSION_SYNC}"
+URL_REFERENCE_FEATURE_GENOME_SYNC = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_FEATURE_GENOME_SYNC}"
 URL_REFERENCE_EXCLUSION_BY_IDX = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_EXCLUSION_BY_IDX}"
 URL_REFERENCE_GENOME_MEMBER = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MEMBER}"
 URL_REFERENCE_GENOME_MAP = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MAP}"
-URL_REFERENCE_GENOME_MAP_PARQUET = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MAP_PARQUET}"
+URL_REFERENCE_GENOME_MAP_DOGET = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MAP_DOGET}"
 URL_REFERENCE_PHYLOGENY_MINT_EDGE_ID = (
     f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID}"
 )
@@ -244,6 +246,12 @@ class LibraryPrimitive(StrEnum):
     # caught by the re-resolve. Also fired on every blocklist mutation by the admin
     # route. See qiita_control_plane.actions.library.sync_reference_exclusion.
     SYNC_REFERENCE_EXCLUSION = "sync-reference-exclusion"
+    # Post-load `feature_genome` mirror sync: the tail step after
+    # `sync-reference-exclusion` in every reference-load workflow, replacing the data
+    # plane's `feature_genome` mirror with Postgres's, so the reference genome map
+    # Flight surface serves the links the load wrote. See
+    # qiita_control_plane.actions.library.sync_feature_genome.
+    SYNC_FEATURE_GENOME = "sync-feature-genome"
     # Per-sample read-mask completion: the terminal step of the per-sample read-mask
     # workflow. Records this sample's masking as 'completed' in the qiita.mask_sample
     # gate — the per-sample twin of reconcile-block's gate flip. Per-sample masking is

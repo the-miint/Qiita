@@ -41,6 +41,10 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     "reference_phylogeny",
     "reference_placements",
     "reference_annotation",
+    // One reference's genome map: `(feature_idx, genome_idx)` of its members, from
+    // `reference_membership` and the `feature_genome` mirror
+    // (`build_reference_genome_map_query`). Reference data, as the tables above.
+    "reference_genome_map",
     "read_masked",
     // Block-read selectors — members-scoped by construction (BLOCK_READ_SOURCES).
     "read_block",
@@ -519,6 +523,11 @@ fn is_assembly_membership_surface(table: &str) -> bool {
 pub(super) const ASSEMBLY_MEMBERSHIP_COLUMNS: &str =
     "feature_idx, kind, bin_id, raw_name, circularity, depth, mult";
 
+/// One reference's genome map, scoped to one `reference_idx`.
+fn is_reference_genome_map_surface(table: &str) -> bool {
+    table == "reference_genome_map"
+}
+
 /// The candidate-placement surface, scoped to placements over a cohort.
 fn is_placement_candidate_surface(table: &str) -> bool {
     table == "placement_genome_candidate"
@@ -609,6 +618,10 @@ pub(super) fn build_query(
 
     if is_placement_candidate_surface(table) {
         return build_placement_candidate_query(filter);
+    }
+
+    if is_reference_genome_map_surface(table) {
+        return build_reference_genome_map_query(filter);
     }
 
     if is_assembly_membership_surface(table) {
@@ -952,6 +965,31 @@ fn build_assembly_membership_query(
         format!("SELECT {ASSEMBLY_MEMBERSHIP_COLUMNS} FROM {full_table} WHERE {run}")
     };
     Ok((sql, full_table))
+}
+
+/// Build the SELECT for `reference_genome_map`: the `(feature_idx, genome_idx)` pairs
+/// of exactly one reference's members, `reference_membership` joined to the
+/// `feature_genome` mirror; the control plane's `GENOME_MAP_PAIRS_SQL` over the lake.
+/// A member with no genome has no row. Any filter other than one `reference_idx` is
+/// refused.
+fn build_reference_genome_map_query(
+    filter: &auth::TicketFilter,
+) -> Result<(String, String), Status> {
+    let reference_idx = single_i64_filter(filter, "reference_idx")?;
+    if filter.len() != 1 {
+        return Err(Status::invalid_argument(format!(
+            "reference_genome_map accepts only reference_idx, got {} columns",
+            filter.len()
+        )));
+    }
+    let full_table = "qiita_lake.feature_genome".to_string();
+    Ok((
+        format!(
+            "SELECT m.feature_idx, g.genome_idx FROM qiita_lake.reference_membership m \
+             JOIN {full_table} g USING (feature_idx) WHERE m.reference_idx = {reference_idx}"
+        ),
+        full_table,
+    ))
 }
 
 /// Build the SELECT for `placement_genome_candidate`: the rows of

@@ -1,5 +1,5 @@
 //! The DoActions that change the lake other than registration: the `delete_*`
-//! actions, `sync_reference_exclusion` and `mint_phylogeny_edge_id`.
+//! actions, the `sync_*` mirror replaces and `mint_phylogeny_edge_id`.
 
 use std::path::Path;
 
@@ -151,6 +151,24 @@ impl QiitaFlightService {
             })
             .await?;
 
+        Self::action_response(&result)
+    }
+
+    pub(super) async fn sync_feature_genome_action(
+        &self,
+        action: &Action,
+    ) -> Result<Response<<Self as FlightService>::DoActionStream>, Status> {
+        let payload =
+            self.verify_action_payload(action, auth::verify_sync_feature_genome, |p| {
+                p.action.as_str()
+            })?;
+        let dest = validate_export_dest(&payload.dest, &self.scratch_root)?;
+        let scratch_root = self.scratch_root.clone();
+        let result = self
+            .blocking_lake_write("sync_feature_genome", move |conn| {
+                sync_feature_genome(conn, &dest, &scratch_root)
+            })
+            .await?;
         Self::action_response(&result)
     }
 
@@ -439,6 +457,48 @@ fn sync_reference_exclusion(
     dest: &Path,
     scratch_root: &Path,
 ) -> Result<serde_json::Value, Status> {
+    let loaded = replace_mirror(
+        conn,
+        "reference_exclusion",
+        "feature_idx",
+        dest,
+        scratch_root,
+    )?;
+    Ok(serde_json::json!({
+        "feature_count": loaded,
+    }))
+}
+
+/// Replace the DuckLake `feature_genome` mirror wholesale from the control plane's
+/// `(feature_idx, genome_idx)` Parquet at `dest`, as `sync_reference_exclusion`
+/// replaces the blocklist, with the same containment on `dest`. Returns the loaded
+/// row count.
+fn sync_feature_genome(
+    conn: &LakeWriter,
+    dest: &Path,
+    scratch_root: &Path,
+) -> Result<serde_json::Value, Status> {
+    let loaded = replace_mirror(
+        conn,
+        "feature_genome",
+        "feature_idx, genome_idx",
+        dest,
+        scratch_root,
+    )?;
+    Ok(serde_json::json!({ "row_count": loaded }))
+}
+
+/// Replace every row of `qiita_lake.<table>` with `columns` of the Parquet at `dest`,
+/// in one transaction, and return the loaded row count. `table` and `columns` are
+/// constants of the callers. `dest` is resolved by `canonical_scratch_file`, whose
+/// containment `sync_reference_exclusion` explains.
+fn replace_mirror(
+    conn: &LakeWriter,
+    table: &str,
+    columns: &str,
+    dest: &Path,
+    scratch_root: &Path,
+) -> Result<i64, Status> {
     let dest_str = canonical_scratch_file(dest, scratch_root)?;
 
     // Clear-then-reload in one transaction so the swap is atomic and retryable:
@@ -448,26 +508,24 @@ fn sync_reference_exclusion(
 
     let loaded = (|| -> Result<i64, Status> {
         conn.execute(
-            "DELETE FROM qiita_lake.reference_exclusion",
+            &format!("DELETE FROM qiita_lake.{table}"),
             duckdb::params![],
         )
-        .map_err(|e| Status::internal(format!("failed to clear reference_exclusion: {e}")))?;
+        .map_err(|e| Status::internal(format!("failed to clear {table}: {e}")))?;
         // `dest_str` is the canonicalized path, verified above to resolve under
         // the scratch root and to carry no single quote, so inlining it into the
-        // read_parquet literal is safe. Project `feature_idx` by name so the load
-        // is insensitive to any extra column the producer might add later.
+        // read_parquet literal is safe. The columns are projected by name so the
+        // load is insensitive to any extra column the producer might add later.
         let inserted = conn
             .execute(
                 &format!(
-                    "INSERT INTO qiita_lake.reference_exclusion (feature_idx) \
-                     SELECT feature_idx FROM read_parquet('{dest_str}')"
+                    "INSERT INTO qiita_lake.{table} ({columns}) \
+                     SELECT {columns} FROM read_parquet('{dest_str}')"
                 ),
                 duckdb::params![],
             )
             .map_err(|e| {
-                Status::internal(format!(
-                    "failed to load reference_exclusion from {dest_str}: {e}"
-                ))
+                Status::internal(format!("failed to load {table} from {dest_str}: {e}"))
             })?;
         Ok(inserted as i64)
     })();
@@ -483,9 +541,7 @@ fn sync_reference_exclusion(
     conn.execute_batch("COMMIT")
         .map_err(|e| Status::internal(format!("failed to commit sync transaction: {e}")))?;
 
-    Ok(serde_json::json!({
-        "feature_count": loaded,
-    }))
+    Ok(loaded)
 }
 
 /// `dest` resolved through any symlink, as a string safe to inline into a

@@ -1131,4 +1131,15 @@ async def _run_action_primitive(
         )
         return {}
 
+    if entry.name == LibraryPrimitive.SYNC_FEATURE_GENOME:
+        # Post-load `feature_genome` mirror sync, after the exclusion sync and for the
+        # same reasons (see that arm above and the primitive's docstring).
+        await LIBRARY[LibraryPrimitive.SYNC_FEATURE_GENOME](
+            ctx.pool,
+            dest=workspace / "feature_genome.parquet",
+            signing_key=ctx.signing_key,
+            data_plane_url=ctx.data_plane_url,
+        )
+        return {}
+
     raise RuntimeError(f"runner has no adapter for action {entry.name!r}")

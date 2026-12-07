@@ -73,6 +73,7 @@ from .alignment import add_alignment_parser
 from .auth import _handle_login, _handle_token_revoke_all, _handle_whoami, _token_revoke_all
 from .backfill_assembly_gene_call import add_assembly_gene_call_parser
 from .backfill_assembly_placement import add_assembly_placement_parser
+from .backfill_feature_genome import add_feature_genome_parser
 from .backfill_lake_genome import add_lake_genome_parser
 from .backfill_wol_genome_repair import add_wol_genome_repair_parser
 from .check_stored_preflights import add_check_stored_preflights_parser
@@ -524,6 +525,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add_assembly_placement_parser(p_backfill_sub)
     add_wol_genome_repair_parser(p_backfill_sub)
     add_lake_genome_parser(p_backfill_sub)
+    add_feature_genome_parser(p_backfill_sub)
 
     p_scratch = sub.add_parser("scratch", help="Scratch workspace housekeeping")
     p_scratch_sub = p_scratch.add_subparsers(dest="scratch_cmd", required=True)

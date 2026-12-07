@@ -80,6 +80,21 @@ _None yet._
     /home/qiita/qiita-miint/qiita-control-plane/.venv/bin/qiita-admin backfill lake-genome --execute'
   ```
 
+- `[operator]` **Fill the lake's new `feature_genome` mirror from Postgres** after the restart
+  (the data plane must serve the new `sync_feature_genome` DoAction). The reference genome map
+  now streams from the lake and the client refuses it unless it holds the pair count Postgres
+  holds, so every `qiita feature-table build` is refused until this has run; on 2026-12-07
+  `qiita.feature_genome` held 298,423 rows. Dry run first, then `--execute`, then expect
+  `mirror rows after replace` to equal `qiita.feature_genome rows`. Each later reference load
+  ends by replacing it (the new `sync-feature-genome` workflow step). (#1007)
+  ```bash
+  # [operator] in the pulled checkout
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
+    /home/qiita/qiita-miint/qiita-control-plane/.venv/bin/qiita-admin backfill feature-genome'
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
+    /home/qiita/qiita-miint/qiita-control-plane/.venv/bin/qiita-admin backfill feature-genome --execute'
+  ```
+
 ### Notes (no host action)
 
 - (#930) `POST /api/v1/study` and `PATCH /api/v1/study/{study_idx}` answer 409 when the accession
@@ -95,6 +110,13 @@ _None yet._
   fails; every other route, `placement-run/current`
   included, is unaffected. The standard `redeploy.md` restarts both, so this is an ordering
   fact rather than a step.
+- (#1007) `GET /api/v1/reference/{reference_idx}/genome-map/parquet` is removed: a
+  `qiita feature-table build` from an older client fails on it until the client is upgraded.
+  The four reference-load workflows (`reference-add`, `local-reference-add`,
+  `host-reference-add`, `local-host-reference-add`) gain a last `sync-feature-genome` step,
+  which the deploy's `qiita-admin actions sync` (`redeploy.md`) picks up; a load whose sync
+  fails still succeeds, and `qiita-admin backfill feature-genome --execute` reconciles the
+  mirror.
 - (#1007) `GET /api/v1/assembly/{prep_sample_idx}/{processing_idx}/membership/parquet` is
   removed: a `qiita assembly export` from an older client fails on it until the client is
   upgraded. The new client streams the rows as the `assembly_membership` DoGet, which, like

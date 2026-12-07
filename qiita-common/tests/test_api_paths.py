@@ -88,9 +88,14 @@ _TRIPLES: list[tuple[str, str, str]] = [
         "PATH_REFERENCE_GENOME_MAP",
     ),
     (
-        "URL_REFERENCE_GENOME_MAP_PARQUET",
+        "URL_REFERENCE_GENOME_MAP_DOGET",
         "PATH_REFERENCE_PREFIX",
-        "PATH_REFERENCE_GENOME_MAP_PARQUET",
+        "PATH_REFERENCE_GENOME_MAP_DOGET",
+    ),
+    (
+        "URL_REFERENCE_FEATURE_GENOME_SYNC",
+        "PATH_REFERENCE_PREFIX",
+        "PATH_REFERENCE_FEATURE_GENOME_SYNC",
     ),
     # /host-filter-profile
     (

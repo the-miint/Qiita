@@ -10,6 +10,8 @@ against DuckDB and Parquet fixtures rather than a database.
 
 import inspect
 
+import pytest
+
 
 def test_library_exposes_every_named_primitive():
     from qiita_common.api_paths import LibraryPrimitive
@@ -54,6 +56,7 @@ def test_library_re_exports_match_module_callables():
     assert LIBRARY[LibraryPrimitive.DELETE_ALIGNMENT_SAMPLE] is lib.delete_alignment_sample
     assert LIBRARY[LibraryPrimitive.RECONCILE_ALIGNMENT_BLOCK] is lib.reconcile_alignment_block
     assert LIBRARY[LibraryPrimitive.SYNC_REFERENCE_EXCLUSION] is lib.sync_reference_exclusion
+    assert LIBRARY[LibraryPrimitive.SYNC_FEATURE_GENOME] is lib.sync_feature_genome
 
 
 async def test_delete_pool_reads_data_empty_set_short_circuits():
@@ -1180,3 +1183,92 @@ def test_a_genome_link_conflict_longer_than_the_listing_cap_is_still_listed():
     )
     assert len(message) <= FAILURE_REASON_MAX_CHARS
     assert "First 1, by FASTA header: r0xxx" in message
+
+
+class _FakeFeatureGenomePool(_FakeExclusionPool):
+    """`_FakeExclusionPool` whose connection also serves `cursor(sql)`, the
+    `qiita.feature_genome` rows `sync_feature_genome_data` streams."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        super().__init__()
+        self.rows = rows
+
+    def acquire(self):
+        conn = _FakeExclusionPool._Conn(self)
+        rows = self.rows
+
+        def cursor(sql):
+            assert "qiita.feature_genome" in sql
+
+            async def _iter():
+                for row in rows:
+                    yield row
+
+            return _iter()
+
+        conn.cursor = cursor
+
+        class _Acquire:
+            async def __aenter__(self):
+                return conn
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return _Acquire()
+
+
+@pytest.mark.parametrize("n_rows", [0, 3, 10_001], ids=["empty", "one-batch", "two-batches"])
+async def test_sync_feature_genome_data_stages_every_row_and_signs(tmp_path, monkeypatch, n_rows):
+    """Every `qiita.feature_genome` row lands in the staged Parquet, across batches and
+    when there is none (the replace then clears the mirror), under the sync's own
+    advisory lock; the signed payload carries the dest; the data plane's row count is
+    returned."""
+    import json
+
+    import pyarrow.parquet as pq
+
+    from qiita_control_plane.actions import library as lib
+
+    rows = [{"feature_idx": i, "genome_idx": 1_000 + i} for i in range(n_rows)]
+    captured: dict = {}
+
+    def _fake_do_action(action_type, data_plane_url, token, timeout_seconds=None):
+        captured.update(action_type=action_type, token=token, timeout=timeout_seconds)
+        return [_FakeResult(json.dumps({"row_count": n_rows}).encode())]
+
+    monkeypatch.setattr(lib, "_do_action", _fake_do_action)
+    pool = _FakeFeatureGenomePool(rows)
+    dest = tmp_path / "feature_genome" / "feature_genome.parquet"
+
+    count = await lib.sync_feature_genome_data(
+        pool=pool, dest=dest, signing_key=b"\x00" * 32, data_plane_url="grpc://dp:50051"
+    )
+
+    assert count == n_rows
+    assert pool.lock_keys == [lib._FEATURE_GENOME_SYNC_ADVISORY_LOCK_KEY]
+    assert captured["action_type"] == "sync_feature_genome"
+    assert captured["timeout"] == lib._FEATURE_GENOME_SYNC_DO_ACTION_TIMEOUT_S
+    assert _decode_action_payload(captured["token"]) == {
+        "action": "sync_feature_genome",
+        "dest": str(dest),
+    }
+    table = pq.read_table(dest)
+    assert table.column_names == ["feature_idx", "genome_idx"]
+    assert table.to_pylist() == rows
+
+
+async def test_sync_feature_genome_primitive_swallows_a_transient_failure(tmp_path, monkeypatch):
+    """The post-load step logs a data-plane failure rather than failing the load."""
+    import pyarrow.flight as flight
+
+    from qiita_control_plane.actions import library as lib
+
+    async def _boom(**kwargs):
+        raise flight.FlightUnavailableError("data plane down")
+
+    monkeypatch.setattr(lib, "sync_feature_genome_data", _boom)
+    out = await lib.sync_feature_genome(
+        object(), dest=tmp_path / "f.parquet", signing_key=b"k", data_plane_url="grpc://dp:1"
+    )
+    assert out == {"synced_row_count": None, "synced": False}

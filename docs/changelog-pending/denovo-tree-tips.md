@@ -7,11 +7,11 @@
 
 - **`qiita feature-table build` streams each de novo run's genome map and CheckM rows over Flight (#1007).** `POST /api/v1/assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget` signs, behind the genome map's gates, a ticket for a new data-plane surface `assembly_genome_map` (the run's MAG and LCG `(feature_idx, genome_idx)` from the lake) and one for its `bin_quality` rows. The client refuses a contig with no `genome_idx` and a genome with no usable CheckM score, with the server build's wording, now shared in `qiita_common.denovo_genome_quality`.
 - **`qiita-admin backfill lake-genome` (#1007)** fills the lake copy's `assembly_membership.genome_idx` from Postgres, which `backfill assembly-genome` stamps in Postgres only; two new DoActions, `lake_genome_unfilled` and `fill_lake_genome_idx`, list and fill the NULL rows, filling only NULLs and refusing a run it cannot fill whole.
-
+- **`qiita feature-table build` streams the reference genome map over Flight (#1007).** `POST /api/v1/reference/{reference_idx}/genome-map/doget` signs a ticket for a new data-plane surface `reference_genome_map`, `reference_membership` joined to a new lake mirror of `qiita.feature_genome`, and answers the pair count Postgres holds, which the client refuses a stream of another length against. The mirror is replaced whole by a new DoAction `sync_feature_genome`: as a new `sync-feature-genome` tail step of every reference-load workflow, through `POST /api/v1/reference/feature-genome/sync`, and with `qiita-admin backfill feature-genome`.
 - **`qiita assembly export` streams a run's membership rows over Flight (#1007).** The human assembly run mint (`POST /api/v1/assembly/{prep_sample_idx}/{processing_idx}/ticket/doget`) also signs `assembly_membership`, a new data-plane surface over one run's rows in the lake, which the export reads instead of `GET .../membership/parquet`. The lake's rows are the ones a re-run replaces, so the export no longer compares them with Postgres's copy; it still refuses a listed contig with no sequence.
 
 ### Removed
 
+- **`GET /api/v1/reference/{reference_idx}/genome-map/parquet` (#1007).** Its one client, `qiita feature-table build`, streams the map over Flight instead. The capped JSON `.../genome-map` stays. No route answers a Parquet body any more.
 - **`GET /api/v1/assembly/{prep_sample_idx}/{processing_idx}/genome-map/parquet` and `.../genome-quality/parquet` (#1007).** Their one client, `qiita feature-table build`, streams the rows over Flight instead. The capped JSON `.../genome-map` stays.
-
 - **`GET /api/v1/assembly/{prep_sample_idx}/{processing_idx}/membership/parquet` (#1007).** Its one client, `qiita assembly export`, streams the rows over Flight instead. The capped JSON `.../membership` stays.

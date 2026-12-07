@@ -22,7 +22,7 @@ from typing import Annotated
 import asyncpg
 import httpx
 import pyarrow.flight as _flight
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field, ValidationError
 from qiita_common.amplicon_constants import (
     AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
@@ -34,8 +34,9 @@ from qiita_common.api_paths import (
     PATH_REFERENCE_EXCLUSION,
     PATH_REFERENCE_EXCLUSION_BY_IDX,
     PATH_REFERENCE_EXCLUSION_SYNC,
+    PATH_REFERENCE_FEATURE_GENOME_SYNC,
     PATH_REFERENCE_GENOME_MAP,
-    PATH_REFERENCE_GENOME_MAP_PARQUET,
+    PATH_REFERENCE_GENOME_MAP_DOGET,
     PATH_REFERENCE_GENOME_MEMBER,
     PATH_REFERENCE_INDEX,
     PATH_REFERENCE_INDEX_REMOVE,
@@ -66,6 +67,8 @@ from qiita_common.models import (
     ReferenceExclusionListItem,
     ReferenceExclusionMutationResponse,
     ReferenceExclusionSyncResponse,
+    ReferenceFeatureGenomeSyncResponse,
+    ReferenceGenomeMapTicketResponse,
     ReferenceGenomeMember,
     ReferenceIndex,
     ReferenceKind,
@@ -76,14 +79,13 @@ from qiita_common.models import (
     ReferenceStatusUpdate,
     WorkTicketState,
 )
-from qiita_common.parquet import PARQUET_MEDIA_TYPE, PARQUET_RESPONSES
 from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
 
 from ..actions.library import (
     current_placement_runs,
     delete_reference_data,
-    genome_map_parquet,
     mint_phylogeny_edge_id_data,
+    sync_feature_genome_data,
     sync_reference_exclusion_data,
 )
 from ..actions.reference import (
@@ -518,32 +520,42 @@ async def get_reference_genome_map(
     )
 
 
-@router.get(
-    PATH_REFERENCE_GENOME_MAP_PARQUET,
-    response_class=Response,
-    responses=PARQUET_RESPONSES,
-)
-async def get_reference_genome_map_parquet(
+# The data plane's surface over one reference's genome map (`reference_membership`
+# joined to the `feature_genome` mirror); the Rust allowlist names it too.
+REFERENCE_GENOME_MAP_TABLE = "reference_genome_map"
+
+
+@router.post(PATH_REFERENCE_GENOME_MAP_DOGET, status_code=201)
+async def create_reference_genome_map_ticket(
     reference_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
+    signing_key: bytes = Depends(get_flight_signing_key),
     _scope: Principal = Depends(require_scope(Scope.REFERENCE_READ)),
-) -> Response:
-    """The same map as the JSON route above, as Parquet, with no cap.
+) -> ReferenceGenomeMapTicketResponse:
+    """The same pairs as the JSON route above, with no cap: a DoGet ticket for the
+    data plane's `reference_genome_map` surface, and the pair count Postgres holds
+    for the reference (`count_genome_map`).
 
-    Same rows, same four columns, same order — `GENOME_MAP_ROWS_SQL` is shared
-    text, not a second query, so the two forms and `export_member_genome`'s
-    compute-side Parquet cannot disagree about which features have genomes.
+    The surface reads the lake's `feature_genome` mirror, which the control plane
+    replaces from Postgres after each reference load (`sync_feature_genome`). The
+    count is what lets a reader detect a mirror out of step with Postgres: a stream
+    with another row count is refused rather than rolled up short.
 
-    No cap and no `truncated`; `actions.library._genome_map_parquet_body` carries
-    why this form can drop what the JSON route needs.
-
-    404s an unknown reference; a reference with no genome-bearing features is a 200
-    with a zero-row Parquet — a valid file with the right schema, not an empty
-    body, which is what `read_parquet` needs on a 16S reference. Same "empty is a
-    meaningful clean state" posture the JSON route takes."""
+    404s an unknown reference; a reference with no genome-bearing features signs a
+    ticket for an empty stream and a count of 0. Its own route rather than a table of
+    `POST /{reference_idx}/ticket/doget`: that route's answer has no place for the
+    count, and it refuses a reference that is not `active` or `indexing`, which this
+    map, as the JSON route, does not."""
     await require_reference_exists(pool, reference_idx)
-    body = await genome_map_parquet(pool, reference_idx)
-    return Response(content=body, media_type=PARQUET_MEDIA_TYPE)
+    pair_count = await count_genome_map(pool, reference_idx)
+    ticket_bytes = sign_ticket(
+        table=REFERENCE_GENOME_MAP_TABLE,
+        filter={"reference_idx": [reference_idx]},
+        secret=signing_key,
+    )
+    return ReferenceGenomeMapTicketResponse(
+        ticket=base64.b64encode(ticket_bytes).decode(), pair_count=pair_count
+    )
 
 
 @router.get(PATH_REFERENCE_BY_IDX)
@@ -775,6 +787,44 @@ async def sync_reference_exclusion_mirror(
     dest = _require_exclusion_sync_dest(staging_root)
     synced = await _sync_exclusion_to_lake(pool, dest, signing_key, data_plane_url)
     return ReferenceExclusionSyncResponse(synced_feature_count=synced)
+
+
+@router.post(PATH_REFERENCE_FEATURE_GENOME_SYNC, status_code=200)
+async def sync_feature_genome_mirror(
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    signing_key: bytes = Depends(get_flight_signing_key),
+    data_plane_url: str = Depends(get_data_plane_url),
+    staging_root: Path | None = Depends(get_scratch_staging),
+    _scope: Principal = Depends(require_scope(Scope.REFERENCE_WRITE)),
+) -> ReferenceFeatureGenomeSyncResponse:
+    """Replace the data plane's `feature_genome` mirror with `qiita.feature_genome`
+    (`reference:write`, the scope that loads a reference), making no Postgres change.
+    Every reference load runs the same sync as its last step
+    (`actions.library.sync_feature_genome`); this is the recovery when one failed, the
+    DuckLake catalog was rebuilt, or Postgres links changed outside a load (the WoL
+    genome repair). 503 without PATH_SCRATCH, or when a concurrent sync held the lock;
+    502 when the data plane failed. Both can be re-issued: the replace is whole."""
+    if staging_root is None:
+        raise HTTPException(
+            status_code=503,
+            detail="the feature_genome sync requires PATH_SCRATCH to be configured",
+        )
+    dest = staging_root / "feature_genome" / "feature_genome.parquet"
+    try:
+        synced = await sync_feature_genome_data(
+            pool=pool, dest=dest, signing_key=signing_key, data_plane_url=data_plane_url
+        )
+    except asyncpg.LockNotAvailableError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="a concurrent feature_genome sync held the lock; re-issue the request",
+        ) from exc
+    except (_flight.FlightError, RuntimeError) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"the data-plane feature_genome sync failed; re-issue the request: {exc}",
+        ) from exc
+    return ReferenceFeatureGenomeSyncResponse(synced_row_count=synced)
 
 
 @router.post(PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID, status_code=200)
@@ -1009,6 +1059,8 @@ _DOGET_ALLOWED_TABLES = frozenset(
         "reference_phylogeny",
         "reference_placements",
         "reference_annotation",
+        # One reference's genome map, signed by the genome-map ticket route.
+        REFERENCE_GENOME_MAP_TABLE,
         READ_MASKED_TABLE,
         # The alignment sink's DoGet read-side (feature-table OGU consumer), as the
         # exclusion-aware VIEW (raw `alignment` is not Flight-readable). Like
@@ -1084,6 +1136,8 @@ _REFERENCE_DOGET_TABLES = _DOGET_ALLOWED_TABLES - frozenset(
         AMPLICON_SEQUENCE_TABLE,
         # Keyed on placement runs; signed by the assembly placement ticket route.
         PLACEMENT_GENOME_CANDIDATE_TABLE,
+        # Signed by its own route, which answers the pair count beside the ticket.
+        REFERENCE_GENOME_MAP_TABLE,
     }
 )
 

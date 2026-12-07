@@ -184,6 +184,23 @@ fn verify_export_read_rejects_extra_fields() {
     }
 }
 
+// -------------------- sync_feature_genome --------------------
+
+#[test]
+fn verify_sync_feature_genome_round_trip_and_rejects_extra_fields() {
+    let payload = br#"{"action":"sync_feature_genome","dest":"/scratch/feature_genome.parquet"}"#;
+    let ticket = build_ticket(payload, &test_signing_key(), future_expiry(300));
+    let parsed =
+        verify_sync_feature_genome(&ticket, &test_vk()).expect("valid token should verify");
+    assert_eq!(parsed.action, "sync_feature_genome");
+    assert_eq!(parsed.dest, "/scratch/feature_genome.parquet");
+
+    let extra =
+        br#"{"action":"sync_feature_genome","dest":"/scratch/f.parquet","reference_idx":1}"#;
+    let ticket = build_ticket(extra, &test_signing_key(), future_expiry(300));
+    assert!(verify_sync_feature_genome(&ticket, &test_vk()).is_err());
+}
+
 // -------------------- sync_reference_exclusion --------------------
 
 #[test]

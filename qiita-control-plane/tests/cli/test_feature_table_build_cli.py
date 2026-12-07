@@ -32,6 +32,7 @@ from qiita_common.models import (
     AssemblyPlacementTicketResponse,
     DefinitionGroupResolveResponse,
     DefinitionKind,
+    ReferenceGenomeMapTicketResponse,
     deprecated_read_refusal,
 )
 from qiita_common.placement_constants import DEFAULT_CAP_FRACTION
@@ -81,6 +82,7 @@ _ALIGNMENT_TICKET = b"alignment-ticket"
 _LENGTHS_TICKET = b"lengths-ticket"
 _TAXONOMY_TICKET = b"taxonomy-ticket"
 _PHYLOGENY_TICKET = b"phylogeny-ticket"
+_GENOME_MAP_TICKET = b"genome-map-ticket"
 
 # `((c10:0.2,c30:0.5)inner:0.1,c20:0.3);` in the lake's shape, node indices and all, as
 # `read_newick` assigns them at ingest. Written out rather than parsed so the fixture does
@@ -391,11 +393,18 @@ def _patched(
             or {"prep_sample_idx": [1, 2] if cohort is None else cohort}
         ),
     )
+    the_map = genome_map_table(_MAP_ENTRIES if map_entries is None else map_entries)
     monkeypatch.setattr(
         ftc,
-        "_fetch_genome_map",
-        lambda *a, **k: genome_map_table(_MAP_ENTRIES if map_entries is None else map_entries),
+        "_create_genome_map_ticket",
+        lambda *a, **k: ReferenceGenomeMapTicketResponse(
+            ticket=base64.b64encode(_GENOME_MAP_TICKET).decode(), pair_count=the_map.num_rows
+        ),
     )
+    # The reference genome map stream, which every reader map below serves.
+    rec["genome_map_readers"] = {
+        _GENOME_MAP_TICKET: lambda: the_map.select(["feature_idx", "genome_idx"]).to_reader()
+    }
 
     def _exclusion(*args, **kwargs):
         rec["exclusion_fetched"] = True
@@ -525,6 +534,7 @@ def _patched(
         _PHYLOGENY_TICKET: lambda: _phylogeny_reader(
             _PHYLOGENY if phylogeny_rows is None else phylogeny_rows
         ),
+        **rec["genome_map_readers"],
     }
     monkeypatch.setattr("pyarrow.flight.FlightClient", lambda url: _FakeFlightClient(url, readers))
     return rec
@@ -581,7 +591,10 @@ def test_a_zero_threshold_never_opens_the_lengths_stream(monkeypatch, tmp_path):
 
     assert ftc._handle_feature_table_build(args, parser=None) == 0
     assert rec["lengths_minted"] == 0
-    assert _FakeFlightClient.instances[0].tickets == [_ALIGNMENT_TICKET]
+    # The genome map is streamed on a client of its own, before the analytic's.
+    map_client, analytic_client = _FakeFlightClient.instances
+    assert map_client.tickets == [_GENOME_MAP_TICKET]
+    assert analytic_client.tickets == [_ALIGNMENT_TICKET]
     # Every genome survives, including the one a 1% threshold drops per-sample.
     assert len(_table_rows(args.output)) == 3
 
@@ -872,7 +885,7 @@ def test_a_genome_map_over_the_cap_stops_the_build_with_the_size(monkeypatch, tm
         )
 
     _patched(monkeypatch)
-    monkeypatch.setattr(ftc, "_fetch_genome_map", _too_big)
+    monkeypatch.setattr(ftc, "_create_genome_map_ticket", _too_big)
     assert ftc._handle_feature_table_build(_namespace(tmp_path), parser=None) == 1
     err = capsys.readouterr().err
     assert "413" in err
@@ -1782,6 +1795,7 @@ def _patched_combined(
         _PHYLOGENY_TICKET: lambda: _phylogeny_reader(_PHYLOGENY, numbered=True),
         _PLACEMENT_TICKET: candidates.to_reader,
         **genome_readers,
+        **rec["genome_map_readers"],
     }
     monkeypatch.setattr("pyarrow.flight.FlightClient", lambda url: _FakeFlightClient(url, readers))
     return rec
@@ -2432,6 +2446,7 @@ def _patched_two_pools(
         _LENGTHS_TICKET: _lengths_reader,
         _DENOVO_LENGTHS_TICKET: lambda: _lengths_reader_rows(_DENOVO_LENGTHS),
         **genome_readers,
+        **rec["genome_map_readers"],
     }
     if overcounted is not None:
         # The data plane counts one row more than this ticket's stream delivers.
@@ -2554,7 +2569,8 @@ def test_a_single_pool_build_is_one_part(monkeypatch, tmp_path):
     assert rec["ticket_cohort"] == [1, 2]
     assert rec["processing_minted"] == {3: [1, 2]}
     assert [call[:2] for call in rec["resolve_calls"]] == [("alignment", 3), ("alignment", 3)]
-    assert len([t for t in _FakeFlightClient.instances[0].tickets if t == _ALIGNMENT_TICKET]) == 1
+    streamed = [t for client in _FakeFlightClient.instances for t in client.tickets]
+    assert streamed.count(_ALIGNMENT_TICKET) == 1
 
 
 def _resolve_answer(definition_idx, group, samples):

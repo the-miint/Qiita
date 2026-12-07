@@ -2647,3 +2647,46 @@ fn placement_tables_are_not_flight_readable() {
         );
     }
 }
+
+#[test]
+fn build_query_reference_genome_map_serves_one_references_pairs() {
+    let (sql, full) = build_query(
+        "reference_genome_map",
+        &filter_of(&[("reference_idx", vec![serde_json::json!(9)])]),
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(full, "qiita_lake.feature_genome");
+    assert_eq!(
+        sql,
+        "SELECT m.feature_idx, g.genome_idx FROM qiita_lake.reference_membership m \
+         JOIN qiita_lake.feature_genome g USING (feature_idx) WHERE m.reference_idx = 9",
+        "got: {sql}"
+    );
+    assert!(ALLOWED_TABLES.contains(&"reference_genome_map"));
+    // Each refused shape is not exactly one reference.
+    let refused: &[(&str, auth::TicketFilter)] = &[
+        ("empty filter", auth::TicketFilter::new()),
+        (
+            "two references",
+            filter_of(&[(
+                "reference_idx",
+                vec![serde_json::json!(9), serde_json::json!(10)],
+            )]),
+        ),
+        (
+            "an extra column",
+            filter_of(&[
+                ("reference_idx", vec![serde_json::json!(9)]),
+                ("feature_idx", vec![serde_json::json!(1)]),
+            ]),
+        ),
+    ];
+    for (why, filter) in refused {
+        assert!(
+            build_query("reference_genome_map", filter, &[], &[]).is_err(),
+            "{why} must be refused"
+        );
+    }
+}

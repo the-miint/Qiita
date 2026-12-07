@@ -619,6 +619,29 @@ pub fn verify_sync_reference_exclusion(
     serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
 }
 
+/// Parsed payload for the `sync_feature_genome` DoAction.
+///
+/// Wire shape pinned by `qiita_control_plane.actions.library.sync_feature_genome_data`:
+/// `{"action": "sync_feature_genome", "dest": "<abs path>"}`. The control plane writes
+/// the whole of `qiita.feature_genome` as a `(feature_idx, genome_idx)` Parquet at
+/// `dest` on the shared scratch tree, and the data plane replaces its `feature_genome`
+/// mirror with it, as `sync_reference_exclusion` does its blocklist.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncFeatureGenomePayload {
+    pub action: String,
+    pub dest: String,
+}
+
+/// Verify a `sync_feature_genome` DoAction token and return its payload.
+pub fn verify_sync_feature_genome(
+    ticket: &[u8],
+    verifying_key: &VerifyingKey,
+) -> Result<SyncFeatureGenomePayload, AuthError> {
+    let payload_bytes = verify_ticket_raw(ticket, verifying_key)?;
+    serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
+}
+
 /// Parsed payload for the `lake_genome_unfilled` DoAction.
 ///
 /// Wire shape pinned by
