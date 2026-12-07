@@ -237,11 +237,12 @@ _CHECK_VIOLATION_MESSAGES: dict[str, str] = {
     "biosample_matrix_tube_id_format": ("matrix_tube_id must be exactly 10 digits"),
 }
 _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
+# A lock wait past the pool's command timeout surfaces as either of these.
+_LOCK_WAIT_ERRORS = (TimeoutError, asyncpg.QueryCanceledError)
 _AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
 _MSG_BULK_IMPORT_INTERRUPTED = "the batch waited on another import or edit on this study or for this owner and was interrupted; nothing was stored — resubmit the identical request"  # noqa: E501
 _MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL = "column {column!r} would become a new study-local field with the same name as a global field; rename it to the global field's internal_name {internal_name!r}, or link it to that global field with create-field"  # noqa: E501
 _MSG_BULK_IMPORT_OWNER_FIELD_NAMES_GLOBAL = "owner_biosample_id_field_name {name!r} would become a new study-local field with the same name as a global field; choose a different name"  # noqa: E501
-_MSG_BULK_IMPORT_GLOBAL_NAME_TAKEN = "column {global_column!r} fills global field {display_name!r}, but this study's existing field {display_name!r} is not linked to that global field, so its values cannot be written here"  # noqa: E501
 _MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
 _MSG_BULK_IMPORT_APPROVAL_STALE = f"nothing was created. {BIOSAMPLE_BULK_IMPORT_STALE_CODE}"
 _MSG_BULK_IMPORT_APPROVAL_STEPS = "If every column in {report} is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
@@ -463,7 +464,7 @@ async def _with_import_error_mapping[T](
             "a concurrent edit of one of this study's fields interrupted the"
             " import; nothing was stored — resubmit the identical request"
         )
-    except TimeoutError, asyncpg.QueryCanceledError:
+    except _LOCK_WAIT_ERRORS:
         # Each biosample INSERT takes a per-owner lock held until commit, so an
         # import waits behind any other open import for the same owner -- a bulk
         # batch holds it for its whole run. Waiting past the pool's command
@@ -514,11 +515,9 @@ async def _bulk_import_report(
 ) -> BiosampleBulkImportReport:
     """Report how a bulk import would use each of `body.columns` on study_idx; a
     column that the classification refuses is answered with that refusal's HTTP
-    error, and nothing is reported. A 422 also answers a file with a new column
-    named like a global field's display_name, and one with a column that fills a
-    global field directly whose display_name a study field not linked to that
-    global already holds, and one whose new owner_biosample_id field is named like
-    a global field's display_name."""
+    error, and nothing is reported. A 422 also answers a file that would create a
+    study-local field named like a global field's display_name: a new column under
+    global_internal_names, or a new owner_biosample_id field under either setting."""
     row_count = len(body.rows)
     filled_counts = Counter(key for row in body.rows for key in row.metadata)
     attribute_columns = body.attribute_columns
@@ -568,7 +567,7 @@ async def _bulk_import_report(
             raise HTTPException(status_code=422, detail=detail)
 
     # The owner_biosample_id field is created on first use, so the report names it
-    # when it is new; named like a global's display_name, it would block that global.
+    # when it is new, and refuses a name that would block a global, as above.
     owner_field_name = body.rows[0].owner_biosample_id_field_name
     existing_owner_fields = await fetch_study_fields_by_display_names(
         conn, spec=BIOSAMPLE_METADATA_SPEC, study_idx=study_idx, display_names=[owner_field_name]
@@ -588,27 +587,10 @@ async def _bulk_import_report(
             column=owner_field_name, near_matches=owner_near_matches[owner_field_name]
         )
 
-    # Refuse a direct global match whose display_name another study field holds.
-    direct_globals = {
-        field.canonical_display: (column, field.global_field_idx)
-        for column, field in classification.resolved.items()
-        if field.study_field_idx is None
-    }
-    named_study_fields = await fetch_study_fields_by_display_names(
-        conn, spec=BIOSAMPLE_METADATA_SPEC, study_idx=study_idx, display_names=direct_globals
-    )
-    for display_name, study_field in named_study_fields.items():
-        global_column, global_field_idx = direct_globals[display_name]
-        if study_field.global_field_idx != global_field_idx:
-            detail = _MSG_BULK_IMPORT_GLOBAL_NAME_TAKEN.format(
-                global_column=global_column, display_name=display_name
-            )
-            raise HTTPException(status_code=422, detail=detail)
-
     # A direct global match has no study field yet; any other match is a study field.
     matched_on = global_field_key_column(global_internal_names)
     global_field_columns: list[BiosampleBulkImportGlobalFieldColumn] = []
-    study_local_field_columns: list[BiosampleBulkImportStudyFieldColumn] = []
+    study_field_columns: list[BiosampleBulkImportStudyFieldColumn] = []
     for column, field in classification.resolved.items():
         if field.study_field_idx is None:
             global_column = BiosampleBulkImportGlobalFieldColumn(
@@ -625,11 +607,11 @@ async def _bulk_import_report(
                 data_type=field.data_type,
                 linked_global_internal_name=field.internal_name,
             )
-            study_local_field_columns.append(study_column)
+            study_field_columns.append(study_column)
 
     report = BiosampleBulkImportReport(
         global_field_columns=global_field_columns,
-        study_local_field_columns=study_local_field_columns,
+        study_field_columns=study_field_columns,
         new_study_local_field_columns=[
             BiosampleBulkImportNewStudyFieldColumn(column=c, near_matches=near_matches)
             for c, near_matches in classification.new_columns.items()
@@ -769,7 +751,7 @@ async def import_biosamples_bulk(
             await _create_new_column_fields(
                 conn, study_idx=study_idx, report=report, caller_idx=user.principal_idx, tiers=tiers
             )
-        except asyncpg.DeadlockDetectedError, TimeoutError, asyncpg.QueryCanceledError:
+        except (asyncpg.DeadlockDetectedError, *_LOCK_WAIT_ERRORS):
             raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
         checklist_idx_for: dict[str | None, int | None] = {}
         results: list[BiosampleImportResponse] = []

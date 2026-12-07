@@ -262,7 +262,7 @@ def _format_bulk_import_preview(
             if c.linked_global_internal_name
             else ""
         )
-        for c in report.study_local_field_columns
+        for c in report.study_field_columns
     ]
     # Each section's title and one entry per column; an empty section is left out.
     sections = [
@@ -307,7 +307,7 @@ def _new_field_entry(new_field: BiosampleBulkImportNewStudyFieldColumn) -> str:
 
 def _near_match_entry(near_match: FieldNearMatch) -> str:
     """Return one near-match hint, for example "'collection date' [global display_name]"."""
-    scope_label = "global" if near_match.scope == "global" else "study-local"
+    scope_label = "global" if near_match.source == "global" else "study-local"
     return f"{near_match.name!r} [{scope_label} {near_match.name_kind}]"
 
 

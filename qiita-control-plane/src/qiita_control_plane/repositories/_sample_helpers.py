@@ -525,10 +525,12 @@ class StudyFieldConflictError(Exception):
         display_name: str,
         expected_global_field_idx: int,
         found_global_field_idx: int | None,
+        caller_key: str | None = None,
     ) -> None:
         self.entity_kind = entity_kind
         self.study_idx = study_idx
         self.display_name = display_name
+        self.caller_key = caller_key
         self.expected_global_field_idx = expected_global_field_idx
         self.found_global_field_idx = found_global_field_idx
         super().__init__(
@@ -2852,9 +2854,11 @@ async def create_study_field(
         if data_type is None:
             raise ValueError("data_type is required for a purely-local study field")
         # A display_name that already names a global field is accepted here on
-        # purpose; metadata writes keyed on that name are then refused as a
-        # shadowed field, an accepted cost for the study that chose it. A delete
-        # surface for study fields is not built yet.
+        # purpose, as it is for the single import's owner-biosample-id field:
+        # creating one field at a time lets a user who means it do so, though
+        # writes of that global on the study are then refused as shadowed. The
+        # bulk import refuses such a name, since it exists to keep standard users
+        # from that mistake. A delete surface for study fields is not built yet.
         idx, created, _ = await _get_or_create_local_study_field(
             conn,
             spec=spec,
@@ -3343,9 +3347,10 @@ async def _resolve_metadata_field_keys(
     A key matches a global field on display_name, or on internal_name when
     global_internal_names is set (only globals have one), before a study-local
     field on display_name. With allow_local False only global fields match, and
-    any other key raises MetadataUnknownFieldsError at once. A display_name-keyed
-    global match raises StudyFieldConflictError when the study also has a field of
-    that display_name that is purely local or linked to a different global field.
+    any other key raises MetadataUnknownFieldsError at once. A global match raises
+    StudyFieldConflictError, naming the key, when the study already has a field of
+    the global's display_name that is purely local or linked to a different global
+    field, under either keying.
     """
     # Resolve names against global fields first, on internal_name when the
     # caller keyed globals that way, else on display_name.
@@ -3365,6 +3370,18 @@ async def _resolve_metadata_field_keys(
         conn, spec=spec, study_idx=study_idx, display_names=keys
     )
 
+    # A global's values are written through a study field named for its
+    # display_name, so look that name up; under display_name keying it is the key.
+    if global_internal_names:
+        display_name_field_rows = await fetch_study_fields_by_display_names(
+            conn,
+            spec=spec,
+            study_idx=study_idx,
+            display_names=[row.display_name for row in global_field_rows.values()],
+        )
+    else:
+        display_name_field_rows = study_field_rows
+
     # Partition each name into a ResolvedField carrying its write path. A direct
     # global match routes through the global (study_field minted at write, so
     # study_field_idx stays None); a study-local alias routes through its global
@@ -3375,21 +3392,22 @@ async def _resolve_metadata_field_keys(
         curr_global_field = global_field_rows.get(curr_name)
         curr_study_field = study_field_rows.get(curr_name)
         if curr_global_field is not None:
-            # A coincidental same-display study field bound to a different global
-            # is a real ambiguity only when the caller keyed by display_name;
-            # under internal-name keying the two live in distinct namespaces, so
-            # the internal-name match is authoritative and the check is skipped.
+            # A study field holding the global's display_name but not linked to it
+            # would take the global's values, so the key cannot be written. Under
+            # internal-name keying, a study field named like the key itself is a
+            # different name and does not collide.
+            curr_display_name_field = display_name_field_rows.get(curr_global_field.display_name)
             if (
-                not global_internal_names
-                and curr_study_field is not None
-                and curr_study_field.global_field_idx != curr_global_field.global_field_idx
+                curr_display_name_field is not None
+                and curr_display_name_field.global_field_idx != curr_global_field.global_field_idx
             ):
                 raise StudyFieldConflictError(
                     entity_kind=spec.entity_kind,
                     study_idx=study_idx,
-                    display_name=curr_name,
+                    display_name=curr_global_field.display_name,
                     expected_global_field_idx=curr_global_field.global_field_idx,
-                    found_global_field_idx=curr_study_field.global_field_idx,
+                    found_global_field_idx=curr_display_name_field.global_field_idx,
+                    caller_key=curr_name,
                 )
             resolved[curr_name] = ResolvedField(
                 caller_key=curr_name,
@@ -3586,14 +3604,14 @@ async def fetch_near_matches(
     candidates: list[FieldNearMatch] = []
     for row in global_rows:
         candidates.append(
-            FieldNearMatch(name=row["display_name"], scope="global", name_kind="display_name")
+            FieldNearMatch(name=row["display_name"], source="global", name_kind="display_name")
         )
         candidates.append(
-            FieldNearMatch(name=row["internal_name"], scope="global", name_kind="internal_name")
+            FieldNearMatch(name=row["internal_name"], source="global", name_kind="internal_name")
         )
     for row in study_rows:
         candidates.append(
-            FieldNearMatch(name=row["display_name"], scope="local", name_kind="display_name")
+            FieldNearMatch(name=row["display_name"], source="study", name_kind="display_name")
         )
 
     # The comparison grows with the file's new columns times the field catalog,

@@ -6789,7 +6789,7 @@ async def test_bulk_import_conflict_found_at_write_falls_back_and_names_the_row(
 _WRONG_APPROVAL_CODE = "0" * BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH
 _EMPTY_BULK_REPORT = {
     "global_field_columns": [],
-    "study_local_field_columns": [],
+    "study_field_columns": [],
     "new_study_local_field_columns": [],
     "blank_cells": [],
     "blank_attribute_cells": [],
@@ -6894,7 +6894,7 @@ async def test_import_biosamples_bulk_preview(ctx, matched_on, global_internal_n
                 "data_type": FieldDataType.TEXT,
             }
         ],
-        "study_local_field_columns": [
+        "study_field_columns": [
             {
                 "column": local_name,
                 "data_type": FieldDataType.TEXT,
@@ -6907,12 +6907,12 @@ async def test_import_biosamples_bulk_preview(ctx, matched_on, global_internal_n
                 "near_matches": [
                     {
                         "name": global_field["display_name"],
-                        "scope": "global",
+                        "source": "global",
                         "name_kind": "display_name",
                     },
                     {
                         "name": global_field["internal_name"],
-                        "scope": "global",
+                        "source": "global",
                         "name_kind": "internal_name",
                     },
                 ],
@@ -7010,7 +7010,7 @@ async def test_import_biosamples_bulk_approval_code_stale(ctx):
     report = {
         **_EMPTY_BULK_REPORT,
         "new_owner_biosample_id_field": _new_owner_field(rows),
-        "study_local_field_columns": [
+        "study_field_columns": [
             {
                 "column": new_column,
                 "data_type": FieldDataType.TEXT,
@@ -7084,7 +7084,7 @@ async def test_import_biosamples_bulk_preview_attribute_named_metadata_column(ct
     report = {
         **_EMPTY_BULK_REPORT,
         "new_owner_biosample_id_field": _new_owner_field(rows),
-        "study_local_field_columns": [
+        "study_field_columns": [
             {
                 "column": "matrix_tube_id",
                 "data_type": FieldDataType.TEXT,
@@ -7190,10 +7190,10 @@ async def test_import_biosamples_bulk_new_column_fields_roll_back(ctx):
     ids=["no-columns", "filled-attribute-column", "code-ignored"],
 )
 async def test_import_biosamples_bulk_no_report(ctx, attribute_column, approval_code):
-    """Tests the case where a file's report would be empty (an existing owner id
-    field, and no other columns or only attribute columns with every cell filled):
-    the rows are created on the first call, and an approval code sent with it is
-    ignored."""
+    """Tests the case where a file's report would be empty (an existing
+    owner-biosample-id field, and no other columns or only attribute columns with
+    every cell filled): the rows are created on the first call, and an approval code
+    sent with it is ignored."""
     study_idx = await _seed_study(
         ctx, owner_idx=ctx["wet_session"]["principal_idx"], suffix="bulk-no-report"
     )
@@ -7217,17 +7217,17 @@ async def test_import_biosamples_bulk_no_report(ctx, attribute_column, approval_
 
 
 async def test_import_biosamples_bulk_preview_new_owner_field(ctx):
-    """Tests the case where a file with no other columns names an owner id field
-    that the study lacks but that resembles one of its fields: the route answers
-    with a report naming the field it would create, with the near match, and
-    creates nothing."""
+    """Tests the case where a file with no other columns names an
+    owner-biosample-id field that the study lacks but that resembles one of its
+    fields: the route answers with a report naming the field it would create, with
+    the near match, and creates nothing."""
     study_idx, _, local_name = await _seed_bulk_report_study(ctx, suffix="bulk-new-owner")
     rows = _bulk_rows(ctx["wet_session"]["principal_idx"], local_name[:-1], ["A"])
     payload = {"rows": rows, "columns": []}
 
     resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
 
-    near_match = {"name": local_name, "scope": "local", "name_kind": "display_name"}
+    near_match = {"name": local_name, "source": "study", "name_kind": "display_name"}
     report = {
         **_EMPTY_BULK_REPORT,
         "new_owner_biosample_id_field": _new_owner_field(rows, [near_match]),
@@ -7241,9 +7241,9 @@ async def test_import_biosamples_bulk_preview_new_owner_field(ctx):
 async def test_import_biosamples_bulk_preview_owner_field_named_like_global(
     ctx, global_internal_names
 ):
-    """Tests the case where a file names a new owner id field with a global
-    field's display_name, under either naming setting: the request is refused
-    with a 422, not a report, and nothing is created."""
+    """Tests the case where a file names a new owner-biosample-id field with a
+    global field's display_name, under either naming setting: the request is
+    refused with a 422, not a report, and nothing is created."""
     study_idx, global_field, _ = await _seed_bulk_report_study(ctx, suffix="bulk-owner-global")
     owner_field = global_field["display_name"]
     rows = _bulk_rows(ctx["wet_session"]["principal_idx"], owner_field, ["A"])
@@ -7348,7 +7348,7 @@ async def test_import_biosamples_bulk_preview_linked_study_field(ctx):
     report = {
         **_EMPTY_BULK_REPORT,
         "new_owner_biosample_id_field": _new_owner_field(rows),
-        "study_local_field_columns": [
+        "study_field_columns": [
             {
                 "column": alias,
                 "data_type": FieldDataType.TEXT,
@@ -7401,14 +7401,56 @@ async def test_import_biosamples_bulk_preview_global_name_taken(ctx, linked_to_o
 
     resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
 
-    display_name = global_field["display_name"]
+    conflict = (
+        "a field of that name bound to a different global field"
+        if linked_to_other_global
+        else "a purely-local field of that name"
+    )
     expected_detail = (
-        f"column {global_column!r} fills global field {display_name!r}, but this"
-        f" study's existing field {display_name!r} is not linked to that global field,"
-        " so its values cannot be written here"
+        f"metadata field {global_column!r} fills global field"
+        f" {global_field['display_name']!r}, but this study already has {conflict}"
     )
     assert (resp.status_code, resp.json()["detail"]) == (422, expected_detail)
     assert await _bulk_study_counts(ctx, study_idx) == (0, 2)
+
+
+async def test_import_biosamples_bulk_preview_global_name_held_by_same_global(ctx):
+    """Tests the case where, under internal names, a column fills a global field
+    whose display_name the study already uses for a field linked to that same
+    global: the route answers with a report, not a refusal."""
+    study_idx, global_field, _ = await _seed_bulk_report_study(ctx, suffix="bulk-name-same")
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    await seed_globally_linked_study_field(
+        ctx["pool"],
+        spec=BIOSAMPLE_METADATA_SPEC,
+        study_idx=study_idx,
+        global_field_idx=global_field["idx"],
+        display_name=global_field["display_name"],
+        created_by_idx=wet_idx,
+    )
+    global_column = global_field["internal_name"]
+    rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), ["A"])
+    rows[0]["metadata"] = {global_column: "g0"}
+    rows[0]["global_internal_names"] = True
+    payload = {"rows": rows, "columns": [global_column]}
+
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+
+    report = {
+        **_EMPTY_BULK_REPORT,
+        "new_owner_biosample_id_field": _new_owner_field(rows),
+        "global_field_columns": [
+            {
+                "column": global_column,
+                "matched_on": "internal_name",
+                "internal_name": global_field["internal_name"],
+                "display_name": global_field["display_name"],
+                "data_type": FieldDataType.TEXT,
+            }
+        ],
+    }
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["report"] == report
 
 
 def test__bulk_import_approval_code():

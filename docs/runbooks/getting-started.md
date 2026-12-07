@@ -165,10 +165,10 @@ of three kinds.
 **The owner's biosample name.** One column, under any header you choose (such as
 `sample_id`), holds your own name for each biosample, the name that matches your own
 records. Every row needs one. It is stored under a field of that name, created on this
-study the first time it is used; the report below names it then. It does not travel with the biosample: someone reading
-the biosample on its own sees only the shared metadata, but anyone with `member` access
-or above on *this study* sees it, so keep any personally identifying information out
-of it.
+study the first time it is used; the report below names it then. It does not travel
+with the biosample: someone reading the biosample on its own sees only the shared
+metadata, but anyone with `member` access or above on *this study* sees it, so keep any
+personally identifying information out of it.
 
 **Attributes.** A column headed with one of the reserved names `biosample_accession`,
 `ena_sample_accession`, `matrix_tube_id` or `metadata_checklist_name` sets that value
@@ -204,6 +204,19 @@ Each metadata header is matched, exactly and with case, against:
 A column blank in every row is skipped, and no field is created for it. Each value is
 parsed into its field's data type when the biosamples are created.
 
+A global field's values on a study are written through a field named for the global
+field's display name, so a study field of that name that is not linked to the global
+field keeps the global field from being filled on that study. `bulk-create` is built to
+catch mistakes like this before anything is created, so it refuses, without a report, a
+file that would create such a field: with `--global-internal-names`, a new column whose
+header is a global field's display name; and, under either setting, an owner's biosample
+name field that would be created with a global field's display name. A user who means
+to create such a field can do it one at a time, with `create-field`
+([Appendix B](#appendix-b-creating-a-study-field-yourself)) or `qiita biosample create`
+([Appendix C](#appendix-c-adding-one-biosample-at-a-time)). Once such a field exists,
+every import that fills that global field on the study is refused, in bulk or one at a
+time.
+
 The global fields `host taxon id` and `qiita sample type` need care. `host taxon id`
 names the host, and is left out when the biosample has no host (such as for an
 environmental biosample). It takes an NCBI taxonomy id — the number, not the name —
@@ -226,7 +239,8 @@ columns that would fill a global field or an existing study field, with each fie
 data type; those that would become new `text` fields, with any field names that they
 resemble, to catch a misspelled header; the owner's biosample name field, when the run
 would create it, with the field names that it resembles; the columns with blank cells;
-and the columns blank in every row, which are skipped — and exits with status 1. The report's first lines carry an approval code.
+and the columns blank in every row, which are skipped — and exits with status 1. The
+report's first lines carry an approval code.
 
 If every column is used as you intend, run the same command again with
 `--approval-code` and that code: the biosamples and any new fields are then created
@@ -275,10 +289,10 @@ Columns with blank cells (a blank cell records nothing for that biosample; to re
 
 `matrix_tube_id` is an attribute column with every cell filled, so the report has
 nothing to say about it. This is the study's first import under `sample_id`, so the
-report names the field that would hold the owner's names. The extraction blank has no host, so its blank
-`host_taxon_id` cell is intended. Without `--global-internal-names`, both headers
-would have been listed as new text fields resembling the global fields — a sign to add
-the flag. Every column is used as intended, so approve:
+report names the field that would hold the owner's names. The extraction blank has no
+host, so its blank `host_taxon_id` cell is intended. Without `--global-internal-names`,
+both headers would have been listed as new text fields resembling the global fields — a
+sign to add the flag. Every column is used as intended, so approve:
 
 ```bash
 qiita biosample bulk-create \
@@ -374,9 +388,10 @@ be split that way, since each file would create the same biosamples again; ask y
 Qiita admin, as raising the limit needs a change to Qiita itself.
 
 `--owner-biosample-id-field-name` cannot be, in any letter case, one of the output
-column names (`biosample_idx`, `export_entity_id`) or one of the reserved names. A study
-field with the same name as a reserved name cannot be filled from a file, since that
-column sets the attribute. Either can be done one biosample at a time
+column names (`biosample_idx`, `export_entity_id`) or one of the reserved names; nor,
+for a field the run would create, a global field's display name. A study field with the
+same name as a reserved name cannot be filled from a file, since that column sets the
+attribute. Each of these can be done one biosample at a time
 ([Appendix C](#appendix-c-adding-one-biosample-at-a-time)).
 
 The examples name the study by the `STUDY_EXPORT_ID` kept in step 2; `--study-idx` and

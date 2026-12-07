@@ -23,7 +23,12 @@
   without one. A request is limited to 200 columns, and every row must share one
   `global_internal_names` setting. A column that the rows use both as an attribute
   and as a metadata key is refused. Under internal names, so is a new column named
-  like a global field's display name, and a column that fills a global field whose
-  display name an existing study field not linked to that global holds. A new
-  owner_biosample_id field is named in the report, so creating it needs the code, and
-  one named like a global field's display name is refused.
+  like a global field's display name. A new owner_biosample_id field is named in the
+  report, so creating it needs the code, and one named like a global field's display
+  name is refused.
+- **A metadata write whose key fills a global field is refused before any row is
+  written when the study already has a field of that global's display name that is
+  not linked to the global, under either naming setting (#N).** Under internal names
+  the same 422 used to come only from the write. The 422's detail changed for every
+  metadata write route: it now reads "metadata field '<key>' fills global field
+  '<display name>', but this study already has …", naming the key that was sent.

@@ -335,8 +335,9 @@ class BiosampleBulkImportStudyFieldColumn(BaseModel):
 
 
 class BiosampleBulkImportNewStudyFieldColumn(BaseModel):
-    """A column that names no field and would become a new study-local text
-    field, with the field names that it resembles."""
+    """A name that matches no field and would become a new study-local text
+    field (a metadata column, or the owner_biosample_id field, which is created
+    unique), with the field names that it resembles."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -356,16 +357,16 @@ class BiosampleBulkImportBlankCells(BaseModel):
 
 class BiosampleBulkImportReport(BaseModel):
     """How a bulk biosample import would use each column of its file: the
-    metadata columns that fill a global field, fill an existing study-local
-    field, or would become new local text fields; the metadata and attribute
-    columns with blank cells; the metadata columns blank in every row, which are
-    skipped; and the owner_biosample_id field when the import would create it,
-    or None when the study already has it."""
+    metadata columns that fill a global field, fill an existing study field, or
+    would become new local text fields; the metadata and attribute columns with
+    blank cells; the metadata columns blank in every row, which are skipped; and
+    the owner_biosample_id field when the import would create it, or None when
+    the study already has it."""
 
     model_config = ConfigDict(extra="forbid")
 
     global_field_columns: list[BiosampleBulkImportGlobalFieldColumn]
-    study_local_field_columns: list[BiosampleBulkImportStudyFieldColumn]
+    study_field_columns: list[BiosampleBulkImportStudyFieldColumn]
     new_study_local_field_columns: list[BiosampleBulkImportNewStudyFieldColumn]
     blank_cells: list[BiosampleBulkImportBlankCells]
     blank_attribute_cells: list[BiosampleBulkImportBlankCells]

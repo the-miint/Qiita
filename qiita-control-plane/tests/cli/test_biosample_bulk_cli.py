@@ -225,7 +225,7 @@ _PREVIEW_DETAIL = {
                 "data_type": FieldDataType.TERMINOLOGY,
             }
         ],
-        "study_local_field_columns": [
+        "study_field_columns": [
             {
                 "column": "depth",
                 "data_type": FieldDataType.TEXT,
@@ -241,8 +241,8 @@ _PREVIEW_DETAIL = {
             {
                 "column": "colection date",
                 "near_matches": [
-                    {"name": "collection date", "scope": "global", "name_kind": "display_name"},
-                    {"name": "collection_date", "scope": "global", "name_kind": "internal_name"},
+                    {"name": "collection date", "source": "global", "name_kind": "display_name"},
+                    {"name": "collection_date", "source": "global", "name_kind": "internal_name"},
                 ],
             },
             {"column": "notes", "near_matches": []},
@@ -252,7 +252,7 @@ _PREVIEW_DETAIL = {
         "empty_columns": ["extra"],
         "new_owner_biosample_id_field": {
             "column": _OWNER_BIOSAMPLE_ID_COLUMN,
-            "near_matches": [{"name": "sample_id", "scope": "local", "name_kind": "display_name"}],
+            "near_matches": [{"name": "sample_id", "source": "study", "name_kind": "display_name"}],
         },
     },
 }
