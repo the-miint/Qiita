@@ -1,0 +1,69 @@
+action_id: verify-data-type
+version: 1.0.0
+target_kind: prep_sample
+target_processing_kinds: [sequenced]
+
+description: >
+  Check one prep_sample's stored reads against what its prep protocol expects. Subsamples
+  the raw reads (10,000 short, 1,000 long), scans them with nhmmer against the Rfam rRNA
+  models (16S, 18S, 23S/28S, 5S/5.8S), and persists a `data_type` QC check: the verdict plus
+  the read count per class and the model they were classified with.
+
+scopes:
+  - prep_sample:write
+
+# Exports the prep_sample's raw, human-containing reads, so admin-only like read-mask.
+audience:
+  service: false
+  human_roles: [wet_lab_admin, system_admin]
+
+context_schema:
+  type: object
+
+steps:
+  - step: marker_sample
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.read_subsample_fasta
+    inputs: [reads]
+    params:
+      prep_protocol: prep_protocol
+    outputs: [marker_sample_fasta]
+    # Measured peak 1.9 GB on 4M x 1.5 kb reads at 6 GB; 4 GB ran out.
+    baseline_resources:
+      cpu: 2
+      mem_gb: 6
+      walltime: PT30M
+
+  # Container step until duckdb-miint#56 (`search_sequences_hmmsearch`) lands; see docs/duckdb-miint.md.
+  - step: marker_scan
+    step_type: singleton
+    container: hmmer-3.4-rfam-15.1-rrna.sif
+    entrypoint: /opt/qiita/entrypoint.sh
+    inputs: [marker_sample_fasta]
+    outputs: [marker_hits, marker_model]
+    baseline_resources:
+      cpu: 2
+      mem_gb: 2
+      walltime: PT1H
+
+  - step: verify_data_type
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.marker_gene_check
+    inputs: [marker_sample_fasta, marker_hits, marker_model]
+    params:
+      prep_protocol: prep_protocol
+    outputs: [qc_checks]
+    # Measured peak 187 MB; 4 GB is that plus DuckDB's headroom at one thread (3 GB).
+    baseline_resources:
+      cpu: 1
+      mem_gb: 4
+      walltime: PT15M
+
+  - action: persist-qc-checks
+    inputs: [qc_checks]
+    outputs: []
+
+action_ceiling:
+  cpu: 4
+  mem_gb: 8
+  walltime: PT4H

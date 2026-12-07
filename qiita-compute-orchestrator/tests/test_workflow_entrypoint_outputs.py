@@ -52,6 +52,7 @@ _EXPECTED_ENTRYPOINTS = {
     ("long-read-assembly", "jest_filter"),
     ("assembly-placement", "jest_filter"),
     ("read-mask", "lima"),
+    ("verify-data-type", "marker_scan"),
 }
 
 # A manifest `<name>=<relpath>` pair. The output-root argument the direct

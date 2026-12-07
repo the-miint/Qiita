@@ -62,6 +62,56 @@ class BatchImportRequest(BaseModel):
     accessions: list[str] = Field(min_length=1)
 
 
+class DownloadSource(StrEnum):
+    """A source of a run's reads: NCBI's SRA object or ENA's FASTQs. A ticket's
+    `download_source` is the order they are tried in; a stored run's `reads_source` is
+    the one its reads came from. The values are the CHECK on
+    `qiita.sequenced_sample.reads_source` (TEXT/CHECK, not a Postgres ENUM; see
+    CLAUDE.md "Enum parity")."""
+
+    SRA = "sra"
+    ENA = "ena"
+
+
+# The order `ingest_ena_reads` tries the sources in when a ticket names none.
+DEFAULT_DOWNLOAD_SOURCES: tuple[DownloadSource, ...] = (DownloadSource.SRA, DownloadSource.ENA)
+
+# NCBI's public copy of the SRA on AWS Open Data, read anonymously. A public run's object
+# is `<bucket>/sra/<run>/<run>`, the location NCBI's SRA Data Locator
+# (`locate.ncbi.nlm.nih.gov/sdl/2/retrieve?acc=<run>`) names; a run with no object
+# answers 404.
+SRA_BUCKET_URL = "https://sra-pub-run-odp.s3.amazonaws.com"
+
+
+class IntegrityCheck(StrEnum):
+    """The check a stored run's reads passed. The values are the CHECK on
+    `qiita.sequenced_sample.download_integrity_check`.
+
+    - `fastq_md5`: from ENA, each FASTQ checked against ENA's `fastq_md5` (by miint, and
+      by the job for a paired run's unpaired FASTQ), and the run's spot and base counts
+      against the Portal's `read_count` / `base_count` when it reports them. It does not
+      record whether counts were compared, nor a FASTQ miint read unchecked because ENA
+      lists no `fastq_md5` for it.
+    - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
+      Portal's `read_count` / `base_count`, on top of the checksums `read_sra` verifies;
+      the spot count alone where the Portal reports no `base_count` (0 or none).
+    - `sra_checksums`: from SRA, only the checksums `read_sra` verifies, because the
+      Portal reports no reads for the run.
+
+    `fastq_md5` goes only with ENA as the source, the other two only with SRA; the
+    `sequenced_sample_reads_source_pair` CHECK refuses any other pairing.
+
+    `read_sra` verifies every checksum the object stores, but not every column stores
+    one, so some damage goes undetected; SRA objects carry no digest that maps to
+    `fastq_md5` (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`,
+    "Behavior").
+    """
+
+    FASTQ_MD5 = "fastq_md5"
+    PORTAL_COUNTS = "portal_counts"
+    SRA_CHECKSUMS = "sra_checksums"
+
+
 class EnaRunImportOutcome(BaseModel):
     """One ENA run's registration outcome within a batch item, surfaced on
     `GET /api/v1/ena-import-batch/{idx}`.
@@ -78,16 +128,39 @@ class EnaRunImportOutcome(BaseModel):
     failure_reason: str | None = None
     failure_type: FailureType | None = None
     metadata_warnings: list[str] = Field(default_factory=list)
+    # Where a stored run's reads came from, and the check they passed; null until
+    # the run's reads are stored, and for runs stored before sources were recorded.
+    reads_source: DownloadSource | None = None
+    download_integrity_check: IntegrityCheck | None = None
 
 
 class FailedRunOutcome(BaseModel):
     """One run `ingest_ena_reads` could not store, as listed in its `run_outcomes`
     output for `persist-ena-run-outcomes`."""
 
+    model_config = ConfigDict(extra="forbid")
+
     prep_sample_idx: int
     ena_run_accession: str
     failure_reason: str
     failure_type: FailureType
+
+
+class StoredRunOutcome(BaseModel):
+    """One run `ingest_ena_reads` stored, as listed in its `run_outcomes` output: the
+    source its reads came from and the check they passed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    prep_sample_idx: int
+    ena_run_accession: str
+    reads_source: DownloadSource
+    download_integrity_check: IntegrityCheck
+
+
+# One entry of `run_outcomes`. Both kinds forbid extra fields, so an entry parses as
+# exactly one of them.
+RunOutcome = StoredRunOutcome | FailedRunOutcome
 
 
 class BatchImportItem(BaseModel):

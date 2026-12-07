@@ -594,6 +594,14 @@ if run_module_probe qiita_compute_orchestrator.ena_reachability_check; then
 else
     echo "{_PROBE_LINE_PREFIX} ena-from-compute=fail err=$MODULE_PROBE_ERR"
 fi
+
+# Outbound HTTPS to NCBI's SRA bucket, where downloads go first; what a red row means
+# is on `sra_reachability_check`.
+if run_module_probe qiita_compute_orchestrator.sra_reachability_check; then
+    echo "{_PROBE_LINE_PREFIX} sra-from-compute=ok"
+else
+    echo "{_PROBE_LINE_PREFIX} sra-from-compute=fail err=$MODULE_PROBE_ERR"
+fi
 exit 0
 """
 

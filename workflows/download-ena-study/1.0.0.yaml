@@ -3,8 +3,9 @@ version: 1.0.0
 target_kind: sequenced_pool
 
 description: >
-  Download a registered ENA study's reads via miint `read_ena_sequences`
-  and store them once into the DuckLake `read` table — the ENA-fetch
+  Download a registered ENA study's reads, each run from NCBI's SRA via miint
+  `read_sra` or from ENA via `read_ena_sequences` (`download_source`, SRA first
+  by default), and store them once into the DuckLake `read` table — the ENA-fetch
   analog of the bcl-convert workflow (metadata + identity registration
   happens beforehand, in the control plane's `ena_import` module; this
   workflow is the read-storage half). There is no `study` ScopeTargetKind
@@ -20,13 +21,13 @@ description: >
   roster from a LIVE Postgres query (`ena_run_map`, unlike bcl-convert's
   action-context-embedded `sample_map` — the orchestrator has no DB
   access to enumerate the pool itself). The `ingest_ena_reads` step then
-  fetches every run with `read_ena_sequences`, mints a sequence_idx range
+  fetches every run from its first source that has it, mints a sequence_idx range
   per run, and writes the FULL reads into the DuckLake `read` table (once,
   independent of any mask) plus a durable per-sample copy the repeatable
   read-mask workflow consumes. A run whose fetch fails permanently, or transiently
   once the ticket's retries are spent, does not fail the pool when another run was
   stored: `persist-ena-run-outcomes` records it on its sequenced_sample and
-  releases the range minted for it. Transport is pinned to `download_method: http` (no Aspera key-staging exists in the compute env; see
+  releases the range minted for it, and records each stored run's source. Transport is pinned to `download_method: http` (no Aspera key-staging exists in the compute env; see
   `docs/architecture.md`'s ENA Study Import download-ticket-granularity decision).
 
 scopes: []
@@ -59,6 +60,15 @@ context_schema:
     download_method:
       type: string
       enum: [http]
+    # Where reads come from, in the order tried: each run from the first source
+    # that has it (`sra`: NCBI's SRA object; `ena`: ENA's FASTQs). Comma-joined,
+    # because a `params:` value reaches the job as a string; omitted -> the job's
+    # default, `sra,ena`. `ena` alone reads every run from ENA and never asks SRA.
+    # The pattern lists every order of qiita_common's `DownloadSource` values; a
+    # control-plane test holds it to the enum.
+    download_source:
+      type: string
+      pattern: "^(sra|ena|sra,ena|ena,sra)$"
     # Runs fetched at once per ticket; omitted -> the job's default.
     run_concurrency:
       type: integer
@@ -73,7 +83,7 @@ context_schema:
 
 steps:
   # Store the pool's reads once. For each run in `ena_run_map`, fetch its
-  # reads via read_ena_sequences, mint a sequence_idx range, and write
+  # reads from its first source that has it, mint a sequence_idx range, and write
   # the full reads — into `read/<prep_sample_idx>.parquet` (the register
   # part) and the durable per-sample copy under `reads_staging_root`.
   # Idempotent: a run whose durable copy exists is skipped, so a ticket
@@ -83,12 +93,13 @@ steps:
     module: qiita_compute_orchestrator.jobs.ingest_ena_reads
     # `ena_run_map` and `reads_staging_root` are runner-resolved before the
     # loop (_stage_ena_run_roster / READS_STAGING_ROOT_BINDING).
-    # `download_method` rides through action_context via `params:` (a
-    # scalar, not a path) — optional; the job defaults to 'http' when
-    # a submitter omits it.
+    # `download_method` and `download_source` ride through action_context via
+    # `params:` (scalars, not paths) — optional; the job defaults to 'http'
+    # and 'sra,ena' when a submitter omits them.
     inputs: [ena_run_map, reads_staging_root]
     params:
       download_method: download_method
+      download_source: download_source
       run_concurrency: run_concurrency
       final_attempt: final_attempt
     outputs: [read_staging_dir, run_outcomes]

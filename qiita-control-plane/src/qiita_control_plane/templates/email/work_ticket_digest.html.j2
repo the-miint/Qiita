@@ -53,6 +53,9 @@
             partial: {{ t.failed_runs }} run{{ 's' if t.failed_runs != 1 else '' }} failed
             {% if t.batch_idx %}(see <code>qiita ena-import-status {{ t.batch_idx }}</code>){% endif %}
             {% endif %}
+            {% if t.reads_sources %}
+            stored runs: {% for source, n in t.reads_sources.items() %}{{ n }} from {{ source | upper }}{{ ', ' if not loop.last else '' }}{% endfor %}
+            {% endif %}
           </td>
         </tr>
         {% endfor %}

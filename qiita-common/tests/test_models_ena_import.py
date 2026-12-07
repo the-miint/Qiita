@@ -184,3 +184,81 @@ def test_batch_import_summary_rejects_unknown_state_key():
             created_at="2026-11-04T10:00:00Z",
             item_state_counts={"bogus": 1},
         )
+
+
+def test_run_outcomes_parse_a_stored_and_a_failed_run_apart():
+    """`run_outcomes` lists both kinds; each entry parses as the kind it is, so the
+    persist step records a source for a stored run and a failure for a failed one."""
+    from pydantic import TypeAdapter
+
+    from qiita_common.models import FailureType
+    from qiita_common.models.ena_import import (
+        DownloadSource,
+        FailedRunOutcome,
+        IntegrityCheck,
+        RunOutcome,
+        StoredRunOutcome,
+    )
+
+    stored = StoredRunOutcome(
+        prep_sample_idx=10,
+        ena_run_accession="SRR001",
+        reads_source=DownloadSource.SRA,
+        download_integrity_check=IntegrityCheck.PORTAL_COUNTS,
+    )
+    failed = FailedRunOutcome(
+        prep_sample_idx=11,
+        ena_run_accession="SRR002",
+        failure_reason="no source had it",
+        failure_type=FailureType.PERMANENT,
+    )
+    adapter = TypeAdapter(list[RunOutcome])
+    parsed = adapter.validate_json(adapter.dump_json([stored, failed]))
+    assert parsed == [stored, failed]
+    assert [type(p) for p in parsed] == [StoredRunOutcome, FailedRunOutcome]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"failure_reason": "x"}, {"reads_source": "sra", "download_integrity_check": "fastq_md5"}],
+    ids=["stored-with-a-failure", "failed-with-a-source"],
+)
+def test_a_run_outcome_cannot_be_both_stored_and_failed(extra):
+    """A run is stored or failed, never both: an entry carrying the other kind's
+    fields is refused instead of parsing as one and dropping the rest."""
+    from pydantic import TypeAdapter
+
+    from qiita_common.models.ena_import import RunOutcome
+
+    base = (
+        {"reads_source": "sra", "download_integrity_check": "portal_counts"}
+        if "failure_reason" in extra
+        else {"failure_reason": "boom", "failure_type": "permanent"}
+    )
+    entry = {"prep_sample_idx": 1, "ena_run_accession": "SRR001", **base, **extra}
+    with pytest.raises(ValidationError):
+        TypeAdapter(RunOutcome).validate_python(entry)
+
+
+def test_download_sources_default_to_sra_then_ena():
+    from qiita_common.models.ena_import import DEFAULT_DOWNLOAD_SOURCES, DownloadSource
+
+    assert DEFAULT_DOWNLOAD_SOURCES == (DownloadSource.SRA, DownloadSource.ENA)
+
+
+def test_run_import_outcome_names_its_reads_source_when_set():
+    from qiita_common.models.ena_import import (
+        DownloadSource,
+        EnaRunImportOutcome,
+        IntegrityCheck,
+    )
+
+    outcome = EnaRunImportOutcome(
+        run_accession="SRR001",
+        status="registered",
+        reads_source=DownloadSource.SRA,
+        download_integrity_check=IntegrityCheck.SRA_CHECKSUMS,
+    )
+    assert EnaRunImportOutcome.model_validate_json(outcome.model_dump_json()) == outcome
+    bare = EnaRunImportOutcome(run_accession="ERR002", status="registered")
+    assert (bare.reads_source, bare.download_integrity_check) == (None, None)

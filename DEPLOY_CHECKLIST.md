@@ -19,27 +19,72 @@ _None yet._
 
 ### 2. One-time host setup
 
-_None yet._
+- `[operator]` **Before `make migrate`, record the studies the bucket-3 migration deletes:** the
+  empty studies that failed ENA imports left, which have been `public` since the last deploy.
+  This runs the migration's own definition of them, read-only. Keep the output: their `QS`
+  handles stop resolving. (#930)
+  ```bash
+  # [operator] in the pulled checkout; DATABASE_URL set as in docs/runbooks/redeploy.md (migrate step)
+  cd ~/qiita-miint/qiita-control-plane
+  sed -n '/^CREATE OR REPLACE VIEW qiita.empty_ena_imported_study AS$/,/;$/p' db/migrations/20261207000000_delete_empty_ena_imported_studies.sql | sed 1d | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+  ```
 
 ### 3. Migrations
 
-_None yet._
+- `20261207000000_delete_empty_ena_imported_studies` adds the view `qiita.empty_ena_imported_study`
+  and deletes every study it lists: one an ENA import created, with no biosample or prep_sample
+  link, work ticket, tag or child study, and no import of it still running. Each goes with its `QS` handle, grants and
+  study-local fields; the import items that named it keep their state, lose the `study_idx`, and
+  say so in their reason. It restates `qiita.exported_entity`'s table comment, which said no
+  handle is ever deleted. Deleting is irreversible; its down step drops the view and puts the
+  old comment back.
+  `dbmate` applies it. (#930)
+- `20261207000001_principal_must_be_user_shared_lock` replaces `qiita.tg_principal_must_be_user`
+  so it takes its per-principal advisory lock shared: two writes naming the same user as a
+  study or biosample owner or PI no longer wait on each other, and a `qiita.user` delete still
+  waits on both. No row changes. `dbmate` applies it. (#930)
+- `20261207000002_prep_sample_data_type_metric` adds `qiita.prep_sample_data_type_metric`, empty,
+  one row per `data_type` QC check. `dbmate` applies it; there is nothing to backfill. (#912)
+- `20261207000003_sequenced_sample_reads_source.sql`: two nullable columns on `qiita.sequenced_sample`; plain `make migrate`, no setup. (#966)
 
 ### 4. Deploy
 
-_None yet._
+- The new `verify-data-type` 1.0.0 workflow reaches `qiita.action` through `qiita-admin actions
+  sync` in `activate.sh`, and `deploy/build-sifs.sh` in `activate.sh` builds its
+  `hmmer-3.4-rfam-15.1-rrna.sif`. (#912)
 
 ### 5. Verify
 
-_None yet._
+- `make verify-deploy` prints a new `probe/sra-from-compute` row: a compute node's HEAD of `https://sra-pub-run-odp.s3.amazonaws.com`. Red means every ENA-import run is downloaded from ENA instead of SRA (imports still land); open outbound HTTPS from the compute nodes to that host. (#966)
+- `verify-data-type` is registered and enabled (expect one row, `1.0.0`, `t`):
+  ```bash
+  psql "$DATABASE_URL" -tAc "SELECT version, enabled FROM qiita.action WHERE action_id = 'verify-data-type'"
+  ```
+  (#912)
 
 ### 6. After the deploy verifies green
 
-_None yet._
+- `[operator]` **Re-run the empty-ENA-study migration's idempotent `migrate:up` block** right after
+  the restart, for a study that an import on the old build left empty between `make migrate` and
+  the restart, or that an import still running at `make migrate` (which the migration skips)
+  left empty when it failed. Then expect 0. (#930)
+  ```bash
+  # [operator] in the pulled checkout; DATABASE_URL set as in docs/runbooks/redeploy.md (migrate step)
+  cd ~/qiita-miint/qiita-control-plane
+  sed -n '/^-- migrate:up/,/^-- migrate:down/p' db/migrations/20261207000000_delete_empty_ena_imported_studies.sql | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+  psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.empty_ena_imported_study"
+  ```
 
 ### Notes (no host action)
 
 - The bulk biosample import route now requires `columns` and answers 409 with a pre-approval report until the request carries the report's `approval_code`. `qiita biosample bulk-create` handles this; any other API client must send the file again with that code, unless the report is empty, in which case the file imports on the first request. A request is also limited to 200 columns, and every row must share one `global_internal_names` setting (#N).
+- (#966) `download-ena-study` 1.0.0 gains an optional `download_source` (edited in place) through the normal `qiita-admin actions sync`: each run now downloads from NCBI's SRA first and ENA second, and its source shows in `GET /ena-import-batch/{idx}` (`reads_source`, `download_integrity_check` per run) and on the digest row. A ticket's `action_context` can set `download_source` to `ena` to keep the old path. The staged miint needs `read_sra` raising a fetch failure's status in `status_code` (duckdb-miint `9acdaee` or later; `9f4d6cd774`, the build staged on the deploy host, has it). Setting `MIINT_ENA_PORTAL_URL_BASE` in `compute-orchestrator.env` does not make jobs skip SRA: nothing forwards it into a SLURM job's environment, which is where `ingest_ena_reads` reads it, so on the cluster every run still tries SRA first.
+- (#930) `POST /api/v1/study` and `PATCH /api/v1/study/{study_idx}` answer 409 when the accession
+  or `study_idx` they name is held by a study another transaction has not committed, most often
+  an ENA import creating it, and the wait passes 3 s; they used to wait and fail with a 500 after
+  10 s. The detail says another transaction holds it; if that import rolls back, the same request
+  then succeeds.
+
 
 ## Deployed history
 

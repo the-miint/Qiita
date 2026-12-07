@@ -7,16 +7,19 @@ import pytest
 import pytest_asyncio
 from qiita_common.models import (
     QcCheck,
+    QcCheckResult,
     QcCheckState,
     QcSeverity,
     ScopeTargetKind,
     WorkTicketState,
 )
+from qiita_common.qc_metrics import DataTypeMetrics, MarkerClass
 
 from qiita_control_plane.actions.library import QcProducer, persist_qc_checks
 from qiita_control_plane.repositories.prep_sample_qc_check import (
     fetch_qc_checks_by_prep_sample_idx,
     fetch_qc_verdict_by_prep_sample_idx,
+    upsert_qc_checks,
 )
 from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
@@ -34,6 +37,21 @@ from qiita_control_plane.testing.db_teardown import (
 pytestmark = pytest.mark.db
 
 _ACTION_ID = "persist-qc-checks-test"
+
+
+def _metrics() -> dict:
+    return {
+        "n_sampled": 2000,
+        "counts": {
+            MarkerClass.MARKER_16S: 1000,
+            MarkerClass.MARKER_18S: 500,
+            MarkerClass.MARKER_23S_28S: 0,
+            MarkerClass.MARKER_5S_5_8S: 0,
+            "unclassified": 500,
+        },
+        "rfam_release": "15.1",
+        "model_sha256": "b" * 64,
+    }
 
 
 @pytest_asyncio.fixture
@@ -130,6 +148,8 @@ async def _ticket(s, *, mask_idx: int | None = None, alignment_idx: int | None =
 
 
 def _entry(s, check=QcCheck.DATA_TYPE, severity=QcSeverity.INFO, **extra) -> dict:
+    if check == QcCheck.DATA_TYPE:
+        extra = {"metrics": _metrics()} | extra
     return {
         "prep_sample_idx": s["prep_sample_idx"],
         "check": str(check),
@@ -432,3 +452,107 @@ async def test_missing_expected_producer_column_rejected(seeded, tmp_path):
         await _persist(
             seeded, tmp_path, await _ticket(seeded), [_entry(seeded)], QcProducer.ALIGNMENT
         )
+
+
+async def test_data_type_metrics_are_stored_with_the_verdict(seeded, tmp_path):
+    await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded)])
+    (row,) = await _rows(seeded)
+    assert row["data_type_metric"] == _metrics()
+
+
+async def test_check_without_metrics_has_no_metric_row(seeded, tmp_path):
+    entry = _entry(seeded, QcCheck.COMPOSITION)
+    await _persist(seeded, tmp_path, await _ticket(seeded), [entry])
+    (row,) = await _rows(seeded)
+    assert row["data_type_metric"] is None
+
+
+async def test_data_type_without_metrics_rejected_and_nothing_written(seeded, tmp_path):
+    entry = _entry(seeded)
+    del entry["metrics"]
+    with pytest.raises(ValueError, match="data_type: metrics are required"):
+        await _persist(seeded, tmp_path, await _ticket(seeded), [entry])
+    assert await _count(seeded) == 0
+
+
+async def test_rerun_replaces_the_metric_row(seeded, tmp_path):
+    await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded)])
+    changed = _metrics() | {
+        "n_sampled": 7,
+        "counts": dict.fromkeys(_metrics()["counts"], 0) | {"unclassified": 7},
+        "rfam_release": "15.2",
+        "model_sha256": "c" * 64,
+    }
+    await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded, metrics=changed)])
+    (row,) = await _rows(seeded)
+    assert row["data_type_metric"] == changed
+    assert (
+        await seeded["pool"].fetchval(
+            "SELECT count(*) FROM qiita.prep_sample_data_type_metric m"
+            " JOIN qiita.prep_sample_qc_check c ON c.idx = m.qc_check_idx"
+            " WHERE c.prep_sample_idx = $1",
+            seeded["prep_sample_idx"],
+        )
+        == 1
+    )
+
+
+async def test_metrics_on_another_check_rejected_and_row_untouched(seeded, tmp_path):
+    await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded)])
+    entry = _entry(seeded, QcCheck.COMPOSITION, metrics=_metrics())
+    with pytest.raises(ValueError, match="composition: metrics are not accepted"):
+        await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded), entry])
+    (row,) = await _rows(seeded)
+    assert row["data_type_metric"] == _metrics()
+
+
+@pytest.mark.parametrize(
+    ("bad", "field"),
+    [
+        ({"n_sampled": 0, "counts": dict.fromkeys(_metrics()["counts"], 0)}, "greater than 0"),
+        ({"model_sha256": "B" * 64}, "model_sha256"),
+        ({"rfam_release": "15"}, "rfam_release"),
+    ],
+)
+async def test_metrics_failing_the_model_rejected_and_nothing_written(seeded, tmp_path, bad, field):
+    bad = _metrics() | bad
+    with pytest.raises(ValueError, match=field):
+        await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded, metrics=bad)])
+    assert await _count(seeded) == 0
+
+
+async def test_one_bad_metrics_entry_voids_the_good_entries(seeded, tmp_path):
+    entries = [_entry(seeded), _entry(seeded, QcCheck.COMPOSITION, metrics=_metrics())]
+    with pytest.raises(ValueError, match="composition"):
+        await _persist(seeded, tmp_path, await _ticket(seeded), entries)
+    assert await _count(seeded) == 0
+
+
+@pytest.mark.parametrize(
+    ("check", "metrics", "message"),
+    [
+        (QcCheck.DATA_TYPE, None, "data_type: metrics are required"),
+        (QcCheck.COMPOSITION, _metrics(), "composition: metrics are not accepted"),
+    ],
+)
+async def test_the_repository_refuses_metrics_that_do_not_match_the_check(
+    seeded, tmp_path, check, metrics, message
+):
+    """Called directly, a data_type re-run without metrics must not keep the previous run's
+    metric row attached to its new verdict."""
+    await _persist(seeded, tmp_path, await _ticket(seeded), [_entry(seeded)])
+    result = QcCheckResult(
+        prep_sample_idx=seeded["prep_sample_idx"],
+        check=check,
+        severity=QcSeverity.FAIL,
+        metrics=None if metrics is None else DataTypeMetrics.model_validate(metrics),
+    )
+    ticket = await _ticket(seeded)
+    async with seeded["pool"].acquire() as conn, conn.transaction():
+        with pytest.raises(ValueError, match=message):
+            await upsert_qc_checks(
+                conn, work_ticket_idx=ticket, mask_idx=None, alignment_idx=None, checks=[result]
+            )
+    (row,) = await _rows(seeded)
+    assert row["severity"] == QcSeverity.INFO
+    assert row["data_type_metric"] == _metrics()

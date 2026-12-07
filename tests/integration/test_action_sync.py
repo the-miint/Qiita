@@ -38,20 +38,23 @@ async def workflows_dir(tmp_path):
 async def clean_action_table(postgres_pool):
     """Truncate qiita.action before and after each test in this module so
     runs don't bleed into each other. work_ticket_step → work_ticket → action
-    is an FK chain, and block ⇄ work_ticket mutually reference each other
+    is an FK chain (prep_sample_data_type_metric → prep_sample_qc_check →
+    work_ticket hangs off it), and block ⇄ work_ticket mutually reference each other
     (block.work_ticket_idx / work_ticket.block_idx) with block_member → block;
     TRUNCATE does not honor ON DELETE CASCADE, so every referencing table must
     be named in the same statement."""
     async with postgres_pool.acquire() as conn:
         await conn.execute(
-            "TRUNCATE qiita.prep_sample_qc_check, qiita.work_ticket_step, qiita.block_member,"
-            " qiita.work_ticket, qiita.block, qiita.action"
+            "TRUNCATE qiita.prep_sample_data_type_metric, qiita.prep_sample_qc_check,"
+            " qiita.work_ticket_step, qiita.block_member, qiita.work_ticket, qiita.block,"
+            " qiita.action"
         )
     yield
     async with postgres_pool.acquire() as conn:
         await conn.execute(
-            "TRUNCATE qiita.prep_sample_qc_check, qiita.work_ticket_step, qiita.block_member,"
-            " qiita.work_ticket, qiita.block, qiita.action"
+            "TRUNCATE qiita.prep_sample_data_type_metric, qiita.prep_sample_qc_check,"
+            " qiita.work_ticket_step, qiita.block_member, qiita.work_ticket, qiita.block,"
+            " qiita.action"
         )
 
 

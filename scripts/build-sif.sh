@@ -5,9 +5,8 @@
 # adding a `workflows/<workflow>/sif-build.env` declarative spec (see
 # workflows/bcl-convert/sif-build.env for the canonical example); all the
 # mechanics live here so there is no per-workflow build script to drift.
-# A CI guard (qiita-compute-orchestrator/tests/test_sif_build_spec.py)
-# forbids hand-rolled `scripts/build-*-sif.sh`, so new workflows are forced
-# through this path.
+# A hand-rolled `scripts/build-*-sif.sh` is refused in CI, so new workflows
+# go through this path.
 #
 # Two spec layouts, both handled here (a workflow uses one OR the other):
 #   * SINGLE image (legacy, unchanged): workflows/<wf>/sif-build.env builds
