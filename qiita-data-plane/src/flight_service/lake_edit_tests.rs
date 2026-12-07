@@ -1383,3 +1383,18 @@ fn replace_mirror_refuses_a_table_outside_the_allowlist() {
         err.message()
     );
 }
+
+/// `delete_lake_rows` formats each table into a DELETE, so a table outside
+/// `ALIGNMENT_DELETE_TABLES` is refused before anything runs.
+#[test]
+fn delete_lake_rows_refuses_a_table_outside_the_allowlist() {
+    let err =
+        delete_lake_rows(&unattached_writer(), &["alignment", "read"], "true", &[]).unwrap_err();
+    assert_eq!(err.code(), tonic::Code::Internal);
+    assert!(
+        err.message()
+            .contains("read is not one of ALIGNMENT_DELETE_TABLES"),
+        "{}",
+        err.message()
+    );
+}
