@@ -6913,6 +6913,40 @@ async def test_import_biosamples_bulk_approval_code_matches(ctx):
     assert links == 2
 
 
+@pytest.mark.parametrize(
+    "transient_error",
+    [asyncpg.DeadlockDetectedError("probe"), TimeoutError(), asyncpg.QueryCanceledError("probe")],
+    ids=["deadlock", "timeout", "query-canceled"],
+)
+async def test_import_biosamples_bulk_new_field_transient_error(ctx, monkeypatch, transient_error):
+    """Tests the case where creating an approved file's new fields is interrupted
+    by a deadlock or a lock wait past the timeout: the route answers the batch's
+    retryable 503 with Retry-After, and nothing is created."""
+    study_idx, _, _ = await _seed_bulk_report_study(ctx, suffix="bulk-new-field-transient")
+    new_column = unique_field_name("New")
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A"])
+    rows[0]["metadata"] = {new_column: "n0"}
+    payload = {"rows": rows, "columns": [new_column]}
+    preview = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+    assert preview.status_code == 409, preview.text
+    approved_payload = {**payload, "approval_code": preview.json()["detail"]["approval_code"]}
+
+    async def _interrupted(*args, **kwargs):
+        raise transient_error
+
+    monkeypatch.setattr(routes_biosample, "create_and_map_study_field", _interrupted)
+
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, approved_payload)
+
+    expected_detail = (
+        "the batch waited on another import or edit on this study or for this owner"
+        " and was interrupted; nothing was stored — resubmit the identical request"
+    )
+    outcome = (resp.status_code, resp.json(), resp.headers.get("Retry-After"))
+    assert outcome == (503, {"detail": expected_detail}, "1")
+    assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
+
+
 async def test_import_biosamples_bulk_approval_code_stale(ctx):
     """Tests the case where the study's fields change between the report and the
     approved run: the old code no longer matches, so the route answers with the new
@@ -7153,6 +7187,80 @@ async def test_import_biosamples_bulk_preview_classification_error(ctx):
     expected_detail = (
         f"metadata fields {[global_field['display_name'], alias]!r}"
         " all resolve to the same global field"
+    )
+    assert (resp.status_code, resp.json()["detail"]) == (422, expected_detail)
+    assert await _bulk_study_counts(ctx, study_idx) == (0, 2)
+
+
+async def test_import_biosamples_bulk_preview_new_column_named_like_global(ctx):
+    """Tests the case where, under internal names, one column fills a global field
+    and another would become a new study-local field named like that global's
+    display_name: the request is refused with a 422 naming both columns, not a
+    report, and nothing is created."""
+    study_idx, global_field, _ = await _seed_bulk_report_study(ctx, suffix="bulk-new-like-global")
+    global_column, new_column = global_field["internal_name"], global_field["display_name"]
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A"])
+    rows[0]["metadata"] = {global_column: "g0", new_column: "n0"}
+    rows[0]["global_internal_names"] = True
+    payload = {"rows": rows, "columns": [global_column, new_column]}
+
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+
+    expected_detail = (
+        f"column {new_column!r} would become a new study-local field named like global"
+        f" field {global_field['display_name']!r}, which column {global_column!r} fills;"
+        " rename or remove one of them"
+    )
+    assert (resp.status_code, resp.json()["detail"]) == (422, expected_detail)
+    assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
+
+
+@pytest.mark.parametrize("linked_to_other_global", [False, True], ids=["local", "other-global"])
+async def test_import_biosamples_bulk_preview_global_name_taken(ctx, linked_to_other_global):
+    """Tests the case where, under internal names, a column fills a global field
+    whose display_name the study already uses for a field not linked to that
+    global (purely local, or linked to another global): the request is refused
+    with a 422 naming the column, not a report, and nothing is created."""
+    study_idx, global_field, _ = await _seed_bulk_report_study(ctx, suffix="bulk-name-taken")
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    if linked_to_other_global:
+        other_global_idx = await seed_biosample_global_field(
+            ctx["pool"],
+            internal_name=f"other_{secrets.token_hex(4)}",
+            display_name=f"Other {secrets.token_hex(4)}",
+            data_type=FieldDataType.TEXT,
+            created_by_idx=SYSTEM_PRINCIPAL_IDX,
+        )
+        ctx["created"]["biosample_global_field"].append(other_global_idx)
+        await seed_globally_linked_study_field(
+            ctx["pool"],
+            spec=BIOSAMPLE_METADATA_SPEC,
+            study_idx=study_idx,
+            global_field_idx=other_global_idx,
+            display_name=global_field["display_name"],
+            created_by_idx=wet_idx,
+        )
+    else:
+        await seed_local_study_field(
+            ctx["pool"],
+            spec=BIOSAMPLE_METADATA_SPEC,
+            study_idx=study_idx,
+            display_name=global_field["display_name"],
+            created_by_idx=wet_idx,
+        )
+    global_column = global_field["internal_name"]
+    rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), ["A"])
+    rows[0]["metadata"] = {global_column: "g0"}
+    rows[0]["global_internal_names"] = True
+    payload = {"rows": rows, "columns": [global_column]}
+
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+
+    display_name = global_field["display_name"]
+    expected_detail = (
+        f"column {global_column!r} fills global field {display_name!r}, but this"
+        f" study's existing field {display_name!r} is not linked to that global field,"
+        " so its values cannot be written here"
     )
     assert (resp.status_code, resp.json()["detail"]) == (422, expected_detail)
     assert await _bulk_study_counts(ctx, study_idx) == (0, 2)

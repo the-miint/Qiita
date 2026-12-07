@@ -20,4 +20,6 @@
   Unless its `approval_code` matches the file's report, the route answers 409 with
   that report as `detail` and creates nothing; a file whose report is empty imports
   without one. A column that the rows use both as an attribute and as a metadata key
-  is refused.
+  is refused, as is a column that fills a global field whose display name another
+  field would hold on the study: a new column of the file, or an existing field not
+  linked to that global.

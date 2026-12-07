@@ -128,6 +128,7 @@ from ..repositories._sample_helpers import (
     fetch_entity_to_study_links_by_entity_idxs,
     fetch_global_fields,
     fetch_global_metadata,
+    fetch_study_fields_by_display_names,
     fetch_study_fields_for_study,
     fetch_visible_metadata_last_change,
     global_field_key_column,
@@ -236,6 +237,9 @@ _CHECK_VIOLATION_MESSAGES: dict[str, str] = {
 }
 _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
 _AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
+_MSG_BULK_IMPORT_INTERRUPTED = "the batch waited on another import or edit on this study or for this owner and was interrupted; nothing was stored — resubmit the identical request"  # noqa: E501
+_MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL = "column {new_column!r} would become a new study-local field named like global field {display_name!r}, which column {global_column!r} fills; rename or remove one of them"  # noqa: E501
+_MSG_BULK_IMPORT_GLOBAL_NAME_TAKEN = "column {global_column!r} fills global field {display_name!r}, but this study's existing field {display_name!r} is not linked to that global field, so its values cannot be written here"  # noqa: E501
 _MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
 _MSG_BULK_IMPORT_APPROVAL_STALE = f"nothing was created. {BIOSAMPLE_BULK_IMPORT_STALE_CODE}"
 _MSG_BULK_IMPORT_APPROVAL_STEPS = "If every column in {report} is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
@@ -481,13 +485,7 @@ async def _named_row_errors(i: int, row: BiosampleImportRequest, study_idx: int)
     except HTTPException as exc:
         if exc.status_code == 503:
             raise HTTPException(
-                status_code=503,
-                detail=(
-                    "the batch waited on another import or edit on this study or"
-                    " for this owner and was interrupted; nothing was stored —"
-                    " resubmit the identical request"
-                ),
-                headers=exc.headers,
+                status_code=503, detail=_MSG_BULK_IMPORT_INTERRUPTED, headers=exc.headers
             ) from exc
         raise HTTPException(
             status_code=exc.status_code,
@@ -514,7 +512,9 @@ async def _bulk_import_report(
 ) -> BiosampleBulkImportReport:
     """Report how a bulk import would use each of `body.columns` on study_idx; a
     column that the classification refuses is answered with that refusal's HTTP
-    error, and nothing is reported."""
+    error, and nothing is reported. A column that fills a global field directly is
+    answered with a 422 when the global's display_name is already taken by a new
+    column of the file or by a study field not linked to that global."""
     # A column that some row carries as a metadata key is metadata, whatever its
     # name; any other column named like an attribute is that attribute.
     row_count = len(body.rows)
@@ -553,6 +553,32 @@ async def _bulk_import_report(
             global_internal_names=global_internal_names,
         ),
     )
+
+    # A direct global match's values go to a study field named for the global's
+    # display_name, so refuse a file in which another field would hold that name.
+    direct_globals = {
+        field.canonical_display: (column, field.global_field_idx)
+        for column, field in classification.resolved.items()
+        if field.study_field_idx is None
+    }
+    for new_column in classification.new_columns:
+        if new_column in direct_globals:
+            detail = _MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL.format(
+                new_column=new_column,
+                display_name=new_column,
+                global_column=direct_globals[new_column][0],
+            )
+            raise HTTPException(status_code=422, detail=detail)
+    named_study_fields = await fetch_study_fields_by_display_names(
+        conn, spec=BIOSAMPLE_METADATA_SPEC, study_idx=study_idx, display_names=direct_globals
+    )
+    for display_name, study_field in named_study_fields.items():
+        global_column, global_field_idx = direct_globals[display_name]
+        if study_field.global_field_idx != global_field_idx:
+            detail = _MSG_BULK_IMPORT_GLOBAL_NAME_TAKEN.format(
+                global_column=global_column, display_name=display_name
+            )
+            raise HTTPException(status_code=422, detail=detail)
 
     # A direct global match has no study field yet; any other match is a study field.
     matched_on = global_field_key_column(global_internal_names)
@@ -710,9 +736,13 @@ async def import_biosamples_bulk(
         report = await _approved_bulk_import_report(
             conn, study_idx=study_idx, body=body, tiers=tiers
         )
-        await _create_new_column_fields(
-            conn, study_idx=study_idx, report=report, caller_idx=user.principal_idx, tiers=tiers
-        )
+        # A wait on another transaction's field insert is the batch's transient 503.
+        try:
+            await _create_new_column_fields(
+                conn, study_idx=study_idx, report=report, caller_idx=user.principal_idx, tiers=tiers
+            )
+        except asyncpg.DeadlockDetectedError, TimeoutError, asyncpg.QueryCanceledError:
+            raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
         checklist_idx_for: dict[str | None, int | None] = {}
         results: list[BiosampleImportResponse] = []
         deferred: list[tuple[int, Sequence[ResolvedFieldValue]]] = []
