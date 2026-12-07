@@ -105,13 +105,19 @@ the catalog is not reachable where the work runs, stop rather than fall back to 
 
 ## Serving table data to a client
 
-Rows go to a client as Arrow over Flight, never as a Parquet, Arrow or CSV body on a
+Rows go to a client as Arrow over Flight, not as a Parquet, Arrow or CSV body on a
 REST route. The control plane checks the caller's access, resolves what the read
 means, and answers JSON: a signed ticket, plus any metadata about the read. The client
 then streams the rows from the data plane (`DoGet`). Where the data lives is hidden
 behind the Flight surface: a table that only Postgres holds is mirrored into the lake
 for the data plane to serve (the reference-exclusion mirror is the pattern), because
 the data plane's database role reaches only the DuckLake catalog.
+
+The exception is rows the control plane has to change before they may leave: an answer
+whose internal ids are replaced by public handles minted for it, as the stored feature
+table does (`stored_feature_table.py`). That route streams its answer from the control
+plane as Arrow IPC chunks; it never builds the whole body before sending. Rows the
+client can use as the lake holds them take the ticket path.
 
 ## Writing DuckDB SQL
 
