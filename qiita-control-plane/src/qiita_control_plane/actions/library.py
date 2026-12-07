@@ -3143,6 +3143,75 @@ async def mint_phylogeny_edge_id_data(
     return json.loads(results[0].body.to_pybytes())
 
 
+# The Postgres subjects `fill_lake_genome_idx` reads, in its staged file's column order.
+_LAKE_GENOME_SUBJECT_SCHEMA = pa.schema(
+    [
+        ("prep_sample_idx", pa.int64()),
+        ("processing_idx", pa.int64()),
+        ("kind", pa.string()),
+        ("bin_id", pa.string()),
+        ("genome_idx", pa.int64()),
+    ]
+)
+
+
+async def lake_genome_unfilled_runs(
+    *, signing_key: bytes, data_plane_url: str
+) -> list[dict[str, int]]:
+    """The assembly runs whose lake `assembly_membership` rows carry a NULL
+    `genome_idx`, each `{prep_sample_idx, processing_idx, rows}`: the data plane's
+    read-only ``lake_genome_unfilled`` DoAction. Raises pyarrow.flight.FlightError on
+    transport / data-plane failure, and RuntimeError on an answer with no body."""
+    results = await run_signed_flight_call(
+        lambda: sign_action(action="lake_genome_unfilled", payload={}, secret=signing_key),
+        lambda token: _do_action("lake_genome_unfilled", data_plane_url, token),
+    )
+    if not results:
+        raise RuntimeError("lake_genome_unfilled returned no result body")
+    return json.loads(results[0].body.to_pybytes())["runs"]
+
+
+async def fill_lake_genome_idx_data(
+    pool: asyncpg.Pool,
+    *,
+    runs: list[tuple[int, int]],
+    dest: Path,
+    signing_key: bytes,
+    data_plane_url: str,
+) -> dict:
+    """Stage the Postgres subjects of `runs` (`(prep_sample_idx, processing_idx)`
+    pairs) with their `genome_idx` at `dest`, on the shared scratch tree, and sign a
+    ``fill_lake_genome_idx`` DoAction that fills the lake copy's NULL `genome_idx`
+    from them (the data plane's `fill_lake_genome_idx` says what it refuses).
+    Returns its answer, `{filled: [{prep_sample_idx, processing_idx, rows}], rows}`.
+
+    The subjects are every distinct stamped `(prep_sample_idx, processing_idx, kind,
+    bin_id, genome_idx)` of those runs, superseded rows included: the data plane
+    fills only rows the lake still holds."""
+    await _export_query_to_parquet(
+        pool,
+        sql=(
+            "SELECT DISTINCT am.prep_sample_idx, am.processing_idx, am.kind, am.bin_id,"
+            " am.genome_idx FROM qiita.assembly_membership am"
+            " JOIN unnest($1::bigint[], $2::bigint[]) AS r(prep_sample_idx, processing_idx)"
+            "   USING (prep_sample_idx, processing_idx)"
+            " WHERE am.genome_idx IS NOT NULL"
+        ),
+        params=([ps for ps, _ in runs], [proc for _, proc in runs]),
+        schema=_LAKE_GENOME_SUBJECT_SCHEMA,
+        sink=dest,
+    )
+    results = await run_signed_flight_call(
+        lambda: sign_action(
+            action="fill_lake_genome_idx", payload={"dest": str(dest)}, secret=signing_key
+        ),
+        lambda token: _do_action("fill_lake_genome_idx", data_plane_url, token),
+    )
+    if not results:
+        raise RuntimeError("fill_lake_genome_idx returned no result body")
+    return json.loads(results[0].body.to_pybytes())
+
+
 async def sync_reference_exclusion(
     pool: asyncpg.Pool,
     *,

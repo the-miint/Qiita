@@ -876,6 +876,149 @@ fn sync_reference_exclusion_full_replace_is_idempotent() {
     );
 }
 
+/// `fill_lake_genome_idx` against a real DuckLake catalog, with the statement form
+/// it runs (`UPDATE ... FROM read_parquet(...)`) pinned here so a DuckDB or ducklake
+/// bump re-runs it: NULL rows are filled from their subject, a set row keeps its
+/// value, a staged subject the lake no longer holds (Postgres keeps superseded rows)
+/// adds nothing, a run the file does not name is untouched, a NULL row with no
+/// staged subject refuses the whole fill, and a rerun fills nothing.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+    let conn = Connection::open_in_memory().unwrap();
+    ducklake::connect_ducklake(&conn, &connstr, &data_path).unwrap();
+    ducklake::ensure_lake_tables(&conn).unwrap();
+
+    let (ps, other_ps, run): (i64, i64, i64) = (975_010, 975_011, 975_020);
+    let cleanup = format!(
+        "DELETE FROM qiita_lake.assembly_membership \
+         WHERE prep_sample_idx IN ({ps}, {other_ps});"
+    );
+    conn.execute_batch(&cleanup).unwrap();
+    // (prep_sample, kind, bin_id, feature_idx, genome_idx): a two-contig MAG and an
+    // LCG unstamped, an LCG already stamped, and another run's unstamped LCG.
+    conn.execute_batch(&format!(
+        "INSERT INTO qiita_lake.assembly_membership \
+             (prep_sample_idx, processing_idx, kind, bin_id, feature_idx, genome_idx) VALUES \
+         ({ps}, {run}, 'MAG', 'bin.1', 975_101, NULL), \
+         ({ps}, {run}, 'MAG', 'bin.1', 975_102, NULL), \
+         ({ps}, {run}, 'LCG', 'c1', 975_103, NULL), \
+         ({ps}, {run}, 'LCG', 'c2', 975_104, 7), \
+         ({other_ps}, {run}, 'LCG', 'c1', 975_105, NULL);"
+    ))
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, rows: &str| -> std::path::PathBuf {
+        let path = dir.path().join(name);
+        Connection::open_in_memory()
+            .unwrap()
+            .execute_batch(&format!(
+                "COPY (SELECT * FROM (VALUES {rows}) \
+                     t(prep_sample_idx, processing_idx, kind, bin_id, genome_idx)) \
+                 TO '{}' (FORMAT PARQUET)",
+                path.to_str().unwrap()
+            ))
+            .unwrap();
+        path
+    };
+    let genomes = || -> Vec<(i64, Option<i64>)> {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT feature_idx, genome_idx FROM qiita_lake.assembly_membership \
+                 WHERE prep_sample_idx IN ({ps}, {other_ps}) ORDER BY feature_idx"
+            ))
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        rows
+    };
+    let root = dir.path();
+
+    // The MAG's subject alone: the LCG c1 of the same run has none, so nothing fills.
+    let gap = write(
+        "gap.parquet",
+        &format!("({ps}::BIGINT, {run}::BIGINT, 'MAG', 'bin.1', 901::BIGINT)"),
+    );
+    let refused = fill_lake_genome_idx(&attached_writer(&connstr, &data_path), &gap, root);
+    let err = refused.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        err.message().contains("1 lake assembly_membership row(s)"),
+        "{}",
+        err.message()
+    );
+    assert_eq!(
+        genomes()[0],
+        (975_101, None),
+        "a refused fill writes nothing"
+    );
+
+    // Every subject of the run, the set LCG's under another genome_idx, and a
+    // superseded subject the lake no longer holds.
+    let full = write(
+        "full.parquet",
+        &format!(
+            "({ps}::BIGINT, {run}::BIGINT, 'MAG', 'bin.1', 901::BIGINT), \
+             ({ps}, {run}, 'LCG', 'c1', 902), \
+             ({ps}, {run}, 'LCG', 'c2', 999), \
+             ({ps}, {run}, 'MAG', 'bin.9', 903)"
+        ),
+    );
+    let filled = fill_lake_genome_idx(&attached_writer(&connstr, &data_path), &full, root)
+        .expect("fill failed");
+    assert_eq!(filled["rows"], 3);
+    assert_eq!(
+        filled["filled"],
+        serde_json::json!([{"prep_sample_idx": ps, "processing_idx": run, "rows": 3}])
+    );
+    assert_eq!(
+        genomes(),
+        vec![
+            (975_101, Some(901)),
+            (975_102, Some(901)),
+            (975_103, Some(902)),
+            (975_104, Some(7)),
+            (975_105, None),
+        ],
+        "NULLs filled, the set row kept, no row added, the other run untouched"
+    );
+
+    let rerun = fill_lake_genome_idx(&attached_writer(&connstr, &data_path), &full, root)
+        .expect("rerun failed");
+    assert_eq!(rerun["rows"], 0, "a rerun fills nothing");
+
+    let ambiguous = write(
+        "ambiguous.parquet",
+        &format!(
+            "({other_ps}::BIGINT, {run}::BIGINT, 'LCG', 'c1', 904::BIGINT), \
+             ({other_ps}, {run}, 'LCG', 'c1', 905)"
+        ),
+    );
+    assert_eq!(
+        fill_lake_genome_idx(&attached_writer(&connstr, &data_path), &ambiguous, root)
+            .unwrap_err()
+            .code(),
+        tonic::Code::InvalidArgument
+    );
+
+    let unfilled = lake_genome_unfilled(&conn).unwrap();
+    assert!(unfilled.contains(&RunRows {
+        prep_sample_idx: other_ps,
+        processing_idx: run,
+        rows: 1
+    }));
+    assert!(!unfilled.iter().any(|r| r.prep_sample_idx == ps));
+
+    conn.execute_batch(&cleanup).unwrap();
+}
+
 /// The mint against a real DuckLake catalog: what `execute` reports as
 /// `minted_rows`, the all-or-nothing gate, replay, and isolation between
 /// references. Pinned here so a DuckDB or ducklake bump re-runs them.

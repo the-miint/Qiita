@@ -18,7 +18,8 @@
 //! - `registration`: the `register_files` DoAction, the lake commit retry, which
 //!   lake locks a registration takes, and placing files in lake storage.
 //! - `lake_edit`: the DoActions that change the lake other than registration: the
-//!   `delete_*` actions, `sync_reference_exclusion` and `mint_phylogeny_edge_id`.
+//!   `delete_*` actions, `sync_reference_exclusion`, `mint_phylogeny_edge_id`,
+//!   `lake_genome_unfilled` and `fill_lake_genome_idx`.
 
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -216,6 +217,10 @@ impl QiitaFlightService {
 ///   mirror from the CP's resolved blocklist Parquet (one DELETE + INSERT
 ///   transaction); a replay reloads the same authoritative set, so the table
 ///   converges to the same state.
+/// - `lake_genome_unfilled` — a read-only aggregate.
+/// - `fill_lake_genome_idx` — sets `assembly_membership.genome_idx` only where it is
+///   NULL, from the CP's staged Postgres subjects, and adds or removes no row. A
+///   replay finds no NULL row its file names and writes nothing.
 /// - `mint_phylogeny_edge_id` — sets `edge_id = node_index` on ONE reference's
 ///   `reference_phylogeny` rows, and only when every one of them carries NULL.
 ///   A replay re-reads the counts, finds the tree numbered, and writes nothing.
@@ -243,6 +248,8 @@ const REPLAY_SAFE_ACTIONS: &[&str] = &[
     "membership_fingerprint",
     "sync_reference_exclusion",
     "mint_phylogeny_edge_id",
+    "lake_genome_unfilled",
+    "fill_lake_genome_idx",
 ];
 
 #[tonic::async_trait]
@@ -395,6 +402,8 @@ impl FlightService for QiitaFlightService {
             "membership_fingerprint" => self.membership_fingerprint_action(&action).await,
             "sync_reference_exclusion" => self.sync_reference_exclusion_action(&action).await,
             "mint_phylogeny_edge_id" => self.mint_phylogeny_edge_id_action(&action).await,
+            "lake_genome_unfilled" => self.lake_genome_unfilled_action(&action).await,
+            "fill_lake_genome_idx" => self.fill_lake_genome_idx_action(&action).await,
             other => Err(Status::invalid_argument(format!(
                 "unknown action type: {other:?}"
             ))),

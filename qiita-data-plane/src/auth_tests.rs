@@ -235,6 +235,49 @@ fn verify_mint_phylogeny_edge_id_rejects_extra_fields() {
     }
 }
 
+// -------------------- lake_genome_unfilled / fill_lake_genome_idx --------------------
+
+#[test]
+fn verify_lake_genome_unfilled_round_trip_and_rejects_extra_fields() {
+    let ticket = build_ticket(
+        br#"{"action":"lake_genome_unfilled"}"#,
+        &test_signing_key(),
+        future_expiry(300),
+    );
+    let parsed = verify_lake_genome_unfilled(&ticket, &test_vk()).expect("valid token");
+    assert_eq!(parsed.action, "lake_genome_unfilled");
+    let extra = build_ticket(
+        br#"{"action":"lake_genome_unfilled","prep_sample_idx":1}"#,
+        &test_signing_key(),
+        future_expiry(300),
+    );
+    assert!(matches!(
+        verify_lake_genome_unfilled(&extra, &test_vk()).unwrap_err(),
+        AuthError::MalformedPayload(_)
+    ));
+}
+
+#[test]
+fn verify_fill_lake_genome_idx_round_trip_and_rejects_extra_fields() {
+    let ticket = build_ticket(
+        br#"{"action":"fill_lake_genome_idx","dest":"/scratch/staging/g.parquet"}"#,
+        &test_signing_key(),
+        future_expiry(300),
+    );
+    let parsed = verify_fill_lake_genome_idx(&ticket, &test_vk()).expect("valid token");
+    assert_eq!(parsed.action, "fill_lake_genome_idx");
+    assert_eq!(parsed.dest, "/scratch/staging/g.parquet");
+    let extra = build_ticket(
+        br#"{"action":"fill_lake_genome_idx","dest":"/x","overwrite":true}"#,
+        &test_signing_key(),
+        future_expiry(300),
+    );
+    assert!(matches!(
+        verify_fill_lake_genome_idx(&extra, &test_vk()).unwrap_err(),
+        AuthError::MalformedPayload(_)
+    ));
+}
+
 // -------------------- block-read DoGet ticket members --------------------
 //
 // Block-scoped reads are a DoGet ticket carrying `members`. A member is

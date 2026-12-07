@@ -65,6 +65,21 @@ _None yet._
   psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.empty_ena_imported_study"
   ```
 
+- `[operator]` **Fill the lake's `assembly_membership.genome_idx` from Postgres** after the restart
+  (the data plane must serve the new `lake_genome_unfilled` / `fill_lake_genome_idx` DoActions).
+  The de novo genome map and genome quality now stream from the lake and refuse a NULL
+  `genome_idx`; on 2026-12-07 the lake held 182,885 such MAG/LCG rows in 52 runs. Dry run first,
+  then `--execute`, then expect `runs with NULL genome_idx in the lake : 0`. Run as the control
+  plane's service user, whose writes under `PATH_SCRATCH/staging` the data plane already reads.
+  (#1007)
+  ```bash
+  # [operator] in the pulled checkout
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
+    /home/qiita/qiita-miint/qiita-control-plane/.venv/bin/qiita-admin backfill lake-genome'
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
+    /home/qiita/qiita-miint/qiita-control-plane/.venv/bin/qiita-admin backfill lake-genome --execute'
+  ```
+
 ### Notes (no host action)
 
 - (#930) `POST /api/v1/study` and `PATCH /api/v1/study/{study_idx}` answer 409 when the accession

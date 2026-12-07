@@ -619,6 +619,51 @@ pub fn verify_sync_reference_exclusion(
     serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
 }
 
+/// Parsed payload for the `lake_genome_unfilled` DoAction.
+///
+/// Wire shape pinned by
+/// `qiita_control_plane.actions.library.lake_genome_unfilled_runs`:
+/// `{"action": "lake_genome_unfilled"}`. Read-only: the assembly runs whose lake
+/// `assembly_membership` rows carry a NULL `genome_idx`, with a row count each.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LakeGenomeUnfilledPayload {
+    pub action: String,
+}
+
+/// Verify a `lake_genome_unfilled` DoAction token and return its payload.
+pub fn verify_lake_genome_unfilled(
+    ticket: &[u8],
+    verifying_key: &VerifyingKey,
+) -> Result<LakeGenomeUnfilledPayload, AuthError> {
+    let payload_bytes = verify_ticket_raw(ticket, verifying_key)?;
+    serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
+}
+
+/// Parsed payload for the `fill_lake_genome_idx` DoAction.
+///
+/// Wire shape pinned by
+/// `qiita_control_plane.actions.library.fill_lake_genome_idx_data`:
+/// `{"action": "fill_lake_genome_idx", "dest": "<abs path>"}`. The control plane
+/// writes, at `dest` on the shared scratch tree, the Postgres subjects
+/// `(prep_sample_idx, processing_idx, kind, bin_id, genome_idx)` of the runs to fill;
+/// the handler re-validates `dest` as `sync_reference_exclusion` does.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FillLakeGenomeIdxPayload {
+    pub action: String,
+    pub dest: String,
+}
+
+/// Verify a `fill_lake_genome_idx` DoAction token and return its payload.
+pub fn verify_fill_lake_genome_idx(
+    ticket: &[u8],
+    verifying_key: &VerifyingKey,
+) -> Result<FillLakeGenomeIdxPayload, AuthError> {
+    let payload_bytes = verify_ticket_raw(ticket, verifying_key)?;
+    serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
+}
+
 /// Parsed payload for the `mint_phylogeny_edge_id` DoAction.
 ///
 /// Wire shape pinned by
