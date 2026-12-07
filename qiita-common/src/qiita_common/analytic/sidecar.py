@@ -10,6 +10,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..placement_constants import (
+    PLACEMENT_RUN_STATUS_CURRENT,
+    PLACEMENT_RUN_STATUS_STALE,
+    PLACEMENT_RUN_STATUS_UNPLACED,
+    PLACEMENT_RUN_STATUSES,
+)
 from ..taxonomy import (
     RANK_COLUMNS,
     genome_representative_taxonomy_select_sql,
@@ -29,6 +35,7 @@ from .relations import (
     GENOME_LABEL_TABLE,
     LABELED_RELATION,
     PHYLOGENY_TABLE,
+    PLACEMENT_CANDIDATE_STAGING_TABLE,
     PLACEMENT_INPUT_RELATION,
     RESOLVED_TREE_RELATION,
     SHEAR_INPUT_RELATION,
@@ -269,13 +276,26 @@ def blocked_feature_table_sql(source: str) -> str:
     return f"CREATE TABLE {BLOCKED_FEATURE_TABLE} AS SELECT DISTINCT feature_idx FROM {source}"
 
 
-# What the assembly placement route serves, and so the staged placements carry, with
-# its DuckDB types: the genome, each candidate edge of the reference's tree it was
-# placed on (`edge_num`, the reference tree's `edge_id`), what `tree_resolve_placement`
-# reads of the placement, and the placement's `params_hash`. Every candidate goes to
-# `tree_resolve_placement`, which keeps one per genome
-# (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements). The route
-# and the client build their Arrow schema from it (`denovo_placement_arrow_schema`).
+# The candidate placements a de novo part's ticket streams from the data plane
+# (`placement_constants.PLACEMENT_GENOME_CANDIDATE_TABLE`), with their DuckDB types, in
+# `PLACEMENT_GENOME_CANDIDATE_COLUMNS` order: the run key, the genome, each candidate
+# edge of the reference's tree it was placed on (`edge_num`, the reference tree's
+# `edge_id`), what `tree_resolve_placement` reads of the placement, and the run's
+# `run_status`. Every candidate goes to `tree_resolve_placement`, which keeps one per
+# genome (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements).
+PLACEMENT_CANDIDATE_SCHEMA = {
+    "prep_sample_idx": "BIGINT",
+    "processing_idx": "BIGINT",
+    "genome_idx": "BIGINT",
+    "edge_num": "BIGINT",
+    "like_weight_ratio": "DOUBLE",
+    "distal_length": "DOUBLE",
+    "pendant_length": "DOUBLE",
+    "run_status": "VARCHAR",
+}
+
+# The staged placements of the published-genome candidates: a current run's
+# candidates, without the run key and status, named by their placement's `params_hash`.
 DENOVO_PLACEMENT_SCHEMA = {
     "prep_sample_idx": "BIGINT",
     "genome_idx": "BIGINT",
@@ -288,31 +308,14 @@ DENOVO_PLACEMENT_SCHEMA = {
 DENOVO_PLACEMENT_COLUMNS = tuple(DENOVO_PLACEMENT_SCHEMA)
 
 
-def denovo_placement_arrow_schema():
-    """`DENOVO_PLACEMENT_SCHEMA` as a `pyarrow.Schema`."""
+def placement_candidate_arrow_schema():
+    """`PLACEMENT_CANDIDATE_SCHEMA` as a `pyarrow.Schema`: what a candidate stream must
+    carry, names and types, before it is staged."""
     import pyarrow as pa  # noqa: PLC0415
 
     arrow = {"BIGINT": pa.int64(), "DOUBLE": pa.float64(), "VARCHAR": pa.string()}
-    return pa.schema([(name, arrow[t]) for name, t in DENOVO_PLACEMENT_SCHEMA.items()])
+    return pa.schema([(name, arrow[t]) for name, t in PLACEMENT_CANDIDATE_SCHEMA.items()])
 
-
-# The answer's Parquet schema metadata: which placement the route read, as its
-# `params_hash` hex (empty when the assembly processing has none with the current
-# settings at the asked cap fraction on the reference's active krepp build); the
-# prep_samples whose run of it was placed over an earlier membership, and those with no
-# run of it, each a JSON list; and how many other active placements of the assembly
-# processing exist, under other settings, on another build or at another cap fraction.
-# The route writes every key; `PLACEMENT_METADATA_KEYS` lists them.
-PLACEMENT_METADATA_PARAMS_HASH = b"qiita.placement_params_hash"
-PLACEMENT_METADATA_STALE_PREP_SAMPLES = b"qiita.stale_prep_sample_idx"
-PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES = b"qiita.unplaced_prep_sample_idx"
-PLACEMENT_METADATA_OTHER_SETTINGS = b"qiita.placements_under_other_settings"
-PLACEMENT_METADATA_KEYS = (
-    PLACEMENT_METADATA_PARAMS_HASH,
-    PLACEMENT_METADATA_STALE_PREP_SAMPLES,
-    PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES,
-    PLACEMENT_METADATA_OTHER_SETTINGS,
-)
 
 # Why a prep_sample's de novo genomes have no placement to read: its run was placed over
 # an earlier membership, or its run has not been placed with the current settings at the
@@ -323,21 +326,72 @@ PLACEMENT_GAP_NO_CURRENT_PLACEMENT = "no_current_placement"
 DENOVO_PLACEMENT_GAP_SCHEMA = {"prep_sample_idx": "BIGINT", "reason": "VARCHAR"}
 
 
-def denovo_placement_gap_table_sql(source: str) -> str:
-    """Stage the prep_samples with a placement gap from `source` into
-    `DENOVO_PLACEMENT_GAP_TABLE` (`DENOVO_PLACEMENT_GAP_SCHEMA`)."""
+def placement_candidate_staging_sql() -> str:
+    """Create `PLACEMENT_CANDIDATE_STAGING_TABLE`, empty: `PLACEMENT_CANDIDATE_SCHEMA`
+    plus the `placement_params_hash` of the part each row came from."""
+    columns = ", ".join(f"{name} {t}" for name, t in PLACEMENT_CANDIDATE_SCHEMA.items())
     return (
-        f"CREATE TABLE {DENOVO_PLACEMENT_GAP_TABLE} AS "
-        f"SELECT {', '.join(DENOVO_PLACEMENT_GAP_SCHEMA)} FROM {source}"
+        f"CREATE TABLE {PLACEMENT_CANDIDATE_STAGING_TABLE} "
+        f"({columns}, placement_params_hash VARCHAR)"
     )
 
 
-def denovo_placement_table_sql(source: str) -> str:
-    """Stage the de novo arm's placements from `source` into `DENOVO_PLACEMENT_TABLE`."""
+def placement_candidate_insert_sql(source: str) -> str:
+    """Append one part's candidate stream `source` to
+    `PLACEMENT_CANDIDATE_STAGING_TABLE`, with its placement's `params_hash` bound as
+    `$params_hash`."""
+    return (
+        f"INSERT INTO {PLACEMENT_CANDIDATE_STAGING_TABLE} BY NAME "
+        f"SELECT *, $params_hash AS placement_params_hash FROM {source}"
+    )
+
+
+def placement_unknown_run_status_sql() -> str:
+    """The `run_status` values of the staged candidates outside
+    `PLACEMENT_RUN_STATUS_*`, sorted."""
+    known = ", ".join(f"'{s}'" for s in PLACEMENT_RUN_STATUSES)
+    return (
+        f"SELECT DISTINCT coalesce(run_status, 'NULL') FROM "
+        f"{PLACEMENT_CANDIDATE_STAGING_TABLE} "
+        f"WHERE run_status IS NULL OR run_status NOT IN ({known}) ORDER BY 1"
+    )
+
+
+def denovo_placement_table_sql() -> str:
+    """Stage the current runs' candidates of `PLACEMENT_CANDIDATE_STAGING_TABLE` into
+    `DENOVO_PLACEMENT_TABLE`."""
     return (
         f"CREATE TABLE {DENOVO_PLACEMENT_TABLE} AS "
-        f"SELECT {', '.join(DENOVO_PLACEMENT_COLUMNS)} FROM {source}"
+        f"SELECT {', '.join(DENOVO_PLACEMENT_COLUMNS)} FROM {PLACEMENT_CANDIDATE_STAGING_TABLE} "
+        f"WHERE run_status = '{PLACEMENT_RUN_STATUS_CURRENT}'"
     )
+
+
+def denovo_placement_gap_table_sql(no_placement_source: str) -> str:
+    """Stage `DENOVO_PLACEMENT_GAP_TABLE` (`DENOVO_PLACEMENT_GAP_SCHEMA`): each
+    prep_sample whose run of the placement is stale, as `PLACEMENT_GAP_STALE_RUN`; each
+    with no run of it, and each of `no_placement_source` (the prep_samples of a part
+    whose assembly processing has no current placement), as
+    `PLACEMENT_GAP_NO_CURRENT_PLACEMENT`."""
+    return (
+        f"CREATE TABLE {DENOVO_PLACEMENT_GAP_TABLE} AS "
+        f"SELECT prep_sample_idx, '{PLACEMENT_GAP_STALE_RUN}' AS reason "
+        f"FROM {PLACEMENT_CANDIDATE_STAGING_TABLE} "
+        f"WHERE run_status = '{PLACEMENT_RUN_STATUS_STALE}' "
+        f"UNION ALL BY NAME "
+        f"SELECT prep_sample_idx, '{PLACEMENT_GAP_NO_CURRENT_PLACEMENT}' AS reason "
+        f"FROM {PLACEMENT_CANDIDATE_STAGING_TABLE} "
+        f"WHERE run_status = '{PLACEMENT_RUN_STATUS_UNPLACED}' "
+        f"UNION ALL BY NAME "
+        f"SELECT prep_sample_idx, '{PLACEMENT_GAP_NO_CURRENT_PLACEMENT}' AS reason "
+        f"FROM {no_placement_source}"
+    )
+
+
+def drop_placement_candidate_staging_sql() -> str:
+    """Release `PLACEMENT_CANDIDATE_STAGING_TABLE` once both placement tables are
+    staged from it."""
+    return f"DROP TABLE {PLACEMENT_CANDIDATE_STAGING_TABLE}"
 
 
 def shear_input_statements(*, denovo: bool) -> tuple[str, ...]:

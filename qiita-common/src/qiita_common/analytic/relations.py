@@ -144,9 +144,14 @@ SHEAR_KEEP_SET_RELATION = "phylogeny_keep_set"
 # reaches this recipe with its tip intact, and nothing else would drop it.
 BLOCKED_FEATURE_TABLE = "blocked_feature"
 
+# Every de novo part's candidate placements as its ticket streamed them, each row
+# with its placement's `params_hash` (`sidecar.placement_candidate_staging_sql`): the
+# one relation the two placement tables below are staged from, then dropped.
+PLACEMENT_CANDIDATE_STAGING_TABLE = "denovo_placement_candidate"
+
 # Where the de novo arm's genomes sit on the reference's tree, staged for a combined
-# build's tree: the rows that the assembly placement route served, one or more per
-# placed genome (`sidecar.denovo_placement_table_sql`).
+# build's tree: the current runs' candidates, one or more per placed genome
+# (`sidecar.denovo_placement_table_sql`).
 DENOVO_PLACEMENT_TABLE = "denovo_genome_placement"
 
 # The prep_samples of the de novo arm whose genomes have no placement to read, and why

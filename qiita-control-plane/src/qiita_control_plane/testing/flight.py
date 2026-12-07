@@ -89,72 +89,21 @@ def fake_bin_quality(monkeypatch, *, data_plane_url: str | None = None) -> dict:
 
 
 def fake_placement(monkeypatch) -> dict:
-    """Replace `denovo_placement`'s data-plane read, and its reads of the active krepp
-    build and the linked krepp version, with the returned state.
+    """Replace `denovo_placement`'s reads of the active krepp build and the linked krepp
+    version with the returned state, and record each ticket it signs.
 
     `state["build"]` is the active krepp build's `reference_index_idx` (None: the
-    reference has none); `state["krepp"]` the linked krepp version. `state["rows"]` is
-    `(prep_sample_idx, processing_idx, genome_idx, edge_num, like_weight_ratio,
-    distal_length, pendant_length)` candidates of current runs, `state["runs"]`
-    `(prep_sample_idx, processing_idx)` current runs with no candidate, and
-    `state["stale"]` runs that are not current. The candidate DoGet streams, in
-    `PLACEMENT_GENOME_CANDIDATE_COLUMNS` order, the candidates and stale runs whose run
-    key the ticket's filter names, and an `unplaced` row for each prep_sample of the
-    filter with no run of the asked placements, as the data plane's macro answers.
-    `state["error"]` is an exception the DoGet raises. `state["filters"]` collects
-    `(table, filter)` per `sign_ticket` call.
+    reference has none); `state["krepp"]` the linked krepp version. `state["filters"]`
+    collects `(table, filter)` per `sign_ticket` call.
     """
-    import pyarrow as pa
-    from qiita_common.placement_constants import (
-        PLACEMENT_GENOME_CANDIDATE_COLUMNS,
-        PLACEMENT_RUN_STATUS_CURRENT,
-        PLACEMENT_RUN_STATUS_STALE,
-        PLACEMENT_RUN_STATUS_UNPLACED,
-    )
-
     from .. import denovo_placement
 
-    state: dict = {
-        "build": None,
-        "krepp": "test-krepp",
-        "stale": [],
-        "runs": [],
-        "rows": [],
-        "error": None,
-        "filters": [],
-    }
+    state: dict = {"build": None, "krepp": "test-krepp", "filters": []}
 
     async def _fake_build(pool, reference_idx):
         if state["build"] is None:
             return None
         return {"reference_index_idx": state["build"], "reference_idx": reference_idx}
-
-    def _fake_do_get(url, ticket_bytes):
-        if state["error"] is not None:
-            raise state["error"]
-        _, asked = state["filters"][-1]
-        rows = [(*r, PLACEMENT_RUN_STATUS_CURRENT) for r in state["rows"]]
-        rows += [(ps, p, *[None] * 5, PLACEMENT_RUN_STATUS_STALE) for ps, p in state["stale"]]
-        rows = [
-            r for r in rows if r[0] in asked["prep_sample_idx"] and r[1] in asked["processing_idx"]
-        ]
-        with_run = {r[0] for r in rows} | {
-            ps
-            for ps, p in state["runs"]
-            if ps in asked["prep_sample_idx"] and p in asked["processing_idx"]
-        }
-        rows += [
-            (ps, *[None] * 6, PLACEMENT_RUN_STATUS_UNPLACED)
-            for ps in asked["prep_sample_idx"]
-            if ps not in with_run
-        ]
-        types = [pa.int64()] * 4 + [pa.float64()] * 3 + [pa.string()]
-        return pa.table(
-            {
-                name: pa.array([r[i] for r in rows], types[i])
-                for i, name in enumerate(PLACEMENT_GENOME_CANDIDATE_COLUMNS)
-            }
-        )
 
     real_sign = denovo_placement.sign_ticket
 
@@ -164,6 +113,5 @@ def fake_placement(monkeypatch) -> dict:
 
     monkeypatch.setattr(denovo_placement, "active_krepp_build", _fake_build)
     monkeypatch.setattr(denovo_placement, "linked_krepp_version", lambda: state["krepp"])
-    monkeypatch.setattr(denovo_placement, "do_get_placement", _fake_do_get)
     monkeypatch.setattr(denovo_placement, "sign_ticket", _recording_sign)
     return state

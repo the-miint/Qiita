@@ -79,6 +79,11 @@ PLACEMENT_GENOME_CANDIDATE_COLUMNS: tuple[str, ...] = (
 PLACEMENT_RUN_STATUS_CURRENT = "current"
 PLACEMENT_RUN_STATUS_STALE = "stale"
 PLACEMENT_RUN_STATUS_UNPLACED = "unplaced"
+PLACEMENT_RUN_STATUSES = (
+    PLACEMENT_RUN_STATUS_CURRENT,
+    PLACEMENT_RUN_STATUS_STALE,
+    PLACEMENT_RUN_STATUS_UNPLACED,
+)
 
 # Every table is replaced per placement run at registration, on the run keys that
 # registration's `placement_run` file names (`flight_service::registration` in the data

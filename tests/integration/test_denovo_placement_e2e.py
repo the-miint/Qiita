@@ -1,7 +1,7 @@
-"""`POST /assembly/{processing_idx}/placement/parquet` against the live data plane: the
-route's signed ticket, the data plane's filter and its
-`placement_genome_candidate_current` macro, the Arrow types on the wire, and the
-route's split of the answer into candidates and gap metadata.
+"""`POST /assembly/{processing_idx}/placement/doget` and its ticket against the
+live data plane: the route's signed ticket, the data plane's filter and its
+`placement_genome_candidate_current` macro, and the Arrow names and types on the wire,
+which the client checks against `PLACEMENT_CANDIDATE_SCHEMA` before staging.
 
 The route runs in-process (`ASGITransport`), so two lookups that need a krepp index
 are replaced: the reference's active krepp build and the linked krepp version. Both
@@ -13,22 +13,14 @@ current (a MAG of two contigs with two candidate edges, and an LCG with one), on
 run was placed over another membership (stale), and one with no run of it (unplaced).
 """
 
-import json
+import base64
 import uuid
 
-import pyarrow as pa
-import pyarrow.parquet as pq
+import pyarrow.flight as flight
 import pytest
 from httpx import ASGITransport, AsyncClient
-from qiita_common.analytic import (
-    DENOVO_PLACEMENT_COLUMNS,
-    PLACEMENT_METADATA_OTHER_SETTINGS,
-    PLACEMENT_METADATA_PARAMS_HASH,
-    PLACEMENT_METADATA_STALE_PREP_SAMPLES,
-    PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES,
-    denovo_placement_arrow_schema,
-)
-from qiita_common.api_paths import LOOPBACK_HOST, URL_ASSEMBLY_PLACEMENT_PARQUET
+from qiita_common.analytic import placement_candidate_arrow_schema
+from qiita_common.api_paths import LOOPBACK_HOST, URL_ASSEMBLY_PLACEMENT_DOGET
 from qiita_common.placement_constants import (
     MEMBERSHIP_FINGERPRINT_SQL,
     PLACEMENT_PROCESSING_VERSION,
@@ -161,6 +153,8 @@ async def seeded(postgres_pool, human_admin_session, data_plane, signing_key, mo
 
     yield {
         "assembly": assembly,
+        "placement": placement,
+        "data_plane_url": f"grpc://{LOOPBACK_HOST}:{data_plane['port']}",
         "reference_idx": reference_idx,
         "params_hash": params_hash,
         "current": current,
@@ -182,42 +176,54 @@ async def seeded(postgres_pool, human_admin_session, data_plane, signing_key, mo
     await db.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", reference_idx)
 
 
-async def test_the_route_reads_the_current_runs_candidates_and_names_the_gaps(seeded):
-    """The current run's three candidates, in the answer schema and named by the
-    placement's params hash; the stale run's candidate is not served, and its
-    prep_sample is named stale; the prep_sample with no run is named unplaced."""
+async def test_the_ticket_streams_the_current_runs_candidates_and_names_the_gaps(seeded):
+    """The ticket streams the current run's three candidates, and one row each for the
+    stale run and the prep_sample with no run, in the names and types the client
+    checks; the stale run's candidate is not streamed. The answer names the placement
+    by its params hash."""
     async with AsyncClient(
         transport=ASGITransport(app=cp_app),
         base_url="http://test",
         headers={"Authorization": f"Bearer {seeded['token']}"},
     ) as client:
         resp = await client.post(
-            URL_ASSEMBLY_PLACEMENT_PARQUET.format(processing_idx=seeded["assembly"]),
+            URL_ASSEMBLY_PLACEMENT_DOGET.format(processing_idx=seeded["assembly"]),
             json={
                 "reference_idx": seeded["reference_idx"],
                 "prep_sample_idx": [seeded["current"], seeded["stale"], seeded["unplaced"]],
                 "cap_fraction": _CAP,
             },
         )
-    assert resp.status_code == 200, resp.text
-    table = pq.read_table(pa.BufferReader(pa.py_buffer(resp.content)))
-    meta = table.schema.metadata
+    assert resp.status_code == 201, resp.text
+    answer = resp.json()
+    assert answer["placement_params_hash"] == seeded["params_hash"]
+    assert answer["placements_under_other_settings"] == 0
+    with flight.FlightClient(seeded["data_plane_url"]) as dp:
+        table = dp.do_get(flight.Ticket(base64.b64decode(answer["ticket"]))).read_all()
 
-    assert table.schema.remove_metadata().equals(denovo_placement_arrow_schema())
-    assert table.column_names == list(DENOVO_PLACEMENT_COLUMNS)
-    assert sorted(table.to_pylist(), key=lambda r: r["edge_num"]) == [
+    assert table.schema.remove_metadata().equals(placement_candidate_arrow_schema())
+    current = [r for r in table.to_pylist() if r["run_status"] == "current"]
+    assert sorted(current, key=lambda r: r["edge_num"]) == [
         {
             "prep_sample_idx": seeded["current"],
+            "processing_idx": seeded["placement"],
             "genome_idx": g,
             "edge_num": e,
             "like_weight_ratio": lwr,
             "distal_length": d,
             "pendant_length": p,
-            "placement_params_hash": seeded["params_hash"],
+            "run_status": "current",
         }
         for g, e, lwr, d, p in _CANDIDATES
     ]
-    assert meta[PLACEMENT_METADATA_PARAMS_HASH].decode() == seeded["params_hash"]
-    assert json.loads(meta[PLACEMENT_METADATA_STALE_PREP_SAMPLES]) == [seeded["stale"]]
-    assert json.loads(meta[PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES]) == [seeded["unplaced"]]
-    assert int(meta[PLACEMENT_METADATA_OTHER_SETTINGS]) == 0
+    others = sorted(
+        (r["prep_sample_idx"], r["processing_idx"], r["genome_idx"], r["run_status"])
+        for r in table.to_pylist()
+        if r["run_status"] != "current"
+    )
+    assert others == sorted(
+        [
+            (seeded["stale"], seeded["placement"], None, "stale"),
+            (seeded["unplaced"], None, None, "unplaced"),
+        ]
+    )

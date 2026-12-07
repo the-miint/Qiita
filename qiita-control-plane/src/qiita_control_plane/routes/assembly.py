@@ -52,7 +52,7 @@ from qiita_common.api_paths import (
     PATH_ASSEMBLY_GENOME_QUALITY_PARQUET,
     PATH_ASSEMBLY_MEMBERSHIP,
     PATH_ASSEMBLY_MEMBERSHIP_PARQUET,
-    PATH_ASSEMBLY_PLACEMENT_PARQUET,
+    PATH_ASSEMBLY_PLACEMENT_DOGET,
     PATH_ASSEMBLY_PREFIX,
     PATH_ASSEMBLY_PREP_SAMPLE,
     PATH_ASSEMBLY_RUN_DOGET,
@@ -70,12 +70,13 @@ from qiita_common.models import (
     AssemblyMembershipEntry,
     AssemblyMembershipResponse,
     AssemblyPlacementRequest,
+    AssemblyPlacementTicketResponse,
     AssemblyRunDoGetTicketRequest,
     DoGetTicketResponse,
     GenomeMapEntry,
     ProcessingPrepSample,
 )
-from qiita_common.parquet import PARQUET_MEDIA_TYPE, PARQUET_RESPONSES, parquet_body
+from qiita_common.parquet import PARQUET_MEDIA_TYPE, PARQUET_RESPONSES
 
 from ..actions.library import assembly_genome_map_parquet, assembly_membership_parquet
 from ..auth.guards import (
@@ -93,7 +94,7 @@ from ..denovo_genome_quality import (
     genome_quality_parquet,
     unscored_genome_detail,
 )
-from ..denovo_placement import PlacementFetchError, fetch_denovo_placement
+from ..denovo_placement import placement_ticket
 from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
 from ..repositories.assembly import (
     ASSEMBLY_SAMPLE_COMPLETED,
@@ -407,30 +408,23 @@ async def get_assembly_genome_quality_parquet(
     return Response(content=body, media_type=PARQUET_MEDIA_TYPE)
 
 
-@assembly_router.post(
-    PATH_ASSEMBLY_PLACEMENT_PARQUET,
-    response_class=Response,
-    responses=PARQUET_RESPONSES,
-)
-async def get_assembly_placement_parquet(
+@assembly_router.post(PATH_ASSEMBLY_PLACEMENT_DOGET, status_code=201)
+async def create_assembly_placement_doget_ticket(
     processing_idx: Annotated[int, Field(gt=0)],
     body: AssemblyPlacementRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),
     signing_key: bytes = Depends(get_flight_signing_key),
-    data_plane_url: str = Depends(get_data_plane_url),
     caller: HumanUser = Depends(require_complete_profile),
     _scope: Principal = Depends(require_scope(Scope.ASSEMBLY_DOGET)),
-) -> Response:
-    """Where the MAGs and LCGs of assembly processing `processing_idx`'s cohort sit on
-    the reference's tree, as Parquet (`denovo_placement.PLACEMENT_ANSWER_SCHEMA`, with
-    the metadata that `denovo_placement` names), for a feature table's tree:
-    `denovo_placement` says which placement and which rows. A subject with no row has
-    no placement to insert.
+) -> AssemblyPlacementTicketResponse:
+    """The ticket for where the MAGs and LCGs of assembly processing `processing_idx`'s
+    cohort sit on the reference's tree, for a feature table's tree:
+    `denovo_placement.placement_ticket` says which placement and which rows.
 
     ``assembly:doget``, as the genome-quality route. `Tier.VIEWER` on every study the
     cohort links to, then 404 for an unknown reference, then a ``'completed'`` gate for
     each prep_sample (404 / 409 as on the genome map). 422 when `processing_idx` is
-    itself a placement; 502 when the data plane read fails."""
+    itself a placement."""
     await authorize_prep_sample_cohort(
         pool, caller=caller, prep_sample_idx=body.prep_sample_idx, min_tier=COHORT_MIN_TIER
     )
@@ -447,20 +441,14 @@ async def get_assembly_placement_parquet(
             prep_sample_idx=prep_sample_idx,
             processing_idx=processing_idx,
         )
-    try:
-        table = await fetch_denovo_placement(
-            pool,
-            assembly_processing_idx=processing_idx,
-            prep_sample_idx=body.prep_sample_idx,
-            reference_idx=body.reference_idx,
-            cap_fraction=body.cap_fraction,
-            data_plane_url=data_plane_url,
-            signing_key=signing_key,
-        )
-    except PlacementFetchError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    body_bytes = await asyncio.to_thread(parquet_body, table)
-    return Response(content=body_bytes, media_type=PARQUET_MEDIA_TYPE)
+    return await placement_ticket(
+        pool,
+        assembly_processing_idx=processing_idx,
+        prep_sample_idx=body.prep_sample_idx,
+        reference_idx=body.reference_idx,
+        cap_fraction=body.cap_fraction,
+        signing_key=signing_key,
+    )
 
 
 @assembly_router.get(PATH_ASSEMBLY_GENOME_MAP)

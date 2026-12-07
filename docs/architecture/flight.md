@@ -344,7 +344,7 @@ reference lengths ──Flight DoGet (whole ref)──┤
 reference taxonomy ─Flight DoGet (whole ref)──┤──> coverage filter ──> woltka_ogu
 reference phylogeny Flight DoGet (whole ref)──┤                            │
 genome map ─────────REST─────────────────────>┤                            v
-de novo placements ─REST (--tree)────────────>┤
+de novo placements Flight DoGet (--tree)─────>┤
 exported identifiers REST (mint)─────────────>┘        exported features ──REST (mint)
                                                        exported processing REST (mint)
                                                                            │

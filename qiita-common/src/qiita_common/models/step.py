@@ -415,7 +415,7 @@ class AssemblyRunDoGetTicketRequest(BaseModel):
 
 
 class AssemblyPlacementRequest(BaseModel):
-    """Body for POST /api/v1/assembly/{processing_idx}/placement/parquet: the cohort
+    """Body for POST /api/v1/assembly/{processing_idx}/placement/doget: the cohort
     of one assembly processing whose subjects' placements a feature table's tree
     inserts, the reference that the table is built on, and the cap fraction of the
     placement to read. The route reads the placement on that reference's active krepp
@@ -426,6 +426,28 @@ class AssemblyPlacementRequest(BaseModel):
     reference_idx: Annotated[int, Field(gt=0)]
     prep_sample_idx: PrepSampleCohort
     cap_fraction: Annotated[float, Field(gt=0, le=1)]
+
+
+class AssemblyPlacementTicketResponse(BaseModel):
+    """Answer of POST /api/v1/assembly/{processing_idx}/placement/doget.
+
+    `ticket` (base64) streams the candidate placements of the cohort's runs of the
+    placement that the current settings mint for the assembly processing
+    (`placement_constants.PLACEMENT_GENOME_CANDIDATE_TABLE`), and
+    `placement_params_hash` (hex) names that placement; both are None when the assembly
+    processing has no such placement. `placements_under_other_settings` counts its
+    other active placements: under other settings, on another krepp build or at another
+    cap fraction."""
+
+    ticket: str | None
+    placement_params_hash: str | None
+    placements_under_other_settings: Annotated[int, Field(ge=0)]
+
+    @model_validator(mode="after")
+    def _ticket_and_hash_together(self) -> AssemblyPlacementTicketResponse:
+        if (self.ticket is None) != (self.placement_params_hash is None):
+            raise ValueError("ticket and placement_params_hash are both set or both None")
+        return self
 
 
 class ReadDoGetTicketRequest(BaseModel):

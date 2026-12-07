@@ -8,8 +8,8 @@
   contig -> genome lookup, the de novo arm's twin of the reference genome map.
 * ``GET /assembly/{prep_sample_idx}/{processing_idx}/genome-quality/parquet`` — that
   run's genomes with their CheckM scores, behind the genome map's gates.
-* ``POST /assembly/{processing_idx}/placement/parquet`` — where a cohort's genomes of
-  one assembly processing sit on a reference's tree.
+* ``POST /assembly/{processing_idx}/placement/doget`` — the ticket for where a
+  cohort's genomes of one assembly processing sit on a reference's tree.
 
 They are together because they share an authorization ladder that runs in the
 opposite order to the alignment routes' — access first, existence second — and that
@@ -29,18 +29,11 @@ import pyarrow.parquet as pq
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from qiita_common.analytic import (
-    DENOVO_PLACEMENT_COLUMNS,
-    PLACEMENT_METADATA_OTHER_SETTINGS,
-    PLACEMENT_METADATA_PARAMS_HASH,
-    PLACEMENT_METADATA_STALE_PREP_SAMPLES,
-    PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES,
-)
 from qiita_common.api_paths import (
     URL_ASSEMBLY_GENOME_MAP,
     URL_ASSEMBLY_GENOME_MAP_PARQUET,
     URL_ASSEMBLY_GENOME_QUALITY_PARQUET,
-    URL_ASSEMBLY_PLACEMENT_PARQUET,
+    URL_ASSEMBLY_PLACEMENT_DOGET,
     URL_ASSEMBLY_RUN_DOGET,
 )
 from qiita_common.assembly_constants import (
@@ -540,7 +533,7 @@ async def placements(postgres_pool, run, monkeypatch):
     """A reference, and placements of the minted run minted as the runner mints them:
     the current settings on build 7001 at cap fraction 0.25 (`current`), and beside it
     one at another cap fraction, one on another build, one with an older krepp and one
-    with an older JEST version; behind a faked data-plane read."""
+    with an older JEST version; behind faked krepp build and version reads."""
     from qiita_common.placement_constants import (
         JEST_VERSION_BINDING,
         PLACEMENT_PROCESSING_VERSION,
@@ -597,7 +590,7 @@ async def placements(postgres_pool, run, monkeypatch):
 
 
 def _placement_url(processing_idx: int) -> str:
-    return URL_ASSEMBLY_PLACEMENT_PARQUET.format(processing_idx=processing_idx)
+    return URL_ASSEMBLY_PLACEMENT_DOGET.format(processing_idx=processing_idx)
 
 
 def _placement_body(run, placements, **overrides) -> dict:
@@ -608,95 +601,52 @@ def _placement_body(run, placements, **overrides) -> dict:
     } | overrides
 
 
-def _placement_answer(resp) -> tuple[pa.Table, dict]:
-    """The answer's rows, and its metadata decoded: the params_hash, the stale
-    prep_samples and the count of placements under other settings."""
-    table = pq.read_table(pa.BufferReader(pa.py_buffer(resp.content)))
-    meta = table.schema.metadata
-    return table, {
-        "params_hash": meta[PLACEMENT_METADATA_PARAMS_HASH].decode(),
-        "stale": json.loads(meta[PLACEMENT_METADATA_STALE_PREP_SAMPLES]),
-        "unplaced": json.loads(meta[PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES]),
-        "other_settings": int(meta[PLACEMENT_METADATA_OTHER_SETTINGS]),
-    }
-
-
-async def test_placement_serves_the_current_placements_candidates(ctx, run, placements):
-    """Every candidate of the placement that the current settings mint at the asked cap
-    fraction, named by its params_hash; the ticket names that placement alone and the
-    cohort. The metadata names it and counts the four others."""
+async def test_placement_signs_the_current_placements_ticket(ctx, run, placements):
+    """The ticket names the placement that the current settings mint at the asked cap
+    fraction, and the cohort, on the candidate surface; the answer names the placement
+    by its params_hash and counts the four others."""
     ps, state, idx = run["prep_sample_idx"], placements["state"], placements["idx"]
-    lcg, mag = run["genomes"]["lcg"], run["genomes"]["mag"]
-    state["rows"] = [
-        (ps, idx["current"], lcg, 11, 0.9, 0.1, 0.2),
-        (ps, idx["current"], mag, 12, 1.0, 0.3, 0.4),
-        (ps, idx["other_cap"], mag, 13, 1.0, 0.3, 0.4),
-    ]
     resp = await ctx["admin"].post(
         _placement_url(run["minted_run"]), json=_placement_body(run, placements)
     )
-    assert resp.status_code == 200, resp.text
-    table, meta = _placement_answer(resp)
-    current_hash = placements["hash"][idx["current"]]
-    assert table.column_names == list(DENOVO_PLACEMENT_COLUMNS)
-    assert table.to_pylist() == [
-        {
-            "prep_sample_idx": ps,
-            "genome_idx": lcg,
-            "edge_num": 11,
-            "like_weight_ratio": 0.9,
-            "distal_length": 0.1,
-            "pendant_length": 0.2,
-            "placement_params_hash": current_hash,
-        },
-        {
-            "prep_sample_idx": ps,
-            "genome_idx": mag,
-            "edge_num": 12,
-            "like_weight_ratio": 1.0,
-            "distal_length": 0.3,
-            "pendant_length": 0.4,
-            "placement_params_hash": current_hash,
-        },
-    ]
-    assert meta == {
-        "params_hash": current_hash,
-        "stale": [],
-        "unplaced": [],
-        "other_settings": 4,
-    }
-    assert state["filters"] == [
-        (
-            PLACEMENT_GENOME_CANDIDATE_TABLE,
-            {"processing_idx": [idx["current"]], "prep_sample_idx": [ps]},
-        )
-    ]
+    assert resp.status_code == 201, resp.text
+    answer = resp.json()
+    expected_filter = {"processing_idx": [idx["current"]], "prep_sample_idx": [ps]}
+    assert answer["placement_params_hash"] == placements["hash"][idx["current"]]
+    assert answer["placements_under_other_settings"] == 4
+    payload = _decode_ticket_payload(answer["ticket"])
+    assert (payload["table"], payload["filter"]) == (
+        PLACEMENT_GENOME_CANDIDATE_TABLE,
+        expected_filter,
+    )
+    assert state["filters"] == [(PLACEMENT_GENOME_CANDIDATE_TABLE, expected_filter)]
 
 
 @pytest.mark.parametrize("no_placement", ["no active build", "no placement on the build"])
-async def test_placement_without_a_current_placement_says_so_without_reading_the_lake(
+async def test_placement_without_a_current_placement_answers_no_ticket(
     ctx, run, placements, no_placement
 ):
-    """No rows, an empty params_hash, and every placement of the assembly processing
+    """No ticket and no params_hash, and every placement of the assembly processing
     counted as under other settings."""
     state = placements["state"]
     state["build"] = None if no_placement == "no active build" else 7999
     resp = await ctx["admin"].post(
         _placement_url(run["minted_run"]), json=_placement_body(run, placements)
     )
-    assert resp.status_code == 200, resp.text
-    table, meta = _placement_answer(resp)
-    assert table.num_rows == 0
-    assert meta == {"params_hash": "", "stale": [], "unplaced": [], "other_settings": 5}
+    assert resp.status_code == 201, resp.text
+    assert resp.json() == {
+        "ticket": None,
+        "placement_params_hash": None,
+        "placements_under_other_settings": 5,
+    }
     assert state["filters"] == []
 
 
 async def test_placement_does_not_read_a_deprecated_current_placement(
     ctx, run, placements, postgres_pool
 ):
-    """The placement that the current settings mint, once deprecated, is not read: an
-    empty params_hash, no data-plane read, and the four other placements counted
-    without it."""
+    """The placement that the current settings mint, once deprecated, gets no ticket,
+    and the four other placements are counted without it."""
     state, idx = placements["state"], placements["idx"]
     await transition_processing_status(
         postgres_pool,
@@ -709,49 +659,13 @@ async def test_placement_does_not_read_a_deprecated_current_placement(
     resp = await ctx["admin"].post(
         _placement_url(run["minted_run"]), json=_placement_body(run, placements)
     )
-    assert resp.status_code == 200, resp.text
-    table, meta = _placement_answer(resp)
-    assert table.num_rows == 0
-    assert meta == {"params_hash": "", "stale": [], "unplaced": [], "other_settings": 4}
+    assert resp.status_code == 201, resp.text
+    assert resp.json() == {
+        "ticket": None,
+        "placement_params_hash": None,
+        "placements_under_other_settings": 4,
+    }
     assert state["filters"] == []
-
-
-async def test_placement_names_the_cohorts_stale_and_unplaced_runs(ctx, run, placements):
-    """A run of the cohort placed over an earlier membership is named stale in the
-    metadata. Control: a stale run of a placement under other settings is not asked
-    for, so the prep_sample is named as having no run of the current placement."""
-    ps, state, idx = run["prep_sample_idx"], placements["state"], placements["idx"]
-    state["stale"] = [(ps, idx["current"]), (ps, idx["older_krepp"])]
-    resp = await ctx["admin"].post(
-        _placement_url(run["minted_run"]), json=_placement_body(run, placements)
-    )
-    assert resp.status_code == 200, resp.text
-    table, meta = _placement_answer(resp)
-    assert table.num_rows == 0
-    assert (meta["stale"], meta["unplaced"]) == ([ps], [])
-    state["stale"] = [(ps, idx["older_krepp"])]
-    _, control = _placement_answer(
-        await ctx["admin"].post(
-            _placement_url(run["minted_run"]), json=_placement_body(run, placements)
-        )
-    )
-    # The current placement has no run of the prep_sample: unplaced, not stale.
-    assert (control["stale"], control["unplaced"]) == ([], [ps])
-
-
-async def test_placement_a_current_run_with_no_candidate_is_not_unplaced(ctx, run, placements):
-    """A run of the current placement that placed no genome has no row and is neither
-    stale nor unplaced: its genomes have no placement, which the build counts rather
-    than refuses."""
-    ps, state, idx = run["prep_sample_idx"], placements["state"], placements["idx"]
-    state["runs"] = [(ps, idx["current"])]
-    resp = await ctx["admin"].post(
-        _placement_url(run["minted_run"]), json=_placement_body(run, placements)
-    )
-    assert resp.status_code == 200, resp.text
-    table, meta = _placement_answer(resp)
-    assert table.num_rows == 0
-    assert (meta["stale"], meta["unplaced"]) == ([], [])
 
 
 async def test_placement_reads_the_asked_cap_fraction(ctx, run, placements):
@@ -759,8 +673,8 @@ async def test_placement_reads_the_asked_cap_fraction(ctx, run, placements):
     resp = await ctx["admin"].post(
         _placement_url(run["minted_run"]), json=_placement_body(run, placements, cap_fraction=0.5)
     )
-    assert resp.status_code == 200, resp.text
-    assert _placement_answer(resp)[1]["params_hash"] == placements["hash"][idx["other_cap"]]
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["placement_params_hash"] == placements["hash"][idx["other_cap"]]
     assert state["filters"][-1][1]["processing_idx"] == [idx["other_cap"]]
 
 
@@ -776,10 +690,10 @@ async def test_placement_refuses_a_cap_fraction_outside_the_range(
     assert placements["state"]["filters"] == []
 
 
-async def test_placement_runs_its_gates_before_reading_the_lake(ctx, run, placements):
+async def test_placement_runs_its_gates_before_signing(ctx, run, placements):
     """403 without access, even for an unknown reference; then 404 on an unknown
     reference, 422 naming a placement as the assembly, 404 on a run that never
-    assembled; each before any data-plane read."""
+    assembled; each before any ticket is signed."""
     state = placements["state"]
     body = _placement_body(run, placements)
     unknown = {**body, "reference_idx": 10**9}
@@ -796,62 +710,6 @@ async def test_placement_runs_its_gates_before_reading_the_lake(ctx, run, placem
     assert "is a placement" in placement.json()["detail"]
     assert missing.status_code == 404, missing.text
     assert state["filters"] == []
-
-
-def _candidate_answer(*, edge_num: pa.Array, run_status: str) -> pa.Table:
-    """One candidate row in `PLACEMENT_GENOME_CANDIDATE_COLUMNS`, with `edge_num` and
-    `run_status` as given."""
-    return pa.table(
-        {
-            "prep_sample_idx": pa.array([1], pa.int64()),
-            "processing_idx": pa.array([2], pa.int64()),
-            "genome_idx": pa.array([3], pa.int64()),
-            "edge_num": edge_num,
-            "like_weight_ratio": pa.array([1.0], pa.float64()),
-            "distal_length": pa.array([0.1], pa.float64()),
-            "pendant_length": pa.array([0.2], pa.float64()),
-            "run_status": pa.array([run_status], pa.string()),
-        }
-    )
-
-
-@pytest.mark.parametrize(
-    "failure",
-    [
-        "the read fails",
-        "the answer has other columns",
-        "a column has another type",
-        "a run_status is none of the three",
-    ],
-    ids=["error", "columns", "types", "status"],
-)
-async def test_placement_answers_502_when_the_data_plane_read_fails(
-    ctx, run, placements, monkeypatch, failure
-):
-    from qiita_control_plane import denovo_placement
-
-    answers = {
-        "the answer has other columns": (pa.table({"x": [1]}), "answered columns ['x']"),
-        "a column has another type": (
-            _candidate_answer(edge_num=pa.array(["7"], pa.string()), run_status="current"),
-            "answered column types {'edge_num': 'string'}",
-        ),
-        "a run_status is none of the three": (
-            _candidate_answer(edge_num=pa.array([7], pa.int64()), run_status="superseded"),
-            "answered run_status ['superseded']",
-        ),
-    }
-    if failure == "the read fails":
-        placements["state"]["error"] = flight.FlightUnavailableError("data plane down")
-        expected = "data plane down"
-    else:
-        answer, expected = answers[failure]
-        monkeypatch.setattr(denovo_placement, "do_get_placement", lambda url, ticket: answer)
-    resp = await ctx["admin"].post(
-        _placement_url(run["minted_run"]), json=_placement_body(run, placements)
-    )
-    assert resp.status_code == 502, resp.text
-    assert expected in resp.json()["detail"]
 
 
 # ---------------------------------------------------------------------------

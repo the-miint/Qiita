@@ -32,7 +32,7 @@ from qiita_common.api_paths import (
     PATH_ALIGNMENT_PREFIX,
     PATH_ASSEMBLY_GENOME_MAP_PARQUET,
     PATH_ASSEMBLY_GENOME_QUALITY_PARQUET,
-    PATH_ASSEMBLY_PLACEMENT_PARQUET,
+    PATH_ASSEMBLY_PLACEMENT_DOGET,
     PATH_ASSEMBLY_PREFIX,
     PATH_ASSEMBLY_RUN_DOGET,
     PATH_DEFINITION_GROUP_PREFIX,
@@ -58,6 +58,7 @@ from qiita_common.models import (
     INCLUDE_DEPRECATED_FLAG,
     MAX_EXPORTED_FEATURE_ENTITIES,
     AlignmentDefinitionStatus,
+    AssemblyPlacementTicketResponse,
     DefinitionGroupResolveRequest,
     DefinitionGroupResolveResponse,
     DefinitionKind,
@@ -108,9 +109,10 @@ _EXPORTED_FEATURE_SOURCE = "exported_feature_response"
 _EXCLUSION_SOURCE = "reference_exclusion_response"
 _DENOVO_GENOME_MAP_SOURCE = "denovo_genome_map_response"
 _DENOVO_GENOME_QUALITY_SOURCE = "denovo_genome_quality_response"
-_DENOVO_PLACEMENT_SOURCE = "denovo_placement_response"
 _DENOVO_PLACEMENT_MAP_SOURCE = "denovo_placement_genome_map"
-_DENOVO_PLACEMENT_GAP_SOURCE = "denovo_placement_gap_source"
+# The prep_samples of the de novo parts whose assembly processing has no current
+# placement (no ticket to stream).
+_DENOVO_PLACEMENT_NO_TICKET_SOURCE = "denovo_placement_no_ticket"
 
 # The relations each Flight stream is registered as, for the duration of the one
 # CREATE that drains it (see `staged_stream`).
@@ -120,6 +122,7 @@ _DENOVO_ALIGNMENT_STREAM = "denovo_alignment_stream"
 _DENOVO_LENGTHS_STREAM = "denovo_lengths_stream"
 _TAXONOMY_STREAM = "reference_taxonomy_stream"
 _PHYLOGENY_STREAM = "reference_phylogeny_stream"
+_PLACEMENT_STREAM = "denovo_placement_stream"
 
 # One part's prep_samples, and the view of that part's rows of the streamed slice that
 # the gate's diagnostics read (see `_gate_clearance`).
@@ -182,92 +185,114 @@ def _fetch_assembly_placement(
     prep_sample_idx: list[int],
     reference_idx: int,
     cap_fraction: float,
-) -> pa.Table:
-    """POST for where one de novo part's MAGs and LCGs sit on the reference's tree:
-    `ft.DENOVO_PLACEMENT_SCHEMA`, one or more rows per placed genome, none for a genome
-    with no placement, with the `ft.PLACEMENT_METADATA_*` schema metadata. One call
-    per part, over its whole cohort. Refusals propagate."""
-    sub_path = PATH_ASSEMBLY_PLACEMENT_PARQUET.format(processing_idx=processing_idx)
-    return _fetch_parquet(
-        base_url,
-        token,
-        f"{PATH_ASSEMBLY_PREFIX}{sub_path}",
-        json={
-            "reference_idx": reference_idx,
-            "prep_sample_idx": prep_sample_idx,
-            "cap_fraction": cap_fraction,
-        },
+) -> AssemblyPlacementTicketResponse:
+    """POST for the ticket to where one de novo part's MAGs and LCGs sit on the
+    reference's tree (`AssemblyPlacementTicketResponse`): one call per part, over its
+    whole cohort. Refusals propagate."""
+    sub_path = PATH_ASSEMBLY_PLACEMENT_DOGET.format(processing_idx=processing_idx)
+    return AssemblyPlacementTicketResponse.model_validate(
+        _common.call(
+            "POST",
+            base_url,
+            token,
+            f"{PATH_ASSEMBLY_PREFIX}{sub_path}",
+            json={
+                "reference_idx": reference_idx,
+                "prep_sample_idx": prep_sample_idx,
+                "cap_fraction": cap_fraction,
+            },
+        )
     )
+
+
+def _stage_placement_stream(con, flight_client, ticket: bytes, *, params_hash: str) -> None:
+    """Append one part's candidate stream to `ft.PLACEMENT_CANDIDATE_STAGING_TABLE`,
+    named by its placement's `params_hash`. Refuses a stream whose columns are not
+    `ft.PLACEMENT_CANDIDATE_SCHEMA`'s names and types, checked on the stream's schema
+    because the INSERT would cast a column it can parse."""
+    expected = ft.placement_candidate_arrow_schema()
+    with (
+        counted_doget(flight_client, ticket, name=_PLACEMENT_STREAM) as reader,
+        registered(con, _PLACEMENT_STREAM, reader),
+    ):
+        got = reader.schema.remove_metadata()
+        if not got.equals(expected):
+            raise RuntimeError(
+                f"the data plane streamed the placements as {got.to_string()!r}, expected"
+                f" {expected.to_string()!r}; the data plane may be from another release"
+                " than this client."
+            )
+        con.execute(
+            ft.placement_candidate_insert_sql(_PLACEMENT_STREAM), {"params_hash": params_hash}
+        )
 
 
 def _stage_denovo_placement(
-    con, placements: list[tuple[Sequence[int], pa.Table]], maps: dict[int, pa.Table]
+    con,
+    flight_client,
+    placements: list[tuple[Sequence[int], AssemblyPlacementTicketResponse]],
+    maps: dict[int, pa.Table],
 ) -> int:
-    """Stage the de novo parts' placements (each part's samples and the route's answer)
+    """Stage the de novo parts' placements (each part's samples and its ticket answer)
     into `DENOVO_PLACEMENT_TABLE`, and each prep_sample whose genomes have no placement
     to read, with its reason, into `DENOVO_PLACEMENT_GAP_TABLE`: as not placed with the
     current settings, every sample of a part whose assembly processing has no current
-    placement and each sample that the answer names as having no run of it; as stale,
-    each sample that the answer names as placed over an earlier membership.
+    placement and each sample that the stream names as having no run of it; as stale,
+    each sample that the stream names as placed over an earlier membership.
 
-    Refuses an answer without one of the `ft.PLACEMENT_METADATA_*` keys, and a placement
-    whose genome is not in the run's genome map as this build read it before the CheckM
-    gate: the run's genomes changed after that read, and the tree would describe other
-    genomes than the table. Returns how many placements under other settings the parts'
-    assembly processings have."""
+    Refuses a stream of other columns or types, a `run_status` outside
+    `PLACEMENT_RUN_STATUS_*`, and a placement whose genome is not in the run's genome map
+    as this build read it before the CheckM gate: the run's genomes changed after that
+    read, and the tree would describe other genomes than the table. Returns how many
+    placements under other settings the parts' assembly processings have."""
     import pyarrow as pa  # noqa: PLC0415
 
-    gap: list[tuple[int, str]] = []
+    con.execute(ft.placement_candidate_staging_sql())
+    no_ticket: list[int] = []
     other_settings = 0
     for samples, answer in placements:
-        meta = answer.schema.metadata or {}
-        missing = [key.decode() for key in ft.PLACEMENT_METADATA_KEYS if key not in meta]
-        if missing:
-            raise RuntimeError(
-                f"the placement answer for prep_sample(s) {list(samples)[:MAX_REPORTED_IDS]}"
-                f" has no {missing} schema metadata; the control plane may be from"
-                " another release than this client."
-            )
-        other_settings += int(meta[ft.PLACEMENT_METADATA_OTHER_SETTINGS])
-        # An empty params hash: the assembly processing has no current placement.
-        if not meta[ft.PLACEMENT_METADATA_PARAMS_HASH]:
-            gap += [(s, ft.PLACEMENT_GAP_NO_CURRENT_PLACEMENT) for s in samples]
-        stale = json.loads(meta[ft.PLACEMENT_METADATA_STALE_PREP_SAMPLES])
-        gap += [(s, ft.PLACEMENT_GAP_STALE_RUN) for s in stale]
-        unplaced = json.loads(meta[ft.PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES])
-        gap += [(s, ft.PLACEMENT_GAP_NO_CURRENT_PLACEMENT) for s in unplaced]
-    schema = ft.denovo_placement_arrow_schema()
-    table = pa.concat_tables([t.replace_schema_metadata(None) for _, t in placements])
-    gap_table = pa.table(
-        {
-            "prep_sample_idx": pa.array([s for s, _ in gap], pa.int64()),
-            "reason": pa.array([r for _, r in gap], pa.string()),
-        }
-    )
+        other_settings += answer.placements_under_other_settings
+        if answer.ticket is None:
+            no_ticket += samples
+            continue
+        _stage_placement_stream(
+            con,
+            flight_client,
+            base64.b64decode(answer.ticket),
+            params_hash=answer.placement_params_hash,
+        )
+    unknown_status = [s for (s,) in con.execute(ft.placement_unknown_run_status_sql()).fetchall()]
+    if unknown_status:
+        raise RuntimeError(
+            f"the data plane streamed placements with run_status {unknown_status}; this"
+            " client knows only those of `PLACEMENT_RUN_STATUS_*`. The data plane may be"
+            " from another release than this client."
+        )
     map_schema = pa.schema([("prep_sample_idx", pa.int64()), ("genome_idx", pa.int64())])
+    no_ticket_table = pa.table({"prep_sample_idx": pa.array(no_ticket, pa.int64())})
     with (
-        registered(con, _DENOVO_PLACEMENT_SOURCE, table.cast(schema)),
-        registered(con, _DENOVO_PLACEMENT_GAP_SOURCE, gap_table),
+        registered(con, _DENOVO_PLACEMENT_NO_TICKET_SOURCE, no_ticket_table),
         registered(con, _DENOVO_PLACEMENT_MAP_SOURCE, _with_prep_sample(maps, map_schema)),
     ):
+        con.execute(ft.denovo_placement_table_sql())
+        con.execute(ft.denovo_placement_gap_table_sql(_DENOVO_PLACEMENT_NO_TICKET_SOURCE))
+        con.execute(ft.drop_placement_candidate_staging_sql())
         unknown = [
             prep_sample_idx
             for (prep_sample_idx,) in con.execute(
-                f"SELECT DISTINCT p.prep_sample_idx FROM {_DENOVO_PLACEMENT_SOURCE} p "
+                f"SELECT DISTINCT p.prep_sample_idx FROM {ft.DENOVO_PLACEMENT_TABLE} p "
                 f"ANTI JOIN {_DENOVO_PLACEMENT_MAP_SOURCE} m USING (prep_sample_idx, genome_idx) "
                 f"ORDER BY 1"
             ).fetchall()
         ]
-        if unknown:
-            raise RuntimeError(
-                f"the placements of {len(unknown)} prep_sample(s),"
-                f" {unknown[:MAX_REPORTED_IDS]} among them, name genomes that their assembly"
-                " run's genome map did not hold when this build read it: the run's genomes"
-                " changed after this build read the genome map and before it read the"
-                " placements. Build the table again."
-            )
-        con.execute(ft.denovo_placement_table_sql(_DENOVO_PLACEMENT_SOURCE))
-        con.execute(ft.denovo_placement_gap_table_sql(_DENOVO_PLACEMENT_GAP_SOURCE))
+    if unknown:
+        raise RuntimeError(
+            f"the placements of {len(unknown)} prep_sample(s),"
+            f" {unknown[:MAX_REPORTED_IDS]} among them, name genomes that their assembly"
+            " run's genome map did not hold when this build read it: the run's genomes"
+            " changed after this build read the genome map and before it read the"
+            " placements. Build the table again."
+        )
     return other_settings
 
 
@@ -2382,25 +2407,28 @@ def _run_build(
             )
         if args.tree and denovo_parts:
             # Where the de novo genomes sit on the reference's tree, read now, beside
-            # the maps that they are checked against (`_stage_denovo_placement`).
-            placements_under_other_settings = _stage_denovo_placement(
-                con,
-                [
-                    (
-                        part.samples,
-                        _fetch_assembly_placement(
-                            args.base_url,
-                            token,
-                            processing_idx=part.processing_idx,
-                            prep_sample_idx=list(part.samples),
-                            reference_idx=reference_idx,
-                            cap_fraction=_placement_cap_fraction(args),
-                        ),
-                    )
-                    for part in denovo_parts
-                ],
-                maps,
-            )
+            # the maps that they are checked against (`_stage_denovo_placement`), on a
+            # Flight client of its own that closes once the placements are staged.
+            with flight.FlightClient(args.data_plane_url) as placement_client:
+                placements_under_other_settings = _stage_denovo_placement(
+                    con,
+                    placement_client,
+                    [
+                        (
+                            part.samples,
+                            _fetch_assembly_placement(
+                                args.base_url,
+                                token,
+                                processing_idx=part.processing_idx,
+                                prep_sample_idx=list(part.samples),
+                                reference_idx=reference_idx,
+                                cap_fraction=_placement_cap_fraction(args),
+                            ),
+                        )
+                        for part in denovo_parts
+                    ],
+                    maps,
+                )
     left_out_records = _left_out_identifiers(
         args.base_url,
         token,

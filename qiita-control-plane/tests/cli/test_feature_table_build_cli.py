@@ -17,8 +17,8 @@ the bottom is the file a user would publish.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
-import re
 
 import httpx
 import pyarrow as pa
@@ -29,6 +29,7 @@ from qiita_common.models import (
     AS_OF_SCOPE,
     INCLUDE_DEPRECATED_FLAG,
     INCLUDE_DEPRECATED_UPSTREAM_FLAG,
+    AssemblyPlacementTicketResponse,
     DefinitionGroupResolveResponse,
     DefinitionKind,
     deprecated_read_refusal,
@@ -1601,6 +1602,27 @@ _DENOVO_PARAMS = {
 }
 _DENOVO_TICKET = b"denovo-alignment-ticket"
 _DENOVO_LENGTHS_TICKET = b"denovo-lengths-ticket"
+_PLACEMENT_TICKET = b"placement-ticket"
+# The placement processing the fake placement ticket streams the runs of.
+_PLACEMENT_PROCESSING_IDX = 50
+
+
+def _placement_candidates(placements, *, stale=(), unplaced=()) -> pa.Table:
+    """The candidate stream of `placements` (`(prep_sample_idx, genome_idx, edge_num,
+    like_weight_ratio, distal_length, pendant_length, params_hash)` rows of current runs),
+    one `stale` row per prep_sample of `stale` and one `unplaced` row per prep_sample of
+    `unplaced`, in `ft.PLACEMENT_CANDIDATE_SCHEMA`."""
+    rows = [
+        (ps, _PLACEMENT_PROCESSING_IDX, genome, edge, lwr, distal, pendant, "current")
+        for ps, genome, edge, lwr, distal, pendant, _ in placements
+    ]
+    rows += [(ps, _PLACEMENT_PROCESSING_IDX, *[None] * 5, "stale") for ps in stale]
+    rows += [(ps, *[None] * 6, "unplaced") for ps in unplaced]
+    schema = ft.placement_candidate_arrow_schema()
+    return pa.Table.from_pylist(
+        [dict(zip(schema.names, r, strict=True)) for r in rows], schema=schema
+    )
+
 
 # Sample 1 assembled contig 50; sample 2 assembled the same content-addressed
 # contig, under its own genome. Read 2 is placed by BOTH arms — it is the reference
@@ -1630,6 +1652,7 @@ def _patched_combined(
     stale=(),
     unplaced=(),
     other_settings=0,
+    candidate_stream=None,
 ):
     """`_patched`, plus the four de novo seams. Returns the same recorder, with
     `denovo_map_samples`, `denovo_quality_samples`, `denovo_lengths_samples` and
@@ -1703,30 +1726,18 @@ def _patched_combined(
         rec["placement_calls"].append(
             (processing_idx, list(prep_sample_idx), reference_idx, cap_fraction)
         )
-        rows = [
-            {
-                "prep_sample_idx": ps,
-                "genome_idx": genome,
-                "edge_num": edge,
-                "like_weight_ratio": lwr,
-                "distal_length": distal,
-                "pendant_length": pendant,
-                "placement_params_hash": params_hash,
-            }
-            for ps, genome, edge, lwr, distal, pendant, params_hash in placements or []
-            if ps in prep_sample_idx
-        ]
-        schema = ft.denovo_placement_arrow_schema().with_metadata(
-            {
-                ft.PLACEMENT_METADATA_PARAMS_HASH: placement_hash.encode(),
-                ft.PLACEMENT_METADATA_STALE_PREP_SAMPLES: json.dumps(list(stale)).encode(),
-                ft.PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES: json.dumps(list(unplaced)).encode(),
-                ft.PLACEMENT_METADATA_OTHER_SETTINGS: str(other_settings).encode(),
-            }
+        return AssemblyPlacementTicketResponse(
+            ticket=base64.b64encode(_PLACEMENT_TICKET).decode() if placement_hash else None,
+            placement_params_hash=placement_hash or None,
+            placements_under_other_settings=other_settings,
         )
-        return pa.Table.from_pylist(rows, schema=schema)
 
     monkeypatch.setattr(ftc, "_fetch_assembly_placement", _assembly_placement)
+    candidates = (
+        _placement_candidates(placements or [], stale=stale, unplaced=unplaced)
+        if candidate_stream is None
+        else candidate_stream
+    )
 
     def _assembly_ticket(base_url, token, *, prep_sample_idx, processing_idx, table):
         rec["denovo_lengths_samples"].append(prep_sample_idx)
@@ -1787,6 +1798,7 @@ def _patched_combined(
         _DENOVO_LENGTHS_TICKET: lambda: _lengths_reader_rows(_DENOVO_LENGTHS),
         _TAXONOMY_TICKET: lambda: _taxonomy_reader(_TAXONOMY),
         _PHYLOGENY_TICKET: lambda: _phylogeny_reader(_PHYLOGENY, numbered=True),
+        _PLACEMENT_TICKET: candidates.to_reader,
     }
     monkeypatch.setattr("pyarrow.flight.FlightClient", lambda url: _FakeFlightClient(url, readers))
     return rec
@@ -1847,31 +1859,39 @@ def test_a_combined_tree_with_every_genome_placed_notes_nothing(monkeypatch, tmp
     assert "placement" not in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(
-    "key",
-    [
-        ft.PLACEMENT_METADATA_PARAMS_HASH,
-        ft.PLACEMENT_METADATA_STALE_PREP_SAMPLES,
-        ft.PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES,
-        ft.PLACEMENT_METADATA_OTHER_SETTINGS,
-    ],
-)
-def test_a_placement_answer_without_a_metadata_key_is_refused(key):
-    """An answer missing one of the four keys is refused, naming it, before anything
-    is staged: read as absent, a missing params hash would turn into a refusal to build
-    for want of a placement, and a missing stale list would move stale genomes out of
-    their count."""
-    meta = {
-        ft.PLACEMENT_METADATA_PARAMS_HASH: b"aa11",
-        ft.PLACEMENT_METADATA_STALE_PREP_SAMPLES: b"[]",
-        ft.PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES: b"[]",
-        ft.PLACEMENT_METADATA_OTHER_SETTINGS: b"0",
-    }
-    del meta[key]
-    answer = ft.denovo_placement_arrow_schema().with_metadata(meta).empty_table()
+def _candidate_stream(**overrides) -> pa.Table:
+    """One current candidate of qiita-900, with columns replaced by `overrides`."""
+    table = _placement_candidates([(1, 900, 0, 1.0, 0.05, 0.01, "aa11")])
+    for name, array in overrides.items():
+        table = table.set_column(table.schema.get_field_index(name), name, array)
+    return table
 
-    with pytest.raises(RuntimeError, match=re.escape(f"has no {[key.decode()]} schema metadata")):
-        ftc._stage_denovo_placement(None, [((1,), answer)], {})
+
+@pytest.mark.parametrize(
+    ("stream", "message"),
+    [
+        (
+            _candidate_stream(edge_num=pa.array(["0"], pa.string())),
+            "the data plane streamed the placements as",
+        ),
+        (
+            _candidate_stream(run_status=pa.array(["superseded"], pa.string())),
+            "run_status ['superseded']",
+        ),
+    ],
+    ids=["types", "status"],
+)
+def test_a_placement_stream_the_client_does_not_know_is_refused(
+    monkeypatch, tmp_path, capsys, stream, message
+):
+    """A candidate column of another type, and a run_status outside the three, are
+    refused before the tree is built: DuckDB's INSERT would cast "0" to 0, and an
+    unknown status would be neither a candidate nor a counted gap."""
+    _patched_combined(monkeypatch, candidate_stream=stream)
+
+    assert ftc._handle_feature_table_build(_combined_tree_args(tmp_path), parser=None) == 1
+    assert message in capsys.readouterr().err
+    assert not (tmp_path / "table.tree.parquet").exists()
 
 
 def _combined_tree_args(tmp_path, **overrides):
@@ -3425,34 +3445,23 @@ def test_a_later_part_of_another_schema_is_reported_as_such(monkeypatch, tmp_pat
     assert "the analytic failed" not in err
 
 
-def test_the_placement_fetch_posts_the_cohort_and_reads_the_routes_parquet(monkeypatch):
-    """The route's answer (`ft.DENOVO_PLACEMENT_SCHEMA`, written as the route writes it)
-    reads back unchanged, from a POST to the assembly processing's placement path
-    carrying the reference and the cohort."""
-    from qiita_common.api_paths import PATH_ASSEMBLY_PLACEMENT_PARQUET, PATH_ASSEMBLY_PREFIX
-    from qiita_common.parquet import PARQUET_MEDIA_TYPE, parquet_body
+def test_the_placement_fetch_posts_the_cohort_and_reads_the_ticket_answer(monkeypatch):
+    """A POST to the assembly processing's placement ticket path carrying the reference,
+    the cohort and the cap fraction; the JSON answer reads back as the response model."""
+    from qiita_common.api_paths import PATH_ASSEMBLY_PLACEMENT_DOGET, PATH_ASSEMBLY_PREFIX
 
-    answer = pa.table(
-        {
-            "prep_sample_idx": [1, 1],
-            "genome_idx": [900, 901],
-            "edge_num": [3, 4],
-            "like_weight_ratio": [0.75, 1.0],
-            "distal_length": [0.05, 0.1],
-            "pendant_length": [0.01, 0.02],
-            "placement_params_hash": ["aa11", "aa11"],
-        },
-        schema=ft.denovo_placement_arrow_schema().with_metadata(
-            {ft.PLACEMENT_METADATA_PARAMS_HASH: b"aa11"}
-        ),
-    )
+    answer = {
+        "ticket": base64.b64encode(b"t").decode(),
+        "placement_params_hash": "aa11",
+        "placements_under_other_settings": 2,
+    }
     calls = []
 
-    def _fetch_binary(base_url, token, path, *, accept, json=None, **_):
-        calls.append((path, accept, json))
-        return parquet_body(answer), PARQUET_MEDIA_TYPE
+    def _call(method, base_url, token, path, *, json=None, **_):
+        calls.append((method, path, json))
+        return answer
 
-    monkeypatch.setattr(ftc._common, "fetch_binary", _fetch_binary)
+    monkeypatch.setattr(ftc._common, "call", _call)
     got = ftc._fetch_assembly_placement(
         "http://cp",
         "tok",
@@ -3461,12 +3470,11 @@ def test_the_placement_fetch_posts_the_cohort_and_reads_the_routes_parquet(monke
         reference_idx=7,
         cap_fraction=0.5,
     )
-    assert got.equals(answer)
-    assert got.schema.metadata[ft.PLACEMENT_METADATA_PARAMS_HASH] == b"aa11"
+    assert got == AssemblyPlacementTicketResponse.model_validate(answer)
     assert calls == [
         (
-            PATH_ASSEMBLY_PREFIX + PATH_ASSEMBLY_PLACEMENT_PARQUET.format(processing_idx=55),
-            PARQUET_MEDIA_TYPE,
+            "POST",
+            PATH_ASSEMBLY_PREFIX + PATH_ASSEMBLY_PLACEMENT_DOGET.format(processing_idx=55),
             {"reference_idx": 7, "prep_sample_idx": [1, 2], "cap_fraction": 0.5},
         )
     ]

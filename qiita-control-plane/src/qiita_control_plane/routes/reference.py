@@ -1034,9 +1034,9 @@ _DOGET_ALLOWED_TABLES = frozenset(
         # are excluded from _REFERENCE_DOGET_TABLES below, like `alignment_visible`.
         AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         AMPLICON_SEQUENCE_TABLE,
-        # The candidate placements of an assembly processing's subjects. The assembly
-        # placement route signs it in-process (`denovo_placement`) and hands the
-        # ticket to no caller.
+        # The candidate placements of an assembly processing's subjects, served by the
+        # assembly placement ticket route (`denovo_placement.placement_ticket`), which
+        # scopes it to one placement and a cohort.
         PLACEMENT_GENOME_CANDIDATE_TABLE,
     }
 )
@@ -1072,7 +1072,7 @@ _REFERENCE_DOGET_TABLES = _DOGET_ALLOWED_TABLES - frozenset(
         # Served by the feature-table route, cohort-scoped, not reference-scoped.
         AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         AMPLICON_SEQUENCE_TABLE,
-        # Keyed on placement runs; no route hands its ticket to a caller.
+        # Keyed on placement runs; signed by the assembly placement ticket route.
         PLACEMENT_GENOME_CANDIDATE_TABLE,
     }
 )

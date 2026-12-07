@@ -127,6 +127,12 @@ def test_the_candidate_placement_columns_match_the_lake_macro():
     )
 
 
+def test_the_client_stages_the_candidates_in_the_surface_column_order():
+    from qiita_common.analytic import PLACEMENT_CANDIDATE_SCHEMA
+
+    assert tuple(PLACEMENT_CANDIDATE_SCHEMA) == PLACEMENT_GENOME_CANDIDATE_COLUMNS
+
+
 def test_the_lake_macro_names_the_subject_kinds_as_assembly_constants_does():
     from qiita_common.assembly_constants import KIND_LCG, KIND_MAG
 
