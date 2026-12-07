@@ -75,13 +75,16 @@ _None yet._
   psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.empty_ena_imported_study"
   ```
 
-- `[operator]` **Fill the lake's `assembly_membership.genome_idx` from Postgres** after the restart
-  (the data plane must serve the new `lake_genome_unfilled` / `fill_lake_genome_idx` DoActions).
-  The de novo genome map and genome quality now stream from the lake and refuse a NULL
-  `genome_idx`; on 2026-12-07 the lake held 182,885 such MAG/LCG rows in 52 runs. Dry run first,
-  then `--execute`, then expect `runs with NULL genome_idx in the lake : 0`. Run as the control
-  plane's service user, whose writes under `PATH_SCRATCH/staging` the data plane already reads.
-  (#1007)
+- `[operator]` **Fill the lake's `genome_idx` in `assembly_membership` and `bin_quality` from
+  Postgres** after the restart (the data plane must serve the new `lake_genome_unfilled` /
+  `fill_lake_genome_idx` DoActions). The de novo genome map and genome quality now stream from
+  the lake and refuse a NULL `genome_idx`; on 2026-12-07 the lake held 182,885 such
+  `assembly_membership` MAG/LCG rows and 5,328 such `bin_quality` rows, all in the same 52 runs.
+  Dry run first: expect `runs Postgres cannot fill whole : 0` (a run listed there keeps its NULL
+  rows; stamp it with `backfill assembly-genome` first). Then `--execute`, and expect `runs with
+  NULL genome_idx left in the lake : 0`, which it prints from a fresh read after the fill. Run
+  as the control plane's service user, whose writes under `PATH_SCRATCH/staging` the data plane
+  already reads. (#1007)
   ```bash
   # [operator] in the pulled checkout
   sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
@@ -92,11 +95,13 @@ _None yet._
 
 - `[operator]` **Fill the lake's new `feature_genome` mirror from Postgres** after the restart
   (the data plane must serve the new `sync_feature_genome` DoAction). The reference genome map
-  now streams from the lake and the client refuses it unless it holds the pair count Postgres
-  holds, so every `qiita feature-table build` is refused until this has run; on 2026-12-07
-  `qiita.feature_genome` held 298,423 rows. Dry run first, then `--execute`, then expect
-  `mirror rows after replace` to equal `qiita.feature_genome rows`. Each later reference load
-  ends by replacing it (the new `sync-feature-genome` workflow step). (#1007)
+  now streams from the lake and the client refuses it unless it holds the pair count and
+  checksum Postgres holds, so until this has run every `qiita feature-table build` that reads a
+  reference genome map with at least one pair is refused (the server-side build job reads
+  Postgres, and is not); on 2026-12-07 `qiita.feature_genome` held 298,423 rows. Dry run first,
+  then `--execute`, then expect `mirror rows after replace` to equal `qiita.feature_genome
+  rows`. Each later reference load ends by replacing it (the new `sync-feature-genome` workflow
+  step). (#1007)
   ```bash
   # [operator] in the pulled checkout
   sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \

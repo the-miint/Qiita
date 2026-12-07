@@ -219,9 +219,10 @@ impl QiitaFlightService {
 ///   converges to the same state.
 /// - `sync_feature_genome` — the same full replace, of the `feature_genome` mirror.
 /// - `lake_genome_unfilled` — a read-only aggregate.
-/// - `fill_lake_genome_idx` — sets `assembly_membership.genome_idx` only where it is
-///   NULL, from the CP's staged Postgres subjects, and adds or removes no row. A
-///   replay finds no NULL row its file names and writes nothing.
+/// - `fill_lake_genome_idx` — sets `genome_idx` in `assembly_membership` and
+///   `bin_quality` only where it is NULL, from the CP's staged Postgres subjects, and
+///   adds or removes no row. A replay finds no NULL row its file names and writes
+///   nothing.
 /// - `mint_phylogeny_edge_id` — sets `edge_id = node_index` on ONE reference's
 ///   `reference_phylogeny` rows, and only when every one of them carries NULL.
 ///   A replay re-reads the counts, finds the tree numbered, and writes nothing.

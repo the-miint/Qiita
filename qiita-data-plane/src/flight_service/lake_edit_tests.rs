@@ -878,12 +878,13 @@ fn sync_reference_exclusion_full_replace_is_idempotent() {
 
 /// `fill_lake_genome_idx` against a real DuckLake catalog, with the statement form
 /// it runs (`WITH ... UPDATE ... FROM staged`) pinned here so a DuckDB or ducklake
-/// bump re-runs it: NULL rows are filled from their subject, a set row keeps its
-/// value, a staged subject the lake no longer holds (Postgres keeps superseded rows)
-/// adds nothing, a run not planned is untouched even with a staged subject, a NULL
-/// row of a planned run with no
-/// staged subject refuses the whole fill (a run with no staged subject at all
-/// included), a staged subject with a NULL column refuses, and a rerun fills nothing.
+/// bump re-runs it. In `assembly_membership` and `bin_quality` alike: NULL rows are
+/// filled from their subject, a set row keeps its value, a staged subject the lake no
+/// longer holds (Postgres keeps superseded rows) adds nothing, a run not planned is
+/// untouched even with a staged subject, and a NULL row of a planned run with no
+/// staged subject, in either table, refuses the whole fill and names the run (a run
+/// with no staged subject at all included). A staged subject with a NULL column
+/// refuses, and a rerun fills nothing.
 #[test]
 #[serial_test::serial]
 #[cfg(feature = "integration")]
@@ -897,7 +898,8 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
     let (ps, other_ps, run): (i64, i64, i64) = (975_010, 975_011, 975_020);
     let cleanup = format!(
         "DELETE FROM qiita_lake.assembly_membership \
-         WHERE prep_sample_idx IN ({ps}, {other_ps});"
+         WHERE prep_sample_idx IN ({ps}, {other_ps}); \
+         DELETE FROM qiita_lake.bin_quality WHERE prep_sample_idx IN ({ps}, {other_ps});"
     );
     conn.execute_batch(&cleanup).unwrap();
     // (prep_sample, kind, bin_id, feature_idx, genome_idx): a two-contig MAG and an
@@ -910,6 +912,17 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
          ({ps}, {run}, 'LCG', 'c1', 975_103, NULL), \
          ({ps}, {run}, 'LCG', 'c2', 975_104, 7), \
          ({other_ps}, {run}, 'LCG', 'c1', 975_105, NULL);"
+    ))
+    .unwrap();
+    // (prep_sample, kind, bin_id, genome_idx): the MAG's score unstamped, the stamped
+    // LCG's kept, a score whose subject has no membership row, and the other run's.
+    conn.execute_batch(&format!(
+        "INSERT INTO qiita_lake.bin_quality \
+             (prep_sample_idx, processing_idx, kind, bin_id, genome_idx) VALUES \
+         ({ps}, {run}, 'MAG', 'bin.1', NULL), \
+         ({ps}, {run}, 'LCG', 'c2', 7), \
+         ({ps}, {run}, 'LCG', 'c3', NULL), \
+         ({other_ps}, {run}, 'LCG', 'c1', NULL);"
     ))
     .unwrap();
 
@@ -941,6 +954,20 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
             .collect();
         rows
     };
+    let scores = || -> Vec<(String, Option<i64>)> {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT prep_sample_idx || ':' || bin_id, genome_idx FROM qiita_lake.bin_quality \
+                 WHERE prep_sample_idx IN ({ps}, {other_ps}) ORDER BY prep_sample_idx, bin_id"
+            ))
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        rows
+    };
     let root = dir.path();
     let plan = |runs: &[(i64, i64)]| -> Vec<PlannedRun> {
         runs.iter()
@@ -952,7 +979,8 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
     };
     let this_run = plan(&[(ps, run)]);
 
-    // The MAG's subject alone: the LCG c1 of the same run has none, so nothing fills.
+    // The MAG's subject alone: the LCG c1 membership row and the c3 score of the same
+    // run have none, so nothing fills, and the refusal counts both and names the run.
     let gap = write(
         "gap.parquet",
         &format!("({ps}::BIGINT, {run}::BIGINT, 'MAG', 'bin.1', 901::BIGINT)"),
@@ -966,7 +994,13 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
     let err = refused.unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition);
     assert!(
-        err.message().contains("1 lake assembly_membership row(s)"),
+        err.message()
+            .contains("1 lake assembly_membership row(s) and 1 lake bin_quality row(s)"),
+        "{}",
+        err.message()
+    );
+    assert!(
+        err.message().contains(&format!("({ps}, {run})")),
         "{}",
         err.message()
     );
@@ -974,6 +1008,33 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
         genomes()[0],
         (975_101, None),
         "a refused fill writes nothing"
+    );
+    // Every membership row covered, the c3 score not: refused on bin_quality alone.
+    let scores_gap = write(
+        "scores_gap.parquet",
+        &format!(
+            "({ps}::BIGINT, {run}::BIGINT, 'MAG', 'bin.1', 901::BIGINT), \
+             ({ps}, {run}, 'LCG', 'c1', 902)"
+        ),
+    );
+    let err = fill_lake_genome_idx(
+        &attached_writer(&connstr, &data_path),
+        &scores_gap,
+        root,
+        &this_run,
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        err.message()
+            .contains("0 lake assembly_membership row(s) and 1 lake bin_quality row(s)"),
+        "{}",
+        err.message()
+    );
+    assert_eq!(
+        (genomes()[0].clone(), scores()[0].clone()),
+        ((975_101, None), (format!("{ps}:bin.1"), None)),
+        "a fill refused on bin_quality writes neither table"
     );
 
     // Every subject of the run, the set LCG's under another genome_idx, a
@@ -985,6 +1046,7 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
             "({ps}::BIGINT, {run}::BIGINT, 'MAG', 'bin.1', 901::BIGINT), \
              ({ps}, {run}, 'LCG', 'c1', 902), \
              ({ps}, {run}, 'LCG', 'c2', 999), \
+             ({ps}, {run}, 'LCG', 'c3', 905), \
              ({ps}, {run}, 'MAG', 'bin.9', 903), \
              ({other_ps}, {run}, 'LCG', 'c1', 904)"
         ),
@@ -1019,7 +1081,7 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
     assert_eq!(unstamped.code(), tonic::Code::FailedPrecondition);
     assert!(unstamped
         .message()
-        .contains("1 lake assembly_membership row(s)"));
+        .contains("1 lake assembly_membership row(s) and 1 lake bin_quality row(s)"));
     // No planned run refuses.
     assert_eq!(
         fill_lake_genome_idx(&attached_writer(&connstr, &data_path), &gap, root, &[])
@@ -1040,10 +1102,16 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
         &this_run,
     )
     .expect("fill failed");
-    assert_eq!(filled["rows"], 3);
+    assert_eq!(filled["membership_rows"], 3);
+    assert_eq!(filled["bin_quality_rows"], 2);
     assert_eq!(
         filled["filled"],
-        serde_json::json!([{"prep_sample_idx": ps, "processing_idx": run, "rows": 3}])
+        serde_json::json!([{
+            "prep_sample_idx": ps,
+            "processing_idx": run,
+            "membership_rows": 3,
+            "bin_quality_rows": 2,
+        }])
     );
     assert_eq!(
         genomes(),
@@ -1056,6 +1124,16 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
         ],
         "NULLs filled, the set row kept, no row added, the other run untouched"
     );
+    assert_eq!(
+        scores(),
+        vec![
+            (format!("{ps}:bin.1"), Some(901)),
+            (format!("{ps}:c2"), Some(7)),
+            (format!("{ps}:c3"), Some(905)),
+            (format!("{other_ps}:c1"), None),
+        ],
+        "bin_quality: NULLs filled, the set row kept, the other run untouched"
+    );
 
     let rerun = fill_lake_genome_idx(
         &attached_writer(&connstr, &data_path),
@@ -1064,7 +1142,8 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
         &this_run,
     )
     .expect("rerun failed");
-    assert_eq!(rerun["rows"], 0, "a rerun fills nothing");
+    assert_eq!(rerun["membership_rows"], 0, "a rerun fills nothing");
+    assert_eq!(rerun["bin_quality_rows"], 0, "a rerun fills nothing");
 
     let ambiguous = write(
         "ambiguous.parquet",
@@ -1089,7 +1168,8 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
     assert!(unfilled.contains(&RunRows {
         prep_sample_idx: other_ps,
         processing_idx: run,
-        rows: 1
+        membership_rows: 1,
+        bin_quality_rows: 1,
     }));
     assert!(!unfilled.iter().any(|r| r.prep_sample_idx == ps));
 

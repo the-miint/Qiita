@@ -647,7 +647,8 @@ pub fn verify_sync_feature_genome(
 /// Wire shape pinned by
 /// `qiita_control_plane.actions.library.lake_genome_unfilled_runs`:
 /// `{"action": "lake_genome_unfilled"}`. Read-only: the assembly runs whose lake
-/// `assembly_membership` rows carry a NULL `genome_idx`, with a row count each.
+/// `assembly_membership` or `bin_quality` rows carry a NULL `genome_idx`, with a row
+/// count per table each.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LakeGenomeUnfilledPayload {

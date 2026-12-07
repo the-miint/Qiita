@@ -120,7 +120,7 @@ ASSEMBLY_RUN_DOGET_TABLES = ASSEMBLY_DOGET_TABLES | {BIN_QUALITY_TABLE, ASSEMBLY
 
 # The membership read's JSON cap, sized to `GENOME_MAP_HARD_CAP`'s body budget
 # (`routes/_helpers.py`) at this read's entry size: 187 bytes with a myloasm-style
-# `raw_name`, measured over 250,000 entries. The Parquet sibling has no cap.
+# `raw_name`, measured over 250,000 entries.
 ASSEMBLY_MEMBERSHIP_HARD_CAP = 120_000
 
 assembly_router = APIRouter(prefix=PATH_ASSEMBLY_PREFIX, tags=["assembly"])

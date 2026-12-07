@@ -432,12 +432,12 @@ def unscored_genome_detail(
     Two causes, which one run can carry together, so the message names the
     backfill whenever the rows show keyless ones and the rerun always:
 
-    * **Rows with no `genome_idx`.** `bin_quality` gained the column after runs had
-      been loaded; `qiita-admin backfill assembly-gene-call`, which an operator runs on
-      the host, rewrites such a run's rows with it. It skips a deprecated run and
-      lists as residue one whose step outputs are gone, and either keeps its keyless
-      rows. The keyless rows cannot say which genome each scored, so the message does
-      not split the count.
+    * **Rows with no `genome_idx`.** Rows loaded before `bin_quality` gained the
+      column, or of a run whose genomes were minted in Postgres after its load.
+      `qiita-admin backfill lake-genome`, which an operator runs on the host, stamps
+      them from the run's Postgres subjects; it leaves out a run whose Postgres rows
+      carry no genome. The keyless rows cannot say which genome each scored, so the
+      message does not split the count.
     * **No row at all.** `checkm.sh` scored only the refined bins until circular
       genomes were added on 2026-09-01, while membership wrote every class, so a run
       at a version predating that carries MAG/LCG genomes with no `bin_quality` row.
@@ -453,11 +453,11 @@ def unscored_genome_detail(
     if keyless_rows:
         message += (
             f" {keyless_rows} of the run's CheckM rows were loaded before each "
-            f"row recorded its genome. An operator can rewrite them by running the "
-            f"assembly-gene-call backfill on the host (`qiita-admin` is host-side, so "
-            f"it is not something this caller can run); a deprecated run, or one whose "
-            f"step outputs are gone, keeps them. A genome still unscored after the "
-            f"backfill was not scored by CheckM."
+            f"row recorded its genome. An operator can stamp them by running the "
+            f"lake-genome backfill on the host (`qiita-admin` is host-side, so it is "
+            f"not something this caller can run); a run whose genomes are not yet "
+            f"minted keeps them. A genome still unscored after the backfill was not "
+            f"scored by CheckM."
         )
     return message + (
         " CheckM runs only as a step of the assembly workflow, so nothing scores an "

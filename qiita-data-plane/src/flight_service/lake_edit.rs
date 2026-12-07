@@ -596,13 +596,14 @@ fn canonical_scratch_file(dest: &Path, scratch_root: &Path) -> Result<String, St
     Ok(dest_str.to_string())
 }
 
-/// One assembly run's count of lake `assembly_membership` rows, as
+/// One assembly run's lake rows with a NULL `genome_idx`, per table, as
 /// `lake_genome_unfilled` and `fill_lake_genome_idx` answer it.
 #[derive(Debug, PartialEq, serde::Serialize)]
 pub(super) struct RunRows {
     pub prep_sample_idx: i64,
     pub processing_idx: i64,
-    pub rows: i64,
+    pub membership_rows: i64,
+    pub bin_quality_rows: i64,
 }
 
 fn run_rows(conn: &duckdb::Connection, sql: &str, what: &str) -> Result<Vec<RunRows>, Status> {
@@ -614,7 +615,8 @@ fn run_rows(conn: &duckdb::Connection, sql: &str, what: &str) -> Result<Vec<RunR
             Ok(RunRows {
                 prep_sample_idx: r.get(0)?,
                 processing_idx: r.get(1)?,
-                rows: r.get(2)?,
+                membership_rows: r.get(2)?,
+                bin_quality_rows: r.get(3)?,
             })
         })
         .map_err(|e| Status::internal(format!("{what}: query failed: {e}")))?
@@ -623,25 +625,53 @@ fn run_rows(conn: &duckdb::Connection, sql: &str, what: &str) -> Result<Vec<RunR
     Ok(rows)
 }
 
-/// The assembly runs whose lake `assembly_membership` has rows with a NULL
-/// `genome_idx`, with how many each. Postgres stamps `genome_idx` inline for a new
-/// run, and `backfill/assembly_genome.py` stamps the runs that predate that in
+/// Per run, the NULL-`genome_idx` rows of `membership` and of `bin_quality` (two
+/// relations or CTEs with `prep_sample_idx, processing_idx`), as `run_rows` reads
+/// them: a run with rows in either table, the other's count 0.
+fn per_run_counts_sql(membership: &str, bin_quality: &str) -> String {
+    format!(
+        "SELECT prep_sample_idx, processing_idx, \
+                coalesce(sum(membership_rows), 0)::BIGINT, \
+                coalesce(sum(bin_quality_rows), 0)::BIGINT \
+         FROM (SELECT prep_sample_idx, processing_idx, count(*) AS membership_rows \
+               FROM {membership} GROUP BY prep_sample_idx, processing_idx \
+               UNION ALL BY NAME \
+               SELECT prep_sample_idx, processing_idx, count(*) AS bin_quality_rows \
+               FROM {bin_quality} GROUP BY prep_sample_idx, processing_idx) \
+         GROUP BY prep_sample_idx, processing_idx"
+    )
+}
+
+/// How many runs a refusal of `fill_lake_genome_idx` names.
+const FILL_REFUSAL_RUNS_NAMED: usize = 5;
+
+/// The assembly runs whose lake `assembly_membership` or `bin_quality` has rows with
+/// a NULL `genome_idx`, with how many each. Postgres stamps `genome_idx` inline for a
+/// new run, and `backfill/assembly_genome.py` stamps the runs that predate that in
 /// Postgres only; this names the lake rows that `fill_lake_genome_idx` fills.
 pub(super) fn lake_genome_unfilled(conn: &duckdb::Connection) -> Result<Vec<RunRows>, Status> {
     run_rows(
         conn,
-        "SELECT prep_sample_idx, processing_idx, count(*) \
-         FROM qiita_lake.assembly_membership WHERE genome_idx IS NULL \
-         GROUP BY prep_sample_idx, processing_idx",
+        &per_run_counts_sql(
+            "(SELECT * FROM qiita_lake.assembly_membership WHERE genome_idx IS NULL)",
+            "(SELECT * FROM qiita_lake.bin_quality WHERE genome_idx IS NULL)",
+        ),
         "lake_genome_unfilled",
     )
 }
 
-/// Fill `qiita_lake.assembly_membership.genome_idx` where it is NULL in the planned
-/// `runs`, from the Postgres subjects the control plane staged at `dest`
-/// (`prep_sample_idx, processing_idx, kind, bin_id, genome_idx`), matched on the
-/// subject's four key columns. A staged subject outside `runs`, one with a NULL run
-/// key included, is dropped before any check.
+/// Fill `genome_idx` where it is NULL in the planned `runs`, in
+/// `qiita_lake.assembly_membership` and in `qiita_lake.bin_quality`, from the
+/// Postgres subjects the control plane staged at `dest` (`prep_sample_idx,
+/// processing_idx, kind, bin_id, genome_idx`), matched on the subject's four key
+/// columns. A staged subject outside `runs`, one with a NULL run key included, is
+/// dropped before any check.
+///
+/// `bin_quality` is filled here because the client joins a run's CheckM scores to
+/// its genomes on `bin_quality.genome_idx` (`qiita_common.analytic.reconcile`), and
+/// the genome backfill that stamped the runs' Postgres subjects wrote no lake row:
+/// a run left NULL in `bin_quality` keeps every genome unscored. A `bin_quality` row
+/// is one subject's score, keyed like the subject.
 ///
 /// It only fills: a row whose `genome_idx` is set keeps it, and no row is added or
 /// removed. So a subject Postgres still holds and the lake has replaced (Postgres
@@ -650,12 +680,12 @@ pub(super) fn lake_genome_unfilled(conn: &duckdb::Connection) -> Result<Vec<RunR
 /// - no planned run;
 /// - a staged subject of a planned run with a NULL `kind`, `bin_id` or `genome_idx`,
 ///   or one key staged with two genome_idx;
-/// - a NULL lake row of a planned run with no staged subject, a run with no stamped
-///   Postgres row included: counted in the refusal, since the fill would leave that
-///   run with NULL rows.
+/// - a NULL row of a planned run, in either table, with no staged subject, a run with
+///   no stamped Postgres row included: the refusal counts them per table and names
+///   the first runs, since the fill would leave those runs with NULL rows.
 ///
-/// Answers the rows filled per run. A rerun finds no NULL row to fill and answers
-/// none.
+/// Answers the rows filled per run and per table. A rerun finds no NULL row to fill
+/// and answers none.
 pub(super) fn fill_lake_genome_idx(
     conn: &LakeWriter,
     dest: &Path,
@@ -714,54 +744,103 @@ pub(super) fn fill_lake_genome_idx(
                 "fill_lake_genome_idx: {ambiguous} staged subject(s) in {dest_str} carry two genome_idx"
             )));
         }
-        let unmatched = count(
-            &format!(
-                "WITH {ctes} SELECT count(*) FROM qiita_lake.assembly_membership m \
+        // The NULL rows of the planned runs, per table, that no staged subject fills.
+        let unmatched_of = |table: &str| {
+            format!(
+                "(SELECT t.prep_sample_idx, t.processing_idx FROM qiita_lake.{table} t \
                  SEMI JOIN planned USING (prep_sample_idx, processing_idx) \
                  ANTI JOIN staged USING (prep_sample_idx, processing_idx, kind, bin_id) \
-                 WHERE m.genome_idx IS NULL"
+                 WHERE t.genome_idx IS NULL)"
+            )
+        };
+        let unmatched = run_rows(
+            conn,
+            &format!(
+                "WITH {ctes} {}",
+                per_run_counts_sql(
+                    &unmatched_of("assembly_membership"),
+                    &unmatched_of("bin_quality")
+                )
             ),
             "unmatched check",
         )?;
-        if unmatched > 0 {
+        if !unmatched.is_empty() {
+            let membership: i64 = unmatched.iter().map(|r| r.membership_rows).sum();
+            let bin_quality: i64 = unmatched.iter().map(|r| r.bin_quality_rows).sum();
+            let mut keys: Vec<(i64, i64)> = unmatched
+                .iter()
+                .map(|r| (r.prep_sample_idx, r.processing_idx))
+                .collect();
+            // Sorted so a refusal names the same runs on every attempt.
+            keys.sort_unstable();
+            let named = keys
+                .iter()
+                .take(FILL_REFUSAL_RUNS_NAMED)
+                .map(|(ps, proc)| format!("({ps}, {proc})"))
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(Status::failed_precondition(format!(
-                "fill_lake_genome_idx: {unmatched} lake assembly_membership row(s) with a NULL \
-                 genome_idx, in the planned runs, have no staged subject; nothing was filled"
+                "fill_lake_genome_idx: {membership} lake assembly_membership row(s) and \
+                 {bin_quality} lake bin_quality row(s) with a NULL genome_idx, in {} planned \
+                 run(s), have no staged subject; nothing was filled. \
+                 (prep_sample_idx, processing_idx) of the first {}: {named}",
+                keys.len(),
+                keys.len().min(FILL_REFUSAL_RUNS_NAMED),
             )));
         }
+        let to_fill_of = |table: &str| {
+            format!(
+                "(SELECT t.prep_sample_idx, t.processing_idx FROM qiita_lake.{table} t \
+                 SEMI JOIN staged USING (prep_sample_idx, processing_idx, kind, bin_id) \
+                 WHERE t.genome_idx IS NULL)"
+            )
+        };
         let filled = run_rows(
             conn,
             &format!(
-                "WITH {ctes} SELECT m.prep_sample_idx, m.processing_idx, count(*) \
-                 FROM qiita_lake.assembly_membership m \
-                 SEMI JOIN staged USING (prep_sample_idx, processing_idx, kind, bin_id) \
-                 WHERE m.genome_idx IS NULL \
-                 GROUP BY m.prep_sample_idx, m.processing_idx"
+                "WITH {ctes} {}",
+                per_run_counts_sql(
+                    &to_fill_of("assembly_membership"),
+                    &to_fill_of("bin_quality")
+                )
             ),
             "fill_lake_genome_idx per-run count",
         )?;
-        let expected: i64 = filled.iter().map(|r| r.rows).sum();
-        let updated = conn
-            .execute(
-                &format!(
-                    "WITH {ctes} \
-                     UPDATE qiita_lake.assembly_membership SET genome_idx = s.genome_idx \
-                     FROM staged s \
-                     WHERE assembly_membership.genome_idx IS NULL \
-                       AND assembly_membership.prep_sample_idx = s.prep_sample_idx \
-                       AND assembly_membership.processing_idx = s.processing_idx \
-                       AND assembly_membership.kind = s.kind \
-                       AND assembly_membership.bin_id = s.bin_id"
-                ),
-                duckdb::params![],
-            )
-            .map_err(|e| Status::internal(format!("fill_lake_genome_idx: update failed: {e}")))?;
-        if updated as i64 != expected {
-            return Err(Status::internal(format!(
-                "fill_lake_genome_idx: updated {updated} row(s), counted {expected} to fill"
-            )));
-        }
-        Ok(serde_json::json!({ "filled": filled, "rows": expected }))
+        let update = |table: &str, expected: i64| -> Result<(), Status> {
+            let updated = conn
+                .execute(
+                    &format!(
+                        "WITH {ctes} \
+                         UPDATE qiita_lake.{table} SET genome_idx = s.genome_idx \
+                         FROM staged s \
+                         WHERE {table}.genome_idx IS NULL \
+                           AND {table}.prep_sample_idx = s.prep_sample_idx \
+                           AND {table}.processing_idx = s.processing_idx \
+                           AND {table}.kind = s.kind \
+                           AND {table}.bin_id = s.bin_id"
+                    ),
+                    duckdb::params![],
+                )
+                .map_err(|e| {
+                    Status::internal(format!("fill_lake_genome_idx: {table} update failed: {e}"))
+                })?;
+            if updated as i64 != expected {
+                return Err(Status::internal(format!(
+                    "fill_lake_genome_idx: updated {updated} {table} row(s), counted \
+                     {expected} to fill"
+                )));
+            }
+            Ok(())
+        };
+        let membership_rows: i64 = filled.iter().map(|r| r.membership_rows).sum();
+        let bin_quality_rows: i64 = filled.iter().map(|r| r.bin_quality_rows).sum();
+        update("assembly_membership", membership_rows)?;
+        update("bin_quality", bin_quality_rows)?;
+        Ok(serde_json::json!({
+            "filled": filled,
+            "membership_rows": membership_rows,
+            "bin_quality_rows": bin_quality_rows,
+        }))
     })();
     match result {
         Ok(v) => {

@@ -3291,8 +3291,9 @@ _LAKE_GENOME_SUBJECT_SCHEMA = pa.schema(
 async def lake_genome_unfilled_runs(
     *, signing_key: bytes, data_plane_url: str
 ) -> list[dict[str, int]]:
-    """The assembly runs whose lake `assembly_membership` rows carry a NULL
-    `genome_idx`, each `{prep_sample_idx, processing_idx, rows}`: the data plane's
+    """The assembly runs whose lake `assembly_membership` or `bin_quality` rows carry a
+    NULL `genome_idx`, each `{prep_sample_idx, processing_idx, membership_rows,
+    bin_quality_rows}`: the data plane's
     read-only ``lake_genome_unfilled`` DoAction. Raises pyarrow.flight.FlightError on
     transport / data-plane failure, and RuntimeError on an answer with no body."""
     results = await run_signed_flight_call(
@@ -3314,11 +3315,12 @@ async def fill_lake_genome_idx_data(
 ) -> dict:
     """Stage the Postgres subjects of `runs` (`(prep_sample_idx, processing_idx)`
     pairs) with their `genome_idx` at `dest`, on the shared scratch tree, and sign a
-    ``fill_lake_genome_idx`` DoAction that fills the lake copy's NULL `genome_idx`
-    from them, for `runs` only (the data plane's `fill_lake_genome_idx` says what it
-    refuses: a planned run left with a NULL row, one with no stamped Postgres row
-    included).
-    Returns its answer, `{filled: [{prep_sample_idx, processing_idx, rows}], rows}`.
+    ``fill_lake_genome_idx`` DoAction that fills the lake copy's NULL `genome_idx`, in
+    `assembly_membership` and `bin_quality`, from them, for `runs` only (the data
+    plane's `fill_lake_genome_idx` says what it refuses: a planned run left with a NULL
+    row, one with no stamped Postgres row included).
+    Returns its answer, `{filled: [{prep_sample_idx, processing_idx, membership_rows,
+    bin_quality_rows}], membership_rows, bin_quality_rows}`.
 
     The subjects are every distinct stamped `(prep_sample_idx, processing_idx, kind,
     bin_id, genome_idx)` of those runs, superseded rows included: the data plane
@@ -3436,8 +3438,8 @@ async def sync_feature_genome(
     lake mirror. Returns `{synced_row_count, synced}`. A sync failure
     (`MIRROR_SYNC_FAILURES`) is logged and swallowed, for the reasons
     `sync_reference_exclusion` gives; the cost here is that a genome map read before
-    the next sync is refused when the route's pair count no longer matches the
-    mirror's rows. The operator recovery is
+    the next sync is refused when the route's pair count or checksum no longer
+    matches the mirror's rows. The operator recovery is
     `POST /reference/feature-genome/sync`."""
     synced = await _post_load_sync(
         sync_feature_genome_data(

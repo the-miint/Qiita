@@ -53,7 +53,7 @@ def test_a_row_without_genome_idx_leaves_its_genome_unscored_and_is_counted():
         got.unscored, got.keyless_rows, processing_idx=7, max_reported=MAX_REPORTED_IDS
     )
     assert "1 of the run's CheckM rows were loaded before each row recorded its genome" in detail
-    assert "assembly-gene-call backfill on the host" in detail
+    assert "lake-genome backfill on the host" in detail
     assert "[(2, 1)]" in detail
     # One run can carry both causes, so the rerun stays in the message.
     assert "assemble again" in detail

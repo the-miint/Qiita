@@ -398,7 +398,18 @@ def _patched(
         ftc,
         "_create_genome_map_ticket",
         lambda *a, **k: ReferenceGenomeMapTicketResponse(
-            ticket=base64.b64encode(_GENOME_MAP_TICKET).decode(), pair_count=the_map.num_rows
+            ticket=base64.b64encode(_GENOME_MAP_TICKET).decode(),
+            pair_count=the_map.num_rows,
+            pair_checksum=str(
+                sum(
+                    f * g
+                    for f, g in zip(
+                        the_map.column("feature_idx").to_pylist(),
+                        the_map.column("genome_idx").to_pylist(),
+                        strict=True,
+                    )
+                )
+            ),
         ),
     )
     # The reference genome map stream, which every reader map below serves.

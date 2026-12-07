@@ -109,17 +109,26 @@ class _MapFlightClient:
         return [flight.Result(json.dumps({"count": self._table.num_rows}).encode())]
 
 
-def _map_ticket(pair_count: int) -> ReferenceGenomeMapTicketResponse:
+def _checksum(entries) -> int:
+    return sum(e["feature_idx"] * e["genome_idx"] for e in entries)
+
+
+def _map_ticket(pair_count: int, pair_checksum: int) -> ReferenceGenomeMapTicketResponse:
     return ReferenceGenomeMapTicketResponse(
-        ticket=base64.b64encode(_MAP_TICKET).decode(), pair_count=pair_count
+        ticket=base64.b64encode(_MAP_TICKET).decode(),
+        pair_count=pair_count,
+        pair_checksum=str(pair_checksum),
     )
 
 
-def _stage_map(conn, entries, *, pair_count: int | None = None) -> None:
+def _stage_map(conn, entries, *, postgres=None, pair_count: int | None = None) -> None:
+    """Stage `entries` as the stream, against the count and checksum of `postgres`
+    (default: the same pairs), or `pair_count` in place of its count."""
+    postgres = entries if postgres is None else postgres
     ftc._stage_genome_map(
         conn,
         _MapFlightClient(entries),
-        _map_ticket(len(entries) if pair_count is None else pair_count),
+        _map_ticket(len(postgres) if pair_count is None else pair_count, _checksum(postgres)),
         reference_idx=7,
     )
 
@@ -130,7 +139,7 @@ def test_the_genome_map_ticket_is_minted_on_its_own_route(monkeypatch):
 
     def _call(method, base_url, token, path, **kwargs):
         captured.update(method=method, path=path)
-        return {"ticket": "bWFw", "pair_count": 3}
+        return {"ticket": "bWFw", "pair_count": 3, "pair_checksum": "12345678901234567890123"}
 
     monkeypatch.setattr(ftc._common, "call", _call)
     minted = ftc._create_genome_map_ticket("http://cp", "qk_tok", reference_idx=7)
@@ -138,7 +147,11 @@ def test_the_genome_map_ticket_is_minted_on_its_own_route(monkeypatch):
         "method": "POST",
         "path": PATH_REFERENCE_PREFIX + PATH_REFERENCE_GENOME_MAP_DOGET.format(reference_idx=7),
     }
-    assert (minted.ticket, minted.pair_count) == ("bWFw", 3)
+    assert (minted.ticket, minted.pair_count, minted.pair_checksum) == (
+        "bWFw",
+        3,
+        "12345678901234567890123",
+    )
 
 
 def test_a_genome_map_short_of_its_pair_count_is_refused():
@@ -148,6 +161,22 @@ def test_a_genome_map_short_of_its_pair_count_is_refused():
     with connect_with_miint() as conn:
         with pytest.raises(RuntimeError, match="reference feature-genome-sync --execute"):
             _stage_map(conn, _ENTRIES, pair_count=len(_ENTRIES) + 1)
+
+
+def test_a_relinked_genome_map_with_the_same_count_is_refused():
+    """A relink of a feature to another genome keeps the pair count; the checksum
+    moves, so a mirror that missed the relink is refused all the same."""
+    relinked = [dict(e) for e in _ENTRIES]
+    relinked[0]["genome_idx"] = 400
+    with connect_with_miint() as conn:
+        with pytest.raises(RuntimeError, match="differs from the reference's 3"):
+            _stage_map(conn, _ENTRIES, postgres=relinked)
+
+
+def test_a_genome_map_matching_count_and_checksum_is_staged():
+    with connect_with_miint() as conn:
+        _stage_map(conn, _ENTRIES)
+        assert conn.execute(f"SELECT count(*) FROM {ft.MAP_TABLE}").fetchone() == (3,)
 
 
 def test_assembly_genome_tickets_are_minted_on_their_own_route(monkeypatch):

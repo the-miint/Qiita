@@ -167,8 +167,7 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser, database_
             f"manifest: {args.manifest}\n"
             f"error: the repair is committed, but replacing the data plane's feature_genome"
             f" mirror failed ({exc}); until it is replaced the reference genome map is"
-            " refused, or served with the links from before the repair where it relinked"
-            " a feature: run `qiita-admin reference feature-genome-sync --execute`.",
+            " refused: run `qiita-admin reference feature-genome-sync --execute`.",
             file=sys.stderr,
         )
         return 1

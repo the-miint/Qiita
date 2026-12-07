@@ -272,6 +272,7 @@ async def test_genome_map_agrees_with_export_member_genome(client, postgres_pool
 
         assert mapped == exported
         assert minted.json()["pair_count"] == len(mapped)
+        assert minted.json()["pair_checksum"] == str(sum(f * g for f, g in mapped))
         assert (orphan, g1) not in mapped and (orphan, g2) not in mapped
     finally:
         await cleanup_reference_graph(

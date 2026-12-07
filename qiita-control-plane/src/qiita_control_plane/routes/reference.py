@@ -139,6 +139,7 @@ from ..repositories.reference_membership import (
     count_genome_map,
     count_reference_shards,
     fetch_genome_map,
+    genome_map_fingerprint,
 )
 from ..runner import placement_settings_params
 from ..shard_orchestration import (
@@ -538,28 +539,30 @@ async def create_reference_genome_map_ticket(
     _scope: Principal = Depends(require_scope(Scope.REFERENCE_READ)),
 ) -> ReferenceGenomeMapTicketResponse:
     """The same pairs as the JSON route above, with no cap: a DoGet ticket for the
-    data plane's `reference_genome_map` surface, and the pair count Postgres holds
-    for the reference (`count_genome_map`).
+    data plane's `reference_genome_map` surface, and the pair count and checksum
+    Postgres holds for the reference (`genome_map_fingerprint`).
 
     The surface reads the lake's `feature_genome` mirror, which the control plane
     replaces from Postgres after each reference load (`sync_feature_genome`); the
-    client's check of the stream against the count is `_stage_genome_map` in
+    client's check of the stream against them is `_stage_genome_map` in
     `cli/user/feature_table.py`.
 
     404s an unknown reference; a reference with no genome-bearing features signs a
-    ticket for an empty stream and a count of 0. Its own route rather than a table of
-    `POST /{reference_idx}/ticket/doget`: that route's answer has no place for the
-    count, and it refuses a reference that is not `active` or `indexing`, which this
-    map, as the JSON route, does not."""
+    ticket for an empty stream, a count of 0 and a checksum of 0. Its own route rather
+    than a table of `POST /{reference_idx}/ticket/doget`: that route's answer has no
+    place for the count, and it refuses a reference that is not `active` or
+    `indexing`, which this map, as the JSON route, does not."""
     await require_reference_exists(pool, reference_idx)
-    pair_count = await count_genome_map(pool, reference_idx)
+    pair_count, pair_checksum = await genome_map_fingerprint(pool, reference_idx)
     ticket_bytes = sign_ticket(
         table=REFERENCE_GENOME_MAP_TABLE,
         filter={"reference_idx": [reference_idx]},
         secret=signing_key,
     )
     return ReferenceGenomeMapTicketResponse(
-        ticket=base64.b64encode(ticket_bytes).decode(), pair_count=pair_count
+        ticket=base64.b64encode(ticket_bytes).decode(),
+        pair_count=pair_count,
+        pair_checksum=str(pair_checksum),
     )
 
 

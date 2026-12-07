@@ -563,11 +563,18 @@ class ReferenceFeatureGenomeSyncResponse(BaseModel):
 class ReferenceGenomeMapTicketResponse(BaseModel):
     """POST /reference/{reference_idx}/genome-map/doget: a DoGet ticket for the
     reference's `reference_genome_map` surface, and how many `(feature_idx,
-    genome_idx)` pairs Postgres holds for it, which the client checks the stream
-    against (`_stage_genome_map` in `qiita feature-table build` says why)."""
+    genome_idx)` pairs Postgres holds for it with their checksum, which the client
+    checks the stream against (`_stage_genome_map` in `qiita feature-table build`
+    says why).
+
+    `pair_checksum` is `sum(feature_idx * genome_idx)` over the pairs, in decimal
+    digits. A string, not a JSON number: the sum passes 2**63 on a large reference
+    (feature_idx and genome_idx each run past 10**7), and a JSON reader that parses
+    numbers as doubles, as many do, would round it."""
 
     ticket: str
     pair_count: int
+    pair_checksum: str = Field(pattern=r"^[0-9]+$")
 
 
 class ReferenceExclusionSyncResponse(BaseModel):

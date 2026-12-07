@@ -161,6 +161,21 @@ async def count_genome_map(db: asyncpg.Pool | asyncpg.Connection, reference_idx:
     return await db.fetchval("SELECT count(*)" + GENOME_MAP_PAIRS_SQL, reference_idx)
 
 
+async def genome_map_fingerprint(
+    db: asyncpg.Pool | asyncpg.Connection, reference_idx: int
+) -> tuple[int, int]:
+    """The reference's pair count, as `count_genome_map` answers it, and
+    `sum(feature_idx * genome_idx)` over the same pairs, exact (`numeric`): what the
+    genome-map ticket route answers beside the ticket. A relink of a feature to another
+    genome keeps the count and moves the sum."""
+    count, checksum = await db.fetchrow(
+        "SELECT count(*), coalesce(sum(rm.feature_idx::numeric * fg.genome_idx), 0)"
+        + GENOME_MAP_PAIRS_SQL,
+        reference_idx,
+    )
+    return count, int(checksum)
+
+
 async def count_reference_shards(db: asyncpg.Pool | asyncpg.Connection, reference_idx: int) -> int:
     """Return N — the number of shards the planner assigned this reference.
 

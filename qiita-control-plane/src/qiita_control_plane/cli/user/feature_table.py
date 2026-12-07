@@ -724,32 +724,38 @@ def _stage_genome_map(
     con, flight_client, minted: ReferenceGenomeMapTicketResponse, *, reference_idx: int
 ) -> None:
     """Stream the reference's genome map into the roll-up key, `MAP_TABLE`, and refuse
-    it unless it holds the pair count the ticket route read from Postgres.
+    it unless it holds the pair count and checksum the ticket route read from Postgres.
 
     The surface serves only `(feature_idx, genome_idx)`: what a published row is NAMED
     comes from the exported-feature mint, the only authority on whether a genome's
     accession is unique in the published namespace.
 
-    **The pair count detects a `feature_genome` mirror whose rows for this reference
-    differ in count from Postgres's.** The surface reads the lake mirror, and a map
-    short by a pair would roll that feature up to no genome. A count is not a
-    fingerprint: a change that keeps it passes the check. The WoL genome repair can
-    relink a feature to another genome, keeping the count, so it replaces the mirror
-    itself after it commits, as each reference load's last step does. A reference delete
-    leaves its links in the mirror until the next sync; they are never served, because
-    the surface joins the reference's own membership.
+    **The pair count and checksum detect a `feature_genome` mirror out of step with
+    Postgres for this reference.** The surface reads the lake mirror, and a map short by
+    a pair would roll that feature up to no genome. The count alone passes a relink of a
+    feature to another genome (the WoL genome repair makes them); the checksum,
+    `sum(feature_idx * genome_idx)`, moves with it. Every writer of the links replaces
+    the mirror after it writes: each reference load's last step, the WoL genome repair.
+    A reference delete leaves its links in the mirror until the next sync; they are
+    never served, because the surface joins the reference's own membership.
     """
     with staged_stream(
         con, flight_client, base64.b64decode(minted.ticket), relation=_GENOME_MAP_SOURCE
     ) as source:
         con.execute(ft.map_table_sql(source))
     # fetchall: an open fetchone result makes the next `register` on `con` refuse.
-    [(rows,)] = con.execute(f"SELECT count(*) FROM {ft.MAP_TABLE}").fetchall()
-    if rows != minted.pair_count:
+    [(rows, checksum)] = con.execute(
+        f"SELECT count(*), coalesce(sum(contig_id::HUGEINT * genome_id), 0) FROM {ft.MAP_TABLE}"
+    ).fetchall()
+    if rows != minted.pair_count or checksum != int(minted.pair_checksum):
+        differs = (
+            f"listed {rows} feature-to-genome link(s) where the reference has {minted.pair_count}"
+            if rows != minted.pair_count
+            else f"differs from the reference's {rows} feature-to-genome link(s)"
+        )
         raise RuntimeError(
             f"reference {reference_idx}'s stored genome map is out of date: it"
-            f" listed {rows} feature-to-genome link(s) where the reference has"
-            f" {minted.pair_count}. Ask an operator to run `qiita-admin reference"
+            f" {differs}. Ask an operator to run `qiita-admin reference"
             " feature-genome-sync --execute`, then build the table again."
         )
 

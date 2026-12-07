@@ -1,12 +1,13 @@
 """`qiita-admin backfill lake-genome`'s two halves against the live data plane: the
-runs whose lake `assembly_membership` rows carry a NULL `genome_idx`
+runs whose lake `assembly_membership` or `bin_quality` rows carry a NULL `genome_idx`
 (`lake_genome_unfilled`), and the fill from the Postgres subjects the control plane
 stages (`fill_lake_genome_idx`).
 
 One run whose Postgres rows are stamped and whose lake rows are not (a two-contig MAG
-and an LCG), plus a lake row already stamped, and a Postgres subject the lake no
-longer holds (Postgres keeps superseded rows, the lake replaces a run's rows). Then a
-run with NULL lake rows and no stamped Postgres row, which the fill refuses.
+and an LCG, with their CheckM rows), plus a lake row already stamped, and a Postgres
+subject the lake no longer holds (Postgres keeps superseded rows, the lake replaces a
+run's rows). Then a run with NULL lake rows and no stamped Postgres row, which the plan
+leaves out and the data plane refuses when asked for it anyway.
 """
 
 import secrets
@@ -17,6 +18,7 @@ import pyarrow as pa
 import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_common.data_plane_errors import is_data_plane_status
+from qiita_control_plane.actions.library import fill_lake_genome_idx_data
 from qiita_control_plane.backfill.lake_genome import (
     LAKE_GENOME_STAGING_SUBDIR,
     apply_backfill,
@@ -36,6 +38,8 @@ _SUBJECTS = {
     "stamped": ("LCG", "c2", True),
     "superseded": ("MAG", "bin.9", False),
 }
+# The (kind, bin_id) of the subjects the lake holds, one `bin_quality` row each.
+_LAKE_SCORED = sorted({(k, b) for k, b, in_lake in _SUBJECTS.values() if in_lake})
 
 
 @pytest.fixture
@@ -91,10 +95,26 @@ async def seeded(postgres_pool, human_admin_session, data_plane):
                 if in_lake
             )
         )
+        # One CheckM row per subject the lake holds, the stamped LCG's stamped.
+        lake.execute(
+            "INSERT INTO qiita_lake.bin_quality"
+            " (prep_sample_idx, processing_idx, kind, bin_id, genome_idx) VALUES "
+            + ", ".join(
+                f"({ps}, {run}, '{kind}', '{bin_id}',"
+                f" {genomes[(kind, bin_id)] if (kind, bin_id) == ('LCG', 'c2') else 'NULL'})"
+                for kind, bin_id in _LAKE_SCORED
+            )
+        )
     finally:
         lake.close()
 
     yield {"ps": ps, "run": run, "features": features, "genomes": genomes}
+
+    lake = ducklake_connect(data_plane["data_path"])
+    try:
+        lake.execute(f"DELETE FROM qiita_lake.bin_quality WHERE prep_sample_idx = {ps}")
+    finally:
+        lake.close()
 
     await teardown_entity_graph(
         db, study_idxs=[], biosample_idxs=[biosample_idx], prep_sample_idxs=[ps]
@@ -119,6 +139,19 @@ def _lake_genomes(data_plane, ps) -> dict[int, int | None]:
         lake.close()
 
 
+def _lake_scores(data_plane, ps) -> dict[str, int | None]:
+    lake = ducklake_connect(data_plane["data_path"])
+    try:
+        return dict(
+            lake.execute(
+                "SELECT bin_id, genome_idx FROM qiita_lake.bin_quality"
+                f" WHERE prep_sample_idx = {ps}"
+            ).fetchall()
+        )
+    finally:
+        lake.close()
+
+
 async def test_the_backfill_fills_the_lakes_null_genome_idx_from_postgres(
     postgres_pool, data_plane, signing_key, seeded
 ):
@@ -126,27 +159,29 @@ async def test_the_backfill_fills_the_lakes_null_genome_idx_from_postgres(
     ps, run, features, genomes = (seeded[k] for k in ("ps", "run", "features", "genomes"))
     staging = Path(data_plane["upload_staging_root"])
 
-    plan = await plan_backfill(signing_key=signing_key, data_plane_url=url)
-    assert plan.runs == [{"prep_sample_idx": ps, "processing_idx": run, "rows": 3}]
+    keys = {"signing_key": signing_key, "data_plane_url": url}
+    counts = {"prep_sample_idx": ps, "processing_idx": run}
+    counts |= {"membership_rows": 3, "bin_quality_rows": 2}
+    plan = await plan_backfill(postgres_pool, **keys)
+    assert plan.runs == [counts]
+    assert plan.uncovered == []
 
-    filled = await apply_backfill(
-        postgres_pool, plan, staging_root=staging, signing_key=signing_key, data_plane_url=url
-    )
-    assert filled == {
-        "filled": [{"prep_sample_idx": ps, "processing_idx": run, "rows": 3}],
-        "rows": 3,
-    }
+    filled = await apply_backfill(postgres_pool, plan, staging_root=staging, **keys)
+    assert filled == {"filled": [counts], "membership_rows": 3, "bin_quality_rows": 2}
     assert _lake_genomes(data_plane, ps) == {
         features[name]: genomes[(kind, bin_id)]
         for name, (kind, bin_id, in_lake) in _SUBJECTS.items()
         if in_lake
     }
+    assert _lake_scores(data_plane, ps) == {
+        bin_id: genomes[(kind, bin_id)] for kind, bin_id in _LAKE_SCORED
+    }
     assert list((staging / LAKE_GENOME_STAGING_SUBDIR).iterdir()) == []
 
-    assert (await plan_backfill(signing_key=signing_key, data_plane_url=url)).runs == []
+    assert (await plan_backfill(postgres_pool, **keys)).runs == []
 
-    # A run with a NULL lake row and no stamped Postgres row: the fill refuses it and
-    # writes nothing.
+    # A run with a NULL lake row and no stamped Postgres row: the plan leaves it out,
+    # and the data plane, asked to fill it anyway, refuses, names it and writes nothing.
     unstamped_run = run + 10**9
     lake = ducklake_connect(data_plane["data_path"])
     try:
@@ -158,21 +193,34 @@ async def test_the_backfill_fills_the_lakes_null_genome_idx_from_postgres(
     finally:
         lake.close()
     try:
-        plan = await plan_backfill(signing_key=signing_key, data_plane_url=url)
-        assert plan.runs == [{"prep_sample_idx": ps, "processing_idx": unstamped_run, "rows": 1}]
+        plan = await plan_backfill(postgres_pool, **keys)
+        assert plan.runs == [
+            {
+                "prep_sample_idx": ps,
+                "processing_idx": unstamped_run,
+                "membership_rows": 1,
+                "bin_quality_rows": 0,
+            }
+        ]
+        assert [(u.prep_sample_idx, u.processing_idx) for u in plan.uncovered] == [
+            (ps, unstamped_run)
+        ]
+        assert plan.covered == []
+        staging.joinpath(LAKE_GENOME_STAGING_SUBDIR).mkdir(parents=True, exist_ok=True)
         with pytest.raises(pa.ArrowInvalid, match="1 lake assembly_membership row") as refused:
-            await apply_backfill(
+            await fill_lake_genome_idx_data(
                 postgres_pool,
-                plan,
-                staging_root=staging,
-                signing_key=signing_key,
-                data_plane_url=url,
+                runs=[(ps, unstamped_run)],
+                dest=staging / LAKE_GENOME_STAGING_SUBDIR / "refused.parquet",
+                **keys,
             )
+        assert f"({ps}, {unstamped_run})" in str(refused.value)
         # The data plane's own rendering of a refusal, which `data_plane_refusal` keys
         # on to tell it from an Arrow error the client raised.
         assert is_data_plane_status(refused.value), str(refused.value)
-        assert (await plan_backfill(signing_key=signing_key, data_plane_url=url)).runs == plan.runs
+        assert (await plan_backfill(postgres_pool, **keys)).runs == plan.runs
     finally:
+        (staging / LAKE_GENOME_STAGING_SUBDIR / "refused.parquet").unlink(missing_ok=True)
         lake = ducklake_connect(data_plane["data_path"])
         try:
             lake.execute(
