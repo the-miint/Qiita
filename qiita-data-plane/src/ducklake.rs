@@ -1156,8 +1156,8 @@ pub(crate) const PLACEMENT_TABLES: &[&str] = &[
 /// the same registration's `placement_run`
 /// (`flight_service::registration::REPLACE_KEY_TABLES`). A reference delete deletes
 /// the runs whose `placement_run.reference_idx` is the reference
-/// (`flight_service::lake_edit`). None is Flight-readable; one selection over them is,
-/// `placement_genome_candidate` (`ensure_placement_current_macros`).
+/// (`flight_service::lake_edit`). None is Flight-readable; the Flight surface
+/// `placement_genome_candidate` reads their candidates (`ensure_placement_current_macros`).
 pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS qiita_lake.placement_run (
@@ -1328,7 +1328,7 @@ pub fn ensure_placement_current_macros(
          {PLACEMENT_GENOME_CANDIDATE_MACRO}(processing_idxs, prep_sample_idxs) AS TABLE \
          WITH {cohort_ctes}, \
          subject AS ( \
-             SELECT DISTINCT c.prep_sample_idx, c.processing_idx, c.genome_idx \
+             SELECT c.prep_sample_idx, c.processing_idx, c.genome_idx \
              FROM qiita_lake.placement_contig_status c \
              SEMI JOIN current_run USING (prep_sample_idx, processing_idx) \
              WHERE c.kind IN ('{PLACEMENT_KIND_MAG}', '{PLACEMENT_KIND_LCG}')) \

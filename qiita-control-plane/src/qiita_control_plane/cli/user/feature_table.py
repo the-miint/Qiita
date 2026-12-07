@@ -213,16 +213,16 @@ def _stage_denovo_placement(
     Refuses a placement whose genome is not in the run's genome map as this build read
     it before the CheckM gate: the run's genomes changed after that read, and the tree
     would describe other genomes than the table. Returns how many placements under
-    other settings the parts with no current placement have."""
+    other settings the parts' assembly processings have."""
     import pyarrow as pa  # noqa: PLC0415
 
     gap: list[tuple[int, str]] = []
     other_settings = 0
     for samples, answer in placements:
         meta = answer.schema.metadata or {}
+        other_settings += int(meta.get(ft.PLACEMENT_METADATA_OTHER_SETTINGS, b"0"))
         if not meta.get(ft.PLACEMENT_METADATA_PARAMS_HASH):
             gap += [(s, ft.PLACEMENT_GAP_NO_CURRENT_PLACEMENT) for s in samples]
-            other_settings += int(meta.get(ft.PLACEMENT_METADATA_OTHER_SETTINGS, b"0"))
         stale = json.loads(meta.get(ft.PLACEMENT_METADATA_STALE_PREP_SAMPLES, b"[]"))
         gap += [(s, ft.PLACEMENT_GAP_STALE_RUN) for s in stale]
         unplaced = json.loads(meta.get(ft.PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES, b"[]"))
@@ -972,8 +972,8 @@ def _shear_tree(
     `denovo`: a combined build, which staged the de novo placements; each placed de novo
     genome is inserted as a tip before the shear (`ft.resolved_tree_sql`).
     `no_current_placement_refusal`, when given, is the message for
-    the number of published de novo genomes whose assembly has no placement with the
-    current settings, and refuses the tree when there are any.
+    the number of published de novo genomes whose assembly run has not been placed with
+    the current settings, and refuses the tree when there are any.
     """
     for sql in ft.shear_input_statements(denovo=denovo):
         con.execute(sql)
@@ -2575,10 +2575,11 @@ def _run_build(
                 " processing exist under other settings or on another build. An operator"
                 " places them with `qiita-admin backfill assembly-placement"
                 f" --reference-idx {reference_idx} --cap-fraction {cap}`, which needs an"
-                " active krepp build on the reference and does not place a run whose"
-                " placement under these settings is deprecated, or reports as residue a"
-                " run it cannot place. Or re-run with --tree-without-denovo-placement to"
-                " build the tree without them."
+                " active krepp build on the reference, skips a run whose placement under"
+                " these settings is deprecated or already in flight, reports as residue a"
+                " run it cannot place, and places one assembly run per prep_sample per"
+                " pass. Or re-run with --tree-without-denovo-placement to build the tree"
+                " without them."
             )
 
         clearances["tree"] = _shear_tree(

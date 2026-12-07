@@ -118,8 +118,8 @@ def test_the_data_planes_current_runs_answer_names_the_models_fields():
     assert 'results[0].body.to_pybytes())["runs"]' in library
 
 
-def test_the_selected_placement_columns_match_the_lake_macro():
-    """The control plane reads the selection by these names; the macro writes them."""
+def test_the_candidate_placement_columns_match_the_lake_macro():
+    """The control plane reads the candidates by these names; the macro writes them."""
     src = _DUCKLAKE_RS.read_text()
     (rust,) = re.findall(r'const PLACEMENT_GENOME_CANDIDATE_COLUMNS: &str =\s*"(.*?)";', src, re.S)
     assert [c.strip() for c in re.sub(r"\\\s*", "", rust).split(",")] == list(

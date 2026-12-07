@@ -3203,7 +3203,8 @@ fn placement_genome_candidate_serves_every_candidate_and_marks_runs_without_one(
             .collect::<Vec<_>>()
             .join(", ")
     );
-    // (genome_idx, jest_consensus_edge)
+    // (genome_idx, jest_consensus_edge): the macro does not read them; the registration
+    // carries the table with the run's others.
     let consensus: [(i64, &str); 5] = [
         (901, "7"),
         (902, "9"),
@@ -3374,11 +3375,16 @@ fn placement_genome_candidate_serves_every_candidate_and_marks_runs_without_one(
         ],
         "a stale run has its one row and no candidate"
     );
-    assert!(
-        candidates_for(&[prep_sample + 2])
-            .iter()
-            .all(|r| r.0 == prep_sample + 2),
-        "rows only for the cohort asked"
+    assert_eq!(
+        candidates_for(&[prep_sample + 2]),
+        vec![(
+            prep_sample + 2,
+            None,
+            None,
+            None,
+            ducklake::PLACEMENT_RUN_UNPLACED.to_string()
+        )],
+        "only the cohort asked, with no run of the placement"
     );
 
     let _ = reader.execute_batch(&cleanup);

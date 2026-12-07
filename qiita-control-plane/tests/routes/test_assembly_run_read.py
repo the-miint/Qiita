@@ -710,6 +710,21 @@ async def test_placement_names_the_cohorts_stale_and_unplaced_runs(ctx, run, pla
     assert (control["stale"], control["unplaced"]) == ([], [ps])
 
 
+async def test_placement_a_current_run_with_no_candidate_is_not_unplaced(ctx, run, placements):
+    """A run of the current placement that placed no genome has no row and is neither
+    stale nor unplaced: its genomes have no placement, which the build counts rather
+    than refuses."""
+    ps, state, idx = run["prep_sample_idx"], placements["state"], placements["idx"]
+    state["runs"] = [(ps, idx["current"])]
+    resp = await ctx["admin"].post(
+        _placement_url(run["minted_run"]), json=_placement_body(run, placements)
+    )
+    assert resp.status_code == 200, resp.text
+    table, meta = _placement_answer(resp)
+    assert table.num_rows == 0
+    assert (meta["stale"], meta["unplaced"]) == ([], [])
+
+
 async def test_placement_reads_the_asked_cap_fraction(ctx, run, placements):
     state, idx = placements["state"], placements["idx"]
     resp = await ctx["admin"].post(

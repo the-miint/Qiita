@@ -495,7 +495,7 @@ fn is_bin_quality_surface(table: &str) -> bool {
     table == "bin_quality"
 }
 
-/// The selected-placement surface, scoped to placements over a cohort.
+/// The candidate-placement surface, scoped to placements over a cohort.
 fn is_placement_candidate_surface(table: &str) -> bool {
     table == "placement_genome_candidate"
 }

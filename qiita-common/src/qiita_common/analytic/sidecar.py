@@ -472,8 +472,8 @@ class TreeClearance:
     denovo_without_placement: int = 0
     # Of those, the ones whose prep_sample's run was placed over an earlier membership.
     denovo_stale_run: int = 0
-    # Of those, the ones whose assembly run has no run of the placement with the current
-    # settings at the asked cap fraction on the reference's active krepp build.
+    # Of those, the ones whose assembly run has not been placed with the current settings
+    # at the asked cap fraction on the reference's active krepp build.
     denovo_no_current_placement: int = 0
     # Whether placement rows were inserted, which makes `RESOLVED_TREE_RELATION` a table.
     has_placements: bool = False

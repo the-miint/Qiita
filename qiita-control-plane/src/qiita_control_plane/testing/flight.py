@@ -95,11 +95,12 @@ def fake_placement(monkeypatch) -> dict:
     `state["build"]` is the active krepp build's `reference_index_idx` (None: the
     reference has none); `state["krepp"]` the linked krepp version. `state["rows"]` is
     `(prep_sample_idx, processing_idx, genome_idx, edge_num, like_weight_ratio,
-    distal_length, pendant_length)` tuples of current runs, and `state["stale"]`
-    `(prep_sample_idx, processing_idx)` runs that are not current. The candidate DoGet
-    streams, in `PLACEMENT_GENOME_CANDIDATE_COLUMNS` order, those of them whose run key
-    the ticket's filter names, and an `unplaced` row for each prep_sample of the filter
-    with neither, as the data plane's macro answers.
+    distal_length, pendant_length)` candidates of current runs, `state["runs"]`
+    `(prep_sample_idx, processing_idx)` current runs with no candidate, and
+    `state["stale"]` runs that are not current. The candidate DoGet streams, in
+    `PLACEMENT_GENOME_CANDIDATE_COLUMNS` order, the candidates and stale runs whose run
+    key the ticket's filter names, and an `unplaced` row for each prep_sample of the
+    filter with no run of the asked placements, as the data plane's macro answers.
     `state["error"]` is an exception the DoGet raises. `state["filters"]` collects
     `(table, filter)` per `sign_ticket` call.
     """
@@ -117,6 +118,7 @@ def fake_placement(monkeypatch) -> dict:
         "build": None,
         "krepp": "test-krepp",
         "stale": [],
+        "runs": [],
         "rows": [],
         "error": None,
         "filters": [],
@@ -136,7 +138,11 @@ def fake_placement(monkeypatch) -> dict:
         rows = [
             r for r in rows if r[0] in asked["prep_sample_idx"] and r[1] in asked["processing_idx"]
         ]
-        with_run = {r[0] for r in rows}
+        with_run = {r[0] for r in rows} | {
+            ps
+            for ps, p in state["runs"]
+            if ps in asked["prep_sample_idx"] and p in asked["processing_idx"]
+        }
         rows += [
             (ps, *[None] * 6, PLACEMENT_RUN_STATUS_UNPLACED)
             for ps in asked["prep_sample_idx"]
