@@ -204,21 +204,26 @@ A mask records its builds, not how it got them, so sort the list by its pair
   The route refuses (`409`) a mask whose pair `P` was never repointed away from, or
   that another profile names now or did before (another platform's profile on the
   same builds): it cannot tell which profile minted it. Treat such a mask as the next
-  kind.
+  kind. If that other profile still points at `S`, submissions through it keep
+  landing on the old mask; repoint it too (step 5) if it should move.
 
 - **Any other pair**, such as `S` with another second stage or none: minted with
   explicit host references (a submission's `--host-rype-reference-idx` /
-  `--host-minimap2-reference-idx`), which no profile resolves to. Name its
-  successor's references yourself: its own pair with `D` in place of `S`. A later
+  `--host-minimap2-reference-idx`), or attributed to no single profile above. Name
+  its successor's references yourself: its own pair with `D` in place of `S`. A later
   submission naming those references lands on it:
 
   ```bash
   qiita-admin host-filter-profile mask-successor --mask-idx <old mask> \
-      --rype-reference-idx <D> --minimap2-reference-idx <its minimap2, or D where it was S>
+      --rype-reference-idx <its rype, or D where it was S> \
+      --minimap2-reference-idx <its minimap2, or D where it was S>
   # or, for a mask with no second stage:
   qiita-admin host-filter-profile mask-successor --mask-idx <old mask> \
-      --rype-reference-idx <D> --no-minimap2
+      --rype-reference-idx <its rype, or D where it was S> --no-minimap2
   ```
+
+  The route keeps you to that: each stage must keep the mask's build or take a
+  reference derived from it, with the same stages present (`409` otherwise).
 
 Either way the successor is the mask's own params with the new builds as the host
 references, rebuilt by the code a submission mints with, and each build must be
@@ -233,9 +238,10 @@ of the list goes ahead. Nothing is re-masked: the successor has no runs of its o
 
 This step is for the case where the data check found no stored read affected by the
 flagged contigs. If it found some, the two masks do not give equivalent outputs:
-re-mask those pools instead (`qiita submit-block-mask-pool` without `--force` or
-`--host-*-reference-idx`, so each prep_sample resolves through the profile and its
-run lands on the successor).
+re-mask those pools instead. For a mask of the profile kind, submit
+`qiita submit-block-mask-pool` without `--force` or `--host-*-reference-idx`, so each
+prep_sample resolves through the profile and its run lands on the successor. For one
+of the explicit kind, submit with `--force` and the successor's references.
 
 For each pair from step 6:
 
@@ -250,8 +256,10 @@ one group. The reads that resolve through a group ([`deciding-output-equivalence
 section 4](deciding-output-equivalence.md#4-what-each-prep_sample-resolves-to)) then take each prep_sample from the run it already has under the old mask,
 since the successor has none. The others read the mask they are given: to align the
 existing reads, pass the old mask (`qiita submit-align-pool --mask-idx <old mask>`).
-Do not re-submit these pools for masking afterwards: a block-mask submission resolves
-to the successor and re-masks every prep_sample under it.
+Do not re-submit these pools for masking afterwards: a block-mask submission that
+resolves to the successor (through the profile, or naming its references) re-masks
+every prep_sample under it, because its `only_missing` check reads gates under that
+mask alone (#877).
 
 Both masks stay active; do not deprecate the old one, because the verdict refuses a
 deprecated side and a deprecation refuses a side of a `similar` verdict.

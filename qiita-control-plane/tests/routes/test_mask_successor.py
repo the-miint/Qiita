@@ -21,6 +21,7 @@ from qiita_common.models import (
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
     Platform,
+    ReferenceStatus,
 )
 
 from qiita_control_plane import runner
@@ -70,6 +71,15 @@ async def ctx(role_keyed_clients, tmp_path):
         name=f"successor-rype-only-{suffix}",
         created_by_idx=admin_idx,
         index_types=(HOST_FILTER_INDEX_TYPE_RYPE,),
+    )
+    unrelated = await seed_ready_host_reference(
+        pool, name=f"successor-unrelated-{suffix}", created_by_idx=admin_idx, index_types=both
+    )
+    # `new` and `rype_only` are cleaned derivations of `old`; `unrelated` is not.
+    await pool.executemany(
+        "INSERT INTO qiita.reference_derivation (reference_idx, source_reference_idx, method)"
+        " VALUES ($1, $2, 'host_contig_exclusion')",
+        [(new, old), (rype_only, old)],
     )
     profile_idx = await seed_host_filter_profile(
         pool,
@@ -131,6 +141,7 @@ async def ctx(role_keyed_clients, tmp_path):
         "old": old,
         "new": new,
         "rype_only": rype_only,
+        "unrelated": unrelated,
         "profile_idx": profile_idx,
         "host_term_idx": await pool.fetchval(
             "SELECT host_term_idx FROM qiita.host_filter_profile WHERE idx = $1", profile_idx
@@ -152,7 +163,7 @@ async def ctx(role_keyed_clients, tmp_path):
     await delete_idxs(pool, "sequenced_pool", pool_idx)
     await delete_idxs(pool, "sequencing_run", run_idx)
     await delete_host_filter_profile(pool, profile_idx)
-    await delete_host_reference_graph(pool, [old, new, rype_only])
+    await delete_host_reference_graph(pool, [old, new, rype_only, unrelated])
 
 
 async def _successor(c, mask_idx, client="admin", profile_idx=None, body=None):
@@ -346,11 +357,13 @@ async def test_a_profile_build_that_can_no_longer_filter_is_refused(ctx):
     because a submission would."""
     original = await ctx["submit"](ctx["old"], ctx["old"], adapters=False)
     await ctx["pool"].execute(
-        "UPDATE qiita.reference SET status = 'failed' WHERE reference_idx = $1", ctx["new"]
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        ctx["new"],
+        ReferenceStatus.FAILED,
     )
     resp = await _successor(ctx, original)
     assert resp.status_code == 409, resp.text
-    assert "must be 'active'" in resp.json()["detail"]
+    assert f"must be {ReferenceStatus.ACTIVE.value!r}" in resp.json()["detail"]
 
 
 @pytest.mark.parametrize(
@@ -369,6 +382,28 @@ async def test_an_explicit_build_that_could_not_filter_is_refused(ctx, builds, s
         body={"host_rype_reference_idx": rype, "host_minimap2_reference_idx": minimap2},
     )
     assert resp.status_code == status, resp.text
+    assert match in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("builds", "match"),
+    [
+        pytest.param(("unrelated", None), "is not derived from", id="unrelated-build"),
+        pytest.param(("new", "new"), "must keep the same stages", id="stage-added"),
+    ],
+)
+async def test_explicit_builds_must_be_the_masks_own_or_derived_from_them(ctx, builds, match):
+    """The explicit form swaps a build for its cleaned derivation. A reference with no
+    such relation, or a second stage the mask did not have, is refused rather than
+    minted as a mask no submission would name."""
+    original = await ctx["submit"](ctx["old"], None, adapters=False)
+    rype, minimap2 = (ctx[b] if b is not None else None for b in builds)
+    resp = await _successor(
+        ctx,
+        original,
+        body={"host_rype_reference_idx": rype, "host_minimap2_reference_idx": minimap2},
+    )
+    assert resp.status_code == 409, resp.text
     assert match in resp.json()["detail"]
 
 

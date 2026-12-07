@@ -136,6 +136,7 @@ from ..repositories.mask_definition import (
     set_mask_sample_states,
     transition_mask_definition_status,
 )
+from ..repositories.reference_derivation import get_derivation
 from ..repositories.syndna_read_count import (
     fetch_mask_syndna_references,
     fetch_syndna_export_roster,
@@ -775,6 +776,46 @@ async def _refuse_unattributed_mask(
         )
 
 
+async def _refuse_unrelated_builds(
+    conn: asyncpg.Connection,
+    mask_idx: int,
+    builds: tuple[int | None, int | None],
+    successor_builds: tuple[int | None, int | None],
+) -> None:
+    """409 unless each stage of the explicit successor keeps the mask's own build or
+    takes a reference derived from it, with the same stages present. The explicit form
+    swaps a build for its cleaned derivation; without a profile to resolve through,
+    this is what refuses a mistyped reference instead of minting a mask no submission
+    would name."""
+    stages = zip(
+        (HOST_FILTER_INDEX_TYPE_RYPE, HOST_FILTER_INDEX_TYPE_MINIMAP2),
+        builds,
+        successor_builds,
+        strict=True,
+    )
+    for stage, old, new in stages:
+        if (old is None) != (new is None):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"mask {mask_idx} has {'no' if old is None else 'a'} {stage} stage,"
+                    " and its successor must keep the same stages"
+                ),
+            )
+        if old == new:
+            continue
+        derivation = await get_derivation(conn, new)
+        if derivation is None or derivation["source_reference_idx"] != old:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"reference {new} is not derived from mask {mask_idx}'s {stage} build"
+                    f" {old}; the successor takes the mask's own builds or ones derived"
+                    " from them"
+                ),
+            )
+
+
 @mask_definition_router.post(PATH_MASK_DEFINITION_SUCCESSOR, status_code=201)
 async def mint_mask_successor_route(
     mask_idx: Annotated[int, Field(gt=0)],
@@ -793,12 +834,15 @@ async def mint_mask_successor_route(
     that profile before it was repointed, so that a later submission resolving
     through the profile lands on this mask; or two explicit host references, for a
     mask minted with explicit ones, so that a later submission naming the same
-    references does. Either way each build must be able to filter, as for a repoint.
+    references does; each of those keeps the mask's build in its stage or takes a
+    reference derived from it. Either way each build must be able to filter, as for a
+    repoint.
 
     `404` unknown mask; `422` unknown profile, or an unknown or non-host reference;
     `409` a deprecated mask, one that already names the builds, a build that is not
     active or lacks its stage's index, a mask whose builds the profile was never
-    repointed away from or another profile also names (now or before), or one whose
+    repointed away from or another profile also names (now or before), explicit
+    builds that change the mask's stages or are not derived from its own, or one whose
     params a submission would no longer build. Gated by `mask_definition:lifecycle`;
     `auth/scopes.py` says why that scope."""
     async with tx() as conn:
@@ -838,6 +882,8 @@ async def mint_mask_successor_route(
             await require_filterable_host_reference(
                 conn, current[1], HOST_FILTER_INDEX_TYPE_MINIMAP2
             )
+        if body.host_filter_profile_idx is None:
+            await _refuse_unrelated_builds(conn, mask_idx, builds, current)
         try:
             params = successor_mask_params(
                 mask, host_rype_reference_idx=current[0], host_minimap2_reference_idx=current[1]

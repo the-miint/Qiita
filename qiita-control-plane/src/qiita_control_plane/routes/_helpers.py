@@ -118,7 +118,7 @@ from ..repositories.exported_entity import EntityKind, fetch_export_entity_ids_b
 from ..repositories.mask_definition import MaskHasLiveWork, fetch_mask_definition_by_idx
 from ..repositories.processing import fetch_processing_by_idx
 from ..repositories.study_access import CallerMetadataTiers
-from ..runner import _resolve_reference_index_path
+from ..runner._reference import _resolve_reference_index_path
 
 REFERENCE_NOT_FOUND_DETAIL = "Reference not found"
 

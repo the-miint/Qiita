@@ -26,7 +26,8 @@
   `/mask-definition/{idx}/successor`, system_admin, `mask_definition:lifecycle`) mints,
   without a submission, the mask that a submission through the profile would now mint
   for an existing mask's config, so a later submission lands on it. A mask minted with
-  explicit host references takes explicit ones instead. Each build must be able to
+  explicit host references takes explicit ones instead, each its own build or one
+  derived from it. Each build must be able to
   filter, as for a repoint. It refuses a mask whose builds the profile was never
   repointed away from or another profile also names, and one whose params the
   submission's builder no longer reproduces.
