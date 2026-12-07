@@ -979,6 +979,18 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
     };
     let this_run = plan(&[(ps, run)]);
 
+    // The listing counts the c3 score, which matches no membership subject of its run,
+    // so the control plane can leave that run out; the other run's score has one.
+    let listed = lake_genome_unfilled(&conn).unwrap();
+    let without_subject = |ps_idx: i64| {
+        listed
+            .iter()
+            .find(|u| u.rows.prep_sample_idx == ps_idx && u.rows.processing_idx == run)
+            .map(|u| u.bin_quality_without_subject)
+    };
+    assert_eq!(without_subject(ps), Some(1));
+    assert_eq!(without_subject(other_ps), Some(0));
+
     // The MAG's subject alone: the LCG c1 membership row and the c3 score of the same
     // run have none, so nothing fills, and the refusal counts both and names the run.
     let gap = write(
@@ -1165,13 +1177,16 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
     );
 
     let unfilled = lake_genome_unfilled(&conn).unwrap();
-    assert!(unfilled.contains(&RunRows {
-        prep_sample_idx: other_ps,
-        processing_idx: run,
-        membership_rows: 1,
-        bin_quality_rows: 1,
+    assert!(unfilled.contains(&UnfilledRun {
+        rows: RunRows {
+            prep_sample_idx: other_ps,
+            processing_idx: run,
+            membership_rows: 1,
+            bin_quality_rows: 1,
+        },
+        bin_quality_without_subject: 0,
     }));
-    assert!(!unfilled.iter().any(|r| r.prep_sample_idx == ps));
+    assert!(!unfilled.iter().any(|r| r.rows.prep_sample_idx == ps));
 
     conn.execute_batch(&cleanup).unwrap();
 }

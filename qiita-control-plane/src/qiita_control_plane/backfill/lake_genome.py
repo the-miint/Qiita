@@ -55,8 +55,8 @@ class UncoveredRun:
 @dataclass(frozen=True, slots=True)
 class LakeGenomePlan:
     """The runs whose lake rows carry a NULL `genome_idx`, each `{prep_sample_idx,
-    processing_idx, membership_rows, bin_quality_rows}`, and those of them Postgres
-    cannot fill whole."""
+    processing_idx, membership_rows, bin_quality_rows, bin_quality_without_subject}`,
+    and those of them Postgres cannot fill whole."""
 
     runs: list[dict[str, int]] = field(default_factory=list)
     uncovered: list[UncoveredRun] = field(default_factory=list)
@@ -76,21 +76,28 @@ class LakeGenomePlan:
         return sum(r["bin_quality_rows"] for r in self.runs)
 
 
-def _uncovered(stamps: list[asyncpg.Record]) -> list[UncoveredRun]:
-    uncovered = []
+def _uncovered(runs: list[dict[str, int]], stamps: list[asyncpg.Record]) -> list[UncoveredRun]:
+    reasons: dict[tuple[int, int], list[str]] = {}
     for s in stamps:
+        key = (s["prep_sample_idx"], s["processing_idx"])
         if s["unstamped"]:
-            reason = (
+            reasons.setdefault(key, []).append(
                 f"{s['unstamped']} Postgres assembly_membership row(s) have no genome_idx:"
-                " `backfill assembly-genome` has not stamped them (it skips a"
-                " prep_sample whose sequenced_sample is ENA-flagged)"
+                " `backfill assembly-genome` has not stamped them, and its dry run says why"
             )
         elif not s["stamped"]:
-            reason = "Postgres holds no assembly_membership row of this run with a genome_idx"
-        else:
-            continue
-        uncovered.append(UncoveredRun(s["prep_sample_idx"], s["processing_idx"], reason))
-    return sorted(uncovered, key=lambda u: (u.prep_sample_idx, u.processing_idx))
+            reasons.setdefault(key, []).append(
+                "Postgres holds no assembly_membership row of this run with a genome_idx"
+            )
+    # A NULL `bin_quality` row the fill keys by a subject the run's lake membership
+    # lacks has no staged subject to fill it (`lake_genome_unfilled`).
+    for r in runs:
+        if r["bin_quality_without_subject"]:
+            reasons.setdefault((r["prep_sample_idx"], r["processing_idx"]), []).append(
+                f"{r['bin_quality_without_subject']} lake bin_quality row(s) with no"
+                " genome_idx match no assembly_membership subject of the run"
+            )
+    return [UncoveredRun(ps, proc, "; ".join(why)) for (ps, proc), why in sorted(reasons.items())]
 
 
 async def plan_backfill(
@@ -106,7 +113,7 @@ async def plan_backfill(
         [r["prep_sample_idx"] for r in runs],
         [r["processing_idx"] for r in runs],
     )
-    return LakeGenomePlan(runs=runs, uncovered=_uncovered(stamps))
+    return LakeGenomePlan(runs=runs, uncovered=_uncovered(runs, stamps))
 
 
 async def apply_backfill(

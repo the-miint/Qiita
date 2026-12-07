@@ -179,6 +179,19 @@ def test_a_genome_map_matching_count_and_checksum_is_staged():
         assert conn.execute(f"SELECT count(*) FROM {ft.MAP_TABLE}").fetchone() == (3,)
 
 
+def test_a_genome_map_whose_checksum_passes_2_63_is_staged():
+    """The client's sum is HUGEINT (DuckDB 2.0.0), exact past 2**63 where a DOUBLE sum
+    would round, so a large reference's checksum equals Postgres's exact one."""
+    large = [
+        {"feature_idx": 3_037_000_500, "genome_idx": 3_037_000_500},
+        {"feature_idx": 9_007_199_254_740_993, "genome_idx": 3},
+    ]
+    assert _checksum(large) > 2**63
+    with connect_with_miint() as conn:
+        _stage_map(conn, large)
+        assert conn.execute(f"SELECT count(*) FROM {ft.MAP_TABLE}").fetchone() == (2,)
+
+
 def test_assembly_genome_tickets_are_minted_on_their_own_route(monkeypatch):
     """The de novo mint's path, which nothing else asserts: the build tests replace
     this function, so a wrong `.format()` key would ship unseen."""

@@ -1,6 +1,6 @@
 """`backfill/lake_genome.py`'s plan against Postgres: which runs with NULL lake rows
-Postgres can fill whole. The data plane's half is replaced; the lake side runs in
-`tests/integration/test_lake_genome_backfill_e2e.py`."""
+Postgres can fill whole. The data plane's listing is replaced here; the integration
+tier runs it against the live data plane."""
 
 from secrets import token_hex
 
@@ -18,7 +18,10 @@ from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 pytestmark = pytest.mark.db
 
 
-async def test_a_run_with_an_unstamped_or_no_stamped_row_is_left_out(postgres_pool, monkeypatch):
+async def test_a_run_postgres_cannot_fill_whole_is_left_out(postgres_pool, monkeypatch):
+    """Left out: a run with an unstamped Postgres row, one with no stamped row, and one
+    whose lake bin_quality holds a NULL score matching no membership subject; a run
+    whose rows Postgres stamped is planned."""
     db_pool = postgres_pool
     tag = token_hex(4)
     owner = await seed_user_principal(db_pool, prefix="lake-genome-plan", suffix=token_hex(4))
@@ -33,15 +36,15 @@ async def test_a_run_with_an_unstamped_or_no_stamped_row_is_left_out(postgres_po
                     params={"workflow": "long-read-assembly", "version": f"v-plan-{tag}-{i}"},
                 )
             )["processing_idx"]
-            for i in range(3)
+            for i in range(4)
         ]
-    stamped, unstamped, absent = runs
+    stamped, unstamped, absent, orphan_scores = runs
     features = [
         await db_pool.fetchval(
             "INSERT INTO qiita.feature (sequence_hash) VALUES (gen_random_uuid())"
             " RETURNING feature_idx"
         )
-        for _ in range(3)
+        for _ in range(4)
     ]
     genome = await db_pool.fetchval(
         "INSERT INTO qiita.genome (source, source_id, prep_sample_idx)"
@@ -57,10 +60,17 @@ async def test_a_run_with_an_unstamped_or_no_stamped_row_is_left_out(postgres_po
             (ps, stamped, "MAG", "bin.1", features[0], genome),
             (ps, unstamped, "MAG", "bin.1", features[1], genome),
             (ps, unstamped, "LCG", "c1", features[2], None),
+            (ps, orphan_scores, "MAG", "bin.1", features[3], genome),
         ],
     )
     lake_runs = [
-        {"prep_sample_idx": ps, "processing_idx": r, "membership_rows": 1, "bin_quality_rows": 0}
+        {
+            "prep_sample_idx": ps,
+            "processing_idx": r,
+            "membership_rows": 1,
+            "bin_quality_rows": 1 if r == orphan_scores else 0,
+            "bin_quality_without_subject": 1 if r == orphan_scores else 0,
+        }
         for r in runs
     ]
 
@@ -71,15 +81,14 @@ async def test_a_run_with_an_unstamped_or_no_stamped_row_is_left_out(postgres_po
     try:
         plan = await plan_backfill(db_pool, signing_key=b"k" * 32, data_plane_url="grpc://x:1")
         assert plan.covered == [lake_runs[0]]
-        assert [u.processing_idx for u in plan.uncovered] == sorted([unstamped, absent])
+        assert [u.processing_idx for u in plan.uncovered] == sorted(
+            [unstamped, absent, orphan_scores]
+        )
         reasons = {u.processing_idx: u.reason for u in plan.uncovered}
         assert reasons[unstamped].startswith("1 Postgres assembly_membership row(s) have no")
         assert "no assembly_membership row of this run with a genome_idx" in reasons[absent]
+        assert "match no assembly_membership subject" in reasons[orphan_scores]
     finally:
-        await db_pool.execute(
-            "DELETE FROM qiita.assembly_membership WHERE processing_idx = ANY($1::bigint[])", runs
-        )
-        await db_pool.execute("DELETE FROM qiita.genome WHERE genome_idx = $1", genome)
         await teardown_entity_graph(
             db_pool, study_idxs=[], biosample_idxs=[biosample_idx], prep_sample_idxs=[ps]
         )

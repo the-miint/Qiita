@@ -6,8 +6,8 @@ carry the server-status marker that `data_plane_refusal` keys on
 `sync_feature_genome` is refused on a `dest` outside the scratch root. Neither
 `current_placement_runs` nor `mint_phylogeny_edge_id` refuses a well-formed payload;
 each is refused here on a token minted for another action, the check every DoAction
-shares (`verify_action_payload`). The lake-genome fill's refusal is pinned in
-`test_lake_genome_backfill_e2e.py`.
+shares (`verify_action_payload`). The lake-genome fill's refusal is asserted where its
+backfill runs against the live data plane.
 """
 
 import pyarrow.flight as flight

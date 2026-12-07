@@ -125,10 +125,12 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         )
     after = outcome.after or plan
     print(f"runs with NULL genome_idx left in the lake : {len(after.runs)}")
+    for u in after.uncovered:
+        print(f"  ({u.prep_sample_idx}, {u.processing_idx}): {u.reason}")
     if after.runs:
         print(
-            "\nerror: the runs above that Postgres cannot fill whole keep their NULL rows;"
-            " stamp them in Postgres (`backfill assembly-genome`) and run this again.",
+            "\nerror: the runs listed above keep their NULL rows; a run is filled once"
+            " Postgres can fill it whole, so run this again after that.",
             file=sys.stderr,
         )
         return 1

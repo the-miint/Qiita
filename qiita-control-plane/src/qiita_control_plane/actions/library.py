@@ -3293,7 +3293,7 @@ async def lake_genome_unfilled_runs(
 ) -> list[dict[str, int]]:
     """The assembly runs whose lake `assembly_membership` or `bin_quality` rows carry a
     NULL `genome_idx`, each `{prep_sample_idx, processing_idx, membership_rows,
-    bin_quality_rows}`: the data plane's
+    bin_quality_rows, bin_quality_without_subject}`: the data plane's
     read-only ``lake_genome_unfilled`` DoAction. Raises pyarrow.flight.FlightError on
     transport / data-plane failure, and RuntimeError on an answer with no body."""
     results = await run_signed_flight_call(

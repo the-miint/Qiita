@@ -163,7 +163,7 @@ async def test_the_backfill_fills_the_lakes_null_genome_idx_from_postgres(
     counts = {"prep_sample_idx": ps, "processing_idx": run}
     counts |= {"membership_rows": 3, "bin_quality_rows": 2}
     plan = await plan_backfill(postgres_pool, **keys)
-    assert plan.runs == [counts]
+    assert plan.runs == [counts | {"bin_quality_without_subject": 0}]
     assert plan.uncovered == []
 
     filled = await apply_backfill(postgres_pool, plan, staging_root=staging, **keys)
@@ -200,6 +200,7 @@ async def test_the_backfill_fills_the_lakes_null_genome_idx_from_postgres(
                 "processing_idx": unstamped_run,
                 "membership_rows": 1,
                 "bin_quality_rows": 0,
+                "bin_quality_without_subject": 0,
             }
         ]
         assert [(u.prep_sample_idx, u.processing_idx) for u in plan.uncovered] == [

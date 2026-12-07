@@ -80,11 +80,11 @@ _None yet._
   `fill_lake_genome_idx` DoActions). The de novo genome map and genome quality now stream from
   the lake and refuse a NULL `genome_idx`; on 2026-12-07 the lake held 182,885 such
   `assembly_membership` MAG/LCG rows and 5,328 such `bin_quality` rows, all in the same 52 runs.
-  Dry run first: expect `runs Postgres cannot fill whole : 0` (a run listed there keeps its NULL
-  rows; stamp it with `backfill assembly-genome` first). Then `--execute`, and expect `runs with
-  NULL genome_idx left in the lake : 0`, which it prints from a fresh read after the fill. Run
-  as the control plane's service user, whose writes under `PATH_SCRATCH/staging` the data plane
-  already reads. (#1007)
+  Dry run first: the `runs Postgres cannot fill whole` line should read 0 (a run listed there,
+  with its reason, is not filled until Postgres can fill it whole). Then `--execute`: the `runs
+  with NULL genome_idx left in the lake` line, which it prints from a fresh read after the fill,
+  should read 0. Run as the control plane's service user, whose writes under
+  `PATH_SCRATCH/staging` the data plane already reads. (#1007)
   ```bash
   # [operator] in the pulled checkout
   sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
@@ -98,10 +98,10 @@ _None yet._
   now streams from the lake and the client refuses it unless it holds the pair count and
   checksum Postgres holds, so until this has run every `qiita feature-table build` that reads a
   reference genome map with at least one pair is refused (the server-side build job reads
-  Postgres, and is not); on 2026-12-07 `qiita.feature_genome` held 298,423 rows. Dry run first,
-  then `--execute`, then expect `mirror rows after replace` to equal `qiita.feature_genome
-  rows`. Each later reference load ends by replacing it (the new `sync-feature-genome` workflow
-  step). (#1007)
+  Postgres, so it is not refused); on 2026-12-07 `qiita.feature_genome` held 298,423 rows. Dry
+  run first, then `--execute`, then expect the `mirror rows after replace` line to equal the
+  `qiita.feature_genome rows` line. Each later reference load ends by replacing it (the new
+  `sync-feature-genome` workflow step). (#1007)
   ```bash
   # [operator] in the pulled checkout
   sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \

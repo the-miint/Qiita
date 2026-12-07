@@ -631,8 +631,8 @@ fn run_rows(conn: &duckdb::Connection, sql: &str, what: &str) -> Result<Vec<RunR
 fn per_run_counts_sql(membership: &str, bin_quality: &str) -> String {
     format!(
         "SELECT prep_sample_idx, processing_idx, \
-                coalesce(sum(membership_rows), 0)::BIGINT, \
-                coalesce(sum(bin_quality_rows), 0)::BIGINT \
+                coalesce(sum(membership_rows), 0)::BIGINT AS membership_rows, \
+                coalesce(sum(bin_quality_rows), 0)::BIGINT AS bin_quality_rows \
          FROM (SELECT prep_sample_idx, processing_idx, count(*) AS membership_rows \
                FROM {membership} GROUP BY prep_sample_idx, processing_idx \
                UNION ALL BY NAME \
@@ -645,19 +645,60 @@ fn per_run_counts_sql(membership: &str, bin_quality: &str) -> String {
 /// How many runs a refusal of `fill_lake_genome_idx` names.
 const FILL_REFUSAL_RUNS_NAMED: usize = 5;
 
+/// One run `lake_genome_unfilled` lists: its NULL-`genome_idx` rows per table, and
+/// how many of its `bin_quality` ones match no `assembly_membership` subject of the
+/// run on `(kind, bin_id)`. The fill keys a `bin_quality` row by its subject, so such
+/// a row has no staged subject to fill it and the fill refuses its run; counting it
+/// here lets the control plane leave the run out instead.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub(super) struct UnfilledRun {
+    #[serde(flatten)]
+    pub rows: RunRows,
+    pub bin_quality_without_subject: i64,
+}
+
 /// The assembly runs whose lake `assembly_membership` or `bin_quality` has rows with
 /// a NULL `genome_idx`, with how many each. Postgres stamps `genome_idx` inline for a
 /// new run, and `backfill/assembly_genome.py` stamps the runs that predate that in
 /// Postgres only; this names the lake rows that `fill_lake_genome_idx` fills.
-pub(super) fn lake_genome_unfilled(conn: &duckdb::Connection) -> Result<Vec<RunRows>, Status> {
-    run_rows(
-        conn,
-        &per_run_counts_sql(
-            "(SELECT * FROM qiita_lake.assembly_membership WHERE genome_idx IS NULL)",
-            "(SELECT * FROM qiita_lake.bin_quality WHERE genome_idx IS NULL)",
-        ),
-        "lake_genome_unfilled",
-    )
+pub(super) fn lake_genome_unfilled(conn: &duckdb::Connection) -> Result<Vec<UnfilledRun>, Status> {
+    let counts = per_run_counts_sql(
+        "(SELECT * FROM qiita_lake.assembly_membership WHERE genome_idx IS NULL)",
+        "(SELECT * FROM qiita_lake.bin_quality WHERE genome_idx IS NULL)",
+    );
+    let sql = format!(
+        "WITH counts AS ({counts}), \
+              without_subject AS ( \
+                SELECT prep_sample_idx, processing_idx, count(*) AS n \
+                FROM qiita_lake.bin_quality b \
+                ANTI JOIN qiita_lake.assembly_membership m \
+                  USING (prep_sample_idx, processing_idx, kind, bin_id) \
+                WHERE b.genome_idx IS NULL \
+                GROUP BY prep_sample_idx, processing_idx) \
+         SELECT c.prep_sample_idx, c.processing_idx, c.membership_rows, \
+                c.bin_quality_rows, coalesce(w.n, 0)::BIGINT \
+         FROM counts c LEFT JOIN without_subject w USING (prep_sample_idx, processing_idx)"
+    );
+    let what = "lake_genome_unfilled";
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| Status::internal(format!("{what}: prepare failed: {e}")))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(UnfilledRun {
+                rows: RunRows {
+                    prep_sample_idx: r.get(0)?,
+                    processing_idx: r.get(1)?,
+                    membership_rows: r.get(2)?,
+                    bin_quality_rows: r.get(3)?,
+                },
+                bin_quality_without_subject: r.get(4)?,
+            })
+        })
+        .map_err(|e| Status::internal(format!("{what}: query failed: {e}")))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Status::internal(format!("{what}: row read failed: {e}")))?;
+    Ok(rows)
 }
 
 /// Fill `genome_idx` where it is NULL in the planned `runs`, in

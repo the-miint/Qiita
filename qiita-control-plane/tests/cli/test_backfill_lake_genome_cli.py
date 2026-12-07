@@ -1,6 +1,6 @@
 """`qiita-admin backfill lake-genome`: the handler around the plan and the fill. Both
-halves are replaced (`tests/integration/test_lake_genome_backfill_e2e.py` runs them
-against the live data plane); what is pinned here is what the operator sees, that a
+halves are replaced here, and run against the live data plane in the integration tier;
+what is pinned here is what the operator sees, that a
 dry run fills nothing, that only the runs Postgres can fill whole are filled, that the
 count after the fill is read again, and that a refused fill or a run left NULL makes
 the command exit non-zero."""
@@ -16,8 +16,20 @@ from qiita_control_plane.cli.admin import backfill_lake_genome as cli
 from qiita_control_plane.cli.admin import main
 
 _RUNS = [
-    {"prep_sample_idx": 1, "processing_idx": 10, "membership_rows": 3, "bin_quality_rows": 1},
-    {"prep_sample_idx": 2, "processing_idx": 10, "membership_rows": 4, "bin_quality_rows": 0},
+    {
+        "prep_sample_idx": 1,
+        "processing_idx": 10,
+        "membership_rows": 3,
+        "bin_quality_rows": 1,
+        "bin_quality_without_subject": 0,
+    },
+    {
+        "prep_sample_idx": 2,
+        "processing_idx": 10,
+        "membership_rows": 4,
+        "bin_quality_rows": 0,
+        "bin_quality_without_subject": 0,
+    },
 ]
 
 
@@ -93,7 +105,8 @@ def test_a_run_postgres_cannot_fill_is_listed_left_out_and_fails_the_command(pat
     assert patched["applied_runs"] == [_RUNS[0]]
     assert "runs Postgres cannot fill whole       : 1" in captured.out
     assert "(2, 10): 1 Postgres assembly_membership row(s) have no genome_idx" in captured.out
-    assert "runs with NULL genome_idx left in the lake : 1" in captured.out
+    after = captured.out.split("runs with NULL genome_idx left in the lake : 1", 1)[1]
+    assert "(2, 10): 1 Postgres assembly_membership row(s) have no genome_idx" in after
     assert "keep their NULL rows" in captured.err
 
 
