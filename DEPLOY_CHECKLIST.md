@@ -72,7 +72,7 @@ _None yet._
   an ENA import creating it, and the wait passes 3 s; they used to wait and fail with a 500 after
   10 s. The detail says another transaction holds it; if that import rolls back, the same request
   then succeeds.
-- (#TBD) **The control plane and data plane go out together.** The new
+- (#1007) **The control plane and data plane go out together.** The new
   `POST /api/v1/assembly/{processing_idx}/placement/parquet` signs a
   `placement_genome_selected` DoGet ticket, and that surface joins the data plane's
   `ALLOWED_TABLES` in the same change. A control plane restarted against a data plane that
