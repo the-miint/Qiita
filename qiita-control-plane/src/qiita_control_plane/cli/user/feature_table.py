@@ -2721,9 +2721,9 @@ def _handle_feature_table_build(args: argparse.Namespace, parser: argparse.Argum
         return 1
 
     try:
-        # Before anything else, and before the connection: the two refusals that need
-        # nothing but the flags. An incoherent gate, a name already occupied, or a
-        # directory that is not there is not worth an extension INSTALL to discover —
+        # Before anything else, and before the connection: the refusals that need
+        # nothing but the flags. An incoherent gate or flag, a name already occupied, or
+        # a directory that is not there is not worth an extension INSTALL to discover —
         # `connect_with_miint` downloads a cold cache from the mirror — let alone a
         # cohort and a whole reference.
         gate = _gate_from_args(args)
