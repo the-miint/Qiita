@@ -221,14 +221,8 @@ pub(super) fn stale_placement_runs(
     placement_run_keys(
         conn,
         "stale_placement_runs",
-        "WITH asked AS (SELECT ?::BIGINT[] AS processing_idxs) \
-         SELECT r.prep_sample_idx, r.processing_idx, r.assembly_processing_idx \
-         FROM qiita_lake.placement_run r \
-         SEMI JOIN (SELECT unnest(processing_idxs) AS processing_idx FROM asked) p \
-           USING (processing_idx) \
-         ANTI JOIN qiita_lake.placement_run_current((SELECT processing_idxs FROM asked)) c \
-           USING (prep_sample_idx, processing_idx) \
-         ORDER BY r.prep_sample_idx, r.processing_idx",
+        "SELECT prep_sample_idx, processing_idx, assembly_processing_idx \
+         FROM qiita_lake.placement_run_stale(?::BIGINT[])",
         processing_idxs,
     )
 }

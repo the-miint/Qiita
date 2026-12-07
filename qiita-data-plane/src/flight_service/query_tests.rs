@@ -2483,8 +2483,8 @@ fn build_query_placement_selected_reads_the_macro_over_the_cohort() {
     assert_eq!(full, "qiita_lake.placement_genome_selected_current");
     assert_eq!(
         sql,
-        "SELECT * FROM qiita_lake.placement_genome_selected_current([7, 8]::BIGINT[]) \
-         WHERE prep_sample_idx IN (42, 43)",
+        "SELECT * FROM qiita_lake.placement_genome_selected_current([7, 8]::BIGINT[], \
+         [42, 43]::BIGINT[])",
         "got: {sql}"
     );
 }

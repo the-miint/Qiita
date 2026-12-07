@@ -74,7 +74,7 @@ from qiita_common.models import (
     GenomeMapEntry,
     ProcessingPrepSample,
 )
-from qiita_common.parquet import PARQUET_MEDIA_TYPE, PARQUET_RESPONSES
+from qiita_common.parquet import PARQUET_MEDIA_TYPE, PARQUET_RESPONSES, parquet_body
 
 from ..actions.library import assembly_genome_map_parquet, assembly_membership_parquet
 from ..auth.guards import (
@@ -96,7 +96,6 @@ from ..denovo_placement import (
     PlacementFetchError,
     StalePlacementRuns,
     fetch_denovo_placement,
-    placement_parquet,
 )
 from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
 from ..repositories.assembly import (
@@ -108,6 +107,7 @@ from ..repositories.assembly import (
     fetch_assembly_genome_map,
     fetch_assembly_membership,
     fetch_assembly_sample_state,
+    fetch_assembly_sample_states,
 )
 from ..repositories.processing import fetch_processing_prep_samples
 from ._helpers import (
@@ -439,9 +439,14 @@ async def get_assembly_placement_parquet(
     await refuse_placement_processing(
         pool, processing_idx, why="name the assembly processing it placed"
     )
+    states = await fetch_assembly_sample_states(
+        pool, processing_idx=processing_idx, prep_sample_idx=body.prep_sample_idx
+    )
     for prep_sample_idx in body.prep_sample_idx:
-        await _require_completed_assembly_run(
-            pool, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
+        _refuse_unless_completed(
+            states.get(prep_sample_idx),
+            prep_sample_idx=prep_sample_idx,
+            processing_idx=processing_idx,
         )
     try:
         table = await fetch_denovo_placement(
@@ -456,7 +461,7 @@ async def get_assembly_placement_parquet(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except PlacementFetchError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    body_bytes = await asyncio.to_thread(placement_parquet, table)
+    body_bytes = await asyncio.to_thread(parquet_body, table)
     return Response(content=body_bytes, media_type=PARQUET_MEDIA_TYPE)
 
 
@@ -687,6 +692,14 @@ async def _require_completed_assembly_run(
     state = await fetch_assembly_sample_state(
         pool, processing_idx=processing_idx, prep_sample_idx=prep_sample_idx
     )
+    _refuse_unless_completed(state, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx)
+
+
+def _refuse_unless_completed(
+    state: str | None, *, prep_sample_idx: int, processing_idx: int
+) -> None:
+    """`_require_completed_assembly_run`'s refusal for a gate `state` already read
+    (None: no row)."""
     if state == ASSEMBLY_SAMPLE_COMPLETED:
         return
     if state in (None, ASSEMBLY_SAMPLE_NO_DATA):

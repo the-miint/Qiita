@@ -897,7 +897,7 @@ fn build_bin_quality_query(filter: &auth::TicketFilter) -> Result<(String, Strin
 }
 
 /// Build the SELECT for `placement_genome_selected`: the rows of
-/// `placement_genome_selected_current` for a non-empty set of placement
+/// `ducklake::PLACEMENT_GENOME_SELECTED_MACRO` for a non-empty set of placement
 /// `processing_idx`s, over a non-empty `prep_sample_idx` cohort, and nothing else.
 /// Both are required for the reason `build_bin_quality_query` gives.
 fn build_placement_selected_query(filter: &auth::TicketFilter) -> Result<(String, String), Status> {
@@ -916,10 +916,10 @@ fn build_placement_selected_query(filter: &auth::TicketFilter) -> Result<(String
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let full_table = "qiita_lake.placement_genome_selected_current".to_string();
+    let full_table = crate::ducklake::PLACEMENT_GENOME_SELECTED_MACRO.to_string();
     Ok((
         format!(
-            "SELECT * FROM {full_table}([{}]::BIGINT[]) WHERE prep_sample_idx IN ({})",
+            "SELECT * FROM {full_table}([{}]::BIGINT[], [{}]::BIGINT[])",
             join(&processing_idx),
             join(&prep_sample_idx)
         ),

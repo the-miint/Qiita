@@ -149,11 +149,12 @@ BLOCKED_FEATURE_TABLE = "blocked_feature"
 # genome (`sidecar.denovo_placement_table_sql`).
 DENOVO_PLACEMENT_TABLE = "denovo_genome_placement"
 
-# Over the tree whose tips carry published names (`SHEAR_INPUT_RELATION`), each a
-# VIEW but the resolved tree: the placements of the PUBLISHED de novo genomes, named
-# by their handles, in the shape miint's `tree_resolve_placement` reads; the published
-# de novo genomes with no placement; and the tree with the placed genomes inserted
-# as tips, which the shear reads (`sidecar.resolved_tree_sql`).
+# Three relations over the tree whose tips carry published names
+# (`SHEAR_INPUT_RELATION`). The placements of the PUBLISHED de novo genomes, named by
+# their handles, in the shape miint's `tree_resolve_placement` reads, and the published
+# de novo genomes with no placement, are VIEWs. The tree with the placed genomes
+# inserted as tips, which the shear reads, is a table or a view
+# (`sidecar.resolved_tree_sql` says when).
 PLACEMENT_INPUT_RELATION = "phylogeny_placements"
 UNPLACED_DENOVO_RELATION = "phylogeny_unplaced_names"
 RESOLVED_TREE_RELATION = "phylogeny_resolved"

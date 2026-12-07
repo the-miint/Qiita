@@ -72,6 +72,14 @@ _None yet._
   an ENA import creating it, and the wait passes 3 s; they used to wait and fail with a 500 after
   10 s. The detail says another transaction holds it; if that import rolls back, the same request
   then succeeds.
+- (#TBD) **The control plane and data plane go out together.** The new
+  `POST /api/v1/assembly/{processing_idx}/placement/parquet` signs a
+  `placement_genome_selected` DoGet ticket, and that surface joins the data plane's
+  `ALLOWED_TABLES` in the same change. A control plane restarted against a data plane that
+  predates it answers that route 502 (`unknown table`), so `qiita feature-table build
+  --denovo-alignment-idx … --tree` fails; every other route, `placement-run/current`
+  included, is unaffected. The standard `redeploy.md` restarts both, so this is an ordering
+  fact rather than a step.
 
 
 ## Deployed history

@@ -154,6 +154,7 @@ from .relations import (
 )
 from .sidecar import (
     DENOVO_PLACEMENT_COLUMNS,
+    DENOVO_PLACEMENT_SCHEMA,
     PHYLOGENY_COLUMNS,
     TAXONOMY_SIDECAR_COLUMNS,
     TREE_COLUMNS,
@@ -165,6 +166,7 @@ from .sidecar import (
     check_sequences_diagnostics,
     check_taxonomy_diagnostics,
     check_tree_diagnostics,
+    denovo_placement_arrow_schema,
     denovo_placement_table_sql,
     feature_taxonomy_sidecar_sql,
     phylogeny_table_sql,
@@ -260,6 +262,8 @@ __all__ = [
     "RESOLVED_TREE_RELATION",
     "UNPLACED_DENOVO_RELATION",
     "DENOVO_PLACEMENT_COLUMNS",
+    "DENOVO_PLACEMENT_SCHEMA",
+    "denovo_placement_arrow_schema",
     "denovo_placement_table_sql",
     "placement_count_sql",
     "placement_params_hashes_sql",

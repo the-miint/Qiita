@@ -85,3 +85,14 @@ PARQUET_MEDIA_TYPE: str = "application/vnd.apache.parquet"
 # The OpenAPI `responses=` a Parquet route declares, so the schema says what the
 # body actually is instead of defaulting to JSON.
 PARQUET_RESPONSES: dict = {200: {"content": {PARQUET_MEDIA_TYPE: {}}}}
+
+
+def parquet_body(table) -> bytes:
+    """`table` (a `pyarrow.Table`) as a Parquet body for a REST response, compressed with
+    `PARQUET_COMPRESSION`. Run it off an event loop."""
+    import pyarrow as pa  # noqa: PLC0415
+    import pyarrow.parquet as pq  # noqa: PLC0415
+
+    sink = pa.BufferOutputStream()
+    pq.write_table(table, sink, compression=PARQUET_COMPRESSION)
+    return sink.getvalue().to_pybytes()

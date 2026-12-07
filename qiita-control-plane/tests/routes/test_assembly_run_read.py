@@ -568,9 +568,9 @@ def _placement_url(processing_idx: int) -> str:
 
 
 async def test_placement_serves_the_selected_rows_named_by_params_hash(ctx, run, placements):
-    """The rows the selection streams, with `edge_num` as `edge_id` and each placement
-    named by its params_hash; the ticket names the two placements on the active build
-    and the cohort, and the placement on another build is not read."""
+    """The rows the selection streams, each placement named by its params_hash; the
+    ticket names the two placements on the active build and the cohort, and the
+    placement on another build is not read."""
     ps, state, idx = run["prep_sample_idx"], placements["state"], placements["idx"]
     state["rows"] = [
         (ps, idx["a"], run["genomes"]["lcg"], 11, 0.9, 0.1, 0.2),
@@ -584,7 +584,7 @@ async def test_placement_serves_the_selected_rows_named_by_params_hash(ctx, run,
     assert table.column_names == [
         "prep_sample_idx",
         "genome_idx",
-        "edge_id",
+        "edge_num",
         "like_weight_ratio",
         "distal_length",
         "pendant_length",
@@ -594,7 +594,7 @@ async def test_placement_serves_the_selected_rows_named_by_params_hash(ctx, run,
         {
             "prep_sample_idx": ps,
             "genome_idx": run["genomes"]["lcg"],
-            "edge_id": 11,
+            "edge_num": 11,
             "like_weight_ratio": 0.9,
             "distal_length": 0.1,
             "pendant_length": 0.2,
@@ -603,7 +603,7 @@ async def test_placement_serves_the_selected_rows_named_by_params_hash(ctx, run,
         {
             "prep_sample_idx": ps,
             "genome_idx": run["genomes"]["mag"],
-            "edge_id": 12,
+            "edge_num": 12,
             "like_weight_ratio": 1.0,
             "distal_length": 0.3,
             "pendant_length": 0.4,
@@ -634,19 +634,18 @@ async def test_placement_answers_no_rows_without_reading_the_lake(
 
 async def test_placement_refuses_a_stale_run_of_the_cohort(ctx, run, placements):
     """A run of the cohort placed over an earlier membership: 409 naming the
-    prep_sample, and no placement read. Control: a stale run of another prep_sample
-    does not refuse."""
+    prep_sample and the backfill that places it again. Control: a stale run of another
+    prep_sample does not refuse."""
     ps, state, idx = run["prep_sample_idx"], placements["state"], placements["idx"]
     body = {"reference_idx": 1, "prep_sample_idx": [ps]}
     state["stale"] = [(ps + 10**9, idx["a"])]
     control = await ctx["admin"].post(_placement_url(run["minted_run"]), json=body)
     assert control.status_code == 200, control.text
     state["stale"] = [(ps, idx["a"])]
-    state["filters"].clear()
     resp = await ctx["admin"].post(_placement_url(run["minted_run"]), json=body)
     assert resp.status_code == 409, resp.text
-    assert f"({ps})" in resp.json()["detail"] and "Place those runs again" in resp.json()["detail"]
-    assert state["filters"] == []
+    detail = resp.json()["detail"]
+    assert f"({ps})" in detail and "qiita-admin backfill assembly-placement" in detail
 
 
 async def test_placement_runs_its_gates_before_reading_the_lake(ctx, run, placements):

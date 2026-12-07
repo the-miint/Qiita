@@ -100,12 +100,13 @@ def fake_placement(monkeypatch) -> dict:
     `(table, filter)` per `sign_ticket` call and `state["runs_asked"]` the placements
     each DoAction call named.
     """
+    import json
+
     import pyarrow as pa
     from qiita_common.models import PlacementRunKey
     from qiita_common.placement_constants import PLACEMENT_GENOME_SELECTED_COLUMNS
 
     from .. import denovo_placement
-    from ..actions.library import PlacementRuns
 
     state: dict = {
         "build": None,
@@ -123,13 +124,11 @@ def fake_placement(monkeypatch) -> dict:
 
     async def _fake_runs(*, processing_idxs, signing_key, data_plane_url):
         state["runs_asked"].append(list(processing_idxs))
-        return PlacementRuns(
-            current=[],
-            stale=[
-                PlacementRunKey(prep_sample_idx=ps, processing_idx=p, assembly_processing_idx=0)
-                for ps, p in state["stale"]
-            ],
-        )
+        stale = [
+            PlacementRunKey(prep_sample_idx=ps, processing_idx=p, assembly_processing_idx=0)
+            for ps, p in state["stale"]
+        ]
+        return json.dumps({"runs": [], "stale_runs": [r.model_dump() for r in stale]}).encode()
 
     def _fake_do_get(url, ticket_bytes):
         if state["error"] is not None:
@@ -149,7 +148,7 @@ def fake_placement(monkeypatch) -> dict:
         return real_sign(**kwargs)
 
     monkeypatch.setattr(denovo_placement, "active_krepp_build", _fake_build)
-    monkeypatch.setattr(denovo_placement, "placement_runs", _fake_runs)
+    monkeypatch.setattr(denovo_placement, "placement_runs_answer", _fake_runs)
     monkeypatch.setattr(denovo_placement, "do_get_placement", _fake_do_get)
     monkeypatch.setattr(denovo_placement, "sign_ticket", _recording_sign)
     return state

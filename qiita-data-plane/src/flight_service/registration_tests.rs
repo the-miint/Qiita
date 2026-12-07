@@ -3079,6 +3079,8 @@ fn placement_current_macros_follow_membership_and_the_placements_asked_for() {
             .into_iter()
             .filter(|r| r.prep_sample_idx == prep_sample)
             .map(|r| r.processing_idx)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
             .collect::<Vec<_>>()
     };
     assert!(
@@ -3291,12 +3293,12 @@ fn placement_genome_selected_keeps_lcg_candidates_and_mag_consensus() {
 
     let reader = Connection::open_in_memory().unwrap();
     ducklake::connect_ducklake(&reader, &connstr, &data_path).unwrap();
-    let selected = || {
+    let selected_for = |cohort: i64| {
         let mut stmt = reader
             .prepare(&format!(
                 "SELECT genome_idx, edge_num \
-                 FROM qiita_lake.placement_genome_selected_current([{placement}]::BIGINT[]) \
-                 WHERE prep_sample_idx = {prep_sample} ORDER BY ALL"
+                 FROM qiita_lake.placement_genome_selected_current([{placement}]::BIGINT[], \
+                 [{cohort}]::BIGINT[]) ORDER BY ALL"
             ))
             .unwrap();
         stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
@@ -3304,7 +3306,12 @@ fn placement_genome_selected_keeps_lcg_candidates_and_mag_consensus() {
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
     };
+    let selected = || selected_for(prep_sample);
     assert_eq!(selected(), vec![(901, 7), (903, 1), (903, 2), (903, 3)]);
+    assert!(
+        selected_for(prep_sample + 1).is_empty(),
+        "a prep_sample outside the cohort"
+    );
 
     // Re-assembly: another membership, so the run is no longer current.
     register_parquets(

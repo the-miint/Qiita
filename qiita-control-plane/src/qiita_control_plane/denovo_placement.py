@@ -1,9 +1,9 @@
 """The de novo arm's placements for a feature table's tree: where each MAG and LCG of
 one assembly processing's cohort sits on a reference's tree.
 
-The placements read are every placement of the assembly processing on the
-reference's active krepp build, at any cap fraction, and of each the current runs;
-which row of a subject each run gives is the data plane's
+The placements read are every active placement of the assembly processing on the
+reference's active krepp build, at any cap fraction, reading only each placement's
+current runs; which rows of a subject a run gives is the data plane's
 `placement_genome_selected_current`. A run of the cohort placed over a membership the
 lake no longer holds refuses the read (`StalePlacementRuns`): its subjects would
 otherwise drop out of the tree with nothing to say why.
@@ -12,38 +12,27 @@ The answer names a placement by its `params_hash`, never its `processing_idx`.
 """
 
 import asyncio
+import json
 
 import asyncpg
 import pyarrow as pa
 import pyarrow.flight as flight
-import pyarrow.parquet as pq
+from qiita_common.analytic import DENOVO_PLACEMENT_COLUMNS, denovo_placement_arrow_schema
 from qiita_common.flight_stream import read_all_counted
+from qiita_common.models import PlacementRunKey, ProcessingStatus
 from qiita_common.placement_constants import (
-    PLACEMENT_GENOME_SELECTED_COLUMNS,
     PLACEMENT_GENOME_SELECTED_TABLE,
     PLACEMENT_PROCESSING_WORKFLOW,
 )
 
-from .actions.library import placement_runs
+from .actions.library import placement_runs_answer
 from .auth.tickets import run_signed_flight_call, sign_ticket
 from .problem_list import MAX_REPORTED_IDS
 from .repositories.processing import processing_idxs_containing
 from .repositories.reference_index import active_krepp_build
 
-# The answer's columns, in order: the subject, the edge of the reference tree it sits
-# on (`edge_id`, the tree's own name for `edge_num`), what miint's
-# `tree_resolve_placement` reads of it, and the placement it came from.
-PLACEMENT_ANSWER_SCHEMA = pa.schema(
-    [
-        ("prep_sample_idx", pa.int64()),
-        ("genome_idx", pa.int64()),
-        ("edge_id", pa.int64()),
-        ("like_weight_ratio", pa.float64()),
-        ("distal_length", pa.float64()),
-        ("pendant_length", pa.float64()),
-        ("placement_params_hash", pa.string()),
-    ]
-)
+# The answer's schema: `qiita_common.analytic.DENOVO_PLACEMENT_SCHEMA`.
+PLACEMENT_ANSWER_SCHEMA = denovo_placement_arrow_schema()
 
 
 class StalePlacementRuns(Exception):
@@ -78,34 +67,37 @@ async def _placements_on_build(
     )
     rows = await pool.fetch(
         "SELECT processing_idx, params_hash FROM qiita.processing"
-        " WHERE processing_idx = ANY($1::bigint[])",
+        " WHERE processing_idx = ANY($1::bigint[]) AND status = $2",
         idxs,
+        ProcessingStatus.ACTIVE.value,
     )
     return {r["processing_idx"]: bytes(r["params_hash"]).hex() for r in rows}
 
 
+def _stale_in_cohort(answer: bytes, cohort: set[int]) -> list[int]:
+    """The prep_samples of `cohort` with a stale run in the `current_placement_runs`
+    answer. Parses on a worker thread: the answer lists every run of the placements."""
+    stale = json.loads(answer)["stale_runs"]
+    return sorted(
+        {
+            run.prep_sample_idx
+            for run in map(PlacementRunKey.model_validate, stale)
+            if run.prep_sample_idx in cohort
+        }
+    )
+
+
 def _answer(selected: pa.Table, params_hash: dict[int, str]) -> pa.Table:
-    """The selected rows in `PLACEMENT_ANSWER_SCHEMA`."""
-    if selected.column_names != list(PLACEMENT_GENOME_SELECTED_COLUMNS):
-        raise RuntimeError(
-            f"{PLACEMENT_GENOME_SELECTED_TABLE} streamed {selected.column_names}, not"
-            f" {list(PLACEMENT_GENOME_SELECTED_COLUMNS)}"
-        )
+    """The selected rows in `PLACEMENT_ANSWER_SCHEMA`, each placement named by its
+    params_hash."""
     hashes = pa.array(
         [params_hash[idx] for idx in selected.column("processing_idx").to_pylist()],
         pa.string(),
     )
+    columns = {name: selected.column(name) for name in selected.column_names}
+    columns["placement_params_hash"] = hashes
     return pa.table(
-        [
-            selected.column("prep_sample_idx"),
-            selected.column("genome_idx"),
-            selected.column("edge_num"),
-            selected.column("like_weight_ratio"),
-            selected.column("distal_length"),
-            selected.column("pendant_length"),
-            hashes,
-        ],
-        schema=PLACEMENT_ANSWER_SCHEMA,
+        [columns[name] for name in DENOVO_PLACEMENT_COLUMNS], schema=PLACEMENT_ANSWER_SCHEMA
     )
 
 
@@ -122,7 +114,10 @@ async def fetch_denovo_placement(
     on `reference_idx`'s active krepp build, in `PLACEMENT_ANSWER_SCHEMA`. No rows
     when the reference has no active build or the assembly processing no placement on
     it. Raises `StalePlacementRuns`, or `PlacementFetchError` when a data-plane read
-    fails."""
+    fails.
+
+    The stale check runs after the rows are read: a run that goes stale before the
+    read has no rows in it, and is refused then rather than counted as unplaced."""
     build = await active_krepp_build(pool, reference_idx)
     if build is None:
         return PLACEMENT_ANSWER_SCHEMA.empty_table()
@@ -134,46 +129,34 @@ async def fetch_denovo_placement(
     if not params_hash:
         return PLACEMENT_ANSWER_SCHEMA.empty_table()
     placements = sorted(params_hash)
-    cohort = set(prep_sample_idx)
-    try:
-        runs = await placement_runs(
-            processing_idxs=placements, signing_key=signing_key, data_plane_url=data_plane_url
-        )
-    except Exception as exc:
-        raise PlacementFetchError(
-            f"could not read the placement runs of assembly processing"
-            f" {assembly_processing_idx} from the data plane: {type(exc).__name__}: {exc}"
-        ) from exc
-    stale = sorted({r.prep_sample_idx for r in runs.stale if r.prep_sample_idx in cohort})
-    if stale:
-        shown = ", ".join(str(i) for i in stale[:MAX_REPORTED_IDS])
-        more = f" and {len(stale) - MAX_REPORTED_IDS} more" if len(stale) > MAX_REPORTED_IDS else ""
-        raise StalePlacementRuns(
-            f"{len(stale)} prep_sample(s) of the cohort ({shown}{more}) have a placement"
-            f" of assembly processing {assembly_processing_idx} on reference"
-            f" {reference_idx}'s active krepp build that was made over an earlier"
-            " membership of the assembly run, so their genomes' placements no longer"
-            " describe it. Place those runs again, then build the table."
-        )
+    cohort = sorted(set(prep_sample_idx))
     try:
         selected = await run_signed_flight_call(
             lambda: sign_ticket(
                 table=PLACEMENT_GENOME_SELECTED_TABLE,
-                filter={"processing_idx": placements, "prep_sample_idx": sorted(cohort)},
+                filter={"processing_idx": placements, "prep_sample_idx": cohort},
                 secret=signing_key,
             ),
             lambda ticket: do_get_placement(data_plane_url, ticket),
+        )
+        answer = await placement_runs_answer(
+            processing_idxs=placements, signing_key=signing_key, data_plane_url=data_plane_url
         )
     except Exception as exc:
         raise PlacementFetchError(
             f"could not read the placements of assembly processing {assembly_processing_idx}"
             f" from the data plane: {type(exc).__name__}: {exc}"
         ) from exc
+    stale = await asyncio.to_thread(_stale_in_cohort, answer, set(cohort))
+    if stale:
+        shown = ", ".join(str(i) for i in stale[:MAX_REPORTED_IDS])
+        more = f" and {len(stale) - MAX_REPORTED_IDS} more" if len(stale) > MAX_REPORTED_IDS else ""
+        raise StalePlacementRuns(
+            f"{len(stale)} prep_sample(s) of the cohort ({shown}{more}) were placed on"
+            f" reference {reference_idx}'s active krepp build before their assembly run"
+            f" {assembly_processing_idx} last changed which contigs make up each genome,"
+            " so those placements no longer describe its genomes. An operator places them"
+            " again on the host (`qiita-admin backfill assembly-placement`); then build"
+            " the table again."
+        )
     return await asyncio.to_thread(_answer, selected, params_hash)
-
-
-def placement_parquet(table: pa.Table) -> bytes:
-    """`table` as a Parquet body. Run it off the event loop."""
-    sink = pa.BufferOutputStream()
-    pq.write_table(table, sink)
-    return sink.getvalue().to_pybytes()

@@ -1692,8 +1692,11 @@ def _build_parser() -> argparse.ArgumentParser:
             " the rows this table publishes, as a node table (node_index, name,"
             " branch_length, edge_id, parent_index, is_tip) whose tip names are the"
             " table's own feature_ids. Branch lengths are preserved across pruned"
-            " ancestors. Refused, rather than approximated, if the reference has no tree"
-            " or its tips are not one-to-one with the published rows."
+            " ancestors. With --denovo-alignment-idx, each published de novo genome is"
+            " inserted where it was placed on the reference's active krepp build, with"
+            " a NULL edge_id; one with no placement is left out of the tree and counted"
+            " in the manifest. Refused, rather than approximated, if the reference has"
+            " no tree or its tips are not one-to-one with the published reference rows."
         ),
     )
     p_ft_build.add_argument(

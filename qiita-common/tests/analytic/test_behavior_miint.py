@@ -1263,7 +1263,7 @@ def test_a_placed_de_novo_genome_is_a_tip_and_an_unplaced_one_is_counted(tmp_pat
             "CREATE TABLE _placement_src AS SELECT * FROM (VALUES "
             "(1::BIGINT, 900::BIGINT, ?::BIGINT, 0.9::DOUBLE, 0.05::DOUBLE, 0.01::DOUBLE, 'h1'),"
             "(1, 900, ?, 0.1, 0.1, 0.01, 'h2')) "
-            "t(prep_sample_idx, genome_idx, edge_id, like_weight_ratio, distal_length, "
+            "t(prep_sample_idx, genome_idx, edge_num, like_weight_ratio, distal_length, "
             "pendant_length, placement_params_hash)",
             [edge["c10"], edge["c20"]],
         )

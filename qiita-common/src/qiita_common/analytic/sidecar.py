@@ -72,8 +72,8 @@ PHYLOGENY_COLUMNS = (
 # numbering" in `docs/architecture/reference-data.md`), which a consumer cannot tell
 # apart and does not need to: within one reference it is one numbering either way. It is
 # carried from BEFORE the shear, unlike the `node_index` beside it, which the shear
-# reindexes. A de novo genome's tip, and the node its placement split an edge at, carry
-# a NULL `edge_id`: they are not edges of the reference's tree (`resolved_tree_sql`).
+# reindexes. A de novo genome's tip, and the node its placement split an edge at, are
+# not edges of the reference's tree; `resolved_tree_sql` says what they carry.
 # No `feature_idx` — a tip is named with the handle its row in the table carries.
 #
 # The types are written out only because the empty path below has to produce them without
@@ -266,18 +266,29 @@ def blocked_feature_table_sql(source: str) -> str:
     return f"CREATE TABLE {BLOCKED_FEATURE_TABLE} AS SELECT DISTINCT feature_idx FROM {source}"
 
 
-# The columns the assembly placement route serves, and so the staged placements carry:
-# the genome, the edge of the reference's tree it sits on, what `tree_resolve_placement`
-# reads of the placement, and the placement's `params_hash`.
-DENOVO_PLACEMENT_COLUMNS = (
-    "prep_sample_idx",
-    "genome_idx",
-    "edge_id",
-    "like_weight_ratio",
-    "distal_length",
-    "pendant_length",
-    "placement_params_hash",
-)
+# What the assembly placement route serves, and so the staged placements carry, with
+# its DuckDB types: the genome, the edge of the reference's tree it sits on (`edge_num`,
+# the reference tree's `edge_id`), what `tree_resolve_placement` reads of the
+# placement, and the placement's `params_hash`. The route and the client build their
+# Arrow schema from it (`denovo_placement_arrow_schema`).
+DENOVO_PLACEMENT_SCHEMA = {
+    "prep_sample_idx": "BIGINT",
+    "genome_idx": "BIGINT",
+    "edge_num": "BIGINT",
+    "like_weight_ratio": "DOUBLE",
+    "distal_length": "DOUBLE",
+    "pendant_length": "DOUBLE",
+    "placement_params_hash": "VARCHAR",
+}
+DENOVO_PLACEMENT_COLUMNS = tuple(DENOVO_PLACEMENT_SCHEMA)
+
+
+def denovo_placement_arrow_schema():
+    """`DENOVO_PLACEMENT_SCHEMA` as a `pyarrow.Schema`."""
+    import pyarrow as pa  # noqa: PLC0415
+
+    arrow = {"BIGINT": pa.int64(), "DOUBLE": pa.float64(), "VARCHAR": pa.string()}
+    return pa.schema([(name, arrow[t]) for name, t in DENOVO_PLACEMENT_SCHEMA.items()])
 
 
 def denovo_placement_table_sql(source: str) -> str:
@@ -292,7 +303,8 @@ def shear_input_statements(*, denovo: bool) -> tuple[str, ...]:
     """Define the tree with its tips renamed to the handles the table publishes, the
     placements of the published de novo genomes (`denovo`: a combined build, which
     staged `DENOVO_PLACEMENT_TABLE`), the published de novo genomes with no placement,
-    and the shear's keep-set: the handles the table publishes but those.
+    and the shear's keep-set: the handles the table publishes, except those with no
+    placement.
 
     **The tree is renamed rather than the shear's output translated afterwards**, which
     is what makes one vocabulary structural: the shear matches by name, so a keep-set of
@@ -334,7 +346,8 @@ def shear_input_statements(*, denovo: bool) -> tuple[str, ...]:
     )
     placements = (
         f"CREATE VIEW {PLACEMENT_INPUT_RELATION} AS "
-        f"SELECT l.feature_id AS fragment_id, p.edge_id, p.like_weight_ratio, "
+        # miint reads the edge by the name `edge_id`.
+        f"SELECT l.feature_id AS fragment_id, p.edge_num AS edge_id, p.like_weight_ratio, "
         f"p.distal_length, p.pendant_length "
         f"FROM {DENOVO_PLACEMENT_TABLE} p JOIN {GENOME_LABEL_TABLE} l USING (genome_idx)"
         if denovo
@@ -368,12 +381,11 @@ def placement_count_sql() -> str:
 def resolved_tree_sql(*, placements: int) -> str:
     """Define `RESOLVED_TREE_RELATION`, the tree the shear reads: with `placements`
     rows (`placement_count_sql`), the renamed tree with each placed genome inserted as
-    a tip by `tree_resolve_placement`, materialized; with none, a VIEW of the renamed
-    tree, since `tree_resolve_placement` refuses an empty placement table.
-
-    An inserted tip and the node it splits its edge at carry a NULL `edge_id`; the
-    split edge's lower part keeps its own. NULL-named tips come back named `''`, which
-    the keep-set never holds."""
+    a tip by `tree_resolve_placement`
+    (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements),
+    materialized; with none, a VIEW of the renamed tree, since `tree_resolve_placement`
+    refuses an empty placement table. A NULL-named tip comes back named `''`, which the
+    keep-set never holds."""
     columns = ", ".join(TREE_COLUMNS)
     if not placements:
         return (
@@ -386,7 +398,8 @@ def resolved_tree_sql(*, placements: int) -> str:
 
 
 def placement_params_hashes_sql() -> str:
-    """The distinct `params_hash` of the placements whose rows were inserted, sorted."""
+    """The distinct `params_hash` of the placements whose rows were passed to the
+    insert, sorted so that one build's manifest lists them in one order."""
     return (
         f"SELECT DISTINCT p.placement_params_hash FROM {DENOVO_PLACEMENT_TABLE} p "
         f"SEMI JOIN {GENOME_LABEL_TABLE} l USING (genome_idx) ORDER BY 1"
@@ -480,7 +493,7 @@ def tree_diagnostics_sql() -> str:
         f"GROUP BY k.name) "
         f"SELECT (SELECT count(*) FROM {PHYLOGENY_TABLE}) AS tree_nodes, "
         f"(SELECT count(*) FROM {SHEAR_INPUT_RELATION}) AS shear_nodes, "
-        f"count(*) AS published_rows, "
+        f"(SELECT count(*) FROM {GENOME_LABEL_TABLE}) AS published_rows, "
         f"count(*) FILTER (WHERE tips = 0) AS rows_with_no_tip, "
         f"count(*) FILTER (WHERE tips > 1) AS rows_with_many_tips, "
         f"count(*) FILTER (WHERE tips = 0 AND had_blocked_tip) AS rows_with_blocked_tip, "
@@ -557,7 +570,9 @@ def check_tree_diagnostics(
             f"table publishes reads as though those rows were left out of the analysis."
         )
     return TreeClearance(
-        tips=published_rows, denovo_unplaced=denovo_unplaced, placements=placements
+        tips=published_rows - denovo_unplaced,
+        denovo_unplaced=denovo_unplaced,
+        placements=placements,
     )
 
 

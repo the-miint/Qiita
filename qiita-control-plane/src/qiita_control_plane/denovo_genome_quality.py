@@ -14,13 +14,13 @@ from typing import NamedTuple
 import asyncpg
 import pyarrow as pa
 import pyarrow.flight as flight
-import pyarrow.parquet as pq
 from qiita_common.assembly_constants import (
     BIN_QUALITY_GENOME_KEY,
     BIN_QUALITY_SCORE_COLUMNS,
     BIN_QUALITY_TABLE,
 )
 from qiita_common.flight_stream import read_all_counted
+from qiita_common.parquet import parquet_body
 
 from .auth.tickets import run_signed_flight_call, sign_ticket
 from .miint import duckdb_connect
@@ -176,9 +176,7 @@ async def fetch_denovo_genome_quality(
 def genome_quality_parquet(table: pa.Table) -> bytes:
     """`table` as a Parquet body without its `prep_sample_idx` column, which a
     one-run route carries in its path. Run it off the event loop."""
-    sink = pa.BufferOutputStream()
-    pq.write_table(table.drop_columns(["prep_sample_idx"]), sink)
-    return sink.getvalue().to_pybytes()
+    return parquet_body(table.drop_columns(["prep_sample_idx"]))
 
 
 def unscored_genome_detail(quality: DenovoGenomeQuality, *, processing_idx: int) -> str:

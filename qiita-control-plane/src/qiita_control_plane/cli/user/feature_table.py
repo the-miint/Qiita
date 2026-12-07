@@ -107,6 +107,7 @@ _EXCLUSION_SOURCE = "reference_exclusion_response"
 _DENOVO_GENOME_MAP_SOURCE = "denovo_genome_map_response"
 _DENOVO_GENOME_QUALITY_SOURCE = "denovo_genome_quality_response"
 _DENOVO_PLACEMENT_SOURCE = "denovo_placement_response"
+_DENOVO_PLACEMENT_MAP_SOURCE = "denovo_placement_genome_map"
 
 # The relations each Flight stream is registered as, for the duration of the one
 # CREATE that drains it (see `staged_stream`).
@@ -179,7 +180,7 @@ def _fetch_assembly_placement(
     reference_idx: int,
 ) -> pa.Table:
     """POST for where one de novo part's MAGs and LCGs sit on the reference's tree:
-    `ft.DENOVO_PLACEMENT_COLUMNS`, one or more rows per placed genome, none for a genome
+    `ft.DENOVO_PLACEMENT_SCHEMA`, one or more rows per placed genome, none for a genome
     with no placement. One call per part, over its whole cohort. Refusals propagate; the
     route 409s when a run of the cohort was placed over an earlier membership."""
     sub_path = PATH_ASSEMBLY_PLACEMENT_PARQUET.format(processing_idx=processing_idx)
@@ -192,51 +193,35 @@ def _fetch_assembly_placement(
 
 
 def _stage_denovo_placement(con, placements: list[pa.Table], maps: dict[int, pa.Table]) -> None:
-    """Stage the de novo parts' placements into `DENOVO_PLACEMENT_TABLE`, refusing any
-    whose genome the run's genome map, as this build read it, does not hold: the run's
+    """Stage the de novo parts' placements (`ft.DENOVO_PLACEMENT_SCHEMA`, as the route
+    serves them) into `DENOVO_PLACEMENT_TABLE`, refusing any whose genome the run's
+    genome map, as this build read it before the CheckM gate, does not hold: the run's
     genomes changed between the two reads, and the tree would describe other genomes
     than the table."""
     import pyarrow as pa  # noqa: PLC0415
 
-    schema = pa.schema(
-        [
-            ("prep_sample_idx", pa.int64()),
-            ("genome_idx", pa.int64()),
-            ("edge_id", pa.int64()),
-            ("like_weight_ratio", pa.float64()),
-            ("distal_length", pa.float64()),
-            ("pendant_length", pa.float64()),
-            ("placement_params_hash", pa.string()),
-        ]
-    )
-    table = (
-        pa.concat_tables([t.select(schema.names).cast(schema) for t in placements])
-        if (placements)
-        else schema.empty_table()
-    )
-    mapped = {
-        prep_sample_idx: set(m.column("genome_idx").to_pylist())
-        for prep_sample_idx, m in maps.items()
-    }
-    unknown = sorted(
-        {
+    schema = ft.denovo_placement_arrow_schema()
+    table = pa.concat_tables(placements) if placements else schema.empty_table()
+    map_schema = pa.schema([("prep_sample_idx", pa.int64()), ("genome_idx", pa.int64())])
+    with (
+        registered(con, _DENOVO_PLACEMENT_SOURCE, table),
+        registered(con, _DENOVO_PLACEMENT_MAP_SOURCE, _with_prep_sample(maps, map_schema)),
+    ):
+        unknown = [
             prep_sample_idx
-            for prep_sample_idx, genome_idx in zip(
-                table.column("prep_sample_idx").to_pylist(),
-                table.column("genome_idx").to_pylist(),
-                strict=True,
+            for (prep_sample_idx,) in con.execute(
+                f"SELECT DISTINCT p.prep_sample_idx FROM {_DENOVO_PLACEMENT_SOURCE} p "
+                f"ANTI JOIN {_DENOVO_PLACEMENT_MAP_SOURCE} m USING (prep_sample_idx, genome_idx) "
+                f"ORDER BY 1"
+            ).fetchall()
+        ]
+        if unknown:
+            raise RuntimeError(
+                f"the placements of {len(unknown)} prep_sample(s), {unknown[:5]} among them,"
+                " name genomes their assembly run's genome map did not hold when this build"
+                " read it: the run's genomes changed between the two reads. Build the table"
+                " again."
             )
-            if genome_idx not in mapped.get(prep_sample_idx, ())
-        }
-    )
-    if unknown:
-        raise RuntimeError(
-            f"the placements of {len(unknown)} prep_sample(s), {unknown[:5]} among them,"
-            " name genomes their assembly run's genome map did not hold when this build"
-            " read it: the run's genomes changed between the two reads. Build the table"
-            " again."
-        )
-    with registered(con, _DENOVO_PLACEMENT_SOURCE, table):
         con.execute(ft.denovo_placement_table_sql(_DENOVO_PLACEMENT_SOURCE))
 
 

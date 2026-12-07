@@ -26,7 +26,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 from uuid import UUID
 
 import asyncpg
@@ -3264,23 +3264,16 @@ async def mask_metrics_data(
     return json.loads(results[0].body.to_pybytes())
 
 
-class PlacementRuns(NamedTuple):
-    """Every run of some placements: `current`, placed over the membership the lake
-    holds now, and `stale`, placed over one it no longer holds."""
-
-    current: list[PlacementRunKey]
-    stale: list[PlacementRunKey]
-
-
-async def placement_runs(
+async def placement_runs_answer(
     *,
     processing_idxs: list[int],
     signing_key: bytes,
     data_plane_url: str,
-) -> PlacementRuns:
-    """The runs of the placements `processing_idxs` names, from the data plane's
-    `current_placement_runs` DoAction. Raises pyarrow.flight.FlightError on transport /
-    data-plane failure."""
+) -> bytes:
+    """The data plane's `current_placement_runs` answer for the placements
+    `processing_idxs` names, unparsed: `runs`, the current ones, and `stale_runs`, the
+    ones placed over a membership the lake no longer holds. Raises
+    pyarrow.flight.FlightError on transport / data-plane failure."""
     results = await run_signed_flight_call(
         lambda: sign_action(
             action="current_placement_runs",
@@ -3291,11 +3284,7 @@ async def placement_runs(
     )
     if not results:
         raise RuntimeError("current_placement_runs DoAction returned no result")
-    answer = json.loads(results[0].body.to_pybytes())
-    return PlacementRuns(
-        current=[PlacementRunKey.model_validate(run) for run in answer["runs"]],
-        stale=[PlacementRunKey.model_validate(run) for run in answer["stale_runs"]],
-    )
+    return results[0].body.to_pybytes()
 
 
 async def current_placement_runs(
@@ -3304,11 +3293,16 @@ async def current_placement_runs(
     signing_key: bytes,
     data_plane_url: str,
 ) -> list[PlacementRunKey]:
-    """The current runs of the placements `processing_idxs` names (`placement_runs`)."""
-    runs = await placement_runs(
-        processing_idxs=processing_idxs, signing_key=signing_key, data_plane_url=data_plane_url
+    """The current runs of the placements `processing_idxs` names (placed over the
+    membership the lake holds now), from `placement_runs_answer`."""
+    answer = json.loads(
+        await placement_runs_answer(
+            processing_idxs=processing_idxs,
+            signing_key=signing_key,
+            data_plane_url=data_plane_url,
+        )
     )
-    return runs.current
+    return [PlacementRunKey.model_validate(run) for run in answer["runs"]]
 
 
 async def delete_read_mask_block_data(

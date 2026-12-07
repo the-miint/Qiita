@@ -107,16 +107,18 @@ def test_the_data_planes_current_runs_answer_names_the_models_fields():
     assert re.findall(r"pub (\w+):", body) == list(PlacementRunKey.model_fields)
     # The envelope keys on both sides.
     assert 'json!({ "runs": runs, "stale_runs": stale_runs })' in src
-    library = (
+    library_path = (
         Path(__file__).resolve().parents[2]
         / "qiita-control-plane"
         / "src"
         / "qiita_control_plane"
         / "actions"
         / "library.py"
-    ).read_text()
+    )
+    library = library_path.read_text()
     assert 'answer["runs"]' in library
-    assert 'answer["stale_runs"]' in library
+    placement = (library_path.parent.parent / "denovo_placement.py").read_text()
+    assert 'json.loads(answer)["stale_runs"]' in placement
 
 
 def test_the_selected_placement_columns_match_the_lake_macro():
@@ -126,6 +128,14 @@ def test_the_selected_placement_columns_match_the_lake_macro():
     assert [c.strip() for c in re.sub(r"\\\s*", "", rust).split(",")] == list(
         PLACEMENT_GENOME_SELECTED_COLUMNS
     )
+
+
+def test_the_lake_macro_names_the_subject_kinds_as_assembly_constants_does():
+    from qiita_common.assembly_constants import KIND_LCG, KIND_MAG
+
+    src = _DUCKLAKE_RS.read_text()
+    assert re.findall(r'const PLACEMENT_KIND_MAG: &str = "(\w+)";', src) == [KIND_MAG]
+    assert re.findall(r'const PLACEMENT_KIND_LCG: &str = "(\w+)";', src) == [KIND_LCG]
 
 
 def test_the_membership_fingerprint_answer_names_one_key_on_both_sides():

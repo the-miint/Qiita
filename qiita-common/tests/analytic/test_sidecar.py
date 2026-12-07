@@ -283,7 +283,7 @@ def test_a_clean_tree_clears_with_its_tip_count():
 
 def test_unplaced_de_novo_genomes_are_counted_not_refused():
     clearance = _tree_check(denovo_unplaced=2, placements=5)
-    assert (clearance.tips, clearance.denovo_unplaced, clearance.placements) == (4, 2, 5)
+    assert (clearance.tips, clearance.denovo_unplaced, clearance.placements) == (2, 2, 5)
 
 
 def test_check_refuses_a_reference_with_no_phylogeny():

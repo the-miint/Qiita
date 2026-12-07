@@ -1236,14 +1236,23 @@ pub(crate) const PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL: &str = "sha256(string_agg
 /// ending in `current_run(prep_sample_idx, processing_idx)`, and `asked_run`, every
 /// run of them, current or not. Shared by every macro below, so one placement and
 /// one membership decide "current" for all of them.
-fn placement_current_run_ctes() -> String {
+/// With `cohort`, the macro also takes `prep_sample_idxs` (a `BIGINT[]`) and asks only
+/// for their runs, so no fingerprint is computed outside them.
+fn placement_current_run_ctes(cohort: bool) -> String {
+    let cohort_join = if cohort {
+        "SEMI JOIN (SELECT unnest(prep_sample_idxs) AS prep_sample_idx) c \
+           USING (prep_sample_idx)"
+    } else {
+        ""
+    };
     format!(
         "asked_run AS ( \
              SELECT r.prep_sample_idx, r.processing_idx, r.assembly_processing_idx, \
                     r.membership_fingerprint \
              FROM qiita_lake.placement_run r \
              SEMI JOIN (SELECT unnest(processing_idxs) AS processing_idx) p \
-               USING (processing_idx)), \
+               USING (processing_idx) \
+             {cohort_join}), \
          lake_membership AS ( \
              SELECT m.prep_sample_idx, m.processing_idx AS assembly_processing_idx, \
                     {PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL} AS membership_fingerprint \
@@ -1259,6 +1268,17 @@ fn placement_current_run_ctes() -> String {
     )
 }
 
+/// A subject's kind, as `placement_contig_status.kind` records it:
+/// `qiita_common.assembly_constants.KIND_MAG` / `KIND_LCG`, which a qiita-common test
+/// pins equal to these.
+pub(crate) const PLACEMENT_KIND_MAG: &str = "MAG";
+pub(crate) const PLACEMENT_KIND_LCG: &str = "LCG";
+
+/// The macro behind the Flight surface `placement_genome_selected`
+/// (`flight_service::query`).
+pub(crate) const PLACEMENT_GENOME_SELECTED_MACRO: &str =
+    "qiita_lake.placement_genome_selected_current";
+
 /// The columns of `placement_genome_selected_current`, in its order: the run key,
 /// the subject, and what miint's `tree_resolve_placement` reads of a placement
 /// (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements).
@@ -1266,8 +1286,9 @@ pub(crate) const PLACEMENT_GENOME_SELECTED_COLUMNS: &str = "prep_sample_idx, pro
      genome_idx, edge_num, like_weight_ratio, distal_length, pendant_length";
 
 /// Create the placement tables' `<table>_current(processing_idxs)` macros
-/// (`ensure_placement_tables` says what they hold), and
-/// `placement_genome_selected_current(processing_idxs)`. `processing_idxs` is a
+/// (`ensure_placement_tables` says what they hold),
+/// `placement_run_stale(processing_idxs)`, the asked runs that are not current, and
+/// `placement_genome_selected_current(processing_idxs, prep_sample_idxs)`. `processing_idxs` is a
 /// `BIGINT[]` of placement processings, the ones the caller counts as current for
 /// the build, placer version and cap fraction it asks about; the lake does not hold
 /// those params. CREATE OR REPLACE, as `read_masked`: a macro holds no data, so a
@@ -1278,12 +1299,12 @@ pub(crate) const PLACEMENT_GENOME_SELECTED_COLUMNS: &str = "prep_sample_idx, pro
 /// LCG, and of a MAG only the candidate on its JEST consensus edge
 /// (`placement_genome_status.jest_consensus_edge`); a MAG with no consensus, or none
 /// among its candidates, has no row, and neither has an UNBINNED subject. A subject's
-/// kind is its contigs' `placement_contig_status.kind`. Where a subject has rows from
-/// several runs, the reader's `tree_resolve_placement` keeps one.
+/// kind is its contigs' `placement_contig_status.kind`. A subject has rows from each of
+/// its current runs.
 pub fn ensure_placement_current_macros(
     conn: &Connection,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let ctes = placement_current_run_ctes();
+    let ctes = placement_current_run_ctes(false);
     for table in PLACEMENT_TABLES {
         conn.execute_batch(&format!(
             "CREATE OR REPLACE MACRO qiita_lake.{table}_current(processing_idxs) AS TABLE \
@@ -1293,20 +1314,27 @@ pub fn ensure_placement_current_macros(
         ))?;
     }
     conn.execute_batch(&format!(
-        "CREATE OR REPLACE MACRO qiita_lake.placement_genome_selected_current(processing_idxs) \
-         AS TABLE \
-         WITH {ctes}, \
+        "CREATE OR REPLACE MACRO qiita_lake.placement_run_stale(processing_idxs) AS TABLE \
+         WITH {ctes} \
+         SELECT a.prep_sample_idx, a.processing_idx, a.assembly_processing_idx \
+         FROM asked_run a ANTI JOIN current_run USING (prep_sample_idx, processing_idx);"
+    ))?;
+    let cohort_ctes = placement_current_run_ctes(true);
+    conn.execute_batch(&format!(
+        "CREATE OR REPLACE MACRO \
+         {PLACEMENT_GENOME_SELECTED_MACRO}(processing_idxs, prep_sample_idxs) AS TABLE \
+         WITH {cohort_ctes}, \
          subject AS ( \
              SELECT DISTINCT c.prep_sample_idx, c.processing_idx, c.genome_idx, c.kind \
              FROM qiita_lake.placement_contig_status c \
              SEMI JOIN current_run USING (prep_sample_idx, processing_idx) \
-             WHERE c.genome_idx IS NOT NULL AND c.kind IN ('MAG', 'LCG')) \
+             WHERE c.kind IN ('{PLACEMENT_KIND_MAG}', '{PLACEMENT_KIND_LCG}')) \
          SELECT {PLACEMENT_GENOME_SELECTED_COLUMNS} \
          FROM qiita_lake.placement_genome g \
          JOIN subject k USING (prep_sample_idx, processing_idx, genome_idx) \
          LEFT JOIN qiita_lake.placement_genome_status s \
            USING (prep_sample_idx, processing_idx, genome_idx) \
-         WHERE k.kind = 'LCG' OR g.edge_num = s.jest_consensus_edge;"
+         WHERE k.kind = '{PLACEMENT_KIND_LCG}' OR g.edge_num = s.jest_consensus_edge;"
     ))?;
     Ok(())
 }
