@@ -66,9 +66,6 @@ from ._processing import _mint_processing_row
 from ._reconstruct import _assembly_processing_idx
 from ._upload import _submission_bad_input
 
-# The params key that holds a placement's cap fraction.
-CAP_FRACTION_PARAM = "cap_fraction"
-
 
 def placement_settings_params(
     *, reference_index_idx: int, placer_version: str, cap_fraction: float
@@ -79,7 +76,7 @@ def placement_settings_params(
         **placement_settings_params_at_any_cap_fraction(
             reference_index_idx=reference_index_idx, placer_version=placer_version
         ),
-        CAP_FRACTION_PARAM: require_cap_fraction(cap_fraction),
+        CAP_FRACTION_BINDING: require_cap_fraction(cap_fraction),
     }
 
 

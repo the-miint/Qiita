@@ -1772,10 +1772,13 @@ def _tree_tips(path) -> dict[str, tuple]:
     return {name: rest for name, *rest in rows}
 
 
-def test_a_combined_tree_inserts_placed_de_novo_genomes_and_counts_the_rest(monkeypatch, tmp_path):
+def test_a_combined_tree_inserts_placed_de_novo_genomes_and_counts_the_rest(
+    monkeypatch, tmp_path, capsys
+):
     """qiita-900 is placed on c10's edge (edge 0) and becomes a tip beside it; qiita-901
-    has no placement, so it is not in the tree and the manifest counts it. One placement
-    read for the de novo part, over its whole cohort, on the table's reference."""
+    has no placement, so it is not in the tree, stderr notes it and the manifest counts
+    it. One placement read for the de novo part, over its whole cohort, on the table's
+    reference."""
     rec = _patched_combined(monkeypatch, placements=[(1, 900, 0, 1.0, 0.05, 0.01, "aa11")])
     args = _namespace(tmp_path, denovo_alignment_idx=4, tree=True)
 
@@ -1791,6 +1794,10 @@ def test_a_combined_tree_inserts_placed_de_novo_genomes_and_counts_the_rest(monk
         "placement_params_hashes": ["aa11"],
         "genomes_without_selected_placement": 1,
     }
+    assert (
+        "note: 1 published de novo genome(s) have no selected placement on reference 9's tree"
+        in capsys.readouterr().err
+    )
 
 
 def test_a_placement_of_a_genome_the_map_does_not_hold_stops_the_build(

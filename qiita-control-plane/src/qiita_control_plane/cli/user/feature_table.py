@@ -2525,8 +2525,8 @@ def _run_build(
             if clearances["tree"].denovo_without_placement:
                 print(
                     f"note: {clearances['tree'].denovo_without_placement} published de novo"
-                    f" genome(s) have no placement on reference {reference_idx}'s tree and"
-                    " are left out of it; the manifest counts them under"
+                    f" genome(s) have no selected placement on reference {reference_idx}'s"
+                    " tree and are left out of it; the manifest counts them under"
                     " table.denovo.tree.genomes_without_selected_placement.",
                     file=sys.stderr,
                 )

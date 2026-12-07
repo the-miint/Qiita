@@ -171,7 +171,6 @@ from ._mask import (
     mask_params_both_derivations,
 )
 from ._placement import (
-    CAP_FRACTION_PARAM,
     placement_processing_params,
     placement_settings_params,
     placement_settings_params_at_any_cap_fraction,
@@ -259,7 +258,6 @@ __all__: list[str] = [
     "placement_processing_params",
     "placement_settings_params",
     "placement_settings_params_at_any_cap_fraction",
-    "CAP_FRACTION_PARAM",
     "ActionCeiling",
     "ActionDefinition",
     "Any",

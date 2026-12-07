@@ -22,7 +22,9 @@ import pyarrow.compute as pc
 import pyarrow.flight as flight
 from qiita_common.analytic import DENOVO_PLACEMENT_COLUMNS, denovo_placement_arrow_schema
 from qiita_common.flight_stream import read_all_counted
+from qiita_common.models import ProcessingStatus
 from qiita_common.placement_constants import (
+    CAP_FRACTION_BINDING,
     PLACEMENT_GENOME_SELECTED_COLUMNS,
     PLACEMENT_GENOME_SELECTED_TABLE,
 )
@@ -32,7 +34,7 @@ from .miint import linked_krepp_version
 from .problem_list import MAX_REPORTED_IDS
 from .repositories.processing import processing_idxs_containing
 from .repositories.reference_index import active_krepp_build
-from .runner import CAP_FRACTION_PARAM, placement_settings_params_at_any_cap_fraction
+from .runner import placement_settings_params_at_any_cap_fraction
 
 # The answer's schema: `qiita_common.analytic.DENOVO_PLACEMENT_SCHEMA`.
 PLACEMENT_ANSWER_SCHEMA = denovo_placement_arrow_schema()
@@ -70,9 +72,10 @@ async def _current_placements(
     )
     rows = await pool.fetch(
         "SELECT processing_idx, params_hash, (params ->> $2)::float8 AS cap_fraction"
-        " FROM qiita.processing WHERE processing_idx = ANY($1::bigint[])",
+        " FROM qiita.processing WHERE processing_idx = ANY($1::bigint[]) AND status = $3",
         idxs,
-        CAP_FRACTION_PARAM,
+        CAP_FRACTION_BINDING,
+        ProcessingStatus.ACTIVE.value,
     )
     return {r["processing_idx"]: (bytes(r["params_hash"]).hex(), r["cap_fraction"]) for r in rows}
 
@@ -120,7 +123,8 @@ def _stale_detail(
     reference_idx: int,
 ) -> str:
     """The refusal for `stale` runs: which prep_samples, and the backfill that places
-    them again, once per cap fraction."""
+    them again, once per cap fraction (`backfill.assembly_placement` says which runs it
+    skips)."""
     samples = sorted({prep_sample_idx for prep_sample_idx, _ in stale})
     shown = ", ".join(str(i) for i in samples[:MAX_REPORTED_IDS])
     more = f" and {len(samples) - MAX_REPORTED_IDS} more" if len(samples) > MAX_REPORTED_IDS else ""
@@ -133,8 +137,9 @@ def _stale_detail(
         f"{len(samples)} prep_sample(s) of the cohort ({shown}{more}) were placed on"
         f" reference {reference_idx}'s tree before assembly processing"
         f" {assembly_processing_idx} last changed which contigs make up their genomes, so"
-        " those placements no longer describe them. An operator places them again on the"
-        f" host ({commands}); then build the table again."
+        f" those placements no longer describe them. An operator runs {commands} on the"
+        " host, which places them again unless it reports them as residue, one assembly"
+        " run per prep_sample per pass; then build the table again."
     )
 
 

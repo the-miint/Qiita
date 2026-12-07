@@ -428,7 +428,7 @@ async def get_assembly_placement_parquet(
     """Where the MAGs and LCGs of assembly processing `processing_idx`'s cohort sit on
     the reference's tree, as Parquet (`denovo_placement.PLACEMENT_ANSWER_SCHEMA`), for
     a feature table's tree: `denovo_placement` says which placements and which rows.
-    A subject with no row has no placement to insert.
+    A subject with no row has no selected placement to insert.
 
     ``assembly:doget``, as the genome-quality route. `Tier.VIEWER` on every study the
     cohort links to, then a ``'completed'`` gate for each prep_sample (404 / 409 as on

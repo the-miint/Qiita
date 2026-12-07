@@ -303,9 +303,9 @@ def denovo_placement_table_sql(source: str) -> str:
 def shear_input_statements(*, denovo: bool) -> tuple[str, ...]:
     """Define the tree with its tips renamed to the handles the table publishes, the
     placements of the published de novo genomes (`denovo`: a combined build, which
-    staged `DENOVO_PLACEMENT_TABLE`), the published de novo genomes with no placement,
-    and the shear's keep-set: the handles the table publishes, except those with no
-    placement.
+    staged `DENOVO_PLACEMENT_TABLE`), the published de novo genomes with no selected
+    placement, and the shear's keep-set: the handles the table publishes, except those
+    with no selected placement.
 
     **The tree is renamed rather than the shear's output translated afterwards**, which
     is what makes one vocabulary structural: the shear matches by name, so a keep-set of
@@ -422,8 +422,10 @@ class TreeClearance:
 
     tips: int
     # Published de novo genomes with no selected placement, left out of the tree: never
-    # placed, or a MAG with no JEST consensus edge among its candidates
-    # (`placement_genome_selected_current` in the data plane's `ducklake.rs`).
+    # placed with the current settings on the active build (the control plane's
+    # `denovo_placement` says which placements are read), or a MAG with no JEST consensus
+    # edge among its candidates (`placement_genome_selected_current` in the data plane's
+    # `ducklake.rs`).
     denovo_without_placement: int = 0
     # Whether placement rows were inserted, which makes `RESOLVED_TREE_RELATION` a table.
     has_placements: bool = False

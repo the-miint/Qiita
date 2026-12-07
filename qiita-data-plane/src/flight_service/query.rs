@@ -102,8 +102,7 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     // `genome_idx` and where the subject sits on a reference tree, no sequence and no
     // `feature_idx`. The control plane signs it in-process and hands the ticket to no
     // caller; `build_placement_selected_query` refuses any filter that is not
-    // placements plus a cohort. The placement tables themselves stay unreadable
-    // (`placement_tables_are_not_flight_readable`).
+    // placements plus a cohort. The placement tables themselves stay unreadable.
     "placement_genome_selected",
 ];
 

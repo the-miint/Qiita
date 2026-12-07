@@ -3300,6 +3300,22 @@ fn placement_genome_selected_keeps_lcg_candidates_and_mag_consensus() {
         .unwrap()
     };
     let selected = || selected_for(prep_sample);
+    // The types the control plane's answer schema reads, the NULL branch included.
+    let types = reader
+        .prepare(&format!(
+            "SELECT column_type FROM (DESCRIBE SELECT * FROM \
+             qiita_lake.placement_genome_selected_current([{placement}]::BIGINT[], \
+             [{prep_sample}]::BIGINT[]))"
+        ))
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        types,
+        ["BIGINT", "BIGINT", "BIGINT", "BIGINT", "DOUBLE", "DOUBLE", "DOUBLE", "BOOLEAN"]
+    );
     assert_eq!(
         selected(),
         vec![
