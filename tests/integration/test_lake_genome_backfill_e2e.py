@@ -16,6 +16,7 @@ from pathlib import Path
 import pyarrow as pa
 import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
+from qiita_common.data_plane_errors import is_data_plane_status
 from qiita_control_plane.backfill.lake_genome import (
     LAKE_GENOME_STAGING_SUBDIR,
     apply_backfill,
@@ -159,7 +160,7 @@ async def test_the_backfill_fills_the_lakes_null_genome_idx_from_postgres(
     try:
         plan = await plan_backfill(signing_key=signing_key, data_plane_url=url)
         assert plan.runs == [{"prep_sample_idx": ps, "processing_idx": unstamped_run, "rows": 1}]
-        with pytest.raises(pa.ArrowInvalid, match="1 lake assembly_membership row"):
+        with pytest.raises(pa.ArrowInvalid, match="1 lake assembly_membership row") as refused:
             await apply_backfill(
                 postgres_pool,
                 plan,
@@ -167,6 +168,9 @@ async def test_the_backfill_fills_the_lakes_null_genome_idx_from_postgres(
                 signing_key=signing_key,
                 data_plane_url=url,
             )
+        # The data plane's own rendering of a refusal, which `data_plane_refusal` keys
+        # on to tell it from an Arrow error the client raised.
+        assert is_data_plane_status(refused.value), str(refused.value)
         assert (await plan_backfill(signing_key=signing_key, data_plane_url=url)).runs == plan.runs
     finally:
         lake = ducklake_connect(data_plane["data_path"])
