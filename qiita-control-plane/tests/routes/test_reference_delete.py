@@ -17,7 +17,11 @@ from qiita_common.api_paths import (
     URL_REFERENCE_BY_IDX,
     URL_REFERENCE_PREFIX,
 )
-from qiita_common.models import HOST_FILTER_INDEX_TYPE_RYPE, Platform
+from qiita_common.models import (
+    HOST_FILTER_INDEX_TYPE_MINIMAP2,
+    HOST_FILTER_INDEX_TYPE_RYPE,
+    Platform,
+)
 from qiita_common.models.reference import GenomeSource, ReferenceStatus
 
 from qiita_control_plane.actions.reference import assert_reference_deletable
@@ -1029,6 +1033,74 @@ async def test_delete_reference_blocked_by_a_host_filter_profile_or_its_history(
     finally:
         await delete_host_filter_profile(postgres_pool, profile_idx)
         await delete_host_reference_graph(postgres_pool, [old, new])
+
+
+async def test_delete_reference_blocked_by_a_profile_second_stage_or_its_history(
+    client, postgres_pool, human_admin_session, monkeypatch
+):
+    """The same gate for the second stage: a reference named only as a profile's
+    `minimap2_reference_idx`, and one named only as a change's
+    `previous_minimap2_reference_idx`, are each refused before the data plane is asked
+    to remove anything."""
+    data_plane_calls = []
+
+    async def _record(*, reference_idx, signing_key, data_plane_url):
+        data_plane_calls.append(reference_idx)
+        return {"reference_idx": reference_idx}
+
+    monkeypatch.setattr("qiita_control_plane.routes.reference.delete_reference_data", _record)
+    principal_idx = human_admin_session["principal_idx"]
+
+    async def ready(label, index_type):
+        return await seed_ready_host_reference(
+            postgres_pool,
+            name=f"del-stage2-{label}-{uuid.uuid4()}",
+            created_by_idx=principal_idx,
+            index_types=(index_type,),
+        )
+
+    rype = await ready("rype", HOST_FILTER_INDEX_TYPE_RYPE)
+    current, replaced, replacement = [
+        await ready(label, HOST_FILTER_INDEX_TYPE_MINIMAP2)
+        for label in ("current", "replaced", "replacement")
+    ]
+    # `current` is a second stage that no repoint has touched; `replaced` was one, and
+    # is named only by the change that moved the profile off it.
+    profile_idxs = [
+        await seed_host_filter_profile(
+            postgres_pool,
+            host_term_idx=await seed_unclaimed_host_term(postgres_pool),
+            platform=Platform.ILLUMINA,
+            rype_reference_idx=rype,
+            minimap2_reference_idx=minimap2,
+            created_by_idx=principal_idx,
+        )
+        for minimap2 in (current, replaced)
+    ]
+    try:
+        async with postgres_pool.acquire() as conn, conn.transaction():
+            await repoint_host_filter_profile(
+                conn,
+                current=await lock_host_filter_profile(conn, profile_idxs[1]),
+                rype_reference_idx=rype,
+                minimap2_reference_idx=replacement,
+                reason="EBV-clean rebuild",
+                changed_by_idx=principal_idx,
+            )
+        for reference_idx in (current, replaced):
+            for params in ({}, {"force": "true"}):
+                resp = await client.delete(
+                    URL_REFERENCE_BY_IDX.format(reference_idx=reference_idx), params=params
+                )
+                assert resp.status_code == 409, resp.text
+                assert (
+                    "1 host-filter profile(s) name it or have named it" in (resp.json()["detail"])
+                )
+        assert data_plane_calls == []
+    finally:
+        for profile_idx in profile_idxs:
+            await delete_host_filter_profile(postgres_pool, profile_idx)
+        await delete_host_reference_graph(postgres_pool, [rype, current, replaced, replacement])
 
 
 async def test_a_repoint_during_the_data_removal_waits_and_is_refused(

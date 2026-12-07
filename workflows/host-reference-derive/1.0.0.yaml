@@ -3,14 +3,14 @@ version: 1.0.0
 target_kind: reference
 
 description: >
-  Build a host reference out of an active one minus the contigs flagged not-host on
-  it (`qiita reference host-contig-flag`), and build its host-filter indexes: the way to drop
-  a contaminated contig (an Epstein-Barr virus genome in a human assembly) from the
-  host filter without re-reading a FASTA. The derived reference is created, and its
-  flags snapshotted, by POST /reference/{source}/derive (`qiita reference
-  derive-host`); this workflow fills it in. Nothing is hashed or minted: its
-  features are the source's own, so its membership and taxonomy are copied from
-  the source and its indexes built from the source's sequence chunks.
+  Build a host reference out of an active one minus the contigs flagged not-host on it
+  (`qiita-admin reference host-contig-flag add`), and build its host-filter indexes:
+  the way to drop a contaminated contig (an Epstein-Barr virus genome in a human
+  assembly) from the host filter without re-reading a FASTA. The derived reference is
+  created, and its flags snapshotted, by POST /reference/{source}/derive (`qiita
+  reference derive-host`); this workflow fills it in. Nothing is hashed or minted: its
+  features are the source's own, so its membership and taxonomy are copied from the
+  source and its indexes built from the source's sequence chunks.
 
   Index selection and build params are host-reference-add's; `qiita reference
   derive-host` defaults them to the source's own indexes. The lifecycle is `pending → loading → indexing → active`. Host filtering
