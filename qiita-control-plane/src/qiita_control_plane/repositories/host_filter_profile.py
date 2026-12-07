@@ -181,24 +181,26 @@ async def repoint_host_filter_profile(
     return _to_model(row), _to_change_model(change)
 
 
-async def profile_replaced_builds(
+async def profiles_naming_builds(
     conn: asyncpg.Connection,
-    host_filter_profile_idx: int,
     *,
     rype_reference_idx: int | None,
     minimap2_reference_idx: int | None,
-) -> bool:
-    """True when the profile once pointed at exactly this pair of builds and a repoint
-    moved it off them, which is what ties a mask naming the pair to this profile."""
-    return await conn.fetchval(
-        "SELECT EXISTS (SELECT 1 FROM qiita.host_filter_profile_change"
-        " WHERE host_filter_profile_idx = $1"
-        "   AND previous_rype_reference_idx = $2"
-        "   AND previous_minimap2_reference_idx IS NOT DISTINCT FROM $3)",
-        host_filter_profile_idx,
+) -> set[int]:
+    """The profiles that point at exactly this pair of builds, or were repointed off
+    it: every profile a submission could have resolved the pair through."""
+    rows = await conn.fetch(
+        "SELECT host_filter_profile_idx AS idx FROM qiita.host_filter_profile_change"
+        " WHERE previous_rype_reference_idx = $1"
+        "   AND previous_minimap2_reference_idx IS NOT DISTINCT FROM $2"
+        " UNION"
+        " SELECT idx FROM qiita.host_filter_profile"
+        " WHERE rype_reference_idx = $1"
+        "   AND minimap2_reference_idx IS NOT DISTINCT FROM $2",
         rype_reference_idx,
         minimap2_reference_idx,
     )
+    return {row["idx"] for row in rows}
 
 
 async def list_host_filter_profile_changes(

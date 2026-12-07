@@ -100,7 +100,8 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # Deprecating a mask / withdrawing its runs is system_admin-only: it
             # decides that published results were produced by a filter we no
             # longer stand behind. Repointing a host-filter profile rides the same
-            # scope: it decides what later masks filter against. Non-destructive,
+            # scope: it decides what later masks filter against; so does minting a
+            # mask's successor on the repointed builds. Non-destructive,
             # but not a judgment a service account or wet_lab_admin makes.
             Scope.MASK_DEFINITION_LIFECYCLE,
             # Deprecating an assembly run / withdrawing its per-sample results is

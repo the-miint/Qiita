@@ -23,10 +23,10 @@ re-derived with the same resources.
   contaminant done beforehand (see "Before you start").
 - A PAT for a system_admin carrying `reference:read`, `reference:write`,
   `reference:exclusion:write` and `mask_definition:lifecycle` (the repoint, the
-  successor masks and their output equivalences); `docs/auth.md` lists which command
-  needs which.
-- The data check: a check of the stored reads masked against the old reference,
-  finding none affected by the flagged contigs (step 7 cites it).
+  successor masks and their output equivalences), plus `prep_sample:write` if step 7
+  sends you to re-mask; `docs/auth.md` lists which command needs which.
+- The data check: whether any stored read masked against the old reference is
+  affected by the flagged contigs. Step 7 cites it, and its result decides that step.
 - Shell access on the deploy host for `make lake-shell` (steps 1, 4 and 6).
 - The contaminant's genome as a FASTA file on that host, for the check in step 4
   (for EBV, NC_007605.1).
@@ -189,8 +189,8 @@ WHERE status = 'active'
 ORDER BY mask_idx;
 ```
 
-Where the second stage was a different reference, put its idx in the last line (or
-`IS NULL` for a profile with no second stage). For each mask:
+Where the second stage was a different reference, put its idx in place of the second
+`<S>`, or `NULL` for a profile with no second stage. For each mask:
 
 ```bash
 qiita-admin host-filter-profile mask-successor --profile-idx <P> --mask-idx <old mask>
@@ -199,11 +199,13 @@ qiita-admin host-filter-profile mask-successor --profile-idx <P> --mask-idx <old
 The successor is the mask's own params with the profile's current builds as the
 host references, rebuilt by the code a submission mints with. A later submission
 through `P` with the same config therefore lands on it instead of minting another.
-The route refuses a mask whose builds `P` was never repointed away from, so a mask
-of another profile that happens to name `S` is not given `P`'s builds. It also
+A mask records its builds, not the profile it was minted through, so the route
+refuses one whose builds `P` was never repointed away from, or that another profile
+names now or did before (another platform's profile on the same builds). It also
 refuses one whose params a submission no longer builds (minted under earlier
 constants); such a mask gets no successor, and its prep_samples mint a new mask on
-their next submission as before. Nothing is re-masked: the successor has no runs of
+their next submission as before. Each refusal is a `409` naming the reason; the rest
+of the list goes ahead. Nothing is re-masked: the successor has no runs of
 its own.
 
 ## 7. Record that the old and new masks are similar
@@ -223,10 +225,15 @@ qiita-admin output-equivalence decide <output_equivalence_idx> --verdict similar
 ```
 
 `open` prints the `output_equivalence_idx`. A `similar` verdict puts the two masks in
-one group, so a read of either resolves each prep_sample to the run it already has
-under the old mask: the existing masked reads, and anything built on them, stay in
-use. Both masks stay active; do not deprecate the old one, because the verdict
-refuses a deprecated side and a deprecation refuses a side of a `similar` verdict.
+one group. The reads that resolve through a group ([`deciding-output-equivalence.md`,
+section 4](deciding-output-equivalence.md#4-what-each-prep_sample-resolves-to)) then take each prep_sample from the run it already has under the old mask,
+since the successor has none. The others read the mask they are given: to align the
+existing reads, pass the old mask (`qiita submit-align-pool --mask-idx <old mask>`).
+Do not re-submit these pools for masking afterwards: a block-mask submission resolves
+to the successor and re-masks every prep_sample under it.
+
+Both masks stay active; do not deprecate the old one, because the verdict refuses a
+deprecated side and a deprecation refuses a side of a `similar` verdict.
 
 ## 8. Keep the old reference
 

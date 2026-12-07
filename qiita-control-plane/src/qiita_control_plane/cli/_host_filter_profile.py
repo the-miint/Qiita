@@ -126,7 +126,9 @@ def _handle_history(args: argparse.Namespace, parser: argparse.ArgumentParser) -
 def add_admin_host_filter_profile_subparsers(sub) -> None:
     """Register `host-filter-profile repoint / mask-successor` under `qiita-admin`."""
     p_profile = sub.add_parser(
-        "host-filter-profile", help="Point a host-filter profile at other reference builds"
+        "host-filter-profile",
+        help="Point a host-filter profile at other reference builds, and give its masks"
+        " successors on them",
     )
     p_profile_sub = p_profile.add_subparsers(dest="host_filter_profile_cmd", required=True)
     p_repoint = p_profile_sub.add_parser(
@@ -161,14 +163,27 @@ def add_admin_host_filter_profile_subparsers(sub) -> None:
     p_successor = p_profile_sub.add_parser(
         "mask-successor",
         help=(
-            "Mint the mask a submission through the profile would now mint for a mask's"
-            " config, via POST /mask-definition/{idx}/successor (system_admin,"
+            "Mint the mask that a submission through the profile would now mint for a"
+            " mask's config, via POST /mask-definition/{idx}/successor (system_admin,"
             " mask_definition:lifecycle): the same params with the profile's current"
-            " builds. The mask must name builds the profile was repointed away from."
+            " builds. The mask must name builds that the profile was repointed away from"
+            " and that no other profile names."
         ),
     )
-    p_successor.add_argument("--profile-idx", type=int, dest="profile_idx", required=True)
-    p_successor.add_argument("--mask-idx", type=int, dest="mask_idx", required=True)
+    p_successor.add_argument(
+        "--profile-idx",
+        type=int,
+        dest="profile_idx",
+        required=True,
+        help="The repointed profile, whose current builds the successor takes.",
+    )
+    p_successor.add_argument(
+        "--mask-idx",
+        type=int,
+        dest="mask_idx",
+        required=True,
+        help="The mask on the builds the profile was repointed away from.",
+    )
     p_successor.set_defaults(handler=_handle_mask_successor)
 
 

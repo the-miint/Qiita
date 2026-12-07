@@ -26,8 +26,8 @@
   `/mask-definition/{idx}/successor`, system_admin, `mask_definition:lifecycle`) mints,
   without a submission, the mask that a submission through the profile would now mint
   for an existing mask's config, so a later submission lands on it. It refuses a mask
-  whose builds the profile was never repointed away from, and one whose params the
-  submission's builder no longer reproduces.
+  whose builds the profile was never repointed away from or another profile also
+  names, and one whose params the submission's builder no longer reproduces.
 - **Runbook for rebuilding a host index without contaminated contigs (#985):**
   [`docs/runbooks/host-index-rebuild.md`](../runbooks/host-index-rebuild.md), from
   flagging to the successor masks and their `similar` output equivalences, written for the Epstein–Barr virus contigs (`chrEBV`,

@@ -407,7 +407,9 @@ def successor_mask_params(
     `mask` is a qiita.mask_definition row, `params` parsed. Raises MaskNotRebuildable
     when its params rebuilt with its own references do not hash to its `params_hash`
     (it was minted under another shape or other constants), or when its adapter hash
-    is the legacy derivation, which a submission re-keys before it could match."""
+    is the legacy derivation: the successor would be one more unstamped row for the
+    adapter-hash backfill, and a submission would find it only through the legacy
+    fallback, which matches on the adapter Parquet's writer bytes."""
     params = mask["params"]
     qc = params.get(RESOLVED_QC_KEY) or {}
     adapter_set_hash = qc.get(ADAPTER_SET_HASH_KEY)

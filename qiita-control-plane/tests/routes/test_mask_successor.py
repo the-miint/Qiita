@@ -2,11 +2,11 @@
 repointed, mint the mask that a submission through the profile would now mint for an
 existing mask's config, without a submission.
 
-The property that matters is the last sentence of that: a later submission must land
-on the successor rather than mint a third mask. The first test pins it by minting
-through the runner's own per-sample path after the route.
+The first test pins that a later submission lands on the successor rather than minting
+a third mask, by minting through the runner's own per-sample path after the route.
 """
 
+import asyncio
 import json
 import secrets
 
@@ -42,6 +42,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_unclaimed_host_term,
 )
 from qiita_control_plane.testing.db_teardown import delete_idxs, teardown_entity_graph
+from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
 pytestmark = pytest.mark.db
 
@@ -124,6 +125,9 @@ async def ctx(role_keyed_clients, tmp_path):
         "old": old,
         "new": new,
         "profile_idx": profile_idx,
+        "host_term_idx": await pool.fetchval(
+            "SELECT host_term_idx FROM qiita.host_filter_profile WHERE idx = $1", profile_idx
+        ),
         "submit": submit,
         "created": created,
     }
@@ -201,6 +205,52 @@ async def test_a_mask_on_builds_the_profile_never_named_is_refused(ctx):
     resp = await _successor(ctx, other)
     assert resp.status_code == 409, resp.text
     assert "never repointed away" in resp.json()["detail"]
+
+
+async def test_a_mask_on_builds_another_profile_also_names_is_refused(ctx):
+    """A PacBio profile on the same (S, S) could have minted the mask: it records its
+    builds, not its platform, so it cannot be given the illumina profile's builds."""
+    pool = ctx["pool"]
+    other = await seed_host_filter_profile(
+        pool,
+        host_term_idx=ctx["host_term_idx"],
+        platform=Platform.PACBIO_SMRT,
+        rype_reference_idx=ctx["old"],
+        minimap2_reference_idx=ctx["old"],
+        created_by_idx=ctx["admin_session"]["principal_idx"],
+    )
+    try:
+        original = await ctx["submit"](ctx["old"], ctx["old"], adapters=False)
+        resp = await _successor(ctx, original)
+        assert resp.status_code == 409, resp.text
+        assert f"also named by profile(s) [{other}]" in resp.json()["detail"]
+    finally:
+        await pool.execute("DELETE FROM qiita.host_filter_profile WHERE idx = $1", other)
+
+
+async def test_a_successor_waits_out_a_repoint_of_its_profile(ctx):
+    """The profile's builds are read under its row lock, which a repoint also takes,
+    so a successor cannot be minted on builds that a concurrent repoint replaces."""
+    original = await ctx["submit"](ctx["old"], ctx["old"], adapters=False)
+    task = None
+    async with ctx["pool"].acquire() as blocker:
+        tr = blocker.transaction()
+        await tr.start()
+        try:
+            await blocker.execute(
+                "SELECT 1 FROM qiita.host_filter_profile WHERE idx = $1 FOR UPDATE",
+                ctx["profile_idx"],
+            )
+            task = asyncio.create_task(_successor(ctx, original))
+            await asyncio.wait_for(until_blocked_by(ctx["pool"], blocker, task), timeout=10)
+            assert not task.done(), "the successor did not wait for the profile's row lock"
+        finally:
+            await tr.rollback()
+    try:
+        resp = await asyncio.wait_for(task, timeout=10)
+        assert resp.status_code == 201, resp.text
+    finally:
+        await cancel_unfinished(task)
 
 
 async def test_a_mask_already_on_the_current_builds_is_refused(ctx):

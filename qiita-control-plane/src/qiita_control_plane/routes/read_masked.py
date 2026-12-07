@@ -120,7 +120,7 @@ from ..deps import (
 )
 from ..repositories.block import MASK_SAMPLE_COMPLETED, fetch_mask_sample_state
 from ..repositories.exported_processing import mint_exported_mask_processing
-from ..repositories.host_filter_profile import lock_host_filter_profile, profile_replaced_builds
+from ..repositories.host_filter_profile import lock_host_filter_profile, profiles_naming_builds
 from ..repositories.mask_definition import (
     MaskDefinitionDeprecated,
     MaskDefinitionNotFound,
@@ -756,9 +756,10 @@ async def mint_mask_successor_route(
     record of how they compare.
 
     `404` unknown mask; `422` unknown profile; `409` a deprecated mask, a mask whose
-    host builds the profile was never repointed away from, one that already names
-    the profile's current builds, or one whose params a submission would no longer
-    build. system_admin only (`mask_definition:lifecycle`)."""
+    host builds the profile was never repointed away from or another profile also
+    names (now or before), one that already names the profile's current builds, or
+    one whose params a submission would no longer build. Gated by
+    `mask_definition:lifecycle`; `auth/scopes.py` says why that scope."""
     async with tx() as conn:
         try:
             await lock_active_mask(conn, mask_idx)
@@ -787,15 +788,26 @@ async def mint_mask_successor_route(
                 status_code=409,
                 detail=f"mask {mask_idx} already names profile {profile.idx}'s builds {current}",
             )
-        if not await profile_replaced_builds(
-            conn, profile.idx, rype_reference_idx=builds[0], minimap2_reference_idx=builds[1]
-        ):
+        # A mask records its builds, not the profile it resolved them through, so it
+        # is attributed to this profile only when no other profile ever named them.
+        naming = await profiles_naming_builds(
+            conn, rype_reference_idx=builds[0], minimap2_reference_idx=builds[1]
+        )
+        if profile.idx not in naming:
             raise HTTPException(
                 status_code=409,
                 detail=(
                     f"profile {profile.idx} was never repointed away from mask {mask_idx}'s"
                     f" builds {builds}, so a submission through it would not have minted"
                     " this mask"
+                ),
+            )
+        if others := sorted(naming - {profile.idx}):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"mask {mask_idx}'s builds {builds} are or were also named by profile(s)"
+                    f" {others}, so it cannot be told which profile it was minted through"
                 ),
             )
         try:
