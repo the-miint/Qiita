@@ -167,7 +167,7 @@ async def _deprecated_placements(
     pool: asyncpg.Pool, current: CurrentPlacementRuns, assembly_processing_idxs: set[int]
 ) -> dict[int, int]:
     """Assembly processing_idx -> the deprecated placement processing that `current`'s
-    settings mint for it, found by the params hash the runner's mint looks up
+    settings mint for it, found by the params hash that the runner's mint looks up
     (`runner.placement_processing_params`)."""
     by_hash = {
         canonical_params_hash(
