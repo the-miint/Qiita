@@ -20,25 +20,21 @@ import base64
 import json
 import secrets
 import struct
-import threading
 import uuid
 
-import pyarrow as pa
-import pyarrow.flight as flight
-import pyarrow.parquet as pq
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_ASSEMBLY_GENOME_MAP,
-    URL_ASSEMBLY_GENOME_MAP_PARQUET,
-    URL_ASSEMBLY_GENOME_QUALITY_PARQUET,
+    URL_ASSEMBLY_GENOME_MAP_DOGET,
     URL_ASSEMBLY_PLACEMENT_DOGET,
     URL_ASSEMBLY_RUN_DOGET,
 )
 from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
     ASSEMBLED_SEQUENCE_TABLE,
+    ASSEMBLY_GENOME_MAP_TABLE,
     BIN_QUALITY_TABLE,
     KIND_LCG,
     KIND_MAG,
@@ -47,7 +43,6 @@ from qiita_common.auth_constants import Scope
 from qiita_common.models import ProcessingStatus
 from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
 
-from qiita_control_plane.denovo_genome_quality import genome_quality_parquet
 from qiita_control_plane.repositories.processing import (
     mint_processing,
     transition_processing_status,
@@ -60,7 +55,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
-from qiita_control_plane.testing.flight import fake_bin_quality, fake_placement
+from qiita_control_plane.testing.flight import fake_placement
 
 pytestmark = pytest.mark.db
 
@@ -208,8 +203,8 @@ def _map_url(prep_sample_idx: int, processing_idx: int) -> str:
     )
 
 
-def _map_parquet_url(prep_sample_idx: int, processing_idx: int) -> str:
-    return URL_ASSEMBLY_GENOME_MAP_PARQUET.format(
+def _map_doget_url(prep_sample_idx: int, processing_idx: int) -> str:
+    return URL_ASSEMBLY_GENOME_MAP_DOGET.format(
         prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
 
@@ -352,175 +347,51 @@ async def test_genome_map_refuses_over_its_cap_rather_than_truncating(ctx, run, 
     assert str(len(run["pairs"])) in resp.json()["detail"]
 
 
-async def test_genome_map_parquet_serves_the_same_pairs_uncapped(ctx, run, monkeypatch):
-    """The Parquet form is the same rows, and unlike the JSON form it has no cap.
-
-    The cap is patched to 1 so both routes answer the same run in one test: the
-    JSON route refuses, the Parquet route serves the whole map. `ROWS_SQL` is
-    shared text, so this asserts that sharing rather than re-deriving the pairs.
-    """
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
+async def test_genome_map_doget_signs_the_map_and_its_checkm_rows_for_the_run(
+    ctx, run, monkeypatch
+):
+    """One ticket for the run's genome map and one for its CheckM rows, each naming
+    this run and prep_sample only. Unlike the JSON map there is no cap: the cap is
+    patched to 1, the JSON route refuses, and the tickets are still signed."""
     monkeypatch.setattr("qiita_control_plane.routes.assembly.GENOME_MAP_HARD_CAP", 1)
-    refused = await ctx["admin"].get(_map_url(run["prep_sample_idx"], run["minted_run"]))
+    ps, minted = run["prep_sample_idx"], run["minted_run"]
+    refused = await ctx["admin"].get(_map_url(ps, minted))
     assert refused.status_code == 413, refused.text
 
-    served = await ctx["admin"].get(_map_parquet_url(run["prep_sample_idx"], run["minted_run"]))
-    assert served.status_code == 200, served.text
-    table = pq.read_table(pa.BufferReader(pa.py_buffer(served.content)))
-    assert (
-        set(
-            zip(
-                table.column("feature_idx").to_pylist(),
-                table.column("genome_idx").to_pylist(),
-            )
-        )
-        == run["pairs"]
-    )
+    resp = await ctx["admin"].post(_map_doget_url(ps, minted))
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    run_filter = {"prep_sample_idx": [ps], "processing_idx": [minted]}
+    for field, table in (
+        ("genome_map_ticket", ASSEMBLY_GENOME_MAP_TABLE),
+        ("genome_quality_ticket", BIN_QUALITY_TABLE),
+    ):
+        payload = _decode_ticket_payload(body[field])
+        assert (payload["table"], payload["filter"]) == (table, run_filter)
 
 
-async def test_genome_map_parquet_still_refuses_unminted_memberships(ctx, run):
-    """ACCEPTANCE: the 422 gate runs ahead of the body on the Parquet route too.
-
-    Dropping the cap does not drop the gate. A map short by a contig does not read
-    as short downstream — it reads as a genome that covered more of a smaller
-    length than it did — and no property of Parquet catches that, because the body
-    is complete and correct for the rows that exist. Both forms run
-    `_authorize_assembly_genome_map`, so the two cannot drift.
-    """
-    resp = await ctx["admin"].get(_map_parquet_url(run["prep_sample_idx"], run["unminted_run"]))
+async def test_genome_map_doget_still_refuses_unminted_memberships(ctx, run):
+    """The 422 gate runs before anything is signed. A map short by a contig does not
+    read as short downstream: it reads as a genome that covered more of a smaller
+    length than it did. The JSON map and this route share
+    `_authorize_assembly_genome_map`, so the two cannot drift."""
+    resp = await ctx["admin"].post(_map_doget_url(run["prep_sample_idx"], run["unminted_run"]))
     assert resp.status_code == 422, resp.text
     assert "assembly-genome backfill" in resp.json()["detail"]
 
 
-async def test_genome_map_parquet_404s_a_run_that_never_assembled(ctx, run):
-    """Same answer as the JSON form: the client recipe reads this 404 as "no de
-    novo arm for this prep_sample" and degrades to reference-only."""
-    resp = await ctx["admin"].get(_map_parquet_url(run["prep_sample_idx"], 10**9))
+async def test_genome_map_doget_404s_a_run_that_never_assembled(ctx, run):
+    """Same answer as the JSON form: the client reads this 404 as "no de novo arm for
+    this prep_sample" and degrades to reference-only."""
+    resp = await ctx["admin"].post(_map_doget_url(run["prep_sample_idx"], 10**9))
     assert resp.status_code == 404, resp.text
 
 
-async def test_genome_map_parquet_checks_access_before_existence(ctx, run):
-    """The disclosure order the JSON twin pins, on the new route: a caller with no
-    access to the prep_sample gets 403 for a run that does not exist, never a 404
-    that would confirm what does."""
-    resp = await ctx["user"].get(_map_parquet_url(run["prep_sample_idx"], 10**9))
+async def test_genome_map_doget_checks_access_before_existence(ctx, run):
+    """A caller with no access to the prep_sample gets 403 for a run that does not
+    exist, never a 404 that would confirm what does."""
+    resp = await ctx["user"].post(_map_doget_url(run["prep_sample_idx"], 10**9))
     assert resp.status_code == 403, resp.text
-
-
-# ---------------------------------------------------------------------------
-# The genome quality
-# ---------------------------------------------------------------------------
-
-
-def _quality_url(prep_sample_idx: int, processing_idx: int) -> str:
-    return URL_ASSEMBLY_GENOME_QUALITY_PARQUET.format(
-        prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
-    )
-
-
-@pytest.fixture
-def bin_quality(monkeypatch):
-    return fake_bin_quality(monkeypatch)
-
-
-async def test_genome_quality_serves_each_genome_with_its_scores(ctx, run, bin_quality):
-    """One row per MAG/LCG genome of the run, keyed by `genome_idx`, with the
-    scores of the `bin_quality` row carrying that genome; the ticket names this run
-    and prep_sample only."""
-    ps = run["prep_sample_idx"]
-    bin_quality["rows"] = [
-        (ps, run["genomes"]["lcg"], 97.5, 0.5),
-        (ps, run["genomes"]["mag"], 60.0, 12.0),
-    ]
-    resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
-    assert resp.status_code == 200, resp.text
-    table = pq.read_table(pa.BufferReader(pa.py_buffer(resp.content)))
-    # The types `qiita feature-table build` stages these columns as.
-    assert table.schema == pa.schema(
-        [
-            ("genome_idx", pa.int64()),
-            ("completeness", pa.float64()),
-            ("contamination", pa.float64()),
-        ]
-    )
-    assert sorted(table.to_pylist(), key=lambda r: r["genome_idx"]) == sorted(
-        [
-            {"genome_idx": run["genomes"]["lcg"], "completeness": 97.5, "contamination": 0.5},
-            {"genome_idx": run["genomes"]["mag"], "completeness": 60.0, "contamination": 12.0},
-        ],
-        key=lambda r: r["genome_idx"],
-    )
-    assert bin_quality["filters"] == [
-        (BIN_QUALITY_TABLE, {"prep_sample_idx": [ps], "processing_idx": [run["minted_run"]]})
-    ]
-
-
-async def test_genome_quality_builds_its_parquet_off_the_event_loop(
-    ctx, run, bin_quality, monkeypatch
-):
-    ps = run["prep_sample_idx"]
-    bin_quality["rows"] = [
-        (ps, run["genomes"]["lcg"], 97.5, 0.5),
-        (ps, run["genomes"]["mag"], 60.0, 12.0),
-    ]
-    loop_thread = threading.get_ident()
-    seen: list[int] = []
-
-    def recording(table):
-        seen.append(threading.get_ident())
-        return genome_quality_parquet(table)
-
-    monkeypatch.setattr("qiita_control_plane.routes.assembly.genome_quality_parquet", recording)
-    resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
-    assert resp.status_code == 200, resp.text
-    assert seen and loop_thread not in seen
-
-
-async def test_genome_quality_refuses_a_run_with_an_unscored_genome(ctx, run, bin_quality):
-    """The MAG has a score and the LCG does not: 422, not a table one genome short."""
-    ps = run["prep_sample_idx"]
-    bin_quality["rows"] = [(ps, run["genomes"]["mag"], 60.0, 12.0)]
-    resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
-    assert resp.status_code == 422, resp.text
-    assert "no usable CheckM score" in resp.json()["detail"]
-    assert "backfill" not in resp.json()["detail"]
-
-
-async def test_genome_quality_refuses_rows_loaded_without_a_genome_idx(ctx, run, bin_quality):
-    """Rows loaded before `bin_quality` had `genome_idx` match no genome: 422, and the
-    detail names the backfill that rewrites them."""
-    ps = run["prep_sample_idx"]
-    bin_quality["rows"] = [(ps, None, 97.5, 0.5), (ps, None, 60.0, 12.0)]
-    resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
-    assert resp.status_code == 422, resp.text
-    detail = resp.json()["detail"]
-    assert "2 of the run's CheckM rows were loaded before each row recorded its genome" in detail
-    assert "assembly-gene-call backfill on the host" in detail
-
-
-async def test_genome_quality_runs_the_genome_map_gates_before_reading_the_lake(
-    ctx, run, bin_quality
-):
-    """403 without access, 422 on unminted memberships, 404 on a run that never
-    assembled, each before any `bin_quality` ticket is signed."""
-    ps = run["prep_sample_idx"]
-    no_access = await ctx["user"].get(_quality_url(ps, run["minted_run"]))
-    unminted = await ctx["admin"].get(_quality_url(ps, run["unminted_run"]))
-    missing = await ctx["admin"].get(_quality_url(ps, 10**9))
-    assert no_access.status_code == 403, no_access.text
-    assert unminted.status_code == 422, unminted.text
-    assert "assembly-genome backfill" in unminted.json()["detail"]
-    assert missing.status_code == 404, missing.text
-    assert bin_quality["filters"] == []
-
-
-async def test_genome_quality_answers_502_when_the_data_plane_read_fails(ctx, run, bin_quality):
-    bin_quality["error"] = flight.FlightUnavailableError("data plane down")
-    resp = await ctx["admin"].get(_quality_url(run["prep_sample_idx"], run["minted_run"]))
-    assert resp.status_code == 502, resp.text
-    assert "data plane down" in resp.json()["detail"]
 
 
 # ---------------------------------------------------------------------------

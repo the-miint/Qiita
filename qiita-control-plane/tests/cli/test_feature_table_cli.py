@@ -17,7 +17,8 @@ import httpx
 import pytest
 from qiita_common import analytic as ft
 from qiita_common.api_paths import (
-    URL_ASSEMBLY_GENOME_MAP_PARQUET,
+    PATH_ASSEMBLY_GENOME_MAP_DOGET,
+    PATH_ASSEMBLY_PREFIX,
     URL_EXPORTED_IDENTIFIER,
     URL_REFERENCE_GENOME_MAP_PARQUET,
 )
@@ -124,22 +125,25 @@ def test_fetch_genome_map_reads_the_parquet_route(monkeypatch):
     assert table.to_pylist() == _ENTRIES
 
 
-def test_fetch_assembly_genome_map_reads_its_own_parquet_route(monkeypatch):
-    """The de novo fetcher's URL, which nothing else asserts — the build tests
-    monkeypatch this function away, so a wrong `.format()` key would ship unseen.
-    Its reference twin has the same test above."""
+def test_assembly_genome_tickets_are_minted_on_their_own_route(monkeypatch):
+    """The de novo mint's path, which nothing else asserts: the build tests replace
+    this function, so a wrong `.format()` key would ship unseen."""
     captured: dict = {}
-    monkeypatch.setattr(
-        ftc._common.httpx, "stream", _fake_stream(captured, content=_parquet_body(_ENTRIES))
-    )
 
-    table = ftc._fetch_assembly_genome_map(
+    def _call(method, base_url, token, path, **kwargs):
+        captured.update(method=method, path=path)
+        return {"genome_map_ticket": "bWFw", "genome_quality_ticket": "cXVhbGl0eQ=="}
+
+    monkeypatch.setattr(ftc._common, "call", _call)
+    tickets = ftc._mint_assembly_genome_tickets(
         "http://cp", "qk_tok", prep_sample_idx=4, processing_idx=11
     )
-    assert captured["url"] == "http://cp" + URL_ASSEMBLY_GENOME_MAP_PARQUET.format(
-        prep_sample_idx=4, processing_idx=11
-    )
-    assert table.to_pylist() == _ENTRIES
+    assert captured == {
+        "method": "POST",
+        "path": PATH_ASSEMBLY_PREFIX
+        + PATH_ASSEMBLY_GENOME_MAP_DOGET.format(prep_sample_idx=4, processing_idx=11),
+    }
+    assert (tickets.genome_map_ticket, tickets.genome_quality_ticket) == ("bWFw", "cXVhbGl0eQ==")
 
 
 def test_a_map_body_that_is_not_parquet_is_named_not_parsed(monkeypatch):

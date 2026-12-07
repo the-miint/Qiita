@@ -931,6 +931,7 @@ fn assembly_surfaces_are_doget_allowed() {
         "assembled_sequence_chunks",
         "bin_quality",
         "assembly_membership",
+        "assembly_genome_map",
     ] {
         assert!(
             ALLOWED_TABLES.contains(&readable),
@@ -1368,6 +1369,29 @@ fn build_query_assembly_membership_serves_one_run_without_genome_idx() {
         "SELECT feature_idx, kind, bin_id, raw_name, circularity, depth, mult \
          FROM qiita_lake.assembly_membership WHERE prep_sample_idx = 42 AND processing_idx = 7",
         "got: {sql}"
+    );
+}
+
+#[test]
+fn build_query_assembly_genome_map_serves_one_runs_mag_and_lcg_genomes() {
+    let (sql, full) =
+        build_query("assembly_genome_map", &assembly_run_scope(42, 7), &[], &[]).unwrap();
+    assert_eq!(full, "qiita_lake.assembly_membership");
+    assert_eq!(
+        sql,
+        "SELECT DISTINCT feature_idx, genome_idx FROM qiita_lake.assembly_membership \
+         WHERE prep_sample_idx = 42 AND processing_idx = 7 AND kind IN ('MAG', 'LCG')",
+        "got: {sql}"
+    );
+    assert!(
+        build_query(
+            "assembly_genome_map",
+            &filter_of(&[("prep_sample_idx", vec![serde_json::json!(42)])]),
+            &[],
+            &[]
+        )
+        .is_err(),
+        "one run, and only one run"
     );
 }
 

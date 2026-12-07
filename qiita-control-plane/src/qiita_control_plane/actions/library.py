@@ -81,7 +81,6 @@ from ..repositories.alignment_definition import (
 )
 from ..repositories.amplicon import assert_pool_samples_completed, close_amplicon_samples
 from ..repositories.assembly import (
-    ASSEMBLY_GENOME_MAP_ROWS_SQL,
     ASSEMBLY_MEMBER_GENOME_SQL,
     assembly_genome_source_id,
     insert_assembly_membership_rows,
@@ -1761,22 +1760,6 @@ async def genome_map_parquet(pool: asyncpg.Pool, reference_idx: int) -> bytes:
     JSON route serves, minus its LIMIT.
     """
     return await _genome_map_parquet_body(pool, sql=GENOME_MAP_ROWS_SQL, params=(reference_idx,))
-
-
-async def assembly_genome_map_parquet(
-    pool: asyncpg.Pool, *, prep_sample_idx: int, processing_idx: int
-) -> bytes:
-    """One assembly run's contig → genome map as a Parquet body, uncapped.
-
-    Run-scoped where the reference form is whole-reference, so `prep_sample_idx`
-    is in the path and NOT in the rows; a caller assembling a cohort re-attaches
-    it, which `AssemblyGenomeMapResponse` explains for the JSON form.
-    """
-    return await _genome_map_parquet_body(
-        pool,
-        sql=ASSEMBLY_GENOME_MAP_ROWS_SQL,
-        params=([prep_sample_idx], processing_idx),
-    )
 
 
 async def export_assembly_member_genome(

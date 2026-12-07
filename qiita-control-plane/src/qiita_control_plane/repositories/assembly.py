@@ -541,11 +541,9 @@ ASSEMBLY_GENOME_MAP_PAIRS_SQL = _ASSEMBLY_GENOME_MAP_FROM + _ASSEMBLY_GENOME_MAP
 # cannot differ.
 _ASSEMBLY_GENOME_SOURCE_JOIN = " JOIN qiita.genome g ON g.genome_idx = am.genome_idx"
 
-# The four-column, ordered row set BOTH map forms serve — the capped JSON read
-# (`fetch_assembly_genome_map`, which appends its LIMIT as `$3`) and the uncapped
-# Parquet body (`actions.library.assembly_genome_map_parquet`, which binds no
-# further placeholder). The reference twin `GENOME_MAP_ROWS_SQL` carries why the
-# text is shared rather than copied.
+# The four-column, ordered row set the capped JSON read serves
+# (`fetch_assembly_genome_map`, which appends its LIMIT as `$3`). The uncapped map is
+# the data plane's `assembly_genome_map` surface, which reads the lake copy.
 ASSEMBLY_GENOME_MAP_ROWS_SQL = (
     "SELECT DISTINCT am.feature_idx, am.genome_idx, g.source, g.source_id"
     + _ASSEMBLY_GENOME_MAP_FROM

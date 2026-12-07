@@ -428,6 +428,15 @@ class AssemblyPlacementRequest(BaseModel):
     cap_fraction: Annotated[float, Field(gt=0, le=1)]
 
 
+class AssemblyGenomeMapTicketResponse(BaseModel):
+    """Answer of POST /api/v1/assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget:
+    base64 tickets for one run's genome map (`assembly_constants.ASSEMBLY_GENOME_MAP_TABLE`)
+    and its CheckM rows (`assembly_constants.BIN_QUALITY_TABLE`)."""
+
+    genome_map_ticket: str
+    genome_quality_ticket: str
+
+
 class AssemblyPlacementTicketResponse(BaseModel):
     """Answer of POST /api/v1/assembly/{processing_idx}/placement/doget.
 

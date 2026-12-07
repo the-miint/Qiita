@@ -97,6 +97,11 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     // human assembly run mint, behind the per-principal gate that `assembled_sequence`
     // has, whose rows already carry the run's `feature_idx`s.
     "assembly_membership",
+    // One assembly run's genome map: `(feature_idx, genome_idx)` of its MAG and LCG
+    // contigs, from the same rows and under the same one-run rule as
+    // `assembly_membership` (`build_assembly_membership_query`). NULL `genome_idx`
+    // rows are served, so a reader can refuse a map that would omit their contigs.
+    "assembly_genome_map",
     // The amplicon feature-table surfaces. `amplicon_membership` is served only as
     // its exclusion-aware view, like `alignment_visible`, so a blocked ASV cannot
     // reach a feature table; `amplicon_sequence` is scoped by
@@ -503,9 +508,10 @@ fn is_bin_quality_surface(table: &str) -> bool {
     table == "bin_quality"
 }
 
-/// The membership surface, scoped to one assembly run on its own columns.
+/// The surfaces over one assembly run's membership rows: the rows themselves, and
+/// the run's genome map.
 fn is_assembly_membership_surface(table: &str) -> bool {
-    table == "assembly_membership"
+    table == "assembly_membership" || table == "assembly_genome_map"
 }
 
 /// The columns `build_assembly_membership_query` projects: a contig, its subject and
@@ -606,7 +612,7 @@ pub(super) fn build_query(
     }
 
     if is_assembly_membership_surface(table) {
-        return build_assembly_membership_query(filter);
+        return build_assembly_membership_query(table, filter);
     }
 
     if is_amplicon_counts_surface(table) {
@@ -916,28 +922,36 @@ fn build_bin_quality_query(filter: &auth::TicketFilter) -> Result<(String, Strin
     ))
 }
 
-/// Build the SELECT for `assembly_membership`: one run's rows, exactly one
-/// `prep_sample_idx` and one `processing_idx` as `build_assembly_run_query` takes, in
-/// `ASSEMBLY_MEMBERSHIP_COLUMNS`.
+/// Build the SELECT for `assembly_membership` and `assembly_genome_map`: one run's
+/// rows, exactly one `prep_sample_idx` and one `processing_idx` as
+/// `build_assembly_run_query` takes. `assembly_membership` projects
+/// `ASSEMBLY_MEMBERSHIP_COLUMNS`; `assembly_genome_map` the distinct
+/// `(feature_idx, genome_idx)` of the MAG and LCG rows, a NULL `genome_idx` included.
 fn build_assembly_membership_query(
+    table: &str,
     filter: &auth::TicketFilter,
 ) -> Result<(String, String), Status> {
     let prep_sample_idx = single_i64_filter(filter, "prep_sample_idx")?;
     let processing_idx = single_i64_filter(filter, "processing_idx")?;
     if filter.len() != 2 {
         return Err(Status::invalid_argument(format!(
-            "assembly_membership accepts only prep_sample_idx and processing_idx, got {} columns",
+            "{table} accepts only prep_sample_idx and processing_idx, got {} columns",
             filter.len()
         )));
     }
     let full_table = "qiita_lake.assembly_membership".to_string();
-    Ok((
+    let run = format!("prep_sample_idx = {prep_sample_idx} AND processing_idx = {processing_idx}");
+    let sql = if table == "assembly_genome_map" {
         format!(
-            "SELECT {ASSEMBLY_MEMBERSHIP_COLUMNS} FROM {full_table} \
-             WHERE prep_sample_idx = {prep_sample_idx} AND processing_idx = {processing_idx}"
-        ),
-        full_table,
-    ))
+            "SELECT DISTINCT feature_idx, genome_idx FROM {full_table} WHERE {run} \
+             AND kind IN ('{}', '{}')",
+            crate::ducklake::PLACEMENT_KIND_MAG,
+            crate::ducklake::PLACEMENT_KIND_LCG
+        )
+    } else {
+        format!("SELECT {ASSEMBLY_MEMBERSHIP_COLUMNS} FROM {full_table} WHERE {run}")
+    };
+    Ok((sql, full_table))
 }
 
 /// Build the SELECT for `placement_genome_candidate`: the rows of

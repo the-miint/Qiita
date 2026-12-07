@@ -40,7 +40,7 @@ from qiita_control_plane.cli.user import feature_table as ftc
 from qiita_control_plane.cli.user._helpers import _UNSET
 from qiita_control_plane.miint import connect_with_miint
 
-from .conftest import genome_map_table, genome_quality_table
+from .conftest import fake_assembly_genome_reads, genome_map_table
 
 # One 1000 bp genome fully covered in sample 1, and one 10 000 bp genome each sample
 # covers 0.6% of — extending halves, so 1.2% pooled. At a 1% threshold that genome
@@ -1655,11 +1655,12 @@ def _patched_combined(
     candidate_stream=None,
 ):
     """`_patched`, plus the four de novo seams. Returns the same recorder, with
-    `denovo_map_samples`, `denovo_quality_samples`, `denovo_lengths_samples` and
-    `arm_tickets` added. `quality` maps a genome_idx to its `(completeness,
-    contamination)`; a genome it does not name scores `_PASSING_SCORES`. `placements` is
-    the rows the assembly placement route serves, `(prep_sample_idx, genome_idx,
-    edge_id, like_weight_ratio, distal_length, pendant_length, placement_params_hash)`,
+    `denovo_mints` (each `(prep_sample_idx, processing_idx)` whose genome map and
+    scores were minted), `denovo_lengths_samples` and `arm_tickets` added. `quality`
+    maps a genome_idx to its `(completeness, contamination)`; a genome it does not
+    name scores `_PASSING_SCORES`. `placements` is the rows the assembly placement
+    route serves, `(prep_sample_idx, genome_idx, edge_id, like_weight_ratio,
+    distal_length, pendant_length, placement_params_hash)`,
     each a MAG candidate; `placement_hash`, `stale`, `unplaced` and `other_settings` are
     the answer's metadata (an empty `placement_hash`: no current
     placement). Each call is recorded in `placement_calls`, and the phylogeny streams
@@ -1672,7 +1673,7 @@ def _patched_combined(
         feature_handles={100: "GCF_100", 200: "GCF_200", 900: "qiita-900", 901: "qiita-901"},
         resolve=resolve,
     )
-    rec["denovo_map_samples"] = []
+    rec["denovo_mints"] = []
     rec["denovo_lengths_samples"] = []
     rec["arm_tickets"] = []
 
@@ -1692,32 +1693,13 @@ def _patched_combined(
 
     the_map = _DENOVO_MAP if denovo_map is None else denovo_map
 
-    def _assembly_map(base_url, token, *, prep_sample_idx, processing_idx):
-        rec["denovo_map_samples"].append(prep_sample_idx)
-        rec["denovo_map_processing_idx"] = processing_idx
-        if prep_sample_idx not in the_map:
-            # What the route returns for a sample that assembled nothing, which the
-            # recipe reads as "no de novo arm" rather than as an error.
-            raise httpx.HTTPStatusError(
-                "no contigs",
-                request=httpx.Request("GET", "http://cp"),
-                response=httpx.Response(404),
-            )
-        return genome_map_table(the_map[prep_sample_idx])
-
-    monkeypatch.setattr(ftc, "_fetch_assembly_genome_map", _assembly_map)
-    rec["denovo_quality_samples"] = []
-
-    def _assembly_quality(base_url, token, *, prep_sample_idx, processing_idx):
-        rec["denovo_quality_samples"].append((prep_sample_idx, processing_idx))
-        return genome_quality_table(
-            {
-                e["genome_idx"]: (quality or {}).get(e["genome_idx"], _PASSING_SCORES)
-                for e in the_map[prep_sample_idx]
-            }
-        )
-
-    monkeypatch.setattr(ftc, "_fetch_assembly_genome_quality", _assembly_quality)
+    genome_readers = fake_assembly_genome_reads(
+        monkeypatch,
+        ftc,
+        {(ps, _DENOVO_PARAMS["processing_idx"]): entries for ps, entries in the_map.items()},
+        lambda g: (quality or {}).get(g, _PASSING_SCORES),
+        record=rec["denovo_mints"],
+    )
     rec["placement_calls"] = []
 
     def _assembly_placement(
@@ -1799,6 +1781,7 @@ def _patched_combined(
         _TAXONOMY_TICKET: lambda: _taxonomy_reader(_TAXONOMY),
         _PHYLOGENY_TICKET: lambda: _phylogeny_reader(_PHYLOGENY, numbered=True),
         _PLACEMENT_TICKET: candidates.to_reader,
+        **genome_readers,
     }
     monkeypatch.setattr("pyarrow.flight.FlightClient", lambda url: _FakeFlightClient(url, readers))
     return rec
@@ -2073,8 +2056,7 @@ def test_a_combined_build_keys_the_map_and_the_lengths_by_sample(monkeypatch, tm
     args = _namespace(tmp_path, denovo_alignment_idx=4)
 
     assert ftc._handle_feature_table_build(args, parser=None) == 0
-    assert rec["denovo_map_samples"] == [1, 2]
-    assert rec["denovo_map_processing_idx"] == 11
+    assert rec["denovo_mints"] == [(1, 11), (2, 11)]
     assert rec["denovo_lengths_samples"] == [1, 2]
     assert rec["denovo_lengths_table"] == "assembled_sequence"
 
@@ -2090,11 +2072,37 @@ def test_a_genome_below_the_checkm_gate_gives_its_reads_back_to_the_reference(
     args = _namespace(tmp_path, denovo_alignment_idx=4)
 
     assert ftc._handle_feature_table_build(args, parser=None) == 0
-    assert rec["denovo_quality_samples"] == [(1, 11), (2, 11)]
+    assert rec["denovo_mints"] == [(1, 11), (2, 11)]
     rows = _table_rows(args.output)
     assert not any(genome == "qiita-900" for _, genome, _ in rows)
     assert ("QM1", "GCF_200", 1.0) in rows
     assert ("QM2", "qiita-901", 1.0) in rows
+
+
+def test_a_genome_with_no_checkm_row_refuses_the_build(monkeypatch, tmp_path, capsys):
+    """Genome 900 has no `bin_quality` row: the client refuses with the server
+    build's wording rather than letting the gate drop the genome unseen."""
+    _patched_combined(monkeypatch, quality={900: None})
+    args = _namespace(tmp_path, denovo_alignment_idx=4)
+
+    assert ftc._handle_feature_table_build(args, parser=None) == 1
+    err = capsys.readouterr().err
+    assert "1 prep_sample(s) of assembly run 11 have MAG/LCG genomes with no usable" in err
+    assert "[(1, 1)]" in err
+    assert not args.output.exists()
+
+
+def test_a_map_row_without_a_genome_refuses_the_build(monkeypatch, tmp_path, capsys):
+    """A MAG/LCG contig whose lake row has no `genome_idx` (the lake not filled
+    from Postgres) refuses the build and names the backfill."""
+    unstamped = {1: [{**_DENOVO_MAP[1][0], "genome_idx": None}], 2: _DENOVO_MAP[2]}
+    _patched_combined(monkeypatch, denovo_map=unstamped)
+    args = _namespace(tmp_path, denovo_alignment_idx=4)
+
+    assert ftc._handle_feature_table_build(args, parser=None) == 1
+    err = capsys.readouterr().err
+    assert "1 MAG/LCG contig(s) of prep_sample_idx=1, processing_idx=11 carry no" in err
+    assert "qiita-admin backfill lake-genome" in err
 
 
 def test_the_checkm_bounds_are_flags_and_the_manifest_records_them(monkeypatch, tmp_path):
@@ -2141,7 +2149,7 @@ def test_a_sample_that_assembled_nothing_stays_reference_only(monkeypatch, tmp_p
     args = _namespace(tmp_path, denovo_alignment_idx=4, coverage_threshold=0.0)
 
     assert ftc._handle_feature_table_build(args, parser=None) == 0
-    assert rec["denovo_map_samples"] == [1, 2], "both were asked; only one had a run"
+    assert [ps for ps, _ in rec["denovo_mints"]] == [1, 2], "both were asked; only one had a run"
     # **The de novo mint got only the assembled sample.** The real route refuses a
     # cohort member with no `alignment_sample` row, so passing the whole cohort here
     # 422s the entire build — turning the graceful path into a hard failure.
@@ -2386,23 +2394,8 @@ def _patched_two_pools(
     )
     rec["denovo_maps"] = []
 
-    def _assembly_map(base_url, token, *, prep_sample_idx, processing_idx):
-        rec["denovo_maps"].append((prep_sample_idx, processing_idx))
-        if (prep_sample_idx, processing_idx) not in the_map:
-            raise httpx.HTTPStatusError(
-                "no contigs",
-                request=httpx.Request("GET", "http://cp"),
-                response=httpx.Response(404),
-            )
-        return genome_map_table(the_map[(prep_sample_idx, processing_idx)])
-
-    monkeypatch.setattr(ftc, "_fetch_assembly_genome_map", _assembly_map)
-    monkeypatch.setattr(
-        ftc,
-        "_fetch_assembly_genome_quality",
-        lambda base_url, token, *, prep_sample_idx, processing_idx: genome_quality_table(
-            {e["genome_idx"]: _PASSING_SCORES for e in the_map[(prep_sample_idx, processing_idx)]}
-        ),
+    genome_readers = fake_assembly_genome_reads(
+        monkeypatch, ftc, the_map, lambda g: _PASSING_SCORES, record=rec["denovo_maps"]
     )
     rec["denovo_lengths"] = []
 
@@ -2438,6 +2431,7 @@ def _patched_two_pools(
         b"alignment-14": _slice(14, _DENOVO_ALIGNMENT),
         _LENGTHS_TICKET: _lengths_reader,
         _DENOVO_LENGTHS_TICKET: lambda: _lengths_reader_rows(_DENOVO_LENGTHS),
+        **genome_readers,
     }
     if overcounted is not None:
         # The data plane counts one row more than this ticket's stream delivers.

@@ -251,14 +251,15 @@ processing-specific, so the same sample under two alignments is two things. The
 map is the only artifact carrying both `export_id` and `prep_sample_idx`; that
 pairing is its entire purpose, and it is what must not be shipped onward.
 
-**The genome map ships in two forms, and the second is a Parquet body rather than
-JSON**. The JSON form **refuses with a 413** above its cap
-instead of truncating: a lookup table silently missing rows drops those features
+**The genome map ships in two forms**. The JSON form **refuses with a 413** above its
+cap instead of truncating: a lookup table silently missing rows drops those features
 from the caller's roll-up, producing a *wrong* feature table rather than a partial
-one, and nobody checks a `truncated` flag on a map. The Parquet form
-(`GET .../genome-map/parquet`, both maps) has no cap and needs none — completeness
-is structural rather than promised, because Parquet keeps its footer at the tail,
-so a body cut short fails to parse instead of reading back as a shorter map. A
+one, and nobody checks a `truncated` flag on a map. The uncapped form has no cap and
+needs none: the reference map is a Parquet body (`GET /reference/{idx}/genome-map/parquet`),
+whose footer at the tail makes a body cut short fail to parse instead of reading back
+as a shorter map, and an assembly run's is a Flight stream
+(`POST .../genome-map/doget`), whose row count the reader checks against the data
+plane's. A
 GG2-scale reference is millions of rows, and `routes/_helpers.GENOME_MAP_HARD_CAP`
 records which of the deploy's references already exceed it — which is what the
 second form exists for.
@@ -362,7 +363,9 @@ compute-orchestrator's `estimate_feature_table` job.** Two consumers run the sam
 analytic and must not disagree about it; they differ in where the inputs come from and
 how the result is written — which is why the package owns no connection and no
 streaming. Both gate the de novo arm on the same CheckM rows, which this pipeline reads
-from `GET /assembly/{prep_sample_idx}/{processing_idx}/genome-quality/parquet`.
+by streaming each run's genome map and `bin_quality` rows on the tickets
+`POST /assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget` signs, matched by
+`qiita_common.denovo_genome_quality`.
 Its docstrings are the single copy of *why* each step is shaped as it is; this section is the map, not a second copy. What a reader of the pipeline needs to know is that seven of
 its properties are load-bearing rather than stylistic, and each is enforced and
 explained at exactly one place:

@@ -683,12 +683,9 @@ PATH_ASSEMBLY_PREFIX = "/assembly"
 PATH_ASSEMBLY_DOGET = "/ticket/doget"
 PATH_ASSEMBLY_RUN_DOGET = "/{prep_sample_idx}/{processing_idx}/ticket/doget"
 PATH_ASSEMBLY_GENOME_MAP = "/{prep_sample_idx}/{processing_idx}/genome-map"
-# The Parquet form, uncapped — the de novo twin of
-# PATH_REFERENCE_GENOME_MAP_PARQUET, which carries why it is a segment.
-PATH_ASSEMBLY_GENOME_MAP_PARQUET = "/{prep_sample_idx}/{processing_idx}/genome-map/parquet"
-# One run's per-genome CheckM scores, as Parquet: a control-plane read for the reason
-# PATH_ASSEMBLY_GENOME_MAP is one, joined there to the run's bin_quality rows.
-PATH_ASSEMBLY_GENOME_QUALITY_PARQUET = "/{prep_sample_idx}/{processing_idx}/genome-quality/parquet"
+# The tickets for one run's genome map and its CheckM rows, uncapped: the streamed
+# twin of PATH_ASSEMBLY_GENOME_MAP, behind its gates.
+PATH_ASSEMBLY_GENOME_MAP_DOGET = "/{prep_sample_idx}/{processing_idx}/genome-map/doget"
 PATH_ASSEMBLY_MEMBERSHIP = "/{prep_sample_idx}/{processing_idx}/membership"
 PATH_ASSEMBLY_PREP_SAMPLE = "/{processing_idx}/prep-sample"
 # The ticket for the placements of one assembly processing's subjects over a cohort, on
@@ -699,8 +696,7 @@ URL_ASSEMBLY_PREFIX = f"{API_PREFIX}{PATH_ASSEMBLY_PREFIX}"
 URL_ASSEMBLY_DOGET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_DOGET}"
 URL_ASSEMBLY_RUN_DOGET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_RUN_DOGET}"
 URL_ASSEMBLY_GENOME_MAP = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_GENOME_MAP}"
-URL_ASSEMBLY_GENOME_MAP_PARQUET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_GENOME_MAP_PARQUET}"
-URL_ASSEMBLY_GENOME_QUALITY_PARQUET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_GENOME_QUALITY_PARQUET}"
+URL_ASSEMBLY_GENOME_MAP_DOGET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_GENOME_MAP_DOGET}"
 URL_ASSEMBLY_MEMBERSHIP = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_MEMBERSHIP}"
 URL_ASSEMBLY_PREP_SAMPLE = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_PREP_SAMPLE}"
 URL_ASSEMBLY_PLACEMENT_DOGET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_PLACEMENT_DOGET}"

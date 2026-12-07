@@ -49,6 +49,11 @@ BIN_QUALITY_TABLE = "bin_quality"
 # `flight_service/query.rs` says what it projects and why one run.
 ASSEMBLY_MEMBERSHIP_TABLE = "assembly_membership"
 
+# The Flight surface over one assembly run's genome map: `(feature_idx, genome_idx)` of
+# its MAG and LCG contigs, a NULL `genome_idx` included (the data plane's
+# `build_assembly_membership_query`).
+ASSEMBLY_GENOME_MAP_TABLE = "assembly_genome_map"
+
 # The two quality columns the feature-table arm reads. A named pair rather than a
 # `SELECT *` passthrough: the DoGet streams every column this table has, and which
 # ones reach a genome-keyed relation is a decision rather than a consequence of the

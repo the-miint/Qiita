@@ -99,6 +99,13 @@ _None yet._
   removed: a `qiita assembly export` from an older client fails on it until the client is
   upgraded. The new client streams the rows as the `assembly_membership` DoGet, which, like
   `placement_genome_candidate`, a data plane that predates it refuses.
+- (#1007) `GET /api/v1/assembly/{prep_sample_idx}/{processing_idx}/genome-map/parquet` and
+  `.../genome-quality/parquet` are removed: a `qiita feature-table build --denovo-alignment-idx`
+  from an older client fails on them until the client is upgraded. The new client streams the
+  `assembly_genome_map` and `bin_quality` DoGets that `POST .../genome-map/doget` signs; a data
+  plane that predates `assembly_genome_map` refuses its ticket. A run whose lake rows still
+  carry a NULL `genome_idx` is refused by the new client until the bucket-6 `backfill
+  lake-genome` step has run.
 
 
 ## Deployed history

@@ -22,7 +22,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_ASSEMBLY_GENOME_MAP,
-    URL_ASSEMBLY_GENOME_MAP_PARQUET,
+    URL_ASSEMBLY_GENOME_MAP_DOGET,
     URL_ASSEMBLY_MEMBERSHIP,
     URL_ASSEMBLY_PREP_SAMPLE,
     URL_ASSEMBLY_RUN_DOGET,
@@ -419,10 +419,11 @@ def _run_read(route: str, prep_sample_idx: int, processing_idx: int):
             URL_ASSEMBLY_RUN_DOGET.format(**pair),
             {"table": route.removeprefix("doget-")},
         )
+    if route == "genome-map-doget":
+        return "POST", URL_ASSEMBLY_GENOME_MAP_DOGET.format(**pair), None
     url = {
         "membership": URL_ASSEMBLY_MEMBERSHIP,
         "genome-map": URL_ASSEMBLY_GENOME_MAP,
-        "genome-map-parquet": URL_ASSEMBLY_GENOME_MAP_PARQUET,
     }[route]
     return "GET", url.format(**pair), None
 
@@ -437,7 +438,7 @@ def _run_read(route: str, prep_sample_idx: int, processing_idx: int):
         ("membership", 200),
         ("doget-assembly_membership", 201),
         ("genome-map", 422),
-        ("genome-map-parquet", 422),
+        ("genome-map-doget", 422),
     ],
 )
 async def test_a_public_default_admits_every_run_read(ctx, public_export, route, expected_status):
