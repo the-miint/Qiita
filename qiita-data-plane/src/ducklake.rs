@@ -1157,7 +1157,7 @@ pub(crate) const PLACEMENT_TABLES: &[&str] = &[
 /// (`flight_service::registration::REPLACE_KEY_TABLES`). A reference delete deletes
 /// the runs whose `placement_run.reference_idx` is the reference
 /// (`flight_service::lake_edit`). None is Flight-readable; one selection over them is,
-/// `placement_genome_selected` (`ensure_placement_current_macros`).
+/// `placement_genome_candidate` (`ensure_placement_current_macros`).
 pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS qiita_lake.placement_run (
@@ -1274,37 +1274,42 @@ fn placement_current_run_ctes(cohort: bool) -> String {
 pub(crate) const PLACEMENT_KIND_MAG: &str = "MAG";
 pub(crate) const PLACEMENT_KIND_LCG: &str = "LCG";
 
-/// The macro behind the Flight surface `placement_genome_selected`
+/// The macro behind the Flight surface `placement_genome_candidate`
 /// (`flight_service::query`).
-pub(crate) const PLACEMENT_GENOME_SELECTED_MACRO: &str =
-    "qiita_lake.placement_genome_selected_current";
+pub(crate) const PLACEMENT_GENOME_CANDIDATE_MACRO: &str =
+    "qiita_lake.placement_genome_candidate_current";
 
-/// The columns of `placement_genome_selected_current`, in its order: the run key,
-/// the subject and its kind, what miint's `tree_resolve_placement` reads of a placement
-/// (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements), whether
-/// the candidate is on the subject's JEST consensus edge, and `stale_run`, which marks
-/// the one row of a run that is not current.
-pub(crate) const PLACEMENT_GENOME_SELECTED_COLUMNS: &str = "prep_sample_idx, processing_idx, \
-     genome_idx, kind, edge_num, like_weight_ratio, distal_length, pendant_length, \
-     on_consensus_edge, stale_run";
+/// The columns of `placement_genome_candidate_current`, in its order: the run key, the
+/// subject, what miint's `tree_resolve_placement` reads of a placement
+/// (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements), and
+/// `run_status`, one of the three below.
+pub(crate) const PLACEMENT_GENOME_CANDIDATE_COLUMNS: &str = "prep_sample_idx, processing_idx, \
+     genome_idx, edge_num, like_weight_ratio, distal_length, pendant_length, run_status";
+
+/// `placement_genome_candidate_current`'s `run_status`: a candidate of a current run; the
+/// one row of a run placed over a membership that the lake no longer holds; the one row
+/// of a cohort prep_sample with no run of the asked placements.
+/// `qiita_common.placement_constants.PLACEMENT_RUN_STATUS_*`, which a qiita-common test
+/// pins equal to these.
+pub(crate) const PLACEMENT_RUN_CURRENT: &str = "current";
+pub(crate) const PLACEMENT_RUN_STALE: &str = "stale";
+pub(crate) const PLACEMENT_RUN_UNPLACED: &str = "unplaced";
 
 /// Create the placement tables' `<table>_current(processing_idxs)` macros
 /// (`ensure_placement_tables` says what they hold) and
-/// `placement_genome_selected_current(processing_idxs, prep_sample_idxs)`.
+/// `placement_genome_candidate_current(processing_idxs, prep_sample_idxs)`.
 /// `processing_idxs` is a `BIGINT[]` of placement processings, the ones that the caller
 /// counts as current for the settings it asks about; the lake does not hold those
-/// params. CREATE OR REPLACE, as `read_masked`: a macro holds
-/// no data, so a definition change is reconciled on every start.
+/// params. CREATE OR REPLACE, as `read_masked`: a macro holds no data, so a definition
+/// change is reconciled on every start.
 ///
-/// `placement_genome_selected_current` answers, in one statement, two things about the
-/// runs of `prep_sample_idxs`:
-/// - from each current run, every candidate edge of each MAG and LCG, with
-///   `on_consensus_edge` true for the one on the subject's JEST consensus edge
-///   (`placement_genome_status.jest_consensus_edge`). An UNBINNED subject has no row. A
-///   subject's kind is its contigs' `placement_contig_status.kind`. `stale_run` is
-///   false.
-/// - one row for each run that is not current, with `stale_run` true and NULL in every
-///   column after the run key.
+/// `placement_genome_candidate_current` answers, in one statement, about the prep_samples
+/// of `prep_sample_idxs`:
+/// - from each current run, every candidate edge of each MAG and LCG (a subject's kind
+///   is its contigs' `placement_contig_status.kind`; an UNBINNED subject has no row);
+/// - one row for each run that is not current, and one for each prep_sample with no run
+///   of the asked placements, with NULL in every column but `prep_sample_idx`,
+///   `processing_idx` (NULL too for a prep_sample with no run) and `run_status`.
 pub fn ensure_placement_current_macros(
     conn: &Connection,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1320,26 +1325,28 @@ pub fn ensure_placement_current_macros(
     let cohort_ctes = placement_current_run_ctes(true);
     conn.execute_batch(&format!(
         "CREATE OR REPLACE MACRO \
-         {PLACEMENT_GENOME_SELECTED_MACRO}(processing_idxs, prep_sample_idxs) AS TABLE \
+         {PLACEMENT_GENOME_CANDIDATE_MACRO}(processing_idxs, prep_sample_idxs) AS TABLE \
          WITH {cohort_ctes}, \
          subject AS ( \
-             SELECT DISTINCT c.prep_sample_idx, c.processing_idx, c.genome_idx, c.kind \
+             SELECT DISTINCT c.prep_sample_idx, c.processing_idx, c.genome_idx \
              FROM qiita_lake.placement_contig_status c \
              SEMI JOIN current_run USING (prep_sample_idx, processing_idx) \
              WHERE c.kind IN ('{PLACEMENT_KIND_MAG}', '{PLACEMENT_KIND_LCG}')) \
-         SELECT {PLACEMENT_GENOME_SELECTED_COLUMNS} FROM ( \
-         SELECT g.prep_sample_idx, g.processing_idx, g.genome_idx, k.kind, g.edge_num, \
+         SELECT {PLACEMENT_GENOME_CANDIDATE_COLUMNS} FROM ( \
+         SELECT g.prep_sample_idx, g.processing_idx, g.genome_idx, g.edge_num, \
                 g.like_weight_ratio, g.distal_length, g.pendant_length, \
-                coalesce(g.edge_num = s.jest_consensus_edge, false) AS on_consensus_edge, \
-                false AS stale_run \
+                '{PLACEMENT_RUN_CURRENT}' AS run_status \
          FROM qiita_lake.placement_genome g \
-         JOIN subject k USING (prep_sample_idx, processing_idx, genome_idx) \
-         LEFT JOIN qiita_lake.placement_genome_status s \
-           USING (prep_sample_idx, processing_idx, genome_idx) \
+         SEMI JOIN subject USING (prep_sample_idx, processing_idx, genome_idx) \
          UNION ALL \
-         SELECT a.prep_sample_idx, a.processing_idx, NULL, NULL, NULL, NULL, NULL, NULL, \
-                NULL, true AS stale_run \
-         FROM asked_run a ANTI JOIN current_run USING (prep_sample_idx, processing_idx));"
+         SELECT a.prep_sample_idx, a.processing_idx, NULL, NULL, NULL, NULL, NULL, \
+                '{PLACEMENT_RUN_STALE}' \
+         FROM asked_run a ANTI JOIN current_run USING (prep_sample_idx, processing_idx) \
+         UNION ALL \
+         SELECT c.prep_sample_idx, NULL, NULL, NULL, NULL, NULL, NULL, \
+                '{PLACEMENT_RUN_UNPLACED}' \
+         FROM (SELECT DISTINCT unnest(prep_sample_idxs) AS prep_sample_idx) c \
+         ANTI JOIN asked_run USING (prep_sample_idx));"
     ))?;
     Ok(())
 }

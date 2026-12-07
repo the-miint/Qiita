@@ -94,16 +94,22 @@ def fake_placement(monkeypatch) -> dict:
 
     `state["build"]` is the active krepp build's `reference_index_idx` (None: the
     reference has none); `state["krepp"]` the linked krepp version. `state["rows"]` is
-    `(prep_sample_idx, processing_idx, genome_idx, kind, edge_num, like_weight_ratio,
-    distal_length, pendant_length, on_consensus_edge)` tuples of current runs, and
-    `state["stale"]` `(prep_sample_idx, processing_idx)` runs that are not current. The
-    selection DoGet streams, in `PLACEMENT_GENOME_SELECTED_COLUMNS` order, those of
-    them whose run key the ticket's filter names, as the data plane's macro scopes them.
+    `(prep_sample_idx, processing_idx, genome_idx, edge_num, like_weight_ratio,
+    distal_length, pendant_length)` tuples of current runs, and `state["stale"]`
+    `(prep_sample_idx, processing_idx)` runs that are not current. The candidate DoGet
+    streams, in `PLACEMENT_GENOME_CANDIDATE_COLUMNS` order, those of them whose run key
+    the ticket's filter names, and an `unplaced` row for each prep_sample of the filter
+    with neither, as the data plane's macro answers.
     `state["error"]` is an exception the DoGet raises. `state["filters"]` collects
     `(table, filter)` per `sign_ticket` call.
     """
     import pyarrow as pa
-    from qiita_common.placement_constants import PLACEMENT_GENOME_SELECTED_COLUMNS
+    from qiita_common.placement_constants import (
+        PLACEMENT_GENOME_CANDIDATE_COLUMNS,
+        PLACEMENT_RUN_STATUS_CURRENT,
+        PLACEMENT_RUN_STATUS_STALE,
+        PLACEMENT_RUN_STATUS_UNPLACED,
+    )
 
     from .. import denovo_placement
 
@@ -125,17 +131,22 @@ def fake_placement(monkeypatch) -> dict:
         if state["error"] is not None:
             raise state["error"]
         _, asked = state["filters"][-1]
-        rows = [(*r, False) for r in state["rows"]]
-        rows += [(ps, p, *[None] * 7, True) for ps, p in state["stale"]]
+        rows = [(*r, PLACEMENT_RUN_STATUS_CURRENT) for r in state["rows"]]
+        rows += [(ps, p, *[None] * 5, PLACEMENT_RUN_STATUS_STALE) for ps, p in state["stale"]]
         rows = [
             r for r in rows if r[0] in asked["prep_sample_idx"] and r[1] in asked["processing_idx"]
         ]
-        types = [pa.int64()] * 3 + [pa.string(), pa.int64()] + [pa.float64()] * 3
-        types += [pa.bool_(), pa.bool_()]
+        with_run = {r[0] for r in rows}
+        rows += [
+            (ps, *[None] * 6, PLACEMENT_RUN_STATUS_UNPLACED)
+            for ps in asked["prep_sample_idx"]
+            if ps not in with_run
+        ]
+        types = [pa.int64()] * 4 + [pa.float64()] * 3 + [pa.string()]
         return pa.table(
             {
                 name: pa.array([r[i] for r in rows], types[i])
-                for i, name in enumerate(PLACEMENT_GENOME_SELECTED_COLUMNS)
+                for i, name in enumerate(PLACEMENT_GENOME_CANDIDATE_COLUMNS)
             }
         )
 

@@ -425,7 +425,7 @@ async def get_assembly_placement_parquet(
     the reference's tree, as Parquet (`denovo_placement.PLACEMENT_ANSWER_SCHEMA`, with
     the metadata that `denovo_placement` names), for a feature table's tree:
     `denovo_placement` says which placement and which rows. A subject with no row has
-    no selected placement to insert.
+    no placement to insert.
 
     ``assembly:doget``, as the genome-quality route. `Tier.VIEWER` on every study the
     cohort links to, then 404 for an unknown reference, then a ``'completed'`` gate for

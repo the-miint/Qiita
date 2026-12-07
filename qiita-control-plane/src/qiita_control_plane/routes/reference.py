@@ -75,7 +75,7 @@ from qiita_common.models import (
     WorkTicketState,
 )
 from qiita_common.parquet import PARQUET_MEDIA_TYPE, PARQUET_RESPONSES
-from qiita_common.placement_constants import PLACEMENT_GENOME_SELECTED_TABLE
+from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
 
 from ..actions.library import (
     current_placement_runs,
@@ -1034,10 +1034,10 @@ _DOGET_ALLOWED_TABLES = frozenset(
         # are excluded from _REFERENCE_DOGET_TABLES below, like `alignment_visible`.
         AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         AMPLICON_SEQUENCE_TABLE,
-        # The selected placements of an assembly processing's subjects. The assembly
+        # The candidate placements of an assembly processing's subjects. The assembly
         # placement route signs it in-process (`denovo_placement`) and hands the
         # ticket to no caller.
-        PLACEMENT_GENOME_SELECTED_TABLE,
+        PLACEMENT_GENOME_CANDIDATE_TABLE,
     }
 )
 
@@ -1073,7 +1073,7 @@ _REFERENCE_DOGET_TABLES = _DOGET_ALLOWED_TABLES - frozenset(
         AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         AMPLICON_SEQUENCE_TABLE,
         # Keyed on placement runs; no route hands its ticket to a caller.
-        PLACEMENT_GENOME_SELECTED_TABLE,
+        PLACEMENT_GENOME_CANDIDATE_TABLE,
     }
 )
 

@@ -99,9 +99,9 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     // (`ducklake::ensure_placement_current_macros` says which rows). It carries a
     // subject's `genome_idx` and where the subject sits on a reference tree, no sequence
     // and no `feature_idx`. The control plane signs it in-process and hands the ticket to
-    // no caller; `build_placement_selected_query` refuses any filter that is not
+    // no caller; `build_placement_candidate_query` refuses any filter that is not
     // placements plus a cohort. The placement tables themselves stay unreadable.
-    "placement_genome_selected",
+    "placement_genome_candidate",
 ];
 
 /// Allowed column names for filter clauses. All identifier columns that can
@@ -496,8 +496,8 @@ fn is_bin_quality_surface(table: &str) -> bool {
 }
 
 /// The selected-placement surface, scoped to placements over a cohort.
-fn is_placement_selected_surface(table: &str) -> bool {
-    table == "placement_genome_selected"
+fn is_placement_candidate_surface(table: &str) -> bool {
+    table == "placement_genome_candidate"
 }
 
 /// The amplicon feature-table surfaces, each scoped by `amplicon_cohort_where`.
@@ -583,8 +583,8 @@ pub(super) fn build_query(
         return build_bin_quality_query(filter);
     }
 
-    if is_placement_selected_surface(table) {
-        return build_placement_selected_query(filter);
+    if is_placement_candidate_surface(table) {
+        return build_placement_candidate_query(filter);
     }
 
     if is_amplicon_counts_surface(table) {
@@ -894,16 +894,18 @@ fn build_bin_quality_query(filter: &auth::TicketFilter) -> Result<(String, Strin
     ))
 }
 
-/// Build the SELECT for `placement_genome_selected`: the rows of
-/// `ducklake::PLACEMENT_GENOME_SELECTED_MACRO` for a non-empty set of placement
+/// Build the SELECT for `placement_genome_candidate`: the rows of
+/// `ducklake::PLACEMENT_GENOME_CANDIDATE_MACRO` for a non-empty set of placement
 /// `processing_idx`s, over a non-empty `prep_sample_idx` cohort, and nothing else.
 /// Both are required for the reason `build_bin_quality_query` gives.
-fn build_placement_selected_query(filter: &auth::TicketFilter) -> Result<(String, String), Status> {
+fn build_placement_candidate_query(
+    filter: &auth::TicketFilter,
+) -> Result<(String, String), Status> {
     let processing_idx = i64_list_filter(filter, "processing_idx")?;
     let prep_sample_idx = i64_list_filter(filter, "prep_sample_idx")?;
     if filter.len() != 2 {
         return Err(Status::invalid_argument(format!(
-            "placement_genome_selected accepts only prep_sample_idx and processing_idx, \
+            "placement_genome_candidate accepts only prep_sample_idx and processing_idx, \
              got {} columns",
             filter.len()
         )));
@@ -914,7 +916,7 @@ fn build_placement_selected_query(filter: &auth::TicketFilter) -> Result<(String
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let full_table = crate::ducklake::PLACEMENT_GENOME_SELECTED_MACRO.to_string();
+    let full_table = crate::ducklake::PLACEMENT_GENOME_CANDIDATE_MACRO.to_string();
     Ok((
         format!(
             "SELECT * FROM {full_table}([{}]::BIGINT[], [{}]::BIGINT[])",

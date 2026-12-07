@@ -154,10 +154,11 @@ def test_a_combined_build_places_only_published_de_novo_genomes_by_their_handles
     """The placements are named by the genome's published handle, and an unpublished
     genome's rows drop out of the inner join; a published de novo genome with no
     placement is the set the keep-set leaves out."""
-    _, placements, without_placement, gap, _ = ft.shear_input_statements(
-        denovo=True, mag_placement=ft.MAG_PLACEMENT_CONSENSUS
+    _, placements, without_placement, gap, _ = ft.shear_input_statements(denovo=True)
+    assert (
+        f"FROM {ft.DENOVO_PLACEMENT_TABLE} p JOIN {ft.GENOME_LABEL_TABLE} l USING (genome_idx)"
+        in placements
     )
-    assert f"FROM {ft.DENOVO_PLACEMENT_TABLE}) p JOIN {ft.GENOME_LABEL_TABLE} l" in placements
     assert f"JOIN {ft.DENOVO_PLACEMENT_GAP_TABLE} g" in gap
     assert "l.feature_id AS fragment_id" in placements
     assert f"SEMI JOIN {ft.DENOVO_MAP_TABLE} m ON m.genome_id = l.genome_idx" in without_placement
@@ -429,9 +430,3 @@ def test_a_repeated_sequence_of_an_unpublished_feature_is_not_the_tables_concern
         sequenced = [("QF1", "ACGT"), ("QF9", "GG"), ("QF9", "CC")]
         _sequences_setup(con, published=["QF1"], sequenced=sequenced)
         assert _sequences_check(con).rows == 1
-
-
-@pytest.mark.parametrize("rule", [None, "best"])
-def test_a_combined_build_needs_a_mag_placement_rule(rule):
-    with pytest.raises(ValueError, match="needs a MAG placement rule"):
-        ft.shear_input_statements(denovo=True, mag_placement=rule)

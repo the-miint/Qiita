@@ -151,12 +151,12 @@ DENOVO_PLACEMENT_TABLE = "denovo_genome_placement"
 
 # The prep_samples of the de novo arm whose genomes have no placement to read, and why
 # (`sidecar.DENOVO_PLACEMENT_GAP_SCHEMA`), staged beside `DENOVO_PLACEMENT_TABLE`.
-DENOVO_PLACEMENT_GAP_TABLE = "denovo_placement_gap"
+DENOVO_PLACEMENT_GAP_TABLE = "denovo_sample_without_placement"
 
 # Beside the tree whose tips carry published names (`SHEAR_INPUT_RELATION`): three
 # VIEWs, the placements of the PUBLISHED de novo genomes, named by their handles, in the
 # shape that miint's `tree_resolve_placement` reads, the published de novo genomes with
-# no selected placement, and those of them whose prep_sample has a placement gap with
+# no placement, and those of them whose prep_sample has a placement gap with
 # its reason; and the tree that the shear reads, the renamed tree with the placed
 # genomes inserted as tips, a table or a view (`sidecar.resolved_tree_sql` says when).
 PLACEMENT_INPUT_RELATION = "phylogeny_placements"

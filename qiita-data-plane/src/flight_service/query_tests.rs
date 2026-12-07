@@ -2462,8 +2462,11 @@ fn bench_merged_file_rowgroup_pruning() {
     );
 }
 
-/// A well-formed `placement_genome_selected` ticket filter: placements over a cohort.
-fn placement_selected_scope(prep_sample_idx: &[i64], processing_idx: &[i64]) -> auth::TicketFilter {
+/// A well-formed `placement_genome_candidate` ticket filter: placements over a cohort.
+fn placement_candidate_scope(
+    prep_sample_idx: &[i64],
+    processing_idx: &[i64],
+) -> auth::TicketFilter {
     let json = |ids: &[i64]| ids.iter().map(|v| serde_json::json!(v)).collect();
     filter_of(&[
         ("prep_sample_idx", json(prep_sample_idx)),
@@ -2472,25 +2475,25 @@ fn placement_selected_scope(prep_sample_idx: &[i64], processing_idx: &[i64]) -> 
 }
 
 #[test]
-fn build_query_placement_selected_reads_the_macro_over_the_cohort() {
+fn build_query_placement_candidate_reads_the_macro_over_the_cohort() {
     let (sql, full) = build_query(
-        "placement_genome_selected",
-        &placement_selected_scope(&[42, 43], &[7, 8]),
+        "placement_genome_candidate",
+        &placement_candidate_scope(&[42, 43], &[7, 8]),
         &[],
         &[],
     )
     .unwrap();
-    assert_eq!(full, "qiita_lake.placement_genome_selected_current");
+    assert_eq!(full, "qiita_lake.placement_genome_candidate_current");
     assert_eq!(
         sql,
-        "SELECT * FROM qiita_lake.placement_genome_selected_current([7, 8]::BIGINT[], \
+        "SELECT * FROM qiita_lake.placement_genome_candidate_current([7, 8]::BIGINT[], \
          [42, 43]::BIGINT[])",
         "got: {sql}"
     );
 }
 
 #[test]
-fn build_query_placement_selected_requires_placements_and_a_cohort() {
+fn build_query_placement_candidate_requires_placements_and_a_cohort() {
     let empty = auth::TicketFilter::new();
     let cases: &[(&str, auth::TicketFilter)] = &[
         ("empty filter", empty.clone()),
@@ -2502,8 +2505,8 @@ fn build_query_placement_selected_requires_placements_and_a_cohort() {
             "processing_idx alone",
             filter_of(&[("processing_idx", vec![serde_json::json!(7)])]),
         ),
-        ("empty cohort", placement_selected_scope(&[], &[7])),
-        ("no placement", placement_selected_scope(&[42], &[])),
+        ("empty cohort", placement_candidate_scope(&[], &[7])),
+        ("no placement", placement_candidate_scope(&[42], &[])),
         (
             "placements over a cohort plus a named feature",
             filter_of(&[
@@ -2515,19 +2518,19 @@ fn build_query_placement_selected_requires_placements_and_a_cohort() {
     ];
     for (label, filter) in cases {
         assert!(
-            build_query("placement_genome_selected", filter, &[], &[]).is_err(),
-            "placement_genome_selected must reject {label}"
+            build_query("placement_genome_candidate", filter, &[], &[]).is_err(),
+            "placement_genome_candidate must reject {label}"
         );
     }
     assert!(
         build_query(
-            "placement_genome_selected",
-            &placement_selected_scope(&[42], &[7]),
+            "placement_genome_candidate",
+            &placement_candidate_scope(&[42], &[7]),
             &[],
             &columns(&["edge_num"])
         )
         .is_err(),
-        "placement_genome_selected must reject a projection column list"
+        "placement_genome_candidate must reject a projection column list"
     );
 }
 
@@ -2537,7 +2540,7 @@ fn placement_tables_are_not_flight_readable() {
         assert!(
             !ALLOWED_TABLES.contains(table),
             "{table} must stay out of ALLOWED_TABLES; placements are read through \
-             placement_genome_selected"
+             placement_genome_candidate"
         );
     }
 }

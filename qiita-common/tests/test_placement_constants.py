@@ -10,7 +10,7 @@ import pytest
 from qiita_common.placement_constants import (
     JEST_VERSION,
     MEMBERSHIP_FINGERPRINT_SQL,
-    PLACEMENT_GENOME_SELECTED_COLUMNS,
+    PLACEMENT_GENOME_CANDIDATE_COLUMNS,
     PLACEMENT_RUN_KEY,
     PLACEMENT_RUN_TABLE,
     PLACEMENT_TABLES,
@@ -121,9 +121,9 @@ def test_the_data_planes_current_runs_answer_names_the_models_fields():
 def test_the_selected_placement_columns_match_the_lake_macro():
     """The control plane reads the selection by these names; the macro writes them."""
     src = _DUCKLAKE_RS.read_text()
-    (rust,) = re.findall(r'const PLACEMENT_GENOME_SELECTED_COLUMNS: &str =\s*"(.*?)";', src, re.S)
+    (rust,) = re.findall(r'const PLACEMENT_GENOME_CANDIDATE_COLUMNS: &str =\s*"(.*?)";', src, re.S)
     assert [c.strip() for c in re.sub(r"\\\s*", "", rust).split(",")] == list(
-        PLACEMENT_GENOME_SELECTED_COLUMNS
+        PLACEMENT_GENOME_CANDIDATE_COLUMNS
     )
 
 
@@ -147,3 +147,19 @@ def test_the_membership_fingerprint_answer_names_one_key_on_both_sides():
     ).read_text()
     assert 'json!({ "membership_fingerprint": fingerprint })' in src
     assert 'results[0].body.to_pybytes())["membership_fingerprint"]' in library
+
+
+def test_the_lake_macro_names_the_run_statuses_as_placement_constants_does():
+    from qiita_common.placement_constants import (
+        PLACEMENT_RUN_STATUS_CURRENT,
+        PLACEMENT_RUN_STATUS_STALE,
+        PLACEMENT_RUN_STATUS_UNPLACED,
+    )
+
+    src = _DUCKLAKE_RS.read_text()
+    for name, value in (
+        ("CURRENT", PLACEMENT_RUN_STATUS_CURRENT),
+        ("STALE", PLACEMENT_RUN_STATUS_STALE),
+        ("UNPLACED", PLACEMENT_RUN_STATUS_UNPLACED),
+    ):
+        assert re.findall(rf'const PLACEMENT_RUN_{name}: &str = "(\w+)";', src) == [value]

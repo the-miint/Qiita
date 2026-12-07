@@ -74,7 +74,7 @@ _None yet._
   then succeeds.
 - (#1007) **The control plane and data plane go out together.** The new
   `POST /api/v1/assembly/{processing_idx}/placement/parquet` signs a
-  `placement_genome_selected` DoGet ticket, and that surface joins the data plane's
+  `placement_genome_candidate` DoGet ticket, and that surface joins the data plane's
   `ALLOWED_TABLES` in the same change. A control plane restarted against a data plane that
   predates it answers that route 502 (`unknown table`), so `qiita feature-table build
   --denovo-alignment-idx … --tree` fails; every other route, `placement-run/current`

@@ -11,7 +11,6 @@ from qiita_common.analytic import (
     CIRCULAR_MIN_IDENTITY,
     DEFAULT_MAX_CONTAMINATION,
     DEFAULT_MIN_COMPLETENESS,
-    MAG_PLACEMENT_RULES,
     CoverageScope,
 )
 from qiita_common.api_paths import (
@@ -1697,30 +1696,17 @@ def _build_parser() -> argparse.ArgumentParser:
             " table's own feature_ids. Branch lengths are preserved across pruned"
             " ancestors. With --denovo-alignment-idx, each published de novo genome is"
             " inserted where it was placed on the reference's tree, with a NULL edge_id;"
-            " one with no selected placement is left out of the tree, noted on stderr"
+            " one with no placement is left out of the tree, noted on stderr"
             " and counted in the manifest. Refused, rather than approximated, if the"
             " reference has no tree or its tips are not one-to-one with the published"
             " reference rows, and, unless --tree-without-denovo-placement, if a published"
-            " de novo genome's assembly has not been placed with the current settings."
-        ),
-    )
-    p_ft_build.add_argument(
-        "--mag-placement",
-        choices=MAG_PLACEMENT_RULES,
-        help=(
-            "Required with --tree and --denovo-alignment-idx, refused otherwise: which"
-            " of a MAG's candidate placements the tree inserts. consensus: the candidate"
-            " on the MAG's JEST consensus edge. njoined: the N-joined placement's best"
-            " candidate (highest like_weight_ratio), ignoring the consensus."
-            " consensus-else-njoined: the consensus candidate when there is one, else the"
-            " N-joined best. An LCG takes its best candidate under each. The manifest"
-            " records the choice."
+            " de novo genome's assembly run has not been placed with the current"
+            " settings."
         ),
     )
     p_ft_build.add_argument(
         "--placement-cap-fraction",
         type=_cap_fraction_arg,
-        default=DEFAULT_CAP_FRACTION,
         help=(
             "With --tree and --denovo-alignment-idx: the cap fraction of the placements"
             f" the tree reads, in (0, 1] (default: {DEFAULT_CAP_FRACTION})."
@@ -1731,9 +1717,9 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "With --tree and --denovo-alignment-idx: build the tree even when a published"
-            " de novo genome's assembly has not been placed with the current settings"
-            " at --placement-cap-fraction; those genomes are left out of the tree and"
-            " counted in the manifest."
+            " de novo genome's assembly run has not been placed with the current"
+            " settings at --placement-cap-fraction; those genomes are left out of the"
+            " tree and counted in the manifest."
         ),
     )
     p_ft_build.add_argument(

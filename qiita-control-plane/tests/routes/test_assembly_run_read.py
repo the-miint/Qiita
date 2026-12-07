@@ -34,6 +34,7 @@ from qiita_common.analytic import (
     PLACEMENT_METADATA_OTHER_SETTINGS,
     PLACEMENT_METADATA_PARAMS_HASH,
     PLACEMENT_METADATA_STALE_PREP_SAMPLES,
+    PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES,
 )
 from qiita_common.api_paths import (
     URL_ASSEMBLY_GENOME_MAP,
@@ -50,7 +51,7 @@ from qiita_common.assembly_constants import (
     KIND_MAG,
 )
 from qiita_common.auth_constants import Scope
-from qiita_common.placement_constants import PLACEMENT_GENOME_SELECTED_TABLE
+from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
 
 from qiita_control_plane.denovo_genome_quality import genome_quality_parquet
 from qiita_control_plane.repositories.processing import mint_processing
@@ -611,6 +612,7 @@ def _placement_answer(resp) -> tuple[pa.Table, dict]:
     return table, {
         "params_hash": meta[PLACEMENT_METADATA_PARAMS_HASH].decode(),
         "stale": json.loads(meta[PLACEMENT_METADATA_STALE_PREP_SAMPLES]),
+        "unplaced": json.loads(meta[PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES]),
         "other_settings": int(meta[PLACEMENT_METADATA_OTHER_SETTINGS]),
     }
 
@@ -622,9 +624,9 @@ async def test_placement_serves_the_current_placements_candidates(ctx, run, plac
     ps, state, idx = run["prep_sample_idx"], placements["state"], placements["idx"]
     lcg, mag = run["genomes"]["lcg"], run["genomes"]["mag"]
     state["rows"] = [
-        (ps, idx["current"], lcg, "LCG", 11, 0.9, 0.1, 0.2, False),
-        (ps, idx["current"], mag, "MAG", 12, 1.0, 0.3, 0.4, True),
-        (ps, idx["other_cap"], mag, "MAG", 13, 1.0, 0.3, 0.4, True),
+        (ps, idx["current"], lcg, 11, 0.9, 0.1, 0.2),
+        (ps, idx["current"], mag, 12, 1.0, 0.3, 0.4),
+        (ps, idx["other_cap"], mag, 13, 1.0, 0.3, 0.4),
     ]
     resp = await ctx["admin"].post(
         _placement_url(run["minted_run"]), json=_placement_body(run, placements)
@@ -637,30 +639,31 @@ async def test_placement_serves_the_current_placements_candidates(ctx, run, plac
         {
             "prep_sample_idx": ps,
             "genome_idx": lcg,
-            "kind": "LCG",
             "edge_num": 11,
             "like_weight_ratio": 0.9,
             "distal_length": 0.1,
             "pendant_length": 0.2,
-            "on_consensus_edge": False,
             "placement_params_hash": current_hash,
         },
         {
             "prep_sample_idx": ps,
             "genome_idx": mag,
-            "kind": "MAG",
             "edge_num": 12,
             "like_weight_ratio": 1.0,
             "distal_length": 0.3,
             "pendant_length": 0.4,
-            "on_consensus_edge": True,
             "placement_params_hash": current_hash,
         },
     ]
-    assert meta == {"params_hash": current_hash, "stale": [], "other_settings": 4}
+    assert meta == {
+        "params_hash": current_hash,
+        "stale": [],
+        "unplaced": [],
+        "other_settings": 4,
+    }
     assert state["filters"] == [
         (
-            PLACEMENT_GENOME_SELECTED_TABLE,
+            PLACEMENT_GENOME_CANDIDATE_TABLE,
             {"processing_idx": [idx["current"]], "prep_sample_idx": [ps]},
         )
     ]
@@ -680,16 +683,14 @@ async def test_placement_without_a_current_placement_says_so_without_reading_the
     assert resp.status_code == 200, resp.text
     table, meta = _placement_answer(resp)
     assert table.num_rows == 0
-    assert meta == {"params_hash": "", "stale": [], "other_settings": 5}
+    assert meta == {"params_hash": "", "stale": [], "unplaced": [], "other_settings": 5}
     assert state["filters"] == []
 
 
-async def test_placement_names_the_cohorts_stale_runs_and_serves_no_row_of_them(
-    ctx, run, placements
-):
-    """A run of the cohort placed over an earlier membership is named in the metadata.
-    Control: a stale run of a placement under other settings is not asked for, so it
-    does not appear."""
+async def test_placement_names_the_cohorts_stale_and_unplaced_runs(ctx, run, placements):
+    """A run of the cohort placed over an earlier membership is named stale in the
+    metadata. Control: a stale run of a placement under other settings is not asked
+    for, so the prep_sample is named as having no run of the current placement."""
     ps, state, idx = run["prep_sample_idx"], placements["state"], placements["idx"]
     state["stale"] = [(ps, idx["current"]), (ps, idx["older_krepp"])]
     resp = await ctx["admin"].post(
@@ -698,14 +699,15 @@ async def test_placement_names_the_cohorts_stale_runs_and_serves_no_row_of_them(
     assert resp.status_code == 200, resp.text
     table, meta = _placement_answer(resp)
     assert table.num_rows == 0
-    assert meta["stale"] == [ps]
+    assert (meta["stale"], meta["unplaced"]) == ([ps], [])
     state["stale"] = [(ps, idx["older_krepp"])]
     _, control = _placement_answer(
         await ctx["admin"].post(
             _placement_url(run["minted_run"]), json=_placement_body(run, placements)
         )
     )
-    assert control["stale"] == []
+    # The current placement has no run of the prep_sample: unplaced, not stale.
+    assert (control["stale"], control["unplaced"]) == ([], [ps])
 
 
 async def test_placement_reads_the_asked_cap_fraction(ctx, run, placements):
