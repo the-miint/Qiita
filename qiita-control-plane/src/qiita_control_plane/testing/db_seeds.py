@@ -1208,6 +1208,18 @@ async def seed_feature_genome(pool: asyncpg.Pool, *, feature_idx: int, genome_id
     )
 
 
+async def seed_data_type_metric(pool: asyncpg.Pool, *, qc_check_idx: int) -> None:
+    """Insert a valid `prep_sample_data_type_metric` row for a `data_type` QC check."""
+    await pool.execute(
+        "INSERT INTO qiita.prep_sample_data_type_metric ("
+        "  qc_check_idx, n_sampled, marker_16s_n, marker_18s_n,"
+        "  marker_23s_28s_n, marker_5s_5_8s_n, unclassified_n, rfam_release, model_sha256)"
+        " VALUES ($1, 2000, 1000, 500, 0, 0, 500, '15.1', $2)",
+        qc_check_idx,
+        "0" * 64,
+    )
+
+
 async def cleanup_reference_graph(
     pool: asyncpg.Pool, *, reference_idx: int, feature_idxs=(), genome_idxs=()
 ) -> None:

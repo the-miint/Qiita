@@ -337,7 +337,8 @@ async def test_ingest_ena_reads_downloads_a_real_small_run_into_ducklake(
     """`ingest_ena_reads.execute()` called directly against a real, tiny public
     ENA run, through the UNMOCKED `_stage_run_reads` seam (real miint + network)
     and the real `register-files` tail into a real DuckLake. mint_sequence_range
-    is faked, since study resolution is bypassed and no real prep_sample exists."""
+    and get_sequence_range are faked, since study resolution is bypassed and no real
+    prep_sample exists."""
     from qiita_compute_orchestrator import sequence_range_retry
     from qiita_compute_orchestrator.jobs import ingest_ena_reads
     from qiita_compute_orchestrator.sequence_range import MintedSequenceRange
@@ -351,6 +352,12 @@ async def test_ingest_ena_reads_downloads_a_real_small_run_into_ducklake(
         )
 
     monkeypatch.setattr(sequence_range_retry, "mint_sequence_range", _fake_mint)
+
+    async def _no_range(*, http, prep_sample_idx):
+        return None
+
+    # The job reads the run's range before fetching it; no range exists here.
+    monkeypatch.setattr(sequence_range_retry, "get_sequence_range", _no_range)
 
     ena_run_map_path = tmp_path / "ena_run_map.parquet"
     _write_ena_run_map(ena_run_map_path, [(_LIVE_PREP_SAMPLE_IDX, _LIVE_RUN_ACCESSION)])

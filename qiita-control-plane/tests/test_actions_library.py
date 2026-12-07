@@ -784,6 +784,30 @@ def test_reap_staged_reads_removes_files_and_empty_dirs(tmp_path):
     assert not present.parent.exists()
 
 
+def test_reap_staged_reads_removes_an_ena_runs_source_record_too(tmp_path):
+    """An ENA-imported run keeps where its reads came from beside them. A purge that
+    left it would keep every such prep_sample's directory, and a later import of the
+    same prep_sample would read a stale record."""
+    from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
+
+    from qiita_control_plane.actions.sequenced_pool import reap_staged_reads
+
+    reads = compute_reads_staging_path(tmp_path, 11)
+    source = compute_read_source_path(tmp_path, 11)
+    assert source.parent == reads.parent
+    reads.parent.mkdir(parents=True)
+    reads.write_bytes(b"x")
+    source.write_text("{}")
+    # idx 22 died before publishing: only its source record is there.
+    orphan = compute_read_source_path(tmp_path, 22)
+    orphan.parent.mkdir(parents=True)
+    orphan.write_text("{}")
+
+    assert reap_staged_reads(tmp_path, [11, 22]) == 1
+    assert not reads.parent.exists()
+    assert not orphan.parent.exists()
+
+
 async def test_register_files_logs_what_a_load_replaced(monkeypatch, caplog):
     """The data plane replaces some tables on their key rather than appending (its
     REPLACE_KEY_TABLES), so a load can supersede rows an earlier one wrote. The

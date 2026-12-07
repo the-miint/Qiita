@@ -61,7 +61,7 @@ from qiita_common.models import (
     ReferenceStatus,
     read_mask_reason_sql_list,
 )
-from qiita_common.models.ena_import import FailedRunOutcome
+from qiita_common.models.ena_import import FailedRunOutcome, RunOutcome, StoredRunOutcome
 from qiita_common.parquet import (
     PARQUET_COMPRESSION_INTERMEDIATE,
     PARQUET_OPTS_TRANSFER,
@@ -123,6 +123,7 @@ from ..repositories.sequence_range import (
 from ..repositories.sequenced_sample import (
     fetch_empty_ingest_tickets,
     set_sequenced_sample_download_failure,
+    set_sequenced_sample_reads_source,
 )
 from ..repositories.syndna_read_count import (
     fetch_mask_syndna_reference,
@@ -2587,12 +2588,15 @@ async def persist_read_metrics(
 async def persist_ena_run_outcomes(
     pool: asyncpg.Pool, sequenced_pool_idx: int, run_outcomes_path: Path, *, work_ticket_idx: int
 ) -> int:
-    """Record each run in `run_outcomes_path` as a failed download on its sequenced_sample,
-    and release the range `work_ticket_idx` minted for it (no reads were stored);
-    raises if one is not in the pool."""
+    """Record each run in `run_outcomes_path` on its sequenced_sample: a stored run's
+    download source and integrity check, or a failed run's failure, releasing the range
+    `work_ticket_idx` minted for a failed run (no reads were stored). Raises if one is
+    not in the pool. Returns the number of failed runs."""
     if not run_outcomes_path.exists():
         raise FileNotFoundError(f"run_outcomes file not found: {run_outcomes_path}")
-    failed = TypeAdapter(list[FailedRunOutcome]).validate_json(run_outcomes_path.read_bytes())
+    outcomes = TypeAdapter(list[RunOutcome]).validate_json(run_outcomes_path.read_bytes())
+    failed = [o for o in outcomes if isinstance(o, FailedRunOutcome)]
+    stored = [o for o in outcomes if isinstance(o, StoredRunOutcome)]
     async with pool.acquire() as conn, conn.transaction():
         for f in sorted(failed, key=lambda f: f.prep_sample_idx):
             await release_sequence_range_minted_by(
@@ -2608,6 +2612,17 @@ async def persist_ena_run_outcomes(
                 ena_run_accession=f.ena_run_accession,
                 failure_reason=f.failure_reason,
                 failure_type=f.failure_type,
+            )
+        ] + [
+            f"{s.ena_run_accession} (prep_sample {s.prep_sample_idx})"
+            for s in stored
+            if not await set_sequenced_sample_reads_source(
+                conn,
+                sequenced_pool_idx=sequenced_pool_idx,
+                prep_sample_idx=s.prep_sample_idx,
+                ena_run_accession=s.ena_run_accession,
+                reads_source=s.reads_source,
+                download_integrity_check=s.download_integrity_check,
             )
         ]
         if strangers:
@@ -2763,8 +2778,9 @@ async def persist_qc_checks(
     expected_producer: QcProducer,
 ) -> int:
     """Upsert the checks in `qc_checks_path` for `prep_sample_idx` under the producer the
-    workflow declares, taken from the ticket; nothing is written if any entry is bad
-    or the ticket lost its producer."""
+    workflow declares, taken from the ticket, with the `data_type` check's metrics; nothing is
+    written if any entry is bad (`upsert_qc_checks` refuses metrics that do not match their
+    check) or the ticket lost its producer."""
     if not qc_checks_path.exists():
         raise FileNotFoundError(f"qc_checks file not found: {qc_checks_path}")
     checks = TypeAdapter(list[QcCheckResult]).validate_json(qc_checks_path.read_bytes())

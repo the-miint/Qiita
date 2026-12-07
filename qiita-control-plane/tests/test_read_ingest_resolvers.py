@@ -57,6 +57,8 @@ from qiita_control_plane.runner._read_ingest import (
     _barcode_roster_mismatches,
     _copy_masked_to_fastq,
     _preflight_barcode_roster,
+    _resolve_prep_protocol,
+    _workflow_declares_param,
 )
 from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
@@ -1183,6 +1185,46 @@ def test_write_reference_fasta_empty_raises(tmp_path):
 
     with connect_with_miint() as con, pytest.raises(ValueError, match="no sequences"):
         _write_reference_fasta([], tmp_path / "ref.fasta", con)
+
+
+# --- prep_protocol binding -------------------------------------------------------
+
+
+class _ProtocolPool:
+    def __init__(self, name: str):
+        self._name = name
+
+    async def fetchval(self, _query, _prep_sample_idx):
+        return self._name
+
+
+def test_resolve_prep_protocol_binds_the_name_of_the_samples_protocol():
+    scope = {"kind": "prep_sample", "prep_sample_idx": 5}
+    bound = asyncio.run(_resolve_prep_protocol(_ProtocolPool("short_read_amplicon"), scope))
+    assert bound == {"prep_protocol": "short_read_amplicon"}
+
+
+def test_resolve_prep_protocol_refuses_a_protocol_with_no_data_type_threshold():
+    scope = {"kind": "prep_sample", "prep_sample_idx": 5}
+    with pytest.raises(BackendFailure) as exc:
+        asyncio.run(_resolve_prep_protocol(_ProtocolPool("made_up_protocol"), scope))
+    assert exc.value.kind == FailureKind.BAD_INPUT
+    assert "made_up_protocol" in exc.value.reason
+
+
+@pytest.mark.parametrize("kind", ["sequenced_pool", "block", "reference"])
+def test_resolve_prep_protocol_refuses_a_non_prep_sample_scope(kind):
+    with pytest.raises(BackendFailure) as exc:
+        asyncio.run(_resolve_prep_protocol(_ProtocolPool("x"), {"kind": kind}))
+    assert exc.value.kind == FailureKind.BAD_INPUT
+    assert "prep_sample" in exc.value.reason
+
+
+def test_workflow_declares_param_gate():
+    steps = [SimpleNamespace(params={"prep_protocol": "prep_protocol"}), SimpleNamespace(params={})]
+    assert _workflow_declares_param(steps, "prep_protocol")
+    assert not _workflow_declares_param(steps, "other")
+    assert not _workflow_declares_param([_step()], "prep_protocol")
 
 
 # =============================================================================

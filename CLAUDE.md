@@ -151,6 +151,10 @@ two-gate idempotency check, and why the deploy rebuilds SIFs automatically are i
 [`docs/container-images.md`](docs/container-images.md) — read it before editing a
 `.def`, an `entrypoint.sh`, or `workflows/_shared/manifest_writer.py`.
 
+**A bespoke file format between two steps that both run on miint is a red flag.**
+Pass tables streamed from the data plane, or Parquet. A FASTA, TSV or similar file is for a
+step that runs a tool which reads only that format.
+
 ## Naming conventions
 
 **DB tables, REST resource segments, scope strings, OpenAPI tags, and the source files that own them are always singular**, never plural — `reference` not `references`, `auth_event` not `auth_events`, `/user` not `/users`, `reference:read` not `references:read`, `routes/reference.py` not `routes/references.py`, `tests/test_user.py` not `tests/test_users.py`. This applies to junction tables (`user_identity`, not `user_identities`); use `_to_` for many-to-many junctions when both sides need to be named (e.g. `biosample_to_study`). Column names follow the same rule unless the column genuinely holds a list/array.
