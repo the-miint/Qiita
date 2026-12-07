@@ -358,8 +358,9 @@ class BiosampleBulkImportReport(BaseModel):
     """How a bulk biosample import would use each column of its file: the
     metadata columns that fill a global field, fill an existing study-local
     field, or would become new local text fields; the metadata and attribute
-    columns with blank cells; and the metadata columns blank in every row,
-    which are skipped."""
+    columns with blank cells; the metadata columns blank in every row, which are
+    skipped; and the owner_biosample_id field when the import would create it,
+    or None when the study already has it."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -369,6 +370,7 @@ class BiosampleBulkImportReport(BaseModel):
     blank_cells: list[BiosampleBulkImportBlankCells]
     blank_attribute_cells: list[BiosampleBulkImportBlankCells]
     empty_columns: list[str]
+    new_owner_biosample_id_field: BiosampleBulkImportNewStudyFieldColumn | None
 
 
 class BiosampleBulkImportPreview(BaseModel):

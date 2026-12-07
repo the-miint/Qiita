@@ -3567,7 +3567,7 @@ def _near_matches_by_column(
     return near_matches
 
 
-async def _fetch_near_matches(
+async def fetch_near_matches(
     conn: asyncpg.Connection,
     *,
     spec: EntityMetadataSpec,
@@ -3633,7 +3633,7 @@ async def classify_metadata_columns(
     await _require_resolved_fields_writable(
         conn, spec=spec, study_idx=study_idx, resolved=resolved, tiers=tiers
     )
-    new_columns = await _fetch_near_matches(conn, spec=spec, study_idx=study_idx, columns=unknown)
+    new_columns = await fetch_near_matches(conn, spec=spec, study_idx=study_idx, columns=unknown)
     classification = MetadataColumnClassification(resolved=resolved, new_columns=new_columns)
     return classification
 

@@ -4,9 +4,10 @@
   creates nothing until that report is approved (#N).** A run without
   `--approval-code` prints the report — the columns that would fill a global or
   existing study field, those that would become new fields (with near-matching field
-  names), blank cells, and columns blank in every row — and exits 1. Rerunning with
-  the printed code creates the biosamples; a column that names no field becomes a
-  new study-local `text` field in the same transaction.
+  names), the owner's biosample name field when it would be created, blank cells, and
+  columns blank in every row — and exits 1. Rerunning with the printed code creates
+  the biosamples; a column that names no field becomes a new study-local `text` field
+  in the same transaction.
 - **Biosample and prep-sample CLI subcommands can name a study by
   `--study-export-id`, and `create-field` can name the global field to link by its
   internal name (#N).** `--study-export-id` is an alternative to `--study-idx`, and
@@ -23,4 +24,6 @@
   `global_internal_names` setting. A column that the rows use both as an attribute
   and as a metadata key is refused. Under internal names, so is a new column named
   like a global field's display name, and a column that fills a global field whose
-  display name an existing study field not linked to that global holds.
+  display name an existing study field not linked to that global holds. A new
+  owner_biosample_id field is named in the report, so creating it needs the code, and
+  one named like a global field's display name is refused.

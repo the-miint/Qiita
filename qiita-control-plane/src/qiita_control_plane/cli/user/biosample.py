@@ -23,6 +23,7 @@ from qiita_common.models import (
     IDX_KEY,
     UNIQUE_FIELD_KEY,
     BiosampleBulkImportBlankCells,
+    BiosampleBulkImportNewStudyFieldColumn,
     BiosampleBulkImportPreview,
     BiosampleBulkImportRequest,
     BiosampleBulkImportResponse,
@@ -56,6 +57,7 @@ _BULK_IMPORT_PREVIEW_HEADER = (
 _GLOBAL_FIELD_COLUMNS_TITLE = "Columns that would fill a global field:"
 _STUDY_FIELD_COLUMNS_TITLE = "Columns that would fill an existing study field:"
 _NEW_FIELD_COLUMNS_TITLE = "Columns that would become new study-local text fields:"
+_NEW_OWNER_FIELD_TITLE = "The owner's biosample name field that would be created (unique, text):"
 _BLANK_CELLS_TITLE = "Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):"  # noqa: E501
 _BLANK_ATTRIBUTE_CELLS_TITLE = "Attribute columns with blank cells (the attribute stays unset and can be set later with `qiita biosample patch`):"  # noqa: E501
 _EMPTY_COLUMNS_TITLE = "Columns blank in every row (skipped; no field is created):"
@@ -250,12 +252,9 @@ def _format_bulk_import_preview(
     with the stale-code line when the run sent `sent_code` and it no longer
     matches."""
     report = preview.report
-    new_column_lines = [
-        f"{c.column} (resembles {', '.join(_near_match_entry(m) for m in c.near_matches)})"
-        if c.near_matches
-        else c.column
-        for c in report.new_study_local_field_columns
-    ]
+    new_column_lines = [_new_field_entry(c) for c in report.new_study_local_field_columns]
+    new_owner_field = report.new_owner_biosample_id_field
+    new_owner_field_lines = [] if new_owner_field is None else [_new_field_entry(new_owner_field)]
     study_field_lines = [
         f"{c.column}: data type {c.data_type}"
         + (
@@ -277,6 +276,7 @@ def _format_bulk_import_preview(
         ),
         (_STUDY_FIELD_COLUMNS_TITLE, study_field_lines),
         (_NEW_FIELD_COLUMNS_TITLE, new_column_lines),
+        (_NEW_OWNER_FIELD_TITLE, new_owner_field_lines),
         (_BLANK_CELLS_TITLE, [_blank_cells_entry(b) for b in report.blank_cells]),
         (
             _BLANK_ATTRIBUTE_CELLS_TITLE,
@@ -295,6 +295,14 @@ def _format_bulk_import_preview(
             lines += [f"  - {entry}" for entry in entries]
     preview_text = "\n".join(lines)
     return preview_text
+
+
+def _new_field_entry(new_field: BiosampleBulkImportNewStudyFieldColumn) -> str:
+    """Return one new-field entry, with the field names that it resembles."""
+    if not new_field.near_matches:
+        return new_field.column
+    hints = ", ".join(_near_match_entry(m) for m in new_field.near_matches)
+    return f"{new_field.column} (resembles {hints})"
 
 
 def _near_match_entry(near_match: FieldNearMatch) -> str:

@@ -250,6 +250,10 @@ _PREVIEW_DETAIL = {
         "blank_cells": [{"column": "depth", "blank_count": 1, "row_count": 2}],
         "blank_attribute_cells": [{"column": "matrix_tube_id", "blank_count": 1, "row_count": 2}],
         "empty_columns": ["extra"],
+        "new_owner_biosample_id_field": {
+            "column": _OWNER_BIOSAMPLE_ID_COLUMN,
+            "near_matches": [{"name": "sample_id", "scope": "local", "name_kind": "display_name"}],
+        },
     },
 }
 # What `_PREVIEW_DETAIL` prints to stderr after its header.
@@ -262,6 +266,8 @@ Columns that would fill an existing study field:
 Columns that would become new study-local text fields:
   - colection date (resembles 'collection date' [global display_name], 'collection_date' [global internal_name])
   - notes
+The owner's biosample name field that would be created (unique, text):
+  - sample_name (resembles 'sample_id' [study-local display_name])
 Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):
   - depth: 1 of 2 cells blank
 Attribute columns with blank cells (the attribute stays unset and can be set later with `qiita biosample patch`):

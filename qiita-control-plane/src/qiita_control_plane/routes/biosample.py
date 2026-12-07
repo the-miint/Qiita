@@ -128,6 +128,7 @@ from ..repositories._sample_helpers import (
     fetch_global_fields,
     fetch_global_fields_by_keys,
     fetch_global_metadata,
+    fetch_near_matches,
     fetch_study_fields_by_display_names,
     fetch_study_fields_for_study,
     fetch_visible_metadata_last_change,
@@ -239,6 +240,7 @@ _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
 _AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
 _MSG_BULK_IMPORT_INTERRUPTED = "the batch waited on another import or edit on this study or for this owner and was interrupted; nothing was stored — resubmit the identical request"  # noqa: E501
 _MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL = "column {column!r} would become a new study-local field with the same name as a global field; rename it to the global field's internal_name {internal_name!r}, or link it to that global field with create-field"  # noqa: E501
+_MSG_BULK_IMPORT_OWNER_FIELD_NAMES_GLOBAL = "owner_biosample_id_field_name {name!r} would become a new study-local field with the same name as a global field; choose a different name"  # noqa: E501
 _MSG_BULK_IMPORT_GLOBAL_NAME_TAKEN = "column {global_column!r} fills global field {display_name!r}, but this study's existing field {display_name!r} is not linked to that global field, so its values cannot be written here"  # noqa: E501
 _MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
 _MSG_BULK_IMPORT_APPROVAL_STALE = f"nothing was created. {BIOSAMPLE_BULK_IMPORT_STALE_CODE}"
@@ -515,7 +517,8 @@ async def _bulk_import_report(
     error, and nothing is reported. A 422 also answers a file with a new column
     named like a global field's display_name, and one with a column that fills a
     global field directly whose display_name a study field not linked to that
-    global already holds."""
+    global already holds, and one whose new owner_biosample_id field is named like
+    a global field's display_name."""
     row_count = len(body.rows)
     filled_counts = Counter(key for row in body.rows for key in row.metadata)
     attribute_columns = body.attribute_columns
@@ -563,6 +566,27 @@ async def _bulk_import_report(
                 column=column, internal_name=global_row.internal_name
             )
             raise HTTPException(status_code=422, detail=detail)
+
+    # The owner_biosample_id field is created on first use, so the report names it
+    # when it is new; named like a global's display_name, it would block that global.
+    owner_field_name = body.rows[0].owner_biosample_id_field_name
+    existing_owner_fields = await fetch_study_fields_by_display_names(
+        conn, spec=BIOSAMPLE_METADATA_SPEC, study_idx=study_idx, display_names=[owner_field_name]
+    )
+    new_owner_field = None
+    if owner_field_name not in existing_owner_fields:
+        globals_named_like_owner = await fetch_global_fields_by_keys(
+            conn, spec=BIOSAMPLE_METADATA_SPEC, keys=[owner_field_name]
+        )
+        if globals_named_like_owner:
+            detail = _MSG_BULK_IMPORT_OWNER_FIELD_NAMES_GLOBAL.format(name=owner_field_name)
+            raise HTTPException(status_code=422, detail=detail)
+        owner_near_matches = await fetch_near_matches(
+            conn, spec=BIOSAMPLE_METADATA_SPEC, study_idx=study_idx, columns=[owner_field_name]
+        )
+        new_owner_field = BiosampleBulkImportNewStudyFieldColumn(
+            column=owner_field_name, near_matches=owner_near_matches[owner_field_name]
+        )
 
     # Refuse a direct global match whose display_name another study field holds.
     direct_globals = {
@@ -613,6 +637,7 @@ async def _bulk_import_report(
         blank_cells=[b for b in blank_cells if b.column not in attribute_columns],
         blank_attribute_cells=[b for b in blank_cells if b.column in attribute_columns],
         empty_columns=empty_columns,
+        new_owner_biosample_id_field=new_owner_field,
     )
     return report
 

@@ -6794,6 +6794,7 @@ _EMPTY_BULK_REPORT = {
     "blank_cells": [],
     "blank_attribute_cells": [],
     "empty_columns": [],
+    "new_owner_biosample_id_field": None,
 }
 
 
@@ -6831,6 +6832,15 @@ def _named_like_global_detail(column: str, internal_name: str) -> str:
         f" a global field; rename it to the global field's internal_name {internal_name!r},"
         " or link it to that global field with create-field"
     )
+
+
+def _new_owner_field(rows: list[dict], near_matches: list[dict] | None = None) -> dict:
+    """Return the report entry for the owner-biosample-id field that `rows` name,
+    as a field the import would create."""
+    return {
+        "column": rows[0]["owner_biosample_id_field_name"],
+        "near_matches": near_matches or [],
+    }
 
 
 async def _bulk_study_counts(ctx, study_idx: int) -> tuple[int, int]:
@@ -6874,6 +6884,7 @@ async def test_import_biosamples_bulk_preview(ctx, matched_on, global_internal_n
     assert resp.status_code == 409, resp.text
     detail = resp.json()["detail"]
     report = {
+        "new_owner_biosample_id_field": _new_owner_field(rows),
         "global_field_columns": [
             {
                 "column": global_column,
@@ -6998,6 +7009,7 @@ async def test_import_biosamples_bulk_approval_code_stale(ctx):
     detail = resp.json()["detail"]
     report = {
         **_EMPTY_BULK_REPORT,
+        "new_owner_biosample_id_field": _new_owner_field(rows),
         "study_local_field_columns": [
             {
                 "column": new_column,
@@ -7032,6 +7044,7 @@ async def test_import_biosamples_bulk_approval_code_wrong(ctx):
     assert resp.status_code == 409, resp.text
     report = {
         **_EMPTY_BULK_REPORT,
+        "new_owner_biosample_id_field": _new_owner_field(rows),
         "global_field_columns": [
             {
                 "column": global_field["display_name"],
@@ -7070,6 +7083,7 @@ async def test_import_biosamples_bulk_preview_attribute_named_metadata_column(ct
     assert preview.status_code == 409, preview.text
     report = {
         **_EMPTY_BULK_REPORT,
+        "new_owner_biosample_id_field": _new_owner_field(rows),
         "study_local_field_columns": [
             {
                 "column": "matrix_tube_id",
@@ -7176,13 +7190,18 @@ async def test_import_biosamples_bulk_new_column_fields_roll_back(ctx):
     ids=["no-columns", "filled-attribute-column", "code-ignored"],
 )
 async def test_import_biosamples_bulk_no_report(ctx, attribute_column, approval_code):
-    """Tests the case where a file's report would be empty (no columns besides the
-    owner id, or only attribute columns with every cell filled): the rows are
-    created on the first call, and an approval code sent with it is ignored."""
+    """Tests the case where a file's report would be empty (an existing owner id
+    field, and no other columns or only attribute columns with every cell filled):
+    the rows are created on the first call, and an approval code sent with it is
+    ignored."""
     study_idx = await _seed_study(
         ctx, owner_idx=ctx["wet_session"]["principal_idx"], suffix="bulk-no-report"
     )
-    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A", "B"])
+    owner_field = unique_field_name("BulkId")
+    first_rows = _bulk_rows(ctx["wet_session"]["principal_idx"], owner_field, ["Z"])
+    first = await _post_biosamples_bulk(ctx["wet"], ctx, study_idx, first_rows)
+    assert first.status_code == 201, first.text
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], owner_field, ["A", "B"])
     if attribute_column:
         for row in rows:
             row["matrix_tube_id"] = unique_matrix_tube_id()
@@ -7194,7 +7213,51 @@ async def test_import_biosamples_bulk_no_report(ctx, attribute_column, approval_
 
     assert resp.status_code == 201, resp.text
     links, _ = await _bulk_study_counts(ctx, study_idx)
-    assert links == 2
+    assert links == 3
+
+
+async def test_import_biosamples_bulk_preview_new_owner_field(ctx):
+    """Tests the case where a file with no other columns names an owner id field
+    that the study lacks but that resembles one of its fields: the route answers
+    with a report naming the field it would create, with the near match, and
+    creates nothing."""
+    study_idx, _, local_name = await _seed_bulk_report_study(ctx, suffix="bulk-new-owner")
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], local_name[:-1], ["A"])
+    payload = {"rows": rows, "columns": []}
+
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+
+    near_match = {"name": local_name, "scope": "local", "name_kind": "display_name"}
+    report = {
+        **_EMPTY_BULK_REPORT,
+        "new_owner_biosample_id_field": _new_owner_field(rows, [near_match]),
+    }
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["report"] == report
+    assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
+
+
+@pytest.mark.parametrize("global_internal_names", [False, True], ids=["display", "internal"])
+async def test_import_biosamples_bulk_preview_owner_field_named_like_global(
+    ctx, global_internal_names
+):
+    """Tests the case where a file names a new owner id field with a global
+    field's display_name, under either naming setting: the request is refused
+    with a 422, not a report, and nothing is created."""
+    study_idx, global_field, _ = await _seed_bulk_report_study(ctx, suffix="bulk-owner-global")
+    owner_field = global_field["display_name"]
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], owner_field, ["A"])
+    rows[0]["global_internal_names"] = global_internal_names
+    payload = {"rows": rows, "columns": []}
+
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+
+    expected_detail = (
+        f"owner_biosample_id_field_name {owner_field!r} would become a new study-local"
+        " field with the same name as a global field; choose a different name"
+    )
+    assert (resp.status_code, resp.json()["detail"]) == (422, expected_detail)
+    assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
 
 
 async def test_import_biosamples_bulk_preview_classification_error(ctx):
@@ -7284,6 +7347,7 @@ async def test_import_biosamples_bulk_preview_linked_study_field(ctx):
 
     report = {
         **_EMPTY_BULK_REPORT,
+        "new_owner_biosample_id_field": _new_owner_field(rows),
         "study_local_field_columns": [
             {
                 "column": alias,

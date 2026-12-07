@@ -165,7 +165,7 @@ of three kinds.
 **The owner's biosample name.** One column, under any header you choose (such as
 `sample_id`), holds your own name for each biosample, the name that matches your own
 records. Every row needs one. It is stored under a field of that name, created on this
-study the first time it is used. It does not travel with the biosample: someone reading
+study the first time it is used; the report below names it then. It does not travel with the biosample: someone reading
 the biosample on its own sees only the shared metadata, but anyone with `member` access
 or above on *this study* sees it, so keep any personally identifying information out
 of it.
@@ -220,12 +220,13 @@ ask your operator for the full list. A blank or other control is marked by a
 ### The report and the approval code
 
 The first run of `bulk-create` on a file creates nothing, unless its report would be
-empty (only the owner's names and fully filled attribute columns). It prints a report
-to stderr of how each column would be used — the columns that would fill a global
-field or an existing study field, with each field's data type; those that would become
-new `text` fields, with any field names that they resemble, to catch a misspelled header;
-the columns with blank cells; and the columns blank in every row, which are skipped —
-and exits with status 1. The report's first lines carry an approval code.
+empty (only the owner's names, under a field the study already has, and fully filled
+attribute columns). It prints a report to stderr of how each column would be used — the
+columns that would fill a global field or an existing study field, with each field's
+data type; those that would become new `text` fields, with any field names that they
+resemble, to catch a misspelled header; the owner's biosample name field, when the run
+would create it, with the field names that it resembles; the columns with blank cells;
+and the columns blank in every row, which are skipped — and exits with status 1. The report's first lines carry an approval code.
 
 If every column is used as you intend, run the same command again with
 `--approval-code` and that code: the biosamples and any new fields are then created
@@ -266,12 +267,15 @@ If not, change the file (for example, rename a column to a global field's name),
 Columns that would fill a global field:
   - qiita_sample_type: global field 'qiita sample type' (internal_name 'qiita_sample_type'), matched on internal_name; data type terminology
   - host_taxon_id: global field 'host taxon id' (internal_name 'host_taxon_id'), matched on internal_name; data type terminology
+The owner's biosample name field that would be created (unique, text):
+  - sample_id
 Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):
   - host_taxon_id: 1 of 4 cells blank
 ```
 
 `matrix_tube_id` is an attribute column with every cell filled, so the report has
-nothing to say about it. The extraction blank has no host, so its blank
+nothing to say about it. This is the study's first import under `sample_id`, so the
+report names the field that would hold the owner's names. The extraction blank has no host, so its blank
 `host_taxon_id` cell is intended. Without `--global-internal-names`, both headers
 would have been listed as new text fields resembling the global fields — a sign to add
 the flag. Every column is used as intended, so approve:
@@ -325,6 +329,8 @@ Columns that would become new study-local text fields:
   - sampling_timepoint
   - notes
   - sample_position
+The owner's biosample name field that would be created (unique, text):
+  - sample_code
 Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):
   - host_taxon_id: 1 of 5 cells blank
   - sampling_timepoint: 1 of 5 cells blank
@@ -347,6 +353,8 @@ Columns that would become new study-local text fields:
   - sampling_timepoint
   - notes
   - sample_position
+The owner's biosample name field that would be created (unique, text):
+  - sample_code
 ```
 
 (followed by the same blank-cell sections). The report has a new code; rerun with it to
