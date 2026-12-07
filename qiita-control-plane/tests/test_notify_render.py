@@ -196,6 +196,40 @@ def test_partial_download_row_flags_failed_runs_and_batch_in_text_and_html():
     assert rendered.html.count("partial:") == 2
 
 
+def test_download_row_names_where_its_reads_came_from_in_text_and_html():
+    """A landed download says how many of its pool's stored runs came from each
+    archive: runs, not reads, so the label says runs."""
+    rendered = render_work_ticket_digest(
+        recipient="pi@example.org",
+        tickets=[
+            {
+                **_ticket(1, action_id="download-ena-study"),
+                "reads_sources": {"sra": 3, "ena": 1},
+            },
+            {
+                **_ticket(2, action_id="download-ena-study"),
+                "failed_runs": 1,
+                "batch_idx": 7,
+                "reads_sources": {"ena": 2},
+            },
+        ],
+        generated_at=_GENERATED_AT,
+        active_rows=[],
+        held_total=0,
+    )
+    lines = rendered.text.splitlines()
+    assert (
+        "  - ticket 1: download-ena-study v1 -> completed, stored runs: 3 from SRA, 1 from ENA"
+        in lines
+    )
+    assert (
+        "  - ticket 2: download-ena-study v1 -> completed,"
+        " partial: 1 run failed (see qiita ena-import-status 7), stored runs: 2 from ENA"
+    ) in lines
+    assert "stored runs: 3 from SRA, 1 from ENA" in " ".join(rendered.html.split())
+    assert "stored runs: 2 from ENA" in " ".join(rendered.html.split())
+
+
 def test_active_count_reported_in_body_and_subject():
     # A digest sent mid-fanout must say where in the batch the recipient is, not
     # just what terminalized.

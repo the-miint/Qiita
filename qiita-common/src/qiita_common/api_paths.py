@@ -486,6 +486,13 @@ def compute_reads_staging_path(staging_root: Path, prep_sample_idx: int) -> Path
     return staging_root / "reads" / str(prep_sample_idx) / "read.parquet"
 
 
+def compute_read_source_path(staging_root: Path, prep_sample_idx: int) -> Path:
+    """Canonical filesystem path for the record of where a prep_sample's staged reads
+    were downloaded from: ``read_source.json`` beside its
+    ``compute_reads_staging_path`` copy, in the same directory."""
+    return compute_reads_staging_path(staging_root, prep_sample_idx).with_name("read_source.json")
+
+
 # =============================================================================
 # /sequence-range/* — control-plane sequence_idx allocator
 # =============================================================================

@@ -25,7 +25,9 @@ dedup preserving order, the no-per-row-access-predicate behavior, auth
 and scope guards, and the request-model rejection paths.
 """
 
+import asyncio
 import secrets
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 import pytest
@@ -47,12 +49,18 @@ from qiita_common.models import (
 )
 
 from qiita_control_plane.repositories.exported_entity import EntityKind
+from qiita_control_plane.repositories.study import (
+    get_or_create_study_by_ena_accessions,
+    lock_study_accession,
+)
+from qiita_control_plane.routes import study as study_routes
 from qiita_control_plane.testing.db_seeds import (
     fetch_export_entity_id,
     seed_service_principal,
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 from qiita_control_plane.testing.unique_names import unique_accession
 
 from .conftest import (
@@ -1270,6 +1278,150 @@ async def test_patch_study_duplicate_bioproject_accession_409(ctx):
     )
     assert resp.status_code == 409
     assert resp.json()["detail"] == "bioproject_accession already in use"
+
+
+# ===========================================================================
+# Writes naming the accession of a study another transaction holds uncommitted
+# ===========================================================================
+# A first ENA import creates its study and registers into it in one transaction,
+# so the study row stays uncommitted for as long as registration runs. A native
+# create or edit naming the same accession waits on that row's unique-index entry;
+# the route bounds the wait and answers 409, rather than holding the
+# request until the app pool's command_timeout ends it in a 500.
+
+_HOLDER_WAIT_BOUND_MS = 300
+
+
+@asynccontextmanager
+async def _import_creating_study(ctx, *, bioproject: str, ena_study: str):
+    """Hold a study open as a first ENA import does: created under the accession
+    lock and not yet committed. Rolls back on exit, as a failed import does."""
+    async with ctx["pool"].acquire() as conn:
+        tr = conn.transaction()
+        await tr.start()
+        try:
+            await lock_study_accession(conn, bioproject_accession=bioproject)
+            _, created = await get_or_create_study_by_ena_accessions(
+                conn,
+                bioproject_accession=bioproject,
+                ena_study_accession=ena_study,
+                owner_idx=ctx["user_session"]["principal_idx"],
+                created_by_idx=ctx["user_session"]["principal_idx"],
+                title=_unique_title("importing"),
+            )
+            assert created
+            yield conn
+        finally:
+            await tr.rollback()
+
+
+def _accession_pair() -> dict[str, str]:
+    return {
+        "bioproject_accession": f"PRJEB{secrets.randbelow(10**9):09d}",
+        "ena_study_accession": f"ERP{secrets.randbelow(10**9):09d}",
+    }
+
+
+async def _patch_new_study(ctx, field: str, value: str):
+    created = await _post_study(ctx["user"], ctx, title=_unique_title("patch-held"))
+    assert created.status_code == 201, created.text
+    study_idx = created.json()["study_idx"]
+    if_match = await etag_for_row(ctx["pool"], table="qiita.study", row_idx=study_idx)
+    return await ctx["user"].patch(
+        URL_STUDY_BY_IDX.format(study_idx=study_idx),
+        json={field: value},
+        headers={"If-Match": if_match},
+    )
+
+
+@pytest.mark.parametrize("verb", ["post", "patch"])
+@pytest.mark.parametrize("field", ["bioproject_accession", "ena_study_accession"])
+async def test_write_naming_an_accession_an_import_holds_answers_409(ctx, monkeypatch, verb, field):
+    """Whether the import commits (and the write is then a 409) or rolls back (and
+    the write then lands) is not known while it runs; the answer is a 409 (why:
+    `routes.study._accession_held`), sent while the import still holds the study."""
+    monkeypatch.setattr(study_routes, "_ACCESSION_WRITE_LOCK_TIMEOUT_MS", _HOLDER_WAIT_BOUND_MS)
+    accessions = _accession_pair()
+    async with _import_creating_study(
+        ctx,
+        bioproject=accessions["bioproject_accession"],
+        ena_study=accessions["ena_study_accession"],
+    ):
+        if verb == "post":
+            write = _post_study(
+                ctx["user"], ctx, title=_unique_title("held"), **{field: accessions[field]}
+            )
+        else:
+            write = _patch_new_study(ctx, field, accessions[field])
+        resp = await asyncio.wait_for(write, timeout=10)
+    assert resp.status_code == 409, resp.text
+    assert "Retry-After" not in resp.headers
+    # A client reads the detail; it names what is happening, not the database's terms.
+    detail = resp.json()["detail"]
+    assert "being created" in detail and "ENA import" in detail
+    assert "transaction" not in detail and "uncommitted" not in detail
+
+
+async def test_patch_waiting_on_a_concurrent_patch_of_the_row_still_answers_412(ctx, monkeypatch):
+    """The bound starts after the FOR UPDATE preflight, so a PATCH queued behind another
+    edit of the same row outwaits it and then reads the stale If-Match as 412; only
+    the write itself is bounded."""
+    monkeypatch.setattr(study_routes, "_ACCESSION_WRITE_LOCK_TIMEOUT_MS", _HOLDER_WAIT_BOUND_MS)
+    created = await _post_study(ctx["user"], ctx, title=_unique_title("patch-queued"))
+    assert created.status_code == 201, created.text
+    study_idx = created.json()["study_idx"]
+    if_match = await etag_for_row(ctx["pool"], table="qiita.study", row_idx=study_idx)
+    task = None
+    try:
+        async with ctx["pool"].acquire() as holder:
+            async with holder.transaction():
+                await holder.execute(
+                    "UPDATE qiita.study SET alias = 'first' WHERE idx = $1", study_idx
+                )
+                task = asyncio.create_task(
+                    ctx["user"].patch(
+                        URL_STUDY_BY_IDX.format(study_idx=study_idx),
+                        json={"alias": "second"},
+                        headers={"If-Match": if_match},
+                    )
+                )
+                await asyncio.wait_for(until_blocked_by(ctx["pool"], holder, task), timeout=10)
+                await asyncio.sleep(_HOLDER_WAIT_BOUND_MS * 2 / 1000)
+                assert not task.done()
+        resp = await asyncio.wait_for(task, timeout=10)
+    finally:
+        await cancel_unfinished(task)
+    assert resp.status_code == 412, resp.text
+
+
+async def test_post_naming_an_accession_lands_once_the_import_holding_it_rolls_back(
+    ctx, monkeypatch
+):
+    """The bound only ends a wait that outlasts it: a create waiting on an import
+    that rolls back in time creates the study, as it would have with no import."""
+    monkeypatch.setattr(study_routes, "_ACCESSION_WRITE_LOCK_TIMEOUT_MS", 10_000)
+    accessions = _accession_pair()
+    task = None
+    try:
+        async with _import_creating_study(
+            ctx,
+            bioproject=accessions["bioproject_accession"],
+            ena_study=accessions["ena_study_accession"],
+        ) as holder:
+            task = asyncio.create_task(
+                _post_study(
+                    ctx["user"],
+                    ctx,
+                    title=_unique_title("after-rollback"),
+                    bioproject_accession=accessions["bioproject_accession"],
+                )
+            )
+            await asyncio.wait_for(until_blocked_by(ctx["pool"], holder, task), timeout=10)
+            assert not task.done()
+        resp = await asyncio.wait_for(task, timeout=10)
+    finally:
+        await cancel_unfinished(task)
+    assert resp.status_code == 201, resp.text
 
 
 # ===========================================================================

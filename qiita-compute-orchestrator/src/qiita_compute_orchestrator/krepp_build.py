@@ -40,8 +40,8 @@ KREPP_VERSION_KEY = "krepp version"
 RECORDED_METADATA_KEYS = (KREPP_VERSION_KEY, "k", "w", "h", "m", "frac")
 # The manifest field holding the recorded metadata.
 MANIFEST_SETTINGS_KEY = "settings"
-# The manifest field holding the tree registration compared with the reference's,
-# relative to the build folder.
+# The manifest field naming the index's tree file (relative to the build folder),
+# which registration compares with the reference's tree.
 MANIFEST_TREE_FILE_KEY = "tree_file"
 
 
@@ -57,7 +57,7 @@ class KreppBuildInvalid(SealedFolderInvalid):
 @dataclass(frozen=True)
 class Inventory:
     """What registration needs from `index/`: the recorded settings, every file, and
-    the tree file a placement uses."""
+    the index's tree file, which it compares with the reference's tree."""
 
     settings: dict[str, str]
     files: tuple[str, ...]

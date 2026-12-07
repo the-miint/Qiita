@@ -7,12 +7,14 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_QC_CHECK_BY_PREP_SAMPLE
 from qiita_common.models import QcCheck, QcCheckState, QcSeverity, Tier, WorkTicketState
+from qiita_common.qc_metrics import MarkerClass
 
 from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
     seed_action_if_absent,
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
+    seed_data_type_metric,
     seed_prep_sample_to_study_link,
     seed_user_principal,
     set_study_default_tier,
@@ -44,11 +46,12 @@ async def _seed_ticket(pool, *, principal_idx: int, version: str, prep_sample_id
 async def _add_check(
     pool, ticket_idx: int, prep_sample_idx: int, check: QcCheck, severity: QcSeverity, **kw
 ):
-    await pool.execute(
+    return await pool.fetchval(
         "INSERT INTO qiita.prep_sample_qc_check"
         ' (prep_sample_idx, "check", severity, reason, measured_value, threshold,'
         "  work_ticket_idx, state, invalidated_at, invalidated_by_idx, invalidation_reason)"
-        " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
+        " RETURNING idx",
         prep_sample_idx,
         check,
         severity,
@@ -213,6 +216,32 @@ async def test_viewer_reads_rows_and_verdict(ctx):
     assert classifier["state"] == QcCheckState.INVALIDATED
     assert classifier["invalidation_reason"] == "replaced"
     assert "invalidated_by_idx" not in classifier
+
+
+async def test_data_type_metric_is_an_object_on_one_row_and_null_on_another(ctx):
+    ps_idx, ticket_idx, study_idx = await ctx["make_prep_sample"]()
+    await _as_viewer(ctx, study_idx)
+    pool = ctx["pool"]
+    check_idx = await _add_check(pool, ticket_idx, ps_idx, QcCheck.DATA_TYPE, QcSeverity.INFO)
+    await seed_data_type_metric(pool, qc_check_idx=check_idx)
+    await _add_check(pool, ticket_idx, ps_idx, QcCheck.COMPOSITION, QcSeverity.INFO)
+
+    body = (await ctx["user"].get(_url(ps_idx))).json()
+
+    by_check = {c["check"]: c for c in body["checks"]}
+    assert by_check[QcCheck.DATA_TYPE]["data_type_metric"] == {
+        "n_sampled": 2000,
+        "counts": {
+            MarkerClass.MARKER_16S: 1000,
+            MarkerClass.MARKER_18S: 500,
+            MarkerClass.MARKER_23S_28S: 0,
+            MarkerClass.MARKER_5S_5_8S: 0,
+            "unclassified": 500,
+        },
+        "rfam_release": "15.1",
+        "model_sha256": "0" * 64,
+    }
+    assert by_check[QcCheck.COMPOSITION]["data_type_metric"] is None
 
 
 async def test_viewer_on_prep_sample_with_no_rows_gets_empty(ctx):
