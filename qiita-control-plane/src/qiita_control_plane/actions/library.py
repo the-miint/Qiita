@@ -26,7 +26,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 import asyncpg
@@ -3264,15 +3264,23 @@ async def mask_metrics_data(
     return json.loads(results[0].body.to_pybytes())
 
 
-async def current_placement_runs(
+class PlacementRuns(NamedTuple):
+    """Every run of some placements: `current`, placed over the membership the lake
+    holds now, and `stale`, placed over one it no longer holds."""
+
+    current: list[PlacementRunKey]
+    stale: list[PlacementRunKey]
+
+
+async def placement_runs(
     *,
     processing_idxs: list[int],
     signing_key: bytes,
     data_plane_url: str,
-) -> list[PlacementRunKey]:
-    """The current runs of the placements `processing_idxs` names (placed over the
-    membership the lake holds now), from the data plane's `current_placement_runs`
-    DoAction. Raises pyarrow.flight.FlightError on transport / data-plane failure."""
+) -> PlacementRuns:
+    """The runs of the placements `processing_idxs` names, from the data plane's
+    `current_placement_runs` DoAction. Raises pyarrow.flight.FlightError on transport /
+    data-plane failure."""
     results = await run_signed_flight_call(
         lambda: sign_action(
             action="current_placement_runs",
@@ -3283,10 +3291,24 @@ async def current_placement_runs(
     )
     if not results:
         raise RuntimeError("current_placement_runs DoAction returned no result")
-    return [
-        PlacementRunKey.model_validate(run)
-        for run in json.loads(results[0].body.to_pybytes())["runs"]
-    ]
+    answer = json.loads(results[0].body.to_pybytes())
+    return PlacementRuns(
+        current=[PlacementRunKey.model_validate(run) for run in answer["runs"]],
+        stale=[PlacementRunKey.model_validate(run) for run in answer["stale_runs"]],
+    )
+
+
+async def current_placement_runs(
+    *,
+    processing_idxs: list[int],
+    signing_key: bytes,
+    data_plane_url: str,
+) -> list[PlacementRunKey]:
+    """The current runs of the placements `processing_idxs` names (`placement_runs`)."""
+    runs = await placement_runs(
+        processing_idxs=processing_idxs, signing_key=signing_key, data_plane_url=data_plane_url
+    )
+    return runs.current
 
 
 async def delete_read_mask_block_data(

@@ -144,6 +144,20 @@ SHEAR_KEEP_SET_RELATION = "phylogeny_keep_set"
 # reaches this recipe with its tip intact, and nothing else would drop it.
 BLOCKED_FEATURE_TABLE = "blocked_feature"
 
+# Where the de novo arm's genomes sit on the reference's tree, staged for a combined
+# build's tree: the rows the assembly placement route served, one or more per placed
+# genome (`sidecar.denovo_placement_table_sql`).
+DENOVO_PLACEMENT_TABLE = "denovo_genome_placement"
+
+# Over the tree whose tips carry published names (`SHEAR_INPUT_RELATION`), each a
+# VIEW but the resolved tree: the placements of the PUBLISHED de novo genomes, named
+# by their handles, in the shape miint's `tree_resolve_placement` reads; the published
+# de novo genomes with no placement; and the tree with the placed genomes inserted
+# as tips, which the shear reads (`sidecar.resolved_tree_sql`).
+PLACEMENT_INPUT_RELATION = "phylogeny_placements"
+UNPLACED_DENOVO_RELATION = "phylogeny_unplaced_names"
+RESOLVED_TREE_RELATION = "phylogeny_resolved"
+
 # The sheared tree, materialized — see `sheared_tree_table_sql`.
 TREE_TABLE = "sheared_tree"
 
@@ -182,12 +196,16 @@ def drop_ogu_input_table_sql() -> str:
     return f"DROP TABLE {OGU_INPUT_TABLE}"
 
 
-def drop_phylogeny_statements() -> tuple[str, ...]:
-    """Release the whole-reference tree and the two views over it, once the shear has
-    materialized its result. The views go first because they read the table."""
+def drop_phylogeny_statements(*, resolved_is_table: bool) -> tuple[str, ...]:
+    """Release the whole-reference tree and the relations over it, once the shear has
+    materialized its result. Each view goes before what it reads. `resolved_is_table`
+    is whether `RESOLVED_TREE_RELATION` was materialized (`sidecar.resolved_tree_sql`)."""
     return (
-        f"DROP VIEW {SHEAR_INPUT_RELATION}",
+        f"DROP {'TABLE' if resolved_is_table else 'VIEW'} {RESOLVED_TREE_RELATION}",
         f"DROP VIEW {SHEAR_KEEP_SET_RELATION}",
+        f"DROP VIEW {UNPLACED_DENOVO_RELATION}",
+        f"DROP VIEW {PLACEMENT_INPUT_RELATION}",
+        f"DROP VIEW {SHEAR_INPUT_RELATION}",
         f"DROP TABLE {PHYLOGENY_TABLE}",
         f"DROP TABLE {BLOCKED_FEATURE_TABLE}",
     )

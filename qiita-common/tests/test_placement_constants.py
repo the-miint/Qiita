@@ -10,6 +10,7 @@ import pytest
 from qiita_common.placement_constants import (
     JEST_VERSION,
     MEMBERSHIP_FINGERPRINT_SQL,
+    PLACEMENT_GENOME_SELECTED_COLUMNS,
     PLACEMENT_RUN_KEY,
     PLACEMENT_RUN_TABLE,
     PLACEMENT_TABLES,
@@ -104,8 +105,8 @@ def test_the_data_planes_current_runs_answer_names_the_models_fields():
     src = (_DUCKLAKE_RS.parent / "flight_service" / "export.rs").read_text()
     (body,) = re.findall(r"struct PlacementRunKey \{(.*?)\}", src, re.S)
     assert re.findall(r"pub (\w+):", body) == list(PlacementRunKey.model_fields)
-    # The envelope key on both sides.
-    assert 'json!({ "runs": runs })' in src
+    # The envelope keys on both sides.
+    assert 'json!({ "runs": runs, "stale_runs": stale_runs })' in src
     library = (
         Path(__file__).resolve().parents[2]
         / "qiita-control-plane"
@@ -114,7 +115,17 @@ def test_the_data_planes_current_runs_answer_names_the_models_fields():
         / "actions"
         / "library.py"
     ).read_text()
-    assert 'results[0].body.to_pybytes())["runs"]' in library
+    assert 'answer["runs"]' in library
+    assert 'answer["stale_runs"]' in library
+
+
+def test_the_selected_placement_columns_match_the_lake_macro():
+    """The control plane reads the selection by these names; the macro writes them."""
+    src = _DUCKLAKE_RS.read_text()
+    (rust,) = re.findall(r'const PLACEMENT_GENOME_SELECTED_COLUMNS: &str =\s*"(.*?)";', src, re.S)
+    assert [c.strip() for c in re.sub(r"\\\s*", "", rust).split(",")] == list(
+        PLACEMENT_GENOME_SELECTED_COLUMNS
+    )
 
 
 def test_the_membership_fingerprint_answer_names_one_key_on_both_sides():

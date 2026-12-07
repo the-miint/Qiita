@@ -51,6 +51,7 @@ from qiita_common.api_paths import (
     PATH_ASSEMBLY_GENOME_QUALITY_PARQUET,
     PATH_ASSEMBLY_MEMBERSHIP,
     PATH_ASSEMBLY_MEMBERSHIP_PARQUET,
+    PATH_ASSEMBLY_PLACEMENT_PARQUET,
     PATH_ASSEMBLY_PREFIX,
     PATH_ASSEMBLY_PREP_SAMPLE,
     PATH_ASSEMBLY_RUN_DOGET,
@@ -67,6 +68,7 @@ from qiita_common.models import (
     AssemblyGenomeMapResponse,
     AssemblyMembershipEntry,
     AssemblyMembershipResponse,
+    AssemblyPlacementRequest,
     AssemblyRunDoGetTicketRequest,
     DoGetTicketResponse,
     GenomeMapEntry,
@@ -89,6 +91,12 @@ from ..denovo_genome_quality import (
     fetch_denovo_genome_quality,
     genome_quality_parquet,
     unscored_genome_detail,
+)
+from ..denovo_placement import (
+    PlacementFetchError,
+    StalePlacementRuns,
+    fetch_denovo_placement,
+    placement_parquet,
 )
 from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
 from ..repositories.assembly import (
@@ -399,6 +407,57 @@ async def get_assembly_genome_quality_parquet(
         )
     body = await asyncio.to_thread(genome_quality_parquet, quality.table)
     return Response(content=body, media_type=PARQUET_MEDIA_TYPE)
+
+
+@assembly_router.post(
+    PATH_ASSEMBLY_PLACEMENT_PARQUET,
+    response_class=Response,
+    responses=PARQUET_RESPONSES,
+)
+async def get_assembly_placement_parquet(
+    processing_idx: Annotated[int, Field(gt=0)],
+    body: AssemblyPlacementRequest,
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    signing_key: bytes = Depends(get_flight_signing_key),
+    data_plane_url: str = Depends(get_data_plane_url),
+    caller: HumanUser = Depends(require_complete_profile),
+    _scope: Principal = Depends(require_scope(Scope.ASSEMBLY_DOGET)),
+) -> Response:
+    """Where the MAGs and LCGs of assembly processing `processing_idx`'s cohort sit on
+    the reference's tree, as Parquet (`denovo_placement.PLACEMENT_ANSWER_SCHEMA`), for
+    a feature table's tree: `denovo_placement` says which placements and which rows.
+    A subject with no row has no placement to insert.
+
+    ``assembly:doget``, as the genome-quality route. `Tier.VIEWER` on every study the
+    cohort links to, then a ``'completed'`` gate for each prep_sample (404 / 409 as on
+    the genome map). 422 when `processing_idx` is itself a placement. 409 when a run of
+    the cohort was placed over an earlier membership of its assembly run; 502 when the
+    data plane read fails."""
+    await authorize_prep_sample_cohort(
+        pool, caller=caller, prep_sample_idx=body.prep_sample_idx, min_tier=COHORT_MIN_TIER
+    )
+    await refuse_placement_processing(
+        pool, processing_idx, why="name the assembly processing it placed"
+    )
+    for prep_sample_idx in body.prep_sample_idx:
+        await _require_completed_assembly_run(
+            pool, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
+        )
+    try:
+        table = await fetch_denovo_placement(
+            pool,
+            assembly_processing_idx=processing_idx,
+            prep_sample_idx=body.prep_sample_idx,
+            reference_idx=body.reference_idx,
+            data_plane_url=data_plane_url,
+            signing_key=signing_key,
+        )
+    except StalePlacementRuns as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PlacementFetchError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    body_bytes = await asyncio.to_thread(placement_parquet, table)
+    return Response(content=body_bytes, media_type=PARQUET_MEDIA_TYPE)
 
 
 @assembly_router.get(PATH_ASSEMBLY_GENOME_MAP)

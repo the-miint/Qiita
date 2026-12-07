@@ -3073,6 +3073,18 @@ fn placement_current_macros_follow_membership_and_the_placements_asked_for() {
         }]
     );
     assert!(runs(&[placement_none]).is_empty());
+    let stale = |placements: &[i64]| {
+        crate::flight_service::export::stale_placement_runs(&reader, placements)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.prep_sample_idx == prep_sample)
+            .map(|r| r.processing_idx)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        stale(&[placement_a, placement_b]).is_empty(),
+        "both runs are current"
+    );
 
     // Re-assembly: the same contig is now in another subject.
     register_parquets(
@@ -3094,6 +3106,11 @@ fn placement_current_macros_follow_membership_and_the_placements_asked_for() {
         "the backfill sees the runs as stale"
     );
     assert_eq!(
+        stale(&[placement_a, placement_b, placement_none]),
+        vec![placement_a, placement_b],
+        "the runs asked for that are not current, and no run of a placement with none"
+    );
+    assert_eq!(
         lake_count(
             &reader,
             &format!(
@@ -3104,6 +3121,202 @@ fn placement_current_macros_follow_membership_and_the_placements_asked_for() {
         2,
         "the stale rows stay in the table"
     );
+
+    let _ = reader.execute_batch(&cleanup);
+}
+
+/// `placement_genome_selected_current` keeps, from the current runs, every candidate
+/// of an LCG and the candidate of a MAG on its JEST consensus edge, and nothing of a
+/// MAG with no consensus, a MAG whose consensus is none of its candidates, or an
+/// UNBINNED subject. A re-assembly leaves the run out.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn placement_genome_selected_keeps_lcg_candidates_and_mag_consensus() {
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+
+    let prep_sample: i64 = 979_010;
+    let assembly: i64 = 979_020;
+    let placement: i64 = 979_040;
+    let base_ticket: i64 = 979_000_000 + std::process::id() as i64;
+    let cleanup = format!(
+        "DELETE FROM qiita_lake.assembly_membership WHERE prep_sample_idx = {prep_sample};
+         DELETE FROM qiita_lake.placement_run WHERE prep_sample_idx = {prep_sample};
+         DELETE FROM qiita_lake.placement_contig_status WHERE prep_sample_idx = {prep_sample};
+         DELETE FROM qiita_lake.placement_genome_status WHERE prep_sample_idx = {prep_sample};
+         DELETE FROM qiita_lake.placement_genome WHERE prep_sample_idx = {prep_sample};"
+    );
+    {
+        let conn = Connection::open_in_memory().unwrap();
+        ducklake::connect_ducklake(&conn, &connstr, &data_path).unwrap();
+        ducklake::ensure_lake_tables(&conn).unwrap();
+        conn.execute_batch(&cleanup).unwrap();
+    }
+
+    // (feature_idx, kind, bin_id, genome_idx): MAG on its consensus (901), MAG whose
+    // consensus is none of its candidates (902), LCG (903), UNBINNED (904), MAG with
+    // no consensus (905).
+    let subjects: [(i64, &str, &str, i64); 5] = [
+        (979_101, "MAG", "bin.1", 901),
+        (979_102, "MAG", "bin.2", 902),
+        (979_103, "LCG", "lcg.1", 903),
+        (979_104, "UNBINNED", "c4", 904),
+        (979_105, "MAG", "bin.3", 905),
+    ];
+    let membership_values = |kinds: &[(i64, &str, &str, i64)]| {
+        let rows = kinds
+            .iter()
+            .map(|(f, k, b, g)| {
+                format!(
+                    "({prep_sample}::BIGINT, {assembly}::BIGINT, '{k}', '{b}', {f}::BIGINT, \
+                     NULL::VARCHAR, NULL::VARCHAR, NULL::DOUBLE, NULL::DOUBLE, {g}::BIGINT)"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "SELECT * FROM (VALUES {rows}) \
+                 t(prep_sample_idx, processing_idx, kind, bin_id, feature_idx, \
+                   raw_name, circularity, depth, mult, genome_idx)"
+        )
+    };
+    let fingerprint: String = Connection::open_in_memory()
+        .unwrap()
+        .query_row(
+            &format!(
+                "SELECT {} FROM (VALUES {}) t(feature_idx, kind, bin_id)",
+                ducklake::PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL,
+                subjects
+                    .iter()
+                    .map(|(f, k, b, _)| format!("({f}::BIGINT, '{k}', '{b}')"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let run_values = format!(
+        "SELECT * FROM (VALUES \
+             ({prep_sample}::BIGINT, {placement}::BIGINT, {assembly}::BIGINT, 18::BIGINT, \
+              MAP {{'batch_bases': '1000000'}}, '{fingerprint}', 1::BIGINT, \
+              now()::TIMESTAMPTZ)) \
+             t(prep_sample_idx, processing_idx, assembly_processing_idx, reference_idx, \
+               placer_batch_settings, membership_fingerprint, work_ticket_idx, placed_at)"
+    );
+    let contig_status_values = format!(
+        "SELECT * FROM (VALUES {}) \
+             t(prep_sample_idx, processing_idx, feature_idx, genome_idx, kind, placed, \
+               n_candidates)",
+        subjects
+            .iter()
+            .map(|(f, k, _, g)| {
+                format!(
+                    "({prep_sample}::BIGINT, {placement}::BIGINT, {f}::BIGINT, {g}::BIGINT, \
+                     '{k}', true, 1::INTEGER)"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    // (genome_idx, jest_consensus_edge)
+    let consensus: [(i64, &str); 5] = [
+        (901, "7"),
+        (902, "9"),
+        (903, "NULL"),
+        (904, "NULL"),
+        (905, "NULL"),
+    ];
+    let genome_status_values = format!(
+        "SELECT * FROM (VALUES {}) \
+             t(prep_sample_idx, processing_idx, genome_idx, placed, cap_applied, \
+               jest_consensus_edge)",
+        consensus
+            .iter()
+            .map(|(g, e)| {
+                format!(
+                    "({prep_sample}::BIGINT, {placement}::BIGINT, {g}::BIGINT, true, \
+                     NULL::BOOLEAN, {e}::BIGINT)"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    // (genome_idx, edge_num)
+    let candidates: [(i64, i64); 9] = [
+        (901, 7),
+        (901, 8),
+        (902, 5),
+        (902, 6),
+        (903, 1),
+        (903, 2),
+        (903, 3),
+        (904, 4),
+        (905, 10),
+    ];
+    let genome_values = format!(
+        "SELECT * FROM (VALUES {}) \
+             t(prep_sample_idx, processing_idx, genome_idx, edge_num, likelihood, \
+               like_weight_ratio, distal_length, pendant_length, distance)",
+        candidates
+            .iter()
+            .map(|(g, e)| {
+                format!(
+                    "({prep_sample}::BIGINT, {placement}::BIGINT, {g}::BIGINT, {e}::BIGINT, \
+                     -1.0::DOUBLE, 0.5::DOUBLE, 0.1::DOUBLE, 0.2::DOUBLE, 0.3::DOUBLE)"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+
+    register_parquets(
+        &connstr,
+        &data_path,
+        &[("assembly_membership", &membership_values(&subjects))],
+        base_ticket,
+    );
+    register_parquets(
+        &connstr,
+        &data_path,
+        &[
+            ("placement_run", &run_values),
+            ("placement_contig_status", &contig_status_values),
+            ("placement_genome_status", &genome_status_values),
+            ("placement_genome", &genome_values),
+        ],
+        base_ticket + 1,
+    );
+
+    let reader = Connection::open_in_memory().unwrap();
+    ducklake::connect_ducklake(&reader, &connstr, &data_path).unwrap();
+    let selected = || {
+        let mut stmt = reader
+            .prepare(&format!(
+                "SELECT genome_idx, edge_num \
+                 FROM qiita_lake.placement_genome_selected_current([{placement}]::BIGINT[]) \
+                 WHERE prep_sample_idx = {prep_sample} ORDER BY ALL"
+            ))
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(selected(), vec![(901, 7), (903, 1), (903, 2), (903, 3)]);
+
+    // Re-assembly: another membership, so the run is no longer current.
+    register_parquets(
+        &connstr,
+        &data_path,
+        &[(
+            "assembly_membership",
+            &membership_values(&[(979_101, "UNBINNED", "c1", 901)]),
+        )],
+        base_ticket + 2,
+    );
+    assert!(selected().is_empty(), "a stale run has no selected rows");
 
     let _ = reader.execute_batch(&cleanup);
 }

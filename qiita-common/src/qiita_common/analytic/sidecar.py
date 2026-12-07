@@ -19,16 +19,21 @@ from ..taxonomy import (
 from .label import published_membership_sql
 from .relations import (
     BLOCKED_FEATURE_TABLE,
+    DENOVO_MAP_TABLE,
+    DENOVO_PLACEMENT_TABLE,
     FEATURE_LABEL_TABLE,
     FEATURE_SEQUENCE_TABLE,
     GENOME_LABEL_TABLE,
     LABELED_RELATION,
     PHYLOGENY_TABLE,
+    PLACEMENT_INPUT_RELATION,
+    RESOLVED_TREE_RELATION,
     SHEAR_INPUT_RELATION,
     SHEAR_KEEP_SET_RELATION,
     TAXONOMY_SIDECAR_RELATION,
     TAXONOMY_TABLE,
     TREE_TABLE,
+    UNPLACED_DENOVO_RELATION,
     drop_phylogeny_statements,
 )
 
@@ -67,8 +72,9 @@ PHYLOGENY_COLUMNS = (
 # numbering" in `docs/architecture/reference-data.md`), which a consumer cannot tell
 # apart and does not need to: within one reference it is one numbering either way. It is
 # carried from BEFORE the shear, unlike the `node_index` beside it, which the shear
-# reindexes. No `feature_idx` — a tip is named with the handle its row in the table
-# carries.
+# reindexes. A de novo genome's tip, and the node its placement split an edge at, carry
+# a NULL `edge_id`: they are not edges of the reference's tree (`resolved_tree_sql`).
+# No `feature_idx` — a tip is named with the handle its row in the table carries.
 #
 # The types are written out only because the empty path below has to produce them without
 # the shear; the populated path takes them from `shear_tree`.
@@ -260,9 +266,33 @@ def blocked_feature_table_sql(source: str) -> str:
     return f"CREATE TABLE {BLOCKED_FEATURE_TABLE} AS SELECT DISTINCT feature_idx FROM {source}"
 
 
-def shear_input_statements() -> tuple[str, ...]:
-    """Define the shear's two arguments: the tree with its tips renamed to the handles
-    the table publishes, and the keep-set of those handles.
+# The columns the assembly placement route serves, and so the staged placements carry:
+# the genome, the edge of the reference's tree it sits on, what `tree_resolve_placement`
+# reads of the placement, and the placement's `params_hash`.
+DENOVO_PLACEMENT_COLUMNS = (
+    "prep_sample_idx",
+    "genome_idx",
+    "edge_id",
+    "like_weight_ratio",
+    "distal_length",
+    "pendant_length",
+    "placement_params_hash",
+)
+
+
+def denovo_placement_table_sql(source: str) -> str:
+    """Stage the de novo arm's placements from `source` into `DENOVO_PLACEMENT_TABLE`."""
+    return (
+        f"CREATE TABLE {DENOVO_PLACEMENT_TABLE} AS "
+        f"SELECT {', '.join(DENOVO_PLACEMENT_COLUMNS)} FROM {source}"
+    )
+
+
+def shear_input_statements(*, denovo: bool) -> tuple[str, ...]:
+    """Define the tree with its tips renamed to the handles the table publishes, the
+    placements of the published de novo genomes (`denovo`: a combined build, which
+    staged `DENOVO_PLACEMENT_TABLE`), the published de novo genomes with no placement,
+    and the shear's keep-set: the handles the table publishes but those.
 
     **The tree is renamed rather than the shear's output translated afterwards**, which
     is what makes one vocabulary structural: the shear matches by name, so a keep-set of
@@ -287,8 +317,11 @@ def shear_input_statements() -> tuple[str, ...]:
     genome the feature belongs to, published or not, so a tip would be refused as ambiguous
     on the strength of a genome this table never mentions.
 
-    The keep-set is `GENOME_LABEL_TABLE` itself, so the tips asked for are exactly the
-    rows the table publishes.
+    **A published de novo genome is inserted where it was placed** (`resolved_tree_sql`),
+    named by its handle; every row of it goes in, and `tree_resolve_placement` keeps one
+    per genome (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements).
+    One with no placement has no tip: it is left out of the keep-set and counted
+    (`check_tree_diagnostics`), not refused.
     """
     published_names = (
         f"CREATE VIEW {SHEAR_INPUT_RELATION} AS "
@@ -299,24 +332,82 @@ def shear_input_statements() -> tuple[str, ...]:
         f"LEFT JOIN ({published_membership_sql()}) pub ON pub.feature_idx = p.feature_idx "
         f"LEFT JOIN {BLOCKED_FEATURE_TABLE} b ON b.feature_idx = p.feature_idx"
     )
+    placements = (
+        f"CREATE VIEW {PLACEMENT_INPUT_RELATION} AS "
+        f"SELECT l.feature_id AS fragment_id, p.edge_id, p.like_weight_ratio, "
+        f"p.distal_length, p.pendant_length "
+        f"FROM {DENOVO_PLACEMENT_TABLE} p JOIN {GENOME_LABEL_TABLE} l USING (genome_idx)"
+        if denovo
+        else f"CREATE VIEW {PLACEMENT_INPUT_RELATION} AS "
+        f"SELECT CAST(NULL AS VARCHAR) AS fragment_id, CAST(NULL AS BIGINT) AS edge_id, "
+        f"CAST(NULL AS DOUBLE) AS like_weight_ratio, CAST(NULL AS DOUBLE) AS distal_length, "
+        f"CAST(NULL AS DOUBLE) AS pendant_length WHERE false"
+    )
+    unplaced = (
+        f"CREATE VIEW {UNPLACED_DENOVO_RELATION} AS "
+        f"SELECT l.feature_id AS name FROM {GENOME_LABEL_TABLE} l "
+        f"SEMI JOIN {DENOVO_MAP_TABLE} m ON m.genome_id = l.genome_idx "
+        f"ANTI JOIN {PLACEMENT_INPUT_RELATION} p ON p.fragment_id = l.feature_id"
+        if denovo
+        else f"CREATE VIEW {UNPLACED_DENOVO_RELATION} AS "
+        f"SELECT CAST(NULL AS VARCHAR) AS name WHERE false"
+    )
     keep_set = (
         f"CREATE VIEW {SHEAR_KEEP_SET_RELATION} AS "
-        f"SELECT feature_id AS name FROM {GENOME_LABEL_TABLE}"
+        f"SELECT feature_id AS name FROM {GENOME_LABEL_TABLE} "
+        f"ANTI JOIN {UNPLACED_DENOVO_RELATION} u ON u.name = feature_id"
     )
-    return (published_names, keep_set)
+    return (published_names, placements, unplaced, keep_set)
+
+
+def placement_count_sql() -> str:
+    """The number of placement rows `resolved_tree_sql` inserts from."""
+    return f"SELECT count(*) FROM {PLACEMENT_INPUT_RELATION}"
+
+
+def resolved_tree_sql(*, placements: int) -> str:
+    """Define `RESOLVED_TREE_RELATION`, the tree the shear reads: with `placements`
+    rows (`placement_count_sql`), the renamed tree with each placed genome inserted as
+    a tip by `tree_resolve_placement`, materialized; with none, a VIEW of the renamed
+    tree, since `tree_resolve_placement` refuses an empty placement table.
+
+    An inserted tip and the node it splits its edge at carry a NULL `edge_id`; the
+    split edge's lower part keeps its own. NULL-named tips come back named `''`, which
+    the keep-set never holds."""
+    columns = ", ".join(TREE_COLUMNS)
+    if not placements:
+        return (
+            f"CREATE VIEW {RESOLVED_TREE_RELATION} AS SELECT {columns} FROM {SHEAR_INPUT_RELATION}"
+        )
+    return (
+        f"CREATE TABLE {RESOLVED_TREE_RELATION} AS SELECT {columns} "
+        f"FROM tree_resolve_placement('{SHEAR_INPUT_RELATION}', '{PLACEMENT_INPUT_RELATION}')"
+    )
+
+
+def placement_params_hashes_sql() -> str:
+    """The distinct `params_hash` of the placements whose rows were inserted, sorted."""
+    return (
+        f"SELECT DISTINCT p.placement_params_hash FROM {DENOVO_PLACEMENT_TABLE} p "
+        f"SEMI JOIN {GENOME_LABEL_TABLE} l USING (genome_idx) ORDER BY 1"
+    )
 
 
 @dataclass(frozen=True)
 class TreeClearance:
     """Evidence that `check_tree_diagnostics` ran and passed, plus the number of tips the
-    sheared tree will carry — which is the published row count, so a caller can report
-    the size without counting it again.
+    sheared tree will carry — the published row count less the de novo genomes with no
+    placement, so a caller can report the size without counting it again.
 
     Takes the same role `GateClearance` does: every fault the checks catch produces a
     tree somebody would join to the table anyway.
     """
 
     tips: int
+    # Published de novo genomes with no placement, left out of the tree.
+    denovo_unplaced: int = 0
+    # Placement rows inserted; nonzero means `RESOLVED_TREE_RELATION` is a table.
+    placements: int = 0
 
     @property
     def statements(self) -> tuple[str, ...]:
@@ -326,7 +417,10 @@ class TreeClearance:
         Iterating this is what keeps the release from being forgotten — the staged tree
         is the largest relation in the recipe and nothing reads it after the shear.
         """
-        return (sheared_tree_table_sql(clearance=self), *drop_phylogeny_statements())
+        return (
+            sheared_tree_table_sql(clearance=self),
+            *drop_phylogeny_statements(resolved_is_table=bool(self.placements)),
+        )
 
 
 def sheared_tree_table_sql(*, clearance: TreeClearance) -> str:
@@ -359,7 +453,7 @@ def sheared_tree_table_sql(*, clearance: TreeClearance) -> str:
         return f"CREATE TABLE {TREE_TABLE} AS SELECT {casts} WHERE false"
     return (
         f"CREATE TABLE {TREE_TABLE} AS SELECT {', '.join(TREE_COLUMNS)} "
-        f"FROM shear_tree('{SHEAR_INPUT_RELATION}', '{SHEAR_KEEP_SET_RELATION}', "
+        f"FROM shear_tree('{RESOLVED_TREE_RELATION}', '{SHEAR_KEEP_SET_RELATION}', "
         f"collapse := true, ignore_missing := false)"
     )
 
@@ -370,7 +464,7 @@ def tree_diagnostics_sql() -> str:
     what gets sheared."""
     return (
         f"WITH tip AS ("
-        f"SELECT node_index, name FROM {SHEAR_INPUT_RELATION} WHERE is_tip), "
+        f"SELECT node_index, name FROM {RESOLVED_TREE_RELATION} WHERE is_tip), "
         # The handles whose tip the rename dropped as blocked. Read off the STAGED tree
         # rather than the view, because the view is where the name was taken away — by
         # the time a row reaches `tip` there is nothing left to say it was ever blocked.
@@ -392,7 +486,9 @@ def tree_diagnostics_sql() -> str:
         f"count(*) FILTER (WHERE tips = 0 AND had_blocked_tip) AS rows_with_blocked_tip, "
         f"min(name) FILTER (WHERE tips = 0) AS untreed_example, "
         f"min(name) FILTER (WHERE tips > 1) AS multi_tip_example, "
-        f"min(name) FILTER (WHERE tips = 0 AND had_blocked_tip) AS blocked_tip_example "
+        f"min(name) FILTER (WHERE tips = 0 AND had_blocked_tip) AS blocked_tip_example, "
+        f"(SELECT count(*) FROM {UNPLACED_DENOVO_RELATION}) AS denovo_unplaced, "
+        f"(SELECT count(*) FROM {PLACEMENT_INPUT_RELATION}) AS placements "
         f"FROM per_handle"
     )
 
@@ -408,6 +504,8 @@ def check_tree_diagnostics(
     untreed_example: str | None,
     multi_tip_example: str | None,
     blocked_tip_example: str | None,
+    denovo_unplaced: int,
+    placements: int,
 ) -> TreeClearance:
     """Refuse a tree that cannot honestly be published beside this table, and return the
     clearance `sheared_tree_table_sql` requires.
@@ -458,7 +556,9 @@ def check_tree_diagnostics(
             f"reference's tree, {untreed_example} among them. A tree missing tips the "
             f"table publishes reads as though those rows were left out of the analysis."
         )
-    return TreeClearance(tips=published_rows)
+    return TreeClearance(
+        tips=published_rows, denovo_unplaced=denovo_unplaced, placements=placements
+    )
 
 
 @dataclass(frozen=True)

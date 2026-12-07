@@ -95,6 +95,15 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     // `build_amplicon_sequence_query`.
     "amplicon_membership_visible",
     "amplicon_sequence",
+    // The placement of each assembled subject a feature table's tree inserts
+    // (`ducklake::ensure_placement_current_macros` says which rows), from the current
+    // runs of the placements a ticket names, over a cohort. It carries a subject's
+    // `genome_idx` and where it sits on a reference tree, no sequence and no
+    // `feature_idx`. The control plane signs it in-process for a feature-table build
+    // and no route mints it for a human; `build_placement_selected_query` refuses any
+    // filter that is not placements plus a cohort. The placement tables themselves
+    // stay unreadable.
+    "placement_genome_selected",
 ];
 
 /// Allowed column names for filter clauses. All identifier columns that can
@@ -488,6 +497,11 @@ fn is_bin_quality_surface(table: &str) -> bool {
     table == "bin_quality"
 }
 
+/// The selected-placement surface, scoped to placements over a cohort.
+fn is_placement_selected_surface(table: &str) -> bool {
+    table == "placement_genome_selected"
+}
+
 /// The amplicon feature-table surfaces, each scoped by `amplicon_cohort_where`.
 fn is_amplicon_counts_surface(table: &str) -> bool {
     table == "amplicon_membership_visible"
@@ -569,6 +583,10 @@ pub(super) fn build_query(
     // Scoped by a run it carries itself, and refused outright without one.
     if is_bin_quality_surface(table) {
         return build_bin_quality_query(filter);
+    }
+
+    if is_placement_selected_surface(table) {
+        return build_placement_selected_query(filter);
     }
 
     if is_amplicon_counts_surface(table) {
@@ -873,6 +891,37 @@ fn build_bin_quality_query(filter: &auth::TicketFilter) -> Result<(String, Strin
         format!(
             "SELECT * FROM {full_table} \
              WHERE processing_idx = {processing_idx} AND prep_sample_idx IN ({preps})"
+        ),
+        full_table,
+    ))
+}
+
+/// Build the SELECT for `placement_genome_selected`: the rows of
+/// `placement_genome_selected_current` for a non-empty set of placement
+/// `processing_idx`s, over a non-empty `prep_sample_idx` cohort, and nothing else.
+/// Both are required for the reason `build_bin_quality_query` gives.
+fn build_placement_selected_query(filter: &auth::TicketFilter) -> Result<(String, String), Status> {
+    let processing_idx = i64_list_filter(filter, "processing_idx")?;
+    let prep_sample_idx = i64_list_filter(filter, "prep_sample_idx")?;
+    if filter.len() != 2 {
+        return Err(Status::invalid_argument(format!(
+            "placement_genome_selected accepts only prep_sample_idx and processing_idx, \
+             got {} columns",
+            filter.len()
+        )));
+    }
+    let join = |ids: &[i64]| {
+        ids.iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let full_table = "qiita_lake.placement_genome_selected_current".to_string();
+    Ok((
+        format!(
+            "SELECT * FROM {full_table}([{}]::BIGINT[]) WHERE prep_sample_idx IN ({})",
+            join(&processing_idx),
+            join(&prep_sample_idx)
         ),
         full_table,
     ))

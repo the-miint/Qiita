@@ -344,6 +344,7 @@ reference lengths ──Flight DoGet (whole ref)──┤
 reference taxonomy ─Flight DoGet (whole ref)──┤──> coverage filter ──> woltka_ogu
 reference phylogeny Flight DoGet (whole ref)──┤                            │
 genome map ─────────REST─────────────────────>┤                            v
+de novo placements ─REST (--tree)────────────>┤
 exported identifiers REST (mint)─────────────>┘        exported features ──REST (mint)
                                                        exported processing REST (mint)
                                                                            │
@@ -363,7 +364,7 @@ analytic and must not disagree about it; they differ in where the inputs come fr
 how the result is written — which is why the package owns no connection and no
 streaming. Both gate the de novo arm on the same CheckM rows, which this pipeline reads
 from `GET /assembly/{prep_sample_idx}/{processing_idx}/genome-quality/parquet`.
-Its docstrings are the single copy of *why* each step is shaped as it is; this section is the map, not a second copy. What a reader of the pipeline needs to know is that six of
+Its docstrings are the single copy of *why* each step is shaped as it is; this section is the map, not a second copy. What a reader of the pipeline needs to know is that seven of
 its properties are load-bearing rather than stylistic, and each is enforced and
 explained at exactly one place:
 
@@ -375,8 +376,9 @@ explained at exactly one place:
 | the coverage scope rides the *relation name*, so a scope mismatch is a bind error | `_SURVIVOR_TABLES` |
 | a genome speaks through its lowest **classified** member, not its lowest | `genome_representative_taxonomy_select_sql` |
 | the tree's **tips are renamed before the shear**, not its output after | `shear_input_statements` |
+| the de novo genomes are **inserted as tips before the shear**, into the renamed tree | `resolved_tree_sql` |
 
-The last two are what make the optional companions — `--taxonomy` and `--tree` —
+The taxonomy and tip-rename rows are what make the optional companions — `--taxonomy` and `--tree` —
 joinable to the table rather than merely shipped beside it: all three artifacts are
 named from the one `exported_feature` mint, so `feature_id` is the join key across the
 bundle. The taxonomy reduction is shared with the shard planner, which must not tile a

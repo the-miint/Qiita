@@ -58,6 +58,21 @@ PLACEMENT_GENOME_FILTER_TABLE = "placement_genome_filter"
 PLACEMENT_GENOME_STATUS_TABLE = "placement_genome_status"
 PLACEMENT_GENOME_TABLE = "placement_genome"
 
+# The Flight surface of the placement each subject's genome takes in a feature table's
+# tree, from the current runs of the placements a ticket names
+# (`placement_genome_selected_current` in the data plane's `ducklake.rs` says which
+# rows), and its columns in order.
+PLACEMENT_GENOME_SELECTED_TABLE = "placement_genome_selected"
+PLACEMENT_GENOME_SELECTED_COLUMNS: tuple[str, ...] = (
+    "prep_sample_idx",
+    "processing_idx",
+    "genome_idx",
+    "edge_num",
+    "like_weight_ratio",
+    "distal_length",
+    "pendant_length",
+)
+
 # Every table is replaced per placement run at registration, on the run keys that
 # registration's `placement_run` file names (`flight_service::registration` in the data
 # plane says why the other five borrow them). `processing_idx` is the placement's.

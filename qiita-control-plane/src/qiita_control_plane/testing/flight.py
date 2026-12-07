@@ -86,3 +86,70 @@ def fake_bin_quality(monkeypatch, *, data_plane_url: str | None = None) -> dict:
     monkeypatch.setattr(denovo_genome_quality, "do_get_bin_quality", _fake_do_get)
     monkeypatch.setattr(denovo_genome_quality, "sign_ticket", _recording_sign)
     return state
+
+
+def fake_placement(monkeypatch) -> dict:
+    """Replace `denovo_placement`'s data-plane reads with the returned state.
+
+    `state["build"]` is the active krepp build's `reference_index_idx` (None: the
+    reference has none). `state["stale"]` is `(prep_sample_idx, processing_idx)` runs
+    the DoAction reports stale. `state["rows"]` is `(prep_sample_idx, processing_idx,
+    genome_idx, edge_num, like_weight_ratio, distal_length, pendant_length)` tuples the
+    selected-placement DoGet streams, in `PLACEMENT_GENOME_SELECTED_COLUMNS` order;
+    `state["error"]` an exception the DoGet raises. `state["filters"]` collects
+    `(table, filter)` per `sign_ticket` call and `state["runs_asked"]` the placements
+    each DoAction call named.
+    """
+    import pyarrow as pa
+    from qiita_common.models import PlacementRunKey
+    from qiita_common.placement_constants import PLACEMENT_GENOME_SELECTED_COLUMNS
+
+    from .. import denovo_placement
+    from ..actions.library import PlacementRuns
+
+    state: dict = {
+        "build": None,
+        "stale": [],
+        "rows": [],
+        "error": None,
+        "filters": [],
+        "runs_asked": [],
+    }
+
+    async def _fake_build(pool, reference_idx):
+        if state["build"] is None:
+            return None
+        return {"reference_index_idx": state["build"], "reference_idx": reference_idx}
+
+    async def _fake_runs(*, processing_idxs, signing_key, data_plane_url):
+        state["runs_asked"].append(list(processing_idxs))
+        return PlacementRuns(
+            current=[],
+            stale=[
+                PlacementRunKey(prep_sample_idx=ps, processing_idx=p, assembly_processing_idx=0)
+                for ps, p in state["stale"]
+            ],
+        )
+
+    def _fake_do_get(url, ticket_bytes):
+        if state["error"] is not None:
+            raise state["error"]
+        types = [pa.int64()] * 4 + [pa.float64()] * 3
+        return pa.table(
+            {
+                name: pa.array([r[i] for r in state["rows"]], types[i])
+                for i, name in enumerate(PLACEMENT_GENOME_SELECTED_COLUMNS)
+            }
+        )
+
+    real_sign = denovo_placement.sign_ticket
+
+    def _recording_sign(**kwargs):
+        state["filters"].append((kwargs["table"], kwargs["filter"]))
+        return real_sign(**kwargs)
+
+    monkeypatch.setattr(denovo_placement, "active_krepp_build", _fake_build)
+    monkeypatch.setattr(denovo_placement, "placement_runs", _fake_runs)
+    monkeypatch.setattr(denovo_placement, "do_get_placement", _fake_do_get)
+    monkeypatch.setattr(denovo_placement, "sign_ticket", _recording_sign)
+    return state

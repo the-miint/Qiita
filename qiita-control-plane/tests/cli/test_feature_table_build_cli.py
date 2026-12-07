@@ -170,7 +170,7 @@ def _taxonomy_reader(rows) -> pa.RecordBatchReader:
     return pa.table(columns).to_reader()
 
 
-def _phylogeny_reader(rows) -> pa.RecordBatchReader:
+def _phylogeny_reader(rows, *, numbered: bool = False) -> pa.RecordBatchReader:
     """`reference_phylogeny` as the whole-reference ticket streams it. `reference_idx` and
     `edge_id` ride along — the first is dropped by our projection, the second is carried
     into the published tree because it is the handle back to the reference's placements."""
@@ -180,7 +180,7 @@ def _phylogeny_reader(rows) -> pa.RecordBatchReader:
             "node_index": pa.array([r[0] for r in rows], pa.int64()),
             "name": pa.array([r[1] for r in rows], pa.string()),
             "branch_length": pa.array([r[2] for r in rows], pa.float64()),
-            "edge_id": pa.array([None] * len(rows), pa.int64()),
+            "edge_id": pa.array([r[0] if numbered else None for r in rows], pa.int64()),
             "parent_index": pa.array([r[3] for r in rows], pa.int64()),
             "is_tip": pa.array([r[4] for r in rows], pa.bool_()),
             "feature_idx": pa.array([r[5] for r in rows], pa.int64()),
@@ -1319,7 +1319,7 @@ def test_a_duckdb_failure_is_named_not_traced(monkeypatch, tmp_path, capsys):
     """
     import duckdb
 
-    def _oom(_con):
+    def _oom(_con, **_):
         raise duckdb.OutOfMemoryException("failed to allocate block of 256MB")
 
     _patched(monkeypatch)
@@ -1615,12 +1615,21 @@ _PASSING_SCORES = (95.0, 1.0)
 
 
 def _patched_combined(
-    monkeypatch, *, denovo_map=None, denovo_alignment=None, resolve=None, quality=None
+    monkeypatch,
+    *,
+    denovo_map=None,
+    denovo_alignment=None,
+    resolve=None,
+    quality=None,
+    placements=None,
 ):
     """`_patched`, plus the four de novo seams. Returns the same recorder, with
     `denovo_map_samples`, `denovo_quality_samples`, `denovo_lengths_samples` and
     `arm_tickets` added. `quality` maps a genome_idx to its `(completeness,
-    contamination)`; a genome it does not name scores `_PASSING_SCORES`."""
+    contamination)`; a genome it does not name scores `_PASSING_SCORES`. `placements` is
+    the rows the assembly placement route serves, `(prep_sample_idx, genome_idx,
+    edge_id, like_weight_ratio, distal_length, pendant_length, placement_params_hash)`;
+    each call is recorded in `placement_calls`, and the phylogeny streams numbered."""
     # The exported-feature mint has to answer for BOTH arms' genomes: a qiita genome
     # is minted a handle exactly as a reference one is, which is the point of the two
     # arms sharing one `qiita.genome` space.
@@ -1675,6 +1684,20 @@ def _patched_combined(
         )
 
     monkeypatch.setattr(ftc, "_fetch_assembly_genome_quality", _assembly_quality)
+    rec["placement_calls"] = []
+
+    def _assembly_placement(base_url, token, *, processing_idx, prep_sample_idx, reference_idx):
+        rec["placement_calls"].append((processing_idx, list(prep_sample_idx), reference_idx))
+        rows = [r for r in placements or [] if r[0] in prep_sample_idx]
+        types = [pa.int64()] * 3 + [pa.float64()] * 3 + [pa.string()]
+        return pa.table(
+            {
+                name: pa.array([r[i] for r in rows], types[i])
+                for i, name in enumerate(ft.DENOVO_PLACEMENT_COLUMNS)
+            }
+        )
+
+    monkeypatch.setattr(ftc, "_fetch_assembly_placement", _assembly_placement)
 
     def _assembly_ticket(base_url, token, *, prep_sample_idx, processing_idx, table):
         rec["denovo_lengths_samples"].append(prep_sample_idx)
@@ -1734,10 +1757,63 @@ def _patched_combined(
         _LENGTHS_TICKET: _lengths_reader,
         _DENOVO_LENGTHS_TICKET: lambda: _lengths_reader_rows(_DENOVO_LENGTHS),
         _TAXONOMY_TICKET: lambda: _taxonomy_reader(_TAXONOMY),
-        _PHYLOGENY_TICKET: lambda: _phylogeny_reader(_PHYLOGENY),
+        _PHYLOGENY_TICKET: lambda: _phylogeny_reader(_PHYLOGENY, numbered=True),
     }
     monkeypatch.setattr("pyarrow.flight.FlightClient", lambda url: _FakeFlightClient(url, readers))
     return rec
+
+
+def _tree_tips(path) -> dict[str, tuple]:
+    with connect_with_miint() as conn:
+        rows = conn.execute(
+            f"SELECT name, branch_length, edge_id, parent_index FROM read_parquet('{path}')"
+            " WHERE is_tip"
+        ).fetchall()
+    return {name: rest for name, *rest in rows}
+
+
+def test_a_combined_tree_inserts_placed_de_novo_genomes_and_counts_the_rest(monkeypatch, tmp_path):
+    """qiita-900 is placed on c10's edge (edge 0) and becomes a tip beside it; qiita-901
+    has no placement, so it is not in the tree and the manifest counts it. One placement
+    read for the de novo part, over its whole cohort, on the table's reference."""
+    rec = _patched_combined(monkeypatch, placements=[(1, 900, 0, 1.0, 0.05, 0.01, "aa11")])
+    args = _namespace(tmp_path, denovo_alignment_idx=4, tree=True)
+
+    assert ftc._handle_feature_table_build(args, parser=None) == 0
+    tips = _tree_tips(tmp_path / "table.tree.parquet")
+
+    assert "qiita-900" in tips and "qiita-901" not in tips
+    branch, edge_id, parent = tips["qiita-900"]
+    assert (branch, edge_id) == (pytest.approx(0.01), None)
+    assert parent == tips["GCF_100"][2]
+    assert rec["placement_calls"] == [(11, [1, 2], 9)]
+    assert _manifest(tmp_path)["table"]["denovo"]["tree"] == {
+        "placement_params_hashes": ["aa11"],
+        "unplaced_genomes": 1,
+    }
+
+
+def test_a_placement_of_a_genome_the_map_does_not_hold_stops_the_build(
+    monkeypatch, tmp_path, capsys
+):
+    """The run's genomes changed between the genome-map read and the placement read;
+    the tree would describe other genomes than the table. Control: the same build with
+    the run's own genome placed succeeds (the test above)."""
+    _patched_combined(monkeypatch, placements=[(1, 999, 0, 1.0, 0.05, 0.01, "aa11")])
+    args = _namespace(tmp_path, denovo_alignment_idx=4, tree=True)
+
+    assert ftc._handle_feature_table_build(args, parser=None) == 1
+    assert "did not hold when this build read it" in capsys.readouterr().err
+    assert not (tmp_path / "table.tree.parquet").exists()
+
+
+def test_placements_are_not_read_without_the_tree(monkeypatch, tmp_path):
+    rec = _patched_combined(monkeypatch, placements=[(1, 900, 0, 1.0, 0.05, 0.01, "aa11")])
+    args = _namespace(tmp_path, denovo_alignment_idx=4)
+
+    assert ftc._handle_feature_table_build(args, parser=None) == 0
+    assert rec["placement_calls"] == []
+    assert "tree" not in _manifest(tmp_path)["table"]["denovo"]
 
 
 def test_the_client_refuses_a_deprecated_denovo_run(monkeypatch, tmp_path, capsys):
