@@ -10,13 +10,12 @@ from the lake (`open_assembly_chunk_stream`), never read from another step's fil
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
 from pydantic import BaseModel
-from qiita_common.krepp import KREPP_VERSION_SQL
+from qiita_common.krepp import linked_krepp_version
 from qiita_common.placement_constants import (
     JEST_POST_ALPHA_BINDING,
     JEST_PRE_ALPHA_BINDING,
@@ -28,8 +27,7 @@ from qiita_common.placement_constants import (
 
 from ..data_plane_client import open_assembly_chunk_stream
 from ..derived_store import KREPP_INDEX_SUBDIR
-from ..krepp_build import MANIFEST_TREE_FILE_KEY
-from ..node_cache import MANIFEST, materialize
+from ..node_cache import materialize
 from ..subject import stage_subject
 
 # Which placement step records the minted settings and which refuses a record that
@@ -70,12 +68,10 @@ DUCKDB_CAP_GB = 16
 
 @dataclass(frozen=True)
 class Build:
-    """A krepp build as a job reads it: where its folder is on this node, and the
-    index's tree file that registration compared with the reference's tree."""
+    """A krepp build as a job reads it: where its folder is on this node."""
 
     reference_index_idx: int
     folder: Path
-    tree: Path
 
     @property
     def index_dir(self) -> Path:
@@ -86,25 +82,17 @@ def open_build(reference_index_idx: str, relpath: str, sums_sha256: str) -> Buil
     """The build the ticket is fixed to, checked (`node_cache.verify_sealed`) and,
     with PATH_NODE_LOCAL set, copied to this node on first use."""
     folder = materialize(relpath, sums_sha256)
-    manifest = json.loads((folder / MANIFEST).read_text())
     return Build(
         reference_index_idx=int(reference_index_idx),
         folder=folder,
-        tree=folder / manifest[MANIFEST_TREE_FILE_KEY],
     )
 
 
 def require_placer_version(conn: duckdb.DuckDBPyConnection, minted: str) -> None:
-    """Refuse unless the loaded miint's krepp (`KREPP_VERSION_SQL`) is `minted`, the
+    """Refuse unless the loaded miint's krepp (`linked_krepp_version`) is `minted`, the
     placer version the placement's processing was minted for (`runner._placement` in
-    the control plane, which reads the control plane's staged miint).
-
-    Reads the result to the end, so it leaves no part-read result on `conn`
-    (`qiita_common.duckdb_relation`)."""
-    rows = conn.execute(KREPP_VERSION_SQL).fetchall()
-    if not rows:
-        raise RuntimeError("the loaded miint reports no krepp-version row in miint_versions()")
-    [(linked,)] = rows
+    the control plane, which reads the control plane's staged miint)."""
+    linked = linked_krepp_version(conn)
     if linked != minted:
         raise RuntimeError(
             f"the placement was minted for krepp {minted!r}; the miint loaded here links"
@@ -166,14 +154,12 @@ def place(
     *,
     query_table: str,
     index_dir: Path,
-    tree: Path,
     batch_settings: dict[str, str],
     out_table: str,
 ) -> None:
     """`out_table`: every candidate edge `place_krepp` returns for `query_table`'s
     queries, with `fragment` renamed `read_id`, called with `PLACER_SETTINGS` and
-    `batch_settings`. A query krepp cannot place has no row. Raises unless every
-    `edge_num` is an edge of `tree` (`refuse_edges_not_in_tree`)."""
+    `batch_settings`. A query krepp cannot place has no row."""
     unknown = set(batch_settings) - PLACE_KREPP_BATCH_SETTINGS
     if unknown:
         raise ValueError(
@@ -189,32 +175,3 @@ def place(
         f" FROM place_krepp(query_table := '{query_table}', index_path := ?{named})",
         [str(index_dir)],
     )
-    refuse_edges_not_in_tree(conn, out_table, tree)
-
-
-def refuse_edges_not_in_tree(conn: duckdb.DuckDBPyConnection, placed: str, tree: Path) -> None:
-    """Raise unless every `edge_num` in `placed` is an `edge_id` of `tree`, read with
-    miint's `read_newick`. It refuses a build whose index places on edge numbers its
-    tree does not have, whichever tool built the index; duckdb-miint#522 documents
-    when krepp returns one.
-
-    The tree is the index's own (`Build.tree`), the one krepp numbers its placements
-    by, which registration compared edge for edge with the reference's tree
-    (`jobs/krepp_index_register.py`); reading it needs no file beyond the build the
-    step already opens."""
-    n_edges, outside, example = conn.execute(
-        f"""
-        WITH tree_edge AS (SELECT edge_id FROM read_newick(?) WHERE edge_id IS NOT NULL),
-        outside AS (
-            SELECT p.edge_num FROM {placed} p ANTI JOIN tree_edge t ON p.edge_num = t.edge_id)
-        SELECT (SELECT count(*) FROM tree_edge), count(*), min(edge_num) FROM outside
-        """,
-        [str(tree)],
-    ).fetchone()
-    if n_edges == 0:
-        raise RuntimeError(f"the build's tree {tree} numbers no edge")
-    if outside:
-        raise RuntimeError(
-            f"place_krepp returned {outside} candidate edge(s) whose edge_num is not an"
-            f" edge of the build's tree {tree}, e.g. {example} (duckdb-miint#522)"
-        )
