@@ -272,6 +272,21 @@ def alloc_free_port() -> int:
         return s.getsockname()[1]
 
 
+async def sync_feature_genome_mirror(pool, data_plane) -> int:
+    """Replace the live data plane's `feature_genome` mirror with the test Postgres's
+    `qiita.feature_genome`, through the control plane's own sync, as a reference load's
+    last step does: the reference genome map is served from the mirror, and its ticket
+    route's pair count is read from Postgres. Returns the rows the mirror loaded."""
+    from qiita_control_plane.actions.library import sync_feature_genome_data
+
+    return await sync_feature_genome_data(
+        pool=pool,
+        dest=Path(data_plane["upload_staging_root"]) / "feature_genome" / "feature_genome.parquet",
+        signing_key=data_plane["secret"],
+        data_plane_url=f"grpc://{LOOPBACK_HOST}:{data_plane['port']}",
+    )
+
+
 def ducklake_connect(data_path: str):
     """Open a short-lived Python DuckDB connection attached to DuckLake at data_path.
 

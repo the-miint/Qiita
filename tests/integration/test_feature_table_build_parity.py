@@ -54,7 +54,7 @@ from qiita_control_plane.testing.db_seeds import (
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 
 from _runner_helpers import LocalComputeBackendClient
-from conftest import ducklake_connect
+from conftest import ducklake_connect, sync_feature_genome_mirror
 from test_estimate_feature_table import (
     _fake_lengths_stream,
     synced_estimate_feature_table_action,  # noqa: F401  (a fixture, used by name)
@@ -310,6 +310,9 @@ async def combined_cohort(postgres_pool, human_admin_session, regular_user_sessi
         )
     finally:
         lake.close()
+
+    # The reference genome map streams from the lake's feature_genome mirror.
+    await sync_feature_genome_mirror(db, data_plane)
 
     yield {
         "owner": owner,
