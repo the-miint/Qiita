@@ -124,9 +124,11 @@ Only rules whose trigger appears in the diff can fire.
 | New logic, `tests/**` included, that parses or writes FASTA / FASTQ / SAM / CSV / TSV, or computes over sequences, reads, alignments, taxonomy, trees or feature tables | R6 |
 | A workaround, cast, batching or comment attributing a behavior or gap to miint; a change to `docs/duckdb-miint.md` | R6 |
 | A new Flight DoAction, payload type, export, or write-to-path; a reference or roster handed to a job as a path that comes from config | R6 |
+| A route whose response body is table data in a binary or tabular format (Parquet, Arrow IPC, CSV, TSV), or a client reading one | R6 |
 | A new `INSTALL` / `LOAD`, or a decompress step in front of a reader | R6 |
 | A test that builds or commits an input standing in for a producer's output; other committed test data; a test's expected values or lookup built by calling the reader or helper that the code under test calls | R6 |
 | `qiita-compute-orchestrator/**`; a `module:` step import; a new dependency | R7 |
+| A `UNION` / `UNION ALL` whose branches project different columns or fill some with `NULL` | R8 |
 | Inline SQL against another component's tables | R7 |
 | An `_idx` composed into anything that leaves the system (an external alias, an exported filename or column, a submission payload) | R7 |
 | A `CAST` in a JOIN predicate or a projection, a producer `ORDER BY`, a new `DISTINCT`, an alias that renames nothing, `any_value`, a literal `IN (…)` list on a lake table, a repeated function call | R8 |
@@ -281,6 +283,7 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - **This binds test code.** An oracle that re-implements a production expression is a second implementation that drifts while the test keeps passing. The opposite failure is an oracle built by calling the same reader or helper that the code under test calls: a lookup made from the reader's own output cannot fail to match it. Derive expected values from the raw input, or from the producer that wrote it. Call the same primitive and make the fixtures discriminate (a non-palindromic sequence, a lowercase one). Test data is read with the core tools and committed compressed when its reader takes it compressed. Fixtures are built from this system's own artifacts, not a predecessor system's.
 - **Underusing a tool is reinventing it.** Check whether the tool already does the expensive thing (list inputs, globs, built-in parallelism, a documented pivot) before building around it.
 - **Reuse existing capabilities.** Before a new Flight action, payload type, export path, route or job, check for an existing one and extend it. A route named for one data type that answers what an existing route answers for another (a feature table) is this case.
+- **Table data reaches a client over Flight, not in a REST body** (`CLAUDE.md`, "Serving table data to a client"). A route answering with Parquet, Arrow IPC or CSV rows is the finding: the control plane checks access and answers a signed ticket, and the client streams the rows from the data plane. Metadata about the read (which placement, a count) goes in the ticket response's JSON.
 - **Stream; don't materialize to a path.** The data plane writing to a path is close to an anti-pattern. Don't re-materialize a read an existing export already streams. Inputs come from the data plane, not from a fixed path.
 - **Don't persist cheap deterministic results.** Compute on demand, or cache in the derived store.
 - **Don't rename columns or parameters in transit**, and don't change a wrapped reader's semantics.
@@ -305,6 +308,7 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - **What does this clause change?** [soft] Ask it of a `DISTINCT` on a one-to-one join, a predicate an upstream table already implies, a secondary sort key, a query result fetched only to test whether it is empty (ask whether `EXISTS` does). Ask; such a clause is sometimes a distinct gate that needs a comment instead.
 - **Filter by a join, and chain by a CTE** (`CLAUDE.md`, "Writing DuckDB SQL"). [soft] Ask whether a `SEMI` / `ANTI JOIN` in the building query replaces an `IN (SELECT …)` / `NOT IN (SELECT …)`, or a DELETE trimming a table the previous statement built. Ask whether a temp table only the next statement reads is a CTE.
 - **A join key is a column, not an expression.** [soft] A predicate rebuilding a key from parts (concatenation, a split, a parse) on a table the code itself creates: ask whether that table can carry the key from creation.
+- **A `UNION` of branches with different columns is `UNION ALL BY NAME`** [strong] (`CLAUDE.md`, "Writing DuckDB SQL"), not padded with positional `NULL`s.
 - **Compute an expression once** (a CTE) when the same call appears in two projected columns. [soft]
 - **`any_value()`**: what makes the column constant within the group, and does the code say so? [soft]
 - **A literal `IN (…)` list against a lake table**: ask for the plan. [soft]

@@ -103,6 +103,16 @@ data plane. Ad-hoc inspection by hand — a one-off script or analysis included 
 data-access path (see the header of [`scripts/lake-shell.sh`](scripts/lake-shell.sh)). If
 the catalog is not reachable where the work runs, stop rather than fall back to the files.
 
+## Serving table data to a client
+
+Rows go to a client as Arrow over Flight, never as a Parquet, Arrow or CSV body on a
+REST route. The control plane checks the caller's access, resolves what the read
+means, and answers JSON: a signed ticket, plus any metadata about the read. The client
+then streams the rows from the data plane (`DoGet`). Where the data lives is hidden
+behind the Flight surface: a table that only Postgres holds is mirrored into the lake
+for the data plane to serve (the reference-exclusion mirror is the pattern), because
+the data plane's database role reaches only the DuckLake catalog.
+
 ## Writing DuckDB SQL
 
 DuckDB's join types go beyond the standard ones; before writing a join or a filter
@@ -116,6 +126,9 @@ page, which lists them (semi and anti, as-of, positional, lateral).
 - **An intermediate that only the next statement reads is a CTE**, not a temp table.
 - **A join key on a table the code creates is a column from creation**, not rebuilt in
   the join predicate by concatenation, a split or a parse.
+- **A union of branches with different columns is `UNION ALL BY NAME`**, each branch
+  naming its columns, not padded with positional `NULL`s: a positional union pairs
+  columns by place, so a column added to one branch shifts the others silently.
 
 ## Workflow runtimes
 

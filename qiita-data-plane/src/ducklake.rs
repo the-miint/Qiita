@@ -1338,13 +1338,11 @@ pub fn ensure_placement_current_macros(
                 '{PLACEMENT_RUN_CURRENT}' AS run_status \
          FROM qiita_lake.placement_genome g \
          SEMI JOIN subject USING (prep_sample_idx, processing_idx, genome_idx) \
-         UNION ALL \
-         SELECT a.prep_sample_idx, a.processing_idx, NULL, NULL, NULL, NULL, NULL, \
-                '{PLACEMENT_RUN_STALE}' \
+         UNION ALL BY NAME \
+         SELECT a.prep_sample_idx, a.processing_idx, '{PLACEMENT_RUN_STALE}' AS run_status \
          FROM asked_run a ANTI JOIN current_run USING (prep_sample_idx, processing_idx) \
-         UNION ALL \
-         SELECT c.prep_sample_idx, NULL, NULL, NULL, NULL, NULL, NULL, \
-                '{PLACEMENT_RUN_UNPLACED}' \
+         UNION ALL BY NAME \
+         SELECT c.prep_sample_idx, '{PLACEMENT_RUN_UNPLACED}' AS run_status \
          FROM (SELECT DISTINCT unnest(prep_sample_idxs) AS prep_sample_idx) c \
          ANTI JOIN asked_run USING (prep_sample_idx));"
     ))?;
