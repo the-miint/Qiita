@@ -43,7 +43,7 @@ _None yet._
   so it takes its per-principal advisory lock shared: two writes naming the same user as a
   study or biosample owner or PI no longer wait on each other, and a `qiita.user` delete still
   waits on both. No row changes. `dbmate` applies it. (#930)
-- `20261205000001_sequenced_sample_reads_source.sql`: two nullable columns on `qiita.sequenced_sample`; plain `make migrate`, no setup. (#966)
+- `20261207000003_sequenced_sample_reads_source.sql`: two nullable columns on `qiita.sequenced_sample`; plain `make migrate`, no setup. (#966)
 
 ### 4. Deploy
 
