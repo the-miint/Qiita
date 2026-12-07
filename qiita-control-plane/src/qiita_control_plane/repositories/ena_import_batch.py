@@ -15,7 +15,7 @@ from typing import Any
 import asyncpg
 from pydantic import BaseModel
 from qiita_common.models import FailureType, WorkTicketState
-from qiita_common.models.ena_import import BatchItemState
+from qiita_common.models.ena_import import BatchItemState, DownloadSource, IntegrityCheck
 from qiita_common.work_ticket_constants import ENA_RUN_ACCESSIONS_KEY
 
 from . import require_transaction
@@ -33,6 +33,15 @@ _NO_REGISTERED_READS = (
     " LEFT JOIN qiita.work_ticket mt ON mt.work_ticket_idx = sr.minted_by_work_ticket_idx"
     " WHERE sr.prep_sample_idx = ss.prep_sample_idx"
     f" AND (mt.state IS NULL OR mt.state = '{WorkTicketState.COMPLETED.value}'))"
+)
+
+# `wt` is completed and its pool's newest completed ticket for the action, any version,
+# so a pool's runs are reported on one digest row. `$2` is the completed state.
+_NEWEST_COMPLETED_FOR_POOL = (
+    "wt.state = $2::qiita.work_ticket_state"
+    " AND wt.work_ticket_idx = (SELECT max(w2.work_ticket_idx) FROM qiita.work_ticket w2"
+    "  WHERE w2.action_id = wt.action_id AND w2.state = wt.state"
+    "    AND w2.sequenced_pool_idx = wt.sequenced_pool_idx)"
 )
 
 # NULL (not empty) when the ticket carries no run restriction.
@@ -305,6 +314,28 @@ async def fetch_failed_downloads(
     return {f.ena_run_accession: f for f in failed}
 
 
+async def fetch_reads_sources(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, *, run_accessions: list[str]
+) -> dict[str, tuple[DownloadSource, IntegrityCheck]]:
+    """`run_accession -> (reads_source, download_integrity_check)` for the runs with stored
+    reads whose source was recorded."""
+    rows = await pool_or_conn.fetch(
+        "SELECT ss.ena_run_accession, ss.reads_source, ss.download_integrity_check"
+        " FROM qiita.sequenced_sample ss"
+        " WHERE ss.ena_run_accession = ANY($1::text[])"
+        "   AND ss.reads_source IS NOT NULL"
+        f"   AND NOT {_NO_STORED_READS}",
+        run_accessions,
+    )
+    return {
+        r["ena_run_accession"]: (
+            DownloadSource(r["reads_source"]),
+            IntegrityCheck(r["download_integrity_check"]),
+        )
+        for r in rows
+    }
+
+
 async def fetch_partial_download_counts(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection, *, ticket_idxs: list[int]
 ) -> dict[int, tuple[int, int | None]]:
@@ -318,10 +349,7 @@ async def fetch_partial_download_counts(
         " FROM qiita.work_ticket wt"
         " JOIN qiita.sequenced_sample ss ON ss.sequenced_pool_idx = wt.sequenced_pool_idx"
         " WHERE wt.work_ticket_idx = ANY($1::bigint[])"
-        "   AND wt.state = $2::qiita.work_ticket_state"
-        "   AND wt.work_ticket_idx = (SELECT max(w2.work_ticket_idx) FROM qiita.work_ticket w2"
-        "        WHERE w2.action_id = wt.action_id AND w2.state = wt.state"
-        "          AND w2.sequenced_pool_idx = wt.sequenced_pool_idx)"
+        f"   AND {_NEWEST_COMPLETED_FOR_POOL}"
         "   AND ss.download_failure_type IS NOT NULL"
         f"   AND {_NO_STORED_READS}"
         " GROUP BY wt.work_ticket_idx",
@@ -329,6 +357,32 @@ async def fetch_partial_download_counts(
         WorkTicketState.COMPLETED.value,
     )
     return {r["work_ticket_idx"]: (r["failed_runs"], r["batch_idx"]) for r in rows}
+
+
+async def fetch_reads_source_counts(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, *, ticket_idxs: list[int]
+) -> dict[int, dict[DownloadSource, int]]:
+    """`ticket_idx -> {reads_source: stored runs}` for the tickets among
+    `ticket_idxs` that are their pool's newest completed one for the action, counting
+    the pool's stored runs whose source was recorded. Sources come in `DownloadSource`
+    order."""
+    rows = await pool_or_conn.fetch(
+        "SELECT wt.work_ticket_idx, ss.reads_source, count(*) AS runs"
+        " FROM qiita.work_ticket wt"
+        " JOIN qiita.sequenced_sample ss ON ss.sequenced_pool_idx = wt.sequenced_pool_idx"
+        " WHERE wt.work_ticket_idx = ANY($1::bigint[])"
+        f"   AND {_NEWEST_COMPLETED_FOR_POOL}"
+        "   AND ss.reads_source IS NOT NULL"
+        f"   AND NOT {_NO_STORED_READS}"
+        " GROUP BY wt.work_ticket_idx, ss.reads_source",
+        ticket_idxs,
+        WorkTicketState.COMPLETED.value,
+    )
+    order = list(DownloadSource)
+    counts: dict[int, dict[DownloadSource, int]] = {}
+    for r in sorted(rows, key=lambda r: order.index(DownloadSource(r["reads_source"]))):
+        counts.setdefault(r["work_ticket_idx"], {})[DownloadSource(r["reads_source"])] = r["runs"]
+    return counts
 
 
 async def fetch_pool_latest_download_ticket(

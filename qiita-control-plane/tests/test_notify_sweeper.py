@@ -664,6 +664,11 @@ async def test_digest_flags_a_partially_landed_download_ticket(env):
                     principal_idx=user,
                     work_ticket_idx=None,
                 )
+                await pool.execute(
+                    "UPDATE qiita.sequenced_sample SET reads_source = 'sra',"
+                    " download_integrity_check = 'portal_counts' WHERE prep_sample_idx = $1",
+                    prep_sample_idx,
+                )
             else:
                 await pool.execute(
                     "UPDATE qiita.sequenced_sample SET download_failure_reason = 'no data',"
@@ -699,11 +704,13 @@ async def test_digest_flags_a_partially_landed_download_ticket(env):
         (_to, rendered, _mid) = transport.sent[0]
         assert (
             f"  - ticket {wt}: download-ena-study 1.0.0 -> completed,"
-            f" partial: 1 run failed (see qiita ena-import-status {batch_idx})"
+            f" partial: 1 run failed (see qiita ena-import-status {batch_idx}),"
+            " stored runs: 1 from SRA"
         ) in rendered.text.splitlines()
         (receipt,) = await env.receipts_for(user)
         ctx = json.loads(receipt["template_context"])
         assert ctx["partial_downloads"] == [{"idx": wt, "failed_runs": 1, "batch_idx": batch_idx}]
+        assert ctx["reads_sources"] == [{"idx": wt, "sra": 1}]
     finally:
         await pool.execute("DELETE FROM qiita.work_ticket WHERE sequenced_pool_idx = $1", pool_idx)
         if batch_idx is not None:

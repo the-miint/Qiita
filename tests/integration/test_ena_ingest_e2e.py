@@ -27,6 +27,12 @@ from qiita_common.actions import ActionDefinition, WorkflowAction
 from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 
+from _ena_fakes import (
+    fake_stage_run_reads_factory,
+    local_get_sequence_range,
+    no_sra_object,
+    portal_from,
+)
 from conftest import ducklake_connect
 
 _DOWNLOAD_ENA_STUDY_YAML_PATH = (
@@ -73,49 +79,6 @@ def _write_ena_run_map(path: Path, roster: list[tuple[int, str]]) -> None:
             "COPY (SELECT * FROM (VALUES " + rows + ") AS t(prep_sample_idx, ena_run_accession)) "
             f"TO '{path}' (FORMAT parquet)"
         )
-
-
-def _write_intermediate(
-    path: Path,
-    rows: list[tuple[int, str, str, list[int] | None, str | None, list[int] | None]],
-) -> None:
-    """Write the `_stage_run_reads` intermediate shape `(sequence_index, read_id,
-    sequence1, qual1, sequence2, qual2)` — the exact 6-column projection
-    `_stage_run_reads` itself copies."""
-    with duckdb.connect(":memory:") as conn:
-        values = ", ".join(
-            "(CAST(? AS BIGINT), CAST(? AS VARCHAR), CAST(? AS VARCHAR), "
-            "CAST(? AS UTINYINT[]), CAST(? AS VARCHAR), CAST(? AS UTINYINT[]))"
-            for _ in rows
-        )
-        params: list = []
-        for sidx, rid, s1, q1, s2, q2 in rows:
-            params.extend([sidx, rid, s1, q1, s2, q2])
-        conn.execute(
-            f"COPY (SELECT * FROM (VALUES {values}) "
-            "AS t(sequence_index, read_id, sequence1, qual1, sequence2, qual2)) "
-            f"TO '{path}' (FORMAT PARQUET)",
-            params,
-        )
-
-
-def _fake_stage_run_reads_factory(by_run: dict[str, list[tuple]]):
-    """Build a `_stage_run_reads`-shaped fake keyed by run_accession; each entry
-    is the run's rows."""
-
-    def _fake(
-        run_accession,
-        download_method,
-        intermediate_path,
-        duckdb_tmp,
-        memory_gb,
-        threads,
-    ):
-        rows = by_run[run_accession]
-        _write_intermediate(intermediate_path, rows)
-        return len(rows)
-
-    return _fake
 
 
 def _data_plane_url(data_plane) -> str:
@@ -240,6 +203,9 @@ async def test_ena_reads_land_in_ducklake_read_via_register_files(
         )
 
     monkeypatch.setattr(sequence_range_retry, "mint_sequence_range", _local_mint)
+    monkeypatch.setattr(
+        sequence_range_retry, "get_sequence_range", local_get_sequence_range(postgres_pool)
+    )
 
     # No network, no checked-in fixture: the whole read_ena_sequences seam is
     # replaced with an inline DuckDB COPY of a few ENA-shaped rows.
@@ -247,7 +213,9 @@ async def test_ena_reads_land_in_ducklake_read_via_register_files(
         _PAIRED_RUN_ACCESSION: _PAIRED_ROWS,
         _SINGLE_RUN_ACCESSION: _SINGLE_ROWS,
     }
-    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", fake_stage_run_reads_factory(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", no_sra_object)
+    monkeypatch.setattr(ingest_ena_reads, "_portal_counts", portal_from(by_run))
 
     roster = [
         (prep_paired, _PAIRED_RUN_ACCESSION),

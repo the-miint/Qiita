@@ -45,6 +45,7 @@ _None yet._
   waits on both. No row changes. `dbmate` applies it. (#930)
 - `20261207000002_prep_sample_data_type_metric` adds `qiita.prep_sample_data_type_metric`, empty,
   one row per `data_type` QC check. `dbmate` applies it; there is nothing to backfill. (#912)
+- `20261207000003_sequenced_sample_reads_source.sql`: two nullable columns on `qiita.sequenced_sample`; plain `make migrate`, no setup. (#966)
 
 ### 4. Deploy
 
@@ -54,6 +55,7 @@ _None yet._
 
 ### 5. Verify
 
+- `make verify-deploy` prints a new `probe/sra-from-compute` row: a compute node's HEAD of `https://sra-pub-run-odp.s3.amazonaws.com`. Red means every ENA-import run is downloaded from ENA instead of SRA (imports still land); open outbound HTTPS from the compute nodes to that host. (#966)
 - `verify-data-type` is registered and enabled (expect one row, `1.0.0`, `t`):
   ```bash
   psql "$DATABASE_URL" -tAc "SELECT version, enabled FROM qiita.action WHERE action_id = 'verify-data-type'"
@@ -75,6 +77,7 @@ _None yet._
 
 ### Notes (no host action)
 
+- (#966) `download-ena-study` 1.0.0 gains an optional `download_source` (edited in place) through the normal `qiita-admin actions sync`: each run now downloads from NCBI's SRA first and ENA second, and its source shows in `GET /ena-import-batch/{idx}` (`reads_source`, `download_integrity_check` per run) and on the digest row. A ticket's `action_context` can set `download_source` to `ena` to keep the old path. The staged miint needs `read_sra` raising a fetch failure's status in `status_code` (duckdb-miint `9acdaee` or later; `9f4d6cd774`, the build staged on the deploy host, has it). Setting `MIINT_ENA_PORTAL_URL_BASE` in `compute-orchestrator.env` does not make jobs skip SRA: nothing forwards it into a SLURM job's environment, which is where `ingest_ena_reads` reads it, so on the cluster every run still tries SRA first.
 - (#930) `POST /api/v1/study` and `PATCH /api/v1/study/{study_idx}` answer 409 when the accession
   or `study_idx` they name is held by a study another transaction has not committed, most often
   an ENA import creating it, and the wait passes 3 s; they used to wait and fail with a 500 after

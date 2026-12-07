@@ -20,7 +20,7 @@ import logging
 from pathlib import Path
 
 import asyncpg
-from qiita_common.api_paths import compute_reads_staging_path
+from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
     TERMINAL_WORK_TICKET_STATES,
@@ -515,7 +515,9 @@ def reap_staged_reads(staging_root: Path | None, prep_sample_idxs: list[int]) ->
     `{staging_root}/reads/{prep_sample_idx}/read.parquet` (the stable,
     prep_sample-addressable input the repeatable read-mask workflow binds). When
     the pool is purged those copies are orphaned alongside the DuckLake rows, so
-    we unlink them here and drop the now-empty per-sample directory.
+    we unlink them here. An ENA import also keeps a record of where a copy's reads
+    came from beside it (`compute_read_source_path`); we unlink that too, then drop
+    the now-empty per-sample directory.
 
     Best-effort by design — a missing file is success (idempotent: a retry, or a
     pool whose reads never landed, removes nothing) and a per-sample filesystem
@@ -533,6 +535,7 @@ def reap_staged_reads(staging_root: Path | None, prep_sample_idxs: list[int]) ->
                 reaped += 1
             except FileNotFoundError:
                 pass  # already gone — idempotent
+            compute_read_source_path(staging_root, prep_sample_idx).unlink(missing_ok=True)
             # Drop the now-empty `{prep_sample_idx}/` dir; ignore if it still
             # holds other artifacts or was never created.
             parent = path.parent

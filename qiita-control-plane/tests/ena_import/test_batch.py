@@ -24,7 +24,12 @@ from qiita_common.models import (
     WorkTicketFailureStage,
     WorkTicketState,
 )
-from qiita_common.models.ena_import import MAX_ENA_DOWNLOAD_RUN_CONCURRENCY, BatchItemState
+from qiita_common.models.ena_import import (
+    MAX_ENA_DOWNLOAD_RUN_CONCURRENCY,
+    BatchItemState,
+    DownloadSource,
+    IntegrityCheck,
+)
 from qiita_common.work_ticket_constants import ENA_RUN_ACCESSIONS_KEY
 
 from qiita_control_plane.actions.library import persist_ena_run_outcomes
@@ -4104,6 +4109,55 @@ async def test_completed_download_with_a_recorded_failure_reads_completed_partia
     assert by_run[bad_run].failure_type == failure_type
     assert by_run[ok_run].status == EnaRunRegistrationStatus.REGISTERED.value
     assert by_run[ok_run].failure_type is None
+
+    await _cleanup_study(postgres_pool, study)
+
+
+async def _record_reads_source(postgres_pool, run_accession: str, source, check) -> None:
+    await postgres_pool.execute(
+        "UPDATE qiita.sequenced_sample"
+        " SET reads_source = $2, download_integrity_check = $3"
+        " WHERE ena_run_accession = $1",
+        run_accession,
+        source.value,
+        check.value,
+    )
+
+
+async def test_each_stored_run_names_the_source_its_reads_came_from(
+    batch_app,
+    postgres_pool,
+    admin_principal,
+    download_ena_study_action,
+    batch_cleanup,
+    monkeypatch,
+):
+    """The batch status says where each landed run's reads came from and the check they
+    passed, so a landed read set's provenance is readable without the job's logs. A run
+    stored before sources were recorded names none, and claims none."""
+    study = unique_ena_accession("PRJEB")
+    sra_run, ena_run, unrecorded_run = _runs(3)
+    _EnaWorld(monkeypatch, {study: [sra_run, ena_run, unrecorded_run]})
+    batch_idx, _ = await _drive_accessions(
+        batch_app, postgres_pool, admin_principal, batch_cleanup, [study]
+    )
+    for run in (sra_run, ena_run, unrecorded_run):
+        await _store_reads(postgres_pool, admin_principal, run)
+    await _complete_download_tickets(postgres_pool, batch_idx)
+    await _record_reads_source(
+        postgres_pool, sra_run, DownloadSource.SRA, IntegrityCheck.PORTAL_COUNTS
+    )
+    await _record_reads_source(postgres_pool, ena_run, DownloadSource.ENA, IntegrityCheck.FASTQ_MD5)
+
+    (item,) = (await fetch_batch_status(postgres_pool, batch_idx=batch_idx)).items
+
+    assert item.state == BatchItemState.DONE
+    by_run = {r.run_accession: (r.reads_source, r.download_integrity_check) for r in item.ena_runs}
+    assert by_run == {
+        sra_run: (DownloadSource.SRA, IntegrityCheck.PORTAL_COUNTS),
+        ena_run: (DownloadSource.ENA, IntegrityCheck.FASTQ_MD5),
+        unrecorded_run: (None, None),
+    }
 
     await _cleanup_study(postgres_pool, study)
 
