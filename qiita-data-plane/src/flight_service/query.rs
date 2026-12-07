@@ -85,10 +85,18 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     // the same per-principal gate as `assembled_sequence`, and the feature-table
     // resolver signs a whole cohort in-process with no route in front of it.
     //
-    // `assembly_membership` stays out regardless: it maps a run to its contigs in
-    // the MINTED namespace, which is the join into the shared feature space this
-    // table cannot make.
+    // `bin_quality` cannot be joined to the shared feature space through this
+    // allowlist: `assembly_membership`, which maps a run to its contigs in the
+    // MINTED namespace, is served below only for one run per ticket, and nothing
+    // signs it in-process for a cohort.
     "bin_quality",
+    // One assembly run's membership rows, which subject each contig belongs to: the
+    // rows `qiita assembly export` names its genomes by. `build_assembly_membership_query`
+    // refuses any filter that is not exactly one run, and projects
+    // `ASSEMBLY_MEMBERSHIP_COLUMNS`, without `genome_idx`. Signed over HTTP only by the
+    // human assembly run mint, behind the per-principal gate that `assembled_sequence`
+    // has, whose rows already carry the run's `feature_idx`s.
+    "assembly_membership",
     // The amplicon feature-table surfaces. `amplicon_membership` is served only as
     // its exclusion-aware view, like `alignment_visible`, so a blocked ASV cannot
     // reach a feature table; `amplicon_sequence` is scoped by
@@ -495,6 +503,16 @@ fn is_bin_quality_surface(table: &str) -> bool {
     table == "bin_quality"
 }
 
+/// The membership surface, scoped to one assembly run on its own columns.
+fn is_assembly_membership_surface(table: &str) -> bool {
+    table == "assembly_membership"
+}
+
+/// The columns `build_assembly_membership_query` projects: a contig, its subject and
+/// the assembler's report on it.
+pub(super) const ASSEMBLY_MEMBERSHIP_COLUMNS: &str =
+    "feature_idx, kind, bin_id, raw_name, circularity, depth, mult";
+
 /// The candidate-placement surface, scoped to placements over a cohort.
 fn is_placement_candidate_surface(table: &str) -> bool {
     table == "placement_genome_candidate"
@@ -585,6 +603,10 @@ pub(super) fn build_query(
 
     if is_placement_candidate_surface(table) {
         return build_placement_candidate_query(filter);
+    }
+
+    if is_assembly_membership_surface(table) {
+        return build_assembly_membership_query(filter);
     }
 
     if is_amplicon_counts_surface(table) {
@@ -776,8 +798,8 @@ fn build_read_masked_query(
 /// also make the DISTINCT implicit: a contig that two `(kind, bin_id)` rows claim
 /// is one output row, not two.
 ///
-/// `assembly_membership` stays out of `ALLOWED_TABLES` — it is readable here as
-/// the scope resolver, never as a stream: no column of it reaches the output.
+/// No column of `assembly_membership` reaches this output; the membership rows have
+/// their own surface (`build_assembly_membership_query`).
 fn build_assembly_run_query(
     table: &str,
     filter: &auth::TicketFilter,
@@ -889,6 +911,30 @@ fn build_bin_quality_query(filter: &auth::TicketFilter) -> Result<(String, Strin
         format!(
             "SELECT * FROM {full_table} \
              WHERE processing_idx = {processing_idx} AND prep_sample_idx IN ({preps})"
+        ),
+        full_table,
+    ))
+}
+
+/// Build the SELECT for `assembly_membership`: one run's rows, exactly one
+/// `prep_sample_idx` and one `processing_idx` as `build_assembly_run_query` takes, in
+/// `ASSEMBLY_MEMBERSHIP_COLUMNS`.
+fn build_assembly_membership_query(
+    filter: &auth::TicketFilter,
+) -> Result<(String, String), Status> {
+    let prep_sample_idx = single_i64_filter(filter, "prep_sample_idx")?;
+    let processing_idx = single_i64_filter(filter, "processing_idx")?;
+    if filter.len() != 2 {
+        return Err(Status::invalid_argument(format!(
+            "assembly_membership accepts only prep_sample_idx and processing_idx, got {} columns",
+            filter.len()
+        )));
+    }
+    let full_table = "qiita_lake.assembly_membership".to_string();
+    Ok((
+        format!(
+            "SELECT {ASSEMBLY_MEMBERSHIP_COLUMNS} FROM {full_table} \
+             WHERE prep_sample_idx = {prep_sample_idx} AND processing_idx = {processing_idx}"
         ),
         full_table,
     ))

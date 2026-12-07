@@ -734,9 +734,9 @@ class AssemblyMembershipResponse(BaseModel):
     serves UNBINNED contigs too and does not read `genome_idx` at all. A contig in
     two subjects of the run is two entries.
 
-    Refuses over its cap with a 413 rather than truncating, and has an uncapped
-    Parquet sibling at `.../membership/parquet`, for the reason
-    `AssemblyGenomeMapResponse` gives.
+    Refuses over its cap with a 413 rather than truncating, for the reason
+    `AssemblyGenomeMapResponse` gives; the uncapped form is the human assembly run
+    mint's `assembly_membership` DoGet.
     """
 
     prep_sample_idx: Annotated[int, Field(gt=0)]

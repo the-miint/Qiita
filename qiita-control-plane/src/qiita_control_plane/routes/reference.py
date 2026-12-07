@@ -49,6 +49,7 @@ from qiita_common.api_paths import (
 from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
     ASSEMBLED_SEQUENCE_TABLE,
+    ASSEMBLY_MEMBERSHIP_TABLE,
     BIN_QUALITY_TABLE,
 )
 from qiita_common.auth_constants import Scope
@@ -1027,6 +1028,9 @@ _DOGET_ALLOWED_TABLES = frozenset(
         # Per-subject assembly quality, signed by the human assembly run mint
         # (routes/assembly.py) and in-process by the feature-table resolver.
         BIN_QUALITY_TABLE,
+        # One assembly run's membership rows, signed by the human assembly run mint
+        # only, for one run.
+        ASSEMBLY_MEMBERSHIP_TABLE,
         # The amplicon feature-table surfaces, served by routes/feature_table.py
         # and scoped to a cohort of (processing_idx, prep_sample_idx). The counts
         # go through the exclusion-aware VIEW (raw `amplicon_membership` is not
@@ -1069,6 +1073,7 @@ _REFERENCE_DOGET_TABLES = _DOGET_ALLOWED_TABLES - frozenset(
         ASSEMBLED_SEQUENCE_TABLE,
         ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
         BIN_QUALITY_TABLE,
+        ASSEMBLY_MEMBERSHIP_TABLE,
         # Served by the feature-table route, cohort-scoped, not reference-scoped.
         AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         AMPLICON_SEQUENCE_TABLE,

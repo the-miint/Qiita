@@ -25,6 +25,7 @@ from qiita_common.api_paths import URL_ASSEMBLY_DOGET, URL_REFERENCE_DOGET
 from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
     ASSEMBLED_SEQUENCE_TABLE,
+    ASSEMBLY_MEMBERSHIP_TABLE,
     BIN_QUALITY_TABLE,
     KIND_LCG,
     KIND_MAG,
@@ -343,12 +344,19 @@ async def test_doget_pair_with_no_contigs_404(ctx, env, missing):
 
 @pytest.mark.parametrize(
     "table",
-    ["assembly_membership", "bin_quality", "reference_sequences", "read_masked", "", "assembled"],
+    [
+        ASSEMBLY_MEMBERSHIP_TABLE,
+        BIN_QUALITY_TABLE,
+        "reference_sequences",
+        "read_masked",
+        "",
+        "assembled",
+    ],
 )
 async def test_doget_table_outside_the_two_surfaces_422(ctx, env, table):
-    """Only the two sequence surfaces. `assembly_membership` is the junction
-    that RESOLVES their scope and is not itself Flight-readable; the reference /
-    read surfaces have their own routes and their own scope rules."""
+    """Only the two sequence surfaces. `assembly_membership` and `bin_quality` are
+    signed by the human run mint only; the reference / read surfaces have their own
+    routes and their own scope rules."""
     resp = await ctx["sa"].post(URL_ASSEMBLY_DOGET, json=_body(env, table=table))
     assert resp.status_code == 422, resp.text
 
@@ -387,19 +395,22 @@ async def test_doget_missing_field_422(ctx, env, drop):
 
 async def test_doget_assembly_surfaces_in_cp_allowlist():
     """Both tables the route signs must be in the CP-side DoGet allowlist that
-    mirrors the data plane's ALLOWED_TABLES — and the junction must NOT be.
+    mirrors the data plane's ALLOWED_TABLES.
 
-    `bin_quality` is on that allowlist and not on this route's: the data plane
-    serves it, the feature-table resolver signs it in-process, and the human run
-    mint signs it for one run. Asserting both halves here is what makes the second
-    one deliberate rather than an omission."""
+    `bin_quality` and `assembly_membership` are on that allowlist and not on this
+    route's: the data plane serves them, and the human run mint signs them for one
+    run (the feature-table resolver also signs `bin_quality` in-process). Asserting
+    both halves here is what makes the second one deliberate rather than an
+    omission."""
+    from qiita_control_plane.routes.assembly import ASSEMBLY_RUN_DOGET_TABLES
     from qiita_control_plane.routes.reference import _DOGET_ALLOWED_TABLES
 
     assert ASSEMBLED_SEQUENCE_TABLE in _DOGET_ALLOWED_TABLES
     assert ASSEMBLED_SEQUENCE_CHUNKS_TABLE in _DOGET_ALLOWED_TABLES
-    assert "assembly_membership" not in _DOGET_ALLOWED_TABLES
-    assert BIN_QUALITY_TABLE in _DOGET_ALLOWED_TABLES
-    assert BIN_QUALITY_TABLE not in ASSEMBLY_DOGET_TABLES
+    for run_only in (BIN_QUALITY_TABLE, ASSEMBLY_MEMBERSHIP_TABLE):
+        assert run_only in _DOGET_ALLOWED_TABLES
+        assert run_only not in ASSEMBLY_DOGET_TABLES
+        assert run_only in ASSEMBLY_RUN_DOGET_TABLES
 
 
 async def test_doget_assembly_not_signable_via_reference_route():
@@ -420,6 +431,7 @@ async def test_doget_bin_quality_not_signable_via_reference_route():
     from qiita_control_plane.routes.reference import _REFERENCE_DOGET_TABLES
 
     assert BIN_QUALITY_TABLE not in _REFERENCE_DOGET_TABLES
+    assert ASSEMBLY_MEMBERSHIP_TABLE not in _REFERENCE_DOGET_TABLES
 
 
 async def test_doget_placement_candidate_not_signable_via_reference_route():
@@ -441,6 +453,7 @@ async def test_doget_placement_candidate_not_signable_via_reference_route():
         ASSEMBLED_SEQUENCE_TABLE,
         ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
         BIN_QUALITY_TABLE,
+        ASSEMBLY_MEMBERSHIP_TABLE,
         PLACEMENT_GENOME_CANDIDATE_TABLE,
     ],
 )

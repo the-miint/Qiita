@@ -32,9 +32,8 @@ KIND_UNBINNED = "UNBINNED"  # a noLCG contig that no refined bin claimed
 # import the other, so `test_cp_doget_allowlist_matches_the_rust_one_exactly`
 # parses the Rust const and fails on drift.
 #
-# `assembly_membership` is deliberately NOT here: it is on neither allowlist. The
-# data plane reads it to resolve which contigs one run produced
-# (`build_assembly_run_query`), but no ticket can name it as a table.
+# The data plane also reads `assembly_membership` to resolve which contigs one run
+# produced (`build_assembly_run_query`).
 ASSEMBLED_SEQUENCE_TABLE = "assembled_sequence"
 ASSEMBLED_SEQUENCE_CHUNKS_TABLE = "assembled_sequence_chunks"
 
@@ -43,6 +42,12 @@ ASSEMBLED_SEQUENCE_CHUNKS_TABLE = "assembled_sequence_chunks"
 # in-process by the feature-table resolver. The `ALLOWED_TABLES` entry in
 # `flight_service/query.rs` carries the privacy argument.
 BIN_QUALITY_TABLE = "bin_quality"
+
+# One assembly run's membership rows: which subject each contig belongs to, with the
+# assembler's report. On both DoGet allowlists; signed only by the human assembly run
+# mint (`routes/assembly.py`), for one run. The `ALLOWED_TABLES` entry in
+# `flight_service/query.rs` says what it projects and why one run.
+ASSEMBLY_MEMBERSHIP_TABLE = "assembly_membership"
 
 # The two quality columns the feature-table arm reads. A named pair rather than a
 # `SELECT *` passthrough: the DoGet streams every column this table has, and which

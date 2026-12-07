@@ -690,7 +690,6 @@ PATH_ASSEMBLY_GENOME_MAP_PARQUET = "/{prep_sample_idx}/{processing_idx}/genome-m
 # PATH_ASSEMBLY_GENOME_MAP is one, joined there to the run's bin_quality rows.
 PATH_ASSEMBLY_GENOME_QUALITY_PARQUET = "/{prep_sample_idx}/{processing_idx}/genome-quality/parquet"
 PATH_ASSEMBLY_MEMBERSHIP = "/{prep_sample_idx}/{processing_idx}/membership"
-PATH_ASSEMBLY_MEMBERSHIP_PARQUET = "/{prep_sample_idx}/{processing_idx}/membership/parquet"
 PATH_ASSEMBLY_PREP_SAMPLE = "/{processing_idx}/prep-sample"
 # The ticket for the placements of one assembly processing's subjects over a cohort, on
 # a reference's active krepp build, for a feature table's tree.
@@ -703,7 +702,6 @@ URL_ASSEMBLY_GENOME_MAP = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_GENOME_MAP}"
 URL_ASSEMBLY_GENOME_MAP_PARQUET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_GENOME_MAP_PARQUET}"
 URL_ASSEMBLY_GENOME_QUALITY_PARQUET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_GENOME_QUALITY_PARQUET}"
 URL_ASSEMBLY_MEMBERSHIP = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_MEMBERSHIP}"
-URL_ASSEMBLY_MEMBERSHIP_PARQUET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_MEMBERSHIP_PARQUET}"
 URL_ASSEMBLY_PREP_SAMPLE = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_PREP_SAMPLE}"
 URL_ASSEMBLY_PLACEMENT_DOGET = f"{URL_ASSEMBLY_PREFIX}{PATH_ASSEMBLY_PLACEMENT_DOGET}"
 

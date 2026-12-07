@@ -10,15 +10,15 @@ Ed25519 Flight DoGet ticket for the contig sequences ONE assembly run produced â
 filter; they differ in who may ask and how the run is authorized, the way
 ``/alignment``'s two mints do (``Scope.ASSEMBLY_DOGET`` carries the argument).
 
-The human mint also signs ``bin_quality`` for the run: per-subject CheckM, which the
-data plane's ``ALLOWED_TABLES`` entry carries the privacy argument for. The
-service-account mint does not; the feature-table resolver signs that table
-in-process instead.
+The human mint also signs ``bin_quality`` for the run (per-subject CheckM) and
+``assembly_membership`` (the run's membership rows); the data plane's
+``ALLOWED_TABLES`` entries carry the privacy argument for each. The service-account
+mint signs neither; the feature-table resolver signs ``bin_quality`` in-process.
 
 ``GET /assembly/{prep_sample_idx}/{processing_idx}/genome-map[/parquet]`` is not a ticket:
 ``genome_idx`` lives only in Postgres, so there is nothing for the data plane to
 serve, and it is a control-plane read like its reference twin.
-``GET .../membership[/parquet]`` is its sibling over every kind, and
+``GET .../membership`` is its capped JSON sibling over every kind, and
 ``GET /assembly/{processing_idx}/prep-sample`` is the roster an export walks.
 
 The pair itself is what rides the ticket. Neither lake table has a
@@ -51,7 +51,6 @@ from qiita_common.api_paths import (
     PATH_ASSEMBLY_GENOME_MAP_PARQUET,
     PATH_ASSEMBLY_GENOME_QUALITY_PARQUET,
     PATH_ASSEMBLY_MEMBERSHIP,
-    PATH_ASSEMBLY_MEMBERSHIP_PARQUET,
     PATH_ASSEMBLY_PLACEMENT_DOGET,
     PATH_ASSEMBLY_PREFIX,
     PATH_ASSEMBLY_PREP_SAMPLE,
@@ -60,6 +59,7 @@ from qiita_common.api_paths import (
 from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
     ASSEMBLED_SEQUENCE_TABLE,
+    ASSEMBLY_MEMBERSHIP_TABLE,
     BIN_QUALITY_TABLE,
 )
 from qiita_common.auth_constants import Scope
@@ -78,7 +78,7 @@ from qiita_common.models import (
 )
 from qiita_common.parquet import PARQUET_MEDIA_TYPE, PARQUET_RESPONSES
 
-from ..actions.library import assembly_genome_map_parquet, assembly_membership_parquet
+from ..actions.library import assembly_genome_map_parquet
 from ..auth.guards import (
     COHORT_MIN_TIER,
     filter_prep_samples_caller_can_read,
@@ -118,10 +118,11 @@ from ._helpers import (
 )
 
 ASSEMBLY_DOGET_TABLES = frozenset({ASSEMBLED_SEQUENCE_TABLE, ASSEMBLED_SEQUENCE_CHUNKS_TABLE})
-# What the HUMAN mint signs: the two sequence surfaces plus the run's CheckM rows.
-# `bin_quality` is not added to the service mint, whose one consumer (the
-# feature-table resolver) signs it in-process for a whole cohort.
-ASSEMBLY_RUN_DOGET_TABLES = ASSEMBLY_DOGET_TABLES | {BIN_QUALITY_TABLE}
+# What the HUMAN mint signs: the two sequence surfaces plus the run's CheckM rows and
+# membership rows. Neither is added to the service mint: its one consumer (the
+# feature-table resolver) signs `bin_quality` in-process for a whole cohort, and
+# reads no membership.
+ASSEMBLY_RUN_DOGET_TABLES = ASSEMBLY_DOGET_TABLES | {BIN_QUALITY_TABLE, ASSEMBLY_MEMBERSHIP_TABLE}
 
 # The membership read's JSON cap, sized to `GENOME_MAP_HARD_CAP`'s body budget
 # (`routes/_helpers.py`) at this read's entry size: 187 bytes with a myloasm-style
@@ -514,28 +515,6 @@ async def get_assembly_genome_map(
     )
 
 
-@assembly_router.get(
-    PATH_ASSEMBLY_MEMBERSHIP_PARQUET,
-    response_class=Response,
-    responses=PARQUET_RESPONSES,
-)
-async def get_assembly_membership_parquet(
-    prep_sample_idx: Annotated[int, Field(gt=0)],
-    processing_idx: Annotated[int, Field(gt=0)],
-    pool: asyncpg.Pool = Depends(get_db_pool),
-    caller: HumanUser = Depends(require_complete_profile),
-    _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
-) -> Response:
-    """The same rows as the JSON route below, as Parquet, with no cap."""
-    await _authorize_assembly_run_read(
-        pool, caller=caller, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
-    )
-    body = await assembly_membership_parquet(
-        pool, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
-    )
-    return Response(content=body, media_type=PARQUET_MEDIA_TYPE)
-
-
 @assembly_router.get(PATH_ASSEMBLY_MEMBERSHIP)
 async def get_assembly_membership(
     prep_sample_idx: Annotated[int, Field(gt=0)],
@@ -569,8 +548,8 @@ async def get_assembly_membership(
             detail=(
                 f"membership of prep_sample_idx={prep_sample_idx},"
                 f" processing_idx={processing_idx} has {total} rows, over the"
-                f" {ASSEMBLY_MEMBERSHIP_HARD_CAP} maximum this endpoint serves; use"
-                " .../membership/parquet."
+                f" {ASSEMBLY_MEMBERSHIP_HARD_CAP} maximum this endpoint serves; stream"
+                f" it with the run's DoGet ticket on {ASSEMBLY_MEMBERSHIP_TABLE!r}."
             ),
         )
     return AssemblyMembershipResponse(

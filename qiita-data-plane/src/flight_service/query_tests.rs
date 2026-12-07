@@ -923,25 +923,20 @@ fn feature_scope(values: &[i64]) -> auth::TicketFilter {
 }
 
 #[test]
-fn assembly_surfaces_are_doget_allowed_and_the_junction_is_not() {
-    // The two sequence surfaces are Flight-readable, and so is the per-subject
-    // quality the feature-table resolver reads. `assembly_membership` is read to
-    // RESOLVE the sequence surfaces' scope (`build_assembly_run_query`) but is not
-    // a table a ticket can name; the allowlist carries why.
+fn assembly_surfaces_are_doget_allowed() {
+    // The two sequence surfaces, the per-subject quality the feature-table resolver
+    // reads, and one run's membership rows (`build_assembly_membership_query`).
     for readable in [
         "assembled_sequence",
         "assembled_sequence_chunks",
         "bin_quality",
+        "assembly_membership",
     ] {
         assert!(
             ALLOWED_TABLES.contains(&readable),
             "{readable:?} must be DoGet-readable"
         );
     }
-    assert!(
-        !ALLOWED_TABLES.contains(&"assembly_membership"),
-        "assembly_membership must not be Flight-reachable"
-    );
 }
 
 /// A well-formed assembly ticket filter: the run, and only the run.
@@ -1353,6 +1348,90 @@ fn build_query_bin_quality_requires_exactly_the_run_key() {
     // Control: the same empty filter IS served for a reference table, so the
     // first case is about this table and not about empty filters in general.
     assert!(build_query("reference_sequences", &empty, &[], &[]).is_ok());
+}
+
+#[test]
+fn build_query_assembly_membership_serves_one_run_without_genome_idx() {
+    let (sql, full) = build_query(
+        "assembly_membership",
+        &filter_of(&[
+            ("prep_sample_idx", vec![serde_json::json!(42)]),
+            ("processing_idx", vec![serde_json::json!(7)]),
+        ]),
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(full, "qiita_lake.assembly_membership");
+    assert_eq!(
+        sql,
+        "SELECT feature_idx, kind, bin_id, raw_name, circularity, depth, mult \
+         FROM qiita_lake.assembly_membership WHERE prep_sample_idx = 42 AND processing_idx = 7",
+        "got: {sql}"
+    );
+}
+
+#[test]
+fn build_query_assembly_membership_requires_exactly_one_run() {
+    // Each rejected shape names contigs of more than the one run a human mint
+    // authorized.
+    let cases: &[(&str, auth::TicketFilter)] = &[
+        ("empty filter", auth::TicketFilter::new()),
+        (
+            "prep_sample_idx alone",
+            filter_of(&[("prep_sample_idx", vec![serde_json::json!(42)])]),
+        ),
+        (
+            "processing_idx alone",
+            filter_of(&[("processing_idx", vec![serde_json::json!(7)])]),
+        ),
+        (
+            "two prep_samples",
+            filter_of(&[
+                (
+                    "prep_sample_idx",
+                    vec![serde_json::json!(42), serde_json::json!(43)],
+                ),
+                ("processing_idx", vec![serde_json::json!(7)]),
+            ]),
+        ),
+        (
+            "two runs",
+            filter_of(&[
+                ("prep_sample_idx", vec![serde_json::json!(42)]),
+                (
+                    "processing_idx",
+                    vec![serde_json::json!(7), serde_json::json!(8)],
+                ),
+            ]),
+        ),
+        (
+            "the run plus a named contig",
+            filter_of(&[
+                ("prep_sample_idx", vec![serde_json::json!(42)]),
+                ("processing_idx", vec![serde_json::json!(7)]),
+                ("feature_idx", vec![serde_json::json!(11)]),
+            ]),
+        ),
+    ];
+    for (label, filter) in cases {
+        assert!(
+            build_query("assembly_membership", filter, &[], &[]).is_err(),
+            "assembly_membership must reject {label}"
+        );
+    }
+    let run = filter_of(&[
+        ("prep_sample_idx", vec![serde_json::json!(42)]),
+        ("processing_idx", vec![serde_json::json!(7)]),
+    ]);
+    assert!(
+        build_query("assembly_membership", &run, &[], &columns(&["genome_idx"])).is_err(),
+        "assembly_membership must reject a projection column list"
+    );
+    assert!(
+        build_query("assembly_membership", &run, &block_members(), &[]).is_err(),
+        "assembly_membership must reject a block members selector"
+    );
 }
 
 #[test]

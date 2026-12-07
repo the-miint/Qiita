@@ -80,6 +80,10 @@ _None yet._
   fails; every other route, `placement-run/current`
   included, is unaffected. The standard `redeploy.md` restarts both, so this is an ordering
   fact rather than a step.
+- (#1007) `GET /api/v1/assembly/{prep_sample_idx}/{processing_idx}/membership/parquet` is
+  removed: a `qiita assembly export` from an older client fails on it until the client is
+  upgraded. The new client streams the rows as the `assembly_membership` DoGet, which, like
+  `placement_genome_candidate`, a data plane that predates it refuses.
 
 
 ## Deployed history
