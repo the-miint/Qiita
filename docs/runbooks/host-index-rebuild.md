@@ -103,8 +103,8 @@ qiita reference derive-host --source-reference-idx <S> \
 ```
 
 This creates `D` and snapshots the flags it excludes. It then submits the
-`host-reference-derive` ticket and watches it to `active` (`--no-watch` to return
-at once). By default it rebuilds each index type `S` has, with `S`'s own `w` and
+`host-reference-derive` ticket and watches it until it ends, exiting non-zero if it
+does not complete (`--no-watch` to return at once). By default it rebuilds each index type `S` has, with `S`'s own `w` and
 preset; `--no-rype-index` / `--no-minimap2-index`, `--rype-w` and
 `--minimap2-preset` override that.
 
@@ -176,37 +176,58 @@ already minted keep naming `S`; step 6 gives each one its successor on `D`.
 
 ## 6. Mint each affected mask's successor
 
-List the active masks that name `S`'s builds, the pair the profile pointed at before
-step 5:
+List the active masks that name `S` in either stage:
 
 ```sql
 -- make lake-shell
-SELECT mask_idx, filter_workflow, filter_version
+SELECT mask_idx, filter_workflow, filter_version,
+       CAST(params->>'host_rype_reference_idx' AS BIGINT) AS rype,
+       CAST(params->>'host_minimap2_reference_idx' AS BIGINT) AS minimap2
 FROM qiita_cp.qiita.mask_definition
 WHERE status = 'active'
-  AND CAST(params->>'host_rype_reference_idx' AS BIGINT) = <S>
-  AND CAST(params->>'host_minimap2_reference_idx' AS BIGINT) IS NOT DISTINCT FROM <S>
+  AND <S> IN (CAST(params->>'host_rype_reference_idx' AS BIGINT),
+              CAST(params->>'host_minimap2_reference_idx' AS BIGINT))
 ORDER BY mask_idx;
 ```
 
-Where the second stage was a different reference, put its idx in place of the second
-`<S>`, or `NULL` for a profile with no second stage. For each mask:
+A mask records its builds, not how it got them, so sort the list by its pair
+(`rype`, `minimap2`):
 
-```bash
-qiita-admin host-filter-profile mask-successor --profile-idx <P> --mask-idx <old mask>
-```
+- **The pair `P` pointed at before step 5** (step 1): minted through the profile.
+  Its successor takes `P`'s current builds, so a later submission through `P` with
+  the same config lands on it:
 
-The successor is the mask's own params with the profile's current builds as the
-host references, rebuilt by the code a submission mints with. A later submission
-through `P` with the same config therefore lands on it instead of minting another.
-A mask records its builds, not the profile it was minted through, so the route
-refuses one whose builds `P` was never repointed away from, or that another profile
-names now or did before (another platform's profile on the same builds). It also
-refuses one whose params a submission no longer builds (minted under earlier
-constants); such a mask gets no successor, and its prep_samples mint a new mask on
+  ```bash
+  qiita-admin host-filter-profile mask-successor --mask-idx <old mask> --profile-idx <P>
+  ```
+
+  The route refuses (`409`) a mask whose pair `P` was never repointed away from, or
+  that another profile names now or did before (another platform's profile on the
+  same builds): it cannot tell which profile minted it. Treat such a mask as the next
+  kind.
+
+- **Any other pair**, such as `S` with another second stage or none: minted with
+  explicit host references (a submission's `--host-rype-reference-idx` /
+  `--host-minimap2-reference-idx`), which no profile resolves to. Name its
+  successor's references yourself: its own pair with `D` in place of `S`. A later
+  submission naming those references lands on it:
+
+  ```bash
+  qiita-admin host-filter-profile mask-successor --mask-idx <old mask> \
+      --rype-reference-idx <D> --minimap2-reference-idx <its minimap2, or D where it was S>
+  # or, for a mask with no second stage:
+  qiita-admin host-filter-profile mask-successor --mask-idx <old mask> \
+      --rype-reference-idx <D> --no-minimap2
+  ```
+
+Either way the successor is the mask's own params with the new builds as the host
+references, rebuilt by the code a submission mints with, and each build must be
+active with its stage's index built, as for the repoint. The route also refuses a
+mask on the legacy adapter hash: run `qiita-admin backfill mask-adapter-hash`, which
+re-keys it, then retry. A mask whose params a submission no longer builds (minted
+under earlier constants) gets no successor, and its prep_samples mint a new mask on
 their next submission as before. Each refusal is a `409` naming the reason; the rest
-of the list goes ahead. Nothing is re-masked: the successor has no runs of
-its own.
+of the list goes ahead. Nothing is re-masked: the successor has no runs of its own.
 
 ## 7. Record that the old and new masks are similar
 

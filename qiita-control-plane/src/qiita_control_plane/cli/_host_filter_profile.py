@@ -62,16 +62,29 @@ def _repoint_via_route(
     )
 
 
-def _mask_successor_via_route(
-    base_url: str, token: str, *, mask_idx: int, profile_idx: int
-) -> dict:
+def _mask_successor_via_route(base_url: str, token: str, *, mask_idx: int, body: dict) -> dict:
     return _common.call(
         "POST",
         base_url,
         token,
         f"{PATH_MASK_DEFINITION_PREFIX}{PATH_MASK_DEFINITION_SUCCESSOR}".format(mask_idx=mask_idx),
-        json={"host_filter_profile_idx": profile_idx},
+        json=body,
     )
+
+
+def _mask_successor_body(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
+    """The profile, or both host references: the second stage is never left implied."""
+    minimap2_named = args.no_minimap2 or args.minimap2_reference_idx is not None
+    if args.profile_idx is not None:
+        if minimap2_named:
+            parser.error("--profile-idx takes the profile's builds; drop the minimap2 option")
+        return {"host_filter_profile_idx": args.profile_idx}
+    if not minimap2_named:
+        parser.error("with --rype-reference-idx, name --minimap2-reference-idx or --no-minimap2")
+    return {
+        "host_rype_reference_idx": args.rype_reference_idx,
+        "host_minimap2_reference_idx": None if args.no_minimap2 else args.minimap2_reference_idx,
+    }
 
 
 def _minimap2_arg(args: argparse.Namespace):
@@ -106,10 +119,9 @@ def _handle_repoint(args: argparse.Namespace, parser: argparse.ArgumentParser) -
 
 
 def _handle_mask_successor(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    body = _mask_successor_body(args, parser)
     return _common.run_http_subcommand(
-        lambda t: _mask_successor_via_route(
-            args.base_url, t, mask_idx=args.mask_idx, profile_idx=args.profile_idx
-        )
+        lambda t: _mask_successor_via_route(args.base_url, t, mask_idx=args.mask_idx, body=body)
     )
 
 
@@ -163,26 +175,51 @@ def add_admin_host_filter_profile_subparsers(sub) -> None:
     p_successor = p_profile_sub.add_parser(
         "mask-successor",
         help=(
-            "Mint the mask that a submission through the profile would now mint for a"
-            " mask's config, via POST /mask-definition/{idx}/successor (system_admin,"
-            " mask_definition:lifecycle): the same params with the profile's current"
-            " builds. The mask must name builds that the profile was repointed away from"
-            " and that no other profile names."
+            "Mint the mask that a submission would now mint for a mask's config on other"
+            " host builds, via POST /mask-definition/{idx}/successor (system_admin,"
+            " mask_definition:lifecycle): the same params with a repointed profile's"
+            " current builds (--profile-idx), or, for a mask minted with explicit host"
+            " references, with the references named here. Each build must be active with"
+            " its stage's index built."
         ),
-    )
-    p_successor.add_argument(
-        "--profile-idx",
-        type=int,
-        dest="profile_idx",
-        required=True,
-        help="The repointed profile, whose current builds the successor takes.",
     )
     p_successor.add_argument(
         "--mask-idx",
         type=int,
         dest="mask_idx",
         required=True,
-        help="The mask on the builds the profile was repointed away from.",
+        help="The mask on the builds being replaced.",
+    )
+    builds = p_successor.add_mutually_exclusive_group(required=True)
+    builds.add_argument(
+        "--profile-idx",
+        type=int,
+        dest="profile_idx",
+        default=None,
+        help="A profile repointed away from the mask's builds: the successor takes its"
+        " current builds. The profile must be the only one that ever named them.",
+    )
+    builds.add_argument(
+        "--rype-reference-idx",
+        type=int,
+        dest="rype_reference_idx",
+        default=None,
+        help="For a mask minted with explicit host references: the successor's rype"
+        " reference. Name the second stage too.",
+    )
+    minimap2 = p_successor.add_mutually_exclusive_group()
+    minimap2.add_argument(
+        "--minimap2-reference-idx",
+        type=int,
+        dest="minimap2_reference_idx",
+        default=None,
+        help="With --rype-reference-idx: the successor's second-stage reference.",
+    )
+    minimap2.add_argument(
+        "--no-minimap2",
+        action="store_true",
+        dest="no_minimap2",
+        help="With --rype-reference-idx: no second stage.",
     )
     p_successor.set_defaults(handler=_handle_mask_successor)
 

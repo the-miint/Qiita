@@ -81,10 +81,12 @@ def test_repoint_with_no_minimap2_sends_null_to_clear_stage_2(http):
     assert http[0][2] == {"rype_reference_idx": 90, "minimap2_reference_idx": None, "reason": "EBV"}
 
 
-def test_mask_successor_posts_the_profile_to_the_mask(http):
+def test_mask_successor_posts_the_body_to_the_mask(http):
     from qiita_control_plane.cli import _host_filter_profile as hfp
 
-    hfp._mask_successor_via_route("http://cp", "qk", mask_idx=12, profile_idx=3)
+    hfp._mask_successor_via_route(
+        "http://cp", "qk", mask_idx=12, body={"host_filter_profile_idx": 3}
+    )
     assert http == [
         (
             "POST",
@@ -95,15 +97,52 @@ def test_mask_successor_posts_the_profile_to_the_mask(http):
     ]
 
 
-def test_admin_parser_wires_mask_successor():
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        pytest.param(["--profile-idx", "3"], {"host_filter_profile_idx": 3}, id="profile"),
+        pytest.param(
+            ["--rype-reference-idx", "90", "--minimap2-reference-idx", "2"],
+            {"host_rype_reference_idx": 90, "host_minimap2_reference_idx": 2},
+            id="explicit-both-stages",
+        ),
+        pytest.param(
+            ["--rype-reference-idx", "90", "--no-minimap2"],
+            {"host_rype_reference_idx": 90, "host_minimap2_reference_idx": None},
+            id="explicit-rype-only",
+        ),
+    ],
+)
+def test_admin_parser_wires_mask_successor(argv, expected):
     from qiita_control_plane.cli import _host_filter_profile as hfp
     from qiita_control_plane.cli.admin import _build_parser
 
-    args = _build_parser().parse_args(
-        ["host-filter-profile", "mask-successor", "--profile-idx", "3", "--mask-idx", "12"]
-    )
+    parser = _build_parser()
+    args = parser.parse_args(["host-filter-profile", "mask-successor", "--mask-idx", "12", *argv])
     assert args.handler is hfp._handle_mask_successor
-    assert (args.profile_idx, args.mask_idx) == (3, 12)
+    assert args.mask_idx == 12
+    assert hfp._mask_successor_body(args, parser) == expected
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param([], id="neither"),
+        pytest.param(["--profile-idx", "3", "--rype-reference-idx", "90"], id="both"),
+        pytest.param(["--rype-reference-idx", "90"], id="second-stage-left-implied"),
+        pytest.param(["--profile-idx", "3", "--no-minimap2"], id="profile-with-minimap2"),
+    ],
+)
+def test_admin_parser_refuses_an_ambiguous_mask_successor(argv):
+    from qiita_control_plane.cli import _host_filter_profile as hfp
+    from qiita_control_plane.cli.admin import _build_parser
+
+    parser = _build_parser()
+    with pytest.raises(SystemExit):
+        args = parser.parse_args(
+            ["host-filter-profile", "mask-successor", "--mask-idx", "12", *argv]
+        )
+        hfp._mask_successor_body(args, parser)
 
 
 def test_history_gets_the_change_route(http):

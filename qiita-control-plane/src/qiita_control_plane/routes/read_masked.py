@@ -73,6 +73,8 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import Scope
 from qiita_common.models import (
     AS_OF_SCOPE,
+    HOST_FILTER_INDEX_TYPE_MINIMAP2,
+    HOST_FILTER_INDEX_TYPE_RYPE,
     DecisionSetToken,
     DefinitionKind,
     DoGetTicketResponse,
@@ -151,6 +153,7 @@ from ._helpers import (
     live_work_http,
     load_groups_as_of,
     mask_exact_read,
+    require_filterable_host_reference,
     resolution_body,
     sees_resolution_tickets,
 )
@@ -740,6 +743,38 @@ async def update_mask_definition_status_route(
     return _mask_record_to_response(row)
 
 
+async def _refuse_unattributed_mask(
+    conn: asyncpg.Connection,
+    mask_idx: int,
+    builds: tuple[int | None, int | None],
+    host_filter_profile_idx: int,
+) -> None:
+    """409 unless the mask's builds tie it to this profile. A mask records its builds,
+    not the profile it resolved them through, so it is attributed to the profile only
+    when the profile was repointed off them and no other profile ever named them."""
+    naming = await profiles_naming_builds(
+        conn, rype_reference_idx=builds[0], minimap2_reference_idx=builds[1]
+    )
+    if host_filter_profile_idx not in naming:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"profile {host_filter_profile_idx} was never repointed away from mask"
+                f" {mask_idx}'s builds {builds}, so a submission through it would not have"
+                " minted this mask; name the host references instead if it was minted"
+                " with explicit ones"
+            ),
+        )
+    if others := sorted(naming - {host_filter_profile_idx}):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"mask {mask_idx}'s builds {builds} are or were also named by profile(s)"
+                f" {others}, so it cannot be told which profile it was minted through"
+            ),
+        )
+
+
 @mask_definition_router.post(PATH_MASK_DEFINITION_SUCCESSOR, status_code=201)
 async def mint_mask_successor_route(
     mask_idx: Annotated[int, Field(gt=0)],
@@ -749,17 +784,23 @@ async def mint_mask_successor_route(
     _scope: Principal = Depends(require_scope(Scope.MASK_DEFINITION_LIFECYCLE)),
 ) -> MaskDefinition:
     """Mint (or return) the mask that a submission would now mint for this mask's
-    config, after its host-filter profile was repointed: the same params, rebuilt by
-    `runner.successor_mask_params`, with the profile's current builds as the host
-    references. A later submission resolving through the profile therefore lands on
-    this mask. Nothing links the two masks; an output equivalence between them is the
+    config on other host builds: the same params, rebuilt by
+    `runner.successor_mask_params`, with the builds that the body names as the host
+    references. Nothing links the two masks; an output equivalence between them is the
     record of how they compare.
 
-    `404` unknown mask; `422` unknown profile; `409` a deprecated mask, a mask whose
-    host builds the profile was never repointed away from or another profile also
-    names (now or before), one that already names the profile's current builds, or
-    one whose params a submission would no longer build. Gated by
-    `mask_definition:lifecycle`; `auth/scopes.py` says why that scope."""
+    The builds are a host-filter profile's current ones, for a mask minted through
+    that profile before it was repointed, so that a later submission resolving
+    through the profile lands on this mask; or two explicit host references, for a
+    mask minted with explicit ones, so that a later submission naming the same
+    references does. Either way each build must be able to filter, as for a repoint.
+
+    `404` unknown mask; `422` unknown profile, or an unknown or non-host reference;
+    `409` a deprecated mask, one that already names the builds, a build that is not
+    active or lacks its stage's index, a mask whose builds the profile was never
+    repointed away from or another profile also names (now or before), or one whose
+    params a submission would no longer build. Gated by `mask_definition:lifecycle`;
+    `auth/scopes.py` says why that scope."""
     async with tx() as conn:
         try:
             await lock_active_mask(conn, mask_idx)
@@ -770,45 +811,32 @@ async def mint_mask_successor_route(
         mask = dict(await fetch_mask_definition_by_idx(conn, mask_idx))
         if isinstance(mask["params"], str):
             mask["params"] = json.loads(mask["params"])
-        profile = await lock_host_filter_profile(conn, body.host_filter_profile_idx)
-        if profile is None:
-            raise HTTPException(
-                status_code=422,
-                detail=resource_not_found_detail(
-                    "host_filter_profile", body.host_filter_profile_idx
-                ),
-            )
         builds = (
             mask["params"].get("host_rype_reference_idx"),
             mask["params"].get("host_minimap2_reference_idx"),
         )
-        current = (profile.rype_reference_idx, profile.minimap2_reference_idx)
+        if body.host_filter_profile_idx is None:
+            current = (body.host_rype_reference_idx, body.host_minimap2_reference_idx)
+        else:
+            profile = await lock_host_filter_profile(conn, body.host_filter_profile_idx)
+            if profile is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail=resource_not_found_detail(
+                        "host_filter_profile", body.host_filter_profile_idx
+                    ),
+                )
+            current = (profile.rype_reference_idx, profile.minimap2_reference_idx)
         if builds == current:
             raise HTTPException(
-                status_code=409,
-                detail=f"mask {mask_idx} already names profile {profile.idx}'s builds {current}",
+                status_code=409, detail=f"mask {mask_idx} already names the builds {current}"
             )
-        # A mask records its builds, not the profile it resolved them through, so it
-        # is attributed to this profile only when no other profile ever named them.
-        naming = await profiles_naming_builds(
-            conn, rype_reference_idx=builds[0], minimap2_reference_idx=builds[1]
-        )
-        if profile.idx not in naming:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"profile {profile.idx} was never repointed away from mask {mask_idx}'s"
-                    f" builds {builds}, so a submission through it would not have minted"
-                    " this mask"
-                ),
-            )
-        if others := sorted(naming - {profile.idx}):
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"mask {mask_idx}'s builds {builds} are or were also named by profile(s)"
-                    f" {others}, so it cannot be told which profile it was minted through"
-                ),
+        if body.host_filter_profile_idx is not None:
+            await _refuse_unattributed_mask(conn, mask_idx, builds, profile.idx)
+        await require_filterable_host_reference(conn, current[0], HOST_FILTER_INDEX_TYPE_RYPE)
+        if current[1] is not None:
+            await require_filterable_host_reference(
+                conn, current[1], HOST_FILTER_INDEX_TYPE_MINIMAP2
             )
         try:
             params = successor_mask_params(

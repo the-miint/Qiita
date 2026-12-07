@@ -51,8 +51,7 @@ from ..repositories.host_filter_profile import (
     lock_host_filter_profile,
     repoint_host_filter_profile,
 )
-from ..runner import _resolve_reference_index_path
-from ._helpers import share_reference_row
+from ._helpers import require_filterable_host_reference
 
 router = APIRouter(prefix=PATH_HOST_FILTER_PROFILE_PREFIX, tags=["host-filter-profile"])
 
@@ -83,31 +82,6 @@ async def list_host_filter_profile(
     footgun to guard against here.
     """
     return await list_host_filter_profiles(pool, platform=platform)
-
-
-async def _require_filterable(
-    conn: asyncpg.Connection, reference_idx: int, index_type: str
-) -> None:
-    """Refuse a build that could not filter as a host: the reference must be a host
-    reference, active, with that stage's whole-reference index built. The last two are
-    the submit-time check, `_resolve_reference_index_path`, which the block planner
-    also applies. Submit does not look at `is_host`, so this is what keeps a non-host
-    reference out of a profile."""
-    # `share_reference_row` says what its lock holds out until the profile write.
-    ref = await share_reference_row(conn, reference_idx, "is_host")
-    if ref is None:
-        raise HTTPException(
-            status_code=422, detail=resource_not_found_detail("reference", reference_idx)
-        )
-    if not ref["is_host"]:
-        raise HTTPException(
-            status_code=422, detail=f"reference {reference_idx} is not a host reference"
-        )
-    try:
-        await _resolve_reference_index_path(conn, reference_idx, index_type)
-    except ValueError as exc:
-        # A non-active reference, or one with no such index built.
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.patch(PATH_HOST_FILTER_PROFILE_BY_IDX)
@@ -144,9 +118,13 @@ async def repoint_host_filter_profile_route(
             if "minimap2_reference_idx" in body.model_fields_set
             else current.minimap2_reference_idx
         )
-        await _require_filterable(conn, body.rype_reference_idx, HOST_FILTER_INDEX_TYPE_RYPE)
+        await require_filterable_host_reference(
+            conn, body.rype_reference_idx, HOST_FILTER_INDEX_TYPE_RYPE
+        )
         if minimap2_reference_idx is not None:
-            await _require_filterable(conn, minimap2_reference_idx, HOST_FILTER_INDEX_TYPE_MINIMAP2)
+            await require_filterable_host_reference(
+                conn, minimap2_reference_idx, HOST_FILTER_INDEX_TYPE_MINIMAP2
+            )
         profile, change = await repoint_host_filter_profile(
             conn,
             current=current,

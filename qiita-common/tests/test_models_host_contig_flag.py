@@ -1,4 +1,5 @@
-"""Request models for flagging host contigs and repointing a host-filter profile."""
+"""Request models for flagging host contigs, repointing a host-filter profile, and
+minting a mask's successor."""
 
 import pytest
 from pydantic import ValidationError
@@ -9,6 +10,7 @@ from qiita_common.models import (
     HostContigFlagCreateRequest,
     HostContigTargets,
     HostFilterProfileRepointRequest,
+    MaskDefinitionSuccessorRequest,
 )
 
 
@@ -135,3 +137,36 @@ def test_derive_request_names_the_new_reference():
             ReferenceDeriveRequest(**bad)
     with pytest.raises(ValidationError):
         ReferenceDeriveRequest(name="x", version="1", is_host=False)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"host_filter_profile_idx": 3},
+        {"host_rype_reference_idx": 5, "host_minimap2_reference_idx": 6},
+        {"host_rype_reference_idx": 5, "host_minimap2_reference_idx": None},
+    ],
+)
+def test_successor_request_takes_a_profile_or_both_references(body):
+    assert (
+        MaskDefinitionSuccessorRequest.model_validate(body).model_dump(exclude_unset=True) == body
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({}, id="neither"),
+        pytest.param({"host_rype_reference_idx": 5}, id="second-stage-left-implied"),
+        pytest.param(
+            {"host_rype_reference_idx": None, "host_minimap2_reference_idx": 6}, id="no-rype"
+        ),
+        pytest.param(
+            {"host_filter_profile_idx": 3, "host_minimap2_reference_idx": None},
+            id="profile-and-reference",
+        ),
+    ],
+)
+def test_successor_request_refuses_anything_else(body):
+    with pytest.raises(ValidationError):
+        MaskDefinitionSuccessorRequest.model_validate(body)

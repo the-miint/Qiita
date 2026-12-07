@@ -65,6 +65,12 @@ async def ctx(role_keyed_clients, tmp_path):
     new = await seed_ready_host_reference(
         pool, name=f"successor-new-{suffix}", created_by_idx=admin_idx, index_types=both
     )
+    rype_only = await seed_ready_host_reference(
+        pool,
+        name=f"successor-rype-only-{suffix}",
+        created_by_idx=admin_idx,
+        index_types=(HOST_FILTER_INDEX_TYPE_RYPE,),
+    )
     profile_idx = await seed_host_filter_profile(
         pool,
         host_term_idx=await seed_unclaimed_host_term(pool),
@@ -124,6 +130,7 @@ async def ctx(role_keyed_clients, tmp_path):
         **role_keyed_clients,
         "old": old,
         "new": new,
+        "rype_only": rype_only,
         "profile_idx": profile_idx,
         "host_term_idx": await pool.fetchval(
             "SELECT host_term_idx FROM qiita.host_filter_profile WHERE idx = $1", profile_idx
@@ -145,13 +152,13 @@ async def ctx(role_keyed_clients, tmp_path):
     await delete_idxs(pool, "sequenced_pool", pool_idx)
     await delete_idxs(pool, "sequencing_run", run_idx)
     await delete_host_filter_profile(pool, profile_idx)
-    await delete_host_reference_graph(pool, [old, new])
+    await delete_host_reference_graph(pool, [old, new, rype_only])
 
 
-async def _successor(c, mask_idx, client="admin", profile_idx=None):
+async def _successor(c, mask_idx, client="admin", profile_idx=None, body=None):
     resp = await c[client].post(
         URL_MASK_DEFINITION_SUCCESSOR.format(mask_idx=mask_idx),
-        json={"host_filter_profile_idx": profile_idx or c["profile_idx"]},
+        json=body or {"host_filter_profile_idx": profile_idx or c["profile_idx"]},
     )
     if resp.status_code == 201:
         c["created"].append(resp.json()["mask_idx"])
@@ -311,3 +318,73 @@ async def test_wet_lab_admin_cannot_mint_a_successor(ctx):
     original = await ctx["submit"](ctx["old"], ctx["old"], adapters=False)
     resp = await _successor(ctx, original, client="wet")
     assert resp.status_code == 403, resp.text
+
+
+async def test_a_mask_minted_with_explicit_references_takes_explicit_ones(ctx):
+    """(S, no second stage) is a submission's explicit `--host-rype-reference-idx S`,
+    which no profile named. Named explicitly, its successor is the mask that the same
+    submission naming D mints."""
+    original = await ctx["submit"](ctx["old"], None, adapters=True)
+    unattributed = await _successor(ctx, original)
+    assert unattributed.status_code == 409, unattributed.text
+    assert "name the host references instead" in unattributed.json()["detail"]
+
+    resp = await _successor(
+        ctx,
+        original,
+        body={"host_rype_reference_idx": ctx["new"], "host_minimap2_reference_idx": None},
+    )
+    assert resp.status_code == 201, resp.text
+    successor = resp.json()
+    assert successor["params"]["host_rype_reference_idx"] == ctx["new"]
+    assert successor["params"]["host_minimap2_reference_idx"] is None
+    assert await ctx["submit"](ctx["new"], None, adapters=True) == successor["mask_idx"]
+
+
+async def test_a_profile_build_that_can_no_longer_filter_is_refused(ctx):
+    """The profile's builds were ready at the repoint; a successor checks them again,
+    because a submission would."""
+    original = await ctx["submit"](ctx["old"], ctx["old"], adapters=False)
+    await ctx["pool"].execute(
+        "UPDATE qiita.reference SET status = 'failed' WHERE reference_idx = $1", ctx["new"]
+    )
+    resp = await _successor(ctx, original)
+    assert resp.status_code == 409, resp.text
+    assert "must be 'active'" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("builds", "status", "match"),
+    [
+        pytest.param(("rype_only", "rype_only"), 409, "no 'minimap2' index", id="no-index"),
+        pytest.param(("new", 2**62), 422, "not found", id="unknown-reference"),
+    ],
+)
+async def test_an_explicit_build_that_could_not_filter_is_refused(ctx, builds, status, match):
+    original = await ctx["submit"](ctx["old"], None, adapters=False)
+    rype, minimap2 = (ctx.get(b, b) if isinstance(b, str) else b for b in builds)
+    resp = await _successor(
+        ctx,
+        original,
+        body={"host_rype_reference_idx": rype, "host_minimap2_reference_idx": minimap2},
+    )
+    assert resp.status_code == status, resp.text
+    assert match in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({}, id="neither"),
+        pytest.param({"host_rype_reference_idx": 5}, id="second-stage-left-implied"),
+        pytest.param(
+            {"host_filter_profile_idx": 5, "host_rype_reference_idx": 5}, id="profile-and-reference"
+        ),
+    ],
+)
+async def test_a_body_naming_no_single_set_of_builds_is_422(ctx, body):
+    original = await ctx["submit"](ctx["old"], ctx["old"], adapters=False)
+    resp = await ctx["admin"].post(
+        URL_MASK_DEFINITION_SUCCESSOR.format(mask_idx=original), json=body
+    )
+    assert resp.status_code == 422, resp.text
