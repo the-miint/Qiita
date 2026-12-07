@@ -14,12 +14,14 @@ cross-transaction scenarios use Pattern 2 (committed fixture + swept
 teardown) — see tests/repositories/test_biosample.py.
 """
 
+import asyncio
 import json
 import secrets
 from typing import get_args
 
 import asyncpg
 import pytest
+import pytest_asyncio
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, SystemRole
 from qiita_common.models import LEGACY_IDX_RESERVED_CEILING, Tier
 
@@ -42,8 +44,10 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample,
     seed_sequenced_prep_sample,
     seed_sequenced_sample_subtype,
+    seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
 pytestmark = pytest.mark.db
 
@@ -239,6 +243,65 @@ async def test_user_delete_blocked_when_referenced_as_pi(postgres_pool):
                 await conn.execute("DELETE FROM qiita.user WHERE principal_idx = $1", pi)
         finally:
             await tr.rollback()
+
+
+@pytest_asyncio.fixture
+async def committed_user(postgres_pool):
+    """A committed user-kind principal, for tests that span two transactions."""
+    principal_idx = await seed_user_principal(
+        postgres_pool, prefix="roletrig", suffix=secrets.token_hex(4)
+    )
+    created: list[int] = []
+    yield principal_idx, created
+    await teardown_entity_graph(
+        postgres_pool, study_idxs=created, biosample_idxs=[], prep_sample_idxs=[]
+    )
+    await delete_principal(postgres_pool, [principal_idx])
+
+
+async def test_studies_naming_one_user_insert_without_waiting_on_each_other(
+    postgres_pool, committed_user
+):
+    """Two writes naming the same owner hold no invariant against each other, so
+    one left uncommitted (a first ENA import registering its study) must not
+    hold the other."""
+    owner, _ = committed_user
+    async with postgres_pool.acquire() as first, postgres_pool.acquire() as second:
+        first_tr, second_tr = first.transaction(), second.transaction()
+        await first_tr.start()
+        await second_tr.start()
+        try:
+            await _insert_study(first, owner_idx=owner)
+            await second.execute("SET LOCAL lock_timeout = '1s'")
+            await _insert_study(second, owner_idx=owner, pi_idx=owner)
+        finally:
+            await second_tr.rollback()
+            await first_tr.rollback()
+
+
+async def test_user_delete_waits_for_an_uncommitted_study_naming_it(postgres_pool, committed_user):
+    """The delete trigger re-checks once the study commits, so neither side
+    passes on a snapshot taken before the other committed."""
+    owner, created = committed_user
+    task = None
+    async with postgres_pool.acquire() as holder, postgres_pool.acquire() as deleter:
+        try:
+            async with holder.transaction():
+                created.append(await _insert_study(holder, owner_idx=owner))
+
+                async def _delete():
+                    async with deleter.transaction():
+                        await deleter.execute(
+                            "DELETE FROM qiita.user WHERE principal_idx = $1", owner
+                        )
+
+                task = asyncio.create_task(_delete())
+                await asyncio.wait_for(until_blocked_by(postgres_pool, holder, task), timeout=10)
+                assert not task.done()
+            with pytest.raises(asyncpg.RaiseError, match="cannot delete qiita.user"):
+                await asyncio.wait_for(task, timeout=10)
+        finally:
+            await cancel_unfinished(task)
 
 
 async def test_user_delete_succeeds_when_no_inbound_refs(postgres_pool):

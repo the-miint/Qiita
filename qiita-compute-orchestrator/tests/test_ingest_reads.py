@@ -39,6 +39,7 @@ from qiita_common.backend_failure import BackendFailure, FailureKind, StepNoData
 
 import qiita_compute_orchestrator.jobs.ingest_reads as ingest_module
 import qiita_compute_orchestrator.sequence_range_retry as retry_module
+from qiita_compute_orchestrator import cp_retry
 from qiita_compute_orchestrator.jobs.ingest_reads import Inputs, execute
 from qiita_compute_orchestrator.sequence_range import (
     MintedSequenceRange,
@@ -350,7 +351,7 @@ def _status_error(status: int) -> httpx.HTTPStatusError:
 @pytest.fixture
 def no_backoff(monkeypatch):
     """Zero the retry backoff so the retry tests don't actually sleep."""
-    monkeypatch.setattr(retry_module, "CP_RETRY_BACKOFF_BASE_S", 0)
+    monkeypatch.setattr(cp_retry, "CP_RETRY_BACKOFF_BASE_S", 0)
 
 
 def _flaky_mint(monkeypatch, errors):
@@ -433,7 +434,7 @@ def test_exhausted_transient_mint_error_is_retriable(
     with pytest.raises(BackendFailure) as exc:
         _run(inputs, tmp_path / "ws")
 
-    assert len(calls) == retry_module.CP_RETRY_MAX_ATTEMPTS  # all attempts spent
+    assert len(calls) == cp_retry.CP_RETRY_MAX_ATTEMPTS  # all attempts spent
     assert exc.value.kind == FailureKind.CONTROL_PLANE_UNREACHABLE
     assert exc.value.transient is True
     assert reason_substr in str(exc.value)
@@ -489,7 +490,7 @@ def test_transient_error_on_reuse_readback_is_retriable(monkeypatch, no_backoff,
     with pytest.raises(BackendFailure) as exc:
         _run(inputs, tmp_path / "ws")
 
-    assert len(get_calls) == retry_module.CP_RETRY_MAX_ATTEMPTS
+    assert len(get_calls) == cp_retry.CP_RETRY_MAX_ATTEMPTS
     assert exc.value.kind == FailureKind.CONTROL_PLANE_UNREACHABLE
     assert exc.value.transient is True
 
