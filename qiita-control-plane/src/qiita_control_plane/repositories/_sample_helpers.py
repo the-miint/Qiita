@@ -3585,10 +3585,16 @@ async def _fetch_near_matches(
     # Every name a column could resemble, labeled by namespace.
     candidates: list[FieldNearMatch] = []
     for row in global_rows:
-        candidates.append(FieldNearMatch(name=row["display_name"], kind="global display_name"))
-        candidates.append(FieldNearMatch(name=row["internal_name"], kind="global internal_name"))
+        candidates.append(
+            FieldNearMatch(name=row["display_name"], scope="global", name_kind="display_name")
+        )
+        candidates.append(
+            FieldNearMatch(name=row["internal_name"], scope="global", name_kind="internal_name")
+        )
     for row in study_rows:
-        candidates.append(FieldNearMatch(name=row["display_name"], kind="study-local display_name"))
+        candidates.append(
+            FieldNearMatch(name=row["display_name"], scope="local", name_kind="display_name")
+        )
 
     # The comparison grows with the file's new columns times the field catalog,
     # so it runs off the event loop.

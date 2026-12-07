@@ -1937,6 +1937,21 @@ def test_bulk_import_request_accepts_column_blank_in_every_row():
     assert accepted.model_dump() == expected
 
 
+def test_bulk_import_request_attribute_columns():
+    """Tests the case where a file has an attribute column that a row sets, one
+    that no row sets, and one named like an attribute that a row carries as a
+    metadata key: the first two, in file order, are the attribute columns."""
+    rows = [
+        {**_bulk_row("a"), "biosample_accession": "SAMN00000001"},
+        {**_bulk_row("b"), "metadata": {"matrix_tube_id": "rack 3"}},
+    ]
+    columns = ["matrix_tube_id", "biosample_accession", "k0", "ena_sample_accession"]
+
+    request = BiosampleBulkImportRequest(rows=rows, columns=columns)
+
+    assert request.attribute_columns == ["biosample_accession", "ena_sample_accession"]
+
+
 def test_bulk_import_request_accepts_approval_code():
     """Tests the case where `approval_code` is lowercase hex of exactly the code
     length: the request is accepted as sent."""

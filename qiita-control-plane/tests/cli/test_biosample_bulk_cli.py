@@ -225,13 +225,24 @@ _PREVIEW_DETAIL = {
                 "data_type": FieldDataType.TERMINOLOGY,
             }
         ],
-        "study_local_field_columns": [{"column": "depth", "data_type": FieldDataType.TEXT}],
+        "study_local_field_columns": [
+            {
+                "column": "depth",
+                "data_type": FieldDataType.TEXT,
+                "linked_global_internal_name": None,
+            },
+            {
+                "column": "site",
+                "data_type": FieldDataType.TEXT,
+                "linked_global_internal_name": "sampling_site",
+            },
+        ],
         "new_study_local_field_columns": [
             {
                 "column": "colection date",
                 "near_matches": [
-                    {"name": "collection date", "kind": "global display_name"},
-                    {"name": "collection_date", "kind": "global internal_name"},
+                    {"name": "collection date", "scope": "global", "name_kind": "display_name"},
+                    {"name": "collection_date", "scope": "global", "name_kind": "internal_name"},
                 ],
             },
             {"column": "notes", "near_matches": []},
@@ -245,8 +256,9 @@ _PREVIEW_DETAIL = {
 _PREVIEW_REPORT_TEXT = """
 Columns that would fill a global field:
   - host taxon id: global field 'host taxon id' (internal_name 'host_taxon_id'), matched on display_name; data type terminology
-Columns that would fill an existing study-local field:
+Columns that would fill an existing study field:
   - depth: data type text
+  - site: data type text; linked to global field with internal_name 'sampling_site'
 Columns that would become new study-local text fields:
   - colection date (resembles 'collection date' [global display_name], 'collection_date' [global internal_name])
   - notes

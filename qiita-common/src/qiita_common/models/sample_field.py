@@ -44,20 +44,17 @@ type MetadataFieldScope = Literal["global", "local"]
 # The name a metadata key is matched on for a global field.
 type FieldKeyColumn = Literal["display_name", "internal_name"]
 
-# Which field name a near-match hint for a column header matched.
-type FieldNearMatchKind = Literal[
-    "global display_name", "global internal_name", "study-local display_name"
-]
-
 
 class FieldNearMatch(BaseModel):
-    """A field name that a column header naming no field resembles, and which of
-    the field namespaces that name belongs to."""
+    """A field name that a column header naming no field resembles: a global
+    field's display_name or internal_name, or a study field's display_name (scope
+    "local", whether or not that field is linked to a global)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str
-    kind: FieldNearMatchKind
+    scope: MetadataFieldScope
+    name_kind: FieldKeyColumn
 
 
 def derive_metadata_field_scope(global_link: object) -> MetadataFieldScope:

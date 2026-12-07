@@ -5048,10 +5048,14 @@ async def test_classify_metadata_columns(ctx, spec):
         new_columns={
             unrelated_column: [],
             resembling_column: [
-                FieldNearMatch(name=gf_resembled.display_name, kind="global display_name"),
-                FieldNearMatch(name=gf_resembled.internal_name, kind="global internal_name"),
+                FieldNearMatch(
+                    name=gf_resembled.display_name, scope="global", name_kind="display_name"
+                ),
+                FieldNearMatch(
+                    name=gf_resembled.internal_name, scope="global", name_kind="internal_name"
+                ),
             ],
-            typo_column: [FieldNearMatch(name=local_name, kind="study-local display_name")],
+            typo_column: [FieldNearMatch(name=local_name, scope="local", name_kind="display_name")],
         },
     )
     expected_orders = (
@@ -5092,8 +5096,12 @@ async def test_classify_metadata_columns_global_internal_names(ctx, spec):
         },
         new_columns={
             gf_displayed.display_name: [
-                FieldNearMatch(name=gf_displayed.display_name, kind="global display_name"),
-                FieldNearMatch(name=gf_displayed.internal_name, kind="global internal_name"),
+                FieldNearMatch(
+                    name=gf_displayed.display_name, scope="global", name_kind="display_name"
+                ),
+                FieldNearMatch(
+                    name=gf_displayed.internal_name, scope="global", name_kind="internal_name"
+                ),
             ]
         },
     )

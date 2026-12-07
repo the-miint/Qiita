@@ -44,7 +44,6 @@ from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.hashing import canonical_json
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
-    BIOSAMPLE_ATTRIBUTE_FIELDS,
     IDX_KEY,
     UNIQUE_FIELD_KEY,
     BiosampleBulkImportBlankCells,
@@ -127,6 +126,7 @@ from ..repositories._sample_helpers import (
     fetch_active_studies_for_entity,
     fetch_entity_to_study_links_by_entity_idxs,
     fetch_global_fields,
+    fetch_global_fields_by_keys,
     fetch_global_metadata,
     fetch_study_fields_by_display_names,
     fetch_study_fields_for_study,
@@ -238,7 +238,7 @@ _CHECK_VIOLATION_MESSAGES: dict[str, str] = {
 _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
 _AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
 _MSG_BULK_IMPORT_INTERRUPTED = "the batch waited on another import or edit on this study or for this owner and was interrupted; nothing was stored — resubmit the identical request"  # noqa: E501
-_MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL = "column {new_column!r} would become a new study-local field named like global field {display_name!r}, which column {global_column!r} fills; rename or remove one of them"  # noqa: E501
+_MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL = "column {column!r} would become a new study-local field with the same name as a global field; rename it to the global field's internal_name {internal_name!r}, or link it to that global field with create-field"  # noqa: E501
 _MSG_BULK_IMPORT_GLOBAL_NAME_TAKEN = "column {global_column!r} fills global field {display_name!r}, but this study's existing field {display_name!r} is not linked to that global field, so its values cannot be written here"  # noqa: E501
 _MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
 _MSG_BULK_IMPORT_APPROVAL_STALE = f"nothing was created. {BIOSAMPLE_BULK_IMPORT_STALE_CODE}"
@@ -512,16 +512,13 @@ async def _bulk_import_report(
 ) -> BiosampleBulkImportReport:
     """Report how a bulk import would use each of `body.columns` on study_idx; a
     column that the classification refuses is answered with that refusal's HTTP
-    error, and nothing is reported. A column that fills a global field directly is
-    answered with a 422 when the global's display_name is already taken by a new
-    column of the file or by a study field not linked to that global."""
-    # A column that some row carries as a metadata key is metadata, whatever its
-    # name; any other column named like an attribute is that attribute.
+    error, and nothing is reported. A 422 also answers a file with a new column
+    named like a global field's display_name, and one with a column that fills a
+    global field directly whose display_name a study field not linked to that
+    global already holds."""
     row_count = len(body.rows)
     filled_counts = Counter(key for row in body.rows for key in row.metadata)
-    attribute_columns = [
-        c for c in body.columns if c in BIOSAMPLE_ATTRIBUTE_FIELDS and c not in filled_counts
-    ]
+    attribute_columns = body.attribute_columns
     metadata_columns = [c for c in body.columns if c not in attribute_columns]
 
     # Count each column's blank cells from the cells that the rows fill.
@@ -554,21 +551,25 @@ async def _bulk_import_report(
         ),
     )
 
-    # A direct global match's values go to a study field named for the global's
-    # display_name, so refuse a file in which another field would hold that name.
+    # A global field's values go to a study field named for its display_name, so
+    # a new local field of that name would block the global on this study. Only
+    # internal-name keying can leave such a column unmatched.
+    if global_internal_names:
+        globals_named_like = await fetch_global_fields_by_keys(
+            conn, spec=BIOSAMPLE_METADATA_SPEC, keys=classification.new_columns
+        )
+        for column, global_row in globals_named_like.items():
+            detail = _MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL.format(
+                column=column, internal_name=global_row.internal_name
+            )
+            raise HTTPException(status_code=422, detail=detail)
+
+    # Refuse a direct global match whose display_name another study field holds.
     direct_globals = {
         field.canonical_display: (column, field.global_field_idx)
         for column, field in classification.resolved.items()
         if field.study_field_idx is None
     }
-    for new_column in classification.new_columns:
-        if new_column in direct_globals:
-            detail = _MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL.format(
-                new_column=new_column,
-                display_name=new_column,
-                global_column=direct_globals[new_column][0],
-            )
-            raise HTTPException(status_code=422, detail=detail)
     named_study_fields = await fetch_study_fields_by_display_names(
         conn, spec=BIOSAMPLE_METADATA_SPEC, study_idx=study_idx, display_names=direct_globals
     )
@@ -596,7 +597,9 @@ async def _bulk_import_report(
             global_field_columns.append(global_column)
         else:
             study_column = BiosampleBulkImportStudyFieldColumn(
-                column=column, data_type=field.data_type
+                column=column,
+                data_type=field.data_type,
+                linked_global_internal_name=field.internal_name,
             )
             study_local_field_columns.append(study_column)
 

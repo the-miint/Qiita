@@ -298,6 +298,17 @@ class BiosampleBulkImportRequest(BaseModel):
                 )
         return self
 
+    @property
+    def attribute_columns(self) -> list[str]:
+        """Return the attribute columns, in file order: a column named like a
+        biosample attribute that no row carries as a metadata key. Every other
+        column is a metadata column."""
+        metadata_keys = {key for row in self.rows for key in row.metadata}
+        attribute_columns = [
+            c for c in self.columns if c in BIOSAMPLE_ATTRIBUTE_FIELDS and c not in metadata_keys
+        ]
+        return attribute_columns
+
 
 class BiosampleBulkImportGlobalFieldColumn(BaseModel):
     """A column that fills a global field, matched on the field's `matched_on` name."""
@@ -312,12 +323,15 @@ class BiosampleBulkImportGlobalFieldColumn(BaseModel):
 
 
 class BiosampleBulkImportStudyFieldColumn(BaseModel):
-    """A column that fills an existing study-local field."""
+    """A column that fills an existing study field, with the internal_name of the
+    global field that the study field is linked to, or None when it is purely
+    local."""
 
     model_config = ConfigDict(extra="forbid")
 
     column: str
     data_type: FieldDataType
+    linked_global_internal_name: str | None
 
 
 class BiosampleBulkImportNewStudyFieldColumn(BaseModel):

@@ -6824,6 +6824,15 @@ async def _seed_bulk_report_study(ctx, *, suffix: str) -> tuple[int, dict, str]:
     return study_idx, global_field, local_name
 
 
+def _named_like_global_detail(column: str, internal_name: str) -> str:
+    """Return the 422 detail for a new column named like a global's display_name."""
+    return (
+        f"column {column!r} would become a new study-local field with the same name as"
+        f" a global field; rename it to the global field's internal_name {internal_name!r},"
+        " or link it to that global field with create-field"
+    )
+
+
 async def _bulk_study_counts(ctx, study_idx: int) -> tuple[int, int]:
     """Return the number of biosample links and of study fields on study_idx."""
     links = await ctx["pool"].fetchval(
@@ -6874,13 +6883,27 @@ async def test_import_biosamples_bulk_preview(ctx, matched_on, global_internal_n
                 "data_type": FieldDataType.TEXT,
             }
         ],
-        "study_local_field_columns": [{"column": local_name, "data_type": FieldDataType.TEXT}],
+        "study_local_field_columns": [
+            {
+                "column": local_name,
+                "data_type": FieldDataType.TEXT,
+                "linked_global_internal_name": None,
+            }
+        ],
         "new_study_local_field_columns": [
             {
                 "column": new_column,
                 "near_matches": [
-                    {"name": global_field["display_name"], "kind": "global display_name"},
-                    {"name": global_field["internal_name"], "kind": "global internal_name"},
+                    {
+                        "name": global_field["display_name"],
+                        "scope": "global",
+                        "name_kind": "display_name",
+                    },
+                    {
+                        "name": global_field["internal_name"],
+                        "scope": "global",
+                        "name_kind": "internal_name",
+                    },
                 ],
             }
         ],
@@ -6975,7 +6998,13 @@ async def test_import_biosamples_bulk_approval_code_stale(ctx):
     detail = resp.json()["detail"]
     report = {
         **_EMPTY_BULK_REPORT,
-        "study_local_field_columns": [{"column": new_column, "data_type": FieldDataType.TEXT}],
+        "study_local_field_columns": [
+            {
+                "column": new_column,
+                "data_type": FieldDataType.TEXT,
+                "linked_global_internal_name": None,
+            }
+        ],
     }
     code = detail["approval_code"]
     message = f"nothing was created. Approval code {old_code} does not match the file's current report. If every column in the current report is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
@@ -7042,7 +7071,11 @@ async def test_import_biosamples_bulk_preview_attribute_named_metadata_column(ct
     report = {
         **_EMPTY_BULK_REPORT,
         "study_local_field_columns": [
-            {"column": "matrix_tube_id", "data_type": FieldDataType.TEXT}
+            {
+                "column": "matrix_tube_id",
+                "data_type": FieldDataType.TEXT,
+                "linked_global_internal_name": None,
+            }
         ],
         "blank_cells": [{"column": "matrix_tube_id", "blank_count": 1, "row_count": 2}],
     }
@@ -7195,8 +7228,8 @@ async def test_import_biosamples_bulk_preview_classification_error(ctx):
 async def test_import_biosamples_bulk_preview_new_column_named_like_global(ctx):
     """Tests the case where, under internal names, one column fills a global field
     and another would become a new study-local field named like that global's
-    display_name: the request is refused with a 422 naming both columns, not a
-    report, and nothing is created."""
+    display_name: the request is refused with a 422, not a report, and nothing is
+    created."""
     study_idx, global_field, _ = await _seed_bulk_report_study(ctx, suffix="bulk-new-like-global")
     global_column, new_column = global_field["internal_name"], global_field["display_name"]
     rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A"])
@@ -7206,13 +7239,61 @@ async def test_import_biosamples_bulk_preview_new_column_named_like_global(ctx):
 
     resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
 
-    expected_detail = (
-        f"column {new_column!r} would become a new study-local field named like global"
-        f" field {global_field['display_name']!r}, which column {global_column!r} fills;"
-        " rename or remove one of them"
-    )
+    expected_detail = _named_like_global_detail(new_column, global_field["internal_name"])
     assert (resp.status_code, resp.json()["detail"]) == (422, expected_detail)
     assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
+
+
+async def test_import_biosamples_bulk_preview_lone_column_named_like_global(ctx):
+    """Tests the case where, under internal names, a file's only column is named
+    like a global field's display_name and no column fills that global: the
+    request is refused with a 422, not a report, and nothing is created."""
+    study_idx, global_field, _ = await _seed_bulk_report_study(ctx, suffix="bulk-lone-like-global")
+    new_column = global_field["display_name"]
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A"])
+    rows[0]["metadata"] = {new_column: "n0"}
+    rows[0]["global_internal_names"] = True
+    payload = {"rows": rows, "columns": [new_column]}
+
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+
+    expected_detail = _named_like_global_detail(new_column, global_field["internal_name"])
+    assert (resp.status_code, resp.json()["detail"]) == (422, expected_detail)
+    assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
+
+
+async def test_import_biosamples_bulk_preview_linked_study_field(ctx):
+    """Tests the case where a column names a study field linked to a global field:
+    the report lists it among the study-field columns with the linked global's
+    internal_name."""
+    study_idx, global_field, _ = await _seed_bulk_report_study(ctx, suffix="bulk-linked-field")
+    alias = unique_field_name("Alias")
+    await seed_globally_linked_study_field(
+        ctx["pool"],
+        spec=BIOSAMPLE_METADATA_SPEC,
+        study_idx=study_idx,
+        global_field_idx=global_field["idx"],
+        display_name=alias,
+        created_by_idx=ctx["wet_session"]["principal_idx"],
+    )
+    rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A"])
+    rows[0]["metadata"] = {alias: "a0"}
+    payload = {"rows": rows, "columns": [alias]}
+
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+
+    report = {
+        **_EMPTY_BULK_REPORT,
+        "study_local_field_columns": [
+            {
+                "column": alias,
+                "data_type": FieldDataType.TEXT,
+                "linked_global_internal_name": global_field["internal_name"],
+            }
+        ],
+    }
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["report"] == report
 
 
 @pytest.mark.parametrize("linked_to_other_global", [False, True], ids=["local", "other-global"])

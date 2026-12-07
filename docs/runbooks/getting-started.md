@@ -360,8 +360,10 @@ shows, and then run the file unchanged.
 The request is all-or-nothing: if any row is refused, nothing is created, new fields
 included, and the error names the row, counting the first row after the header as 0. A
 file is limited to 2,000 rows, 25,000 metadata values and 200 columns besides the
-owner's biosample name; split a larger one into several files and run the command once
-for each.
+owner's biosample name. A file over the row or value limit can be split by rows into
+several files, with the command run once for each. A file over the column limit cannot
+be split that way, since each file would create the same biosamples again; ask your
+Qiita admin, as raising the limit needs a change to Qiita itself.
 
 `--owner-biosample-id-field-name` cannot be, in any letter case, one of the output
 column names (`biosample_idx`, `export_entity_id`) or one of the reserved names. A study
@@ -687,6 +689,9 @@ qiita biosample create-field \
 ```
 
 A linked field takes its data type from the global field, so it takes no `--data-type`.
+In a `bulk-create` report, a column that names a linked field is listed among the
+columns that would fill an existing study field, with the internal name of the global
+field that it fills.
 `qiita biosample list-global-fields` lists the global fields and their internal names.
 
 ## Appendix C: Adding one biosample at a time

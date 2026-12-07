@@ -30,6 +30,7 @@ from qiita_common.models import (
     BiosampleIdentifierKey,
     BiosampleImportRequest,
     BiosampleStudyLookupRequest,
+    FieldNearMatch,
 )
 from qiita_common.models.biosample import BIOSAMPLE_BULK_IMPORT_STALE_CODE
 
@@ -53,7 +54,7 @@ _BULK_IMPORT_PREVIEW_HEADER = (
     f"If not, change the file (for example, rename a column to a global field's name), then rerun without {_APPROVAL_CODE_FLAG} for a new report."  # noqa: E501
 )
 _GLOBAL_FIELD_COLUMNS_TITLE = "Columns that would fill a global field:"
-_STUDY_FIELD_COLUMNS_TITLE = "Columns that would fill an existing study-local field:"
+_STUDY_FIELD_COLUMNS_TITLE = "Columns that would fill an existing study field:"
 _NEW_FIELD_COLUMNS_TITLE = "Columns that would become new study-local text fields:"
 _BLANK_CELLS_TITLE = "Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):"  # noqa: E501
 _BLANK_ATTRIBUTE_CELLS_TITLE = "Attribute columns with blank cells (the attribute stays unset and can be set later with `qiita biosample patch`):"  # noqa: E501
@@ -250,10 +251,19 @@ def _format_bulk_import_preview(
     matches."""
     report = preview.report
     new_column_lines = [
-        f"{c.column} (resembles {', '.join(f'{m.name!r} [{m.kind}]' for m in c.near_matches)})"
+        f"{c.column} (resembles {', '.join(_near_match_entry(m) for m in c.near_matches)})"
         if c.near_matches
         else c.column
         for c in report.new_study_local_field_columns
+    ]
+    study_field_lines = [
+        f"{c.column}: data type {c.data_type}"
+        + (
+            f"; linked to global field with internal_name {c.linked_global_internal_name!r}"
+            if c.linked_global_internal_name
+            else ""
+        )
+        for c in report.study_local_field_columns
     ]
     # Each section's title and one entry per column; an empty section is left out.
     sections = [
@@ -265,10 +275,7 @@ def _format_bulk_import_preview(
                 for c in report.global_field_columns
             ],
         ),
-        (
-            _STUDY_FIELD_COLUMNS_TITLE,
-            [f"{c.column}: data type {c.data_type}" for c in report.study_local_field_columns],
-        ),
+        (_STUDY_FIELD_COLUMNS_TITLE, study_field_lines),
         (_NEW_FIELD_COLUMNS_TITLE, new_column_lines),
         (_BLANK_CELLS_TITLE, [_blank_cells_entry(b) for b in report.blank_cells]),
         (
@@ -288,6 +295,12 @@ def _format_bulk_import_preview(
             lines += [f"  - {entry}" for entry in entries]
     preview_text = "\n".join(lines)
     return preview_text
+
+
+def _near_match_entry(near_match: FieldNearMatch) -> str:
+    """Return one near-match hint, for example "'collection date' [global display_name]"."""
+    scope_label = "global" if near_match.scope == "global" else "study-local"
+    return f"{near_match.name!r} [{scope_label} {near_match.name_kind}]"
 
 
 def _blank_cells_entry(blank_cells: BiosampleBulkImportBlankCells) -> str:
