@@ -3073,20 +3073,6 @@ fn placement_current_macros_follow_membership_and_the_placements_asked_for() {
         }]
     );
     assert!(runs(&[placement_none]).is_empty());
-    let stale = |placements: &[i64]| {
-        let mut runs = crate::flight_service::export::stale_placement_runs(&reader, placements)
-            .unwrap()
-            .into_iter()
-            .filter(|r| r.prep_sample_idx == prep_sample)
-            .map(|r| r.processing_idx)
-            .collect::<Vec<_>>();
-        runs.sort_unstable();
-        runs
-    };
-    assert!(
-        stale(&[placement_a, placement_b]).is_empty(),
-        "both runs are current"
-    );
 
     // Re-assembly: the same contig is now in another subject.
     register_parquets(
@@ -3108,11 +3094,6 @@ fn placement_current_macros_follow_membership_and_the_placements_asked_for() {
         "the backfill sees the runs as stale"
     );
     assert_eq!(
-        stale(&[placement_a, placement_b, placement_none]),
-        vec![placement_a, placement_b],
-        "the runs asked for that are not current, and no run of a placement with none"
-    );
-    assert_eq!(
         lake_count(
             &reader,
             &format!(
@@ -3130,7 +3111,8 @@ fn placement_current_macros_follow_membership_and_the_placements_asked_for() {
 /// `placement_genome_selected_current` keeps, from the current runs, every candidate
 /// of an LCG and the candidate of a MAG on its JEST consensus edge, and nothing of a
 /// MAG with no consensus, a MAG whose consensus is none of its candidates, or an
-/// UNBINNED subject. A re-assembly leaves the run out.
+/// UNBINNED subject. After a re-assembly the run has one row, marked `stale_run`,
+/// and no placement.
 #[test]
 #[serial_test::serial]
 #[cfg(feature = "integration")]
@@ -3293,21 +3275,40 @@ fn placement_genome_selected_keeps_lcg_candidates_and_mag_consensus() {
 
     let reader = Connection::open_in_memory().unwrap();
     ducklake::connect_ducklake(&reader, &connstr, &data_path).unwrap();
+    // (genome_idx, edge_num, stale_run) of each row, and the run key of the row.
     let selected_for = |cohort: i64| {
         let mut stmt = reader
             .prepare(&format!(
-                "SELECT genome_idx, edge_num \
+                "SELECT prep_sample_idx, processing_idx, genome_idx, edge_num, stale_run \
                  FROM qiita_lake.placement_genome_selected_current([{placement}]::BIGINT[], \
                  [{cohort}]::BIGINT[]) ORDER BY ALL"
             ))
             .unwrap();
-        stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap()
+        stmt.query_map([], |r| {
+            assert_eq!(
+                (r.get::<_, i64>(0)?, r.get::<_, i64>(1)?),
+                (prep_sample, placement)
+            );
+            Ok((
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
     };
     let selected = || selected_for(prep_sample);
-    assert_eq!(selected(), vec![(901, 7), (903, 1), (903, 2), (903, 3)]);
+    assert_eq!(
+        selected(),
+        vec![
+            (Some(901), Some(7), false),
+            (Some(903), Some(1), false),
+            (Some(903), Some(2), false),
+            (Some(903), Some(3), false),
+        ]
+    );
     assert!(
         selected_for(prep_sample + 1).is_empty(),
         "a prep_sample outside the cohort"
@@ -3323,7 +3324,11 @@ fn placement_genome_selected_keeps_lcg_candidates_and_mag_consensus() {
         )],
         base_ticket + 2,
     );
-    assert!(selected().is_empty(), "a stale run has no selected rows");
+    assert_eq!(
+        selected(),
+        vec![(None, None, true)],
+        "a stale run has its one marked row and no placement"
+    );
 
     let _ = reader.execute_batch(&cleanup);
 }

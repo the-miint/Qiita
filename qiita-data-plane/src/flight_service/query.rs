@@ -95,14 +95,15 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     // `build_amplicon_sequence_query`.
     "amplicon_membership_visible",
     "amplicon_sequence",
-    // The placement of each assembled subject a feature table's tree inserts
-    // (`ducklake::ensure_placement_current_macros` says which rows), from the current
-    // runs of the placements a ticket names, over a cohort. It carries a subject's
-    // `genome_idx` and where it sits on a reference tree, no sequence and no
-    // `feature_idx`. The control plane signs it in-process for a feature-table build
-    // and no route mints it for a human; `build_placement_selected_query` refuses any
-    // filter that is not placements plus a cohort. The placement tables themselves
-    // stay unreadable.
+    // From the current runs of the placements that a ticket names, over a cohort: every
+    // candidate of an LCG, the candidate of a MAG on its JEST consensus edge, and one
+    // marked row for each run of the cohort that is not current
+    // (`ducklake::ensure_placement_current_macros`). It carries a subject's
+    // `genome_idx` and where the subject sits on a reference tree, no sequence and no
+    // `feature_idx`. The control plane signs it in-process and hands the ticket to no
+    // caller; `build_placement_selected_query` refuses any filter that is not
+    // placements plus a cohort. The placement tables themselves stay unreadable
+    // (`placement_tables_are_not_flight_readable`).
     "placement_genome_selected",
 ];
 

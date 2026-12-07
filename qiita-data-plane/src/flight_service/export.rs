@@ -147,9 +147,8 @@ impl QiitaFlightService {
         Self::action_response(&serde_json::json!({ "membership_fingerprint": fingerprint }))
     }
 
-    /// Every run of the placements the caller names, split into the current ones
-    /// (`ducklake::ensure_placement_current_macros`) and the others, `stale_runs`:
-    /// runs placed over a membership the lake no longer holds. Read-only.
+    /// Every placement run of the placements the caller names that is current
+    /// (`ducklake::ensure_placement_current_macros`). Read-only.
     pub(super) async fn current_placement_runs_action(
         &self,
         action: &Action,
@@ -158,15 +157,12 @@ impl QiitaFlightService {
             self.verify_action_payload(action, auth::verify_current_placement_runs, |p| {
                 p.action.as_str()
             })?;
-        let (runs, stale_runs) = self
+        let runs = self
             .blocking_lake("current_placement_runs", move |conn| {
-                Ok((
-                    current_placement_runs(conn, &payload.processing_idxs)?,
-                    stale_placement_runs(conn, &payload.processing_idxs)?,
-                ))
+                current_placement_runs(conn, &payload.processing_idxs)
             })
             .await?;
-        Self::action_response(&serde_json::json!({ "runs": runs, "stale_runs": stale_runs }))
+        Self::action_response(&serde_json::json!({ "runs": runs }))
     }
 }
 
@@ -203,44 +199,15 @@ pub(super) fn current_placement_runs(
     conn: &Connection,
     processing_idxs: &[i64],
 ) -> Result<Vec<PlacementRunKey>, Status> {
-    placement_run_keys(
-        conn,
-        "current_placement_runs",
-        "SELECT prep_sample_idx, processing_idx, assembly_processing_idx \
-         FROM qiita_lake.placement_run_current(?::BIGINT[])",
-        processing_idxs,
-    )
-}
-
-/// The runs of the placements `processing_idxs` names that are not current: placed
-/// over a membership of the assembly run that the lake no longer holds.
-pub(super) fn stale_placement_runs(
-    conn: &Connection,
-    processing_idxs: &[i64],
-) -> Result<Vec<PlacementRunKey>, Status> {
-    placement_run_keys(
-        conn,
-        "stale_placement_runs",
-        "SELECT prep_sample_idx, processing_idx, assembly_processing_idx \
-         FROM qiita_lake.placement_run_stale(?::BIGINT[])",
-        processing_idxs,
-    )
-}
-
-/// Run `sql`, whose one parameter is `processing_idxs` as a `BIGINT[]`, and read its
-/// rows as run keys. `what` names the query in errors.
-fn placement_run_keys(
-    conn: &Connection,
-    what: &str,
-    sql: &str,
-    processing_idxs: &[i64],
-) -> Result<Vec<PlacementRunKey>, Status> {
     // The list goes in as its text, cast to BIGINT[] by DuckDB.
     let asked = serde_json::to_string(processing_idxs)
-        .map_err(|e| Status::internal(format!("{what} list failed: {e}")))?;
+        .map_err(|e| Status::internal(format!("current_placement_runs list failed: {e}")))?;
     let mut stmt = conn
-        .prepare(sql)
-        .map_err(|e| Status::internal(format!("{what} prepare failed: {e}")))?;
+        .prepare(
+            "SELECT prep_sample_idx, processing_idx, assembly_processing_idx \
+             FROM qiita_lake.placement_run_current(?::BIGINT[])",
+        )
+        .map_err(|e| Status::internal(format!("current_placement_runs prepare failed: {e}")))?;
     let rows = stmt
         .query_map(duckdb::params![asked], |r| {
             Ok(PlacementRunKey {
@@ -249,9 +216,9 @@ fn placement_run_keys(
                 assembly_processing_idx: r.get(2)?,
             })
         })
-        .map_err(|e| Status::internal(format!("{what} query failed: {e}")))?;
+        .map_err(|e| Status::internal(format!("current_placement_runs query failed: {e}")))?;
     rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|e| Status::internal(format!("{what} row failed: {e}")))
+        .map_err(|e| Status::internal(format!("current_placement_runs row failed: {e}")))
 }
 
 /// Canonical Parquet write options for an exported reads file: a copy of

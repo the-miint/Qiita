@@ -1789,7 +1789,7 @@ def test_a_combined_tree_inserts_placed_de_novo_genomes_and_counts_the_rest(monk
     assert rec["placement_calls"] == [(11, [1, 2], 9)]
     assert _manifest(tmp_path)["table"]["denovo"]["tree"] == {
         "placement_params_hashes": ["aa11"],
-        "unplaced_genomes": 1,
+        "genomes_without_selected_placement": 1,
     }
 
 
@@ -3263,3 +3263,42 @@ def test_a_later_part_of_another_schema_is_reported_as_such(monkeypatch, tmp_pat
     err = capsys.readouterr().err
     assert "stream 2 of 2 has schema" in err
     assert "the analytic failed" not in err
+
+
+def test_the_placement_fetch_posts_the_cohort_and_reads_the_routes_parquet(monkeypatch):
+    """The route's answer (`ft.DENOVO_PLACEMENT_SCHEMA`, written as the route writes it)
+    reads back unchanged, from a POST to the assembly processing's placement path
+    carrying the reference and the cohort."""
+    from qiita_common.api_paths import PATH_ASSEMBLY_PLACEMENT_PARQUET, PATH_ASSEMBLY_PREFIX
+    from qiita_common.parquet import PARQUET_MEDIA_TYPE, parquet_body
+
+    answer = pa.table(
+        {
+            "prep_sample_idx": [1, 1],
+            "genome_idx": [900, 901],
+            "edge_num": [3, 4],
+            "like_weight_ratio": [0.75, 1.0],
+            "distal_length": [0.05, 0.1],
+            "pendant_length": [0.01, 0.02],
+            "placement_params_hash": ["aa11", "bb22"],
+        },
+        schema=ft.denovo_placement_arrow_schema(),
+    )
+    calls = []
+
+    def _fetch_binary(base_url, token, path, *, accept, json=None, **_):
+        calls.append((path, accept, json))
+        return parquet_body(answer), PARQUET_MEDIA_TYPE
+
+    monkeypatch.setattr(ftc._common, "fetch_binary", _fetch_binary)
+    got = ftc._fetch_assembly_placement(
+        "http://cp", "tok", processing_idx=55, prep_sample_idx=[1, 2], reference_idx=7
+    )
+    assert got.equals(answer)
+    assert calls == [
+        (
+            PATH_ASSEMBLY_PREFIX + PATH_ASSEMBLY_PLACEMENT_PARQUET.format(processing_idx=55),
+            PARQUET_MEDIA_TYPE,
+            {"reference_idx": 7, "prep_sample_idx": [1, 2]},
+        )
+    ]

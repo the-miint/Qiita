@@ -105,20 +105,17 @@ def test_the_data_planes_current_runs_answer_names_the_models_fields():
     src = (_DUCKLAKE_RS.parent / "flight_service" / "export.rs").read_text()
     (body,) = re.findall(r"struct PlacementRunKey \{(.*?)\}", src, re.S)
     assert re.findall(r"pub (\w+):", body) == list(PlacementRunKey.model_fields)
-    # The envelope keys on both sides.
-    assert 'json!({ "runs": runs, "stale_runs": stale_runs })' in src
-    library_path = (
+    # The envelope key on both sides.
+    assert 'json!({ "runs": runs })' in src
+    library = (
         Path(__file__).resolve().parents[2]
         / "qiita-control-plane"
         / "src"
         / "qiita_control_plane"
         / "actions"
         / "library.py"
-    )
-    library = library_path.read_text()
-    assert 'answer["runs"]' in library
-    placement = (library_path.parent.parent / "denovo_placement.py").read_text()
-    assert 'json.loads(answer)["stale_runs"]' in placement
+    ).read_text()
+    assert 'results[0].body.to_pybytes())["runs"]' in library
 
 
 def test_the_selected_placement_columns_match_the_lake_macro():

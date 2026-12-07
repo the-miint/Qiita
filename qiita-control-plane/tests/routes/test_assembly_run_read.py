@@ -44,9 +44,11 @@ from qiita_common.assembly_constants import (
     KIND_MAG,
 )
 from qiita_common.auth_constants import Scope
+from qiita_common.placement_constants import PLACEMENT_GENOME_SELECTED_TABLE
 
 from qiita_control_plane.denovo_genome_quality import genome_quality_parquet
 from qiita_control_plane.repositories.processing import mint_processing
+from qiita_control_plane.routes._helpers import REFERENCE_NOT_FOUND_DETAIL
 from qiita_control_plane.testing.db_seeds import (
     seed_bare_feature,
     seed_biosample_with_sequenced_prep_sample,
@@ -175,6 +177,7 @@ async def run(postgres_pool):
         "unminted_run": unminted_run,
         "pairs": {(features["lcg"], genomes["lcg"]), (features["mag"], genomes["mag"])},
         "genomes": genomes,
+        "principal_idx": principal_idx,
     }
 
     await teardown_entity_graph(
@@ -522,24 +525,38 @@ async def test_genome_quality_answers_502_when_the_data_plane_read_fails(ctx, ru
 
 @pytest_asyncio.fixture
 async def placements(postgres_pool, run, monkeypatch):
-    """Two placements of the minted run on build 7001 (two cap fractions) and one on
-    another build, minted as the runner mints them, behind faked data-plane reads."""
+    """A reference, and placements of the minted run minted as the runner mints them:
+    two with the current settings on build 7001 (two cap fractions), one on another
+    build, and one with an older krepp version on build 7001; behind a faked
+    data-plane read."""
     from qiita_common.placement_constants import (
         PLACEMENT_PROCESSING_VERSION,
         PLACEMENT_PROCESSING_WORKFLOW,
     )
 
+    from qiita_control_plane.runner import placement_processing_params
+
     state = fake_placement(monkeypatch)
     state["build"] = 7001
+    reference_idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
+        " VALUES ($1, '1.0', 'artifact_sequence_set', 'active', $2) RETURNING reference_idx",
+        f"placement-{uuid.uuid4()}",
+        run["principal_idx"],
+    )
     minted = {}
-    for name, build, cap in (("a", 7001, 0.25), ("b", 7001, 0.5), ("other_build", 7002, 0.25)):
-        params = {
-            "workflow": PLACEMENT_PROCESSING_WORKFLOW,
-            "version": PLACEMENT_PROCESSING_VERSION,
-            "reference_index_idx": build,
-            "cap_fraction": cap,
-            "assembly_processing_idx": run["minted_run"],
-        }
+    for name, build, krepp, cap in (
+        ("a", 7001, state["krepp"], 0.25),
+        ("b", 7001, state["krepp"], 0.5),
+        ("other_build", 7002, state["krepp"], 0.25),
+        ("older_krepp", 7001, "older-krepp", 0.25),
+    ):
+        params = placement_processing_params(
+            assembly_processing_idx=run["minted_run"],
+            reference_index_idx=build,
+            placer_version=krepp,
+            cap_fraction=cap,
+        )
         async with postgres_pool.acquire() as conn:
             row = await mint_processing(
                 conn,
@@ -556,10 +573,13 @@ async def placements(postgres_pool, run, monkeypatch):
             list(minted.values()),
         )
     }
-    yield {"state": state, "idx": minted, "hash": hashes}
+    yield {"state": state, "idx": minted, "hash": hashes, "reference_idx": reference_idx}
     await postgres_pool.execute(
         "DELETE FROM qiita.processing WHERE processing_idx = ANY($1::bigint[])",
         list(minted.values()),
+    )
+    await postgres_pool.execute(
+        "DELETE FROM qiita.reference WHERE reference_idx = $1", reference_idx
     )
 
 
@@ -567,17 +587,25 @@ def _placement_url(processing_idx: int) -> str:
     return URL_ASSEMBLY_PLACEMENT_PARQUET.format(processing_idx=processing_idx)
 
 
+def _placement_body(run, placements) -> dict:
+    return {
+        "reference_idx": placements["reference_idx"],
+        "prep_sample_idx": [run["prep_sample_idx"]],
+    }
+
+
 async def test_placement_serves_the_selected_rows_named_by_params_hash(ctx, run, placements):
     """The rows the selection streams, each placement named by its params_hash; the
-    ticket names the two placements on the active build and the cohort, and the
-    placement on another build is not read."""
+    ticket names the two placements with the current settings on the active build and
+    the cohort. Neither the placement on another build nor the one with an older krepp
+    version is read."""
     ps, state, idx = run["prep_sample_idx"], placements["state"], placements["idx"]
     state["rows"] = [
         (ps, idx["a"], run["genomes"]["lcg"], 11, 0.9, 0.1, 0.2),
         (ps, idx["b"], run["genomes"]["mag"], 12, 1.0, 0.3, 0.4),
     ]
     resp = await ctx["admin"].post(
-        _placement_url(run["minted_run"]), json={"reference_idx": 1, "prep_sample_idx": [ps]}
+        _placement_url(run["minted_run"]), json=_placement_body(run, placements)
     )
     assert resp.status_code == 200, resp.text
     table = pq.read_table(pa.BufferReader(pa.py_buffer(resp.content)))
@@ -610,10 +638,11 @@ async def test_placement_serves_the_selected_rows_named_by_params_hash(ctx, run,
             "placement_params_hash": placements["hash"][idx["b"]],
         },
     ]
-    on_build = sorted([idx["a"], idx["b"]])
-    assert state["runs_asked"] == [on_build]
     assert state["filters"] == [
-        ("placement_genome_selected", {"processing_idx": on_build, "prep_sample_idx": [ps]})
+        (
+            PLACEMENT_GENOME_SELECTED_TABLE,
+            {"processing_idx": sorted([idx["a"], idx["b"]]), "prep_sample_idx": [ps]},
+        )
     ]
 
 
@@ -624,58 +653,76 @@ async def test_placement_answers_no_rows_without_reading_the_lake(
     state = placements["state"]
     state["build"] = None if no_placement == "no active build" else 7999
     resp = await ctx["admin"].post(
-        _placement_url(run["minted_run"]),
-        json={"reference_idx": 1, "prep_sample_idx": [run["prep_sample_idx"]]},
+        _placement_url(run["minted_run"]), json=_placement_body(run, placements)
     )
     assert resp.status_code == 200, resp.text
     assert pq.read_table(pa.BufferReader(pa.py_buffer(resp.content))).num_rows == 0
-    assert state["runs_asked"] == [] and state["filters"] == []
+    assert state["filters"] == []
 
 
 async def test_placement_refuses_a_stale_run_of_the_cohort(ctx, run, placements):
     """A run of the cohort placed over an earlier membership: 409 naming the
-    prep_sample and the backfill that places it again. Control: a stale run of another
-    prep_sample does not refuse."""
+    prep_sample and the backfill that places it again at that run's cap fraction, also
+    when the run at the other cap fraction is current. The selection is cohort-scoped,
+    so a stale run of another prep_sample never reaches the control plane."""
     ps, state, idx = run["prep_sample_idx"], placements["state"], placements["idx"]
-    body = {"reference_idx": 1, "prep_sample_idx": [ps]}
-    state["stale"] = [(ps + 10**9, idx["a"])]
-    control = await ctx["admin"].post(_placement_url(run["minted_run"]), json=body)
-    assert control.status_code == 200, control.text
+    state["rows"] = [(ps, idx["a"], run["genomes"]["lcg"], 11, 0.9, 0.1, 0.2)]
     state["stale"] = [(ps, idx["b"])]
-    state["calls"].clear()
-    resp = await ctx["admin"].post(_placement_url(run["minted_run"]), json=body)
+    resp = await ctx["admin"].post(
+        _placement_url(run["minted_run"]), json=_placement_body(run, placements)
+    )
     assert resp.status_code == 409, resp.text
     detail = resp.json()["detail"]
     assert f"({ps})" in detail
-    # The command that places the stale run again: its own cap fraction, not the default.
-    assert "qiita-admin backfill assembly-placement --reference-idx 1 --cap-fraction 0.5" in detail
-    # The runs are read after the rows, so a run stale when the rows were read refuses.
-    assert state["calls"] == ["rows", "runs"]
+    reference_idx = placements["reference_idx"]
+    assert (
+        f"qiita-admin backfill assembly-placement --reference-idx {reference_idx}"
+        " --cap-fraction 0.5`" in detail
+    )
+    assert "--cap-fraction 0.25" not in detail
 
 
 async def test_placement_runs_its_gates_before_reading_the_lake(ctx, run, placements):
-    """403 without access, 422 naming a placement as the assembly, 404 on a run that
-    never assembled, each before any data-plane read."""
-    ps, state = run["prep_sample_idx"], placements["state"]
-    body = {"reference_idx": 1, "prep_sample_idx": [ps]}
+    """404 on an unknown reference, 403 without access, 422 naming a placement as the
+    assembly, 404 on a run that never assembled, each before any data-plane read."""
+    state = placements["state"]
+    body = _placement_body(run, placements)
+    unknown = await ctx["admin"].post(
+        _placement_url(run["minted_run"]), json={**body, "reference_idx": 10**9}
+    )
     no_access = await ctx["user"].post(_placement_url(run["minted_run"]), json=body)
     placement = await ctx["admin"].post(_placement_url(placements["idx"]["a"]), json=body)
     missing = await ctx["admin"].post(_placement_url(10**9), json=body)
+    assert unknown.status_code == 404, unknown.text
+    assert unknown.json()["detail"] == REFERENCE_NOT_FOUND_DETAIL
     assert no_access.status_code == 403, no_access.text
     assert placement.status_code == 422, placement.text
     assert "is a placement" in placement.json()["detail"]
     assert missing.status_code == 404, missing.text
-    assert state["runs_asked"] == [] and state["filters"] == []
+    assert state["filters"] == []
 
 
-async def test_placement_answers_502_when_the_data_plane_read_fails(ctx, run, placements):
-    placements["state"]["error"] = flight.FlightUnavailableError("data plane down")
+@pytest.mark.parametrize(
+    "failure", ["the read fails", "the answer has other columns"], ids=["error", "columns"]
+)
+async def test_placement_answers_502_when_the_data_plane_read_fails(
+    ctx, run, placements, monkeypatch, failure
+):
+    from qiita_control_plane import denovo_placement
+
+    if failure == "the read fails":
+        placements["state"]["error"] = flight.FlightUnavailableError("data plane down")
+        expected = "data plane down"
+    else:
+        monkeypatch.setattr(
+            denovo_placement, "do_get_placement", lambda url, ticket: pa.table({"x": [1]})
+        )
+        expected = "answered columns ['x']"
     resp = await ctx["admin"].post(
-        _placement_url(run["minted_run"]),
-        json={"reference_idx": 1, "prep_sample_idx": [run["prep_sample_idx"]]},
+        _placement_url(run["minted_run"]), json=_placement_body(run, placements)
     )
     assert resp.status_code == 502, resp.text
-    assert "data plane down" in resp.json()["detail"]
+    assert expected in resp.json()["detail"]
 
 
 # ---------------------------------------------------------------------------

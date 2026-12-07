@@ -89,33 +89,30 @@ def fake_bin_quality(monkeypatch, *, data_plane_url: str | None = None) -> dict:
 
 
 def fake_placement(monkeypatch) -> dict:
-    """Replace `denovo_placement`'s data-plane reads with the returned state.
+    """Replace `denovo_placement`'s data-plane read, and its reads of the active krepp
+    build and the linked krepp version, with the returned state.
 
     `state["build"]` is the active krepp build's `reference_index_idx` (None: the
-    reference has none). `state["stale"]` is `(prep_sample_idx, processing_idx)` runs
-    the DoAction reports stale. `state["rows"]` is `(prep_sample_idx, processing_idx,
-    genome_idx, edge_num, like_weight_ratio, distal_length, pendant_length)` tuples the
-    selected-placement DoGet streams, in `PLACEMENT_GENOME_SELECTED_COLUMNS` order;
-    `state["error"]` an exception the DoGet raises. `state["filters"]` collects
-    `(table, filter)` per `sign_ticket` call, `state["runs_asked"]` the placements each
-    DoAction call named, and `state["calls"]` the two reads in order (`rows`, `runs`).
+    reference has none); `state["krepp"]` the linked krepp version. `state["rows"]` is
+    `(prep_sample_idx, processing_idx, genome_idx, edge_num, like_weight_ratio,
+    distal_length, pendant_length)` tuples of current runs, and `state["stale"]`
+    `(prep_sample_idx, processing_idx)` runs that are not current; the selection DoGet
+    streams both, in `PLACEMENT_GENOME_SELECTED_COLUMNS` order. `state["error"]` is an
+    exception the DoGet raises. `state["filters"]` collects `(table, filter)` per
+    `sign_ticket` call.
     """
-    import json
-
     import pyarrow as pa
-    from qiita_common.models import PlacementRunKey
     from qiita_common.placement_constants import PLACEMENT_GENOME_SELECTED_COLUMNS
 
     from .. import denovo_placement
 
     state: dict = {
         "build": None,
+        "krepp": "test-krepp",
         "stale": [],
         "rows": [],
         "error": None,
         "filters": [],
-        "runs_asked": [],
-        "calls": [],
     }
 
     async def _fake_build(pool, reference_idx):
@@ -123,23 +120,15 @@ def fake_placement(monkeypatch) -> dict:
             return None
         return {"reference_index_idx": state["build"], "reference_idx": reference_idx}
 
-    async def _fake_runs(*, processing_idxs, signing_key, data_plane_url):
-        state["runs_asked"].append(list(processing_idxs))
-        state["calls"].append("runs")
-        stale = [
-            PlacementRunKey(prep_sample_idx=ps, processing_idx=p, assembly_processing_idx=0)
-            for ps, p in state["stale"]
-        ]
-        return json.dumps({"runs": [], "stale_runs": [r.model_dump() for r in stale]}).encode()
-
     def _fake_do_get(url, ticket_bytes):
-        state["calls"].append("rows")
         if state["error"] is not None:
             raise state["error"]
-        types = [pa.int64()] * 4 + [pa.float64()] * 3
+        rows = [(*r, False) for r in state["rows"]]
+        rows += [(ps, p, None, None, None, None, None, True) for ps, p in state["stale"]]
+        types = [pa.int64()] * 4 + [pa.float64()] * 3 + [pa.bool_()]
         return pa.table(
             {
-                name: pa.array([r[i] for r in state["rows"]], types[i])
+                name: pa.array([r[i] for r in rows], types[i])
                 for i, name in enumerate(PLACEMENT_GENOME_SELECTED_COLUMNS)
             }
         )
@@ -151,7 +140,7 @@ def fake_placement(monkeypatch) -> dict:
         return real_sign(**kwargs)
 
     monkeypatch.setattr(denovo_placement, "active_krepp_build", _fake_build)
-    monkeypatch.setattr(denovo_placement, "placement_runs_answer", _fake_runs)
+    monkeypatch.setattr(denovo_placement, "linked_krepp_version", lambda: state["krepp"])
     monkeypatch.setattr(denovo_placement, "do_get_placement", _fake_do_get)
     monkeypatch.setattr(denovo_placement, "sign_ticket", _recording_sign)
     return state

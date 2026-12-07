@@ -58,10 +58,11 @@ PLACEMENT_GENOME_FILTER_TABLE = "placement_genome_filter"
 PLACEMENT_GENOME_STATUS_TABLE = "placement_genome_status"
 PLACEMENT_GENOME_TABLE = "placement_genome"
 
-# The Flight surface of the placement each subject's genome takes in a feature table's
-# tree, from the current runs of the placements a ticket names
-# (`placement_genome_selected_current` in the data plane's `ducklake.rs` says which
-# rows), and its columns in order.
+# The Flight surface over the current runs of the placements that a ticket names, for a
+# cohort: every candidate of an LCG, the candidate of a MAG on its JEST consensus edge,
+# and one row marked `stale_run` for each run of the cohort that is not current
+# (`placement_genome_selected_current` in the data plane's `ducklake.rs`). Its columns,
+# in order.
 PLACEMENT_GENOME_SELECTED_TABLE = "placement_genome_selected"
 PLACEMENT_GENOME_SELECTED_COLUMNS: tuple[str, ...] = (
     "prep_sample_idx",
@@ -71,6 +72,7 @@ PLACEMENT_GENOME_SELECTED_COLUMNS: tuple[str, ...] = (
     "like_weight_ratio",
     "distal_length",
     "pendant_length",
+    "stale_run",
 )
 
 # Every table is replaced per placement run at registration, on the run keys that

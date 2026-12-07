@@ -30,6 +30,7 @@ from qiita_common.assembly_constants import (
     KIND_MAG,
 )
 from qiita_common.auth_constants import Scope
+from qiita_common.placement_constants import PLACEMENT_GENOME_SELECTED_TABLE
 
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.repositories.processing import mint_processing
@@ -421,8 +422,27 @@ async def test_doget_bin_quality_not_signable_via_reference_route():
     assert BIN_QUALITY_TABLE not in _REFERENCE_DOGET_TABLES
 
 
+async def test_doget_placement_selected_not_signable_via_reference_route():
+    """`placement_genome_selected` is on `_DOGET_ALLOWED_TABLES` for the assembly
+    placement route, which signs it in-process; the subtraction keeps it off the
+    reference route."""
+    from qiita_control_plane.routes.reference import (
+        _DOGET_ALLOWED_TABLES,
+        _REFERENCE_DOGET_TABLES,
+    )
+
+    assert PLACEMENT_GENOME_SELECTED_TABLE in _DOGET_ALLOWED_TABLES
+    assert PLACEMENT_GENOME_SELECTED_TABLE not in _REFERENCE_DOGET_TABLES
+
+
 @pytest.mark.parametrize(
-    "table", [ASSEMBLED_SEQUENCE_TABLE, ASSEMBLED_SEQUENCE_CHUNKS_TABLE, BIN_QUALITY_TABLE]
+    "table",
+    [
+        ASSEMBLED_SEQUENCE_TABLE,
+        ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
+        BIN_QUALITY_TABLE,
+        PLACEMENT_GENOME_SELECTED_TABLE,
+    ],
 )
 async def test_doget_assembly_rejected_by_reference_route_http(ctx, table):
     """HTTP-level pin of the contract above: the constant test passes even if the

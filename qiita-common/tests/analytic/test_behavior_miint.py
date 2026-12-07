@@ -1187,8 +1187,8 @@ def _shear(conn, *, denovo: bool = False) -> ft.TreeClearance:
     the placements, diagnose, check, then run what the clearance carries."""
     for sql in ft.shear_input_statements(denovo=denovo):
         conn.execute(sql)
-    (placements,) = conn.execute(ft.placement_count_sql()).fetchone()
-    conn.execute(ft.resolved_tree_sql(placements=placements))
+    (has_placements,) = conn.execute(ft.placement_exists_sql()).fetchone()
+    conn.execute(ft.resolved_tree_sql(has_placements=has_placements))
     cursor = conn.execute(ft.tree_diagnostics_sql())
     names = [d[0] for d in cursor.description]
     clearance = ft.check_tree_diagnostics(**dict(zip(names, cursor.fetchone(), strict=True)))
@@ -1234,7 +1234,7 @@ def test_the_sheared_tree_sums_the_branch_length_of_a_collapsed_ancestor(tmp_pat
     assert sum(1 for row in rows if row[5]) == 3
 
 
-def test_a_placed_de_novo_genome_is_a_tip_and_an_unplaced_one_is_counted(tmp_path):
+def test_a_placed_de_novo_genome_is_a_tip_and_one_without_a_placement_is_counted(tmp_path):
     """Two published de novo genomes beside the reference rows: QF900 has two candidate
     edges (c10's and c20's), and the higher `like_weight_ratio` wins; QF901 has none and
     is left out of the tree and counted. The placed tip and the node it splits c10's
@@ -1272,7 +1272,11 @@ def test_a_placed_de_novo_genome_is_a_tip_and_an_unplaced_one_is_counted(tmp_pat
         rows = _sheared(conn)
         (hashes,) = zip(*conn.execute(ft.placement_params_hashes_sql()).fetchall(), strict=True)
 
-    assert (clearance.tips, clearance.denovo_unplaced, clearance.placements) == (4, 1, 2)
+    assert (clearance.tips, clearance.denovo_without_placement, clearance.has_placements) == (
+        4,
+        1,
+        True,
+    )
     tips = {
         name: (branch, edge_id, parent)
         for _, name, branch, edge_id, parent, is_tip in rows
@@ -1290,7 +1294,8 @@ def test_a_placed_de_novo_genome_is_a_tip_and_an_unplaced_one_is_counted(tmp_pat
 
 
 def test_tree_resolve_placement_refuses_an_empty_placement_table(tmp_path):
-    """Why `resolved_tree_sql` shears the renamed tree itself when nothing was placed."""
+    """Why `resolved_tree_sql` shears the renamed tree itself when nothing was placed
+    (duckdb-miint#539)."""
     with _labeled() as conn:
         _stage_phylogeny(conn, tmp_path)
         for sql in ft.shear_input_statements(denovo=False):

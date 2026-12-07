@@ -2530,3 +2530,14 @@ fn build_query_placement_selected_requires_placements_and_a_cohort() {
         "placement_genome_selected must reject a projection column list"
     );
 }
+
+#[test]
+fn placement_tables_are_not_flight_readable() {
+    for table in crate::ducklake::PLACEMENT_TABLES {
+        assert!(
+            !ALLOWED_TABLES.contains(table),
+            "{table} must stay out of ALLOWED_TABLES; placements are read through \
+             placement_genome_selected"
+        );
+    }
+}

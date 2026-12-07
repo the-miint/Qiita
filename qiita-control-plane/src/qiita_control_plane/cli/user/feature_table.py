@@ -81,6 +81,7 @@ from ...feature_table import (
     denovo_alignment_processing_idx,
     denovo_assembly_deprecation_error,
 )
+from ...problem_list import MAX_REPORTED_IDS
 from .. import _common
 from ._helpers import _UNSET
 from .alignment import (
@@ -181,8 +182,9 @@ def _fetch_assembly_placement(
 ) -> pa.Table:
     """POST for where one de novo part's MAGs and LCGs sit on the reference's tree:
     `ft.DENOVO_PLACEMENT_SCHEMA`, one or more rows per placed genome, none for a genome
-    with no placement. One call per part, over its whole cohort. Refusals propagate; the
-    route 409s when a run of the cohort was placed over an earlier membership."""
+    with no selected placement. One call per part, over its whole cohort. Refusals
+    propagate; the route answers 409 when a run of the cohort was placed over an earlier
+    membership."""
     sub_path = PATH_ASSEMBLY_PLACEMENT_PARQUET.format(processing_idx=processing_idx)
     return _fetch_parquet(
         base_url,
@@ -194,10 +196,9 @@ def _fetch_assembly_placement(
 
 def _stage_denovo_placement(con, placements: list[pa.Table], maps: dict[int, pa.Table]) -> None:
     """Stage the de novo parts' placements (`ft.DENOVO_PLACEMENT_SCHEMA`, as the route
-    serves them) into `DENOVO_PLACEMENT_TABLE`, refusing any whose genome the run's
-    genome map, as this build read it before the CheckM gate, does not hold: the run's
-    genomes changed between the two reads, and the tree would describe other genomes
-    than the table."""
+    serves them) into `DENOVO_PLACEMENT_TABLE`, refusing any whose genome is not in the
+    run's genome map as this build read it before the CheckM gate: the run's genomes
+    changed after that read, and the tree would describe other genomes than the table."""
     import pyarrow as pa  # noqa: PLC0415
 
     schema = ft.denovo_placement_arrow_schema()
@@ -217,10 +218,11 @@ def _stage_denovo_placement(con, placements: list[pa.Table], maps: dict[int, pa.
         ]
         if unknown:
             raise RuntimeError(
-                f"the placements of {len(unknown)} prep_sample(s), {unknown[:5]} among them,"
-                " name genomes their assembly run's genome map did not hold when this build"
-                " read it: the run's genomes changed between the two reads. Build the table"
-                " again."
+                f"the placements of {len(unknown)} prep_sample(s),"
+                f" {unknown[:MAX_REPORTED_IDS]} among them, name genomes that their assembly"
+                " run's genome map did not hold when this build read it: the run's genomes"
+                " changed after this build read the genome map and before it read the"
+                " placements. Build the table again."
             )
         con.execute(ft.denovo_placement_table_sql(_DENOVO_PLACEMENT_SOURCE))
 
@@ -932,8 +934,8 @@ def _shear_tree(con, *, denovo: bool) -> ft.TreeClearance:
     """
     for sql in ft.shear_input_statements(denovo=denovo):
         con.execute(sql)
-    (placements,) = con.execute(ft.placement_count_sql()).fetchone()
-    con.execute(ft.resolved_tree_sql(placements=placements))
+    (has_placements,) = con.execute(ft.placement_exists_sql()).fetchone()
+    con.execute(ft.resolved_tree_sql(has_placements=has_placements))
     clearance = ft.run_diagnostics(con, ft.tree_diagnostics_sql(), ft.check_tree_diagnostics)
     # The clearance carries the rest in order — shear, then release the staged tree.
     for sql in clearance.statements:
@@ -2325,7 +2327,7 @@ def _run_build(
             )
         if args.tree and denovo_parts:
             # Where the de novo genomes sit on the reference's tree, read now, beside
-            # the maps they are checked against (`_stage_denovo_placement`).
+            # the maps that they are checked against (`_stage_denovo_placement`).
             _stage_denovo_placement(
                 con,
                 [
@@ -2518,8 +2520,16 @@ def _run_build(
                 "placement_params_hashes": [
                     h for (h,) in con.execute(ft.placement_params_hashes_sql()).fetchall()
                 ],
-                "unplaced_genomes": clearances["tree"].denovo_unplaced,
+                "genomes_without_selected_placement": clearances["tree"].denovo_without_placement,
             }
+            if clearances["tree"].denovo_without_placement:
+                print(
+                    f"note: {clearances['tree'].denovo_without_placement} published de novo"
+                    f" genome(s) have no placement on reference {reference_idx}'s tree and"
+                    " are left out of it; the manifest counts them under"
+                    " table.denovo.tree.genomes_without_selected_placement.",
+                    file=sys.stderr,
+                )
 
     # LAST of the round trips, after everything that could refuse, because they are
     # WRITES: minting a public handle for a build that then fails would leave a permanent

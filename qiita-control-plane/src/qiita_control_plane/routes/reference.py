@@ -1034,8 +1034,9 @@ _DOGET_ALLOWED_TABLES = frozenset(
         # are excluded from _REFERENCE_DOGET_TABLES below, like `alignment_visible`.
         AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         AMPLICON_SEQUENCE_TABLE,
-        # The selected placements of an assembly processing's subjects, signed
-        # in-process by the assembly placement route (`denovo_placement`) only.
+        # The selected placements of an assembly processing's subjects. The assembly
+        # placement route signs it in-process (`denovo_placement`) and hands the
+        # ticket to no caller.
         PLACEMENT_GENOME_SELECTED_TABLE,
     }
 )
@@ -1071,7 +1072,7 @@ _REFERENCE_DOGET_TABLES = _DOGET_ALLOWED_TABLES - frozenset(
         # Served by the feature-table route, cohort-scoped, not reference-scoped.
         AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         AMPLICON_SEQUENCE_TABLE,
-        # Keyed on placement runs; no route signs it for a caller.
+        # Keyed on placement runs; no route hands its ticket to a caller.
         PLACEMENT_GENOME_SELECTED_TABLE,
     }
 )

@@ -1,5 +1,6 @@
 """Assembly read routes: the DoGet tickets, the run's contig -> genome map, its
-membership rows, and the roster of runs a caller may export.
+membership rows, the genome quality and placements of a cohort's subjects, and the
+roster of runs a caller may export.
 
 ``POST /assembly/ticket/doget`` and
 ``POST /assembly/{prep_sample_idx}/{processing_idx}/ticket/doget`` both sign an
@@ -116,6 +117,7 @@ from ._helpers import (
     PLACEMENT_HAS_NO_GATE,
     authorize_prep_sample_cohort,
     refuse_placement_processing,
+    require_reference_exists,
 )
 
 ASSEMBLY_DOGET_TABLES = frozenset({ASSEMBLED_SEQUENCE_TABLE, ASSEMBLED_SEQUENCE_CHUNKS_TABLE})
@@ -430,9 +432,10 @@ async def get_assembly_placement_parquet(
 
     ``assembly:doget``, as the genome-quality route. `Tier.VIEWER` on every study the
     cohort links to, then a ``'completed'`` gate for each prep_sample (404 / 409 as on
-    the genome map). 422 when `processing_idx` is itself a placement. 409 when a run of
-    the cohort was placed over an earlier membership of its assembly run; 502 when the
-    data plane read fails."""
+    the genome map). 404 for an unknown reference. 422 when `processing_idx` is itself
+    a placement. 409 when a run of the cohort was placed over an earlier membership of
+    its assembly run; 502 when the data plane read fails."""
+    await require_reference_exists(pool, body.reference_idx)
     await authorize_prep_sample_cohort(
         pool, caller=caller, prep_sample_idx=body.prep_sample_idx, min_tier=COHORT_MIN_TIER
     )

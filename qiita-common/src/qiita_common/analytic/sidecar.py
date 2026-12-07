@@ -21,6 +21,7 @@ from .relations import (
     BLOCKED_FEATURE_TABLE,
     DENOVO_MAP_TABLE,
     DENOVO_PLACEMENT_TABLE,
+    DENOVO_WITHOUT_PLACEMENT_RELATION,
     FEATURE_LABEL_TABLE,
     FEATURE_SEQUENCE_TABLE,
     GENOME_LABEL_TABLE,
@@ -33,7 +34,6 @@ from .relations import (
     TAXONOMY_SIDECAR_RELATION,
     TAXONOMY_TABLE,
     TREE_TABLE,
-    UNPLACED_DENOVO_RELATION,
     drop_phylogeny_statements,
 )
 
@@ -72,8 +72,8 @@ PHYLOGENY_COLUMNS = (
 # numbering" in `docs/architecture/reference-data.md`), which a consumer cannot tell
 # apart and does not need to: within one reference it is one numbering either way. It is
 # carried from BEFORE the shear, unlike the `node_index` beside it, which the shear
-# reindexes. A de novo genome's tip, and the node its placement split an edge at, are
-# not edges of the reference's tree; what they carry is miint's
+# reindexes. A de novo genome's tip, and the node that its placement split an edge at,
+# are not edges of the reference's tree: miint gives each a NULL `edge_id`
 # (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements).
 # No `feature_idx` — a tip is named with the handle its row in the table carries.
 #
@@ -312,8 +312,10 @@ def shear_input_statements(*, denovo: bool) -> tuple[str, ...]:
     published handles and a tree that speaks them cannot disagree about which tip is
     which, and the sheared output needs no second pass to name.
 
-    A tip whose feature has no published genome gets a NULL name — measured: `shear_tree`
-    ignores NULL-named tips, so it is sheared away like any tip outside the keep-set.
+    A tip whose feature has no published genome gets a NULL name, which no handle in the
+    keep-set equals, so it is sheared away like any tip outside the keep-set: measured,
+    `shear_tree` ignores a NULL-named tip, and `tree_resolve_placement` returns it named
+    `''` (`resolved_tree_sql`).
     Keeping its own name instead would put a reference-internal FASTA header into a
     published file, and could collide with a handle.
 
@@ -333,8 +335,8 @@ def shear_input_statements(*, denovo: bool) -> tuple[str, ...]:
     **A published de novo genome is inserted where it was placed** (`resolved_tree_sql`),
     named by its handle; every row of it goes in, and `tree_resolve_placement` keeps one
     per genome (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements).
-    One with no placement has no tip: it is left out of the keep-set and counted
-    (`check_tree_diagnostics`), not refused.
+    One with no selected placement (`TreeClearance.denovo_without_placement`) has no
+    tip: it is left out of the keep-set and counted, not refused.
     """
     published_names = (
         f"CREATE VIEW {SHEAR_INPUT_RELATION} AS "
@@ -357,38 +359,39 @@ def shear_input_statements(*, denovo: bool) -> tuple[str, ...]:
         f"CAST(NULL AS DOUBLE) AS like_weight_ratio, CAST(NULL AS DOUBLE) AS distal_length, "
         f"CAST(NULL AS DOUBLE) AS pendant_length WHERE false"
     )
-    unplaced = (
-        f"CREATE VIEW {UNPLACED_DENOVO_RELATION} AS "
+    without_placement = (
+        f"CREATE VIEW {DENOVO_WITHOUT_PLACEMENT_RELATION} AS "
         f"SELECT l.feature_id AS name FROM {GENOME_LABEL_TABLE} l "
         f"SEMI JOIN {DENOVO_MAP_TABLE} m ON m.genome_id = l.genome_idx "
         f"ANTI JOIN {PLACEMENT_INPUT_RELATION} p ON p.fragment_id = l.feature_id"
         if denovo
-        else f"CREATE VIEW {UNPLACED_DENOVO_RELATION} AS "
+        else f"CREATE VIEW {DENOVO_WITHOUT_PLACEMENT_RELATION} AS "
         f"SELECT CAST(NULL AS VARCHAR) AS name WHERE false"
     )
     keep_set = (
         f"CREATE VIEW {SHEAR_KEEP_SET_RELATION} AS "
         f"SELECT feature_id AS name FROM {GENOME_LABEL_TABLE} "
-        f"ANTI JOIN {UNPLACED_DENOVO_RELATION} u ON u.name = feature_id"
+        f"ANTI JOIN {DENOVO_WITHOUT_PLACEMENT_RELATION} u ON u.name = feature_id"
     )
-    return (published_names, placements, unplaced, keep_set)
+    return (published_names, placements, without_placement, keep_set)
 
 
-def placement_count_sql() -> str:
-    """The number of placement rows `resolved_tree_sql` inserts from."""
-    return f"SELECT count(*) FROM {PLACEMENT_INPUT_RELATION}"
+def placement_exists_sql() -> str:
+    """Whether `resolved_tree_sql` has any placement row to insert."""
+    return f"SELECT EXISTS (SELECT 1 FROM {PLACEMENT_INPUT_RELATION})"
 
 
-def resolved_tree_sql(*, placements: int) -> str:
-    """Define `RESOLVED_TREE_RELATION`, the tree the shear reads: with `placements`
-    rows (`placement_count_sql`), the renamed tree with each placed genome inserted as
-    a tip by `tree_resolve_placement`
+def resolved_tree_sql(*, has_placements: bool) -> str:
+    """Define `RESOLVED_TREE_RELATION`, the tree the shear reads. With placement rows
+    (`placement_exists_sql`): the renamed tree with each placed genome inserted as a tip
+    by `tree_resolve_placement`
     (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements),
-    materialized; with none, a VIEW of the renamed tree, since `tree_resolve_placement`
-    refuses an empty placement table. A NULL-named tip comes back named `''`, which the
-    keep-set never holds."""
+    materialized. A tip that the rename left NULL-named comes back named `''`
+    ("Tree tables" under https://the-miint.github.io/duckdb-miint/reading/#newick),
+    which the keep-set never holds. With none: a VIEW of the renamed tree, since
+    `tree_resolve_placement` raises on an empty placement table (duckdb-miint#539)."""
     columns = ", ".join(TREE_COLUMNS)
-    if not placements:
+    if not has_placements:
         return (
             f"CREATE VIEW {RESOLVED_TREE_RELATION} AS SELECT {columns} FROM {SHEAR_INPUT_RELATION}"
         )
@@ -418,10 +421,12 @@ class TreeClearance:
     """
 
     tips: int
-    # Published de novo genomes with no placement, left out of the tree.
-    denovo_unplaced: int = 0
-    # Placement rows inserted; nonzero means `RESOLVED_TREE_RELATION` is a table.
-    placements: int = 0
+    # Published de novo genomes with no selected placement, left out of the tree: never
+    # placed, or a MAG with no JEST consensus edge among its candidates
+    # (`placement_genome_selected_current` in the data plane's `ducklake.rs`).
+    denovo_without_placement: int = 0
+    # Whether placement rows were inserted, which makes `RESOLVED_TREE_RELATION` a table.
+    has_placements: bool = False
 
     @property
     def statements(self) -> tuple[str, ...]:
@@ -433,7 +438,7 @@ class TreeClearance:
         """
         return (
             sheared_tree_table_sql(clearance=self),
-            *drop_phylogeny_statements(resolved_is_table=bool(self.placements)),
+            *drop_phylogeny_statements(resolved_is_table=self.has_placements),
         )
 
 
@@ -501,8 +506,8 @@ def tree_diagnostics_sql() -> str:
         f"min(name) FILTER (WHERE tips = 0) AS untreed_example, "
         f"min(name) FILTER (WHERE tips > 1) AS multi_tip_example, "
         f"min(name) FILTER (WHERE tips = 0 AND had_blocked_tip) AS blocked_tip_example, "
-        f"(SELECT count(*) FROM {UNPLACED_DENOVO_RELATION}) AS denovo_unplaced, "
-        f"(SELECT count(*) FROM {PLACEMENT_INPUT_RELATION}) AS placements "
+        f"(SELECT count(*) FROM {DENOVO_WITHOUT_PLACEMENT_RELATION}) AS denovo_without_placement, "
+        f"EXISTS (SELECT 1 FROM {PLACEMENT_INPUT_RELATION}) AS has_placements "
         f"FROM per_handle"
     )
 
@@ -518,8 +523,8 @@ def check_tree_diagnostics(
     untreed_example: str | None,
     multi_tip_example: str | None,
     blocked_tip_example: str | None,
-    denovo_unplaced: int,
-    placements: int,
+    denovo_without_placement: int,
+    has_placements: bool,
 ) -> TreeClearance:
     """Refuse a tree that cannot honestly be published beside this table, and return the
     clearance `sheared_tree_table_sql` requires.
@@ -571,9 +576,9 @@ def check_tree_diagnostics(
             f"table publishes reads as though those rows were left out of the analysis."
         )
     return TreeClearance(
-        tips=published_rows - denovo_unplaced,
-        denovo_unplaced=denovo_unplaced,
-        placements=placements,
+        tips=published_rows - denovo_without_placement,
+        denovo_without_placement=denovo_without_placement,
+        has_placements=has_placements,
     )
 
 
