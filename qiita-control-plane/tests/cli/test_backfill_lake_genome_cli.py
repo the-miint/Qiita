@@ -5,6 +5,7 @@ dry run fills nothing, and that a refused fill makes the command exit non-zero."
 
 from types import SimpleNamespace
 
+import pyarrow as pa
 import pyarrow.flight as flight
 import pytest
 
@@ -76,10 +77,19 @@ def test_nothing_to_fill_opens_no_database(patched, capsys):
     assert "url" not in patched
 
 
-def test_a_refused_fill_exits_non_zero(patched, capsys):
-    patched["fill"] = flight.FlightServerError("3 lake assembly_membership row(s) ... no subject")
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        # How the data plane's failed-precondition refusal arrives (pyarrow 23.0.1).
+        pa.ArrowInvalid("1 lake assembly_membership row(s) ... no staged subject"),
+        flight.FlightServerError("1 lake assembly_membership row(s) ... no staged subject"),
+    ],
+    ids=["refused", "server-error"],
+)
+def test_a_refused_fill_exits_non_zero(patched, capsys, refusal):
+    patched["fill"] = refusal
     assert main(["backfill", "lake-genome", "--execute"]) == 1
-    assert "no subject" in capsys.readouterr().err
+    assert "no staged subject" in capsys.readouterr().err
 
 
 def test_missing_environment_is_a_precondition_failure(monkeypatch, capsys):

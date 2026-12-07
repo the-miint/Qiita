@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import asyncpg
+import pyarrow as pa
 import pyarrow.flight as flight
 
 from ...actions.library import (
@@ -115,6 +116,8 @@ async def _run(
             )
         except (
             flight.FlightError,
+            # A data-plane refusal arrives as `ArrowInvalid`, not a `FlightError`.
+            pa.ArrowException,
             asyncpg.LockNotAvailableError,
             MirrorSyncNoAnswer,
             OSError,

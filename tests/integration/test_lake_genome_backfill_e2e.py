@@ -13,7 +13,7 @@ import secrets
 import uuid
 from pathlib import Path
 
-import pyarrow.flight as flight
+import pyarrow as pa
 import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_control_plane.backfill.lake_genome import (
@@ -159,7 +159,7 @@ async def test_the_backfill_fills_the_lakes_null_genome_idx_from_postgres(
     try:
         plan = await plan_backfill(signing_key=signing_key, data_plane_url=url)
         assert plan.runs == [{"prep_sample_idx": ps, "processing_idx": unstamped_run, "rows": 1}]
-        with pytest.raises(flight.FlightError, match="1 lake assembly_membership row"):
+        with pytest.raises(pa.ArrowInvalid, match="1 lake assembly_membership row"):
             await apply_backfill(
                 postgres_pool,
                 plan,

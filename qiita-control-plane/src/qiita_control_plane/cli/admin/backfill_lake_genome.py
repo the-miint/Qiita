@@ -10,6 +10,7 @@ import asyncio
 import sys
 
 import asyncpg
+import pyarrow as pa
 import pyarrow.flight as flight
 
 from ...backfill.lake_genome import LakeGenomePlan, apply_backfill, plan_backfill
@@ -75,6 +76,9 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         RuntimeError,
         OSError,
         flight.FlightError,
+        # The data plane's refusals of a fill (invalid argument, failed precondition)
+        # arrive as `ArrowInvalid`, which is not a `FlightError` (pyarrow 23.0.1).
+        pa.ArrowException,
         asyncpg.PostgresError,
         asyncpg.InterfaceError,
     ) as exc:
