@@ -306,7 +306,7 @@ async def get_current_placement_runs(
                 signing_key=signing_key,
                 data_plane_url=data_plane_url,
             )
-        except _flight.FlightError as exc:
+        except (_flight.FlightError, DataPlaneRefused) as exc:
             raise HTTPException(
                 status_code=502, detail=f"data plane current_placement_runs failed: {exc}"
             ) from exc
@@ -882,6 +882,14 @@ async def mint_reference_phylogeny_edge_id(
                 data_plane_url=data_plane_url,
             )
         )
+    except DataPlaneRefused as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "the data plane refused to mint edge_id for this reference, and"
+                f" re-issuing the call is refused the same way: {exc}"
+            ),
+        ) from exc
     except (_flight.FlightError, RuntimeError) as exc:
         raise HTTPException(
             status_code=502,

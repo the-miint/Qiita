@@ -19,3 +19,4 @@
 ### Fixed
 
 - **A data-plane refusal answers 502, not 500, on four delete and purge routes (#1007).** `DELETE /api/v1/reference/{reference_idx}`, the sequenced-pool delete's read purge, and the alignment definition's `abandon-plan` and `purge-sample-rows` caught only a Flight transport error, so a refusal the data plane sent (a failed precondition, an invalid argument), which pyarrow raises as another Arrow error, answered 500. Each now answers 502 with the refusal's text.
+- **A data-plane refusal answers 502, not 500, on `GET /api/v1/reference/{reference_idx}/placement-run/current` and `POST /api/v1/reference/{reference_idx}/phylogeny/mint-edge-id` (#1007).** The edge-id mint's refusal detail does not offer a re-issue.

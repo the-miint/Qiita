@@ -2872,6 +2872,8 @@ DELETE_ALIGNMENT_BLOCK_ACTION = "delete_alignment_block"
 DELETE_ALIGNMENT_SAMPLE_ACTION = "delete_alignment_sample"
 SYNC_REFERENCE_EXCLUSION_ACTION = "sync_reference_exclusion"
 SYNC_FEATURE_GENOME_ACTION = "sync_feature_genome"
+MINT_PHYLOGENY_EDGE_ID_ACTION = "mint_phylogeny_edge_id"
+CURRENT_PLACEMENT_RUNS_ACTION = "current_placement_runs"
 
 
 async def delete_reference_data(
@@ -3232,21 +3234,23 @@ async def mint_phylogeny_edge_id_data(
     untouched rather than half-written. Returns its counts verbatim —
     ``reference_idx``, ``phylogeny_rows``, ``already_numbered_rows``,
     ``minted_rows``; the caller decides which combinations are errors. Raises
-    pyarrow.flight.FlightError on transport / data-plane failure, and RuntimeError
-    when the data plane answers with no result body."""
-    results = await run_signed_flight_call(
-        lambda: sign_action(
-            action="mint_phylogeny_edge_id",
-            payload={"reference_idx": reference_idx},
-            secret=signing_key,
-        ),
-        lambda token: _do_action(
-            "mint_phylogeny_edge_id",
-            data_plane_url,
-            token,
-            _MINT_PHYLOGENY_EDGE_ID_DO_ACTION_TIMEOUT_S,
-        ),
-    )
+    pyarrow.flight.FlightError on transport / data-plane failure, DataPlaneRefused
+    when the data plane refuses, and RuntimeError when the data plane answers with no
+    result body."""
+    with data_plane_refusal(MINT_PHYLOGENY_EDGE_ID_ACTION):
+        results = await run_signed_flight_call(
+            lambda: sign_action(
+                action=MINT_PHYLOGENY_EDGE_ID_ACTION,
+                payload={"reference_idx": reference_idx},
+                secret=signing_key,
+            ),
+            lambda token: _do_action(
+                MINT_PHYLOGENY_EDGE_ID_ACTION,
+                data_plane_url,
+                token,
+                _MINT_PHYLOGENY_EDGE_ID_DO_ACTION_TIMEOUT_S,
+            ),
+        )
     if not results:
         raise RuntimeError(
             f"mint_phylogeny_edge_id for reference {reference_idx} returned no result"
@@ -3470,15 +3474,17 @@ async def current_placement_runs(
 ) -> list[PlacementRunKey]:
     """The current runs of the placements `processing_idxs` names (placed over the
     membership the lake holds now), from the data plane's `current_placement_runs`
-    DoAction. Raises pyarrow.flight.FlightError on transport / data-plane failure."""
-    results = await run_signed_flight_call(
-        lambda: sign_action(
-            action="current_placement_runs",
-            payload={"processing_idxs": processing_idxs},
-            secret=signing_key,
-        ),
-        lambda token: _do_action("current_placement_runs", data_plane_url, token),
-    )
+    DoAction. Raises pyarrow.flight.FlightError on transport / data-plane failure,
+    DataPlaneRefused when the data plane refuses."""
+    with data_plane_refusal(CURRENT_PLACEMENT_RUNS_ACTION):
+        results = await run_signed_flight_call(
+            lambda: sign_action(
+                action=CURRENT_PLACEMENT_RUNS_ACTION,
+                payload={"processing_idxs": processing_idxs},
+                secret=signing_key,
+            ),
+            lambda token: _do_action(CURRENT_PLACEMENT_RUNS_ACTION, data_plane_url, token),
+        )
     if not results:
         raise RuntimeError("current_placement_runs DoAction returned no result")
     return [
