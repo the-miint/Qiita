@@ -11,9 +11,12 @@ import asyncio
 import sys
 
 import asyncpg
-import pyarrow.flight as flight
 
-from ...actions.library import feature_genome_sync_dest, sync_feature_genome_data
+from ...actions.library import (
+    MIRROR_SYNC_FAILURES,
+    feature_genome_sync_dest,
+    sync_feature_genome_data,
+)
 from ...config import Settings
 from ._helpers import EXIT_PRECONDITION_FAILED, open_admin_pool
 
@@ -71,9 +74,9 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     try:
         rows, synced = asyncio.run(_run(settings, execute=args.execute))
     except (
+        *MIRROR_SYNC_FAILURES,
         RuntimeError,
         OSError,
-        flight.FlightError,
         asyncpg.PostgresError,
         asyncpg.InterfaceError,
     ) as exc:

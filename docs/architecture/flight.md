@@ -266,8 +266,9 @@ references already exceed the JSON form's cap.
 
 ### Which form a control-plane lookup takes
 
-Three classes of read. Table data in a REST body is none of them (`CLAUDE.md`,
-"Serving table data to a client").
+Three classes of read. Table data in a REST body is none of them, except rows the
+control plane relabels before they leave, which it streams (`CLAUDE.md`, "Serving
+table data to a client", says when).
 
 | class | answer | mechanism | today |
 |---|---|---|---|

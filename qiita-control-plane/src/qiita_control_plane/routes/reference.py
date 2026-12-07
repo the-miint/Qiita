@@ -83,8 +83,8 @@ from qiita_common.models import (
 from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
 
 from ..actions.library import (
+    MIRROR_SYNC_FAILURES,
     DataPlaneRefused,
-    MirrorSyncNoAnswer,
     MirrorSyncRefused,
     current_placement_runs,
     delete_reference_data,
@@ -649,11 +649,12 @@ async def _sync_exclusion_to_lake(
 
 
 async def _mirror_sync_or_http_error(sync: Awaitable[int], *, mirror: str, done: str) -> int:
-    """`sync`'s loaded count, with its failures as retriable statuses: 503 when another
-    sync held the serialization lock past its timeout (a concurrent call or a stuck
-    post-load sync), 502 when the data plane failed, refused or answered no body. `done` says
-    what the request already committed, or is empty. The replace is whole, so
-    re-issuing the request retries the sync."""
+    """`sync`'s loaded count, with its failures (`MIRROR_SYNC_FAILURES`) as statuses:
+    503 when another sync held the serialization lock past its timeout (a concurrent
+    call or a stuck post-load sync), 502 when the data plane failed, refused or
+    answered no body. `done` says what the request already committed, or is empty.
+    The replace is whole, so re-issuing the request retries the sync, except after a
+    refusal, which a retry meets again."""
     try:
         return await sync
     except asyncpg.LockNotAvailableError as exc:
@@ -664,7 +665,16 @@ async def _mirror_sync_or_http_error(sync: Awaitable[int], *, mirror: str, done:
                 " to retry the sync"
             ),
         ) from exc
-    except (_flight.FlightError, MirrorSyncRefused, MirrorSyncNoAnswer) as exc:
+    except MirrorSyncRefused as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"{done}the data plane refused the {mirror} sync, and re-issuing the"
+                f" request is refused the same way until the cause it names is cleared:"
+                f" {exc}"
+            ),
+        ) from exc
+    except MIRROR_SYNC_FAILURES as exc:
         raise HTTPException(
             status_code=502,
             detail=(

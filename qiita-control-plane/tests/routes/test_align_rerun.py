@@ -43,6 +43,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.flight import real_refusal
 
 pytestmark = pytest.mark.db
 
@@ -991,7 +992,7 @@ async def test_a_failed_purge_is_502(client, rr, delete, error):
     delete.error = (
         flight.FlightUnavailableError("data plane down")
         if error == "flight"
-        else pa.ArrowInvalid("failed precondition: refused")
+        else pa.ArrowInvalid(real_refusal("refused"))
     )
     resp = await _purge(client, rr.alignment_idx, 0)
     assert resp.status_code == 502

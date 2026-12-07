@@ -113,11 +113,12 @@ behind the Flight surface: a table that only Postgres holds is mirrored into the
 for the data plane to serve (the reference-exclusion mirror is the pattern), because
 the data plane's database role reaches only the DuckLake catalog.
 
-The exception is rows the control plane has to change before they may leave: an answer
-whose internal ids are replaced by public handles minted for it, as the stored feature
-table does (`stored_feature_table.py`). That route streams its answer from the control
-plane as Arrow IPC chunks; it never builds the whole body before sending. Rows the
-client can use as the lake holds them take the ticket path.
+The exception is rows the control plane has to change before they may leave, such as an
+answer whose internal ids are replaced by public handles minted for it. Such a route
+may answer from the control plane only if it streams the rows as Arrow IPC chunks; a
+body built whole before sending is still a violation. The stored feature table
+(`stored_feature_table.py`) is the example. Rows the client can use as the lake holds
+them take the ticket path.
 
 ## Writing DuckDB SQL
 

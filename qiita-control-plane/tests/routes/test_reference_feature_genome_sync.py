@@ -86,7 +86,10 @@ async def test_sync_data_plane_failure_is_502(
     async with await _client(postgres_pool, human_admin_session["token"]) as client:
         resp = await client.post(URL_REFERENCE_FEATURE_GENOME_SYNC)
     assert resp.status_code == 502, resp.text
-    assert "data plane down" in resp.json()["detail"]
+    detail = resp.json()["detail"]
+    assert "data plane down" in detail
+    # A refusal is not offered as something a retry clears; a transport failure is.
+    assert ("retry" in detail) is isinstance(error, flight.FlightError)
 
 
 async def test_sync_requires_reference_write(make_pat_client, calls):

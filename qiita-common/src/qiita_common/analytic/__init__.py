@@ -27,7 +27,7 @@ The modules, in the order a recipe reaches them:
 |---|---|
 | `relations` | the relation names, what each one is (TABLE vs VIEW), and its release |
 | `stage` | the reference arm's input streams → named relations |
-| `reconcile` | the de novo arm's own relations, and precedence between the two arms |
+| `reconcile` | the de novo arm's relations, its CheckM matching and unscored refusal, precedence |
 | `coverage` | the scope, the survivor set, and what the roll-up leaves behind |
 | `gate` | the alignment gate — CIGAR or circular-pooled — and its clearance |
 | `ogu` | `woltka_ogu`'s input and output, for the table computed from alignments |

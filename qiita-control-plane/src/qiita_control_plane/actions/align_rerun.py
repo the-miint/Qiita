@@ -72,7 +72,11 @@ from ..repositories.mask_definition import MaskDefinitionNotFound, lock_mask
 from ..step_progress import StepProgressMismatch, check_step_progress, load_step_progress
 from ..ticket_redrive import ReapPending, drop_dead_step_rows, reset_ticket_to_pending
 from ..workspace import step_attempt_dir, ticket_workspace
-from .library import data_plane_refusal, delete_alignment_sample_data
+from .library import (
+    DELETE_ALIGNMENT_SAMPLE_ACTION,
+    data_plane_refusal,
+    delete_alignment_sample_data,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -536,7 +540,7 @@ async def purge_alignment_sample_rows(
             f"prep_sample {prep_sample_idx} has a {gated!r} gate under alignment"
             f" {alignment_idx}; its rows are replaced by re-running its blocks, not purged"
         )
-    with data_plane_refusal("delete_alignment_sample"):
+    with data_plane_refusal(DELETE_ALIGNMENT_SAMPLE_ACTION):
         rows_deleted = await delete_alignment_sample_data(
             alignment_idx=alignment_idx,
             prep_sample_idx=prep_sample_idx,

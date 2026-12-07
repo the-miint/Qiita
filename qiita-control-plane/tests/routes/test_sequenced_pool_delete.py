@@ -36,6 +36,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_study,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.flight import real_refusal
 
 pytestmark = pytest.mark.db
 
@@ -833,7 +834,7 @@ async def test_delete_pool_dataplane_refusal_is_502(
 
     ids = await _seed_pool_with_sample(postgres_pool, human_admin_session["principal_idx"])
     raised = (
-        pa.ArrowInvalid("failed precondition: refused")
+        pa.ArrowInvalid(real_refusal("refused"))
         if error == "refusal"
         else _flight.FlightUnavailableError("data plane down")
     )

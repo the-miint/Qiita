@@ -14,14 +14,8 @@ import sys
 from pathlib import Path
 
 import asyncpg
-import pyarrow.flight as flight
 
-from ...actions.library import (
-    MirrorSyncNoAnswer,
-    MirrorSyncRefused,
-    feature_genome_sync_dest,
-    sync_feature_genome_data,
-)
+from ...actions.library import feature_genome_sync_dest, sync_feature_genome_data
 from ...backfill.wol_genome_repair import (
     RepairCounts,
     RepairPlan,
@@ -103,8 +97,8 @@ async def _run(
             return plan, None, None
         done = await apply_repair(pool, plan, manifest_path=args.manifest)
         # The repair changed `qiita.feature_genome`, which the data plane serves the
-        # reference genome map from; the client's pair-count check refuses the map
-        # until the mirror is replaced (`cli/user/feature_table.py`).
+        # reference genome map from; the repair replaces the mirror itself
+        # (`_stage_genome_map` in `cli/user/feature_table.py` says why).
         assert settings is not None and settings.path_scratch_staging is not None
         _print_counts(f"repaired reference {plan.reference_idx}", done, done=True)
         try:
@@ -114,13 +108,8 @@ async def _run(
                 signing_key=settings.flight_signing_key,
                 data_plane_url=settings.data_plane_url,
             )
-        except (
-            flight.FlightError,
-            asyncpg.LockNotAvailableError,
-            MirrorSyncRefused,
-            MirrorSyncNoAnswer,
-            OSError,
-        ) as exc:
+        except Exception as exc:
+            # The repair is committed whatever the sync raised.
             raise _MirrorSyncFailed(f"{type(exc).__name__}: {exc}") from exc
         return plan, done, synced
     finally:
@@ -177,8 +166,9 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser, database_
         print(
             f"manifest: {args.manifest}\n"
             f"error: the repair is committed, but replacing the data plane's feature_genome"
-            f" mirror failed ({exc}); the reference genome map is refused until it is"
-            " replaced: run `qiita-admin reference feature-genome-sync --execute`.",
+            f" mirror failed ({exc}); until it is replaced the reference genome map is"
+            " refused, or served with the links from before the repair where it relinked"
+            " a feature: run `qiita-admin reference feature-genome-sync --execute`.",
             file=sys.stderr,
         )
         return 1

@@ -76,8 +76,7 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         RuntimeError,
         OSError,
         flight.FlightError,
-        # The data plane's refusals of a fill (invalid argument, failed precondition)
-        # arrive as `ArrowInvalid`, which is not a `FlightError` (pyarrow 23.0.1).
+        # A refusal of the fill is not a `FlightError` (`qiita_common.data_plane_errors`).
         pa.ArrowException,
         asyncpg.PostgresError,
         asyncpg.InterfaceError,

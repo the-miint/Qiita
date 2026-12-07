@@ -47,6 +47,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.flight import real_refusal
 
 pytestmark = pytest.mark.db
 
@@ -579,7 +580,7 @@ async def test_a_failed_purge_leaves_the_abandon_committed_and_is_retried(client
     purge.error = (
         flight.FlightUnavailableError("data plane down")
         if error == "flight"
-        else pa.ArrowInvalid("failed precondition: refused")
+        else pa.ArrowInvalid(real_refusal("refused"))
     )
     a = lc["samples"][0]
     block, _wt = await lc["make_block"](

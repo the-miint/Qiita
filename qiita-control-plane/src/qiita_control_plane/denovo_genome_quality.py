@@ -1,10 +1,9 @@
 """The de novo arm's per-genome CheckM scores: one assembly run's `bin_quality` rows
 matched to the genomes its genome map admits.
 
-The server-side resolver's fetch. The client build streams the same rows over Flight
-and matches them with the same SQL and refusal (`qiita_common.analytic`'s
-`genome_quality_*_sql` and `unscored_genome_detail`), so both builds gate the de novo
-arm on the same rows.
+The server-side resolver's fetch. The rows are matched with the shared SQL and
+refusal in `qiita_common.analytic.reconcile` (`genome_quality_*_sql`,
+`unscored_genome_detail`).
 
 The genomes come from Postgres (`fetch_assembly_run_genome`) and the scores from
 the lake; `bin_quality.genome_idx` is the key between them.

@@ -880,7 +880,8 @@ fn sync_reference_exclusion_full_replace_is_idempotent() {
 /// it runs (`WITH ... UPDATE ... FROM staged`) pinned here so a DuckDB or ducklake
 /// bump re-runs it: NULL rows are filled from their subject, a set row keeps its
 /// value, a staged subject the lake no longer holds (Postgres keeps superseded rows)
-/// adds nothing, a run not planned is untouched, a NULL row of a planned run with no
+/// adds nothing, a run not planned is untouched even with a staged subject, a NULL
+/// row of a planned run with no
 /// staged subject refuses the whole fill (a run with no staged subject at all
 /// included), a staged subject with a NULL column refuses, and a rerun fills nothing.
 #[test]
@@ -975,15 +976,17 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
         "a refused fill writes nothing"
     );
 
-    // Every subject of the run, the set LCG's under another genome_idx, and a
-    // superseded subject the lake no longer holds.
+    // Every subject of the run, the set LCG's under another genome_idx, a
+    // superseded subject the lake no longer holds, and a subject of the run not
+    // planned, whose NULL row must stay NULL.
     let full = write(
         "full.parquet",
         &format!(
             "({ps}::BIGINT, {run}::BIGINT, 'MAG', 'bin.1', 901::BIGINT), \
              ({ps}, {run}, 'LCG', 'c1', 902), \
              ({ps}, {run}, 'LCG', 'c2', 999), \
-             ({ps}, {run}, 'MAG', 'bin.9', 903)"
+             ({ps}, {run}, 'MAG', 'bin.9', 903), \
+             ({other_ps}, {run}, 'LCG', 'c1', 904)"
         ),
     );
     // A staged subject with a NULL column refuses before any write.
@@ -1358,4 +1361,25 @@ fn sync_feature_genome_replaces_the_mirror_and_the_map_reads_it() {
         "DELETE FROM qiita_lake.reference_membership WHERE reference_idx = {reference};
          DELETE FROM qiita_lake.feature_genome;"
     ));
+}
+
+/// `replace_mirror` formats its table and columns into SQL, so a pair outside
+/// `MIRROR_TABLES` is refused before anything runs.
+#[test]
+fn replace_mirror_refuses_a_table_outside_the_allowlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = replace_mirror(
+        &unattached_writer(),
+        "alignment",
+        "feature_idx",
+        &dir.path().join("x.parquet"),
+        dir.path(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::Internal);
+    assert!(
+        err.message().contains("is not one of MIRROR_TABLES"),
+        "{}",
+        err.message()
+    );
 }

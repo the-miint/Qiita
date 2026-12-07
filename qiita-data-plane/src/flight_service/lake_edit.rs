@@ -640,14 +640,16 @@ pub(super) fn lake_genome_unfilled(conn: &duckdb::Connection) -> Result<Vec<RunR
 /// Fill `qiita_lake.assembly_membership.genome_idx` where it is NULL in the planned
 /// `runs`, from the Postgres subjects the control plane staged at `dest`
 /// (`prep_sample_idx, processing_idx, kind, bin_id, genome_idx`), matched on the
-/// subject's four key columns. A staged subject outside `runs` is ignored.
+/// subject's four key columns. A staged subject outside `runs`, one with a NULL run
+/// key included, is dropped before any check.
 ///
 /// It only fills: a row whose `genome_idx` is set keeps it, and no row is added or
 /// removed. So a subject Postgres still holds and the lake has replaced (Postgres
 /// keeps superseded membership rows, the lake replaces a run's rows) matches no lake
 /// row and writes nothing. In one transaction, refused before any write:
 /// - no planned run;
-/// - a staged subject with a NULL column, or one key staged with two genome_idx;
+/// - a staged subject of a planned run with a NULL `kind`, `bin_id` or `genome_idx`,
+///   or one key staged with two genome_idx;
 /// - a NULL lake row of a planned run with no staged subject, a run with no stamped
 ///   Postgres row included: counted in the refusal, since the fill would leave that
 ///   run with NULL rows.

@@ -18,6 +18,7 @@ from qiita_common.models.reference import GenomeSource
 from qiita_control_plane.actions.reference import assert_reference_deletable
 from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.flight import real_refusal
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
 pytestmark = pytest.mark.db
@@ -852,7 +853,7 @@ async def test_delete_reference_data_plane_refusal_returns_502(
 
     ref_idx = await _create_ref(client, f"del-refused-{uuid.uuid4()}")
     raised = (
-        pa.ArrowInvalid("failed precondition: lake busy elsewhere")
+        pa.ArrowInvalid(real_refusal("lake busy elsewhere"))
         if error == "refusal"
         else flight.FlightUnavailableError("data plane down")
     )

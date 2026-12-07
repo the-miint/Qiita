@@ -51,7 +51,7 @@ from ..repositories.alignment_definition import (
     AlignmentDefinitionNotFound,
 )
 from ..repositories.block import BLOCK_ABANDONED, BLOCK_COMPLETED
-from .library import data_plane_refusal, delete_alignment_block_data
+from .library import DELETE_ALIGNMENT_BLOCK_ACTION, data_plane_refusal, delete_alignment_block_data
 
 
 class AlignPlanRearmed(Exception):
@@ -218,7 +218,7 @@ async def purge_abandoned_prep_samples(
     ]
     if not members:
         return 0
-    with data_plane_refusal("delete_alignment_block"):
+    with data_plane_refusal(DELETE_ALIGNMENT_BLOCK_ACTION):
         return await delete_alignment_block_data(
             alignment_idx=alignment_idx,
             members=members,

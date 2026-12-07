@@ -1,5 +1,5 @@
 """Test support for the control plane's data-plane Flight calls: how a busy refusal
-reaches pyarrow, and a Flight client stand-in that raises it."""
+and a refusal reach pyarrow, and a Flight client stand-in that raises one."""
 
 # How a busy data plane reaches this layer. The data plane refuses a request it has
 # no free DuckLake connection for with gRPC RESOURCE_EXHAUSTED; this string is what
@@ -14,6 +14,14 @@ REAL_BUSY_REFUSAL = (
     'grpc_message:"data plane busy: all 8 DuckLake connections are in use; retry"}. '
     "Client context: IOError: Server never sent a data message."
 )
+
+
+# A data-plane refusal as it reaches this layer: what a pyarrow client raised (as
+# `ArrowInvalid`) for a generic gRPC server answering FAILED_PRECONDITION, in a probe
+# on pyarrow 23.0.1 and grpcio 1.80.0. The message after the prefix is the server's.
+def real_refusal(message: str) -> str:
+    """`message` rendered as pyarrow renders a FAILED_PRECONDITION the server sent."""
+    return f"gRPC returned precondition failed error, with message: {message}"
 
 
 def flight_client_raising(exc: BaseException) -> type:

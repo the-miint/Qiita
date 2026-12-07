@@ -385,9 +385,9 @@ def denovo_ogu_input_select_sql(*, survivor_relation: str | None, by_sample: boo
 
 
 # The de novo arm's per-genome CheckM scores matched to the genomes of one assembly
-# run's genome map, and the refusal for a genome left unscored: shared by the
-# server-side resolver (`qiita_control_plane.denovo_genome_quality`) and the client
-# build, so both gate on the same rows and refuse with the same words.
+# run's genome map, and the refusal for a genome left unscored: one copy for every
+# build that gates on the scores, so each gates on the same rows and refuses with the
+# same words.
 
 
 def genome_quality_join_sql(genomes: str, quality: str) -> str:

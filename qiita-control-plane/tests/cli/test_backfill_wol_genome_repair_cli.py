@@ -141,8 +141,10 @@ def test_execute_applies_the_plan_and_names_the_manifest(stubbed, tmp_path, caps
     [
         flight.FlightUnavailableError("data plane down"),
         MirrorSyncRefused("sync_feature_genome was refused: data plane down"),
+        # Not a mirror-sync failure: the repair is committed all the same.
+        asyncpg.InterfaceError("data plane down"),
     ],
-    ids=["transport", "refusal"],
+    ids=["transport", "refusal", "other"],
 )
 def test_a_failed_mirror_sync_after_the_repair_exits_non_zero_and_says_what_to_run(
     stubbed, monkeypatch, tmp_path, capsys, error

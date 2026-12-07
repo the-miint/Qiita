@@ -442,8 +442,8 @@ def _assembly_genome_or_none(
     if unstamped:
         raise RuntimeError(
             f"{unstamped} MAG/LCG contig(s) of prep_sample_idx={prep_sample_idx},"
-            f" processing_idx={processing_idx} have no genome recorded on the data"
-            " plane yet, so their genomes would come out short. Ask an operator to run"
+            f" processing_idx={processing_idx} have no genome stored for them yet, so"
+            " their genomes would come out short. Ask an operator to run"
             " `qiita-admin backfill lake-genome --execute`, then build the table again."
         )
     quality = read_all_counted(
@@ -730,13 +730,14 @@ def _stage_genome_map(
     comes from the exported-feature mint, the only authority on whether a genome's
     accession is unique in the published namespace.
 
-    **The pair count is the check that the lake's `feature_genome` mirror is current.**
-    The surface reads the mirror, so a count other than Postgres's is a mirror out of
-    step with it, and a map short by a pair would roll that feature up to no genome. A
-    count is not a fingerprint: a change that keeps the count (the WoL genome repair
-    can relink a feature to another genome) passes it, which is why every writer of
-    the links replaces the mirror after it writes (each reference load's last step, the
-    WoL genome repair) and why the other sites that mention this check point here.
+    **The pair count detects a `feature_genome` mirror whose count differs from
+    Postgres's.** The surface reads the lake mirror, and a map short by a pair would
+    roll that feature up to no genome. A count is not a fingerprint: a change that
+    keeps it passes the check. The WoL genome repair can relink a feature to another
+    genome, keeping the count, so it replaces the mirror itself after it commits, as
+    each reference load's last step does. A reference delete leaves its links in the
+    mirror until the next sync; they are never served, because the surface joins the
+    reference's own membership.
     """
     with staged_stream(
         con, flight_client, base64.b64decode(minted.ticket), relation=_GENOME_MAP_SOURCE
@@ -746,7 +747,7 @@ def _stage_genome_map(
     [(rows,)] = con.execute(f"SELECT count(*) FROM {ft.MAP_TABLE}").fetchall()
     if rows != minted.pair_count:
         raise RuntimeError(
-            f"reference {reference_idx}'s genome map is out of date on the data plane: it"
+            f"reference {reference_idx}'s stored genome map is out of date: it"
             f" listed {rows} feature-to-genome link(s) where the reference has"
             f" {minted.pair_count}. Ask an operator to run `qiita-admin reference"
             " feature-genome-sync --execute`, then build the table again."
@@ -757,9 +758,10 @@ def _with_prep_sample(per_sample: dict[int, pa.Table], schema: pa.Schema) -> pa.
     """`per_sample`'s tables, each projected to `schema`'s columns after
     `prep_sample_idx` and given that key, as one table of `schema`.
 
-    The key is re-attached here because each run's map and scores are read per
-    prep_sample and their rows do not carry it; `AssemblyGenomeMapResponse` states what
-    goes wrong without it.
+    The key is attached here because each run's map is read per prep_sample and its
+    rows do not carry it; `AssemblyGenomeMapResponse` states what goes wrong without
+    it. A run's scores already carry it (`genome_quality_join_sql` projects it) and
+    take the same value, so both kinds of table are built one way.
     `concat_tables` takes no `schema=` (it reads only `promote_options` out of its
     kwargs and drops the rest silently), and refuses an empty list outright, so the
     no-run case is the `empty_table()` branch: a cohort that assembled nothing still

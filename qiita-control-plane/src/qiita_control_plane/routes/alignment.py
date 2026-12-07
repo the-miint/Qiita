@@ -277,7 +277,16 @@ async def abandon_alignment_plan_route(
             status_code=409,
             detail={"reason": str(exc), "work_ticket_idx": exc.work_ticket_idxs},
         ) from exc
-    except (_flight.FlightError, DataPlaneRefused) as exc:
+    except DataPlaneRefused as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "the plan was abandoned but the data plane refused the purge of its"
+                " prep_samples' rows, and calling abandon-plan again is refused the same"
+                f" way until the cause it names is cleared: {exc}"
+            ),
+        ) from exc
+    except _flight.FlightError as exc:
         raise HTTPException(
             status_code=502,
             detail=(
@@ -421,7 +430,15 @@ async def purge_alignment_sample_rows_route(
         raise HTTPException(status_code=404, detail=ALIGNMENT_NOT_FOUND_DETAIL)
     except SampleGated as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (_flight.FlightError, DataPlaneRefused) as exc:
+    except DataPlaneRefused as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "the data plane refused the delete, and calling again is refused the same"
+                f" way until the cause it names is cleared: {exc}"
+            ),
+        ) from exc
+    except _flight.FlightError as exc:
         raise HTTPException(
             status_code=502, detail=f"the data plane delete failed; call again to retry: {exc}"
         ) from exc

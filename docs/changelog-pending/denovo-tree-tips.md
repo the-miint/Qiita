@@ -15,3 +15,7 @@
 - **`GET /api/v1/reference/{reference_idx}/genome-map/parquet` (#1007).** Its one client, `qiita feature-table build`, streams the map over Flight instead. The capped JSON `.../genome-map` stays. No route answers a Parquet body any more.
 - **`GET /api/v1/assembly/{prep_sample_idx}/{processing_idx}/genome-map/parquet` and `.../genome-quality/parquet` (#1007).** Their one client, `qiita feature-table build`, streams the rows over Flight instead. The capped JSON `.../genome-map` stays.
 - **`GET /api/v1/assembly/{prep_sample_idx}/{processing_idx}/membership/parquet` (#1007).** Its one client, `qiita assembly export`, streams the rows over Flight instead. The capped JSON `.../membership` stays.
+
+### Fixed
+
+- **A data-plane refusal answers 502, not 500, on four delete and purge routes (#1007).** `DELETE /api/v1/reference/{reference_idx}`, the sequenced-pool delete's read purge, and the alignment definition's `abandon-plan` and `purge-sample-rows` caught only a Flight transport error, so a refusal the data plane sent (a failed precondition, an invalid argument), which pyarrow raises as another Arrow error, answered 500. Each now answers 502 with the refusal's text.
