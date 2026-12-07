@@ -6,7 +6,7 @@ agree on the de novo arm's CheckM gate as well as on the analytic. The client st
 each run's genome map and `bin_quality` rows from the live data plane, on the tickets
 `POST /assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget` signs; the runner
 stages them in `_stage_denovo_genome_quality` through `fetch_denovo_genome_quality`.
-Both match scores to genomes with `qiita_common.denovo_genome_quality`, and both stage
+Both match scores to genomes with `qiita_common.analytic`'s genome-quality SQL, and both stage
 the map through `analytic.denovo_map_statements`.
 
 The two tables are named differently: the server's by `(prep_sample_idx, genome_idx)`,

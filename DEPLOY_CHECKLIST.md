@@ -90,9 +90,9 @@ _None yet._
   ```bash
   # [operator] in the pulled checkout
   sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
-    /home/qiita/qiita-miint/qiita-control-plane/.venv/bin/qiita-admin backfill feature-genome'
+    /home/qiita/qiita-miint/qiita-control-plane/.venv/bin/qiita-admin reference feature-genome-sync'
   sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
-    /home/qiita/qiita-miint/qiita-control-plane/.venv/bin/qiita-admin backfill feature-genome --execute'
+    /home/qiita/qiita-miint/qiita-control-plane/.venv/bin/qiita-admin reference feature-genome-sync --execute'
   ```
 
 ### Notes (no host action)
@@ -115,7 +115,7 @@ _None yet._
   The four reference-load workflows (`reference-add`, `local-reference-add`,
   `host-reference-add`, `local-host-reference-add`) gain a last `sync-feature-genome` step,
   which the deploy's `qiita-admin actions sync` (`redeploy.md`) picks up; a load whose sync
-  fails still succeeds, and `qiita-admin backfill feature-genome --execute` reconciles the
+  fails still succeeds, and `qiita-admin reference feature-genome-sync --execute` reconciles the
   mirror.
 - (#1007) `GET /api/v1/assembly/{prep_sample_idx}/{processing_idx}/membership/parquet` is
   removed: a `qiita assembly export` from an older client fails on it until the client is

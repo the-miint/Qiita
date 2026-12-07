@@ -4,7 +4,7 @@ and the server build's write of its result run on worker threads."""
 import threading
 
 import pyarrow as pa
-from qiita_common.denovo_genome_quality import unscored_genome_detail
+from qiita_common.analytic import unscored_genome_detail
 
 from qiita_control_plane import denovo_genome_quality
 from qiita_control_plane.problem_list import MAX_REPORTED_IDS

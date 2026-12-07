@@ -200,24 +200,22 @@ you know why:
   incomplete samples would tell a caller which samples are finished for an
   alignment they have no right to read at all.
 
-### One map and three mints that are REST, not Flight tickets
+### Three mints that are REST, not Flight tickets
 
-Turning those alignment rows into a publishable feature table needs four
-control-plane calls, and every one is REST rather than a signed Flight ticket —
-the one place bulk-shaped analytic data does not come off the data plane:
+Turning those alignment rows into a publishable feature table also needs public
+handles, and the calls that mint them are REST rather than signed Flight tickets:
 
 | Call | Answers | Why not Flight |
 |---|---|---|
-| `GET /reference/{reference_idx}/genome-map` | `feature_idx` → `(genome_idx, source, source_id)` | `genome_idx` and the genome's provenance exist **only in Postgres**; no DuckLake table carries them, and `genome_idx` is not a filter column |
 | `POST /exported-identifier` | `(alignment_idx, prep_sample_idx)` → `export_id` | the identifier is *minted* here; it exists in Postgres only, and creating one is a write |
 | `POST /exported-feature` | `genome_idx` \| `feature_idx` → `export_feature_id` | same — a mint, and a write |
 | `POST /exported-processing` | `alignment_idx` → `export_processing_id` | same |
 | `POST /exported-identifier/mask`, `POST /exported-processing/mask` | `(mask_idx, prep_sample_idx)` → `export_id`; `mask_idx` → `export_processing_id` (system_admin + `admin:masked_read_export`, for the masked-read export) | same |
 
-That is the whole criterion: **a signed ticket can only name identifiers the
-data plane can resolve**, and no call's columns exist out there. It is not a
-policy exception and it does not generalize — anything whose columns do live in
-the lake still goes through a ticket.
+That is the whole criterion: each answer is minted, a write to Postgres, not rows to
+read. Table data reaches the client over a ticket (`CLAUDE.md`, "Serving table data to
+a client"), and a table only Postgres holds gets a lake mirror to be served from, as
+the reference genome map's `feature_genome` does.
 
 **The three mints are one namespace, not three conventions.** Each is a table
 whose public handle is a GENERATED, UNIQUE column, so the guarantee that two
@@ -260,12 +258,13 @@ reads the data plane's `reference_genome_map` surface, `reference_membership` jo
 the lake's `feature_genome` mirror ([reference data](reference-data.md#the-feature_genome-mirror)),
 and an assembly run's (`POST .../genome-map/doget`) reads its `assembly_genome_map`.
 A stream cut short is caught by its row count: the reference map's against the pair
-count the ticket route read from Postgres, which also catches a mirror out of step, and
-every stream's against the data plane's `count_doget`. A GG2-scale reference is millions
+count the ticket route read from Postgres (`_stage_genome_map` in
+`cli/user/feature_table.py` says what else that count catches), and every stream's
+against the data plane's `count_doget`. A GG2-scale reference is millions
 of rows, and `routes/_helpers.GENOME_MAP_HARD_CAP` records which of the deploy's
 references already exceed the JSON form's cap.
 
-### When a control-plane read may ship a columnar body
+### Which form a control-plane lookup takes
 
 Three classes of read. Table data in a REST body is none of them (`CLAUDE.md`,
 "Serving table data to a client").
@@ -326,7 +325,7 @@ how the result is written — which is why the package owns no connection and no
 streaming. Both gate the de novo arm on the same CheckM rows, which this pipeline reads
 by streaming each run's genome map and `bin_quality` rows on the tickets
 `POST /assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget` signs, matched by
-`qiita_common.denovo_genome_quality`.
+`qiita_common.analytic`'s genome-quality SQL.
 Its docstrings are the single copy of *why* each step is shaped as it is; this section is the map, not a second copy. What a reader of the pipeline needs to know is that seven of
 its properties are load-bearing rather than stylistic, and each is enforced and
 explained at exactly one place:

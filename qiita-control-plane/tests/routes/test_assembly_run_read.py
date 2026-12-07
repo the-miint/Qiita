@@ -6,8 +6,8 @@
   may ask and how the run is authorized.
 * ``GET /assembly/{prep_sample_idx}/{processing_idx}/genome-map`` — that run's
   contig -> genome lookup, the de novo arm's twin of the reference genome map.
-* ``GET /assembly/{prep_sample_idx}/{processing_idx}/genome-quality/parquet`` — that
-  run's genomes with their CheckM scores, behind the genome map's gates.
+* ``POST /assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget`` — the
+  tickets for that run's genome map and CheckM rows, behind the genome map's gates.
 * ``POST /assembly/{processing_idx}/placement/doget`` — the ticket for where a
   cohort's genomes of one assembly processing sit on a reference's tree.
 

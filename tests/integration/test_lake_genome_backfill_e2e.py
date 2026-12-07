@@ -5,13 +5,15 @@ stages (`fill_lake_genome_idx`).
 
 One run whose Postgres rows are stamped and whose lake rows are not (a two-contig MAG
 and an LCG), plus a lake row already stamped, and a Postgres subject the lake no
-longer holds (Postgres keeps superseded rows, the lake replaces a run's rows).
+longer holds (Postgres keeps superseded rows, the lake replaces a run's rows). Then a
+run with NULL lake rows and no stamped Postgres row, which the fill refuses.
 """
 
 import secrets
 import uuid
 from pathlib import Path
 
+import pyarrow.flight as flight
 import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_control_plane.backfill.lake_genome import (
@@ -98,9 +100,6 @@ async def seeded(postgres_pool, human_admin_session, data_plane):
     )
     await db.execute("DELETE FROM qiita.processing WHERE processing_idx = $1", run)
     await db.execute(
-        "DELETE FROM qiita.genome WHERE genome_idx = ANY($1::bigint[])", list(genomes.values())
-    )
-    await db.execute(
         "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])",
         list(features.values()),
     )
@@ -144,3 +143,36 @@ async def test_the_backfill_fills_the_lakes_null_genome_idx_from_postgres(
     assert list((staging / LAKE_GENOME_STAGING_SUBDIR).iterdir()) == []
 
     assert (await plan_backfill(signing_key=signing_key, data_plane_url=url)).runs == []
+
+    # A run with a NULL lake row and no stamped Postgres row: the fill refuses it and
+    # writes nothing.
+    unstamped_run = run + 10**9
+    lake = ducklake_connect(data_plane["data_path"])
+    try:
+        lake.execute(
+            "INSERT INTO qiita_lake.assembly_membership"
+            " (prep_sample_idx, processing_idx, kind, bin_id, feature_idx, genome_idx)"
+            f" VALUES ({ps}, {unstamped_run}, 'LCG', 'c9', {features['lcg']}, NULL)"
+        )
+    finally:
+        lake.close()
+    try:
+        plan = await plan_backfill(signing_key=signing_key, data_plane_url=url)
+        assert plan.runs == [{"prep_sample_idx": ps, "processing_idx": unstamped_run, "rows": 1}]
+        with pytest.raises(flight.FlightError, match="1 lake assembly_membership row"):
+            await apply_backfill(
+                postgres_pool,
+                plan,
+                staging_root=staging,
+                signing_key=signing_key,
+                data_plane_url=url,
+            )
+        assert (await plan_backfill(signing_key=signing_key, data_plane_url=url)).runs == plan.runs
+    finally:
+        lake = ducklake_connect(data_plane["data_path"])
+        try:
+            lake.execute(
+                f"DELETE FROM qiita_lake.assembly_membership WHERE processing_idx = {unstamped_run}"
+            )
+        finally:
+            lake.close()

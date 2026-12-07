@@ -146,7 +146,7 @@ def test_a_genome_map_short_of_its_pair_count_is_refused():
     one Postgres answered is a mirror out of step, refused naming the resync, because a
     map short by a pair rolls that feature up to no genome."""
     with connect_with_miint() as conn:
-        with pytest.raises(RuntimeError, match="feature-genome/sync"):
+        with pytest.raises(RuntimeError, match="reference feature-genome-sync --execute"):
             _stage_map(conn, _ENTRIES, pair_count=len(_ENTRIES) + 1)
 
 

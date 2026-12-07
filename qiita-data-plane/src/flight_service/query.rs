@@ -69,15 +69,15 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     "assembled_sequence_chunks",
     // Per-subject CheckM quality for one assembly run, read by the feature-table
     // resolver to attach completeness/contamination to the genomes it stages, and
-    // by a human through the control plane's assembly run mint.
+    // by a human through the control plane's assembly run mint and the run's
+    // genome-map ticket route.
     //
     // PRIVACY: it holds no sequence and no read — one row per assembled subject
     // carrying marker lineage, completeness, contamination, strain heterogeneity,
-    // genome size, contig count and DAS_Tool provenance, over sequence a consumer
-    // can already reach through `assembled_sequence`. It carries no `feature_idx`,
-    // so nothing it streams joins the shared feature space without the Postgres
-    // bridge, and `build_bin_quality_query` refuses any filter that is not exactly
-    // one assembly run — there is no unscoped form.
+    // genome size, contig count, DAS_Tool provenance and the subject's `genome_idx`,
+    // over sequence a consumer can already reach through `assembled_sequence`. It
+    // carries no `feature_idx`; `build_bin_quality_query` refuses any filter that is
+    // not exactly one assembly run — there is no unscoped form.
     //
     // Two things this is NOT. It is not aggregated past the contig for every kind:
     // `bin_id` is CheckM's Bin Id column, a refined bin's FASTA stem for a MAG but
@@ -85,14 +85,17 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     // `assembly_load` job states this), so for those kinds a row does name a contig
     // — in the assembler's id namespace, not the minted `feature_idx` one, and a
     // human who can mint this for a run can also mint that run's contigs. Its
-    // reach has two forms: the human mint signs one prep_sample per ticket behind
-    // the same per-principal gate as `assembled_sequence`, and the feature-table
-    // resolver signs a whole cohort in-process with no route in front of it.
+    // reach has two forms: the two human routes sign one prep_sample per ticket
+    // behind the same per-principal gate as `assembled_sequence`, and the
+    // feature-table resolver signs a whole cohort in-process with no route in front
+    // of it.
     //
-    // `bin_quality` cannot be joined to the shared feature space through this
-    // allowlist: `assembly_membership`, which maps a run to its contigs in the
-    // MINTED namespace, is served below only for one run per ticket, and nothing
-    // signs it in-process for a cohort.
+    // For one run, a caller who holds these tickets can join the scores to the
+    // run's contigs in the MINTED namespace, through `genome_idx` and the run's
+    // `assembly_genome_map` (below), which the genome-map ticket route signs beside
+    // it; the same caller can already mint that run's contigs. No route signs
+    // `assembly_genome_map` or `assembly_membership` for more than one run, so a
+    // cohort's scores do not join the shared feature space through this allowlist.
     "bin_quality",
     // One assembly run's membership rows, which subject each contig belongs to: the
     // rows `qiita assembly export` names its genomes by. `build_assembly_membership_query`
@@ -115,8 +118,9 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     // The placements of a cohort's runs that a ticket names
     // (`ducklake::ensure_placement_current_macros` says which rows). It carries a
     // subject's `genome_idx` and where the subject sits on a reference tree, no sequence
-    // and no `feature_idx`. The control plane signs it in-process and hands the ticket to
-    // no caller; `build_placement_candidate_query` refuses any filter that is not
+    // and no `feature_idx`. The control plane's assembly placement ticket route signs it,
+    // behind the cohort's access check, and hands the ticket to the caller;
+    // `build_placement_candidate_query` refuses any filter that is not
     // placements plus a cohort. The placement tables themselves stay unreadable.
     "placement_genome_candidate",
 ];

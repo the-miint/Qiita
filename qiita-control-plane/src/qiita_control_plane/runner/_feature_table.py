@@ -41,7 +41,7 @@ from typing import Any
 
 import asyncpg
 import pyarrow as pa
-from qiita_common.denovo_genome_quality import unscored_genome_detail
+from qiita_common.analytic import unscored_genome_detail
 from qiita_common.models import AlignmentDefinitionStatus
 from qiita_common.parquet import PARQUET_OPTS_INTERMEDIATE, validate_parquet_path
 

@@ -16,6 +16,7 @@ workflow runners and HTTP callers share one transport.
 import asyncio
 import base64
 import json
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Annotated
 
@@ -82,8 +83,10 @@ from qiita_common.models import (
 from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
 
 from ..actions.library import (
+    MirrorSyncNoAnswer,
     current_placement_runs,
     delete_reference_data,
+    feature_genome_sync_dest,
     mint_phylogeny_edge_id_data,
     sync_feature_genome_data,
     sync_reference_exclusion_data,
@@ -537,9 +540,9 @@ async def create_reference_genome_map_ticket(
     for the reference (`count_genome_map`).
 
     The surface reads the lake's `feature_genome` mirror, which the control plane
-    replaces from Postgres after each reference load (`sync_feature_genome`). The
-    count is what lets a reader detect a mirror out of step with Postgres: a stream
-    with another row count is refused rather than rolled up short.
+    replaces from Postgres after each reference load (`sync_feature_genome`); the
+    client's check of the stream against the count is `_stage_genome_map` in
+    `cli/user/feature_table.py`.
 
     404s an unknown reference; a reference with no genome-bearing features signs a
     ticket for an empty stream and a count of 0. Its own route rather than a table of
@@ -634,30 +637,37 @@ async def _sync_exclusion_to_lake(
     last, reflecting Postgres exactly. A Flight failure is still a bare 502 (same
     degraded-but-safe handling `delete_reference` uses for its DuckLake purge); the
     caller retries the idempotent request."""
+    return await _mirror_sync_or_http_error(
+        sync_reference_exclusion_data(
+            pool=pool, dest=dest, signing_key=signing_key, data_plane_url=data_plane_url
+        ),
+        mirror="exclusion",
+        done="blocklist updated in Postgres but ",
+    )
+
+
+async def _mirror_sync_or_http_error(sync: Awaitable[int], *, mirror: str, done: str) -> int:
+    """`sync`'s loaded count, with its failures as retriable statuses: 503 when another
+    sync held the serialization lock past its timeout (a concurrent call or a stuck
+    post-load sync), 502 when the data plane failed or answered no body. `done` says
+    what the request already committed, or is empty. The replace is whole, so
+    re-issuing the request retries the sync."""
     try:
-        return await sync_reference_exclusion_data(
-            pool=pool,
-            dest=dest,
-            signing_key=signing_key,
-            data_plane_url=data_plane_url,
-        )
+        return await sync
     except asyncpg.LockNotAvailableError as exc:
-        # Another sync held the serialization lock past lock_timeout (a concurrent
-        # curation call or a stuck post-load sync). The Postgres row is committed;
-        # this is transient — retry once the other sync clears.
         raise HTTPException(
             status_code=503,
             detail=(
-                "blocklist updated in Postgres but a concurrent exclusion sync held"
-                " the lock; re-issue the request to retry the sync"
+                f"{done}a concurrent {mirror} sync held the lock; re-issue the request"
+                " to retry the sync"
             ),
         ) from exc
-    except _flight.FlightError as exc:
+    except (_flight.FlightError, MirrorSyncNoAnswer) as exc:
         raise HTTPException(
             status_code=502,
             detail=(
-                "blocklist updated in Postgres but the data-plane exclusion sync"
-                f" failed; re-issue the request to retry the sync: {exc}"
+                f"{done}the data-plane {mirror} sync failed; re-issue the request to"
+                f" retry the sync: {exc}"
             ),
         ) from exc
 
@@ -801,29 +811,25 @@ async def sync_feature_genome_mirror(
     (`reference:write`, the scope that loads a reference), making no Postgres change.
     Every reference load runs the same sync as its last step
     (`actions.library.sync_feature_genome`); this is the recovery when one failed, the
-    DuckLake catalog was rebuilt, or Postgres links changed outside a load (the WoL
-    genome repair). 503 without PATH_SCRATCH, or when a concurrent sync held the lock;
-    502 when the data plane failed. Both can be re-issued: the replace is whole."""
+    DuckLake catalog was rebuilt, or Postgres links changed outside a load and that
+    change's own sync failed (the WoL genome repair syncs after it commits). 503
+    without PATH_SCRATCH, or when a concurrent sync held the lock; 502 when the data
+    plane failed. Both can be re-issued: the replace is whole."""
     if staging_root is None:
         raise HTTPException(
             status_code=503,
             detail="the feature_genome sync requires PATH_SCRATCH to be configured",
         )
-    dest = staging_root / "feature_genome" / "feature_genome.parquet"
-    try:
-        synced = await sync_feature_genome_data(
-            pool=pool, dest=dest, signing_key=signing_key, data_plane_url=data_plane_url
-        )
-    except asyncpg.LockNotAvailableError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="a concurrent feature_genome sync held the lock; re-issue the request",
-        ) from exc
-    except (_flight.FlightError, RuntimeError) as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=f"the data-plane feature_genome sync failed; re-issue the request: {exc}",
-        ) from exc
+    synced = await _mirror_sync_or_http_error(
+        sync_feature_genome_data(
+            pool=pool,
+            dest=feature_genome_sync_dest(staging_root),
+            signing_key=signing_key,
+            data_plane_url=data_plane_url,
+        ),
+        mirror="feature_genome",
+        done="",
+    )
     return ReferenceFeatureGenomeSyncResponse(synced_row_count=synced)
 
 
@@ -1078,8 +1084,9 @@ _DOGET_ALLOWED_TABLES = frozenset(
         # constants for the same reason as the block-read pair above.
         ASSEMBLED_SEQUENCE_TABLE,
         ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
-        # Per-subject assembly quality, signed by the human assembly run mint
-        # (routes/assembly.py) and in-process by the feature-table resolver.
+        # Per-subject assembly quality, signed for one run by the human assembly run
+        # mint and the genome-map ticket route (routes/assembly.py), and in-process
+        # by the feature-table resolver.
         BIN_QUALITY_TABLE,
         # One assembly run's membership rows, signed by the human assembly run mint
         # only, for one run.
@@ -1114,12 +1121,12 @@ _DOGET_ALLOWED_TABLES = frozenset(
 # exclusion view.
 #
 # `bin_quality` is excluded for the reason the assembly surfaces are: its rows are
-# keyed on one assembly run, and the route that signs it over HTTP is the human
-# assembly run mint (`ASSEMBLY_RUN_DOGET_TABLES`), which authorizes that run's
-# prep_sample first. The feature-table resolver signs it in-process
-# (`runner/_feature_table.py`). Excluding it here keeps a reference-scoped ticket
-# from naming it, which `test_doget_bin_quality_not_signable_via_reference_route`
-# pins.
+# keyed on one assembly run, and the routes that sign it over HTTP are the human
+# assembly run mint (`ASSEMBLY_RUN_DOGET_TABLES`) and the run's genome-map ticket
+# route, which both authorize that run's prep_sample first. The feature-table
+# resolver signs it in-process (`runner/_feature_table.py`). Excluding it here keeps
+# a reference-scoped ticket from naming it, which
+# `test_doget_bin_quality_not_signable_via_reference_route` pins.
 _REFERENCE_DOGET_TABLES = _DOGET_ALLOWED_TABLES - frozenset(
     {
         READ_MASKED_TABLE,

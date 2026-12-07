@@ -877,11 +877,12 @@ fn sync_reference_exclusion_full_replace_is_idempotent() {
 }
 
 /// `fill_lake_genome_idx` against a real DuckLake catalog, with the statement form
-/// it runs (`UPDATE ... FROM read_parquet(...)`) pinned here so a DuckDB or ducklake
+/// it runs (`WITH ... UPDATE ... FROM staged`) pinned here so a DuckDB or ducklake
 /// bump re-runs it: NULL rows are filled from their subject, a set row keeps its
 /// value, a staged subject the lake no longer holds (Postgres keeps superseded rows)
-/// adds nothing, a run the file does not name is untouched, a NULL row with no
-/// staged subject refuses the whole fill, and a rerun fills nothing.
+/// adds nothing, a run not planned is untouched, a NULL row of a planned run with no
+/// staged subject refuses the whole fill (a run with no staged subject at all
+/// included), a staged subject with a NULL column refuses, and a rerun fills nothing.
 #[test]
 #[serial_test::serial]
 #[cfg(feature = "integration")]
@@ -940,13 +941,27 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
         rows
     };
     let root = dir.path();
+    let plan = |runs: &[(i64, i64)]| -> Vec<PlannedRun> {
+        runs.iter()
+            .map(|&(prep_sample_idx, processing_idx)| PlannedRun {
+                prep_sample_idx,
+                processing_idx,
+            })
+            .collect()
+    };
+    let this_run = plan(&[(ps, run)]);
 
     // The MAG's subject alone: the LCG c1 of the same run has none, so nothing fills.
     let gap = write(
         "gap.parquet",
         &format!("({ps}::BIGINT, {run}::BIGINT, 'MAG', 'bin.1', 901::BIGINT)"),
     );
-    let refused = fill_lake_genome_idx(&attached_writer(&connstr, &data_path), &gap, root);
+    let refused = fill_lake_genome_idx(
+        &attached_writer(&connstr, &data_path),
+        &gap,
+        root,
+        &this_run,
+    );
     let err = refused.unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition);
     assert!(
@@ -971,8 +986,57 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
              ({ps}, {run}, 'MAG', 'bin.9', 903)"
         ),
     );
-    let filled = fill_lake_genome_idx(&attached_writer(&connstr, &data_path), &full, root)
-        .expect("fill failed");
+    // A staged subject with a NULL column refuses before any write.
+    let incomplete = write(
+        "incomplete.parquet",
+        &format!(
+            "({ps}::BIGINT, {run}::BIGINT, 'MAG', 'bin.1', 901::BIGINT), \
+             ({ps}, {run}, 'LCG', NULL, 902)"
+        ),
+    );
+    assert_eq!(
+        fill_lake_genome_idx(
+            &attached_writer(&connstr, &data_path),
+            &incomplete,
+            root,
+            &this_run
+        )
+        .unwrap_err()
+        .code(),
+        tonic::Code::InvalidArgument
+    );
+    // A planned run with no staged subject at all (no stamped Postgres row) refuses.
+    let unstamped = fill_lake_genome_idx(
+        &attached_writer(&connstr, &data_path),
+        &gap,
+        root,
+        &plan(&[(other_ps, run)]),
+    )
+    .unwrap_err();
+    assert_eq!(unstamped.code(), tonic::Code::FailedPrecondition);
+    assert!(unstamped
+        .message()
+        .contains("1 lake assembly_membership row(s)"));
+    // No planned run refuses.
+    assert_eq!(
+        fill_lake_genome_idx(&attached_writer(&connstr, &data_path), &gap, root, &[])
+            .unwrap_err()
+            .code(),
+        tonic::Code::InvalidArgument
+    );
+    assert_eq!(
+        genomes()[0],
+        (975_101, None),
+        "the refused fills wrote nothing"
+    );
+
+    let filled = fill_lake_genome_idx(
+        &attached_writer(&connstr, &data_path),
+        &full,
+        root,
+        &this_run,
+    )
+    .expect("fill failed");
     assert_eq!(filled["rows"], 3);
     assert_eq!(
         filled["filled"],
@@ -990,8 +1054,13 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
         "NULLs filled, the set row kept, no row added, the other run untouched"
     );
 
-    let rerun = fill_lake_genome_idx(&attached_writer(&connstr, &data_path), &full, root)
-        .expect("rerun failed");
+    let rerun = fill_lake_genome_idx(
+        &attached_writer(&connstr, &data_path),
+        &full,
+        root,
+        &this_run,
+    )
+    .expect("rerun failed");
     assert_eq!(rerun["rows"], 0, "a rerun fills nothing");
 
     let ambiguous = write(
@@ -1002,9 +1071,14 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
         ),
     );
     assert_eq!(
-        fill_lake_genome_idx(&attached_writer(&connstr, &data_path), &ambiguous, root)
-            .unwrap_err()
-            .code(),
+        fill_lake_genome_idx(
+            &attached_writer(&connstr, &data_path),
+            &ambiguous,
+            root,
+            &plan(&[(other_ps, run)])
+        )
+        .unwrap_err()
+        .code(),
         tonic::Code::InvalidArgument
     );
 

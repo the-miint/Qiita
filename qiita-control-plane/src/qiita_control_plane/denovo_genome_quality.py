@@ -1,8 +1,10 @@
 """The de novo arm's per-genome CheckM scores: one assembly run's `bin_quality` rows
 matched to the genomes its genome map admits.
 
-One fetch and one refusal for every reader of the scores, so every feature table
-that gates the de novo arm gates it on the same rows.
+The server-side resolver's fetch. The client build streams the same rows over Flight
+and matches them with the same SQL and refusal (`qiita_common.analytic`'s
+`genome_quality_*_sql` and `unscored_genome_detail`), so both builds gate the de novo
+arm on the same rows.
 
 The genomes come from Postgres (`fetch_assembly_run_genome`) and the scores from
 the lake; `bin_quality.genome_idx` is the key between them.
@@ -14,12 +16,12 @@ from typing import NamedTuple
 import asyncpg
 import pyarrow as pa
 import pyarrow.flight as flight
-from qiita_common.assembly_constants import BIN_QUALITY_GENOME_KEY, BIN_QUALITY_TABLE
-from qiita_common.denovo_genome_quality import (
+from qiita_common.analytic import (
     genome_quality_join_sql,
     genome_quality_keyless_sql,
     genome_quality_unscored_sql,
 )
+from qiita_common.assembly_constants import BIN_QUALITY_GENOME_KEY, BIN_QUALITY_TABLE
 from qiita_common.flight_stream import read_all_counted
 
 from .auth.tickets import run_signed_flight_call, sign_ticket

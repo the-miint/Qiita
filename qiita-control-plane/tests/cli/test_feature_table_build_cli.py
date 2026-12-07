@@ -2115,7 +2115,7 @@ def test_a_map_row_without_a_genome_refuses_the_build(monkeypatch, tmp_path, cap
 
     assert ftc._handle_feature_table_build(args, parser=None) == 1
     err = capsys.readouterr().err
-    assert "1 MAG/LCG contig(s) of prep_sample_idx=1, processing_idx=11 carry no" in err
+    assert "1 MAG/LCG contig(s) of prep_sample_idx=1, processing_idx=11 have no genome" in err
     assert "qiita-admin backfill lake-genome" in err
 
 

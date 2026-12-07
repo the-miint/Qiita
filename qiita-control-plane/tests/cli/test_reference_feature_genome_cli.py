@@ -1,4 +1,4 @@
-"""`qiita-admin backfill feature-genome`: the handler around the mirror sync. The sync
+"""`qiita-admin reference feature-genome-sync`: the handler around the mirror sync. The sync
 itself is replaced here (the integration tier runs it against a live data plane); what
 is pinned is what the operator sees, that a dry run writes nothing, where the file is
 staged, and that a failed sync exits non-zero."""
@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import pyarrow.flight as flight
 import pytest
 
-from qiita_control_plane.cli.admin import backfill_feature_genome as cli
 from qiita_control_plane.cli.admin import main
+from qiita_control_plane.cli.admin import reference_feature_genome as cli
 
 
 @pytest.fixture
@@ -47,7 +47,7 @@ def patched(monkeypatch, tmp_path):
 
 
 def test_a_dry_run_counts_and_syncs_nothing(patched, capsys):
-    assert main(["backfill", "feature-genome"]) == 0
+    assert main(["reference", "feature-genome-sync"]) == 0
     out = capsys.readouterr().out
     assert "qiita.feature_genome rows : 4" in out
     assert "DRY RUN" in out
@@ -56,7 +56,7 @@ def test_a_dry_run_counts_and_syncs_nothing(patched, capsys):
 
 
 def test_execute_syncs_from_a_file_under_scratch(patched, capsys):
-    assert main(["backfill", "feature-genome", "--execute"]) == 0
+    assert main(["reference", "feature-genome-sync", "--execute"]) == 0
     assert "mirror rows after replace  : 4" in capsys.readouterr().out
     assert patched["syncs"] == [
         (
@@ -69,5 +69,5 @@ def test_execute_syncs_from_a_file_under_scratch(patched, capsys):
 
 def test_a_failed_sync_exits_non_zero(patched, capsys):
     patched["sync"] = flight.FlightUnavailableError("data plane down")
-    assert main(["backfill", "feature-genome", "--execute"]) == 1
+    assert main(["reference", "feature-genome-sync", "--execute"]) == 1
     assert "data plane down" in capsys.readouterr().err

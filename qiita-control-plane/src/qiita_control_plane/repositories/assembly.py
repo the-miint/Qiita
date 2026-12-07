@@ -671,16 +671,16 @@ async def count_assembly_membership_without_genome(
 # The export reads: every membership row of one run, and the readable roster
 # =============================================================================
 
-# One run's membership rows, every kind, with the assembler's report — the row set
-# both membership forms serve (the capped JSON read appends its LIMIT as `$3`; the
-# uncapped Parquet body binds nothing further). No `genome_idx` and no kind
+# One run's membership rows, every kind, with the assembler's report — the capped
+# JSON read's row set (it appends its LIMIT as `$3`). No `genome_idx` and no kind
 # allowlist, which are the two things that separate it from the genome map: an
 # export names a subject by `(kind, bin_id)`, and a residue contig is a subject a
 # person may want to look at even though no feature table counts it.
 #
 # The Postgres copy, which keeps a superseded row where the lake's copy replaced it
-# (`routes/assembly.py` module docstring). A consumer pairing these rows with the
-# run's streamed contigs compares the two feature sets rather than trusting either.
+# (`routes/assembly.py` module docstring). The uncapped form is the data plane's
+# `assembly_membership` surface over the lake's copy, which `qiita assembly export`
+# streams beside the run's contigs.
 ASSEMBLY_MEMBERSHIP_ROWS_SQL = (
     "SELECT feature_idx, kind, bin_id, raw_name, circularity, depth, mult"
     " FROM qiita.assembly_membership"

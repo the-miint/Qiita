@@ -69,7 +69,7 @@ The loader takes one name and one location per placement, with `fields` in the o
 ### genome_mapping
 Tab-separated, three columns: `feature_id<TAB>genome_source<TAB>genome_source_id`. Maps sequence identifiers to external genome accessions. `genome_source` is one of: `genbank`, `refseq`, `collaborator`, `qiita`. `genome_source_id` is the external accession.
 
-What this file establishes is read back out by `GET /reference/{reference_idx}/genome-map`, which returns the whole reference's `feature_idx → (genome_idx, source, source_id)` lookup, and by its uncapped Parquet sibling `GET /reference/{reference_idx}/genome-map/parquet`. Both are control-plane reads rather than Flight tickets because none of those columns exist in DuckLake; see [`architecture/flight.md`](architecture/flight.md) under "One map and three mints that are REST, not Flight tickets".
+What this file establishes is read back out by `GET /reference/{reference_idx}/genome-map`, which returns the whole reference's `feature_idx → (genome_idx, source, source_id)` lookup up to a cap, and uncapped by `POST /reference/{reference_idx}/genome-map/doget`, a Flight ticket for the `(feature_idx, genome_idx)` pairs served from the lake's `feature_genome` mirror ([`architecture/reference-data.md`](architecture/reference-data.md#the-feature_genome-mirror)).
 
 A sequence another reference already holds keeps the genomes it is linked to, so a map naming such a sequence only under other genome names is refused before any link is written; [`architecture/reference-data.md`](architecture/reference-data.md) gives the rule and the `--allow-genome-conflicts` override.
 

@@ -667,7 +667,8 @@ pub fn verify_lake_genome_unfilled(
 ///
 /// Wire shape pinned by
 /// `qiita_control_plane.actions.library.fill_lake_genome_idx_data`:
-/// `{"action": "fill_lake_genome_idx", "dest": "<abs path>"}`. The control plane
+/// `{"action": "fill_lake_genome_idx", "dest": "<abs path>", "runs": [{"prep_sample_idx":
+/// <i64>, "processing_idx": <i64>}, ...]}`. The control plane
 /// writes, at `dest` on the shared scratch tree, the Postgres subjects
 /// `(prep_sample_idx, processing_idx, kind, bin_id, genome_idx)` of the runs to fill;
 /// the handler re-validates `dest` as `sync_reference_exclusion` does.
@@ -676,6 +677,17 @@ pub fn verify_lake_genome_unfilled(
 pub struct FillLakeGenomeIdxPayload {
     pub action: String,
     pub dest: String,
+    /// The `(prep_sample_idx, processing_idx)` runs the fill is planned for: each must
+    /// have no NULL `genome_idx` row left after it, or the fill refuses.
+    pub runs: Vec<PlannedRun>,
+}
+
+/// One assembly run named in a `fill_lake_genome_idx` payload.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedRun {
+    pub prep_sample_idx: i64,
+    pub processing_idx: i64,
 }
 
 /// Verify a `fill_lake_genome_idx` DoAction token and return its payload.

@@ -77,6 +77,13 @@ from ._read_ingest import (
 
 _LOG = logging.getLogger(__name__)
 
+# The post-load mirror syncs, each with the Parquet it writes in the attempt's
+# workspace.
+_POST_LOAD_MIRROR_SYNCS = {
+    LibraryPrimitive.SYNC_REFERENCE_EXCLUSION: "reference_exclusion.parquet",
+    LibraryPrimitive.SYNC_FEATURE_GENOME: "feature_genome.parquet",
+}
+
 # =============================================================================
 # Restart-recovery output reconstruction
 # =============================================================================
@@ -1115,28 +1122,18 @@ async def _run_action_primitive(
         )
         return {}
 
-    if entry.name == LibraryPrimitive.SYNC_REFERENCE_EXCLUSION:
-        # Post-load exclusion sync: re-resolve the GLOBAL blocklist and REPLACE the
-        # data plane's `reference_exclusion` mirror wholesale, so a fresh assembly
-        # of an already-blocked genome (new feature_idx the standing mirror can't
-        # know about) is caught. No file inputs; the dest Parquet lands in this
-        # attempt's workspace, which is under the shared PATH_SCRATCH tree the data
-        # plane re-validates under its scratch_root (same containment the DoGet
-        # exporters rely on). Idempotent full-replace ⇒ safe to re-run on a redrive.
-        await LIBRARY[LibraryPrimitive.SYNC_REFERENCE_EXCLUSION](
+    if entry.name in _POST_LOAD_MIRROR_SYNCS:
+        # A post-load mirror sync: re-read the whole Postgres source and REPLACE the
+        # data plane's lake mirror wholesale (the exclusion blocklist, so a fresh
+        # assembly of an already-blocked genome is caught; `feature_genome`, so the
+        # reference genome map serves the load's links). No file inputs; the dest
+        # Parquet lands in this attempt's workspace, which is under the shared
+        # PATH_SCRATCH tree the data plane re-validates under its scratch_root (same
+        # containment the DoGet exporters rely on). Idempotent full-replace, so safe
+        # to re-run on a redrive.
+        await LIBRARY[entry.name](
             ctx.pool,
-            dest=workspace / "reference_exclusion.parquet",
-            signing_key=ctx.signing_key,
-            data_plane_url=ctx.data_plane_url,
-        )
-        return {}
-
-    if entry.name == LibraryPrimitive.SYNC_FEATURE_GENOME:
-        # Post-load `feature_genome` mirror sync, after the exclusion sync and for the
-        # same reasons (see that arm above and the primitive's docstring).
-        await LIBRARY[LibraryPrimitive.SYNC_FEATURE_GENOME](
-            ctx.pool,
-            dest=workspace / "feature_genome.parquet",
+            dest=workspace / _POST_LOAD_MIRROR_SYNCS[entry.name],
             signing_key=ctx.signing_key,
             data_plane_url=ctx.data_plane_url,
         )

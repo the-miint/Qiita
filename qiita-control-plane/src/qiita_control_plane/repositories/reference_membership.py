@@ -120,8 +120,8 @@ _GENOME_SOURCE_JOIN = " JOIN qiita.genome g ON g.genome_idx = fg.genome_idx"
 
 # The four-column, ordered row set the capped JSON read serves (this module's
 # `fetch_genome_map`, which appends its LIMIT as `$2`). The uncapped form is the data
-# plane's `reference_genome_map` surface over the lake's `feature_genome` mirror, whose
-# row count the ticket route checks against `count_genome_map`.
+# plane's `reference_genome_map` surface over the lake's `feature_genome` mirror; the
+# ticket route answers `count_genome_map` beside it.
 GENOME_MAP_ROWS_SQL = (
     "SELECT rm.feature_idx, fg.genome_idx, g.source, g.source_id"
     + _GENOME_MAP_PAIRS_FROM

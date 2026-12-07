@@ -277,15 +277,22 @@ fn verify_lake_genome_unfilled_round_trip_and_rejects_extra_fields() {
 #[test]
 fn verify_fill_lake_genome_idx_round_trip_and_rejects_extra_fields() {
     let ticket = build_ticket(
-        br#"{"action":"fill_lake_genome_idx","dest":"/scratch/staging/g.parquet"}"#,
+        br#"{"action":"fill_lake_genome_idx","dest":"/scratch/staging/g.parquet","runs":[{"prep_sample_idx":1,"processing_idx":2}]}"#,
         &test_signing_key(),
         future_expiry(300),
     );
     let parsed = verify_fill_lake_genome_idx(&ticket, &test_vk()).expect("valid token");
     assert_eq!(parsed.action, "fill_lake_genome_idx");
     assert_eq!(parsed.dest, "/scratch/staging/g.parquet");
+    assert_eq!(
+        (
+            parsed.runs[0].prep_sample_idx,
+            parsed.runs[0].processing_idx
+        ),
+        (1, 2)
+    );
     let extra = build_ticket(
-        br#"{"action":"fill_lake_genome_idx","dest":"/x","overwrite":true}"#,
+        br#"{"action":"fill_lake_genome_idx","dest":"/x","runs":[],"overwrite":true}"#,
         &test_signing_key(),
         future_expiry(300),
     );

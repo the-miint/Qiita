@@ -563,9 +563,8 @@ class ReferenceFeatureGenomeSyncResponse(BaseModel):
 class ReferenceGenomeMapTicketResponse(BaseModel):
     """POST /reference/{reference_idx}/genome-map/doget: a DoGet ticket for the
     reference's `reference_genome_map` surface, and how many `(feature_idx,
-    genome_idx)` pairs Postgres holds for it. The surface reads the lake's
-    `feature_genome` mirror, so a stream with another row count is a mirror out of
-    step with Postgres, which the reader refuses."""
+    genome_idx)` pairs Postgres holds for it, which the client checks the stream
+    against (`_stage_genome_map` in `qiita feature-table build` says why)."""
 
     ticket: str
     pair_count: int
@@ -676,9 +675,10 @@ class GenomeMapResponse(BaseModel):
     """Returned by GET /reference/{reference_idx}/genome-map: the whole
     reference's feature_idx → genome lookup, rolling alignment rows up to genomes.
 
-    The same rows are served uncapped at `GET .../genome-map/parquet`, which is
-    what a caller refused by the 413 below should call instead — and what the
-    client-side feature-table recipe reads.
+    The same pairs are streamed uncapped, without the provenance columns, on the
+    ticket `POST .../genome-map/doget` answers, which is what a caller refused by the
+    413 below should call instead — and what the client-side feature-table recipe
+    reads.
 
     One entry per (feature, genome) pair, ordered by (feature_idx, genome_idx). A
     feature shared across genomes (a plasmid) contributes one entry per genome, so
@@ -690,7 +690,7 @@ class GenomeMapResponse(BaseModel):
     short lookup table yields a WRONG feature table rather than a partial one. A
     200 is always the complete map, so the field could only ever be False — and a
     boolean that never varies is one a caller checks instead of the status
-    code. The Parquet form has no cap at all: `routes/_helpers.GENOME_MAP_HARD_CAP`
+    code. The streamed form has no cap at all: `routes/_helpers.GENOME_MAP_HARD_CAP`
     bounds this representation, not the data."""
 
     reference_idx: Annotated[int, Field(gt=0)]
@@ -714,7 +714,7 @@ class AssemblyGenomeMapResponse(BaseModel):
     each prep_sample's reads to both genomes.
 
     Refuses over its cap the way its reference twin does, for the same reason, and
-    has the same uncapped Parquet sibling at `.../genome-map/parquet`, and
+    has the same kind of uncapped streamed twin, at `POST .../genome-map/doget`, and
     carries no `truncated` for the same reason. 404s a run that never assembled —
     an unknown prep_sample, an unknown processing_idx, and a real pair that
     assembled nothing are one answer, matching the assembly DoGet routes."""

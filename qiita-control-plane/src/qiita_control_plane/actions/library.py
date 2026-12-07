@@ -19,6 +19,7 @@ it differently.
 """
 
 import asyncio
+import dataclasses
 import itertools
 import json
 import logging
@@ -2968,50 +2969,99 @@ async def sync_reference_exclusion_data(
     fresh feature_idx that the re-resolve then catches). An EMPTY blocklist still
     writes a valid zero-row Parquet and still calls the DoAction — so the replace
     CLEARS the mirror (re-enabling everything) rather than leaving stale
-    exclusions behind. Raises pyarrow.flight.FlightError on transport /
-    data-plane failure."""
-    async with pool.acquire() as conn, conn.transaction():
-        # Serialize with (and resolve under) the advisory lock so the snapshot
-        # this sync replaces the mirror with is the latest committed Postgres
-        # state — see the docstring for why a blind full-replace needs this.
-        # lock_timeout makes a waiter fail fast instead of blocking forever if the
-        # holder is stuck (belt to the Flight timeout on the holder below).
-        await conn.execute(f"SET LOCAL lock_timeout = '{_EXCLUSION_SYNC_LOCK_TIMEOUT_MS}ms'")
-        await conn.execute("SELECT pg_advisory_xact_lock($1)", _EXCLUSION_SYNC_ADVISORY_LOCK_KEY)
+    exclusions behind. Raises as `_sync_lake_mirror` does, which shares this lock
+    discipline with the `feature_genome` mirror."""
+
+    async def write_rows(conn: asyncpg.Connection, dest: Path) -> None:
         feature_idxs = await resolve_excluded_features(conn)
+        await asyncio.to_thread(_write_exclusion_parquet, feature_idxs, dest)
 
+    return await _sync_lake_mirror(
+        pool,
+        _EXCLUSION_SYNC,
+        dest=dest,
+        write_rows=write_rows,
+        signing_key=signing_key,
+        data_plane_url=data_plane_url,
+    )
+
+
+def _write_exclusion_parquet(feature_idxs: list[int], dest: Path) -> None:
+    """The resolved blocklist as a one-column Parquet at `dest`, written in
+    `_CHUNK_SIZE` batches. The writer is created up front so an empty blocklist still
+    writes a valid, typed Parquet (mirrors export_member_genome)."""
+    writer = pq.ParquetWriter(
+        str(dest),
+        pa.schema([("feature_idx", pa.int64())]),
+        compression=PARQUET_COMPRESSION_INTERMEDIATE,
+    )
+    try:
+        for start in range(0, len(feature_idxs), _CHUNK_SIZE):
+            chunk = feature_idxs[start : start + _CHUNK_SIZE]
+            writer.write_table(pa.table({"feature_idx": pa.array(chunk, pa.int64())}))
+    finally:
+        writer.close()
+
+
+class MirrorSyncNoAnswer(RuntimeError):
+    """A mirror sync's DoAction answered no body: the data plane did not say what it
+    loaded."""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _MirrorSync:
+    """One lake mirror's sync settings: its DoAction, the advisory-lock key that
+    serializes its syncs, the two bounds on that lock (see `_sync_lake_mirror`), and
+    the key of the loaded count in the DoAction's answer."""
+
+    action: str
+    lock_key: int
+    lock_timeout_ms: int
+    do_action_timeout_s: float
+    answer_key: str
+
+
+_EXCLUSION_SYNC = _MirrorSync(
+    action="sync_reference_exclusion",
+    lock_key=_EXCLUSION_SYNC_ADVISORY_LOCK_KEY,
+    lock_timeout_ms=_EXCLUSION_SYNC_LOCK_TIMEOUT_MS,
+    do_action_timeout_s=_EXCLUSION_SYNC_DO_ACTION_TIMEOUT_S,
+    answer_key="feature_count",
+)
+
+
+async def _sync_lake_mirror(
+    pool: asyncpg.Pool,
+    spec: _MirrorSync,
+    *,
+    dest: Path,
+    write_rows: Callable[[asyncpg.Connection, Path], Awaitable[None]],
+    signing_key: bytes,
+    data_plane_url: str,
+) -> int:
+    """Replace one lake mirror wholesale: under `spec`'s transaction-scoped advisory
+    lock, `write_rows` writes the Postgres rows to a Parquet at `dest`, and a signed
+    `spec.action` DoAction replaces the mirror from it. Returns the count the data
+    plane loaded. `sync_reference_exclusion_data` says why the lock is held across
+    the read, the write and the DoAction, and why both ends are bounded. Raises
+    pyarrow.flight.FlightError on a transport or data-plane failure,
+    asyncpg.LockNotAvailableError when another sync holds the lock past
+    `spec.lock_timeout_ms`, and MirrorSyncNoAnswer when the data plane answers no
+    body."""
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(f"SET LOCAL lock_timeout = '{spec.lock_timeout_ms}ms'")
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", spec.lock_key)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        # Schema created up front so an empty blocklist still writes a valid,
-        # correctly-typed Parquet (mirrors export_member_genome).
-        schema = pa.schema([("feature_idx", pa.int64())])
-        writer = pq.ParquetWriter(str(dest), schema, compression=PARQUET_COMPRESSION_INTERMEDIATE)
-        try:
-            for start in range(0, len(feature_idxs), _CHUNK_SIZE):
-                chunk = feature_idxs[start : start + _CHUNK_SIZE]
-                writer.write_table(pa.table({"feature_idx": pa.array(chunk, pa.int64())}))
-        finally:
-            writer.close()
-
-        # Held under the lock so the data plane's DELETE+INSERT commits in
-        # lock-acquisition order (no stale snapshot can win the last write).
-        # Bounded by a Flight timeout so a hung DP releases the lock instead of
-        # wedging every subsequent sync.
+        await write_rows(conn, dest)
         results = await run_signed_flight_call(
             lambda: sign_action(
-                action="sync_reference_exclusion",
-                payload={"dest": str(dest)},
-                secret=signing_key,
+                action=spec.action, payload={"dest": str(dest)}, secret=signing_key
             ),
-            lambda token: _do_action(
-                "sync_reference_exclusion",
-                data_plane_url,
-                token,
-                _EXCLUSION_SYNC_DO_ACTION_TIMEOUT_S,
-            ),
+            lambda token: _do_action(spec.action, data_plane_url, token, spec.do_action_timeout_s),
         )
     if not results:
-        return 0
-    return json.loads(results[0].body.to_pybytes()).get("feature_count", 0)
+        raise MirrorSyncNoAnswer(f"{spec.action} returned no result body")
+    return json.loads(results[0].body.to_pybytes())[spec.answer_key]
 
 
 # Serializes every `feature_genome` mirror sync, for the reason
@@ -3024,6 +3074,13 @@ _FEATURE_GENOME_SYNC_ADVISORY_LOCK_KEY = 4_310_290_150
 _FEATURE_GENOME_SYNC_DO_ACTION_TIMEOUT_S = 120.0
 _FEATURE_GENOME_SYNC_LOCK_TIMEOUT_MS = 180_000
 _FEATURE_GENOME_SCHEMA = pa.schema([("feature_idx", pa.int64()), ("genome_idx", pa.int64())])
+_FEATURE_GENOME_SYNC = _MirrorSync(
+    action="sync_feature_genome",
+    lock_key=_FEATURE_GENOME_SYNC_ADVISORY_LOCK_KEY,
+    lock_timeout_ms=_FEATURE_GENOME_SYNC_LOCK_TIMEOUT_MS,
+    do_action_timeout_s=_FEATURE_GENOME_SYNC_DO_ACTION_TIMEOUT_S,
+    answer_key="row_count",
+)
 
 
 async def sync_feature_genome_data(
@@ -3041,55 +3098,33 @@ async def sync_feature_genome_data(
     the mirror from it in one lake transaction. The same pattern, lock discipline and
     reasons as `sync_reference_exclusion_data`: a transaction-scoped advisory lock
     held across the read, the write and the DoAction, so syncs commit in the order
-    they read Postgres. The rows are read with a server-side cursor in `_CHUNK_SIZE`
-    batches. Raises pyarrow.flight.FlightError on a transport or data-plane failure,
-    and asyncpg.LockNotAvailableError when another sync holds the lock past
-    `_FEATURE_GENOME_SYNC_LOCK_TIMEOUT_MS`."""
-    async with pool.acquire() as conn, conn.transaction():
-        await conn.execute(f"SET LOCAL lock_timeout = '{_FEATURE_GENOME_SYNC_LOCK_TIMEOUT_MS}ms'")
-        await conn.execute(
-            "SELECT pg_advisory_xact_lock($1)", _FEATURE_GENOME_SYNC_ADVISORY_LOCK_KEY
-        )
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        writer = pq.ParquetWriter(
-            str(dest), _FEATURE_GENOME_SCHEMA, compression=PARQUET_COMPRESSION_INTERMEDIATE
-        )
-        try:
-            cursor = conn.cursor("SELECT feature_idx, genome_idx FROM qiita.feature_genome")
-            batch: list[asyncpg.Record] = []
-            async for row in cursor:
-                batch.append(row)
-                if len(batch) == _CHUNK_SIZE:
-                    writer.write_table(_feature_genome_batch(batch))
-                    batch = []
-            if batch:
-                writer.write_table(_feature_genome_batch(batch))
-        finally:
-            writer.close()
-        results = await run_signed_flight_call(
-            lambda: sign_action(
-                action="sync_feature_genome", payload={"dest": str(dest)}, secret=signing_key
-            ),
-            lambda token: _do_action(
-                "sync_feature_genome",
-                data_plane_url,
-                token,
-                _FEATURE_GENOME_SYNC_DO_ACTION_TIMEOUT_S,
-            ),
-        )
-    if not results:
-        raise RuntimeError("sync_feature_genome returned no result body")
-    return json.loads(results[0].body.to_pybytes())["row_count"]
+    they read Postgres. The rows are written by `_export_query_to_parquet`, off the
+    event loop. Raises as `_sync_lake_mirror` does."""
 
+    async def write_rows(conn: asyncpg.Connection, dest: Path) -> None:
+        await _export_query_to_parquet(
+            pool,
+            sql="SELECT feature_idx, genome_idx FROM qiita.feature_genome",
+            params=(),
+            schema=_FEATURE_GENOME_SCHEMA,
+            sink=dest,
+        )
 
-def _feature_genome_batch(rows: list[asyncpg.Record]) -> pa.Table:
-    return pa.table(
-        {
-            "feature_idx": pa.array([r["feature_idx"] for r in rows], pa.int64()),
-            "genome_idx": pa.array([r["genome_idx"] for r in rows], pa.int64()),
-        },
-        schema=_FEATURE_GENOME_SCHEMA,
+    return await _sync_lake_mirror(
+        pool,
+        _FEATURE_GENOME_SYNC,
+        dest=dest,
+        write_rows=write_rows,
+        signing_key=signing_key,
+        data_plane_url=data_plane_url,
     )
+
+
+def feature_genome_sync_dest(staging_root: Path) -> Path:
+    """The Parquet under the shared scratch staging root that a `feature_genome` sync
+    writes and the data plane reads. One fixed path: the sync's advisory lock admits
+    one writer at a time."""
+    return staging_root / "feature_genome" / "feature_genome.parquet"
 
 
 # An UPDATE rewrites every DuckLake data file it touches, and this one covers a
@@ -3178,7 +3213,9 @@ async def fill_lake_genome_idx_data(
     """Stage the Postgres subjects of `runs` (`(prep_sample_idx, processing_idx)`
     pairs) with their `genome_idx` at `dest`, on the shared scratch tree, and sign a
     ``fill_lake_genome_idx`` DoAction that fills the lake copy's NULL `genome_idx`
-    from them (the data plane's `fill_lake_genome_idx` says what it refuses).
+    from them, for `runs` only (the data plane's `fill_lake_genome_idx` says what it
+    refuses: a planned run left with a NULL row, one with no stamped Postgres row
+    included).
     Returns its answer, `{filled: [{prep_sample_idx, processing_idx, rows}], rows}`.
 
     The subjects are every distinct stamped `(prep_sample_idx, processing_idx, kind,
@@ -3199,7 +3236,12 @@ async def fill_lake_genome_idx_data(
     )
     results = await run_signed_flight_call(
         lambda: sign_action(
-            action="fill_lake_genome_idx", payload={"dest": str(dest)}, secret=signing_key
+            action="fill_lake_genome_idx",
+            payload={
+                "dest": str(dest),
+                "runs": [{"prep_sample_idx": ps, "processing_idx": proc} for ps, proc in runs],
+            },
+            secret=signing_key,
         ),
         lambda token: _do_action("fill_lake_genome_idx", data_plane_url, token),
     )
@@ -3230,7 +3272,7 @@ async def sync_reference_exclusion(
 
     Returns `{synced_feature_count, synced}`. A TRANSIENT data-plane failure
     (`FlightError`) or a concurrent-sync lock timeout (`LockNotAvailableError`) is
-    caught and logged, NOT raised: this is the workflow TAIL step, and by the time
+    caught and logged, NOT raised: this runs at the end of the workflow, and by the time
     it runs the reference is `indexing` (host / mid-fan-out) or `active`, so letting
     a transient blip propagate would drive the workflow-level `failure_status` PATCH
     and clobber a fully-loaded, index-registered reference to `failed` (on the
@@ -3245,23 +3287,37 @@ async def sync_reference_exclusion(
     by design. Contrast `sync_reference_exclusion_data` / the admin route, which
     DO surface the failure (retriable 502/503) because there the caller — not a
     half-built reference — bears the retry."""
+    synced = await _post_load_sync(
+        sync_reference_exclusion_data(
+            pool=pool, dest=dest, signing_key=signing_key, data_plane_url=data_plane_url
+        ),
+        mirror="reference-exclusion",
+        consequence="the data-plane mirror may be stale",
+        recovery="the next blocklist mutation or POST /reference/exclusion/sync",
+    )
+    return {"synced_feature_count": synced, "synced": synced is not None}
+
+
+async def _post_load_sync(
+    sync: Awaitable[int], *, mirror: str, consequence: str, recovery: str
+) -> int | None:
+    """The count a reference load's mirror sync loaded, or None when it failed
+    transiently (a `FlightError`, a lock timeout or `MirrorSyncNoAnswer`),
+    which is logged and swallowed: `sync_reference_exclusion` says why a tail step
+    must not fail the load. A non-transient error propagates."""
     try:
-        feature_count = await sync_reference_exclusion_data(
-            pool=pool,
-            dest=dest,
-            signing_key=signing_key,
-            data_plane_url=data_plane_url,
-        )
-    except (_flight.FlightError, asyncpg.LockNotAvailableError) as exc:
+        return await sync
+    except (_flight.FlightError, asyncpg.LockNotAvailableError, MirrorSyncNoAnswer) as exc:
         _log.warning(
-            "post-load reference-exclusion mirror sync failed transiently (%s: %s); "
-            "the reference load is unaffected but the data-plane mirror may be stale. "
-            "Reconcile via the next blocklist mutation or POST /reference/exclusion/sync.",
+            "post-load %s mirror sync failed transiently (%s: %s); the reference load is"
+            " unaffected, but %s until it is synced: %s.",
+            mirror,
             type(exc).__name__,
             exc,
+            consequence,
+            recovery,
         )
-        return {"synced_feature_count": None, "synced": False}
-    return {"synced_feature_count": feature_count, "synced": True}
+        return None
 
 
 async def sync_feature_genome(
@@ -3279,23 +3335,15 @@ async def sync_feature_genome(
     that a genome map read before the next sync refuses, because the route's pair
     count no longer matches the mirror's rows. The operator recovery is
     `POST /reference/feature-genome/sync`."""
-    try:
-        row_count = await sync_feature_genome_data(
-            pool=pool,
-            dest=dest,
-            signing_key=signing_key,
-            data_plane_url=data_plane_url,
-        )
-    except (_flight.FlightError, asyncpg.LockNotAvailableError) as exc:
-        _log.warning(
-            "post-load feature_genome mirror sync failed transiently (%s: %s); the"
-            " reference load is unaffected but its genome map is refused until the"
-            " mirror is synced: POST /reference/feature-genome/sync.",
-            type(exc).__name__,
-            exc,
-        )
-        return {"synced_row_count": None, "synced": False}
-    return {"synced_row_count": row_count, "synced": True}
+    synced = await _post_load_sync(
+        sync_feature_genome_data(
+            pool=pool, dest=dest, signing_key=signing_key, data_plane_url=data_plane_url
+        ),
+        mirror="feature_genome",
+        consequence="its genome map is refused",
+        recovery="POST /reference/feature-genome/sync",
+    )
+    return {"synced_row_count": synced, "synced": synced is not None}
 
 
 async def mask_metrics_data(

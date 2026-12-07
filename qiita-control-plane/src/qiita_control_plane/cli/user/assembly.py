@@ -245,19 +245,19 @@ def _select_genomes(con, args: argparse.Namespace, *, accession: str) -> None:
 
 
 def _check_streams_match_membership(con, *, prep_sample_idx: int) -> None:
-    """Refuse when the run's membership lists a contig the data plane serves no
-    sequence row for: that contig would drop from its genome. The sequence stream is
-    resolved through the same lake membership, so it cannot serve a contig the
-    membership does not list."""
+    """Refuse when the run's membership lists a contig that has no sequence on the
+    data plane: that contig would drop from its genome. The sequence stream is
+    resolved through the same lake membership, so it cannot serve a contig that the
+    membership does not list. Counted per contig: a contig listed under two subjects
+    is one missing sequence."""
     (listed_only,) = con.execute(
-        "SELECT count(*) FROM (SELECT feature_idx FROM membership"
-        " ANTI JOIN seqlen USING (feature_idx))"
+        "SELECT count(DISTINCT feature_idx) FROM membership ANTI JOIN seqlen USING (feature_idx)"
     ).fetchone()
     if listed_only:
         raise ExportRefused(
-            f"prep_sample {prep_sample_idx}: the run's membership lists {listed_only}"
-            " contig(s) the data plane serves no sequence for; an operator has to"
-            " reconcile the run's lake tables."
+            f"prep_sample {prep_sample_idx}: {listed_only} contig(s) of this assembly"
+            " run have no sequence stored, so their genomes would be exported"
+            " incomplete. Ask an operator to look at this run's stored contigs."
         )
     (repeated,) = con.execute(
         "SELECT count(*) FROM (SELECT kind, bin_id FROM quality"

@@ -1186,8 +1186,9 @@ def test_a_genome_link_conflict_longer_than_the_listing_cap_is_still_listed():
 
 
 class _FakeFeatureGenomePool(_FakeExclusionPool):
-    """`_FakeExclusionPool` whose connection also serves `cursor(sql)`, the
-    `qiita.feature_genome` rows `sync_feature_genome_data` streams."""
+    """`_FakeExclusionPool` whose connections also serve `_export_query_to_parquet`'s
+    cursor: the `DECLARE` over `qiita.feature_genome`, then `prepare(FETCH)` answering
+    the rows in batches of 4,000 and then an empty batch."""
 
     def __init__(self, rows: list[dict]) -> None:
         super().__init__()
@@ -1196,17 +1197,26 @@ class _FakeFeatureGenomePool(_FakeExclusionPool):
     def acquire(self):
         conn = _FakeExclusionPool._Conn(self)
         rows = self.rows
+        lock_execute = conn.execute
 
-        def cursor(sql):
-            assert "qiita.feature_genome" in sql
+        async def execute(sql, *args):
+            if "DECLARE" in sql:
+                assert "qiita.feature_genome" in sql
+                return "DECLARE CURSOR"
+            return await lock_execute(sql, *args)
 
-            async def _iter():
-                for row in rows:
-                    yield row
+        class _Fetch:
+            def __init__(self):
+                self.batches = [rows[i : i + 4_000] for i in range(0, len(rows), 4_000)]
 
-            return _iter()
+            async def fetch(self):
+                return self.batches.pop(0) if self.batches else []
 
-        conn.cursor = cursor
+        async def prepare(sql):
+            return _Fetch()
+
+        conn.execute = execute
+        conn.prepare = prepare
 
         class _Acquire:
             async def __aenter__(self):
@@ -1256,6 +1266,45 @@ async def test_sync_feature_genome_data_stages_every_row_and_signs(tmp_path, mon
     table = pq.read_table(dest)
     assert table.column_names == ["feature_idx", "genome_idx"]
     assert table.to_pylist() == rows
+
+
+async def test_sync_feature_genome_data_writes_the_parquet_off_the_event_loop(
+    tmp_path, monkeypatch
+):
+    """The mirror's rows are written by a worker thread, not the thread the event loop
+    serves routes from: the whole of `qiita.feature_genome` is ~300,000 rows."""
+    import json
+    import threading
+
+    import pyarrow.parquet as pq
+
+    from qiita_control_plane.actions import library as lib
+
+    loop_thread = threading.get_ident()
+    write_threads: list[int] = []
+
+    class _RecordingWriter(pq.ParquetWriter):
+        def write_table(self, table, *args, **kwargs):
+            write_threads.append(threading.get_ident())
+            return super().write_table(table, *args, **kwargs)
+
+    monkeypatch.setattr(lib.pq, "ParquetWriter", _RecordingWriter)
+    monkeypatch.setattr(
+        lib,
+        "_do_action",
+        lambda *a, **k: [_FakeResult(json.dumps({"row_count": 3}).encode())],
+    )
+    rows = [{"feature_idx": i, "genome_idx": 1_000 + i} for i in range(3)]
+
+    await lib.sync_feature_genome_data(
+        pool=_FakeFeatureGenomePool(rows),
+        dest=tmp_path / "feature_genome.parquet",
+        signing_key=b"\x00" * 32,
+        data_plane_url="grpc://dp:50051",
+    )
+
+    assert write_threads, "the rows were written"
+    assert loop_thread not in write_threads
 
 
 async def test_sync_feature_genome_primitive_swallows_a_transient_failure(tmp_path, monkeypatch):

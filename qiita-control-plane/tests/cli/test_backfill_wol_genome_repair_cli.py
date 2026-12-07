@@ -3,9 +3,11 @@ apply. Both are replaced (their DB tests pin them); what is pinned here is what 
 operator sees, which arguments it insists on, and that a dry run never applies."""
 
 import re
+import types
 from pathlib import Path
 
 import asyncpg
+import pyarrow.flight as flight
 import pytest
 
 from qiita_control_plane.backfill.wol_genome_repair import (
@@ -47,8 +49,23 @@ def stubbed(monkeypatch, tmp_path):
 
     async def _apply(pool, plan, *, manifest_path):
         seen["applied"] = (plan, manifest_path)
+        seen["order"].append("apply")
         return _COUNTS
 
+    async def _sync(*, pool, dest, signing_key, data_plane_url):
+        seen["synced"] = (dest, signing_key, data_plane_url)
+        seen["order"].append("sync")
+        return 298_423
+
+    seen["order"] = []
+    settings = types.SimpleNamespace(
+        path_scratch_staging=tmp_path / "staging",
+        flight_signing_key=b"k" * 32,
+        data_plane_url="grpc://dp:1",
+    )
+    monkeypatch.setattr(cli.Settings, "from_env", classmethod(lambda cls: settings))
+    monkeypatch.setattr(cli, "sync_feature_genome_data", _sync)
+    seen["staging"] = settings.path_scratch_staging
     monkeypatch.setenv("DATABASE_URL", "postgresql://x")
     monkeypatch.setattr(cli, "open_admin_pool", _open)
     monkeypatch.setattr(cli, "plan_repair", _plan)
@@ -108,6 +125,41 @@ def test_execute_applies_the_plan_and_names_the_manifest(stubbed, tmp_path, caps
     assert _shows(done, "labels retired", 46621)
     assert _shows(done, "derivations added", 196062)
     assert " to " not in done.replace("linked to G<n>", "")
+    # Then the mirror the reference genome map is served from is replaced.
+    assert stubbed["order"] == ["apply", "sync"]
+    assert stubbed["synced"] == (
+        cli.feature_genome_sync_dest(stubbed["staging"]),
+        b"k" * 32,
+        "grpc://dp:1",
+    )
+    assert "feature_genome mirror replaced: 298423 row(s)" in out
+
+
+def test_a_failed_mirror_sync_after_the_repair_exits_non_zero_and_says_what_to_run(
+    stubbed, monkeypatch, tmp_path, capsys
+):
+    """The repair is committed when the sync fails: the operator is told so, and which
+    command replaces the mirror."""
+
+    async def _fail(**_):
+        raise flight.FlightUnavailableError("data plane down")
+
+    monkeypatch.setattr(cli, "sync_feature_genome_data", _fail)
+    assert main(_args(stubbed, "--execute", "--manifest", str(tmp_path / "m.csv"))) == 1
+    assert stubbed["applied"] is not None
+    err = capsys.readouterr().err
+    assert "the repair is committed" in err and "data plane down" in err
+    assert "qiita-admin reference feature-genome-sync --execute" in err
+
+
+def test_execute_needs_the_control_plane_environment(stubbed, monkeypatch, tmp_path, capsys):
+    def _raise(cls):
+        raise RuntimeError("FLIGHT_TICKET_SIGNING_KEY is not set")
+
+    monkeypatch.setattr(cli.Settings, "from_env", classmethod(_raise))
+    assert main(_args(stubbed, "--execute", "--manifest", str(tmp_path / "m.csv"))) == 2
+    assert stubbed["applied"] is None
+    assert "FLIGHT_TICKET_SIGNING_KEY" in capsys.readouterr().err
 
 
 def test_execute_with_nothing_to_do_applies_nothing(stubbed, monkeypatch, tmp_path, capsys):

@@ -239,7 +239,7 @@ class LibraryPrimitive(StrEnum):
     RECONCILE_ALIGNMENT_BLOCK = "reconcile-alignment-block"
     # Reference exclusion: re-materialize the GLOBAL curated blocklist onto the
     # data plane's DuckLake `reference_exclusion` mirror (a wholesale, idempotent,
-    # replay-safe REPLACE). Runs as the post-load tail step of every reference-load
+    # replay-safe REPLACE). Runs as a post-load step near the end of every reference-load
     # workflow (reference-add, local-reference-add, host-reference-add,
     # local-host-reference-add) so a fresh assembly of an already-blocked genome —
     # whose newly-minted feature_idx the standing mirror can't know about — is

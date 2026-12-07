@@ -452,8 +452,8 @@ def fetch_binary(
     while httpx yields decompressed ones. A rate check needs neither, and the
     loop below never has to ask whether a body is complete.
 
-    Verifying what arrived is the CALLER's, and the format is what does it — a
-    Parquet body cut short fails to parse. This adds only the transport's own
+    Verifying what arrived is the CALLER's, and the format is what does it — an
+    Arrow IPC body cut short fails to parse. This adds only the transport's own
     check, which httpx raises when a peer closes early against a declared length.
     """
     with httpx.stream(

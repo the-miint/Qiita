@@ -13,13 +13,15 @@ filter; they differ in who may ask and how the run is authorized, the way
 The human mint also signs ``bin_quality`` for the run (per-subject CheckM) and
 ``assembly_membership`` (the run's membership rows); the data plane's
 ``ALLOWED_TABLES`` entries carry the privacy argument for each. The service-account
-mint signs neither; the feature-table resolver signs ``bin_quality`` in-process.
+mint signs neither; ``bin_quality`` is also signed, for one run, by
+``POST /assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget`` beside the run's
+``assembly_genome_map``, and in-process by the feature-table resolver.
 
-``GET /assembly/{prep_sample_idx}/{processing_idx}/genome-map[/parquet]`` is not a ticket:
-``genome_idx`` lives only in Postgres, so there is nothing for the data plane to
-serve, and it is a control-plane read like its reference twin.
-``GET .../membership`` is its capped JSON sibling over every kind, and
-``GET /assembly/{processing_idx}/prep-sample`` is the roster an export walks.
+``GET /assembly/{prep_sample_idx}/{processing_idx}/genome-map`` is the capped JSON map
+read from Postgres, with the genomes' provenance; ``.../genome-map/doget`` is its
+uncapped twin, streamed from the lake. ``GET .../membership`` is the capped JSON
+membership over every kind, and ``GET /assembly/{processing_idx}/prep-sample`` is the
+roster an export walks.
 
 The pair itself is what rides the ticket. Neither lake table has a
 ``prep_sample_idx`` column — a contig is stored once, keyed by the
@@ -290,8 +292,7 @@ async def _authorize_assembly_genome_map(
     prep_sample_idx: int,
     processing_idx: int,
 ) -> None:
-    """Every gate the genome-map forms and the genome-quality route run, in the one
-    order they run it.
+    """Every gate the two genome-map forms run, in the one order they run it.
 
     Shared rather than copied because the order carries a disclosure decision:
     access before completeness before mintedness, so a 422 naming this run's
@@ -343,7 +344,7 @@ async def create_assembly_genome_map_doget_ticket(
     genome map's gates (``_authorize_assembly_genome_map``) before signing, so a 404
     (a run that produced no contig), a 409 (a run not completed) and the 422 on
     unminted memberships mean what they mean on the JSON map. Matching the scores to
-    the genomes is the reader's (`qiita_common.denovo_genome_quality`)."""
+    the genomes is the reader's (`qiita_common.analytic`'s genome-quality SQL)."""
     await _authorize_assembly_genome_map(
         pool, caller=caller, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
@@ -371,7 +372,7 @@ async def create_assembly_placement_doget_ticket(
     cohort sit on the reference's tree, for a feature table's tree:
     `denovo_placement.placement_ticket` says which placement and which rows.
 
-    ``assembly:doget``, as the genome-quality route. `Tier.VIEWER` on every study the
+    ``assembly:doget``, as the genome-map ticket route. `Tier.VIEWER` on every study the
     cohort links to, then 404 for an unknown reference, then a ``'completed'`` gate for
     each prep_sample (404 / 409 as on the genome map). 422 when `processing_idx` is
     itself a placement."""

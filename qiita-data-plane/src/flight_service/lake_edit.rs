@@ -8,6 +8,7 @@ use arrow_flight::Action;
 use tonic::{Response, Status};
 
 use crate::auth;
+use crate::auth::PlannedRun;
 use crate::lake_locks::LakeLocks;
 use crate::pool::LakeWriter;
 
@@ -197,8 +198,15 @@ impl QiitaFlightService {
         let scratch_root = self.scratch_root.clone();
         let pool = std::sync::Arc::clone(&self.pool);
         let locks = std::sync::Arc::clone(&self.lake_locks);
+        let runs = payload.runs;
         let filled = tokio::task::spawn_blocking(move || {
-            locked_fill_lake_genome_idx(&locks, &|| pool.checkout_for_write(), &dest, &scratch_root)
+            locked_fill_lake_genome_idx(
+                &locks,
+                &|| pool.checkout_for_write(),
+                &dest,
+                &scratch_root,
+                &runs,
+            )
         })
         .await
         .map_err(|e| Status::internal(format!("fill_lake_genome_idx task join failed: {e}")))??;
@@ -488,9 +496,16 @@ fn sync_feature_genome(
     Ok(serde_json::json!({ "row_count": loaded }))
 }
 
+/// The lake mirrors `replace_mirror` may replace, each with the columns it loads:
+/// the only identifiers it formats into SQL.
+const MIRROR_TABLES: &[(&str, &str)] = &[
+    ("reference_exclusion", "feature_idx"),
+    ("feature_genome", "feature_idx, genome_idx"),
+];
+
 /// Replace every row of `qiita_lake.<table>` with `columns` of the Parquet at `dest`,
-/// in one transaction, and return the loaded row count. `table` and `columns` are
-/// constants of the callers. `dest` is resolved by `canonical_scratch_file`, whose
+/// in one transaction, and return the loaded row count. `(table, columns)` must be
+/// one of `MIRROR_TABLES`. `dest` is resolved by `canonical_scratch_file`, whose
 /// containment `sync_reference_exclusion` explains.
 fn replace_mirror(
     conn: &LakeWriter,
@@ -499,6 +514,11 @@ fn replace_mirror(
     dest: &Path,
     scratch_root: &Path,
 ) -> Result<i64, Status> {
+    if !MIRROR_TABLES.contains(&(table, columns)) {
+        return Err(Status::internal(format!(
+            "replace_mirror: ({table}, {columns}) is not one of MIRROR_TABLES"
+        )));
+    }
     let dest_str = canonical_scratch_file(dest, scratch_root)?;
 
     // Clear-then-reload in one transaction so the swap is atomic and retryable:
@@ -612,23 +632,25 @@ pub(super) fn lake_genome_unfilled(conn: &duckdb::Connection) -> Result<Vec<RunR
         conn,
         "SELECT prep_sample_idx, processing_idx, count(*) \
          FROM qiita_lake.assembly_membership WHERE genome_idx IS NULL \
-         GROUP BY prep_sample_idx, processing_idx ORDER BY prep_sample_idx, processing_idx",
+         GROUP BY prep_sample_idx, processing_idx",
         "lake_genome_unfilled",
     )
 }
 
-/// Fill `qiita_lake.assembly_membership.genome_idx` where it is NULL, from the
-/// Postgres subjects the control plane staged at `dest`
+/// Fill `qiita_lake.assembly_membership.genome_idx` where it is NULL in the planned
+/// `runs`, from the Postgres subjects the control plane staged at `dest`
 /// (`prep_sample_idx, processing_idx, kind, bin_id, genome_idx`), matched on the
-/// subject's four key columns.
+/// subject's four key columns. A staged subject outside `runs` is ignored.
 ///
 /// It only fills: a row whose `genome_idx` is set keeps it, and no row is added or
 /// removed. So a subject Postgres still holds and the lake has replaced (Postgres
 /// keeps superseded membership rows, the lake replaces a run's rows) matches no lake
 /// row and writes nothing. In one transaction, refused before any write:
+/// - no planned run;
 /// - a staged subject with a NULL column, or one key staged with two genome_idx;
-/// - a NULL lake row, in a run the file names, with no staged subject: counted in
-///   the refusal, since filling the rest would leave that run half stamped.
+/// - a NULL lake row of a planned run with no staged subject, a run with no stamped
+///   Postgres row included: counted in the refusal, since the fill would leave that
+///   run with NULL rows.
 ///
 /// Answers the rows filled per run. A rerun finds no NULL row to fill and answers
 /// none.
@@ -636,12 +658,26 @@ pub(super) fn fill_lake_genome_idx(
     conn: &LakeWriter,
     dest: &Path,
     scratch_root: &Path,
+    runs: &[PlannedRun],
 ) -> Result<serde_json::Value, Status> {
+    if runs.is_empty() {
+        return Err(Status::invalid_argument(
+            "fill_lake_genome_idx: the payload names no run",
+        ));
+    }
     let dest_str = canonical_scratch_file(dest, scratch_root)?;
-    let staged = format!(
-        "staged AS (SELECT DISTINCT prep_sample_idx, processing_idx, kind, bin_id, genome_idx \
-         FROM read_parquet('{dest_str}')), \
-         staged_run AS (SELECT DISTINCT prep_sample_idx, processing_idx FROM staged)"
+    // The run keys are i64s from the signed payload, so inlining them is safe.
+    let planned = runs
+        .iter()
+        .map(|r| format!("({}, {})", r.prep_sample_idx, r.processing_idx))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // DISTINCT: Postgres stages one row per subject, and a subject's contigs share it.
+    let ctes = format!(
+        "planned AS (SELECT * FROM (VALUES {planned}) t(prep_sample_idx, processing_idx)), \
+         staged AS (SELECT DISTINCT prep_sample_idx, processing_idx, kind, bin_id, genome_idx \
+         FROM read_parquet('{dest_str}') \
+         SEMI JOIN planned USING (prep_sample_idx, processing_idx))"
     );
     let count = |sql: &str, what: &str| -> Result<i64, Status> {
         conn.query_row(sql, [], |r| r.get::<_, i64>(0))
@@ -653,9 +689,8 @@ pub(super) fn fill_lake_genome_idx(
     let result = (|| -> Result<serde_json::Value, Status> {
         let incomplete = count(
             &format!(
-                "WITH {staged} SELECT count(*) FROM staged \
-                 WHERE prep_sample_idx IS NULL OR processing_idx IS NULL OR kind IS NULL \
-                    OR bin_id IS NULL OR genome_idx IS NULL"
+                "WITH {ctes} SELECT count(*) FROM staged \
+                 WHERE kind IS NULL OR bin_id IS NULL OR genome_idx IS NULL"
             ),
             "staged NULL check",
         )?;
@@ -666,7 +701,7 @@ pub(super) fn fill_lake_genome_idx(
         }
         let ambiguous = count(
             &format!(
-                "WITH {staged} SELECT count(*) FROM (SELECT 1 FROM staged \
+                "WITH {ctes} SELECT count(*) FROM (SELECT 1 FROM staged \
                  GROUP BY prep_sample_idx, processing_idx, kind, bin_id \
                  HAVING count(*) > 1)"
             ),
@@ -679,8 +714,8 @@ pub(super) fn fill_lake_genome_idx(
         }
         let unmatched = count(
             &format!(
-                "WITH {staged} SELECT count(*) FROM qiita_lake.assembly_membership m \
-                 SEMI JOIN staged_run USING (prep_sample_idx, processing_idx) \
+                "WITH {ctes} SELECT count(*) FROM qiita_lake.assembly_membership m \
+                 SEMI JOIN planned USING (prep_sample_idx, processing_idx) \
                  ANTI JOIN staged USING (prep_sample_idx, processing_idx, kind, bin_id) \
                  WHERE m.genome_idx IS NULL"
             ),
@@ -689,18 +724,17 @@ pub(super) fn fill_lake_genome_idx(
         if unmatched > 0 {
             return Err(Status::failed_precondition(format!(
                 "fill_lake_genome_idx: {unmatched} lake assembly_membership row(s) with a NULL \
-                 genome_idx, in runs {dest_str} names, have no staged subject; nothing was filled"
+                 genome_idx, in the planned runs, have no staged subject; nothing was filled"
             )));
         }
         let filled = run_rows(
             conn,
             &format!(
-                "WITH {staged} SELECT m.prep_sample_idx, m.processing_idx, count(*) \
+                "WITH {ctes} SELECT m.prep_sample_idx, m.processing_idx, count(*) \
                  FROM qiita_lake.assembly_membership m \
                  SEMI JOIN staged USING (prep_sample_idx, processing_idx, kind, bin_id) \
                  WHERE m.genome_idx IS NULL \
-                 GROUP BY m.prep_sample_idx, m.processing_idx \
-                 ORDER BY m.prep_sample_idx, m.processing_idx"
+                 GROUP BY m.prep_sample_idx, m.processing_idx"
             ),
             "fill_lake_genome_idx per-run count",
         )?;
@@ -708,9 +742,9 @@ pub(super) fn fill_lake_genome_idx(
         let updated = conn
             .execute(
                 &format!(
-                    "UPDATE qiita_lake.assembly_membership SET genome_idx = s.genome_idx \
-                     FROM (SELECT DISTINCT prep_sample_idx, processing_idx, kind, bin_id, \
-                           genome_idx FROM read_parquet('{dest_str}')) s \
+                    "WITH {ctes} \
+                     UPDATE qiita_lake.assembly_membership SET genome_idx = s.genome_idx \
+                     FROM staged s \
                      WHERE assembly_membership.genome_idx IS NULL \
                        AND assembly_membership.prep_sample_idx = s.prep_sample_idx \
                        AND assembly_membership.processing_idx = s.processing_idx \
@@ -748,10 +782,11 @@ pub(super) fn locked_fill_lake_genome_idx<W: std::borrow::Borrow<LakeWriter>>(
     checkout: &dyn Fn() -> Result<W, Status>,
     dest: &Path,
     scratch_root: &Path,
+    runs: &[PlannedRun],
 ) -> Result<serde_json::Value, Status> {
     let mut session = locks.session("the lake genome_idx fill")?;
     session.lock_global()?;
-    fill_lake_genome_idx(checkout()?.borrow(), dest, scratch_root)
+    fill_lake_genome_idx(checkout()?.borrow(), dest, scratch_root, runs)
 }
 
 /// Give one reference's phylogeny rows the edge numbering krepp placement joins on.

@@ -320,12 +320,18 @@ def test_a_doubled_chunk_is_refused_and_nothing_is_written(served, tmp_path):
     _assert_nothing_written(tmp_path)
 
 
-def test_a_listed_contig_with_no_sequence_is_refused(served, tmp_path):
+@pytest.mark.parametrize(
+    "missing",
+    [104, 103],
+    ids=["in one subject", "in two subjects, counted once"],
+)
+def test_a_listed_contig_with_no_sequence_is_refused(served, tmp_path, missing):
     """A contig the membership lists and the data plane serves no sequence for would
-    drop from its genome."""
-    streamed = {f: s for f, s in _SEQ.items() if f != 104}
+    drop from its genome. Contig 103 is listed under bin.1 and bin.2, and is still one
+    missing contig."""
+    streamed = {f: s for f, s in _SEQ.items() if f != missing}
     served["tables"].update(_tables(11, streamed=streamed))
-    with pytest.raises(ax.ExportRefused, match="lists 1 contig"):
+    with pytest.raises(ax.ExportRefused, match="1 contig\\(s\\) of this assembly run"):
         _export(served, tmp_path)
     _assert_nothing_written(tmp_path)
 

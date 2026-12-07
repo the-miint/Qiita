@@ -1,4 +1,4 @@
-"""`qiita-admin backfill feature-genome`: replace the data plane's `feature_genome`
+"""`qiita-admin reference feature-genome-sync`: replace the data plane's `feature_genome`
 mirror with `qiita.feature_genome`, the same sync a reference load ends with
 (`actions.library.sync_feature_genome_data`), for a first deploy, a failed post-load
 sync or a Postgres change outside a load.
@@ -13,23 +13,24 @@ import sys
 import asyncpg
 import pyarrow.flight as flight
 
-from ...actions.library import sync_feature_genome_data
+from ...actions.library import feature_genome_sync_dest, sync_feature_genome_data
 from ...config import Settings
 from ._helpers import EXIT_PRECONDITION_FAILED, open_admin_pool
 
 
-def add_feature_genome_parser(backfill_sub: argparse._SubParsersAction) -> None:
-    p = backfill_sub.add_parser(
-        "feature-genome",
+def add_feature_genome_parser(reference_sub: argparse._SubParsersAction) -> None:
+    p = reference_sub.add_parser(
+        "feature-genome-sync",
         help="Replace the data plane's feature_genome mirror from Postgres",
         description=(
             "The reference genome map is served from the lake's copy of"
             " qiita.feature_genome, which each reference load replaces as its last step."
             " This replaces it now: after a deploy that adds the mirror, a load whose"
-            " sync failed, or a change to the links outside a load (the WoL genome"
-            " repair). Whole and idempotent. Without --execute it only says what it would"
-            " do. Needs the control plane's environment (control-plane.env):"
-            " DATABASE_URL, FLIGHT_TICKET_SIGNING_KEY, DATA_PLANE_URL and PATH_SCRATCH."
+            " sync failed, or a change to the links outside a load whose own sync"
+            " failed (the WoL genome repair syncs after it commits). Whole and"
+            " idempotent. Without --execute it only says what it would do. Needs the"
+            " control plane's environment (control-plane.env): DATABASE_URL,"
+            " FLIGHT_TICKET_SIGNING_KEY, DATA_PLANE_URL and PATH_SCRATCH."
         ),
     )
     p.add_argument(
@@ -49,7 +50,7 @@ async def _run(settings: Settings, *, execute: bool) -> tuple[int, int | None]:
         assert settings.path_scratch_staging is not None
         synced = await sync_feature_genome_data(
             pool=pool,
-            dest=settings.path_scratch_staging / "feature_genome" / "feature_genome.parquet",
+            dest=feature_genome_sync_dest(settings.path_scratch_staging),
             signing_key=settings.flight_signing_key,
             data_plane_url=settings.data_plane_url,
         )
