@@ -981,10 +981,18 @@ async def test_purge_unknown_alignment_is_404_and_negative_idx_is_422(client, rr
     assert delete.calls == []
 
 
-async def test_a_failed_purge_is_502(client, rr, delete):
+@pytest.mark.parametrize("error", ["flight", "refusal"], ids=["flight-error", "refused"])
+async def test_a_failed_purge_is_502(client, rr, delete, error):
+    """A `FlightError` and a data-plane refusal (`ArrowInvalid`, not a `FlightError`)
+    both answer 502."""
+    import pyarrow as pa
     import pyarrow.flight as flight
 
-    delete.error = flight.FlightUnavailableError("data plane down")
+    delete.error = (
+        flight.FlightUnavailableError("data plane down")
+        if error == "flight"
+        else pa.ArrowInvalid("failed precondition: refused")
+    )
     resp = await _purge(client, rr.alignment_idx, 0)
     assert resp.status_code == 502
     assert "again" in resp.json()["detail"]

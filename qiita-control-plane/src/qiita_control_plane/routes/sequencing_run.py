@@ -124,7 +124,7 @@ from qiita_common.models import (
 )
 
 from .. import align_planner, block_planner
-from ..actions.library import delete_pool_reads_data
+from ..actions.library import DataPlaneRefused, delete_pool_reads_data
 from ..actions.sequenced_pool import (
     PreflightNotEditable,
     SequencedPoolDeleteBlocked,
@@ -1489,7 +1489,7 @@ async def delete_sequenced_pool(
         raise HTTPException(status_code=409, detail=str(exc))
 
     # DuckLake data first (idempotent, atomic delete-by-prep_sample_idx in the
-    # data plane). A FlightError here means nothing has been removed yet — 502
+    # data plane). A FlightError or DataPlaneRefused here means nothing has been removed yet — 502
     # so the operator can re-run the idempotent DELETE.
     try:
         purge = await delete_pool_reads_data(
@@ -1497,7 +1497,7 @@ async def delete_sequenced_pool(
             signing_key=signing_key,
             data_plane_url=data_plane_url,
         )
-    except _flight.FlightError as exc:
+    except (_flight.FlightError, DataPlaneRefused) as exc:
         raise HTTPException(
             status_code=502,
             detail=f"data plane sequenced-pool read purge failed; nothing removed yet: {exc}",

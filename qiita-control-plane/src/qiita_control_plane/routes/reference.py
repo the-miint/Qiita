@@ -83,6 +83,7 @@ from qiita_common.models import (
 from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
 
 from ..actions.library import (
+    DataPlaneRefused,
     MirrorSyncNoAnswer,
     MirrorSyncRefused,
     current_placement_runs,
@@ -998,7 +999,7 @@ async def delete_reference(
             signing_key=signing_key,
             data_plane_url=data_plane_url,
         )
-    except _flight.FlightError as exc:
+    except (_flight.FlightError, DataPlaneRefused) as exc:
         raise HTTPException(
             status_code=502,
             detail=f"data plane reference delete failed; nothing removed yet: {exc}",

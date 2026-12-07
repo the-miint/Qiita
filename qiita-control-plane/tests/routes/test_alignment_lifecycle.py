@@ -567,13 +567,20 @@ async def test_abandon_refuses_while_a_released_block_runs(client, lc, purge):
     )
 
 
-async def test_a_failed_purge_leaves_the_abandon_committed_and_is_retried(client, lc, purge):
+@pytest.mark.parametrize("error", ["flight", "refusal"], ids=["flight-error", "refused"])
+async def test_a_failed_purge_leaves_the_abandon_committed_and_is_retried(client, lc, purge, error):
     """The purge runs after the commit, so its failure leaves the plan abandoned and
     the gates cleared (no gate a redrive could complete over purged rows), and a
-    second call purges what the first could not."""
+    second call purges what the first could not. A data-plane refusal (`ArrowInvalid`,
+    not a `FlightError`) answers 502 like a `FlightError`."""
+    import pyarrow as pa
     import pyarrow.flight as flight
 
-    purge.error = flight.FlightUnavailableError("data plane down")
+    purge.error = (
+        flight.FlightUnavailableError("data plane down")
+        if error == "flight"
+        else pa.ArrowInvalid("failed precondition: refused")
+    )
     a = lc["samples"][0]
     block, _wt = await lc["make_block"](
         [(a, 1, 100)], block_state="pending", ticket_state=WorkTicketState.FAILED

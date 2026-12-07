@@ -62,6 +62,7 @@ from ..actions.align_rerun import (
     purge_alignment_sample_rows,
     rerun_align_block,
 )
+from ..actions.library import DataPlaneRefused
 from ..auth.guards import (
     require_complete_profile,
     require_human,
@@ -276,7 +277,7 @@ async def abandon_alignment_plan_route(
             status_code=409,
             detail={"reason": str(exc), "work_ticket_idx": exc.work_ticket_idxs},
         ) from exc
-    except _flight.FlightError as exc:
+    except (_flight.FlightError, DataPlaneRefused) as exc:
         raise HTTPException(
             status_code=502,
             detail=(
@@ -420,7 +421,7 @@ async def purge_alignment_sample_rows_route(
         raise HTTPException(status_code=404, detail=ALIGNMENT_NOT_FOUND_DETAIL)
     except SampleGated as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except _flight.FlightError as exc:
+    except (_flight.FlightError, DataPlaneRefused) as exc:
         raise HTTPException(
             status_code=502, detail=f"the data plane delete failed; call again to retry: {exc}"
         ) from exc

@@ -19,11 +19,12 @@ it differently.
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import itertools
 import json
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
 from pathlib import Path
@@ -2861,15 +2862,17 @@ async def delete_reference_data(
     DuckLake `reference_membership` — shared features keep their sequences.
 
     Idempotent: a reference whose data never loaded deletes zero rows. Raises
-    pyarrow.flight.FlightError on transport / data-plane failure."""
-    results = await run_signed_flight_call(
-        lambda: sign_action(
-            action="delete_reference",
-            payload={"reference_idx": reference_idx},
-            secret=signing_key,
-        ),
-        lambda token: _do_action("delete_reference", data_plane_url, token),
-    )
+    pyarrow.flight.FlightError on transport / data-plane failure, DataPlaneRefused
+    when the data plane refuses."""
+    with data_plane_refusal("delete_reference"):
+        results = await run_signed_flight_call(
+            lambda: sign_action(
+                action="delete_reference",
+                payload={"reference_idx": reference_idx},
+                secret=signing_key,
+            ),
+            lambda token: _do_action("delete_reference", data_plane_url, token),
+        )
     if not results:
         return {}
     return json.loads(results[0].body.to_pybytes())
@@ -2892,17 +2895,19 @@ async def delete_pool_reads_data(
 
     Idempotent: an empty set short-circuits without a Flight call (returns `{}`);
     a pool whose reads were never written deletes zero rows. Raises
-    pyarrow.flight.FlightError on transport / data-plane failure."""
+    pyarrow.flight.FlightError on transport / data-plane failure, DataPlaneRefused
+    when the data plane refuses."""
     if not prep_sample_idxs:
         return {}
-    results = await run_signed_flight_call(
-        lambda: sign_action(
-            action="delete_pool_reads",
-            payload={"prep_sample_idxs": prep_sample_idxs},
-            secret=signing_key,
-        ),
-        lambda token: _do_action("delete_pool_reads", data_plane_url, token),
-    )
+    with data_plane_refusal("delete_pool_reads"):
+        results = await run_signed_flight_call(
+            lambda: sign_action(
+                action="delete_pool_reads",
+                payload={"prep_sample_idxs": prep_sample_idxs},
+                secret=signing_key,
+            ),
+            lambda token: _do_action("delete_pool_reads", data_plane_url, token),
+        )
     if not results:
         return {}
     return json.loads(results[0].body.to_pybytes())
@@ -3008,10 +3013,30 @@ class MirrorSyncNoAnswer(RuntimeError):
     loaded."""
 
 
-class MirrorSyncRefused(RuntimeError):
-    """The data plane refused a mirror sync's DoAction. A refusal (a failed
-    precondition, an invalid argument) reaches pyarrow 23 as an `ArrowException` that
-    is not a `FlightError` (`ArrowInvalid`); the cause is chained."""
+class DataPlaneRefused(RuntimeError):
+    """The data plane refused a DoAction. A refusal (a failed precondition, an invalid
+    argument) reaches pyarrow 23 as an `ArrowException` that is not a `FlightError`
+    (`ArrowInvalid`); `data_plane_refusal` raises this in its place, cause chained."""
+
+
+class MirrorSyncRefused(DataPlaneRefused):
+    """The data plane refused a mirror sync's DoAction (`DataPlaneRefused`)."""
+
+
+@contextlib.contextmanager
+def data_plane_refusal(
+    action: str, error: type[DataPlaneRefused] = DataPlaneRefused
+) -> Iterator[None]:
+    """Raise `error` for a data-plane refusal of `action` inside the block. A
+    `FlightError` passes unchanged: every concrete one is also an `ArrowException`.
+    Used where a route maps the failure, not in the primitives the runner retries,
+    which classify the raw pyarrow types (`runner._reconstruct`)."""
+    try:
+        yield
+    except _flight.FlightError:
+        raise
+    except pa.ArrowException as exc:
+        raise error(f"{action} was refused: {exc}") from exc
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -3059,7 +3084,7 @@ async def _sync_lake_mirror(
         await conn.execute("SELECT pg_advisory_xact_lock($1)", spec.lock_key)
         dest.parent.mkdir(parents=True, exist_ok=True)
         await write_rows(conn, dest)
-        try:
+        with data_plane_refusal(spec.action, MirrorSyncRefused):
             results = await run_signed_flight_call(
                 lambda: sign_action(
                     action=spec.action, payload={"dest": str(dest)}, secret=signing_key
@@ -3068,11 +3093,6 @@ async def _sync_lake_mirror(
                     spec.action, data_plane_url, token, spec.do_action_timeout_s
                 ),
             )
-        except _flight.FlightError:
-            # Every concrete FlightError is also an ArrowException; it stays as it is.
-            raise
-        except pa.ArrowException as exc:
-            raise MirrorSyncRefused(f"{spec.action} was refused: {exc}") from exc
     if not results:
         raise MirrorSyncNoAnswer(f"{spec.action} returned no result body")
     return json.loads(results[0].body.to_pybytes())[spec.answer_key]
