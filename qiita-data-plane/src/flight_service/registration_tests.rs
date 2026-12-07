@@ -3074,14 +3074,14 @@ fn placement_current_macros_follow_membership_and_the_placements_asked_for() {
     );
     assert!(runs(&[placement_none]).is_empty());
     let stale = |placements: &[i64]| {
-        crate::flight_service::export::stale_placement_runs(&reader, placements)
+        let mut runs = crate::flight_service::export::stale_placement_runs(&reader, placements)
             .unwrap()
             .into_iter()
             .filter(|r| r.prep_sample_idx == prep_sample)
             .map(|r| r.processing_idx)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        runs.sort_unstable();
+        runs
     };
     assert!(
         stale(&[placement_a, placement_b]).is_empty(),

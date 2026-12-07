@@ -97,8 +97,8 @@ def fake_placement(monkeypatch) -> dict:
     genome_idx, edge_num, like_weight_ratio, distal_length, pendant_length)` tuples the
     selected-placement DoGet streams, in `PLACEMENT_GENOME_SELECTED_COLUMNS` order;
     `state["error"]` an exception the DoGet raises. `state["filters"]` collects
-    `(table, filter)` per `sign_ticket` call and `state["runs_asked"]` the placements
-    each DoAction call named.
+    `(table, filter)` per `sign_ticket` call, `state["runs_asked"]` the placements each
+    DoAction call named, and `state["calls"]` the two reads in order (`rows`, `runs`).
     """
     import json
 
@@ -115,6 +115,7 @@ def fake_placement(monkeypatch) -> dict:
         "error": None,
         "filters": [],
         "runs_asked": [],
+        "calls": [],
     }
 
     async def _fake_build(pool, reference_idx):
@@ -124,6 +125,7 @@ def fake_placement(monkeypatch) -> dict:
 
     async def _fake_runs(*, processing_idxs, signing_key, data_plane_url):
         state["runs_asked"].append(list(processing_idxs))
+        state["calls"].append("runs")
         stale = [
             PlacementRunKey(prep_sample_idx=ps, processing_idx=p, assembly_processing_idx=0)
             for ps, p in state["stale"]
@@ -131,6 +133,7 @@ def fake_placement(monkeypatch) -> dict:
         return json.dumps({"runs": [], "stale_runs": [r.model_dump() for r in stale]}).encode()
 
     def _fake_do_get(url, ticket_bytes):
+        state["calls"].append("rows")
         if state["error"] is not None:
             raise state["error"]
         types = [pa.int64()] * 4 + [pa.float64()] * 3

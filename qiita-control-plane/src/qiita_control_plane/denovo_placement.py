@@ -54,9 +54,9 @@ def do_get_placement(data_plane_url: str, ticket_bytes: bytes) -> pa.Table:
 
 async def _placements_on_build(
     pool: asyncpg.Pool, *, assembly_processing_idx: int, reference_index_idx: int
-) -> dict[int, str]:
+) -> dict[int, tuple[str, float]]:
     """The active placements of the assembly processing on the build, at any cap
-    fraction and placer version: `{processing_idx: params_hash hex}`."""
+    fraction and placer version: `{processing_idx: (params_hash hex, cap_fraction)}`."""
     idxs = await processing_idxs_containing(
         pool,
         {
@@ -66,32 +66,29 @@ async def _placements_on_build(
         },
     )
     rows = await pool.fetch(
-        "SELECT processing_idx, params_hash FROM qiita.processing"
-        " WHERE processing_idx = ANY($1::bigint[]) AND status = $2",
+        "SELECT processing_idx, params_hash, (params ->> 'cap_fraction')::float8 AS cap_fraction"
+        " FROM qiita.processing WHERE processing_idx = ANY($1::bigint[]) AND status = $2",
         idxs,
         ProcessingStatus.ACTIVE.value,
     )
-    return {r["processing_idx"]: bytes(r["params_hash"]).hex() for r in rows}
+    return {r["processing_idx"]: (bytes(r["params_hash"]).hex(), r["cap_fraction"]) for r in rows}
 
 
-def _stale_in_cohort(answer: bytes, cohort: set[int]) -> list[int]:
-    """The prep_samples of `cohort` with a stale run in the `current_placement_runs`
-    answer. Parses on a worker thread: the answer lists every run of the placements."""
+def _stale_in_cohort(answer: bytes, cohort: set[int]) -> list[PlacementRunKey]:
+    """The runs of `cohort`'s prep_samples among the `current_placement_runs` answer's
+    stale ones. Run it off the event loop: the answer lists every run of the
+    placements."""
     stale = json.loads(answer)["stale_runs"]
-    return sorted(
-        {
-            run.prep_sample_idx
-            for run in map(PlacementRunKey.model_validate, stale)
-            if run.prep_sample_idx in cohort
-        }
-    )
+    return [
+        run for run in map(PlacementRunKey.model_validate, stale) if run.prep_sample_idx in cohort
+    ]
 
 
-def _answer(selected: pa.Table, params_hash: dict[int, str]) -> pa.Table:
+def _answer(selected: pa.Table, params_hash: dict[int, tuple[str, float]]) -> pa.Table:
     """The selected rows in `PLACEMENT_ANSWER_SCHEMA`, each placement named by its
     params_hash."""
     hashes = pa.array(
-        [params_hash[idx] for idx in selected.column("processing_idx").to_pylist()],
+        [params_hash[idx][0] for idx in selected.column("processing_idx").to_pylist()],
         pa.string(),
     )
     columns = {name: selected.column(name) for name in selected.column_names}
@@ -116,8 +113,10 @@ async def fetch_denovo_placement(
     it. Raises `StalePlacementRuns`, or `PlacementFetchError` when a data-plane read
     fails.
 
-    The stale check runs after the rows are read: a run that goes stale before the
-    read has no rows in it, and is refused then rather than counted as unplaced."""
+    The stale check runs after the rows are read, so a run that is stale when they are
+    read is refused rather than counted as unplaced. The two are separate reads of the
+    lake: a run placed again, with the same params, between them is neither refused nor
+    read."""
     build = await active_krepp_build(pool, reference_idx)
     if build is None:
         return PLACEMENT_ANSWER_SCHEMA.empty_table()
@@ -149,14 +148,23 @@ async def fetch_denovo_placement(
         ) from exc
     stale = await asyncio.to_thread(_stale_in_cohort, answer, set(cohort))
     if stale:
-        shown = ", ".join(str(i) for i in stale[:MAX_REPORTED_IDS])
-        more = f" and {len(stale) - MAX_REPORTED_IDS} more" if len(stale) > MAX_REPORTED_IDS else ""
+        samples = sorted({run.prep_sample_idx for run in stale})
+        shown = ", ".join(str(i) for i in samples[:MAX_REPORTED_IDS])
+        more = (
+            f" and {len(samples) - MAX_REPORTED_IDS} more"
+            if len(samples) > MAX_REPORTED_IDS
+            else ""
+        )
+        commands = "; ".join(
+            f"`qiita-admin backfill assembly-placement --reference-idx {reference_idx}"
+            f" --cap-fraction {cap}`"
+            for cap in sorted({params_hash[run.processing_idx][1] for run in stale})
+        )
         raise StalePlacementRuns(
-            f"{len(stale)} prep_sample(s) of the cohort ({shown}{more}) were placed on"
-            f" reference {reference_idx}'s active krepp build before their assembly run"
-            f" {assembly_processing_idx} last changed which contigs make up each genome,"
-            " so those placements no longer describe its genomes. An operator places them"
-            " again on the host (`qiita-admin backfill assembly-placement`); then build"
-            " the table again."
+            f"{len(samples)} prep_sample(s) of the cohort ({shown}{more}) were placed on"
+            f" reference {reference_idx}'s active krepp build before assembly processing"
+            f" {assembly_processing_idx} last changed which contigs make up their genomes,"
+            " so those placements no longer describe them. An operator places them again"
+            f" on the host ({commands}); then build the table again."
         )
     return await asyncio.to_thread(_answer, selected, params_hash)

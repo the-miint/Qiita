@@ -73,7 +73,8 @@ PHYLOGENY_COLUMNS = (
 # apart and does not need to: within one reference it is one numbering either way. It is
 # carried from BEFORE the shear, unlike the `node_index` beside it, which the shear
 # reindexes. A de novo genome's tip, and the node its placement split an edge at, are
-# not edges of the reference's tree; `resolved_tree_sql` says what they carry.
+# not edges of the reference's tree; what they carry is miint's
+# (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements).
 # No `feature_idx` — a tip is named with the handle its row in the table carries.
 #
 # The types are written out only because the empty path below has to produce them without

@@ -641,11 +641,16 @@ async def test_placement_refuses_a_stale_run_of_the_cohort(ctx, run, placements)
     state["stale"] = [(ps + 10**9, idx["a"])]
     control = await ctx["admin"].post(_placement_url(run["minted_run"]), json=body)
     assert control.status_code == 200, control.text
-    state["stale"] = [(ps, idx["a"])]
+    state["stale"] = [(ps, idx["b"])]
+    state["calls"].clear()
     resp = await ctx["admin"].post(_placement_url(run["minted_run"]), json=body)
     assert resp.status_code == 409, resp.text
     detail = resp.json()["detail"]
-    assert f"({ps})" in detail and "qiita-admin backfill assembly-placement" in detail
+    assert f"({ps})" in detail
+    # The command that places the stale run again: its own cap fraction, not the default.
+    assert "qiita-admin backfill assembly-placement --reference-idx 1 --cap-fraction 0.5" in detail
+    # The runs are read after the rows, so a run stale when the rows were read refuses.
+    assert state["calls"] == ["rows", "runs"]
 
 
 async def test_placement_runs_its_gates_before_reading_the_lake(ctx, run, placements):
