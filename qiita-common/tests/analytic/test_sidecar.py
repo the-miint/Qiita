@@ -129,7 +129,7 @@ def test_the_staged_tree_drops_a_tips_own_name():
 def test_the_shear_input_names_tips_from_the_published_labels():
     """The tree the shear reads speaks the table's vocabulary, so a keep-set of
     published handles and the tree cannot disagree about which tip is which."""
-    published, _, _, keep_set = ft.shear_input_statements(denovo=False)
+    published, _, _, _, keep_set = ft.shear_input_statements(denovo=False)
     assert f"CREATE VIEW {ft.SHEAR_INPUT_RELATION} AS" in published
     assert "WHEN NOT p.is_tip THEN p.name" in published
     assert "WHEN b.feature_idx IS NULL THEN pub.feature_id" in published
@@ -142,9 +142,9 @@ def test_the_shear_input_names_tips_from_the_published_labels():
 
 def test_a_reference_only_build_reads_no_de_novo_relation():
     """A reference-only build stages neither the de novo map nor placements; its
-    placement and no-placement views are empty and name neither."""
-    _, placements, without_placement, _ = ft.shear_input_statements(denovo=False)
-    for sql in (placements, without_placement):
+    placement, no-placement and gap views are empty and name neither."""
+    _, placements, without_placement, gap, _ = ft.shear_input_statements(denovo=False)
+    for sql in (placements, without_placement, gap):
         assert ft.DENOVO_PLACEMENT_TABLE not in sql
         assert ft.DENOVO_MAP_TABLE not in sql
         assert sql.endswith("WHERE false")
@@ -154,11 +154,11 @@ def test_a_combined_build_places_only_published_de_novo_genomes_by_their_handles
     """The placements are named by the genome's published handle, and an unpublished
     genome's rows drop out of the inner join; a published de novo genome with no
     placement is the set the keep-set leaves out."""
-    _, placements, without_placement, _ = ft.shear_input_statements(denovo=True)
-    assert (
-        f"FROM {ft.DENOVO_PLACEMENT_TABLE} p JOIN {ft.GENOME_LABEL_TABLE} l USING (genome_idx)"
-        in placements
+    _, placements, without_placement, gap, _ = ft.shear_input_statements(
+        denovo=True, mag_placement=ft.MAG_PLACEMENT_CONSENSUS
     )
+    assert f"FROM {ft.DENOVO_PLACEMENT_TABLE}) p JOIN {ft.GENOME_LABEL_TABLE} l" in placements
+    assert f"JOIN {ft.DENOVO_PLACEMENT_GAP_TABLE} g" in gap
     assert "l.feature_id AS fragment_id" in placements
     assert f"SEMI JOIN {ft.DENOVO_MAP_TABLE} m ON m.genome_id = l.genome_idx" in without_placement
     assert (
@@ -242,6 +242,7 @@ def test_the_clearance_shears_then_releases_the_whole_reference_tree():
     assert statements[1:] == (
         f"DROP VIEW {ft.RESOLVED_TREE_RELATION}",
         f"DROP VIEW {ft.SHEAR_KEEP_SET_RELATION}",
+        f"DROP VIEW {ft.DENOVO_PLACEMENT_GAP_RELATION}",
         f"DROP VIEW {ft.DENOVO_WITHOUT_PLACEMENT_RELATION}",
         f"DROP VIEW {ft.PLACEMENT_INPUT_RELATION}",
         f"DROP VIEW {ft.SHEAR_INPUT_RELATION}",
@@ -275,6 +276,8 @@ def _tree_check(**overrides):
         "multi_tip_example": None,
         "blocked_tip_example": None,
         "denovo_without_placement": 0,
+        "denovo_stale_run": 0,
+        "denovo_no_current_placement": 0,
         "has_placements": False,
     } | overrides
     return ft.check_tree_diagnostics(**row)
@@ -426,3 +429,9 @@ def test_a_repeated_sequence_of_an_unpublished_feature_is_not_the_tables_concern
         sequenced = [("QF1", "ACGT"), ("QF9", "GG"), ("QF9", "CC")]
         _sequences_setup(con, published=["QF1"], sequenced=sequenced)
         assert _sequences_check(con).rows == 1
+
+
+@pytest.mark.parametrize("rule", [None, "best"])
+def test_a_combined_build_needs_a_mag_placement_rule(rule):
+    with pytest.raises(ValueError, match="needs a MAG placement rule"):
+        ft.shear_input_statements(denovo=True, mag_placement=rule)

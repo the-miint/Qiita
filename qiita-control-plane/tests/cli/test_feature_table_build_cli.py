@@ -32,6 +32,7 @@ from qiita_common.models import (
     DefinitionKind,
     deprecated_read_refusal,
 )
+from qiita_common.placement_constants import DEFAULT_CAP_FRACTION
 
 from qiita_control_plane.cli.user import feature_table as ftc
 from qiita_control_plane.cli.user._helpers import _UNSET
@@ -264,6 +265,9 @@ def _namespace(tmp_path, **overrides) -> argparse.Namespace:
         "format": ftc.DEFAULT_TABLE_FORMAT,
         "taxonomy": False,
         "tree": False,
+        "mag_placement": None,
+        "placement_cap_fraction": DEFAULT_CAP_FRACTION,
+        "tree_without_denovo_placement": False,
         "include_deprecated": False,
         "include_deprecated_upstream": False,
         "as_of_event": None,
@@ -1622,14 +1626,20 @@ def _patched_combined(
     resolve=None,
     quality=None,
     placements=None,
+    placement_hash="aa11",
+    stale=(),
+    other_settings=0,
 ):
     """`_patched`, plus the four de novo seams. Returns the same recorder, with
     `denovo_map_samples`, `denovo_quality_samples`, `denovo_lengths_samples` and
     `arm_tickets` added. `quality` maps a genome_idx to its `(completeness,
     contamination)`; a genome it does not name scores `_PASSING_SCORES`. `placements` is
     the rows the assembly placement route serves, `(prep_sample_idx, genome_idx,
-    edge_id, like_weight_ratio, distal_length, pendant_length, placement_params_hash)`;
-    each call is recorded in `placement_calls`, and the phylogeny streams numbered."""
+    edge_id, like_weight_ratio, distal_length, pendant_length, placement_params_hash)`,
+    each a MAG candidate on its consensus edge; `placement_hash`, `stale` and
+    `other_settings` are the answer's metadata (an empty `placement_hash`: no current
+    placement). Each call is recorded in `placement_calls`, and the phylogeny streams
+    numbered."""
     # The exported-feature mint has to answer for BOTH arms' genomes: a qiita genome
     # is minted a handle exactly as a reference one is, which is the point of the two
     # arms sharing one `qiita.genome` space.
@@ -1686,16 +1696,35 @@ def _patched_combined(
     monkeypatch.setattr(ftc, "_fetch_assembly_genome_quality", _assembly_quality)
     rec["placement_calls"] = []
 
-    def _assembly_placement(base_url, token, *, processing_idx, prep_sample_idx, reference_idx):
-        rec["placement_calls"].append((processing_idx, list(prep_sample_idx), reference_idx))
-        rows = [r for r in placements or [] if r[0] in prep_sample_idx]
-        types = [pa.int64()] * 3 + [pa.float64()] * 3 + [pa.string()]
-        return pa.table(
+    def _assembly_placement(
+        base_url, token, *, processing_idx, prep_sample_idx, reference_idx, cap_fraction
+    ):
+        rec["placement_calls"].append(
+            (processing_idx, list(prep_sample_idx), reference_idx, cap_fraction)
+        )
+        rows = [
             {
-                name: pa.array([r[i] for r in rows], types[i])
-                for i, name in enumerate(ft.DENOVO_PLACEMENT_COLUMNS)
+                "prep_sample_idx": ps,
+                "genome_idx": genome,
+                "kind": "MAG",
+                "edge_num": edge,
+                "like_weight_ratio": lwr,
+                "distal_length": distal,
+                "pendant_length": pendant,
+                "on_consensus_edge": True,
+                "placement_params_hash": params_hash,
+            }
+            for ps, genome, edge, lwr, distal, pendant, params_hash in placements or []
+            if ps in prep_sample_idx
+        ]
+        schema = ft.denovo_placement_arrow_schema().with_metadata(
+            {
+                ft.PLACEMENT_METADATA_PARAMS_HASH: placement_hash.encode(),
+                ft.PLACEMENT_METADATA_STALE_PREP_SAMPLES: json.dumps(list(stale)).encode(),
+                ft.PLACEMENT_METADATA_OTHER_SETTINGS: str(other_settings).encode(),
             }
         )
+        return pa.Table.from_pylist(rows, schema=schema)
 
     monkeypatch.setattr(ftc, "_fetch_assembly_placement", _assembly_placement)
 
@@ -1780,7 +1809,7 @@ def test_a_combined_tree_inserts_placed_de_novo_genomes_and_counts_the_rest(
     it. One placement read for the de novo part, over its whole cohort, on the table's
     reference."""
     rec = _patched_combined(monkeypatch, placements=[(1, 900, 0, 1.0, 0.05, 0.01, "aa11")])
-    args = _namespace(tmp_path, denovo_alignment_idx=4, tree=True)
+    args = _combined_tree_args(tmp_path)
 
     assert ftc._handle_feature_table_build(args, parser=None) == 0
     tips = _tree_tips(tmp_path / "table.tree.parquet")
@@ -1789,15 +1818,91 @@ def test_a_combined_tree_inserts_placed_de_novo_genomes_and_counts_the_rest(
     branch, edge_id, parent = tips["qiita-900"]
     assert (branch, edge_id) == (pytest.approx(0.01), None)
     assert parent == tips["GCF_100"][2]
-    assert rec["placement_calls"] == [(11, [1, 2], 9)]
+    assert rec["placement_calls"] == [(11, [1, 2], 9, DEFAULT_CAP_FRACTION)]
     assert _manifest(tmp_path)["table"]["denovo"]["tree"] == {
+        "mag_placement": ft.MAG_PLACEMENT_CONSENSUS,
+        "cap_fraction": DEFAULT_CAP_FRACTION,
         "placement_params_hashes": ["aa11"],
         "genomes_without_selected_placement": 1,
+        "genomes_in_stale_runs": 0,
+        "genomes_with_no_current_placement": 0,
     }
     assert (
-        "note: 1 published de novo genome(s) have no selected placement on reference 9's tree"
-        in capsys.readouterr().err
+        "note: 1 published de novo genome(s) have no selected placement on reference 9's"
+        " tree and are left out of it" in capsys.readouterr().err
     )
+
+
+def _combined_tree_args(tmp_path, **overrides):
+    return _namespace(
+        tmp_path,
+        denovo_alignment_idx=4,
+        tree=True,
+        mag_placement=ft.MAG_PLACEMENT_CONSENSUS,
+        **overrides,
+    )
+
+
+def test_a_combined_tree_refuses_an_assembly_with_no_current_placement(
+    monkeypatch, tmp_path, capsys
+):
+    """The route found no placement with the current settings: the build names the
+    placements under other settings and the backfill, and writes nothing. With
+    --tree-without-denovo-placement it builds, and counts both genomes by that reason."""
+    _patched_combined(monkeypatch, placement_hash="", other_settings=3)
+
+    assert ftc._handle_feature_table_build(_combined_tree_args(tmp_path), parser=None) == 1
+    err = capsys.readouterr().err
+    assert "2 published de novo genome(s) come from assembly runs that have not been placed" in err
+    assert "3 placement(s) of their assembly processing exist under other settings" in err
+    assert (
+        f"qiita-admin backfill assembly-placement --reference-idx 9"
+        f" --cap-fraction {DEFAULT_CAP_FRACTION}" in err
+    )
+    assert not (tmp_path / "table.tree.parquet").exists()
+
+    args = _combined_tree_args(tmp_path, tree_without_denovo_placement=True)
+    assert ftc._handle_feature_table_build(args, parser=None) == 0
+    tips = _tree_tips(tmp_path / "table.tree.parquet")
+    assert "qiita-900" not in tips and "qiita-901" not in tips
+    tree = _manifest(tmp_path)["table"]["denovo"]["tree"]
+    assert (
+        tree["genomes_without_selected_placement"],
+        tree["genomes_with_no_current_placement"],
+    ) == (
+        2,
+        2,
+    )
+
+
+def test_a_combined_tree_leaves_out_and_counts_a_stale_runs_genomes(monkeypatch, tmp_path):
+    """Sample 1's run was placed over an earlier membership: qiita-900 is left out and
+    counted by that reason, and the build goes on."""
+    _patched_combined(monkeypatch, stale=[1])
+
+    assert ftc._handle_feature_table_build(_combined_tree_args(tmp_path), parser=None) == 0
+    tree = _manifest(tmp_path)["table"]["denovo"]["tree"]
+    assert (tree["genomes_without_selected_placement"], tree["genomes_in_stale_runs"]) == (2, 1)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"denovo_alignment_idx": 4, "tree": True}, "needs --mag-placement"),
+        ({"tree": True, "mag_placement": "consensus"}, "--mag-placement only apply"),
+        ({"denovo_alignment_idx": 4, "mag_placement": "consensus"}, "--mag-placement only apply"),
+        ({"tree": True, "tree_without_denovo_placement": True}, "--tree-without-denovo-placement"),
+        ({"tree": True, "placement_cap_fraction": 0.5}, "--placement-cap-fraction"),
+    ],
+)
+def test_the_placement_flags_are_refused_where_they_mean_nothing(
+    monkeypatch, tmp_path, capsys, overrides, message
+):
+    rec = _patched_combined(monkeypatch)
+
+    assert ftc._handle_feature_table_build(_namespace(tmp_path, **overrides), parser=None) == 1
+    assert message in capsys.readouterr().err
+    assert rec["placement_calls"] == []
 
 
 def test_a_placement_of_a_genome_the_map_does_not_hold_stops_the_build(
@@ -1807,7 +1912,7 @@ def test_a_placement_of_a_genome_the_map_does_not_hold_stops_the_build(
     the tree would describe other genomes than the table. Control: the same build with
     the run's own genome placed succeeds (the test above)."""
     _patched_combined(monkeypatch, placements=[(1, 999, 0, 1.0, 0.05, 0.01, "aa11")])
-    args = _namespace(tmp_path, denovo_alignment_idx=4, tree=True)
+    args = _combined_tree_args(tmp_path)
 
     assert ftc._handle_feature_table_build(args, parser=None) == 1
     assert "did not hold when this build read it" in capsys.readouterr().err
@@ -3283,13 +3388,17 @@ def test_the_placement_fetch_posts_the_cohort_and_reads_the_routes_parquet(monke
         {
             "prep_sample_idx": [1, 1],
             "genome_idx": [900, 901],
+            "kind": ["MAG", "LCG"],
             "edge_num": [3, 4],
             "like_weight_ratio": [0.75, 1.0],
             "distal_length": [0.05, 0.1],
             "pendant_length": [0.01, 0.02],
-            "placement_params_hash": ["aa11", "bb22"],
+            "on_consensus_edge": [True, False],
+            "placement_params_hash": ["aa11", "aa11"],
         },
-        schema=ft.denovo_placement_arrow_schema(),
+        schema=ft.denovo_placement_arrow_schema().with_metadata(
+            {ft.PLACEMENT_METADATA_PARAMS_HASH: b"aa11"}
+        ),
     )
     calls = []
 
@@ -3299,13 +3408,19 @@ def test_the_placement_fetch_posts_the_cohort_and_reads_the_routes_parquet(monke
 
     monkeypatch.setattr(ftc._common, "fetch_binary", _fetch_binary)
     got = ftc._fetch_assembly_placement(
-        "http://cp", "tok", processing_idx=55, prep_sample_idx=[1, 2], reference_idx=7
+        "http://cp",
+        "tok",
+        processing_idx=55,
+        prep_sample_idx=[1, 2],
+        reference_idx=7,
+        cap_fraction=0.5,
     )
     assert got.equals(answer)
+    assert got.schema.metadata[ft.PLACEMENT_METADATA_PARAMS_HASH] == b"aa11"
     assert calls == [
         (
             PATH_ASSEMBLY_PREFIX + PATH_ASSEMBLY_PLACEMENT_PARQUET.format(processing_idx=55),
             PARQUET_MEDIA_TYPE,
-            {"reference_idx": 7, "prep_sample_idx": [1, 2]},
+            {"reference_idx": 7, "prep_sample_idx": [1, 2], "cap_fraction": 0.5},
         )
     ]

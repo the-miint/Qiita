@@ -1182,10 +1182,10 @@ def _stage_phylogeny(
     conn.execute(ft.phylogeny_table_sql("_phylo_src"))
 
 
-def _shear(conn, *, denovo: bool = False) -> ft.TreeClearance:
+def _shear(conn, *, denovo: bool = False, mag_placement: str | None = None) -> ft.TreeClearance:
     """Drive the shear protocol as the client does: define the shear's inputs, insert
     the placements, diagnose, check, then run what the clearance carries."""
-    for sql in ft.shear_input_statements(denovo=denovo):
+    for sql in ft.shear_input_statements(denovo=denovo, mag_placement=mag_placement):
         conn.execute(sql)
     (has_placements,) = conn.execute(ft.placement_exists_sql()).fetchone()
     conn.execute(ft.resolved_tree_sql(has_placements=has_placements))
@@ -1234,49 +1234,82 @@ def test_the_sheared_tree_sums_the_branch_length_of_a_collapsed_ancestor(tmp_pat
     assert sum(1 for row in rows if row[5]) == 3
 
 
-def test_a_placed_de_novo_genome_is_a_tip_and_one_without_a_placement_is_counted(tmp_path):
-    """Two published de novo genomes beside the reference rows: QF900 has two candidate
-    edges (c10's and c20's), and the higher `like_weight_ratio` wins; QF901 has none and
-    is left out of the tree and counted. The placed tip and the node it splits c10's
-    edge at carry no `edge_id`; c10 keeps its own, and its branch is cut at
-    `distal_length` (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements).
+def _stage_denovo(conn, edge: dict[str, int], placements: list[tuple]) -> None:
+    """Published de novo genomes QF900-QF904 and their map: QF900, QF901 and QF904 from
+    prep_sample 1, QF902 from prep_sample 2 (its run is stale), QF903 from prep_sample 3
+    (its assembly has no current placement). `placements` are `(genome_idx, kind,
+    edge name, like_weight_ratio, on_consensus_edge, params_hash)` rows of prep_sample 1,
+    staged as the route serves them."""
+    conn.execute(
+        f"INSERT INTO {ft.GENOME_LABEL_TABLE} (genome_idx, feature_id) "
+        f"VALUES (900, 'QF900'), (901, 'QF901'), (902, 'QF902'), (903, 'QF903'), "
+        f"(904, 'QF904')"
+    )
+    conn.execute(
+        f"CREATE TABLE {ft.DENOVO_MAP_TABLE} AS SELECT * FROM (VALUES "
+        f"(1::BIGINT, 9000::BIGINT, 900::BIGINT), (1, 9010, 901), (2, 9020, 902), "
+        f"(3, 9030, 903), (1, 9040, 904)) t(prep_sample_idx, contig_id, genome_id)"
+    )
+    conn.execute(
+        "CREATE TABLE _placement_src (prep_sample_idx BIGINT, genome_idx BIGINT, kind VARCHAR,"
+        " edge_num BIGINT, like_weight_ratio DOUBLE, distal_length DOUBLE,"
+        " pendant_length DOUBLE, on_consensus_edge BOOLEAN, placement_params_hash VARCHAR)"
+    )
+    for genome, kind, edge_name, lwr, consensus, params_hash in placements:
+        conn.execute(
+            "INSERT INTO _placement_src VALUES (1, ?, ?, ?, ?, 0.05, 0.01, ?, ?)",
+            [genome, kind, edge[edge_name], lwr, consensus, params_hash],
+        )
+    conn.execute(ft.denovo_placement_table_sql("_placement_src"))
+    conn.execute(
+        "CREATE TABLE _gap_src AS SELECT * FROM (VALUES "
+        f"(2::BIGINT, '{ft.PLACEMENT_GAP_STALE_RUN}'), "
+        f"(3, '{ft.PLACEMENT_GAP_NO_CURRENT_PLACEMENT}')) t(prep_sample_idx, reason)"
+    )
+    conn.execute(ft.denovo_placement_gap_table_sql("_gap_src"))
+
+
+def _edges(conn) -> dict[str, int]:
+    conn.execute(f"UPDATE {ft.PHYLOGENY_TABLE} SET edge_id = node_index")
+    return dict(
+        conn.execute(
+            f"SELECT f.name, n.edge_id FROM {ft.PHYLOGENY_TABLE} n "
+            f"JOIN _tip_feature f USING (feature_idx)"
+        ).fetchall()
+    )
+
+
+def test_a_placed_de_novo_genome_is_a_tip_and_the_others_are_counted(tmp_path):
+    """Under `consensus`: QF900 is inserted on its consensus candidate (c10's edge),
+    not on c20's; QF901 has no candidate, QF904 none on its consensus edge, QF902's run
+    is stale and QF903's assembly has no current placement, so the four are left out and
+    counted, two of them by reason. The placed tip and the node it splits c10's edge at
+    carry no `edge_id`; c10 keeps its own, and its branch is cut at `distal_length`
+    (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements).
     """
     with _labeled() as conn:
         _stage_phylogeny(conn, tmp_path)
-        conn.execute(f"UPDATE {ft.PHYLOGENY_TABLE} SET edge_id = node_index")
-        edge = dict(
-            conn.execute(
-                f"SELECT f.name, n.edge_id FROM {ft.PHYLOGENY_TABLE} n "
-                f"JOIN _tip_feature f USING (feature_idx)"
-            ).fetchall()
+        edge = _edges(conn)
+        _stage_denovo(
+            conn,
+            edge,
+            [
+                (900, "MAG", "c10", 0.4, True, "h1"),
+                (900, "MAG", "c20", 0.6, False, "h1"),
+                (904, "MAG", "c20", 0.9, False, "h2"),
+            ],
         )
-        conn.execute(
-            f"INSERT INTO {ft.GENOME_LABEL_TABLE} (genome_idx, feature_id) "
-            f"VALUES (900, 'QF900'), (901, 'QF901')"
-        )
-        conn.execute(
-            f"CREATE TABLE {ft.DENOVO_MAP_TABLE} AS SELECT * FROM (VALUES "
-            f"(1::BIGINT, 9000::BIGINT, 900::BIGINT), (1, 9010, 901)) "
-            f"t(prep_sample_idx, contig_id, genome_id)"
-        )
-        conn.execute(
-            "CREATE TABLE _placement_src AS SELECT * FROM (VALUES "
-            "(1::BIGINT, 900::BIGINT, ?::BIGINT, 0.9::DOUBLE, 0.05::DOUBLE, 0.01::DOUBLE, 'h1'),"
-            "(1, 900, ?, 0.1, 0.1, 0.01, 'h2')) "
-            "t(prep_sample_idx, genome_idx, edge_num, like_weight_ratio, distal_length, "
-            "pendant_length, placement_params_hash)",
-            [edge["c10"], edge["c20"]],
-        )
-        conn.execute(ft.denovo_placement_table_sql("_placement_src"))
-        clearance = _shear(conn, denovo=True)
+        clearance = _shear(conn, denovo=True, mag_placement=ft.MAG_PLACEMENT_CONSENSUS)
         rows = _sheared(conn)
         (hashes,) = zip(*conn.execute(ft.placement_params_hashes_sql()).fetchall(), strict=True)
 
-    assert (clearance.tips, clearance.denovo_without_placement, clearance.has_placements) == (
-        4,
-        1,
-        True,
-    )
+    assert (
+        clearance.tips,
+        clearance.denovo_without_placement,
+        clearance.denovo_stale_run,
+        clearance.denovo_no_current_placement,
+        clearance.has_placements,
+    ) == (4, 4, 1, 1, True)
     tips = {
         name: (branch, edge_id, parent)
         for _, name, branch, edge_id, parent, is_tip in rows
@@ -1290,7 +1323,61 @@ def test_a_placed_de_novo_genome_is_a_tip_and_one_without_a_placement_is_counted
     assert tips["QF900"][2] == tips["GCF_000000100"][2]
     assert tips["GCF_000000100"][1] == edge["c10"]
     assert tips["GCF_000000100"][0] == pytest.approx(0.05)
+    # Each placement with a row for a published genome, whichever rows the rule kept.
     assert hashes == ("h1", "h2")
+
+
+@pytest.mark.parametrize(
+    ("rule", "expected"),
+    [
+        (ft.MAG_PLACEMENT_CONSENSUS, {("QF900", "c10"), ("QF905", "c10"), ("QF905", "c40")}),
+        (
+            ft.MAG_PLACEMENT_NJOINED,
+            {
+                ("QF900", "c10"),
+                ("QF900", "c20"),
+                ("QF904", "c20"),
+                ("QF905", "c10"),
+                ("QF905", "c40"),
+            },
+        ),
+        (
+            ft.MAG_PLACEMENT_CONSENSUS_ELSE_NJOINED,
+            {("QF900", "c10"), ("QF904", "c20"), ("QF905", "c10"), ("QF905", "c40")},
+        ),
+    ],
+)
+def test_the_mag_placement_rule_picks_the_candidates_a_tree_inserts(tmp_path, rule, expected):
+    """QF900 is a MAG with a consensus candidate (c10) and another (c20); QF904 a MAG
+    with no consensus candidate; QF905 an LCG, whose candidates every rule passes on."""
+    with _labeled() as conn:
+        _stage_phylogeny(conn, tmp_path)
+        edge = _edges(conn)
+        conn.execute(
+            f"INSERT INTO {ft.GENOME_LABEL_TABLE} (genome_idx, feature_id) VALUES (905, 'QF905')"
+        )
+        _stage_denovo(
+            conn,
+            edge,
+            [
+                (900, "MAG", "c10", 0.4, True, "h1"),
+                (900, "MAG", "c20", 0.6, False, "h1"),
+                (904, "MAG", "c20", 0.9, False, "h1"),
+                (905, "LCG", "c10", 0.3, False, "h1"),
+                (905, "LCG", "c40", 0.7, False, "h1"),
+            ],
+        )
+        conn.execute(f"INSERT INTO {ft.DENOVO_MAP_TABLE} VALUES (1, 9050, 905)")
+        for sql in ft.shear_input_statements(denovo=True, mag_placement=rule):
+            conn.execute(sql)
+        by_edge = {v: k for k, v in edge.items()}
+        got = {
+            (name, by_edge[edge_id])
+            for name, edge_id in conn.execute(
+                f"SELECT fragment_id, edge_id FROM {ft.PLACEMENT_INPUT_RELATION}"
+            ).fetchall()
+        }
+    assert got == expected
 
 
 def test_tree_resolve_placement_refuses_an_empty_placement_table(tmp_path):

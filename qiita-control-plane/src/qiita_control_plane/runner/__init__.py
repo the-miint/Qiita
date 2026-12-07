@@ -170,11 +170,7 @@ from ._mask import (
     _workflow_needs_mask,
     mask_params_both_derivations,
 )
-from ._placement import (
-    placement_processing_params,
-    placement_settings_params,
-    placement_settings_params_at_any_cap_fraction,
-)
+from ._placement import placement_processing_params, placement_settings_params
 from ._processing import (
     _mint_processing_idx,
     _workflow_needs_processing,
@@ -257,7 +253,6 @@ from ._workflow import (
 __all__: list[str] = [
     "placement_processing_params",
     "placement_settings_params",
-    "placement_settings_params_at_any_cap_fraction",
     "ActionCeiling",
     "ActionDefinition",
     "Any",

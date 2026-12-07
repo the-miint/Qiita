@@ -84,8 +84,8 @@ def test_the_workflows_thread_the_placements_identity(action_id, version):
     )
 
 
-def test_the_backfills_default_is_the_workflows():
-    from qiita_control_plane.cli.admin.backfill_assembly_placement import DEFAULT_CAP_FRACTION
+def test_the_default_cap_fraction_is_the_workflows():
+    from qiita_common.placement_constants import DEFAULT_CAP_FRACTION
 
     for action in load_actions(_WORKFLOWS):
         if CAP_FRACTION_BINDING in action.context_schema.get("properties", {}):

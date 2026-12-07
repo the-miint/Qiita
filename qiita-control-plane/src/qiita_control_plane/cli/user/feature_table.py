@@ -72,6 +72,7 @@ from qiita_common.models import (
 )
 from qiita_common.models._base import MAX_COHORT_PREP_SAMPLE_IDX
 from qiita_common.parquet import PARQUET_MEDIA_TYPE
+from qiita_common.placement_constants import DEFAULT_CAP_FRACTION
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
 if TYPE_CHECKING:
@@ -109,6 +110,7 @@ _DENOVO_GENOME_MAP_SOURCE = "denovo_genome_map_response"
 _DENOVO_GENOME_QUALITY_SOURCE = "denovo_genome_quality_response"
 _DENOVO_PLACEMENT_SOURCE = "denovo_placement_response"
 _DENOVO_PLACEMENT_MAP_SOURCE = "denovo_placement_genome_map"
+_DENOVO_PLACEMENT_GAP_SOURCE = "denovo_placement_gap_source"
 
 # The relations each Flight stream is registered as, for the duration of the one
 # CREATE that drains it (see `staged_stream`).
@@ -179,33 +181,61 @@ def _fetch_assembly_placement(
     processing_idx: int,
     prep_sample_idx: list[int],
     reference_idx: int,
+    cap_fraction: float,
 ) -> pa.Table:
     """POST for where one de novo part's MAGs and LCGs sit on the reference's tree:
     `ft.DENOVO_PLACEMENT_SCHEMA`, one or more rows per placed genome, none for a genome
-    with no selected placement. One call per part, over its whole cohort. Refusals
-    propagate; the route answers 409 when a run of the cohort was placed over an earlier
-    membership."""
+    with no selected placement, with the `ft.PLACEMENT_METADATA_*` schema metadata. One
+    call per part, over its whole cohort. Refusals propagate."""
     sub_path = PATH_ASSEMBLY_PLACEMENT_PARQUET.format(processing_idx=processing_idx)
     return _fetch_parquet(
         base_url,
         token,
         f"{PATH_ASSEMBLY_PREFIX}{sub_path}",
-        json={"reference_idx": reference_idx, "prep_sample_idx": prep_sample_idx},
+        json={
+            "reference_idx": reference_idx,
+            "prep_sample_idx": prep_sample_idx,
+            "cap_fraction": cap_fraction,
+        },
     )
 
 
-def _stage_denovo_placement(con, placements: list[pa.Table], maps: dict[int, pa.Table]) -> None:
-    """Stage the de novo parts' placements (`ft.DENOVO_PLACEMENT_SCHEMA`, as the route
-    serves them) into `DENOVO_PLACEMENT_TABLE`, refusing any whose genome is not in the
-    run's genome map as this build read it before the CheckM gate: the run's genomes
-    changed after that read, and the tree would describe other genomes than the table."""
+def _stage_denovo_placement(
+    con, placements: list[tuple[Sequence[int], pa.Table]], maps: dict[int, pa.Table]
+) -> int:
+    """Stage the de novo parts' placements (each part's samples and the route's answer)
+    into `DENOVO_PLACEMENT_TABLE`, and each prep_sample whose genomes have no placement
+    to read, with its reason, into `DENOVO_PLACEMENT_GAP_TABLE`: every sample of a part
+    whose assembly processing has no current placement, and each sample that the answer
+    names as placed over an earlier membership.
+
+    Refuses a placement whose genome is not in the run's genome map as this build read
+    it before the CheckM gate: the run's genomes changed after that read, and the tree
+    would describe other genomes than the table. Returns how many placements under
+    other settings the parts with no current placement have."""
     import pyarrow as pa  # noqa: PLC0415
 
+    gap: list[tuple[int, str]] = []
+    other_settings = 0
+    for samples, answer in placements:
+        meta = answer.schema.metadata or {}
+        if not meta.get(ft.PLACEMENT_METADATA_PARAMS_HASH):
+            gap += [(s, ft.PLACEMENT_GAP_NO_CURRENT_PLACEMENT) for s in samples]
+            other_settings += int(meta.get(ft.PLACEMENT_METADATA_OTHER_SETTINGS, b"0"))
+        stale = json.loads(meta.get(ft.PLACEMENT_METADATA_STALE_PREP_SAMPLES, b"[]"))
+        gap += [(s, ft.PLACEMENT_GAP_STALE_RUN) for s in stale]
     schema = ft.denovo_placement_arrow_schema()
-    table = pa.concat_tables(placements) if placements else schema.empty_table()
+    table = pa.concat_tables([t.replace_schema_metadata(None) for _, t in placements])
+    gap_table = pa.table(
+        {
+            "prep_sample_idx": pa.array([s for s, _ in gap], pa.int64()),
+            "reason": pa.array([r for _, r in gap], pa.string()),
+        }
+    )
     map_schema = pa.schema([("prep_sample_idx", pa.int64()), ("genome_idx", pa.int64())])
     with (
-        registered(con, _DENOVO_PLACEMENT_SOURCE, table),
+        registered(con, _DENOVO_PLACEMENT_SOURCE, table.cast(schema)),
+        registered(con, _DENOVO_PLACEMENT_GAP_SOURCE, gap_table),
         registered(con, _DENOVO_PLACEMENT_MAP_SOURCE, _with_prep_sample(maps, map_schema)),
     ):
         unknown = [
@@ -225,6 +255,8 @@ def _stage_denovo_placement(con, placements: list[pa.Table], maps: dict[int, pa.
                 " placements. Build the table again."
             )
         con.execute(ft.denovo_placement_table_sql(_DENOVO_PLACEMENT_SOURCE))
+        con.execute(ft.denovo_placement_gap_table_sql(_DENOVO_PLACEMENT_GAP_SOURCE))
+    return other_settings
 
 
 def _fetch_assembly_genome_quality(
@@ -922,7 +954,13 @@ def _build_taxonomy_sidecar(con) -> ft.TaxonomyClearance:
     return ft.run_diagnostics(con, ft.taxonomy_diagnostics_sql(), ft.check_taxonomy_diagnostics)
 
 
-def _shear_tree(con, *, denovo: bool) -> ft.TreeClearance:
+def _shear_tree(
+    con,
+    *,
+    denovo: bool,
+    mag_placement: str | None = None,
+    no_current_placement_refusal: Callable[[int], str] | None = None,
+) -> ft.TreeClearance:
     """Shear the reference's tree down to the rows the table publishes, and refuse a tree
     that cannot honestly accompany it.
 
@@ -930,13 +968,18 @@ def _shear_tree(con, *, denovo: bool) -> ft.TreeClearance:
     labels — one vocabulary across the table, the sidecar, and the tree.
 
     `denovo`: a combined build, which staged the de novo placements; each placed de novo
-    genome is inserted as a tip before the shear (`ft.resolved_tree_sql`).
+    genome is inserted as a tip before the shear (`ft.resolved_tree_sql`), by the
+    `mag_placement` rule. `no_current_placement_refusal`, when given, is the message for
+    the number of published de novo genomes whose assembly has no placement with the
+    current settings, and refuses the tree when there are any.
     """
-    for sql in ft.shear_input_statements(denovo=denovo):
+    for sql in ft.shear_input_statements(denovo=denovo, mag_placement=mag_placement):
         con.execute(sql)
     (has_placements,) = con.execute(ft.placement_exists_sql()).fetchone()
     con.execute(ft.resolved_tree_sql(has_placements=has_placements))
     clearance = ft.run_diagnostics(con, ft.tree_diagnostics_sql(), ft.check_tree_diagnostics)
+    if no_current_placement_refusal is not None and clearance.denovo_no_current_placement:
+        raise ValueError(no_current_placement_refusal(clearance.denovo_no_current_placement))
     # The clearance carries the rest in order — shear, then release the staged tree.
     for sql in clearance.statements:
         con.execute(sql)
@@ -2250,6 +2293,7 @@ def _run_build(
     requested_denovo = args.denovo_alignment_idx is not None
     denovo_parts: list[_DenovoPart] = []
     denovo_left_out: list[dict[str, Any]] | None = None
+    placements_under_other_settings = 0
     if requested_denovo:
         denovo_parts, denovo_left_out = _plan_denovo(
             args.base_url,
@@ -2328,15 +2372,19 @@ def _run_build(
         if args.tree and denovo_parts:
             # Where the de novo genomes sit on the reference's tree, read now, beside
             # the maps that they are checked against (`_stage_denovo_placement`).
-            _stage_denovo_placement(
+            placements_under_other_settings = _stage_denovo_placement(
                 con,
                 [
-                    _fetch_assembly_placement(
-                        args.base_url,
-                        token,
-                        processing_idx=part.processing_idx,
-                        prep_sample_idx=list(part.samples),
-                        reference_idx=reference_idx,
+                    (
+                        part.samples,
+                        _fetch_assembly_placement(
+                            args.base_url,
+                            token,
+                            processing_idx=part.processing_idx,
+                            prep_sample_idx=list(part.samples),
+                            reference_idx=reference_idx,
+                            cap_fraction=args.placement_cap_fraction,
+                        ),
                     )
                     for part in denovo_parts
                 ],
@@ -2514,20 +2562,52 @@ def _run_build(
         clearances["taxonomy"] = _build_taxonomy_sidecar(con)
     tree_placement = None
     if args.tree:
-        clearances["tree"] = _shear_tree(con, denovo=bool(denovo_parts))
+        cap = args.placement_cap_fraction
+
+        def no_current_placement(genomes: int) -> str:
+            return (
+                f"{genomes} published de novo genome(s) come from assembly runs that have"
+                f" not been placed on reference {reference_idx}'s tree with the current"
+                f" placement settings at cap fraction {cap};"
+                f" {placements_under_other_settings} placement(s) of their assembly"
+                " processing exist under other settings or on another build. An operator"
+                " places them with `qiita-admin backfill assembly-placement"
+                f" --reference-idx {reference_idx} --cap-fraction {cap}`; or re-run with"
+                " --tree-without-denovo-placement to build the tree without them."
+            )
+
+        clearances["tree"] = _shear_tree(
+            con,
+            denovo=bool(denovo_parts),
+            mag_placement=args.mag_placement,
+            no_current_placement_refusal=(
+                None
+                if not denovo_parts or args.tree_without_denovo_placement
+                else no_current_placement
+            ),
+        )
         if denovo_parts:
+            tree = clearances["tree"]
             tree_placement = {
+                "mag_placement": args.mag_placement,
+                "cap_fraction": cap,
                 "placement_params_hashes": [
                     h for (h,) in con.execute(ft.placement_params_hashes_sql()).fetchall()
                 ],
-                "genomes_without_selected_placement": clearances["tree"].denovo_without_placement,
+                "genomes_without_selected_placement": tree.denovo_without_placement,
+                "genomes_in_stale_runs": tree.denovo_stale_run,
+                "genomes_with_no_current_placement": tree.denovo_no_current_placement,
             }
-            if clearances["tree"].denovo_without_placement:
+            if tree.denovo_without_placement:
                 print(
-                    f"note: {clearances['tree'].denovo_without_placement} published de novo"
-                    f" genome(s) have no selected placement on reference {reference_idx}'s"
-                    " tree and are left out of it; the manifest counts them under"
-                    " table.denovo.tree.genomes_without_selected_placement.",
+                    f"note: {tree.denovo_without_placement} published de novo genome(s) have"
+                    f" no selected placement on reference {reference_idx}'s tree and are"
+                    f" left out of it: {tree.denovo_stale_run} from runs placed before their"
+                    " assembly last changed which contigs make up their genomes,"
+                    f" {tree.denovo_no_current_placement} from assembly runs not placed with"
+                    " the current settings, the rest with no candidate that"
+                    f" --mag-placement {args.mag_placement} selects. The manifest counts"
+                    " them under table.denovo.tree.",
                     file=sys.stderr,
                 )
 
@@ -2586,6 +2666,35 @@ def _run_build(
     return written, clearance.rows
 
 
+def _refuse_incoherent_placement_flags(args: argparse.Namespace) -> None:
+    """`--mag-placement` is required with `--tree` and `--denovo-alignment-idx`, which
+    have no default rule to fall back on, and refused otherwise, as are the other
+    placement flags: none of them changes a build that reads no placement."""
+    combined_tree = args.tree and args.denovo_alignment_idx is not None
+    if combined_tree and args.mag_placement is None:
+        raise ValueError(
+            "--tree with --denovo-alignment-idx needs --mag-placement: which of a MAG's"
+            f" candidate placements the tree inserts, one of {', '.join(ft.MAG_PLACEMENT_RULES)}."
+        )
+    if not combined_tree:
+        given = [
+            flag
+            for flag, value in (
+                ("--mag-placement", args.mag_placement is not None),
+                ("--tree-without-denovo-placement", args.tree_without_denovo_placement),
+                (
+                    "--placement-cap-fraction",
+                    args.placement_cap_fraction != DEFAULT_CAP_FRACTION,
+                ),
+            )
+            if value
+        ]
+        if given:
+            raise ValueError(
+                f"{', '.join(given)} only apply to --tree with --denovo-alignment-idx."
+            )
+
+
 def _handle_feature_table_build(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Entry point for `qiita feature-table build`.
 
@@ -2620,6 +2729,7 @@ def _handle_feature_table_build(args: argparse.Namespace, parser: argparse.Argum
         # cohort and a whole reference.
         gate = _gate_from_args(args)
         quality_gate = _quality_gate_from_args(args)
+        _refuse_incoherent_placement_flags(args)
         _bundle_targets(
             args.output,
             args.format,

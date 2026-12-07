@@ -93,11 +93,7 @@ from ..denovo_genome_quality import (
     genome_quality_parquet,
     unscored_genome_detail,
 )
-from ..denovo_placement import (
-    PlacementFetchError,
-    StalePlacementRuns,
-    fetch_denovo_placement,
-)
+from ..denovo_placement import PlacementFetchError, fetch_denovo_placement
 from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
 from ..repositories.assembly import (
     ASSEMBLY_SAMPLE_COMPLETED,
@@ -426,19 +422,19 @@ async def get_assembly_placement_parquet(
     _scope: Principal = Depends(require_scope(Scope.ASSEMBLY_DOGET)),
 ) -> Response:
     """Where the MAGs and LCGs of assembly processing `processing_idx`'s cohort sit on
-    the reference's tree, as Parquet (`denovo_placement.PLACEMENT_ANSWER_SCHEMA`), for
-    a feature table's tree: `denovo_placement` says which placements and which rows.
-    A subject with no row has no selected placement to insert.
+    the reference's tree, as Parquet (`denovo_placement.PLACEMENT_ANSWER_SCHEMA`, with
+    the metadata that `denovo_placement` names), for a feature table's tree:
+    `denovo_placement` says which placement and which rows. A subject with no row has
+    no selected placement to insert.
 
     ``assembly:doget``, as the genome-quality route. `Tier.VIEWER` on every study the
-    cohort links to, then a ``'completed'`` gate for each prep_sample (404 / 409 as on
-    the genome map). 404 for an unknown reference. 422 when `processing_idx` is itself
-    a placement. 409 when a run of the cohort was placed over an earlier membership of
-    its assembly run; 502 when the data plane read fails."""
-    await require_reference_exists(pool, body.reference_idx)
+    cohort links to, then 404 for an unknown reference, then a ``'completed'`` gate for
+    each prep_sample (404 / 409 as on the genome map). 422 when `processing_idx` is
+    itself a placement; 502 when the data plane read fails."""
     await authorize_prep_sample_cohort(
         pool, caller=caller, prep_sample_idx=body.prep_sample_idx, min_tier=COHORT_MIN_TIER
     )
+    await require_reference_exists(pool, body.reference_idx)
     await refuse_placement_processing(
         pool, processing_idx, why="name the assembly processing it placed"
     )
@@ -457,11 +453,10 @@ async def get_assembly_placement_parquet(
             assembly_processing_idx=processing_idx,
             prep_sample_idx=body.prep_sample_idx,
             reference_idx=body.reference_idx,
+            cap_fraction=body.cap_fraction,
             data_plane_url=data_plane_url,
             signing_key=signing_key,
         )
-    except StalePlacementRuns as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except PlacementFetchError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     body_bytes = await asyncio.to_thread(parquet_body, table)

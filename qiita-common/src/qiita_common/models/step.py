@@ -417,13 +417,15 @@ class AssemblyRunDoGetTicketRequest(BaseModel):
 class AssemblyPlacementRequest(BaseModel):
     """Body for POST /api/v1/assembly/{processing_idx}/placement/parquet: the cohort
     of one assembly processing whose subjects' placements a feature table's tree
-    inserts, and the reference the table is built on. The route reads the placements
-    on that reference's active krepp build."""
+    inserts, the reference that the table is built on, and the cap fraction of the
+    placement to read. The route reads the placement on that reference's active krepp
+    build."""
 
     model_config = ConfigDict(extra="forbid")
 
     reference_idx: Annotated[int, Field(gt=0)]
     prep_sample_idx: PrepSampleCohort
+    cap_fraction: Annotated[float, Field(gt=0, le=1)]
 
 
 class ReadDoGetTicketRequest(BaseModel):

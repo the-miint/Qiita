@@ -199,6 +199,17 @@ def _proportion_arg(raw: str) -> float:
     return value
 
 
+def _cap_fraction_arg(raw: str) -> float:
+    """argparse `type` for a placement cap fraction, in (0, 1]
+    (`qiita_common.placement_constants.require_cap_fraction`)."""
+    from qiita_common.placement_constants import require_cap_fraction  # noqa: PLC0415
+
+    try:
+        return require_cap_fraction(float(raw))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def _positive_seconds_arg(raw: str) -> float:
     """argparse `type` for a poll interval: finite and > 0, so a zero or
     negative value can't spin the watch loop in a tight, deadline-blind loop.

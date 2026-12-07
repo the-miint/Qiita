@@ -73,25 +73,13 @@ def placement_settings_params(
     """The placement processing params that do not name the assembly processing: what
     every placement made with these settings shares."""
     return {
-        **placement_settings_params_at_any_cap_fraction(
-            reference_index_idx=reference_index_idx, placer_version=placer_version
-        ),
-        CAP_FRACTION_BINDING: require_cap_fraction(cap_fraction),
-    }
-
-
-def placement_settings_params_at_any_cap_fraction(
-    *, reference_index_idx: int, placer_version: str
-) -> dict[str, Any]:
-    """`placement_settings_params` without the cap fraction: what every placement made
-    with these settings shares, at any cap fraction."""
-    return {
         "workflow": PLACEMENT_PROCESSING_WORKFLOW,
         "version": PLACEMENT_PROCESSING_VERSION,
         "reference_index_idx": reference_index_idx,
         "placer": PLACER_KREPP,
         PLACER_VERSION_BINDING: placer_version,
         "placer_settings": dict(PLACER_SETTINGS),
+        "cap_fraction": require_cap_fraction(cap_fraction),
         JEST_VERSION_BINDING: JEST_VERSION,
         JEST_PRE_ALPHA_BINDING: JEST_PRE_ALPHA,
         JEST_POST_ALPHA_BINDING: JEST_POST_ALPHA,

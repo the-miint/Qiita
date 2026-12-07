@@ -149,13 +149,19 @@ BLOCKED_FEATURE_TABLE = "blocked_feature"
 # placed genome (`sidecar.denovo_placement_table_sql`).
 DENOVO_PLACEMENT_TABLE = "denovo_genome_placement"
 
-# Beside the tree whose tips carry published names (`SHEAR_INPUT_RELATION`): two VIEWs,
-# the placements of the PUBLISHED de novo genomes, named by their handles, in the shape
-# that miint's `tree_resolve_placement` reads, and the published de novo genomes with no
-# selected placement; and the tree that the shear reads, the renamed tree with the placed
+# The prep_samples of the de novo arm whose genomes have no placement to read, and why
+# (`sidecar.DENOVO_PLACEMENT_GAP_SCHEMA`), staged beside `DENOVO_PLACEMENT_TABLE`.
+DENOVO_PLACEMENT_GAP_TABLE = "denovo_placement_gap"
+
+# Beside the tree whose tips carry published names (`SHEAR_INPUT_RELATION`): three
+# VIEWs, the placements of the PUBLISHED de novo genomes, named by their handles, in the
+# shape that miint's `tree_resolve_placement` reads, the published de novo genomes with
+# no selected placement, and those of them whose prep_sample has a placement gap with
+# its reason; and the tree that the shear reads, the renamed tree with the placed
 # genomes inserted as tips, a table or a view (`sidecar.resolved_tree_sql` says when).
 PLACEMENT_INPUT_RELATION = "phylogeny_placements"
 DENOVO_WITHOUT_PLACEMENT_RELATION = "phylogeny_denovo_without_placement"
+DENOVO_PLACEMENT_GAP_RELATION = "phylogeny_denovo_placement_gap"
 RESOLVED_TREE_RELATION = "phylogeny_resolved"
 
 # The sheared tree, materialized — see `sheared_tree_table_sql`.
@@ -203,6 +209,7 @@ def drop_phylogeny_statements(*, resolved_is_table: bool) -> tuple[str, ...]:
     return (
         f"DROP {'TABLE' if resolved_is_table else 'VIEW'} {RESOLVED_TREE_RELATION}",
         f"DROP VIEW {SHEAR_KEEP_SET_RELATION}",
+        f"DROP VIEW {DENOVO_PLACEMENT_GAP_RELATION}",
         f"DROP VIEW {DENOVO_WITHOUT_PLACEMENT_RELATION}",
         f"DROP VIEW {PLACEMENT_INPUT_RELATION}",
         f"DROP VIEW {SHEAR_INPUT_RELATION}",

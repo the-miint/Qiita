@@ -58,20 +58,20 @@ PLACEMENT_GENOME_FILTER_TABLE = "placement_genome_filter"
 PLACEMENT_GENOME_STATUS_TABLE = "placement_genome_status"
 PLACEMENT_GENOME_TABLE = "placement_genome"
 
-# The Flight surface over the current runs of the placements that a ticket names, for a
-# cohort: every candidate of an LCG, the candidate of a MAG on its JEST consensus edge,
-# and one row marked `stale_run` for each run of the cohort that is not current
-# (`placement_genome_selected_current` in the data plane's `ducklake.rs`). Its columns,
-# in order.
+# The Flight surface over the placements of a cohort's runs that a ticket names
+# (`placement_genome_selected_current` in the data plane's `ducklake.rs` says which rows),
+# and its columns in order.
 PLACEMENT_GENOME_SELECTED_TABLE = "placement_genome_selected"
 PLACEMENT_GENOME_SELECTED_COLUMNS: tuple[str, ...] = (
     "prep_sample_idx",
     "processing_idx",
     "genome_idx",
+    "kind",
     "edge_num",
     "like_weight_ratio",
     "distal_length",
     "pendant_length",
+    "on_consensus_edge",
     "stale_run",
 )
 
@@ -133,6 +133,11 @@ CAP_COMPARISON = ">"
 
 # The workflow context key holding the cap fraction, a number in (0, 1].
 CAP_FRACTION_BINDING = "cap_fraction"
+
+# The cap fraction the backfill places at, and a feature table's tree reads, unless the
+# caller names another: the placing workflows' declared default (their YAMLs'
+# `cap_fraction`); a test pins the two equal.
+DEFAULT_CAP_FRACTION = 0.33
 
 
 def require_cap_fraction(value: object) -> float:

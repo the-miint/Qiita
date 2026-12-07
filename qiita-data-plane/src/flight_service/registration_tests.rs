@@ -3108,15 +3108,14 @@ fn placement_current_macros_follow_membership_and_the_placements_asked_for() {
     let _ = reader.execute_batch(&cleanup);
 }
 
-/// `placement_genome_selected_current` keeps, from the current runs, every candidate
-/// of an LCG and the candidate of a MAG on its JEST consensus edge, and nothing of a
-/// MAG with no consensus, a MAG whose consensus is none of its candidates, or an
-/// UNBINNED subject. After a re-assembly the run has one row, marked `stale_run`,
-/// and no placement.
+/// `placement_genome_selected_current` serves, from the current runs, every candidate
+/// of each MAG and LCG with its kind, marking the one on the subject's JEST consensus
+/// edge, and nothing of an UNBINNED subject. After a re-assembly the run has one row,
+/// marked `stale_run`, and no placement; a prep_sample outside the cohort has none.
 #[test]
 #[serial_test::serial]
 #[cfg(feature = "integration")]
-fn placement_genome_selected_keeps_lcg_candidates_and_mag_consensus() {
+fn placement_genome_selected_serves_each_candidate_and_marks_the_consensus() {
     let connstr = crate::test_catalog::connstr();
     let data_path = crate::test_catalog::data_path();
 
@@ -3275,11 +3274,13 @@ fn placement_genome_selected_keeps_lcg_candidates_and_mag_consensus() {
 
     let reader = Connection::open_in_memory().unwrap();
     ducklake::connect_ducklake(&reader, &connstr, &data_path).unwrap();
-    // (genome_idx, edge_num, stale_run) of each row, and the run key of the row.
+    // (genome_idx, kind, edge_num, on_consensus_edge, stale_run) of each row, and the
+    // run key of the row.
     let selected_for = |cohort: i64| {
         let mut stmt = reader
             .prepare(&format!(
-                "SELECT prep_sample_idx, processing_idx, genome_idx, edge_num, stale_run \
+                "SELECT prep_sample_idx, processing_idx, genome_idx, kind, edge_num, \
+                 on_consensus_edge, stale_run \
                  FROM qiita_lake.placement_genome_selected_current([{placement}]::BIGINT[], \
                  [{cohort}]::BIGINT[]) ORDER BY ALL"
             ))
@@ -3291,8 +3292,10 @@ fn placement_genome_selected_keeps_lcg_candidates_and_mag_consensus() {
             );
             Ok((
                 r.get::<_, Option<i64>>(2)?,
-                r.get::<_, Option<i64>>(3)?,
-                r.get::<_, bool>(4)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<bool>>(5)?,
+                r.get::<_, bool>(6)?,
             ))
         })
         .unwrap()
@@ -3314,15 +3317,31 @@ fn placement_genome_selected_keeps_lcg_candidates_and_mag_consensus() {
         .unwrap();
     assert_eq!(
         types,
-        ["BIGINT", "BIGINT", "BIGINT", "BIGINT", "DOUBLE", "DOUBLE", "DOUBLE", "BOOLEAN"]
+        [
+            "BIGINT", "BIGINT", "BIGINT", "VARCHAR", "BIGINT", "DOUBLE", "DOUBLE", "DOUBLE",
+            "BOOLEAN", "BOOLEAN"
+        ]
     );
+    let row = |g: i64, k: &str, e: i64, consensus: bool| {
+        (
+            Some(g),
+            Some(k.to_string()),
+            Some(e),
+            Some(consensus),
+            false,
+        )
+    };
     assert_eq!(
         selected(),
         vec![
-            (Some(901), Some(7), false),
-            (Some(903), Some(1), false),
-            (Some(903), Some(2), false),
-            (Some(903), Some(3), false),
+            row(901, "MAG", 7, true),
+            row(901, "MAG", 8, false),
+            row(902, "MAG", 5, false),
+            row(902, "MAG", 6, false),
+            row(903, "LCG", 1, false),
+            row(903, "LCG", 2, false),
+            row(903, "LCG", 3, false),
+            row(905, "MAG", 10, false),
         ]
     );
     assert!(
@@ -3342,8 +3361,12 @@ fn placement_genome_selected_keeps_lcg_candidates_and_mag_consensus() {
     );
     assert_eq!(
         selected(),
-        vec![(None, None, true)],
+        vec![(None, None, None, None, true)],
         "a stale run has its one marked row and no placement"
+    );
+    assert!(
+        selected_for(prep_sample + 1).is_empty(),
+        "a prep_sample outside the cohort, after the re-assembly"
     );
 
     let _ = reader.execute_batch(&cleanup);

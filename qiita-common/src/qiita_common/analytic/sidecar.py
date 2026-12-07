@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..assembly_constants import KIND_LCG
 from ..taxonomy import (
     RANK_COLUMNS,
     genome_representative_taxonomy_select_sql,
@@ -20,6 +21,8 @@ from .label import published_membership_sql
 from .relations import (
     BLOCKED_FEATURE_TABLE,
     DENOVO_MAP_TABLE,
+    DENOVO_PLACEMENT_GAP_RELATION,
+    DENOVO_PLACEMENT_GAP_TABLE,
     DENOVO_PLACEMENT_TABLE,
     DENOVO_WITHOUT_PLACEMENT_RELATION,
     FEATURE_LABEL_TABLE,
@@ -268,17 +271,22 @@ def blocked_feature_table_sql(source: str) -> str:
 
 
 # What the assembly placement route serves, and so the staged placements carry, with
-# its DuckDB types: the genome, the edge of the reference's tree it sits on (`edge_num`,
+# its DuckDB types: the genome and its kind (`assembly_constants.KIND_MAG` /
+# `KIND_LCG`), each candidate edge of the reference's tree it was placed on (`edge_num`,
 # the reference tree's `edge_id`), what `tree_resolve_placement` reads of the
-# placement, and the placement's `params_hash`. The route and the client build their
-# Arrow schema from it (`denovo_placement_arrow_schema`).
+# placement, whether the edge is the MAG's JEST consensus edge, and the placement's
+# `params_hash`. Every candidate is served; which ones a tree inserts is the build's
+# `MAG_PLACEMENT_RULES` choice. The route and the client build their Arrow schema from
+# it (`denovo_placement_arrow_schema`).
 DENOVO_PLACEMENT_SCHEMA = {
     "prep_sample_idx": "BIGINT",
     "genome_idx": "BIGINT",
+    "kind": "VARCHAR",
     "edge_num": "BIGINT",
     "like_weight_ratio": "DOUBLE",
     "distal_length": "DOUBLE",
     "pendant_length": "DOUBLE",
+    "on_consensus_edge": "BOOLEAN",
     "placement_params_hash": "VARCHAR",
 }
 DENOVO_PLACEMENT_COLUMNS = tuple(DENOVO_PLACEMENT_SCHEMA)
@@ -288,8 +296,62 @@ def denovo_placement_arrow_schema():
     """`DENOVO_PLACEMENT_SCHEMA` as a `pyarrow.Schema`."""
     import pyarrow as pa  # noqa: PLC0415
 
-    arrow = {"BIGINT": pa.int64(), "DOUBLE": pa.float64(), "VARCHAR": pa.string()}
+    arrow = {
+        "BIGINT": pa.int64(),
+        "BOOLEAN": pa.bool_(),
+        "DOUBLE": pa.float64(),
+        "VARCHAR": pa.string(),
+    }
     return pa.schema([(name, arrow[t]) for name, t in DENOVO_PLACEMENT_SCHEMA.items()])
+
+
+# Which of a MAG's candidate placements a tree inserts; an LCG inserts every candidate
+# under each rule, and `tree_resolve_placement` keeps the one with the highest
+# `like_weight_ratio` per genome. `consensus`: the candidate on the MAG's JEST consensus
+# edge. `njoined`: every candidate of the N-joined placement, ignoring the consensus.
+# `consensus-else-njoined`: the consensus candidate when the MAG has one, else every
+# candidate.
+MAG_PLACEMENT_CONSENSUS = "consensus"
+MAG_PLACEMENT_NJOINED = "njoined"
+MAG_PLACEMENT_CONSENSUS_ELSE_NJOINED = "consensus-else-njoined"
+MAG_PLACEMENT_RULES = (
+    MAG_PLACEMENT_CONSENSUS,
+    MAG_PLACEMENT_NJOINED,
+    MAG_PLACEMENT_CONSENSUS_ELSE_NJOINED,
+)
+_MAG_PLACEMENT_PREDICATE = {
+    MAG_PLACEMENT_CONSENSUS: f"p.kind = '{KIND_LCG}' OR p.on_consensus_edge",
+    MAG_PLACEMENT_NJOINED: "true",
+    MAG_PLACEMENT_CONSENSUS_ELSE_NJOINED: (
+        f"p.kind = '{KIND_LCG}' OR p.on_consensus_edge OR NOT p.genome_has_consensus"
+    ),
+}
+
+# The answer's Parquet schema metadata: which placement the route read, as its
+# `params_hash` hex (empty when the assembly processing has none with the current
+# settings at the asked cap fraction on the reference's active krepp build); the
+# prep_samples whose run of it was placed over an earlier membership, a JSON list; and
+# how many other active placements of the assembly processing exist, under other
+# settings or on another build.
+PLACEMENT_METADATA_PARAMS_HASH = b"qiita.placement_params_hash"
+PLACEMENT_METADATA_STALE_PREP_SAMPLES = b"qiita.stale_prep_sample_idx"
+PLACEMENT_METADATA_OTHER_SETTINGS = b"qiita.placements_under_other_settings"
+
+# Why a prep_sample's de novo genomes have no placement to read: its run was placed over
+# an earlier membership, or its assembly processing has no placement with the current
+# settings at the asked cap fraction.
+PLACEMENT_GAP_STALE_RUN = "stale_run"
+PLACEMENT_GAP_NO_CURRENT_PLACEMENT = "no_current_placement"
+DENOVO_PLACEMENT_GAP_SCHEMA = {"prep_sample_idx": "BIGINT", "reason": "VARCHAR"}
+
+
+def denovo_placement_gap_table_sql(source: str) -> str:
+    """Stage the prep_samples with a placement gap from `source` into
+    `DENOVO_PLACEMENT_GAP_TABLE` (`DENOVO_PLACEMENT_GAP_SCHEMA`)."""
+    return (
+        f"CREATE TABLE {DENOVO_PLACEMENT_GAP_TABLE} AS "
+        f"SELECT {', '.join(DENOVO_PLACEMENT_GAP_SCHEMA)} FROM {source}"
+    )
 
 
 def denovo_placement_table_sql(source: str) -> str:
@@ -300,12 +362,13 @@ def denovo_placement_table_sql(source: str) -> str:
     )
 
 
-def shear_input_statements(*, denovo: bool) -> tuple[str, ...]:
+def shear_input_statements(*, denovo: bool, mag_placement: str | None = None) -> tuple[str, ...]:
     """Define the tree with its tips renamed to the handles the table publishes, the
     placements of the published de novo genomes (`denovo`: a combined build, which
-    staged `DENOVO_PLACEMENT_TABLE`), the published de novo genomes with no selected
-    placement, and the shear's keep-set: the handles the table publishes, except those
-    with no selected placement.
+    staged `DENOVO_PLACEMENT_TABLE` and `DENOVO_PLACEMENT_GAP_TABLE`), the published de
+    novo genomes with no selected placement, those of them whose prep_sample has a
+    placement gap with its reason, and the shear's keep-set: the handles the table
+    publishes, except those with no selected placement.
 
     **The tree is renamed rather than the shear's output translated afterwards**, which
     is what makes one vocabulary structural: the shear matches by name, so a keep-set of
@@ -333,8 +396,10 @@ def shear_input_statements(*, denovo: bool) -> tuple[str, ...]:
     on the strength of a genome this table never mentions.
 
     **A published de novo genome is inserted where it was placed** (`resolved_tree_sql`),
-    named by its handle; every row of it goes in, and `tree_resolve_placement` keeps one
-    per genome (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements).
+    named by its handle; the rows of it that `mag_placement` (one of
+    `MAG_PLACEMENT_RULES`, required with `denovo`) selects go in, and
+    `tree_resolve_placement` keeps one per genome
+    (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements).
     One with no selected placement (`TreeClearance.denovo_without_placement`) has no
     tip: it is left out of the keep-set and counted, not refused.
     """
@@ -352,7 +417,10 @@ def shear_input_statements(*, denovo: bool) -> tuple[str, ...]:
         # miint reads the edge by the name `edge_id`.
         f"SELECT l.feature_id AS fragment_id, p.edge_num AS edge_id, p.like_weight_ratio, "
         f"p.distal_length, p.pendant_length "
-        f"FROM {DENOVO_PLACEMENT_TABLE} p JOIN {GENOME_LABEL_TABLE} l USING (genome_idx)"
+        f"FROM (SELECT *, bool_or(on_consensus_edge) OVER (PARTITION BY genome_idx) "
+        f"AS genome_has_consensus FROM {DENOVO_PLACEMENT_TABLE}) p "
+        f"JOIN {GENOME_LABEL_TABLE} l USING (genome_idx) "
+        f"WHERE {_mag_placement_predicate(mag_placement)}"
         if denovo
         else f"CREATE VIEW {PLACEMENT_INPUT_RELATION} AS "
         f"SELECT CAST(NULL AS VARCHAR) AS fragment_id, CAST(NULL AS BIGINT) AS edge_id, "
@@ -368,12 +436,32 @@ def shear_input_statements(*, denovo: bool) -> tuple[str, ...]:
         else f"CREATE VIEW {DENOVO_WITHOUT_PLACEMENT_RELATION} AS "
         f"SELECT CAST(NULL AS VARCHAR) AS name WHERE false"
     )
+    gap = (
+        f"CREATE VIEW {DENOVO_PLACEMENT_GAP_RELATION} AS "
+        f"SELECT DISTINCT w.name, g.reason FROM {DENOVO_WITHOUT_PLACEMENT_RELATION} w "
+        f"JOIN {GENOME_LABEL_TABLE} l ON l.feature_id = w.name "
+        f"JOIN {DENOVO_MAP_TABLE} m ON m.genome_id = l.genome_idx "
+        f"JOIN {DENOVO_PLACEMENT_GAP_TABLE} g ON g.prep_sample_idx = m.prep_sample_idx"
+        if denovo
+        else f"CREATE VIEW {DENOVO_PLACEMENT_GAP_RELATION} AS "
+        f"SELECT CAST(NULL AS VARCHAR) AS name, CAST(NULL AS VARCHAR) AS reason WHERE false"
+    )
     keep_set = (
         f"CREATE VIEW {SHEAR_KEEP_SET_RELATION} AS "
         f"SELECT feature_id AS name FROM {GENOME_LABEL_TABLE} "
         f"ANTI JOIN {DENOVO_WITHOUT_PLACEMENT_RELATION} u ON u.name = feature_id"
     )
-    return (published_names, placements, without_placement, keep_set)
+    return (published_names, placements, without_placement, gap, keep_set)
+
+
+def _mag_placement_predicate(mag_placement: str | None) -> str:
+    """The staging predicate for `mag_placement`, one of `MAG_PLACEMENT_RULES`."""
+    if mag_placement not in _MAG_PLACEMENT_PREDICATE:
+        raise ValueError(
+            f"a combined tree needs a MAG placement rule, one of {MAG_PLACEMENT_RULES},"
+            f" got {mag_placement!r}"
+        )
+    return _MAG_PLACEMENT_PREDICATE[mag_placement]
 
 
 def placement_exists_sql() -> str:
@@ -402,8 +490,8 @@ def resolved_tree_sql(*, has_placements: bool) -> str:
 
 
 def placement_params_hashes_sql() -> str:
-    """The distinct `params_hash` of the placements whose rows were passed to the
-    insert, sorted so that one build's manifest lists them in one order."""
+    """The distinct `params_hash` of each placement with a row for a published genome,
+    sorted so that one build's manifest lists them in one order."""
     return (
         f"SELECT DISTINCT p.placement_params_hash FROM {DENOVO_PLACEMENT_TABLE} p "
         f"SEMI JOIN {GENOME_LABEL_TABLE} l USING (genome_idx) ORDER BY 1"
@@ -421,12 +509,16 @@ class TreeClearance:
     """
 
     tips: int
-    # Published de novo genomes with no selected placement, left out of the tree: never
-    # placed with the current settings on the active build (the control plane's
-    # `denovo_placement` says which placements are read), or a MAG with no JEST consensus
-    # edge among its candidates (`placement_genome_selected_current` in the data plane's
-    # `ducklake.rs`).
+    # Published de novo genomes with no selected placement, left out of the tree: their
+    # prep_sample has a placement gap (the two counts below), or the placement read has
+    # no candidate for them that the MAG placement rule selects (never placed, or under
+    # `consensus` a MAG with no candidate on its JEST consensus edge).
     denovo_without_placement: int = 0
+    # Of those, the ones whose prep_sample's run was placed over an earlier membership.
+    denovo_stale_run: int = 0
+    # Of those, the ones whose assembly processing has no placement with the current
+    # settings at the asked cap fraction on the reference's active krepp build.
+    denovo_no_current_placement: int = 0
     # Whether placement rows were inserted, which makes `RESOLVED_TREE_RELATION` a table.
     has_placements: bool = False
 
@@ -509,6 +601,10 @@ def tree_diagnostics_sql() -> str:
         f"min(name) FILTER (WHERE tips > 1) AS multi_tip_example, "
         f"min(name) FILTER (WHERE tips = 0 AND had_blocked_tip) AS blocked_tip_example, "
         f"(SELECT count(*) FROM {DENOVO_WITHOUT_PLACEMENT_RELATION}) AS denovo_without_placement, "
+        f"(SELECT count(*) FROM {DENOVO_PLACEMENT_GAP_RELATION} "
+        f"WHERE reason = '{PLACEMENT_GAP_STALE_RUN}') AS denovo_stale_run, "
+        f"(SELECT count(*) FROM {DENOVO_PLACEMENT_GAP_RELATION} "
+        f"WHERE reason = '{PLACEMENT_GAP_NO_CURRENT_PLACEMENT}') AS denovo_no_current_placement, "
         f"EXISTS (SELECT 1 FROM {PLACEMENT_INPUT_RELATION}) AS has_placements "
         f"FROM per_handle"
     )
@@ -526,6 +622,8 @@ def check_tree_diagnostics(
     multi_tip_example: str | None,
     blocked_tip_example: str | None,
     denovo_without_placement: int,
+    denovo_stale_run: int,
+    denovo_no_current_placement: int,
     has_placements: bool,
 ) -> TreeClearance:
     """Refuse a tree that cannot honestly be published beside this table, and return the
@@ -580,6 +678,8 @@ def check_tree_diagnostics(
     return TreeClearance(
         tips=published_rows - denovo_without_placement,
         denovo_without_placement=denovo_without_placement,
+        denovo_stale_run=denovo_stale_run,
+        denovo_no_current_placement=denovo_no_current_placement,
         has_placements=has_placements,
     )
 
