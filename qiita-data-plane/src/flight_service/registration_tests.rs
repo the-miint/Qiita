@@ -3421,6 +3421,7 @@ fn an_empty_myloasm_table_still_supersedes_the_runs_rows() {
         let conn = Connection::open_in_memory().unwrap();
         ducklake::connect_ducklake(&conn, &connstr, &data_path).unwrap();
         ducklake::ensure_myloasm_tables(&conn).unwrap();
+        ducklake::ensure_registered_file_table(&conn).unwrap();
         conn.execute_batch(&format!(
             "DELETE FROM qiita_lake.myloasm_run WHERE {where_clause};
              DELETE FROM qiita_lake.myloasm_mapping WHERE {where_clause};"
