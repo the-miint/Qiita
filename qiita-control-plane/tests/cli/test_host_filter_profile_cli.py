@@ -1,5 +1,6 @@
 """Unit tests for the host-filter profile CLI: `qiita-admin host-filter-profile
-repoint` and `qiita host-filter-profile list|history` (no DB, no server)."""
+repoint|mask-successor` and `qiita host-filter-profile list|history` (no DB, no
+server)."""
 
 import httpx
 import pytest
@@ -7,6 +8,7 @@ from qiita_common.api_paths import (
     URL_HOST_FILTER_PROFILE_BY_IDX,
     URL_HOST_FILTER_PROFILE_CHANGE,
     URL_HOST_FILTER_PROFILE_LIST,
+    URL_MASK_DEFINITION_SUCCESSOR,
 )
 from qiita_common.models import Platform
 
@@ -77,6 +79,31 @@ def test_repoint_without_a_minimap2_flag_omits_it_so_the_route_keeps_stage_2(htt
 def test_repoint_with_no_minimap2_sends_null_to_clear_stage_2(http):
     _repoint(profile_idx=3, rype_reference_idx=90, minimap2_reference_idx=None, reason="EBV")
     assert http[0][2] == {"rype_reference_idx": 90, "minimap2_reference_idx": None, "reason": "EBV"}
+
+
+def test_mask_successor_posts_the_profile_to_the_mask(http):
+    from qiita_control_plane.cli import _host_filter_profile as hfp
+
+    hfp._mask_successor_via_route("http://cp", "qk", mask_idx=12, profile_idx=3)
+    assert http == [
+        (
+            "POST",
+            URL_MASK_DEFINITION_SUCCESSOR.format(mask_idx=12),
+            {"host_filter_profile_idx": 3},
+            None,
+        )
+    ]
+
+
+def test_admin_parser_wires_mask_successor():
+    from qiita_control_plane.cli import _host_filter_profile as hfp
+    from qiita_control_plane.cli.admin import _build_parser
+
+    args = _build_parser().parse_args(
+        ["host-filter-profile", "mask-successor", "--profile-idx", "3", "--mask-idx", "12"]
+    )
+    assert args.handler is hfp._handle_mask_successor
+    assert (args.profile_idx, args.mask_idx) == (3, 12)
 
 
 def test_history_gets_the_change_route(http):

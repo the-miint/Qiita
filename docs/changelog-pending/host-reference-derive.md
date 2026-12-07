@@ -21,9 +21,16 @@
   changed it and why. `qiita host-filter-profile list|history` (GET `/host-filter-profile`
   and `.../{idx}/change`) read the profiles and their history. Later submissions mint new
   masks; masks already minted are unchanged.
+- **A mask can be given its successor on a repointed profile's builds (#985).**
+  `qiita-admin host-filter-profile mask-successor` (POST
+  `/mask-definition/{idx}/successor`, system_admin, `mask_definition:lifecycle`) mints,
+  without a submission, the mask that a submission through the profile would now mint
+  for an existing mask's config, so a later submission lands on it. It refuses a mask
+  whose builds the profile was never repointed away from, and one whose params the
+  submission's builder no longer reproduces.
 - **Runbook for rebuilding a host index without contaminated contigs (#985):**
   [`docs/runbooks/host-index-rebuild.md`](../runbooks/host-index-rebuild.md), from
-  flagging to re-masking, written for the Epstein–Barr virus contigs (`chrEBV`,
+  flagging to the successor masks and their `similar` output equivalences, written for the Epstein–Barr virus contigs (`chrEBV`,
   `HG02738#2#JBJXQK010000057.1`) in `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0.
 
 ### Changed

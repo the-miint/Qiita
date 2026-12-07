@@ -4,7 +4,7 @@ For a system_admin, working from the deploy host.
 
 How to take contigs known not to be host out of a host-filter index: flag them,
 build a new host reference without them, point the host-filter profile at it, and
-re-mask. The first use was Epstein–Barr virus (EBV) in
+give each mask minted against the old reference a successor on the new one. The first use was Epstein–Barr virus (EBV) in
 `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0: `chrEBV` from GRCh38 and
 `HG02738#2#JBJXQK010000057.1` from the HG02738 maternal haplotype. With them in the
 index, EBV reads were masked as human.
@@ -22,10 +22,12 @@ re-derived with the same resources.
 - The contigs to flag, from a screen of the source assemblies against the
   contaminant done beforehand (see "Before you start").
 - A PAT for a system_admin carrying `reference:read`, `reference:write`,
-  `reference:exclusion:write`, `mask_definition:lifecycle` (the repoint and the
-  mask deprecation) and `prep_sample:write` (the re-mask and any re-alignment);
-  `docs/auth.md` lists which command needs which.
-- Shell access on the deploy host for `make lake-shell` (steps 1 and 4).
+  `reference:exclusion:write` and `mask_definition:lifecycle` (the repoint, the
+  successor masks and their output equivalences); `docs/auth.md` lists which command
+  needs which.
+- The data check: a check of the stored reads masked against the old reference,
+  finding none affected by the flagged contigs (step 7 cites it).
+- Shell access on the deploy host for `make lake-shell` (steps 1, 4 and 6).
 - The contaminant's genome as a FASTA file on that host, for the check in step 4
   (for EBV, NC_007605.1).
 
@@ -169,42 +171,65 @@ option out; `--no-minimap2` drops the second stage. The repoint refuses a refere
 not a host reference, not active, or lacks that stage's index, and records who
 changed what and why. To roll back, repoint to `S`; the history records that too.
 
-From now on every submission for that host and platform resolves to `D`, so its
-masks are new ones. Masks already minted keep naming `S`.
+From now on every submission for that host and platform resolves to `D`. Masks
+already minted keep naming `S`; step 6 gives each one its successor on `D`.
 
-## 6. Re-mask the affected pools
+## 6. Mint each affected mask's successor
 
-Re-submit each pool whose prep_samples were masked against `S`:
+List the active masks that name `S`'s builds, the pair the profile pointed at before
+step 5:
 
-```bash
-qiita submit-block-mask-pool --sequencing-run-idx <R> --sequenced-pool-idx <pool>
+```sql
+-- make lake-shell
+SELECT mask_idx, filter_workflow, filter_version
+FROM qiita_cp.qiita.mask_definition
+WHERE status = 'active'
+  AND CAST(params->>'host_rype_reference_idx' AS BIGINT) = <S>
+  AND CAST(params->>'host_minimap2_reference_idx' AS BIGINT) IS NOT DISTINCT FROM <S>
+ORDER BY mask_idx;
 ```
 
-Do not pass `--force` or `--host-*-reference-idx`: without them each prep_sample
-resolves through the profile, which now names `D`. The new mask sits beside the
-old one. Anything built on the old mask (alignments, feature tables) is rebuilt
-from the new one the same way it was first built, e.g.
-`qiita submit-align-pool --mask-idx <new mask>`.
-
-## 7. Deprecate the old masks, after their replacements exist
-
-Once a pool's new mask is complete, deprecate the mask it replaces and name the
-replacement:
+Where the second stage was a different reference, put its idx in the last line (or
+`IS NULL` for a profile with no second stage). For each mask:
 
 ```bash
-curl -sS -X PATCH "$QIITA_CONTROL_PLANE_URL/api/v1/mask-definition/<old mask>/status" \
-    -H "Authorization: Bearer $QIITA_TOKEN" -H 'Content-Type: application/json' \
-    -d '{"status": "deprecated", "superseded_by": <new mask>,
-         "reason": "host index contained EBV contigs; re-masked against reference <D>"}'
+qiita-admin host-filter-profile mask-successor --profile-idx <P> --mask-idx <old mask>
 ```
 
-Do not deprecate first. The old mask would have no replacement to name, and nothing
-could be minted against it while the replacement does not yet exist. The route refuses
-while a work ticket carrying the old mask is unfinished, or while the mask is a
-side of a `same` or `similar` output equivalence.
+The successor is the mask's own params with the profile's current builds as the
+host references, rebuilt by the code a submission mints with. A later submission
+through `P` with the same config therefore lands on it instead of minting another.
+The route refuses a mask whose builds `P` was never repointed away from, so a mask
+of another profile that happens to name `S` is not given `P`'s builds. It also
+refuses one whose params a submission no longer builds (minted under earlier
+constants); such a mask gets no successor, and its prep_samples mint a new mask on
+their next submission as before. Nothing is re-masked: the successor has no runs of
+its own.
+
+## 7. Record that the old and new masks are similar
+
+This step is for the case where the data check found no stored read affected by the
+flagged contigs. If it found some, the two masks do not give equivalent outputs:
+re-mask those pools instead (`qiita submit-block-mask-pool` without `--force` or
+`--host-*-reference-idx`, so each prep_sample resolves through the profile and its
+run lands on the successor).
+
+For each pair from step 6:
+
+```bash
+qiita-admin output-equivalence open mask <old mask> <successor>
+qiita-admin output-equivalence decide <output_equivalence_idx> --verdict similar \
+    --reason "host index rebuilt without EBV contigs (reference <D>); data check found no stored reads affected by them"
+```
+
+`open` prints the `output_equivalence_idx`. A `similar` verdict puts the two masks in
+one group, so a read of either resolves each prep_sample to the run it already has
+under the old mask: the existing masked reads, and anything built on them, stay in
+use. Both masks stay active; do not deprecate the old one, because the verdict
+refuses a deprecated side and a deprecation refuses a side of a `similar` verdict.
 
 ## 8. Keep the old reference
 
-Leave `S` active: the masks minted against it keep naming it. `D`'s derivation and
-the profile's history both name `S` too, so a `DELETE /reference/<S>` is refused
-anyway (`409`, before anything is removed).
+Leave `S` active: the old masks keep naming it. `D`'s derivation and the profile's
+history both name `S` too, so a `DELETE /reference/<S>` is refused anyway (`409`,
+before anything is removed).

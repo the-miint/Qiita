@@ -1,0 +1,263 @@
+"""Route tests for POST /mask-definition/{idx}/successor: after a host-filter profile is
+repointed, mint the mask that a submission through the profile would now mint for an
+existing mask's config, without a submission.
+
+The property that matters is the last sentence of that: a later submission must land
+on the successor rather than mint a third mask. The first test pins it by minting
+through the runner's own per-sample path after the route.
+"""
+
+import json
+import secrets
+
+import pytest
+import pytest_asyncio
+from qiita_common.api_paths import (
+    URL_HOST_FILTER_PROFILE_BY_IDX,
+    URL_MASK_DEFINITION_STATUS,
+    URL_MASK_DEFINITION_SUCCESSOR,
+)
+from qiita_common.models import (
+    HOST_FILTER_INDEX_TYPE_MINIMAP2,
+    HOST_FILTER_INDEX_TYPE_RYPE,
+    Platform,
+)
+
+from qiita_control_plane import runner
+from qiita_control_plane.repositories.mask_definition import (
+    RESOLVED_QC_KEY,
+    fetch_mask_definition_by_idx,
+    mint_mask_definition,
+)
+from qiita_control_plane.testing.db_seeds import (
+    delete_host_filter_profile,
+    delete_host_reference_graph,
+    delete_reference_with_sequences,
+    seed_biosample_with_sequenced_prep_sample,
+    seed_host_filter_profile,
+    seed_legacy_mask_definition,
+    seed_ready_host_reference,
+    seed_reference_with_sequences,
+    seed_sequenced_sample_subtype,
+    seed_unclaimed_host_term,
+)
+from qiita_control_plane.testing.db_teardown import delete_idxs, teardown_entity_graph
+
+pytestmark = pytest.mark.db
+
+_ACTION_ID = "fastq-to-parquet"
+_ACTION_VERSION = "1.3.0"
+
+
+@pytest_asyncio.fixture
+async def ctx(role_keyed_clients, tmp_path):
+    """A profile on (S, S), repointed to (D, D), and a sequenced prep_sample to submit
+    against. `submit` mints through the runner's per-sample path, as a submission
+    does; `created` collects every mask a test makes, for teardown."""
+    pool = role_keyed_clients["pool"]
+    admin_idx = role_keyed_clients["admin_session"]["principal_idx"]
+    suffix = secrets.token_hex(4)
+    both = (HOST_FILTER_INDEX_TYPE_RYPE, HOST_FILTER_INDEX_TYPE_MINIMAP2)
+    old = await seed_ready_host_reference(
+        pool, name=f"successor-old-{suffix}", created_by_idx=admin_idx, index_types=both
+    )
+    new = await seed_ready_host_reference(
+        pool, name=f"successor-new-{suffix}", created_by_idx=admin_idx, index_types=both
+    )
+    profile_idx = await seed_host_filter_profile(
+        pool,
+        host_term_idx=await seed_unclaimed_host_term(pool),
+        platform=Platform.ILLUMINA,
+        rype_reference_idx=old,
+        minimap2_reference_idx=old,
+        created_by_idx=admin_idx,
+    )
+    _, prep_sample_idx = biosample_and_prep = await seed_biosample_with_sequenced_prep_sample(
+        pool, owner_idx=admin_idx
+    )
+    run_idx, pool_idx, _ = await seed_sequenced_sample_subtype(
+        pool,
+        prep_sample_idx=prep_sample_idx,
+        owner_idx=admin_idx,
+        sequenced_pool_item_id=f"item-{suffix}",
+    )
+    adapter_idx = await seed_reference_with_sequences(
+        pool,
+        name=f"successor-adapters-{suffix}",
+        created_by_idx=admin_idx,
+        sequences=["ACGTACGT", "TTTTGGGG"],
+    )
+    adapter_parquet = tmp_path / "adapters.parquet"
+    adapter_parquet.write_bytes(b"adapter-set-bytes")
+    created: list[int] = []
+
+    async def submit(rype, minimap2, *, adapters: bool) -> int:
+        bound = await runner._mint_read_mask(
+            pool,
+            action_id=_ACTION_ID,
+            action_version=_ACTION_VERSION,
+            prep_sample_idx=prep_sample_idx,
+            originator_principal_idx=admin_idx,
+            instrument_model="NextSeq 550",
+            adapter_parquet=adapter_parquet if adapters else None,
+            default_adapter_reference_idx=adapter_idx if adapters else None,
+            host_rype_reference_idx=rype,
+            host_minimap2_reference_idx=minimap2,
+            resolved_lima=None,
+            resolved_syndna=None,
+        )
+        created.append(bound["mask_idx"])
+        return bound["mask_idx"]
+
+    repointed = await role_keyed_clients["admin"].patch(
+        URL_HOST_FILTER_PROFILE_BY_IDX.format(host_filter_profile_idx=profile_idx),
+        json={
+            "rype_reference_idx": new,
+            "minimap2_reference_idx": new,
+            "reason": "contaminated contigs removed",
+        },
+    )
+    assert repointed.status_code == 200, repointed.text
+
+    yield {
+        **role_keyed_clients,
+        "old": old,
+        "new": new,
+        "profile_idx": profile_idx,
+        "submit": submit,
+        "created": created,
+    }
+
+    await pool.execute(
+        "DELETE FROM qiita.mask_definition WHERE mask_idx = ANY($1::bigint[])", created
+    )
+    await delete_reference_with_sequences(pool, adapter_idx)
+    await teardown_entity_graph(
+        pool,
+        study_idxs=[],
+        biosample_idxs=[biosample_and_prep[0]],
+        prep_sample_idxs=[prep_sample_idx],
+    )
+    await delete_idxs(pool, "sequenced_pool", pool_idx)
+    await delete_idxs(pool, "sequencing_run", run_idx)
+    await delete_host_filter_profile(pool, profile_idx)
+    await delete_host_reference_graph(pool, [old, new])
+
+
+async def _successor(c, mask_idx, client="admin", profile_idx=None):
+    resp = await c[client].post(
+        URL_MASK_DEFINITION_SUCCESSOR.format(mask_idx=mask_idx),
+        json={"host_filter_profile_idx": profile_idx or c["profile_idx"]},
+    )
+    if resp.status_code == 201:
+        c["created"].append(resp.json()["mask_idx"])
+    return resp
+
+
+@pytest.mark.parametrize("adapters", [False, True], ids=["no-adapters", "adapters"])
+async def test_a_later_submission_lands_on_the_successor(ctx, adapters):
+    original = await ctx["submit"](ctx["old"], ctx["old"], adapters=adapters)
+
+    resp = await _successor(ctx, original)
+    assert resp.status_code == 201, resp.text
+    successor = resp.json()
+    assert successor["mask_idx"] != original
+    assert successor["status"] == "active"
+    assert successor["superseded_by"] is None
+
+    before = (await fetch_mask_definition_by_idx(ctx["pool"], original))["params"]
+    before = json.loads(before) if isinstance(before, str) else before
+    swapped = {
+        **before,
+        "host_rype_reference_idx": ctx["new"],
+        "host_minimap2_reference_idx": ctx["new"],
+    }
+    assert successor["params"] == swapped
+
+    assert await ctx["submit"](ctx["new"], ctx["new"], adapters=adapters) == successor["mask_idx"]
+    again = await _successor(ctx, original)
+    assert again.status_code == 201, again.text
+    assert again.json()["mask_idx"] == successor["mask_idx"]
+
+
+async def test_a_deprecated_mask_is_refused(ctx):
+    original = await ctx["submit"](ctx["old"], ctx["old"], adapters=False)
+    deprecated = await ctx["admin"].patch(
+        URL_MASK_DEFINITION_STATUS.format(mask_idx=original),
+        json={"status": "deprecated", "reason": "withdrawn"},
+    )
+    assert deprecated.status_code == 200, deprecated.text
+
+    resp = await _successor(ctx, original)
+    assert resp.status_code == 409, resp.text
+    assert "deprecated" in resp.json()["detail"]
+
+
+async def test_a_mask_on_builds_the_profile_never_named_is_refused(ctx):
+    """(S, no second stage) is not a pair the profile was repointed away from: a
+    submission through it would never have minted this mask."""
+    other = await ctx["submit"](ctx["old"], None, adapters=False)
+
+    resp = await _successor(ctx, other)
+    assert resp.status_code == 409, resp.text
+    assert "never repointed away" in resp.json()["detail"]
+
+
+async def test_a_mask_already_on_the_current_builds_is_refused(ctx):
+    current = await ctx["submit"](ctx["new"], ctx["new"], adapters=False)
+
+    resp = await _successor(ctx, current)
+    assert resp.status_code == 409, resp.text
+    assert "already names" in resp.json()["detail"]
+
+
+async def test_a_mask_minted_under_params_a_submission_no_longer_builds_is_refused(ctx):
+    original = await ctx["submit"](ctx["old"], ctx["old"], adapters=False)
+    params = (await fetch_mask_definition_by_idx(ctx["pool"], original))["params"]
+    params = json.loads(params) if isinstance(params, str) else params
+    params[RESOLVED_QC_KEY]["min_length"] += 1
+    async with ctx["pool"].acquire() as conn:
+        stale = await mint_mask_definition(
+            conn,
+            filter_workflow=_ACTION_ID,
+            filter_version=_ACTION_VERSION,
+            params=params,
+            principal_idx=ctx["admin_session"]["principal_idx"],
+        )
+    ctx["created"].append(stale["mask_idx"])
+
+    resp = await _successor(ctx, stale["mask_idx"])
+    assert resp.status_code == 409, resp.text
+    assert "no longer builds" in resp.json()["detail"]
+
+
+async def test_a_mask_on_the_legacy_adapter_hash_is_refused(ctx):
+    original = await ctx["submit"](ctx["old"], ctx["old"], adapters=True)
+    params = (await fetch_mask_definition_by_idx(ctx["pool"], original))["params"]
+    params = json.loads(params) if isinstance(params, str) else params
+    params[RESOLVED_QC_KEY]["adapter_set_hash"] = "ab" * 32
+    legacy = await seed_legacy_mask_definition(
+        ctx["pool"], params=params, created_by_idx=ctx["admin_session"]["principal_idx"]
+    )
+    ctx["created"].append(legacy)
+
+    resp = await _successor(ctx, legacy)
+    assert resp.status_code == 409, resp.text
+    assert "legacy adapter hash" in resp.json()["detail"]
+
+
+async def test_unknown_mask_is_404(ctx):
+    resp = await _successor(ctx, 2**62)
+    assert resp.status_code == 404, resp.text
+
+
+async def test_unknown_profile_is_422(ctx):
+    original = await ctx["submit"](ctx["old"], ctx["old"], adapters=False)
+    resp = await _successor(ctx, original, profile_idx=2**62)
+    assert resp.status_code == 422, resp.text
+
+
+async def test_wet_lab_admin_cannot_mint_a_successor(ctx):
+    original = await ctx["submit"](ctx["old"], ctx["old"], adapters=False)
+    resp = await _successor(ctx, original, client="wet")
+    assert resp.status_code == 403, resp.text

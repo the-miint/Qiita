@@ -579,6 +579,11 @@ _TRIPLES: list[tuple[str, str, str]] = [
         "PATH_MASK_DEFINITION_PREFIX",
         "PATH_MASK_DEFINITION_SYNDNA_READ_COUNT",
     ),
+    (
+        "URL_MASK_DEFINITION_SUCCESSOR",
+        "PATH_MASK_DEFINITION_PREFIX",
+        "PATH_MASK_DEFINITION_SUCCESSOR",
+    ),
     # /processing (assembly run identity + its lifecycle)
     (
         "URL_PROCESSING_BY_IDX",

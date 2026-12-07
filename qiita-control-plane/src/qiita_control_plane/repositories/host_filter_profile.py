@@ -181,6 +181,26 @@ async def repoint_host_filter_profile(
     return _to_model(row), _to_change_model(change)
 
 
+async def profile_replaced_builds(
+    conn: asyncpg.Connection,
+    host_filter_profile_idx: int,
+    *,
+    rype_reference_idx: int | None,
+    minimap2_reference_idx: int | None,
+) -> bool:
+    """True when the profile once pointed at exactly this pair of builds and a repoint
+    moved it off them, which is what ties a mask naming the pair to this profile."""
+    return await conn.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM qiita.host_filter_profile_change"
+        " WHERE host_filter_profile_idx = $1"
+        "   AND previous_rype_reference_idx = $2"
+        "   AND previous_minimap2_reference_idx IS NOT DISTINCT FROM $3)",
+        host_filter_profile_idx,
+        rype_reference_idx,
+        minimap2_reference_idx,
+    )
+
+
 async def list_host_filter_profile_changes(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection, host_filter_profile_idx: int
 ) -> list[HostFilterProfileChange]:

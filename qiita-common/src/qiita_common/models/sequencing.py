@@ -1036,7 +1036,8 @@ class MaskDefinitionMintRequest(BaseModel):
     `params` is the full config blob — host references, QC settings, etc.;
     its canonical-JSON SHA-256 is the dedup key, so the same config always
     resolves to the same mask_idx fleet-wide (idempotent mint). Service-account
-    callers with `read_masked:doget` only — humans never mint masks.
+    callers with `read_masked:doget` only; a human mints only a successor
+    (`MaskDefinitionSuccessorRequest`).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1265,6 +1266,18 @@ class MaskDefinitionStatusUpdate(BaseModel):
         if not deprecating and self.superseded_by is not None:
             raise ValueError("superseded_by is only accepted when status is 'deprecated'")
         return self
+
+
+class MaskDefinitionSuccessorRequest(BaseModel):
+    """Body for POST /api/v1/mask-definition/{mask_idx}/successor.
+
+    Names the host-filter profile whose repoint the successor follows: the successor
+    is the mask's config with that profile's current builds in place of the ones the
+    mask names."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    host_filter_profile_idx: Annotated[int, Field(gt=0)]
 
 
 class MaskSampleStatusUpdate(BaseModel):

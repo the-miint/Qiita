@@ -11,9 +11,13 @@ Two routers live here because they are the two halves of one feature:
   out of Flight by construction, so unmasked/human reads are unreachable).
 
 Both are service-account-only, gated on ``Scope.READ_MASKED_DOGET``. Humans
-never mint masks or pull masked reads — the masked-read consumer path is
+never mint an arbitrary config or pull masked reads — the masked-read consumer path is
 service-driven, and the lake retains privacy-sensitive (human/host) reads that
 the ``read_masked`` macro excludes only via an unconditional ``reason='pass'``.
+
+The one human mint is ``POST /mask-definition/{idx}/successor`` (system_admin): not a
+config the caller writes, but the one a submission would now mint for an existing
+mask after its host-filter profile was repointed.
 
 **The three GETs are the human read surface, and are gated differently.** They
 answer which masks exist, what config a mask encodes, and which samples are
@@ -61,6 +65,7 @@ from qiita_common.api_paths import (
     PATH_MASK_DEFINITION_ROOT,
     PATH_MASK_DEFINITION_SAMPLE_STATUS,
     PATH_MASK_DEFINITION_STATUS,
+    PATH_MASK_DEFINITION_SUCCESSOR,
     PATH_MASK_DEFINITION_SYNDNA_READ_COUNT,
     PATH_READ_MASKED_DOGET,
     PATH_READ_MASKED_PREFIX,
@@ -76,6 +81,7 @@ from qiita_common.models import (
     MaskDefinitionMintRequest,
     MaskDefinitionStatus,
     MaskDefinitionStatusUpdate,
+    MaskDefinitionSuccessorRequest,
     MaskDefinitionSummary,
     MaskPrepSample,
     MaskPrepSampleListResponse,
@@ -96,6 +102,7 @@ from ..auth.guards import (
     require_human,
     require_scope,
     require_service_with_scope,
+    resource_not_found_detail,
 )
 from ..auth.principal import HumanUser, Principal, ServiceAccount
 from ..auth.tickets import sign_ticket
@@ -113,6 +120,7 @@ from ..deps import (
 )
 from ..repositories.block import MASK_SAMPLE_COMPLETED, fetch_mask_sample_state
 from ..repositories.exported_processing import mint_exported_mask_processing
+from ..repositories.host_filter_profile import lock_host_filter_profile, profile_replaced_builds
 from ..repositories.mask_definition import (
     MaskDefinitionDeprecated,
     MaskDefinitionNotFound,
@@ -120,6 +128,7 @@ from ..repositories.mask_definition import (
     fetch_mask_definition_by_idx,
     fetch_mask_prep_samples,
     list_mask_definitions,
+    lock_active_mask,
     mint_mask_definition,
     refuse_deprecating_mask_with_live_work,
     set_mask_sample_states,
@@ -131,6 +140,7 @@ from ..repositories.syndna_read_count import (
     fetch_syndna_inserts,
     fetch_syndna_read_counts,
 )
+from ..runner import MaskNotRebuildable, successor_mask_params
 from ._helpers import (
     GATE_ROSTER_HARD_CAP,
     authorize_prep_sample_cohort,
@@ -727,6 +737,84 @@ async def update_mask_definition_status_route(
         # Reachable for superseded_by = mask_idx, which the wire model cannot see
         # (it does not know the path parameter).
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _mask_record_to_response(row)
+
+
+@mask_definition_router.post(PATH_MASK_DEFINITION_SUCCESSOR, status_code=201)
+async def mint_mask_successor_route(
+    mask_idx: Annotated[int, Field(gt=0)],
+    body: MaskDefinitionSuccessorRequest,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    caller: HumanUser = Depends(require_human),
+    _scope: Principal = Depends(require_scope(Scope.MASK_DEFINITION_LIFECYCLE)),
+) -> MaskDefinition:
+    """Mint (or return) the mask that a submission would now mint for this mask's
+    config, after its host-filter profile was repointed: the same params, rebuilt by
+    `runner.successor_mask_params`, with the profile's current builds as the host
+    references. A later submission resolving through the profile therefore lands on
+    this mask. Nothing links the two masks; an output equivalence between them is the
+    record of how they compare.
+
+    `404` unknown mask; `422` unknown profile; `409` a deprecated mask, a mask whose
+    host builds the profile was never repointed away from, one that already names
+    the profile's current builds, or one whose params a submission would no longer
+    build. system_admin only (`mask_definition:lifecycle`)."""
+    async with tx() as conn:
+        try:
+            await lock_active_mask(conn, mask_idx)
+        except MaskDefinitionNotFound:
+            raise HTTPException(status_code=404, detail=_MSG_MASK_NOT_FOUND)
+        except MaskDefinitionDeprecated as exc:
+            raise HTTPException(status_code=409, detail=exc.detail) from exc
+        mask = dict(await fetch_mask_definition_by_idx(conn, mask_idx))
+        if isinstance(mask["params"], str):
+            mask["params"] = json.loads(mask["params"])
+        profile = await lock_host_filter_profile(conn, body.host_filter_profile_idx)
+        if profile is None:
+            raise HTTPException(
+                status_code=422,
+                detail=resource_not_found_detail(
+                    "host_filter_profile", body.host_filter_profile_idx
+                ),
+            )
+        builds = (
+            mask["params"].get("host_rype_reference_idx"),
+            mask["params"].get("host_minimap2_reference_idx"),
+        )
+        current = (profile.rype_reference_idx, profile.minimap2_reference_idx)
+        if builds == current:
+            raise HTTPException(
+                status_code=409,
+                detail=f"mask {mask_idx} already names profile {profile.idx}'s builds {current}",
+            )
+        if not await profile_replaced_builds(
+            conn, profile.idx, rype_reference_idx=builds[0], minimap2_reference_idx=builds[1]
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"profile {profile.idx} was never repointed away from mask {mask_idx}'s"
+                    f" builds {builds}, so a submission through it would not have minted"
+                    " this mask"
+                ),
+            )
+        try:
+            params = successor_mask_params(
+                mask, host_rype_reference_idx=current[0], host_minimap2_reference_idx=current[1]
+            )
+        except MaskNotRebuildable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        try:
+            row = await mint_mask_definition(
+                conn,
+                filter_workflow=params["filter_workflow"],
+                filter_version=params["filter_version"],
+                params=params,
+                principal_idx=caller.principal_idx,
+                adapter_hash_scheme=mask["adapter_hash_scheme"],
+            )
+        except MaskDefinitionDeprecated as exc:
+            raise HTTPException(status_code=409, detail=exc.detail) from exc
     return _mask_record_to_response(row)
 
 

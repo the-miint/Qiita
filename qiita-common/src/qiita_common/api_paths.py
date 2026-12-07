@@ -541,6 +541,9 @@ PATH_MASK_DEFINITION_SAMPLE_STATUS = "/{mask_idx}/sample-status"
 # GET the per-insert SynDNA read counts of the selected prep_samples under the mask.
 # Who may read it is on the route (routes/read_masked.py).
 PATH_MASK_DEFINITION_SYNDNA_READ_COUNT = "/{mask_idx}/syndna-read-count"
+# POST: mint the mask that a submission would mint for the same config after its
+# host-filter profile was repointed (system_admin; routes/read_masked.py).
+PATH_MASK_DEFINITION_SUCCESSOR = "/{mask_idx}/successor"
 
 URL_MASK_DEFINITION_PREFIX = f"{API_PREFIX}{PATH_MASK_DEFINITION_PREFIX}"
 URL_MASK_DEFINITION_BY_IDX = f"{URL_MASK_DEFINITION_PREFIX}{PATH_MASK_DEFINITION_BY_IDX}"
@@ -552,6 +555,7 @@ URL_MASK_DEFINITION_SAMPLE_STATUS = (
 URL_MASK_DEFINITION_SYNDNA_READ_COUNT = (
     f"{URL_MASK_DEFINITION_PREFIX}{PATH_MASK_DEFINITION_SYNDNA_READ_COUNT}"
 )
+URL_MASK_DEFINITION_SUCCESSOR = f"{URL_MASK_DEFINITION_PREFIX}{PATH_MASK_DEFINITION_SUCCESSOR}"
 
 # =============================================================================
 # /alignment-definition/* — control-plane sharded-alignment config identity

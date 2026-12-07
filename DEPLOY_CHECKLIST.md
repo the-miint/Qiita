@@ -35,11 +35,12 @@ _None yet._
 
 ### 6. After the deploy verifies green
 
-_None yet._
+- `[operator]` (#985) EBV clean-up of `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0, by `docs/runbooks/host-index-rebuild.md`: flag `chrEBV` and `HG02738#2#JBJXQK010000057.1` (step 2), `qiita reference derive-host` v1.1 (step 3), and verify it (step 4).
+- `[operator]` (#985) Once the derived reference is `active`: repoint the human illumina profile at it (step 5); for each active mask naming the old builds, `qiita-admin host-filter-profile mask-successor` (step 6); then `qiita-admin output-equivalence open mask <old> <successor>` and `decide … --verdict similar`, citing the data check that found no stored reads affected (step 7). No re-mask and no deprecation.
 
 ### Notes (no host action)
 
-- (#985) Host references: contigs can be flagged not-host (`qiita-admin reference host-contig-flag`), a host reference derived without them (`qiita reference derive-host`, the new `host-reference-derive` workflow, synced by the usual `qiita-admin actions sync`), and a host-filter profile repointed through `qiita-admin host-filter-profile repoint` (PATCH `/host-filter-profile/{idx}`, `mask_definition:lifecycle`) rather than a SQL `UPDATE`. Procedure, including the EBV clean-up of `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0: `docs/runbooks/host-index-rebuild.md`. No new scopes; the PAT that runs it needs `reference:read`, `reference:write`, `reference:exclusion:write`, `mask_definition:lifecycle` and `prep_sample:write`.
+- (#985) Host references: contigs can be flagged not-host (`qiita-admin reference host-contig-flag`), a host reference derived without them (`qiita reference derive-host`, the new `host-reference-derive` workflow, synced by the usual `qiita-admin actions sync`), a host-filter profile repointed through `qiita-admin host-filter-profile repoint` (PATCH `/host-filter-profile/{idx}`, `mask_definition:lifecycle`) rather than a SQL `UPDATE`, and an existing mask given its successor on the repointed builds without a submission (`qiita-admin host-filter-profile mask-successor`, POST `/mask-definition/{idx}/successor`, `mask_definition:lifecycle`). Procedure, including the EBV clean-up of `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0: `docs/runbooks/host-index-rebuild.md`. No new scopes; the PAT that runs it needs `reference:read`, `reference:write`, `reference:exclusion:write` and `mask_definition:lifecycle`.
 - (#985) `DELETE /reference/{idx}` now also refuses (`409`, even with `force`) a reference that a reference was derived from, that a host-filter profile points at, or that a profile's change history names.
 
 ## Deployed history

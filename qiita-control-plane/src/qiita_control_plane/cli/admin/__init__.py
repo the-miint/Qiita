@@ -15,7 +15,8 @@ reaches the system and whether the auth model can gate it:
                  down, or you're recovering state).
 
 `token revoke-all`, `principal set-role`, `reference exclusion add / remove`,
-`reference host-contig-flag add / remove` and `host-filter-profile repoint` are
+`reference host-contig-flag add / remove` and `host-filter-profile repoint /
+mask-successor` are
 HTTP+PAT and by the rule could live in `qiita`; they stay here for operator
 discoverability (beside `set-system-role`, in set-role's case; the curation writes
 sit together), not because the split forces them.

@@ -1,11 +1,12 @@
 """Host-filter profile CLI, shared between `qiita-admin` and `qiita`.
 
-`repoint` drives the system_admin PATCH `/host-filter-profile/{idx}` and lives under
-`qiita-admin host-filter-profile`; `list` and `history` read the GETs and live under
-`qiita host-filter-profile`; `cli/admin/__init__.py` lists `repoint` among the HTTP
-commands kept in `qiita-admin` for discoverability. Everything goes through the
-routes, so the readiness check and the change record apply exactly as for any API
-caller.
+`repoint` drives the system_admin PATCH `/host-filter-profile/{idx}`, and
+`mask-successor` the POST `/mask-definition/{idx}/successor` that follows a repoint;
+both live under `qiita-admin host-filter-profile`. `list` and `history` read the GETs
+and live under `qiita host-filter-profile`; `cli/admin/__init__.py` lists the two
+admin verbs among the HTTP commands kept in `qiita-admin` for discoverability.
+Everything goes through the routes, so their checks and the change record apply
+exactly as for any API caller.
 """
 
 import argparse
@@ -17,6 +18,8 @@ from qiita_common.api_paths import (
     PATH_HOST_FILTER_PROFILE_CHANGE,
     PATH_HOST_FILTER_PROFILE_PREFIX,
     PATH_HOST_FILTER_PROFILE_ROOT,
+    PATH_MASK_DEFINITION_PREFIX,
+    PATH_MASK_DEFINITION_SUCCESSOR,
 )
 from qiita_common.models import Platform
 
@@ -59,6 +62,18 @@ def _repoint_via_route(
     )
 
 
+def _mask_successor_via_route(
+    base_url: str, token: str, *, mask_idx: int, profile_idx: int
+) -> dict:
+    return _common.call(
+        "POST",
+        base_url,
+        token,
+        f"{PATH_MASK_DEFINITION_PREFIX}{PATH_MASK_DEFINITION_SUCCESSOR}".format(mask_idx=mask_idx),
+        json={"host_filter_profile_idx": profile_idx},
+    )
+
+
 def _minimap2_arg(args: argparse.Namespace):
     """KEEP, None (`--no-minimap2`), or the idx that `--minimap2-reference-idx` names."""
     if args.no_minimap2:
@@ -90,6 +105,14 @@ def _handle_repoint(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     )
 
 
+def _handle_mask_successor(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    return _common.run_http_subcommand(
+        lambda t: _mask_successor_via_route(
+            args.base_url, t, mask_idx=args.mask_idx, profile_idx=args.profile_idx
+        )
+    )
+
+
 def _handle_list(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     return _common.run_http_subcommand(lambda t: _list_via_route(args.base_url, t, args.platform))
 
@@ -101,7 +124,7 @@ def _handle_history(args: argparse.Namespace, parser: argparse.ArgumentParser) -
 
 
 def add_admin_host_filter_profile_subparsers(sub) -> None:
-    """Register `host-filter-profile repoint` under `qiita-admin`."""
+    """Register `host-filter-profile repoint / mask-successor` under `qiita-admin`."""
     p_profile = sub.add_parser(
         "host-filter-profile", help="Point a host-filter profile at other reference builds"
     )
@@ -135,6 +158,18 @@ def add_admin_host_filter_profile_subparsers(sub) -> None:
     )
     p_repoint.add_argument("--reason", required=True, help="Why the profile moves.")
     p_repoint.set_defaults(handler=_handle_repoint)
+    p_successor = p_profile_sub.add_parser(
+        "mask-successor",
+        help=(
+            "Mint the mask a submission through the profile would now mint for a mask's"
+            " config, via POST /mask-definition/{idx}/successor (system_admin,"
+            " mask_definition:lifecycle): the same params with the profile's current"
+            " builds. The mask must name builds the profile was repointed away from."
+        ),
+    )
+    p_successor.add_argument("--profile-idx", type=int, dest="profile_idx", required=True)
+    p_successor.add_argument("--mask-idx", type=int, dest="mask_idx", required=True)
+    p_successor.set_defaults(handler=_handle_mask_successor)
 
 
 def add_user_host_filter_profile_subparsers(sub) -> None:
