@@ -1036,16 +1036,21 @@ const _: () = assert!(!ALIGNMENT_DELETE_TABLES.is_empty());
 /// (matches `delete_reference`).
 ///
 /// `tables` and `where_clause` are interpolated and `params` binds any `?` the
-/// clause carries, so the caller owns the injection argument for both — as
-/// `replace_key_delete_sql`'s does at its own site. Every caller passes an
-/// `ALIGNMENT_DELETE_TABLES` literal and a clause whose values are either bound
-/// `?`s or inlined Ed25519-verified i64s.
+/// clause carries. Each table must be one of `ALIGNMENT_DELETE_TABLES`, checked here
+/// before any is formatted into SQL; the caller owns the injection argument for the
+/// clause — as `replace_key_delete_sql`'s does at its own site — and every caller
+/// passes one whose values are either bound `?`s or inlined Ed25519-verified i64s.
 fn delete_lake_rows(
     conn: &LakeWriter,
     tables: &[&str],
     where_clause: &str,
     params: &[&dyn duckdb::ToSql],
 ) -> Result<Vec<usize>, Status> {
+    if let Some(table) = tables.iter().find(|t| !ALIGNMENT_DELETE_TABLES.contains(t)) {
+        return Err(Status::internal(format!(
+            "delete_lake_rows: {table} is not one of ALIGNMENT_DELETE_TABLES"
+        )));
+    }
     conn.execute_batch("BEGIN TRANSACTION")
         .map_err(|e| Status::internal(format!("failed to begin transaction: {e}")))?;
 
