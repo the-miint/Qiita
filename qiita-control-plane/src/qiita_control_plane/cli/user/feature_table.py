@@ -210,22 +210,31 @@ def _stage_denovo_placement(
     placement and each sample that the answer names as having no run of it; as stale,
     each sample that the answer names as placed over an earlier membership.
 
-    Refuses a placement whose genome is not in the run's genome map as this build read
-    it before the CheckM gate: the run's genomes changed after that read, and the tree
-    would describe other genomes than the table. Returns how many placements under
-    other settings the parts' assembly processings have."""
+    Refuses an answer without one of the `ft.PLACEMENT_METADATA_*` keys, and a placement
+    whose genome is not in the run's genome map as this build read it before the CheckM
+    gate: the run's genomes changed after that read, and the tree would describe other
+    genomes than the table. Returns how many placements under other settings the parts'
+    assembly processings have."""
     import pyarrow as pa  # noqa: PLC0415
 
     gap: list[tuple[int, str]] = []
     other_settings = 0
     for samples, answer in placements:
         meta = answer.schema.metadata or {}
-        other_settings += int(meta.get(ft.PLACEMENT_METADATA_OTHER_SETTINGS, b"0"))
-        if not meta.get(ft.PLACEMENT_METADATA_PARAMS_HASH):
+        missing = [key.decode() for key in ft.PLACEMENT_METADATA_KEYS if key not in meta]
+        if missing:
+            raise RuntimeError(
+                f"the placement answer for prep_sample(s) {list(samples)[:MAX_REPORTED_IDS]}"
+                f" has no {missing} schema metadata; the control plane may be from"
+                " another release than this client."
+            )
+        other_settings += int(meta[ft.PLACEMENT_METADATA_OTHER_SETTINGS])
+        # An empty params hash: the assembly processing has no current placement.
+        if not meta[ft.PLACEMENT_METADATA_PARAMS_HASH]:
             gap += [(s, ft.PLACEMENT_GAP_NO_CURRENT_PLACEMENT) for s in samples]
-        stale = json.loads(meta.get(ft.PLACEMENT_METADATA_STALE_PREP_SAMPLES, b"[]"))
+        stale = json.loads(meta[ft.PLACEMENT_METADATA_STALE_PREP_SAMPLES])
         gap += [(s, ft.PLACEMENT_GAP_STALE_RUN) for s in stale]
-        unplaced = json.loads(meta.get(ft.PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES, b"[]"))
+        unplaced = json.loads(meta[ft.PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES])
         gap += [(s, ft.PLACEMENT_GAP_NO_CURRENT_PLACEMENT) for s in unplaced]
     schema = ft.denovo_placement_arrow_schema()
     table = pa.concat_tables([t.replace_schema_metadata(None) for _, t in placements])
@@ -2570,16 +2579,13 @@ def _run_build(
             return (
                 f"{genomes} published de novo genome(s) come from assembly runs that have"
                 f" not been placed on reference {reference_idx}'s tree with the current"
-                f" placement settings at cap fraction {cap};"
-                f" {placements_under_other_settings} placement(s) of their assembly"
-                " processing exist under other settings or on another build. An operator"
-                " places them with `qiita-admin backfill assembly-placement"
-                f" --reference-idx {reference_idx} --cap-fraction {cap}`, which needs an"
-                " active krepp build on the reference, skips a run whose placement under"
-                " these settings is deprecated or already in flight, reports as residue a"
-                " run it cannot place, and places one assembly run per prep_sample per"
-                " pass. Or re-run with --tree-without-denovo-placement to build the tree"
-                " without them."
+                f" placement settings at cap fraction {cap}. The table's de novo assembly"
+                f" processings have {placements_under_other_settings} other placement(s):"
+                " under other settings, on another krepp build, or at another cap"
+                " fraction, which --placement-cap-fraction reads. An operator places"
+                " them with `qiita-admin backfill assembly-placement"
+                f" --reference-idx {reference_idx} --cap-fraction {cap}`; or re-run with"
+                " --tree-without-denovo-placement to build the tree without them."
             )
 
         clearances["tree"] = _shear_tree(

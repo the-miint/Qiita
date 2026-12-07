@@ -301,11 +301,18 @@ def denovo_placement_arrow_schema():
 # settings at the asked cap fraction on the reference's active krepp build); the
 # prep_samples whose run of it was placed over an earlier membership, and those with no
 # run of it, each a JSON list; and how many other active placements of the assembly
-# processing exist, under other settings or on another build.
+# processing exist, under other settings, on another build or at another cap fraction.
+# The route writes every key; `PLACEMENT_METADATA_KEYS` lists them.
 PLACEMENT_METADATA_PARAMS_HASH = b"qiita.placement_params_hash"
 PLACEMENT_METADATA_STALE_PREP_SAMPLES = b"qiita.stale_prep_sample_idx"
 PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES = b"qiita.unplaced_prep_sample_idx"
 PLACEMENT_METADATA_OTHER_SETTINGS = b"qiita.placements_under_other_settings"
+PLACEMENT_METADATA_KEYS = (
+    PLACEMENT_METADATA_PARAMS_HASH,
+    PLACEMENT_METADATA_STALE_PREP_SAMPLES,
+    PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES,
+    PLACEMENT_METADATA_OTHER_SETTINGS,
+)
 
 # Why a prep_sample's de novo genomes have no placement to read: its run was placed over
 # an earlier membership, or its run has not been placed with the current settings at the

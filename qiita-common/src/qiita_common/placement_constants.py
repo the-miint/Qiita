@@ -139,8 +139,7 @@ CAP_COMPARISON = ">"
 # The workflow context key holding the cap fraction, a number in (0, 1].
 CAP_FRACTION_BINDING = "cap_fraction"
 
-# The cap fraction the backfill places at, and a feature table's tree reads, unless the
-# caller names another: the placing workflows' declared default (their YAMLs'
+# The default cap fraction: the placing workflows' declared default (their YAMLs'
 # `cap_fraction`); a test pins the two equal.
 DEFAULT_CAP_FRACTION = 0.33
 

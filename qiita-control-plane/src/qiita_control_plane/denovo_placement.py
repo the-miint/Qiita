@@ -52,6 +52,17 @@ from .runner import placement_processing_params
 # The answer's schema: `qiita_common.analytic.DENOVO_PLACEMENT_SCHEMA`.
 PLACEMENT_ANSWER_SCHEMA = denovo_placement_arrow_schema()
 
+# The Arrow type of each column of `PLACEMENT_GENOME_CANDIDATE_COLUMNS`: the answer's
+# type for the columns the answer carries, and the run key and status besides.
+# `pa.table(..., schema=...)` casts a column it can parse (a string "7" to int64), so
+# `_split` compares these before the answer is built.
+CANDIDATE_TYPES = {
+    name: PLACEMENT_ANSWER_SCHEMA.field(name).type
+    if name in PLACEMENT_ANSWER_SCHEMA.names
+    else {"processing_idx": pa.int64(), "run_status": pa.string()}[name]
+    for name in PLACEMENT_GENOME_CANDIDATE_COLUMNS
+}
+
 
 class PlacementFetchError(Exception):
     """The data-plane read of the placements failed; the cause is chained."""
@@ -95,13 +106,35 @@ async def _current_placement(
 def _split(candidates: pa.Table) -> tuple[pa.Table, list[int], list[int]]:
     """The candidates of the current runs, and the prep_samples of the `stale` and
     `unplaced` rows (`PLACEMENT_RUN_STATUS_*`). Raises ValueError when the columns are
-    not `PLACEMENT_GENOME_CANDIDATE_COLUMNS`."""
+    not `PLACEMENT_GENOME_CANDIDATE_COLUMNS` of `CANDIDATE_TYPES`, or a row's
+    `run_status` is none of the three."""
     if tuple(candidates.column_names) != PLACEMENT_GENOME_CANDIDATE_COLUMNS:
         raise ValueError(
             f"{PLACEMENT_GENOME_CANDIDATE_TABLE} answered columns {candidates.column_names},"
             f" expected {list(PLACEMENT_GENOME_CANDIDATE_COLUMNS)}"
         )
+    mistyped = {
+        field.name: str(field.type)
+        for field in candidates.schema
+        if field.type != CANDIDATE_TYPES[field.name]
+    }
+    if mistyped:
+        raise ValueError(
+            f"{PLACEMENT_GENOME_CANDIDATE_TABLE} answered column types {mistyped},"
+            f" expected { ({n: str(CANDIDATE_TYPES[n]) for n in mistyped}) }"
+        )
     status = candidates.column("run_status")
+    known = (
+        PLACEMENT_RUN_STATUS_CURRENT,
+        PLACEMENT_RUN_STATUS_STALE,
+        PLACEMENT_RUN_STATUS_UNPLACED,
+    )
+    unknown = sorted(set(status.to_pylist()) - set(known), key=str)
+    if unknown:
+        raise ValueError(
+            f"{PLACEMENT_GENOME_CANDIDATE_TABLE} answered run_status {unknown},"
+            f" expected one of {list(known)}"
+        )
 
     def samples(value: str) -> list[int]:
         rows = candidates.filter(pc.equal(status, value))
@@ -155,7 +188,7 @@ async def fetch_denovo_placement(
     `PLACEMENT_ANSWER_SCHEMA` with its metadata. No rows, and an empty params_hash, when
     the reference has no active build or the assembly processing no placement with the
     current settings on it. Raises `PlacementFetchError` when the data-plane read fails
-    or answers other columns."""
+    or answers other columns, column types or run statuses."""
     every = set(
         await processing_idxs_containing(
             pool,
@@ -192,18 +225,18 @@ async def fetch_denovo_placement(
             lambda ticket: do_get_placement(data_plane_url, ticket),
         )
         placed, stale, unplaced = await asyncio.to_thread(_split, candidates)
+        return await asyncio.to_thread(
+            functools.partial(
+                _answer,
+                placed,
+                params_hash.hex(),
+                stale=stale,
+                unplaced=unplaced,
+                other_settings=len(every - {processing_idx}),
+            )
+        )
     except Exception as exc:
         raise PlacementFetchError(
             f"could not read the placements of assembly processing {assembly_processing_idx}"
             f" from the data plane: {type(exc).__name__}: {exc}"
         ) from exc
-    return await asyncio.to_thread(
-        functools.partial(
-            _answer,
-            placed,
-            params_hash.hex(),
-            stale=stale,
-            unplaced=unplaced,
-            other_settings=len(every - {processing_idx}),
-        )
-    )

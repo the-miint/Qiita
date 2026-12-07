@@ -51,10 +51,14 @@ from qiita_common.assembly_constants import (
     KIND_MAG,
 )
 from qiita_common.auth_constants import Scope
+from qiita_common.models import ProcessingStatus
 from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
 
 from qiita_control_plane.denovo_genome_quality import genome_quality_parquet
-from qiita_control_plane.repositories.processing import mint_processing
+from qiita_control_plane.repositories.processing import (
+    mint_processing,
+    transition_processing_status,
+)
 from qiita_control_plane.routes._helpers import REFERENCE_NOT_FOUND_DETAIL
 from qiita_control_plane.testing.db_seeds import (
     seed_bare_feature,
@@ -687,6 +691,31 @@ async def test_placement_without_a_current_placement_says_so_without_reading_the
     assert state["filters"] == []
 
 
+async def test_placement_does_not_read_a_deprecated_current_placement(
+    ctx, run, placements, postgres_pool
+):
+    """The placement that the current settings mint, once deprecated, is not read: an
+    empty params_hash, no data-plane read, and the four other placements counted
+    without it."""
+    state, idx = placements["state"], placements["idx"]
+    await transition_processing_status(
+        postgres_pool,
+        processing_idx=idx["current"],
+        status=ProcessingStatus.DEPRECATED,
+        reason="test",
+        superseded_by=None,
+        principal_idx=run["principal_idx"],
+    )
+    resp = await ctx["admin"].post(
+        _placement_url(run["minted_run"]), json=_placement_body(run, placements)
+    )
+    assert resp.status_code == 200, resp.text
+    table, meta = _placement_answer(resp)
+    assert table.num_rows == 0
+    assert meta == {"params_hash": "", "stale": [], "unplaced": [], "other_settings": 4}
+    assert state["filters"] == []
+
+
 async def test_placement_names_the_cohorts_stale_and_unplaced_runs(ctx, run, placements):
     """A run of the cohort placed over an earlier membership is named stale in the
     metadata. Control: a stale run of a placement under other settings is not asked
@@ -769,22 +798,55 @@ async def test_placement_runs_its_gates_before_reading_the_lake(ctx, run, placem
     assert state["filters"] == []
 
 
+def _candidate_answer(*, edge_num: pa.Array, run_status: str) -> pa.Table:
+    """One candidate row in `PLACEMENT_GENOME_CANDIDATE_COLUMNS`, with `edge_num` and
+    `run_status` as given."""
+    return pa.table(
+        {
+            "prep_sample_idx": pa.array([1], pa.int64()),
+            "processing_idx": pa.array([2], pa.int64()),
+            "genome_idx": pa.array([3], pa.int64()),
+            "edge_num": edge_num,
+            "like_weight_ratio": pa.array([1.0], pa.float64()),
+            "distal_length": pa.array([0.1], pa.float64()),
+            "pendant_length": pa.array([0.2], pa.float64()),
+            "run_status": pa.array([run_status], pa.string()),
+        }
+    )
+
+
 @pytest.mark.parametrize(
-    "failure", ["the read fails", "the answer has other columns"], ids=["error", "columns"]
+    "failure",
+    [
+        "the read fails",
+        "the answer has other columns",
+        "a column has another type",
+        "a run_status is none of the three",
+    ],
+    ids=["error", "columns", "types", "status"],
 )
 async def test_placement_answers_502_when_the_data_plane_read_fails(
     ctx, run, placements, monkeypatch, failure
 ):
     from qiita_control_plane import denovo_placement
 
+    answers = {
+        "the answer has other columns": (pa.table({"x": [1]}), "answered columns ['x']"),
+        "a column has another type": (
+            _candidate_answer(edge_num=pa.array(["7"], pa.string()), run_status="current"),
+            "answered column types {'edge_num': 'string'}",
+        ),
+        "a run_status is none of the three": (
+            _candidate_answer(edge_num=pa.array([7], pa.int64()), run_status="superseded"),
+            "answered run_status ['superseded']",
+        ),
+    }
     if failure == "the read fails":
         placements["state"]["error"] = flight.FlightUnavailableError("data plane down")
         expected = "data plane down"
     else:
-        monkeypatch.setattr(
-            denovo_placement, "do_get_placement", lambda url, ticket: pa.table({"x": [1]})
-        )
-        expected = "answered columns ['x']"
+        answer, expected = answers[failure]
+        monkeypatch.setattr(denovo_placement, "do_get_placement", lambda url, ticket: answer)
     resp = await ctx["admin"].post(
         _placement_url(run["minted_run"]), json=_placement_body(run, placements)
     )

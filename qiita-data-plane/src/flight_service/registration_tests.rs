@@ -3109,9 +3109,10 @@ fn placement_current_macros_follow_membership_and_the_placements_asked_for() {
 }
 
 /// `placement_genome_candidate_current` serves, from the current runs, every candidate
-/// of each MAG and LCG, and nothing of an UNBINNED subject. After a re-assembly the
-/// run has one `stale` row and no candidate; a cohort prep_sample with no run has one
-/// `unplaced` row, before and after.
+/// of each MAG and LCG once, a MAG of two contigs included, and nothing of an UNBINNED
+/// subject or of a placement not asked for. After a re-assembly the run has one `stale`
+/// row and no candidate; a cohort prep_sample with no run has one `unplaced` row, before
+/// and after.
 #[test]
 #[serial_test::serial]
 #[cfg(feature = "integration")]
@@ -3122,6 +3123,8 @@ fn placement_genome_candidate_serves_every_candidate_and_marks_runs_without_one(
     let prep_sample: i64 = 979_010;
     let assembly: i64 = 979_020;
     let placement: i64 = 979_040;
+    // A placement of the same run that is not asked for: none of its rows is served.
+    let unasked: i64 = 979_041;
     let base_ticket: i64 = 979_000_000 + std::process::id() as i64;
     let cleanup = format!(
         "DELETE FROM qiita_lake.assembly_membership WHERE prep_sample_idx = {prep_sample};
@@ -3137,11 +3140,12 @@ fn placement_genome_candidate_serves_every_candidate_and_marks_runs_without_one(
         conn.execute_batch(&cleanup).unwrap();
     }
 
-    // (feature_idx, kind, bin_id, genome_idx): MAG on its consensus (901), MAG whose
-    // consensus is none of its candidates (902), LCG (903), UNBINNED (904), MAG with
-    // no consensus (905).
-    let subjects: [(i64, &str, &str, i64); 5] = [
+    // (feature_idx, kind, bin_id, genome_idx): MAG on its consensus (901, two contigs),
+    // MAG whose consensus is none of its candidates (902), LCG (903), UNBINNED (904), MAG
+    // with no consensus (905).
+    let subjects: [(i64, &str, &str, i64); 6] = [
         (979_101, "MAG", "bin.1", 901),
+        (979_106, "MAG", "bin.1", 901),
         (979_102, "MAG", "bin.2", 902),
         (979_103, "LCG", "lcg.1", 903),
         (979_104, "UNBINNED", "c4", 904),
@@ -3184,6 +3188,9 @@ fn placement_genome_candidate_serves_every_candidate_and_marks_runs_without_one(
         "SELECT * FROM (VALUES \
              ({prep_sample}::BIGINT, {placement}::BIGINT, {assembly}::BIGINT, 18::BIGINT, \
               MAP {{'batch_bases': '1000000'}}, '{fingerprint}', 1::BIGINT, \
+              now()::TIMESTAMPTZ), \
+             ({prep_sample}::BIGINT, {unasked}::BIGINT, {assembly}::BIGINT, 18::BIGINT, \
+              MAP {{'batch_bases': '1000000'}}, '{fingerprint}', 1::BIGINT, \
               now()::TIMESTAMPTZ)) \
              t(prep_sample_idx, processing_idx, assembly_processing_idx, reference_idx, \
                placer_batch_settings, membership_fingerprint, work_ticket_idx, placed_at)"
@@ -3192,13 +3199,15 @@ fn placement_genome_candidate_serves_every_candidate_and_marks_runs_without_one(
         "SELECT * FROM (VALUES {}) \
              t(prep_sample_idx, processing_idx, feature_idx, genome_idx, kind, placed, \
                n_candidates)",
-        subjects
+        [placement, unasked]
             .iter()
-            .map(|(f, k, _, g)| {
-                format!(
-                    "({prep_sample}::BIGINT, {placement}::BIGINT, {f}::BIGINT, {g}::BIGINT, \
-                     '{k}', true, 1::INTEGER)"
-                )
+            .flat_map(|p| {
+                subjects.iter().map(move |(f, k, _, g)| {
+                    format!(
+                        "({prep_sample}::BIGINT, {p}::BIGINT, {f}::BIGINT, {g}::BIGINT, \
+                         '{k}', true, 1::INTEGER)"
+                    )
+                })
             })
             .collect::<Vec<_>>()
             .join(", ")
@@ -3227,17 +3236,18 @@ fn placement_genome_candidate_serves_every_candidate_and_marks_runs_without_one(
             .collect::<Vec<_>>()
             .join(", ")
     );
-    // (genome_idx, edge_num)
-    let candidates: [(i64, i64); 9] = [
-        (901, 7),
-        (901, 8),
-        (902, 5),
-        (902, 6),
-        (903, 1),
-        (903, 2),
-        (903, 3),
-        (904, 4),
-        (905, 10),
+    // (processing_idx, genome_idx, edge_num)
+    let candidates: [(i64, i64, i64); 10] = [
+        (placement, 901, 7),
+        (placement, 901, 8),
+        (placement, 902, 5),
+        (placement, 902, 6),
+        (placement, 903, 1),
+        (placement, 903, 2),
+        (placement, 903, 3),
+        (placement, 904, 4),
+        (placement, 905, 10),
+        (unasked, 903, 99),
     ];
     let genome_values = format!(
         "SELECT * FROM (VALUES {}) \
@@ -3245,9 +3255,9 @@ fn placement_genome_candidate_serves_every_candidate_and_marks_runs_without_one(
                like_weight_ratio, distal_length, pendant_length, distance)",
         candidates
             .iter()
-            .map(|(g, e)| {
+            .map(|(p, g, e)| {
                 format!(
-                    "({prep_sample}::BIGINT, {placement}::BIGINT, {g}::BIGINT, {e}::BIGINT, \
+                    "({prep_sample}::BIGINT, {p}::BIGINT, {g}::BIGINT, {e}::BIGINT, \
                      -1.0::DOUBLE, 0.5::DOUBLE, 0.1::DOUBLE, 0.2::DOUBLE, 0.3::DOUBLE)"
                 )
             })

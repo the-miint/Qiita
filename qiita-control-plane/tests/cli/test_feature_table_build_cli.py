@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 
 import httpx
 import pyarrow as pa
@@ -1831,6 +1832,48 @@ def test_a_combined_tree_inserts_placed_de_novo_genomes_and_counts_the_rest(
     )
 
 
+def test_a_combined_tree_with_every_genome_placed_notes_nothing(monkeypatch, tmp_path, capsys):
+    """Both published de novo genomes are placed: both are tips, nothing is counted as
+    left out, and stderr has no placement note."""
+    _patched_combined(
+        monkeypatch,
+        placements=[(1, 900, 0, 1.0, 0.05, 0.01, "aa11"), (2, 901, 0, 1.0, 0.05, 0.02, "aa11")],
+    )
+
+    assert ftc._handle_feature_table_build(_combined_tree_args(tmp_path), parser=None) == 0
+    tips = _tree_tips(tmp_path / "table.tree.parquet")
+    assert "qiita-900" in tips and "qiita-901" in tips
+    assert _manifest(tmp_path)["table"]["denovo"]["tree"]["genomes_without_placement"] == 0
+    assert "placement" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        ft.PLACEMENT_METADATA_PARAMS_HASH,
+        ft.PLACEMENT_METADATA_STALE_PREP_SAMPLES,
+        ft.PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES,
+        ft.PLACEMENT_METADATA_OTHER_SETTINGS,
+    ],
+)
+def test_a_placement_answer_without_a_metadata_key_is_refused(key):
+    """An answer missing one of the four keys is refused, naming it, before anything
+    is staged: read as absent, a missing params hash would turn into a refusal to build
+    for want of a placement, and a missing stale list would move stale genomes out of
+    their count."""
+    meta = {
+        ft.PLACEMENT_METADATA_PARAMS_HASH: b"aa11",
+        ft.PLACEMENT_METADATA_STALE_PREP_SAMPLES: b"[]",
+        ft.PLACEMENT_METADATA_UNPLACED_PREP_SAMPLES: b"[]",
+        ft.PLACEMENT_METADATA_OTHER_SETTINGS: b"0",
+    }
+    del meta[key]
+    answer = ft.denovo_placement_arrow_schema().with_metadata(meta).empty_table()
+
+    with pytest.raises(RuntimeError, match=re.escape(f"has no {[key.decode()]} schema metadata")):
+        ftc._stage_denovo_placement(None, [((1,), answer)], {})
+
+
 def _combined_tree_args(tmp_path, **overrides):
     return _namespace(
         tmp_path,
@@ -1851,7 +1894,11 @@ def test_a_combined_tree_refuses_an_assembly_with_no_current_placement(
     assert ftc._handle_feature_table_build(_combined_tree_args(tmp_path), parser=None) == 1
     err = capsys.readouterr().err
     assert "2 published de novo genome(s) come from assembly runs that have not been placed" in err
-    assert "3 placement(s) of their assembly processing exist under other settings" in err
+    assert (
+        "The table's de novo assembly processings have 3 other placement(s): under other"
+        " settings, on another krepp build, or at another cap fraction, which"
+        " --placement-cap-fraction reads." in err
+    )
     assert (
         f"qiita-admin backfill assembly-placement --reference-idx 9"
         f" --cap-fraction {DEFAULT_CAP_FRACTION}" in err
