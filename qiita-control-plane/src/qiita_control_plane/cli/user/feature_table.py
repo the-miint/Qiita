@@ -730,14 +730,14 @@ def _stage_genome_map(
     comes from the exported-feature mint, the only authority on whether a genome's
     accession is unique in the published namespace.
 
-    **The pair count detects a `feature_genome` mirror whose count differs from
-    Postgres's.** The surface reads the lake mirror, and a map short by a pair would
-    roll that feature up to no genome. A count is not a fingerprint: a change that
-    keeps it passes the check. The WoL genome repair can relink a feature to another
-    genome, keeping the count, so it replaces the mirror itself after it commits, as
-    each reference load's last step does. A reference delete leaves its links in the
-    mirror until the next sync; they are never served, because the surface joins the
-    reference's own membership.
+    **The pair count detects a `feature_genome` mirror whose rows for this reference
+    differ in count from Postgres's.** The surface reads the lake mirror, and a map
+    short by a pair would roll that feature up to no genome. A count is not a
+    fingerprint: a change that keeps it passes the check. The WoL genome repair can
+    relink a feature to another genome, keeping the count, so it replaces the mirror
+    itself after it commits, as each reference load's last step does. A reference delete
+    leaves its links in the mirror until the next sync; they are never served, because
+    the surface joins the reference's own membership.
     """
     with staged_stream(
         con, flight_client, base64.b64decode(minted.ticket), relation=_GENOME_MAP_SOURCE

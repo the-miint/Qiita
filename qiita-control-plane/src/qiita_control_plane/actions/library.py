@@ -3109,15 +3109,16 @@ async def _sync_lake_mirror(
     and a waiter gives up after `spec.lock_timeout_ms` rather than queue without
     end. The lock timeout is above the DoAction's, so back-to-back syncs queue.
 
-    Raises `MIRROR_SYNC_FAILURES`: pyarrow.flight.FlightError on a transport or
+    A failed sync raises one of `MIRROR_SYNC_FAILURES`: pyarrow.flight.FlightError on a transport or
     data-plane failure, MirrorSyncRefused when the data plane refuses the DoAction,
     asyncpg.LockNotAvailableError when another sync holds the lock past
     `spec.lock_timeout_ms`, and MirrorSyncNoAnswer when the data plane answers no
-    body."""
+    body. Any other error (a local I/O or Postgres error, an Arrow error the client
+    raised) propagates as it is."""
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute(f"SET LOCAL lock_timeout = '{spec.lock_timeout_ms}ms'")
-        # The pool's `command_timeout` (`db.get_pool`, 10 s) would cancel this wait
-        # with a TimeoutError long before `lock_timeout` (asyncpg 0.31.0, measured),
+        # The pool's `command_timeout` (`db.get_pool`) cancels this wait with a
+        # TimeoutError when it is shorter than `lock_timeout` (asyncpg 0.31.0, measured),
         # so the statement's own timeout sits past it and Postgres ends the wait.
         await conn.execute(
             "SELECT pg_advisory_xact_lock($1)",
@@ -3140,8 +3141,8 @@ async def _sync_lake_mirror(
     return json.loads(results[0].body.to_pybytes())[spec.answer_key]
 
 
-# What `_sync_lake_mirror` raises when the sync fails, for its callers to catch as one
-# set.
+# The sync failures `_sync_lake_mirror` reports, which its callers map or swallow as
+# one set; any other error it propagates is a fault of ours.
 MIRROR_SYNC_FAILURES: tuple[type[Exception], ...] = (
     _flight.FlightError,
     asyncpg.LockNotAvailableError,

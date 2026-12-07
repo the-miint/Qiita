@@ -90,8 +90,8 @@ DATA_PLANE_TICKET_EXPIRED_SIGNATURES = ("unauthenticated", "ticket expired")
 # status as "<Flight|gRPC> returned <status> error, with message: <text>", whatever class
 # pyarrow picks (`ArrowInvalid` for INVALID_ARGUMENT, FAILED_PRECONDITION and OUT_OF_RANGE,
 # `ArrowKeyError` for NOT_FOUND, `ArrowNotImplementedError` for UNIMPLEMENTED); a pyarrow
-# server's status renders as "<text>. Detail: <Status>. gRPC client debug context: …"
-# (the fixtures in `tests/test_dp_fetch_classifier.py`). A client-side failure carries
+# server's status renders as "<text>. Detail: <Status>. gRPC client debug context: …".
+# A client-side failure carries
 # neither: an unparseable URI raises `ArrowInvalid` "Cannot parse URI: …", an unknown
 # scheme `ArrowKeyError` "No client transport implementation for …".
 DATA_PLANE_STATUS_SIGNATURES = (" error, with message: ", "grpc client debug context")

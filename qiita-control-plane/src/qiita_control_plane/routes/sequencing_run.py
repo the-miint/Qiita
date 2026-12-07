@@ -1489,8 +1489,9 @@ async def delete_sequenced_pool(
         raise HTTPException(status_code=409, detail=str(exc))
 
     # DuckLake data first (idempotent, atomic delete-by-prep_sample_idx in the
-    # data plane). A FlightError or DataPlaneRefused here means nothing has been removed yet — 502
-    # so the operator can re-run the idempotent DELETE.
+    # data plane). A FlightError or DataPlaneRefused here means nothing has been removed
+    # yet, so both are a 502: after a FlightError the operator can re-run the idempotent
+    # DELETE; a refusal is refused again until what it names is fixed.
     try:
         purge = await delete_pool_reads_data(
             prep_sample_idxs=prep_sample_idxs,
