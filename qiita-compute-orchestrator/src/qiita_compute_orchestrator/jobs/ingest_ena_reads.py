@@ -14,8 +14,8 @@ error that outlasted httpfs's retries (`MIINT_HTTP_RETRY_SETTINGS`), no reads, o
 and base counts that disagree with the ENA Portal's (`_check_portal_counts`);
 `_is_sra_supply_error` says which raised errors those are, and a run the Portal has no
 record of is refused by both sources before either is read (`_no_portal_record`). Each
-stored run is listed in `run_outcomes` with its source and the check its reads passed
-(`IntegrityCheck`), kept beside its durable copy (`compute_read_source_path`) so a
+stored run is listed in `run_outcomes` with its source and the check its reads passed,
+or skipped (`IntegrityCheck`), kept beside its durable copy (`compute_read_source_path`) so a
 ticket retry that skips the run still reports it. Recorded before the run's read
 numbering is minted, it also keeps a retry of the ticket on the source the run's reads
 were numbered from (`_ReadSource`). A failed run's reason gives each source's answer.
@@ -458,10 +458,9 @@ _MD5_SKIPPED_WARNING = "read_ena_sequences: WARNING: md5 verification skipped fo
 
 def _md5_skipped(conn: duckdb.DuckDBPyConnection, run_accession: str) -> bool:
     """Whether `read_ena_sequences` read a file of the run on `conn` without checking
-    its md5. `miint_warnings()` lists the warnings of `conn`'s own database, which only
-    this run's read used."""
+    its md5. The warning names the run, so one from another run's read never counts."""
     (found,) = conn.execute(
-        "SELECT count(*) > 0 FROM miint_warnings() WHERE starts_with(message, ?)",
+        "SELECT EXISTS (SELECT 1 FROM miint_warnings() WHERE starts_with(message, ?))",
         [_MD5_SKIPPED_WARNING.format(run=run_accession)],
     ).fetchone()
     return bool(found)

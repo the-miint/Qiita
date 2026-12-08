@@ -20,6 +20,11 @@ ALTER TABLE qiita.sequenced_sample
     END
   );
 
+COMMENT ON COLUMN qiita.sequenced_sample.download_integrity_check IS
+  'The check the stored reads passed, or fastq_md5_skipped where an md5 check was skipped; '
+  'values mirror qiita_common.models.ena_import.IntegrityCheck, whose docstring says what '
+  'each means. Set together with reads_source, and only with the source the check belongs to.';
+
 -- migrate:down
 -- Fails on a row holding 'fastq_md5_skipped' rather than relabel it as checked.
 ALTER TABLE qiita.sequenced_sample
@@ -35,3 +40,8 @@ ALTER TABLE qiita.sequenced_sample
       ELSE download_integrity_check IS NULL
     END
   );
+
+COMMENT ON COLUMN qiita.sequenced_sample.download_integrity_check IS
+  'The check the stored reads passed; values mirror '
+  'qiita_common.models.ena_import.IntegrityCheck, whose docstring says what each means. '
+  'Set together with reads_source, and only with the source the check belongs to.';

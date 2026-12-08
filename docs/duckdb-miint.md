@@ -82,7 +82,7 @@ SELECT * FROM miint_versions();  -- every embedded tool version (see below)
 
 **`miint_warnings()` is not a load-time probe** — an earlier revision of this file described it as one ("non-fatal load-time issues, e.g. GPL boundary not installed"), which is wrong twice over: a missing gpl-boundary is reported by *throwing* at call time, not by a warning row, and the table is empty on a clean load.
 
-It is a **runtime, per-query log of non-fatal warnings**, and it matters because some functions **degrade silently rather than failing**. The one that matters for ENA is `read_ena_sequences`: a scan of several runs skips or retries individual runs and still returns a successful-looking result — the skipped runs appear only here:
+It is a **runtime log of non-fatal warnings**, and it matters because some functions **degrade silently rather than failing**. The one that matters for ENA is `read_ena_sequences`: a scan of several runs skips or retries individual runs and still returns a successful-looking result — the skipped runs appear only here:
 
 ```sql
 SELECT * FROM read_ena_sequences(...);
@@ -90,6 +90,8 @@ SELECT * FROM miint_warnings();  -- e.g. "run 'ERR1234567' failed on retry (...)
 ```
 
 A scan (not a lateral call) whose every run fails raises instead (duckdb-miint#312), so a scan of one run raises rather than skipping; a lateral call skips a failed run with a warning even when every run fails ([insdc_ena](https://the-miint.github.io/duckdb-miint/insdc_ena/)). Qiita sends only one-run scans: `ingest_ena_reads` refuses a roster accession that is not a run.
+
+A one-run scan also warns here for each file it read without checking its md5 (`read_ena_sequences: WARNING: md5 verification skipped for run '<run>' — <reason>`, duckdb-miint#536); `ingest_ena_reads` matches that text to record the run `fastq_md5_skipped` (`_md5_skipped`). miint's docs give neither the text nor which connections see a warning (they call the log process-scoped; a second in-memory database in the same process was observed not to see another's rows).
 
 **Check it after any multi-run ENA scan or lateral call.** A partial result that reports success is otherwise indistinguishable from a complete one.
 

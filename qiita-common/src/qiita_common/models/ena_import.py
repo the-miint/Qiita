@@ -95,7 +95,8 @@ class IntegrityCheck(StrEnum):
       it skips is under `verify_md5` at
       https://the-miint.github.io/duckdb-miint/insdc_ena/; most often ENA lists no
       `fastq_md5` for the file). The run's other files may have been checked; the run
-      counts as unchecked.
+      counts as unchecked. A run stored before this value existed, or by a miint build
+      before duckdb-miint#536 (which added the warning), reads `fastq_md5` either way.
     - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
       Portal's `read_count` / `base_count`, on top of the checksums miint's SRA reader
       verifies;
@@ -136,7 +137,7 @@ class EnaRunImportOutcome(BaseModel):
     failure_reason: str | None = None
     failure_type: FailureType | None = None
     metadata_warnings: list[str] = Field(default_factory=list)
-    # Where a stored run's reads came from, and the check they passed; null until
+    # Where a stored run's reads came from, and the check they passed or skipped; null until
     # the run's reads are stored, and for runs stored before sources were recorded.
     reads_source: DownloadSource | None = None
     download_integrity_check: IntegrityCheck | None = None
@@ -156,7 +157,7 @@ class FailedRunOutcome(BaseModel):
 
 class StoredRunOutcome(BaseModel):
     """One run `ingest_ena_reads` stored, as listed in its `run_outcomes` output: the
-    source its reads came from and the check they passed."""
+    source its reads came from and the check they passed or skipped."""
 
     model_config = ConfigDict(extra="forbid")
 
