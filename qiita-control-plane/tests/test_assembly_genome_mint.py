@@ -30,6 +30,7 @@ from qiita_control_plane.actions.sequenced_pool import (
 )
 from qiita_control_plane.backfill.assembly_genome import (
     BackfillPlan,
+    SkippedRun,
     apply_backfill,
     plan_backfill,
 )
@@ -433,7 +434,7 @@ async def test_backfill_stamps_unminted_rows_and_then_reports_nothing(postgres_p
 
 async def test_flagged_sequenced_sample_excluded_from_backfill_plan(postgres_pool, tmp_path):
     """A prep_sample whose sequenced_sample is ENA-flagged is left out of the
-    backfill plan entirely."""
+    backfill plan's subjects, and its rows without a genome_idx are counted as skipped."""
     principal_idx, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-flagged"
     )
@@ -460,6 +461,12 @@ async def test_flagged_sequenced_sample_excluded_from_backfill_plan(postgres_poo
 
         plan = await plan_backfill(postgres_pool)
         assert [s for s in plan.subjects if s.prep_sample_idx == prep] == []
+        unstamped = await postgres_pool.fetchval(
+            "SELECT count(*) FROM qiita.assembly_membership WHERE prep_sample_idx = $1", prep
+        )
+        assert [s for s in plan.skipped_flagged if s.prep_sample_idx == prep] == [
+            SkippedRun(prep, proc, unstamped)
+        ]
     finally:
         if pool_idx is not None:
             await postgres_pool.execute(

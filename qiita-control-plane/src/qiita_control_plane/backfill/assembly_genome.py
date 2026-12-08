@@ -57,6 +57,27 @@ _UNMINTED_SUBJECTS_SQL = (
     " GROUP BY am.prep_sample_idx, am.processing_idx, am.kind, am.bin_id"
 )
 
+# Per run, the rows without a `genome_idx` that the plan above leaves out because their
+# sequenced_sample is ENA-flagged, so the report can say they remain.
+_SKIPPED_FLAGGED_SQL = (
+    "SELECT am.prep_sample_idx, am.processing_idx, count(*) AS rows"
+    "  FROM qiita.assembly_membership am"
+    " WHERE am.genome_idx IS NULL"
+    f"   AND NOT ({SEQUENCED_SAMPLE_NOT_FLAGGED.format(alias='am')})"
+    " GROUP BY am.prep_sample_idx, am.processing_idx"
+    " ORDER BY am.prep_sample_idx, am.processing_idx"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedRun:
+    """A run whose rows without a `genome_idx` the plan leaves out, its sequenced_sample
+    being ENA-flagged."""
+
+    prep_sample_idx: int
+    processing_idx: int
+    rows: int
+
 
 @dataclass(frozen=True, slots=True)
 class Subject:
@@ -86,6 +107,11 @@ class BackfillPlan:
 
     subjects: list[Subject] = field(default_factory=list)
     already_stamped_rows: int = 0
+    skipped_flagged: list[SkippedRun] = field(default_factory=list)
+
+    @property
+    def skipped_flagged_rows(self) -> int:
+        return sum(s.rows for s in self.skipped_flagged)
 
     @property
     def rows_to_stamp(self) -> int:
@@ -99,13 +125,15 @@ class BackfillPlan:
 
 
 async def plan_backfill(pool: asyncpg.Pool) -> BackfillPlan:
-    """Read-only: every subject whose rows carry a NULL `genome_idx`.
+    """Read-only: every subject whose rows carry a NULL `genome_idx`, and, per run, the
+    rows left out because their sequenced_sample is ENA-flagged.
 
     A row already stamped is out of the query entirely, so re-running this after an
     apply reports an empty plan. That emptiness is the completeness signal a
     genome-level roll-up over these contigs wants before it runs.
     """
     rows = await pool.fetch(_UNMINTED_SUBJECTS_SQL)
+    skipped = await pool.fetch(_SKIPPED_FLAGGED_SQL)
     already = await pool.fetchval(
         "SELECT count(*) FROM qiita.assembly_membership WHERE genome_idx IS NOT NULL"
     )
@@ -114,6 +142,7 @@ async def plan_backfill(pool: asyncpg.Pool) -> BackfillPlan:
     return BackfillPlan(
         subjects=[Subject(**dict(r)) for r in rows],
         already_stamped_rows=already or 0,
+        skipped_flagged=[SkippedRun(**dict(r)) for r in skipped],
     )
 
 

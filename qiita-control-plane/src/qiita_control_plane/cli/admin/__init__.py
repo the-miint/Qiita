@@ -1018,6 +1018,10 @@ def _handle_backfill_mask_adapter_hash(
     return 0
 
 
+# How many runs the assembly-genome report names among those it skips as ENA-flagged.
+_SKIPPED_FLAGGED_RUNS_NAMED = 10
+
+
 async def _backfill_assembly_genome(
     database_url: str, *, execute: bool
 ) -> tuple[GenomeBackfillPlan, int]:
@@ -1054,10 +1058,21 @@ def _handle_backfill_assembly_genome(
     print(f"subjects without a genome : {plan.genomes_to_mint}")
     print(f"rows they cover           : {plan.rows_to_stamp}")
     print(f"rows already stamped      : {plan.already_stamped_rows}")
+    print(f"rows skipped, ENA-flagged : {plan.skipped_flagged_rows}")
+    for s in plan.skipped_flagged[:_SKIPPED_FLAGGED_RUNS_NAMED]:
+        print(f"  ({s.prep_sample_idx}, {s.processing_idx}): {s.rows} row(s)")
+    if len(plan.skipped_flagged) > _SKIPPED_FLAGGED_RUNS_NAMED:
+        print(f"  … and {len(plan.skipped_flagged) - _SKIPPED_FLAGGED_RUNS_NAMED} more run(s)")
 
     if not plan.subjects:
-        # The empty plan IS the completeness signal a feature-table build wants.
-        print("\nnothing to do — every assembly_membership row carries a genome_idx.")
+        if plan.skipped_flagged:
+            print(
+                "\nnothing to mint — every assembly_membership row without a genome_idx"
+                " belongs to an ENA-flagged sequenced_sample, which this backfill skips."
+            )
+        else:
+            # The empty plan IS the completeness signal a feature-table build wants.
+            print("\nnothing to do — every assembly_membership row carries a genome_idx.")
         return 0
 
     if args.execute:
