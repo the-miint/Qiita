@@ -64,8 +64,7 @@ def _python_kind(accession: str) -> str | None:
 
 @pytest.fixture(scope="module")
 def miint_kinds() -> dict[str, str | None]:
-    # The Python check strips surrounding whitespace and the scalar does not, so the
-    # scalar is given the stripped string.
+    # The Python check matches the stripped string, so the scalar is given the same.
     with connect_with_miint_staged() as conn:
         rows = conn.execute(
             "SELECT a, insdc_accession_kind(trim(a, ' \t\n\r')) FROM unnest($cases) t(a)",
