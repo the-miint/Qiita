@@ -71,7 +71,8 @@ CREATE TABLE qiita.host_contig_flag_mask_interval (
         ON DELETE RESTRICT,
     CONSTRAINT host_contig_flag_mask_interval_bounds
         CHECK (start_bp >= 0 AND stop_bp > start_bp AND stop_bp <= sequence_length_bp),
-    -- btree_gist (20260904000000) provides the bigint equality operator class.
+    -- The btree_gist extension, which an earlier migration installs, provides the
+    -- bigint equality operator class.
     CONSTRAINT host_contig_flag_mask_interval_no_overlap
         EXCLUDE USING gist (
             host_contig_flag_idx WITH =, int8range(start_bp, stop_bp) WITH &&

@@ -54,7 +54,8 @@ from ..miint import (
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
-from ._derivation_roster import load_derivation_roster, require_inputs
+from ._derivation_roster import load_derivation_roster
+from ._inputs import require_inputs
 from ._sql_anomaly import anomaly
 
 YAML_STEP_NAME = "reference_mask"

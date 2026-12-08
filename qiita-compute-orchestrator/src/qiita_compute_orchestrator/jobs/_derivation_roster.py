@@ -17,13 +17,6 @@ from ._feature_load import build_feature_id_map
 from ._sql_anomaly import anomaly
 
 
-def require_inputs(**paths: Path) -> None:
-    """Raise FileNotFoundError naming the first input that does not exist."""
-    for label, path in paths.items():
-        if not path.exists():
-            raise FileNotFoundError(f"{label} not found: {path}")
-
-
 def load_derivation_roster(conn: duckdb.DuckDBPyConnection, path: Path) -> None:
     """Load the roster as `roster` (`feature_idx, excluded`), `kept` (the members
     copied unchanged) and `masked` (the excluded members whose flag masks regions of

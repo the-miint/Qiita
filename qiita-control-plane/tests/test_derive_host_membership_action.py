@@ -17,13 +17,13 @@ from qiita_control_plane.actions.library import (
 )
 from qiita_control_plane.actions.reference import transition_reference_status
 from qiita_control_plane.repositories.host_contig_flag import (
-    flag_contigs,
     flag_sequences,
     unflag_contigs,
 )
 from qiita_control_plane.repositories.reference_derivation import create_derived_reference
 from qiita_control_plane.testing.db_seeds import (
     delete_host_reference_graph,
+    flag_contigs_committed,
     seed_host_reference_with_members,
     seed_reference_membership,
 )
@@ -45,7 +45,7 @@ async def ctx(postgres_pool):
         accessions=["chr1", "chr2", _EBV, _HG],
         status=ReferenceStatus.ACTIVE,
     )
-    await flag_contigs(
+    await flag_contigs_committed(
         postgres_pool,
         reference_idx=source_idx,
         feature_idxs=[features[_EBV], features[_HG]],
@@ -109,7 +109,7 @@ async def test_replay_uses_the_snapshot_not_the_current_flags(ctx, tmp_path):
         feature_idxs=[f[_HG]],
         unflagged_by_idx=ctx["principal_idx"],
     )
-    await flag_contigs(
+    await flag_contigs_committed(
         ctx["pool"],
         reference_idx=ctx["source_idx"],
         feature_idxs=[f["chr1"]],

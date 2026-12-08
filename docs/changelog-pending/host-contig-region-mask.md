@@ -15,8 +15,9 @@
 
 - **`host-reference-derive` 1.1.0 masks contigs (#PR).** A contig whose flag masks
   regions of it is replaced in the derived reference by a copy with those regions as Ns,
-  on whichever strand the source stored, minted as a new feature under the name it was
-  flagged by and carrying its contig's taxonomy; the source's own feature is untouched.
+  on whichever strand the source stored, minted as a new feature listed under its
+  contig's accession (the header it was flagged by, for a contig with none) and carrying
+  its contig's taxonomy; the source's own feature is untouched.
   The ticket fails before minting if the stored contig matches neither strand of the
   flagged sequence, or if a mask changes nothing. Syncing 1.1.0 deprecates 1.0.0, and
   `qiita reference derive-host` submits 1.1.0.

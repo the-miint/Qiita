@@ -60,6 +60,13 @@ class AmbiguousAccession(Exception):
         self.accessions = accessions
 
 
+def _require_transaction(conn: asyncpg.Connection, caller: str) -> None:
+    """Raise unless `conn` holds an open transaction: a flag write inserts before it
+    refuses, and only a rollback undoes the insert."""
+    if not conn.is_in_transaction():
+        raise RuntimeError(f"{caller} must run inside a transaction on its connection")
+
+
 class MaskConflict(Exception):
     """Contigs already actively flagged with other mask intervals (or none where these
     have some, or the other way round), sorted. A re-flag that kept the active flag
@@ -155,8 +162,10 @@ async def flag_contigs(
 
     Inserts first and checks after, as `flag_sequences` does: the insert waits on a
     concurrent flag of the same contig, so the check sees that flag once it commits.
-    Run it in a transaction, which the MaskConflict rolls back. Returns the created
-    rows, ordered by feature_idx so a response lists them in a stable order."""
+    Refuses a connection outside a transaction: the MaskConflict must roll the
+    insert back. Returns the created rows, ordered by feature_idx so a response lists
+    them in a stable order."""
+    _require_transaction(conn, "flag_contigs")
     created = await conn.fetch(
         "WITH created AS ("
         "  INSERT INTO qiita.host_contig_flag"
@@ -200,8 +209,9 @@ async def flag_sequences(
     `resolve_member_sequences`), recording its name, orientation and length, and its mask
     intervals. A contig already actively flagged with the same intervals keeps its
     flag and is absent from the result; one flagged with other intervals raises
-    MaskConflict. Must run inside the caller's transaction, so a conflict leaves
+    MaskConflict. Refuses a connection outside a transaction, so a conflict leaves
     nothing behind. Returns the created rows, ordered by feature_idx."""
+    _require_transaction(conn, "flag_sequences")
     by_feature = {feature_idxs[s.contig_name]: s for s in sequences}
     created = await conn.fetch(
         "INSERT INTO qiita.host_contig_flag (reference_idx, feature_idx, reason, flagged_by_idx,"

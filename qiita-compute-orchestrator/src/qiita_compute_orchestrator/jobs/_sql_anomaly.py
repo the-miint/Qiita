@@ -18,8 +18,8 @@ def anomaly(
     """How many rows `sql` returns, and its first five (each row's first column), for a
     refusal or warning that says both how many and which."""
     params = params or []
-    # fetchall, not fetchone: it drains the result, which a later stream open on the
-    # same connection requires.
+    # fetchall drains the result; `qiita_common.duckdb_relation` says why a later
+    # stream open on the connection needs that.
     ((n,),) = conn.execute(f"SELECT count(*) FROM ({sql})", params).fetchall()
     if not n:
         return 0, []

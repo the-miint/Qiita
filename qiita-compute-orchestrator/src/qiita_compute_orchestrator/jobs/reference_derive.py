@@ -41,8 +41,9 @@ from ..miint import (
     duckdb_tmp_dir,
     resolve_duckdb_memory_gb,
 )
-from ._derivation_roster import load_derivation_roster, load_derived_features, require_inputs
+from ._derivation_roster import load_derivation_roster, load_derived_features
 from ._feature_load import write_feature_sequence_chunks, write_feature_sequences
+from ._inputs import require_inputs
 from ._reference_staging import (
     REFERENCE_MEMBERSHIP_FILE,
     REFERENCE_SEQUENCE_CHUNKS_DIR,

@@ -33,7 +33,8 @@ from ..miint import (
     duckdb_tmp_dir,
     resolve_duckdb_memory_gb,
 )
-from ._derivation_roster import load_derivation_roster, load_derived_features, require_inputs
+from ._derivation_roster import load_derivation_roster, load_derived_features
+from ._inputs import require_inputs
 from ._sql_anomaly import anomaly
 
 YAML_STEP_NAME = "reference_derive_chunks"

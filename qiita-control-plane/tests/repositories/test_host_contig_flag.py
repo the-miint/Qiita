@@ -13,13 +13,13 @@ import pytest_asyncio
 from qiita_control_plane.repositories.host_contig_flag import (
     AmbiguousAccession,
     UnresolvedContig,
-    flag_contigs,
     list_host_contig_flags,
     resolve_member_features,
     unflag_contigs,
 )
 from qiita_control_plane.testing.db_seeds import (
     delete_host_reference_graph,
+    flag_contigs_committed,
     seed_bare_feature,
     seed_host_reference_with_members,
     seed_reference_membership,
@@ -99,7 +99,7 @@ async def test_resolve_refuses_an_accession_held_by_two_members(ctx):
 
 async def test_flag_is_idempotent_per_active_flag(ctx):
     ebv = ctx["features"]["chrEBV"]
-    created = await flag_contigs(
+    created = await flag_contigs_committed(
         ctx["pool"],
         reference_idx=ctx["reference_idx"],
         feature_idxs=[ebv],
@@ -109,7 +109,7 @@ async def test_flag_is_idempotent_per_active_flag(ctx):
     assert [r["feature_idx"] for r in created] == [ebv]
     assert created[0]["accession"] == "chrEBV"
 
-    again = await flag_contigs(
+    again = await flag_contigs_committed(
         ctx["pool"],
         reference_idx=ctx["reference_idx"],
         feature_idxs=[ebv],
@@ -123,7 +123,7 @@ async def test_flag_is_idempotent_per_active_flag(ctx):
 
 async def test_unflag_is_soft_and_listing_hides_it_by_default(ctx):
     ebv = ctx["features"]["chrEBV"]
-    await flag_contigs(
+    await flag_contigs_committed(
         ctx["pool"],
         reference_idx=ctx["reference_idx"],
         feature_idxs=[ebv],
@@ -155,3 +155,20 @@ async def test_unflag_is_soft_and_listing_hides_it_by_default(ctx):
         )
         == []
     )
+
+
+async def test_flag_writes_refuse_a_connection_outside_a_transaction(ctx):
+    """They insert before they refuse a conflict; without a transaction the insert
+    would stand."""
+    from qiita_control_plane.repositories.host_contig_flag import flag_contigs
+
+    async with ctx["pool"].acquire() as conn:
+        with pytest.raises(RuntimeError, match="inside a transaction"):
+            await flag_contigs(
+                conn,
+                reference_idx=ctx["reference_idx"],
+                feature_idxs=[ctx["features"]["chrEBV"]],
+                reason="EBV",
+                flagged_by_idx=ctx["principal_idx"],
+            )
+    assert await list_host_contig_flags(ctx["pool"], ctx["reference_idx"]) == []
