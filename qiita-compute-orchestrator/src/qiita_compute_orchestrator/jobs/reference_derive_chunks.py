@@ -63,12 +63,7 @@ class Inputs(BaseModel):
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
-    require_inputs(
-        derivation_roster=inputs.derivation_roster,
-        manifest=inputs.manifest,
-        feature_map=inputs.feature_map,
-        masked_sequence_chunks=inputs.masked_sequence_chunks,
-    )
+    require_inputs(inputs)
     masked_parts = str(inputs.masked_sequence_chunks / "part_*.parquet")
     workspace.mkdir(parents=True, exist_ok=True)
     chunks_path = workspace / CHUNKS_FILE

@@ -35,6 +35,7 @@ from qiita_common.api_paths import (
     URL_REFERENCE_BY_IDX,
     URL_REFERENCE_HOST_CONTIG_FLAG,
 )
+from qiita_common.chunking import reassemble_chunks_expr
 from qiita_common.models import (
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
@@ -337,7 +338,7 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
         expected = contig[:_EBV_START] + "N" * (_EBV_STOP - _EBV_START) + contig[_EBV_STOP:]
         assert _lake(
             data_plane,
-            "SELECT string_agg(chunk_data, '' ORDER BY chunk_index)"
+            f"SELECT {reassemble_chunks_expr()}"
             " FROM qiita_lake.reference_sequence_chunks WHERE feature_idx = ?",
             [masked_feature],
         ) == [(expected,)]

@@ -593,7 +593,7 @@ def test_load_actions_loads_on_disk_host_reference_derive_yaml():
         "register-index",
         "register-index",
     ]
-    # Its only minted features are masked copies, which no exclusion can name yet.
+    # The comment at the end of the YAML says why.
     assert LibraryPrimitive.SYNC_REFERENCE_EXCLUSION not in {s.name for s in derive.steps}
 
     membership = derive.steps[0]
@@ -604,11 +604,7 @@ def test_load_actions_loads_on_disk_host_reference_derive_yaml():
         [],
         ["derivation_roster"],
     )
-    mask, mint, write = derive.steps[1], derive.steps[2], derive.steps[3]
-    assert (mask.inputs, mask.outputs) == (
-        ["derivation_roster"],
-        ["manifest", "masked_sequence_chunks"],
-    )
+    mask, mint, write, stage, chunks = derive.steps[1:6]
     # The same bindings host-reference-add mints and links a loaded sequence by.
     host_steps = {s.name: s for s in host.steps}
     for step in (mint, write):
@@ -616,24 +612,15 @@ def test_load_actions_loads_on_disk_host_reference_derive_yaml():
             host_steps[step.name].inputs,
             host_steps[step.name].outputs,
         )
-    stage, chunks = derive.steps[4], derive.steps[5]
-    for step, inputs, output in (
-        (
-            stage,
-            ["derivation_roster", "manifest", "feature_map", "masked_sequence_chunks"],
-            "staging_dir",
-        ),
-        (
-            chunks,
-            ["derivation_roster", "manifest", "feature_map", "masked_sequence_chunks"],
-            "reference_sequence_chunks",
-        ),
-        (mask, ["derivation_roster"], "manifest"),
+    masked = ["derivation_roster", "manifest", "feature_map", "masked_sequence_chunks"]
+    for step, inputs, outputs in (
+        (mask, ["derivation_roster"], ["manifest", "masked_sequence_chunks"]),
+        (stage, masked, ["staging_dir"]),
+        (chunks, masked, ["reference_sequence_chunks"]),
     ):
         assert step.module == f"qiita_compute_orchestrator.jobs.{step.name}"
-        assert step.inputs == inputs
+        assert (step.inputs, step.outputs) == (inputs, outputs)
         assert step.params == {"source_reference_idx": "source_reference_idx"}
-        assert step.outputs[0] == output
 
     def tail(action):
         return [

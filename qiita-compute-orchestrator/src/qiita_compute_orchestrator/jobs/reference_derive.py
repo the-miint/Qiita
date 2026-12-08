@@ -131,12 +131,7 @@ async def _write_taxonomy(conn: duckdb.DuckDBPyConnection, inputs: Inputs, out: 
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
-    require_inputs(
-        derivation_roster=inputs.derivation_roster,
-        manifest=inputs.manifest,
-        feature_map=inputs.feature_map,
-        masked_sequence_chunks=inputs.masked_sequence_chunks,
-    )
+    require_inputs(inputs)
 
     # A directory holding only the staged tables: register-files registers every
     # Parquet file and Parquet directory under `staging_dir`, and the workspace also

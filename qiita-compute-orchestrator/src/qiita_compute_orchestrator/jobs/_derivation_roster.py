@@ -26,12 +26,15 @@ def load_derivation_roster(conn: duckdb.DuckDBPyConnection, path: Path) -> None:
     masked row missing what the masking needs or with intervals that overlap or leave
     the contig. The file crosses a process boundary, so it is checked here rather
     than trusted to its producer."""
-    conn.execute("CREATE TEMP TABLE roster_file AS SELECT * FROM read_parquet(?)", [str(path)])
-    conn.execute("CREATE TEMP TABLE roster AS SELECT feature_idx, excluded FROM roster_file")
     conn.execute(
-        "CREATE TEMP TABLE masked AS SELECT feature_idx, accession, oriented_sequence_hash,"
-        " sequence_length_bp, mask_intervals FROM roster_file"
-        " WHERE mask_intervals IS NOT NULL"
+        "CREATE TEMP TABLE roster AS SELECT feature_idx, excluded FROM read_parquet(?)",
+        [str(path)],
+    )
+    conn.execute(
+        "CREATE TEMP TABLE masked AS SELECT feature_idx, excluded, accession,"
+        " oriented_sequence_hash, sequence_length_bp, mask_intervals FROM read_parquet(?)"
+        " WHERE mask_intervals IS NOT NULL",
+        [str(path)],
     )
     total, nulls, distinct, excluded = conn.execute(
         "SELECT count(*), count(*) FILTER (WHERE feature_idx IS NULL OR excluded IS NULL),"
@@ -47,9 +50,9 @@ def load_derivation_roster(conn: duckdb.DuckDBPyConnection, path: Path) -> None:
         raise ValueError(f"derivation roster {path} excludes nothing")
     n, first = anomaly(
         conn,
-        "SELECT m.feature_idx FROM masked m JOIN roster r USING (feature_idx)"
-        " WHERE NOT r.excluded OR m.accession IS NULL OR m.oriented_sequence_hash IS NULL"
-        "   OR m.sequence_length_bp IS NULL OR len(m.mask_intervals) = 0"
+        "SELECT feature_idx FROM masked"
+        " WHERE NOT excluded OR accession IS NULL OR oriented_sequence_hash IS NULL"
+        "   OR sequence_length_bp IS NULL OR len(mask_intervals) = 0"
         " ORDER BY 1",
     )
     if n:

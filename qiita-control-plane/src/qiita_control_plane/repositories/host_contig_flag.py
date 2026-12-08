@@ -2,12 +2,14 @@
 curated as not-host. Why the flag is reference-scoped, and why it changes nothing
 already built, is stated on the table's migration.
 
-Every helper accepts a pool or a connection so it composes standalone or inside
-an open transaction.
+The reads and the unflag accept a pool or a connection. The two flag writes insert
+before they refuse a conflict, so they take a connection in a transaction.
 """
 
 import asyncpg
 from qiita_common.models import HostContigFlag, HostContigSequence
+
+from . import require_transaction
 
 # A flag row with its member's accession joined in, and its mask intervals as two
 # parallel arrays in start order, NULL for a flag with none (`flag_model` pairs
@@ -58,13 +60,6 @@ class AmbiguousAccession(Exception):
     def __init__(self, accessions: list[str]):
         super().__init__(f"accessions held by more than one member: {accessions}")
         self.accessions = accessions
-
-
-def _require_transaction(conn: asyncpg.Connection, caller: str) -> None:
-    """Raise unless `conn` holds an open transaction: a flag write inserts before it
-    refuses, and only a rollback undoes the insert."""
-    if not conn.is_in_transaction():
-        raise RuntimeError(f"{caller} must run inside a transaction on its connection")
 
 
 class MaskConflict(Exception):
@@ -162,10 +157,9 @@ async def flag_contigs(
 
     Inserts first and checks after, as `flag_sequences` does: the insert waits on a
     concurrent flag of the same contig, so the check sees that flag once it commits.
-    Refuses a connection outside a transaction: the MaskConflict must roll the
-    insert back. Returns the created rows, ordered by feature_idx so a response lists
-    them in a stable order."""
-    _require_transaction(conn, "flag_contigs")
+    Returns the created rows, ordered by feature_idx so a response lists them in a
+    stable order."""
+    require_transaction(conn)
     created = await conn.fetch(
         "WITH created AS ("
         "  INSERT INTO qiita.host_contig_flag"
@@ -209,9 +203,8 @@ async def flag_sequences(
     `resolve_member_sequences`), recording its name, orientation and length, and its mask
     intervals. A contig already actively flagged with the same intervals keeps its
     flag and is absent from the result; one flagged with other intervals raises
-    MaskConflict. Refuses a connection outside a transaction, so a conflict leaves
-    nothing behind. Returns the created rows, ordered by feature_idx."""
-    _require_transaction(conn, "flag_sequences")
+    MaskConflict. Returns the created rows, ordered by feature_idx."""
+    require_transaction(conn)
     by_feature = {feature_idxs[s.contig_name]: s for s in sequences}
     created = await conn.fetch(
         "INSERT INTO qiita.host_contig_flag (reference_idx, feature_idx, reason, flagged_by_idx,"
@@ -237,11 +230,11 @@ async def flag_sequences(
         for i in by_feature[feature_idx].mask_intervals or ()
     ]
     if intervals:
-        await conn.executemany(
+        await conn.execute(
             "INSERT INTO qiita.host_contig_flag_mask_interval"
             " (host_contig_flag_idx, sequence_length_bp, start_bp, stop_bp)"
-            " VALUES ($1, $2, $3, $4)",
-            intervals,
+            " SELECT * FROM unnest($1::bigint[], $2::bigint[], $3::bigint[], $4::bigint[])",
+            *(list(column) for column in zip(*intervals, strict=True)),
         )
     return await conn.fetch(
         f"SELECT {FLAG_COLUMNS} FROM qiita.host_contig_flag f {FLAG_JOIN}"

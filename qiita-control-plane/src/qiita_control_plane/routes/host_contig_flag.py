@@ -106,13 +106,22 @@ async def flag_host_contig(
     unless the request asks for other mask intervals (409)."""
     async with pool.acquire() as conn, conn.transaction():
         await lock_active_host_reference(conn, reference_idx, action="have contigs flagged")
-        if body.sequences is not None:
-            targets, created = await _flag_sequences(conn, reference_idx, body, user)
-        else:
-            targets = await _resolve(
-                conn, reference_idx, accessions=body.accessions, feature_idxs=body.feature_idxs
-            )
-            try:
+        try:
+            if body.sequences is not None:
+                by_name = await _resolve_sequences(conn, reference_idx, body)
+                targets = sorted(by_name.values())
+                created = await flag_sequences(
+                    conn,
+                    reference_idx=reference_idx,
+                    sequences=body.sequences,
+                    feature_idxs=by_name,
+                    reason=body.reason,
+                    flagged_by_idx=user.principal_idx,
+                )
+            else:
+                targets = await _resolve(
+                    conn, reference_idx, accessions=body.accessions, feature_idxs=body.feature_idxs
+                )
                 created = await flag_contigs(
                     conn,
                     reference_idx=reference_idx,
@@ -120,28 +129,25 @@ async def flag_host_contig(
                     reason=body.reason,
                     flagged_by_idx=user.principal_idx,
                 )
-            except MaskConflict as exc:
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        f"masked by their active flag on reference {reference_idx}"
-                        f" (feature_idxs: {exc.targets}), so they cannot be flagged to be"
-                        " left out; unflag them first"
-                    ),
-                ) from exc
+        except MaskConflict as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"already flagged on reference {reference_idx} to be masked otherwise"
+                    f" than this request asks: {exc.targets}; unflag them first to change"
+                    " how they are masked"
+                ),
+            ) from exc
     return _response(reference_idx, targets, created)
 
 
-async def _flag_sequences(
-    conn: asyncpg.Connection,
-    reference_idx: int,
-    body: HostContigFlagCreateRequest,
-    user: HumanUser,
-) -> tuple[list[int], list[asyncpg.Record]]:
-    """Resolve and flag contigs named by their sequence; returns the sorted target
-    feature_idxs and the created rows. Maps failures to HTTP errors."""
+async def _resolve_sequences(
+    conn: asyncpg.Connection, reference_idx: int, body: HostContigFlagCreateRequest
+) -> dict[str, int]:
+    """`{contig_name: feature_idx}` for contigs named by their sequence; 422 naming
+    every one no member of the reference holds."""
     try:
-        feature_idxs = await resolve_member_sequences(conn, reference_idx, body.sequences)
+        return await resolve_member_sequences(conn, reference_idx, body.sequences)
     except UnresolvedContig as exc:
         raise HTTPException(
             status_code=422,
@@ -150,25 +156,6 @@ async def _flag_sequences(
                 " check that the FASTA is the one the reference was loaded from"
             ),
         ) from exc
-    try:
-        created = await flag_sequences(
-            conn,
-            reference_idx=reference_idx,
-            sequences=body.sequences,
-            feature_idxs=feature_idxs,
-            reason=body.reason,
-            flagged_by_idx=user.principal_idx,
-        )
-    except MaskConflict as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"already flagged on reference {reference_idx} with other mask intervals,"
-                f" or with the same ones counted on the other strand ({exc.targets});"
-                " unflag them first to change what is masked"
-            ),
-        ) from exc
-    return sorted(feature_idxs.values()), created
 
 
 @router.post(PATH_REFERENCE_HOST_CONTIG_FLAG_UNFLAG)

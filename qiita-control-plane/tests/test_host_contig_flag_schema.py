@@ -161,31 +161,28 @@ async def _mask(conn, flag_idx: int, length: int, start: int, stop: int) -> None
     )
 
 
-async def test_flag_records_orientation_and_length_together(postgres_pool):
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("sequence_length_bp", 100),
+        ("contig_name", "chrEBV"),
+        ("oriented_sequence_hash", uuid.UUID(int=1)),
+    ],
+)
+async def test_flag_by_sequence_records_name_orientation_and_length_together(
+    postgres_pool, column, value
+):
     async with rolled_back(postgres_pool) as conn:
         reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
         with pytest.raises(asyncpg.CheckViolationError):
             await conn.execute(
                 "INSERT INTO qiita.host_contig_flag"
-                " (reference_idx, feature_idx, reason, flagged_by_idx, sequence_length_bp)"
-                " VALUES ($1, $2, 'EBV', $3, 100)",
+                f" (reference_idx, feature_idx, reason, flagged_by_idx, {column})"
+                " VALUES ($1, $2, 'EBV', $3, $4)",
                 reference_idx,
                 feature_idx,
                 await _principal(conn),
-            )
-
-
-async def test_flag_records_its_contig_name_with_its_orientation(postgres_pool):
-    async with rolled_back(postgres_pool) as conn:
-        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
-        with pytest.raises(asyncpg.CheckViolationError):
-            await conn.execute(
-                "INSERT INTO qiita.host_contig_flag"
-                " (reference_idx, feature_idx, reason, flagged_by_idx, contig_name)"
-                " VALUES ($1, $2, 'EBV', $3, 'chrEBV')",
-                reference_idx,
-                feature_idx,
-                await _principal(conn),
+                value,
             )
 
 

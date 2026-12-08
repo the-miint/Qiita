@@ -350,8 +350,11 @@ async def test_reflag_whole_after_a_flag_by_accession_is_unchanged(ctx):
 
 
 async def test_a_sequence_no_member_has_is_422_and_flags_nothing(ctx):
-    stranger = {**(await _sequence(ctx, _EBV)), "contig_name": "elsewhere"}
-    stranger["sequence_hash"] = str(uuid.uuid4())
+    stranger = {
+        **(await _sequence(ctx, _EBV)),
+        "contig_name": "elsewhere",
+        "sequence_hash": str(uuid.uuid4()),
+    }
     resp = await ctx["admin"].post(
         _url(ctx["host_idx"]),
         json={"sequences": [await _sequence(ctx, _HG), stranger], "reason": "EBV"},
@@ -372,8 +375,11 @@ async def test_a_sequence_of_another_references_member_is_422(ctx):
     foreign = await ctx["pool"].fetchval(
         "SELECT sequence_hash FROM qiita.feature WHERE feature_idx = $1", other["elsewhere"]
     )
-    entry = {**(await _sequence(ctx, _HG)), "contig_name": "elsewhere"}
-    entry["sequence_hash"] = str(foreign)
+    entry = {
+        **(await _sequence(ctx, _HG)),
+        "contig_name": "elsewhere",
+        "sequence_hash": str(foreign),
+    }
     resp = await ctx["admin"].post(
         _url(ctx["host_idx"]), json={"sequences": [entry], "reason": "EBV"}
     )

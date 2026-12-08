@@ -235,11 +235,8 @@ _CONTAMINATED = "TTGACCAGGTCAGTCCATGGACGTTACCGATCAGGTCCAATGCATGCC" * 4
 def _revcomp(seq: str) -> str:
     from qiita_control_plane.miint import connect_with_miint
 
-    conn = connect_with_miint()
-    try:
+    with connect_with_miint() as conn:
         return conn.execute("SELECT sequence_dna_reverse_complement(?)", [seq]).fetchone()[0]
-    finally:
-        conn.close()
 
 
 def _write_fasta(path, records: dict[str, str]):
@@ -354,8 +351,15 @@ def test_add_posts_whole_and_masked_contigs_from_a_fasta_and_bed(tmp_path, monke
         (["--sequence-file", "a.fa", "--mask-bed", "other.bed"], "not flagged"),
         (["--sequence-file", "a.fa", "--contig", "chrNOPE"], "no record named"),
         (["--sequence-file", "absent.fa"], "absent.fa"),
+        (["--sequence-file", "bad.fa"], "--sequence-file bad.fa"),
     ],
-    ids=["bed-without-fasta", "bed-names-another-contig", "unknown-contig", "missing-fasta"],
+    ids=[
+        "bed-without-fasta",
+        "bed-names-another-contig",
+        "unknown-contig",
+        "missing-fasta",
+        "unparseable-fasta",
+    ],
 )
 def test_add_with_a_bad_sequence_file_or_bed_is_a_usage_error(
     tmp_path, monkeypatch, capsys, argv, message
@@ -371,6 +375,7 @@ def test_add_with_a_bad_sequence_file_or_bed_is_a_usage_error(
     _write_fasta(tmp_path / "a.fa", {"chrEBV": _CONTAMINATED})
     (tmp_path / "m.bed").write_text("chrEBV\t1\t5\n")
     (tmp_path / "other.bed").write_text("elsewhere\t1\t5\n")
+    (tmp_path / "bad.fa").write_text("not a fasta\n")
     parser = _build_parser()
     args = parser.parse_args(
         ["reference", "host-contig-flag", "add", "--reference-idx", "4", *argv, "--reason", "r"]
@@ -379,24 +384,3 @@ def test_add_with_a_bad_sequence_file_or_bed_is_a_usage_error(
         args.handler(args, parser)
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
-
-
-def test_add_with_an_unparseable_sequence_file_is_a_usage_error(tmp_path, monkeypatch, capsys):
-    from qiita_control_plane.cli import _common
-    from qiita_control_plane.cli.admin import _build_parser
-
-    def _never(*_a, **_k):
-        raise AssertionError("no HTTP call may be made")
-
-    monkeypatch.setattr(_common.httpx, "request", _never)
-    bad = tmp_path / "bad.fa"
-    bad.write_text("not a fasta\n")
-    parser = _build_parser()
-    args = parser.parse_args(
-        ["reference", "host-contig-flag", "add", "--reference-idx", "4"]
-        + ["--sequence-file", str(bad), "--reason", "r"]
-    )
-    with pytest.raises(SystemExit) as exc:
-        args.handler(args, parser)
-    assert exc.value.code == 2
-    assert "--sequence-file" in capsys.readouterr().err

@@ -163,7 +163,7 @@ async def test_flag_writes_refuse_a_connection_outside_a_transaction(ctx):
     from qiita_control_plane.repositories.host_contig_flag import flag_contigs
 
     async with ctx["pool"].acquire() as conn:
-        with pytest.raises(RuntimeError, match="inside a transaction"):
+        with pytest.raises(RuntimeError, match="outside a transaction"):
             await flag_contigs(
                 conn,
                 reference_idx=ctx["reference_idx"],

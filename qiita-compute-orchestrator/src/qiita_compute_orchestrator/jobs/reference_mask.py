@@ -101,15 +101,15 @@ async def _load_stored_contigs(conn: duckdb.DuckDBPyConnection, inputs: Inputs) 
 
 
 def _orient(conn: duckdb.DuckDBPyConnection) -> None:
-    """`oriented`: each masked contig with its stored sequence, its intervals and
+    """`oriented`: each masked contig with its intervals, its stored length and
     `flagged_on_other_strand`, true when the flag's hash names the stored bytes'
-    reverse complement. Refuses a contig whose length or both strands disagree with
-    what the flag recorded."""
+    reverse complement (the bytes stay in `stored`). Refuses a contig whose length or
+    both strands disagree with what the flag recorded."""
     reverse = "sequence_dna_reverse_complement(s.sequence)"
     conn.execute(
         "CREATE TEMP TABLE oriented AS"
         " SELECT m.feature_idx, m.accession, m.sequence_length_bp, m.mask_intervals,"
-        "   s.sequence,"
+        "   length(s.sequence) AS stored_length_bp,"
         "   CASE"
         f"     WHEN {oriented_sequence_hash_expr('s.sequence')} = m.oriented_sequence_hash"
         "       THEN false"
@@ -119,7 +119,7 @@ def _orient(conn: duckdb.DuckDBPyConnection) -> None:
     )
     n, first = anomaly(
         conn,
-        "SELECT accession FROM oriented WHERE length(sequence) <> sequence_length_bp ORDER BY 1",
+        "SELECT accession FROM oriented WHERE stored_length_bp <> sequence_length_bp ORDER BY 1",
     )
     if n:
         raise ValueError(
@@ -164,11 +164,11 @@ def _mask(conn: duckdb.DuckDBPyConnection) -> None:
         "   WINDOW w AS (PARTITION BY feature_idx ORDER BY start_bp)),"
         " pieces AS ("
         "   SELECT g.feature_idx, g.start_bp,"
-        "     substr(o.sequence, g.kept_from + 1, g.start_bp - g.kept_from)"
+        "     substr(s.sequence, g.kept_from + 1, g.start_bp - g.kept_from)"
         "       || repeat('N', g.stop_bp - g.start_bp)"
-        "       || CASE WHEN g.is_last THEN substr(o.sequence, g.stop_bp + 1) ELSE '' END"
+        "       || CASE WHEN g.is_last THEN substr(s.sequence, g.stop_bp + 1) ELSE '' END"
         "       AS piece"
-        "   FROM gaps g JOIN oriented o USING (feature_idx))"
+        "   FROM gaps g JOIN stored s USING (feature_idx))"
         " SELECT p.feature_idx, o.accession, o.sequence_length_bp,"
         "   string_agg(p.piece, '' ORDER BY p.start_bp) AS sequence"
         " FROM pieces p JOIN oriented o USING (feature_idx)"
@@ -198,7 +198,7 @@ def _mask(conn: duckdb.DuckDBPyConnection) -> None:
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
-    require_inputs(derivation_roster=inputs.derivation_roster)
+    require_inputs(inputs)
     workspace.mkdir(parents=True, exist_ok=True)
     manifest_path = workspace / MANIFEST_FILE
     chunks_dir = workspace / CHUNKS_DIR

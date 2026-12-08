@@ -17,7 +17,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import duckdb
+import pyarrow.parquet as pq
 import pytest
+from qiita_common.chunking import reassemble_chunks_expr
+from qiita_common.duckdb_relation import registered
 from qiita_common.taxonomy import RANK_COLUMNS, quote_rank
 
 SOURCE = 4
@@ -123,16 +126,15 @@ def _taxonomy(path: Path, rows: dict | list) -> Path:
 
 
 def _fake_stream(parquet: Path, captured: dict, key: str, default_relation: str):
+    """A stream opener that registers the Parquet as an Arrow reader, through the seam
+    the real opener uses, so a connection the job leaves with a part-read result is
+    refused here as it is against the data plane."""
+
     @asynccontextmanager
     async def fake(conn, *, reference_idx, relation=default_relation, **kwargs):
         captured[key] = {"reference_idx": reference_idx, **kwargs}
-        conn.execute(
-            f"CREATE OR REPLACE VIEW {relation} AS SELECT * FROM read_parquet('{parquet}')"
-        )
-        try:
+        with registered(conn, relation, pq.read_table(str(parquet)).to_reader()):
             yield relation
-        finally:
-            conn.execute(f"DROP VIEW IF EXISTS {relation}")
 
     return fake
 
@@ -394,7 +396,7 @@ def _masked_sequence(out) -> tuple[list[tuple], str]:
             [str(out["manifest"])],
         ).fetchall()
         (sequence,) = conn.execute(
-            "SELECT string_agg(chunk_data, '' ORDER BY chunk_index) FROM read_parquet(?)",
+            f"SELECT {reassemble_chunks_expr()} FROM read_parquet(?)",
             [str(out["masked_sequence_chunks"] / "part_*.parquet")],
         ).fetchone()
     return manifest, sequence
@@ -404,12 +406,7 @@ def _canonical_hash(sequence: str) -> str:
     """The hash a load mints `sequence` under (`qiita_common.chunking`)."""
     from qiita_common.chunking import canonical_sequence_hash_expr
 
-    from qiita_compute_orchestrator.miint import open_miint_conn
-
-    with open_miint_conn() as conn:
-        return conn.execute(
-            f"SELECT {canonical_sequence_hash_expr('s')}::VARCHAR FROM (SELECT ? AS s)", [sequence]
-        ).fetchone()[0]
+    return _miint(canonical_sequence_hash_expr("s"), sequence)
 
 
 def test_mask_writes_ns_over_the_intervals(mask):
@@ -551,6 +548,6 @@ def test_roster_refuses_a_masked_row_the_mask_cannot_use(stage, row, match):
 
 
 def test_roster_whose_only_survivors_are_masked_keeps_them(copy_chunks):
-    roster = [(3, True, ("HG#2#c3", _oriented_hash(_CONTIG), 40, [(10, 20)])), (4, True)]
+    roster = [_masked_roster()[2], (4, True)]
     out, _ = copy_chunks(roster=roster, masked=[_MASKED_COPY])
     assert _rows(out["reference_sequence_chunks"], "feature_idx") == [(77,)]

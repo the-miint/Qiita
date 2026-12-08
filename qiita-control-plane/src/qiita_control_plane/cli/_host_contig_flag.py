@@ -142,16 +142,13 @@ def _hash_fasta_records(path: Path, contigs: list[str] | None) -> list[dict]:
         if contigs is None
         else " SEMI JOIN (SELECT unnest(?::VARCHAR[]) AS read_id) USING (read_id)"
     )
-    conn = connect_with_miint()
-    try:
+    with connect_with_miint() as conn:
         rows = conn.execute(
             f"SELECT read_id, {canonical_sequence_hash_expr('sequence1')}::VARCHAR,"
             f" {oriented_sequence_hash_expr('sequence1')}::VARCHAR, length(sequence1)"
             f" FROM read_fastx(?, max_batch_bytes:='{READ_FASTX_MAX_BATCH_BYTES}'){selected}",
             [str(path)] if contigs is None else [str(path), contigs],
         ).fetchall()
-    finally:
-        conn.close()
     repeated = sorted(name for name, n in Counter(r[0] for r in rows).items() if n > 1)
     if repeated:
         raise ValueError(f"repeats the header(s) {repeated}")
@@ -171,21 +168,22 @@ def _hash_fasta_records(path: Path, contigs: list[str] | None) -> list[dict]:
 
 def _sequences(args: argparse.Namespace, parser: argparse.ArgumentParser) -> list[dict] | None:
     """The `--sequence-file` records, with their `--mask-bed` intervals, read and
-    hashed before any HTTP call so a bad file is a usage error, not a traceback."""
+    hashed before any HTTP call so a bad file is a usage error, not a traceback. The
+    BED is read first: it is small, and the FASTA may be a whole genome."""
     if args.sequence_file is None:
         if args.contigs is not None or args.mask_bed is not None:
             parser.error("--contig and --mask-bed name records of --sequence-file")
         return None
+    masks = {}
+    if args.mask_bed is not None:
+        try:
+            masks = _read_mask_bed(args.mask_bed)
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            parser.error(f"--mask-bed {args.mask_bed}: {exc}")
     try:
         sequences = _hash_fasta_records(args.sequence_file, args.contigs)
     except (OSError, ValueError, duckdb.Error) as exc:
         parser.error(f"--sequence-file {args.sequence_file}: {exc}")
-    if args.mask_bed is None:
-        return sequences
-    try:
-        masks = _read_mask_bed(args.mask_bed)
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        parser.error(f"--mask-bed {args.mask_bed}: {exc}")
     unknown = sorted(set(masks) - {s["contig_name"] for s in sequences})
     if unknown:
         parser.error(f"--mask-bed {args.mask_bed} names contigs not flagged: {unknown}")
