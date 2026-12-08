@@ -27,6 +27,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from qiita_compute_orchestrator import egress_reachability_check
 from qiita_compute_orchestrator.cli import compute_readiness as cr
 from qiita_compute_orchestrator.config import Settings, SlurmSettings
 
@@ -278,25 +279,18 @@ def test_probe_script_checks_miint_read_fastx():
     assert "max_batch_bytes" in script
 
 
-def test_probe_script_checks_ena_reachability_from_compute():
-    """The compute half of the deploy's ENA egress check. Runs
-    `ena_reachability_check` as a module through the shared `run_module_probe`
-    helper, so the hosts and the verdict are pinned on that module's own tests
-    and the `err=` capture on native-import's."""
+def test_probe_script_checks_egress_from_compute_one_row_per_host_set():
+    """The compute half of the deploy's egress check. Runs `egress_reachability_check`
+    as a module through the shared `run_module_probe` helper, once per row it backs, so
+    the hosts and the verdict are pinned on that module's own tests and the `err=`
+    capture on native-import's."""
     script = cr.build_probe_script(path_scratch="/scratch/qiita")
-    assert "run_module_probe qiita_compute_orchestrator.ena_reachability_check" in script
-    assert "ena-from-compute=ok" in script
-    assert "ena-from-compute=fail err=$MODULE_PROBE_ERR" in script
-
-
-def test_probe_script_checks_sra_reachability_from_compute():
-    """The compute node's egress to NCBI's SRA bucket, where downloads go first, on its
-    own row: a blocked bucket sends every run to ENA rather than failing imports, so it
-    must not turn the ENA row red."""
-    script = cr.build_probe_script(path_scratch="/scratch/qiita")
-    assert "run_module_probe qiita_compute_orchestrator.sra_reachability_check" in script
-    assert "sra-from-compute=ok" in script
-    assert "sra-from-compute=fail err=$MODULE_PROBE_ERR" in script
+    for row in egress_reachability_check.HOSTS_BY_ROW:
+        assert f"run_module_probe qiita_compute_orchestrator.egress_reachability_check {row};" in (
+            script
+        )
+        assert f"{row}=ok" in script
+        assert f"{row}=fail err=$MODULE_PROBE_ERR" in script
 
 
 def test_probe_script_runs_every_module_probe_through_one_helper():

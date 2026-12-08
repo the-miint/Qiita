@@ -11,3 +11,8 @@
   `InvalidInsdcAccessionError`; the unused re-exports from
   `qiita_control_plane.ena_import` are gone. Accepted and refused accessions are
   unchanged, apart from an empty accession's message now saying "INSDC accession".
+- **The compute-readiness egress probe is one host-agnostic module (#TBD).**
+  `qiita_compute_orchestrator.egress_reachability_check <row>` backs both
+  `ena-from-compute` and `sra-from-compute`, replacing `ena_reachability_check` and its
+  `sra_reachability_check` wrapper. The rows, their hosts and `make verify-deploy`'s
+  report are unchanged.

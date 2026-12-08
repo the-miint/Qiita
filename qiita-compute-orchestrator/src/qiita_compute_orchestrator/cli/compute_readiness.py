@@ -340,7 +340,7 @@ fi
 # MODULE_PROBE_RC keeps the module's exit code for a probe whose codes mean more than
 # ok/fail (node-cache), and MODULE_PROBE_ERR keeps its output on success too.
 run_module_probe() {{
-    MODULE_PROBE_ERR="$("$PYTHON" -P -m "$1" 2>&1)"
+    MODULE_PROBE_ERR="$("$PYTHON" -P -m "$@" 2>&1)"
     MODULE_PROBE_RC=$?
     MODULE_PROBE_ERR="$(printf '%s' "$MODULE_PROBE_ERR" | tr -s '[:space:]' ' ')"
     [ "$MODULE_PROBE_RC" -eq 0 ]
@@ -582,18 +582,16 @@ case "$MODULE_PROBE_RC" in
     *) echo "{_PROBE_LINE_PREFIX} node-cache=fail err=$MODULE_PROBE_ERR" ;;
 esac
 
-# Outbound HTTPS from this compute node to the ENA archives — why the deploy
-# checks it at all, and what a green row does and does not prove, is on
-# `ena_reachability_check` itself.
-if run_module_probe qiita_compute_orchestrator.ena_reachability_check; then
+# Outbound HTTPS from this compute node, one row per host set: why the deploy checks
+# it, why ENA and SRA are separate rows, and what a green row does and does not
+# prove, are on `egress_reachability_check` itself.
+if run_module_probe qiita_compute_orchestrator.egress_reachability_check ena-from-compute; then
     echo "{_PROBE_LINE_PREFIX} ena-from-compute=ok"
 else
     echo "{_PROBE_LINE_PREFIX} ena-from-compute=fail err=$MODULE_PROBE_ERR"
 fi
 
-# Outbound HTTPS to NCBI's SRA bucket, where downloads go first; what a red row means
-# is on `sra_reachability_check`.
-if run_module_probe qiita_compute_orchestrator.sra_reachability_check; then
+if run_module_probe qiita_compute_orchestrator.egress_reachability_check sra-from-compute; then
     echo "{_PROBE_LINE_PREFIX} sra-from-compute=ok"
 else
     echo "{_PROBE_LINE_PREFIX} sra-from-compute=fail err=$MODULE_PROBE_ERR"

@@ -1,9 +1,10 @@
-"""The ENA egress check the compute-readiness probe job runs.
+"""The egress check behind the compute-readiness probe job's reachability rows.
 
-Never touches the network: `urlopen` is replaced per case. What is pinned is the
-host list the deploy actually asks about and the verdict for each shape a
-blocked host produces — including an HTTP status, which a blocking gateway
-serves and which therefore must not read as reachable.
+Never touches the network: `urlopen` is replaced per case, except where miint is asked
+for its SRA URL. What is pinned is the host lists the deploy actually asks about, the
+row each belongs to, and the verdict for each shape a blocked host produces —
+including an HTTP status, which a blocking gateway serves and which therefore must not
+read as reachable.
 """
 
 from __future__ import annotations
@@ -11,7 +12,10 @@ from __future__ import annotations
 import urllib.error
 import urllib.request
 
-from qiita_compute_orchestrator import ena_reachability_check as erc
+import pytest
+
+from qiita_compute_orchestrator import egress_reachability_check as erc
+from qiita_compute_orchestrator.miint import open_miint_conn
 
 
 def _urlopen(verdicts: dict[str, Exception | None]):
@@ -33,7 +37,7 @@ def test_checks_both_ena_archives_by_default():
     """The two hosts an ENA import reaches: metadata resolve on the control
     plane, read download on the compute nodes (docs/runbooks/ena-import.md).
     Dropping one here would silently shrink what the deploy proves, so the
-    cases below drive `main()` through this default rather than their own list.
+    cases below drive `main()` through this list rather than their own.
     """
     assert erc.ENA_HOSTS == ("https://www.ebi.ac.uk", "https://ftp.sra.ebi.ac.uk")
 
@@ -41,7 +45,7 @@ def test_checks_both_ena_archives_by_default():
 def test_every_host_reachable_exits_zero(monkeypatch, capsys):
     monkeypatch.setattr(urllib.request, "urlopen", _urlopen(dict.fromkeys(erc.ENA_HOSTS)))
 
-    assert erc.main() == 0
+    assert erc.main(erc.ENA_HOSTS) == 0
     assert capsys.readouterr().out.strip() == "ok (2 hosts)"
 
 
@@ -55,7 +59,7 @@ def test_http_error_status_is_unreachable(monkeypatch, capsys):
         _urlopen({erc.ENA_HOSTS[0]: None, erc.ENA_HOSTS[1]: blocked}),
     )
 
-    assert erc.main() == 1
+    assert erc.main(erc.ENA_HOSTS) == 1
     out = capsys.readouterr().out
     assert erc.ENA_HOSTS[1] in out
     assert "403" in out
@@ -73,7 +77,7 @@ def test_blocked_host_exits_one_and_names_it(monkeypatch, capsys):
         ),
     )
 
-    assert erc.main() == 1
+    assert erc.main(erc.ENA_HOSTS) == 1
     out = capsys.readouterr().out.strip()
     assert erc.ENA_HOSTS[1] in out
     assert "URLError" in out
@@ -89,7 +93,43 @@ def test_failure_detail_is_one_truncated_line(monkeypatch, capsys):
         urllib.request, "urlopen", _urlopen(dict.fromkeys(erc.ENA_HOSTS, long_error))
     )
 
-    assert erc.main() == 1
+    assert erc.main(erc.ENA_HOSTS) == 1
     out = capsys.readouterr().out
     assert out.count("\n") == 1
     assert len(out.strip()) == erc.MAX_DETAIL
+
+
+def test_checks_the_host_miint_reads_sra_runs_from():
+    """The bucket of miint's default run URL, so a miint build that moves it fails here
+    rather than leaving the deploy probing a host downloads no longer use."""
+    (host,) = erc.SRA_HOSTS
+    with open_miint_conn() as conn:
+        (url,) = conn.execute("SELECT current_setting('miint_sra_run_url')").fetchone()
+    assert url.startswith(f"{host}/")
+
+
+def test_each_row_asks_only_its_own_hosts(monkeypatch, capsys):
+    """ENA and SRA are separate rows: a blocked SRA bucket must not turn the ENA row
+    red, nor the other way round."""
+    for row, hosts in (("ena-from-compute", erc.ENA_HOSTS), ("sra-from-compute", erc.SRA_HOSTS)):
+        asked = []
+
+        def fake(request, timeout=None, asked=asked):
+            asked.append(request.full_url)
+            raise urllib.error.URLError("no route to host")
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake)
+
+        assert erc.main_for_row([row]) == 1
+        assert asked == list(hosts)
+        assert hosts[0] in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [[], ["ena"], ["ena-from-compute", "sra-from-compute"]])
+def test_anything_but_one_known_row_is_refused(argv, monkeypatch, capsys):
+    """A typo in the probe script turns its row red rather than probing nothing."""
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen({}))
+
+    assert erc.main_for_row(argv) == 1
+    out = capsys.readouterr().out
+    assert "ena-from-compute, sra-from-compute" in out
