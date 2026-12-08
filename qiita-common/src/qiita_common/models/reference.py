@@ -300,6 +300,11 @@ HOST_FILTER_REQUIRED_INDEX_TYPES = frozenset(
     {HOST_FILTER_INDEX_TYPE_RYPE, HOST_FILTER_INDEX_TYPE_MINIMAP2}
 )
 
+# The minimap2 presets a host `.mmi` may be built with: the CLI's choices, which the
+# host workflows' `minimap2_preset` enum must equal (pinned in the control plane's
+# loader tests).
+MINIMAP2_HOST_PRESETS = ("sr", "map-ont", "map-pb", "map-hifi", "asm5", "asm10", "asm20")
+
 # The bowtie2 subject index (`.bt2` set), an ANALYSIS-alignment index the sharded
 # aligner consumes. bowtie2 is analysis-only (unlike dual-purpose rype/minimap2), so
 # it is deliberately NOT in HOST_FILTER_REQUIRED_INDEX_TYPES. Mirrors the
@@ -462,9 +467,12 @@ class ReferenceDeleteResponse(BaseModel):
 
     `annotation_term_deleted` counts ORPHANED terms — a term is global, shared across
     every reference that cites it, so it goes only once no surviving annotation
-    anywhere still links to it. Same orphan rule `orphan_feature_count` reports."""
+    anywhere still links to it. Same orphan rule `orphan_feature_count` reports.
+    `host_contig_flag_deleted` counts the reference's host contig flags, active and
+    unflagged alike."""
 
     reference_idx: Annotated[int, Field(gt=0)]
+    host_contig_flag_deleted: int
     membership_deleted: int
     annotation_deleted: int
     annotation_term_link_deleted: int
@@ -497,7 +505,14 @@ class FeatureHashEntry(BaseModel):
 
 # Valid status transitions for references.
 VALID_STATUS_TRANSITIONS: dict[ReferenceStatus, set[ReferenceStatus]] = {
-    ReferenceStatus.PENDING: {ReferenceStatus.HASHING, ReferenceStatus.FAILED},
+    # `pending → loading` is a derived reference's edge and `pending → hashing` every
+    # other reference's; transition_reference_status (actions/reference.py) holds
+    # each to its kind.
+    ReferenceStatus.PENDING: {
+        ReferenceStatus.HASHING,
+        ReferenceStatus.LOADING,
+        ReferenceStatus.FAILED,
+    },
     ReferenceStatus.HASHING: {ReferenceStatus.MINTING, ReferenceStatus.FAILED},
     ReferenceStatus.MINTING: {ReferenceStatus.LOADING, ReferenceStatus.FAILED},
     # `loading` keeps its direct `→ active` edge for regular references (which

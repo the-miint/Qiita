@@ -127,12 +127,11 @@ _MAPPING_TABLE = "rype_bucket_map"
 class Inputs(BaseModel):
     """Typed input contract for build_rype_index.
 
-    `reference_sequence_chunks` is the feature-keyed chunk output of the `load`
-    step (a DIRECTORY of `part_*.parquet`, or a single Parquet file) — the
-    whole reference's sequences. `reference_idx` and `work_ticket_idx` are
-    framework-injected scope scalars. `k` / `w` are the rype build parameters
-    (host-filter defaults); `bucket_name` overrides the default single-bucket
-    name.
+    `reference_sequence_chunks` is the reference's feature-keyed sequence chunks,
+    as a DIRECTORY of `part_*.parquet` or a single Parquet file. `reference_idx`
+    and `work_ticket_idx` are framework-injected scope scalars. `k` / `w` are the
+    rype build parameters (host-filter defaults); `bucket_name` overrides the
+    default single-bucket name.
 
     Whole-reference / host mode only — the sharded ROUTER is a separate job
     (`build_routing_index`).
@@ -184,8 +183,6 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     chunks = inputs.reference_sequence_chunks
     if not chunks.exists():
         raise FileNotFoundError(f"reference_sequence_chunks not found: {chunks}")
-    # reference_load emits chunks as a directory of part_*.parquet; accept a
-    # single file too (tests / future producers).
     read_target = chunks / "part_*.parquet" if chunks.is_dir() else chunks
     bucket = (
         inputs.bucket_name

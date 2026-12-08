@@ -32,6 +32,7 @@ from qiita_common.assembly_constants import (
 )
 from qiita_common.backend_failure import FailureKind
 from qiita_common.flight_stream import StreamRowCountMismatch
+from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
 import qiita_compute_orchestrator.data_plane_client as dpc
 from qiita_compute_orchestrator import cp_retry
@@ -319,10 +320,19 @@ async def test_open_alignment_stream_composes_ticket_and_stream(monkeypatch):
     assert captured["stream"]["relation"] == "alignment"
 
 
-async def test_open_reference_sequences_stream_mints_whole_reference(monkeypatch):
-    """The lengths stream mints a `reference_sequences` ticket for the WHOLE
-    reference (feature_idx=None — coverage needs every contig's length, including
-    unaligned ones) and streams it as `reference_lengths`."""
+@pytest.mark.parametrize(
+    ("opener", "table", "relation"),
+    [
+        # Coverage needs every contig's length, including unaligned ones.
+        ("open_reference_sequences_stream", "reference_sequences", "reference_lengths"),
+        ("open_reference_taxonomy_stream", TAXONOMY_SOURCE_TABLE, "reference_taxonomy"),
+    ],
+)
+async def test_whole_reference_openers_mint_an_unscoped_ticket(
+    monkeypatch, opener, table, relation
+):
+    """Each whole-reference opener mints a ticket for its table with no feature_idx
+    scope and streams it under its relation name."""
     captured: dict = {}
 
     @asynccontextmanager
@@ -335,7 +345,7 @@ async def test_open_reference_sequences_stream_mints_whole_reference(monkeypatch
             "table": table,
             "feature_idx": feature_idx,
         }
-        return b"signed-lengths-ticket"
+        return b"signed-ticket"
 
     @contextmanager
     def fake_stream(conn, *, data_plane_url, ticket_bytes, relation, require_drained=False):
@@ -351,15 +361,11 @@ async def test_open_reference_sequences_stream_mints_whole_reference(monkeypatch
     monkeypatch.setattr(dpc, "open_doget_stream", fake_stream)
     monkeypatch.setattr(dpc, "get_settings", lambda: _Settings())
 
-    async with dpc.open_reference_sequences_stream(object(), reference_idx=9) as rel:
-        assert rel == "reference_lengths"
+    async with getattr(dpc, opener)(object(), reference_idx=9) as rel:
+        assert rel == relation
 
-    assert captured["fetch"] == {
-        "reference_idx": 9,
-        "table": "reference_sequences",
-        "feature_idx": None,
-    }
-    assert captured["ticket_bytes"] == b"signed-lengths-ticket"
+    assert captured["fetch"] == {"reference_idx": 9, "table": table, "feature_idx": None}
+    assert captured["ticket_bytes"] == b"signed-ticket"
 
 
 # ---------------------------------------------------------------------------

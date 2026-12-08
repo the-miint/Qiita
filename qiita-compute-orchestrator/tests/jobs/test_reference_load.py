@@ -365,6 +365,23 @@ def test_taxonomy_lifted_writer_keys_by_feature_idx(
     assert [r for r in caplog.records if r.name == _REFERENCE_LOAD_LOGGER] == []
 
 
+def test_taxonomy_has_the_lake_columns(staging_inputs, taxonomy_path, tmp_path):
+    """The staged taxonomy carries `reference_taxonomy`'s columns and types — a lineage
+    with no NCBI taxon id still types the column BIGINT."""
+    from qiita_common.taxonomy import RANK_COLUMNS
+
+    outputs = _run(_inputs(**staging_inputs, taxonomy_path=taxonomy_path), tmp_path / "ws")
+    pq = outputs["staging_dir"] / "reference_taxonomy.parquet"
+    with duckdb.connect(":memory:") as conn:
+        cols = [(c[0], c[1]) for c in conn.execute(f"DESCRIBE SELECT * FROM '{pq}'").fetchall()]
+    assert cols == [
+        ("reference_idx", "BIGINT"),
+        ("feature_idx", "BIGINT"),
+        *((c, "VARCHAR") for c in RANK_COLUMNS),
+        ("ncbi_taxon_id", "BIGINT"),
+    ]
+
+
 def _load_warnings(caplog) -> list[str]:
     """Lower-cased WARNING messages emitted by the reference_load logger."""
     return [

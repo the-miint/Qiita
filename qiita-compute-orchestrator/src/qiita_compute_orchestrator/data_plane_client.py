@@ -45,6 +45,7 @@ from qiita_common.assembly_constants import (
 )
 from qiita_common.duckdb_relation import registered
 from qiita_common.flight_stream import counted_doget
+from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
 from .config import get_settings
 from .cp_client import make_cp_client
@@ -116,11 +117,9 @@ def open_doget_stream(
     """Stream a signed DoGet ticket into `conn` as `relation`.
 
     Ticket-generic: it wraps whatever table the signed ticket authorizes into an
-    Arrow reader, so it backs the chunk stream (`open_reference_chunk_stream`), the
-    whole-reference metadata stream (`open_reference_sequences_stream`), and the
-    alignment-slice stream (`open_alignment_stream`) alike. Yields the registered
-    relation name; the caller runs its reassembly/materialization query inside the
-    `with` block (`SELECT feature_idx, string_agg(chunk_data, '' ORDER BY chunk_index)
+    Arrow reader, so it backs every `open_*_stream` opener in this module. Yields the
+    registered relation name; the caller runs its reassembly/materialization query
+    inside the `with` block (`SELECT feature_idx, string_agg(chunk_data, '' ORDER BY chunk_index)
     ...` for chunks; a plain `CREATE TABLE ... AS SELECT` for the flat
     alignment/metadata tables). The Arrow stream is pulled lazily by DuckDB as the
     query scans `relation`, so rows are never buffered in Python — the whole point of
@@ -232,6 +231,22 @@ async def open_reference_chunk_stream(
 
 
 @asynccontextmanager
+async def _open_whole_reference_stream(
+    conn: duckdb.DuckDBPyConnection, *, reference_idx: int, table: str, relation: str
+) -> AsyncIterator[str]:
+    """Mint a whole-reference (`feature_idx=None`) DoGet ticket for `table` (CO→CP)
+    and stream its rows into `conn` as `relation`."""
+
+    async def _mint(http: httpx.AsyncClient) -> bytes:
+        return await fetch_reference_doget_ticket(
+            http=http, reference_idx=reference_idx, table=table, feature_idx=None
+        )
+
+    async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
+        yield rel
+
+
+@asynccontextmanager
 async def open_reference_phylogeny_stream(
     conn: duckdb.DuckDBPyConnection,
     *,
@@ -241,16 +256,25 @@ async def open_reference_phylogeny_stream(
     """Mint a whole-reference `reference_phylogeny` DoGet ticket (CO→CP) and stream
     the reference's tree rows (`read_newick`'s shape plus `reference_idx` and
     `feature_idx`) into `conn` as `relation`."""
+    async with _open_whole_reference_stream(
+        conn, reference_idx=reference_idx, table="reference_phylogeny", relation=relation
+    ) as rel:
+        yield rel
 
-    async def _mint(http: httpx.AsyncClient) -> bytes:
-        return await fetch_reference_doget_ticket(
-            http=http,
-            reference_idx=reference_idx,
-            table="reference_phylogeny",
-            feature_idx=None,
-        )
 
-    async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
+@asynccontextmanager
+async def open_reference_taxonomy_stream(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    reference_idx: int,
+    relation: str = "reference_taxonomy",
+) -> AsyncIterator[str]:
+    """Mint a whole-reference ticket for the reference's taxonomy (CO→CP) and stream
+    its rows (`reference_taxonomy`'s shape) into `conn` as `relation`. Reads
+    `TAXONOMY_SOURCE_TABLE`, which says why it is the exclusion-aware view."""
+    async with _open_whole_reference_stream(
+        conn, reference_idx=reference_idx, table=TAXONOMY_SOURCE_TABLE, relation=relation
+    ) as rel:
         yield rel
 
 
@@ -570,20 +594,11 @@ async def open_reference_sequences_stream(
     build per-genome length denominators for `genome_coverage`. Whole-reference
     (`feature_idx=None`) on purpose: the coverage denominator is the FULL genome
     length, so every contig's length is needed — including contigs with no
-    alignment in the cohort. Rides the shared `_open_ticket_stream` (CP client
-    closed once the ticket is minted; only the Flight stream stays open for the
-    body).
+    alignment in the cohort.
     """
-
-    async def _mint(http: httpx.AsyncClient) -> bytes:
-        return await fetch_reference_doget_ticket(
-            http=http,
-            reference_idx=reference_idx,
-            table="reference_sequences",
-            feature_idx=None,
-        )
-
-    async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
+    async with _open_whole_reference_stream(
+        conn, reference_idx=reference_idx, table="reference_sequences", relation=relation
+    ) as rel:
         yield rel
 
 

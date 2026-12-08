@@ -111,6 +111,18 @@ def test_reference_status_indexing_transitions():
     }
 
 
+def test_reference_status_pending_may_go_straight_to_loading():
+    """A derived reference (host-reference-derive) copies membership from an
+    already-minted source, so it skips hashing and minting: `pending → loading`."""
+    from qiita_common.models import VALID_STATUS_TRANSITIONS, ReferenceStatus
+
+    assert VALID_STATUS_TRANSITIONS[ReferenceStatus.PENDING] == {
+        ReferenceStatus.HASHING,
+        ReferenceStatus.LOADING,
+        ReferenceStatus.FAILED,
+    }
+
+
 def test_reference_create_request_valid():
     """ReferenceCreateRequest must accept valid input."""
     from qiita_common.models import ReferenceCreateRequest

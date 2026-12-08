@@ -47,6 +47,7 @@ from qiita_common.models import (
     INCLUDE_DEPRECATED_FLAG,
     INCLUDE_DEPRECATED_UPSTREAM_FLAG,
     LEGACY_IDX_RESERVED_CEILING,
+    MINIMAP2_HOST_PRESETS,
     REDRIVABLE_WORK_TICKET_STATES,
     STORABLE_ACCESS_TIERS,
     BiosamplePatchRequest,
@@ -73,6 +74,9 @@ from qiita_common.work_ticket_constants import (
 
 from ...fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT
 from .. import _common
+from .._host_contig_flag import add_user_host_contig_flag_subparsers
+from .._host_filter_profile import add_user_host_filter_profile_subparsers
+from .._reference_derivation import add_user_reference_derivation_subparsers
 from .._reference_exclusion import add_user_exclusion_subparsers
 from .._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
 from ._helpers import (
@@ -2254,7 +2258,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_reference_load.add_argument(
         "--minimap2-preset",
-        choices=("sr", "map-ont", "map-pb", "map-hifi", "asm5", "asm10", "asm20"),
+        choices=MINIMAP2_HOST_PRESETS,
         help=(
             "With --host only: minimap2 preset baked into the host .mmi index (default"
             " sr). Not allowed with --shard-index (per-shard .mmi is fixed at map-hifi)."
@@ -2346,6 +2350,11 @@ def _build_parser() -> argparse.ArgumentParser:
     # run to see what the global blocklist filtered from their feature table
     # (add/remove live under qiita-admin; see cli/_reference_exclusion.py).
     add_user_exclusion_subparsers(p_reference_sub)
+    # `reference host-contig-flag list`; add/remove live under qiita-admin.
+    add_user_host_contig_flag_subparsers(p_reference_sub)
+    add_user_reference_derivation_subparsers(p_reference_sub)
+    # `host-filter-profile list / history`; repoint lives under qiita-admin.
+    add_user_host_filter_profile_subparsers(sub)
 
     p_prep_protocol = sub.add_parser(
         "prep-protocol", help="Prep-protocol discovery (idxes for --prep-protocol-idx)"

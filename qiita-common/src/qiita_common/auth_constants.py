@@ -43,8 +43,10 @@ class Scope(StrEnum):
     # destructive and admin-only, granted solely to system_admin in
     # ROLE_IMPLIED_SCOPES — never to wet_lab_admin or service accounts.
     REFERENCE_DELETE = "reference:delete"
-    # Curate the global reference exclusion blocklist (block/unblock a bad
-    # genome_idx / feature_idx so it stops contributing to downstream products).
+    # Curate what is excluded from reference data: the global exclusion blocklist
+    # (block/unblock a bad genome_idx / feature_idx so it stops contributing to
+    # downstream products) and the host contig flags (contigs of one host
+    # reference marked not-host, which a derived host reference leaves out).
     # Destructive-adjacent and admin-only: granted solely to system_admin in
     # ROLE_IMPLIED_SCOPES — never to wet_lab_admin or service accounts. Mirrors
     # REFERENCE_DELETE (the read-only GET /reference/{idx}/exclusion rides
@@ -126,8 +128,9 @@ class Scope(StrEnum):
     # withdraw individual runs of a sound config. A mask is kept as the record of
     # what filtered published data; deprecation preserves it and adds the
     # judgment. Separate from the minting capability (READ_MASKED_DOGET) because
-    # a service account that mints masks must not be able to void them.
-    # system_admin only, in ROLE_IMPLIED_SCOPES.
+    # a service account that mints masks must not be able to void them. Also
+    # gates repointing a host-filter profile, which decides what later masks
+    # filter against. system_admin only, in ROLE_IMPLIED_SCOPES.
     MASK_DEFINITION_LIFECYCLE = "mask_definition:lifecycle"
     # Processing-run LIFECYCLE: deprecate a qiita.processing config, and withdraw
     # individual (run, sample) pairs of a sound one. Separate from
@@ -282,7 +285,8 @@ STALE_TOKEN_SCOPE_HEADER = "X-Qiita-Stale-Token-Scope"
 # version strings; 64 caps DuckLake / DB table names per Postgres identifier
 # limits; 50 tracks the VARCHAR(50) accession columns, so an over-long
 # accession fails at the wire rather than in the database. 2000 caps a free-text
-# `reason`, and matches `qiita.reference_exclusion.reason`'s CHECK.
+# `reason`, and matches the reason CHECKs on `qiita.reference_exclusion`,
+# `qiita.host_contig_flag` and `qiita.host_filter_profile_change`.
 MAX_NAME_LENGTH = 255
 MAX_VERSION_LENGTH = 100
 MAX_TABLE_NAME_LENGTH = 64
