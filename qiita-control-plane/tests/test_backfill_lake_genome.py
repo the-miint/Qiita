@@ -104,6 +104,7 @@ async def test_a_run_postgres_cannot_fill_whole_is_left_out(postgres_pool, monke
         )
         reasons = {u.processing_idx: u.reason for u in plan.uncovered}
         assert reasons[unstamped].startswith("unstamped: 1 Postgres")
+        assert "ENA-flagged" not in reasons[unstamped]
         assert reasons[flagged].startswith("unstamped, ENA-flagged: 1 Postgres")
         assert reasons[absent].startswith("absent from Postgres")
         assert reasons[orphan_scores].startswith("scores without a subject: 1 lake")

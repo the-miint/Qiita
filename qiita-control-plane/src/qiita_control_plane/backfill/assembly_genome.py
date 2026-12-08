@@ -129,8 +129,9 @@ async def plan_backfill(pool: asyncpg.Pool) -> BackfillPlan:
     rows left out because their sequenced_sample is ENA-flagged.
 
     A row already stamped is out of the query entirely, so re-running this after an
-    apply reports an empty plan. That emptiness is the completeness signal a
-    genome-level roll-up over these contigs wants before it runs.
+    apply reports no subjects. No subjects and no skipped runs together are the
+    completeness signal a genome-level roll-up over these contigs wants before it
+    runs; a skipped run keeps its rows without a `genome_idx`.
     """
     # One snapshot for the three reads, so a row stamped or flagged between them is
     # counted in exactly one of them.
