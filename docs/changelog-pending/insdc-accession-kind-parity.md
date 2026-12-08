@@ -16,3 +16,10 @@
   `ena-from-compute` and `sra-from-compute`, replacing `ena_reachability_check` and its
   `sra_reachability_check` wrapper. The rows, their hosts and `make verify-deploy`'s
   report are unchanged.
+
+### Fixed
+
+- **A run-list import item that fails on an exception with no message names it (#TBD).**
+  Its `failure_reason` was empty; it now reads like a study item's, e.g.
+  `TimeoutError (no message)`, both for a run list and for one a whole-study item in the
+  same batch absorbed.

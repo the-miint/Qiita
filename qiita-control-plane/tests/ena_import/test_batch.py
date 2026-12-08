@@ -3740,6 +3740,60 @@ async def test_run_list_absorbed_by_a_failed_whole_study_item_fails_naming_it(
     await _cleanup_study(postgres_pool, study)
 
 
+async def test_run_list_names_an_exception_raised_without_a_message(
+    batch_app, postgres_pool, admin_principal, download_ena_study_action, batch_cleanup, monkeypatch
+):
+    """A run-list item that fails on a message-less exception records what it was, as a
+    study item does, never an empty failure reason."""
+
+    def _time_out(accessions):
+        raise TimeoutError()
+
+    monkeypatch.setattr(_QUERY_RUNS, _time_out)
+
+    batch_idx, _ = await _drive_accessions(
+        batch_app, postgres_pool, admin_principal, batch_cleanup, _runs(2)
+    )
+
+    (row,) = await _batch_items(postgres_pool, batch_idx)
+    assert row["state"] == BatchItemState.FAILED.value
+    assert row["failure_reason"] == "TimeoutError (no message)"
+
+
+async def test_absorbed_run_list_names_an_exception_raised_without_a_message(
+    batch_app, postgres_pool, admin_principal, download_ena_study_action, batch_cleanup, monkeypatch
+):
+    """The same for a run-list item a whole-study item absorbed, which fails while it
+    follows that item's downloads."""
+    from qiita_control_plane.ena_import import batch as batch_module
+
+    study = unique_ena_accession("PRJEB")
+    runs = _runs(2)
+    _EnaWorld(monkeypatch, {study: runs})
+    batch_idx, items = await create_ena_import_batch(
+        postgres_pool, accessions=[study, runs[0]], principal=admin_principal
+    )
+    batch_cleanup.append(batch_idx)
+    (run_list_idx,) = [i.idx for i in items if i.ena_study_accession is None]
+    mark_downloading = batch_module._mark_item_downloading
+
+    async def _time_out_for_the_run_list(pool, item_idx):
+        if item_idx == run_list_idx:
+            raise TimeoutError()
+        await mark_downloading(pool, item_idx)
+
+    monkeypatch.setattr(batch_module, "_mark_item_downloading", _time_out_for_the_run_list)
+
+    await schedule_ena_import_batch(batch_app, items=items, principal=admin_principal)
+
+    whole, ungrouped = await _batch_items(postgres_pool, batch_idx)
+    assert whole["state"] == BatchItemState.DOWNLOADING.value
+    assert ungrouped["state"] == BatchItemState.FAILED.value
+    assert ungrouped["failure_reason"] == "TimeoutError (no message)"
+
+    await _cleanup_study(postgres_pool, study)
+
+
 async def test_run_list_naming_a_held_run_ena_stopped_returning_fails_it_unflagged(
     batch_app, postgres_pool, admin_principal, download_ena_study_action, batch_cleanup, monkeypatch
 ):

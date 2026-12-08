@@ -835,7 +835,9 @@ async def _expand_run_list_item(
         ], []
     except Exception as exc:  # noqa: BLE001 -- item isolation.
         _log.warning("ena_import_batch run-list item %d failed: %s", item.idx, exc)
-        await _set_item_state(pool, item.idx, BatchItemState.FAILED, failure_reason=str(exc))
+        await _set_item_state(
+            pool, item.idx, BatchItemState.FAILED, failure_reason=exception_reason(exc)
+        )
         return [], []
 
 
@@ -869,7 +871,9 @@ async def _follow_absorbing_items(
         await _mark_item_downloading(pool, item.idx)
     except Exception as exc:  # noqa: BLE001 -- item isolation.
         _log.warning("ena_import_batch absorbed run-list item %d failed: %s", item.idx, exc)
-        await _set_item_state(pool, item.idx, BatchItemState.FAILED, failure_reason=str(exc))
+        await _set_item_state(
+            pool, item.idx, BatchItemState.FAILED, failure_reason=exception_reason(exc)
+        )
 
 
 _LIVE_DOWNLOAD_STATES = frozenset(
