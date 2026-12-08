@@ -4,9 +4,10 @@
   `POST /api/v1/study/lookup-by-accession`, `POST /api/v1/biosample/lookup-by-accession` and
   `POST /api/v1/biosample/lookup-by-matrix-tube-id` are no longer served (a POST to them
   answers 405). `POST /api/v1/study/lookup` and `POST /api/v1/biosample/lookup` replace them:
-  the body names the key (`{"key": "bioproject_accession", "values": [...]}`) where the old
-  routes defaulted it, and `"return_key": "idx"` maps each value to an idx as the old routes
-  did, since the default is `export_entity_id`. `qiita_common.models` no longer exports
+  the values go in `values` (not `accessions` or `matrix_tube_ids`), `key` names the column
+  that `accession_field` or the route used to (`{"key": "bioproject_accession", "values":
+  [...]}`), and `"return_key": "idx"` maps each value to an idx as the old routes did, since
+  the default is `export_entity_id`. `qiita_common.models` no longer exports
   `StudyLookupByAccessionResponse`, `BiosampleLookupByAccessionResponse`,
   `BiosampleLookupByMatrixTubeIdResponse` and `SequencingRunLookupByInstrumentRunIdResponse`
   (each was `NaturalKeyLookupResponse`), `RosterProblem` (was `RequestItemProblem`) or

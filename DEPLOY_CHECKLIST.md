@@ -58,8 +58,9 @@ _None yet._
   encoded). (#N)
 - (#TBD) `POST /api/v1/study/lookup-by-accession`, `POST /api/v1/biosample/lookup-by-accession`
   and `POST /api/v1/biosample/lookup-by-matrix-tube-id` are removed (405): a client still on them
-  moves to `POST /api/v1/study/lookup` / `POST /api/v1/biosample/lookup`, naming `key` and
-  sending `"return_key": "idx"` to keep getting idxs (the default returns `export_entity_id`).
+  moves to `POST /api/v1/study/lookup` / `POST /api/v1/biosample/lookup`: `accessions` /
+  `matrix_tube_ids` become `values`, `key` names the column (`accession_field` before, or the
+  route for tubes), and `"return_key": "idx"` keeps idxs (the default is `export_entity_id`).
 
 
 ## Deployed history

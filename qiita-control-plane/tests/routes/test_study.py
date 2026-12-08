@@ -1536,16 +1536,16 @@ async def test_lookup_study_missing_scope_403(ctx, no_study_read_client):
 
 # same-pattern-ok: per-entity twin of the POST /biosample/lookup tests
 async def test_lookup_study_resolves_for_caller_without_access(ctx):
-    """Tests the case where a regular user with no qiita.study_access row on a
-    wet-lab-admin-owned study looks it up: the idx still resolves, since the
-    route runs no per-row access predicate and GET /study/{idx} still gates
-    reading the row."""
+    """Tests the case where a regular user who cannot read a wet-lab-admin-owned
+    study looks it up: the idx still resolves (see lookup_study for why)."""
     acc = unique_accession("PRJ-LOOKUP-NOACC")
     create_resp = await _post_study(
         ctx["wet"], ctx, title=_unique_title("lookup-noacc"), bioproject_accession=acc
     )
     assert create_resp.status_code == 201, create_resp.text
     study_idx = create_resp.json()["study_idx"]
+    get_resp = await ctx["user"].get(URL_STUDY_BY_IDX.format(study_idx=study_idx))
+    assert get_resp.status_code == 403, get_resp.text
 
     resp = await ctx["user"].post(
         URL_STUDY_LOOKUP,

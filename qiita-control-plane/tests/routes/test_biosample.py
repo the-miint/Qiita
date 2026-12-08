@@ -3083,13 +3083,14 @@ async def test_lookup_biosample_missing_scope_403(ctx, no_biosample_read_client)
 
 # same-pattern-ok: per-entity twin of the POST /study/lookup tests
 async def test_lookup_biosample_resolves_for_caller_without_access(ctx):
-    """Tests the case where a regular user looks up a wet-lab-admin-owned
-    biosample in no study they can read: the idx still resolves, since the
-    route runs no per-row access predicate and GET /biosample/{idx} still gates
-    reading the row."""
+    """Tests the case where a regular user who cannot read a wet-lab-admin-owned
+    biosample looks it up: the idx still resolves (see lookup_biosample for
+    why)."""
     owner_idx = ctx["wet_session"]["principal_idx"]
     acc = unique_accession("LOOKUP-USER")
     biosample_idx = await _seed_biosample_with_accession(ctx, accession=acc, owner_idx=owner_idx)
+    get_resp = await ctx["user"].get(URL_BIOSAMPLE_BY_IDX.format(biosample_idx=biosample_idx))
+    assert get_resp.status_code == 403, get_resp.text
 
     resp = await ctx["user"].post(
         URL_BIOSAMPLE_LOOKUP,
