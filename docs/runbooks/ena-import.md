@@ -627,7 +627,7 @@ object holds all 12,924 reads as unpaired spots, while ENA's FASTQs pair 3,652 o
 `download_integrity_check` records the strongest check a run's source has, not every
 check that ran: `fastq_md5` for a run from ENA whether or not the Portal reported counts
 to compare. A run from ENA with any FASTQ miint read without checking its md5 (below) is
-`fastq_md5_skipped` instead; the job reads that from the warning miint writes to
+`fastq_md5_skipped` instead; the job reads that from the warning that miint writes to
 `miint_warnings()`. A run stored before that value existed, or under a staged miint
 before duckdb-miint#536, reads `fastq_md5` even if a file went unchecked.
 

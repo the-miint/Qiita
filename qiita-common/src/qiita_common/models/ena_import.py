@@ -89,14 +89,15 @@ class IntegrityCheck(StrEnum):
     - `fastq_md5`: from ENA, each FASTQ checked against ENA's `fastq_md5` (by miint, and
       by the job for a paired run's unpaired FASTQ), and the run's spot and base counts
       against the Portal's `read_count` / `base_count` when it reports them. It does not
-      record whether counts were compared.
+      record whether counts were compared. A run stored before `fastq_md5_skipped`
+      existed, or under a miint build before duckdb-miint#536 (which added the warning
+      that value is read from), has `fastq_md5` even if a FASTQ went unchecked.
     - `fastq_md5_skipped`: from ENA, as `fastq_md5`, except that miint read at least one
       of the run's FASTQs without checking its md5, as `miint_warnings()` reported (when
       it skips is under `verify_md5` at
       https://the-miint.github.io/duckdb-miint/insdc_ena/; most often ENA lists no
       `fastq_md5` for the file). The run's other files may have been checked; the run
-      counts as unchecked. A run stored before this value existed, or by a miint build
-      before duckdb-miint#536 (which added the warning), reads `fastq_md5` either way.
+      counts as unchecked.
     - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
       Portal's `read_count` / `base_count`, on top of the checksums miint's SRA reader
       verifies;
