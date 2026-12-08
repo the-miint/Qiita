@@ -96,12 +96,10 @@ async def reference_sequence_set_hash(
     return digest.hexdigest()
 
 
-# The (feature, genome) pair set for one reference — THE definition, shared by
-# all three readers of it: this module's fetch and count, and
-# `actions.library.export_member_genome`'s Parquet cursor. Those three are
-# required to agree (the compute job consumes the Parquet, the client consumes
-# the map, and the count names the size the fetch refused), and sharing the text
-# is what makes agreeing structural rather than a promise in three docstrings.
+# The (feature, genome) pair set for one reference — THE definition: every reader of
+# the pair set in Postgres composes its query from this text, so the compute job's
+# Parquet, the capped map, and the counts the routes answer describe the same pairs
+# rather than promising to in each reader's docstring.
 # `$1` is the reference_idx; callers bind it in that position. Split in two only
 # because SQL puts every JOIN ahead of the WHERE and the fetch has one more.
 _GENOME_MAP_PAIRS_FROM = (
@@ -121,7 +119,7 @@ _GENOME_SOURCE_JOIN = " JOIN qiita.genome g ON g.genome_idx = fg.genome_idx"
 # The four-column, ordered row set the capped JSON read serves (this module's
 # `fetch_genome_map`, which appends its LIMIT as `$2`). The uncapped form is the data
 # plane's `reference_genome_map` surface over the lake's `feature_genome` mirror; the
-# ticket route answers `count_genome_map` beside it.
+# ticket route answers `genome_map_fingerprint` beside it.
 GENOME_MAP_ROWS_SQL = (
     "SELECT rm.feature_idx, fg.genome_idx, g.source, g.source_id"
     + _GENOME_MAP_PAIRS_FROM
