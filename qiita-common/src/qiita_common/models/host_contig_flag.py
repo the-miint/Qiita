@@ -6,7 +6,7 @@ migration that creates the table for why it is not a `qiita.reference_exclusion`
 without them.
 """
 
-from typing import Annotated
+from typing import Annotated, ClassVar
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -18,12 +18,14 @@ from qiita_common.models._base import NonBlankText, check_no_repeats
 # bounds the request, and with it the all-or-nothing transaction behind it.
 MAX_HOST_CONTIG_FLAG_TARGETS = 10_000
 
-# Bounds the intervals one contig's flag may mask, and with them the request.
+# Bounds the mask intervals one request may carry, summed over its contigs, and with
+# them the all-or-nothing transaction behind it.
 MAX_HOST_CONTIG_MASK_INTERVALS = 10_000
 
 # A FASTA header's first token, as `reference_membership.accession` stores it.
 # Whitespace ends the token, so an accession containing any can match no member.
-# The column is unbounded TEXT; the length cap only bounds the request.
+# `accession` is unbounded TEXT, so there the length cap only bounds the request;
+# `host_contig_flag.contig_name` holds the same bound in a CHECK.
 ContigAccession = Annotated[NonBlankText, Field(max_length=1000, pattern=r"^\S+$")]
 
 
@@ -35,6 +37,10 @@ class HostContigTargets(BaseModel):
     the reference. All-or-nothing: one unresolved target changes nothing."""
 
     model_config = ConfigDict(extra="forbid")
+
+    # The target kinds a body names exactly one of; a subclass that adds a kind
+    # extends this rather than the validator.
+    _TARGET_KINDS: ClassVar[tuple[str, ...]] = ("accessions", "feature_idxs")
 
     accessions: (
         Annotated[
@@ -52,13 +58,15 @@ class HostContigTargets(BaseModel):
 
     @model_validator(mode="after")
     def _exactly_one_target_kind(self):
-        if (self.accessions is None) == (self.feature_idxs is None):
-            raise ValueError("exactly one of accessions / feature_idxs must be given")
-        if self.accessions is not None:
-            check_no_repeats(self.accessions, field="accessions")
-        else:
-            check_no_repeats([str(i) for i in self.feature_idxs], field="feature_idxs")
+        given = [kind for kind in self._TARGET_KINDS if getattr(self, kind) is not None]
+        if len(given) != 1:
+            raise ValueError(f"exactly one of {' / '.join(self._TARGET_KINDS)} must be given")
+        self._check_targets(given[0])
         return self
+
+    def _check_targets(self, kind: str) -> None:
+        """Refuse repeats among the targets of `kind`."""
+        check_no_repeats([str(t) for t in getattr(self, kind)], field=kind)
 
 
 class MaskInterval(BaseModel):
@@ -85,18 +93,19 @@ class HostContigSequence(BaseModel):
 
     `sequence_hash` is the canonical, strand-folded hash the member's feature was
     minted under (`qiita_common.chunking.canonical_sequence_hash_expr`), and resolves
-    the member. `frame_sequence_hash` is the md5 of the upper-cased sequence as the
+    the member. `oriented_sequence_hash` is the md5 of the upper-cased sequence as the
     FASTA holds it, as a UUID, and `sequence_length_bp` its length: together they fix
     the strand `mask_intervals` are counted on, which host-reference-derive checks
-    against the stored bytes. `mask_intervals` masks those regions and keeps the
-    contig; without them the contig is left out. They are sorted here, and must not
-    overlap, pass the end of the contig, or cover all of it (leave it out instead)."""
+    against the stored bytes (`qiita_common.chunking.oriented_sequence_hash_expr`).
+    `mask_intervals` masks those regions and keeps the contig; without them the contig
+    is left out. They are sorted here, and must not overlap, pass the end of the
+    contig, or cover all of it (leave it out instead)."""
 
     model_config = ConfigDict(extra="forbid")
 
     contig_name: ContigAccession
     sequence_hash: UUID
-    frame_sequence_hash: UUID
+    oriented_sequence_hash: UUID
     sequence_length_bp: Annotated[int, Field(gt=0)]
     mask_intervals: (
         Annotated[
@@ -136,6 +145,8 @@ class HostContigFlagCreateRequest(HostContigTargets):
     names contigs by their sequence and alone can mask regions rather than leave
     contigs out (`HostContigSequence`)."""
 
+    _TARGET_KINDS: ClassVar[tuple[str, ...]] = (*HostContigTargets._TARGET_KINDS, "sequences")
+
     sequences: (
         Annotated[
             list[HostContigSequence], Field(min_length=1, max_length=MAX_HOST_CONTIG_FLAG_TARGETS)
@@ -144,25 +155,18 @@ class HostContigFlagCreateRequest(HostContigTargets):
     ) = None
     reason: Annotated[NonBlankText, Field(max_length=MAX_REASON_LENGTH)]
 
-    @model_validator(mode="after")
-    def _exactly_one_target_kind(self):
-        given = [
-            kind
-            for kind in ("accessions", "feature_idxs", "sequences")
-            if getattr(self, kind) is not None
-        ]
-        if len(given) != 1:
-            raise ValueError("exactly one of accessions / feature_idxs / sequences must be given")
-        if self.accessions is not None:
-            check_no_repeats(self.accessions, field="accessions")
-        elif self.feature_idxs is not None:
-            check_no_repeats([str(i) for i in self.feature_idxs], field="feature_idxs")
-        else:
-            check_no_repeats([s.contig_name for s in self.sequences], field="sequence contig_names")
-            check_no_repeats(
-                [str(s.sequence_hash) for s in self.sequences], field="sequence hashes"
+    def _check_targets(self, kind: str) -> None:
+        if kind != "sequences":
+            super()._check_targets(kind)
+            return
+        check_no_repeats([s.contig_name for s in self.sequences], field="sequence contig_names")
+        check_no_repeats([str(s.sequence_hash) for s in self.sequences], field="sequence hashes")
+        total = sum(len(s.mask_intervals or ()) for s in self.sequences)
+        if total > MAX_HOST_CONTIG_MASK_INTERVALS:
+            raise ValueError(
+                f"{total} mask intervals in one request; at most"
+                f" {MAX_HOST_CONTIG_MASK_INTERVALS} (split it)"
             )
-        return self
 
 
 class HostContigFlag(BaseModel):
@@ -175,7 +179,7 @@ class HostContigFlag(BaseModel):
     feature_idx: int
     accession: str | None = None
     contig_name: str | None = None
-    frame_sequence_hash: UUID | None = None
+    oriented_sequence_hash: UUID | None = None
     sequence_length_bp: int | None = None
     mask_intervals: list[MaskInterval] | None = None
     reason: str

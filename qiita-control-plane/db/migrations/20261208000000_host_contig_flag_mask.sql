@@ -15,18 +15,24 @@
 -- intervals are counted on the sequence as the curator's FASTA holds it, which may
 -- be the reverse complement of the bytes the lake stores (a feature is keyed by a
 -- strand-folded hash, and the bytes kept are the first load's). So the flag records
--- the md5 of that sequence (`frame_sequence_hash`, the md5 of the upper-cased bytes,
--- as a UUID like every stored hash) and its length; host-reference-derive compares
--- the stored bytes with it, and reverses the intervals when they are the other
--- strand.
+-- the md5 of that sequence (`oriented_sequence_hash`, the md5 of the upper-cased
+-- bytes, as a UUID like every stored hash) and its length; host-reference-derive
+-- compares the stored bytes with it, and reverses the intervals when they are the
+-- other strand.
+--
+-- `contig_name` is not `accession`: the flag response joins the member's accession
+-- in under that name, and the two differ whenever the member has none. Its bound is
+-- qiita_common.models.host_contig_flag.ContigAccession's.
 ALTER TABLE qiita.host_contig_flag
-    ADD COLUMN contig_name         TEXT,
-    ADD COLUMN frame_sequence_hash UUID,
-    ADD COLUMN sequence_length_bp  BIGINT,
+    ADD COLUMN contig_name            TEXT,
+    ADD COLUMN oriented_sequence_hash UUID,
+    ADD COLUMN sequence_length_bp     BIGINT,
     ADD CONSTRAINT host_contig_flag_contig_name_len
         CHECK (char_length(contig_name) BETWEEN 1 AND 1000),
-    ADD CONSTRAINT host_contig_flag_frame_consistent
-        CHECK ((frame_sequence_hash IS NULL) = (sequence_length_bp IS NULL)),
+    -- Only a flag made by sequence sets them, and it sets all three.
+    ADD CONSTRAINT host_contig_flag_by_sequence_consistent
+        CHECK ((contig_name IS NULL) = (oriented_sequence_hash IS NULL)
+               AND (oriented_sequence_hash IS NULL) = (sequence_length_bp IS NULL)),
     ADD CONSTRAINT host_contig_flag_sequence_length_positive
         CHECK (sequence_length_bp > 0),
     -- The target of the mask intervals' composite foreign key, which holds each
@@ -34,10 +40,17 @@ ALTER TABLE qiita.host_contig_flag
     ADD CONSTRAINT host_contig_flag_idx_length_unique
         UNIQUE (host_contig_flag_idx, sequence_length_bp);
 
+COMMENT ON TABLE qiita.host_contig_flag IS
+    'One flag event: a contig of a host reference curated as not-host (a contaminant). '
+    'Scoped to one reference (the composite FK names a member), unlike the global '
+    'reference_exclusion. Changes nothing already built: host-reference-derive reads the '
+    'flags to build a new host reference that leaves each flagged contig out, or holds '
+    'a copy masked over its host_contig_flag_mask_interval rows. Unflag is a soft '
+    'delete; a flag is active while unflagged_at IS NULL.';
 COMMENT ON COLUMN qiita.host_contig_flag.contig_name IS
     'The FASTA header the curator flagged the contig under, when it was flagged by '
     'sequence. NULL for a flag made by accession or feature_idx.';
-COMMENT ON COLUMN qiita.host_contig_flag.frame_sequence_hash IS
+COMMENT ON COLUMN qiita.host_contig_flag.oriented_sequence_hash IS
     'md5 of the upper-cased contig as the curator''s FASTA holds it, as a UUID: the '
     'strand its mask intervals are counted on. Set with sequence_length_bp.';
 
@@ -62,17 +75,25 @@ CREATE TABLE qiita.host_contig_flag_mask_interval (
 
 COMMENT ON TABLE qiita.host_contig_flag_mask_interval IS
     'A region of a flagged contig that host-reference-derive replaces with Ns, '
-    '0-based half-open on the strand frame_sequence_hash names. A flag with no '
+    '0-based half-open on the strand oriented_sequence_hash names. A flag with no '
     'interval leaves its contig out instead.';
 
 -- migrate:down
+
+-- The table comment 20261207000004_host_contig_flag.sql wrote.
+COMMENT ON TABLE qiita.host_contig_flag IS
+    'One flag event: a contig of a host reference curated as not-host (a contaminant). '
+    'Scoped to one reference (the composite FK holds it to a member), unlike the global '
+    'reference_exclusion. Changes nothing already built: host-reference-derive reads '
+    'the active flags to build a new host reference without them. Unflag is a soft '
+    'delete; a flag is active while unflagged_at IS NULL.';
 
 DROP TABLE IF EXISTS qiita.host_contig_flag_mask_interval;
 ALTER TABLE qiita.host_contig_flag
     DROP CONSTRAINT IF EXISTS host_contig_flag_idx_length_unique,
     DROP CONSTRAINT IF EXISTS host_contig_flag_sequence_length_positive,
-    DROP CONSTRAINT IF EXISTS host_contig_flag_frame_consistent,
+    DROP CONSTRAINT IF EXISTS host_contig_flag_by_sequence_consistent,
     DROP CONSTRAINT IF EXISTS host_contig_flag_contig_name_len,
     DROP COLUMN IF EXISTS sequence_length_bp,
-    DROP COLUMN IF EXISTS frame_sequence_hash,
+    DROP COLUMN IF EXISTS oriented_sequence_hash,
     DROP COLUMN IF EXISTS contig_name;

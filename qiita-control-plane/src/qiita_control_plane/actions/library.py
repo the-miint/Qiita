@@ -110,7 +110,10 @@ from ..repositories.block import (
 )
 from ..repositories.exported_identifier import mint_processing_exported_identifiers
 from ..repositories.prep_sample_qc_check import upsert_qc_checks
-from ..repositories.reference_derivation import SNAPSHOT_EXCLUDES_MEMBER_SQL
+from ..repositories.reference_derivation import (
+    DERIVATION_ROSTER_SQL,
+    SNAPSHOT_EXCLUDES_MEMBER_SQL,
+)
 from ..repositories.reference_exclusion import resolve_excluded_features
 from ..repositories.reference_index import activate_krepp_build
 from ..repositories.reference_membership import (
@@ -2148,9 +2151,11 @@ async def derive_host_membership(
     pool: asyncpg.Pool, reference_idx: int, source_reference_idx: int, output_dir: Path
 ) -> Path:
     """Copy a derived host reference's Postgres membership from its source, minus the
-    features its derivation snapshotted, and write the source's roster —
-    `(feature_idx, excluded)`, one row per source member — under
-    `DERIVATION_ROSTER_OUTPUT_BASENAME` for the job that copies the lake rows.
+    features its derivation snapshotted, and write the source's roster — one row per
+    source member, `DERIVATION_ROSTER_SQL` says which columns — under
+    `DERIVATION_ROSTER_OUTPUT_BASENAME` for the jobs that copy the lake rows and mask
+    contigs. A masked contig is left out here like any flagged one: write-membership
+    adds the masked copy once it is minted.
 
     Reads the snapshot, never the source's current flags, so a replay writes what the
     first run wrote however the flags have changed since. Raises when
@@ -2220,12 +2225,19 @@ async def derive_host_membership(
     out = output_dir / DERIVATION_ROSTER_OUTPUT_BASENAME
     await _export_query_to_parquet(
         pool,
-        sql=(
-            f"SELECT m.feature_idx, {SNAPSHOT_EXCLUDES_MEMBER_SQL} AS excluded"
-            " FROM qiita.reference_membership m WHERE m.reference_idx = $2"
-        ),
+        sql=DERIVATION_ROSTER_SQL,
         params=(reference_idx, source_reference_idx),
-        schema=pa.schema([("feature_idx", pa.int64()), ("excluded", pa.bool_())]),
+        schema=pa.schema(
+            [
+                ("feature_idx", pa.int64()),
+                ("excluded", pa.bool_()),
+                ("contig_name", pa.string()),
+                ("oriented_sequence_hash", pa.string()),
+                ("sequence_length_bp", pa.int64()),
+                ("mask_start_bps", pa.list_(pa.int64())),
+                ("mask_stop_bps", pa.list_(pa.int64())),
+            ]
+        ),
         sink=out,
     )
     return out

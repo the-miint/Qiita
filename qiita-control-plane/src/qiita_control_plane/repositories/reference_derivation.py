@@ -18,6 +18,30 @@ SNAPSHOT_EXCLUDES_MEMBER_SQL = (
 )
 
 
+# One row per member of source reference $2, for derived reference $1: `excluded`
+# when a snapshotted flag names it, and for a flag that masks its contig, what the
+# masking job needs — the name its masked copy is listed under (the member's
+# accession, else the header it was flagged by), the orientation and length the intervals
+# are counted on, and the intervals as two parallel arrays in start order. A flag
+# that leaves its contig out has NULL arrays.
+DERIVATION_ROSTER_SQL = (
+    "SELECT m.feature_idx, f.host_contig_flag_idx IS NOT NULL AS excluded,"
+    " coalesce(m.accession, f.contig_name) AS contig_name,"
+    " f.oriented_sequence_hash::text AS oriented_sequence_hash, f.sequence_length_bp,"
+    " i.mask_start_bps, i.mask_stop_bps"
+    " FROM qiita.reference_membership m"
+    " LEFT JOIN (qiita.reference_derivation_to_host_contig_flag s"
+    "   JOIN qiita.host_contig_flag f ON f.host_contig_flag_idx = s.host_contig_flag_idx)"
+    "   ON s.reference_idx = $1 AND f.feature_idx = m.feature_idx"
+    " LEFT JOIN LATERAL ("
+    "   SELECT array_agg(start_bp ORDER BY start_bp) AS mask_start_bps,"
+    "          array_agg(stop_bp ORDER BY start_bp) AS mask_stop_bps"
+    "   FROM qiita.host_contig_flag_mask_interval"
+    "   WHERE host_contig_flag_idx = f.host_contig_flag_idx) i ON true"
+    " WHERE m.reference_idx = $2"
+)
+
+
 class ReferenceNameTaken(Exception):
     """A reference with this (name, version) already exists."""
 
@@ -27,7 +51,8 @@ class NoActiveHostContigFlag(Exception):
 
 
 class DerivationKeepsNothing(Exception):
-    """Every member of the source is flagged, so a derivation would keep nothing."""
+    """Every member of the source is flagged to be left out, so a derivation would keep
+    nothing."""
 
 
 async def create_derived_reference(
@@ -75,15 +100,19 @@ async def create_derived_reference(
             f"reference {source_reference_idx} has no active host contig flag;"
             " a derivation would copy it unchanged"
         )
+    # A masked contig is kept, as its masked copy.
     keeps_any = await conn.fetchval(
         "SELECT EXISTS (SELECT 1 FROM qiita.reference_membership m"
-        f" WHERE m.reference_idx = $2 AND NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL})",
+        f" WHERE m.reference_idx = $2 AND NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL})"
+        " OR EXISTS (SELECT 1 FROM qiita.reference_derivation_to_host_contig_flag s"
+        "   JOIN qiita.host_contig_flag_mask_interval i USING (host_contig_flag_idx)"
+        "   WHERE s.reference_idx = $1)",
         reference_idx,
         source_reference_idx,
     )
     if not keeps_any:
         raise DerivationKeepsNothing(
-            f"every member of reference {source_reference_idx} is flagged;"
+            f"every member of reference {source_reference_idx} is flagged to be left out;"
             " a derivation would keep nothing"
         )
     return reference_idx

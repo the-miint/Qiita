@@ -137,10 +137,10 @@ async def test_flagged_member_cannot_be_dropped_from_membership(postgres_pool):
 
 
 async def _flag_by_sequence(conn, reference_idx: int, feature_idx: int, length: int | None) -> int:
-    """A flag that recorded the curator's frame and length (None for neither)."""
+    """A flag that recorded the curator's orientation and length (None for neither)."""
     return await conn.fetchval(
         "INSERT INTO qiita.host_contig_flag (reference_idx, feature_idx, reason, flagged_by_idx,"
-        " contig_name, frame_sequence_hash, sequence_length_bp)"
+        " contig_name, oriented_sequence_hash, sequence_length_bp)"
         " VALUES ($1, $2, 'EBV', $3, 'chrX', $4, $5) RETURNING host_contig_flag_idx",
         reference_idx,
         feature_idx,
@@ -161,7 +161,7 @@ async def _mask(conn, flag_idx: int, length: int, start: int, stop: int) -> None
     )
 
 
-async def test_flag_records_frame_and_length_together(postgres_pool):
+async def test_flag_records_orientation_and_length_together(postgres_pool):
     async with rolled_back(postgres_pool) as conn:
         reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
         with pytest.raises(asyncpg.CheckViolationError):
@@ -175,8 +175,22 @@ async def test_flag_records_frame_and_length_together(postgres_pool):
             )
 
 
+async def test_flag_records_its_contig_name_with_its_orientation(postgres_pool):
+    async with rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        with pytest.raises(asyncpg.CheckViolationError):
+            await conn.execute(
+                "INSERT INTO qiita.host_contig_flag"
+                " (reference_idx, feature_idx, reason, flagged_by_idx, contig_name)"
+                " VALUES ($1, $2, 'EBV', $3, 'chrEBV')",
+                reference_idx,
+                feature_idx,
+                await _principal(conn),
+            )
+
+
 async def test_mask_interval_needs_a_flag_that_recorded_its_length(postgres_pool):
-    """A flag made by accession has no frame, so its intervals could be counted on
+    """A flag made by accession has no orientation, so its intervals could be counted on
     either strand of the stored bytes; the composite foreign key refuses them."""
     async with rolled_back(postgres_pool) as conn:
         reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)

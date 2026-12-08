@@ -79,6 +79,8 @@ from ._jplace import load_jplace
 from ._phylogeny import BRANCH_LENGTH_RELATIVE_TOLERANCE, tree_difference
 from ._reference_staging import (
     REFERENCE_MEMBERSHIP_FILE,
+    REFERENCE_SEQUENCE_CHUNKS_DIR,
+    REFERENCE_SEQUENCES_FILE,
     REFERENCE_TAXONOMY_FILE,
     write_reference_membership,
     write_reference_taxonomy,
@@ -161,11 +163,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         )
 
     workspace.mkdir(parents=True, exist_ok=True)
-    sequences_path = workspace / "reference_sequences.parquet"
-    # `reference_sequence_chunks` is a DIRECTORY of `part_*.parquet`
-    # files. The runner's register-files convention treats top-level
-    # subdirs as multi-file DuckLake tables (table name = subdir name).
-    chunks_dir = workspace / "reference_sequence_chunks"
+    sequences_path = workspace / REFERENCE_SEQUENCES_FILE
+    chunks_dir = workspace / REFERENCE_SEQUENCE_CHUNKS_DIR
     membership_path = workspace / REFERENCE_MEMBERSHIP_FILE
     taxonomy_out_path = workspace / REFERENCE_TAXONOMY_FILE
     phylogeny_out_path = workspace / "reference_phylogeny.parquet"

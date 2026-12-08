@@ -243,7 +243,7 @@ def _write_fasta(path, records: dict[str, str]):
 
 def test_sequence_file_records_hash_as_a_load_mints_them(tmp_path):
     """The canonical hash is the one a load mints the member under, so a record and its
-    reverse complement resolve the same member; the frame hash tells their strands
+    reverse complement resolve the same member; the oriented hash tells their strands
     apart, which is what the mask intervals are counted on. A soft-masked record
     hashes as its upper case, as a load stores it."""
     import hashlib
@@ -259,10 +259,10 @@ def test_sequence_file_records_hash_as_a_load_mints_them(tmp_path):
     assert sorted(by_name) == ["chr1", "fwd", "rev"]
     (expected,) = canonical_sequence_hashes([_CONTAMINATED])
     assert by_name["fwd"]["sequence_hash"] == by_name["rev"]["sequence_hash"] == str(expected)
-    assert by_name["fwd"]["frame_sequence_hash"] == str(
+    assert by_name["fwd"]["oriented_sequence_hash"] == str(
         uuid.UUID(hashlib.md5(_CONTAMINATED.encode()).hexdigest())
     )
-    assert by_name["rev"]["frame_sequence_hash"] != by_name["fwd"]["frame_sequence_hash"]
+    assert by_name["rev"]["oriented_sequence_hash"] != by_name["fwd"]["oriented_sequence_hash"]
     assert by_name["chr1"]["sequence_length_bp"] == len(_HUMAN)
 
 
@@ -372,3 +372,24 @@ def test_add_with_a_bad_sequence_file_or_bed_is_a_usage_error(
         args.handler(args, parser)
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_add_with_an_unparseable_sequence_file_is_a_usage_error(tmp_path, monkeypatch, capsys):
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli.admin import _build_parser
+
+    def _never(*_a, **_k):
+        raise AssertionError("no HTTP call may be made")
+
+    monkeypatch.setattr(_common.httpx, "request", _never)
+    bad = tmp_path / "bad.fa"
+    bad.write_text("not a fasta\n")
+    parser = _build_parser()
+    args = parser.parse_args(
+        ["reference", "host-contig-flag", "add", "--reference-idx", "4"]
+        + ["--sequence-file", str(bad), "--reason", "r"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        args.handler(args, parser)
+    assert exc.value.code == 2
+    assert "--sequence-file" in capsys.readouterr().err

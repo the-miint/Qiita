@@ -16,14 +16,16 @@ for).
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
+import duckdb
 from qiita_common.api_paths import (
     PATH_REFERENCE_HOST_CONTIG_FLAG,
     PATH_REFERENCE_HOST_CONTIG_FLAG_UNFLAG,
     PATH_REFERENCE_PREFIX,
 )
-from qiita_common.chunking import canonical_sequence_hash_expr, normalized_sequence_expr
+from qiita_common.chunking import canonical_sequence_hash_expr, oriented_sequence_hash_expr
 
 from . import _common
 
@@ -124,44 +126,48 @@ def _read_mask_bed(path: Path) -> dict[str, list[dict]]:
 
 def _hash_fasta_records(path: Path, contigs: list[str] | None) -> list[dict]:
     """Each record of the FASTA (only those named in `contigs`, when given) as
-    `{contig_name, sequence_hash, frame_sequence_hash, sequence_length_bp}`, hashed
-    the way a load hashes it (`qiita_common.chunking`). Raises ValueError for a file
-    with no record, a repeated header, or a named contig it does not hold."""
+    `{contig_name, sequence_hash, oriented_sequence_hash, sequence_length_bp}`, read
+    and hashed the way a load reads and hashes it (`READ_FASTX_MAX_BATCH_BYTES`,
+    `qiita_common.chunking`). Raises ValueError for a file with no record, a repeated
+    header, or a named contig it does not hold; duckdb.Error for one miint cannot
+    parse."""
     from qiita_common.duckdb_miint import is_empty_sequence_file
 
     from qiita_control_plane.miint import connect_with_miint
 
+    from .reference_load import READ_FASTX_MAX_BATCH_BYTES
+
     if is_empty_sequence_file(path):
         raise ValueError("holds no record")
-    normalized = normalized_sequence_expr("sequence1")
-    selected = "" if contigs is None else " WHERE read_id IN (SELECT unnest(?::VARCHAR[]))"
+    selected = (
+        ""
+        if contigs is None
+        else " SEMI JOIN (SELECT unnest(?::VARCHAR[]) AS read_id) USING (read_id)"
+    )
     conn = connect_with_miint()
     try:
         rows = conn.execute(
             f"SELECT read_id, {canonical_sequence_hash_expr('sequence1')}::VARCHAR,"
-            f" md5({normalized})::uuid::VARCHAR, length(sequence1)"
-            f" FROM read_fastx(?){selected} ORDER BY read_id",
+            f" {oriented_sequence_hash_expr('sequence1')}::VARCHAR, length(sequence1)"
+            f" FROM read_fastx(?, max_batch_bytes:='{READ_FASTX_MAX_BATCH_BYTES}'){selected}",
             [str(path)] if contigs is None else [str(path), contigs],
         ).fetchall()
     finally:
         conn.close()
-    names = [r[0] for r in rows]
-    repeated = sorted({n for n in names if names.count(n) > 1})
+    repeated = sorted(name for name, n in Counter(r[0] for r in rows).items() if n > 1)
     if repeated:
         raise ValueError(f"repeats the header(s) {repeated}")
-    absent = sorted(set(contigs or ()) - set(names))
+    absent = sorted(set(contigs or ()) - {r[0] for r in rows})
     if absent:
         raise ValueError(f"holds no record named {absent}")
-    if not rows:
-        raise ValueError("holds no record")
     return [
         {
             "contig_name": name,
             "sequence_hash": sequence_hash,
-            "frame_sequence_hash": frame,
+            "oriented_sequence_hash": oriented,
             "sequence_length_bp": length,
         }
-        for name, sequence_hash, frame, length in rows
+        for name, sequence_hash, oriented, length in rows
     ]
 
 
@@ -174,7 +180,7 @@ def _sequences(args: argparse.Namespace, parser: argparse.ArgumentParser) -> lis
         return None
     try:
         sequences = _hash_fasta_records(args.sequence_file, args.contigs)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, duckdb.Error) as exc:
         parser.error(f"--sequence-file {args.sequence_file}: {exc}")
     if args.mask_bed is None:
         return sequences

@@ -176,3 +176,17 @@ def canonical_sequence_hash_expr(seq: str) -> str:
     """
     norm = normalized_sequence_expr(seq)
     return f"LEAST(md5({norm})::uuid, md5(sequence_dna_reverse_complement({norm}))::uuid)"
+
+
+def oriented_sequence_hash_expr(seq: str) -> str:
+    """SQL expression for the md5 of the sequence `seq` on the strand it is given in,
+    normalized as stored (`normalized_sequence_expr`), as a 16-byte DuckDB UUID.
+
+    Where `canonical_sequence_hash_expr` folds the two strands into one identity, this
+    tells them apart: a host contig flag records it from the curator's FASTA
+    (`qiita.host_contig_flag.oriented_sequence_hash`) to fix the strand its mask
+    intervals are counted on, and host-reference-derive compares it with the stored
+    bytes and their reverse complement. Both sides build it here, so they cannot
+    disagree about case or encoding. Plain SQL text; the reverse-complement side
+    needs a miint-loaded connection, this one does not."""
+    return f"md5({normalized_sequence_expr(seq)})::uuid"

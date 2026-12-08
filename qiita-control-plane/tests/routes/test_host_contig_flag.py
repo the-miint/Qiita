@@ -267,11 +267,11 @@ async def _hash_of(ctx, accession: str) -> str:
 
 async def _sequence(ctx, accession: str, *, length: int = 1000, intervals=None) -> dict:
     """The body entry naming `accession`'s member by its sequence, as the CLI builds it
-    from a FASTA (the frame hash stands in for the md5 the CLI would compute)."""
+    from a FASTA (the oriented hash stands in for the md5 the CLI would compute)."""
     entry = {
         "contig_name": accession,
         "sequence_hash": await _hash_of(ctx, accession),
-        "frame_sequence_hash": str(uuid.uuid4()),
+        "oriented_sequence_hash": str(uuid.uuid4()),
         "sequence_length_bp": length,
     }
     if intervals is not None:
@@ -300,7 +300,7 @@ async def test_flag_by_sequence_leaves_out_or_masks(ctx):
     assert listed[_EBV]["mask_intervals"] is None
     assert listed[_EBV]["sequence_length_bp"] == 171_823
     assert listed[_HG]["mask_intervals"] == [{"start_bp": 292, "stop_bp": 23_647}]
-    assert listed[_HG]["frame_sequence_hash"] == masked["frame_sequence_hash"]
+    assert listed[_HG]["oriented_sequence_hash"] == masked["oriented_sequence_hash"]
 
 
 async def test_reflag_by_sequence_with_the_same_masks_is_unchanged(ctx):
@@ -385,3 +385,18 @@ async def test_wet_lab_admin_cannot_flag_by_sequence(ctx):
         _url(ctx["host_idx"]), json={"sequences": [await _sequence(ctx, _HG)], "reason": "EBV"}
     )
     assert resp.status_code == 403, resp.text
+
+
+async def test_reflag_by_feature_idx_of_a_masked_contig_is_refused(ctx):
+    """Leaving a contig out is other masking than the active flag's; reporting it
+    unchanged would leave the contig kept and masked."""
+    masked = {"sequences": [await _sequence(ctx, _HG, intervals=[(10, 20)])], "reason": "EBV"}
+    assert (await ctx["admin"].post(_url(ctx["host_idx"]), json=masked)).status_code == 201
+    resp = await ctx["admin"].post(
+        _url(ctx["host_idx"]),
+        json={"feature_idxs": [ctx["features"][_EBV], ctx["features"][_HG]], "reason": "EBV"},
+    )
+    assert resp.status_code == 409, resp.text
+    assert str(ctx["features"][_HG]) in resp.json()["detail"]
+    listed = (await ctx["admin"].get(_url(ctx["host_idx"]))).json()
+    assert [f["feature_idx"] for f in listed] == [ctx["features"][_HG]]
