@@ -167,7 +167,7 @@ def _fake_stage_run_reads_factory(by_run: dict[str, list[tuple]]):
     def _fake(run_accession, download_method, intermediate_path, duckdb_tmp, memory_gb, threads):
         rows = by_run[run_accession]
         _write_intermediate(intermediate_path, rows)
-        return len(rows)
+        return False
 
     return _fake
 
@@ -242,7 +242,7 @@ def test_run_concurrency_bounds_runs_in_flight(fake_mint, monkeypatch, tmp_path,
         _write_intermediate(intermediate_path, [(1, "r", "ACGT", None, None, None)])
         with lock:
             state["now"] -= 1
-        return 1
+        return False
 
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake)
     inputs = _inputs(tmp_path, [(i, f"ERR{i:03d}") for i in range(1, n + 1)])
@@ -282,7 +282,7 @@ def test_per_slot_caps_follow_run_concurrency(fake_mint, monkeypatch, tmp_path, 
     def _fake(run_accession, download_method, intermediate_path, duckdb_tmp, memory_gb, threads):
         seen.append((memory_gb, threads))
         _write_intermediate(intermediate_path, [(1, "r", "ACGT", None, None, None)])
-        return 1
+        return False
 
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake)
     inputs = _inputs(tmp_path, [(1, "ERR001")]).model_copy(update={"run_concurrency": 8})
@@ -304,7 +304,7 @@ def test_pre_sort_line_names_the_run_and_slot(fake_mint, monkeypatch, tmp_path, 
 
     def _fake(run_accession, download_method, intermediate_path, duckdb_tmp, memory_gb, threads):
         _write_intermediate(intermediate_path, [(1, "r", "ACGT", None, None, None)] * 3)
-        return 3
+        return False
 
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake)
     inputs = _inputs(tmp_path, [(7, "ERR007")]).model_copy(update={"run_concurrency": 8})
@@ -337,7 +337,7 @@ def test_rerun_skips_already_ingested(fake_mint, monkeypatch, tmp_path):
     def _fake(run_accession, download_method, intermediate_path, duckdb_tmp, memory_gb, threads):
         calls.append(run_accession)
         _write_intermediate(intermediate_path, [(1, "r1", "ACGT", None, None, None)])
-        return 1
+        return False
 
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake)
     inputs = _inputs(tmp_path, [(10, "ERR001")])
@@ -359,7 +359,7 @@ def test_stale_partial_does_not_count_as_ingested(fake_mint, monkeypatch, tmp_pa
 
     def _fake(run_accession, download_method, intermediate_path, duckdb_tmp, memory_gb, threads):
         _write_intermediate(intermediate_path, [(1, "r1", "ACGT", None, None, None)])
-        return 1
+        return False
 
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake)
     inputs = _inputs(tmp_path, [(10, "ERR001")])
@@ -386,7 +386,7 @@ def test_zero_reads_is_permanent_bad_input(fake_mint, monkeypatch, tmp_path):
 
     def _fake(run_accession, download_method, intermediate_path, duckdb_tmp, memory_gb, threads):
         _write_intermediate(intermediate_path, [])
-        return 0
+        return False
 
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake)
     inputs = _inputs(tmp_path, [(10, "ERR001")])
@@ -752,7 +752,7 @@ def _fake_with_failing_run(bad_run: str, failure):
     def _fake(run_accession, download_method, intermediate_path, duckdb_tmp, memory_gb, threads):
         if run_accession != bad_run:
             _write_intermediate(intermediate_path, _GOOD_ROWS)
-            return 1
+            return False
         if isinstance(failure, BaseException):
             raise failure
         _write_intermediate(intermediate_path, [])
@@ -831,7 +831,7 @@ def test_transient_failure_wins_over_an_unrecognized_error(fake_mint, monkeypatc
         if run_accession == "ERR002":
             raise duckdb.IOException("read_ena_sequences: md5 mismatch for run: expected a got b")
         _write_intermediate(intermediate_path, _GOOD_ROWS)
-        return 1
+        return False
 
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake)
     inputs = _inputs(tmp_path, [(10, "ERR001"), (11, "ERR002"), (12, "ERR003")])
@@ -886,7 +886,7 @@ def test_transient_failure_beside_a_stored_run_retries_the_step(fake_mint, monke
         if run_accession == "ERR001":
             raise duckdb.IOException("read_ena_sequences: md5 mismatch for run: expected a got b")
         _write_intermediate(intermediate_path, _GOOD_ROWS)
-        return 1
+        return False
 
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake)
     inputs = _inputs(tmp_path, [(10, "ERR001"), (11, "ERR002")])
@@ -906,7 +906,7 @@ def test_transient_and_permanent_failures_beside_a_stored_run_retry_first(
         if run_accession == "ERR002":
             raise duckdb.IOException("read_ena_sequences: md5 mismatch for run: expected a got b")
         _write_intermediate(intermediate_path, _GOOD_ROWS)
-        return 1
+        return False
 
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake)
     inputs = _inputs(tmp_path, [(10, "ERR001"), (11, "ERR002"), (12, "ERR003")])
@@ -950,7 +950,7 @@ def test_final_attempt_gives_each_failure_its_own_type(fake_mint, monkeypatch, t
         if run_accession == "ERR002":
             raise duckdb.IOException(_MD5_MISMATCH)
         _write_intermediate(intermediate_path, _GOOD_ROWS)
-        return 1
+        return False
 
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake)
     inputs = _final_inputs(tmp_path, [(10, "ERR001"), (11, "ERR002"), (12, "ERR003")])
@@ -1024,7 +1024,7 @@ def test_permanent_mint_failure_fails_the_step_beside_a_good_run(monkeypatch, tm
 
     def _fake(run_accession, download_method, intermediate_path, duckdb_tmp, memory_gb, threads):
         _write_intermediate(intermediate_path, _GOOD_ROWS)
-        return 1
+        return False
 
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake)
 
@@ -1064,7 +1064,7 @@ def test_reuses_existing_range_on_mint_conflict(monkeypatch, tmp_path):
                 (2, "r2", "TTTT", None, None, None),
             ],
         )
-        return 2
+        return False
 
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake)
 
@@ -1216,10 +1216,12 @@ class _Sources:
     run missing from a map fails that source's test loudly (it was not expected to be
     asked). `portal` maps a run to the Portal's `(read_count, base_count)`, None (no
     record) or an exception; a run it leaves out gets counts that agree with its SRA
-    rows, or its ENA rows when SRA has none."""
+    rows, or its ENA rows when SRA has none. `md5_skipped` names the runs whose ENA read
+    skipped an md5 check."""
 
-    def __init__(self, *, sra=None, ena=None, portal=None):
+    def __init__(self, *, sra=None, ena=None, portal=None, md5_skipped=()):
         self.sra, self.ena, self.portal = sra or {}, ena or {}, portal or {}
+        self.md5_skipped = set(md5_skipped)
         self.calls: list[tuple[str, str]] = []
         self.portal_calls: list[str] = []
 
@@ -1255,7 +1257,8 @@ class _Sources:
     def stage_ena(
         self, run_accession, download_method, intermediate_path, duckdb_tmp, memory_gb, threads
     ):
-        return len(self._answer("ena", self.ena, run_accession, intermediate_path))
+        self._answer("ena", self.ena, run_accession, intermediate_path)
+        return run_accession in self.md5_skipped
 
     def install(self, monkeypatch):
         monkeypatch.setattr(ingest_module, "_portal_counts", self.portal_counts)
@@ -1901,6 +1904,21 @@ def test_ena_counts_that_agree_with_the_portal_store_the_run(fake_mint, monkeypa
     assert _outcomes_by_run(outputs)["SRR001"]["download_integrity_check"] == "fastq_md5"
 
 
+def test_an_ena_run_read_with_an_md5_skipped_is_recorded_so(fake_mint, monkeypatch, tmp_path):
+    """A run miint read without checking a file's md5 is stored, recorded as unchecked
+    beside a run it checked in full."""
+    _Sources(ena={"SRR001": _ENA_ROWS, "SRR002": _ENA_ROWS}, md5_skipped={"SRR002"}).install(
+        monkeypatch
+    )
+    inputs = _inputs(tmp_path, [(10, "SRR001"), (11, "SRR002")], sources="ena")
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    by_run = _outcomes_by_run(outputs)
+    assert by_run["SRR001"]["download_integrity_check"] == "fastq_md5"
+    assert by_run["SRR002"]["download_integrity_check"] == "fastq_md5_skipped"
+
+
 def test_ena_counts_that_disagree_with_the_portal_refuse_the_run(fake_mint, monkeypatch, tmp_path):
     """Each FASTQ passing its md5 does not show every FASTQ was read: a skipped file
     leaves the run short, and only the Portal's counts show it. A disagreement refuses
@@ -2295,6 +2313,112 @@ def test_a_run_nothing_numbered_still_tries_sra_first(cp_ranges, monkeypatch, tm
 
     assert fakes.calls == [("sra", "SRR001")]
     assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "sra"
+
+
+def _portal_stand_in(layout: str, files: dict[str, bytes], md5s: list[str]):
+    """A Portal API stand-in for `MIINT_ENA_PORTAL_URL_BASE`: answers miint's `read_run`
+    search for any run with `layout`, `files` (FASTQ name to bytes, served under
+    `/fastq/`) and `md5s` as its `fastq_md5`; any other path answers 404."""
+    import re
+    from http.server import BaseHTTPRequestHandler
+    from urllib.parse import parse_qs, urlparse
+
+    from qiita_common.testing.loopback import serve_on_loopback
+
+    class _Handler(BaseHTTPRequestHandler):
+        def _search(self):
+            qs = parse_qs(urlparse(self.path).query)
+            names = qs["fields"][0].split(",")
+            host, port = self.server.server_address[:2]
+            lines = ["\t".join(names)]
+            for acc in re.findall(r'"([^"]+)"', qs["query"][0]):
+                row = {
+                    "run_accession": acc,
+                    "library_layout": layout,
+                    "fastq_ftp": ";".join(f"http://{host}:{port}/fastq/{n}" for n in files),
+                    "fastq_bytes": ";".join(str(len(b)) for b in files.values()),
+                    "fastq_md5": ";".join(md5s),
+                }
+                lines.append("\t".join(row.get(name, "") for name in names))
+            return ("\n".join(lines) + "\n").encode()
+
+        def _respond(self, head_only: bool):
+            if self.path.startswith("/portal/api/search"):
+                body, status = self._search(), 200
+            elif (data := files.get(self.path.removeprefix("/fastq/"))) is not None:
+                body, status = data, 200
+            else:
+                body, status = b"", 404
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(body)
+
+        def do_HEAD(self):
+            self._respond(head_only=True)
+
+        def do_GET(self):
+            self._respond(head_only=False)
+
+        def log_message(self, *args):
+            pass
+
+    return serve_on_loopback(_Handler)
+
+
+def _fastq_gz(run: str, spots: int) -> bytes:
+    import gzip
+
+    return gzip.compress(
+        "".join(f"@{run}.{i}\nACGT\n+\nIIII\n" for i in range(1, spots + 1)).encode(),
+        mtime=0,
+    )
+
+
+_SINGLE = {"ERR1.fastq.gz": _fastq_gz("ERR1", 3)}
+_MATES = {"ERR1_1.fastq.gz": _fastq_gz("ERR1", 3), "ERR1_2.fastq.gz": _fastq_gz("ERR1", 3)}
+
+
+def _md5(body: bytes) -> str:
+    import hashlib
+
+    return hashlib.md5(body, usedforsecurity=False).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("layout", "files", "md5s", "skipped"),
+    [
+        ("SINGLE", _SINGLE, [_md5(b) for b in _SINGLE.values()], False),
+        ("SINGLE", _SINGLE, [""], True),
+        ("PAIRED", _MATES, [_md5(b) for b in _MATES.values()], False),
+        ("PAIRED", _MATES, [_md5(_MATES["ERR1_1.fastq.gz"]), ""], True),
+        ("PAIRED", _MATES, [_md5(_MATES["ERR1_1.fastq.gz"])], True),
+    ],
+    ids=[
+        "single-checked",
+        "single-no-md5",
+        "paired-checked",
+        "one-mate-no-md5",
+        "not-one-per-file",
+    ],
+)
+def test_a_file_miint_read_without_its_md5_is_reported(
+    monkeypatch, tmp_path, layout, files, md5s, skipped
+):
+    """miint reads a file ENA lists no md5 for, or every file of a run whose `fastq_md5`
+    does not list one per file, and reports each in `miint_warnings()`; the run's
+    reads are staged either way, and `_stage_run_reads` says whether any went
+    unchecked."""
+    intermediate = tmp_path / "ERR1.parquet"
+    with _portal_stand_in(layout, files, md5s) as port:
+        monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://127.0.0.1:{port}/portal/api")
+        md5_skipped = ingest_module._stage_run_reads(
+            "ERR1", "http", intermediate, tmp_path / "tmp", 1, 1
+        )
+
+    assert md5_skipped is skipped
+    assert ingest_module._intermediate_counts(intermediate)[0] == 3
 
 
 # ---------------------------------------------------------------------------

@@ -52,7 +52,9 @@ Gotchas specific to the ENA source:
   (https://the-miint.github.io/duckdb-miint/insdc_ena/) and a single-run scan
   raises `duckdb.IOException` naming the md5 mismatch, which
   `_classify_ena_fetch_error` classifies retriable (a truncated transfer and a
-  bad digest are indistinguishable; `max_retries` bounds it per ticket).
+  bad digest are indistinguishable; `max_retries` bounds it per ticket). A file miint
+  reads without the check is stored, and the run recorded `fastq_md5_skipped`
+  (`_md5_skipped`).
 - One DuckDB connection per run, each its own in-memory database, so
   `apply_duckdb_settings` gives every concurrent run its own per-slot memory limit
   and threads, and each run gets its own DuckDB HTTP retry quota (see
@@ -389,10 +391,10 @@ def _stage_run_reads(
     duckdb_tmp: Path,
     memory_gb: int,
     threads: int,
-) -> int:
+) -> bool:
     """Fetch one ENA run's reads into a transient intermediate Parquet at
-    `intermediate_path`, on connections of its own (see module docstring). Returns the
-    row count.
+    `intermediate_path`, on connections of its own (see module docstring). Returns
+    whether miint skipped the md5 check of any file it read (`_md5_skipped`).
 
     `read_ena_sequences` reads the run's FASTQs, except that for a paired run it was
     observed to read only `_1`/`_2` and skip any other file the Portal lists, which
@@ -421,14 +423,15 @@ def _stage_run_reads(
         if files is None:
             raise _no_portal_record(DownloadSource.ENA, run_accession)
         skipped = _skipped_fastqs(run_accession, *files)
-        (count,) = conn.execute(
+        conn.execute(
             "COPY ( SELECT sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
             "FROM read_ena_sequences(?, download_method => ?) ) "
             f"TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
             [run_accession, download_method],
-        ).fetchone()
+        )
+        md5_skipped = _md5_skipped(conn, run_accession)
     if not skipped:
-        return int(count)
+        return md5_skipped
     pairs = intermediate_path.with_name(f"_pairs_{intermediate_path.name}")
     os.replace(intermediate_path, pairs)
     duckdb_tmp.mkdir(parents=True, exist_ok=True)
@@ -436,13 +439,32 @@ def _stage_run_reads(
     try:
         for (url, md5), dest in zip(skipped, downloaded, strict=True):
             _download_verified(url, md5, dest)
-        return _merge_unpaired(
+        _merge_unpaired(
             run_accession, pairs, downloaded, intermediate_path, duckdb_tmp, memory_gb, threads
         )
+        return md5_skipped
     finally:
         pairs.unlink(missing_ok=True)
         for dest in downloaded:
             dest.unlink(missing_ok=True)
+
+
+# The text miint writes to `miint_warnings()` for each file of a run that
+# `read_ena_sequences` read without checking its md5, whatever the reason
+# (https://the-miint.github.io/duckdb-miint/insdc_ena/, `verify_md5`). Its tests
+# assert the text; its docs do not give it.
+_MD5_SKIPPED_WARNING = "read_ena_sequences: WARNING: md5 verification skipped for run '{run}'"
+
+
+def _md5_skipped(conn: duckdb.DuckDBPyConnection, run_accession: str) -> bool:
+    """Whether `read_ena_sequences` read a file of the run on `conn` without checking
+    its md5. `miint_warnings()` lists the warnings of `conn`'s own database, which only
+    this run's read used."""
+    (found,) = conn.execute(
+        "SELECT count(*) > 0 FROM miint_warnings() WHERE starts_with(message, ?)",
+        [_MD5_SKIPPED_WARNING.format(run=run_accession)],
+    ).fetchone()
+    return bool(found)
 
 
 def _skipped_fastqs(
@@ -885,6 +907,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             if portal is None:
                 failed.append((source, _refusal_failure(_no_portal_record(source, run_accession))))
                 continue
+            md5_skipped = False
             try:
                 if source is DownloadSource.SRA:
                     count, paired, bases = await asyncio.to_thread(
@@ -896,7 +919,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         threads,
                     )
                 else:
-                    await asyncio.to_thread(
+                    md5_skipped = await asyncio.to_thread(
                         _stage_run_reads,
                         run_accession,
                         inputs.download_method,
@@ -928,6 +951,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 failed.append((source, failure))
                 continue
             if source is DownloadSource.ENA:
+                if md5_skipped:
+                    return count, source, IntegrityCheck.FASTQ_MD5_SKIPPED
                 return count, source, IntegrityCheck.FASTQ_MD5
             return (
                 count,
