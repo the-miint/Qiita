@@ -126,6 +126,7 @@ from .conftest import (
     etag_for_row,
     post_study_field,
     resolve_ineligible_owner_idx,
+    seed_sample_linked_to_studies,
     study_list_item,
 )
 
@@ -2247,9 +2248,9 @@ async def test_get_biosample_returns_only_global_metadata(ctx):
 @pytest.mark.parametrize("case", SAMPLE_STUDY_LIST_CASES)
 async def test_list_studies_for_biosample(ctx, case, no_biosample_read_client):
     """Tests the case where a caller reads a biosample's studies, for each
-    shared study-roster case: active links sorted with their accessions, retired
-    links left out, a retired biosample still listed, the missing-sample 404,
-    and the role, anonymous, and scope refusals.
+    shared study-roster case: active links sorted with their handles, titles and
+    accessions, retired links left out, the retired-biosample and missing-sample
+    404s, and the no-read-path, anonymous, and scope refusals.
     """
     await assert_sample_study_list(
         ctx,
@@ -2261,18 +2262,13 @@ async def test_list_studies_for_biosample(ctx, case, no_biosample_read_client):
 
 async def _seed_wet_biosample_in_studies(ctx, study_idxs: list[int]) -> int:
     """Seed a biosample that the wet_lab_admin owns, linked to each study."""
-    wet_idx = ctx["wet_session"]["principal_idx"]
-    biosample_idx = await _seed_biosample_owned_by(ctx, "wet")
-    for study_idx in study_idxs:
-        await seed_biosample_to_study_link(
-            ctx["pool"], biosample_idx=biosample_idx, study_idx=study_idx, created_by_idx=wet_idx
-        )
+    biosample_idx = await seed_sample_linked_to_studies(
+        ctx,
+        spec=BIOSAMPLE_METADATA_SPEC,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        study_idxs=study_idxs,
+    )
     return biosample_idx
-
-
-async def _get_biosample_studies(client, biosample_idx: int):
-    resp = await client.get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
-    return resp
 
 
 @pytest.mark.parametrize("read_path", ["viewer_grant", PUBLIC_DEFAULT_CASE])
@@ -2299,7 +2295,7 @@ async def test_list_studies_for_biosample_lists_only_readable_studies(ctx, read_
         )
     biosample_idx = await _seed_wet_biosample_in_studies(ctx, [readable_idx, hidden_idx])
 
-    resp = await _get_biosample_studies(ctx["user"], biosample_idx)
+    resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
 
     expected = {
         "studies": [await study_list_item(ctx["pool"], readable_idx)],
@@ -2326,7 +2322,7 @@ async def test_list_studies_for_biosample_owner_without_a_readable_study(ctx):
         created_by_idx=ctx["wet_session"]["principal_idx"],
     )
 
-    resp = await _get_biosample_studies(ctx["user"], biosample_idx)
+    resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
 
     expected = {"studies": [], "count": 0, "truncated": False, "caller_system_role": "user"}
     assert (resp.status_code, resp.json()) == (200, expected)
@@ -2351,16 +2347,15 @@ async def test_list_studies_for_biosample_retired_link_is_no_read_path(ctx):
         ctx["pool"], biosample_idx=biosample_idx, study_idx=study_idx, retired_by_idx=wet_idx
     )
 
-    resp = await _get_biosample_studies(ctx["user"], biosample_idx)
+    resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
 
     expected_detail = f"caller has no read path to biosample {biosample_idx}"
     assert (resp.status_code, resp.json()) == (403, {"detail": expected_detail})
 
 
-async def test_list_studies_for_biosample_retired_biosample_below_bypass_404(ctx):
+async def test_list_studies_for_biosample_retired_biosample_404(ctx):
     """Tests the case where a regular user who can read the linked study asks for a
-    retired biosample's studies: 404, as GET /biosample/{idx} answers, while the
-    wet_lab_admin still gets the list.
+    retired biosample's studies: 404, as GET /biosample/{idx} answers.
     """
     wet_idx = ctx["wet_session"]["principal_idx"]
     study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="roster-retired-bs")
@@ -2374,12 +2369,10 @@ async def test_list_studies_for_biosample_retired_biosample_below_bypass_404(ctx
     biosample_idx = await _seed_wet_biosample_in_studies(ctx, [study_idx])
     await retire_biosample(ctx["pool"], biosample_idx=biosample_idx, retired_by_idx=wet_idx)
 
-    user_resp = await _get_biosample_studies(ctx["user"], biosample_idx)
-    wet_resp = await _get_biosample_studies(ctx["wet"], biosample_idx)
+    resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
 
-    outcome = (user_resp.status_code, user_resp.json(), wet_resp.status_code)
-    assert outcome == (404, {"detail": f"biosample {biosample_idx} not found"}, 200)
-    assert [s["study_idx"] for s in wet_resp.json()["studies"]] == [study_idx]
+    expected = (404, {"detail": f"biosample {biosample_idx} not found"})
+    assert (resp.status_code, resp.json()) == expected
 
 
 # ===========================================================================

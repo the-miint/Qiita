@@ -1273,13 +1273,9 @@ class SequencedSampleListResponse(BaseModel):
 
 
 class StudyListItem(BaseModel):
-    """One study a biosample or prep_sample is actively linked to, with its
-    public handle, title and accessions.
-
-    Carries enough that a caller can show a biosample's or prep_sample's
-    studies, or an ENA-submission caller can take the BioProject accession that
-    becomes the experiment study_ref, without a per-study GET. Both accession
-    columns are nullable until their submissions succeed.
+    """One study a biosample or prep_sample is actively linked to: its idx, its
+    public handle, its title, and its BioProject and ENA study accessions. Both
+    accession columns are nullable until their submissions succeed.
     """
 
     study_idx: int

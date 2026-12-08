@@ -1076,6 +1076,8 @@ class SampleStudyListSurface(NamedTuple):
     # The 403 detail for a regular user with no grant on any linked study,
     # formatted with sample_idx.
     regular_user_refusal: str
+    # Whether a retired sample answers 404 rather than its roster.
+    hides_retired_sample: bool
 
 
 BIOSAMPLE_STUDY_LIST_SURFACE = SampleStudyListSurface(
@@ -1084,6 +1086,7 @@ BIOSAMPLE_STUDY_LIST_SURFACE = SampleStudyListSurface(
     metadata_spec=BIOSAMPLE_METADATA_SPEC,
     read_scope=Scope.BIOSAMPLE_READ,
     regular_user_refusal="caller has no read path to biosample {sample_idx}",
+    hides_retired_sample=True,
 )
 PREP_SAMPLE_STUDY_LIST_SURFACE = SampleStudyListSurface(
     url_template=URL_PREP_SAMPLE_STUDY_LIST,
@@ -1091,6 +1094,7 @@ PREP_SAMPLE_STUDY_LIST_SURFACE = SampleStudyListSurface(
     metadata_spec=PREP_SAMPLE_METADATA_SPEC,
     read_scope=Scope.PREP_SAMPLE_READ,
     regular_user_refusal=f"requires system_role at least {str(SystemRole.WET_LAB_ADMIN)!r}",
+    hides_retired_sample=False,
 )
 
 # How many studies each roster case links its sample to; the remaining cases
@@ -1224,7 +1228,7 @@ async def assert_sample_study_list(
             )
         study_idxs = study_idxs[:1]
     elif case == "retired_sample":
-        # Retiring the sample itself does not hide its roster.
+        # Retiring the sample hides its roster where the surface says so.
         if spec.entity_kind == SampleEntityKind.PREP_SAMPLE:
             async with ctx["pool"].acquire() as conn:
                 await set_prep_sample_retired(
@@ -1263,6 +1267,8 @@ async def assert_sample_study_list(
         "regular_user": (403, surface.regular_user_refusal.format(sample_idx=sample_idx)),
         "anonymous": (401, "authentication required"),
     }
+    if surface.hides_retired_sample:
+        refusals["retired_sample"] = (404, resource_not_found_detail(spec.entity_kind, sample_idx))
     if case in refusals:
         refused_status, refused_detail = refusals[case]
         assert (resp.status_code, resp.json()) == (refused_status, {"detail": refused_detail})
