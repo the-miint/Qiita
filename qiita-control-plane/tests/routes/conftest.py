@@ -42,12 +42,14 @@ from qiita_control_plane.repositories._sample_helpers import EntityMetadataSpec,
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.block import MASK_SAMPLE_COMPLETED
+from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.repositories.mask_definition import mint_mask_definition
 from qiita_control_plane.repositories.prep_sample import set_prep_sample_retired
 from qiita_control_plane.repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 from qiita_control_plane.routes import _helpers as route_helpers
 from qiita_control_plane.testing.db_seeds import (
     disable_principal,
+    fetch_export_entity_id,
     retire_biosample,
     retire_biosample_to_study_link,
     retire_prep_sample_to_study_link,
@@ -1071,6 +1073,9 @@ class SampleStudyListSurface(NamedTuple):
     idx_param: str  # the path placeholder naming the sample
     metadata_spec: EntityMetadataSpec
     read_scope: Scope  # what the read requires
+    # The 403 detail for a regular user with no grant on any linked study,
+    # formatted with sample_idx.
+    regular_user_refusal: str
 
 
 BIOSAMPLE_STUDY_LIST_SURFACE = SampleStudyListSurface(
@@ -1078,12 +1083,14 @@ BIOSAMPLE_STUDY_LIST_SURFACE = SampleStudyListSurface(
     idx_param="biosample_idx",
     metadata_spec=BIOSAMPLE_METADATA_SPEC,
     read_scope=Scope.BIOSAMPLE_READ,
+    regular_user_refusal="caller has no read path to biosample {sample_idx}",
 )
 PREP_SAMPLE_STUDY_LIST_SURFACE = SampleStudyListSurface(
     url_template=URL_PREP_SAMPLE_STUDY_LIST,
     idx_param="prep_sample_idx",
     metadata_spec=PREP_SAMPLE_METADATA_SPEC,
     read_scope=Scope.PREP_SAMPLE_READ,
+    regular_user_refusal=f"requires system_role at least {str(SystemRole.WET_LAB_ADMIN)!r}",
 )
 
 # How many studies each roster case links its sample to; the remaining cases
@@ -1138,13 +1145,21 @@ async def seed_sample_linked_to_studies(
     return sample_idx
 
 
-def _study_list_item(study_idx: int, *, bioproject=None, ena_study=None) -> dict:
-    """The StudyListItem dict that a study roster carries for one linked study."""
-    return {
+async def study_list_item(pool, study_idx: int) -> dict:
+    """The StudyListItem dict that a study roster carries for one linked study,
+    read from the tables."""
+    row = await pool.fetchrow(
+        "SELECT title, bioproject_accession, ena_study_accession FROM qiita.study WHERE idx = $1",
+        study_idx,
+    )
+    item = {
         "study_idx": study_idx,
-        "bioproject_accession": bioproject,
-        "ena_study_accession": ena_study,
+        "export_entity_id": await fetch_export_entity_id(
+            pool, kind=EntityKind.STUDY, entity_idx=study_idx
+        ),
+        **dict(row),
     }
+    return item
 
 
 async def assert_sample_study_list(
@@ -1179,7 +1194,6 @@ async def assert_sample_study_list(
         ctx, spec=spec, owner_idx=owner_idx, study_idxs=study_idxs
     )
     url = surface.url_template.format(**{surface.idx_param: sample_idx})
-    expected_studies = [_study_list_item(s) for s in sorted(study_idxs)]
 
     # Adjust the seeded state, and what the read should then return, per case.
     if case == "accessions":
@@ -1192,9 +1206,6 @@ async def assert_sample_study_list(
             f"PRJ-{study_idx}",
             f"ERP-{study_idx}",
         )
-        expected_studies = [
-            _study_list_item(study_idx, bioproject=f"PRJ-{study_idx}", ena_study=f"ERP-{study_idx}")
-        ]
     elif case == "retired_link":
         retired_study_idx = study_idxs[1]
         if spec.entity_kind == SampleEntityKind.PREP_SAMPLE:
@@ -1211,7 +1222,7 @@ async def assert_sample_study_list(
                 study_idx=retired_study_idx,
                 retired_by_idx=owner_idx,
             )
-        expected_studies = [_study_list_item(study_idxs[0])]
+        study_idxs = study_idxs[:1]
     elif case == "retired_sample":
         # Retiring the sample itself does not hide its roster.
         if spec.entity_kind == SampleEntityKind.PREP_SAMPLE:
@@ -1249,13 +1260,14 @@ async def assert_sample_study_list(
         assert (resp.status_code, scope_refused) == (403, True), resp.text
         return
     refusals = {
-        "regular_user": (403, f"requires system_role at least {str(SystemRole.WET_LAB_ADMIN)!r}"),
+        "regular_user": (403, surface.regular_user_refusal.format(sample_idx=sample_idx)),
         "anonymous": (401, "authentication required"),
     }
     if case in refusals:
         refused_status, refused_detail = refusals[case]
         assert (resp.status_code, resp.json()) == (refused_status, {"detail": refused_detail})
         return
+    expected_studies = [await study_list_item(ctx["pool"], s) for s in sorted(study_idxs)]
     expected = {
         "studies": expected_studies,
         "count": len(expected_studies),

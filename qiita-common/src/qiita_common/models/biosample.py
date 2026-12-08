@@ -1273,24 +1273,27 @@ class SequencedSampleListResponse(BaseModel):
 
 
 class StudyListItem(BaseModel):
-    """One study a prep_sample is actively linked to, with its accessions.
+    """One study a biosample or prep_sample is actively linked to, with its
+    public handle, title and accessions.
 
-    Carries the study_idx plus both study accessions so an ENA-submission
-    caller can read a prep_sample's studies — and the BioProject accession
-    that becomes the experiment study_ref — without a per-study GET. Both
-    accession columns are nullable until their submissions succeed.
+    Carries enough that a caller can show a biosample's or prep_sample's
+    studies, or an ENA-submission caller can take the BioProject accession that
+    becomes the experiment study_ref, without a per-study GET. Both accession
+    columns are nullable until their submissions succeed.
     """
 
     study_idx: int
+    export_entity_id: str
+    title: str
     bioproject_accession: str | None
     ena_study_accession: str | None
 
 
 class StudyListResponse(BaseModel):
-    """Returned by the prep-sample study list (GET
-    /prep-sample/{prep_sample_idx}/study/list).
+    """Returned by the biosample and prep-sample study lists (GET
+    /biosample/{biosample_idx}/study/list, /prep-sample/{prep_sample_idx}/study/list).
 
-    Carries richer per-study rows (study_idx + both accessions), so the
+    Carries richer per-study rows (StudyListItem), so the
     segment is `list` rather than `list-idxs`. `truncated` mirrors
     IdxsListResponse semantics: true when the underlying set exceeded the
     route's hard cap.

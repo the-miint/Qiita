@@ -33,6 +33,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_RESOLVE_ROSTER,
     URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
     URL_BIOSAMPLE_STUDY_LINK,
+    URL_BIOSAMPLE_STUDY_LIST,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
@@ -101,6 +102,7 @@ from .conftest import (
     BIOSAMPLE_FIELD_SURFACE,
     BIOSAMPLE_STUDY_LIST_SURFACE,
     OWNER_INELIGIBILITY_KINDS,
+    PUBLIC_DEFAULT_CASE,
     SAMPLE_STUDY_LIST_CASES,
     STUDY_FIELD_CREATE_AUTHZ_CASES,
     STUDY_FIELD_CREATE_CONFLICT_CASES,
@@ -124,6 +126,7 @@ from .conftest import (
     etag_for_row,
     post_study_field,
     resolve_ineligible_owner_idx,
+    study_list_item,
 )
 
 pytestmark = pytest.mark.db
@@ -2254,6 +2257,129 @@ async def test_list_studies_for_biosample(ctx, case, no_biosample_read_client):
         surface=BIOSAMPLE_STUDY_LIST_SURFACE,
         no_scope_client=no_biosample_read_client,
     )
+
+
+async def _seed_wet_biosample_in_studies(ctx, study_idxs: list[int]) -> int:
+    """Seed a biosample that the wet_lab_admin owns, linked to each study."""
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    biosample_idx = await _seed_biosample_owned_by(ctx, "wet")
+    for study_idx in study_idxs:
+        await seed_biosample_to_study_link(
+            ctx["pool"], biosample_idx=biosample_idx, study_idx=study_idx, created_by_idx=wet_idx
+        )
+    return biosample_idx
+
+
+async def _get_biosample_studies(client, biosample_idx: int):
+    resp = await client.get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
+    return resp
+
+
+@pytest.mark.parametrize("read_path", ["viewer_grant", PUBLIC_DEFAULT_CASE])
+async def test_list_studies_for_biosample_lists_only_readable_studies(ctx, read_path):
+    """Tests the case where a regular user may read one of a biosample's two linked
+    studies, through a grant or a public default: 200 listing that study alone,
+    with its handle and title, and nothing of the other.
+    """
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    readable_idx = await _seed_study(
+        ctx,
+        owner_idx=wet_idx,
+        suffix="roster-readable",
+        default_tier=Tier.PUBLIC if read_path == PUBLIC_DEFAULT_CASE else None,
+    )
+    hidden_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="roster-hidden")
+    if read_path == "viewer_grant":
+        await _grant_study_access(
+            ctx,
+            study_idx=readable_idx,
+            principal_idx=ctx["user_session"]["principal_idx"],
+            tier=Tier.VIEWER,
+            granted_by_idx=wet_idx,
+        )
+    biosample_idx = await _seed_wet_biosample_in_studies(ctx, [readable_idx, hidden_idx])
+
+    resp = await _get_biosample_studies(ctx["user"], biosample_idx)
+
+    expected = {
+        "studies": [await study_list_item(ctx["pool"], readable_idx)],
+        "count": 1,
+        "truncated": False,
+        "caller_system_role": "user",
+    }
+    assert (resp.status_code, resp.json()) == (200, expected)
+
+
+async def test_list_studies_for_biosample_owner_without_a_readable_study(ctx):
+    """Tests the case where the biosample's owner can read none of its linked
+    studies: owning it admits them, but no study through it, so 200 with an
+    empty list.
+    """
+    study_idx = await _seed_study(
+        ctx, owner_idx=ctx["wet_session"]["principal_idx"], suffix="roster-owner"
+    )
+    biosample_idx = await _seed_biosample_owned_by(ctx, "user")
+    await seed_biosample_to_study_link(
+        ctx["pool"],
+        biosample_idx=biosample_idx,
+        study_idx=study_idx,
+        created_by_idx=ctx["wet_session"]["principal_idx"],
+    )
+
+    resp = await _get_biosample_studies(ctx["user"], biosample_idx)
+
+    expected = {"studies": [], "count": 0, "truncated": False, "caller_system_role": "user"}
+    assert (resp.status_code, resp.json()) == (200, expected)
+
+
+async def test_list_studies_for_biosample_retired_link_is_no_read_path(ctx):
+    """Tests the case where a regular user's only granted study has a retired link
+    to the biosample: no read path, so 403, not an empty list.
+    """
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="roster-retired-link")
+    other_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="roster-retired-other")
+    await _grant_study_access(
+        ctx,
+        study_idx=study_idx,
+        principal_idx=ctx["user_session"]["principal_idx"],
+        tier=Tier.VIEWER,
+        granted_by_idx=wet_idx,
+    )
+    biosample_idx = await _seed_wet_biosample_in_studies(ctx, [study_idx, other_idx])
+    await retire_biosample_to_study_link(
+        ctx["pool"], biosample_idx=biosample_idx, study_idx=study_idx, retired_by_idx=wet_idx
+    )
+
+    resp = await _get_biosample_studies(ctx["user"], biosample_idx)
+
+    expected_detail = f"caller has no read path to biosample {biosample_idx}"
+    assert (resp.status_code, resp.json()) == (403, {"detail": expected_detail})
+
+
+async def test_list_studies_for_biosample_retired_biosample_below_bypass_404(ctx):
+    """Tests the case where a regular user who can read the linked study asks for a
+    retired biosample's studies: 404, as GET /biosample/{idx} answers, while the
+    wet_lab_admin still gets the list.
+    """
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="roster-retired-bs")
+    await _grant_study_access(
+        ctx,
+        study_idx=study_idx,
+        principal_idx=ctx["user_session"]["principal_idx"],
+        tier=Tier.VIEWER,
+        granted_by_idx=wet_idx,
+    )
+    biosample_idx = await _seed_wet_biosample_in_studies(ctx, [study_idx])
+    await retire_biosample(ctx["pool"], biosample_idx=biosample_idx, retired_by_idx=wet_idx)
+
+    user_resp = await _get_biosample_studies(ctx["user"], biosample_idx)
+    wet_resp = await _get_biosample_studies(ctx["wet"], biosample_idx)
+
+    outcome = (user_resp.status_code, user_resp.json(), wet_resp.status_code)
+    assert outcome == (404, {"detail": f"biosample {biosample_idx} not found"}, 200)
+    assert [s["study_idx"] for s in wet_resp.json()["studies"]] == [study_idx]
 
 
 # ===========================================================================

@@ -90,7 +90,6 @@ from qiita_common.models import (
     SampleMetadataWriteResponse,
     SampleStudyFieldPatchRequest,
     SampleUniqueFieldRef,
-    StudyListItem,
     StudyListResponse,
     StudyScopedBiosampleResponse,
     Tier,
@@ -108,7 +107,6 @@ from ..auth.guards import (
     classify_owned_resource_refusal,
     filter_studies_caller_can_read,
     raise_for_owned_resource_refusal,
-    require_biosample_exists,
     require_complete_profile,
     require_eligible_owner,
     require_human,
@@ -185,7 +183,7 @@ from ._helpers import (
     SAMPLE_STUDIES_HARD_CAP,
     UNIQUE_FIELD_LOOKUP_ERRORS,
     build_idxs_list_response,
-    cap_rows,
+    build_study_list_response,
     create_and_map_study_field,
     detail_for_retired_link,
     detail_for_retired_unique_field_entity,
@@ -1912,39 +1910,76 @@ def _study_scoped_response_from_row(
     return StudyScopedBiosampleResponse.model_validate(payload)
 
 
-# same-pattern-ok: cross-entity twin of list_studies_for_prep_sample.
 @biosample_router.get(PATH_BIOSAMPLE_STUDY_LIST)
 async def list_studies_for_biosample(
     biosample_idx: Annotated[int, Field(gt=0)],
-    pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     user: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
-    _role: Principal = Depends(require_role_at_least(SystemRole.WET_LAB_ADMIN)),
-    _exists: None = Depends(require_biosample_exists),
 ) -> StudyListResponse:
-    """List the studies that this biosample is actively linked to, ascending by
-    study_idx, each with its BioProject and ENA study accessions.
+    """List the studies that this biosample is actively linked to and the caller
+    may read, ascending by study_idx, each with its export_entity_id, title, and
+    BioProject and ENA study accessions.
 
-    Caller must be a HumanUser with Scope.BIOSAMPLE_READ and system_role at
-    least wet_lab_admin. require_biosample_exists fires a 404 before the read
-    runs. Retired biosample_to_study links are excluded. The `truncated` flag
-    indicates the underlying set exceeded the hard cap.
+    Access is GET /biosample/{biosample_idx}'s: METADATA_BYPASS_ROLE and above
+    list every linked study, retired biosample included; anyone else needs a
+    read path to a live biosample and sees only the linked studies they may
+    read (docs/architecture/data-model.md, "Who reads a study's data"). The
+    biosample's owner is admitted even when they can read none of its linked
+    studies, and then gets an empty list. 401 on Anonymous, 403 on a missing
+    scope or no read path, 404 on a missing biosample, or a retired one below
+    the bypass role. Retired biosample_to_study links are excluded. The
+    `truncated` flag indicates the underlying set exceeded the hard cap.
     """
-    # Over-fetch by one so cap_rows can tell a full page from a cut one.
-    rows = await fetch_active_studies_for_entity(
-        pool,
-        spec=BIOSAMPLE_METADATA_SPEC,
-        entity_idx=biosample_idx,
-        limit=SAMPLE_STUDIES_HARD_CAP + 1,
+    # One snapshot, so the biosample row, the read filter and the study rows agree.
+    async with snapshot() as conn:
+        row = await fetch_biosample(conn, biosample_idx)
+        bypasses = user.has_role_at_least(METADATA_BYPASS_ROLE)
+        if row is None or (row["retired"] and not bypasses):
+            raise HTTPException(
+                status_code=404,
+                detail=resource_not_found_detail(
+                    BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx
+                ),
+            )
+
+        # Narrow a caller below the bypass to the linked studies they may read
+        among_study_idxs = None
+        if not bypasses:
+            readable = await _readable_linked_study_idxs(conn, user, biosample_idx)
+            if not readable and row["owner_idx"] != user.principal_idx:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"caller has no read path to biosample {biosample_idx}",
+                )
+            among_study_idxs = sorted(readable)
+
+        # Over-fetch by one so the cap can tell a full page from a cut one.
+        rows = await fetch_active_studies_for_entity(
+            conn,
+            spec=BIOSAMPLE_METADATA_SPEC,
+            entity_idx=biosample_idx,
+            limit=SAMPLE_STUDIES_HARD_CAP + 1,
+            among_study_idxs=among_study_idxs,
+        )
+    return build_study_list_response(rows, caller_system_role=user.system_role)
+
+
+async def _readable_linked_study_idxs(
+    conn: asyncpg.Connection, user: HumanUser, biosample_idx: int
+) -> set[int]:
+    """The studies that biosample_idx is actively linked to and `user` may read
+    at Tier.VIEWER. The links come from biosample_to_study, whose study_idx
+    references qiita.study, so every study they name exists."""
+    links = await fetch_active_study_idxs_by_biosample_idx(conn, [biosample_idx])
+    readable = await filter_studies_caller_can_read(
+        conn,
+        caller=user,
+        study_idxs=links.get(biosample_idx, []),
+        min_tier=Tier.VIEWER,
+        bypass_role=METADATA_BYPASS_ROLE,
     )
-    rows, truncated = cap_rows(rows, SAMPLE_STUDIES_HARD_CAP)
-    study_list = StudyListResponse(
-        studies=[StudyListItem.model_validate(dict(r)) for r in rows],
-        count=len(rows),
-        truncated=truncated,
-        caller_system_role=user.system_role,
-    )
-    return study_list
+    return readable
 
 
 @biosample_router.get(PATH_BIOSAMPLE_BY_IDX)
@@ -2003,23 +2038,12 @@ async def get_biosample(
 
         # METADATA_BYPASS_ROLE and above are admitted, as is the biosample's
         # owner; anyone else needs one active link to a study whose data the
-        # read rule lets them read. The links come from biosample_to_study in
-        # this snapshot, whose study_idx references qiita.study, so every study
-        # they name exists.
+        # read rule lets them read.
         authorized = (
             user.has_role_at_least(METADATA_BYPASS_ROLE) or row["owner_idx"] == user.principal_idx
         )
         if not authorized:
-            links = await fetch_active_study_idxs_by_biosample_idx(conn, [biosample_idx])
-            authorized = bool(
-                await filter_studies_caller_can_read(
-                    conn,
-                    caller=user,
-                    study_idxs=links.get(biosample_idx, []),
-                    min_tier=Tier.VIEWER,
-                    bypass_role=METADATA_BYPASS_ROLE,
-                )
-            )
+            authorized = bool(await _readable_linked_study_idxs(conn, user, biosample_idx))
         if not authorized:
             raise HTTPException(
                 status_code=403,

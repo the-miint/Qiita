@@ -31,6 +31,7 @@ from qiita_common.models.biosample import (
 )
 
 from . import require_transaction, update_row
+from .exported_entity import EntityKind, export_entity_id_select
 from .study_access import CallerMetadataTiers
 
 # Whether a colliding metadata write overwrites the existing value or raises.
@@ -3816,24 +3817,30 @@ async def fetch_active_studies_for_entity(
     spec: EntityMetadataSpec,
     entity_idx: int,
     limit: int,
+    among_study_idxs: Sequence[int] | None = None,
 ) -> list[asyncpg.Record]:
     """Return up to `limit` studies that entity_idx has a non-retired link to,
-    each with study_idx and both study accessions, ordered by study_idx.
+    each with idx, export_entity_id, title and both study accessions, ordered by
+    idx. With `among_study_idxs`, only those studies are considered.
 
     Callers that need to detect truncation pass `limit = cap + 1`; a returned
     length > cap means the underlying set exceeded the cap.
     """
+    among = None if among_study_idxs is None else list(among_study_idxs)
     # f-string interpolation of identifiers is safe: spec fields are frozen
     # module-level constants, never reached by caller input.
     rows = await pool_or_conn.fetch(
-        f"SELECT s.idx AS study_idx, s.bioproject_accession, s.ena_study_accession"
+        "SELECT study.idx, study.title, study.bioproject_accession,"
+        f" study.ena_study_accession, {export_entity_id_select(EntityKind.STUDY)}"
         f" FROM {spec.link_table} link"
-        f" JOIN qiita.study s ON s.idx = link.study_idx"
+        " JOIN qiita.study ON study.idx = link.study_idx"
         f" WHERE link.{spec.link_entity_key_column} = $1 AND link.retired = false"
-        f" ORDER BY s.idx"
-        f" LIMIT $2",
+        "   AND ($3::bigint[] IS NULL OR link.study_idx = ANY($3::bigint[]))"
+        " ORDER BY study.idx"
+        " LIMIT $2",
         entity_idx,
         limit,
+        among,
     )
     studies = list(rows)
     return studies

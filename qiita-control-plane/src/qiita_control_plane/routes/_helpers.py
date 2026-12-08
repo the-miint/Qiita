@@ -39,6 +39,8 @@ from qiita_common.models import (
     SampleStudyFieldCreateRequest,
     SampleStudyFieldPatchRequest,
     SampleStudyFieldResponse,
+    StudyListItem,
+    StudyListResponse,
     TerminologyTermRef,
     Tier,
     admitted_deprecated_upstream_kinds,
@@ -112,7 +114,11 @@ from ..repositories.alignment_definition import (
     fetch_alignment_definition_by_idx,
 )
 from ..repositories.block import list_incomplete_alignment_samples
-from ..repositories.exported_entity import EntityKind, fetch_export_entity_ids_by_idx
+from ..repositories.exported_entity import (
+    EntityKind,
+    fetch_export_entity_ids_by_idx,
+    require_export_entity_id,
+)
 from ..repositories.mask_definition import MaskHasLiveWork, fetch_mask_definition_by_idx
 from ..repositories.processing import fetch_processing_by_idx
 from ..repositories.study_access import CallerMetadataTiers
@@ -2252,6 +2258,31 @@ def build_idxs_list_response(
     return IdxsListResponse(
         idxs=kept,
         count=len(kept),
+        truncated=truncated,
+        caller_system_role=caller_system_role,
+    )
+
+
+def build_study_list_response(
+    rows: list[asyncpg.Record], *, caller_system_role: SystemRole
+) -> StudyListResponse:
+    """Build a sample's capped StudyListResponse from
+    `fetch_active_studies_for_entity` rows, fetched with
+    `limit=SAMPLE_STUDIES_HARD_CAP + 1`."""
+    kept, truncated = cap_rows(rows, SAMPLE_STUDIES_HARD_CAP)
+    studies = [
+        StudyListItem.model_validate(
+            {
+                **dict(row),
+                "study_idx": row["idx"],
+                "export_entity_id": require_export_entity_id(row, kind=EntityKind.STUDY),
+            }
+        )
+        for row in kept
+    ]
+    return StudyListResponse(
+        studies=studies,
+        count=len(studies),
         truncated=truncated,
         caller_system_role=caller_system_role,
     )

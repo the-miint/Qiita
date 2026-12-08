@@ -316,7 +316,8 @@ to a study the caller cannot read.
 
 A biosample's global record (`GET /api/v1/biosample/{idx}`) is readable by its
 owner, and through any one active link to a study whose data the caller may
-read.
+read. Its study list (`GET /api/v1/biosample/{idx}/study/list`) admits the same
+callers, and lists only the linked studies whose data the caller may read.
 
 ### What a tier reads of a study's own record
 

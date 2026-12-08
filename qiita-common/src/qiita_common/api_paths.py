@@ -1088,7 +1088,7 @@ PATH_BIOSAMPLE_STUDY_FIELD_BY_IDX = "/{study_idx}/biosample-field/{study_field_i
 
 PATH_BIOSAMPLE_PREFIX = "/biosample"
 PATH_BIOSAMPLE_BY_IDX = "/{biosample_idx}"
-# The studies that a biosample is actively linked to, with their accessions.
+# The studies that a biosample is actively linked to and the caller may read.
 PATH_BIOSAMPLE_STUDY_LIST = "/{biosample_idx}/study/list"
 # Bulk lookup by the natural key that the body names; POST for the reason
 # PATH_STUDY_LOOKUP gives.

@@ -27,7 +27,6 @@ from qiita_common.models import (
     PrepSampleStudyFieldCreateRequest,
     PrepSampleStudyFieldResponse,
     SampleStudyFieldPatchRequest,
-    StudyListItem,
     StudyListResponse,
     Tier,
 )
@@ -56,7 +55,7 @@ from ..repositories.prep_sample import set_prep_sample_retired
 from ..repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 from ._helpers import (
     SAMPLE_STUDIES_HARD_CAP,
-    cap_rows,
+    build_study_list_response,
     create_and_map_study_field,
     etag_for_updated_at,
     map_global_field_row,
@@ -80,7 +79,8 @@ async def list_studies_for_prep_sample(
     _exists: None = Depends(require_prep_sample_exists),
 ) -> StudyListResponse:
     """List the studies this prep_sample is actively linked to, ascending by
-    study_idx, each with its BioProject and ENA study accessions.
+    study_idx, each with its export_entity_id, title, and BioProject and ENA
+    study accessions.
 
     Caller must be a HumanUser with Scope.PREP_SAMPLE_READ and system_role at
     least wet_lab_admin. require_prep_sample_exists fires a 404 before the read
@@ -89,20 +89,14 @@ async def list_studies_for_prep_sample(
     study_ref) without a per-study GET. The `truncated` flag indicates the
     underlying set exceeded the hard cap.
     """
-    # Over-fetch by one so cap_rows can tell a full page from a cut one.
+    # Over-fetch by one so the cap can tell a full page from a cut one.
     rows = await fetch_active_studies_for_entity(
         pool,
         spec=PREP_SAMPLE_METADATA_SPEC,
         entity_idx=prep_sample_idx,
         limit=SAMPLE_STUDIES_HARD_CAP + 1,
     )
-    rows, truncated = cap_rows(rows, SAMPLE_STUDIES_HARD_CAP)
-    return StudyListResponse(
-        studies=[StudyListItem.model_validate(dict(r)) for r in rows],
-        count=len(rows),
-        truncated=truncated,
-        caller_system_role=user.system_role,
-    )
+    return build_study_list_response(rows, caller_system_role=user.system_role)
 
 
 @router.patch(PATH_PREP_SAMPLE_RETIRED, status_code=204)
