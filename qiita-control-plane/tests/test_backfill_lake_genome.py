@@ -11,6 +11,7 @@ from qiita_control_plane.backfill.lake_genome import plan_backfill
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
+    seed_sequenced_sample_subtype,
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
@@ -29,6 +30,12 @@ async def test_a_run_postgres_cannot_fill_whole_is_left_out(postgres_pool, monke
     biosample_idx, ps = await seed_biosample_with_sequenced_prep_sample(db_pool, owner_idx=owner)
     flagged_biosample_idx, flagged_ps = await seed_biosample_with_sequenced_prep_sample(
         db_pool, owner_idx=owner
+    )
+    seq_run_idx, seq_pool_idx, _ = await seed_sequenced_sample_subtype(
+        db_pool,
+        prep_sample_idx=flagged_ps,
+        owner_idx=owner,
+        sequenced_pool_item_id=f"item-{token_hex(4)}",
     )
     await db_pool.execute(
         "UPDATE qiita.sequenced_sample SET ena_status = 'suppressed' WHERE prep_sample_idx = $1",
@@ -105,6 +112,8 @@ async def test_a_run_postgres_cannot_fill_whole_is_left_out(postgres_pool, monke
             biosample_idxs=[biosample_idx, flagged_biosample_idx],
             prep_sample_idxs=[ps, flagged_ps],
         )
+        await db_pool.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", seq_pool_idx)
+        await db_pool.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", seq_run_idx)
         await db_pool.execute(
             "DELETE FROM qiita.processing WHERE processing_idx = ANY($1::bigint[])", runs
         )
