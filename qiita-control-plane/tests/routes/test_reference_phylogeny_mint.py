@@ -145,6 +145,38 @@ async def test_mint_refuses_a_principal_without_the_write_scope(
         await _drop_reference(postgres_pool, idx)
 
 
+async def test_mint_data_plane_refusal_is_502_without_the_re_issue_advice(
+    client, postgres_pool, monkeypatch
+):
+    """A refusal the data plane sends reaches pyarrow as an Arrow error that is not a
+    FlightError; the route answers it 502, not 500, and does not offer a re-issue
+    that would be refused the same way."""
+    import pyarrow as pa
+
+    from qiita_control_plane.actions import library as lib
+    from qiita_control_plane.testing.flight import flight_client_raising, real_refusal
+
+    # The real signer, in place of the module's stub, so its refusal mapping runs.
+    monkeypatch.setattr(
+        "qiita_control_plane.routes.reference.mint_phylogeny_edge_id_data",
+        lib.mint_phylogeny_edge_id_data,
+    )
+    monkeypatch.setattr(
+        lib._flight,
+        "FlightClient",
+        flight_client_raising(pa.ArrowInvalid(real_refusal("reference has no tree"))),
+    )
+    idx = await _seed_reference(postgres_pool, "phylo-mint-refused")
+    try:
+        resp = await client.post(URL_REFERENCE_PHYLOGENY_MINT_EDGE_ID.format(reference_idx=idx))
+        assert resp.status_code == 502, resp.text
+        detail = resp.json()["detail"]
+        assert "mint_phylogeny_edge_id was refused" in detail
+        assert "can be re-issued" not in detail
+    finally:
+        await _drop_reference(postgres_pool, idx)
+
+
 async def test_mint_data_plane_failure_is_502(client, postgres_pool, monkeypatch):
     """A FlightError is retriable, not a 500. Re-issuing is safe whether or not the
     mint committed before the failure, because the second call re-reads the counts."""

@@ -1,11 +1,11 @@
 """Route tests for the reads `qiita assembly export` composes, as a VIEWER:
 
-* ``GET /assembly/{prep_sample_idx}/{processing_idx}/membership[/parquet]`` — one
-  run's membership rows, every kind, with the assembler's per-contig report;
+* ``GET /assembly/{prep_sample_idx}/{processing_idx}/membership`` — one run's
+  membership rows, every kind, with the assembler's per-contig report, capped;
 * ``GET /assembly/{processing_idx}/prep-sample`` — the samples under a run the
   caller may read;
 * ``POST /assembly/{prep_sample_idx}/{processing_idx}/ticket/doget`` for
-  ``bin_quality``.
+  ``bin_quality`` and ``assembly_membership``.
 
 The caller is a plain user holding `Tier.VIEWER` on one study, which is the tier the
 export is for and the one the /processing roster does not serve.
@@ -22,15 +22,14 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_ASSEMBLY_GENOME_MAP,
-    URL_ASSEMBLY_GENOME_MAP_PARQUET,
+    URL_ASSEMBLY_GENOME_MAP_DOGET,
     URL_ASSEMBLY_MEMBERSHIP,
-    URL_ASSEMBLY_MEMBERSHIP_PARQUET,
     URL_ASSEMBLY_PREP_SAMPLE,
     URL_ASSEMBLY_RUN_DOGET,
     URL_PROCESSING_PREP_SAMPLE,
 )
 from qiita_common.assembly_constants import (
-    ASSEMBLED_SEQUENCE_TABLE,
+    ASSEMBLY_MEMBERSHIP_TABLE,
     BIN_QUALITY_TABLE,
     KIND_LCG,
     KIND_MAG,
@@ -204,9 +203,10 @@ async def export(postgres_pool, regular_user_session):
     await delete_principal(db, owner)
 
 
-def _membership_url(prep_sample_idx: int, processing_idx: int, *, parquet: bool = False) -> str:
-    url = URL_ASSEMBLY_MEMBERSHIP_PARQUET if parquet else URL_ASSEMBLY_MEMBERSHIP
-    return url.format(prep_sample_idx=prep_sample_idx, processing_idx=processing_idx)
+def _membership_url(prep_sample_idx: int, processing_idx: int) -> str:
+    return URL_ASSEMBLY_MEMBERSHIP.format(
+        prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
+    )
 
 
 def _roster_url(processing_idx: int) -> str:
@@ -247,22 +247,21 @@ async def test_membership_serves_every_kind_of_one_run_to_a_viewer(ctx, export):
     assert "genome_idx" not in lcg
 
 
-async def test_membership_parquet_serves_the_same_rows_uncapped(ctx, export, monkeypatch):
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
+async def test_membership_over_its_cap_names_the_doget_surface(ctx, export, monkeypatch):
+    """Over its cap the JSON read refuses and names the uncapped form, the run mint's
+    `assembly_membership` DoGet, which the same viewer can mint."""
     monkeypatch.setattr("qiita_control_plane.routes.assembly.ASSEMBLY_MEMBERSHIP_HARD_CAP", 1)
     a, p = export["samples"]["a"], export["p"]
     refused = await ctx["viewer"].get(_membership_url(a, p))
     assert refused.status_code == 413, refused.text
     assert "4 rows" in refused.json()["detail"]
+    assert repr(ASSEMBLY_MEMBERSHIP_TABLE) in refused.json()["detail"]
 
-    served = await ctx["viewer"].get(_membership_url(a, p, parquet=True))
-    assert served.status_code == 200, served.text
-    table = pq.read_table(pa.BufferReader(pa.py_buffer(served.content)))
-    monkeypatch.undo()
-    expected = (await ctx["viewer"].get(_membership_url(a, p))).json()["entries"]
-    assert table.to_pylist() == expected
+    minted = await ctx["viewer"].post(
+        URL_ASSEMBLY_RUN_DOGET.format(prep_sample_idx=a, processing_idx=p),
+        json={"table": ASSEMBLY_MEMBERSHIP_TABLE},
+    )
+    assert minted.status_code == 201, minted.text
 
 
 async def test_membership_refuses_a_sample_the_caller_cannot_read_before_existence(ctx, export):
@@ -415,13 +414,16 @@ def _run_read(route: str, prep_sample_idx: int, processing_idx: int):
     """(method, url, body) for one of the reads over a single assembly run."""
     pair = {"prep_sample_idx": prep_sample_idx, "processing_idx": processing_idx}
     if route.startswith("doget-"):
-        table = BIN_QUALITY_TABLE if route == "doget-bin_quality" else ASSEMBLED_SEQUENCE_TABLE
-        return "POST", URL_ASSEMBLY_RUN_DOGET.format(**pair), {"table": table}
+        return (
+            "POST",
+            URL_ASSEMBLY_RUN_DOGET.format(**pair),
+            {"table": route.removeprefix("doget-")},
+        )
+    if route == "genome-map-doget":
+        return "POST", URL_ASSEMBLY_GENOME_MAP_DOGET.format(**pair), None
     url = {
         "membership": URL_ASSEMBLY_MEMBERSHIP,
-        "membership-parquet": URL_ASSEMBLY_MEMBERSHIP_PARQUET,
         "genome-map": URL_ASSEMBLY_GENOME_MAP,
-        "genome-map-parquet": URL_ASSEMBLY_GENOME_MAP_PARQUET,
     }[route]
     return "GET", url.format(**pair), None
 
@@ -434,9 +436,9 @@ def _run_read(route: str, prep_sample_idx: int, processing_idx: int):
         ("doget-assembled_sequence", 201),
         ("doget-bin_quality", 201),
         ("membership", 200),
-        ("membership-parquet", 200),
+        ("doget-assembly_membership", 201),
         ("genome-map", 422),
-        ("genome-map-parquet", 422),
+        ("genome-map-doget", 422),
     ],
 )
 async def test_a_public_default_admits_every_run_read(ctx, public_export, route, expected_status):

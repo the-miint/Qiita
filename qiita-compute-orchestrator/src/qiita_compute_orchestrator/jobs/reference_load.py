@@ -77,6 +77,13 @@ from ._feature_load import (
 )
 from ._jplace import load_jplace
 from ._phylogeny import BRANCH_LENGTH_RELATIVE_TOLERANCE, tree_difference
+from ._reference_staging import (
+    REFERENCE_MEMBERSHIP_FILE,
+    REFERENCE_TAXONOMY_FILE,
+    write_reference_membership,
+    write_reference_taxonomy,
+)
+from ._sql_anomaly import anomaly, warn_anomaly
 
 _LOG = logging.getLogger(__name__)
 
@@ -159,8 +166,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     # files. The runner's register-files convention treats top-level
     # subdirs as multi-file DuckLake tables (table name = subdir name).
     chunks_dir = workspace / "reference_sequence_chunks"
-    membership_path = workspace / "reference_membership.parquet"
-    taxonomy_out_path = workspace / "reference_taxonomy.parquet"
+    membership_path = workspace / REFERENCE_MEMBERSHIP_FILE
+    taxonomy_out_path = workspace / REFERENCE_TAXONOMY_FILE
     phylogeny_out_path = workspace / "reference_phylogeny.parquet"
     placements_out_path = workspace / "reference_placements.parquet"
     annotation_out_path = workspace / "reference_annotation.parquet"
@@ -212,7 +219,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             )
             written.append(chunks_dir)
 
-            _write_reference_membership(conn, inputs.reference_idx, membership_out)
+            write_reference_membership(
+                conn, inputs.reference_idx, "SELECT feature_idx FROM feature_map", membership_out
+            )
             written.append(membership_path)
 
             if inputs.taxonomy_path is not None:
@@ -297,25 +306,6 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     # `staging_dir` as an output, so this extra key is inert there (the runner
     # binds only a step's declared outputs).
     return {"staging_dir": workspace, "reference_sequence_chunks": chunks_dir}
-
-
-def _write_reference_membership(
-    conn: duckdb.DuckDBPyConnection,
-    reference_idx: int,
-    out: str,
-) -> None:
-    """One row per (reference_idx, feature_idx) — the DuckLake-side
-    membership table. Postgres has its own `qiita.reference_membership`
-    populated by the `write-membership` LIBRARY primitive; both tables
-    hold the same rows, the Postgres one for transactional queries and
-    this one for the lake."""
-    conn.execute(
-        "COPY ("
-        f"  SELECT CAST({reference_idx} AS BIGINT) AS reference_idx, feature_idx"
-        "  FROM feature_map"
-        "  ORDER BY feature_idx"
-        f") TO '{out}' ({PARQUET_OPTS_AT_REST})"
-    )
 
 
 def _write_annotation(
@@ -430,36 +420,6 @@ def _write_annotation(
     return True
 
 
-def _anomaly(
-    conn: duckdb.DuckDBPyConnection, sql: str, params: list | None = None
-) -> tuple[int, list]:
-    """How many rows `sql` returns, and its first five (each row's first column), for a
-    refusal or warning that says both how many and which."""
-    params = params or []
-    (n,) = conn.execute(f"SELECT count(*) FROM ({sql})", params).fetchone()
-    if not n:
-        return 0, []
-    return n, [r[0] for r in conn.execute(f"{sql} LIMIT 5", params).fetchall()]
-
-
-def _warn_anomaly(
-    conn: duckdb.DuckDBPyConnection,
-    sql: str,
-    describe: str,
-    params: list | None = None,
-) -> None:
-    """Emit a loud WARNING (never a raise) with the count and first five rows of
-    `sql`, when it returns any.
-
-    For anomalies that real corpora carry and that the load must survive. The
-    WARNING goes through the launcher's step-log handler to the step's stderr
-    narrative (the SLURM job log), the loudest channel this architecture offers
-    today."""
-    n, first = _anomaly(conn, sql, params)
-    if n:
-        _LOG.warning("%d %s (e.g. %s)", n, describe, first)
-
-
 def _write_taxonomy(
     conn: duckdb.DuckDBPyConnection,
     taxonomy_path: Path,
@@ -522,7 +482,8 @@ def _write_taxonomy(
     # in each warning is what shows a taxonomy keyed by identifiers other than the
     # FASTA's, which leaves nearly every feature unclassified. Each check counts
     # features, not read_ids, so a feature known by several read_ids counts once.
-    _warn_anomaly(
+    warn_anomaly(
+        _LOG,
         conn,
         "SELECT min(x.read_id) FROM id_map x "
         "ANTI JOIN (SELECT feature_idx FROM parsed_taxonomy WHERE ranks IS NOT NULL) p"
@@ -530,7 +491,8 @@ def _write_taxonomy(
         "GROUP BY x.feature_idx ORDER BY 1",
         "feature(s) have no supplied taxonomy; recording as unclassified (NULL ranks)",
     )
-    _warn_anomaly(
+    warn_anomaly(
+        _LOG,
         conn,
         "SELECT t.feature_id FROM read_parquet(?) t "
         "ANTI JOIN id_map m ON t.feature_id = m.read_id ORDER BY 1",
@@ -538,7 +500,8 @@ def _write_taxonomy(
         "(stray / unmatched — ID-namespace mismatch); dropping them",
         [str(taxonomy_path)],
     )
-    _warn_anomaly(
+    warn_anomaly(
+        _LOG,
         conn,
         "SELECT feature_id FROM read_parquet(?) GROUP BY feature_id HAVING count(*) > 1 ORDER BY 1",
         "feature_id(s) have duplicate supplied taxonomy rows; collapsing to one per feature",
@@ -551,7 +514,8 @@ def _write_taxonomy(
     # the lineage itself breaking a tie between duplicate rows. The feature's
     # accession is its smallest read_id overall, so when that read_id carries a
     # lineage, the lineage kept is the accession's.
-    _warn_anomaly(
+    warn_anomaly(
+        _LOG,
         conn,
         "SELECT list(DISTINCT read_id ORDER BY read_id) FROM parsed_taxonomy"
         " WHERE ranks IS NOT NULL"
@@ -566,11 +530,10 @@ def _write_taxonomy(
     # ranks (the existing NULLIF(substr(ranks[i], 4), '') yields NULL for
     # a NULL `ranks`). Supplied taxonomy is reduced to one row per
     # feature_idx first, by the rule above, so it can't multiply the join.
-    conn.execute(
-        "COPY ("
-        "  SELECT "
-        f"    CAST({reference_idx} AS BIGINT) AS reference_idx,"
-        "    m.feature_idx,"
+    write_reference_taxonomy(
+        conn,
+        reference_idx,
+        "SELECT m.feature_idx,"
         # Strips the prefix the check above REQUIRED, per rank, so the column a rank
         # lands in and the prefix it was required to carry cannot come apart. The cut
         # length comes from the prefix itself rather than a literal 3: every prefix is
@@ -588,9 +551,8 @@ def _write_taxonomy(
         "    SELECT feature_idx, ranks FROM parsed_taxonomy"
         "    QUALIFY row_number() OVER ("
         "      PARTITION BY feature_idx ORDER BY ranks IS NULL, read_id, ranks) = 1"
-        "  ) p ON m.feature_idx = p.feature_idx"
-        "  ORDER BY m.feature_idx"
-        f") TO '{out}' ({PARQUET_OPTS_AT_REST})"
+        "  ) p ON m.feature_idx = p.feature_idx",
+        out,
     )
     conn.execute("DROP TABLE parsed_taxonomy")
 
@@ -666,19 +628,19 @@ def _write_placements(
     )
     conn.execute("DROP TABLE jplace_rows")
 
-    n, first = _anomaly(
+    n, first = anomaly(
         conn, "SELECT fragment FROM placed GROUP BY fragment HAVING count(*) > 1 ORDER BY fragment"
     )
     if n:
         raise ValueError(f"{n} jplace fragment(s) are placed more than once (e.g. {first})")
-    n, first = _anomaly(
+    n, first = anomaly(
         conn, "SELECT fragment FROM placed WHERE feature_idx IS NULL ORDER BY fragment"
     )
     if n:
         raise ValueError(
             f"{n} jplace fragment(s) match no sequence identifier in this load (e.g. {first})"
         )
-    n, first = _anomaly(
+    n, first = anomaly(
         conn,
         "SELECT e.edge_num || ' (' || e.placements || ' placements)'"
         " FROM (SELECT edge_num, count(*) AS placements FROM placed GROUP BY edge_num) e"
@@ -693,7 +655,8 @@ def _write_placements(
         _refuse_a_tree_other_than_the_jplaces(conn, phylogeny)
     conn.execute("DROP TABLE jplace_tree")
 
-    _warn_anomaly(
+    warn_anomaly(
+        _LOG,
         conn,
         "SELECT list(fragment ORDER BY fragment) FROM placed"
         " GROUP BY feature_idx HAVING count(*) > 1 ORDER BY min(fragment)",

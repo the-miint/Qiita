@@ -619,6 +619,87 @@ pub fn verify_sync_reference_exclusion(
     serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
 }
 
+/// Parsed payload for the `sync_feature_genome` DoAction.
+///
+/// Wire shape pinned by `qiita_control_plane.actions.library.sync_feature_genome_data`:
+/// `{"action": "sync_feature_genome", "dest": "<abs path>"}`. The control plane writes
+/// the whole of `qiita.feature_genome` as a `(feature_idx, genome_idx)` Parquet at
+/// `dest` on the shared scratch tree, and the data plane replaces its `feature_genome`
+/// mirror with it, as `sync_reference_exclusion` does its blocklist.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncFeatureGenomePayload {
+    pub action: String,
+    pub dest: String,
+}
+
+/// Verify a `sync_feature_genome` DoAction token and return its payload.
+pub fn verify_sync_feature_genome(
+    ticket: &[u8],
+    verifying_key: &VerifyingKey,
+) -> Result<SyncFeatureGenomePayload, AuthError> {
+    let payload_bytes = verify_ticket_raw(ticket, verifying_key)?;
+    serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
+}
+
+/// Parsed payload for the `lake_genome_unfilled` DoAction.
+///
+/// Wire shape pinned by
+/// `qiita_control_plane.actions.library.lake_genome_unfilled_runs`:
+/// `{"action": "lake_genome_unfilled"}`. Read-only: the assembly runs whose lake
+/// `assembly_membership` or `bin_quality` rows carry a NULL `genome_idx`, with a row
+/// count per table each.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LakeGenomeUnfilledPayload {
+    pub action: String,
+}
+
+/// Verify a `lake_genome_unfilled` DoAction token and return its payload.
+pub fn verify_lake_genome_unfilled(
+    ticket: &[u8],
+    verifying_key: &VerifyingKey,
+) -> Result<LakeGenomeUnfilledPayload, AuthError> {
+    let payload_bytes = verify_ticket_raw(ticket, verifying_key)?;
+    serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
+}
+
+/// Parsed payload for the `fill_lake_genome_idx` DoAction.
+///
+/// Wire shape pinned by
+/// `qiita_control_plane.actions.library.fill_lake_genome_idx_data`:
+/// `{"action": "fill_lake_genome_idx", "dest": "<abs path>", "runs": [{"prep_sample_idx":
+/// <i64>, "processing_idx": <i64>}, ...]}`. The control plane
+/// writes, at `dest` on the shared scratch tree, the Postgres subjects
+/// `(prep_sample_idx, processing_idx, kind, bin_id, genome_idx)` of the runs to fill;
+/// the handler re-validates `dest` as `sync_reference_exclusion` does.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FillLakeGenomeIdxPayload {
+    pub action: String,
+    pub dest: String,
+    /// The `(prep_sample_idx, processing_idx)` runs the fill is planned for: each must
+    /// have no NULL `genome_idx` row left after it, or the fill refuses.
+    pub runs: Vec<PlannedRun>,
+}
+
+/// One assembly run named in a `fill_lake_genome_idx` payload.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedRun {
+    pub prep_sample_idx: i64,
+    pub processing_idx: i64,
+}
+
+/// Verify a `fill_lake_genome_idx` DoAction token and return its payload.
+pub fn verify_fill_lake_genome_idx(
+    ticket: &[u8],
+    verifying_key: &VerifyingKey,
+) -> Result<FillLakeGenomeIdxPayload, AuthError> {
+    let payload_bytes = verify_ticket_raw(ticket, verifying_key)?;
+    serde_json::from_slice(&payload_bytes).map_err(|e| AuthError::MalformedPayload(e.to_string()))
+}
+
 /// Parsed payload for the `mint_phylogeny_edge_id` DoAction.
 ///
 /// Wire shape pinned by

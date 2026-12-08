@@ -10,6 +10,7 @@ import pytest
 from qiita_common.placement_constants import (
     JEST_VERSION,
     MEMBERSHIP_FINGERPRINT_SQL,
+    PLACEMENT_GENOME_CANDIDATE_COLUMNS,
     PLACEMENT_RUN_KEY,
     PLACEMENT_RUN_TABLE,
     PLACEMENT_TABLES,
@@ -117,6 +118,29 @@ def test_the_data_planes_current_runs_answer_names_the_models_fields():
     assert 'results[0].body.to_pybytes())["runs"]' in library
 
 
+def test_the_candidate_placement_columns_match_the_lake_macro():
+    """The control plane reads the candidates by these names; the macro writes them."""
+    src = _DUCKLAKE_RS.read_text()
+    (rust,) = re.findall(r'const PLACEMENT_GENOME_CANDIDATE_COLUMNS: &str =\s*"(.*?)";', src, re.S)
+    assert [c.strip() for c in re.sub(r"\\\s*", "", rust).split(",")] == list(
+        PLACEMENT_GENOME_CANDIDATE_COLUMNS
+    )
+
+
+def test_the_client_stages_the_candidates_in_the_surface_column_order():
+    from qiita_common.analytic import PLACEMENT_CANDIDATE_SCHEMA
+
+    assert tuple(PLACEMENT_CANDIDATE_SCHEMA) == PLACEMENT_GENOME_CANDIDATE_COLUMNS
+
+
+def test_the_lake_macro_names_the_subject_kinds_as_assembly_constants_does():
+    from qiita_common.assembly_constants import KIND_LCG, KIND_MAG
+
+    src = _DUCKLAKE_RS.read_text()
+    assert re.findall(r'const PLACEMENT_KIND_MAG: &str = "(\w+)";', src) == [KIND_MAG]
+    assert re.findall(r'const PLACEMENT_KIND_LCG: &str = "(\w+)";', src) == [KIND_LCG]
+
+
 def test_the_membership_fingerprint_answer_names_one_key_on_both_sides():
     src = (_DUCKLAKE_RS.parent / "flight_service" / "export.rs").read_text()
     library = (
@@ -129,3 +153,19 @@ def test_the_membership_fingerprint_answer_names_one_key_on_both_sides():
     ).read_text()
     assert 'json!({ "membership_fingerprint": fingerprint })' in src
     assert 'results[0].body.to_pybytes())["membership_fingerprint"]' in library
+
+
+def test_the_lake_macro_names_the_run_statuses_as_placement_constants_does():
+    from qiita_common.placement_constants import (
+        PLACEMENT_RUN_STATUS_CURRENT,
+        PLACEMENT_RUN_STATUS_STALE,
+        PLACEMENT_RUN_STATUS_UNPLACED,
+    )
+
+    src = _DUCKLAKE_RS.read_text()
+    for name, value in (
+        ("CURRENT", PLACEMENT_RUN_STATUS_CURRENT),
+        ("STALE", PLACEMENT_RUN_STATUS_STALE),
+        ("UNPLACED", PLACEMENT_RUN_STATUS_UNPLACED),
+    ):
+        assert re.findall(rf'const PLACEMENT_RUN_{name}: &str = "(\w+)";', src) == [value]

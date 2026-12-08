@@ -35,13 +35,12 @@ test_routing_index_build.
 
 import json
 import uuid
-from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
 
-from _runner_helpers import LocalComputeBackendClient
+from _runner_helpers import LocalComputeBackendClient, signed_stream_opener
 from conftest import ducklake_connect
 
 _BUILD_SHARD_INDEX_YAML_PATH = (
@@ -165,29 +164,6 @@ async def sharded_reference(postgres_pool, human_admin_session, data_plane):
     )
 
 
-def _fake_open_stream(data_plane):
-    """A drop-in `open_reference_chunk_stream` that signs a feature_idx-scoped
-    chunk ticket with the fixture DP secret and streams via the real
-    `open_doget_stream` — bypassing the CP hop (which needs a running CP)."""
-    from qiita_compute_orchestrator.data_plane_client import open_doget_stream
-    from qiita_control_plane.auth.tickets import sign_ticket
-
-    @asynccontextmanager
-    async def fake(conn, *, reference_idx, feature_idx, relation="reference_chunks"):
-        ticket = sign_ticket(
-            table="reference_sequence_chunks",
-            filter={"reference_idx": [reference_idx], "feature_idx": feature_idx},
-            secret=data_plane["secret"],
-        )
-        url = f"grpc://{LOOPBACK_HOST}:{data_plane['port']}"
-        with open_doget_stream(
-            conn, data_plane_url=url, ticket_bytes=ticket, relation=relation
-        ) as rel:
-            yield rel
-
-    return fake
-
-
 async def test_build_shard_index_workflow_end_to_end(
     monkeypatch,
     postgres_pool,
@@ -209,7 +185,7 @@ async def test_build_shard_index_workflow_end_to_end(
     monkeypatch.setattr(
         build_minimap2_index,
         "open_reference_chunk_stream",
-        _fake_open_stream(data_plane),
+        signed_stream_opener(data_plane, "reference_sequence_chunks", "reference_chunks"),
     )
 
     action_id, action_version = synced_build_shard_index_action

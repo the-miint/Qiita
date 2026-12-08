@@ -43,6 +43,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.flight import real_refusal
 
 pytestmark = pytest.mark.db
 
@@ -981,10 +982,18 @@ async def test_purge_unknown_alignment_is_404_and_negative_idx_is_422(client, rr
     assert delete.calls == []
 
 
-async def test_a_failed_purge_is_502(client, rr, delete):
+@pytest.mark.parametrize("error", ["flight", "refusal"], ids=["flight-error", "refused"])
+async def test_a_failed_purge_is_502(client, rr, delete, error):
+    """A `FlightError` and a data-plane refusal (`ArrowInvalid`, not a `FlightError`)
+    both answer 502."""
+    import pyarrow as pa
     import pyarrow.flight as flight
 
-    delete.error = flight.FlightUnavailableError("data plane down")
+    delete.error = (
+        flight.FlightUnavailableError("data plane down")
+        if error == "flight"
+        else pa.ArrowInvalid(real_refusal("refused"))
+    )
     resp = await _purge(client, rr.alignment_idx, 0)
     assert resp.status_code == 502
     assert "again" in resp.json()["detail"]

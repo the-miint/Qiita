@@ -389,6 +389,60 @@ def _build_mask_params(
     }
 
 
+class MaskNotRebuildable(ValueError):
+    """A mask whose config `_build_mask_params` does not produce today, so no
+    submission would mint a successor of it."""
+
+
+def successor_mask_params(
+    mask: Mapping[str, Any],
+    *,
+    host_rype_reference_idx: int | None,
+    host_minimap2_reference_idx: int | None,
+) -> dict[str, Any]:
+    """The params a submission would mint today for `mask`'s config with other host
+    builds: `mask`'s stored params, rebuilt through `_build_mask_params` with these
+    references in place of its own.
+
+    `mask` is a qiita.mask_definition row, `params` parsed. Raises MaskNotRebuildable
+    when its params rebuilt with its own references do not hash to its `params_hash`
+    (it was minted under another shape or other constants), or when its adapter hash
+    is the legacy derivation: the successor would be one more unstamped row for the
+    adapter-hash backfill, and a submission would find it only through the legacy
+    fallback, which matches on the adapter Parquet's writer bytes."""
+    params = mask["params"]
+    qc = params.get(RESOLVED_QC_KEY) or {}
+    adapter_set_hash = qc.get(ADAPTER_SET_HASH_KEY)
+    if adapter_set_hash is not None and mask["adapter_hash_scheme"] is None:
+        raise MaskNotRebuildable(
+            f"mask {mask['mask_idx']} carries a legacy adapter hash; re-key it first"
+            " (qiita-admin backfill mask-adapter-hash)"
+        )
+    build = partial(
+        _build_mask_params,
+        action_id=params.get("filter_workflow"),
+        action_version=params.get("filter_version"),
+        prep_protocol_idx=params.get("prep_protocol_idx"),
+        instrument_model=qc.get("instrument_model"),
+        adapter_set_hash=adapter_set_hash,
+        resolved_lima=params.get("resolved_lima"),
+        resolved_syndna=params.get(RESOLVED_SYNDNA_KEY),
+    )
+    rebuilt = build(
+        host_rype_reference_idx=params.get("host_rype_reference_idx"),
+        host_minimap2_reference_idx=params.get("host_minimap2_reference_idx"),
+    )
+    if canonical_params_hash(rebuilt) != bytes(mask["params_hash"]):
+        raise MaskNotRebuildable(
+            f"mask {mask['mask_idx']} was minted under params that a submission no longer"
+            " builds, so none would mint its successor"
+        )
+    return build(
+        host_rype_reference_idx=host_rype_reference_idx,
+        host_minimap2_reference_idx=host_minimap2_reference_idx,
+    )
+
+
 async def _mint_read_mask(
     pool: asyncpg.Pool,
     *,

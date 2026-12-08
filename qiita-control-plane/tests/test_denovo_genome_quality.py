@@ -4,8 +4,10 @@ and the server build's write of its result run on worker threads."""
 import threading
 
 import pyarrow as pa
+from qiita_common.analytic import unscored_genome_detail
 
 from qiita_control_plane import denovo_genome_quality
+from qiita_control_plane.problem_list import MAX_REPORTED_IDS
 from qiita_control_plane.runner import _feature_table
 from qiita_control_plane.testing.flight import fake_bin_quality
 
@@ -47,9 +49,11 @@ def test_a_row_without_genome_idx_leaves_its_genome_unscored_and_is_counted():
     got = denovo_genome_quality.join_denovo_genome_quality(_genomes([(1, 10), (2, 20)]), quality)
     assert got.unscored == {2: 1}
     assert got.keyless_rows == 1
-    detail = denovo_genome_quality.unscored_genome_detail(got, processing_idx=7)
+    detail = unscored_genome_detail(
+        got.unscored, got.keyless_rows, processing_idx=7, max_reported=MAX_REPORTED_IDS
+    )
     assert "1 of the run's CheckM rows were loaded before each row recorded its genome" in detail
-    assert "assembly-gene-call backfill on the host" in detail
+    assert "lake-genome backfill on the host" in detail
     assert "[(2, 1)]" in detail
     # One run can carry both causes, so the rerun stays in the message.
     assert "assemble again" in detail
@@ -59,7 +63,9 @@ def test_a_genome_with_no_row_names_the_rerun_not_the_backfill():
     quality = _quality([(1, "MAG", "bin.1", 10, 90.0, 1.0)])
     got = denovo_genome_quality.join_denovo_genome_quality(_genomes([(1, 10), (1, 11)]), quality)
     assert got.unscored == {1: 1} and got.keyless_rows == 0
-    detail = denovo_genome_quality.unscored_genome_detail(got, processing_idx=7)
+    detail = unscored_genome_detail(
+        got.unscored, got.keyless_rows, processing_idx=7, max_reported=MAX_REPORTED_IDS
+    )
     assert "assemble again" in detail and "backfill" not in detail
 
 

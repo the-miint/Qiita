@@ -1,0 +1,135 @@
+action_id: host-reference-derive
+version: 1.0.0
+target_kind: reference
+
+description: >
+  Build a host reference out of an active one minus the contigs flagged not-host on it
+  (`qiita-admin reference host-contig-flag add`), and build its host-filter indexes:
+  the way to drop a contaminated contig (an Epstein-Barr virus genome in a human
+  assembly) from the host filter without re-reading a FASTA. The derived reference is
+  created, and its flags snapshotted, by POST /reference/{source}/derive (`qiita
+  reference derive-host`); this workflow fills it in. Nothing is hashed or minted: its
+  features are the source's own, so its membership and taxonomy are copied from the
+  source and its indexes built from the source's sequence chunks.
+
+  Index selection and build params are host-reference-add's; `qiita reference
+  derive-host` defaults them to the source's own indexes. The lifecycle is `pending → loading → indexing → active`. Host filtering
+  moves to the derived reference only when a host-filter profile is pointed at it.
+
+scopes:
+  - reference:write
+
+audience:
+  service: false
+  human_roles: [wet_lab_admin, system_admin]
+
+context_schema:
+  type: object
+  required: [source_reference_idx]
+  # A context naming an undeclared key is refused, not silently ignored.
+  additionalProperties: false
+  properties:
+    # The reference the target was derived from. Must match the derivation row
+    # POST /reference/{source}/derive recorded; derive-host-membership refuses one
+    # that does not.
+    source_reference_idx: {type: integer, minimum: 1}
+    build_rype: {type: boolean}
+    build_minimap2: {type: boolean}
+    rype_w: {type: integer, minimum: 1}
+    minimap2_preset:
+      type: string
+      enum: [sr, map-ont, map-pb, map-hifi, asm5, asm10, asm20]
+  not:
+    required: [build_rype, build_minimap2]
+    properties:
+      build_rype: {const: false}
+      build_minimap2: {const: false}
+
+success_status: active
+failure_status: failed
+
+steps:
+  # Postgres membership (the source's, minus the snapshot) and the roster the two
+  # jobs below read. See qiita_control_plane.actions.library.derive_host_membership.
+  - action: derive-host-membership
+    target_status: loading
+    inputs: []
+    outputs: [derivation_roster]
+
+  # The derived reference's lake membership and taxonomy, staged for register-files.
+  # It stages no sequences or chunks; the job's module docstring says why.
+  - step: reference_derive
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.reference_derive
+    inputs: [derivation_roster]
+    params: {source_reference_idx: source_reference_idx}
+    outputs: [staging_dir]
+    baseline_resources:
+      cpu: 2
+      mem_gb: 8
+      walltime: PT1H
+
+  # The kept contigs' sequence chunks, for the two builders. Memory is the job's
+  # DuckDB cap plus headroom; the walltime and the scratch its output takes grow
+  # with the source, one pass over its chunks.
+  - step: reference_derive_chunks
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.reference_derive_chunks
+    inputs: [derivation_roster]
+    params: {source_reference_idx: source_reference_idx}
+    outputs: [reference_sequence_chunks]
+    baseline_resources:
+      cpu: 4
+      mem_gb: 12
+      walltime: PT2H
+
+  # host-reference-add's builders, unchanged; their comments there say what each
+  # carries and why.
+  - step: build_rype_index
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.build_rype_index
+    target_status: indexing
+    inputs: [reference_sequence_chunks]
+    params: {rype_w: w}
+    when: build_rype
+    outputs: [rype_index_meta]
+    baseline_resources:
+      cpu: 4
+      mem_gb: 64
+      walltime: PT2H
+
+  - step: build_minimap2_index
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.build_minimap2_index
+    target_status: indexing
+    inputs: [reference_sequence_chunks]
+    params: {minimap2_preset: preset}
+    when: build_minimap2
+    outputs: [minimap2_index_meta]
+    baseline_resources:
+      cpu: 4
+      mem_gb: 32
+      walltime: PT2H
+
+  - action: register-files
+    inputs: [staging_dir]
+    outputs: []
+
+  - action: register-index
+    inputs: [rype_index_meta]
+    when: build_rype
+    outputs: []
+
+  - action: register-index
+    inputs: [minimap2_index_meta]
+    when: build_minimap2
+    outputs: []
+
+  # No sync-reference-exclusion step, unlike host-reference-add: that step re-syncs the
+  # lake's exclusion mirror so a newly minted feature an exclusion already covers is
+  # hidden, and this workflow mints none.
+
+action_ceiling:
+  cpu: 16
+  mem_gb: 128
+  walltime: PT4H

@@ -32,6 +32,7 @@ from qiita_common.models import (
     MetadataFieldWriteResult,
     MissingReasonRef,
     NaturalKeyLookupResponse,
+    ReferenceStatus,
     RequestItemProblem,
     SampleGlobalFieldResponse,
     SampleMetadataWriteResponse,
@@ -54,6 +55,7 @@ from ..auth.guards import (
     COHORT_MIN_TIER,
     PrepSampleReadAccess,
     filter_prep_samples_caller_can_read,
+    resource_not_found_detail,
     resource_retired_detail,
     tier_at_least,
 )
@@ -116,6 +118,7 @@ from ..repositories.exported_entity import EntityKind, fetch_export_entity_ids_b
 from ..repositories.mask_definition import MaskHasLiveWork, fetch_mask_definition_by_idx
 from ..repositories.processing import fetch_processing_by_idx
 from ..repositories.study_access import CallerMetadataTiers
+from ..runner._reference import _resolve_reference_index_path
 
 REFERENCE_NOT_FOUND_DETAIL = "Reference not found"
 
@@ -172,6 +175,89 @@ async def require_reference_exists(pool: asyncpg.Pool, reference_idx: int) -> No
         raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
 
 
+# Below the pool's `command_timeout` (`db.get_pool`), so that a write waiting on a
+# reference that a delete holds gives up with a 409 to retry, not with the pool's
+# timeout, which would be a 500.
+REFERENCE_SHARE_LOCK_TIMEOUT = "5s"
+
+
+async def share_reference_row(
+    conn: asyncpg.Connection, reference_idx: int, columns: str
+) -> asyncpg.Record | None:
+    """Read `columns` of the reference row FOR SHARE, in the caller's transaction, or
+    None when there is no such row. FOR SHARE conflicts with the FOR UPDATE that a
+    reference delete holds from its gate to its teardown (`delete_reference`): a delete
+    cannot run between this read and the caller's write, and one already running makes
+    this wait and then find no row. A wait past `REFERENCE_SHARE_LOCK_TIMEOUT` is a
+    409."""
+    await conn.execute(f"SET LOCAL lock_timeout = '{REFERENCE_SHARE_LOCK_TIMEOUT}'")
+    try:
+        row = await conn.fetchrow(
+            f"SELECT {columns} FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
+            reference_idx,
+        )
+    except asyncpg.LockNotAvailableError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"reference {reference_idx} is held by another operation, such as a"
+                " delete in progress; retry once it ends"
+            ),
+        ) from exc
+    await conn.execute("SET LOCAL lock_timeout TO DEFAULT")
+    return row
+
+
+async def lock_active_host_reference(
+    conn: asyncpg.Connection, reference_idx: int, *, action: str
+) -> None:
+    """Refuse unless `reference_idx` is an active host reference: 404 unknown, 422 not
+    a host reference, 409 not active (the detail ends "only an active host reference
+    can {action}") or held past the lock timeout. Must run in the caller's
+    transaction; `share_reference_row` says what the lock holds out."""
+    ref = await share_reference_row(conn, reference_idx, "is_host, status")
+    if ref is None:
+        raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
+    if not ref["is_host"]:
+        raise HTTPException(
+            status_code=422, detail=f"reference {reference_idx} is not a host reference"
+        )
+    if ref["status"] != ReferenceStatus.ACTIVE:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"reference {reference_idx} is {ref['status']!r};"
+                f" only an active host reference can {action}"
+            ),
+        )
+
+
+async def require_filterable_host_reference(
+    conn: asyncpg.Connection, reference_idx: int, index_type: str
+) -> None:
+    """Refuse a build that could not filter as a host: the reference must be a host
+    reference (`422`, as for an unknown one), active, with that stage's whole-reference
+    index built (`409`). The last two are the submit-time check,
+    `_resolve_reference_index_path`, which the block planner also applies. Submit does
+    not look at `is_host`, so this is what keeps a non-host reference out of a host
+    filter. Must run in the caller's transaction; `share_reference_row` says what the
+    lock holds out until the caller's write."""
+    ref = await share_reference_row(conn, reference_idx, "is_host")
+    if ref is None:
+        raise HTTPException(
+            status_code=422, detail=resource_not_found_detail("reference", reference_idx)
+        )
+    if not ref["is_host"]:
+        raise HTTPException(
+            status_code=422, detail=f"reference {reference_idx} is not a host reference"
+        )
+    try:
+        await _resolve_reference_index_path(conn, reference_idx, index_type)
+    except ValueError as exc:
+        # A non-active reference, or one with no such index built.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 # The one wording for "no such alignment", shared by every route that keys on an
 # alignment_idx. Two spellings of one condition is a difference a client can
 # accidentally depend on.
@@ -186,10 +272,9 @@ ALIGNMENT_NOT_FOUND_DETAIL = "alignment not found"
 #
 # **It does not bound the data, and both genome-bearing references on the deploy
 # are past it** (421,717 and 392,122 pairs). Raising it is not the answer: the
-# uncapped Parquet form is (`GET .../genome-map/parquet`, both maps), and
-# `actions.library._genome_map_parquet_body` carries why that form can drop the
-# cap where this one cannot. This number therefore stays where it is, bounding the
-# JSON representation alone.
+# uncapped form of each map is a DoGet ticket for its data-plane surface
+# (`POST .../genome-map/doget`). This number therefore stays where it is, bounding
+# the JSON representation alone.
 #
 # Shared by the reference map and the assembly-run map, which are the same read over
 # two feature spaces: two numbers here would let one route refuse what the other

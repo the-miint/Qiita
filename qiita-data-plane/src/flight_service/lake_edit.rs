@@ -1,5 +1,5 @@
 //! The DoActions that change the lake other than registration: the `delete_*`
-//! actions, `sync_reference_exclusion` and `mint_phylogeny_edge_id`.
+//! actions, the `sync_*` mirror replaces and `mint_phylogeny_edge_id`.
 
 use std::path::Path;
 
@@ -8,6 +8,7 @@ use arrow_flight::Action;
 use tonic::{Response, Status};
 
 use crate::auth;
+use crate::auth::PlannedRun;
 use crate::lake_locks::LakeLocks;
 use crate::pool::LakeWriter;
 
@@ -152,6 +153,64 @@ impl QiitaFlightService {
             .await?;
 
         Self::action_response(&result)
+    }
+
+    pub(super) async fn sync_feature_genome_action(
+        &self,
+        action: &Action,
+    ) -> Result<Response<<Self as FlightService>::DoActionStream>, Status> {
+        let payload =
+            self.verify_action_payload(action, auth::verify_sync_feature_genome, |p| {
+                p.action.as_str()
+            })?;
+        let dest = validate_export_dest(&payload.dest, &self.scratch_root)?;
+        let scratch_root = self.scratch_root.clone();
+        let result = self
+            .blocking_lake_write("sync_feature_genome", move |conn| {
+                sync_feature_genome(conn, &dest, &scratch_root)
+            })
+            .await?;
+        Self::action_response(&result)
+    }
+
+    pub(super) async fn lake_genome_unfilled_action(
+        &self,
+        action: &Action,
+    ) -> Result<Response<<Self as FlightService>::DoActionStream>, Status> {
+        self.verify_action_payload(action, auth::verify_lake_genome_unfilled, |p| {
+            p.action.as_str()
+        })?;
+        let runs = self
+            .blocking_lake("lake_genome_unfilled", lake_genome_unfilled)
+            .await?;
+        Self::action_response(&serde_json::json!({ "runs": runs }))
+    }
+
+    pub(super) async fn fill_lake_genome_idx_action(
+        &self,
+        action: &Action,
+    ) -> Result<Response<<Self as FlightService>::DoActionStream>, Status> {
+        let payload =
+            self.verify_action_payload(action, auth::verify_fill_lake_genome_idx, |p| {
+                p.action.as_str()
+            })?;
+        let dest = validate_export_dest(&payload.dest, &self.scratch_root)?;
+        let scratch_root = self.scratch_root.clone();
+        let pool = std::sync::Arc::clone(&self.pool);
+        let locks = std::sync::Arc::clone(&self.lake_locks);
+        let runs = payload.runs;
+        let filled = tokio::task::spawn_blocking(move || {
+            locked_fill_lake_genome_idx(
+                &locks,
+                &|| pool.checkout_for_write(),
+                &dest,
+                &scratch_root,
+                &runs,
+            )
+        })
+        .await
+        .map_err(|e| Status::internal(format!("fill_lake_genome_idx task join failed: {e}")))??;
+        Self::action_response(&filled)
     }
 
     pub(super) async fn mint_phylogeny_edge_id_action(
@@ -406,34 +465,61 @@ fn sync_reference_exclusion(
     dest: &Path,
     scratch_root: &Path,
 ) -> Result<serde_json::Value, Status> {
-    // Symlink-safe containment (see the doc comment): resolve the real target
-    // and re-assert it stays under the real scratch root.
-    let real_dest = std::fs::canonicalize(dest)
-        .map_err(|e| Status::internal(format!("failed to resolve {}: {e}", dest.display())))?;
-    let real_root = std::fs::canonicalize(scratch_root).map_err(|e| {
-        Status::internal(format!(
-            "failed to resolve scratch root {}: {e}",
-            scratch_root.display()
-        ))
-    })?;
-    if !real_dest.starts_with(&real_root) {
-        return Err(Status::permission_denied(format!(
-            "sync dest {} resolves outside the scratch root {}",
-            real_dest.display(),
-            real_root.display()
+    let loaded = replace_mirror(
+        conn,
+        "reference_exclusion",
+        "feature_idx",
+        dest,
+        scratch_root,
+    )?;
+    Ok(serde_json::json!({
+        "feature_count": loaded,
+    }))
+}
+
+/// Replace the DuckLake `feature_genome` mirror wholesale from the control plane's
+/// `(feature_idx, genome_idx)` Parquet at `dest`, as `sync_reference_exclusion`
+/// replaces the blocklist, with the same containment on `dest`. Returns the loaded
+/// row count.
+fn sync_feature_genome(
+    conn: &LakeWriter,
+    dest: &Path,
+    scratch_root: &Path,
+) -> Result<serde_json::Value, Status> {
+    let loaded = replace_mirror(
+        conn,
+        "feature_genome",
+        "feature_idx, genome_idx",
+        dest,
+        scratch_root,
+    )?;
+    Ok(serde_json::json!({ "row_count": loaded }))
+}
+
+/// The lake mirrors `replace_mirror` may replace, each with the columns it loads:
+/// the only identifiers it formats into SQL.
+const MIRROR_TABLES: &[(&str, &str)] = &[
+    ("reference_exclusion", "feature_idx"),
+    ("feature_genome", "feature_idx, genome_idx"),
+];
+
+/// Replace every row of `qiita_lake.<table>` with `columns` of the Parquet at `dest`,
+/// in one transaction, and return the loaded row count. `(table, columns)` must be
+/// one of `MIRROR_TABLES`. `dest` is resolved by `canonical_scratch_file`, whose
+/// containment `sync_reference_exclusion` explains.
+fn replace_mirror(
+    conn: &LakeWriter,
+    table: &str,
+    columns: &str,
+    dest: &Path,
+    scratch_root: &Path,
+) -> Result<i64, Status> {
+    if !MIRROR_TABLES.contains(&(table, columns)) {
+        return Err(Status::internal(format!(
+            "replace_mirror: ({table}, {columns}) is not one of MIRROR_TABLES"
         )));
     }
-    let dest_str = real_dest
-        .to_str()
-        .ok_or_else(|| Status::internal(format!("non-UTF-8 path: {}", real_dest.display())))?;
-    // The lexical check rejected a single quote in the requested path, but a
-    // resolved symlink could land on a real directory whose name contains one;
-    // re-check the canonicalized string we are about to inline.
-    if dest_str.contains('\'') {
-        return Err(Status::invalid_argument(format!(
-            "resolved sync dest must not contain a single quote: {dest_str:?}"
-        )));
-    }
+    let dest_str = canonical_scratch_file(dest, scratch_root)?;
 
     // Clear-then-reload in one transaction so the swap is atomic and retryable:
     // a failure leaves the previous mirror intact.
@@ -442,26 +528,24 @@ fn sync_reference_exclusion(
 
     let loaded = (|| -> Result<i64, Status> {
         conn.execute(
-            "DELETE FROM qiita_lake.reference_exclusion",
+            &format!("DELETE FROM qiita_lake.{table}"),
             duckdb::params![],
         )
-        .map_err(|e| Status::internal(format!("failed to clear reference_exclusion: {e}")))?;
+        .map_err(|e| Status::internal(format!("failed to clear {table}: {e}")))?;
         // `dest_str` is the canonicalized path, verified above to resolve under
         // the scratch root and to carry no single quote, so inlining it into the
-        // read_parquet literal is safe. Project `feature_idx` by name so the load
-        // is insensitive to any extra column the producer might add later.
+        // read_parquet literal is safe. The columns are projected by name so the
+        // load is insensitive to any extra column the producer might add later.
         let inserted = conn
             .execute(
                 &format!(
-                    "INSERT INTO qiita_lake.reference_exclusion (feature_idx) \
-                     SELECT feature_idx FROM read_parquet('{dest_str}')"
+                    "INSERT INTO qiita_lake.{table} ({columns}) \
+                     SELECT {columns} FROM read_parquet('{dest_str}')"
                 ),
                 duckdb::params![],
             )
             .map_err(|e| {
-                Status::internal(format!(
-                    "failed to load reference_exclusion from {dest_str}: {e}"
-                ))
+                Status::internal(format!("failed to load {table} from {dest_str}: {e}"))
             })?;
         Ok(inserted as i64)
     })();
@@ -477,9 +561,358 @@ fn sync_reference_exclusion(
     conn.execute_batch("COMMIT")
         .map_err(|e| Status::internal(format!("failed to commit sync transaction: {e}")))?;
 
-    Ok(serde_json::json!({
-        "feature_count": loaded,
-    }))
+    Ok(loaded)
+}
+
+/// `dest` resolved through any symlink, as a string safe to inline into a
+/// `read_parquet('...')` literal: it must resolve under the real `scratch_root`, and
+/// the resolved string must carry no single quote (a symlink can land on a directory
+/// whose name has one, past the lexical check `validate_export_dest` made). The
+/// containment is why: `sync_reference_exclusion` says what a redirected read costs.
+fn canonical_scratch_file(dest: &Path, scratch_root: &Path) -> Result<String, Status> {
+    let real_dest = std::fs::canonicalize(dest)
+        .map_err(|e| Status::internal(format!("failed to resolve {}: {e}", dest.display())))?;
+    let real_root = std::fs::canonicalize(scratch_root).map_err(|e| {
+        Status::internal(format!(
+            "failed to resolve scratch root {}: {e}",
+            scratch_root.display()
+        ))
+    })?;
+    if !real_dest.starts_with(&real_root) {
+        return Err(Status::permission_denied(format!(
+            "dest {} resolves outside the scratch root {}",
+            real_dest.display(),
+            real_root.display()
+        )));
+    }
+    let dest_str = real_dest
+        .to_str()
+        .ok_or_else(|| Status::internal(format!("non-UTF-8 path: {}", real_dest.display())))?;
+    if dest_str.contains('\'') {
+        return Err(Status::invalid_argument(format!(
+            "resolved dest must not contain a single quote: {dest_str:?}"
+        )));
+    }
+    Ok(dest_str.to_string())
+}
+
+/// One assembly run's lake rows with a NULL `genome_idx`, per table, as
+/// `lake_genome_unfilled` and `fill_lake_genome_idx` answer it.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub(super) struct RunRows {
+    pub prep_sample_idx: i64,
+    pub processing_idx: i64,
+    pub membership_rows: i64,
+    pub bin_quality_rows: i64,
+}
+
+/// `sql`'s rows, each mapped by `map`, with every failure an internal status naming
+/// `what`.
+fn query_rows<T>(
+    conn: &duckdb::Connection,
+    sql: &str,
+    what: &str,
+    map: impl FnMut(&duckdb::Row<'_>) -> duckdb::Result<T>,
+) -> Result<Vec<T>, Status> {
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|e| Status::internal(format!("{what}: prepare failed: {e}")))?;
+    let rows = stmt
+        .query_map([], map)
+        .map_err(|e| Status::internal(format!("{what}: query failed: {e}")))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Status::internal(format!("{what}: row read failed: {e}")))?;
+    Ok(rows)
+}
+
+/// A `RunRows` from the first four columns of `r`.
+fn run_rows_of(r: &duckdb::Row<'_>) -> duckdb::Result<RunRows> {
+    Ok(RunRows {
+        prep_sample_idx: r.get(0)?,
+        processing_idx: r.get(1)?,
+        membership_rows: r.get(2)?,
+        bin_quality_rows: r.get(3)?,
+    })
+}
+
+fn run_rows(conn: &duckdb::Connection, sql: &str, what: &str) -> Result<Vec<RunRows>, Status> {
+    query_rows(conn, sql, what, run_rows_of)
+}
+
+/// Per run, the NULL-`genome_idx` rows of `membership` and of `bin_quality` (two
+/// relations or CTEs with `prep_sample_idx, processing_idx`), as `run_rows` reads
+/// them: a run with rows in either table, the other's count 0.
+fn per_run_counts_sql(membership: &str, bin_quality: &str) -> String {
+    format!(
+        "SELECT prep_sample_idx, processing_idx, \
+                coalesce(sum(membership_rows), 0)::BIGINT AS membership_rows, \
+                coalesce(sum(bin_quality_rows), 0)::BIGINT AS bin_quality_rows \
+         FROM (SELECT prep_sample_idx, processing_idx, count(*) AS membership_rows \
+               FROM {membership} GROUP BY prep_sample_idx, processing_idx \
+               UNION ALL BY NAME \
+               SELECT prep_sample_idx, processing_idx, count(*) AS bin_quality_rows \
+               FROM {bin_quality} GROUP BY prep_sample_idx, processing_idx) \
+         GROUP BY prep_sample_idx, processing_idx"
+    )
+}
+
+/// How many runs a refusal of `fill_lake_genome_idx` names.
+const FILL_REFUSAL_RUNS_NAMED: usize = 5;
+
+/// One run `lake_genome_unfilled` lists: its NULL-`genome_idx` rows per table, and
+/// how many of its `bin_quality` ones match no `assembly_membership` subject of the
+/// run on `(kind, bin_id)`. The fill keys a `bin_quality` row by its subject, so such
+/// a row has no staged subject to fill it and the fill refuses its run; counting it
+/// here lets the control plane leave the run out instead. It checks against the lake's
+/// membership as a stand-in for the staged Postgres subjects, which holds because
+/// registration writes a run's membership to both (on the deploy, 2026-12-07,
+/// 29,833,283 rows in each); for a run where they differ, the fill's whole-call
+/// refusal, which names the runs, still holds.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub(super) struct UnfilledRun {
+    #[serde(flatten)]
+    pub rows: RunRows,
+    pub bin_quality_without_subject: i64,
+}
+
+/// The assembly runs whose lake `assembly_membership` or `bin_quality` has rows with
+/// a NULL `genome_idx`, with how many each. Postgres stamps `genome_idx` inline for a
+/// new run, and `backfill/assembly_genome.py` stamps the runs that predate that in
+/// Postgres only; this names the lake rows that `fill_lake_genome_idx` fills.
+pub(super) fn lake_genome_unfilled(conn: &duckdb::Connection) -> Result<Vec<UnfilledRun>, Status> {
+    let counts = per_run_counts_sql(
+        "(SELECT * FROM qiita_lake.assembly_membership WHERE genome_idx IS NULL)",
+        "(SELECT * FROM qiita_lake.bin_quality WHERE genome_idx IS NULL)",
+    );
+    let sql = format!(
+        "WITH counts AS ({counts}), \
+              without_subject AS ( \
+                SELECT prep_sample_idx, processing_idx, count(*) AS n \
+                FROM qiita_lake.bin_quality b \
+                ANTI JOIN qiita_lake.assembly_membership m \
+                  USING (prep_sample_idx, processing_idx, kind, bin_id) \
+                WHERE b.genome_idx IS NULL \
+                GROUP BY prep_sample_idx, processing_idx) \
+         SELECT c.prep_sample_idx, c.processing_idx, c.membership_rows, \
+                c.bin_quality_rows, coalesce(w.n, 0) \
+         FROM counts c LEFT JOIN without_subject w USING (prep_sample_idx, processing_idx)"
+    );
+    query_rows(conn, &sql, "lake_genome_unfilled", |r| {
+        Ok(UnfilledRun {
+            rows: run_rows_of(r)?,
+            bin_quality_without_subject: r.get(4)?,
+        })
+    })
+}
+
+/// Fill `genome_idx` where it is NULL in the planned `runs`, in
+/// `qiita_lake.assembly_membership` and in `qiita_lake.bin_quality`, from the
+/// Postgres subjects the control plane staged at `dest` (`prep_sample_idx,
+/// processing_idx, kind, bin_id, genome_idx`), matched on the subject's four key
+/// columns. A staged subject outside `runs`, one with a NULL run key included, is
+/// dropped before any check.
+///
+/// `bin_quality` is filled here because the client joins a run's CheckM scores to
+/// its genomes on `bin_quality.genome_idx` (`qiita_common.analytic.reconcile`), and
+/// the genome backfill that stamped the runs' Postgres subjects wrote no lake row:
+/// a run left NULL in `bin_quality` keeps every genome unscored. A `bin_quality` row
+/// is one subject's score, keyed like the subject.
+///
+/// It only fills: a row whose `genome_idx` is set keeps it, and no row is added or
+/// removed. So a subject Postgres still holds and the lake has replaced (Postgres
+/// keeps superseded membership rows, the lake replaces a run's rows) matches no lake
+/// row and writes nothing. In one transaction, refused before any write:
+/// - no planned run;
+/// - a staged subject of a planned run with a NULL `kind`, `bin_id` or `genome_idx`,
+///   or one key staged with two genome_idx;
+/// - a NULL row of a planned run, in either table, with no staged subject, a run with
+///   no stamped Postgres row included: the refusal counts them per table and names
+///   the first runs, since the fill would leave those runs with NULL rows.
+///
+/// Answers the rows filled per run and per table. A rerun finds no NULL row to fill
+/// and answers none.
+pub(super) fn fill_lake_genome_idx(
+    conn: &LakeWriter,
+    dest: &Path,
+    scratch_root: &Path,
+    runs: &[PlannedRun],
+) -> Result<serde_json::Value, Status> {
+    if runs.is_empty() {
+        return Err(Status::invalid_argument(
+            "fill_lake_genome_idx: the payload names no run",
+        ));
+    }
+    let dest_str = canonical_scratch_file(dest, scratch_root)?;
+    // The run keys are i64s from the signed payload, so inlining them is safe.
+    let planned = runs
+        .iter()
+        .map(|r| format!("({}, {})", r.prep_sample_idx, r.processing_idx))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // DISTINCT: Postgres stages one row per subject, and a subject's contigs share it.
+    let ctes = format!(
+        "planned AS (SELECT * FROM (VALUES {planned}) t(prep_sample_idx, processing_idx)), \
+         staged AS (SELECT DISTINCT prep_sample_idx, processing_idx, kind, bin_id, genome_idx \
+         FROM read_parquet('{dest_str}') \
+         SEMI JOIN planned USING (prep_sample_idx, processing_idx))"
+    );
+    let count = |sql: &str, what: &str| -> Result<i64, Status> {
+        conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+            .map_err(|e| Status::internal(format!("fill_lake_genome_idx: {what}: {e}")))
+    };
+
+    conn.execute_batch("BEGIN TRANSACTION")
+        .map_err(|e| Status::internal(format!("failed to begin transaction: {e}")))?;
+    let result = (|| -> Result<serde_json::Value, Status> {
+        let incomplete = count(
+            &format!(
+                "WITH {ctes} SELECT count(*) FROM staged \
+                 WHERE kind IS NULL OR bin_id IS NULL OR genome_idx IS NULL"
+            ),
+            "staged NULL check",
+        )?;
+        if incomplete > 0 {
+            return Err(Status::invalid_argument(format!(
+                "fill_lake_genome_idx: {incomplete} staged subject(s) in {dest_str} have a NULL column"
+            )));
+        }
+        let ambiguous = count(
+            &format!(
+                "WITH {ctes} SELECT count(*) FROM (SELECT 1 FROM staged \
+                 GROUP BY prep_sample_idx, processing_idx, kind, bin_id \
+                 HAVING count(*) > 1)"
+            ),
+            "staged ambiguity check",
+        )?;
+        if ambiguous > 0 {
+            return Err(Status::invalid_argument(format!(
+                "fill_lake_genome_idx: {ambiguous} staged subject(s) in {dest_str} carry two genome_idx"
+            )));
+        }
+        // The NULL rows of the planned runs, per table, that no staged subject fills.
+        let unmatched_of = |table: &str| {
+            format!(
+                "(SELECT t.prep_sample_idx, t.processing_idx FROM qiita_lake.{table} t \
+                 SEMI JOIN planned USING (prep_sample_idx, processing_idx) \
+                 ANTI JOIN staged USING (prep_sample_idx, processing_idx, kind, bin_id) \
+                 WHERE t.genome_idx IS NULL)"
+            )
+        };
+        let unmatched = run_rows(
+            conn,
+            &format!(
+                "WITH {ctes} {}",
+                per_run_counts_sql(
+                    &unmatched_of("assembly_membership"),
+                    &unmatched_of("bin_quality")
+                )
+            ),
+            "unmatched check",
+        )?;
+        if !unmatched.is_empty() {
+            let membership: i64 = unmatched.iter().map(|r| r.membership_rows).sum();
+            let bin_quality: i64 = unmatched.iter().map(|r| r.bin_quality_rows).sum();
+            let mut keys: Vec<(i64, i64)> = unmatched
+                .iter()
+                .map(|r| (r.prep_sample_idx, r.processing_idx))
+                .collect();
+            // Sorted so a refusal names the same runs on every attempt.
+            keys.sort_unstable();
+            let named = keys
+                .iter()
+                .take(FILL_REFUSAL_RUNS_NAMED)
+                .map(|(ps, proc)| format!("({ps}, {proc})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(Status::failed_precondition(format!(
+                "fill_lake_genome_idx: {membership} lake assembly_membership row(s) and \
+                 {bin_quality} lake bin_quality row(s) with a NULL genome_idx, in {} planned \
+                 run(s), have no staged subject; nothing was filled. \
+                 (prep_sample_idx, processing_idx) of the first {}: {named}",
+                keys.len(),
+                keys.len().min(FILL_REFUSAL_RUNS_NAMED),
+            )));
+        }
+        let to_fill_of = |table: &str| {
+            format!(
+                "(SELECT t.prep_sample_idx, t.processing_idx FROM qiita_lake.{table} t \
+                 SEMI JOIN staged USING (prep_sample_idx, processing_idx, kind, bin_id) \
+                 WHERE t.genome_idx IS NULL)"
+            )
+        };
+        let filled = run_rows(
+            conn,
+            &format!(
+                "WITH {ctes} {}",
+                per_run_counts_sql(
+                    &to_fill_of("assembly_membership"),
+                    &to_fill_of("bin_quality")
+                )
+            ),
+            "fill_lake_genome_idx per-run count",
+        )?;
+        let update = |table: &str, expected: i64| -> Result<(), Status> {
+            let updated = conn
+                .execute(
+                    &format!(
+                        "WITH {ctes} \
+                         UPDATE qiita_lake.{table} SET genome_idx = s.genome_idx \
+                         FROM staged s \
+                         WHERE {table}.genome_idx IS NULL \
+                           AND {table}.prep_sample_idx = s.prep_sample_idx \
+                           AND {table}.processing_idx = s.processing_idx \
+                           AND {table}.kind = s.kind \
+                           AND {table}.bin_id = s.bin_id"
+                    ),
+                    duckdb::params![],
+                )
+                .map_err(|e| {
+                    Status::internal(format!("fill_lake_genome_idx: {table} update failed: {e}"))
+                })?;
+            if updated as i64 != expected {
+                return Err(Status::internal(format!(
+                    "fill_lake_genome_idx: updated {updated} {table} row(s), counted \
+                     {expected} to fill"
+                )));
+            }
+            Ok(())
+        };
+        let membership_rows: i64 = filled.iter().map(|r| r.membership_rows).sum();
+        let bin_quality_rows: i64 = filled.iter().map(|r| r.bin_quality_rows).sum();
+        update("assembly_membership", membership_rows)?;
+        update("bin_quality", bin_quality_rows)?;
+        Ok(serde_json::json!({
+            "filled": filled,
+            "membership_rows": membership_rows,
+            "bin_quality_rows": bin_quality_rows,
+        }))
+    })();
+    match result {
+        Ok(v) => {
+            conn.execute_batch("COMMIT").map_err(|e| {
+                Status::internal(format!("failed to commit fill_lake_genome_idx: {e}"))
+            })?;
+            Ok(v)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
+/// `fill_lake_genome_idx` under the global lake lock, so it is ordered against a
+/// `register_files` that replaces the same runs' membership.
+pub(super) fn locked_fill_lake_genome_idx<W: std::borrow::Borrow<LakeWriter>>(
+    locks: &LakeLocks,
+    checkout: &dyn Fn() -> Result<W, Status>,
+    dest: &Path,
+    scratch_root: &Path,
+    runs: &[PlannedRun],
+) -> Result<serde_json::Value, Status> {
+    let mut session = locks.session("the lake genome_idx fill")?;
+    session.lock_global()?;
+    fill_lake_genome_idx(checkout()?.borrow(), dest, scratch_root, runs)
 }
 
 /// Give one reference's phylogeny rows the edge numbering krepp placement joins on.
@@ -729,16 +1162,21 @@ const _: () = assert!(!ALIGNMENT_DELETE_TABLES.is_empty());
 /// (matches `delete_reference`).
 ///
 /// `tables` and `where_clause` are interpolated and `params` binds any `?` the
-/// clause carries, so the caller owns the injection argument for both — as
-/// `replace_key_delete_sql`'s does at its own site. Every caller passes an
-/// `ALIGNMENT_DELETE_TABLES` literal and a clause whose values are either bound
-/// `?`s or inlined Ed25519-verified i64s.
+/// clause carries. Each table must be one of `ALIGNMENT_DELETE_TABLES`, checked here
+/// before any is formatted into SQL; the caller owns the injection argument for the
+/// clause — as `replace_key_delete_sql`'s does at its own site — and every caller
+/// passes one whose values are either bound `?`s or inlined Ed25519-verified i64s.
 fn delete_lake_rows(
     conn: &LakeWriter,
     tables: &[&str],
     where_clause: &str,
     params: &[&dyn duckdb::ToSql],
 ) -> Result<Vec<usize>, Status> {
+    if let Some(table) = tables.iter().find(|t| !ALIGNMENT_DELETE_TABLES.contains(t)) {
+        return Err(Status::internal(format!(
+            "delete_lake_rows: {table} is not one of ALIGNMENT_DELETE_TABLES"
+        )));
+    }
     conn.execute_batch("BEGIN TRANSACTION")
         .map_err(|e| Status::internal(format!("failed to begin transaction: {e}")))?;
 

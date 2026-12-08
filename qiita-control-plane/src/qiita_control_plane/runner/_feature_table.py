@@ -41,6 +41,7 @@ from typing import Any
 
 import asyncpg
 import pyarrow as pa
+from qiita_common.analytic import unscored_genome_detail
 from qiita_common.models import AlignmentDefinitionStatus
 from qiita_common.parquet import PARQUET_OPTS_INTERMEDIATE, validate_parquet_path
 
@@ -48,7 +49,6 @@ from ..actions.library import export_assembly_member_genome, export_member_genom
 from ..denovo_genome_quality import (
     BinQualityFetchError,
     fetch_denovo_genome_quality,
-    unscored_genome_detail,
 )
 from ..feature_table import (
     denovo_alignment_processing_idx,
@@ -293,7 +293,14 @@ async def _stage_denovo_genome_quality(
     except BinQualityFetchError as exc:
         raise _submission_dp_fetch_failure(str(exc), exc.__cause__) from exc
     if quality.unscored:
-        raise _submission_bad_input(unscored_genome_detail(quality, processing_idx=processing_idx))
+        raise _submission_bad_input(
+            unscored_genome_detail(
+                quality.unscored,
+                quality.keyless_rows,
+                processing_idx=processing_idx,
+                max_reported=MAX_REPORTED_IDS,
+            )
+        )
     quality_path = workspace / "denovo_genome_quality.parquet"
     await asyncio.to_thread(_write_denovo_genome_quality, quality.table, quality_path)
     return quality_path

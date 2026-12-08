@@ -24,7 +24,6 @@ import pyarrow.flight as flight
 import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
-    LOOPBACK_HOST,
     URL_UPLOAD_BY_IDX,
     URL_UPLOAD_DONE,
     URL_UPLOAD_PREFIX,
@@ -50,13 +49,6 @@ async def cp_client(postgres_pool, signing_key, human_admin_session):
         headers={"Authorization": f"Bearer {human_admin_session['token']}"},
     ) as client:
         yield client
-
-
-@pytest.fixture
-def flight_client(data_plane):
-    client = flight.FlightClient(f"grpc://{LOOPBACK_HOST}:{data_plane['port']}")
-    yield client
-    client.close()
 
 
 def _sample_record_batch() -> pa.RecordBatch:

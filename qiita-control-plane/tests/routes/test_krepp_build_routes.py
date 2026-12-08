@@ -185,6 +185,41 @@ async def test_remove_404s_a_build_of_another_reference(client, failed_ticket_on
     assert resp.status_code == 404
 
 
+async def test_current_placement_runs_answers_502_when_the_data_plane_refuses(
+    client, failed_ticket_on_build, monkeypatch
+):
+    """A refusal the data plane sends reaches pyarrow as an Arrow error that is not a
+    FlightError; the route answers it 502, not 500."""
+    import pyarrow as pa
+
+    from qiita_control_plane.actions import library as lib
+    from qiita_control_plane.testing.flight import flight_client_raising, real_refusal
+
+    w = failed_ticket_on_build
+    await w["pool"].execute(
+        "UPDATE qiita.reference_index SET state = $2 WHERE reference_index_idx = $1",
+        w["build"],
+        ReferenceIndexState.ACTIVE,
+    )
+
+    async def placements(pool, settings):
+        return [1]
+
+    monkeypatch.setattr(_REF + ".processing_idxs_containing", placements)
+    monkeypatch.setattr(_REF + ".linked_krepp_version", lambda: "v0.12.3")
+    monkeypatch.setattr(
+        lib._flight,
+        "FlightClient",
+        flight_client_raising(pa.ArrowInvalid(real_refusal("processing_idxs is empty"))),
+    )
+    resp = await client.get(
+        URL_REFERENCE_PLACEMENT_RUN_CURRENT.format(reference_idx=w["reference_idx"]),
+        params={"cap_fraction": 0.5},
+    )
+    assert resp.status_code == 502, resp.text
+    assert "current_placement_runs was refused" in resp.json()["detail"]
+
+
 async def test_current_placement_runs_asks_the_data_plane_about_the_active_build(
     client, failed_ticket_on_build, monkeypatch
 ):

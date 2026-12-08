@@ -69,7 +69,7 @@ The loader takes one name and one location per placement, with `fields` in the o
 ### genome_mapping
 Tab-separated, three columns: `feature_id<TAB>genome_source<TAB>genome_source_id`. Maps sequence identifiers to external genome accessions. `genome_source` is one of: `genbank`, `refseq`, `collaborator`, `qiita`. `genome_source_id` is the external accession.
 
-What this file establishes is read back out by `GET /reference/{reference_idx}/genome-map`, which returns the whole reference's `feature_idx → (genome_idx, source, source_id)` lookup, and by its uncapped Parquet sibling `GET /reference/{reference_idx}/genome-map/parquet`. Both are control-plane reads rather than Flight tickets because none of those columns exist in DuckLake; see [`architecture/flight.md`](architecture/flight.md) under "One map and three mints that are REST, not Flight tickets".
+What this file establishes is read back out by `GET /reference/{reference_idx}/genome-map`, which returns the whole reference's `feature_idx → (genome_idx, source, source_id)` lookup up to a cap, and uncapped by `POST /reference/{reference_idx}/genome-map/doget`, a Flight ticket for the `(feature_idx, genome_idx)` pairs served from the lake's `feature_genome` mirror ([`architecture/reference-data.md`](architecture/reference-data.md#the-feature_genome-mirror)).
 
 A sequence another reference already holds keeps the genomes it is linked to, so a map naming such a sequence only under other genome names is refused before any link is written; [`architecture/reference-data.md`](architecture/reference-data.md) gives the rule and the `--allow-genome-conflicts` override.
 
@@ -78,6 +78,8 @@ A sequence another reference already holds keeps the genomes it is linked to, so
 A **host reference** (`qiita.reference.is_host = true`) is an ordinary `sequence_reference` used for **host-read depletion**: at filter time the `host_filter` step classifies reads against its rype index (host = any emitted match — a POSITIVE index, **not** rype's `negative_index`/`-N` mode) and re-checks the survivors against a minimap2 `.mmi` sidecar; reads matching either are dropped (paired-end: the pair drops if either mate hits). `is_host` is orthogonal to `kind` and is set once at creation; **taxonomy is required** for a host reference (the rype mapping authority's source), phylogeny is not.
 
 Host references are ingested by the **`host-reference-add`** workflow (`workflows/host-reference-add/1.0.0.yaml`), driven by `qiita reference load --host --taxonomy …`. It runs the same hash → mint → write-membership → load steps as `reference-add`, then `build_rype_index` and `build_minimap2_index` native steps, then `register-files`, then two `register-index` actions (one per index). The status lifecycle gains an `indexing` state: `loading → indexing → active` (plain `reference-add` stays `loading → active`).
+
+A contig found not to be host after the index was built (a virus in a human assembly) is taken out by flagging it and deriving a new host reference without it (`host-reference-derive`), not by reloading the FASTA: see [`runbooks/host-index-rebuild.md`](runbooks/host-index-rebuild.md).
 
 `build_rype_index` runs **before** `register-files`: `register-files` *moves* the feature-keyed `reference_sequence_chunks` staging files into permanent DuckLake storage (data-plane `move_file`), so the index build must read them from staging first.
 

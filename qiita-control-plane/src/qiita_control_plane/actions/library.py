@@ -19,10 +19,12 @@ it differently.
 """
 
 import asyncio
+import contextlib
+import dataclasses
 import itertools
 import json
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
 from pathlib import Path
@@ -44,7 +46,7 @@ from qiita_common.assembly_constants import (
     contig_attribute_projection,
     register_contig_attribute_table,
 )
-from qiita_common.data_plane_errors import is_data_plane_busy
+from qiita_common.data_plane_errors import is_data_plane_busy, is_data_plane_status
 from qiita_common.flight_stream import counted_doget
 from qiita_common.models import (
     INDEX_TYPE_KREPP,
@@ -61,7 +63,6 @@ from qiita_common.models import (
 )
 from qiita_common.models.ena_import import FailedRunOutcome, RunOutcome, StoredRunOutcome
 from qiita_common.parquet import (
-    PARQUET_COMPRESSION,
     PARQUET_COMPRESSION_INTERMEDIATE,
     PARQUET_OPTS_TRANSFER,
     ROW_GROUP_SIZE_BYTES,
@@ -81,9 +82,7 @@ from ..repositories.alignment_definition import (
 )
 from ..repositories.amplicon import assert_pool_samples_completed, close_amplicon_samples
 from ..repositories.assembly import (
-    ASSEMBLY_GENOME_MAP_ROWS_SQL,
     ASSEMBLY_MEMBER_GENOME_SQL,
-    ASSEMBLY_MEMBERSHIP_ROWS_SQL,
     assembly_genome_source_id,
     insert_assembly_membership_rows,
     upsert_assembly_sample_completed,
@@ -111,11 +110,11 @@ from ..repositories.block import (
 )
 from ..repositories.exported_identifier import mint_processing_exported_identifiers
 from ..repositories.prep_sample_qc_check import upsert_qc_checks
+from ..repositories.reference_derivation import SNAPSHOT_EXCLUDES_MEMBER_SQL
 from ..repositories.reference_exclusion import resolve_excluded_features
 from ..repositories.reference_index import activate_krepp_build
 from ..repositories.reference_membership import (
     GENOME_MAP_PAIRS_SQL,
-    GENOME_MAP_ROWS_SQL,
     count_reference_shards,
 )
 from ..repositories.sequence_range import (
@@ -202,6 +201,7 @@ MINT_ANNOTATION_FEATURES_OUTPUT_BASENAME = "annotation_feature_map.parquet"
 MINT_ANNOTATION_MAP_OUTPUT_BASENAME = "annotation_map.parquet"
 MINT_GENE_FEATURES_OUTPUT_BASENAME = "gene_feature_map.parquet"
 SUBJECT_GENOME_MAP_OUTPUT_BASENAME = "subject_genome_map.parquet"
+DERIVATION_ROSTER_OUTPUT_BASENAME = "derivation_roster.parquet"
 ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME = "assembly_membership.parquet"
 
 # GFF3 attributes carrying cross-references into an annotation authority, in the two
@@ -1589,7 +1589,24 @@ async def _export_query_to_parquet(
     sink: Path | pa.NativeFile,
     compression: str = PARQUET_COMPRESSION_INTERMEDIATE,
 ) -> None:
-    """Stream a query's rows to a Parquet at `sink` in `_CHUNK_SIZE` batches.
+    """`_export_query_to_parquet_on`, on a connection of its own from `pool`."""
+    async with pool.acquire() as conn:
+        await _export_query_to_parquet_on(
+            conn, sql=sql, params=params, schema=schema, sink=sink, compression=compression
+        )
+
+
+async def _export_query_to_parquet_on(
+    conn: asyncpg.Connection,
+    *,
+    sql: str,
+    params: tuple,
+    schema: pa.Schema,
+    sink: Path | pa.NativeFile,
+    compression: str = PARQUET_COMPRESSION_INTERMEDIATE,
+) -> None:
+    """Stream a query's rows to a Parquet at `sink` in `_CHUNK_SIZE` batches, on
+    `conn`, in a transaction of its own (a savepoint when the caller holds one).
 
     A server-side cursor inside one transaction (`_export_cursor_statement` says why
     it is a SQL-level `DECLARE`), never `fetch()`-all: a GG2-scale
@@ -1663,7 +1680,7 @@ async def _export_query_to_parquet(
             if buffered_bytes >= ROW_GROUP_SIZE_BYTES:
                 flush()
 
-        async with pool.acquire() as conn, conn.transaction():
+        async with conn.transaction():
             await conn.execute(_export_cursor_statement(sql), *params)
             # Prepared here, not through `conn.fetch`: asyncpg's statement cache is
             # keyed by query text, and `_EXPORT_FETCH_SQL`'s text is the same for every
@@ -1700,116 +1717,6 @@ async def export_member_genome(pool: asyncpg.Pool, reference_idx: int, out_path:
         schema=pa.schema([("feature_idx", pa.int64()), ("genome_idx", pa.int64())]),
         sink=out_path,
     )
-
-
-# The genome map's Parquet schema — the four columns `GenomeMapEntry` carries.
-# Both map routes serve it, so a consumer that handles one handles the other.
-# Column ORDER here is what the file gets; `_export_query_to_parquet` reads each
-# batch by name, so it does not have to match the SELECT list.
-#
-# Here rather than beside `PARQUET_MEDIA_TYPE` in qiita-common, which is where the
-# rest of the shared Parquet vocabulary lives: pyarrow is not a qiita-common
-# dependency, and nothing on the client side needs the schema — the CLI reads the
-# body with `read_table` and names the columns it joins on. Moving it there buys a
-# home at the cost of pyarrow at import time in both services.
-GENOME_MAP_PARQUET_SCHEMA = pa.schema(
-    [
-        ("feature_idx", pa.int64()),
-        ("genome_idx", pa.int64()),
-        ("source", pa.string()),
-        ("source_id", pa.string()),
-    ]
-)
-
-
-async def _genome_map_parquet_body(pool: asyncpg.Pool, *, sql: str, params: tuple) -> bytes:
-    """One genome map, whichever one, as a Parquet body — the shared half of the
-    two public builders below, which differ only in the query they run.
-
-    **Why this form has no cap, stated here because this is where it is decided.**
-    The JSON routes refuse above `GENOME_MAP_HARD_CAP` (`routes/_helpers.py`)
-    because a lookup table short by a row yields a WRONG feature table, and a
-    short JSON list is indistinguishable from a complete one. Parquet keeps its
-    footer at the tail, so a body cut short fails to parse instead of reading back
-    as a shorter map. Completeness stops being a promise a caller has to check.
-
-    **Built whole rather than streamed from the cursor**, and the pool connection
-    is released before any byte is sent: a streamed body would hold that
-    connection for the length of the client's download, in the process that serves
-    every other route, and `httpx` has no total-request timeout for a client to
-    bound it with (`cli/_common.fetch_binary` carries what the client does
-    instead).
-
-    zstd rather than the snappy the workspace exports use: this crosses a network
-    rather than a filesystem. On the same 392,122-pair map `_export_query_to_parquet`
-    records its figures for, snappy is 2.1x the wire bytes.
-    """
-    sink = pa.BufferOutputStream()
-    await _export_query_to_parquet(
-        pool,
-        sql=sql,
-        params=params,
-        schema=GENOME_MAP_PARQUET_SCHEMA,
-        sink=sink,
-        compression=PARQUET_COMPRESSION,
-    )
-    return sink.getvalue().to_pybytes()
-
-
-async def genome_map_parquet(pool: asyncpg.Pool, reference_idx: int) -> bytes:
-    """The whole reference's genome map as a Parquet body, uncapped.
-
-    `GENOME_MAP_ROWS_SQL` verbatim — the same rows, columns and order the capped
-    JSON route serves, minus its LIMIT.
-    """
-    return await _genome_map_parquet_body(pool, sql=GENOME_MAP_ROWS_SQL, params=(reference_idx,))
-
-
-async def assembly_genome_map_parquet(
-    pool: asyncpg.Pool, *, prep_sample_idx: int, processing_idx: int
-) -> bytes:
-    """One assembly run's contig → genome map as a Parquet body, uncapped.
-
-    Run-scoped where the reference form is whole-reference, so `prep_sample_idx`
-    is in the path and NOT in the rows; a caller assembling a cohort re-attaches
-    it, which `AssemblyGenomeMapResponse` explains for the JSON form.
-    """
-    return await _genome_map_parquet_body(
-        pool,
-        sql=ASSEMBLY_GENOME_MAP_ROWS_SQL,
-        params=([prep_sample_idx], processing_idx),
-    )
-
-
-# The membership Parquet's columns, in `ASSEMBLY_MEMBERSHIP_ROWS_SQL`'s order.
-ASSEMBLY_MEMBERSHIP_PARQUET_SCHEMA = pa.schema(
-    [
-        ("feature_idx", pa.int64()),
-        ("kind", pa.string()),
-        ("bin_id", pa.string()),
-        ("raw_name", pa.string()),
-        ("circularity", pa.string()),
-        ("depth", pa.float64()),
-        ("mult", pa.float64()),
-    ]
-)
-
-
-async def assembly_membership_parquet(
-    pool: asyncpg.Pool, *, prep_sample_idx: int, processing_idx: int
-) -> bytes:
-    """One assembly run's membership rows as a Parquet body, uncapped — built the
-    way `_genome_map_parquet_body` builds a map, for the reasons it gives."""
-    sink = pa.BufferOutputStream()
-    await _export_query_to_parquet(
-        pool,
-        sql=ASSEMBLY_MEMBERSHIP_ROWS_SQL,
-        params=(prep_sample_idx, processing_idx),
-        schema=ASSEMBLY_MEMBERSHIP_PARQUET_SCHEMA,
-        sink=sink,
-        compression=PARQUET_COMPRESSION,
-    )
-    return sink.getvalue().to_pybytes()
 
 
 async def export_assembly_member_genome(
@@ -2232,6 +2139,93 @@ async def export_subject_genome_map(
         schema=pa.schema(
             [("kind", pa.string()), ("bin_id", pa.string()), ("genome_idx", pa.int64())]
         ),
+        sink=out,
+    )
+    return out
+
+
+async def derive_host_membership(
+    pool: asyncpg.Pool, reference_idx: int, source_reference_idx: int, output_dir: Path
+) -> Path:
+    """Copy a derived host reference's Postgres membership from its source, minus the
+    features its derivation snapshotted, and write the source's roster —
+    `(feature_idx, excluded)`, one row per source member — under
+    `DERIVATION_ROSTER_OUTPUT_BASENAME` for the job that copies the lake rows.
+
+    Reads the snapshot, never the source's current flags, so a replay writes what the
+    first run wrote however the flags have changed since. Raises when
+    `reference_idx` has no derivation or names another source, when it is not in
+    `loading`, when the source is not an active host reference, or when the
+    membership afterwards is not exactly the source's minus the snapshot, so a wrong
+    membership fails this step before any index is built from it."""
+    scope = f"derive-host-membership: reference {reference_idx}"
+    async with pool.acquire() as conn, conn.transaction():
+        recorded = await conn.fetchval(
+            "SELECT source_reference_idx FROM qiita.reference_derivation WHERE reference_idx = $1",
+            reference_idx,
+        )
+        if recorded is None:
+            raise RuntimeError(f"{scope} has no derivation")
+        if recorded != source_reference_idx:
+            raise RuntimeError(
+                f"{scope} is derived from reference {recorded}, not {source_reference_idx}"
+            )
+        # FOR SHARE on both: the delete gate's FOR UPDATE waits for this copy.
+        status = await conn.fetchval(
+            "SELECT status FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
+            reference_idx,
+        )
+        if status != ReferenceStatus.LOADING:
+            raise RuntimeError(
+                f"{scope} is {status!r}; its membership is copied in"
+                f" {ReferenceStatus.LOADING.value!r}"
+            )
+        source = await conn.fetchrow(
+            "SELECT is_host, status FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
+            source_reference_idx,
+        )
+        if not source["is_host"] or source["status"] != ReferenceStatus.ACTIVE:
+            raise RuntimeError(
+                f"{scope}: source reference {source_reference_idx} is not an active host"
+                f" reference (is_host={source['is_host']}, status={source['status']!r})"
+            )
+        await conn.execute(
+            "INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
+            " SELECT $1, m.feature_idx, m.accession FROM qiita.reference_membership m"
+            " WHERE m.reference_idx = $2"
+            f"   AND NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL}"
+            " ON CONFLICT DO NOTHING",
+            reference_idx,
+            source_reference_idx,
+        )
+        missing, unexpected = await conn.fetchrow(
+            "WITH expected AS ("
+            "  SELECT m.feature_idx, m.accession FROM qiita.reference_membership m"
+            "  WHERE m.reference_idx = $2"
+            f"    AND NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL}),"
+            " actual AS ("
+            "  SELECT feature_idx, accession FROM qiita.reference_membership"
+            "  WHERE reference_idx = $1)"
+            " SELECT (SELECT count(*) FROM (TABLE expected EXCEPT TABLE actual) e),"
+            "        (SELECT count(*) FROM (TABLE actual EXCEPT TABLE expected) a)",
+            reference_idx,
+            source_reference_idx,
+        )
+        if missing or unexpected:
+            raise RuntimeError(
+                f"{scope}: membership is not the source's minus the snapshot"
+                f" ({missing} expected row(s) missing, {unexpected} unexpected)"
+            )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    out = output_dir / DERIVATION_ROSTER_OUTPUT_BASENAME
+    await _export_query_to_parquet(
+        pool,
+        sql=(
+            f"SELECT m.feature_idx, {SNAPSHOT_EXCLUDES_MEMBER_SQL} AS excluded"
+            " FROM qiita.reference_membership m WHERE m.reference_idx = $2"
+        ),
+        params=(reference_idx, source_reference_idx),
+        schema=pa.schema([("feature_idx", pa.int64()), ("excluded", pa.bool_())]),
         sink=out,
     )
     return out
@@ -2976,6 +2970,17 @@ async def register_files(
     return result_body.get("registered", [])
 
 
+# The DoAction names the wrappers below sign, and the label their refusals carry.
+DELETE_REFERENCE_ACTION = "delete_reference"
+DELETE_POOL_READS_ACTION = "delete_pool_reads"
+DELETE_ALIGNMENT_BLOCK_ACTION = "delete_alignment_block"
+DELETE_ALIGNMENT_SAMPLE_ACTION = "delete_alignment_sample"
+SYNC_REFERENCE_EXCLUSION_ACTION = "sync_reference_exclusion"
+SYNC_FEATURE_GENOME_ACTION = "sync_feature_genome"
+MINT_PHYLOGENY_EDGE_ID_ACTION = "mint_phylogeny_edge_id"
+CURRENT_PLACEMENT_RUNS_ACTION = "current_placement_runs"
+
+
 async def delete_reference_data(
     *,
     reference_idx: int,
@@ -2990,15 +2995,17 @@ async def delete_reference_data(
     DuckLake `reference_membership` — shared features keep their sequences.
 
     Idempotent: a reference whose data never loaded deletes zero rows. Raises
-    pyarrow.flight.FlightError on transport / data-plane failure."""
-    results = await run_signed_flight_call(
-        lambda: sign_action(
-            action="delete_reference",
-            payload={"reference_idx": reference_idx},
-            secret=signing_key,
-        ),
-        lambda token: _do_action("delete_reference", data_plane_url, token),
-    )
+    pyarrow.flight.FlightError on transport / data-plane failure, DataPlaneRefused
+    when the data plane refuses."""
+    with data_plane_refusal(DELETE_REFERENCE_ACTION):
+        results = await run_signed_flight_call(
+            lambda: sign_action(
+                action=DELETE_REFERENCE_ACTION,
+                payload={"reference_idx": reference_idx},
+                secret=signing_key,
+            ),
+            lambda token: _do_action(DELETE_REFERENCE_ACTION, data_plane_url, token),
+        )
     if not results:
         return {}
     return json.loads(results[0].body.to_pybytes())
@@ -3021,17 +3028,19 @@ async def delete_pool_reads_data(
 
     Idempotent: an empty set short-circuits without a Flight call (returns `{}`);
     a pool whose reads were never written deletes zero rows. Raises
-    pyarrow.flight.FlightError on transport / data-plane failure."""
+    pyarrow.flight.FlightError on transport / data-plane failure, DataPlaneRefused
+    when the data plane refuses."""
     if not prep_sample_idxs:
         return {}
-    results = await run_signed_flight_call(
-        lambda: sign_action(
-            action="delete_pool_reads",
-            payload={"prep_sample_idxs": prep_sample_idxs},
-            secret=signing_key,
-        ),
-        lambda token: _do_action("delete_pool_reads", data_plane_url, token),
-    )
+    with data_plane_refusal(DELETE_POOL_READS_ACTION):
+        results = await run_signed_flight_call(
+            lambda: sign_action(
+                action=DELETE_POOL_READS_ACTION,
+                payload={"prep_sample_idxs": prep_sample_idxs},
+                secret=signing_key,
+            ),
+            lambda token: _do_action(DELETE_POOL_READS_ACTION, data_plane_url, token),
+        )
     if not results:
         return {}
     return json.loads(results[0].body.to_pybytes())
@@ -3041,12 +3050,7 @@ async def delete_pool_reads_data(
 # sync_reference_exclusion_data). Chosen distinct from the sweepers' keys
 # (notify=…147, cli-login=…148) so it never blocks them.
 _EXCLUSION_SYNC_ADVISORY_LOCK_KEY = 4_310_290_149
-# Bound both ends so a hung-but-reachable data plane can't wedge the lock
-# forever: the holder's Flight call times out (raising FlightError → the route's
-# 502, the runner's retriable-fail), releasing the lock; and a waiter blocked on
-# the lock gives up after lock_timeout (fail-fast) instead of piling up and
-# draining the CP pool. lock_timeout is set comfortably above the Flight timeout
-# so ordinary back-to-back syncs still queue rather than error.
+# The two bounds on the lock; `_sync_lake_mirror` says what each one does.
 _EXCLUSION_SYNC_DO_ACTION_TIMEOUT_S = 30.0
 _EXCLUSION_SYNC_LOCK_TIMEOUT_MS = 90_000
 
@@ -3077,20 +3081,9 @@ async def sync_reference_exclusion_data(
     a very large feature set (via `feature_genome`), switch the resolve to a
     server-side cursor like `export_member_genome`.
 
-    **Serialized by a transaction-scoped Postgres advisory lock** held across the
-    whole resolve → parquet-write → DoAction. The mirror is a BLIND wholesale
-    REPLACE from a CP-resolved snapshot, which is NOT commutative: two concurrent
-    syncs (two admin mutations, or a mutation racing a reference load's post-load
-    sync) could otherwise commit at the data plane out of resolve order, letting a
-    stale snapshot clobber a fresher block — a **fail-OPEN** outcome (a blocked
-    feature re-appears in the ``*_visible`` views) that, with no periodic
-    re-sync, would persist until the next mutation. The lock (blocking, not
-    try-lock — every sync MUST complete, never skip) forces syncs to commit in
-    lock-acquisition order, each resolving the CURRENT committed Postgres state,
-    so the last sync reflects Postgres exactly. It works across a multi-instance
-    CP (a DB-level lock, unlike an in-process asyncio.Lock) and also removes the
-    fixed-`dest` file race (only one writer at a time). Held across the network
-    DoAction — acceptable for a rare curation / post-load operation.
+    Serialized by `_sync_lake_mirror`'s advisory lock. Without it a stale snapshot
+    committed after a fresher one would let a blocked feature re-appear in the
+    ``*_visible`` views until the next mutation (fail-open).
 
     Wholesale full-replace ⇒ idempotent + replay-safe: re-running converges to
     the same mirror. Meant to fire on every blocklist mutation AND after a
@@ -3098,50 +3091,229 @@ async def sync_reference_exclusion_data(
     fresh feature_idx that the re-resolve then catches). An EMPTY blocklist still
     writes a valid zero-row Parquet and still calls the DoAction — so the replace
     CLEARS the mirror (re-enabling everything) rather than leaving stale
-    exclusions behind. Raises pyarrow.flight.FlightError on transport /
-    data-plane failure."""
-    async with pool.acquire() as conn, conn.transaction():
-        # Serialize with (and resolve under) the advisory lock so the snapshot
-        # this sync replaces the mirror with is the latest committed Postgres
-        # state — see the docstring for why a blind full-replace needs this.
-        # lock_timeout makes a waiter fail fast instead of blocking forever if the
-        # holder is stuck (belt to the Flight timeout on the holder below).
-        await conn.execute(f"SET LOCAL lock_timeout = '{_EXCLUSION_SYNC_LOCK_TIMEOUT_MS}ms'")
-        await conn.execute("SELECT pg_advisory_xact_lock($1)", _EXCLUSION_SYNC_ADVISORY_LOCK_KEY)
+    exclusions behind. Raises as `_sync_lake_mirror` does."""
+
+    async def write_rows(conn: asyncpg.Connection, dest: Path) -> None:
         feature_idxs = await resolve_excluded_features(conn)
+        await asyncio.to_thread(_write_exclusion_parquet, feature_idxs, dest)
 
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        # Schema created up front so an empty blocklist still writes a valid,
-        # correctly-typed Parquet (mirrors export_member_genome).
-        schema = pa.schema([("feature_idx", pa.int64())])
-        writer = pq.ParquetWriter(str(dest), schema, compression=PARQUET_COMPRESSION_INTERMEDIATE)
-        try:
-            for start in range(0, len(feature_idxs), _CHUNK_SIZE):
-                chunk = feature_idxs[start : start + _CHUNK_SIZE]
-                writer.write_table(pa.table({"feature_idx": pa.array(chunk, pa.int64())}))
-        finally:
-            writer.close()
+    return await _sync_lake_mirror(
+        pool,
+        _EXCLUSION_SYNC,
+        dest=dest,
+        write_rows=write_rows,
+        signing_key=signing_key,
+        data_plane_url=data_plane_url,
+    )
 
-        # Held under the lock so the data plane's DELETE+INSERT commits in
-        # lock-acquisition order (no stale snapshot can win the last write).
-        # Bounded by a Flight timeout so a hung DP releases the lock instead of
-        # wedging every subsequent sync.
-        results = await run_signed_flight_call(
-            lambda: sign_action(
-                action="sync_reference_exclusion",
-                payload={"dest": str(dest)},
-                secret=signing_key,
-            ),
-            lambda token: _do_action(
-                "sync_reference_exclusion",
-                data_plane_url,
-                token,
-                _EXCLUSION_SYNC_DO_ACTION_TIMEOUT_S,
-            ),
+
+def _write_exclusion_parquet(feature_idxs: list[int], dest: Path) -> None:
+    """The resolved blocklist as a one-column Parquet at `dest`, written in
+    `_CHUNK_SIZE` batches. The writer is created up front so an empty blocklist still
+    writes a valid, typed Parquet (mirrors export_member_genome)."""
+    writer = pq.ParquetWriter(
+        str(dest),
+        pa.schema([("feature_idx", pa.int64())]),
+        compression=PARQUET_COMPRESSION_INTERMEDIATE,
+    )
+    try:
+        for start in range(0, len(feature_idxs), _CHUNK_SIZE):
+            chunk = feature_idxs[start : start + _CHUNK_SIZE]
+            writer.write_table(pa.table({"feature_idx": pa.array(chunk, pa.int64())}))
+    finally:
+        writer.close()
+
+
+class MirrorSyncNoAnswer(RuntimeError):
+    """A mirror sync's DoAction answered no body: the data plane did not say what it
+    loaded."""
+
+
+class DataPlaneRefused(RuntimeError):
+    """The data plane refused a DoAction: it answered a status that pyarrow raises as
+    an `ArrowException` other than a `FlightError` (`qiita_common.data_plane_errors`,
+    `DATA_PLANE_STATUS_SIGNATURES`). `data_plane_refusal` raises this in its place,
+    cause chained. A retry of the same request is refused again."""
+
+
+class MirrorSyncRefused(DataPlaneRefused):
+    """The data plane refused a mirror sync's DoAction (`DataPlaneRefused`)."""
+
+
+@contextlib.contextmanager
+def data_plane_refusal(
+    action: str, error: type[DataPlaneRefused] = DataPlaneRefused
+) -> Iterator[None]:
+    """Raise `error` for a data-plane refusal of `action` inside the block: an
+    `ArrowException` carrying a status the server sent (`is_data_plane_status`). A
+    `FlightError` passes unchanged, since every concrete one is also an
+    `ArrowException`, and so does an Arrow error the client raised on its own side
+    (an unparseable data-plane URL)."""
+    try:
+        yield
+    except _flight.FlightError:
+        raise
+    except pa.ArrowException as exc:
+        if not is_data_plane_status(exc):
+            raise
+        raise error(f"{action} was refused: {exc}") from exc
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _MirrorSync:
+    """One lake mirror's sync settings: its DoAction, the advisory-lock key that
+    serializes its syncs, the two bounds on that lock (see `_sync_lake_mirror`), and
+    the key of the loaded count in the DoAction's answer."""
+
+    action: str
+    lock_key: int
+    lock_timeout_ms: int
+    do_action_timeout_s: float
+    answer_key: str
+
+
+_EXCLUSION_SYNC = _MirrorSync(
+    action=SYNC_REFERENCE_EXCLUSION_ACTION,
+    lock_key=_EXCLUSION_SYNC_ADVISORY_LOCK_KEY,
+    lock_timeout_ms=_EXCLUSION_SYNC_LOCK_TIMEOUT_MS,
+    do_action_timeout_s=_EXCLUSION_SYNC_DO_ACTION_TIMEOUT_S,
+    answer_key="feature_count",
+)
+
+
+# How far past a mirror's `lock_timeout` its lock statement's own timeout sits, so
+# Postgres's LockNotAvailableError ends the wait first. A margin, not a measurement.
+_MIRROR_SYNC_LOCK_WAIT_MARGIN_S = 30.0
+
+
+async def _sync_lake_mirror(
+    pool: asyncpg.Pool,
+    spec: _MirrorSync,
+    *,
+    dest: Path,
+    write_rows: Callable[[asyncpg.Connection, Path], Awaitable[None]],
+    signing_key: bytes,
+    data_plane_url: str,
+) -> int:
+    """Replace one lake mirror wholesale: under `spec`'s transaction-scoped advisory
+    lock, `write_rows` writes the Postgres rows to a Parquet at `dest` on the
+    lock-holding connection, and a signed `spec.action` DoAction replaces the mirror
+    from it. Returns the count the data plane loaded.
+
+    The lock is held across the read, the write and the DoAction. A mirror is a
+    wholesale replace from a snapshot, which is not commutative: two concurrent syncs
+    could commit at the data plane out of the order they read Postgres, and the
+    older snapshot would win. The lock is blocking, not a try-lock, because every
+    sync must complete; syncs then commit in the order they took it, each reading
+    the committed state, so the last one reflects Postgres. It is a database lock,
+    so it serializes a multi-instance control plane, and it admits one writer of the
+    fixed `dest` at a time.
+
+    Both ends are bounded so a hung data plane cannot hold the lock forever: the
+    holder's DoAction times out after `spec.do_action_timeout_s` (a FlightError),
+    and a waiter gives up after `spec.lock_timeout_ms` rather than queue without
+    end. The lock timeout is above the DoAction's, so back-to-back syncs queue.
+
+    A failed sync raises one of `MIRROR_SYNC_FAILURES`: pyarrow.flight.FlightError on a transport or
+    data-plane failure, MirrorSyncRefused when the data plane refuses the DoAction,
+    asyncpg.LockNotAvailableError when another sync holds the lock past
+    `spec.lock_timeout_ms`, and MirrorSyncNoAnswer when the data plane answers no
+    body. Any other error (a local I/O or Postgres error, an Arrow error the client
+    raised) propagates as it is."""
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(f"SET LOCAL lock_timeout = '{spec.lock_timeout_ms}ms'")
+        # The pool's `command_timeout` (`db.get_pool`) cancels this wait with a
+        # TimeoutError when it is shorter than `lock_timeout` (asyncpg 0.31.0, measured),
+        # so the statement's own timeout sits past it and Postgres ends the wait.
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock($1)",
+            spec.lock_key,
+            timeout=spec.lock_timeout_ms / 1000 + _MIRROR_SYNC_LOCK_WAIT_MARGIN_S,
         )
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        await write_rows(conn, dest)
+        with data_plane_refusal(spec.action, MirrorSyncRefused):
+            results = await run_signed_flight_call(
+                lambda: sign_action(
+                    action=spec.action, payload={"dest": str(dest)}, secret=signing_key
+                ),
+                lambda token: _do_action(
+                    spec.action, data_plane_url, token, spec.do_action_timeout_s
+                ),
+            )
     if not results:
-        return 0
-    return json.loads(results[0].body.to_pybytes()).get("feature_count", 0)
+        raise MirrorSyncNoAnswer(f"{spec.action} returned no result body")
+    return json.loads(results[0].body.to_pybytes())[spec.answer_key]
+
+
+# The sync failures `_sync_lake_mirror` reports, which its callers map or swallow as
+# one set; any other error it propagates is a fault of ours.
+MIRROR_SYNC_FAILURES: tuple[type[Exception], ...] = (
+    _flight.FlightError,
+    asyncpg.LockNotAvailableError,
+    MirrorSyncRefused,
+    MirrorSyncNoAnswer,
+)
+
+
+# Serializes every `feature_genome` mirror sync (`_sync_lake_mirror` says why).
+# Distinct from the other keys.
+_FEATURE_GENOME_SYNC_ADVISORY_LOCK_KEY = 4_310_290_150
+# The mirror is the whole of `qiita.feature_genome` (298,423 rows on the deploy,
+# 2026-12-07), so its replace gets a longer bound than the blocklist's; a bound, not
+# a measurement.
+_FEATURE_GENOME_SYNC_DO_ACTION_TIMEOUT_S = 120.0
+_FEATURE_GENOME_SYNC_LOCK_TIMEOUT_MS = 180_000
+_FEATURE_GENOME_SCHEMA = pa.schema([("feature_idx", pa.int64()), ("genome_idx", pa.int64())])
+_FEATURE_GENOME_SYNC = _MirrorSync(
+    action=SYNC_FEATURE_GENOME_ACTION,
+    lock_key=_FEATURE_GENOME_SYNC_ADVISORY_LOCK_KEY,
+    lock_timeout_ms=_FEATURE_GENOME_SYNC_LOCK_TIMEOUT_MS,
+    do_action_timeout_s=_FEATURE_GENOME_SYNC_DO_ACTION_TIMEOUT_S,
+    answer_key="row_count",
+)
+
+
+async def sync_feature_genome_data(
+    *,
+    pool: asyncpg.Pool,
+    dest: Path,
+    signing_key: bytes,
+    data_plane_url: str,
+) -> int:
+    """Replace the data plane's `feature_genome` mirror with the whole of
+    `qiita.feature_genome`, and return the row count the data plane loaded.
+
+    Writes every `(feature_idx, genome_idx)` row to a Parquet at `dest`, under the
+    shared PATH_SCRATCH tree, and signs a `sync_feature_genome` DoAction that replaces
+    the mirror from it in one lake transaction, under `_sync_lake_mirror`'s lock. The
+    rows are written by `_export_query_to_parquet_on`, off the event loop. Raises as
+    `_sync_lake_mirror` does."""
+
+    async def write_rows(conn: asyncpg.Connection, dest: Path) -> None:
+        await _export_query_to_parquet_on(
+            conn,
+            sql="SELECT feature_idx, genome_idx FROM qiita.feature_genome",
+            params=(),
+            schema=_FEATURE_GENOME_SCHEMA,
+            sink=dest,
+        )
+
+    return await _sync_lake_mirror(
+        pool,
+        _FEATURE_GENOME_SYNC,
+        dest=dest,
+        write_rows=write_rows,
+        signing_key=signing_key,
+        data_plane_url=data_plane_url,
+    )
+
+
+def feature_genome_sync_dest(staging_root: Path) -> Path:
+    """The Parquet under the shared scratch staging root that a `feature_genome` sync
+    writes and the data plane reads. One fixed path: the sync's advisory lock admits
+    one writer at a time."""
+    return staging_root / "feature_genome" / "feature_genome.parquet"
 
 
 # An UPDATE rewrites every DuckLake data file it touches, and this one covers a
@@ -3168,26 +3340,106 @@ async def mint_phylogeny_edge_id_data(
     untouched rather than half-written. Returns its counts verbatim —
     ``reference_idx``, ``phylogeny_rows``, ``already_numbered_rows``,
     ``minted_rows``; the caller decides which combinations are errors. Raises
-    pyarrow.flight.FlightError on transport / data-plane failure, and RuntimeError
-    when the data plane answers with no result body."""
-    results = await run_signed_flight_call(
-        lambda: sign_action(
-            action="mint_phylogeny_edge_id",
-            payload={"reference_idx": reference_idx},
-            secret=signing_key,
-        ),
-        lambda token: _do_action(
-            "mint_phylogeny_edge_id",
-            data_plane_url,
-            token,
-            _MINT_PHYLOGENY_EDGE_ID_DO_ACTION_TIMEOUT_S,
-        ),
-    )
+    pyarrow.flight.FlightError on transport / data-plane failure, DataPlaneRefused
+    when the data plane refuses, and RuntimeError when the data plane answers with no
+    result body."""
+    with data_plane_refusal(MINT_PHYLOGENY_EDGE_ID_ACTION):
+        results = await run_signed_flight_call(
+            lambda: sign_action(
+                action=MINT_PHYLOGENY_EDGE_ID_ACTION,
+                payload={"reference_idx": reference_idx},
+                secret=signing_key,
+            ),
+            lambda token: _do_action(
+                MINT_PHYLOGENY_EDGE_ID_ACTION,
+                data_plane_url,
+                token,
+                _MINT_PHYLOGENY_EDGE_ID_DO_ACTION_TIMEOUT_S,
+            ),
+        )
     if not results:
         raise RuntimeError(
             f"mint_phylogeny_edge_id for reference {reference_idx} returned no result"
             " body, so what it changed is unknown"
         )
+    return json.loads(results[0].body.to_pybytes())
+
+
+# The Postgres subjects `fill_lake_genome_idx` reads, in its staged file's column order.
+_LAKE_GENOME_SUBJECT_SCHEMA = pa.schema(
+    [
+        ("prep_sample_idx", pa.int64()),
+        ("processing_idx", pa.int64()),
+        ("kind", pa.string()),
+        ("bin_id", pa.string()),
+        ("genome_idx", pa.int64()),
+    ]
+)
+
+
+async def lake_genome_unfilled_runs(
+    *, signing_key: bytes, data_plane_url: str
+) -> list[dict[str, int]]:
+    """The assembly runs whose lake `assembly_membership` or `bin_quality` rows carry a
+    NULL `genome_idx`, each `{prep_sample_idx, processing_idx, membership_rows,
+    bin_quality_rows, bin_quality_without_subject}`: the data plane's
+    read-only ``lake_genome_unfilled`` DoAction. Raises pyarrow.flight.FlightError on
+    transport / data-plane failure, and RuntimeError on an answer with no body."""
+    results = await run_signed_flight_call(
+        lambda: sign_action(action="lake_genome_unfilled", payload={}, secret=signing_key),
+        lambda token: _do_action("lake_genome_unfilled", data_plane_url, token),
+    )
+    if not results:
+        raise RuntimeError("lake_genome_unfilled returned no result body")
+    return json.loads(results[0].body.to_pybytes())["runs"]
+
+
+async def fill_lake_genome_idx_data(
+    pool: asyncpg.Pool,
+    *,
+    runs: list[tuple[int, int]],
+    dest: Path,
+    signing_key: bytes,
+    data_plane_url: str,
+) -> dict:
+    """Stage the Postgres subjects of `runs` (`(prep_sample_idx, processing_idx)`
+    pairs) with their `genome_idx` at `dest`, on the shared scratch tree, and sign a
+    ``fill_lake_genome_idx`` DoAction that fills the lake copy's NULL `genome_idx`, in
+    `assembly_membership` and `bin_quality`, from them, for `runs` only (the data
+    plane's `fill_lake_genome_idx` says what it refuses: a planned run left with a NULL
+    row, one with no stamped Postgres row included).
+    Returns its answer, `{filled: [{prep_sample_idx, processing_idx, membership_rows,
+    bin_quality_rows}], membership_rows, bin_quality_rows}`.
+
+    The subjects are every distinct stamped `(prep_sample_idx, processing_idx, kind,
+    bin_id, genome_idx)` of those runs, superseded rows included: the data plane
+    fills only rows the lake still holds."""
+    await _export_query_to_parquet(
+        pool,
+        sql=(
+            "SELECT DISTINCT am.prep_sample_idx, am.processing_idx, am.kind, am.bin_id,"
+            " am.genome_idx FROM qiita.assembly_membership am"
+            " JOIN unnest($1::bigint[], $2::bigint[]) AS r(prep_sample_idx, processing_idx)"
+            "   USING (prep_sample_idx, processing_idx)"
+            " WHERE am.genome_idx IS NOT NULL"
+        ),
+        params=([ps for ps, _ in runs], [proc for _, proc in runs]),
+        schema=_LAKE_GENOME_SUBJECT_SCHEMA,
+        sink=dest,
+    )
+    results = await run_signed_flight_call(
+        lambda: sign_action(
+            action="fill_lake_genome_idx",
+            payload={
+                "dest": str(dest),
+                "runs": [{"prep_sample_idx": ps, "processing_idx": proc} for ps, proc in runs],
+            },
+            secret=signing_key,
+        ),
+        lambda token: _do_action("fill_lake_genome_idx", data_plane_url, token),
+    )
+    if not results:
+        raise RuntimeError("fill_lake_genome_idx returned no result body")
     return json.loads(results[0].body.to_pybytes())
 
 
@@ -3200,9 +3452,10 @@ async def sync_reference_exclusion(
 ) -> dict[str, Any]:
     """Workflow-primitive wrapper around `sync_reference_exclusion_data`.
 
-    The runner dispatches the `sync-reference-exclusion` action step as the tail
-    step of every reference-load workflow (reference-add, local-reference-add,
-    host-reference-add, local-host-reference-add) so a reference load that adds a
+    The runner dispatches the `sync-reference-exclusion` action step near the end of
+    every reference-load workflow (reference-add, local-reference-add,
+    host-reference-add, local-host-reference-add), followed only by
+    `sync-feature-genome`, so a reference load that adds a
     fresh assembly of an already-blocked genome — minting new feature_idx the
     standing lake mirror can't know about — re-resolves the whole blocklist and
     REPLACES the mirror wholesale. `dest` is the per-attempt
@@ -3211,40 +3464,81 @@ async def sync_reference_exclusion(
     delete_read_mask_block_data primitive/signer split: the pool-positional
     primitive is the runner-facing entry, the `_data` signer does the work.
 
-    Returns `{synced_feature_count, synced}`. A TRANSIENT data-plane failure
-    (`FlightError`) or a concurrent-sync lock timeout (`LockNotAvailableError`) is
-    caught and logged, NOT raised: this is the workflow TAIL step, and by the time
+    Returns `{synced_feature_count, synced}`. A sync failure (`MIRROR_SYNC_FAILURES`:
+    a data-plane failure or refusal, no answer, or a concurrent-sync lock timeout) is
+    caught and logged, NOT raised: this runs at the end of the workflow, and by the time
     it runs the reference is `indexing` (host / mid-fan-out) or `active`, so letting
-    a transient blip propagate would drive the workflow-level `failure_status` PATCH
+    a failed sync propagate would drive the workflow-level `failure_status` PATCH
     and clobber a fully-loaded, index-registered reference to `failed` (on the
     sharded path it would even fail the still-running shard children). The mirror
-    sync is status-neutral, idempotent, and separately reconcilable, so a blip must
-    not fail the load. The (bounded, fail-OPEN) cost — a fresh assembly of an
+    sync is status-neutral, idempotent, and separately reconcilable, so its failure
+    must not fail the load. The (bounded, fail-OPEN) cost — a fresh assembly of an
     already-blocked genome staying visible until the mirror is refreshed — is
     reconciled out of band by the next blocklist mutation's sync or an operator
-    `POST /reference/exclusion/sync`. A non-transient error (a real bug) still
+    `POST /reference/exclusion/sync`. Any other error (a bug of ours) still
     propagates. NOTE the swallow means a `/run` redrive does NOT re-attempt the sync
     (the step records COMPLETED) — reconciliation is the out-of-band paths above,
     by design. Contrast `sync_reference_exclusion_data` / the admin route, which
-    DO surface the failure (retriable 502/503) because there the caller — not a
-    half-built reference — bears the retry."""
+    DO surface the failure (502/503) because there the caller — not a half-built
+    reference — bears it."""
+    synced = await _post_load_sync(
+        sync_reference_exclusion_data(
+            pool=pool, dest=dest, signing_key=signing_key, data_plane_url=data_plane_url
+        ),
+        mirror="reference-exclusion",
+        consequence="the data-plane mirror may be stale",
+        recovery="the next blocklist mutation or POST /reference/exclusion/sync",
+    )
+    return {"synced_feature_count": synced, "synced": synced is not None}
+
+
+async def _post_load_sync(
+    sync: Awaitable[int], *, mirror: str, consequence: str, recovery: str
+) -> int | None:
+    """The count a reference load's mirror sync loaded, or None when the sync failed
+    (`MIRROR_SYNC_FAILURES`), which is logged and swallowed: `sync_reference_exclusion`
+    says why a step near the end of the load must not fail it. Any other error
+    propagates."""
     try:
-        feature_count = await sync_reference_exclusion_data(
-            pool=pool,
-            dest=dest,
-            signing_key=signing_key,
-            data_plane_url=data_plane_url,
-        )
-    except (_flight.FlightError, asyncpg.LockNotAvailableError) as exc:
+        return await sync
+    except MIRROR_SYNC_FAILURES as exc:
         _log.warning(
-            "post-load reference-exclusion mirror sync failed transiently (%s: %s); "
-            "the reference load is unaffected but the data-plane mirror may be stale. "
-            "Reconcile via the next blocklist mutation or POST /reference/exclusion/sync.",
+            "post-load %s mirror sync failed (%s: %s); the reference load is"
+            " unaffected, but %s until it is synced: %s.",
+            mirror,
             type(exc).__name__,
             exc,
+            consequence,
+            recovery,
         )
-        return {"synced_feature_count": None, "synced": False}
-    return {"synced_feature_count": feature_count, "synced": True}
+        return None
+
+
+async def sync_feature_genome(
+    pool: asyncpg.Pool,
+    *,
+    dest: Path,
+    signing_key: bytes,
+    data_plane_url: str,
+) -> dict[str, Any]:
+    """Workflow-primitive wrapper around `sync_feature_genome_data`, the tail step of
+    every reference-load workflow, after `sync-reference-exclusion`: the load wrote
+    `qiita.feature_genome` links, and the reference genome map is served from the
+    lake mirror. Returns `{synced_row_count, synced}`. A sync failure
+    (`MIRROR_SYNC_FAILURES`) is logged and swallowed, for the reasons
+    `sync_reference_exclusion` gives; the cost here is that a genome map read before
+    the next sync is refused when the route's pair count or checksum no longer
+    matches the mirror's rows. The operator recovery is
+    `POST /reference/feature-genome/sync`."""
+    synced = await _post_load_sync(
+        sync_feature_genome_data(
+            pool=pool, dest=dest, signing_key=signing_key, data_plane_url=data_plane_url
+        ),
+        mirror="feature_genome",
+        consequence="its genome map is refused",
+        recovery="POST /reference/feature-genome/sync",
+    )
+    return {"synced_row_count": synced, "synced": synced is not None}
 
 
 async def mask_metrics_data(
@@ -3288,15 +3582,17 @@ async def current_placement_runs(
 ) -> list[PlacementRunKey]:
     """The current runs of the placements `processing_idxs` names (placed over the
     membership the lake holds now), from the data plane's `current_placement_runs`
-    DoAction. Raises pyarrow.flight.FlightError on transport / data-plane failure."""
-    results = await run_signed_flight_call(
-        lambda: sign_action(
-            action="current_placement_runs",
-            payload={"processing_idxs": processing_idxs},
-            secret=signing_key,
-        ),
-        lambda token: _do_action("current_placement_runs", data_plane_url, token),
-    )
+    DoAction. Raises pyarrow.flight.FlightError on transport / data-plane failure,
+    DataPlaneRefused when the data plane refuses."""
+    with data_plane_refusal(CURRENT_PLACEMENT_RUNS_ACTION):
+        results = await run_signed_flight_call(
+            lambda: sign_action(
+                action=CURRENT_PLACEMENT_RUNS_ACTION,
+                payload={"processing_idxs": processing_idxs},
+                secret=signing_key,
+            ),
+            lambda token: _do_action(CURRENT_PLACEMENT_RUNS_ACTION, data_plane_url, token),
+        )
     if not results:
         raise RuntimeError("current_placement_runs DoAction returned no result")
     return [
@@ -3368,11 +3664,11 @@ async def delete_alignment_block_data(
         return 0
     results = await run_signed_flight_call(
         lambda: sign_action(
-            action="delete_alignment_block",
+            action=DELETE_ALIGNMENT_BLOCK_ACTION,
             payload={"alignment_idx": alignment_idx, "members": members},
             secret=signing_key,
         ),
-        lambda token: _do_action("delete_alignment_block", data_plane_url, token),
+        lambda token: _do_action(DELETE_ALIGNMENT_BLOCK_ACTION, data_plane_url, token),
     )
     if not results:
         return 0
@@ -3397,11 +3693,11 @@ async def delete_alignment_sample_data(
     pyarrow.flight.FlightError on transport / data-plane failure."""
     results = await run_signed_flight_call(
         lambda: sign_action(
-            action="delete_alignment_sample",
+            action=DELETE_ALIGNMENT_SAMPLE_ACTION,
             payload={"alignment_idx": alignment_idx, "prep_sample_idx": prep_sample_idx},
             secret=signing_key,
         ),
-        lambda token: _do_action("delete_alignment_sample", data_plane_url, token),
+        lambda token: _do_action(DELETE_ALIGNMENT_SAMPLE_ACTION, data_plane_url, token),
     )
     if not results:
         return 0
@@ -4102,6 +4398,7 @@ LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.WRITE_ASSEMBLY_MEMBERSHIP: write_assembly_membership,
     LibraryPrimitive.MINT_GENE_FEATURES: mint_gene_features,
     LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP: export_subject_genome_map,
+    LibraryPrimitive.DERIVE_HOST_MEMBERSHIP: derive_host_membership,
     LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP: export_assembly_membership,
     LibraryPrimitive.ACTIVATE_KREPP_BUILD: activate_krepp_build_of_reference,
     LibraryPrimitive.REGISTER_FILES: register_files,
@@ -4122,6 +4419,7 @@ LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.DELETE_ALIGNMENT_SAMPLE: delete_alignment_sample,
     LibraryPrimitive.RECONCILE_ALIGNMENT_BLOCK: reconcile_alignment_block,
     LibraryPrimitive.SYNC_REFERENCE_EXCLUSION: sync_reference_exclusion,
+    LibraryPrimitive.SYNC_FEATURE_GENOME: sync_feature_genome,
     LibraryPrimitive.MINT_AMPLICON_IDENTIFIERS: mint_amplicon_identifiers,
     LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE: finalize_amplicon_sample,
 }

@@ -69,6 +69,9 @@ _AT_REST_HELPERS: dict[str, frozenset[str]] = {
         {"write_feature_sequences", "write_feature_sequence_chunks"}
     ),
     "qiita_compute_orchestrator.jobs._myloasm_provenance": frozenset({"write_myloasm_staging"}),
+    "qiita_compute_orchestrator.jobs._reference_staging": frozenset(
+        {"write_reference_membership", "write_reference_taxonomy"}
+    ),
 }
 _HELPER_FUNCTIONS = frozenset().union(*_AT_REST_HELPERS.values())
 

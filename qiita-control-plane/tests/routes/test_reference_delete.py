@@ -12,13 +12,41 @@ import uuid
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from qiita_common.api_paths import URL_REFERENCE_BY_IDX, URL_REFERENCE_PREFIX
-from qiita_common.models.reference import GenomeSource
+from qiita_common.api_paths import (
+    URL_HOST_FILTER_PROFILE_BY_IDX,
+    URL_REFERENCE_BY_IDX,
+    URL_REFERENCE_PREFIX,
+)
+from qiita_common.models import (
+    HOST_FILTER_INDEX_TYPE_MINIMAP2,
+    HOST_FILTER_INDEX_TYPE_RYPE,
+    Platform,
+)
+from qiita_common.models.reference import GenomeSource, ReferenceStatus
 
 from qiita_control_plane.actions.reference import assert_reference_deletable
 from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
+from qiita_control_plane.repositories.host_contig_flag import flag_contigs, unflag_contigs
+from qiita_control_plane.repositories.host_filter_profile import (
+    lock_host_filter_profile,
+    repoint_host_filter_profile,
+)
+from qiita_control_plane.repositories.reference_derivation import create_derived_reference
+from qiita_control_plane.testing.db_seeds import (
+    delete_host_filter_profile,
+    delete_host_reference_graph,
+    seed_host_filter_profile,
+    seed_host_reference_with_members,
+    seed_ready_host_reference,
+    seed_unclaimed_host_term,
+)
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
-from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
+from qiita_control_plane.testing.flight import real_refusal
+from qiita_control_plane.testing.postgres import (
+    cancel_unfinished,
+    until_any_blocked,
+    until_blocked_by,
+)
 
 pytestmark = pytest.mark.db
 
@@ -619,9 +647,10 @@ async def test_delete_reference_not_blocked_by_another_references_derivation(cli
 async def test_delete_reference_waits_for_an_uncommitted_derivation_and_refuses(
     client, postgres_pool
 ):
-    """A derivation written while the delete runs (the WoL repair records them in one
-    long transaction) passes the precheck unseen. The re-gate must wait for that writer
-    and then refuse, not tear down a reference the derivation's foreign key holds."""
+    """A derivation not yet committed when the delete starts (the WoL repair records
+    them in one long transaction) is invisible to a count. The gate must wait for that
+    writer and then refuse, not tear down a reference the derivation's foreign key
+    holds."""
     ref_idx = await _create_ref(client, f"del-racing-derivation-{uuid.uuid4()}")
     genome_idx = await _derivation_genome(postgres_pool)
     delete = None
@@ -834,3 +863,344 @@ async def test_delete_reference_data_plane_failure_returns_502(client, postgres_
         )
         == 1
     )
+
+
+@pytest.mark.parametrize(
+    "error",
+    ["refusal", "flight"],
+    ids=["refused", "flight-error-control"],
+)
+async def test_delete_reference_data_plane_refusal_returns_502(
+    client, postgres_pool, monkeypatch, error
+):
+    """A data-plane refusal reaches pyarrow as `ArrowInvalid`, not a `FlightError`; the
+    route answers it 502 as it does a `FlightError` (the control), and the reference
+    row survives."""
+    import pyarrow as pa
+    import pyarrow.flight as flight
+
+    ref_idx = await _create_ref(client, f"del-refused-{uuid.uuid4()}")
+    raised = (
+        pa.ArrowInvalid(real_refusal("lake busy elsewhere"))
+        if error == "refusal"
+        else flight.FlightUnavailableError("data plane down")
+    )
+
+    def _do_action(action_type, data_plane_url, token, timeout_seconds=None):
+        raise raised
+
+    from qiita_control_plane.actions import library
+
+    # The real primitive, which this file's autouse fixture stubs: the refusal is
+    # converted inside it.
+    monkeypatch.setattr(
+        "qiita_control_plane.routes.reference.delete_reference_data",
+        library.delete_reference_data,
+    )
+    monkeypatch.setattr(library, "_do_action", _do_action)
+
+    resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+    assert resp.status_code == 502, resp.text
+    assert "nothing removed yet" in resp.json()["detail"]
+    assert (
+        await postgres_pool.fetchval(
+            "SELECT 1 FROM qiita.reference WHERE reference_idx = $1", ref_idx
+        )
+        == 1
+    )
+
+
+async def test_delete_host_reference_removes_its_contig_flags(client, postgres_pool):
+    """A flag's composite FK names a member, so the cascade must clear flags (active
+    and unflagged alike) before membership, or the delete fails after the data-plane
+    purge has already run."""
+    principal_idx = await postgres_pool.fetchval("SELECT MIN(idx) FROM qiita.principal")
+    ref_idx, features = await seed_host_reference_with_members(
+        postgres_pool,
+        name=f"del-flagged-{uuid.uuid4()}",
+        created_by_idx=principal_idx,
+        accessions=["chr1", "chrEBV"],
+        status=ReferenceStatus.ACTIVE,
+    )
+    client._created_refs.append(ref_idx)
+    await flag_contigs(
+        postgres_pool,
+        reference_idx=ref_idx,
+        feature_idxs=[features["chr1"], features["chrEBV"]],
+        reason="EBV",
+        flagged_by_idx=principal_idx,
+    )
+    await unflag_contigs(
+        postgres_pool,
+        reference_idx=ref_idx,
+        feature_idxs=[features["chr1"]],
+        unflagged_by_idx=principal_idx,
+    )
+
+    resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["host_contig_flag_deleted"] == 2
+    assert resp.json()["orphan_feature_count"] == 2
+    assert (
+        await postgres_pool.fetchval(
+            "SELECT count(*) FROM qiita.host_contig_flag WHERE reference_idx = $1", ref_idx
+        )
+        == 0
+    )
+
+
+async def _derive_from_flagged_source(postgres_pool) -> tuple[int, int]:
+    """An active host source with one flagged contig, and a reference derived from it."""
+    principal_idx = await postgres_pool.fetchval("SELECT MIN(idx) FROM qiita.principal")
+    source_idx, features = await seed_host_reference_with_members(
+        postgres_pool,
+        name=f"del-derive-src-{uuid.uuid4()}",
+        created_by_idx=principal_idx,
+        accessions=["chr1", "chrEBV"],
+        status=ReferenceStatus.ACTIVE,
+    )
+    await flag_contigs(
+        postgres_pool,
+        reference_idx=source_idx,
+        feature_idxs=[features["chrEBV"]],
+        reason="EBV",
+        flagged_by_idx=principal_idx,
+    )
+    async with postgres_pool.acquire() as conn, conn.transaction():
+        derived_idx = await create_derived_reference(
+            conn,
+            source_reference_idx=source_idx,
+            name=f"del-derived-{uuid.uuid4()}",
+            version="1.1",
+            created_by_idx=principal_idx,
+        )
+    return source_idx, derived_idx
+
+
+async def test_delete_reference_blocked_by_its_derived_reference_even_with_force(
+    client, postgres_pool
+):
+    """A derived reference's snapshot names the source's flags, and its provenance names
+    the source: the source goes only after every reference derived from it."""
+    source_idx, derived_idx = await _derive_from_flagged_source(postgres_pool)
+    try:
+        for params in ({}, {"force": "true"}):
+            resp = await client.delete(
+                URL_REFERENCE_BY_IDX.format(reference_idx=source_idx), params=params
+            )
+            assert resp.status_code == 409, resp.text
+            assert "1 reference(s) derived from it" in resp.json()["detail"]
+    finally:
+        await delete_host_reference_graph(postgres_pool, [derived_idx, source_idx])
+
+
+async def test_delete_derived_reference_removes_its_derivation_and_snapshot(client, postgres_pool):
+    """Deleting the derived reference takes its provenance and snapshot rows with it and
+    leaves the source's flags; the source is then deletable."""
+    source_idx, derived_idx = await _derive_from_flagged_source(postgres_pool)
+    try:
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=derived_idx))
+        assert resp.status_code == 200, resp.text
+        for table in ("reference_derivation", "reference_derivation_to_host_contig_flag"):
+            assert (
+                await postgres_pool.fetchval(
+                    f"SELECT count(*) FROM qiita.{table} WHERE source_reference_idx = $1",
+                    source_idx,
+                )
+                == 0
+            )
+        assert (
+            await postgres_pool.fetchval(
+                "SELECT count(*) FROM qiita.host_contig_flag WHERE reference_idx = $1",
+                source_idx,
+            )
+            == 1
+        )
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=source_idx))
+        assert resp.status_code == 200, resp.text
+    finally:
+        await delete_host_reference_graph(postgres_pool, [derived_idx, source_idx])
+
+
+async def test_delete_reference_blocked_by_a_host_filter_profile_or_its_history(
+    client, postgres_pool, human_admin_session, monkeypatch
+):
+    """A profile names its builds and a profile change names both sides of a repoint,
+    each by RESTRICT foreign key. The gate refuses both, even with force, before the
+    data plane is asked to remove anything, rather than failing on the final DELETE
+    with the reference's data already gone."""
+    data_plane_calls = []
+
+    async def _record(*, reference_idx, signing_key, data_plane_url):
+        data_plane_calls.append(reference_idx)
+        return {"reference_idx": reference_idx}
+
+    monkeypatch.setattr("qiita_control_plane.routes.reference.delete_reference_data", _record)
+    principal_idx = human_admin_session["principal_idx"]
+    old, new = [
+        await seed_ready_host_reference(
+            postgres_pool,
+            name=f"del-profile-{label}-{uuid.uuid4()}",
+            created_by_idx=principal_idx,
+            index_types=(HOST_FILTER_INDEX_TYPE_RYPE,),
+        )
+        for label in ("old", "new")
+    ]
+    profile_idx = await seed_host_filter_profile(
+        postgres_pool,
+        host_term_idx=await seed_unclaimed_host_term(postgres_pool),
+        platform=Platform.ILLUMINA,
+        rype_reference_idx=old,
+        created_by_idx=principal_idx,
+    )
+    try:
+        async with postgres_pool.acquire() as conn, conn.transaction():
+            current = await lock_host_filter_profile(conn, profile_idx)
+            await repoint_host_filter_profile(
+                conn,
+                current=current,
+                rype_reference_idx=new,
+                minimap2_reference_idx=None,
+                reason="EBV-clean rebuild",
+                changed_by_idx=principal_idx,
+            )
+        # `old` is named only by the change row; `new` by the profile as well.
+        for reference_idx in (old, new):
+            for params in ({}, {"force": "true"}):
+                resp = await client.delete(
+                    URL_REFERENCE_BY_IDX.format(reference_idx=reference_idx), params=params
+                )
+                assert resp.status_code == 409, resp.text
+                assert (
+                    "1 host-filter profile(s) name it or have named it" in (resp.json()["detail"])
+                )
+        assert data_plane_calls == []
+    finally:
+        await delete_host_filter_profile(postgres_pool, profile_idx)
+        await delete_host_reference_graph(postgres_pool, [old, new])
+
+
+async def test_delete_reference_blocked_by_a_profile_second_stage_or_its_history(
+    client, postgres_pool, human_admin_session, monkeypatch
+):
+    """The same gate for the second stage: a reference named only as a profile's
+    `minimap2_reference_idx`, and one named only as a change's
+    `previous_minimap2_reference_idx`, are each refused before the data plane is asked
+    to remove anything."""
+    data_plane_calls = []
+
+    async def _record(*, reference_idx, signing_key, data_plane_url):
+        data_plane_calls.append(reference_idx)
+        return {"reference_idx": reference_idx}
+
+    monkeypatch.setattr("qiita_control_plane.routes.reference.delete_reference_data", _record)
+    principal_idx = human_admin_session["principal_idx"]
+
+    async def ready(label, index_type):
+        return await seed_ready_host_reference(
+            postgres_pool,
+            name=f"del-stage2-{label}-{uuid.uuid4()}",
+            created_by_idx=principal_idx,
+            index_types=(index_type,),
+        )
+
+    rype = await ready("rype", HOST_FILTER_INDEX_TYPE_RYPE)
+    current, replaced, replacement = [
+        await ready(label, HOST_FILTER_INDEX_TYPE_MINIMAP2)
+        for label in ("current", "replaced", "replacement")
+    ]
+    # `current` is a second stage that no repoint has touched; `replaced` was one, and
+    # is named only by the change that moved the profile off it.
+    profile_idxs = [
+        await seed_host_filter_profile(
+            postgres_pool,
+            host_term_idx=await seed_unclaimed_host_term(postgres_pool),
+            platform=Platform.ILLUMINA,
+            rype_reference_idx=rype,
+            minimap2_reference_idx=minimap2,
+            created_by_idx=principal_idx,
+        )
+        for minimap2 in (current, replaced)
+    ]
+    try:
+        async with postgres_pool.acquire() as conn, conn.transaction():
+            await repoint_host_filter_profile(
+                conn,
+                current=await lock_host_filter_profile(conn, profile_idxs[1]),
+                rype_reference_idx=rype,
+                minimap2_reference_idx=replacement,
+                reason="EBV-clean rebuild",
+                changed_by_idx=principal_idx,
+            )
+        for reference_idx in (current, replaced):
+            for params in ({}, {"force": "true"}):
+                resp = await client.delete(
+                    URL_REFERENCE_BY_IDX.format(reference_idx=reference_idx), params=params
+                )
+                assert resp.status_code == 409, resp.text
+                assert (
+                    "1 host-filter profile(s) name it or have named it" in (resp.json()["detail"])
+                )
+        assert data_plane_calls == []
+    finally:
+        for profile_idx in profile_idxs:
+            await delete_host_filter_profile(postgres_pool, profile_idx)
+        await delete_host_reference_graph(postgres_pool, [rype, current, replaced, replacement])
+
+
+async def test_a_repoint_during_the_data_removal_waits_and_is_refused(
+    client, postgres_pool, human_admin_session, monkeypatch
+):
+    """A write naming the reference that arrives while the data plane removes its data
+    must wait for the delete and then be refused. Landing first would leave the
+    reference active, its data gone, and the delete refused by the late re-gate."""
+    principal_idx = human_admin_session["principal_idx"]
+    kept, doomed = [
+        await seed_ready_host_reference(
+            postgres_pool,
+            name=f"del-race-{label}-{uuid.uuid4()}",
+            created_by_idx=principal_idx,
+            index_types=(HOST_FILTER_INDEX_TYPE_RYPE,),
+        )
+        for label in ("kept", "doomed")
+    ]
+    profile_idx = await seed_host_filter_profile(
+        postgres_pool,
+        host_term_idx=await seed_unclaimed_host_term(postgres_pool),
+        platform=Platform.ILLUMINA,
+        rype_reference_idx=kept,
+        created_by_idx=principal_idx,
+    )
+    repoint = None
+
+    async def _repoint_while_removing(*, reference_idx, signing_key, data_plane_url):
+        nonlocal repoint
+        repoint = asyncio.create_task(
+            client.patch(
+                URL_HOST_FILTER_PROFILE_BY_IDX.format(host_filter_profile_idx=profile_idx),
+                json={"rype_reference_idx": doomed, "reason": "lands during the delete"},
+            )
+        )
+        await asyncio.wait_for(until_any_blocked(postgres_pool, repoint), 10)
+        return {"reference_idx": reference_idx}
+
+    monkeypatch.setattr(
+        "qiita_control_plane.routes.reference.delete_reference_data", _repoint_while_removing
+    )
+    try:
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=doomed))
+        assert resp.status_code == 200, resp.text
+        refused = await repoint
+        assert refused.status_code == 422, refused.text
+        assert (
+            await postgres_pool.fetchval(
+                "SELECT rype_reference_idx FROM qiita.host_filter_profile WHERE idx = $1",
+                profile_idx,
+            )
+            == kept
+        )
+    finally:
+        await cancel_unfinished(repoint)
+        await delete_host_filter_profile(postgres_pool, profile_idx)
+        await delete_host_reference_graph(postgres_pool, [kept, doomed])

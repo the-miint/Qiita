@@ -169,6 +169,15 @@ async def test_local_reference_add_workflow_end_to_end(
         _lib.LIBRARY, LibraryPrimitive.SYNC_REFERENCE_EXCLUSION, _stub_sync_exclusion
     )
 
+    # The `feature_genome` mirror sync runs right after it, for the same reason stubbed.
+    async def _stub_sync_feature_genome(pool, *, dest, signing_key, data_plane_url):
+        sync_calls.append({"dest": dest})
+        return {"synced_row_count": 0}
+
+    monkeypatch.setitem(
+        _lib.LIBRARY, LibraryPrimitive.SYNC_FEATURE_GENOME, _stub_sync_feature_genome
+    )
+
     workspace_root = tmp_path / "workspace"
     backend_client = LocalComputeBackendClient()
 
@@ -211,8 +220,10 @@ async def test_local_reference_add_workflow_end_to_end(
     assert len(register_calls) == 1
     # The post-load exclusion sync fired exactly once (local path), staging its
     # Parquet into this ticket's workspace.
-    assert len(sync_calls) == 1
-    assert sync_calls[0]["dest"].name == "reference_exclusion.parquet"
+    assert [c["dest"].name for c in sync_calls] == [
+        "reference_exclusion.parquet",
+        "feature_genome.parquet",
+    ]
     _staging_dir, files = register_calls[0]
     assert files.get("reference_sequences.parquet") == "reference_sequences"
     assert "reference_membership.parquet" in files

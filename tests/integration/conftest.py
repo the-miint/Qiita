@@ -272,6 +272,21 @@ def alloc_free_port() -> int:
         return s.getsockname()[1]
 
 
+async def sync_feature_genome_mirror(pool, data_plane) -> int:
+    """Replace the live data plane's `feature_genome` mirror with the test Postgres's
+    `qiita.feature_genome`, through the control plane's own sync, as a reference load's
+    last step does: the reference genome map is served from the mirror, and its ticket
+    route's pair count is read from Postgres. Returns the rows the mirror loaded."""
+    from qiita_control_plane.actions.library import sync_feature_genome_data
+
+    return await sync_feature_genome_data(
+        pool=pool,
+        dest=Path(data_plane["upload_staging_root"]) / "feature_genome" / "feature_genome.parquet",
+        signing_key=data_plane["secret"],
+        data_plane_url=f"grpc://{LOOPBACK_HOST}:{data_plane['port']}",
+    )
+
+
 def ducklake_connect(data_path: str):
     """Open a short-lived Python DuckDB connection attached to DuckLake at data_path.
 
@@ -399,6 +414,54 @@ def data_plane(signing_key, tmp_path_factory):
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
+
+
+@pytest.fixture
+def flight_client(data_plane):
+    """A Flight client on the module's data plane."""
+    import pyarrow.flight as flight
+
+    client = flight.FlightClient(f"grpc://{LOOPBACK_HOST}:{data_plane['port']}")
+    yield client
+    client.close()
+
+
+@pytest.fixture
+async def cli_cp_client(postgres_pool, signing_key, human_admin_session, data_plane):  # noqa: F811
+    """The control plane over ASGI, wired to the module's data plane and dispatching
+    work tickets to an in-process LocalBackend, with the system admin's PAT. Drains
+    any dispatch still running afterwards, so a flaky workflow cannot leak across
+    tests."""
+    from qiita_control_plane.config import Settings as CPSettings
+    from qiita_control_plane.dispatch import build_dispatch_semaphore
+    from qiita_control_plane.main import app as cp_app
+    from qiita_control_plane.testing.dispatch import opened_data_plane_gate
+
+    from _runner_helpers import LocalComputeBackendClient
+
+    cp_app.state.pool = postgres_pool
+    cp_app.state.settings = CPSettings(
+        database_url="unused-in-test",
+        flight_signing_key=signing_key,
+        data_plane_url=f"grpc://{LOOPBACK_HOST}:{data_plane['port']}",
+        path_scratch_staging=Path(data_plane["upload_staging_root"]),
+        path_scratch_ticket=Path(data_plane["workspace_root"]),
+    )
+    cp_app.state.compute_backend_client = LocalComputeBackendClient()
+    cp_app.state.running_dispatches = set()
+    cp_app.state.dispatch_semaphore = build_dispatch_semaphore()
+    cp_app.state.data_plane_gate = opened_data_plane_gate()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=cp_app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {human_admin_session['token']}"},
+    ) as client:
+        yield client
+    pending = list(cp_app.state.running_dispatches)
+    if pending:
+        _, leftover = await asyncio.wait(pending, timeout=5)
+        for task in leftover:
+            task.cancel()
 
 
 @pytest.fixture

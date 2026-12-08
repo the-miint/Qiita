@@ -41,6 +41,7 @@ from qiita_common.step_log import COMPLETED_KIND, capture_to, receipt, summarize
 from .. import step_progress
 from ..actions.library import (
     ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME,
+    DERIVATION_ROSTER_OUTPUT_BASENAME,
     LIBRARY,
     MINT_ANNOTATION_MAP_OUTPUT_BASENAME,
     MINT_FEATURES_OUTPUT_BASENAME,
@@ -76,6 +77,13 @@ from ._read_ingest import (
 )
 
 _LOG = logging.getLogger(__name__)
+
+# The post-load mirror syncs, each with the Parquet it writes in the attempt's
+# workspace.
+_POST_LOAD_MIRROR_SYNCS = {
+    LibraryPrimitive.SYNC_REFERENCE_EXCLUSION: "reference_exclusion.parquet",
+    LibraryPrimitive.SYNC_FEATURE_GENOME: "feature_genome.parquet",
+}
 
 # =============================================================================
 # Restart-recovery output reconstruction
@@ -221,7 +229,8 @@ async def _reconstruct_completed_outputs(
 def _reconstruct_action_outputs(entry: WorkflowAction, attempt_workspace: Path) -> dict[str, Any]:
     """Deterministic output paths an `action:` primitive wrote, for resume.
     The minting primitives contribute a binding (the feature-map Parquet each wrote
-    into its workspace), as does export-subject-genome-map; the other primitives
+    into its workspace), as do export-subject-genome-map and derive-host-membership
+    (its roster); the other primitives
     produce no bound output.
     (`plan-shards` is handled separately in `_reconstruct_completed_outputs` —
     its bindings come from the DB, not a scratch path.)
@@ -243,6 +252,8 @@ def _reconstruct_action_outputs(entry: WorkflowAction, attempt_workspace: Path) 
         return {entry.outputs[0]: attempt_workspace / MINT_GENE_FEATURES_OUTPUT_BASENAME}
     if entry.name == LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP:
         return {entry.outputs[0]: attempt_workspace / SUBJECT_GENOME_MAP_OUTPUT_BASENAME}
+    if entry.name == LibraryPrimitive.DERIVE_HOST_MEMBERSHIP:
+        return {entry.outputs[0]: attempt_workspace / DERIVATION_ROSTER_OUTPUT_BASENAME}
     if entry.name == LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP:
         return {entry.outputs[0]: attempt_workspace / ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME}
     return {}
@@ -637,6 +648,16 @@ async def _run_action_primitive(
         )
         return {entry.outputs[0]: subject_genome_map_path}
 
+    if entry.name == LibraryPrimitive.DERIVE_HOST_MEMBERSHIP:
+        if entry.inputs:
+            raise RuntimeError(f"{entry.name} takes no inputs; got {entry.inputs!r}")
+        roster_path = await LIBRARY[LibraryPrimitive.DERIVE_HOST_MEMBERSHIP](
+            ctx.pool,
+            ctx.scope_target["reference_idx"],
+            int(bound["source_reference_idx"]),
+            workspace,
+        )
+        return {entry.outputs[0]: roster_path}
     if entry.name == LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP:
         if entry.inputs:
             raise RuntimeError(f"{entry.name} takes no inputs; got {entry.inputs!r}")
@@ -1115,17 +1136,18 @@ async def _run_action_primitive(
         )
         return {}
 
-    if entry.name == LibraryPrimitive.SYNC_REFERENCE_EXCLUSION:
-        # Post-load exclusion sync: re-resolve the GLOBAL blocklist and REPLACE the
-        # data plane's `reference_exclusion` mirror wholesale, so a fresh assembly
-        # of an already-blocked genome (new feature_idx the standing mirror can't
-        # know about) is caught. No file inputs; the dest Parquet lands in this
-        # attempt's workspace, which is under the shared PATH_SCRATCH tree the data
-        # plane re-validates under its scratch_root (same containment the DoGet
-        # exporters rely on). Idempotent full-replace ⇒ safe to re-run on a redrive.
-        await LIBRARY[LibraryPrimitive.SYNC_REFERENCE_EXCLUSION](
+    if entry.name in _POST_LOAD_MIRROR_SYNCS:
+        # A post-load mirror sync: re-read the whole Postgres source and REPLACE the
+        # data plane's lake mirror wholesale (the exclusion blocklist, so a fresh
+        # assembly of an already-blocked genome is caught; `feature_genome`, so the
+        # reference genome map serves the load's links). No file inputs; the dest
+        # Parquet lands in this attempt's workspace, which is under the shared
+        # PATH_SCRATCH tree the data plane re-validates under its scratch_root (same
+        # containment the DoGet exporters rely on). Idempotent full-replace, so safe
+        # to re-run on a redrive.
+        await LIBRARY[entry.name](
             ctx.pool,
-            dest=workspace / "reference_exclusion.parquet",
+            dest=workspace / _POST_LOAD_MIRROR_SYNCS[entry.name],
             signing_key=ctx.signing_key,
             data_plane_url=ctx.data_plane_url,
         )

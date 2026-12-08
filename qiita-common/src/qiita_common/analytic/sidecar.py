@@ -10,6 +10,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..placement_constants import (
+    PLACEMENT_RUN_STATUS_CURRENT,
+    PLACEMENT_RUN_STATUS_STALE,
+    PLACEMENT_RUN_STATUS_UNPLACED,
+    PLACEMENT_RUN_STATUSES,
+)
 from ..taxonomy import (
     RANK_COLUMNS,
     genome_representative_taxonomy_select_sql,
@@ -19,11 +25,19 @@ from ..taxonomy import (
 from .label import published_membership_sql
 from .relations import (
     BLOCKED_FEATURE_TABLE,
+    DENOVO_MAP_TABLE,
+    DENOVO_PLACEMENT_GAP_RELATION,
+    DENOVO_PLACEMENT_GAP_TABLE,
+    DENOVO_PLACEMENT_TABLE,
+    DENOVO_WITHOUT_PLACEMENT_RELATION,
     FEATURE_LABEL_TABLE,
     FEATURE_SEQUENCE_TABLE,
     GENOME_LABEL_TABLE,
     LABELED_RELATION,
     PHYLOGENY_TABLE,
+    PLACEMENT_CANDIDATE_STAGING_TABLE,
+    PLACEMENT_INPUT_RELATION,
+    RESOLVED_TREE_RELATION,
     SHEAR_INPUT_RELATION,
     SHEAR_KEEP_SET_RELATION,
     TAXONOMY_SIDECAR_RELATION,
@@ -67,8 +81,10 @@ PHYLOGENY_COLUMNS = (
 # numbering" in `docs/architecture/reference-data.md`), which a consumer cannot tell
 # apart and does not need to: within one reference it is one numbering either way. It is
 # carried from BEFORE the shear, unlike the `node_index` beside it, which the shear
-# reindexes. No `feature_idx` — a tip is named with the handle its row in the table
-# carries.
+# reindexes. A de novo genome's tip, and the node that its placement split an edge at,
+# are not edges of the reference's tree: miint gives each a NULL `edge_id`
+# (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements).
+# No `feature_idx` — a tip is named with the handle its row in the table carries.
 #
 # The types are written out only because the empty path below has to produce them without
 # the shear; the populated path takes them from `shear_tree`.
@@ -260,17 +276,141 @@ def blocked_feature_table_sql(source: str) -> str:
     return f"CREATE TABLE {BLOCKED_FEATURE_TABLE} AS SELECT DISTINCT feature_idx FROM {source}"
 
 
-def shear_input_statements() -> tuple[str, ...]:
-    """Define the shear's two arguments: the tree with its tips renamed to the handles
-    the table publishes, and the keep-set of those handles.
+# The candidate placements a de novo part's ticket streams from the data plane
+# (`placement_constants.PLACEMENT_GENOME_CANDIDATE_TABLE`), with their DuckDB types, in
+# `PLACEMENT_GENOME_CANDIDATE_COLUMNS` order: the run key, the genome, each candidate
+# edge of the reference's tree it was placed on (`edge_num`, the reference tree's
+# `edge_id`), what `tree_resolve_placement` reads of the placement, and the run's
+# `run_status`. Every candidate goes to `tree_resolve_placement`, which keeps one per
+# genome (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements).
+PLACEMENT_CANDIDATE_SCHEMA = {
+    "prep_sample_idx": "BIGINT",
+    "processing_idx": "BIGINT",
+    "genome_idx": "BIGINT",
+    "edge_num": "BIGINT",
+    "like_weight_ratio": "DOUBLE",
+    "distal_length": "DOUBLE",
+    "pendant_length": "DOUBLE",
+    "run_status": "VARCHAR",
+}
+
+# The staged placements of the published-genome candidates: a current run's
+# candidates, without the run key and status, named by their placement's `params_hash`.
+DENOVO_PLACEMENT_SCHEMA = {
+    "prep_sample_idx": "BIGINT",
+    "genome_idx": "BIGINT",
+    "edge_num": "BIGINT",
+    "like_weight_ratio": "DOUBLE",
+    "distal_length": "DOUBLE",
+    "pendant_length": "DOUBLE",
+    "placement_params_hash": "VARCHAR",
+}
+DENOVO_PLACEMENT_COLUMNS = tuple(DENOVO_PLACEMENT_SCHEMA)
+
+
+def placement_candidate_arrow_schema():
+    """`PLACEMENT_CANDIDATE_SCHEMA` as a `pyarrow.Schema`: what a candidate stream must
+    carry, names and types, before it is staged."""
+    import pyarrow as pa  # noqa: PLC0415
+
+    arrow = {"BIGINT": pa.int64(), "DOUBLE": pa.float64(), "VARCHAR": pa.string()}
+    return pa.schema([(name, arrow[t]) for name, t in PLACEMENT_CANDIDATE_SCHEMA.items()])
+
+
+# Why a prep_sample's de novo genomes have no placement to read: its run was placed over
+# an earlier membership, or its run has not been placed with the current settings at the
+# asked cap fraction (its assembly processing has no such placement, or the placement has
+# no run of it).
+PLACEMENT_GAP_STALE_RUN = "stale_run"
+PLACEMENT_GAP_NO_CURRENT_PLACEMENT = "no_current_placement"
+DENOVO_PLACEMENT_GAP_SCHEMA = {"prep_sample_idx": "BIGINT", "reason": "VARCHAR"}
+
+
+def placement_candidate_staging_sql() -> str:
+    """Create `PLACEMENT_CANDIDATE_STAGING_TABLE`, empty: `PLACEMENT_CANDIDATE_SCHEMA`
+    plus the `placement_params_hash` of the part each row came from."""
+    columns = ", ".join(f"{name} {t}" for name, t in PLACEMENT_CANDIDATE_SCHEMA.items())
+    return (
+        f"CREATE TABLE {PLACEMENT_CANDIDATE_STAGING_TABLE} "
+        f"({columns}, placement_params_hash VARCHAR)"
+    )
+
+
+def placement_candidate_insert_sql(source: str) -> str:
+    """Append one part's candidate stream `source` to
+    `PLACEMENT_CANDIDATE_STAGING_TABLE`, with its placement's `params_hash` bound as
+    `$params_hash`."""
+    return (
+        f"INSERT INTO {PLACEMENT_CANDIDATE_STAGING_TABLE} BY NAME "
+        f"SELECT *, $params_hash AS placement_params_hash FROM {source}"
+    )
+
+
+def placement_unknown_run_status_sql() -> str:
+    """The `run_status` values of the staged candidates outside
+    `PLACEMENT_RUN_STATUS_*`, sorted."""
+    known = ", ".join(f"'{s}'" for s in PLACEMENT_RUN_STATUSES)
+    return (
+        f"SELECT DISTINCT coalesce(run_status, 'NULL') FROM "
+        f"{PLACEMENT_CANDIDATE_STAGING_TABLE} "
+        f"WHERE run_status IS NULL OR run_status NOT IN ({known}) ORDER BY 1"
+    )
+
+
+def denovo_placement_table_sql() -> str:
+    """Stage the current runs' candidates of `PLACEMENT_CANDIDATE_STAGING_TABLE` into
+    `DENOVO_PLACEMENT_TABLE`."""
+    return (
+        f"CREATE TABLE {DENOVO_PLACEMENT_TABLE} AS "
+        f"SELECT {', '.join(DENOVO_PLACEMENT_COLUMNS)} FROM {PLACEMENT_CANDIDATE_STAGING_TABLE} "
+        f"WHERE run_status = '{PLACEMENT_RUN_STATUS_CURRENT}'"
+    )
+
+
+def denovo_placement_gap_table_sql(no_placement_source: str) -> str:
+    """Stage `DENOVO_PLACEMENT_GAP_TABLE` (`DENOVO_PLACEMENT_GAP_SCHEMA`): each
+    prep_sample whose run of the placement is stale, as `PLACEMENT_GAP_STALE_RUN`; each
+    with no run of it, and each of `no_placement_source` (the prep_samples of a part
+    whose assembly processing has no current placement), as
+    `PLACEMENT_GAP_NO_CURRENT_PLACEMENT`."""
+    return (
+        f"CREATE TABLE {DENOVO_PLACEMENT_GAP_TABLE} AS "
+        f"SELECT prep_sample_idx, '{PLACEMENT_GAP_STALE_RUN}' AS reason "
+        f"FROM {PLACEMENT_CANDIDATE_STAGING_TABLE} "
+        f"WHERE run_status = '{PLACEMENT_RUN_STATUS_STALE}' "
+        f"UNION ALL BY NAME "
+        f"SELECT prep_sample_idx, '{PLACEMENT_GAP_NO_CURRENT_PLACEMENT}' AS reason "
+        f"FROM {PLACEMENT_CANDIDATE_STAGING_TABLE} "
+        f"WHERE run_status = '{PLACEMENT_RUN_STATUS_UNPLACED}' "
+        f"UNION ALL BY NAME "
+        f"SELECT prep_sample_idx, '{PLACEMENT_GAP_NO_CURRENT_PLACEMENT}' AS reason "
+        f"FROM {no_placement_source}"
+    )
+
+
+def drop_placement_candidate_staging_sql() -> str:
+    """Release `PLACEMENT_CANDIDATE_STAGING_TABLE` once both placement tables are
+    staged from it."""
+    return f"DROP TABLE {PLACEMENT_CANDIDATE_STAGING_TABLE}"
+
+
+def shear_input_statements(*, denovo: bool) -> tuple[str, ...]:
+    """Define the tree with its tips renamed to the handles the table publishes, the
+    placements of the published de novo genomes (`denovo`: a combined build, which
+    staged `DENOVO_PLACEMENT_TABLE` and `DENOVO_PLACEMENT_GAP_TABLE`), the published de
+    novo genomes with no placement, those of them whose prep_sample has a
+    placement gap with its reason, and the shear's keep-set: the handles the table
+    publishes, except those with no placement.
 
     **The tree is renamed rather than the shear's output translated afterwards**, which
     is what makes one vocabulary structural: the shear matches by name, so a keep-set of
     published handles and a tree that speaks them cannot disagree about which tip is
     which, and the sheared output needs no second pass to name.
 
-    A tip whose feature has no published genome gets a NULL name — measured: `shear_tree`
-    ignores NULL-named tips, so it is sheared away like any tip outside the keep-set.
+    A tip whose feature has no published genome gets a NULL name, which no handle in the
+    keep-set equals, so it is sheared away like any tip outside the keep-set: measured,
+    `shear_tree` ignores a NULL-named tip, and `tree_resolve_placement` returns it named
+    `''` (`resolved_tree_sql`).
     Keeping its own name instead would put a reference-internal FASTA header into a
     published file, and could collide with a handle.
 
@@ -287,8 +427,12 @@ def shear_input_statements() -> tuple[str, ...]:
     genome the feature belongs to, published or not, so a tip would be refused as ambiguous
     on the strength of a genome this table never mentions.
 
-    The keep-set is `GENOME_LABEL_TABLE` itself, so the tips asked for are exactly the
-    rows the table publishes.
+    **A published de novo genome is inserted where it was placed** (`resolved_tree_sql`),
+    named by its handle; every candidate of it goes in, and `tree_resolve_placement`
+    keeps one per genome
+    (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements).
+    One with no placement (`TreeClearance.denovo_without_placement`) has no
+    tip: it is left out of the keep-set and counted, not refused.
     """
     published_names = (
         f"CREATE VIEW {SHEAR_INPUT_RELATION} AS "
@@ -299,24 +443,101 @@ def shear_input_statements() -> tuple[str, ...]:
         f"LEFT JOIN ({published_membership_sql()}) pub ON pub.feature_idx = p.feature_idx "
         f"LEFT JOIN {BLOCKED_FEATURE_TABLE} b ON b.feature_idx = p.feature_idx"
     )
+    placements = (
+        f"CREATE VIEW {PLACEMENT_INPUT_RELATION} AS "
+        # miint reads the edge by the name `edge_id`.
+        f"SELECT l.feature_id AS fragment_id, p.edge_num AS edge_id, p.like_weight_ratio, "
+        f"p.distal_length, p.pendant_length "
+        f"FROM {DENOVO_PLACEMENT_TABLE} p JOIN {GENOME_LABEL_TABLE} l USING (genome_idx)"
+        if denovo
+        else f"CREATE VIEW {PLACEMENT_INPUT_RELATION} AS "
+        f"SELECT CAST(NULL AS VARCHAR) AS fragment_id, CAST(NULL AS BIGINT) AS edge_id, "
+        f"CAST(NULL AS DOUBLE) AS like_weight_ratio, CAST(NULL AS DOUBLE) AS distal_length, "
+        f"CAST(NULL AS DOUBLE) AS pendant_length WHERE false"
+    )
+    without_placement = (
+        f"CREATE VIEW {DENOVO_WITHOUT_PLACEMENT_RELATION} AS "
+        f"SELECT l.feature_id AS name FROM {GENOME_LABEL_TABLE} l "
+        f"SEMI JOIN {DENOVO_MAP_TABLE} m ON m.genome_id = l.genome_idx "
+        f"ANTI JOIN {PLACEMENT_INPUT_RELATION} p ON p.fragment_id = l.feature_id"
+        if denovo
+        else f"CREATE VIEW {DENOVO_WITHOUT_PLACEMENT_RELATION} AS "
+        f"SELECT CAST(NULL AS VARCHAR) AS name WHERE false"
+    )
+    gap = (
+        f"CREATE VIEW {DENOVO_PLACEMENT_GAP_RELATION} AS "
+        f"SELECT DISTINCT w.name, g.reason FROM {DENOVO_WITHOUT_PLACEMENT_RELATION} w "
+        f"JOIN {GENOME_LABEL_TABLE} l ON l.feature_id = w.name "
+        f"JOIN {DENOVO_MAP_TABLE} m ON m.genome_id = l.genome_idx "
+        f"JOIN {DENOVO_PLACEMENT_GAP_TABLE} g ON g.prep_sample_idx = m.prep_sample_idx"
+        if denovo
+        else f"CREATE VIEW {DENOVO_PLACEMENT_GAP_RELATION} AS "
+        f"SELECT CAST(NULL AS VARCHAR) AS name, CAST(NULL AS VARCHAR) AS reason WHERE false"
+    )
     keep_set = (
         f"CREATE VIEW {SHEAR_KEEP_SET_RELATION} AS "
-        f"SELECT feature_id AS name FROM {GENOME_LABEL_TABLE}"
+        f"SELECT feature_id AS name FROM {GENOME_LABEL_TABLE} "
+        f"ANTI JOIN {DENOVO_WITHOUT_PLACEMENT_RELATION} u ON u.name = feature_id"
     )
-    return (published_names, keep_set)
+    return (published_names, placements, without_placement, gap, keep_set)
+
+
+def placement_exists_sql() -> str:
+    """Whether `resolved_tree_sql` has any placement row to insert."""
+    return f"SELECT EXISTS (SELECT 1 FROM {PLACEMENT_INPUT_RELATION})"
+
+
+def resolved_tree_sql(*, has_placements: bool) -> str:
+    """Define `RESOLVED_TREE_RELATION`, the tree the shear reads. With placement rows
+    (`placement_exists_sql`): the renamed tree with each placed genome inserted as a tip
+    by `tree_resolve_placement`
+    (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements),
+    materialized. A tip that the rename left NULL-named comes back named `''`
+    ("Tree tables" under https://the-miint.github.io/duckdb-miint/reading/#newick),
+    which the keep-set never holds. With none: a VIEW of the renamed tree, since
+    `tree_resolve_placement` raises on an empty placement table (duckdb-miint#539)."""
+    columns = ", ".join(TREE_COLUMNS)
+    if not has_placements:
+        return (
+            f"CREATE VIEW {RESOLVED_TREE_RELATION} AS SELECT {columns} FROM {SHEAR_INPUT_RELATION}"
+        )
+    return (
+        f"CREATE TABLE {RESOLVED_TREE_RELATION} AS SELECT {columns} "
+        f"FROM tree_resolve_placement('{SHEAR_INPUT_RELATION}', '{PLACEMENT_INPUT_RELATION}')"
+    )
+
+
+def placement_params_hashes_sql() -> str:
+    """The distinct `params_hash` of each placement with a row for a published genome,
+    sorted so that one build's manifest lists them in one order."""
+    return (
+        f"SELECT DISTINCT p.placement_params_hash FROM {DENOVO_PLACEMENT_TABLE} p "
+        f"SEMI JOIN {GENOME_LABEL_TABLE} l USING (genome_idx) ORDER BY 1"
+    )
 
 
 @dataclass(frozen=True)
 class TreeClearance:
     """Evidence that `check_tree_diagnostics` ran and passed, plus the number of tips the
-    sheared tree will carry — which is the published row count, so a caller can report
-    the size without counting it again.
+    sheared tree will carry — the published row count less the de novo genomes with no
+    placement, so a caller can report the size without counting it again.
 
     Takes the same role `GateClearance` does: every fault the checks catch produces a
     tree somebody would join to the table anyway.
     """
 
     tips: int
+    # Published de novo genomes with no placement, left out of the tree: their
+    # prep_sample has a placement gap (the two counts below), or the placement read has
+    # no candidate for them.
+    denovo_without_placement: int = 0
+    # Of those, the ones whose prep_sample's run was placed over an earlier membership.
+    denovo_stale_run: int = 0
+    # Of those, the ones whose assembly run has not been placed with the current settings
+    # at the asked cap fraction on the reference's active krepp build.
+    denovo_no_current_placement: int = 0
+    # Whether placement rows were inserted, which makes `RESOLVED_TREE_RELATION` a table.
+    has_placements: bool = False
 
     @property
     def statements(self) -> tuple[str, ...]:
@@ -326,7 +547,10 @@ class TreeClearance:
         Iterating this is what keeps the release from being forgotten — the staged tree
         is the largest relation in the recipe and nothing reads it after the shear.
         """
-        return (sheared_tree_table_sql(clearance=self), *drop_phylogeny_statements())
+        return (
+            sheared_tree_table_sql(clearance=self),
+            *drop_phylogeny_statements(resolved_is_table=self.has_placements),
+        )
 
 
 def sheared_tree_table_sql(*, clearance: TreeClearance) -> str:
@@ -359,7 +583,7 @@ def sheared_tree_table_sql(*, clearance: TreeClearance) -> str:
         return f"CREATE TABLE {TREE_TABLE} AS SELECT {casts} WHERE false"
     return (
         f"CREATE TABLE {TREE_TABLE} AS SELECT {', '.join(TREE_COLUMNS)} "
-        f"FROM shear_tree('{SHEAR_INPUT_RELATION}', '{SHEAR_KEEP_SET_RELATION}', "
+        f"FROM shear_tree('{RESOLVED_TREE_RELATION}', '{SHEAR_KEEP_SET_RELATION}', "
         f"collapse := true, ignore_missing := false)"
     )
 
@@ -370,7 +594,7 @@ def tree_diagnostics_sql() -> str:
     what gets sheared."""
     return (
         f"WITH tip AS ("
-        f"SELECT node_index, name FROM {SHEAR_INPUT_RELATION} WHERE is_tip), "
+        f"SELECT node_index, name FROM {RESOLVED_TREE_RELATION} WHERE is_tip), "
         # The handles whose tip the rename dropped as blocked. Read off the STAGED tree
         # rather than the view, because the view is where the name was taken away — by
         # the time a row reaches `tip` there is nothing left to say it was ever blocked.
@@ -386,13 +610,19 @@ def tree_diagnostics_sql() -> str:
         f"GROUP BY k.name) "
         f"SELECT (SELECT count(*) FROM {PHYLOGENY_TABLE}) AS tree_nodes, "
         f"(SELECT count(*) FROM {SHEAR_INPUT_RELATION}) AS shear_nodes, "
-        f"count(*) AS published_rows, "
+        f"(SELECT count(*) FROM {GENOME_LABEL_TABLE}) AS published_rows, "
         f"count(*) FILTER (WHERE tips = 0) AS rows_with_no_tip, "
         f"count(*) FILTER (WHERE tips > 1) AS rows_with_many_tips, "
         f"count(*) FILTER (WHERE tips = 0 AND had_blocked_tip) AS rows_with_blocked_tip, "
         f"min(name) FILTER (WHERE tips = 0) AS untreed_example, "
         f"min(name) FILTER (WHERE tips > 1) AS multi_tip_example, "
-        f"min(name) FILTER (WHERE tips = 0 AND had_blocked_tip) AS blocked_tip_example "
+        f"min(name) FILTER (WHERE tips = 0 AND had_blocked_tip) AS blocked_tip_example, "
+        f"(SELECT count(*) FROM {DENOVO_WITHOUT_PLACEMENT_RELATION}) AS denovo_without_placement, "
+        f"(SELECT count(*) FROM {DENOVO_PLACEMENT_GAP_RELATION} "
+        f"WHERE reason = '{PLACEMENT_GAP_STALE_RUN}') AS denovo_stale_run, "
+        f"(SELECT count(*) FROM {DENOVO_PLACEMENT_GAP_RELATION} "
+        f"WHERE reason = '{PLACEMENT_GAP_NO_CURRENT_PLACEMENT}') AS denovo_no_current_placement, "
+        f"EXISTS (SELECT 1 FROM {PLACEMENT_INPUT_RELATION}) AS has_placements "
         f"FROM per_handle"
     )
 
@@ -408,6 +638,10 @@ def check_tree_diagnostics(
     untreed_example: str | None,
     multi_tip_example: str | None,
     blocked_tip_example: str | None,
+    denovo_without_placement: int,
+    denovo_stale_run: int,
+    denovo_no_current_placement: int,
+    has_placements: bool,
 ) -> TreeClearance:
     """Refuse a tree that cannot honestly be published beside this table, and return the
     clearance `sheared_tree_table_sql` requires.
@@ -458,7 +692,13 @@ def check_tree_diagnostics(
             f"reference's tree, {untreed_example} among them. A tree missing tips the "
             f"table publishes reads as though those rows were left out of the analysis."
         )
-    return TreeClearance(tips=published_rows)
+    return TreeClearance(
+        tips=published_rows - denovo_without_placement,
+        denovo_without_placement=denovo_without_placement,
+        denovo_stale_run=denovo_stale_run,
+        denovo_no_current_placement=denovo_no_current_placement,
+        has_placements=has_placements,
+    )
 
 
 @dataclass(frozen=True)

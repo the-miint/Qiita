@@ -184,6 +184,23 @@ fn verify_export_read_rejects_extra_fields() {
     }
 }
 
+// -------------------- sync_feature_genome --------------------
+
+#[test]
+fn verify_sync_feature_genome_round_trip_and_rejects_extra_fields() {
+    let payload = br#"{"action":"sync_feature_genome","dest":"/scratch/feature_genome.parquet"}"#;
+    let ticket = build_ticket(payload, &test_signing_key(), future_expiry(300));
+    let parsed =
+        verify_sync_feature_genome(&ticket, &test_vk()).expect("valid token should verify");
+    assert_eq!(parsed.action, "sync_feature_genome");
+    assert_eq!(parsed.dest, "/scratch/feature_genome.parquet");
+
+    let extra =
+        br#"{"action":"sync_feature_genome","dest":"/scratch/f.parquet","reference_idx":1}"#;
+    let ticket = build_ticket(extra, &test_signing_key(), future_expiry(300));
+    assert!(verify_sync_feature_genome(&ticket, &test_vk()).is_err());
+}
+
 // -------------------- sync_reference_exclusion --------------------
 
 #[test]
@@ -233,6 +250,56 @@ fn verify_mint_phylogeny_edge_id_rejects_extra_fields() {
         AuthError::MalformedPayload(_) => {}
         other => panic!("expected MalformedPayload, got {other:?}"),
     }
+}
+
+// -------------------- lake_genome_unfilled / fill_lake_genome_idx --------------------
+
+#[test]
+fn verify_lake_genome_unfilled_round_trip_and_rejects_extra_fields() {
+    let ticket = build_ticket(
+        br#"{"action":"lake_genome_unfilled"}"#,
+        &test_signing_key(),
+        future_expiry(300),
+    );
+    let parsed = verify_lake_genome_unfilled(&ticket, &test_vk()).expect("valid token");
+    assert_eq!(parsed.action, "lake_genome_unfilled");
+    let extra = build_ticket(
+        br#"{"action":"lake_genome_unfilled","prep_sample_idx":1}"#,
+        &test_signing_key(),
+        future_expiry(300),
+    );
+    assert!(matches!(
+        verify_lake_genome_unfilled(&extra, &test_vk()).unwrap_err(),
+        AuthError::MalformedPayload(_)
+    ));
+}
+
+#[test]
+fn verify_fill_lake_genome_idx_round_trip_and_rejects_extra_fields() {
+    let ticket = build_ticket(
+        br#"{"action":"fill_lake_genome_idx","dest":"/scratch/staging/g.parquet","runs":[{"prep_sample_idx":1,"processing_idx":2}]}"#,
+        &test_signing_key(),
+        future_expiry(300),
+    );
+    let parsed = verify_fill_lake_genome_idx(&ticket, &test_vk()).expect("valid token");
+    assert_eq!(parsed.action, "fill_lake_genome_idx");
+    assert_eq!(parsed.dest, "/scratch/staging/g.parquet");
+    assert_eq!(
+        (
+            parsed.runs[0].prep_sample_idx,
+            parsed.runs[0].processing_idx
+        ),
+        (1, 2)
+    );
+    let extra = build_ticket(
+        br#"{"action":"fill_lake_genome_idx","dest":"/x","runs":[],"overwrite":true}"#,
+        &test_signing_key(),
+        future_expiry(300),
+    );
+    assert!(matches!(
+        verify_fill_lake_genome_idx(&extra, &test_vk()).unwrap_err(),
+        AuthError::MalformedPayload(_)
+    ));
 }
 
 // -------------------- block-read DoGet ticket members --------------------

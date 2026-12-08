@@ -152,6 +152,7 @@ def _sample(ps: int, accession: str | None = "SAMEA1", state: str = "completed")
 
 def _tables(ps: int, *, seqs=_SEQ, streamed=None, repeat=None, quality=_QUALITY):
     return {
+        (ps, "assembly_membership"): _membership_table(),
         (ps, "assembled_sequence"): _lengths(streamed or seqs),
         (ps, "assembled_sequence_chunks"): _chunks(streamed or seqs, repeat=repeat),
         (ps, "bin_quality"): _quality(quality, prep_sample_idx=ps),
@@ -160,15 +161,10 @@ def _tables(ps: int, *, seqs=_SEQ, streamed=None, repeat=None, quality=_QUALITY)
 
 @pytest.fixture
 def served(monkeypatch):
-    """Install the fakes; the test fills `roster`, `membership` and `tables`."""
-    state = {"roster": [_sample(11)], "membership": {11: _membership_table()}, "tables": {}}
+    """Install the fakes; the test fills `roster` and `tables`."""
+    state = {"roster": [_sample(11)], "tables": {}}
     state["tables"].update(_tables(11))
     monkeypatch.setattr(ax, "_fetch_roster", lambda *a, **k: state["roster"])
-    monkeypatch.setattr(
-        ax,
-        "_fetch_membership",
-        lambda *a, prep_sample_idx, **k: state["membership"][prep_sample_idx],
-    )
     monkeypatch.setattr(
         ax,
         "_mint_run_ticket",
@@ -324,12 +320,18 @@ def test_a_doubled_chunk_is_refused_and_nothing_is_written(served, tmp_path):
     _assert_nothing_written(tmp_path)
 
 
-def test_membership_and_stream_disagreeing_is_refused(served, tmp_path):
-    """A contig the membership lists and the data plane does not serve — what a
-    superseded Postgres row looks like."""
-    streamed = {f: s for f, s in _SEQ.items() if f != 104}
+@pytest.mark.parametrize(
+    "missing",
+    [104, 103],
+    ids=["in one subject", "in two subjects, counted once"],
+)
+def test_a_listed_contig_with_no_sequence_is_refused(served, tmp_path, missing):
+    """A contig the membership lists and the data plane serves no sequence for would
+    drop from its genome. Contig 103 is listed under bin.1 and bin.2, and is still one
+    missing contig."""
+    streamed = {f: s for f, s in _SEQ.items() if f != missing}
     served["tables"].update(_tables(11, streamed=streamed))
-    with pytest.raises(ax.ExportRefused, match="lists 1 contig"):
+    with pytest.raises(ax.ExportRefused, match="1 contig\\(s\\) of this assembly run"):
         _export(served, tmp_path)
     _assert_nothing_written(tmp_path)
 
@@ -370,7 +372,6 @@ def test_two_genomes_with_one_name_are_refused_and_nothing_is_written(served, tm
     """Two prep_samples of one biosample in one export name their subjects alike;
     the first genome written, the LCG, is the first to collide."""
     served["roster"] = [_sample(11), _sample(12)]
-    served["membership"][12] = _membership_table()
     served["tables"].update(_tables(12))
     with pytest.raises(ax.ExportRefused, match="both named 'SAMEA1_u7ctg'"):
         _export(served, tmp_path)

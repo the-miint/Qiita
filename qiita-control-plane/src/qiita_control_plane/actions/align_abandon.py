@@ -51,7 +51,7 @@ from ..repositories.alignment_definition import (
     AlignmentDefinitionNotFound,
 )
 from ..repositories.block import BLOCK_ABANDONED, BLOCK_COMPLETED
-from .library import delete_alignment_block_data
+from .library import DELETE_ALIGNMENT_BLOCK_ACTION, data_plane_refusal, delete_alignment_block_data
 
 
 class AlignPlanRearmed(Exception):
@@ -92,8 +92,8 @@ async def abandon_align_plan(
     """See the module docstring. Returns the fields of `AlignmentPlanAbandonResponse`.
 
     Raises AlignmentDefinitionNotFound, AlignPlanInFlight, AlignPlanRearmed, or
-    pyarrow.flight.FlightError (the purge failed after the abandon committed;
-    re-running this redoes the purge)."""
+    pyarrow.flight.FlightError or DataPlaneRefused (the purge failed after the
+    abandon committed; re-running this redoes the purge)."""
     cohort = align_block_cohort(alignment_idx)
     in_flight = NON_TERMINAL_WORK_TICKET_STATES
     async with pool.acquire() as conn, conn.transaction():
@@ -218,9 +218,10 @@ async def purge_abandoned_prep_samples(
     ]
     if not members:
         return 0
-    return await delete_alignment_block_data(
-        alignment_idx=alignment_idx,
-        members=members,
-        signing_key=signing_key,
-        data_plane_url=data_plane_url,
-    )
+    with data_plane_refusal(DELETE_ALIGNMENT_BLOCK_ACTION):
+        return await delete_alignment_block_data(
+            alignment_idx=alignment_idx,
+            members=members,
+            signing_key=signing_key,
+            data_plane_url=data_plane_url,
+        )
