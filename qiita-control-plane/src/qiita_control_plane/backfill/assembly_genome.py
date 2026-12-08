@@ -71,8 +71,8 @@ _SKIPPED_FLAGGED_SQL = (
 
 @dataclass(frozen=True, slots=True)
 class SkippedRun:
-    """A run whose rows without a `genome_idx` the plan leaves out, its sequenced_sample
-    being ENA-flagged."""
+    """A run with rows that have no `genome_idx` and that the plan leaves out, because the
+    run's sequenced_sample is ENA-flagged."""
 
     prep_sample_idx: int
     processing_idx: int
@@ -132,11 +132,17 @@ async def plan_backfill(pool: asyncpg.Pool) -> BackfillPlan:
     apply reports an empty plan. That emptiness is the completeness signal a
     genome-level roll-up over these contigs wants before it runs.
     """
-    rows = await pool.fetch(_UNMINTED_SUBJECTS_SQL)
-    skipped = await pool.fetch(_SKIPPED_FLAGGED_SQL)
-    already = await pool.fetchval(
-        "SELECT count(*) FROM qiita.assembly_membership WHERE genome_idx IS NOT NULL"
-    )
+    # One snapshot for the three reads, so a row stamped or flagged between them is
+    # counted in exactly one of them.
+    async with (
+        pool.acquire() as conn,
+        conn.transaction(isolation="repeatable_read", readonly=True),
+    ):
+        rows = await conn.fetch(_UNMINTED_SUBJECTS_SQL)
+        skipped = await conn.fetch(_SKIPPED_FLAGGED_SQL)
+        already = await conn.fetchval(
+            "SELECT count(*) FROM qiita.assembly_membership WHERE genome_idx IS NOT NULL"
+        )
     # The five selected names ARE the five fields, so a column renamed on one side
     # and not the other is a TypeError here rather than a silently misfiled value.
     return BackfillPlan(
