@@ -20,15 +20,12 @@ from qiita_common.api_paths import (
     PATH_REFERENCE_PREFIX,
 )
 from qiita_common.auth_constants import Scope
-from qiita_common.models import (
-    HostContigFlag,
-    ReferenceDerivation,
-    ReferenceDeriveRequest,
-)
+from qiita_common.models import ReferenceDerivation, ReferenceDeriveRequest
 
 from ..auth.guards import require_complete_profile, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..deps import get_db_pool
+from ..repositories.host_contig_flag import flag_model
 from ..repositories.reference_derivation import (
     DerivationKeepsNothing,
     NoActiveHostContigFlag,
@@ -52,7 +49,7 @@ async def _derivation(conn: asyncpg.Connection, reference_idx: int):
     return ReferenceDerivation.model_validate(
         {
             **dict(derivation),
-            "excluded": [HostContigFlag.model_validate(dict(r)) for r in excluded],
+            "excluded": [flag_model(r) for r in excluded],
         }
     )
 

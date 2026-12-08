@@ -203,10 +203,13 @@ from qiita_common.models.ena_import import (
 from qiita_common.models.health import HealthResponse, HealthStatus
 from qiita_common.models.host_contig_flag import (
     MAX_HOST_CONTIG_FLAG_TARGETS,
+    MAX_HOST_CONTIG_MASK_INTERVALS,
     HostContigFlag,
     HostContigFlagCreateRequest,
     HostContigFlagMutationResponse,
+    HostContigSequence,
     HostContigTargets,
+    MaskInterval,
 )
 from qiita_common.models.host_filter_profile import (
     HostFilterOutcome,
@@ -648,10 +651,13 @@ __all__ = [
     "HostFilterResolution",
     # Host contig flag.
     "MAX_HOST_CONTIG_FLAG_TARGETS",
+    "MAX_HOST_CONTIG_MASK_INTERVALS",
     "HostContigFlag",
     "HostContigFlagCreateRequest",
     "HostContigFlagMutationResponse",
+    "HostContigSequence",
     "HostContigTargets",
+    "MaskInterval",
     # Reference derivation.
     "HOST_CONTIG_EXCLUSION",
     "ReferenceDerivation",

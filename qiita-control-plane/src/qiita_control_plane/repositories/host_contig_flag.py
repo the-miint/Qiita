@@ -7,17 +7,42 @@ an open transaction.
 """
 
 import asyncpg
+from qiita_common.models import HostContigFlag, HostContigSequence
 
-# A flag row with its member's accession joined in. The accession is not a column
-# of host_contig_flag (the composite FK names the member that carries it).
+# One of a flag's mask interval columns, as an array in start order; NULL for a flag
+# with no interval.
+_MASK_COLUMN = (
+    "(SELECT array_agg(i.{col} ORDER BY i.start_bp) FROM qiita.host_contig_flag_mask_interval i"
+    " WHERE i.host_contig_flag_idx = f.host_contig_flag_idx) AS mask_{col}s"
+)
+
+# A flag row with its member's accession joined in, and its mask intervals as two
+# parallel arrays (`flag_model` pairs them). The accession is not a column of
+# host_contig_flag (the composite FK names the member that carries it).
 FLAG_COLUMNS = (
-    "f.host_contig_flag_idx, f.reference_idx, f.feature_idx, m.accession, f.reason,"
-    " f.flagged_by_idx, f.flagged_at, f.unflagged_at, f.unflagged_by_idx"
+    "f.host_contig_flag_idx, f.reference_idx, f.feature_idx, m.accession, f.contig_name,"
+    " f.frame_sequence_hash, f.sequence_length_bp, f.reason,"
+    " f.flagged_by_idx, f.flagged_at, f.unflagged_at, f.unflagged_by_idx, "
+    + _MASK_COLUMN.format(col="start_bp")
+    + ", "
+    + _MASK_COLUMN.format(col="stop_bp")
 )
 FLAG_JOIN = (
     "JOIN qiita.reference_membership m"
     " ON m.reference_idx = f.reference_idx AND m.feature_idx = f.feature_idx"
 )
+
+
+def flag_model(row: asyncpg.Record) -> HostContigFlag:
+    """A `FLAG_COLUMNS` row as the API model, its mask arrays paired into intervals."""
+    fields = dict(row)
+    starts, stops = fields.pop("mask_start_bps"), fields.pop("mask_stop_bps")
+    fields["mask_intervals"] = (
+        None
+        if starts is None
+        else [{"start_bp": a, "stop_bp": b} for a, b in zip(starts, stops, strict=True)]
+    )
+    return HostContigFlag.model_validate(fields)
 
 
 class UnresolvedContig(Exception):
@@ -36,6 +61,41 @@ class AmbiguousAccession(Exception):
     def __init__(self, accessions: list[str]):
         super().__init__(f"accessions held by more than one member: {accessions}")
         self.accessions = accessions
+
+
+class MaskConflict(Exception):
+    """Contigs already actively flagged with other mask intervals (or none where these
+    have some, or the other way round), by contig name, sorted. A re-flag that kept
+    the active flag would report the contig unchanged while ignoring the intervals
+    asked for, so it is refused; unflag first."""
+
+    def __init__(self, contig_names: list[str]):
+        super().__init__(f"already flagged with other mask intervals: {contig_names}")
+        self.contig_names = contig_names
+
+
+async def resolve_member_sequences(
+    db: asyncpg.Pool | asyncpg.Connection,
+    reference_idx: int,
+    sequences: list[HostContigSequence],
+) -> dict[str, int]:
+    """`{contig_name: feature_idx}` for contigs named by their canonical hash. A hash
+    names one feature at most (`qiita.feature.sequence_hash` is unique), so the only
+    failure is a contig that is not a member: raises UnresolvedContig naming each."""
+    rows = await db.fetch(
+        "SELECT t.contig_name, m.feature_idx"
+        " FROM unnest($2::text[], $3::uuid[]) AS t(contig_name, sequence_hash)"
+        " LEFT JOIN qiita.feature f ON f.sequence_hash = t.sequence_hash"
+        " LEFT JOIN qiita.reference_membership m"
+        "   ON m.reference_idx = $1 AND m.feature_idx = f.feature_idx",
+        reference_idx,
+        [s.contig_name for s in sequences],
+        [s.sequence_hash for s in sequences],
+    )
+    missing = sorted(r["contig_name"] for r in rows if r["feature_idx"] is None)
+    if missing:
+        raise UnresolvedContig(missing)
+    return {r["contig_name"]: r["feature_idx"] for r in rows}
 
 
 async def resolve_member_features(
@@ -107,6 +167,92 @@ async def flag_contigs(
         reason,
         flagged_by_idx,
     )
+
+
+async def flag_sequences(
+    conn: asyncpg.Connection,
+    *,
+    reference_idx: int,
+    sequences: list[HostContigSequence],
+    feature_idxs: dict[str, int],
+    reason: str,
+    flagged_by_idx: int,
+) -> list[asyncpg.Record]:
+    """Flag each contig named by its sequence (`feature_idxs` from
+    `resolve_member_sequences`), recording its name, frame and length, and its mask
+    intervals. A contig already actively flagged with the same intervals keeps its
+    flag and is absent from the result; one flagged with other intervals raises
+    MaskConflict. Must run inside the caller's transaction, so a conflict leaves
+    nothing behind. Returns the created rows, ordered by feature_idx."""
+    by_feature = {feature_idxs[s.contig_name]: s for s in sequences}
+    created = await conn.fetch(
+        "INSERT INTO qiita.host_contig_flag (reference_idx, feature_idx, reason, flagged_by_idx,"
+        " contig_name, frame_sequence_hash, sequence_length_bp)"
+        " SELECT $1, t.feature_idx, $2, $3, t.contig_name, t.frame, t.length"
+        " FROM unnest($4::bigint[], $5::text[], $6::uuid[], $7::bigint[])"
+        "   AS t(feature_idx, contig_name, frame, length)"
+        " ON CONFLICT DO NOTHING"
+        " RETURNING host_contig_flag_idx, feature_idx",
+        reference_idx,
+        reason,
+        flagged_by_idx,
+        list(by_feature),
+        [s.contig_name for s in by_feature.values()],
+        [s.frame_sequence_hash for s in by_feature.values()],
+        [s.sequence_length_bp for s in by_feature.values()],
+    )
+    created_flags = {r["feature_idx"]: r["host_contig_flag_idx"] for r in created}
+    await _refuse_other_masks(conn, reference_idx, by_feature, set(created_flags))
+    intervals = [
+        (flag_idx, by_feature[feature_idx].sequence_length_bp, i.start_bp, i.stop_bp)
+        for feature_idx, flag_idx in created_flags.items()
+        for i in by_feature[feature_idx].mask_intervals or ()
+    ]
+    if intervals:
+        await conn.executemany(
+            "INSERT INTO qiita.host_contig_flag_mask_interval"
+            " (host_contig_flag_idx, sequence_length_bp, start_bp, stop_bp)"
+            " VALUES ($1, $2, $3, $4)",
+            intervals,
+        )
+    return await conn.fetch(
+        f"SELECT {FLAG_COLUMNS} FROM qiita.host_contig_flag f {FLAG_JOIN}"
+        " WHERE f.host_contig_flag_idx = ANY($1::bigint[]) ORDER BY f.feature_idx",
+        list(created_flags.values()),
+    )
+
+
+async def _refuse_other_masks(
+    conn: asyncpg.Connection,
+    reference_idx: int,
+    by_feature: dict[int, HostContigSequence],
+    created: set[int],
+) -> None:
+    """Raise MaskConflict for each requested contig that kept an active flag whose
+    intervals, or the frame they are counted on, differ from the request's."""
+    kept = [feature_idx for feature_idx in by_feature if feature_idx not in created]
+    if not kept:
+        return
+    rows = await conn.fetch(
+        f"SELECT {FLAG_COLUMNS} FROM qiita.host_contig_flag f {FLAG_JOIN}"
+        " WHERE f.reference_idx = $1 AND f.feature_idx = ANY($2::bigint[])"
+        "   AND f.unflagged_at IS NULL",
+        reference_idx,
+        kept,
+    )
+    conflicts = []
+    for row in rows:
+        active = flag_model(row)
+        wanted = by_feature[row["feature_idx"]]
+        # The frame only matters when there are intervals counted on it.
+        same = active.mask_intervals == wanted.mask_intervals and (
+            wanted.mask_intervals is None
+            or active.frame_sequence_hash == wanted.frame_sequence_hash
+        )
+        if not same:
+            conflicts.append(wanted.contig_name)
+    if conflicts:
+        raise MaskConflict(sorted(conflicts))
 
 
 async def unflag_contigs(

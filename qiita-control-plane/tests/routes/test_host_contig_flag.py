@@ -8,6 +8,7 @@ the scope gate, and that an accession carrying pangenome `#` separators works.
 
 import asyncio
 import secrets
+import uuid
 
 import pytest
 import pytest_asyncio
@@ -247,3 +248,140 @@ async def test_an_unflag_waits_out_a_delete_of_its_reference(ctx):
         ),
     )
     assert resp.status_code == 404, resp.text
+
+
+# ---------------------------------------------------------------------------
+# By sequence, whole or masked
+# ---------------------------------------------------------------------------
+
+
+async def _hash_of(ctx, accession: str) -> str:
+    """The canonical hash the member's feature was minted under."""
+    return str(
+        await ctx["pool"].fetchval(
+            "SELECT sequence_hash FROM qiita.feature WHERE feature_idx = $1",
+            ctx["features"][accession],
+        )
+    )
+
+
+async def _sequence(ctx, accession: str, *, length: int = 1000, intervals=None) -> dict:
+    """The body entry naming `accession`'s member by its sequence, as the CLI builds it
+    from a FASTA (the frame hash stands in for the md5 the CLI would compute)."""
+    entry = {
+        "contig_name": accession,
+        "sequence_hash": await _hash_of(ctx, accession),
+        "frame_sequence_hash": str(uuid.uuid4()),
+        "sequence_length_bp": length,
+    }
+    if intervals is not None:
+        entry["mask_intervals"] = [{"start_bp": a, "stop_bp": b} for a, b in intervals]
+    return entry
+
+
+async def test_flag_by_sequence_leaves_out_or_masks(ctx):
+    """A member with no accession (a reference loaded before the column existed) is
+    found by its sequence; one contig is left out, the other masked over a region."""
+    await ctx["pool"].execute(
+        "UPDATE qiita.reference_membership SET accession = NULL WHERE reference_idx = $1",
+        ctx["host_idx"],
+    )
+    whole = await _sequence(ctx, _EBV, length=171_823)
+    masked = await _sequence(ctx, _HG, length=1_167_810, intervals=[(292, 23_647)])
+    resp = await ctx["admin"].post(
+        _url(ctx["host_idx"]), json={"sequences": [whole, masked], "reason": "EBV"}
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["unchanged_feature_idxs"] == []
+
+    listed = {f["contig_name"]: f for f in (await ctx["admin"].get(_url(ctx["host_idx"]))).json()}
+    assert listed[_EBV]["feature_idx"] == ctx["features"][_EBV]
+    assert listed[_EBV]["accession"] is None
+    assert listed[_EBV]["mask_intervals"] is None
+    assert listed[_EBV]["sequence_length_bp"] == 171_823
+    assert listed[_HG]["mask_intervals"] == [{"start_bp": 292, "stop_bp": 23_647}]
+    assert listed[_HG]["frame_sequence_hash"] == masked["frame_sequence_hash"]
+
+
+async def test_reflag_by_sequence_with_the_same_masks_is_unchanged(ctx):
+    body = {"sequences": [await _sequence(ctx, _HG, intervals=[(10, 20)])], "reason": "EBV"}
+    await ctx["admin"].post(_url(ctx["host_idx"]), json=body)
+    resp = await ctx["admin"].post(_url(ctx["host_idx"]), json=body)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["changed"] == []
+    assert resp.json()["unchanged_feature_idxs"] == [ctx["features"][_HG]]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ([(10, 20)], [(10, 30)]),
+        ([(10, 20)], None),
+        (None, [(10, 20)]),
+    ],
+    ids=["other-intervals", "now-whole", "now-masked"],
+)
+async def test_reflag_with_other_masks_is_refused_and_writes_nothing(ctx, first, second):
+    """Keeping the active flag would report the contig unchanged while ignoring the
+    intervals asked for."""
+    first_body = {"sequences": [await _sequence(ctx, _HG, intervals=first)], "reason": "EBV"}
+    assert (await ctx["admin"].post(_url(ctx["host_idx"]), json=first_body)).status_code == 201
+    second_body = {
+        "sequences": [
+            await _sequence(ctx, _EBV),
+            await _sequence(ctx, _HG, intervals=second),
+        ],
+        "reason": "EBV",
+    }
+    resp = await ctx["admin"].post(_url(ctx["host_idx"]), json=second_body)
+    assert resp.status_code == 409, resp.text
+    assert _HG in resp.json()["detail"]
+    listed = (await ctx["admin"].get(_url(ctx["host_idx"]))).json()
+    assert [f["contig_name"] for f in listed] == [_HG]
+
+
+async def test_reflag_whole_after_a_flag_by_accession_is_unchanged(ctx):
+    await ctx["admin"].post(_url(ctx["host_idx"]), json={"accessions": [_EBV], "reason": "EBV"})
+    resp = await ctx["admin"].post(
+        _url(ctx["host_idx"]), json={"sequences": [await _sequence(ctx, _EBV)], "reason": "EBV"}
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["unchanged_feature_idxs"] == [ctx["features"][_EBV]]
+
+
+async def test_a_sequence_no_member_has_is_422_and_flags_nothing(ctx):
+    stranger = {**(await _sequence(ctx, _EBV)), "contig_name": "elsewhere"}
+    stranger["sequence_hash"] = str(uuid.uuid4())
+    resp = await ctx["admin"].post(
+        _url(ctx["host_idx"]),
+        json={"sequences": [await _sequence(ctx, _HG), stranger], "reason": "EBV"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert "elsewhere" in resp.json()["detail"]
+    assert (await ctx["admin"].get(_url(ctx["host_idx"]))).json() == []
+
+
+async def test_a_sequence_of_another_references_member_is_422(ctx):
+    other_idx, other = await seed_host_reference_with_members(
+        ctx["pool"],
+        name=f"hcf-other-{secrets.token_hex(4)}",
+        created_by_idx=ctx["admin_session"]["principal_idx"],
+        accessions=["elsewhere"],
+    )
+    ctx["refs"].append(other_idx)
+    foreign = await ctx["pool"].fetchval(
+        "SELECT sequence_hash FROM qiita.feature WHERE feature_idx = $1", other["elsewhere"]
+    )
+    entry = {**(await _sequence(ctx, _HG)), "contig_name": "elsewhere"}
+    entry["sequence_hash"] = str(foreign)
+    resp = await ctx["admin"].post(
+        _url(ctx["host_idx"]), json={"sequences": [entry], "reason": "EBV"}
+    )
+    assert resp.status_code == 422, resp.text
+
+
+async def test_wet_lab_admin_cannot_flag_by_sequence(ctx):
+    resp = await ctx["wet"].post(
+        _url(ctx["host_idx"]), json={"sequences": [await _sequence(ctx, _HG)], "reason": "EBV"}
+    )
+    assert resp.status_code == 403, resp.text
