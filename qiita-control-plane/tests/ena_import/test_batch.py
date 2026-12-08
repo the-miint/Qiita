@@ -3763,7 +3763,7 @@ async def test_run_list_names_an_exception_raised_without_a_message(
 async def test_absorbed_run_list_names_an_exception_raised_without_a_message(
     batch_app, postgres_pool, admin_principal, download_ena_study_action, batch_cleanup, monkeypatch
 ):
-    """The same for a run-list item a whole-study item absorbed, which fails while it
+    """The same for a run-list item that a whole-study item absorbed, which fails while it
     follows that item's downloads."""
     from qiita_control_plane.ena_import import batch as batch_module
 
