@@ -7,9 +7,8 @@ The accepted forms are miint's `insdc_accession_kind`
 (https://the-miint.github.io/duckdb-miint/insdc_ena/#insdc-accession-kind): a known
 prefix followed by ASCII digits, with one optional upper-case letter after a sample
 prefix. This copy exists because the CLI and the control plane's request validation
-refuse a bad accession with no miint connection to ask; the control plane's
-`tests/ena_import/test_insdc_accession_parity.py` holds it to miint's. Surrounding
-whitespace is stripped first, as miint's read functions do for an argument.
+refuse a bad accession with no miint connection to ask; a control-plane test holds it
+to miint's. Surrounding whitespace is stripped before matching.
 """
 
 from __future__ import annotations

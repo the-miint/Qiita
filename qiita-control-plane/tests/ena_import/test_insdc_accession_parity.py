@@ -1,8 +1,6 @@
 """`qiita_common.insdc_accession` classifies an accession exactly as miint's
-`insdc_accession_kind` does.
-
-The Python check stays because the CLI and request validation run without miint; this
-holds it to miint's rule. It runs here because this suite stages miint for every test.
+`insdc_accession_kind` does. It lives here because this suite stages miint for every
+test.
 """
 
 import itertools
@@ -12,7 +10,8 @@ from qiita_common.insdc_accession import InvalidInsdcAccessionError, detect_acce
 
 from qiita_control_plane.miint import connect_with_miint_staged
 
-# miint's documented prefixes (insdc_ena.md, "INSDC Accession Kind"), spelled out here
+# miint's documented prefixes
+# (https://the-miint.github.io/duckdb-miint/insdc_ena/#insdc-accession-kind), spelled out here
 # rather than read from the Python table, so a prefix only one side knows fails.
 _PREFIXES = {
     "study": ("PRJEB", "PRJNA", "PRJDB", "ERP", "SRP", "DRP"),
@@ -65,8 +64,8 @@ def _python_kind(accession: str) -> str | None:
 
 @pytest.fixture(scope="module")
 def miint_kinds() -> dict[str, str | None]:
-    # The Python check strips surrounding whitespace, as miint's read functions do for
-    # an argument; the scalar itself does not, so it is given the stripped string.
+    # The Python check strips surrounding whitespace and the scalar does not, so the
+    # scalar is given the stripped string.
     with connect_with_miint_staged() as conn:
         rows = conn.execute(
             "SELECT a, insdc_accession_kind(trim(a, ' \t\n\r')) FROM unnest($cases) t(a)",
