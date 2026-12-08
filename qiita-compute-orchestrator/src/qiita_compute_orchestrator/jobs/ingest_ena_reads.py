@@ -452,9 +452,9 @@ def _stage_run_reads(
 # The text miint writes to `miint_warnings()` for each file of a run that
 # `read_ena_sequences` read without checking its md5, whatever the reason
 # (https://the-miint.github.io/duckdb-miint/insdc_ena/, `verify_md5`). Its tests
-# assert the text; its docs do not give it. `SET logging_storage='stderr'` or
-# `SET warnings_as_errors=true` would keep the row out of `miint_warnings()`; the job
-# sets neither.
+# assert the text; its docs do not give it. The DuckDB settings that keep the row out
+# of `miint_warnings()` are listed at https://the-miint.github.io/duckdb-miint/utilities/
+# ("Interactions with DuckDB logging settings"); the job sets neither.
 _MD5_SKIPPED_WARNING = "read_ena_sequences: WARNING: md5 verification skipped for run '{run}'"
 
 
