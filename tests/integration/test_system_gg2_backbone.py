@@ -46,9 +46,6 @@ from pathlib import Path
 import duckdb
 import pyarrow.flight as flight
 import pytest
-from httpx import ASGITransport, AsyncClient
-
-from _runner_helpers import LocalComputeBackendClient
 
 DATA_DIR = Path(__file__).parent.parent.parent / "localdocs" / "scratch"
 FASTA = DATA_DIR / "2024.09.backbone.sequence.fna.gz"
@@ -116,15 +113,6 @@ def gg2_genome_map(tmp_path):
 
 
 @pytest.fixture
-def flight_client(data_plane):
-    from qiita_common.api_paths import LOOPBACK_HOST
-
-    client = flight.FlightClient(f"grpc://{LOOPBACK_HOST}:{data_plane['port']}")
-    yield client
-    client.close()
-
-
-@pytest.fixture
 async def synced_reference_add_action(postgres_pool, tmp_path):
     """Sync workflows/reference-add/1.0.0.yaml into qiita.action so the
     CLI's POST /work-ticket (which hard-codes action_version='1.0.0')
@@ -172,45 +160,6 @@ async def gg2_reference(postgres_pool, human_admin_session):
         "DELETE FROM qiita.reference_membership WHERE reference_idx = $1", idx
     )
     await postgres_pool.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", idx)
-
-
-@pytest.fixture
-async def cli_cp_client(postgres_pool, signing_key, human_admin_session, data_plane):
-    """Same shape as the e2e test's cli_cp_client — wires cp_app.state so
-    POST /work-ticket can fire schedule_dispatch against a real backend."""
-    from qiita_common.api_paths import LOOPBACK_HOST
-    from qiita_control_plane.config import Settings as CPSettings
-    from qiita_control_plane.dispatch import build_dispatch_semaphore
-    from qiita_control_plane.main import app as cp_app
-    from qiita_control_plane.testing.dispatch import opened_data_plane_gate
-
-    cp_app.state.pool = postgres_pool
-    cp_app.state.settings = CPSettings(
-        database_url="unused-in-test",
-        flight_signing_key=signing_key,
-        data_plane_url=f"grpc://{LOOPBACK_HOST}:{data_plane['port']}",
-        path_scratch_staging=Path(data_plane["upload_staging_root"]),
-        path_scratch_ticket=Path(data_plane["workspace_root"]),
-    )
-    cp_app.state.compute_backend_client = LocalComputeBackendClient()
-    cp_app.state.running_dispatches = set()
-    cp_app.state.dispatch_semaphore = build_dispatch_semaphore()
-    cp_app.state.data_plane_gate = opened_data_plane_gate()
-
-    async with AsyncClient(
-        transport=ASGITransport(app=cp_app),
-        base_url="http://test",
-        headers={"Authorization": f"Bearer {human_admin_session['token']}"},
-    ) as client:
-        yield client
-
-    import asyncio
-
-    pending = list(cp_app.state.running_dispatches)
-    if pending:
-        _, leftover = await asyncio.wait(pending, timeout=10)
-        for task in leftover:
-            task.cancel()
 
 
 async def test_gg2_backbone_full_pipeline(

@@ -3,11 +3,13 @@
 `LocalComputeBackendClient` shapes a LocalBackend behind the
 ComputeBackendClient protocol so the runner can call it without HTTP —
 useful for in-process integration tests where spinning up the
-orchestrator would just add ceremony.
+orchestrator would just add ceremony. `signed_stream_opener` stands in for a
+job's DoGet stream opener the same way.
 """
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from qiita_common.models import StepHandleWire, StepStatusWire
@@ -94,3 +96,28 @@ class LocalComputeBackendClient:
         # there is never an orphaned job to adopt — always empty (protocol
         # parity with ComputeBackendClient for the runner's resume path).
         return []
+
+
+def signed_stream_opener(data_plane: dict, table: str, default_relation: str):
+    """A drop-in for a native job's `open_reference_*_stream` that signs the DoGet
+    ticket for `table` with the fixture data plane's secret and streams it through
+    the real `open_doget_stream`, in place of the control-plane ticket hop (which
+    has its own tests). Scoped to `feature_idx` when given, else the whole
+    reference."""
+    from qiita_common.api_paths import LOOPBACK_HOST
+    from qiita_compute_orchestrator.data_plane_client import open_doget_stream
+    from qiita_control_plane.auth.tickets import sign_ticket
+
+    @asynccontextmanager
+    async def opener(conn, *, reference_idx, feature_idx=None, relation=default_relation):
+        ticket_filter: dict = {"reference_idx": [reference_idx]}
+        if feature_idx is not None:
+            ticket_filter["feature_idx"] = feature_idx
+        ticket = sign_ticket(table=table, filter=ticket_filter, secret=data_plane["secret"])
+        url = f"grpc://{LOOPBACK_HOST}:{data_plane['port']}"
+        with open_doget_stream(
+            conn, data_plane_url=url, ticket_bytes=ticket, relation=relation
+        ) as rel:
+            yield rel
+
+    return opener

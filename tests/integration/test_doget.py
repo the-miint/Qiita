@@ -10,7 +10,6 @@ import time
 import pyarrow as pa
 import pyarrow.flight as flight
 import pytest
-from qiita_common.api_paths import LOOPBACK_HOST
 
 from conftest import ducklake_connect
 
@@ -102,13 +101,6 @@ def _seed_assembly_rows(data_plane):
 
 def _assembly_run_filter(prep_sample_idx=ASSEMBLY_SAMPLE, processing_idx=ASSEMBLY_RUN):
     return {"prep_sample_idx": [prep_sample_idx], "processing_idx": [processing_idx]}
-
-
-@pytest.fixture
-def flight_client(data_plane):
-    client = flight.FlightClient(f"grpc://{LOOPBACK_HOST}:{data_plane['port']}")
-    yield client
-    client.close()
 
 
 def _sign_ticket(table, filter_dict, secret_bytes, *, expiry_epoch=None):

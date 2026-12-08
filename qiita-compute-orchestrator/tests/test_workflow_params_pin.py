@@ -345,9 +345,9 @@ def test_build_rype_index_cpu_stays_within_duckdb_threads():
     """`build_rype_index`'s baseline `cpu:` must not exceed its `_DUCKDB_THREADS`, in
     every workflow that declares the step.
 
-    A BOUND, not the equality the pins above assert, because the two workflows
-    declaring this step disagree: `host-reference-add` runs it at cpu 4 and
-    `local-host-reference-add` at cpu 8, against a pool of 8.
+    A BOUND, not the equality the pins above assert, because the workflows
+    declaring this step disagree: `local-host-reference-add` runs it at cpu 8, the
+    others at cpu 4, against a pool of 8.
 
     Which of the two is right turns on whether `rype_index_create`'s build
     parallelism comes from the DuckDB thread pool. miint's rendered docs and its
@@ -370,6 +370,7 @@ def test_build_rype_index_cpu_stays_within_duckdb_threads():
     sites = [
         *_baseline_cpu_every_version("host-reference-add", "build_rype_index"),
         *_baseline_cpu_every_version("local-host-reference-add", "build_rype_index"),
+        *_baseline_cpu_every_version("host-reference-derive", "build_rype_index"),
     ]
     for where, cpu in sites:
         assert cpu <= mod._DUCKDB_THREADS, (
@@ -377,6 +378,19 @@ def test_build_rype_index_cpu_stays_within_duckdb_threads():
             f"build_rype_index._DUCKDB_THREADS={mod._DUCKDB_THREADS}; the pool is the "
             "only thread count this module sets, so cores above it are unreachable"
         )
+
+
+@pytest.mark.parametrize("step", ["reference_derive", "reference_derive_chunks"])
+def test_host_reference_derive_jobs_are_sized_to_their_duckdb_settings(step):
+    """Each derive job's baseline `cpu:` is its DuckDB pool, and its `mem_gb:` holds
+    its DuckDB cap plus that pool's headroom: the cap bounds DuckDB however large the
+    allocation, so memory above that sum is never used, and an OOM retry that doubles
+    the allocation cannot raise the cap."""
+    mod = importlib.import_module(f"qiita_compute_orchestrator.jobs.{step}")
+    need = mod._DUCKDB_MEMORY_CAP_GB + duckdb_headroom_gb(mod._DUCKDB_THREADS)
+    for where, flat in _baselines_every_version("host-reference-derive", step):
+        assert flat.cpu == mod._DUCKDB_THREADS, f"{where}: cpu {flat.cpu}"
+        assert need <= flat.mem_gb < need + 2, f"{where}: mem_gb {flat.mem_gb}, need {need}"
 
 
 def test_assemble_profiles_cover_every_assembler():

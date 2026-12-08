@@ -545,6 +545,127 @@ def test_load_actions_loads_on_disk_host_reference_add_yaml():
     assert _REFERENCE_ADD_ACTION_VERSION == host.version == "1.0.0"
 
 
+def _on_disk_actions_by_id() -> dict:
+    from pathlib import Path
+
+    from qiita_control_plane.actions import load_actions
+
+    actions = load_actions(Path(__file__).resolve().parents[2] / "workflows")
+    return {a.action_id: a for a in actions}
+
+
+_HOST_INDEX_KNOBS = ("build_rype", "build_minimap2", "rype_w", "minimap2_preset")
+
+
+def test_load_actions_loads_on_disk_host_reference_derive_yaml():
+    """`workflows/host-reference-derive/1.0.0.yaml` builds a host reference out of
+    another one's lake rows: the membership copy, the two derive jobs, then
+    host-reference-add's index tail. The tail and its knobs are compared to
+    host-reference-add's whole, so the two workflows cannot build an index
+    differently."""
+    from qiita_common.api_paths import LibraryPrimitive
+    from qiita_common.models import MINIMAP2_HOST_PRESETS, ReferenceStatus, ScopeTargetKind
+
+    by_id = _on_disk_actions_by_id()
+    derive = by_id["host-reference-derive"]
+    host = by_id["host-reference-add"]
+
+    assert derive.target_kind == ScopeTargetKind.REFERENCE
+    assert (derive.success_status, derive.failure_status) == (
+        ReferenceStatus.ACTIVE,
+        ReferenceStatus.FAILED,
+    )
+    assert derive.scopes == host.scopes
+    assert derive.audience == host.audience
+
+    assert [s.name for s in derive.steps] == [
+        "derive-host-membership",
+        "reference_derive",
+        "reference_derive_chunks",
+        "build_rype_index",
+        "build_minimap2_index",
+        "register-files",
+        "register-index",
+        "register-index",
+    ]
+    # It mints no feature, so there is nothing new for an exclusion to catch.
+    assert LibraryPrimitive.SYNC_REFERENCE_EXCLUSION not in {s.name for s in derive.steps}
+
+    membership = derive.steps[0]
+    # The membership is written in `loading`: the runner applies a step's status
+    # before running it, and pending -> loading is the edge a derived reference takes.
+    assert (membership.target_status, membership.inputs, membership.outputs) == (
+        ReferenceStatus.LOADING,
+        [],
+        ["derivation_roster"],
+    )
+    stage, chunks = derive.steps[1], derive.steps[2]
+    for step, output in ((stage, "staging_dir"), (chunks, "reference_sequence_chunks")):
+        assert step.module == f"qiita_compute_orchestrator.jobs.{step.name}"
+        assert step.inputs == ["derivation_roster"]
+        assert step.params == {"source_reference_idx": "source_reference_idx"}
+        assert step.outputs == [output]
+
+    def tail(action):
+        return [
+            s.model_dump()
+            for s in action.steps
+            if s.name in {"build_rype_index", "build_minimap2_index", "register-index"}
+        ]
+
+    assert tail(derive) == tail(host)
+    register_files = next(s for s in derive.steps if s.name == "register-files")
+    assert register_files.inputs == ["staging_dir"]
+
+    schema = derive.context_schema
+    assert schema["required"] == ["source_reference_idx"]
+    assert schema["additionalProperties"] is False
+    for key in _HOST_INDEX_KNOBS:
+        assert schema["properties"][key] == host.context_schema["properties"][key], key
+    assert schema["not"] == host.context_schema["not"]
+    # The CLIs offer exactly the presets every host workflow accepts.
+    for action_id in ("host-reference-add", "local-host-reference-add", "host-reference-derive"):
+        enum = by_id[action_id].context_schema["properties"]["minimap2_preset"]["enum"]
+        assert enum == list(MINIMAP2_HOST_PRESETS), action_id
+
+    from qiita_control_plane.cli._reference_derivation import (
+        HOST_REFERENCE_DERIVE_ACTION_ID,
+        HOST_REFERENCE_DERIVE_ACTION_VERSION,
+    )
+
+    assert (HOST_REFERENCE_DERIVE_ACTION_ID, HOST_REFERENCE_DERIVE_ACTION_VERSION) == (
+        derive.action_id,
+        derive.version,
+    )
+
+
+@pytest.mark.parametrize(
+    ("context", "accepted"),
+    [
+        pytest.param({"source_reference_idx": 4}, True, id="source-only"),
+        pytest.param(
+            {"source_reference_idx": 4, "build_minimap2": False, "rype_w": 25},
+            True,
+            id="rype-only",
+        ),
+        pytest.param({}, False, id="no-source"),
+        pytest.param({"source_reference_idx": 0}, False, id="source-not-positive"),
+        pytest.param({"source_reference_idx": "4"}, False, id="source-not-integer"),
+        pytest.param(
+            {"source_reference_idx": 4, "build_rype": False, "build_minimap2": False},
+            False,
+            id="builds-nothing",
+        ),
+        pytest.param({"source_reference_idx": 4, "rype-w": 25}, False, id="undeclared-key"),
+    ],
+)
+def test_host_reference_derive_context_is_validated(context, accepted):
+    from qiita_control_plane.actions.context_validator import validate_context
+
+    schema = _on_disk_actions_by_id()["host-reference-derive"].context_schema
+    assert (not validate_context(schema, context)) is accepted
+
+
 def test_load_actions_loads_on_disk_local_reference_add_yaml():
     """The actual on-disk `workflows/local-reference-add/1.0.0.yaml` loads as a
     valid ActionDefinition with the local-ingest shape:
@@ -741,8 +862,9 @@ def test_load_actions_loads_on_disk_local_host_reference_add_yaml():
             "WRITE_ASSEMBLY_MEMBERSHIP",
             {"bin_map", "manifest", "feature_map", "genomes_dir"},
         ),
+        ("DERIVE_HOST_MEMBERSHIP", set()),
     ],
-    ids=["write-membership", "write-assembly-membership"],
+    ids=["write-membership", "write-assembly-membership", "derive-host-membership"],
 )
 def test_every_library_primitive_step_declares_the_runner_contract_inputs(primitive, required):
     """Every on-disk step for these primitives must declare `inputs:` exactly the

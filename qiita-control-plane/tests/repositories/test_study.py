@@ -23,11 +23,12 @@ import asyncpg
 import pytest
 import pytest_asyncio
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, SystemRole
-from qiita_common.models import LEGACY_IDX_RESERVED_CEILING, Tier
+from qiita_common.models import LEGACY_IDX_RESERVED_CEILING, Platform, Tier
 
 from qiita_control_plane.repositories import ExistsEntity, fetch_entity_exists
 from qiita_control_plane.repositories import study as study_module
 from qiita_control_plane.repositories.biosample import fetch_biosample
+from qiita_control_plane.repositories.host_filter_profile import insert_host_filter_profile
 from qiita_control_plane.repositories.sequenced_sample import (
     fetch_sequenced_sample_with_prep_sample,
 )
@@ -42,8 +43,10 @@ from qiita_control_plane.repositories.study import (
 )
 from qiita_control_plane.testing.db_seeds import (
     seed_biosample,
+    seed_host_reference,
     seed_sequenced_prep_sample,
     seed_sequenced_sample_subtype,
+    seed_unclaimed_host_term,
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
@@ -603,11 +606,21 @@ async def test_fetch_entity_exists(postgres_pool):
                 owner_idx=owner,
                 sequenced_pool_item_id=_suffix("item"),
             )
+            host_filter_profile = await insert_host_filter_profile(
+                conn,
+                host_term_idx=await seed_unclaimed_host_term(conn),
+                platform=Platform.ILLUMINA,
+                rype_reference_idx=await seed_host_reference(
+                    conn, name=_suffix("exists-host"), created_by_idx=owner
+                ),
+                principal_idx=owner,
+            )
             seeded = {
                 "study": await _insert_study(conn, owner_idx=owner),
                 "sequencing_run": sequencing_run_idx,
                 "prep_sample": prep_sample_idx,
                 "biosample": biosample_idx,
+                "host_filter_profile": host_filter_profile.idx,
             }
 
             actual = {

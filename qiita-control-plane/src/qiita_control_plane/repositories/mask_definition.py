@@ -593,9 +593,8 @@ async def lock_mask(conn: asyncpg.Connection, mask_idx: int) -> asyncpg.Record:
 
 async def lock_active_mask(conn: asyncpg.Connection, mask_idx: int) -> asyncpg.Record:
     """`lock_mask`, raising MaskDefinitionDeprecated if the mask is deprecated, and
-    returning the held row. Called in the transactions that write
-    `work_ticket.mask_idx`, so a deprecation cannot commit between resolving the mask
-    and recording the work under it."""
+    returning the held row: a deprecation of the mask cannot commit before the
+    caller's transaction ends. Each caller says what it records under that hold."""
     row = await lock_mask(conn, mask_idx)
     if row["status"] == MaskDefinitionStatus.DEPRECATED.value:
         raise MaskDefinitionDeprecated(

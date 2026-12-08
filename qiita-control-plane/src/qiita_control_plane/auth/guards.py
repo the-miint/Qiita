@@ -423,6 +423,7 @@ require_study_exists = _existence_guard("study")
 require_sequencing_run_exists = _existence_guard("sequencing_run")
 require_prep_sample_exists = _existence_guard("prep_sample")
 require_biosample_exists = _existence_guard("biosample")
+require_host_filter_profile_exists = _existence_guard("host_filter_profile")
 
 
 def _access_row_allows(

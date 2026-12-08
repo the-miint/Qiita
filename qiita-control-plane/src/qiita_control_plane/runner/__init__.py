@@ -161,6 +161,7 @@ from ._mask import (
     _QC_RESOLVED_MIN_LENGTH,
     MASK_IDX_BINDING,
     AdapterSetHashes,
+    MaskNotRebuildable,
     _adapter_set_hash_legacy,
     _adapter_set_hashes,
     _build_mask_params,
@@ -169,6 +170,7 @@ from ._mask import (
     _persist_mask_idx,
     _workflow_needs_mask,
     mask_params_both_derivations,
+    successor_mask_params,
 )
 from ._placement import placement_processing_params, placement_settings_params
 from ._processing import (
@@ -317,6 +319,7 @@ __all__: list[str] = [
     "_WORK_TICKET_COLS",
     "_WORK_TICKET_FROM",
     "AdapterSetHashes",
+    "MaskNotRebuildable",
     "_adapter_set_hash_legacy",
     "_adapter_set_hashes",
     "_adopt_or_submit",
@@ -391,6 +394,7 @@ __all__: list[str] = [
     "_workflow_needs_adapters",
     "_workflow_needs_mask",
     "mask_params_both_derivations",
+    "successor_mask_params",
     "_workflow_needs_processing",
     "_workflow_needs_staged_masked_reads",
     "_workflow_needs_staged_reads",

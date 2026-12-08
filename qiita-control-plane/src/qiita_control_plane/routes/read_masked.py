@@ -11,9 +11,13 @@ Two routers live here because they are the two halves of one feature:
   out of Flight by construction, so unmasked/human reads are unreachable).
 
 Both are service-account-only, gated on ``Scope.READ_MASKED_DOGET``. Humans
-never mint masks or pull masked reads — the masked-read consumer path is
+never mint an arbitrary config or pull masked reads — the masked-read consumer path is
 service-driven, and the lake retains privacy-sensitive (human/host) reads that
 the ``read_masked`` macro excludes only via an unconditional ``reason='pass'``.
+
+The one human mint is ``POST /mask-definition/{idx}/successor`` (system_admin): not a
+config the caller writes, but the one a submission would now mint for an existing
+mask after its host-filter profile was repointed.
 
 **The three GETs are the human read surface, and are gated differently.** They
 answer which masks exist, what config a mask encodes, and which samples are
@@ -61,6 +65,7 @@ from qiita_common.api_paths import (
     PATH_MASK_DEFINITION_ROOT,
     PATH_MASK_DEFINITION_SAMPLE_STATUS,
     PATH_MASK_DEFINITION_STATUS,
+    PATH_MASK_DEFINITION_SUCCESSOR,
     PATH_MASK_DEFINITION_SYNDNA_READ_COUNT,
     PATH_READ_MASKED_DOGET,
     PATH_READ_MASKED_PREFIX,
@@ -68,6 +73,8 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import Scope
 from qiita_common.models import (
     AS_OF_SCOPE,
+    HOST_FILTER_INDEX_TYPE_MINIMAP2,
+    HOST_FILTER_INDEX_TYPE_RYPE,
     DecisionSetToken,
     DefinitionKind,
     DoGetTicketResponse,
@@ -76,6 +83,7 @@ from qiita_common.models import (
     MaskDefinitionMintRequest,
     MaskDefinitionStatus,
     MaskDefinitionStatusUpdate,
+    MaskDefinitionSuccessorRequest,
     MaskDefinitionSummary,
     MaskPrepSample,
     MaskPrepSampleListResponse,
@@ -96,6 +104,7 @@ from ..auth.guards import (
     require_human,
     require_scope,
     require_service_with_scope,
+    resource_not_found_detail,
 )
 from ..auth.principal import HumanUser, Principal, ServiceAccount
 from ..auth.tickets import sign_ticket
@@ -113,6 +122,7 @@ from ..deps import (
 )
 from ..repositories.block import MASK_SAMPLE_COMPLETED, fetch_mask_sample_state
 from ..repositories.exported_processing import mint_exported_mask_processing
+from ..repositories.host_filter_profile import lock_host_filter_profile, profiles_naming_builds
 from ..repositories.mask_definition import (
     MaskDefinitionDeprecated,
     MaskDefinitionNotFound,
@@ -120,17 +130,20 @@ from ..repositories.mask_definition import (
     fetch_mask_definition_by_idx,
     fetch_mask_prep_samples,
     list_mask_definitions,
+    lock_active_mask,
     mint_mask_definition,
     refuse_deprecating_mask_with_live_work,
     set_mask_sample_states,
     transition_mask_definition_status,
 )
+from ..repositories.reference_derivation import get_derivation
 from ..repositories.syndna_read_count import (
     fetch_mask_syndna_references,
     fetch_syndna_export_roster,
     fetch_syndna_inserts,
     fetch_syndna_read_counts,
 )
+from ..runner import MaskNotRebuildable, successor_mask_params
 from ._helpers import (
     GATE_ROSTER_HARD_CAP,
     authorize_prep_sample_cohort,
@@ -141,6 +154,7 @@ from ._helpers import (
     live_work_http,
     load_groups_as_of,
     mask_exact_read,
+    require_filterable_host_reference,
     resolution_body,
     sees_resolution_tickets,
 )
@@ -727,6 +741,166 @@ async def update_mask_definition_status_route(
         # Reachable for superseded_by = mask_idx, which the wire model cannot see
         # (it does not know the path parameter).
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _mask_record_to_response(row)
+
+
+async def _refuse_unattributed_mask(
+    conn: asyncpg.Connection,
+    mask_idx: int,
+    builds: tuple[int | None, int | None],
+    host_filter_profile_idx: int,
+) -> None:
+    """409 unless the mask's builds tie it to this profile. A mask records its builds,
+    not the profile it resolved them through, so it is attributed to the profile only
+    when the profile was repointed off them and no other profile ever named them."""
+    naming = await profiles_naming_builds(
+        conn, rype_reference_idx=builds[0], minimap2_reference_idx=builds[1]
+    )
+    if host_filter_profile_idx not in naming:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"profile {host_filter_profile_idx} was never repointed away from mask"
+                f" {mask_idx}'s builds {builds}, so a submission through it would not have"
+                " minted this mask; name the host references instead if it was minted"
+                " with explicit ones"
+            ),
+        )
+    if others := sorted(naming - {host_filter_profile_idx}):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"mask {mask_idx}'s builds {builds} are or were also named by profile(s)"
+                f" {others}, so it cannot be told which profile it was minted through"
+            ),
+        )
+
+
+async def _refuse_unrelated_builds(
+    conn: asyncpg.Connection,
+    mask_idx: int,
+    builds: tuple[int | None, int | None],
+    successor_builds: tuple[int | None, int | None],
+) -> None:
+    """409 unless each stage of the explicit successor keeps the mask's own build or
+    takes a reference derived from it, with the same stages present. The explicit form
+    swaps a build for its cleaned derivation; without a profile to resolve through,
+    this is what refuses a mistyped reference instead of minting a mask no submission
+    would name."""
+    stages = zip(
+        (HOST_FILTER_INDEX_TYPE_RYPE, HOST_FILTER_INDEX_TYPE_MINIMAP2),
+        builds,
+        successor_builds,
+        strict=True,
+    )
+    for stage, old, new in stages:
+        if (old is None) != (new is None):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"mask {mask_idx} has {'no' if old is None else 'a'} {stage} stage,"
+                    " and its successor must keep the same stages"
+                ),
+            )
+        if old == new:
+            continue
+        derivation = await get_derivation(conn, new)
+        if derivation is None or derivation["source_reference_idx"] != old:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"reference {new} is not derived from mask {mask_idx}'s {stage} build"
+                    f" {old}; the successor takes the mask's own builds or ones derived"
+                    " from them"
+                ),
+            )
+
+
+@mask_definition_router.post(PATH_MASK_DEFINITION_SUCCESSOR, status_code=201)
+async def mint_mask_successor_route(
+    mask_idx: Annotated[int, Field(gt=0)],
+    body: MaskDefinitionSuccessorRequest,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    caller: HumanUser = Depends(require_human),
+    _scope: Principal = Depends(require_scope(Scope.MASK_DEFINITION_LIFECYCLE)),
+) -> MaskDefinition:
+    """Mint (or return) the mask that a submission would now mint for this mask's
+    config on other host builds: the same params, rebuilt by
+    `runner.successor_mask_params`, with the builds that the body names as the host
+    references. Nothing links the two masks; an output equivalence between them is the
+    record of how they compare.
+
+    The builds are a host-filter profile's current ones, for a mask minted through
+    that profile before it was repointed, so that a later submission resolving
+    through the profile lands on this mask; or two explicit host references, for a
+    mask minted with explicit ones, so that a later submission naming the same
+    references does; each of those keeps the mask's build in its stage or takes a
+    reference derived from it. Either way each build must be able to filter, as for a
+    repoint.
+
+    `404` unknown mask; `422` unknown profile, or an unknown or non-host reference;
+    `409` a deprecated mask, one that already names the builds, a build that is not
+    active or lacks its stage's index, a mask whose builds the profile was never
+    repointed away from or another profile also names (now or before), explicit
+    builds that change the mask's stages or are not derived from its own, or one whose
+    params a submission would no longer build. Gated by `mask_definition:lifecycle`;
+    `auth/scopes.py` says why that scope."""
+    async with tx() as conn:
+        try:
+            await lock_active_mask(conn, mask_idx)
+        except MaskDefinitionNotFound:
+            raise HTTPException(status_code=404, detail=_MSG_MASK_NOT_FOUND)
+        except MaskDefinitionDeprecated as exc:
+            raise HTTPException(status_code=409, detail=exc.detail) from exc
+        mask = dict(await fetch_mask_definition_by_idx(conn, mask_idx))
+        if isinstance(mask["params"], str):
+            mask["params"] = json.loads(mask["params"])
+        builds = (
+            mask["params"].get("host_rype_reference_idx"),
+            mask["params"].get("host_minimap2_reference_idx"),
+        )
+        if body.host_filter_profile_idx is None:
+            current = (body.host_rype_reference_idx, body.host_minimap2_reference_idx)
+        else:
+            profile = await lock_host_filter_profile(conn, body.host_filter_profile_idx)
+            if profile is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail=resource_not_found_detail(
+                        "host_filter_profile", body.host_filter_profile_idx
+                    ),
+                )
+            current = (profile.rype_reference_idx, profile.minimap2_reference_idx)
+        if builds == current:
+            raise HTTPException(
+                status_code=409, detail=f"mask {mask_idx} already names the builds {current}"
+            )
+        if body.host_filter_profile_idx is not None:
+            await _refuse_unattributed_mask(conn, mask_idx, builds, profile.idx)
+        await require_filterable_host_reference(conn, current[0], HOST_FILTER_INDEX_TYPE_RYPE)
+        if current[1] is not None:
+            await require_filterable_host_reference(
+                conn, current[1], HOST_FILTER_INDEX_TYPE_MINIMAP2
+            )
+        if body.host_filter_profile_idx is None:
+            await _refuse_unrelated_builds(conn, mask_idx, builds, current)
+        try:
+            params = successor_mask_params(
+                mask, host_rype_reference_idx=current[0], host_minimap2_reference_idx=current[1]
+            )
+        except MaskNotRebuildable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        try:
+            row = await mint_mask_definition(
+                conn,
+                filter_workflow=params["filter_workflow"],
+                filter_version=params["filter_version"],
+                params=params,
+                principal_idx=caller.principal_idx,
+                adapter_hash_scheme=mask["adapter_hash_scheme"],
+            )
+        except MaskDefinitionDeprecated as exc:
+            raise HTTPException(status_code=409, detail=exc.detail) from exc
     return _mask_record_to_response(row)
 
 

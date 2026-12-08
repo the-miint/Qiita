@@ -1,0 +1,172 @@
+"""Request models for flagging host contigs, repointing a host-filter profile, and
+minting a mask's successor."""
+
+import pytest
+from pydantic import ValidationError
+
+from qiita_common.auth_constants import MAX_REASON_LENGTH
+from qiita_common.models import (
+    MAX_HOST_CONTIG_FLAG_TARGETS,
+    HostContigFlagCreateRequest,
+    HostContigTargets,
+    HostFilterProfileRepointRequest,
+    MaskDefinitionSuccessorRequest,
+)
+
+
+def test_flag_request_accepts_accessions_with_pangenome_separators():
+    req = HostContigFlagCreateRequest(
+        accessions=["chrEBV", "HG02738#2#JBJXQK010000057.1"], reason="EBV contamination"
+    )
+    assert req.accessions == ["chrEBV", "HG02738#2#JBJXQK010000057.1"]
+    assert req.feature_idxs is None
+
+
+def test_flag_request_accepts_feature_idxs():
+    req = HostContigFlagCreateRequest(feature_idxs=[7, 9], reason="EBV contamination")
+    assert req.feature_idxs == [7, 9]
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [
+        {},
+        {"accessions": ["chrEBV"], "feature_idxs": [7]},
+    ],
+)
+def test_flag_request_needs_exactly_one_target_kind(targets):
+    with pytest.raises(ValidationError, match="exactly one of"):
+        HostContigFlagCreateRequest(**targets, reason="x")
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [
+        {"accessions": []},
+        {"feature_idxs": []},
+        {"accessions": ["   "]},
+        {"accessions": ["chr EBV"]},
+        {"feature_idxs": [0]},
+        {"accessions": ["chrEBV", "chrEBV"]},
+        {"feature_idxs": [7, 7]},
+        {"feature_idxs": list(range(1, MAX_HOST_CONTIG_FLAG_TARGETS + 2))},
+    ],
+)
+def test_flag_request_rejects_bad_targets(targets):
+    with pytest.raises(ValidationError):
+        HostContigFlagCreateRequest(**targets, reason="x")
+
+
+@pytest.mark.parametrize(
+    "reason", ["", "   ", "x" * (MAX_REASON_LENGTH + 1)], ids=["empty", "blank", "too-long"]
+)
+def test_flag_request_bounds_reason(reason):
+    with pytest.raises(ValidationError):
+        HostContigFlagCreateRequest(accessions=["chrEBV"], reason=reason)
+
+
+def test_flag_request_forbids_unknown_fields():
+    with pytest.raises(ValidationError):
+        HostContigFlagCreateRequest(accessions=["chrEBV"], reason="x", reference_idx=1)
+
+
+def test_repoint_request_tells_an_omitted_minimap2_from_a_null_one():
+    """Omitted keeps stage 2, null drops it: the route reads which from
+    `model_fields_set`, so the two must stay distinguishable."""
+    kept = HostFilterProfileRepointRequest(rype_reference_idx=5, reason="EBV-clean rebuild")
+    assert "minimap2_reference_idx" not in kept.model_fields_set
+
+    cleared = HostFilterProfileRepointRequest(
+        rype_reference_idx=5, minimap2_reference_idx=None, reason="EBV-clean rebuild"
+    )
+    assert "minimap2_reference_idx" in cleared.model_fields_set
+    assert cleared.minimap2_reference_idx is None
+
+    named = HostFilterProfileRepointRequest(
+        rype_reference_idx=5, minimap2_reference_idx=6, reason="EBV-clean rebuild"
+    )
+    assert named.minimap2_reference_idx == 6
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"rype_reference_idx": 5, "minimap2_reference_idx": None},
+        {"rype_reference_idx": 5, "minimap2_reference_idx": None, "reason": "  "},
+        {"rype_reference_idx": 0, "minimap2_reference_idx": None, "reason": "x"},
+        {"minimap2_reference_idx": None, "reason": "x"},
+        {"rype_reference_idx": 5, "reason": "x", "host_term_idx": 1},
+        {"rype_reference_idx": None, "reason": "x"},
+        {"rype_reference_idx": 5, "reason": None},
+        {"rype_reference_idx": 5, "minimap2_reference_idx": 0, "reason": "x"},
+        {"rype_reference_idx": 5, "reason": "x" * (MAX_REASON_LENGTH + 1)},
+    ],
+)
+def test_repoint_request_rejects_bad_bodies(body):
+    with pytest.raises(ValidationError):
+        HostFilterProfileRepointRequest(**body)
+
+
+def test_flag_request_accepts_targets_at_the_cap():
+    req = HostContigFlagCreateRequest(
+        feature_idxs=list(range(1, MAX_HOST_CONTIG_FLAG_TARGETS + 1)), reason="x"
+    )
+    assert len(req.feature_idxs) == MAX_HOST_CONTIG_FLAG_TARGETS
+
+
+def test_flag_request_bounds_accession_length():
+    HostContigFlagCreateRequest(accessions=["a" * 1000], reason="x")
+    with pytest.raises(ValidationError):
+        HostContigFlagCreateRequest(accessions=["a" * 1001], reason="x")
+
+
+def test_unflag_targets_take_no_reason():
+    """An unflag records who and when; the flag row already says why."""
+    assert HostContigTargets(accessions=["chrEBV"]).accessions == ["chrEBV"]
+    with pytest.raises(ValidationError):
+        HostContigTargets(accessions=["chrEBV"], reason="x")
+
+
+def test_derive_request_names_the_new_reference():
+    from qiita_common.models import ReferenceDeriveRequest
+
+    req = ReferenceDeriveRequest(name="  HPRCr2-hg38  ", version="1.1")
+    assert req.name == "HPRCr2-hg38"
+    for bad in ({"name": "", "version": "1.1"}, {"name": "x", "version": " "}, {"name": "x"}):
+        with pytest.raises(ValidationError):
+            ReferenceDeriveRequest(**bad)
+    with pytest.raises(ValidationError):
+        ReferenceDeriveRequest(name="x", version="1", is_host=False)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"host_filter_profile_idx": 3},
+        {"host_rype_reference_idx": 5, "host_minimap2_reference_idx": 6},
+        {"host_rype_reference_idx": 5, "host_minimap2_reference_idx": None},
+    ],
+)
+def test_successor_request_takes_a_profile_or_both_references(body):
+    assert (
+        MaskDefinitionSuccessorRequest.model_validate(body).model_dump(exclude_unset=True) == body
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({}, id="neither"),
+        pytest.param({"host_rype_reference_idx": 5}, id="second-stage-left-implied"),
+        pytest.param(
+            {"host_rype_reference_idx": None, "host_minimap2_reference_idx": 6}, id="no-rype"
+        ),
+        pytest.param(
+            {"host_filter_profile_idx": 3, "host_minimap2_reference_idx": None},
+            id="profile-and-reference",
+        ),
+    ],
+)
+def test_successor_request_refuses_anything_else(body):
+    with pytest.raises(ValidationError):
+        MaskDefinitionSuccessorRequest.model_validate(body)

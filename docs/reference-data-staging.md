@@ -79,6 +79,8 @@ A **host reference** (`qiita.reference.is_host = true`) is an ordinary `sequence
 
 Host references are ingested by the **`host-reference-add`** workflow (`workflows/host-reference-add/1.0.0.yaml`), driven by `qiita reference load --host --taxonomy …`. It runs the same hash → mint → write-membership → load steps as `reference-add`, then `build_rype_index` and `build_minimap2_index` native steps, then `register-files`, then two `register-index` actions (one per index). The status lifecycle gains an `indexing` state: `loading → indexing → active` (plain `reference-add` stays `loading → active`).
 
+A contig found not to be host after the index was built (a virus in a human assembly) is taken out by flagging it and deriving a new host reference without it (`host-reference-derive`), not by reloading the FASTA: see [`runbooks/host-index-rebuild.md`](runbooks/host-index-rebuild.md).
+
 `build_rype_index` runs **before** `register-files`: `register-files` *moves* the feature-keyed `reference_sequence_chunks` staging files into permanent DuckLake storage (data-plane `move_file`), so the index build must read them from staging first.
 
 ### `.ryxdi` index layout and location

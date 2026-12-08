@@ -1036,7 +1036,8 @@ class MaskDefinitionMintRequest(BaseModel):
     `params` is the full config blob — host references, QC settings, etc.;
     its canonical-JSON SHA-256 is the dedup key, so the same config always
     resolves to the same mask_idx fleet-wide (idempotent mint). Service-account
-    callers with `read_masked:doget` only — humans never mint masks.
+    callers with `read_masked:doget` only; a human mints only a successor
+    (`MaskDefinitionSuccessorRequest`).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1264,6 +1265,37 @@ class MaskDefinitionStatusUpdate(BaseModel):
         )
         if not deprecating and self.superseded_by is not None:
             raise ValueError("superseded_by is only accepted when status is 'deprecated'")
+        return self
+
+
+class MaskDefinitionSuccessorRequest(BaseModel):
+    """Body for POST /api/v1/mask-definition/{mask_idx}/successor: the builds the
+    successor takes in place of the ones the mask names.
+
+    Either `host_filter_profile_idx`, for a mask minted through a profile that was
+    since repointed (its current builds), or the two host references themselves, for
+    a mask minted with explicit ones (a submission's `--host-*-reference-idx`). The
+    explicit form names both, `host_minimap2_reference_idx` null for no second stage,
+    so that dropping the second stage is never an omission."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    host_filter_profile_idx: Annotated[int | None, Field(default=None, gt=0)] = None
+    host_rype_reference_idx: Annotated[int | None, Field(default=None, gt=0)] = None
+    host_minimap2_reference_idx: Annotated[int | None, Field(default=None, gt=0)] = None
+
+    @model_validator(mode="after")
+    def _profile_or_both_references(self) -> MaskDefinitionSuccessorRequest:
+        explicit = {"host_rype_reference_idx", "host_minimap2_reference_idx"}
+        named = explicit & self.model_fields_set
+        if self.host_filter_profile_idx is not None:
+            if named:
+                raise ValueError("name host_filter_profile_idx or the host references, not both")
+        elif named != explicit or self.host_rype_reference_idx is None:
+            raise ValueError(
+                "name host_filter_profile_idx, or host_rype_reference_idx and"
+                " host_minimap2_reference_idx (null for no second stage)"
+            )
         return self
 
 

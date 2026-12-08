@@ -7,27 +7,15 @@ rolled back, so the seeded reference and genomes never outlive the test.
 
 import re
 import uuid
-from contextlib import asynccontextmanager
 
 import asyncpg
 import pytest
 from qiita_common.models.reference import GenomeSource
 
 from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
+from qiita_control_plane.testing.postgres import rolled_back
 
 pytestmark = pytest.mark.db
-
-
-@asynccontextmanager
-async def _rolled_back(pool):
-    conn = await pool.acquire()
-    tr = conn.transaction()
-    await tr.start()
-    try:
-        yield conn
-    finally:
-        await tr.rollback()
-        await pool.release(conn)
 
 
 async def _seed(conn) -> tuple[int, int]:
@@ -92,7 +80,7 @@ async def test_genome_derivation_primary_key_is_genome_idx(postgres_pool):
 
 
 async def test_genome_derivation_accepts_genbank_and_refseq_parents(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         reference_idx, genome_a = await _seed(conn)
         _, genome_b = await _seed(conn)
         await _insert(conn, genome_a, GenomeSource.GENBANK, "GCA_000005825.2", reference_idx)
@@ -107,7 +95,7 @@ async def test_genome_derivation_accepts_genbank_and_refseq_parents(postgres_poo
 
 
 async def test_genome_derivation_one_row_per_genome(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         reference_idx, genome_idx = await _seed(conn)
         await _insert(conn, genome_idx, GenomeSource.GENBANK, "GCA_000005825.2", reference_idx)
         with pytest.raises(asyncpg.UniqueViolationError):
@@ -115,7 +103,7 @@ async def test_genome_derivation_one_row_per_genome(postgres_pool):
 
 
 async def test_genome_derivation_cascades_with_its_genome(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         reference_idx, genome_idx = await _seed(conn)
         await _insert(conn, genome_idx, GenomeSource.GENBANK, "GCA_000005825.2", reference_idx)
         await conn.execute("DELETE FROM qiita.genome WHERE genome_idx = $1", genome_idx)
@@ -129,7 +117,7 @@ async def test_genome_derivation_cascades_with_its_genome(postgres_pool):
 
 async def test_genome_derivation_restricts_deleting_its_asserting_reference(postgres_pool):
     """The asserting reference is RESTRICT (the column's COMMENT says why)."""
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         reference_idx, genome_idx = await _seed(conn)
         await _insert(conn, genome_idx, GenomeSource.GENBANK, "GCA_000005825.2", reference_idx)
         with pytest.raises(asyncpg.ForeignKeyViolationError):
@@ -139,7 +127,7 @@ async def test_genome_derivation_restricts_deleting_its_asserting_reference(post
 
 
 async def test_genome_derivation_rejects_unknown_reference(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         _, genome_idx = await _seed(conn)
         missing = await conn.fetchval(
             "SELECT COALESCE(MAX(reference_idx), 0) + 1000000 FROM qiita.reference"
@@ -167,14 +155,14 @@ async def test_genome_derivation_rejects_unknown_reference(postgres_pool):
 async def test_genome_derivation_rejects_malformed_parent(
     postgres_pool, parent_source, parent_source_id
 ):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         reference_idx, genome_idx = await _seed(conn)
         with pytest.raises(asyncpg.CheckViolationError):
             await _insert(conn, genome_idx, parent_source, parent_source_id, reference_idx)
 
 
 async def test_genome_derivation_rejects_unknown_method(postgres_pool):
-    async with _rolled_back(postgres_pool) as conn:
+    async with rolled_back(postgres_pool) as conn:
         reference_idx, genome_idx = await _seed(conn)
         with pytest.raises(asyncpg.CheckViolationError):
             await _insert(
