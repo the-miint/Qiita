@@ -19,7 +19,8 @@
   contig's accession (the header it was flagged by, for a contig with none) and carrying
   its contig's taxonomy; the source's own feature is untouched.
   The ticket fails before minting if the stored contig matches neither strand of the
-  flagged sequence, or if a mask changes nothing. Syncing 1.1.0 deprecates 1.0.0, and
+  flagged sequence, or if a mask changes nothing. The masking is assembled in SQL until
+  miint has an interval-masking scalar (duckdb-miint#543). Syncing 1.1.0 deprecates 1.0.0, and
   `qiita reference derive-host` submits 1.1.0.
 - **The host index rebuild runbook flags by sequence (#PR).**
   [`docs/runbooks/host-index-rebuild.md`](../runbooks/host-index-rebuild.md) now leaves

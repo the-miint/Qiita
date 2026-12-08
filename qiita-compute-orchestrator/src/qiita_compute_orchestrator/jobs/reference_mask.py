@@ -141,7 +141,8 @@ def _mask(conn: duckdb.DuckDBPyConnection) -> None:
     strand, and its canonical hash. Each interval becomes one piece, the unmasked
     stretch before it followed by its Ns, and the last also takes the stretch after
     it; the pieces are put back together in order, so a sequence is copied once
-    however many intervals it has."""
+    however many intervals it has. Assembled in SQL because miint has no
+    interval-masking scalar (duckdb-miint#543)."""
     conn.execute(
         "CREATE TEMP TABLE masked_sequences AS"
         f" SELECT *, {canonical_sequence_hash_expr('sequence')} AS sequence_hash FROM ("
