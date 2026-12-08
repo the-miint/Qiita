@@ -3044,16 +3044,27 @@ async def test_lookup_biosample_resolves_by_matrix_tube_id_excluding_retired(ctx
         {"values": ["SAMN00000001"]},
         {"key": "owner_idx", "values": ["SAMN00000001"]},
         {"key": "biosample_accession", "values": []},
+        {"key": "biosample_accession", "values": [""]},
         {"key": "matrix_tube_id", "values": ["abc"]},
         {"key": "biosample_accession", "values": ["SAMN00000001"], "return_key": "biosample_idx"},
+        {"key": "biosample_accession", "values": ["SAMN00000001"], "unknown": "x"},
     ],
-    ids=["key-absent", "key-invalid", "values-empty", "tube-malformed", "return-key-invalid"],
+    ids=[
+        "key-absent",
+        "key-invalid",
+        "values-empty",
+        "value-blank",
+        "tube-malformed",
+        "return-key-invalid",
+        "extra-field",
+    ],
 )
 async def test_lookup_biosample_rejects_bad_body_422(ctx, body):
     """Tests the case where the body omits `key`, names a key outside
-    BiosampleLookupKey, carries no values, carries a malformed tube id under
-    matrix_tube_id, or names a return_key outside LookupReturnKey: the request
-    model rejects it with 422 before any DB work runs."""
+    BiosampleLookupKey, carries no values or a blank one, carries a malformed
+    tube id under matrix_tube_id, names a return_key outside LookupReturnKey, or
+    carries an unknown field: the request model rejects it with 422 before any
+    DB work runs."""
     resp = await ctx["wet"].post(URL_BIOSAMPLE_LOOKUP, json=body)
     assert resp.status_code == 422
 
@@ -3068,6 +3079,38 @@ async def test_lookup_biosample_missing_scope_403(ctx, no_biosample_read_client)
     )
     assert resp.status_code == 403
     assert "biosample:read" in resp.json()["detail"]
+
+
+# same-pattern-ok: per-entity twin of the POST /study/lookup tests
+async def test_lookup_biosample_resolves_for_caller_without_access(ctx):
+    """Tests the case where a regular user looks up a wet-lab-admin-owned
+    biosample in no study they can read: the idx still resolves, since the
+    route runs no per-row access predicate and GET /biosample/{idx} still gates
+    reading the row."""
+    owner_idx = ctx["wet_session"]["principal_idx"]
+    acc = unique_accession("LOOKUP-USER")
+    biosample_idx = await _seed_biosample_with_accession(ctx, accession=acc, owner_idx=owner_idx)
+
+    resp = await ctx["user"].post(
+        URL_BIOSAMPLE_LOOKUP,
+        json={"key": "biosample_accession", "values": [acc], "return_key": IDX_KEY},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"resolved": {acc: biosample_idx}, "missing": []}
+
+
+# same-pattern-ok: per-entity twin of the POST /study/lookup tests
+async def test_lookup_biosample_anonymous_401(ctx):
+    """Tests the case where the call carries no auth: require_human raises 401
+    before any DB work runs."""
+    from qiita_control_plane.main import app
+
+    app.state.pool = ctx["pool"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
+        resp = await anon.post(
+            URL_BIOSAMPLE_LOOKUP, json={"key": "export_entity_id", "values": ["anything"]}
+        )
+    assert resp.status_code == 401
 
 
 # ---------------------------------------------------------------------------

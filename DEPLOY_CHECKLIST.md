@@ -57,13 +57,9 @@ _None yet._
   preflights stored on 2026-12-04 was 520,192 bytes, about 694 KB once
   encoded). (#N)
 - (#TBD) `POST /api/v1/study/lookup-by-accession`, `POST /api/v1/biosample/lookup-by-accession`
-  and `POST /api/v1/biosample/lookup-by-matrix-tube-id` are removed (404): a client still on them
-  moves to `POST /api/v1/study/lookup` / `POST /api/v1/biosample/lookup`, which take `key` and
-  `values` and return the same `resolved` / `missing` shape. `qiita_common.models` drops the
-  alias names `StudyLookupByAccessionResponse`, `BiosampleLookupByAccessionResponse`,
-  `BiosampleLookupByMatrixTubeIdResponse`, `SequencingRunLookupByInstrumentRunIdResponse`
-  (use `NaturalKeyLookupResponse`), `RosterProblem` (use `RequestItemProblem`) and
-  `RosterResolveFailure` (use `AllOrNothingFailure`).
+  and `POST /api/v1/biosample/lookup-by-matrix-tube-id` are removed (405): a client still on them
+  moves to `POST /api/v1/study/lookup` / `POST /api/v1/biosample/lookup`, naming `key` and
+  sending `"return_key": "idx"` to keep getting idxs (the default returns `export_entity_id`).
 
 
 ## Deployed history

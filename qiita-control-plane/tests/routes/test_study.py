@@ -1500,15 +1500,24 @@ async def test_lookup_study_returns_idx_when_asked(ctx):
         {"values": ["PRJ000001"]},
         {"key": "title", "values": ["PRJ000001"]},
         {"key": "bioproject_accession", "values": []},
+        {"key": "bioproject_accession", "values": [""]},
         {"key": "bioproject_accession", "values": ["PRJ000001"], "return_key": "study_idx"},
+        {"key": "bioproject_accession", "values": ["PRJ000001"], "unknown": "x"},
     ],
-    ids=["key-absent", "key-invalid", "values-empty", "return-key-invalid"],
+    ids=[
+        "key-absent",
+        "key-invalid",
+        "values-empty",
+        "value-blank",
+        "return-key-invalid",
+        "extra-field",
+    ],
 )
 async def test_lookup_study_rejects_bad_body_422(ctx, body):
     """Tests the case where the body omits `key`, names a key outside
-    StudyLookupKey, carries no values, or names a return_key outside
-    LookupReturnKey: the request model rejects it with 422 before any DB work
-    runs."""
+    StudyLookupKey, carries no values or a blank one, names a return_key outside
+    LookupReturnKey, or carries an unknown field: the request model rejects it
+    with 422 before any DB work runs."""
     resp = await ctx["user"].post(URL_STUDY_LOOKUP, json=body)
     assert resp.status_code == 422
 
@@ -1523,6 +1532,41 @@ async def test_lookup_study_missing_scope_403(ctx, no_study_read_client):
     )
     assert resp.status_code == 403
     assert "study:read" in resp.json()["detail"]
+
+
+# same-pattern-ok: per-entity twin of the POST /biosample/lookup tests
+async def test_lookup_study_resolves_for_caller_without_access(ctx):
+    """Tests the case where a regular user with no qiita.study_access row on a
+    wet-lab-admin-owned study looks it up: the idx still resolves, since the
+    route runs no per-row access predicate and GET /study/{idx} still gates
+    reading the row."""
+    acc = unique_accession("PRJ-LOOKUP-NOACC")
+    create_resp = await _post_study(
+        ctx["wet"], ctx, title=_unique_title("lookup-noacc"), bioproject_accession=acc
+    )
+    assert create_resp.status_code == 201, create_resp.text
+    study_idx = create_resp.json()["study_idx"]
+
+    resp = await ctx["user"].post(
+        URL_STUDY_LOOKUP,
+        json={"key": "bioproject_accession", "values": [acc], "return_key": IDX_KEY},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"resolved": {acc: study_idx}, "missing": []}
+
+
+# same-pattern-ok: per-entity twin of the POST /biosample/lookup tests
+async def test_lookup_study_anonymous_401(ctx):
+    """Tests the case where the call carries no auth: require_human raises 401
+    before any DB work runs."""
+    from qiita_control_plane.main import app
+
+    app.state.pool = ctx["pool"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
+        resp = await anon.post(
+            URL_STUDY_LOOKUP, json={"key": "export_entity_id", "values": ["anything"]}
+        )
+    assert resp.status_code == 401
 
 
 # ===========================================================================

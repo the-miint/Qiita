@@ -25,6 +25,7 @@ import pytest_asyncio
 from fastapi import HTTPException
 from qiita_common.models import (
     EXPORT_ENTITY_ID,
+    IDX_KEY,
     FieldDataType,
     MissingReasonRef,
     RequestItemProblem,
@@ -501,6 +502,25 @@ async def test_resolve_natural_keys_refuses_unknown_return_key():
 
     with pytest.raises(ValueError, match="unknown return_key"):
         await resolve_natural_keys(values=["a"], fetcher=_fetch, return_key="accession")
+
+
+async def test_resolve_natural_keys_dedups_preserving_input_order():
+    """Tests the case where the values repeat: the fetcher receives each value
+    once in first-occurrence order, and `missing` lists the misses in that
+    order."""
+    seen: list[list[str]] = []
+
+    async def _fetch(*, values: list[str]) -> dict[str, int]:
+        seen.append(values)
+        return {"hit": 7}
+
+    response = await resolve_natural_keys(
+        values=["miss-b", "hit", "miss-a", "miss-b", "hit"], fetcher=_fetch, return_key=IDX_KEY
+    )
+
+    assert seen == [["miss-b", "hit", "miss-a"]]
+    assert response.resolved == {"hit": 7}
+    assert response.missing == ["miss-b", "miss-a"]
 
 
 # ---------------------------------------------------------------------------
