@@ -1952,8 +1952,7 @@ async def _admit_biosample_reader(
 
     A caller is admitted at or above the bypass role, as the biosample's owner,
     or through an active link to a study they may read at Tier.VIEWER. 404 on a
-    missing biosample, and on a retired one for every role: retired rows stay
-    hidden, admins included, until a retired-retrieval surface exists. 403 when
+    missing biosample, and on a retired one for every role, admins included. 403 when
     no read path admits the caller; the 404 comes first, so a missing row is
     not answered as "no access".
     """
@@ -1994,12 +1993,8 @@ async def get_biosample(
 ) -> BiosampleResponse:
     """Return the qiita.biosample row plus its globally-linked metadata.
 
-    Access policy is `_admit_biosample_reader`'s: any wet_lab_admin or higher
-    passes; otherwise the caller needs a read path: owning the biosample, or an
-    active link to a study whose data they may read
-    (docs/architecture/data-model.md, "Who reads a study's data"). 401 on
-    Anonymous, 403 on missing scope or no read path, 404 on a missing or
-    retired biosample.
+    Admits the callers that `_admit_biosample_reader` admits, with its 403 and
+    404s; 401 on Anonymous, 403 on a missing scope.
 
     Which values global_metadata carries is defined in
     docs/architecture/data-model.md, "Metadata visibility tiers"; owning the

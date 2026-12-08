@@ -58,7 +58,7 @@ from qiita_common.models.biosample import BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LE
 from run_preflight import InputSampleIdentifiers, InputSampleIdentity, load_db_bytes
 
 from qiita_control_plane import preflight_presubmit
-from qiita_control_plane.auth.guards import resource_not_owned_detail
+from qiita_control_plane.auth.guards import resource_not_found_detail, resource_not_owned_detail
 from qiita_control_plane.repositories import _sample_helpers as sample_helpers
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.exported_entity import EntityKind
@@ -2371,7 +2371,7 @@ async def test_list_studies_for_biosample_retired_biosample_404(ctx):
 
     resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
 
-    expected = (404, {"detail": f"biosample {biosample_idx} not found"})
+    expected = (404, {"detail": resource_not_found_detail("biosample", biosample_idx)})
     assert (resp.status_code, resp.json()) == expected
 
 
