@@ -80,8 +80,10 @@ _None yet._
   `fill_lake_genome_idx` DoActions). The de novo genome map and genome quality now stream from
   the lake and refuse a NULL `genome_idx`; on 2026-12-07 the lake held 182,885 such
   `assembly_membership` MAG/LCG rows and 5,328 such `bin_quality` rows, all in the same 52 runs.
-  Dry run first: the `runs Postgres cannot fill whole` line should read 0 (a run listed there,
-  with its reason, is not filled until Postgres can fill it whole). Then `--execute`: the `runs
+  Dry run first: the `runs Postgres cannot fill whole` line should read 0 (a run listed there
+  is left out, with its reason: a Postgres row without a `genome_idx`, which `backfill
+  assembly-genome` stamps, or a lake `bin_quality` row with no membership subject, which needs
+  its lake rows changed). Then `--execute`: the `runs
   with NULL genome_idx left in the lake` line, which it prints from a fresh read after the fill,
   should read 0. Run as the control plane's service user, whose writes under
   `PATH_SCRATCH/staging` the data plane already reads. (#1007)

@@ -12,8 +12,18 @@ and refuses the whole call, writing nothing, when any planned run would be left 
 NULL row).
 
 Contract per this package: dry-run by default, and idempotent: a filled row is no
-longer NULL, so a rerun plans nothing. Run `backfill assembly-genome` first; a run whose
-Postgres rows are not all stamped is reported and left out of the fill.
+longer NULL, so a rerun plans nothing. Run `backfill assembly-genome` first.
+
+**A run Postgres cannot fill whole** is reported with its reason and left out of the
+fill, for any of three reasons:
+
+* a Postgres `assembly_membership` row of the run has no `genome_idx`;
+* Postgres holds no row of the run with a `genome_idx`;
+* a lake `bin_quality` row with a NULL `genome_idx` matches no lake
+  `assembly_membership` subject of the run, so no staged subject can fill it.
+
+Stamping Postgres (`backfill assembly-genome`) clears the first two. The third needs a
+change to the run's lake rows; Postgres cannot clear it.
 """
 
 from __future__ import annotations
@@ -104,7 +114,7 @@ async def plan_backfill(
     pool: asyncpg.Pool, *, signing_key: bytes, data_plane_url: str
 ) -> LakeGenomePlan:
     """Read-only: the runs with NULL `genome_idx` rows in the lake, and those of them
-    whose Postgres rows are not all stamped."""
+    Postgres cannot fill whole (the module docstring gives the three reasons)."""
     runs = await lake_genome_unfilled_runs(signing_key=signing_key, data_plane_url=data_plane_url)
     if not runs:
         return LakeGenomePlan()

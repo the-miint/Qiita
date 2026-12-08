@@ -606,23 +606,37 @@ pub(super) struct RunRows {
     pub bin_quality_rows: i64,
 }
 
-fn run_rows(conn: &duckdb::Connection, sql: &str, what: &str) -> Result<Vec<RunRows>, Status> {
+/// `sql`'s rows, each mapped by `map`, with every failure an internal status naming
+/// `what`.
+fn query_rows<T>(
+    conn: &duckdb::Connection,
+    sql: &str,
+    what: &str,
+    map: impl FnMut(&duckdb::Row<'_>) -> duckdb::Result<T>,
+) -> Result<Vec<T>, Status> {
     let mut stmt = conn
         .prepare(sql)
         .map_err(|e| Status::internal(format!("{what}: prepare failed: {e}")))?;
     let rows = stmt
-        .query_map([], |r| {
-            Ok(RunRows {
-                prep_sample_idx: r.get(0)?,
-                processing_idx: r.get(1)?,
-                membership_rows: r.get(2)?,
-                bin_quality_rows: r.get(3)?,
-            })
-        })
+        .query_map([], map)
         .map_err(|e| Status::internal(format!("{what}: query failed: {e}")))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| Status::internal(format!("{what}: row read failed: {e}")))?;
     Ok(rows)
+}
+
+/// A `RunRows` from the first four columns of `r`.
+fn run_rows_of(r: &duckdb::Row<'_>) -> duckdb::Result<RunRows> {
+    Ok(RunRows {
+        prep_sample_idx: r.get(0)?,
+        processing_idx: r.get(1)?,
+        membership_rows: r.get(2)?,
+        bin_quality_rows: r.get(3)?,
+    })
+}
+
+fn run_rows(conn: &duckdb::Connection, sql: &str, what: &str) -> Result<Vec<RunRows>, Status> {
+    query_rows(conn, sql, what, run_rows_of)
 }
 
 /// Per run, the NULL-`genome_idx` rows of `membership` and of `bin_quality` (two
@@ -649,7 +663,11 @@ const FILL_REFUSAL_RUNS_NAMED: usize = 5;
 /// how many of its `bin_quality` ones match no `assembly_membership` subject of the
 /// run on `(kind, bin_id)`. The fill keys a `bin_quality` row by its subject, so such
 /// a row has no staged subject to fill it and the fill refuses its run; counting it
-/// here lets the control plane leave the run out instead.
+/// here lets the control plane leave the run out instead. It checks against the lake's
+/// membership as a stand-in for the staged Postgres subjects, which holds because
+/// registration writes a run's membership to both (on the deploy, 2026-12-07,
+/// 29,833,283 rows in each); for a run where they differ, the fill's whole-call
+/// refusal, which names the runs, still holds.
 #[derive(Debug, PartialEq, serde::Serialize)]
 pub(super) struct UnfilledRun {
     #[serde(flatten)]
@@ -676,29 +694,15 @@ pub(super) fn lake_genome_unfilled(conn: &duckdb::Connection) -> Result<Vec<Unfi
                 WHERE b.genome_idx IS NULL \
                 GROUP BY prep_sample_idx, processing_idx) \
          SELECT c.prep_sample_idx, c.processing_idx, c.membership_rows, \
-                c.bin_quality_rows, coalesce(w.n, 0)::BIGINT \
+                c.bin_quality_rows, coalesce(w.n, 0) \
          FROM counts c LEFT JOIN without_subject w USING (prep_sample_idx, processing_idx)"
     );
-    let what = "lake_genome_unfilled";
-    let mut stmt = conn
-        .prepare(&sql)
-        .map_err(|e| Status::internal(format!("{what}: prepare failed: {e}")))?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(UnfilledRun {
-                rows: RunRows {
-                    prep_sample_idx: r.get(0)?,
-                    processing_idx: r.get(1)?,
-                    membership_rows: r.get(2)?,
-                    bin_quality_rows: r.get(3)?,
-                },
-                bin_quality_without_subject: r.get(4)?,
-            })
+    query_rows(conn, &sql, "lake_genome_unfilled", |r| {
+        Ok(UnfilledRun {
+            rows: run_rows_of(r)?,
+            bin_quality_without_subject: r.get(4)?,
         })
-        .map_err(|e| Status::internal(format!("{what}: query failed: {e}")))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| Status::internal(format!("{what}: row read failed: {e}")))?;
-    Ok(rows)
+    })
 }
 
 /// Fill `genome_idx` where it is NULL in the planned `runs`, in

@@ -28,9 +28,10 @@ def add_lake_genome_parser(backfill_sub: argparse._SubParsersAction) -> None:
             " lake copy of those runs keeps NULL genome_idx rows in assembly_membership"
             " and bin_quality, which the de novo genome map and genome quality refuse."
             " This lists the runs with NULL rows in the lake and fills them from"
-            " Postgres: only NULLs, no row added or removed. A run whose Postgres rows"
-            " are not all stamped is listed and left out; with any left out, --execute"
-            " fills the rest and exits 1. Run `backfill assembly-genome` first."
+            " Postgres: only NULLs, no row added or removed. A run Postgres cannot fill"
+            " whole is listed with its reason and left out; with any left out,"
+            " --execute fills the rest and exits 1. Run `backfill assembly-genome`"
+            " first."
             " Idempotent; dry-run by default. Needs"
             " the control plane's environment (control-plane.env): DATABASE_URL,"
             " FLIGHT_TICKET_SIGNING_KEY, DATA_PLANE_URL and PATH_SCRATCH."
@@ -129,8 +130,10 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         print(f"  ({u.prep_sample_idx}, {u.processing_idx}): {u.reason}")
     if after.runs:
         print(
-            "\nerror: the runs listed above keep their NULL rows; a run is filled once"
-            " Postgres can fill it whole, so run this again after that.",
+            "\nerror: the runs listed above keep their NULL rows. A run whose reason is"
+            " a Postgres row without a genome_idx is filled by running this again once"
+            " `backfill assembly-genome` has stamped it; one whose reason is a lake"
+            " bin_quality row with no subject needs its lake rows changed first.",
             file=sys.stderr,
         )
         return 1

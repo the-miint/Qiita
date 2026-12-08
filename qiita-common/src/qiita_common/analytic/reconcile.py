@@ -435,9 +435,9 @@ def unscored_genome_detail(
     * **Rows with no `genome_idx`.** Rows loaded before `bin_quality` gained the
       column, or of a run whose genomes were minted in Postgres after its load.
       `qiita-admin backfill lake-genome`, which an operator runs on the host, stamps
-      them from the run's Postgres subjects; it leaves out a run whose Postgres rows
-      are not all stamped. The keyless rows cannot say which genome each scored, so the
-      message does not split the count.
+      them from the run's Postgres subjects, and reports a run it cannot fill whole.
+      The keyless rows cannot say which genome each scored, so the message does not
+      split the count.
     * **No row at all.** `checkm.sh` scored only the refined bins until circular
       genomes were added on 2026-09-01, while membership wrote every class, so a run
       at a version predating that carries MAG/LCG genomes with no `bin_quality` row.

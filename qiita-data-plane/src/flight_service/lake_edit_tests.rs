@@ -1044,7 +1044,7 @@ fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
         err.message()
     );
     assert_eq!(
-        (genomes()[0].clone(), scores()[0].clone()),
+        (genomes()[0], scores()[0].clone()),
         ((975_101, None), (format!("{ps}:bin.1"), None)),
         "a fill refused on bin_quality writes neither table"
     );
