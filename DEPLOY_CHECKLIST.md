@@ -57,7 +57,7 @@ _None yet._
 
 ### 5. Verify
 
-- `[operator]` (#985, #host-contig-region-mask) `make verify-deploy`'s action list shows `host-reference-derive` 1.1.0 (the sync deprecates 1.0.0, which is not used).
+- `[operator]` (#985, #1012) `make verify-deploy`'s action list shows `host-reference-derive` 1.1.0 (the sync deprecates 1.0.0, which is not used).
 - `make verify-deploy` prints a new `probe/sra-from-compute` row: a compute node's HEAD of `https://sra-pub-run-odp.s3.amazonaws.com`. Red means every ENA-import run is downloaded from ENA instead of SRA (imports still land); open outbound HTTPS from the compute nodes to that host. (#966)
 - `verify-data-type` is registered and enabled (expect one row, `1.0.0`, `t`):
   ```bash
