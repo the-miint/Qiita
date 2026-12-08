@@ -14,8 +14,8 @@ error that outlasted httpfs's retries (`MIINT_HTTP_RETRY_SETTINGS`), no reads, o
 and base counts that disagree with the ENA Portal's (`_check_portal_counts`);
 `_is_sra_supply_error` says which raised errors those are, and a run the Portal has no
 record of is refused by both sources before either is read (`_no_portal_record`). Each
-stored run is listed in `run_outcomes` with its source and the check its reads passed,
-or skipped (`IntegrityCheck`), kept beside its durable copy (`compute_read_source_path`) so a
+stored run is listed in `run_outcomes` with its source and the check that its reads
+passed or skipped (`IntegrityCheck`), kept beside its durable copy (`compute_read_source_path`) so a
 ticket retry that skips the run still reports it. Recorded before the run's read
 numbering is minted, it also keeps a retry of the ticket on the source the run's reads
 were numbered from (`_ReadSource`). A failed run's reason gives each source's answer.
@@ -452,7 +452,9 @@ def _stage_run_reads(
 # The text miint writes to `miint_warnings()` for each file of a run that
 # `read_ena_sequences` read without checking its md5, whatever the reason
 # (https://the-miint.github.io/duckdb-miint/insdc_ena/, `verify_md5`). Its tests
-# assert the text; its docs do not give it.
+# assert the text; its docs do not give it. `SET logging_storage='stderr'` or
+# `SET warnings_as_errors=true` would keep the row out of `miint_warnings()`; the job
+# sets neither.
 _MD5_SKIPPED_WARNING = "read_ena_sequences: WARNING: md5 verification skipped for run '{run}'"
 
 
