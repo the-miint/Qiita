@@ -185,8 +185,8 @@ control whatever its `host taxon id`.
 Extraction blanks need no biosample from this step if you prepare the preflight with
 `qiita run-preflight presubmit` in step 4 and the file has no other control type,
 because the command creates one for each blank that has none. Every other control
-type, and every standard-type sample, still needs a biosample: one created here, or
-an existing one linked to this study (step 4).
+type, and every row of the standard sample type, still needs a biosample: one
+created here, or an existing one linked to this study (step 4).
 
 To record a value no global field covers, add a field of your own to the study
 before you create the biosamples that use it:

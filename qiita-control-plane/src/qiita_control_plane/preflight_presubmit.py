@@ -2,7 +2,9 @@
 
 Decides, from what the database knows about the preflight's identifiers, which
 study links, control biosamples and export-id write-backs presubmitting needs,
-and applies them.
+and applies them. Presubmit records identifiers for what was actually prepped,
+whether or not submit can later process it, so it does not repeat the checks
+submit applies.
 """
 
 import hashlib
@@ -176,10 +178,9 @@ def classify_preflight(
 
     An input sample flagged do-not-use is left out with a warning. A standard
     input sample must resolve, by its identifiers or, when it has none and
-    `check_legacy_sample_name` is set, by its sample_name in its primary study;
-    that lookup is a legacy fallback whose use is discouraged. A control
-    resolves by its identifiers only and is linked to its project studies,
-    unless its biosample is retired; a control named by nothing but an
+    `check_legacy_sample_name` is set, by its sample_name in its primary study.
+    A control resolves by its identifiers only and is linked to its project
+    studies, unless its biosample is retired; a control named by nothing but an
     unmatched tube id, or by nothing at all, gets a new biosample from the
     template for its sample_type, unless another such control has the same
     tube id (after normalization), which is treated as a problem for each of them.
@@ -205,7 +206,8 @@ def classify_preflight(
             )
             continue
 
-        # Every control needs a template, in case it is necessary to create a biosample for it
+        # Every control needs a template, in case it is necessary to create a biosample for it;
+        # any non-standard sample_type is a control, and one with no template fails here
         is_control = input_sample_identity.sample_type != SAMPLE_TYPE_STANDARD
         template = templates.get(input_sample_identity.sample_type)
         if is_control and template is None:
@@ -569,11 +571,9 @@ async def _create_control_biosample(
     template = control_biosample_to_create.template
     identity = control_biosample_to_create.identity
 
-    # control_source lets a user trace this biosample back to the control it was
-    # created for if its export id never reaches an updated preflight, which
-    # happens only when presubmit commits but the caller never receives the
-    # result. The caller then holds only the uploaded file, so the hash is of the
-    # bytes as uploaded, and the locator names the control within that file.
+    # Why control_source exists: see migration 20261205120000_control_source_field.sql.
+    # A caller that never received the result holds only the uploaded file, so the
+    # hash is of the bytes as uploaded, and the locator names the control within it.
     control_source = f"preflight_sha256={preflight_sha256};{identity.locator}"
     metadata = {
         **template.fixed_metadata,
@@ -686,9 +686,8 @@ async def _fetch_legacy_sample_name_matches(
     biosample whose sample_name field in the input sample's primary study holds
     the input sample's sample_name, as {study_idx: {sample_name: biosample_idx}}.
 
-    A fallback for samples identified only by sample_name, which is being
-    phased out: new samples carry an external identifier instead, and this
-    lookup runs only when the caller explicitly opts in to legacy behavior.
+    A fallback for samples identified only by sample_name; new samples carry an
+    external identifier instead.
     """
     # Group the sample_names by primary study, leaving out an input sample whose
     # primary project is not among project_identities or names no study

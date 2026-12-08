@@ -31,11 +31,10 @@ from qiita_common.models import (
 
 from ...delimited_text import count_data_lines, read_headed_tsv
 from .. import _common
-from ._helpers import _build_body
+from ._helpers import _build_body, _require_new_output
 
 # The flag the TSV file arrives under, which every error about the file names.
 _TSV_FILE_FLAG = "--tsv-file"
-_OUTPUT_FLAG = "--output"
 _OWNER_BIOSAMPLE_ID_FIELD_NAME_FLAG = "--owner-biosample-id-field-name"
 _KEY_FLAG = "--key"
 _UNIQUE_FIELD_NAME_FLAG = "--unique-field-name"
@@ -180,14 +179,6 @@ def _build_values_request[RequestT: BaseModel](
         messages = "; ".join(error["msg"] for error in exc.errors())
         parser.error(f"{_TSV_FILE_FLAG} {tsv_file} column {column!r}: {messages}")
     return values_request
-
-
-def _require_new_output(output: Path, parser: argparse.ArgumentParser) -> None:
-    """Exit through `parser.error` unless a new file can be written at `output`."""
-    try:
-        _common.require_new_output_file(output, flag=_OUTPUT_FLAG)
-    except (FileNotFoundError, PermissionError, FileExistsError) as exc:
-        parser.error(str(exc))
 
 
 def _bulk_create_rows(

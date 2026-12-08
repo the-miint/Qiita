@@ -76,6 +76,7 @@ from .. import _common
 from .._reference_exclusion import add_user_exclusion_subparsers
 from .._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
 from ._helpers import (
+    _OUTPUT_FLAG,
     _UNSET,
     _handle_patch,
     _handle_read,
@@ -95,7 +96,6 @@ from .biosample import (
     _BULK_CREATE_OUTPUT_FIELDS,
     _KEY_FLAG,
     _LOOKUP_RETURN_KEY_BY_CHOICE,
-    _OUTPUT_FLAG,
     _OWNER_BIOSAMPLE_ID_FIELD_NAME_FLAG,
     _RETURN_KEY_FLAG,
     _TSV_FILE_FLAG,
@@ -1105,7 +1105,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "preflight", type=Path, help="The preflight file (kl-run-preflight SQLite) to send"
     )
     p_rp_presubmit.add_argument(
-        "--output",
+        _OUTPUT_FLAG,
         type=Path,
         required=True,
         help="Where to write the returned preflight; must not exist and must not be the input",
@@ -1116,7 +1116,8 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="check_legacy_sample_name",
         help=(
             "Look up each standard input sample that has no biosample identifier by its"
-            " sample_name in its primary project's study (legacy; being phased out)"
+            " sample_name in its primary project's study (a legacy fallback whose use is"
+            " discouraged)"
         ),
     )
     p_rp_presubmit.set_defaults(handler=_handle_run_preflight_presubmit)

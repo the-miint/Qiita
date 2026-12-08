@@ -27,8 +27,7 @@ from qiita_common.models import (
 )
 
 from .. import _common
-from ._helpers import _build_body
-from .biosample import _require_new_output
+from ._helpers import _build_body, _require_new_output
 
 
 def _post_sequencing_run(base_url: str, token: str, body: dict) -> dict:

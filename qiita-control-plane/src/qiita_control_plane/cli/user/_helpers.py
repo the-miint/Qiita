@@ -18,6 +18,16 @@ from qiita_common.models import (
 
 from .. import _common
 
+_OUTPUT_FLAG = "--output"
+
+
+def _require_new_output(output: Path, parser: argparse.ArgumentParser) -> None:
+    """Exit through `parser.error` unless a new file can be written at `output`."""
+    try:
+        _common.require_new_output_file(output, flag=_OUTPUT_FLAG)
+    except (FileNotFoundError, PermissionError, FileExistsError) as exc:
+        parser.error(str(exc))
+
 
 def _inspect_run_folder(
     base_url: str, token: str, run_folder: Path, platform: Platform

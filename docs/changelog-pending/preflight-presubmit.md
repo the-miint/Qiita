@@ -8,7 +8,9 @@
   the studies of the control's projects; each control named by nothing, or only
   by a tube id that no biosample has, gets a new biosample built from its
   sample_type's template, carrying a `control_source` that records the uploaded
-  file's SHA-256 and the control's locator (its input_sample_idx, run and plate);
+  file's SHA-256 and the control's locator (its input_sample_idx, run and plate),
+  and a generated UUID as its owner biosample id, in a study field
+  `constructed_sample_name` that is added to the primary study on first use;
   and each standard input sample is checked to name an existing biosample. The
   response returns the preflight with the new biosamples' export ids written in,
   plus warnings for input samples flagged do-not-use and for studies a retired
@@ -17,7 +19,8 @@
   Only negative controls with a template (only `extraction_blank` has one) are
   supported, and two such controls sharing a tube id are reported as problems. An
   opt-in `check_legacy_sample_name` finds a standard input sample that has no
-  biosample identifier by its sample_name; that lookup is being phased out.
+  biosample identifier by its sample_name; that lookup is a legacy fallback whose
+  use is discouraged.
 - **`qiita run-preflight presubmit PREFLIGHT --output PATH
   [--check-legacy-sample-name]` (#N)** sends a preflight file to that route,
   writes the returned preflight to `--output`, and prints the output path and the

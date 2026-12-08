@@ -4,6 +4,7 @@ import asyncio
 import base64
 import secrets
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from typing import get_args
@@ -35,6 +36,7 @@ from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
 from qiita_common.models import (
     EXPORT_ENTITY_ID,
     IDX_KEY,
+    MATRIX_TUBE_ID_KEY,
     UNIQUE_FIELD_KEY,
     BiosampleAccessionField,
     BiosampleStudyLinkResponse,
@@ -42,9 +44,11 @@ from qiita_common.models import (
     FieldDataType,
     LookupReturnKey,
     Tier,
+    normalize_matrix_tube_id,
 )
 from run_preflight import InputSampleIdentifiers, InputSampleIdentity, load_db_bytes
 
+from qiita_control_plane import preflight_presubmit
 from qiita_control_plane.auth.guards import resource_not_owned_detail
 from qiita_control_plane.repositories import _sample_helpers as sample_helpers
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
@@ -1212,7 +1216,7 @@ async def test_post_biosample_metadata_owner_id_collision_422(ctx):
     )
     assert resp.status_code == 422
     assert shared_name in resp.json()["detail"]
-    assert "owner_biosample_id_field_name" in resp.json()["detail"]
+    assert "owner biosample id field name" in resp.json()["detail"]
 
 
 async def test_post_biosample_owner_id_missing_value_marker_422(ctx):
@@ -3699,6 +3703,57 @@ async def test_presubmit_preflight_route_problems_422(ctx, build_amplicon_prefli
         },
     )
     assert (resp.status_code, resp.json()) == expected
+
+
+async def test_presubmit_preflight_route_tube_taken_after_lookup_409(
+    ctx, build_amplicon_preflight, monkeypatch
+):
+    """Tests the case where another biosample takes a control's tube id after
+    presubmit looked the tube up and found nothing: the route answers 409
+    naming the tube conflict, with nothing written."""
+    preflight_bytes, input_sample_identities, bioproject = (
+        _amplicon_preflight_with_one_usable_sample(
+            build_amplicon_preflight, AMPLICON_CONTROL_SAMPLE, ("biosample_accession",)
+        )
+    )
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+    control = by_sample_name(input_sample_identities, AMPLICON_CONTROL_SAMPLE)
+    tube = normalize_matrix_tube_id(control.biosample.matrix_tube_id)
+
+    # Hide the tube from presubmit's lookup, then give it to another biosample
+    original_fetch = preflight_presubmit.fetch_presubmit_facts
+
+    async def _fetch_missing_tube(*args, **kwargs):
+        facts = await original_fetch(*args, **kwargs)
+        hidden = replace(facts, biosample_by_key={**facts.biosample_by_key, MATRIX_TUBE_ID_KEY: {}})
+        return hidden
+
+    monkeypatch.setattr(preflight_presubmit, "fetch_presubmit_facts", _fetch_missing_tube)
+    seed_resp = await _post_biosample(
+        ctx["wet"],
+        ctx,
+        study_idx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        owner_biosample_id_field_name=unique_field_name(),
+        owner_biosample_id_value="TUBE-TAKEN",
+        matrix_tube_id=tube,
+    )
+    assert seed_resp.status_code == 201, seed_resp.text
+
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(preflight_bytes)
+    )
+
+    linked_count = await ctx["pool"].fetchval(
+        "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    expected = (409, {"detail": "matrix_tube_id already in use"}, 1)
+    assert (resp.status_code, resp.json(), linked_count) == expected
 
 
 async def test_presubmit_preflight_route_malformed_422(ctx):

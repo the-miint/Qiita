@@ -30,7 +30,7 @@ class BiosampleOwnerIdFieldCollisionError(Exception):
     def __init__(self, display_name: str) -> None:
         self.display_name = display_name
         super().__init__(
-            f"metadata key {display_name!r} collides with owner_biosample_id_field_name"
+            f"metadata key {display_name!r} collides with the owner biosample id field name"
         )
 
 

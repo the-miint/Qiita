@@ -946,8 +946,8 @@ class PreflightPresubmitRequest(BaseModel):
     `preflight` is the preflight SQLite file, base64-encoded in the JSON and
     decoded by Pydantic. `check_legacy_sample_name` turns on the legacy lookup:
     each standard input sample that has no biosample identifier is looked up by
-    its sample_name in its primary project's study. The lookup is being phased
-    out.
+    its sample_name in its primary project's study. That lookup is a legacy
+    fallback whose use is discouraged.
     """
 
     model_config = ConfigDict(extra="forbid")
