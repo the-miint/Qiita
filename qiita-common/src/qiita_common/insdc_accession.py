@@ -3,14 +3,13 @@
 ENA, SRA and DDBJ mirror each other, and every accession below resolves through
 ENA's API regardless of which archive minted it.
 
-Validate an accession up front, in Python and without a miint connection, so a bad
-one fails loud with an actionable message before any network or DuckDB call. An
-accession is a known prefix followed by ASCII digits; a sample prefix may carry one
-extra letter (SAMEA, SAMEG), per ENA's accession guide. miint's
-`insdc_accession_kind` accepts the same forms
-(https://the-miint.github.io/duckdb-miint/insdc_ena/#insdc-accession-kind).
-`ERS` is not accepted as a sample because `read_ena` cannot resolve it
-(https://the-miint.github.io/duckdb-miint/insdc_ena/).
+The accepted forms are miint's `insdc_accession_kind`
+(https://the-miint.github.io/duckdb-miint/insdc_ena/#insdc-accession-kind): a known
+prefix followed by ASCII digits, with one optional upper-case letter after a sample
+prefix. This copy exists because the CLI and the control plane's request validation
+refuse a bad accession with no miint connection to ask; the control plane's
+`tests/ena_import/test_insdc_accession_parity.py` holds it to miint's. Surrounding
+whitespace is stripped first, as miint's read functions do for an argument.
 """
 
 from __future__ import annotations
@@ -63,7 +62,7 @@ def detect_accession_kind(accession: str) -> InsdcAccessionKind:
     candidate = accession.strip() if accession else ""
     if not candidate:
         raise InvalidInsdcAccessionError(
-            "ENA accession must not be empty; expected " + _accepted_prefixes_message()
+            "INSDC accession must not be empty; expected " + _accepted_prefixes_message()
         )
     for kind, pattern in _ACCESSION_PATTERNS.items():
         if pattern.fullmatch(candidate):

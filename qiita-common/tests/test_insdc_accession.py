@@ -46,8 +46,8 @@ def test_detect_accession_kind_experiment(accession):
 
 
 def test_detect_accession_kind_rejects_ers():
-    """`ERS*` is NOT a sample prefix in miint (SAMN/SAME/SAMD only); accepting it
-    would let a pre-validated accession fail opaquely later in `read_ena`."""
+    """`ERS*` is a secondary sample accession, which `insdc_accession_kind` does not
+    classify, so it is refused rather than sent to ENA as an accession of any kind."""
     from qiita_common.insdc_accession import (
         InvalidInsdcAccessionError,
         detect_accession_kind,
