@@ -26,7 +26,7 @@ _None yet._
 - `[operator]` (#1012) Run `make migrate` — adds `20261209000000_host_contig_flag_mask`: columns on `host_contig_flag` for a flag made by sequence, and a new, empty `host_contig_flag_mask_interval` table. No out-of-band setup.
 - `[operator]` (#1021) The same `make migrate` adds `20261210000000_metadata_field_tier_comment`: a new COMMENT on `qiita.metadata_field_tier`, no schema change.
 - `[operator]` (#N) The same `make migrate` adds `20261211000000_control_source_field`: inserts the `control_source` global biosample field (text, admin tier, not required); it fails if a `control_source` field already exists. No out-of-band setup.
-- `20261208000000_sequenced_sample_fastq_md5_skipped.sql`: lets `download_integrity_check` hold `fastq_md5_skipped` (ENA runs only); replaces two CHECKs, no row changes; plain `make migrate`, no setup. (#TBD)
+- `20261208000001_sequenced_sample_fastq_md5_skipped.sql`: lets `download_integrity_check` hold `fastq_md5_skipped` (ENA runs only); replaces two CHECKs, no row changes; plain `make migrate`, no setup. (#TBD)
 
 ### 4. Deploy
 
