@@ -5,6 +5,7 @@ tier runs it against the live data plane."""
 from secrets import token_hex
 
 import pytest
+from qiita_common.models.ena import EnaStatus
 
 from qiita_control_plane.backfill import lake_genome
 from qiita_control_plane.backfill.lake_genome import plan_backfill
@@ -38,8 +39,9 @@ async def test_a_run_postgres_cannot_fill_whole_is_left_out(postgres_pool, monke
         sequenced_pool_item_id=f"item-{token_hex(4)}",
     )
     await db_pool.execute(
-        "UPDATE qiita.sequenced_sample SET ena_status = 'suppressed' WHERE prep_sample_idx = $1",
+        "UPDATE qiita.sequenced_sample SET ena_status = $2 WHERE prep_sample_idx = $1",
         flagged_ps,
+        EnaStatus.SUPPRESSED,
     )
     async with db_pool.acquire() as conn:
         runs = [

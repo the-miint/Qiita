@@ -47,8 +47,9 @@ LAKE_GENOME_STAGING_SUBDIR = "lake_genome"
 
 # Per planned run, its Postgres membership rows: in all, and those without a
 # `genome_idx`, split by whether the sequenced_sample is ENA-flagged. The data plane
-# refuses a call that would leave a lake NULL row, so a run these show Postgres cannot
-# fill whole is left out and reported (the module docstring gives the reasons).
+# refuses a call that would leave a lake NULL row, so a run whose counts show that
+# Postgres cannot fill it whole is left out and reported (the module docstring gives
+# the reasons).
 _POSTGRES_STAMPS_SQL = (
     "SELECT r.prep_sample_idx, r.processing_idx,"
     "       count(am.prep_sample_idx) AS total,"
