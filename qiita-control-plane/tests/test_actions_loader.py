@@ -450,8 +450,8 @@ def test_load_actions_loads_on_disk_host_reference_add_yaml():
     step_names = [s.name for s in host.steps]
     # Shares the reference-add prefix, then adds the host-indexing tail: two
     # index builders (rype + minimap2) and a register-index per build. The
-    # post-load `sync-reference-exclusion` step is DEAD LAST — after both
-    # register-index — so a transient sync FlightError can't strand an
+    # post-load `sync-reference-exclusion` and `sync-feature-genome` steps are
+    # DEAD LAST — after both register-index — so a transient sync FlightError can't strand an
     # already-built index unregistered (a host reference writes the
     # reference_taxonomy anti-join surface, so the sync must still fire here).
     assert step_names == [
@@ -466,6 +466,7 @@ def test_load_actions_loads_on_disk_host_reference_add_yaml():
         "register-index",
         "register-index",
         "sync-reference-exclusion",
+        "sync-feature-genome",
     ]
     # build_rype_index must precede register-files (move-on-register); the
     # minimap2 builder reads the RAW upload fasta, so it has no such ordering dep
@@ -542,6 +543,127 @@ def test_load_actions_loads_on_disk_host_reference_add_yaml():
 
     assert _HOST_REFERENCE_ADD_ACTION_ID == host.action_id == "host-reference-add"
     assert _REFERENCE_ADD_ACTION_VERSION == host.version == "1.0.0"
+
+
+def _on_disk_actions_by_id() -> dict:
+    from pathlib import Path
+
+    from qiita_control_plane.actions import load_actions
+
+    actions = load_actions(Path(__file__).resolve().parents[2] / "workflows")
+    return {a.action_id: a for a in actions}
+
+
+_HOST_INDEX_KNOBS = ("build_rype", "build_minimap2", "rype_w", "minimap2_preset")
+
+
+def test_load_actions_loads_on_disk_host_reference_derive_yaml():
+    """`workflows/host-reference-derive/1.0.0.yaml` builds a host reference out of
+    another one's lake rows: the membership copy, the two derive jobs, then
+    host-reference-add's index tail. The tail and its knobs are compared to
+    host-reference-add's whole, so the two workflows cannot build an index
+    differently."""
+    from qiita_common.api_paths import LibraryPrimitive
+    from qiita_common.models import MINIMAP2_HOST_PRESETS, ReferenceStatus, ScopeTargetKind
+
+    by_id = _on_disk_actions_by_id()
+    derive = by_id["host-reference-derive"]
+    host = by_id["host-reference-add"]
+
+    assert derive.target_kind == ScopeTargetKind.REFERENCE
+    assert (derive.success_status, derive.failure_status) == (
+        ReferenceStatus.ACTIVE,
+        ReferenceStatus.FAILED,
+    )
+    assert derive.scopes == host.scopes
+    assert derive.audience == host.audience
+
+    assert [s.name for s in derive.steps] == [
+        "derive-host-membership",
+        "reference_derive",
+        "reference_derive_chunks",
+        "build_rype_index",
+        "build_minimap2_index",
+        "register-files",
+        "register-index",
+        "register-index",
+    ]
+    # It mints no feature, so there is nothing new for an exclusion to catch.
+    assert LibraryPrimitive.SYNC_REFERENCE_EXCLUSION not in {s.name for s in derive.steps}
+
+    membership = derive.steps[0]
+    # The membership is written in `loading`: the runner applies a step's status
+    # before running it, and pending -> loading is the edge a derived reference takes.
+    assert (membership.target_status, membership.inputs, membership.outputs) == (
+        ReferenceStatus.LOADING,
+        [],
+        ["derivation_roster"],
+    )
+    stage, chunks = derive.steps[1], derive.steps[2]
+    for step, output in ((stage, "staging_dir"), (chunks, "reference_sequence_chunks")):
+        assert step.module == f"qiita_compute_orchestrator.jobs.{step.name}"
+        assert step.inputs == ["derivation_roster"]
+        assert step.params == {"source_reference_idx": "source_reference_idx"}
+        assert step.outputs == [output]
+
+    def tail(action):
+        return [
+            s.model_dump()
+            for s in action.steps
+            if s.name in {"build_rype_index", "build_minimap2_index", "register-index"}
+        ]
+
+    assert tail(derive) == tail(host)
+    register_files = next(s for s in derive.steps if s.name == "register-files")
+    assert register_files.inputs == ["staging_dir"]
+
+    schema = derive.context_schema
+    assert schema["required"] == ["source_reference_idx"]
+    assert schema["additionalProperties"] is False
+    for key in _HOST_INDEX_KNOBS:
+        assert schema["properties"][key] == host.context_schema["properties"][key], key
+    assert schema["not"] == host.context_schema["not"]
+    # The CLIs offer exactly the presets every host workflow accepts.
+    for action_id in ("host-reference-add", "local-host-reference-add", "host-reference-derive"):
+        enum = by_id[action_id].context_schema["properties"]["minimap2_preset"]["enum"]
+        assert enum == list(MINIMAP2_HOST_PRESETS), action_id
+
+    from qiita_control_plane.cli._reference_derivation import (
+        HOST_REFERENCE_DERIVE_ACTION_ID,
+        HOST_REFERENCE_DERIVE_ACTION_VERSION,
+    )
+
+    assert (HOST_REFERENCE_DERIVE_ACTION_ID, HOST_REFERENCE_DERIVE_ACTION_VERSION) == (
+        derive.action_id,
+        derive.version,
+    )
+
+
+@pytest.mark.parametrize(
+    ("context", "accepted"),
+    [
+        pytest.param({"source_reference_idx": 4}, True, id="source-only"),
+        pytest.param(
+            {"source_reference_idx": 4, "build_minimap2": False, "rype_w": 25},
+            True,
+            id="rype-only",
+        ),
+        pytest.param({}, False, id="no-source"),
+        pytest.param({"source_reference_idx": 0}, False, id="source-not-positive"),
+        pytest.param({"source_reference_idx": "4"}, False, id="source-not-integer"),
+        pytest.param(
+            {"source_reference_idx": 4, "build_rype": False, "build_minimap2": False},
+            False,
+            id="builds-nothing",
+        ),
+        pytest.param({"source_reference_idx": 4, "rype-w": 25}, False, id="undeclared-key"),
+    ],
+)
+def test_host_reference_derive_context_is_validated(context, accepted):
+    from qiita_control_plane.actions.context_validator import validate_context
+
+    schema = _on_disk_actions_by_id()["host-reference-derive"].context_schema
+    assert (not validate_context(schema, context)) is accepted
 
 
 def test_load_actions_loads_on_disk_local_reference_add_yaml():
@@ -669,6 +791,7 @@ def test_load_actions_loads_on_disk_local_host_reference_add_yaml():
         "register-index",
         "register-index",
         "sync-reference-exclusion",
+        "sync-feature-genome",
     ]
 
     stage = next(s for s in local_host.steps if s.name == "stage_local_fasta")
@@ -739,8 +862,9 @@ def test_load_actions_loads_on_disk_local_host_reference_add_yaml():
             "WRITE_ASSEMBLY_MEMBERSHIP",
             {"bin_map", "manifest", "feature_map", "genomes_dir"},
         ),
+        ("DERIVE_HOST_MEMBERSHIP", set()),
     ],
-    ids=["write-membership", "write-assembly-membership"],
+    ids=["write-membership", "write-assembly-membership", "derive-host-membership"],
 )
 def test_every_library_primitive_step_declares_the_runner_contract_inputs(primitive, required):
     """Every on-disk step for these primitives must declare `inputs:` exactly the
@@ -1276,6 +1400,7 @@ def test_load_actions_loads_on_disk_download_ena_study_yaml():
     assert ingest.inputs == ["ena_run_map", "reads_staging_root"]
     assert ingest.params == {
         "download_method": "download_method",
+        "download_source": "download_source",
         "run_concurrency": "run_concurrency",
         FINAL_ATTEMPT_BINDING: "final_attempt",
     }
@@ -1305,6 +1430,15 @@ def test_load_actions_loads_on_disk_download_ena_study_yaml():
         ("ena_run_accessions", ["ERR1", "ERR1"], False),
         ("ena_run_accessions", [""], False),
         ("ena_run_accessions", [1], False),
+        ("download_source", "sra,ena", True),
+        ("download_source", "ena,sra", True),
+        ("download_source", "ena", True),
+        ("download_source", "sra", True),
+        ("download_source", "sra,sra", False),
+        ("download_source", "ncbi", False),
+        ("download_source", "sra,ena,", False),
+        ("download_source", "", False),
+        ("download_source", ["sra", "ena"], False),
     ],
 )
 def test_download_ena_study_optional_context_keys_are_validated(key, value, accepted):
@@ -1317,6 +1451,33 @@ def test_download_ena_study_optional_context_keys_are_validated(key, value, acce
     schema = next(a for a in actions if a.action_id == "download-ena-study").context_schema
     context = {"ena_study_accession": "PRJEB1", key: value}
     assert (not validate_context(schema, context)) is accepted
+
+
+def test_download_ena_study_accepts_every_order_of_every_download_source():
+    """The YAML spells the allowed orders out as a pattern; this ties them to
+    `DownloadSource`, so a source added to the enum and not to the pattern (or the
+    reverse) fails here rather than at submit."""
+    from itertools import permutations
+    from pathlib import Path
+
+    from qiita_common.models.ena_import import DownloadSource
+
+    from qiita_control_plane.actions import load_actions
+    from qiita_control_plane.actions.context_validator import validate_context
+
+    actions = load_actions(Path(__file__).resolve().parents[2] / "workflows")
+    schema = next(a for a in actions if a.action_id == "download-ena-study").context_schema
+    orders = {
+        ",".join(order)
+        for n in range(1, len(DownloadSource) + 1)
+        for order in permutations([s.value for s in DownloadSource], n)
+    }
+    pattern = schema["properties"]["download_source"]["pattern"]
+    assert pattern.startswith("^(") and pattern.endswith(")$")
+    assert set(pattern[2:-2].split("|")) == orders
+    for order in orders:
+        context = {"ena_study_accession": "PRJEB1", "download_source": order}
+        assert not validate_context(schema, context), order
 
 
 def test_download_ena_study_yaml_declares_ena_run_map_binding():
@@ -1719,3 +1880,37 @@ def test_load_actions_loads_amplicon_1_1_0_with_the_identifier_and_gate_tail():
         "mint-amplicon-identifiers",
     ]
     assert new.steps[-2].inputs == new.steps[-1].inputs == ["asv_counts"]
+
+
+def test_load_actions_verify_data_type_is_a_prep_sample_producer_of_qc_checks():
+    """`verify-data-type` samples a prep_sample's raw reads, so it is admin-only, takes no
+    action context, scans with a container step, and ends in `persist-qc-checks` with no
+    gate to count the row under."""
+    from pathlib import Path
+
+    from qiita_common.auth_constants import SystemRole
+    from qiita_common.models import ScopeTargetKind
+
+    from qiita_control_plane.actions import load_actions
+    from qiita_control_plane.actions.library import QcProducer
+    from qiita_control_plane.runner._reconstruct import _workflow_qc_producer
+
+    repo_root = Path(__file__).resolve().parents[2]
+    action = {a.action_id: a for a in load_actions(repo_root / "workflows")}["verify-data-type"]
+
+    assert action.target_kind == ScopeTargetKind.PREP_SAMPLE
+    assert [str(k) for k in action.target_processing_kinds] == ["sequenced"]
+    assert set(action.audience.human_roles) == {SystemRole.WET_LAB_ADMIN, SystemRole.SYSTEM_ADMIN}
+    assert not action.context_schema.get("required")
+    assert [s.name for s in action.steps] == [
+        "marker_sample",
+        "marker_scan",
+        "verify_data_type",
+        "persist-qc-checks",
+    ]
+    scan = {s.name: s for s in action.steps}["marker_scan"]
+    assert (scan.container, scan.entrypoint) == (
+        "hmmer-3.4-rfam-15.1-rrna.sif",
+        "/opt/qiita/entrypoint.sh",
+    )
+    assert _workflow_qc_producer(action.steps) == QcProducer.NONE

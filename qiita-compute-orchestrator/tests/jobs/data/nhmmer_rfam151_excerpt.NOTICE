@@ -1,0 +1,25 @@
+nhmmer_rfam151_excerpt.tbl.gz
+=============================
+
+The column header, hit lines and footer of nhmmer 3.4 --tblout output, less the footer's
+`# Current dir:` and `# Date:` lines, with a shortened `# Option settings:` line. The search is the vendored
+Rfam 15.1 rRNA model (workflows/verify-data-type/rfam-15.1-rrna.hmm.gz) against simulated
+reads, run as
+
+  nhmmer -o /dev/null --tblout hits.tbl -E 1e-3 -Z 1.5 --cpu 2 rfam-15.1-rrna.hmm sample.fa
+
+Reads, all of them 150 nt unless noted:
+  5228   16S read, with archaeal and eukaryotic SSU hits beside the bacterial one
+  1542   18S read, whose bacterial and archaeal SSU hits cover it but score below the eukaryotic one
+  8037   5S read
+  986    ITS1 amplicon read, with an 18S hit over 39 nt
+  39     1,500 nt 28S fragment, whose eukaryotic hits fall in two pieces
+
+The file holds coordinates and scores only, no sequence.
+
+nhmmer_rfam151_nohit.tbl.gz
+===========================
+
+The complete tblout, every line a `#`, of one 150 nt random read that hits no model, from the
+`hmmer-3.4-rfam-15.1-rrna.sif` image run as above (`# Option settings:` unshortened), less the
+`# Current dir:` and `# Date:` lines.

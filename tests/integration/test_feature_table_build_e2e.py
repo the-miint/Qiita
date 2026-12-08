@@ -65,7 +65,7 @@ from qiita_control_plane.testing.db_teardown import (
     teardown_entity_graph,
 )
 
-from conftest import ducklake_connect
+from conftest import ducklake_connect, sync_feature_genome_mirror
 
 _THRESHOLD = "0.01"
 
@@ -360,6 +360,9 @@ async def publishable_cohort(postgres_pool, human_admin_session, regular_user_se
         )
     finally:
         lake.close()
+
+    # The reference genome map streams from the lake's feature_genome mirror.
+    await sync_feature_genome_mirror(db, data_plane)
 
     yield {
         "run_idx": run_idx,
@@ -775,6 +778,9 @@ async def cross_pool_cohort(postgres_pool, human_admin_session, regular_user_ses
         )
     finally:
         lake.close()
+
+    # The reference genome map streams from the lake's feature_genome mirror.
+    await sync_feature_genome_mirror(db, data_plane)
 
     yield {
         "pools": pools,

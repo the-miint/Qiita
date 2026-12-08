@@ -28,15 +28,33 @@ Qiita your email address.
 
 ## 0. Get the CLI and log in
 
-Qiita has no web interface. Everything below is the `qiita` command, which has to
-be installed and on your `$PATH`.
+Qiita has no web interface. Everything below uses the `qiita` command-line program.
+Run `qiita --help` to see whether it is installed. On a shared analysis host it
+usually is; if the command is not found there, ask your operator where it is
+installed and run it by that path. Do not put `uv run` in front of a `qiita` that
+someone else installed: it tries to reinstall the project and fails.
 
-On a shared analysis host it is usually installed already; if `qiita` is not found,
-ask your operator for its path and run it by that path. To install it on your own
-machine you need a git clone of the Qiita repository, and then
-`uv tool install ./qiita-control-plane` from the top of it — ask your operator
-which revision your site is running. Do not put `uv run` in front of a `qiita`
-that someone else installed: it tries to reinstall the project and fails.
+To install it on your own machine you need `uv`, a tool that installs Python
+command-line programs together with the Python version they need. `uv --version`
+prints a version number if it is installed; if it is not, follow
+[uv's installation guide](https://docs.astral.sh/uv/getting-started/installation/).
+Then download Qiita's code and install the command from it:
+
+```bash
+git clone https://github.com/the-miint/Qiita.git
+cd Qiita
+uv tool install ./qiita-control-plane
+```
+
+Most `qiita` commands print their result as JSON. The examples keep an identifier
+from that output in a shell variable with `jq`, a small program that pulls one
+value out of JSON: `jq -r .study_idx` prints the value of the `study_idx` key.
+Many machines do not have `jq`; `jq --version` tells you. If it is missing, install
+it from [jq's download page](https://jqlang.org/download/). A few commands print
+for reading instead of parsing: `qiita ticket logs` prints a job's output as-is,
+and so do `feature-table build` and `reference export`.
+
+Then log in:
 
 ```bash
 export QIITA_CONTROL_PLANE_URL=https://qiita-miint.ucsd.edu/
@@ -49,7 +67,8 @@ This opens your browser to log in, then writes your access token to
 It needs a browser **and** the `qiita` command on the same machine, so it cannot
 finish over SSH, on a cluster login node, or in CI — a browser on your laptop
 would send the token back to your laptop, not to the machine you are typing on.
-If that is where you are working, see *Working on a remote machine* below.
+If that is where you are working, see
+[Appendix A](#appendix-a-working-on-a-remote-machine).
 
 Set `QIITA_CONTROL_PLANE_URL` in every shell you use `qiita` from. Logging in
 saves your token but not the address of the site, and with no address the command
@@ -60,33 +79,11 @@ Tokens expire, and are revocable. If a command that worked yesterday comes back
 `401`, that is what happened: run `qiita login` again (or re-copy the token, if
 you are working from a remote machine).
 
-### Working on a remote machine
-
-Log in once where you do have a browser, then carry the token across:
-
-```bash
-# On your laptop, once:
-qiita login && cat ~/.qiita/token
-
-# On the remote machine:
-export QIITA_CONTROL_PLANE_URL=https://qiita-miint.ucsd.edu/
-export QIITA_TOKEN='<paste the token string>'
-qiita whoami          # no login needed here
-```
-
-The token is what identifies you, whatever Unix account you are using — so
-`sudo -u qiita env QIITA_TOKEN=… qiita …` still acts as you.
-
-Most commands print their result as JSON, so you can pull out an identifier with
-`| jq -r .study_idx` and similar. A few print for reading instead of parsing —
-`qiita ticket logs` prints a job's output as-is, and so do `feature-table build`
-and `reference export`.
-
 ## 1. Fill in your profile (once)
 
-Qiita will not create studies or biosamples for you, or issue you a token, until
-your profile has an affiliation, an address and a phone number. Logging in does
-not check, which is why you can do it after logging in.
+Qiita will not create studies or biosamples for you until your profile has an
+affiliation, an address and a phone number. Logging in does not check, so do this
+right after you first log in.
 
 ```bash
 qiita profile set \
@@ -103,8 +100,12 @@ are optional.
 
 ```bash
 STUDY=$(qiita study create \
-    --title "My first study" \
-    --bioproject-accession PRJNA123456)
+    --title "Gut microbiome development in preterm infants during the first month of life" \
+    --alias "NICU gut 2026" \
+    --description "Weekly stool samples from 40 preterm infants in the UCSD NICU, collected from birth to day 28, for 16S rRNA and shotgun metagenomic sequencing." \
+    --abstract "Preterm infants acquire their gut microbiota in an environment shaped by antibiotics, feeding regimen and hospital exposure. We follow how the community assembles over the first four weeks of life and how it differs between feeding groups." \
+    --funding "NIH R01 HD000000" \
+    --notes "Stool tubes are stored at -80 C, freezer B, rack 3.")
 STUDY_IDX=$(jq -r .study_idx <<<"$STUDY")
 STUDY_EXPORT_ID=$(jq -r .export_entity_id <<<"$STUDY")
 ```
@@ -113,13 +114,27 @@ STUDY_EXPORT_ID=$(jq -r .export_entity_id <<<"$STUDY")
 and its `export_entity_id`, a value such as `QS12` that Qiita assigns; later commands
 name the study by one or the other.
 
-`--bioproject-accession` is one way a preflight can name this study; step 4
-lists them all. No two studies may share an accession.
+The values describe the study:
 
-BioProject accessions can come *only* from registering with NCBI BioProject. Do not invent
-one: an accession is a handle someone reading your published data will try to resolve,
-and a made-up value resolves to nothing. The *identical* string then goes into the
-preflight file.
+- `--title` (the only required one): the study's full title.
+- `--alias`: a short name to recognize it by.
+- `--description`: what was sampled, how, and why, in a few sentences.
+- `--abstract`: the abstract of the study's paper or proposal.
+- `--funding`: grant numbers or other funding sources.
+- `--notes`: anything else for the people working on the study. Unlike the values
+  above, it is never shown with the study's public view.
+- `--bioproject-accession` and `--ena-study-accession`: the study's accessions,
+  once it is registered with NCBI BioProject or ENA. These accessions can come
+  *only* from registering with NCBI BioProject or ENA. Do not invent one: an
+  accession is a handle someone reading your published data will try to resolve,
+  and a made-up value resolves to nothing. No two studies may share an accession.
+- `--default-tier`: leave it unset unless the study should be public. Unset, only
+  you, the people you share the study with, and `wet_lab_admin`s can read it.
+  `public` lets every signed-in Qiita user read the study and its biosamples' data,
+  including the values of any metadata fields you create for the study without a
+  tier of their own.
+
+`qiita study create --help` lists every option.
 
 The study is yours: you can do everything below on it without anyone granting you
 access. To let someone else in, they log in to Qiita once, then:
@@ -137,39 +152,73 @@ the `--principal-idx` that `list` shows. Who can change which rows is in
 ## 3. Create the biosamples
 
 A biosample record represents the physical sample itself, independent of any sequencing.
-`qiita biosample bulk-create` creates one per row of a TSV file, all in one
-all-or-nothing request, and `qiita biosample create` creates one per command. The
-elements below are relevant to both.
+`qiita biosample bulk-create` creates one biosample per row of a TSV file, all in one
+request. It is the usual way in; [Appendix C](#appendix-c-adding-one-biosample-at-a-time)
+covers adding a single biosample.
 
 Putting biosamples into a study you do not own needs `admin` access on it, granted with
 `qiita study access grant` by one of the study's admins or by a `wet_lab_admin`.
 
-### What each biosample carries
+### The file
 
-#### Owner's biosample name
+A tab-separated file with a header row and one biosample per row. Each column is one
+of three kinds.
 
-Each biosample carries an owner's biosample name — your own name for it, such as
-`SAMPLE-1` — stored under a study-specific field that you name (for example `sample_id`)
-and that is created for you automatically. This is the name to match your own records.
-It does not travel with the biosample: someone reading the biosample on its own sees
-only the shared metadata, but anyone with `member` access or above on *this study* sees
-it, so keep any personally identifying information out of it.
+**The owner's biosample name.** One column, under any header you choose (such as
+`sample_id`), holds your own name for each biosample, the name that matches your own
+records. Every row needs one. It is stored under a field of that name, created on this
+study the first time it is used; the report below names it then. It does not travel
+with the biosample: someone reading the biosample on its own sees only the shared
+metadata, but anyone with `member` access or above on *this study* sees it, so keep any
+personally identifying information out of it.
 
-#### Identifiers and checklist
+**Attributes.** A column headed with one of the reserved names `biosample_accession`,
+`ena_sample_accession`, `matrix_tube_id` or `metadata_checklist_name` sets that value
+on the biosample itself. `biosample_accession` and `matrix_tube_id` are identifiers
+that a preflight row can name a biosample by (step 4 lists all of those);
+`ena_sample_accession` holds the biosample's ENA sample accession, and
+`metadata_checklist_name` names the ENA checklist the biosample follows.
+`biosample_accession` comes from registering with NCBI BioSample, so follow the same
+rule as for a study's accessions: do not invent one.
 
-`biosample_accession`, `ena_sample_accession`, `matrix_tube_id` and
-`metadata_checklist_name` are reserved names. `biosample_accession` and `matrix_tube_id`
-are identifiers that a preflight row can name a biosample by (step 4 lists all of
-those), `ena_sample_accession` holds the biosample's ENA sample accession, and
-`metadata_checklist_name` names the ENA checklist the biosample follows. They need no
-field set up first. `biosample_accession` comes from registering with NCBI BioSample, so
-follow the same rule as above for `bioproject_accession`: do not invent one.
+**Metadata.** Every other column is metadata: its header names a field, and each cell
+is that biosample's value for it.
 
-#### Metadata
+A blank cell records nothing for that biosample. To record *why* a value is missing,
+write a missing-value term such as `not applicable`, `not collected` or `not provided`
+in the cell instead. Spaces around a header or a cell are ignored.
 
-Every other value is metadata, stored under a field that must already exist: a
-global Qiita field, or one you created for this study. A name that matches no field
-is an error, not a new field, and the value is parsed into the field's data type.
+### How a metadata column finds its field
+
+Each metadata header is matched, exactly and with case, against:
+
+1. a global Qiita field, one shared by every study (`qiita biosample list-global-fields`
+   lists them). By default a header matches a global field's display name, such as
+   `qiita sample type`; with `--global-internal-names` it matches the field's internal
+   name instead, such as `qiita_sample_type`.
+2. a field already created on this study, by its display name.
+3. otherwise, nothing: the column becomes a new `text` field on this study, named for
+   its header, when you approve the import. A new field takes the study's default
+   tier, so on a public study its values are public. For a field of any other data
+   type, create it yourself first
+   ([Appendix B](#appendix-b-creating-a-study-field-yourself)).
+
+A column blank in every row is skipped, and no field is created for it. Each value is
+parsed into its field's data type when the biosamples are created.
+
+A global field's values on a study are written through a field named for the global
+field's display name, and a study field of that name may exist that is not linked to the
+global field. Once one does, a column named for the global field itself (by its display
+name without `--global-internal-names`, or by its internal name with it) is refused on
+that study, in bulk or one at a time; a column named for a study field linked to the
+global field ([Appendix B](#appendix-b-creating-a-study-field-yourself)) still fills it.
+`bulk-create` is built to catch mistakes like this before anything is created, so it
+refuses, without a report, a file that would create such a field: with
+`--global-internal-names`, a new column whose header is a global field's display name;
+and, under either setting, an owner's biosample name field that would be created with a
+global field's display name. A user who means to create such a field can do it one at a
+time, with `create-field` ([Appendix B](#appendix-b-creating-a-study-field-yourself)) or
+`qiita biosample create` ([Appendix C](#appendix-c-adding-one-biosample-at-a-time)).
 
 The global fields `host taxon id` and `qiita sample type` need care. `host taxon id`
 names the host, and is left out when the biosample has no host (such as for an
@@ -178,9 +227,11 @@ matched against the NCBI Taxonomy your site has loaded. How much that covers is 
 per-site choice: a deploy starts with a small seeded set (`9606` human, `10090` mouse, a
 few metagenome taxa), and an operator can load a full NCBI release, after which the
 whole taxonomy is accepted. An id your site does not have is refused, and there is no
-self-service way to list or add one — ask your operator. A blank or other control is
-marked by a `control_*` term in the global `qiita sample type` field, which makes it a
-control whatever its `host taxon id`.
+self-service way to list or add one — ask your operator. `qiita sample type` takes one
+of a fixed list of terms, such as `feces`, `plasma`, `sea_water` or `control_blank`;
+ask your operator for the full list. A blank or other control is marked by a
+`control_*` term in it, which makes the biosample a control whatever its
+`host taxon id`.
 
 Extraction blanks need no biosample from this step if you prepare the preflight with
 `qiita run-preflight presubmit` in step 4 and the file has no other control type,
@@ -188,96 +239,173 @@ because the command creates one for each blank that has none. Every other contro
 type, and every row of the standard sample type, still needs a biosample: one
 created here, or an existing one linked to this study (step 4).
 
-To record a value no global field covers, add a field of your own to the study
-before you create the biosamples that use it:
 
-```bash
-qiita biosample create-field \
-    --study-idx "$STUDY_IDX" \
-    --display-name "collection depth m" \
-    --data-type numeric
-```
+### The report and the approval code
 
-`--data-type` is one of `text`, `numeric`, `boolean`, `date` or `terminology`, and
-the display name you give is the name you then use for the field's values.
+The first run of `bulk-create` on a file creates nothing, unless its report would be
+empty (only the owner's names, under a field the study already has, and fully filled
+attribute columns). It prints a report to stderr of how each column would be used — the
+columns that would fill a global field or an existing study field, with each field's
+data type; those that would become new `text` fields, with any field names that they
+resemble, to catch a misspelled header; the owner's biosample name field, when the run
+would create it, with the field names that it resembles; the columns with blank cells;
+and the columns blank in every row, which are skipped — and exits with status 1. The
+report's first lines carry an approval code.
 
-### Add many biosamples at once (usual approach)
+If every column is used as you intend, run the same command again with
+`--approval-code` and that code: the biosamples and any new fields are then created
+together. If not, change the file and run the command again without the code, for a new
+report. If a change to the file or to the study's fields changes the report, the old
+code no longer matches; the run then creates nothing and prints a new report with a new
+code.
 
-Provide a tab-separated file with a header row and one biosample per row:
+### Example 1: a tube id, a sample type and a host
+
+Three stool samples and one extraction blank, each with a matrix tube id:
 
 ```text
-sample_id	biosample_accession	collection depth m	host taxon id
-SAMPLE-1	SAMN0000001	1.5	9606
-SAMPLE-2	SAMN0000002		9606
+sample_id	qiita_sample_type	host_taxon_id	matrix_tube_id
+NICU01-D07	feces	9606	0362915847
+NICU01-D14	feces	9606	0362915848
+NICU02-D07	feces	9606	0362915851
+BLANK-01	control_blank		0362915860
 ```
 
-- One column, under any header you choose (for example `sample_id`), holds the
-  owner's name for each biosample. Every row needs one.
-- A column headed with one of the reserved names sets that value. If the study has a
-  study field with the same name as a reserved name, that field cannot be set with
-  this command.
-- Every other column is metadata: its header is the field's display name, and each
-  cell is that biosample's value. With `--global-internal-names`, a header that names
-  a global Qiita field must use that field's internal name; a study field is still
-  named by its display name.
-- A blank cell leaves that value unset for that biosample, as `SAMPLE-2` does with
-  its depth; the cell's tab is still there, so every row has one cell per column.
-  Spaces around a header or a cell are ignored.
-
-To import the contents of this file, run
+The `qiita_sample_type` and `host_taxon_id` headers are global fields' internal names,
+so the run passes `--global-internal-names`:
 
 ```bash
 qiita biosample bulk-create \
     --study-export-id "$STUDY_EXPORT_ID" \
     --tsv-file biosamples.tsv \
     --owner-biosample-id-field-name sample_id \
+    --global-internal-names \
     --output created.tsv
 ```
 
-`--owner-biosample-id-field-name` specifies the name of the column holding the
-owner's biosample name. In any letter case, that name cannot be one of the command's
-output column names (`biosample_idx`, `export_entity_id`) or one of the reserved
-names. To use one of these names for the study field that holds the owner's biosample
-name, create the biosamples one at a time with `qiita biosample create`, described below.
+```text
+Nothing was created. The report below shows how each column of the file would be used.
+If every column is used as you intend, approve it by rerunning this command with --approval-code 5c1e8a2f09b7.
+If not, change the file (for example, rename a column to a global field's name), then rerun without --approval-code for a new report.
 
-The example names the study by the `STUDY_EXPORT_ID` kept in step 2. You can name it
-by the `STUDY_IDX` kept there instead, by passing `--study-idx` in place of
-`--study-export-id`.
+Columns that would fill a global field:
+  - qiita_sample_type: global field 'qiita sample type' (internal_name 'qiita_sample_type'), matched on internal_name; data type terminology
+  - host_taxon_id: global field 'host taxon id' (internal_name 'host_taxon_id'), matched on internal_name; data type terminology
+The owner's biosample name field that would be created (unique, text):
+  - sample_id
+Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):
+  - host_taxon_id: 1 of 4 cells blank
+```
 
-The command writes a TSV of the biosamples it created, in the file's row order, to
-the file that `--output` names. That file must not already exist, and it is written
-only when the command succeeds:
+`matrix_tube_id` is an attribute column with every cell filled, so the report has
+nothing to say about it. This is the study's first import under `sample_id`, so the
+report names the field that would hold the owner's names. The extraction blank has no
+host, so its blank `host_taxon_id` cell is intended. Without `--global-internal-names`,
+both headers would have been listed as new text fields resembling the global fields — a
+sign to add the flag. Every column is used as intended, so approve:
+
+```bash
+qiita biosample bulk-create \
+    --study-export-id "$STUDY_EXPORT_ID" \
+    --tsv-file biosamples.tsv \
+    --owner-biosample-id-field-name sample_id \
+    --global-internal-names \
+    --output created.tsv \
+    --approval-code 5c1e8a2f09b7
+```
+
+The command writes a TSV of the biosamples it created, in the file's row order, to the
+file that `--output` names. That file must not already exist, and it is written only
+when the biosamples are created:
 
 ```text
 sample_id	biosample_idx	export_entity_id
-SAMPLE-1	1041	QB517
-SAMPLE-2	1042	QB518
+NICU01-D07	1041	QB517
+NICU01-D14	1042	QB518
+NICU02-D07	1043	QB519
+BLANK-01	1044	QB520
 ```
 
-The request is all-or-nothing: if any row is refused, nothing is created, and the
-error names the row, counting the first row after the header as 0. A file is
-limited to 2,000 rows and 25,000 metadata values; split a larger one into several
-files and run the command once for each.
+### Example 2: a collection date and your own columns
 
-### Add one biosample at a time (alternate approach)
-
-`qiita biosample create` takes the owner's biosample name as
-`--owner-biosample-id-value`, each reserved value as its own flag
-(`--biosample-accession` and so on), and each metadata value as
-`--metadata "NAME=VALUE"`, repeated as needed. It prints the created biosample as JSON:
-its `biosample_idx` and `export_entity_id`, and the study field that holds its owner's
-biosample name (`owner_id_biosample_study_field_idx`, with
-`owner_id_biosample_study_field_created` saying whether this call created that field).
-The example keeps the `biosample_idx`:
-
-```bash
-BIOSAMPLE_IDX=$(qiita biosample create \
-    --study-idx "$STUDY_IDX" \
-    --owner-biosample-id-field-name sample_id \
-    --owner-biosample-id-value SAMPLE-1 \
-    --biosample-accession SAMN0000001 \
-    --metadata "host taxon id=9606" | jq -r .biosample_idx)
+```text
+sample_code	qiita_sample_type	host_taxon_id	biosample_accession	Collection Date	sampling_timepoint	notes	sample_position
+GUT-0101	feces	9606	SAMN00000001	2026-03-02	day 7		A1
+GUT-0102	feces	9606		2026-03-09	day 14	tube underfilled	A2
+GUT-0103	feces	9606		2026-03-16	day 21		A3
+GUT-0104	feces	9606	SAMN00000002	2026-03		collection day not recorded	A4
+BLANK-0101	control_blank			not applicable	not applicable	extraction blank	H12
 ```
+
+Run it the same way, with `--owner-biosample-id-field-name sample_code` and
+`--global-internal-names`. The report:
+
+```text
+Nothing was created. The report below shows how each column of the file would be used.
+If every column is used as you intend, approve it by rerunning this command with --approval-code 9d40b7e1c2a6.
+If not, change the file (for example, rename a column to a global field's name), then rerun without --approval-code for a new report.
+
+Columns that would fill a global field:
+  - qiita_sample_type: global field 'qiita sample type' (internal_name 'qiita_sample_type'), matched on internal_name; data type terminology
+  - host_taxon_id: global field 'host taxon id' (internal_name 'host_taxon_id'), matched on internal_name; data type terminology
+Columns that would become new study-local text fields:
+  - Collection Date (resembles 'collection date' [global display_name], 'collection_date' [global internal_name])
+  - sampling_timepoint
+  - notes
+  - sample_position
+The owner's biosample name field that would be created (unique, text):
+  - sample_code
+Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):
+  - host_taxon_id: 1 of 5 cells blank
+  - sampling_timepoint: 1 of 5 cells blank
+  - notes: 2 of 5 cells blank
+Attribute columns with blank cells (the attribute stays unset and can be set later with `qiita biosample patch`):
+  - biosample_accession: 3 of 5 cells blank
+```
+
+`Collection Date` names no field, but resembles the global `collection date` field.
+Approving now would put the dates in a new field of this study, where nothing outside
+it would find them. Rename the header to the global field's name — `collection_date`,
+since this run uses internal names — and run the command again without the code:
+
+```text
+Columns that would fill a global field:
+  - qiita_sample_type: global field 'qiita sample type' (internal_name 'qiita_sample_type'), matched on internal_name; data type terminology
+  - host_taxon_id: global field 'host taxon id' (internal_name 'host_taxon_id'), matched on internal_name; data type terminology
+  - collection_date: global field 'collection date' (internal_name 'collection_date'), matched on internal_name; data type text
+Columns that would become new study-local text fields:
+  - sampling_timepoint
+  - notes
+  - sample_position
+The owner's biosample name field that would be created (unique, text):
+  - sample_code
+```
+
+(followed by the same blank-cell sections). The report has a new code; rerun with it to
+create the five biosamples, the three new fields, and the `sample_code` field that holds
+their owner's names. If your file must keep its own header, link the column to the
+global field instead, as [Appendix B](#appendix-b-creating-a-study-field-yourself)
+shows, and then run the file unchanged.
+
+### Limits, and what all-or-nothing means
+
+The request is all-or-nothing: if any row is refused, nothing is created, new fields
+included, and the error names the row, counting the first row after the header as 0. A
+file is limited to 2,000 rows, 25,000 metadata values and 200 columns besides the
+owner's biosample name. A file over the row or value limit can be split by rows into
+several files, with the command run once for each. A file over the column limit cannot
+be split that way, since each file would create the same biosamples again; ask your
+Qiita admin, as raising the limit needs a change to Qiita itself.
+
+`--owner-biosample-id-field-name` cannot be, in any letter case, one of the output
+column names (`biosample_idx`, `export_entity_id`) or one of the reserved names; nor,
+for a field the run would create, a global field's display name. A study field with the
+same name as a reserved name cannot be filled from a file, since that column sets the
+attribute. Each of these can be done one biosample at a time
+([Appendix C](#appendix-c-adding-one-biosample-at-a-time)).
+
+The examples name the study by the `STUDY_EXPORT_ID` kept in step 2; `--study-idx` and
+the `STUDY_IDX` work in their place.
 
 ## 4. Build the preflight file
 
@@ -337,9 +465,10 @@ projects; you make every other link by hand:
 qiita biosample link --study-export-id "$OTHER_STUDY_EXPORT_ID" --biosample-idx "$BIOSAMPLE_IDX"
 ```
 
-`OTHER_STUDY_EXPORT_ID` is the other study's `export_entity_id`, kept from its
-`qiita study create` output as in step 2; `--study-idx` takes its `study_idx` instead.
-A link that already exists is reported and left as it is.
+`BIOSAMPLE_IDX` is the control's `biosample_idx`, from the file that step 3's
+`--output` wrote. `OTHER_STUDY_EXPORT_ID` is the other study's `export_entity_id`, kept
+from its `qiita study create` output as in step 2; `--study-idx` takes its `study_idx`
+instead. A link that already exists is reported and left as it is.
 
 To link many biosamples into a study at once, list them in a column of a TSV file,
 headed by the identifier kind (`export_entity_id` unless `--key` names another):
@@ -644,3 +773,77 @@ page they will work from.
   `submit-align-pool`, `feature-table build`.
 - **Loading reference databases** — reserved for `wet_lab_admin` and above;
   everybody else uses the references already loaded.
+
+## Appendix A: Working on a remote machine
+
+Log in once where you do have a browser, then carry the token across:
+
+```bash
+# On your laptop, once:
+qiita login && cat ~/.qiita/token
+
+# On the remote machine:
+export QIITA_CONTROL_PLANE_URL=https://qiita-miint.ucsd.edu/
+export QIITA_TOKEN='<paste the token string>'
+qiita whoami          # no login needed here
+```
+
+The token is what identifies you, whatever Unix account you are using — so
+`sudo -u qiita env QIITA_TOKEN=… qiita …` still acts as you.
+
+## Appendix B: Creating a study field yourself
+
+`bulk-create` creates a `text` field for a column that names no field. Create one
+yourself, before running the file, when a column needs another data type, or when it
+should fill a global field without renaming its header.
+
+A field of another data type:
+
+```bash
+qiita biosample create-field \
+    --study-export-id "$STUDY_EXPORT_ID" \
+    --display-name "collection depth m" \
+    --data-type numeric
+```
+
+`--data-type` is one of `text`, `numeric`, `boolean`, `date` or `terminology`. The
+display name is the header the file then uses for the field.
+
+A field linked to a global field, so that a column keeps its own header and still fills
+the global field — `Collection Date` in step 3's second example:
+
+```bash
+qiita biosample create-field \
+    --study-export-id "$STUDY_EXPORT_ID" \
+    --display-name "Collection Date" \
+    --biosample-global-field-internal-name collection_date
+```
+
+A linked field takes its data type from the global field, so it takes no `--data-type`.
+In a `bulk-create` report, a column that names a linked field is listed among the
+columns that would fill an existing study field, with the internal name of the global
+field that it fills.
+`qiita biosample list-global-fields` lists the global fields and their internal names.
+
+## Appendix C: Adding one biosample at a time
+
+`qiita biosample create` takes the owner's biosample name as
+`--owner-biosample-id-value`, each reserved value as its own flag
+(`--biosample-accession` and so on), and each metadata value as
+`--metadata "NAME=VALUE"`, repeated as needed. It prints the created biosample as JSON:
+its `biosample_idx` and `export_entity_id`, and the study field that holds its owner's
+biosample name (`owner_id_biosample_study_field_idx`, with
+`owner_id_biosample_study_field_created` saying whether this call created that field).
+The example keeps the `biosample_idx`:
+
+```bash
+BIOSAMPLE_IDX=$(qiita biosample create \
+    --study-idx "$STUDY_IDX" \
+    --owner-biosample-id-field-name sample_id \
+    --owner-biosample-id-value SAMPLE-1 \
+    --biosample-accession SAMN0000001 \
+    --metadata "host taxon id=9606" | jq -r .biosample_idx)
+```
+
+Unlike `bulk-create`, it creates no field for a metadata name: one that matches no
+field is refused.

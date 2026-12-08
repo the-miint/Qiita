@@ -923,25 +923,21 @@ fn feature_scope(values: &[i64]) -> auth::TicketFilter {
 }
 
 #[test]
-fn assembly_surfaces_are_doget_allowed_and_the_junction_is_not() {
-    // The two sequence surfaces are Flight-readable, and so is the per-subject
-    // quality the feature-table resolver reads. `assembly_membership` is read to
-    // RESOLVE the sequence surfaces' scope (`build_assembly_run_query`) but is not
-    // a table a ticket can name; the allowlist carries why.
+fn assembly_surfaces_are_doget_allowed() {
+    // The two sequence surfaces, the per-subject quality the feature-table resolver
+    // reads, and one run's membership rows (`build_assembly_membership_query`).
     for readable in [
         "assembled_sequence",
         "assembled_sequence_chunks",
         "bin_quality",
+        "assembly_membership",
+        "assembly_genome_map",
     ] {
         assert!(
             ALLOWED_TABLES.contains(&readable),
             "{readable:?} must be DoGet-readable"
         );
     }
-    assert!(
-        !ALLOWED_TABLES.contains(&"assembly_membership"),
-        "assembly_membership must not be Flight-reachable"
-    );
 }
 
 /// A well-formed assembly ticket filter: the run, and only the run.
@@ -1353,6 +1349,113 @@ fn build_query_bin_quality_requires_exactly_the_run_key() {
     // Control: the same empty filter IS served for a reference table, so the
     // first case is about this table and not about empty filters in general.
     assert!(build_query("reference_sequences", &empty, &[], &[]).is_ok());
+}
+
+#[test]
+fn build_query_assembly_membership_serves_one_run_without_genome_idx() {
+    let (sql, full) = build_query(
+        "assembly_membership",
+        &filter_of(&[
+            ("prep_sample_idx", vec![serde_json::json!(42)]),
+            ("processing_idx", vec![serde_json::json!(7)]),
+        ]),
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(full, "qiita_lake.assembly_membership");
+    assert_eq!(
+        sql,
+        "SELECT feature_idx, kind, bin_id, raw_name, circularity, depth, mult \
+         FROM qiita_lake.assembly_membership WHERE prep_sample_idx = 42 AND processing_idx = 7",
+        "got: {sql}"
+    );
+}
+
+#[test]
+fn build_query_assembly_genome_map_serves_one_runs_mag_and_lcg_genomes() {
+    let (sql, full) =
+        build_query("assembly_genome_map", &assembly_run_scope(42, 7), &[], &[]).unwrap();
+    assert_eq!(full, "qiita_lake.assembly_membership");
+    assert_eq!(
+        sql,
+        "SELECT DISTINCT feature_idx, genome_idx FROM qiita_lake.assembly_membership \
+         WHERE prep_sample_idx = 42 AND processing_idx = 7 AND kind IN ('MAG', 'LCG')",
+        "got: {sql}"
+    );
+    assert!(
+        build_query(
+            "assembly_genome_map",
+            &filter_of(&[("prep_sample_idx", vec![serde_json::json!(42)])]),
+            &[],
+            &[]
+        )
+        .is_err(),
+        "one run, and only one run"
+    );
+}
+
+#[test]
+fn build_query_assembly_membership_requires_exactly_one_run() {
+    // Each rejected shape names contigs of more than the one run a human mint
+    // authorized.
+    let cases: &[(&str, auth::TicketFilter)] = &[
+        ("empty filter", auth::TicketFilter::new()),
+        (
+            "prep_sample_idx alone",
+            filter_of(&[("prep_sample_idx", vec![serde_json::json!(42)])]),
+        ),
+        (
+            "processing_idx alone",
+            filter_of(&[("processing_idx", vec![serde_json::json!(7)])]),
+        ),
+        (
+            "two prep_samples",
+            filter_of(&[
+                (
+                    "prep_sample_idx",
+                    vec![serde_json::json!(42), serde_json::json!(43)],
+                ),
+                ("processing_idx", vec![serde_json::json!(7)]),
+            ]),
+        ),
+        (
+            "two runs",
+            filter_of(&[
+                ("prep_sample_idx", vec![serde_json::json!(42)]),
+                (
+                    "processing_idx",
+                    vec![serde_json::json!(7), serde_json::json!(8)],
+                ),
+            ]),
+        ),
+        (
+            "the run plus a named contig",
+            filter_of(&[
+                ("prep_sample_idx", vec![serde_json::json!(42)]),
+                ("processing_idx", vec![serde_json::json!(7)]),
+                ("feature_idx", vec![serde_json::json!(11)]),
+            ]),
+        ),
+    ];
+    for (label, filter) in cases {
+        assert!(
+            build_query("assembly_membership", filter, &[], &[]).is_err(),
+            "assembly_membership must reject {label}"
+        );
+    }
+    let run = filter_of(&[
+        ("prep_sample_idx", vec![serde_json::json!(42)]),
+        ("processing_idx", vec![serde_json::json!(7)]),
+    ]);
+    assert!(
+        build_query("assembly_membership", &run, &[], &columns(&["genome_idx"])).is_err(),
+        "assembly_membership must reject a projection column list"
+    );
+    assert!(
+        build_query("assembly_membership", &run, &block_members(), &[]).is_err(),
+        "assembly_membership must reject a block members selector"
+    );
 }
 
 #[test]
@@ -2460,4 +2563,130 @@ fn bench_merged_file_rowgroup_pruning() {
         "expected the block query to be materially faster than a full scan \
          (row-group pruning active); block={block_t:.4}s full={full_t:.4}s"
     );
+}
+
+/// A well-formed `placement_genome_candidate` ticket filter: placements over a cohort.
+fn placement_candidate_scope(
+    prep_sample_idx: &[i64],
+    processing_idx: &[i64],
+) -> auth::TicketFilter {
+    let json = |ids: &[i64]| ids.iter().map(|v| serde_json::json!(v)).collect();
+    filter_of(&[
+        ("prep_sample_idx", json(prep_sample_idx)),
+        ("processing_idx", json(processing_idx)),
+    ])
+}
+
+#[test]
+fn build_query_placement_candidate_reads_the_macro_over_the_cohort() {
+    let (sql, full) = build_query(
+        "placement_genome_candidate",
+        &placement_candidate_scope(&[42, 43], &[7, 8]),
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(full, "qiita_lake.placement_genome_candidate_current");
+    assert_eq!(
+        sql,
+        "SELECT * FROM qiita_lake.placement_genome_candidate_current([7, 8]::BIGINT[], \
+         [42, 43]::BIGINT[])",
+        "got: {sql}"
+    );
+}
+
+#[test]
+fn build_query_placement_candidate_requires_placements_and_a_cohort() {
+    let empty = auth::TicketFilter::new();
+    let cases: &[(&str, auth::TicketFilter)] = &[
+        ("empty filter", empty.clone()),
+        (
+            "prep_sample_idx alone",
+            filter_of(&[("prep_sample_idx", vec![serde_json::json!(42)])]),
+        ),
+        (
+            "processing_idx alone",
+            filter_of(&[("processing_idx", vec![serde_json::json!(7)])]),
+        ),
+        ("empty cohort", placement_candidate_scope(&[], &[7])),
+        ("no placement", placement_candidate_scope(&[42], &[])),
+        (
+            "placements over a cohort plus a named feature",
+            filter_of(&[
+                ("prep_sample_idx", vec![serde_json::json!(42)]),
+                ("processing_idx", vec![serde_json::json!(7)]),
+                ("feature_idx", vec![serde_json::json!(11)]),
+            ]),
+        ),
+    ];
+    for (label, filter) in cases {
+        assert!(
+            build_query("placement_genome_candidate", filter, &[], &[]).is_err(),
+            "placement_genome_candidate must reject {label}"
+        );
+    }
+    assert!(
+        build_query(
+            "placement_genome_candidate",
+            &placement_candidate_scope(&[42], &[7]),
+            &[],
+            &columns(&["edge_num"])
+        )
+        .is_err(),
+        "placement_genome_candidate must reject a projection column list"
+    );
+}
+
+#[test]
+fn placement_tables_are_not_flight_readable() {
+    for table in crate::ducklake::PLACEMENT_TABLES {
+        assert!(
+            !ALLOWED_TABLES.contains(table),
+            "{table} must stay out of ALLOWED_TABLES; placements are read through \
+             placement_genome_candidate"
+        );
+    }
+}
+
+#[test]
+fn build_query_reference_genome_map_serves_one_references_pairs() {
+    let (sql, full) = build_query(
+        "reference_genome_map",
+        &filter_of(&[("reference_idx", vec![serde_json::json!(9)])]),
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(full, "qiita_lake.feature_genome");
+    assert_eq!(
+        sql,
+        "SELECT m.feature_idx, g.genome_idx FROM qiita_lake.reference_membership m \
+         JOIN qiita_lake.feature_genome g USING (feature_idx) WHERE m.reference_idx = 9",
+        "got: {sql}"
+    );
+    assert!(ALLOWED_TABLES.contains(&"reference_genome_map"));
+    // Each refused shape is not exactly one reference.
+    let refused: &[(&str, auth::TicketFilter)] = &[
+        ("empty filter", auth::TicketFilter::new()),
+        (
+            "two references",
+            filter_of(&[(
+                "reference_idx",
+                vec![serde_json::json!(9), serde_json::json!(10)],
+            )]),
+        ),
+        (
+            "an extra column",
+            filter_of(&[
+                ("reference_idx", vec![serde_json::json!(9)]),
+                ("feature_idx", vec![serde_json::json!(1)]),
+            ]),
+        ),
+    ];
+    for (why, filter) in refused {
+        assert!(
+            build_query("reference_genome_map", filter, &[], &[]).is_err(),
+            "{why} must be refused"
+        );
+    }
 }

@@ -1,0 +1,333 @@
+"""Reference-derivation CLI under `qiita reference`.
+
+`derive-host` derives a host reference from an active one minus the contigs flagged
+not-host on it, and builds its host-filter indexes: POST /reference/{source}/derive
+creates the reference and snapshots the flags (`reference:write`), then POST
+/work-ticket runs host-reference-derive on it.
+
+`derivation` reads GET /reference/{idx}/derivation (`reference:read`): the
+reference a derived host reference came from and the flags it excluded.
+
+`.reference_load` is imported inside functions: `cli.user` imports this module
+eagerly, and `.reference_load` must stay out of that closure (see `_build_parser`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import sys
+from typing import Any
+
+from qiita_common.api_paths import (
+    PATH_REFERENCE_DERIVATION,
+    PATH_REFERENCE_PREFIX,
+    URL_REFERENCE_DERIVE,
+    URL_REFERENCE_INDEX,
+    URL_WORK_TICKET_PREFIX,
+)
+from qiita_common.models import (
+    HOST_FILTER_INDEX_TYPE_MINIMAP2,
+    HOST_FILTER_INDEX_TYPE_RYPE,
+    MINIMAP2_HOST_PRESETS,
+    ScopeTargetKind,
+)
+
+from . import _common
+
+_log = logging.getLogger(__name__)
+
+HOST_REFERENCE_DERIVE_ACTION_ID = "host-reference-derive"
+HOST_REFERENCE_DERIVE_ACTION_VERSION = "1.0.0"
+
+# The host-filter index types the workflow can build, each with its builder's
+# selection key in the action context and the build param `derive-host` carries
+# over from the source's index: (build key, param key, the source index's param,
+# the option that overrides it).
+_HOST_INDEXES = {
+    HOST_FILTER_INDEX_TYPE_RYPE: ("build_rype", "rype_w", "w", "--rype-w"),
+    HOST_FILTER_INDEX_TYPE_MINIMAP2: (
+        "build_minimap2",
+        "minimap2_preset",
+        "preset",
+        "--minimap2-preset",
+    ),
+}
+
+
+def _source_host_indexes(rows: list[dict]) -> dict[str, dict]:
+    """Each host index type's newest whole-reference row (the list is newest first),
+    the row host filtering resolves (`_resolve_reference_index_path`). A shard row
+    belongs to a sharded analysis index, not a host one."""
+    newest: dict[str, dict] = {}
+    for row in rows:
+        if row["index_type"] in _HOST_INDEXES and row["shard_id"] is None:
+            newest.setdefault(row["index_type"], row)
+    return newest
+
+
+def _derive_context(
+    source_reference_idx: int,
+    source_indexes: dict[str, dict],
+    *,
+    allowed: dict[str, bool],
+    overrides: dict[str, Any],
+) -> dict[str, Any]:
+    """host-reference-derive's action context: rebuild each index type the source
+    has and the caller did not opt out of, with the source's build param unless the
+    caller overrides it. Raises before anything is created."""
+    if not source_indexes:
+        raise ValueError(
+            f"reference {source_reference_idx} has no host index (rype or minimap2) to rebuild"
+        )
+    context: dict[str, Any] = {"source_reference_idx": source_reference_idx}
+    for index_type, (build_key, param_key, source_param, flag) in _HOST_INDEXES.items():
+        build = allowed[build_key] and index_type in source_indexes
+        context[build_key] = build
+        override = overrides[param_key]
+        if not build:
+            if override is not None:
+                raise ValueError(f"{flag} was given but no {index_type} index will be built")
+            continue
+        if override is not None:
+            context[param_key] = override
+            continue
+        source_index = source_indexes[index_type]
+        if source_param not in source_index["params"]:
+            # Rebuilding with the builder's default could quietly differ from the source.
+            raise ValueError(
+                f"reference {source_reference_idx}'s {index_type} index"
+                f" {source_index['reference_index_idx']} records no {source_param!r};"
+                f" give {flag}"
+            )
+        context[param_key] = source_index["params"][source_param]
+    if not any(context[build_key] for build_key, *_ in _HOST_INDEXES.values()):
+        raise ValueError(
+            f"reference {source_reference_idx} has {sorted(source_indexes)}; with the"
+            " --no-*-index flags given, the derive would build no index"
+        )
+    return context
+
+
+async def do_host_reference_derive(
+    *,
+    http,
+    token: str,
+    source_reference_idx: int,
+    name: str,
+    version: str,
+    build_rype: bool = True,
+    build_minimap2: bool = True,
+    rype_w: int | None = None,
+    minimap2_preset: str | None = None,
+    mem_gb: int | None = None,
+    watch: bool = True,
+    poll_interval_seconds: float | None = None,
+    timeout_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Derive a host reference from `source_reference_idx` and submit
+    host-reference-derive on it. Returns `reference_idx`, `work_ticket_idx`,
+    `action_context` and (when `watch`) the final `work_ticket` body.
+
+    The index selection is settled before anything is created, so a source with no
+    host index, or flags that would build none, leaves nothing behind."""
+    from ._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
+    from .reference_load import _get, _post, watch_work_ticket
+
+    rows = await _get(http, token, URL_REFERENCE_INDEX.format(reference_idx=source_reference_idx))
+    action_context = _derive_context(
+        source_reference_idx,
+        _source_host_indexes(rows),
+        allowed={"build_rype": build_rype, "build_minimap2": build_minimap2},
+        overrides={"rype_w": rype_w, "minimap2_preset": minimap2_preset},
+    )
+
+    derivation = await _post(
+        http,
+        token,
+        URL_REFERENCE_DERIVE.format(reference_idx=source_reference_idx),
+        body={"name": name, "version": version},
+        expected_status=(201,),
+    )
+    reference_idx = derivation["reference_idx"]
+    _log.info(
+        "derived reference %d (%s, %s) from %d, excluding %d contig(s)",
+        reference_idx,
+        name,
+        version,
+        source_reference_idx,
+        len(derivation["excluded"]),
+    )
+
+    submit_body: dict[str, Any] = {
+        "action_id": HOST_REFERENCE_DERIVE_ACTION_ID,
+        "action_version": HOST_REFERENCE_DERIVE_ACTION_VERSION,
+        "scope_target": {"kind": ScopeTargetKind.REFERENCE, "reference_idx": reference_idx},
+        "action_context": action_context,
+    }
+    if mem_gb is not None:
+        submit_body["resource_override"] = {"mem_gb": mem_gb}
+    try:
+        submit = await _post(
+            http, token, URL_WORK_TICKET_PREFIX, body=submit_body, expected_status=(202,)
+        )
+    except Exception:
+        _log.error(
+            "reference %d was derived but host-reference-derive was not submitted on it;"
+            " it stays pending until it is deleted or this body is POSTed to %s: %s",
+            reference_idx,
+            URL_WORK_TICKET_PREFIX,
+            json.dumps(submit_body),
+        )
+        raise
+    work_ticket_idx = submit["work_ticket_idx"]
+    _log.info("submitted work_ticket %d for reference %d", work_ticket_idx, reference_idx)
+
+    result: dict[str, Any] = {
+        "reference_idx": reference_idx,
+        "work_ticket_idx": work_ticket_idx,
+        "action_context": action_context,
+    }
+    if watch:
+        result["work_ticket"] = await watch_work_ticket(
+            http,
+            token,
+            work_ticket_idx,
+            poll_interval_seconds=(
+                DEFAULT_POLL_INTERVAL_SECONDS
+                if poll_interval_seconds is None
+                else poll_interval_seconds
+            ),
+            timeout_seconds=(
+                DEFAULT_POLL_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+            ),
+        )
+    return result
+
+
+def _handle_derive_host(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """Exit 1 on any refusal or on a watched ticket that does not complete, as
+    `qiita reference load` does."""
+    import httpx
+    from qiita_common.models import WorkTicketState
+
+    try:
+        token = _common.read_token()
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    async def _run() -> dict:
+        async with httpx.AsyncClient(
+            base_url=args.base_url, timeout=_common.CLI_HTTP_TIMEOUT_SECONDS
+        ) as http:
+            return await do_host_reference_derive(
+                http=http,
+                token=token,
+                source_reference_idx=args.source_reference_idx,
+                name=args.name,
+                version=args.version,
+                build_rype=not args.no_rype_index,
+                build_minimap2=not args.no_minimap2_index,
+                rype_w=args.rype_w,
+                minimap2_preset=args.minimap2_preset,
+                mem_gb=args.mem_gb,
+                watch=not args.no_watch,
+                poll_interval_seconds=args.poll_interval,
+                timeout_seconds=args.timeout,
+            )
+
+    try:
+        result = asyncio.run(_run())
+    except httpx.HTTPStatusError as exc:
+        _common.print_http_status_error(exc.response)
+        return 1
+    except httpx.RequestError as exc:
+        _common.print_request_error(exc)
+        return 1
+    except (RuntimeError, ValueError, TimeoutError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    state = (result.get("work_ticket") or {}).get("state")
+    return 1 if state is not None and state != WorkTicketState.COMPLETED.value else 0
+
+
+def _derivation_via_route(base_url: str, token: str, reference_idx: int) -> dict:
+    path = f"{PATH_REFERENCE_PREFIX}{PATH_REFERENCE_DERIVATION.format(reference_idx=reference_idx)}"
+    return _common.call("GET", base_url, token, path)
+
+
+def _handle_derivation(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    def _render(body: dict | list) -> None:
+        print(json.dumps(body, indent=2))
+        if isinstance(body, dict):
+            print(
+                f"reference {body.get('reference_idx')} derived from"
+                f" {body.get('source_reference_idx')}, excluding"
+                f" {len(body.get('excluded', []))} contig(s).",
+                file=sys.stderr,
+            )
+
+    return _common.run_http_subcommand(
+        lambda t: _derivation_via_route(args.base_url, t, args.reference_idx), render=_render
+    )
+
+
+def add_user_reference_derivation_subparsers(reference_sub) -> None:
+    """Register `derive-host` and `derivation` under `qiita reference`."""
+    from ._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
+
+    d = reference_sub.add_parser(
+        "derive-host",
+        help=(
+            "Derive a host reference from an active one minus the contigs flagged"
+            " not-host on it, and build its host-filter indexes (host-reference-derive)."
+            " Rebuilds each index type the source has, with the source's settings."
+        ),
+    )
+    d.add_argument("--source-reference-idx", type=int, dest="source_reference_idx", required=True)
+    d.add_argument("--name", required=True, help="The derived reference's name")
+    d.add_argument("--version", required=True, help="The derived reference's version")
+    d.add_argument(
+        "--no-rype-index", action="store_true", help="Skip the rype index the source has."
+    )
+    d.add_argument(
+        "--no-minimap2-index",
+        action="store_true",
+        help="Skip the minimap2 index the source has.",
+    )
+    d.add_argument("--rype-w", type=int, help="rype window `w` (default: the source's).")
+    d.add_argument(
+        "--minimap2-preset",
+        choices=MINIMAP2_HOST_PRESETS,
+        help="minimap2 preset (default: the source's).",
+    )
+    d.add_argument(
+        "--mem-gb",
+        type=int,
+        help=(
+            "Per-run memory floor (GB) for the workflow's SLURM steps, bounded by the"
+            " action's ceiling, as `qiita reference load --mem-gb`."
+        ),
+    )
+    d.add_argument(
+        "--no-watch",
+        action="store_true",
+        help="Submit the work_ticket and exit without polling.",
+    )
+    d.add_argument("--poll-interval", type=float, default=DEFAULT_POLL_INTERVAL_SECONDS)
+    d.add_argument("--timeout", type=float, default=DEFAULT_POLL_TIMEOUT_SECONDS)
+    d.set_defaults(handler=_handle_derive_host)
+
+    p = reference_sub.add_parser(
+        "derivation",
+        help=(
+            "Show where a derived host reference came from and the contigs it excluded"
+            " via GET /reference/{idx}/derivation."
+        ),
+    )
+    p.add_argument("--reference-idx", type=int, dest="reference_idx", required=True)
+    p.set_defaults(handler=_handle_derivation)

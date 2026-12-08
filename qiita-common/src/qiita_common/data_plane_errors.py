@@ -1,4 +1,4 @@
-"""Recognizing a data-plane Flight failure that a retry can clear.
+"""Recognizing data-plane Flight failures: one a retry can clear, and a status the server sent.
 
 Both services call the data plane over Flight and both have to decide whether a failure is
 the data plane's state or the caller's request. The classification cannot be shared as code
@@ -84,6 +84,19 @@ DATA_PLANE_UNAVAILABLE_SIGNATURES = (
 DATA_PLANE_TICKET_EXPIRED_SIGNATURES = ("unauthenticated", "ticket expired")
 
 
+# Text that marks a pyarrow error as a status a Flight server sent, as opposed to one the
+# client raised on its own side. Measured on pyarrow 23.0.1: a grpcio server (which, like
+# the data plane's tonic, sends no Arrow status metadata) aborting DoAction renders every
+# status as "<Flight|gRPC> returned <status> error, with message: <text>", whatever class
+# pyarrow picks (`ArrowInvalid` for INVALID_ARGUMENT, FAILED_PRECONDITION and OUT_OF_RANGE,
+# `ArrowKeyError` for NOT_FOUND, `ArrowNotImplementedError` for UNIMPLEMENTED); a pyarrow
+# server's status renders as "<text>. Detail: <Status>. gRPC client debug context: …".
+# A client-side failure carries
+# neither: an unparseable URI raises `ArrowInvalid` "Cannot parse URI: …", an unknown
+# scheme `ArrowKeyError` "No client transport implementation for …".
+DATA_PLANE_STATUS_SIGNATURES = (" error, with message: ", "grpc client debug context")
+
+
 def is_data_plane_serialization_conflict(exc: BaseException) -> bool:
     """True if a data-plane Flight failure is a transient, retriable serialization
     conflict (SQLSTATE 40001) rather than a permanent bad-input / DP-down error."""
@@ -122,3 +135,10 @@ def is_data_plane_transient(exc: BaseException) -> bool:
         or is_data_plane_busy(exc)
         or is_data_plane_ticket_expired(exc)
     )
+
+
+def is_data_plane_status(exc: BaseException) -> bool:
+    """True if a pyarrow error carries a status the Flight server sent, rather than a
+    failure the client raised before or without reaching it."""
+    text = str(exc).lower()
+    return any(sig in text for sig in DATA_PLANE_STATUS_SIGNATURES)

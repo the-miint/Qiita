@@ -2,11 +2,12 @@
 `estimate-feature-table` workflow through the runner must produce the same table.
 
 The build is COMBINED — a reference arm and a de novo arm — so both drivers have to
-agree on the de novo arm's CheckM gate as well as on the analytic. The client reads the
-per-genome scores from `GET /assembly/{prep_sample_idx}/{processing_idx}/genome-quality
-/parquet`; the runner stages them in `_stage_denovo_genome_quality`. Both read through
-`fetch_denovo_genome_quality` against the live data plane's `bin_quality`, and both
-stage the map through `analytic.denovo_map_statements`.
+agree on the de novo arm's CheckM gate as well as on the analytic. The client streams
+each run's genome map and `bin_quality` rows from the live data plane, on the tickets
+`POST /assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget` signs; the runner
+stages them in `_stage_denovo_genome_quality` through `fetch_denovo_genome_quality`.
+Both match scores to genomes with `qiita_common.analytic`'s genome-quality SQL, and both stage
+the map through `analytic.denovo_map_statements`.
 
 The two tables are named differently: the server's by `(prep_sample_idx, genome_idx)`,
 the client's by public handles. The server's rows are translated through the rows the
@@ -53,7 +54,7 @@ from qiita_control_plane.testing.db_seeds import (
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 
 from _runner_helpers import LocalComputeBackendClient
-from conftest import ducklake_connect
+from conftest import ducklake_connect, sync_feature_genome_mirror
 from test_estimate_feature_table import (
     _fake_lengths_stream,
     synced_estimate_feature_table_action,  # noqa: F401  (a fixture, used by name)
@@ -310,6 +311,9 @@ async def combined_cohort(postgres_pool, human_admin_session, regular_user_sessi
     finally:
         lake.close()
 
+    # The reference genome map streams from the lake's feature_genome mirror.
+    await sync_feature_genome_mirror(db, data_plane)
+
     yield {
         "owner": owner,
         "run_idx": run_idx,
@@ -412,9 +416,8 @@ def _fake_assembled_stream(data_plane):
 
 @pytest.fixture
 def cp_server_on_data_plane(data_plane, monkeypatch, request):
-    """`cp_server`, started with `DATA_PLANE_URL` at the fixture data plane. The
-    genome-quality route reads `bin_quality` from the data plane itself, which no other
-    route `cp_server` serves here does, so its default leaves that one read unconnected."""
+    """`cp_server`, started with `DATA_PLANE_URL` at the fixture data plane, for the
+    routes that read the data plane themselves."""
     monkeypatch.setenv("DATA_PLANE_URL", f"grpc://{LOOPBACK_HOST}:{data_plane['port']}")
     return request.getfixturevalue("cp_server")
 

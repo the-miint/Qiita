@@ -200,7 +200,6 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             conn,
             query_table="joined",
             index_dir=build.index_dir,
-            tree=build.tree,
             batch_settings=batch_settings,
             out_table="placed",
         )

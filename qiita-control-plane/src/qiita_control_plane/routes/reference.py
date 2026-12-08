@@ -16,13 +16,14 @@ workflow runners and HTTP callers share one transport.
 import asyncio
 import base64
 import json
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Annotated
 
 import asyncpg
 import httpx
 import pyarrow.flight as _flight
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field, ValidationError
 from qiita_common.amplicon_constants import (
     AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
@@ -34,8 +35,9 @@ from qiita_common.api_paths import (
     PATH_REFERENCE_EXCLUSION,
     PATH_REFERENCE_EXCLUSION_BY_IDX,
     PATH_REFERENCE_EXCLUSION_SYNC,
+    PATH_REFERENCE_FEATURE_GENOME_SYNC,
     PATH_REFERENCE_GENOME_MAP,
-    PATH_REFERENCE_GENOME_MAP_PARQUET,
+    PATH_REFERENCE_GENOME_MAP_DOGET,
     PATH_REFERENCE_GENOME_MEMBER,
     PATH_REFERENCE_INDEX,
     PATH_REFERENCE_INDEX_REMOVE,
@@ -49,6 +51,8 @@ from qiita_common.api_paths import (
 from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
     ASSEMBLED_SEQUENCE_TABLE,
+    ASSEMBLY_GENOME_MAP_TABLE,
+    ASSEMBLY_MEMBERSHIP_TABLE,
     BIN_QUALITY_TABLE,
 )
 from qiita_common.auth_constants import Scope
@@ -64,6 +68,8 @@ from qiita_common.models import (
     ReferenceExclusionListItem,
     ReferenceExclusionMutationResponse,
     ReferenceExclusionSyncResponse,
+    ReferenceFeatureGenomeSyncResponse,
+    ReferenceGenomeMapTicketResponse,
     ReferenceGenomeMember,
     ReferenceIndex,
     ReferenceKind,
@@ -74,13 +80,17 @@ from qiita_common.models import (
     ReferenceStatusUpdate,
     WorkTicketState,
 )
-from qiita_common.parquet import PARQUET_MEDIA_TYPE, PARQUET_RESPONSES
+from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
 
 from ..actions.library import (
+    MIRROR_SYNC_FAILURES,
+    DataPlaneRefused,
+    MirrorSyncRefused,
     current_placement_runs,
     delete_reference_data,
-    genome_map_parquet,
+    feature_genome_sync_dest,
     mint_phylogeny_edge_id_data,
+    sync_feature_genome_data,
     sync_reference_exclusion_data,
 )
 from ..actions.reference import (
@@ -129,6 +139,7 @@ from ..repositories.reference_membership import (
     count_genome_map,
     count_reference_shards,
     fetch_genome_map,
+    genome_map_fingerprint,
 )
 from ..runner import placement_settings_params
 from ..shard_orchestration import (
@@ -296,7 +307,7 @@ async def get_current_placement_runs(
                 signing_key=signing_key,
                 data_plane_url=data_plane_url,
             )
-        except _flight.FlightError as exc:
+        except (_flight.FlightError, DataPlaneRefused) as exc:
             raise HTTPException(
                 status_code=502, detail=f"data plane current_placement_runs failed: {exc}"
             ) from exc
@@ -515,32 +526,44 @@ async def get_reference_genome_map(
     )
 
 
-@router.get(
-    PATH_REFERENCE_GENOME_MAP_PARQUET,
-    response_class=Response,
-    responses=PARQUET_RESPONSES,
-)
-async def get_reference_genome_map_parquet(
+# The data plane's surface over one reference's genome map (`reference_membership`
+# joined to the `feature_genome` mirror); the Rust allowlist names it too.
+REFERENCE_GENOME_MAP_TABLE = "reference_genome_map"
+
+
+@router.post(PATH_REFERENCE_GENOME_MAP_DOGET, status_code=201)
+async def create_reference_genome_map_ticket(
     reference_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
+    signing_key: bytes = Depends(get_flight_signing_key),
     _scope: Principal = Depends(require_scope(Scope.REFERENCE_READ)),
-) -> Response:
-    """The same map as the JSON route above, as Parquet, with no cap.
+) -> ReferenceGenomeMapTicketResponse:
+    """The same pairs as the JSON route above, with no cap: a DoGet ticket for the
+    data plane's `reference_genome_map` surface, and the pair count and checksum
+    Postgres holds for the reference (`genome_map_fingerprint`).
 
-    Same rows, same four columns, same order — `GENOME_MAP_ROWS_SQL` is shared
-    text, not a second query, so the two forms and `export_member_genome`'s
-    compute-side Parquet cannot disagree about which features have genomes.
+    The surface reads the lake's `feature_genome` mirror, which the control plane
+    replaces from Postgres after each reference load (`sync_feature_genome`); the
+    client's check of the stream against them is `_stage_genome_map` in
+    `cli/user/feature_table.py`.
 
-    No cap and no `truncated`; `actions.library._genome_map_parquet_body` carries
-    why this form can drop what the JSON route needs.
-
-    404s an unknown reference; a reference with no genome-bearing features is a 200
-    with a zero-row Parquet — a valid file with the right schema, not an empty
-    body, which is what `read_parquet` needs on a 16S reference. Same "empty is a
-    meaningful clean state" posture the JSON route takes."""
+    404s an unknown reference; a reference with no genome-bearing features signs a
+    ticket for an empty stream, a count of 0 and a checksum of 0. Its own route rather
+    than a table of `POST /{reference_idx}/ticket/doget`: that route's answer has no
+    place for the count, and it refuses a reference that is not `active` or
+    `indexing`, which this map, as the JSON route, does not."""
     await require_reference_exists(pool, reference_idx)
-    body = await genome_map_parquet(pool, reference_idx)
-    return Response(content=body, media_type=PARQUET_MEDIA_TYPE)
+    pair_count, pair_checksum = await genome_map_fingerprint(pool, reference_idx)
+    ticket_bytes = sign_ticket(
+        table=REFERENCE_GENOME_MAP_TABLE,
+        filter={"reference_idx": [reference_idx]},
+        secret=signing_key,
+    )
+    return ReferenceGenomeMapTicketResponse(
+        ticket=base64.b64encode(ticket_bytes).decode(),
+        pair_count=pair_count,
+        pair_checksum=str(pair_checksum),
+    )
 
 
 @router.get(PATH_REFERENCE_BY_IDX)
@@ -584,11 +607,8 @@ def _require_exclusion_sync_dest(staging_root: Path | None) -> Path:
     updating Postgres only. Checked BEFORE any Postgres write so the mutation is
     fail-fast.
 
-    The filename is fixed (not per-call-unique): concurrent writers to it are
-    impossible because `sync_reference_exclusion_data` serializes every sync under
-    a transaction-scoped advisory lock held across the parquet write and the
-    data-plane read, so exactly one writer touches this path at a time and the
-    next sync's overwrite can't race a reader."""
+    The filename is fixed: `_sync_lake_mirror` (`actions/library.py`) admits one
+    writer of it at a time."""
     if staging_root is None:
         raise HTTPException(
             status_code=503,
@@ -606,43 +626,49 @@ async def _sync_exclusion_to_lake(
     """Re-materialize the resolved blocklist into the data-plane mirror. A Flight
     failure is a 502, NOT a 500: the Postgres blocklist row was already written,
     so the state is degraded-but-consistent-on-retry — re-issuing the (idempotent)
-    request re-runs the wholesale sync.
+    request re-runs the wholesale sync. How overlapping syncs are ordered is
+    `_sync_lake_mirror`'s (`actions/library.py`)."""
+    return await _mirror_sync_or_http_error(
+        sync_reference_exclusion_data(
+            pool=pool, dest=dest, signing_key=signing_key, data_plane_url=data_plane_url
+        ),
+        mirror="exclusion",
+        done="blocklist updated in Postgres but ",
+    )
 
-    Concurrency: the mirror is a BLIND wholesale replace from a CP-resolved
-    snapshot (not commutative), so overlapping mutations — or a mutation racing a
-    reference load's post-load sync — must not commit at the data plane out of
-    resolve order, or a stale snapshot could clobber a fresher block (fail-OPEN).
-    `sync_reference_exclusion_data` prevents this by holding a transaction-scoped
-    Postgres advisory lock across the whole resolve → replace (a DB-level lock, so
-    it serializes across a multi-instance CP, unlike an in-process asyncio.Lock);
-    the last sync to run resolves the latest committed Postgres state and commits
-    last, reflecting Postgres exactly. A Flight failure is still a bare 502 (same
-    degraded-but-safe handling `delete_reference` uses for its DuckLake purge); the
-    caller retries the idempotent request."""
+
+async def _mirror_sync_or_http_error(sync: Awaitable[int], *, mirror: str, done: str) -> int:
+    """`sync`'s loaded count, with its failures (`MIRROR_SYNC_FAILURES`) as statuses:
+    503 when another sync held the serialization lock past its timeout (a concurrent
+    call or a stuck post-load sync), 502 when the data plane failed, refused or
+    answered no body. `done` says what the request already committed, or is empty.
+    The replace is whole, so re-issuing the request retries the sync, except after a
+    refusal, which a retry meets again."""
     try:
-        return await sync_reference_exclusion_data(
-            pool=pool,
-            dest=dest,
-            signing_key=signing_key,
-            data_plane_url=data_plane_url,
-        )
+        return await sync
     except asyncpg.LockNotAvailableError as exc:
-        # Another sync held the serialization lock past lock_timeout (a concurrent
-        # curation call or a stuck post-load sync). The Postgres row is committed;
-        # this is transient — retry once the other sync clears.
         raise HTTPException(
             status_code=503,
             detail=(
-                "blocklist updated in Postgres but a concurrent exclusion sync held"
-                " the lock; re-issue the request to retry the sync"
+                f"{done}a concurrent {mirror} sync held the lock; re-issue the request"
+                " to retry the sync"
             ),
         ) from exc
-    except _flight.FlightError as exc:
+    except MirrorSyncRefused as exc:
         raise HTTPException(
             status_code=502,
             detail=(
-                "blocklist updated in Postgres but the data-plane exclusion sync"
-                f" failed; re-issue the request to retry the sync: {exc}"
+                f"{done}the data plane refused the {mirror} sync, and re-issuing the"
+                f" request is refused the same way until the cause it names is cleared:"
+                f" {exc}"
+            ),
+        ) from exc
+    except MIRROR_SYNC_FAILURES as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"{done}the data-plane {mirror} sync failed; re-issue the request to"
+                f" retry the sync: {exc}"
             ),
         ) from exc
 
@@ -774,6 +800,40 @@ async def sync_reference_exclusion_mirror(
     return ReferenceExclusionSyncResponse(synced_feature_count=synced)
 
 
+@router.post(PATH_REFERENCE_FEATURE_GENOME_SYNC, status_code=200)
+async def sync_feature_genome_mirror(
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    signing_key: bytes = Depends(get_flight_signing_key),
+    data_plane_url: str = Depends(get_data_plane_url),
+    staging_root: Path | None = Depends(get_scratch_staging),
+    _scope: Principal = Depends(require_scope(Scope.REFERENCE_WRITE)),
+) -> ReferenceFeatureGenomeSyncResponse:
+    """Replace the data plane's `feature_genome` mirror with `qiita.feature_genome`
+    (`reference:write`, the scope that loads a reference), making no Postgres change.
+    Every reference load runs the same sync as its last step
+    (`actions.library.sync_feature_genome`); this is the recovery when one failed, the
+    DuckLake catalog was rebuilt, or Postgres links changed outside a load and that
+    change's own sync failed (the WoL genome repair syncs after it commits). 503
+    without PATH_SCRATCH, or when a concurrent sync held the lock; 502 when the data
+    plane failed. Both can be re-issued: the replace is whole."""
+    if staging_root is None:
+        raise HTTPException(
+            status_code=503,
+            detail="the feature_genome sync requires PATH_SCRATCH to be configured",
+        )
+    synced = await _mirror_sync_or_http_error(
+        sync_feature_genome_data(
+            pool=pool,
+            dest=feature_genome_sync_dest(staging_root),
+            signing_key=signing_key,
+            data_plane_url=data_plane_url,
+        ),
+        mirror="feature_genome",
+        done="",
+    )
+    return ReferenceFeatureGenomeSyncResponse(synced_row_count=synced)
+
+
 @router.post(PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID, status_code=200)
 async def mint_reference_phylogeny_edge_id(
     reference_idx: Annotated[int, Field(gt=0)],
@@ -811,6 +871,14 @@ async def mint_reference_phylogeny_edge_id(
                 data_plane_url=data_plane_url,
             )
         )
+    except DataPlaneRefused as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "the data plane refused to mint edge_id for this reference, and"
+                f" re-issuing the call is refused the same way: {exc}"
+            ),
+        ) from exc
     except (_flight.FlightError, RuntimeError) as exc:
         raise HTTPException(
             status_code=502,
@@ -899,7 +967,6 @@ async def delete_reference(
     reference_idx: Annotated[int, Field(gt=0)],
     request: Request,
     force: bool = False,
-    pool: asyncpg.Pool = Depends(get_db_pool),
     tx: TxConnFactory = Depends(get_tx_conn_factory),
     signing_key: bytes = Depends(get_flight_signing_key),
     data_plane_url: str = Depends(get_data_plane_url),
@@ -924,60 +991,69 @@ async def delete_reference(
     (Postgres membership is still intact, so its orphan GC stays correct).
     Reclaiming DuckLake/disk bytes in that window is not yet automated.
     """
-    try:
-        await assert_reference_deletable(pool, reference_idx, force=force)
-    except ReferenceNotFound:
-        raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
-    except ReferenceDeleteBlocked as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-
-    # DuckLake data (idempotent, atomic delete-by-reference_idx in the data plane).
-    try:
-        await delete_reference_data(
-            reference_idx=reference_idx,
-            signing_key=signing_key,
-            data_plane_url=data_plane_url,
-        )
-    except _flight.FlightError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=f"data plane reference delete failed; nothing removed yet: {exc}",
-        ) from exc
-
-    # On-disk index artifacts (orchestrator-side; only it can reach
-    # PATH_DERIVED). Skipped when no orchestrator is configured (CP-only/dev),
-    # in which case there are no compute-built indexes to remove anyway. An
-    # orchestrator transport/5xx error here surfaces as a 502 (not an unhandled
-    # 500): DuckLake data is already gone, but the reference row still exists,
-    # so the operator can re-run the idempotent DELETE to finish cleanup.
-    artifacts_removed = False
-    client = getattr(request.app.state, "compute_backend_client", None)
-    if client is not None:
-        try:
-            purge = await client.purge_reference_artifacts(reference_idx)
-        except httpx.HTTPError as exc:
-            raise HTTPException(
-                status_code=502,
-                detail=(
-                    "orchestrator on-disk artifact cleanup failed after DuckLake"
-                    f" data was removed; re-run the delete to finish: {exc}"
-                ),
-            ) from exc
-        artifacts_removed = purge.removed
-
-    # Re-gate inside the teardown transaction to close the precheck→cascade
-    # window: a blocker that appeared since the precheck (a work ticket gone
-    # in-flight, a derivation committed) must abort the teardown (and 409 loudly)
-    # rather than be silently deleted by the cascade. force=True here because
-    # terminal tickets are still the cascade's to delete; every other blocker
-    # aborts. `hold`: `assert_reference_deletable` says which writers it holds out.
+    # One transaction from the gate to the teardown, holding the reference row
+    # (`hold`) while the data plane and the orchestrator remove its data, so that no
+    # write the hold covers lands between the gate and the removal on a reference
+    # whose data is gone. `assert_reference_deletable` says which writes `hold`
+    # covers, and `routes._helpers.share_reference_row` what a waiting one gets. A
+    # failure in either removal rolls the transaction back, leaving every Postgres row
+    # for a retry.
     async with tx() as conn:
         try:
-            await assert_reference_deletable(conn, reference_idx, force=True, hold=True)
+            await assert_reference_deletable(conn, reference_idx, force=force, hold=True)
         except ReferenceNotFound:
             raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
         except ReferenceDeleteBlocked as exc:
             raise HTTPException(status_code=409, detail=str(exc))
+
+        # DuckLake data (idempotent, atomic delete-by-reference_idx in the data plane).
+        try:
+            await delete_reference_data(
+                reference_idx=reference_idx,
+                signing_key=signing_key,
+                data_plane_url=data_plane_url,
+            )
+        except (_flight.FlightError, DataPlaneRefused) as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"data plane reference delete failed; nothing removed yet: {exc}",
+            ) from exc
+
+        # On-disk index artifacts (orchestrator-side; only it can reach
+        # PATH_DERIVED). Skipped when no orchestrator is configured (CP-only/dev),
+        # in which case there are no compute-built indexes to remove anyway. An
+        # orchestrator transport/5xx error here surfaces as a 502 (not an unhandled
+        # 500): DuckLake data is already gone, but the reference row still exists,
+        # so the operator can re-run the idempotent DELETE to finish cleanup.
+        artifacts_removed = False
+        client = getattr(request.app.state, "compute_backend_client", None)
+        if client is not None:
+            try:
+                purge = await client.purge_reference_artifacts(reference_idx)
+            except httpx.HTTPError as exc:
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        "orchestrator on-disk artifact cleanup failed after DuckLake"
+                        f" data was removed; re-run the delete to finish: {exc}"
+                    ),
+                ) from exc
+            artifacts_removed = purge.removed
+
+        # Re-gate before the cascade for what the hold does not hold out (a change to
+        # an existing ticket's state, an alignment definition: `hold` says which).
+        # force=True here because terminal tickets are still the cascade's to delete;
+        # every other blocker aborts.
+        try:
+            await assert_reference_deletable(conn, reference_idx, force=True)
+        except ReferenceDeleteBlocked as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{exc}. Its lake data and index files were already removed; the"
+                    " reference stays listed until a delete succeeds"
+                ),
+            ) from exc
         counts = await delete_reference_cascade(conn, reference_idx)
 
     return ReferenceDeleteResponse(
@@ -1006,6 +1082,8 @@ _DOGET_ALLOWED_TABLES = frozenset(
         "reference_phylogeny",
         "reference_placements",
         "reference_annotation",
+        # One reference's genome map, signed by the genome-map ticket route.
+        REFERENCE_GENOME_MAP_TABLE,
         READ_MASKED_TABLE,
         # The alignment sink's DoGet read-side (feature-table OGU consumer), as the
         # exclusion-aware VIEW (raw `alignment` is not Flight-readable). Like
@@ -1023,9 +1101,16 @@ _DOGET_ALLOWED_TABLES = frozenset(
         # constants for the same reason as the block-read pair above.
         ASSEMBLED_SEQUENCE_TABLE,
         ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
-        # Per-subject assembly quality, signed by the human assembly run mint
-        # (routes/assembly.py) and in-process by the feature-table resolver.
+        # Per-subject assembly quality, signed for one run by the human assembly run
+        # mint and the genome-map ticket route (routes/assembly.py), and in-process
+        # by the feature-table resolver.
         BIN_QUALITY_TABLE,
+        # One assembly run's membership rows, signed by the human assembly run mint
+        # only, for one run.
+        ASSEMBLY_MEMBERSHIP_TABLE,
+        # One assembly run's genome map, signed only by the assembly genome-map
+        # ticket route, for one run.
+        ASSEMBLY_GENOME_MAP_TABLE,
         # The amplicon feature-table surfaces, served by routes/feature_table.py
         # and scoped to a cohort of (processing_idx, prep_sample_idx). The counts
         # go through the exclusion-aware VIEW (raw `amplicon_membership` is not
@@ -1033,6 +1118,10 @@ _DOGET_ALLOWED_TABLES = frozenset(
         # are excluded from _REFERENCE_DOGET_TABLES below, like `alignment_visible`.
         AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         AMPLICON_SEQUENCE_TABLE,
+        # The candidate placements of an assembly processing's subjects, served by the
+        # assembly placement ticket route (`denovo_placement.placement_ticket`), which
+        # scopes it to one placement and a cohort.
+        PLACEMENT_GENOME_CANDIDATE_TABLE,
     }
 )
 
@@ -1049,12 +1138,12 @@ _DOGET_ALLOWED_TABLES = frozenset(
 # exclusion view.
 #
 # `bin_quality` is excluded for the reason the assembly surfaces are: its rows are
-# keyed on one assembly run, and the route that signs it over HTTP is the human
-# assembly run mint (`ASSEMBLY_RUN_DOGET_TABLES`), which authorizes that run's
-# prep_sample first. The feature-table resolver signs it in-process
-# (`runner/_feature_table.py`). Excluding it here keeps a reference-scoped ticket
-# from naming it, which `test_doget_bin_quality_not_signable_via_reference_route`
-# pins.
+# keyed on one assembly run, and the routes that sign it over HTTP are the human
+# assembly run mint (`ASSEMBLY_RUN_DOGET_TABLES`) and the run's genome-map ticket
+# route, which both authorize that run's prep_sample first. The feature-table
+# resolver signs it in-process (`runner/_feature_table.py`). Excluding it here keeps
+# a reference-scoped ticket from naming it, which
+# `test_doget_bin_quality_not_signable_via_reference_route` pins.
 _REFERENCE_DOGET_TABLES = _DOGET_ALLOWED_TABLES - frozenset(
     {
         READ_MASKED_TABLE,
@@ -1064,9 +1153,15 @@ _REFERENCE_DOGET_TABLES = _DOGET_ALLOWED_TABLES - frozenset(
         ASSEMBLED_SEQUENCE_TABLE,
         ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
         BIN_QUALITY_TABLE,
+        ASSEMBLY_MEMBERSHIP_TABLE,
+        ASSEMBLY_GENOME_MAP_TABLE,
         # Served by the feature-table route, cohort-scoped, not reference-scoped.
         AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         AMPLICON_SEQUENCE_TABLE,
+        # Keyed on placement runs; signed by the assembly placement ticket route.
+        PLACEMENT_GENOME_CANDIDATE_TABLE,
+        # Signed by its own route, which answers the pair count beside the ticket.
+        REFERENCE_GENOME_MAP_TABLE,
     }
 )
 

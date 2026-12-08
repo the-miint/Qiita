@@ -1,5 +1,6 @@
 """Assembly read routes: the DoGet tickets, the run's contig -> genome map, its
-membership rows, and the roster of runs a caller may export.
+membership rows, the genome quality and placements of a cohort's subjects, and the
+roster of runs a caller may export.
 
 ``POST /assembly/ticket/doget`` and
 ``POST /assembly/{prep_sample_idx}/{processing_idx}/ticket/doget`` both sign an
@@ -9,16 +10,18 @@ Ed25519 Flight DoGet ticket for the contig sequences ONE assembly run produced �
 filter; they differ in who may ask and how the run is authorized, the way
 ``/alignment``'s two mints do (``Scope.ASSEMBLY_DOGET`` carries the argument).
 
-The human mint also signs ``bin_quality`` for the run: per-subject CheckM, which the
-data plane's ``ALLOWED_TABLES`` entry carries the privacy argument for. The
-service-account mint does not; the feature-table resolver signs that table
-in-process instead.
+The human mint also signs ``bin_quality`` for the run (per-subject CheckM) and
+``assembly_membership`` (the run's membership rows); the data plane's
+``ALLOWED_TABLES`` entries carry the privacy argument for each. The service-account
+mint signs neither; ``bin_quality`` is also signed, for one run, by
+``POST /assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget`` beside the run's
+``assembly_genome_map``, and in-process by the feature-table resolver.
 
-``GET /assembly/{prep_sample_idx}/{processing_idx}/genome-map[/parquet]`` is not a ticket:
-``genome_idx`` lives only in Postgres, so there is nothing for the data plane to
-serve, and it is a control-plane read like its reference twin.
-``GET .../membership[/parquet]`` is its sibling over every kind, and
-``GET /assembly/{processing_idx}/prep-sample`` is the roster an export walks.
+``GET /assembly/{prep_sample_idx}/{processing_idx}/genome-map`` is the capped JSON map
+read from Postgres, with the genomes' provenance; ``.../genome-map/doget`` is its
+uncapped twin, streamed from the lake. ``GET .../membership`` is the capped JSON
+membership over every kind, and ``GET /assembly/{processing_idx}/prep-sample`` is the
+roster an export walks.
 
 The pair itself is what rides the ticket. Neither lake table has a
 ``prep_sample_idx`` column — a contig is stored once, keyed by the
@@ -37,20 +40,18 @@ superseded rows (see ``DEPLOY_CHECKLIST.md``), which is why it is used below onl
 to answer "did this run assemble at all", never to bound what streams.
 """
 
-import asyncio
 import base64
 from typing import Annotated
 
 import asyncpg
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 from qiita_common.api_paths import (
     PATH_ASSEMBLY_DOGET,
     PATH_ASSEMBLY_GENOME_MAP,
-    PATH_ASSEMBLY_GENOME_MAP_PARQUET,
-    PATH_ASSEMBLY_GENOME_QUALITY_PARQUET,
+    PATH_ASSEMBLY_GENOME_MAP_DOGET,
     PATH_ASSEMBLY_MEMBERSHIP,
-    PATH_ASSEMBLY_MEMBERSHIP_PARQUET,
+    PATH_ASSEMBLY_PLACEMENT_DOGET,
     PATH_ASSEMBLY_PREFIX,
     PATH_ASSEMBLY_PREP_SAMPLE,
     PATH_ASSEMBLY_RUN_DOGET,
@@ -58,6 +59,8 @@ from qiita_common.api_paths import (
 from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
     ASSEMBLED_SEQUENCE_TABLE,
+    ASSEMBLY_GENOME_MAP_TABLE,
+    ASSEMBLY_MEMBERSHIP_TABLE,
     BIN_QUALITY_TABLE,
 )
 from qiita_common.auth_constants import Scope
@@ -65,16 +68,17 @@ from qiita_common.models import (
     AssemblyDoGetTicketRequest,
     AssemblyExportRosterResponse,
     AssemblyGenomeMapResponse,
+    AssemblyGenomeMapTicketResponse,
     AssemblyMembershipEntry,
     AssemblyMembershipResponse,
+    AssemblyPlacementRequest,
+    AssemblyPlacementTicketResponse,
     AssemblyRunDoGetTicketRequest,
     DoGetTicketResponse,
     GenomeMapEntry,
     ProcessingPrepSample,
 )
-from qiita_common.parquet import PARQUET_MEDIA_TYPE, PARQUET_RESPONSES
 
-from ..actions.library import assembly_genome_map_parquet, assembly_membership_parquet
 from ..auth.guards import (
     COHORT_MIN_TIER,
     filter_prep_samples_caller_can_read,
@@ -84,13 +88,8 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal, ServiceAccount
 from ..auth.tickets import sign_ticket
-from ..denovo_genome_quality import (
-    BinQualityFetchError,
-    fetch_denovo_genome_quality,
-    genome_quality_parquet,
-    unscored_genome_detail,
-)
-from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
+from ..denovo_placement import placement_ticket
+from ..deps import get_db_pool, get_flight_signing_key
 from ..repositories.assembly import (
     ASSEMBLY_SAMPLE_COMPLETED,
     ASSEMBLY_SAMPLE_NO_DATA,
@@ -100,6 +99,7 @@ from ..repositories.assembly import (
     fetch_assembly_genome_map,
     fetch_assembly_membership,
     fetch_assembly_sample_state,
+    fetch_assembly_sample_states,
 )
 from ..repositories.processing import fetch_processing_prep_samples
 from ._helpers import (
@@ -108,17 +108,19 @@ from ._helpers import (
     PLACEMENT_HAS_NO_GATE,
     authorize_prep_sample_cohort,
     refuse_placement_processing,
+    require_reference_exists,
 )
 
 ASSEMBLY_DOGET_TABLES = frozenset({ASSEMBLED_SEQUENCE_TABLE, ASSEMBLED_SEQUENCE_CHUNKS_TABLE})
-# What the HUMAN mint signs: the two sequence surfaces plus the run's CheckM rows.
-# `bin_quality` is not added to the service mint, whose one consumer (the
-# feature-table resolver) signs it in-process for a whole cohort.
-ASSEMBLY_RUN_DOGET_TABLES = ASSEMBLY_DOGET_TABLES | {BIN_QUALITY_TABLE}
+# What the HUMAN mint signs: the two sequence surfaces plus the run's CheckM rows and
+# membership rows. Neither is added to the service mint: its one consumer (the
+# feature-table resolver) signs `bin_quality` in-process for a whole cohort, and
+# reads no membership.
+ASSEMBLY_RUN_DOGET_TABLES = ASSEMBLY_DOGET_TABLES | {BIN_QUALITY_TABLE, ASSEMBLY_MEMBERSHIP_TABLE}
 
 # The membership read's JSON cap, sized to `GENOME_MAP_HARD_CAP`'s body budget
 # (`routes/_helpers.py`) at this read's entry size: 187 bytes with a myloasm-style
-# `raw_name`, measured over 250,000 entries. The Parquet sibling has no cap.
+# `raw_name`, measured over 250,000 entries.
 ASSEMBLY_MEMBERSHIP_HARD_CAP = 120_000
 
 assembly_router = APIRouter(prefix=PATH_ASSEMBLY_PREFIX, tags=["assembly"])
@@ -290,8 +292,7 @@ async def _authorize_assembly_genome_map(
     prep_sample_idx: int,
     processing_idx: int,
 ) -> None:
-    """Every gate the genome-map forms and the genome-quality route run, in the one
-    order they run it.
+    """Every gate the two genome-map forms run, in the one order they run it.
 
     Shared rather than copied because the order carries a disclosure decision:
     access before completeness before mintedness, so a 422 naming this run's
@@ -325,80 +326,80 @@ async def _authorize_assembly_genome_map(
         )
 
 
-@assembly_router.get(
-    PATH_ASSEMBLY_GENOME_MAP_PARQUET,
-    response_class=Response,
-    responses=PARQUET_RESPONSES,
-)
-async def get_assembly_genome_map_parquet(
-    prep_sample_idx: Annotated[int, Field(gt=0)],
-    processing_idx: Annotated[int, Field(gt=0)],
-    pool: asyncpg.Pool = Depends(get_db_pool),
-    caller: HumanUser = Depends(require_complete_profile),
-    _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
-) -> Response:
-    """The same map as the JSON route below, as Parquet, with no cap — the de novo
-    twin of ``GET /reference/{idx}/genome-map/parquet``.
-
-    Runs the identical gates through ``_authorize_assembly_genome_map``, so the
-    422 on unminted memberships still fires and still fires before any body
-    exists. A zero-row run is a 200 with a valid zero-row Parquet — a completed run
-    whose contigs are all UNBINNED — and degrades to the reference arm rather than
-    erroring. A run that produced no contig at all never reaches here: it closes at
-    ``'no_data'``, which ``_require_completed_assembly_run`` answers 404."""
-    await _authorize_assembly_genome_map(
-        pool, caller=caller, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
-    )
-    body = await assembly_genome_map_parquet(
-        pool, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
-    )
-    return Response(content=body, media_type=PARQUET_MEDIA_TYPE)
-
-
-@assembly_router.get(
-    PATH_ASSEMBLY_GENOME_QUALITY_PARQUET,
-    response_class=Response,
-    responses=PARQUET_RESPONSES,
-)
-async def get_assembly_genome_quality_parquet(
+@assembly_router.post(PATH_ASSEMBLY_GENOME_MAP_DOGET, status_code=201)
+async def create_assembly_genome_map_doget_ticket(
     prep_sample_idx: Annotated[int, Field(gt=0)],
     processing_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
     signing_key: bytes = Depends(get_flight_signing_key),
-    data_plane_url: str = Depends(get_data_plane_url),
     caller: HumanUser = Depends(require_complete_profile),
     _scope: Principal = Depends(require_scope(Scope.ASSEMBLY_DOGET)),
-) -> Response:
-    """One assembly run's MAG and LCG genomes with their CheckM scores, as Parquet:
-    `genome_idx` plus `BIN_QUALITY_SCORE_COLUMNS`, one row per genome: the rows
-    `fetch_denovo_genome_quality` returns.
+) -> AssemblyGenomeMapTicketResponse:
+    """Tickets for one assembly run's genome map (`ASSEMBLY_GENOME_MAP_TABLE`:
+    `(feature_idx, genome_idx)` of its MAG and LCG contigs) and its CheckM rows
+    (`BIN_QUALITY_TABLE`), uncapped: what a client-built combined feature table reads
+    for one prep_sample's de novo arm. The streamed twin of the capped JSON map below.
 
-    ``assembly:doget``, the scope that opens ``bin_quality`` to a human through
-    the run mint. Runs the genome map's gates (``_authorize_assembly_genome_map``)
-    first, so a 404 and a 422 here mean what they mean there. 422 also when a
-    genome has no usable score (`unscored_genome_detail`); 502 when the data plane
-    read fails. `prep_sample_idx` is in the path and not in the rows, as on the map.
-    """
+    ``assembly:doget``, the scope that opens ``bin_quality`` to a human. Runs the
+    genome map's gates (``_authorize_assembly_genome_map``) before signing, so a 404
+    (a run that produced no contig), a 409 (a run not completed) and the 422 on
+    unminted memberships mean what they mean on the JSON map. Matching the scores to
+    the genomes is the reader's (`qiita_common.analytic`'s genome-quality SQL)."""
     await _authorize_assembly_genome_map(
         pool, caller=caller, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
-    try:
-        quality = await fetch_denovo_genome_quality(
-            pool,
-            prep_sample_idx=[prep_sample_idx],
+    run = {"prep_sample_idx": [prep_sample_idx], "processing_idx": [processing_idx]}
+
+    def ticket(table: str) -> str:
+        return base64.b64encode(sign_ticket(table=table, filter=run, secret=signing_key)).decode()
+
+    return AssemblyGenomeMapTicketResponse(
+        genome_map_ticket=ticket(ASSEMBLY_GENOME_MAP_TABLE),
+        genome_quality_ticket=ticket(BIN_QUALITY_TABLE),
+    )
+
+
+@assembly_router.post(PATH_ASSEMBLY_PLACEMENT_DOGET, status_code=201)
+async def create_assembly_placement_doget_ticket(
+    processing_idx: Annotated[int, Field(gt=0)],
+    body: AssemblyPlacementRequest,
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    signing_key: bytes = Depends(get_flight_signing_key),
+    caller: HumanUser = Depends(require_complete_profile),
+    _scope: Principal = Depends(require_scope(Scope.ASSEMBLY_DOGET)),
+) -> AssemblyPlacementTicketResponse:
+    """The ticket for where the MAGs and LCGs of assembly processing `processing_idx`'s
+    cohort sit on the reference's tree, for a feature table's tree:
+    `denovo_placement.placement_ticket` says which placement and which rows.
+
+    ``assembly:doget``, as the genome-map ticket route. `Tier.VIEWER` on every study the
+    cohort links to, then 404 for an unknown reference, then a ``'completed'`` gate for
+    each prep_sample (404 / 409 as on the genome map). 422 when `processing_idx` is
+    itself a placement."""
+    await authorize_prep_sample_cohort(
+        pool, caller=caller, prep_sample_idx=body.prep_sample_idx, min_tier=COHORT_MIN_TIER
+    )
+    await require_reference_exists(pool, body.reference_idx)
+    await refuse_placement_processing(
+        pool, processing_idx, why="name the assembly processing it placed"
+    )
+    states = await fetch_assembly_sample_states(
+        pool, processing_idx=processing_idx, prep_sample_idx=body.prep_sample_idx
+    )
+    for prep_sample_idx in body.prep_sample_idx:
+        _refuse_unless_completed(
+            states.get(prep_sample_idx),
+            prep_sample_idx=prep_sample_idx,
             processing_idx=processing_idx,
-            data_plane_url=data_plane_url,
-            signing_key=signing_key,
         )
-    except BinQualityFetchError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    if quality.unscored:
-        raise HTTPException(
-            status_code=422,
-            detail=unscored_genome_detail(quality, processing_idx=processing_idx),
-        )
-    body = await asyncio.to_thread(genome_quality_parquet, quality.table)
-    return Response(content=body, media_type=PARQUET_MEDIA_TYPE)
+    return await placement_ticket(
+        pool,
+        assembly_processing_idx=processing_idx,
+        prep_sample_idx=body.prep_sample_idx,
+        reference_idx=body.reference_idx,
+        cap_fraction=body.cap_fraction,
+        signing_key=signing_key,
+    )
 
 
 @assembly_router.get(PATH_ASSEMBLY_GENOME_MAP)
@@ -464,28 +465,6 @@ async def get_assembly_genome_map(
     )
 
 
-@assembly_router.get(
-    PATH_ASSEMBLY_MEMBERSHIP_PARQUET,
-    response_class=Response,
-    responses=PARQUET_RESPONSES,
-)
-async def get_assembly_membership_parquet(
-    prep_sample_idx: Annotated[int, Field(gt=0)],
-    processing_idx: Annotated[int, Field(gt=0)],
-    pool: asyncpg.Pool = Depends(get_db_pool),
-    caller: HumanUser = Depends(require_complete_profile),
-    _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
-) -> Response:
-    """The same rows as the JSON route below, as Parquet, with no cap."""
-    await _authorize_assembly_run_read(
-        pool, caller=caller, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
-    )
-    body = await assembly_membership_parquet(
-        pool, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
-    )
-    return Response(content=body, media_type=PARQUET_MEDIA_TYPE)
-
-
 @assembly_router.get(PATH_ASSEMBLY_MEMBERSHIP)
 async def get_assembly_membership(
     prep_sample_idx: Annotated[int, Field(gt=0)],
@@ -519,8 +498,8 @@ async def get_assembly_membership(
             detail=(
                 f"membership of prep_sample_idx={prep_sample_idx},"
                 f" processing_idx={processing_idx} has {total} rows, over the"
-                f" {ASSEMBLY_MEMBERSHIP_HARD_CAP} maximum this endpoint serves; use"
-                " .../membership/parquet."
+                f" {ASSEMBLY_MEMBERSHIP_HARD_CAP} maximum this endpoint serves; stream"
+                f" it with the run's DoGet ticket on {ASSEMBLY_MEMBERSHIP_TABLE!r}."
             ),
         )
     return AssemblyMembershipResponse(
@@ -628,6 +607,14 @@ async def _require_completed_assembly_run(
     state = await fetch_assembly_sample_state(
         pool, processing_idx=processing_idx, prep_sample_idx=prep_sample_idx
     )
+    _refuse_unless_completed(state, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx)
+
+
+def _refuse_unless_completed(
+    state: str | None, *, prep_sample_idx: int, processing_idx: int
+) -> None:
+    """`_require_completed_assembly_run`'s refusal for a gate `state` already read
+    (None: no row)."""
     if state == ASSEMBLY_SAMPLE_COMPLETED:
         return
     if state in (None, ASSEMBLY_SAMPLE_NO_DATA):

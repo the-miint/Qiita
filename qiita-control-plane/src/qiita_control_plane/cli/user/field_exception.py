@@ -36,9 +36,10 @@ def _handle_field_exception_set(args: argparse.Namespace, parser: argparse.Argum
     answers that 404 itself.
     """
     body = _build_body(SampleFieldExceptionPutRequest, args, parser)
-    path = args.field_exception_path.format(**vars(args))
 
     def _set(token: str) -> dict:
+        _common.resolve_study_idx(args, parser, args.base_url, token)
+        path = args.field_exception_path.format(**vars(args))
         headers = None
         try:
             current = _common._request("GET", args.base_url, token, path)
@@ -69,9 +70,10 @@ def _handle_field_exception_clear(args: argparse.Namespace, parser: argparse.Arg
     """Clear the field exception on one sample's value of one study field, and
     print the exception that it cleared, as the read before the delete
     returned it."""
-    path = args.field_exception_path.format(**vars(args))
 
     def _clear(token: str) -> dict:
+        _common.resolve_study_idx(args, parser, args.base_url, token)
+        path = args.field_exception_path.format(**vars(args))
         read, _deleted = _common.write_with_read_etag("DELETE", args.base_url, token, path)
         return {"cleared": read.json()}
 

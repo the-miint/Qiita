@@ -1,12 +1,14 @@
 """DB tests for the persist-ena-run-outcomes library primitive."""
 
 import json
+import re
 import secrets
 
 import asyncpg
 import pytest
 import pytest_asyncio
 from qiita_common.models import FailureType
+from qiita_common.models.ena_import import DownloadSource, IntegrityCheck
 
 from qiita_control_plane.actions.library import persist_ena_run_outcomes
 from qiita_control_plane.repositories.sequence_range import mint_sequence_range
@@ -215,3 +217,141 @@ async def test_check_rejects_a_row_with_only_one_failure_column(pools, column, v
             psi,
             value,
         )
+
+
+def _stored_entry(psi, acc, source="sra", check="portal_counts") -> dict:
+    return {
+        "prep_sample_idx": psi,
+        "ena_run_accession": acc,
+        "reads_source": source,
+        "download_integrity_check": check,
+    }
+
+
+async def _source(pool, prep_sample_idx):
+    row = await pool.fetchrow(
+        "SELECT reads_source, download_integrity_check"
+        " FROM qiita.sequenced_sample WHERE prep_sample_idx = $1",
+        prep_sample_idx,
+    )
+    return row["reads_source"], row["download_integrity_check"]
+
+
+async def test_records_the_source_and_check_of_each_stored_run(pools, tmp_path):
+    """A stored run's source lands on its sequenced_sample beside a failed sibling's
+    failure, each on its own row and neither on the other's."""
+    pool, members, pool_idxs = pools
+    (sra_psi, sra_acc), (bad_psi, bad_acc) = members[0]
+    path = tmp_path / "run_outcomes.json"
+    failed = {
+        "prep_sample_idx": bad_psi,
+        "ena_run_accession": bad_acc,
+        "failure_reason": "no source supplied it",
+        "failure_type": FailureType.PERMANENT.value,
+    }
+    path.write_text(json.dumps([_stored_entry(sra_psi, sra_acc), failed]))
+
+    await persist_ena_run_outcomes(pool, pool_idxs[0], path, work_ticket_idx=_TICKET)
+
+    assert await _source(pool, sra_psi) == ("sra", "portal_counts")
+    assert await _failure(pool, sra_psi) == (None, None)
+    assert await _source(pool, bad_psi) == (None, None)
+    assert await _failure(pool, bad_psi) == ("no source supplied it", FailureType.PERMANENT)
+
+
+async def test_a_stored_run_keeps_its_range(pools, tmp_path):
+    """Only a failed run's range is released: a stored run's range is its reads."""
+    pool, members, pool_idxs = pools
+    (psi, acc), _ = members[0]
+    await _mint(pool, psi, _TICKET)
+    path = tmp_path / "run_outcomes.json"
+    path.write_text(json.dumps([_stored_entry(psi, acc, "ena", "fastq_md5")]))
+
+    await persist_ena_run_outcomes(pool, pool_idxs[0], path, work_ticket_idx=_TICKET)
+
+    assert await _has_range(pool, psi)
+    assert await _source(pool, psi) == ("ena", "fastq_md5")
+
+
+async def test_a_stored_run_outside_the_pool_fails_loud_and_writes_nothing(pools, tmp_path):
+    pool, members, pool_idxs = pools
+    (own_psi, own_acc), _ = members[0]
+    stranger_psi, stranger_acc = members[1][0]
+    path = tmp_path / "run_outcomes.json"
+    path.write_text(
+        json.dumps([_stored_entry(own_psi, own_acc), _stored_entry(stranger_psi, stranger_acc)])
+    )
+
+    with pytest.raises(RuntimeError, match=str(stranger_psi)):
+        await persist_ena_run_outcomes(pool, pool_idxs[0], path, work_ticket_idx=_TICKET)
+
+    assert await _source(pool, own_psi) == (None, None)
+    assert await _source(pool, stranger_psi) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [("reads_source", "sra"), ("download_integrity_check", "portal_counts")],
+)
+async def test_check_rejects_a_row_with_only_one_source_column(pools, column, value):
+    pool, members, _ = pools
+    psi, _ = members[0][0]
+    with pytest.raises(asyncpg.CheckViolationError, match="sequenced_sample_reads_source_pair"):
+        await pool.execute(
+            f"UPDATE qiita.sequenced_sample SET {column} = $2 WHERE prep_sample_idx = $1",
+            psi,
+            value,
+        )
+
+
+@pytest.mark.parametrize(
+    ("source", "check"), [("ena", "portal_counts"), ("ena", "sra_checksums"), ("sra", "fastq_md5")]
+)
+async def test_check_rejects_a_check_from_the_other_source(pools, source, check):
+    """Each check belongs to one source (`IntegrityCheck`): a row claiming ENA's reads
+    passed SRA's check, or the reverse, says something no download did."""
+    pool, members, _ = pools
+    psi, _ = members[0][0]
+    with pytest.raises(asyncpg.CheckViolationError, match="sequenced_sample_reads_source_pair"):
+        await pool.execute(
+            "UPDATE qiita.sequenced_sample"
+            " SET reads_source = $2, download_integrity_check = $3 WHERE prep_sample_idx = $1",
+            psi,
+            source,
+            check,
+        )
+
+
+@pytest.mark.parametrize(
+    ("source", "check"), [("ena", "fastq_md5"), ("sra", "portal_counts"), ("sra", "sra_checksums")]
+)
+async def test_check_accepts_each_source_with_its_own_check(pools, source, check):
+    pool, members, _ = pools
+    psi, _ = members[0][0]
+    await pool.execute(
+        "UPDATE qiita.sequenced_sample"
+        " SET reads_source = $2, download_integrity_check = $3 WHERE prep_sample_idx = $1",
+        psi,
+        source,
+        check,
+    )
+    assert await _source(pool, psi) == (source, check)
+
+
+@pytest.mark.parametrize(
+    ("conname", "enum"),
+    [
+        ("sequenced_sample_reads_source_check", DownloadSource),
+        ("sequenced_sample_download_integrity_check_check", IntegrityCheck),
+    ],
+)
+async def test_strenum_matches_check_list(postgres_pool, conname, enum):
+    """The TEXT/CHECK columns and their StrEnum twins name the same values."""
+    definition = await postgres_pool.fetchval(
+        "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c"
+        "  JOIN pg_class t ON t.oid = c.conrelid"
+        "  JOIN pg_namespace n ON n.oid = t.relnamespace"
+        " WHERE c.conname = $1 AND n.nspname = 'qiita' AND t.relname = 'sequenced_sample'",
+        conname,
+    )
+    assert set(re.findall(r"'([a-z_0-9]+)'", definition)) == {e.value for e in enum}

@@ -58,6 +58,33 @@ PLACEMENT_GENOME_FILTER_TABLE = "placement_genome_filter"
 PLACEMENT_GENOME_STATUS_TABLE = "placement_genome_status"
 PLACEMENT_GENOME_TABLE = "placement_genome"
 
+# The Flight surface over the placements of a cohort's runs that a ticket names
+# (`placement_genome_candidate_current` in the data plane's `ducklake.rs` says which rows),
+# and its columns in order.
+PLACEMENT_GENOME_CANDIDATE_TABLE = "placement_genome_candidate"
+PLACEMENT_GENOME_CANDIDATE_COLUMNS: tuple[str, ...] = (
+    "prep_sample_idx",
+    "processing_idx",
+    "genome_idx",
+    "edge_num",
+    "like_weight_ratio",
+    "distal_length",
+    "pendant_length",
+    "run_status",
+)
+# Its `run_status`: a candidate of a current run; the one row of a run placed over a
+# membership that the lake no longer holds; the one row of a cohort prep_sample with no
+# run of the asked placements. The data plane's `ducklake.rs` holds the twins, which a
+# test pins equal.
+PLACEMENT_RUN_STATUS_CURRENT = "current"
+PLACEMENT_RUN_STATUS_STALE = "stale"
+PLACEMENT_RUN_STATUS_UNPLACED = "unplaced"
+PLACEMENT_RUN_STATUSES = (
+    PLACEMENT_RUN_STATUS_CURRENT,
+    PLACEMENT_RUN_STATUS_STALE,
+    PLACEMENT_RUN_STATUS_UNPLACED,
+)
+
 # Every table is replaced per placement run at registration, on the run keys that
 # registration's `placement_run` file names (`flight_service::registration` in the data
 # plane says why the other five borrow them). `processing_idx` is the placement's.
@@ -116,6 +143,10 @@ CAP_COMPARISON = ">"
 
 # The workflow context key holding the cap fraction, a number in (0, 1].
 CAP_FRACTION_BINDING = "cap_fraction"
+
+# The default cap fraction: the placing workflows' declared default (their YAMLs'
+# `cap_fraction`); a test pins the two equal.
+DEFAULT_CAP_FRACTION = 0.33
 
 
 def require_cap_fraction(value: object) -> float:

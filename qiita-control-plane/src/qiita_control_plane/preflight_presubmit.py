@@ -571,7 +571,7 @@ async def _create_control_biosample(
     template = control_biosample_to_create.template
     identity = control_biosample_to_create.identity
 
-    # Why control_source exists: see migration 20261205120000_control_source_field.sql.
+    # Why control_source exists: see migration 20261208000000_control_source_field.sql.
     # A caller that never received the result holds only the uploaded file, so the
     # hash is of the bytes as uploaded, and the locator names the control within it.
     control_source = f"preflight_sha256={preflight_sha256};{identity.locator}"

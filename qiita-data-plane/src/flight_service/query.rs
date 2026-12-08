@@ -41,6 +41,10 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     "reference_phylogeny",
     "reference_placements",
     "reference_annotation",
+    // One reference's genome map: `(feature_idx, genome_idx)` of its members, from
+    // `reference_membership` and the `feature_genome` mirror
+    // (`build_reference_genome_map_query`). Reference data, as the tables above.
+    "reference_genome_map",
     "read_masked",
     // Block-read selectors — members-scoped by construction (BLOCK_READ_SOURCES).
     "read_block",
@@ -65,15 +69,15 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     "assembled_sequence_chunks",
     // Per-subject CheckM quality for one assembly run, read by the feature-table
     // resolver to attach completeness/contamination to the genomes it stages, and
-    // by a human through the control plane's assembly run mint.
+    // by a human through the control plane's assembly run mint and the run's
+    // genome-map ticket route.
     //
     // PRIVACY: it holds no sequence and no read — one row per assembled subject
     // carrying marker lineage, completeness, contamination, strain heterogeneity,
-    // genome size, contig count and DAS_Tool provenance, over sequence a consumer
-    // can already reach through `assembled_sequence`. It carries no `feature_idx`,
-    // so nothing it streams joins the shared feature space without the Postgres
-    // bridge, and `build_bin_quality_query` refuses any filter that is not exactly
-    // one assembly run — there is no unscoped form.
+    // genome size, contig count, DAS_Tool provenance and the subject's `genome_idx`,
+    // over sequence a consumer can already reach through `assembled_sequence`. It
+    // carries no `feature_idx`; `build_bin_quality_query` refuses any filter that is
+    // not exactly one assembly run — there is no unscoped form.
     //
     // Two things this is NOT. It is not aggregated past the contig for every kind:
     // `bin_id` is CheckM's Bin Id column, a refined bin's FASTA stem for a MAG but
@@ -81,20 +85,44 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     // `assembly_load` job states this), so for those kinds a row does name a contig
     // — in the assembler's id namespace, not the minted `feature_idx` one, and a
     // human who can mint this for a run can also mint that run's contigs. Its
-    // reach has two forms: the human mint signs one prep_sample per ticket behind
-    // the same per-principal gate as `assembled_sequence`, and the feature-table
-    // resolver signs a whole cohort in-process with no route in front of it.
+    // reach has two forms: the two human routes sign one prep_sample per ticket
+    // behind the same per-principal gate as `assembled_sequence`, and the
+    // feature-table resolver signs a whole cohort in-process with no route in front
+    // of it.
     //
-    // `assembly_membership` stays out regardless: it maps a run to its contigs in
-    // the MINTED namespace, which is the join into the shared feature space this
-    // table cannot make.
+    // For one run, a caller who holds these tickets can join the scores to the
+    // run's contigs in the MINTED namespace, through `genome_idx` and the run's
+    // `assembly_genome_map` (below), which the genome-map ticket route signs beside
+    // it; the same caller can already mint that run's contigs. No route signs
+    // `assembly_genome_map` or `assembly_membership` for more than one run, so a
+    // cohort's scores do not join the shared feature space through this allowlist.
     "bin_quality",
+    // One assembly run's membership rows, which subject each contig belongs to: the
+    // rows `qiita assembly export` names its genomes by. `build_assembly_membership_query`
+    // refuses any filter that is not exactly one run, and projects
+    // `ASSEMBLY_MEMBERSHIP_COLUMNS`, without `genome_idx`. Signed over HTTP only by the
+    // human assembly run mint, behind the per-principal gate that `assembled_sequence`
+    // has, whose rows already carry the run's `feature_idx`s.
+    "assembly_membership",
+    // One assembly run's genome map: `(feature_idx, genome_idx)` of its MAG and LCG
+    // contigs, from the same rows and under the same one-run rule as
+    // `assembly_membership` (`build_assembly_membership_query`). NULL `genome_idx`
+    // rows are served, so a reader can refuse a map that would omit their contigs.
+    "assembly_genome_map",
     // The amplicon feature-table surfaces. `amplicon_membership` is served only as
     // its exclusion-aware view, like `alignment_visible`, so a blocked ASV cannot
     // reach a feature table; `amplicon_sequence` is scoped by
     // `build_amplicon_sequence_query`.
     "amplicon_membership_visible",
     "amplicon_sequence",
+    // The placements of a cohort's runs that a ticket names
+    // (`ducklake::ensure_placement_current_macros` says which rows). It carries a
+    // subject's `genome_idx` and where the subject sits on a reference tree, no sequence
+    // and no `feature_idx`. The control plane's assembly placement ticket route signs it,
+    // behind the cohort's access check, and hands the ticket to the caller;
+    // `build_placement_candidate_query` refuses any filter that is not
+    // placements plus a cohort. The placement tables themselves stay unreadable.
+    "placement_genome_candidate",
 ];
 
 /// Allowed column names for filter clauses. All identifier columns that can
@@ -488,6 +516,27 @@ fn is_bin_quality_surface(table: &str) -> bool {
     table == "bin_quality"
 }
 
+/// The surfaces over one assembly run's membership rows: the rows themselves, and
+/// the run's genome map.
+fn is_assembly_membership_surface(table: &str) -> bool {
+    table == "assembly_membership" || table == "assembly_genome_map"
+}
+
+/// The columns `build_assembly_membership_query` projects: a contig, its subject and
+/// the assembler's report on it.
+pub(super) const ASSEMBLY_MEMBERSHIP_COLUMNS: &str =
+    "feature_idx, kind, bin_id, raw_name, circularity, depth, mult";
+
+/// One reference's genome map, scoped to one `reference_idx`.
+fn is_reference_genome_map_surface(table: &str) -> bool {
+    table == "reference_genome_map"
+}
+
+/// The candidate-placement surface, scoped to placements over a cohort.
+fn is_placement_candidate_surface(table: &str) -> bool {
+    table == "placement_genome_candidate"
+}
+
 /// The amplicon feature-table surfaces, each scoped by `amplicon_cohort_where`.
 fn is_amplicon_counts_surface(table: &str) -> bool {
     table == "amplicon_membership_visible"
@@ -569,6 +618,18 @@ pub(super) fn build_query(
     // Scoped by a run it carries itself, and refused outright without one.
     if is_bin_quality_surface(table) {
         return build_bin_quality_query(filter);
+    }
+
+    if is_placement_candidate_surface(table) {
+        return build_placement_candidate_query(filter);
+    }
+
+    if is_reference_genome_map_surface(table) {
+        return build_reference_genome_map_query(filter);
+    }
+
+    if is_assembly_membership_surface(table) {
+        return build_assembly_membership_query(table, filter);
     }
 
     if is_amplicon_counts_surface(table) {
@@ -760,8 +821,8 @@ fn build_read_masked_query(
 /// also make the DISTINCT implicit: a contig that two `(kind, bin_id)` rows claim
 /// is one output row, not two.
 ///
-/// `assembly_membership` stays out of `ALLOWED_TABLES` — it is readable here as
-/// the scope resolver, never as a stream: no column of it reaches the output.
+/// No column of `assembly_membership` reaches this output; the membership rows have
+/// their own surface (`build_assembly_membership_query`).
 fn build_assembly_run_query(
     table: &str,
     filter: &auth::TicketFilter,
@@ -873,6 +934,96 @@ fn build_bin_quality_query(filter: &auth::TicketFilter) -> Result<(String, Strin
         format!(
             "SELECT * FROM {full_table} \
              WHERE processing_idx = {processing_idx} AND prep_sample_idx IN ({preps})"
+        ),
+        full_table,
+    ))
+}
+
+/// Build the SELECT for `assembly_membership` and `assembly_genome_map`: one run's
+/// rows, exactly one `prep_sample_idx` and one `processing_idx` as
+/// `build_assembly_run_query` takes. `assembly_membership` projects
+/// `ASSEMBLY_MEMBERSHIP_COLUMNS`; `assembly_genome_map` the distinct
+/// `(feature_idx, genome_idx)` of the MAG and LCG rows, a NULL `genome_idx` included.
+fn build_assembly_membership_query(
+    table: &str,
+    filter: &auth::TicketFilter,
+) -> Result<(String, String), Status> {
+    let prep_sample_idx = single_i64_filter(filter, "prep_sample_idx")?;
+    let processing_idx = single_i64_filter(filter, "processing_idx")?;
+    if filter.len() != 2 {
+        return Err(Status::invalid_argument(format!(
+            "{table} accepts only prep_sample_idx and processing_idx, got {} columns",
+            filter.len()
+        )));
+    }
+    let full_table = "qiita_lake.assembly_membership".to_string();
+    let run = format!("prep_sample_idx = {prep_sample_idx} AND processing_idx = {processing_idx}");
+    let sql = if table == "assembly_genome_map" {
+        format!(
+            "SELECT DISTINCT feature_idx, genome_idx FROM {full_table} WHERE {run} \
+             AND kind IN ('{}', '{}')",
+            crate::ducklake::PLACEMENT_KIND_MAG,
+            crate::ducklake::PLACEMENT_KIND_LCG
+        )
+    } else {
+        format!("SELECT {ASSEMBLY_MEMBERSHIP_COLUMNS} FROM {full_table} WHERE {run}")
+    };
+    Ok((sql, full_table))
+}
+
+/// Build the SELECT for `reference_genome_map`: the `(feature_idx, genome_idx)` pairs
+/// of exactly one reference's members, `reference_membership` joined to the
+/// `feature_genome` mirror; the control plane's `GENOME_MAP_PAIRS_SQL` over the lake.
+/// A member with no genome has no row. Any filter other than one `reference_idx` is
+/// refused.
+fn build_reference_genome_map_query(
+    filter: &auth::TicketFilter,
+) -> Result<(String, String), Status> {
+    let reference_idx = single_i64_filter(filter, "reference_idx")?;
+    if filter.len() != 1 {
+        return Err(Status::invalid_argument(format!(
+            "reference_genome_map accepts only reference_idx, got {} columns",
+            filter.len()
+        )));
+    }
+    let full_table = "qiita_lake.feature_genome".to_string();
+    Ok((
+        format!(
+            "SELECT m.feature_idx, g.genome_idx FROM qiita_lake.reference_membership m \
+             JOIN {full_table} g USING (feature_idx) WHERE m.reference_idx = {reference_idx}"
+        ),
+        full_table,
+    ))
+}
+
+/// Build the SELECT for `placement_genome_candidate`: the rows of
+/// `ducklake::PLACEMENT_GENOME_CANDIDATE_MACRO` for a non-empty set of placement
+/// `processing_idx`s, over a non-empty `prep_sample_idx` cohort, and nothing else.
+/// Both are required for the reason `build_bin_quality_query` gives.
+fn build_placement_candidate_query(
+    filter: &auth::TicketFilter,
+) -> Result<(String, String), Status> {
+    let processing_idx = i64_list_filter(filter, "processing_idx")?;
+    let prep_sample_idx = i64_list_filter(filter, "prep_sample_idx")?;
+    if filter.len() != 2 {
+        return Err(Status::invalid_argument(format!(
+            "placement_genome_candidate accepts only prep_sample_idx and processing_idx, \
+             got {} columns",
+            filter.len()
+        )));
+    }
+    let join = |ids: &[i64]| {
+        ids.iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let full_table = crate::ducklake::PLACEMENT_GENOME_CANDIDATE_MACRO.to_string();
+    Ok((
+        format!(
+            "SELECT * FROM {full_table}([{}]::BIGINT[], [{}]::BIGINT[])",
+            join(&processing_idx),
+            join(&prep_sample_idx)
         ),
         full_table,
     ))

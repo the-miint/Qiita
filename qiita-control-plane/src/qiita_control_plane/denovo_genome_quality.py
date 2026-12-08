@@ -1,8 +1,9 @@
 """The de novo arm's per-genome CheckM scores: one assembly run's `bin_quality` rows
 matched to the genomes its genome map admits.
 
-One fetch and one refusal for every reader of the scores, so every feature table
-that gates the de novo arm gates it on the same rows.
+The server-side resolver's fetch. The rows are matched with the shared SQL and
+refusal in `qiita_common.analytic.reconcile` (`genome_quality_*_sql`,
+`unscored_genome_detail`).
 
 The genomes come from Postgres (`fetch_assembly_run_genome`) and the scores from
 the lake; `bin_quality.genome_idx` is the key between them.
@@ -14,17 +15,16 @@ from typing import NamedTuple
 import asyncpg
 import pyarrow as pa
 import pyarrow.flight as flight
-import pyarrow.parquet as pq
-from qiita_common.assembly_constants import (
-    BIN_QUALITY_GENOME_KEY,
-    BIN_QUALITY_SCORE_COLUMNS,
-    BIN_QUALITY_TABLE,
+from qiita_common.analytic import (
+    genome_quality_join_sql,
+    genome_quality_keyless_sql,
+    genome_quality_unscored_sql,
 )
+from qiita_common.assembly_constants import BIN_QUALITY_GENOME_KEY, BIN_QUALITY_TABLE
 from qiita_common.flight_stream import read_all_counted
 
 from .auth.tickets import run_signed_flight_call, sign_ticket
 from .miint import duckdb_connect
-from .problem_list import MAX_REPORTED_IDS
 from .repositories.assembly import fetch_assembly_run_genome
 
 
@@ -88,13 +88,10 @@ def join_denovo_genome_quality(
     cannot, which is why this stays an assumption — but a `DISTINCT` here would hide
     such a load rather than fix it.
     """
-    key = BIN_QUALITY_GENOME_KEY
-    scores = ", ".join(f"q.{c}" for c in BIN_QUALITY_SCORE_COLUMNS)
-    missing = " OR ".join(f"{c} IS NULL" for c in BIN_QUALITY_SCORE_COLUMNS)
     genome_table = pa.table(
         {
             "prep_sample_idx": pa.array([r["prep_sample_idx"] for r in genomes], pa.int64()),
-            key: pa.array([r["genome_idx"] for r in genomes], pa.int64()),
+            BIN_QUALITY_GENOME_KEY: pa.array([r["genome_idx"] for r in genomes], pa.int64()),
         }
     )
     with duckdb_connect() as con:
@@ -103,21 +100,11 @@ def join_denovo_genome_quality(
         # Staged once, and both readers below select from it, so the count and the
         # table describe the same rows by construction.
         con.execute(
-            f"CREATE TEMP TABLE genome_quality AS"
-            f" SELECT g.prep_sample_idx, g.{key}, {scores}"
-            f" FROM run_genome g"
-            f" LEFT JOIN bin_quality_stream q ON q.{key} = g.{key}"
+            "CREATE TEMP TABLE genome_quality AS "
+            + genome_quality_join_sql("run_genome", "bin_quality_stream")
         )
-        unscored = {
-            row[0]: row[1]
-            for row in con.execute(
-                f"SELECT prep_sample_idx, count(*) FROM genome_quality"
-                f" WHERE {missing} GROUP BY prep_sample_idx"
-            ).fetchall()
-        }
-        [(keyless_rows,)] = con.execute(
-            f"SELECT count(*) FROM bin_quality_stream WHERE {key} IS NULL"
-        ).fetchall()
+        unscored = dict(con.execute(genome_quality_unscored_sql("genome_quality")).fetchall())
+        [(keyless_rows,)] = con.execute(genome_quality_keyless_sql("bin_quality_stream")).fetchall()
         table = con.sql("SELECT * FROM genome_quality").to_arrow_table()
     return DenovoGenomeQuality(table, unscored, keyless_rows)
 
@@ -171,56 +158,3 @@ async def fetch_denovo_genome_quality(
             f"data plane: {type(exc).__name__}: {exc}"
         ) from exc
     return await asyncio.to_thread(join_denovo_genome_quality, genomes, quality)
-
-
-def genome_quality_parquet(table: pa.Table) -> bytes:
-    """`table` as a Parquet body without its `prep_sample_idx` column, which a
-    one-run route carries in its path. Run it off the event loop."""
-    sink = pa.BufferOutputStream()
-    pq.write_table(table.drop_columns(["prep_sample_idx"]), sink)
-    return sink.getvalue().to_pybytes()
-
-
-def unscored_genome_detail(quality: DenovoGenomeQuality, *, processing_idx: int) -> str:
-    """The refusal for a run whose MAG/LCG genomes lack a CheckM score.
-
-    Refused rather than served: the gate's predicate is the positive form, so a
-    genome with no usable score is excluded at every bound including the most
-    permissive one, and the omission shows up as a class missing from the table
-    rather than as an error.
-
-    Two causes, which one run can carry together, so the message names the
-    backfill whenever the rows show keyless ones and the rerun always:
-
-    * **Rows with no `genome_idx`.** `bin_quality` gained the column after runs had
-      been loaded; `qiita-admin backfill assembly-gene-call`, which an operator runs on
-      the host, rewrites such a run's rows with it. It skips a deprecated run and
-      lists as residue one whose step outputs are gone, and either keeps its keyless
-      rows. The keyless rows cannot say which genome each scored, so the message does
-      not split the count.
-    * **No row at all.** `checkm.sh` scored only the refined bins until circular
-      genomes were added on 2026-09-01, while membership wrote every class, so a run
-      at a version predating that carries MAG/LCG genomes with no `bin_quality` row.
-      Every enabled version now scores all three classes.
-    """
-    listed = sorted(quality.unscored.items())[:MAX_REPORTED_IDS]
-    message = (
-        f"{len(quality.unscored)} prep_sample(s) of assembly run {processing_idx} have "
-        f"MAG/LCG genomes with no usable CheckM score, so a "
-        f"completeness/contamination gate would drop those genomes without "
-        f"reporting them: {listed}."
-    )
-    if quality.keyless_rows:
-        message += (
-            f" {quality.keyless_rows} of the run's CheckM rows were loaded before each "
-            f"row recorded its genome. An operator can rewrite them by running the "
-            f"assembly-gene-call backfill on the host (`qiita-admin` is host-side, so "
-            f"it is not something this caller can run); a deprecated run, or one whose "
-            f"step outputs are gone, keeps them. A genome still unscored after the "
-            f"backfill was not scored by CheckM."
-        )
-    return message + (
-        " CheckM runs only as a step of the assembly workflow, so nothing scores an "
-        "existing run's bins: use the superseding run if there is one, or assemble "
-        "again at the enabled version."
-    )

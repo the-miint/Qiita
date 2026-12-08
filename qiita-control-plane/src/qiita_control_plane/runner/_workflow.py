@@ -120,16 +120,19 @@ from ._processing import (
 )
 from ._read_ingest import (
     BARCODE_MAP_BINDING,
+    PREP_PROTOCOL_BINDING,
     READS_STAGING_ROOT_BINDING,
     ROUTER_PENDING_BINDING,
     SAMPLE_MAP_BINDING,
     _resolve_barcode_map,
+    _resolve_prep_protocol,
     _resolve_sample_map,
     _resolve_staged_masked_reads,
     _resolve_staged_reads,
     _stage_ena_run_roster_binding,
     _stage_shard_roster,
     _workflow_declares_input,
+    _workflow_declares_param,
     _workflow_needs_staged_masked_reads,
     _workflow_needs_staged_reads,
 )
@@ -446,6 +449,9 @@ async def run_workflow(
                     workspace=workspace,
                 )
             )
+
+        if _workflow_declares_param(action.steps, PREP_PROTOCOL_BINDING):
+            bound.update(await _resolve_prep_protocol(pool, scope_target))
 
         # ENA run-roster binding (download-ena-study workflow's
         # `ingest_ena_reads` step): see _stage_ena_run_roster_binding for the

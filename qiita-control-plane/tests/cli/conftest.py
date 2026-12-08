@@ -215,18 +215,22 @@ def fail_first_work_ticket_poll(transport: httpx.MockTransport, status: int) -> 
 
 
 def genome_map_table(entries):
-    """The genome map as the client now receives it — an Arrow table read out of a
-    Parquet body rather than a list of JSON entries.
-
-    Fixtures stay dicts because that is what a person reads; this is the single
-    place they become the shape `_stage_genome_map` and `_stage_denovo_genome_map`
-    actually take, so the two CLI test modules cannot disagree about it.
+    """A genome map's fixture entries as a typed Arrow table, `GenomeMapEntry`'s four
+    columns. Fixtures stay dicts because that is what a person reads; this is the
+    single place they become Arrow, so the CLI test modules cannot disagree about it.
+    The streams the client reads carry only `feature_idx` and `genome_idx`.
     """
     import pyarrow as pa
 
-    from qiita_control_plane.actions.library import GENOME_MAP_PARQUET_SCHEMA
-
-    return pa.Table.from_pylist(list(entries), schema=GENOME_MAP_PARQUET_SCHEMA)
+    schema = pa.schema(
+        [
+            ("feature_idx", pa.int64()),
+            ("genome_idx", pa.int64()),
+            ("source", pa.string()),
+            ("source_id", pa.string()),
+        ]
+    )
+    return pa.Table.from_pylist(list(entries), schema=schema)
 
 
 def _stub_post(
@@ -289,16 +293,66 @@ def _stub_post(
     monkeypatch.setenv("QIITA_TOKEN", "qk_test")
 
 
-def genome_quality_table(scores):
-    """One run's per-genome CheckM scores as the client receives them from the
-    genome-quality route: `scores` maps `genome_idx` to `(completeness,
-    contamination)`."""
-    import pyarrow as pa
+def fake_assembly_genome_reads(monkeypatch, ftc, maps, scores, *, record=None):
+    """Replace the client's assembly genome-map mint, and return the Flight readers
+    its tickets name, to add to a `_FakeFlightClient`'s.
 
-    return pa.table(
-        {
-            "genome_idx": pa.array(list(scores), pa.int64()),
-            "completeness": pa.array([c for c, _ in scores.values()], pa.float64()),
-            "contamination": pa.array([x for _, x in scores.values()], pa.float64()),
+    `maps` maps `(prep_sample_idx, processing_idx)` to genome-map entries (dicts with
+    `feature_idx` and `genome_idx`); a key it lacks answers 404, as a run that
+    assembled nothing does. `scores(genome_idx)` is `(completeness, contamination)`,
+    or None for a genome with no `bin_quality` row. `record`, when given, collects each
+    minted key.
+    """
+    import base64
+
+    import httpx
+    import pyarrow as pa
+    from qiita_common.models import AssemblyGenomeMapTicketResponse
+
+    def ticket(kind, key):
+        return f"denovo-{kind}-{key[0]}-{key[1]}".encode()
+
+    def mint(base_url, token, *, prep_sample_idx, processing_idx):
+        key = (prep_sample_idx, processing_idx)
+        if record is not None:
+            record.append(key)
+        if key not in maps:
+            raise httpx.HTTPStatusError(
+                "no contigs",
+                request=httpx.Request("POST", "http://cp"),
+                response=httpx.Response(404),
+            )
+        return AssemblyGenomeMapTicketResponse(
+            genome_map_ticket=base64.b64encode(ticket("map", key)).decode(),
+            genome_quality_ticket=base64.b64encode(ticket("quality", key)).decode(),
+        )
+
+    monkeypatch.setattr(ftc, "_mint_assembly_genome_tickets", mint)
+
+    def reader(table):
+        return lambda: pa.RecordBatchReader.from_batches(table.schema, table.to_batches())
+
+    readers = {}
+    for key, entries in maps.items():
+        genome_map = pa.table(
+            {
+                "feature_idx": pa.array([e["feature_idx"] for e in entries], pa.int64()),
+                "genome_idx": pa.array([e["genome_idx"] for e in entries], pa.int64()),
+            }
+        )
+        scored = {
+            g: scores(g)
+            for g in sorted({e["genome_idx"] for e in entries if e["genome_idx"] is not None})
+            if scores(g) is not None
         }
-    )
+        quality = pa.table(
+            {
+                "prep_sample_idx": pa.array([key[0]] * len(scored), pa.int64()),
+                "genome_idx": pa.array(list(scored), pa.int64()),
+                "completeness": pa.array([c for c, _ in scored.values()], pa.float64()),
+                "contamination": pa.array([x for _, x in scored.values()], pa.float64()),
+            }
+        )
+        readers[ticket("map", key)] = reader(genome_map)
+        readers[ticket("quality", key)] = reader(quality)
+    return readers

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import asyncpg
 
+from ...actions.library import feature_genome_sync_dest, sync_feature_genome_data
 from ...backfill.wol_genome_repair import (
     RepairCounts,
     RepairPlan,
@@ -23,6 +24,7 @@ from ...backfill.wol_genome_repair import (
     apply_repair,
     plan_repair,
 )
+from ...config import Settings
 from ._helpers import EXIT_PRECONDITION_FAILED, open_admin_pool, requires_database_url
 
 
@@ -39,7 +41,11 @@ def add_wol_genome_repair_parser(backfill_sub: argparse._SubParsersAction) -> No
             " published labels. Then record, from the WoL release's metadata.txt, the"
             " GenBank or RefSeq assembly that each of the reference's genomes was derived"
             " from. One transaction; anything unexpected refuses the whole run, naming"
-            " the rows. Dry-run by default. Needs DATABASE_URL."
+            " the rows. With --execute it then replaces the data plane's feature_genome"
+            " mirror, which the reference genome map is served from. Dry-run by default."
+            " A dry run needs DATABASE_URL; --execute needs the control plane's"
+            " environment (control-plane.env): DATABASE_URL, FLIGHT_TICKET_SIGNING_KEY,"
+            " DATA_PLANE_URL and PATH_SCRATCH."
         ),
     )
     p.add_argument(
@@ -71,9 +77,16 @@ def add_wol_genome_repair_parser(backfill_sub: argparse._SubParsersAction) -> No
     p.set_defaults(handler=_handle)
 
 
+class _MirrorSyncFailed(Exception):
+    """The repair committed, and the `feature_genome` mirror sync after it failed."""
+
+
 async def _run(
-    database_url: str, args: argparse.Namespace
-) -> tuple[RepairPlan, RepairCounts | None]:
+    database_url: str, args: argparse.Namespace, settings: Settings | None
+) -> tuple[RepairPlan, RepairCounts | None, int | None]:
+    """The plan, the repair's counts (None on a dry run or with nothing to do), and
+    the mirror rows the sync loaded after the repair. Raises `_MirrorSyncFailed`
+    when the repair committed and the sync failed."""
     pool = await open_admin_pool(database_url)
     try:
         plan = await plan_repair(
@@ -81,8 +94,24 @@ async def _run(
         )
         _print_counts(f"reference {plan.reference_idx}", plan.counts, done=False)
         if not args.execute or plan.nothing_to_do:
-            return plan, None
-        return plan, await apply_repair(pool, plan, manifest_path=args.manifest)
+            return plan, None, None
+        done = await apply_repair(pool, plan, manifest_path=args.manifest)
+        # The repair changed `qiita.feature_genome`, which the data plane serves the
+        # reference genome map from; the repair replaces the mirror itself
+        # (`_stage_genome_map` in `cli/user/feature_table.py` says why).
+        assert settings is not None and settings.path_scratch_staging is not None
+        _print_counts(f"repaired reference {plan.reference_idx}", done, done=True)
+        try:
+            synced = await sync_feature_genome_data(
+                pool=pool,
+                dest=feature_genome_sync_dest(settings.path_scratch_staging),
+                signing_key=settings.flight_signing_key,
+                data_plane_url=settings.data_plane_url,
+            )
+        except Exception as exc:
+            # The repair is committed whatever the sync raised.
+            raise _MirrorSyncFailed(f"{type(exc).__name__}: {exc}") from exc
+        return plan, done, synced
     finally:
         await pool.close()
 
@@ -120,8 +149,28 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser, database_
         )
         return EXIT_PRECONDITION_FAILED
 
+    settings = None
+    if args.execute:
+        try:
+            settings = Settings.from_env()
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return EXIT_PRECONDITION_FAILED
+        if settings.path_scratch_staging is None:
+            print("error: PATH_SCRATCH must be set", file=sys.stderr)
+            return EXIT_PRECONDITION_FAILED
+
     try:
-        plan, done = asyncio.run(_run(database_url, args))
+        plan, done, synced = asyncio.run(_run(database_url, args, settings))
+    except _MirrorSyncFailed as exc:
+        print(
+            f"manifest: {args.manifest}\n"
+            f"error: the repair is committed, but replacing the data plane's feature_genome"
+            f" mirror failed ({exc}); until it is replaced the reference genome map is"
+            " refused: run `qiita-admin reference feature-genome-sync --execute`.",
+            file=sys.stderr,
+        )
+        return 1
     except RepairRefused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
@@ -141,7 +190,6 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser, database_
             " re-run with --execute --manifest PATH."
         )
         return 0
-    print()
-    _print_counts(f"repaired reference {plan.reference_idx}", done, done=True)
     print(f"manifest: {args.manifest}")
+    print(f"feature_genome mirror replaced: {synced} row(s)")
     return 0

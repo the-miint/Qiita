@@ -31,6 +31,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequen
 from contextlib import asynccontextmanager, contextmanager
 from typing import TYPE_CHECKING
 
+import httpx
 from qiita_common.api_paths import (
     URL_ALIGNMENT_DOGET,
     URL_ASSEMBLY_DOGET,
@@ -44,9 +45,17 @@ from qiita_common.assembly_constants import (
 )
 from qiita_common.duckdb_relation import registered
 from qiita_common.flight_stream import counted_doget
+from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
 from .config import get_settings
 from .cp_client import make_cp_client
+from .cp_retry import (
+    CP_RETRY_MAX_ATTEMPTS,
+    ControlPlaneCallFailed,
+    classify_cp_error,
+    cp_call_with_retry,
+    is_transient_cp_error,
+)
 
 # Acero (pyarrow's C++ compute engine) warns on every Flight-sourced Arrow
 # buffer whose base address is not 64-byte aligned. The misalignment is
@@ -61,7 +70,6 @@ os.environ.setdefault("ACERO_ALIGNMENT_HANDLING", "ignore")
 
 if TYPE_CHECKING:
     import duckdb
-    import httpx
 
 
 async def fetch_reference_doget_ticket(
@@ -109,11 +117,9 @@ def open_doget_stream(
     """Stream a signed DoGet ticket into `conn` as `relation`.
 
     Ticket-generic: it wraps whatever table the signed ticket authorizes into an
-    Arrow reader, so it backs the chunk stream (`open_reference_chunk_stream`), the
-    whole-reference metadata stream (`open_reference_sequences_stream`), and the
-    alignment-slice stream (`open_alignment_stream`) alike. Yields the registered
-    relation name; the caller runs its reassembly/materialization query inside the
-    `with` block (`SELECT feature_idx, string_agg(chunk_data, '' ORDER BY chunk_index)
+    Arrow reader, so it backs every `open_*_stream` opener in this module. Yields the
+    registered relation name; the caller runs its reassembly/materialization query
+    inside the `with` block (`SELECT feature_idx, string_agg(chunk_data, '' ORDER BY chunk_index)
     ...` for chunks; a plain `CREATE TABLE ... AS SELECT` for the flat
     alignment/metadata tables). The Arrow stream is pulled lazily by DuckDB as the
     query scans `relation`, so rows are never buffered in Python — the whole point of
@@ -161,9 +167,24 @@ async def _open_ticket_stream(
     body's query scans `relation`), torn down on exit. `data_plane_url` resolves from
     `get_settings()` (the lifespan-installed value on the service, the propagated
     `DATA_PLANE_URL` on a compute node).
+
+    The mint is retried on a transient error (`cp_retry.cp_call_with_retry`); an HTTP
+    or transport error that ends the retries raises `ControlPlaneCallFailed`,
+    classified by `cp_retry.classify_cp_error`.
     """
     async with make_cp_client() as http:
-        ticket = await mint(http)
+        try:
+            ticket = await cp_call_with_retry(lambda: mint(http))
+        except (httpx.HTTPStatusError, httpx.TransportError) as exc:
+            kind, detail = classify_cp_error(exc)
+            tried = (
+                f" on each of {CP_RETRY_MAX_ATTEMPTS} attempts, the last with"
+                if is_transient_cp_error(exc)
+                else " with"
+            )
+            raise ControlPlaneCallFailed(
+                kind, f"minting a DoGet ticket for {relation!r} failed{tried} {detail}"
+            ) from exc
     with open_doget_stream(
         conn,
         data_plane_url=get_settings().data_plane_url,
@@ -210,6 +231,22 @@ async def open_reference_chunk_stream(
 
 
 @asynccontextmanager
+async def _open_whole_reference_stream(
+    conn: duckdb.DuckDBPyConnection, *, reference_idx: int, table: str, relation: str
+) -> AsyncIterator[str]:
+    """Mint a whole-reference (`feature_idx=None`) DoGet ticket for `table` (CO→CP)
+    and stream its rows into `conn` as `relation`."""
+
+    async def _mint(http: httpx.AsyncClient) -> bytes:
+        return await fetch_reference_doget_ticket(
+            http=http, reference_idx=reference_idx, table=table, feature_idx=None
+        )
+
+    async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
+        yield rel
+
+
+@asynccontextmanager
 async def open_reference_phylogeny_stream(
     conn: duckdb.DuckDBPyConnection,
     *,
@@ -219,16 +256,25 @@ async def open_reference_phylogeny_stream(
     """Mint a whole-reference `reference_phylogeny` DoGet ticket (CO→CP) and stream
     the reference's tree rows (`read_newick`'s shape plus `reference_idx` and
     `feature_idx`) into `conn` as `relation`."""
+    async with _open_whole_reference_stream(
+        conn, reference_idx=reference_idx, table="reference_phylogeny", relation=relation
+    ) as rel:
+        yield rel
 
-    async def _mint(http: httpx.AsyncClient) -> bytes:
-        return await fetch_reference_doget_ticket(
-            http=http,
-            reference_idx=reference_idx,
-            table="reference_phylogeny",
-            feature_idx=None,
-        )
 
-    async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
+@asynccontextmanager
+async def open_reference_taxonomy_stream(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    reference_idx: int,
+    relation: str = "reference_taxonomy",
+) -> AsyncIterator[str]:
+    """Mint a whole-reference ticket for the reference's taxonomy (CO→CP) and stream
+    its rows (`reference_taxonomy`'s shape) into `conn` as `relation`. Reads
+    `TAXONOMY_SOURCE_TABLE`, which says why it is the exclusion-aware view."""
+    async with _open_whole_reference_stream(
+        conn, reference_idx=reference_idx, table=TAXONOMY_SOURCE_TABLE, relation=relation
+    ) as rel:
         yield rel
 
 
@@ -330,9 +376,9 @@ async def fetch_read_masked_doget_ticket(
     `columns`, when given, is signed as the ticket's projection, in that order;
     omitted, no key is sent and the ticket streams the macro's full shape.
 
-    Transport and error mapping are the module's (see the header). The status worth
-    naming here is **409**: the mask-completion gate, described on
-    `open_read_masked_stream`.
+    Raises `httpx.HTTPStatusError` on any non-2xx; `_open_ticket_stream` maps it
+    (`cp_retry.classify_cp_error`). The status worth naming here is **409**: the
+    mask-completion gate, described on `open_read_masked_stream`.
     """
     body: dict[str, object] = {"prep_sample_idx": prep_sample_idx, "mask_idx": mask_idx}
     if columns is not None:
@@ -367,10 +413,11 @@ async def open_read_masked_stream(
     that to the named subset, in that order.
 
     **Completion gate, requiring no code here.** The CP refuses to sign unless
-    `mask_sample.state = 'completed'` for this pair, so a 409 is what a caller gets
-    for a mask still in flight ('pending'), a withdrawn run ('invalidated'), or no
-    gate row at all — each of which would otherwise yield an absent or silently
-    partial pass-set. A consumer does not re-derive that check.
+    `mask_sample.state = 'completed'` for this pair, so the mint fails with a 409
+    (`ControlPlaneCallFailed`, UNKNOWN_PERMANENT) for a mask still in flight
+    ('pending'), a withdrawn run ('invalidated'), or no gate row at all — each of
+    which would otherwise yield an absent or silently partial pass-set. A consumer
+    does not re-derive that check.
 
     **Reference the relation exactly ONCE**, the same constraint
     `open_read_block_stream` documents above. Handing the name straight to a miint
@@ -547,20 +594,11 @@ async def open_reference_sequences_stream(
     build per-genome length denominators for `genome_coverage`. Whole-reference
     (`feature_idx=None`) on purpose: the coverage denominator is the FULL genome
     length, so every contig's length is needed — including contigs with no
-    alignment in the cohort. Rides the shared `_open_ticket_stream` (CP client
-    closed once the ticket is minted; only the Flight stream stays open for the
-    body).
+    alignment in the cohort.
     """
-
-    async def _mint(http: httpx.AsyncClient) -> bytes:
-        return await fetch_reference_doget_ticket(
-            http=http,
-            reference_idx=reference_idx,
-            table="reference_sequences",
-            feature_idx=None,
-        )
-
-    async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
+    async with _open_whole_reference_stream(
+        conn, reference_idx=reference_idx, table="reference_sequences", relation=relation
+    ) as rel:
         yield rel
 
 

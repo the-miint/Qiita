@@ -14,7 +14,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 from qiita_common.models import FailureType
-from qiita_common.models.ena_import import BatchItemState
+from qiita_common.models.ena_import import BatchItemState, DownloadSource
 
 from qiita_control_plane.repositories.ena_import_batch import (
     append_ena_import_batch_item_download_ticket,
@@ -25,6 +25,7 @@ from qiita_control_plane.repositories.ena_import_batch import (
     fetch_inflight_ena_import_batch_items,
     fetch_partial_download_counts,
     fetch_pool_latest_download_ticket,
+    fetch_reads_source_counts,
     fetch_sequenced_pool_download_states,
     fetch_work_ticket_states_for_idxs,
     insert_ena_import_batch,
@@ -450,7 +451,9 @@ async def test_fetch_sequenced_pool_download_states_reports_latest_ticket(sequen
         )
 
 
-async def _add_run(ctx, graphs, *, stored: bool = False, failed: bool = False) -> None:
+async def _add_run(
+    ctx, graphs, *, stored: bool = False, failed: bool = False, source: str | None = None
+) -> None:
     pool = ctx["pool"]
     biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
         pool, owner_idx=ctx["principal_idx"]
@@ -479,6 +482,15 @@ async def _add_run(ctx, graphs, *, stored: bool = False, failed: bool = False) -
             " WHERE prep_sample_idx = $1",
             prep_sample_idx,
             FailureType.PERMANENT.value,
+        )
+    if source is not None:
+        await pool.execute(
+            "UPDATE qiita.sequenced_sample"
+            " SET reads_source = $2, download_integrity_check = $3"
+            " WHERE prep_sample_idx = $1",
+            prep_sample_idx,
+            source,
+            "fastq_md5" if source == "ena" else "portal_counts",
         )
 
 
@@ -879,3 +891,61 @@ async def test_fetch_ena_import_batches_honors_limit(eib):
     )
 
     assert [r["ena_import_batch_idx"] for r in rows] == batches[:0:-1]
+
+
+async def test_fetch_reads_source_counts_counts_each_stored_runs_source(sequenced_pool_ctx):
+    """Per ticket, how many of its pool's stored runs came from each source; a run
+    stored before sources were recorded, and a failed run, count toward none."""
+    ctx = sequenced_pool_ctx
+    graphs: list[tuple[int, int]] = []
+    ticket_idx = await _seed_work_ticket(ctx, state="completed")
+    try:
+        for source in ("sra", "sra", "ena"):
+            await _add_run(ctx, graphs, stored=True, source=source)
+        await _add_run(ctx, graphs, stored=True)
+        await _add_run(ctx, graphs, failed=True)
+
+        counts = await fetch_reads_source_counts(ctx["pool"], ticket_idxs=[ticket_idx])
+
+        assert counts == {ticket_idx: {DownloadSource.SRA: 2, DownloadSource.ENA: 1}}
+    finally:
+        await ctx["pool"].execute(
+            "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", ticket_idx
+        )
+        await teardown_entity_graph(
+            ctx["pool"],
+            study_idxs=[],
+            biosample_idxs=[b for b, _ in graphs],
+            prep_sample_idxs=[p for _, p in graphs],
+        )
+
+
+async def test_fetch_reads_source_counts_reports_only_the_pools_newest_completed_ticket(
+    sequenced_pool_ctx,
+):
+    """As for the partial counts: the pool's runs are counted once, on its newest
+    completed ticket, not on every earlier one or on one still running."""
+    ctx = sequenced_pool_ctx
+    graphs: list[tuple[int, int]] = []
+    older_idx = await _seed_work_ticket(ctx, state="completed")
+    newer_idx = await _seed_work_ticket(ctx, state="completed")
+    running_idx = await _seed_work_ticket(ctx, state="pending")
+    try:
+        await _add_run(ctx, graphs, stored=True, source="ena")
+
+        counts = await fetch_reads_source_counts(
+            ctx["pool"], ticket_idxs=[older_idx, newer_idx, running_idx]
+        )
+
+        assert counts == {newer_idx: {DownloadSource.ENA: 1}}
+    finally:
+        await ctx["pool"].execute(
+            "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = ANY($1::bigint[])",
+            [older_idx, newer_idx, running_idx],
+        )
+        await teardown_entity_graph(
+            ctx["pool"],
+            study_idxs=[],
+            biosample_idxs=[b for b, _ in graphs],
+            prep_sample_idxs=[p for _, p in graphs],
+        )

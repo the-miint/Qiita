@@ -33,11 +33,15 @@ from qiita_common.actions import (
 from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.backend_failure import BackendFailure, FailureKind, StepNoData
 from qiita_common.models import (
+    HOST_CONTIG_EXCLUSION,
+    HOST_FILTER_INDEX_TYPE_MINIMAP2,
+    HOST_FILTER_INDEX_TYPE_RYPE,
     ComputeTarget,
     DefinitionKind,
     DefinitionSettingsEditKind,
     FailureType,
     FoundJobWire,
+    ReferenceStatus,
     ScopeTargetKind,
     StepHandleWire,
     StepProgressState,
@@ -2768,6 +2772,49 @@ async def test_run_action_primitive_sync_reference_exclusion_stages_under_worksp
     assert captured["data_plane_url"] == "grpc://dp:50051"
 
 
+async def test_run_action_primitive_sync_feature_genome_stages_under_workspace(
+    tmp_path, monkeypatch
+):
+    """The sync-feature-genome arm threads the pool, keys and a workspace dest to its
+    primitive, as the exclusion arm does, and binds no output."""
+    from qiita_common.actions import WorkflowAction
+    from qiita_common.api_paths import LibraryPrimitive
+
+    from qiita_control_plane.actions import library as _lib
+    from qiita_control_plane.runner import _run_action_primitive
+
+    captured: dict = {}
+
+    async def _spy(pool, *, dest, signing_key, data_plane_url):
+        captured.update(
+            pool=pool, dest=dest, signing_key=signing_key, data_plane_url=data_plane_url
+        )
+        return {"synced_row_count": 7, "synced": True}
+
+    monkeypatch.setitem(_lib.LIBRARY, LibraryPrimitive.SYNC_FEATURE_GENOME, _spy)
+    pool = object()
+    entry = WorkflowAction(kind="action", name="sync-feature-genome", inputs=[], outputs=[])
+    out = await _run_action_primitive(
+        run_context(
+            pool=pool,
+            scope_target={"kind": "reference", "reference_idx": 1},
+            work_ticket_idx=1,
+            signing_key=b"\x00" * 32,
+            data_plane_url="grpc://dp:50051",
+        ),
+        entry,
+        {},
+        tmp_path,
+    )
+    assert out == {}
+    assert captured == {
+        "pool": pool,
+        "dest": tmp_path / "feature_genome.parquet",
+        "signing_key": b"\x00" * 32,
+        "data_plane_url": "grpc://dp:50051",
+    }
+
+
 # =============================================================================
 # Block-scope wiring (bulk-block read-mask): scope target + reconcile-block arm
 # =============================================================================
@@ -3656,6 +3703,183 @@ async def test_when_gate_runs_both_when_flags_absent(
             "DELETE FROM qiita.action WHERE action_id = 'host-reference-add' AND version = $1",
             version,
         )
+
+
+# =============================================================================
+# workflows/host-reference-derive: the on-disk YAML through the runner
+# =============================================================================
+
+
+@pytest.fixture
+async def synced_host_reference_derive(postgres_pool, tmp_path):
+    """The on-disk host-reference-derive YAML, synced under a version of its own so
+    it cannot clash with a real synced row. Yields (action_id, version)."""
+    from qiita_control_plane.actions import load_actions, sync_actions
+
+    src = Path(__file__).resolve().parents[2] / "workflows" / "host-reference-derive"
+    version = f"runner-test-{uuid.uuid4()}"
+    dest = tmp_path / "workflows" / "host-reference-derive"
+    dest.mkdir(parents=True)
+    text = (src / "1.0.0.yaml").read_text()
+    assert text.count("version: 1.0.0") == 1
+    (dest / "1.0.0.yaml").write_text(text.replace("version: 1.0.0", f"version: {version}"))
+    async with postgres_pool.acquire() as conn:
+        await sync_actions(conn, load_actions(tmp_path / "workflows"))
+    yield "host-reference-derive", version
+    await postgres_pool.execute(
+        "DELETE FROM qiita.work_ticket WHERE action_id = 'host-reference-derive'"
+        " AND action_version = $1",
+        version,
+    )
+    await postgres_pool.execute(
+        "DELETE FROM qiita.action WHERE action_id = 'host-reference-derive' AND version = $1",
+        version,
+    )
+
+
+class _DeriveBackend(FakeBackendClient):
+    """Records the reference's status as each native step starts, and stages what
+    the real jobs would: two lake files from reference_derive, a chunk file from
+    reference_derive_chunks, an index meta JSON from each builder."""
+
+    def __init__(self, pool, reference_idx: int, root: Path) -> None:
+        super().__init__()
+        self._pool = pool
+        self._reference_idx = reference_idx
+        self._root = root
+        self.status_at: dict[str, str] = {}
+
+    async def run_step(self, *, step_name, inputs, workspace, scope_target, **kwargs):
+        self.status_at[step_name] = await self._pool.fetchval(
+            "SELECT status FROM qiita.reference WHERE reference_idx = $1", self._reference_idx
+        )
+        self.calls.append((step_name, dict(inputs), workspace, scope_target))
+        out = self._root / step_name
+        out.mkdir(parents=True)
+        if step_name == "reference_derive":
+            staging = out / "staging"
+            staging.mkdir()
+            for table in ("reference_membership", "reference_taxonomy"):
+                (staging / f"{table}.parquet").touch()
+            return {"staging_dir": staging}
+        if step_name == "reference_derive_chunks":
+            chunks = out / "reference_sequence_chunks.parquet"
+            chunks.touch()
+            return {"reference_sequence_chunks": chunks}
+        index_type = {
+            "build_rype_index": HOST_FILTER_INDEX_TYPE_RYPE,
+            "build_minimap2_index": HOST_FILTER_INDEX_TYPE_MINIMAP2,
+        }[step_name]
+        meta = out / f"{index_type}_index_meta.json"
+        _write_index_meta(meta, index_type)
+        return {f"{index_type}_index_meta": meta}
+
+
+@pytest.fixture
+async def derived_reference_idx(postgres_pool, reference_idx, second_reference_idx):
+    """`reference_idx`, recorded as derived from `second_reference_idx`: the row
+    POST /reference/{source}/derive writes, which `pending -> loading` requires.
+    Yields (derived, source)."""
+    await postgres_pool.execute(
+        "INSERT INTO qiita.reference_derivation (reference_idx, source_reference_idx, method)"
+        " VALUES ($1, $2, $3)",
+        reference_idx,
+        second_reference_idx,
+        HOST_CONTIG_EXCLUSION,
+    )
+    yield reference_idx, second_reference_idx
+    await postgres_pool.execute(
+        "DELETE FROM qiita.reference_derivation WHERE reference_idx = $1", reference_idx
+    )
+
+
+async def test_host_reference_derive_walks_the_reference_to_active(
+    postgres_pool,
+    derived_reference_idx,
+    synced_host_reference_derive,
+    register_index_spy,
+    monkeypatch,
+    tmp_path,
+):
+    """The real YAML, with the primitives and native steps stubbed: the reference
+    goes pending -> loading -> indexing -> active, the source reaches the action
+    and both derive jobs from the context, and register-files is handed the
+    derive job's staging (two lake tables, no chunks)."""
+    from qiita_control_plane.actions import library as _lib
+
+    reference_idx, source_reference_idx = derived_reference_idx
+    seen: dict[str, object] = {}
+
+    async def derive(pool, target_idx, source_idx, output_dir):
+        seen["derive"] = (
+            target_idx,
+            source_idx,
+            await pool.fetchval(
+                "SELECT status FROM qiita.reference WHERE reference_idx = $1", target_idx
+            ),
+        )
+        roster = output_dir / "derivation_roster.parquet"
+        roster.parent.mkdir(parents=True, exist_ok=True)
+        roster.touch()
+        return roster
+
+    async def register_files(*, staging_dir, files, **_kwargs):
+        seen["register_files"] = (staging_dir, files)
+
+    monkeypatch.setitem(_lib.LIBRARY, LibraryPrimitive.DERIVE_HOST_MEMBERSHIP, derive)
+    monkeypatch.setitem(_lib.LIBRARY, LibraryPrimitive.REGISTER_FILES, register_files)
+    backend = _DeriveBackend(postgres_pool, reference_idx, tmp_path / "steps")
+
+    action_id, version = synced_host_reference_derive
+    wt_idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.work_ticket ("
+        "  action_id, action_version, originator_principal_idx,"
+        "  scope_target_kind, reference_idx, action_context"
+        ") VALUES ($1, $2, 1, $3, $4, $5::jsonb) RETURNING work_ticket_idx",
+        action_id,
+        version,
+        ScopeTargetKind.REFERENCE.value,
+        reference_idx,
+        json.dumps({"source_reference_idx": source_reference_idx}),
+    )
+    await _run(wt_idx, postgres_pool, backend, tmp_path / "workspace")
+
+    assert seen["derive"] == (reference_idx, source_reference_idx, ReferenceStatus.LOADING)
+    assert [name for name, *_ in backend.calls] == [
+        "reference_derive",
+        "reference_derive_chunks",
+        "build_rype_index",
+        "build_minimap2_index",
+    ]
+    assert backend.status_at == {
+        "reference_derive": ReferenceStatus.LOADING,
+        "reference_derive_chunks": ReferenceStatus.LOADING,
+        "build_rype_index": ReferenceStatus.INDEXING,
+        "build_minimap2_index": ReferenceStatus.INDEXING,
+    }
+    inputs = {name: i for name, i, *_ in backend.calls}
+    for job in ("reference_derive", "reference_derive_chunks"):
+        assert inputs[job]["source_reference_idx"] == str(source_reference_idx)
+        assert inputs[job]["derivation_roster"].name == "derivation_roster.parquet"
+    chunks = tmp_path / "steps" / "reference_derive_chunks" / "reference_sequence_chunks.parquet"
+    assert inputs["build_rype_index"]["reference_sequence_chunks"] == chunks
+
+    staging_dir, files = seen["register_files"]
+    assert staging_dir == str(tmp_path / "steps" / "reference_derive" / "staging")
+    assert files == {
+        "reference_membership.parquet": "reference_membership",
+        "reference_taxonomy.parquet": "reference_taxonomy",
+    }
+    assert {t for t, _ in register_index_spy} == {
+        HOST_FILTER_INDEX_TYPE_RYPE,
+        HOST_FILTER_INDEX_TYPE_MINIMAP2,
+    }
+    assert (
+        await postgres_pool.fetchval(
+            "SELECT status FROM qiita.reference WHERE reference_idx = $1", reference_idx
+        )
+        == ReferenceStatus.ACTIVE
+    )
 
 
 # =============================================================================
@@ -6776,6 +7000,17 @@ _REDRIVE_REWALK_WORKFLOW = [
         "entrypoint": "/opt/qiita/load.sh",
         "target_status": "loading",
         "inputs": ["feature_map"],
+        "outputs": ["staged"],
+        "baseline_resources": {"cpu": 1, "mem_gb": 1, "walltime": "PT1M"},
+    },
+    {
+        "kind": "step",
+        "name": "s3",
+        "step_type": "singleton",
+        "container": REFERENCE_LOAD_CONTAINER,
+        "entrypoint": "/opt/qiita/load.sh",
+        "target_status": "indexing",
+        "inputs": ["staged"],
         "outputs": ["result"],
         "baseline_resources": {"cpu": 1, "mem_gb": 1, "walltime": "PT1M"},
     },
@@ -6788,11 +7023,13 @@ async def test_redrive_rewalks_status_fsm_for_completed_steps(
     """A `/run` redrive of a FAILED multi-transition reference workflow resets
     the reference to `pending` (its only legal exit from `failed`) while keeping
     the completed step rows. The runner must RE-WALK the FSM as it fast-forwards
-    those completed steps — `pending → hashing` (s0) then `hashing → minting`
-    (s1) — so the first re-run step (s2) can legally advance `minting → loading`.
-    Without the re-walk the reference is stuck at `pending` and s2's
-    `pending → loading` raises IllegalStatusTransition, dead-ending the redrive
-    (the bug). s0/s1 are fast-forwarded (reconstructed, not resubmitted); only s2
+    those completed steps — `pending → hashing` (s0), `hashing → minting` (s1),
+    `minting → loading` (s2) — so the first re-run step (s3) can legally advance
+    `loading → indexing`. Without the re-walk the reference is stuck at `pending`
+    and s3's `pending → indexing` raises IllegalStatusTransition, dead-ending the
+    redrive (the bug). The re-run step targets `indexing` because it is
+    unreachable from `pending`; `loading` is not (a derived reference enters it
+    directly). s0-s2 are fast-forwarded (reconstructed, not resubmitted); only s3
     submits fresh."""
     action_id = "slurm-redrive-rewalk"
     version = f"runner-test-{uuid.uuid4()}"
@@ -6841,13 +7078,20 @@ async def test_redrive_rewalks_status_fsm_for_completed_steps(
         await step_progress.record_completed(
             postgres_pool, work_ticket_idx=idx, step_index=1, attempt=0
         )
+        await _seed_submitted_step(
+            postgres_pool, idx, step_name="s2", slurm_job_id=972, step_index=2
+        )
+        await step_progress.record_completed(
+            postgres_pool, work_ticket_idx=idx, step_index=2, attempt=0
+        )
 
         backend = FakeSlurmBackendClient(
-            status_script=[StepStatus.COMPLETED],  # s2's only poll
-            # s0 + s1 reconstruct (fast-forward via result_step), then s2's fresh result.
+            status_script=[StepStatus.COMPLETED],  # s3's only poll
+            # s0-s2 reconstruct (fast-forward via result_step), then s3's fresh result.
             result_script=[
                 {"manifest": "manifest.parquet"},
                 {"feature_map": "feature_map.parquet"},
+                {"staged": "staged.parquet"},
                 {"result": "result.parquet"},
             ],
         )
@@ -6857,14 +7101,14 @@ async def test_redrive_rewalks_status_fsm_for_completed_steps(
             "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1", idx
         )
         assert state == "completed"
-        # The FSM was re-walked through the completed steps and on into s2: the
-        # reference ends at `loading` (no success_status on this action), proving
-        # `pending → hashing → minting → loading` all fired.
+        # The FSM was re-walked through the completed steps and on into s3: the
+        # reference ends at `indexing` (no success_status on this action), proving
+        # `pending → hashing → minting → loading → indexing` all fired.
         ref_status = await postgres_pool.fetchval(
             "SELECT status FROM qiita.reference WHERE reference_idx = $1", reference_idx
         )
-        assert ref_status == "loading"
-        assert backend.submit_calls == 1  # only s2 ran fresh; s0/s1 reconstructed
+        assert ref_status == ReferenceStatus.INDEXING
+        assert backend.submit_calls == 1  # only s3 ran fresh; s0-s2 reconstructed
     finally:
         await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", idx)
         await postgres_pool.execute(

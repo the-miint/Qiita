@@ -10,7 +10,6 @@ import time
 import pyarrow as pa
 import pyarrow.flight as flight
 import pytest
-from qiita_common.api_paths import LOOPBACK_HOST
 
 from conftest import ducklake_connect
 
@@ -102,13 +101,6 @@ def _seed_assembly_rows(data_plane):
 
 def _assembly_run_filter(prep_sample_idx=ASSEMBLY_SAMPLE, processing_idx=ASSEMBLY_RUN):
     return {"prep_sample_idx": [prep_sample_idx], "processing_idx": [processing_idx]}
-
-
-@pytest.fixture
-def flight_client(data_plane):
-    client = flight.FlightClient(f"grpc://{LOOPBACK_HOST}:{data_plane['port']}")
-    yield client
-    client.close()
 
 
 def _sign_ticket(table, filter_dict, secret_bytes, *, expiry_epoch=None):
@@ -313,8 +305,8 @@ def test_doget_assembly_each_half_of_the_pair_discriminates(
         pytest.param(
             "assembly_membership",
             {"prep_sample_idx": [ASSEMBLY_SAMPLE]},
-            "unknown table",
-            id="junction-not-readable",
+            "processing_idx",
+            id="membership-without-the-run",
         ),
     ],
 )
@@ -324,8 +316,8 @@ def test_doget_assembly_off_scope_or_off_surface_is_refused(
     """The refusals the assembly path depends on, at the server rather than the
     signer: an unscoped ticket (which would read every sample's contigs), a
     ticket naming contigs directly, one blending two runs into an
-    indistinguishable stream, and the membership junction itself — which the
-    server READS to resolve a run but will not stream.
+    indistinguishable stream, and the membership rows without the run that
+    scopes them.
 
     Signed here directly rather than through the control plane — no CP route
     produces any of them, which is the point: the data plane refuses regardless

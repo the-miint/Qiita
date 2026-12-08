@@ -10,6 +10,10 @@ against DuckDB and Parquet fixtures rather than a database.
 
 import inspect
 
+import pytest
+
+from qiita_control_plane.testing.flight import real_refusal
+
 
 def test_library_exposes_every_named_primitive():
     from qiita_common.api_paths import LibraryPrimitive
@@ -54,6 +58,7 @@ def test_library_re_exports_match_module_callables():
     assert LIBRARY[LibraryPrimitive.DELETE_ALIGNMENT_SAMPLE] is lib.delete_alignment_sample
     assert LIBRARY[LibraryPrimitive.RECONCILE_ALIGNMENT_BLOCK] is lib.reconcile_alignment_block
     assert LIBRARY[LibraryPrimitive.SYNC_REFERENCE_EXCLUSION] is lib.sync_reference_exclusion
+    assert LIBRARY[LibraryPrimitive.SYNC_FEATURE_GENOME] is lib.sync_feature_genome
 
 
 async def test_delete_pool_reads_data_empty_set_short_circuits():
@@ -127,7 +132,7 @@ class _FakeExclusionPool:
         def __init__(self, pool: _FakeExclusionPool) -> None:
             self._pool = pool
 
-        async def execute(self, sql: str, *args):
+        async def execute(self, sql: str, *args, **kwargs):
             if "pg_advisory_xact_lock" in sql:
                 self._pool.lock_keys.append(args[0])
             return "SELECT 1"
@@ -195,9 +200,9 @@ async def test_delete_alignment_sample_signs_the_pair_and_reports_rows(monkeypat
     )
 
     assert result == {"prep_sample_idx": 101, "rows_deleted": 12}
-    assert captured["action_type"] == "delete_alignment_sample"
+    assert captured["action_type"] == lib.DELETE_ALIGNMENT_SAMPLE_ACTION
     assert _decode_action_payload(captured["token"]) == {
-        "action": "delete_alignment_sample",
+        "action": lib.DELETE_ALIGNMENT_SAMPLE_ACTION,
         "alignment_idx": 42,
         "prep_sample_idx": 101,
     }
@@ -259,11 +264,11 @@ async def test_sync_reference_exclusion_data_stages_resolved_set_and_signs(tmp_p
     # bounded so a hung DP can't hold the lock forever.
     assert fake_pool.lock_keys == [lib._EXCLUSION_SYNC_ADVISORY_LOCK_KEY]
     assert captured["timeout_seconds"] == lib._EXCLUSION_SYNC_DO_ACTION_TIMEOUT_S
-    assert captured["action_type"] == "sync_reference_exclusion"
+    assert captured["action_type"] == lib.SYNC_REFERENCE_EXCLUSION_ACTION
     assert captured["data_plane_url"] == "grpc://dp:50051"
     # The signed payload carries exactly the dest — the data plane reads it.
     assert _decode_action_payload(captured["token"]) == {
-        "action": "sync_reference_exclusion",
+        "action": lib.SYNC_REFERENCE_EXCLUSION_ACTION,
         "dest": str(dest),
     }
     # The staged Parquet is a single int64 feature_idx column with the set.
@@ -410,7 +415,7 @@ def test_do_action_raises_a_busy_refusal_as_a_flight_error(monkeypatch):
         lib._flight, "FlightClient", flight_client_raising(pa.ArrowInvalid(REAL_BUSY_REFUSAL))
     )
     with pytest.raises(flight.FlightUnavailableError, match="data plane busy") as info:
-        lib._do_action("delete_alignment_block", "grpc://dp:50051", b"token")
+        lib._do_action(lib.DELETE_ALIGNMENT_BLOCK_ACTION, "grpc://dp:50051", b"token")
     assert is_data_plane_transient(info.value)
 
 
@@ -427,7 +432,7 @@ def test_do_action_leaves_other_arrow_invalid_as_it_is(monkeypatch):
         lib._flight, "FlightClient", flight_client_raising(pa.ArrowInvalid("bad payload"))
     )
     with pytest.raises(pa.ArrowInvalid, match="bad payload"):
-        lib._do_action("delete_alignment_block", "grpc://dp:50051", b"token")
+        lib._do_action(lib.DELETE_ALIGNMENT_BLOCK_ACTION, "grpc://dp:50051", b"token")
 
 
 async def test_sync_reference_exclusion_primitive_swallows_a_busy_refusal(tmp_path, monkeypatch):
@@ -777,6 +782,30 @@ def test_reap_staged_reads_removes_files_and_empty_dirs(tmp_path):
     assert reaped == 1
     assert not present.exists()
     assert not present.parent.exists()
+
+
+def test_reap_staged_reads_removes_an_ena_runs_source_record_too(tmp_path):
+    """An ENA-imported run keeps where its reads came from beside them. A purge that
+    left it would keep every such prep_sample's directory, and a later import of the
+    same prep_sample would read a stale record."""
+    from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
+
+    from qiita_control_plane.actions.sequenced_pool import reap_staged_reads
+
+    reads = compute_reads_staging_path(tmp_path, 11)
+    source = compute_read_source_path(tmp_path, 11)
+    assert source.parent == reads.parent
+    reads.parent.mkdir(parents=True)
+    reads.write_bytes(b"x")
+    source.write_text("{}")
+    # idx 22 died before publishing: only its source record is there.
+    orphan = compute_read_source_path(tmp_path, 22)
+    orphan.parent.mkdir(parents=True)
+    orphan.write_text("{}")
+
+    assert reap_staged_reads(tmp_path, [11, 22]) == 1
+    assert not reads.parent.exists()
+    assert not orphan.parent.exists()
 
 
 async def test_register_files_logs_what_a_load_replaced(monkeypatch, caplog):
@@ -1180,3 +1209,250 @@ def test_a_genome_link_conflict_longer_than_the_listing_cap_is_still_listed():
     )
     assert len(message) <= FAILURE_REASON_MAX_CHARS
     assert "First 1, by FASTA header: r0xxx" in message
+
+
+class _FakeFeatureGenomePool(_FakeExclusionPool):
+    """`_FakeExclusionPool` whose connections also serve `_export_query_to_parquet`'s
+    cursor: the `DECLARE` over `qiita.feature_genome`, then `prepare(FETCH)` answering
+    the rows in batches of 4,000 and then an empty batch."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        super().__init__()
+        self.rows = rows
+        self.acquired = 0
+
+    def acquire(self):
+        self.acquired += 1
+        conn = _FakeExclusionPool._Conn(self)
+        rows = self.rows
+        lock_execute = conn.execute
+
+        async def execute(sql, *args, **kwargs):
+            if "DECLARE" in sql:
+                assert "qiita.feature_genome" in sql
+                return "DECLARE CURSOR"
+            return await lock_execute(sql, *args, **kwargs)
+
+        class _Fetch:
+            def __init__(self):
+                self.batches = [rows[i : i + 4_000] for i in range(0, len(rows), 4_000)]
+
+            async def fetch(self):
+                return self.batches.pop(0) if self.batches else []
+
+        async def prepare(sql):
+            return _Fetch()
+
+        conn.execute = execute
+        conn.prepare = prepare
+
+        class _Acquire:
+            async def __aenter__(self):
+                return conn
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return _Acquire()
+
+
+@pytest.mark.parametrize("n_rows", [0, 3, 10_001], ids=["empty", "one-batch", "two-batches"])
+async def test_sync_feature_genome_data_stages_every_row_and_signs(tmp_path, monkeypatch, n_rows):
+    """Every `qiita.feature_genome` row lands in the staged Parquet, across batches and
+    when there is none (the replace then clears the mirror), under the sync's own
+    advisory lock; the signed payload carries the dest; the data plane's row count is
+    returned."""
+    import json
+
+    import pyarrow.parquet as pq
+
+    from qiita_control_plane.actions import library as lib
+
+    rows = [{"feature_idx": i, "genome_idx": 1_000 + i} for i in range(n_rows)]
+    captured: dict = {}
+
+    def _fake_do_action(action_type, data_plane_url, token, timeout_seconds=None):
+        captured.update(action_type=action_type, token=token, timeout=timeout_seconds)
+        return [_FakeResult(json.dumps({"row_count": n_rows}).encode())]
+
+    monkeypatch.setattr(lib, "_do_action", _fake_do_action)
+    pool = _FakeFeatureGenomePool(rows)
+    dest = tmp_path / "feature_genome" / "feature_genome.parquet"
+
+    count = await lib.sync_feature_genome_data(
+        pool=pool, dest=dest, signing_key=b"\x00" * 32, data_plane_url="grpc://dp:50051"
+    )
+
+    assert count == n_rows
+    assert pool.lock_keys == [lib._FEATURE_GENOME_SYNC_ADVISORY_LOCK_KEY]
+    # The rows are read on the connection that holds the lock, not a second one.
+    assert pool.acquired == 1
+    assert captured["action_type"] == lib.SYNC_FEATURE_GENOME_ACTION
+    assert captured["timeout"] == lib._FEATURE_GENOME_SYNC_DO_ACTION_TIMEOUT_S
+    assert _decode_action_payload(captured["token"]) == {
+        "action": lib.SYNC_FEATURE_GENOME_ACTION,
+        "dest": str(dest),
+    }
+    table = pq.read_table(dest)
+    assert table.column_names == ["feature_idx", "genome_idx"]
+    assert table.to_pylist() == rows
+
+
+async def test_sync_feature_genome_data_writes_the_parquet_off_the_event_loop(
+    tmp_path, monkeypatch
+):
+    """The mirror's rows are written by a worker thread, not the thread the event loop
+    serves routes from: the whole of `qiita.feature_genome` is ~300,000 rows."""
+    import json
+    import threading
+
+    import pyarrow.parquet as pq
+
+    from qiita_control_plane.actions import library as lib
+
+    loop_thread = threading.get_ident()
+    write_threads: list[int] = []
+
+    class _RecordingWriter(pq.ParquetWriter):
+        def write_table(self, table, *args, **kwargs):
+            write_threads.append(threading.get_ident())
+            return super().write_table(table, *args, **kwargs)
+
+    monkeypatch.setattr(lib.pq, "ParquetWriter", _RecordingWriter)
+    monkeypatch.setattr(
+        lib,
+        "_do_action",
+        lambda *a, **k: [_FakeResult(json.dumps({"row_count": 3}).encode())],
+    )
+    rows = [{"feature_idx": i, "genome_idx": 1_000 + i} for i in range(3)]
+
+    await lib.sync_feature_genome_data(
+        pool=_FakeFeatureGenomePool(rows),
+        dest=tmp_path / "feature_genome.parquet",
+        signing_key=b"\x00" * 32,
+        data_plane_url="grpc://dp:50051",
+    )
+
+    assert write_threads, "the rows were written"
+    assert loop_thread not in write_threads
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["transport", "refusal"])
+async def test_sync_feature_genome_primitive_swallows_a_transient_failure(
+    tmp_path, monkeypatch, refused
+):
+    """The post-load step logs a data-plane failure, an unreachable data plane or a
+    refusal, rather than failing the load."""
+    import pyarrow.flight as flight
+
+    from qiita_control_plane.actions import library as lib
+
+    async def _boom(**kwargs):
+        if refused:
+            raise lib.MirrorSyncRefused("sync_feature_genome was refused: lake busy")
+        raise flight.FlightUnavailableError("data plane down")
+
+    monkeypatch.setattr(lib, "sync_feature_genome_data", _boom)
+    out = await lib.sync_feature_genome(
+        object(), dest=tmp_path / "f.parquet", signing_key=b"k", data_plane_url="grpc://dp:1"
+    )
+    assert out == {"synced_row_count": None, "synced": False}
+
+
+async def test_a_data_plane_refusal_of_a_mirror_sync_raises_mirror_sync_refused(
+    tmp_path, monkeypatch
+):
+    """A refusal reaches pyarrow as an `ArrowException` (here `ArrowInvalid`), not a
+    `FlightError`; the sync raises it as `MirrorSyncRefused`, which the routes answer
+    502 and the post-load step swallows. Control: a `FlightError` passes unchanged."""
+    import pyarrow as pa
+    import pyarrow.flight as flight
+
+    from qiita_control_plane.actions import library as lib
+
+    for raised, expected in (
+        (pa.ArrowInvalid(real_refusal("staged subject has a NULL column")), lib.MirrorSyncRefused),
+        (flight.FlightUnavailableError("data plane down"), flight.FlightUnavailableError),
+    ):
+
+        def _do_action(*args, _raised=raised, **kwargs):
+            raise _raised
+
+        monkeypatch.setattr(lib, "_do_action", _do_action)
+        with pytest.raises(expected) as exc:
+            await lib.sync_feature_genome_data(
+                pool=_FakeFeatureGenomePool([]),
+                dest=tmp_path / "feature_genome.parquet",
+                signing_key=b"\x00" * 32,
+                data_plane_url="grpc://dp:50051",
+            )
+        if expected is lib.MirrorSyncRefused:
+            assert exc.value.__cause__ is raised
+            assert "sync_feature_genome was refused" in str(exc.value)
+
+
+async def test_an_arrow_error_the_client_raises_is_not_a_refusal(monkeypatch):
+    """Only a status the data plane sent is a refusal. An unparseable data-plane URL
+    raises `ArrowInvalid` in the client (pyarrow 23.0.1), with no server reached; it
+    propagates as it is, not as `DataPlaneRefused`. Control: the same class carrying
+    a server status is a refusal."""
+    import pyarrow as pa
+
+    from qiita_control_plane.actions import library as lib
+    from qiita_control_plane.testing.flight import flight_client_raising
+
+    with pytest.raises(pa.ArrowInvalid, match="Cannot parse URI") as exc:
+        await lib.delete_reference_data(
+            reference_idx=7, signing_key=b"\x00" * 32, data_plane_url="not a uri"
+        )
+    assert not isinstance(exc.value, lib.DataPlaneRefused)
+
+    refusal = pa.ArrowInvalid(real_refusal("reference 7 is in use"))
+    monkeypatch.setattr(lib._flight, "FlightClient", flight_client_raising(refusal))
+    with pytest.raises(lib.DataPlaneRefused, match="delete_reference was refused") as refused:
+        await lib.delete_reference_data(
+            reference_idx=7, signing_key=b"\x00" * 32, data_plane_url="grpc://dp:50051"
+        )
+    assert refused.value.__cause__ is refusal
+
+
+async def test_sync_reference_exclusion_data_writes_the_parquet_off_the_event_loop(
+    tmp_path, monkeypatch
+):
+    """The blocklist's rows are written by a worker thread, not the thread the event
+    loop serves routes from."""
+    import json
+    import threading
+
+    import pyarrow.parquet as pq
+
+    from qiita_control_plane.actions import library as lib
+
+    loop_thread = threading.get_ident()
+    write_threads: list[int] = []
+
+    class _RecordingWriter(pq.ParquetWriter):
+        def write_table(self, table, *args, **kwargs):
+            write_threads.append(threading.get_ident())
+            return super().write_table(table, *args, **kwargs)
+
+    async def _resolve(conn):
+        return [1, 2, 3]
+
+    monkeypatch.setattr(lib.pq, "ParquetWriter", _RecordingWriter)
+    monkeypatch.setattr(lib, "resolve_excluded_features", _resolve)
+    monkeypatch.setattr(
+        lib,
+        "_do_action",
+        lambda *a, **k: [_FakeResult(json.dumps({"feature_count": 3}).encode())],
+    )
+
+    await lib.sync_reference_exclusion_data(
+        pool=_FakeExclusionPool(),
+        dest=tmp_path / "reference_exclusion.parquet",
+        signing_key=b"\x00" * 32,
+        data_plane_url="grpc://dp:50051",
+    )
+
+    assert write_threads, "the rows were written"
+    assert loop_thread not in write_threads

@@ -57,6 +57,27 @@ _UNMINTED_SUBJECTS_SQL = (
     " GROUP BY am.prep_sample_idx, am.processing_idx, am.kind, am.bin_id"
 )
 
+# Per run, the rows without a `genome_idx` that the plan above leaves out because their
+# sequenced_sample is ENA-flagged, so the report can say they remain.
+_SKIPPED_FLAGGED_SQL = (
+    "SELECT am.prep_sample_idx, am.processing_idx, count(*) AS rows"
+    "  FROM qiita.assembly_membership am"
+    " WHERE am.genome_idx IS NULL"
+    f"   AND NOT ({SEQUENCED_SAMPLE_NOT_FLAGGED.format(alias='am')})"
+    " GROUP BY am.prep_sample_idx, am.processing_idx"
+    " ORDER BY am.prep_sample_idx, am.processing_idx"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedRun:
+    """A run with rows that have no `genome_idx` and that the plan leaves out, because the
+    run's sequenced_sample is ENA-flagged."""
+
+    prep_sample_idx: int
+    processing_idx: int
+    rows: int
+
 
 @dataclass(frozen=True, slots=True)
 class Subject:
@@ -86,6 +107,11 @@ class BackfillPlan:
 
     subjects: list[Subject] = field(default_factory=list)
     already_stamped_rows: int = 0
+    skipped_flagged: list[SkippedRun] = field(default_factory=list)
+
+    @property
+    def skipped_flagged_rows(self) -> int:
+        return sum(s.rows for s in self.skipped_flagged)
 
     @property
     def rows_to_stamp(self) -> int:
@@ -99,21 +125,31 @@ class BackfillPlan:
 
 
 async def plan_backfill(pool: asyncpg.Pool) -> BackfillPlan:
-    """Read-only: every subject whose rows carry a NULL `genome_idx`.
+    """Read-only: every subject whose rows carry a NULL `genome_idx`, and, per run, the
+    rows left out because their sequenced_sample is ENA-flagged.
 
     A row already stamped is out of the query entirely, so re-running this after an
-    apply reports an empty plan. That emptiness is the completeness signal a
-    genome-level roll-up over these contigs wants before it runs.
+    apply reports no subjects. No subjects and no skipped runs together are the
+    completeness signal a genome-level roll-up over these contigs wants before it
+    runs; a skipped run keeps its rows without a `genome_idx`.
     """
-    rows = await pool.fetch(_UNMINTED_SUBJECTS_SQL)
-    already = await pool.fetchval(
-        "SELECT count(*) FROM qiita.assembly_membership WHERE genome_idx IS NOT NULL"
-    )
+    # One snapshot for the three reads, so a row stamped or flagged between them is
+    # counted in exactly one of them.
+    async with (
+        pool.acquire() as conn,
+        conn.transaction(isolation="repeatable_read", readonly=True),
+    ):
+        rows = await conn.fetch(_UNMINTED_SUBJECTS_SQL)
+        skipped = await conn.fetch(_SKIPPED_FLAGGED_SQL)
+        already = await conn.fetchval(
+            "SELECT count(*) FROM qiita.assembly_membership WHERE genome_idx IS NOT NULL"
+        )
     # The five selected names ARE the five fields, so a column renamed on one side
     # and not the other is a TypeError here rather than a silently misfiled value.
     return BackfillPlan(
         subjects=[Subject(**dict(r)) for r in rows],
         already_stamped_rows=already or 0,
+        skipped_flagged=[SkippedRun(**dict(r)) for r in skipped],
     )
 
 

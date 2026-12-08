@@ -2,10 +2,9 @@
 
 Builds files on the caller's machine from per-run reads, each gated at viewer
 (docs/architecture/data-model.md, "Who reads a study's data"). The export roster names
-the prep_samples the caller may read, and per prep_sample the membership read (Postgres)
-says which contig belongs to which subject, while three run-scoped DoGet streams carry
-the contig lengths, the CheckM rows and the contig bytes. Nothing is computed
-server-side.
+the prep_samples the caller may read, and per prep_sample four run-scoped DoGet streams
+carry the membership rows (which contig belongs to which subject), the contig lengths,
+the CheckM rows and the contig bytes. Nothing is computed server-side.
 
 Output, under `--output-dir`:
 
@@ -31,7 +30,6 @@ from pathlib import Path
 from typing import get_args
 
 from qiita_common.api_paths import (
-    PATH_ASSEMBLY_MEMBERSHIP_PARQUET,
     PATH_ASSEMBLY_PREFIX,
     PATH_ASSEMBLY_PREP_SAMPLE,
     PATH_ASSEMBLY_RUN_DOGET,
@@ -39,6 +37,7 @@ from qiita_common.api_paths import (
 from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
     ASSEMBLED_SEQUENCE_TABLE,
+    ASSEMBLY_MEMBERSHIP_TABLE,
     BIN_QUALITY_TABLE,
     CIRCULARITY_YES,
     KIND_LCG,
@@ -49,7 +48,6 @@ from qiita_common.chunking import reassemble_chunks_expr
 from qiita_common.duckdb_relation import registered
 from qiita_common.flight_stream import counted_doget
 from qiita_common.models import AssemblySampleState
-from qiita_common.parquet import PARQUET_MEDIA_TYPE
 from qiita_common.sql import sql_string_literal
 
 from .. import _common
@@ -108,21 +106,6 @@ def _fetch_roster(
             study_idx=study_idx,
         ),
     )["samples"]
-
-
-def _fetch_membership(base_url: str, token: str, *, prep_sample_idx: int, processing_idx: int):
-    """GET one run's membership rows as an Arrow table (the uncapped Parquet form)."""
-    import pyarrow as pa  # noqa: PLC0415
-    import pyarrow.parquet as pq  # noqa: PLC0415
-
-    sub_path = PATH_ASSEMBLY_MEMBERSHIP_PARQUET.format(
-        prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
-    )
-    path = f"{PATH_ASSEMBLY_PREFIX}{sub_path}"
-    body, content_type = _common.fetch_binary(base_url, token, path, accept=PARQUET_MEDIA_TYPE)
-    if _common.media_type(content_type) != PARQUET_MEDIA_TYPE:
-        raise RuntimeError(f"{path}: expected {PARQUET_MEDIA_TYPE}, server sent {content_type!r}")
-    return pq.read_table(pa.BufferReader(body))
 
 
 def _mint_run_ticket(
@@ -262,31 +245,19 @@ def _select_genomes(con, args: argparse.Namespace, *, accession: str) -> None:
 
 
 def _check_streams_match_membership(con, *, prep_sample_idx: int) -> None:
-    """Refuse when the run's streamed contigs and its Postgres membership disagree.
-
-    Postgres keeps a superseded row where the lake replaced it, so after a re-run of
-    the same run identity the two can name different contigs. Neither side is the one
-    to trust alone: a listed contig with no bytes would drop from its genome, and a
-    streamed contig with no membership would belong to no genome.
-
-    The comparison is of contig sets, not of subjects. A re-run that moved a contig the
-    lake still holds from one bin to another leaves both rows in Postgres, and this
-    check passes; the export then writes that contig into both genomes. The rows alone
-    cannot tell that apart from a contig two subjects of one run really share.
-    """
-    (listed_only, streamed_only) = con.execute(
-        "SELECT"
-        " (SELECT count(*) FROM (SELECT feature_idx FROM membership"
-        "   EXCEPT SELECT feature_idx FROM seqlen)),"
-        " (SELECT count(*) FROM (SELECT feature_idx FROM seqlen"
-        "   EXCEPT SELECT feature_idx FROM membership))"
+    """Refuse when the run's membership lists a contig that has no sequence on the
+    data plane: that contig would drop from its genome. The sequence stream is
+    resolved through the same lake membership, so it cannot serve a contig that the
+    membership does not list. Counted per contig: a contig listed under two subjects
+    is one missing sequence."""
+    (listed_only,) = con.execute(
+        "SELECT count(DISTINCT feature_idx) FROM membership ANTI JOIN seqlen USING (feature_idx)"
     ).fetchone()
-    if listed_only or streamed_only:
+    if listed_only:
         raise ExportRefused(
-            f"prep_sample {prep_sample_idx}: the run's membership lists {listed_only}"
-            f" contig(s) the data plane does not serve, and the data plane serves"
-            f" {streamed_only} contig(s) the membership does not list. The two copies of"
-            " the run's membership disagree; an operator has to reconcile them."
+            f"prep_sample {prep_sample_idx}: {listed_only} contig(s) of this assembly"
+            " run have no sequence stored, so their genomes would be exported"
+            " incomplete. Ask an operator to look at this run's stored contigs."
         )
     (repeated,) = con.execute(
         "SELECT count(*) FROM (SELECT kind, bin_id FROM quality"
@@ -388,14 +359,18 @@ def _export_sample(
     ps, run = sample["prep_sample_idx"], args.processing_idx
     _drop_sample_tables(con)
 
-    membership = _fetch_membership(args.base_url, token, prep_sample_idx=ps, processing_idx=run)
-    with registered(con, "membership_arrow", membership):
-        con.execute("CREATE TEMP TABLE membership AS SELECT * FROM membership_arrow")
-
     def _ticket(table: str) -> bytes:
         return _mint_run_ticket(
             args.base_url, token, prep_sample_idx=ps, processing_idx=run, table=table
         )
+
+    _stage_run_table(
+        con,
+        flight_client,
+        _ticket(ASSEMBLY_MEMBERSHIP_TABLE),
+        relation="membership_stream",
+        table_sql=lambda src: f"CREATE TEMP TABLE membership AS SELECT * FROM {src}",
+    )
 
     _stage_run_table(
         con,

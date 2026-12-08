@@ -23,12 +23,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from qiita_common.backend_failure import FailureKind
 from qiita_common.data_plane_errors import (
     DATA_PLANE_BUSY_SIGNATURE,
     DATA_PLANE_TICKET_EXPIRED_SIGNATURES,
     is_data_plane_busy,
     is_data_plane_serialization_conflict,
+    is_data_plane_status,
     is_data_plane_ticket_expired,
     is_data_plane_unavailable,
 )
@@ -36,6 +38,7 @@ from qiita_common.models import WorkTicketFailureStage
 
 from qiita_control_plane.runner._upload import _submission_dp_fetch_failure
 from qiita_control_plane.testing.flight import REAL_BUSY_REFUSAL as _REAL_BUSY
+from qiita_control_plane.testing.flight import real_refusal
 from qiita_control_plane.testing.run_context import run_context
 
 # A representative stringified pyarrow FlightError carrying the Postgres 40001
@@ -764,3 +767,20 @@ async def test_register_files_is_rerun_after_an_expired_token(monkeypatch):
     assert isinstance(raised, BackendFailure)
     assert raised.kind is FailureKind.DATA_PLANE_TRANSIENT
     assert recorded == [FailureKind.DATA_PLANE_TRANSIENT.value]
+
+
+@pytest.mark.parametrize(
+    ("text", "from_server"),
+    [
+        (real_refusal("staged subject has a NULL column"), True),
+        ("Flight returned invalid argument error, with message: bad dest", True),
+        (_REAL_BUSY, True),
+        (_SERVER_RETURNED_UNAVAILABLE, True),
+        # Raised by the client with no server reached (pyarrow 23.0.1).
+        ("Cannot parse URI: 'not a uri' due to syntax error at character ' ' (position 3)", False),
+        ("No client transport implementation for bogus", False),
+    ],
+    ids=["failed-precondition", "invalid-argument", "busy", "pyarrow-server", "uri", "scheme"],
+)
+def test_a_status_the_server_sent_is_told_from_a_client_side_error(text, from_server):
+    assert is_data_plane_status(Exception(text)) is from_server

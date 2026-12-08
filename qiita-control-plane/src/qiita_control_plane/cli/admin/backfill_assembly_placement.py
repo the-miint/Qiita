@@ -18,7 +18,7 @@ from qiita_common.api_paths import (
     PATH_WORK_TICKET_ROOT,
 )
 from qiita_common.models import CurrentPlacementRuns
-from qiita_common.placement_constants import require_cap_fraction
+from qiita_common.placement_constants import DEFAULT_CAP_FRACTION, require_cap_fraction
 
 from ...backfill.assembly_placement import (
     BackfillPlan,
@@ -32,10 +32,6 @@ from ._helpers import EXIT_PRECONDITION_FAILED, open_admin_pool
 # The reference the backfill places on unless --reference-idx names another: the one
 # that holds the krepp build Qiita places on.
 DEFAULT_PLACEMENT_REFERENCE_IDX = 18
-# The cap fraction the backfill places at unless --cap-fraction names another: the
-# placing workflows' declared default (their YAMLs' `cap_fraction`); a test pins the two
-# equal.
-DEFAULT_CAP_FRACTION = 0.33
 
 
 def add_assembly_placement_parser(backfill_sub: argparse._SubParsersAction) -> None:

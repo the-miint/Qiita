@@ -33,20 +33,9 @@ import pyarrow.flight as flight
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from _runner_helpers import LocalComputeBackendClient
-
 _REFERENCE_ADD_YAML_PATH = (
     Path(__file__).parent.parent.parent / "workflows" / "reference-add" / "1.0.0.yaml"
 )
-
-
-@pytest.fixture
-def flight_client(data_plane):
-    from qiita_common.api_paths import LOOPBACK_HOST
-
-    client = flight.FlightClient(f"grpc://{LOOPBACK_HOST}:{data_plane['port']}")
-    yield client
-    client.close()
 
 
 @pytest.fixture
@@ -218,49 +207,6 @@ def genome_map_shared_plasmid(tmp_path):
         )
         conn.execute(f"COPY g TO '{path}' (FORMAT PARQUET)")
     return path
-
-
-@pytest.fixture
-async def cli_cp_client(postgres_pool, signing_key, human_admin_session, data_plane):
-    """Configure cp_app.state for dispatch — pool + settings (with the
-    data plane's actual gRPC URL and the spawned PATH_SCRATCH/staging) +
-    LocalComputeBackendClient + dispatch task tracking. Yield an
-    httpx.AsyncClient over ASGITransport with the admin PAT header."""
-    from qiita_common.api_paths import LOOPBACK_HOST
-    from qiita_control_plane.config import Settings as CPSettings
-    from qiita_control_plane.dispatch import build_dispatch_semaphore
-    from qiita_control_plane.main import app as cp_app
-    from qiita_control_plane.testing.dispatch import opened_data_plane_gate
-
-    cp_app.state.pool = postgres_pool
-    cp_app.state.settings = CPSettings(
-        database_url="unused-in-test",
-        flight_signing_key=signing_key,
-        data_plane_url=f"grpc://{LOOPBACK_HOST}:{data_plane['port']}",
-        path_scratch_staging=Path(data_plane["upload_staging_root"]),
-        path_scratch_ticket=Path(data_plane["workspace_root"]),
-    )
-    cp_app.state.compute_backend_client = LocalComputeBackendClient()
-    cp_app.state.running_dispatches = set()
-    cp_app.state.dispatch_semaphore = build_dispatch_semaphore()
-    cp_app.state.data_plane_gate = opened_data_plane_gate()
-
-    async with AsyncClient(
-        transport=ASGITransport(app=cp_app),
-        base_url="http://test",
-        headers={"Authorization": f"Bearer {human_admin_session['token']}"},
-    ) as client:
-        yield client
-
-    # Drain any in-flight dispatch tasks so a flaky workflow can't leak
-    # across tests.
-    import asyncio
-
-    pending = list(cp_app.state.running_dispatches)
-    if pending:
-        _, leftover = await asyncio.wait(pending, timeout=5)
-        for task in leftover:
-            task.cancel()
 
 
 async def test_e2e_create_to_doget(

@@ -1,0 +1,59 @@
+Bootstrap: docker
+From: mambaorg/micromamba:1.5.8
+
+# Image for the `marker_scan` step: nhmmer of the Rfam 15.1 rRNA models
+# (rfam-15.1-rrna.NOTICE) against the subsampled reads.
+#
+# Run as `apptainer exec <sif> /opt/qiita/entrypoint.sh`, so the %runscript is unused.
+
+%labels
+    workflow verify-data-type
+    tool nhmmer
+    version 3.4
+    rfam 15.1
+
+%files
+    ../_shared/manifest_writer.py /opt/qiita/manifest_writer.py
+    ../_shared/_lib.sh /opt/qiita/_lib.sh
+    entrypoint.sh /opt/qiita/entrypoint.sh
+    rfam-15.1-rrna.hmm.gz /opt/qiita/rfam-15.1-rrna.hmm.gz
+    rfam-15.1-rrna.NOTICE /opt/qiita/rfam-15.1-rrna.NOTICE
+
+%environment
+    export MAMBA_ROOT_PREFIX=/opt/conda
+    export PATH=/opt/conda/bin:${PATH}
+    export QIITA_MARKER_MODEL=/opt/qiita/rfam-15.1-rrna.hmm
+
+%post
+    set -e
+    export MAMBA_ROOT_PREFIX=/opt/conda
+    # jq and python are what `_lib.sh`'s qiita_finish needs.
+    micromamba install -y -n base -c conda-forge jq python gzip
+
+    # Pinned: the verdict job refuses any other version (HMMER_VERSION).
+    micromamba create -y -n hmmer -c bioconda -c conda-forge hmmer=3.4
+
+    # Must equal MODEL_SHA256 in jobs/marker_gene_check.py.
+    gzip -dc /opt/qiita/rfam-15.1-rrna.hmm.gz > /opt/qiita/rfam-15.1-rrna.hmm
+    echo "b6f90923d3a2c3bb805a75ca7b70547d19dbdf0d445953c22a5c64b6e7497abd  /opt/qiita/rfam-15.1-rrna.hmm" | sha256sum -c -
+
+%test
+    set -e
+    command -v python3
+    python3 -c "import importlib.util as u; s = u.spec_from_file_location('mw', '/opt/qiita/manifest_writer.py'); m = u.module_from_spec(s); s.loader.exec_module(m)"
+
+    # `micromamba run` writes under $HOME, which is read-only in an unprivileged build.
+    export HOME=/tmp MAMBA_ROOT_PREFIX=/opt/conda
+    version=$(micromamba run -n hmmer nhmmer -h | sed -n '2s/^# \(HMMER [^;]*\);.*/\1/p')
+    case "${version}" in "HMMER 3.4 "*) ;; *) echo "unexpected nhmmer version line: '${version}'" >&2; exit 1 ;; esac
+
+    # Each model's own consensus must hit that model.
+    work=$(mktemp -d -p /tmp)
+    micromamba run -n hmmer hmmemit -c /opt/qiita/rfam-15.1-rrna.hmm > "${work}/consensus.fa"
+    micromamba run -n hmmer nhmmer -o /dev/null --tblout "${work}/hits.tbl" -E 1e-5 -Z 1.5 --cpu 2 \
+        /opt/qiita/rfam-15.1-rrna.hmm "${work}/consensus.fa"
+    awk '/^NAME/ {name = $2} /^ACC/ {print name, $2}' /opt/qiita/rfam-15.1-rrna.hmm |
+    while read -r name acc; do
+        awk -v t="${name}-consensus" -v a="${acc}" '$1 == t && $4 == a {found = 1} END {exit !found}' \
+            "${work}/hits.tbl" || { echo "consensus of ${name} does not hit ${acc}" >&2; exit 1; }
+    done

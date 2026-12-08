@@ -264,9 +264,8 @@ class ComputeBackendClient:
         Unlike the step trio this is a plain DELETE with no BackendFailure
         machinery — there is no SLURM job to classify, just a synchronous
         filesystem op on the orchestrator host. A transport error or 5xx
-        propagates raw to the caller (the CP delete route), which decides
-        whether the Postgres/DuckLake teardown already done makes the failure
-        worth surfacing as a partial-success."""
+        propagates raw; the CP delete route maps it to a 502 and rolls back its
+        transaction, so the reference's Postgres rows stay for a retry."""
         url = URL_REFERENCE_ARTIFACT_BY_IDX.format(reference_idx=reference_idx)
         resp = await self._http.request("DELETE", url)
         resp.raise_for_status()

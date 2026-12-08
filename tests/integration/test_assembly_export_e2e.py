@@ -138,10 +138,11 @@ async def seeded(postgres_pool, human_admin_session, regular_user_session, data_
         )
         lake.execute(
             "INSERT INTO qiita_lake.assembly_membership"
-            " (prep_sample_idx, processing_idx, kind, bin_id, feature_idx) VALUES "
+            " (prep_sample_idx, processing_idx, kind, bin_id, feature_idx, raw_name,"
+            "  circularity) VALUES "
             + ", ".join(
-                f"({prep_sample_idx}, {run}, '{kind}', '{bin_id}', {feature})"
-                for run, kind, bin_id, feature, _, _ in memberships
+                f"({prep_sample_idx}, {run}, '{kind}', '{bin_id}', {feature}, '{raw}', '{circ}')"
+                for run, kind, bin_id, feature, raw, circ in memberships
             )
         )
         lake.execute(

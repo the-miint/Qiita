@@ -1,5 +1,5 @@
 """Route tests for GET /reference/{reference_idx}/genome-map and its uncapped
-Parquet sibling.
+sibling, the DoGet ticket route POST /reference/{reference_idx}/genome-map/doget.
 
 The feature_idx → genome lookup the client-side feature-table recipe joins its
 alignment rows against. Unlike the genome-member read (one genome, many features)
@@ -9,17 +9,20 @@ silently dropped from the caller's roll-up, so a short map yields a wrong featur
 table rather than a partial one.
 
 The load-bearing test is `test_genome_map_agrees_with_export_member_genome` — the
-JSON map, the served Parquet, and the Parquet the compute job already consumes
-must not disagree about which features have genomes.
+JSON map, the ticket route's pair count, and the Parquet the compute job already
+consumes must not disagree about which features have genomes.
 """
 
-import pyarrow as pa
+import base64
+import json
+import struct
+
 import pyarrow.parquet as pq
 import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_REFERENCE_GENOME_MAP,
-    URL_REFERENCE_GENOME_MAP_PARQUET,
+    URL_REFERENCE_GENOME_MAP_DOGET,
 )
 
 from qiita_control_plane.testing.db_seeds import (
@@ -261,21 +264,15 @@ async def test_genome_map_agrees_with_export_member_genome(client, postgres_pool
         assert resp.status_code == 200, resp.text
         mapped = {(e["feature_idx"], e["genome_idx"]) for e in resp.json()["entries"]}
 
-        # The third reader of the same row set: the Parquet body a client stages.
-        # It runs GENOME_MAP_ROWS_SQL, built from the same FROM/WHERE fragments
-        # the other two use, so this asserts the sharing holds end to end rather
-        # than trusting three docstrings to stay true.
-        pq_resp = await client.get(URL_REFERENCE_GENOME_MAP_PARQUET.format(reference_idx=ref))
-        assert pq_resp.status_code == 200, pq_resp.text
-        served = pq.read_table(pa.BufferReader(pa.py_buffer(pq_resp.content)))
-        as_parquet = set(
-            zip(
-                served.column("feature_idx").to_pylist(),
-                served.column("genome_idx").to_pylist(),
-            )
-        )
+        # The third reader: the pair count the ticket route answers, which a client
+        # holds the streamed map to. It counts `GENOME_MAP_PAIRS_SQL`, the fragment
+        # the other two are built from.
+        minted = await client.post(URL_REFERENCE_GENOME_MAP_DOGET.format(reference_idx=ref))
+        assert minted.status_code == 201, minted.text
 
-        assert mapped == exported == as_parquet
+        assert mapped == exported
+        assert minted.json()["pair_count"] == len(mapped)
+        assert minted.json()["pair_checksum"] == str(sum(f * g for f, g in mapped))
         assert (orphan, g1) not in mapped and (orphan, g2) not in mapped
     finally:
         await cleanup_reference_graph(
@@ -309,16 +306,20 @@ async def test_genome_map_requires_auth(postgres_pool):
     assert resp.status_code == 401, resp.text
 
 
-async def test_genome_map_parquet_serves_what_the_json_route_refuses(
+def _ticket_payload(ticket_b64: str) -> dict:
+    """The JSON payload of a signed Flight ticket:
+    <1B version><4B payload_len><payload><64B signature><8B expiry>."""
+    raw = base64.b64decode(ticket_b64)
+    (length,) = struct.unpack(">I", raw[1:5])
+    return json.loads(raw[5 : 5 + length])
+
+
+async def test_genome_map_ticket_signs_the_reference_and_counts_past_the_json_cap(
     client, postgres_pool, monkeypatch
 ):
-    """ACCEPTANCE: above the JSON route's cap, Parquet still serves the whole map
-    and the JSON route's 413 is untouched.
-
-    The cap is monkeypatched rather than seeded past — 250,001 rows would make
-    this a slow test to assert a threshold, and the threshold is the same one
-    either way.
-    """
+    """Above the JSON route's cap the ticket route still answers: a ticket for the
+    `reference_genome_map` surface scoped to the reference alone, and the whole pair
+    count. The cap is monkeypatched rather than seeded past."""
     from qiita_control_plane.routes import reference as reference_routes
 
     ref = await seed_bare_reference(postgres_pool, label="genome-map")
@@ -332,54 +333,46 @@ async def test_genome_map_parquet_serves_what_the_json_route_refuses(
 
         refused = await client.get(URL_REFERENCE_GENOME_MAP.format(reference_idx=ref))
         assert refused.status_code == 413, refused.text
-        assert "3 entries" in refused.json()["detail"]
 
-        served = await client.get(URL_REFERENCE_GENOME_MAP_PARQUET.format(reference_idx=ref))
-        assert served.status_code == 200, served.text
-        table = pq.read_table(pa.BufferReader(pa.py_buffer(served.content)))
-        assert table.column("feature_idx").to_pylist() == sorted(feats)
+        minted = await client.post(URL_REFERENCE_GENOME_MAP_DOGET.format(reference_idx=ref))
+        assert minted.status_code == 201, minted.text
+        body = minted.json()
+        assert body["pair_count"] == 3
+        payload = _ticket_payload(body["ticket"])
+        assert payload["table"] == reference_routes.REFERENCE_GENOME_MAP_TABLE
+        assert payload["filter"] == {"reference_idx": [ref]}
     finally:
         await cleanup_reference_graph(
             postgres_pool, reference_idx=ref, feature_idxs=feats, genome_idxs=[genome]
         )
 
 
-async def test_genome_map_parquet_of_a_reference_with_no_genomes_is_typed_and_empty(
-    client, postgres_pool
-):
-    """A 16S reference legitimately has no genome-bearing features. That must be a
-    valid zero-row Parquet with the right column types, not an empty body — an
-    untyped or zero-byte file is what `read_parquet` chokes on at the client."""
+async def test_genome_map_ticket_of_a_reference_with_no_genomes_counts_zero(client, postgres_pool):
+    """A 16S reference legitimately has no genome-bearing features: a ticket and a
+    count of 0, not a refusal."""
     ref = await seed_bare_reference(postgres_pool, label="genome-map")
     feat = await seed_bare_feature(postgres_pool)
     try:
         await seed_reference_membership(postgres_pool, reference_idx=ref, feature_idx=feat)
-
-        resp = await client.get(URL_REFERENCE_GENOME_MAP_PARQUET.format(reference_idx=ref))
-        assert resp.status_code == 200, resp.text
-        table = pq.read_table(pa.BufferReader(pa.py_buffer(resp.content)))
-        assert table.num_rows == 0
-        assert table.schema.names == ["feature_idx", "genome_idx", "source", "source_id"]
-        assert table.schema.field("feature_idx").type == pa.int64()
+        minted = await client.post(URL_REFERENCE_GENOME_MAP_DOGET.format(reference_idx=ref))
+        assert minted.status_code == 201, minted.text
+        assert minted.json()["pair_count"] == 0
     finally:
         await cleanup_reference_graph(
             postgres_pool, reference_idx=ref, feature_idxs=[feat], genome_idxs=[]
         )
 
 
-async def test_genome_map_parquet_unknown_reference_is_404(client):
-    """Same disclosure posture as the JSON route: an unknown reference is a 404,
-    distinguishable from a reference that genuinely maps nothing."""
-    resp = await client.get(URL_REFERENCE_GENOME_MAP_PARQUET.format(reference_idx=99_999_999))
+async def test_genome_map_ticket_unknown_reference_is_404(client):
+    resp = await client.post(URL_REFERENCE_GENOME_MAP_DOGET.format(reference_idx=99_999_999))
     assert resp.status_code == 404, resp.text
 
 
-async def test_genome_map_parquet_requires_auth(postgres_pool):
-    """Same gate as the JSON twin. The route serves the same rows under the same
-    scope, so an anonymous caller must get the same answer from both."""
+async def test_genome_map_ticket_requires_auth(postgres_pool):
+    """Same gate as the JSON twin."""
     from qiita_control_plane.main import app
 
     app.state.pool = postgres_pool
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        resp = await ac.get(URL_REFERENCE_GENOME_MAP_PARQUET.format(reference_idx=1))
+        resp = await ac.post(URL_REFERENCE_GENOME_MAP_DOGET.format(reference_idx=1))
     assert resp.status_code == 401, resp.text

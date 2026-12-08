@@ -30,9 +30,13 @@ from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
     ASSEMBLED_SEQUENCE_TABLE,
 )
+from qiita_common.backend_failure import FailureKind
 from qiita_common.flight_stream import StreamRowCountMismatch
+from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
 import qiita_compute_orchestrator.data_plane_client as dpc
+from qiita_compute_orchestrator import cp_retry
+from qiita_compute_orchestrator.cp_retry import ControlPlaneCallFailed
 from qiita_compute_orchestrator.data_plane_client import (
     fetch_alignment_doget_ticket,
     fetch_assembly_doget_ticket,
@@ -316,10 +320,19 @@ async def test_open_alignment_stream_composes_ticket_and_stream(monkeypatch):
     assert captured["stream"]["relation"] == "alignment"
 
 
-async def test_open_reference_sequences_stream_mints_whole_reference(monkeypatch):
-    """The lengths stream mints a `reference_sequences` ticket for the WHOLE
-    reference (feature_idx=None — coverage needs every contig's length, including
-    unaligned ones) and streams it as `reference_lengths`."""
+@pytest.mark.parametrize(
+    ("opener", "table", "relation"),
+    [
+        # Coverage needs every contig's length, including unaligned ones.
+        ("open_reference_sequences_stream", "reference_sequences", "reference_lengths"),
+        ("open_reference_taxonomy_stream", TAXONOMY_SOURCE_TABLE, "reference_taxonomy"),
+    ],
+)
+async def test_whole_reference_openers_mint_an_unscoped_ticket(
+    monkeypatch, opener, table, relation
+):
+    """Each whole-reference opener mints a ticket for its table with no feature_idx
+    scope and streams it under its relation name."""
     captured: dict = {}
 
     @asynccontextmanager
@@ -332,7 +345,7 @@ async def test_open_reference_sequences_stream_mints_whole_reference(monkeypatch
             "table": table,
             "feature_idx": feature_idx,
         }
-        return b"signed-lengths-ticket"
+        return b"signed-ticket"
 
     @contextmanager
     def fake_stream(conn, *, data_plane_url, ticket_bytes, relation, require_drained=False):
@@ -348,15 +361,11 @@ async def test_open_reference_sequences_stream_mints_whole_reference(monkeypatch
     monkeypatch.setattr(dpc, "open_doget_stream", fake_stream)
     monkeypatch.setattr(dpc, "get_settings", lambda: _Settings())
 
-    async with dpc.open_reference_sequences_stream(object(), reference_idx=9) as rel:
-        assert rel == "reference_lengths"
+    async with getattr(dpc, opener)(object(), reference_idx=9) as rel:
+        assert rel == relation
 
-    assert captured["fetch"] == {
-        "reference_idx": 9,
-        "table": "reference_sequences",
-        "feature_idx": None,
-    }
-    assert captured["ticket_bytes"] == b"signed-lengths-ticket"
+    assert captured["fetch"] == {"reference_idx": 9, "table": table, "feature_idx": None}
+    assert captured["ticket_bytes"] == b"signed-ticket"
 
 
 # ---------------------------------------------------------------------------
@@ -661,10 +670,11 @@ async def test_open_read_masked_stream_mint_failure_never_opens_the_stream(monke
     monkeypatch.setattr(dpc, "open_doget_stream", fake_stream)
     monkeypatch.setattr(dpc, "get_settings", lambda: _Settings())
 
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(ControlPlaneCallFailed, match="HTTP 409") as ei:
         async with dpc.open_read_masked_stream(object(), prep_sample_idx=7, mask_idx=3):
             raise AssertionError("body ran despite a refused mint")
 
+    assert ei.value.kind is FailureKind.UNKNOWN_PERMANENT
     assert opened == []
 
 
@@ -720,3 +730,93 @@ def test_open_doget_stream_refuses_a_stream_shorter_than_the_count():
                 conn, data_plane_url=server.url, ticket_bytes=b"signed", relation="r"
             ) as rel:
                 conn.execute(f"CREATE TABLE t AS SELECT * FROM {rel}")
+
+
+# ---------------------------------------------------------------------------
+# The mint inside every `open_*_stream`: a transient CP error is retried in-job; an
+# error that ends the retries raises `ControlPlaneCallFailed` with its kind
+# (`cp_retry.classify_cp_error`), and a 4xx is not retried.
+# ---------------------------------------------------------------------------
+
+
+def _open_assembly_with_cp(monkeypatch, handler):
+    """Open the assembly chunk stream against a CP served by `handler`, with the
+    real mint (`fetch_assembly_doget_ticket`) and a fake Flight stream."""
+
+    @asynccontextmanager
+    async def cp_client():
+        async with _client(handler) as http:
+            yield http
+
+    @contextmanager
+    def fake_stream(conn, *, data_plane_url, ticket_bytes, relation, require_drained=False):
+        assert ticket_bytes == _RAW_TICKET
+        yield relation
+
+    class _Settings:
+        data_plane_url = "grpc://dp.test:50051"
+
+    monkeypatch.setattr(cp_retry, "CP_RETRY_BACKOFF_BASE_S", 0)
+    monkeypatch.setattr(dpc, "make_cp_client", cp_client)
+    monkeypatch.setattr(dpc, "open_doget_stream", fake_stream)
+    monkeypatch.setattr(dpc, "get_settings", lambda: _Settings())
+    return dpc.open_assembly_chunk_stream(object(), prep_sample_idx=11, processing_idx=22)
+
+
+async def test_a_transient_mint_error_is_retried_and_the_stream_opens(monkeypatch):
+    calls: list[int] = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(502) if len(calls) == 1 else _ticket_response()
+
+    async with _open_assembly_with_cp(monkeypatch, handler) as rel:
+        assert rel == "assembly_chunks"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("failure", ["502", "transport"])
+async def test_a_persistent_transient_mint_error_ends_as_control_plane_unreachable(
+    monkeypatch, failure
+):
+    calls: list[int] = []
+
+    def handler(request):
+        calls.append(1)
+        if failure == "transport":
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(502)
+
+    with pytest.raises(ControlPlaneCallFailed, match="assembly_chunks") as ei:
+        async with _open_assembly_with_cp(monkeypatch, handler):
+            pass
+    assert len(calls) == cp_retry.CP_RETRY_MAX_ATTEMPTS
+    assert ei.value.kind is FailureKind.CONTROL_PLANE_UNREACHABLE
+    assert ("HTTP 502" if failure == "502" else "ConnectError") in str(ei.value)
+
+
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [
+        (401, FailureKind.CONTRACT_VIOLATION),
+        (403, FailureKind.CONTRACT_VIOLATION),
+        (404, FailureKind.UNKNOWN_PERMANENT),
+        (422, FailureKind.UNKNOWN_PERMANENT),
+    ],
+)
+async def test_a_4xx_mint_error_is_not_retried_and_is_classified(monkeypatch, status, kind):
+    calls: list[int] = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(status)
+
+    with pytest.raises(ControlPlaneCallFailed) as ei:
+        async with _open_assembly_with_cp(monkeypatch, handler):
+            pass
+    assert len(calls) == 1
+    assert ei.value.kind is kind
+    assert f"HTTP {status}" in str(ei.value)
+    assert ("compute-service-account-provisioning" in str(ei.value)) is (
+        kind is FailureKind.CONTRACT_VIOLATION
+    )

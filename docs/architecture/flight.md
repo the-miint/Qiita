@@ -200,24 +200,22 @@ you know why:
   incomplete samples would tell a caller which samples are finished for an
   alignment they have no right to read at all.
 
-### One map and three mints that are REST, not Flight tickets
+### Three mints that are REST, not Flight tickets
 
-Turning those alignment rows into a publishable feature table needs four
-control-plane calls, and every one is REST rather than a signed Flight ticket —
-the one place bulk-shaped analytic data does not come off the data plane:
+Turning those alignment rows into a publishable feature table also needs public
+handles, and the calls that mint them are REST rather than signed Flight tickets:
 
 | Call | Answers | Why not Flight |
 |---|---|---|
-| `GET /reference/{reference_idx}/genome-map` | `feature_idx` → `(genome_idx, source, source_id)` | `genome_idx` and the genome's provenance exist **only in Postgres**; no DuckLake table carries them, and `genome_idx` is not a filter column |
 | `POST /exported-identifier` | `(alignment_idx, prep_sample_idx)` → `export_id` | the identifier is *minted* here; it exists in Postgres only, and creating one is a write |
 | `POST /exported-feature` | `genome_idx` \| `feature_idx` → `export_feature_id` | same — a mint, and a write |
 | `POST /exported-processing` | `alignment_idx` → `export_processing_id` | same |
 | `POST /exported-identifier/mask`, `POST /exported-processing/mask` | `(mask_idx, prep_sample_idx)` → `export_id`; `mask_idx` → `export_processing_id` (system_admin + `admin:masked_read_export`, for the masked-read export) | same |
 
-That is the whole criterion: **a signed ticket can only name identifiers the
-data plane can resolve**, and no call's columns exist out there. It is not a
-policy exception and it does not generalize — anything whose columns do live in
-the lake still goes through a ticket.
+That is the whole criterion: each answer is minted, a write to Postgres, not rows to
+read. Table data reaches the client over a ticket (`CLAUDE.md`, "Serving table data to
+a client"), and a table only Postgres holds gets a lake mirror to be served from, as
+the reference genome map's `feature_genome` does.
 
 **The three mints are one namespace, not three conventions.** Each is a table
 whose public handle is a GENERATED, UNIQUE column, so the guarantee that two
@@ -251,72 +249,35 @@ processing-specific, so the same sample under two alignments is two things. The
 map is the only artifact carrying both `export_id` and `prep_sample_idx`; that
 pairing is its entire purpose, and it is what must not be shipped onward.
 
-**The genome map ships in two forms, and the second is a Parquet body rather than
-JSON** — as is the assembly membership read's `.../membership/parquet`, built the
-same way. The JSON form **refuses with a 413** above its cap
-instead of truncating: a lookup table silently missing rows drops those features
+**The genome map ships in two forms**. The JSON form **refuses with a 413** above its
+cap instead of truncating: a lookup table silently missing rows drops those features
 from the caller's roll-up, producing a *wrong* feature table rather than a partial
-one, and nobody checks a `truncated` flag on a map. The Parquet form
-(`GET .../genome-map/parquet`, both maps) has no cap and needs none — completeness
-is structural rather than promised, because Parquet keeps its footer at the tail,
-so a body cut short fails to parse instead of reading back as a shorter map. A
-GG2-scale reference is millions of rows, and `routes/_helpers.GENOME_MAP_HARD_CAP`
-records which of the deploy's references already exceed it — which is what the
-second form exists for.
+one, and nobody checks a `truncated` flag on a map. The uncapped form is a Flight
+stream for both maps: the reference map's ticket (`POST /reference/{idx}/genome-map/doget`)
+reads the data plane's `reference_genome_map` surface, `reference_membership` joined to
+the lake's `feature_genome` mirror ([reference data](reference-data.md#the-feature_genome-mirror)),
+and an assembly run's (`POST .../genome-map/doget`) reads its `assembly_genome_map`.
+A stream cut short is caught by its row count: the reference map's against the pair
+count the ticket route read from Postgres (`_stage_genome_map` in
+`cli/user/feature_table.py` says what else that count catches), and every stream's
+against the data plane's `count_doget`. A GG2-scale reference is millions
+of rows, and `routes/_helpers.GENOME_MAP_HARD_CAP` records which of the deploy's
+references already exceed the JSON form's cap.
 
-**It is Parquet and not an Arrow IPC stream.** IPC is what Flight already carries
-and what the client already stages through
-`qiita_common.duckdb_relation.registered`, so it is where a reader would start. An
-IPC stream cut at a record-batch boundary reads back short *and silent* — one
-batch of three comes back as a third of the rows with nothing raised. A cut
-landing mid-message does raise, so the silent case needs the cut to fall on a
-boundary; that is a narrower hazard than "any truncation", and it is still one no
-caller can detect. Parquet raises on both. A contract test pins each.
+### Which form a control-plane lookup takes
 
-**Per-request memory is now unbounded, and nothing bounds concurrent requests
-either.** `GENOME_MAP_HARD_CAP` incidentally capped what one JSON request could
-cost; the Parquet form removes that and replaces it with nothing, so the cost
-grows with the reference. Measured through the shipped path, peak RSS above
-baseline is ~100 MB at 392,122 pairs and ~379 MB at 10M, for bodies of 3.5 MB and
-81 MB. Roughly 60 MB of the first is the row-group buffer, which
-`_export_query_to_parquet` carries as an explicit trade against wire bytes.
-
-For scale against the route that has always been there: the JSON route materializes
-`GENOME_MAP_HARD_CAP + 1` rows before it can refuse, measured at ~290 MB above
-baseline — and then 413s, so it spends that to return nothing. **That cost is
-fixed by the cap and the Parquet route's is not**: at 392,122 pairs the Parquet
-route is the cheaper of the two, and by 10M it costs more than the JSON route ever
-will. Where the two cross lies between those points and has not been measured. What
-the Parquet route buys at 10M is an answer at all, where the JSON route at that size
-returns a 413. Neither route bounds how many concurrent readers there are.
-
-The body is built whole and the DB connection released before it is sent, rather
-than streamed from a live cursor: a streamed body would hold a pool connection for
-the length of the client's download, and `httpx` has no total-request timeout to
-bound that. The ceiling that binds first is the gateway's 60 s `proxy_read_timeout`
-on time-to-first-byte (`cli/_common.GATEWAY_READ_TIMEOUT_SECONDS` records the
-measurement); extrapolating the measured build time, a reference somewhere past
-10-20M pairs would reach it. Raising it would be an nginx change —
-`deploy/nginx/qiita.conf` sets no `proxy_read_timeout` on the REST location, where
-the gRPC location raises its own `grpc_read_timeout` to 3600s for the same reason.
-
-### When a control-plane read may ship a columnar body
-
-Three classes of read. The third exists so that "add a
-Parquet route" does not become the cheapest way to ship any bulk read, including
-ones whose columns *do* live in the lake and belong behind a signed ticket.
+Three classes of read. Table data in a REST body is none of them, except rows the
+control plane relabels before they leave, which it streams (`CLAUDE.md`, "Serving
+table data to a client", says when).
 
 | class | answer | mechanism | today |
 |---|---|---|---|
 | **Listing** — browsable, truncation is a valid answer | JSON + `truncated` | `cap_rows` | processing, mask, biosample, prep_sample, sequenced-pool |
 | **Bounded lookup** — complete-or-nothing, bounded by choosing a cap | JSON, 413 above cap | `GENOME_MAP_HARD_CAP` | the two genome maps' JSON form |
-| **Unbounded lookup** — complete-or-nothing, no natural bound | columnar body, no cap | buffered Parquet | the two genome maps' Parquet form |
+| **Unbounded lookup** — complete-or-nothing, no natural bound | a DoGet ticket, row count checked | Flight stream | the two genome maps' DoGet form |
 
-A columnar body is admissible only when all three hold: the read is
-complete-or-nothing, it has no bound the data can be trusted to respect, **and the
-data plane cannot resolve its columns**. If the columns live in the lake it is a
-Flight ticket, with no exception. `routes/_helpers.py` (`cap_rows`) draws the
-listing-vs-lookup line in prose.
+An unbounded lookup whose columns the lake does not hold gets a lake mirror, not a
+REST body. `routes/_helpers.py` (`cap_rows`) draws the listing-vs-lookup line in prose.
 
 The genome map's row set is `export_member_genome`'s widened with the genome
 columns, deliberately: the compute side consumes that Parquet and the client
@@ -343,7 +304,8 @@ alignment slice  ───Flight DoGet (projected)──┐
 reference lengths ──Flight DoGet (whole ref)──┤
 reference taxonomy ─Flight DoGet (whole ref)──┤──> coverage filter ──> woltka_ogu
 reference phylogeny Flight DoGet (whole ref)──┤                            │
-genome map ─────────REST─────────────────────>┤                            v
+genome map ─────────Flight DoGet (whole ref)──┤                            v
+de novo placements Flight DoGet (--tree)─────>┤
 exported identifiers REST (mint)─────────────>┘        exported features ──REST (mint)
                                                        exported processing REST (mint)
                                                                            │
@@ -362,8 +324,10 @@ compute-orchestrator's `estimate_feature_table` job.** Two consumers run the sam
 analytic and must not disagree about it; they differ in where the inputs come from and
 how the result is written — which is why the package owns no connection and no
 streaming. Both gate the de novo arm on the same CheckM rows, which this pipeline reads
-from `GET /assembly/{prep_sample_idx}/{processing_idx}/genome-quality/parquet`.
-Its docstrings are the single copy of *why* each step is shaped as it is; this section is the map, not a second copy. What a reader of the pipeline needs to know is that six of
+by streaming each run's genome map and `bin_quality` rows on the tickets
+`POST /assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget` signs, matched by
+`qiita_common.analytic`'s genome-quality SQL.
+Its docstrings are the single copy of *why* each step is shaped as it is; this section is the map, not a second copy. What a reader of the pipeline needs to know is that seven of
 its properties are load-bearing rather than stylistic, and each is enforced and
 explained at exactly one place:
 
@@ -375,8 +339,9 @@ explained at exactly one place:
 | the coverage scope rides the *relation name*, so a scope mismatch is a bind error | `_SURVIVOR_TABLES` |
 | a genome speaks through its lowest **classified** member, not its lowest | `genome_representative_taxonomy_select_sql` |
 | the tree's **tips are renamed before the shear**, not its output after | `shear_input_statements` |
+| the de novo genomes are **inserted as tips before the shear**, into the renamed tree | `resolved_tree_sql` |
 
-The last two are what make the optional companions — `--taxonomy` and `--tree` —
+The taxonomy and tip-rename rows are what make the optional companions — `--taxonomy` and `--tree` —
 joinable to the table rather than merely shipped beside it: all three artifacts are
 named from the one `exported_feature` mint, so `feature_id` is the join key across the
 bundle. The taxonomy reduction is shared with the shard planner, which must not tile a

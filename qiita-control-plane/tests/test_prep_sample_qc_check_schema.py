@@ -1,4 +1,5 @@
-"""Schema invariants for qiita.prep_sample_qc_check and the qiita.qc_verdict view."""
+"""Schema invariants for qiita.prep_sample_qc_check, its data_type metric table and the
+qiita.qc_verdict view."""
 
 import re
 import secrets
@@ -13,11 +14,13 @@ from qiita_common.models import (
     QcSeverity,
     WorkTicketState,
 )
+from qiita_common.qc_metrics import MODEL_SHA256_PATTERN, RFAM_RELEASE_PATTERN, MarkerClass
 
 from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
     seed_action_if_absent,
     seed_biosample_with_sequenced_prep_sample,
+    seed_data_type_metric,
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
@@ -199,22 +202,23 @@ async def _verdict(s, prep_sample_idx: int | None = None):
 
 
 @pytest.mark.parametrize(
-    ("conname", "enum"),
+    ("table", "conname", "enum"),
     [
-        ("prep_sample_qc_check_check_values", QcCheck),
-        ("prep_sample_qc_check_severity_values", QcSeverity),
-        ("prep_sample_qc_check_state_values", QcCheckState),
+        ("prep_sample_qc_check", "prep_sample_qc_check_check_values", QcCheck),
+        ("prep_sample_qc_check", "prep_sample_qc_check_severity_values", QcSeverity),
+        ("prep_sample_qc_check", "prep_sample_qc_check_state_values", QcCheckState),
     ],
 )
-async def test_strenum_matches_check_list(postgres_pool, conname, enum):
+async def test_strenum_matches_check_list(postgres_pool, table, conname, enum):
     definition = await postgres_pool.fetchval(
         "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c"
         "  JOIN pg_class t ON t.oid = c.conrelid"
         "  JOIN pg_namespace n ON n.oid = t.relnamespace"
-        " WHERE c.conname = $1 AND n.nspname = 'qiita' AND t.relname = 'prep_sample_qc_check'",
+        " WHERE c.conname = $1 AND n.nspname = 'qiita' AND t.relname = $2",
         conname,
+        table,
     )
-    assert set(re.findall(r"'([a-z_]+)'", definition)) == {e.value for e in enum}
+    assert set(re.findall(r"'([a-z0-9_]+)'", definition)) == {e.value for e in enum}
 
 
 @pytest.mark.parametrize(
@@ -240,6 +244,105 @@ async def test_null_reason_accepted(seeded):
 
 async def test_snake_case_reason_accepted(seeded):
     await _add(seeded, QcCheck.DATA_TYPE, QcSeverity.FAIL, reason="data_type_mismatch")
+
+
+async def _add_metric(s, check_idx: int | None = None, **set_columns):
+    check_idx = check_idx or await _add(s, QcCheck.DATA_TYPE, QcSeverity.INFO)
+    await seed_data_type_metric(s["pool"], qc_check_idx=check_idx)
+    if set_columns:
+        assignments = ", ".join(f"{c} = ${i}" for i, c in enumerate(set_columns, start=2))
+        await s["pool"].execute(
+            f"UPDATE qiita.prep_sample_data_type_metric SET {assignments} WHERE qc_check_idx = $1",
+            check_idx,
+            *set_columns.values(),
+        )
+    return check_idx
+
+
+async def test_data_type_metric_has_one_count_column_per_marker_class(postgres_pool):
+    """The repository names the columns from `MarkerClass`; a class without a column, or a
+    column without a class, fails here rather than at the first write."""
+    columns = await postgres_pool.fetch(
+        "SELECT column_name FROM information_schema.columns"
+        " WHERE table_schema = 'qiita' AND table_name = 'prep_sample_data_type_metric'"
+        " AND column_name LIKE '%\\_n'"
+    )
+    assert {r["column_name"] for r in columns} == {
+        *(f"{c}_n" for c in MarkerClass),
+        "unclassified_n",
+    }
+
+
+async def test_data_type_metric_accepts_a_valid_row_and_a_no_hit_row(seeded):
+    check_idx = await _add_metric(seeded)
+    await seeded["pool"].execute(
+        "UPDATE qiita.prep_sample_data_type_metric SET"
+        " marker_16s_n = 0, marker_18s_n = 0, unclassified_n = 2000"
+        " WHERE qc_check_idx = $1",
+        check_idx,
+    )
+
+
+_NO_READS = {f"{c}_n": 0 for c in MarkerClass} | {"unclassified_n": 0}
+
+
+@pytest.mark.parametrize(
+    ("columns", "constraint"),
+    [
+        # Each row breaks one CHECK and keeps the others, so the match names the right one.
+        (_NO_READS | {"n_sampled": 0}, "n_sampled_positive"),
+        ({"marker_18s_n": -1, "unclassified_n": 1001}, "counts_nonnegative"),
+        ({"marker_18s_n": 501}, "counts_sum_to_n_sampled"),
+        ({"unclassified_n": 499}, "counts_sum_to_n_sampled"),
+        ({"n_sampled": 2001}, "counts_sum_to_n_sampled"),
+        ({"rfam_release": "15"}, "rfam_release_format"),
+        ({"rfam_release": "15.1\n"}, "rfam_release_format"),
+        ({"model_sha256": "A" * 64}, "model_sha256_format"),
+        ({"model_sha256": "a" * 63}, "model_sha256_format"),
+        ({"model_sha256": "a" * 64 + "\n"}, "model_sha256_format"),
+    ],
+)
+async def test_data_type_metric_rejects_a_bad_value(seeded, columns, constraint):
+    with pytest.raises(asyncpg.CheckViolationError, match=constraint):
+        await _add_metric(seeded, **columns)
+
+
+@pytest.mark.parametrize(
+    ("conname", "pattern"),
+    [
+        ("prep_sample_data_type_metric_rfam_release_format", RFAM_RELEASE_PATTERN),
+        ("prep_sample_data_type_metric_model_sha256_format", MODEL_SHA256_PATTERN),
+    ],
+)
+async def test_provenance_check_regex_matches_the_python_pattern(postgres_pool, conname, pattern):
+    definition = await postgres_pool.fetchval(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = $1", conname
+    )
+    assert re.search(r"~ '([^']*)'", definition).group(1) == pattern
+
+
+async def test_data_type_metric_rejects_a_metric_on_a_check_that_is_not_data_type(seeded):
+    check_idx = await _add(seeded, QcCheck.COMPOSITION, QcSeverity.INFO)
+    with pytest.raises(asyncpg.ForeignKeyViolationError):
+        await seed_data_type_metric(seeded["pool"], qc_check_idx=check_idx)
+
+
+async def test_data_type_metric_is_deleted_with_its_check(seeded):
+    check_idx = await _add_metric(seeded)
+    await seeded["pool"].execute("DELETE FROM qiita.prep_sample_qc_check WHERE idx = $1", check_idx)
+    assert (
+        await seeded["pool"].fetchval(
+            "SELECT count(*) FROM qiita.prep_sample_data_type_metric WHERE qc_check_idx = $1",
+            check_idx,
+        )
+        == 0
+    )
+
+
+async def test_data_type_metric_has_one_row_per_check(seeded):
+    check_idx = await _add_metric(seeded)
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await _add_metric(seeded, check_idx)
 
 
 async def test_both_producers_rejected(seeded):

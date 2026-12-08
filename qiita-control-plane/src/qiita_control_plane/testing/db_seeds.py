@@ -12,9 +12,11 @@ helper that also takes a connection joins that connection's transaction, so a
 test that rolls back leaves none of its rows behind.
 """
 
+import asyncio
 import json
 import secrets
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 import asyncpg
@@ -165,6 +167,156 @@ async def seed_host_reference(
         version,
         created_by_idx,
     )
+
+
+async def seed_host_reference_with_members(
+    db: asyncpg.Pool | asyncpg.Connection,
+    *,
+    name: str,
+    created_by_idx: int,
+    accessions: list[str],
+    status: ReferenceStatus | None = None,
+) -> tuple[int, dict[str, int]]:
+    """A host reference whose members are one fresh feature per accession; returns
+    `(reference_idx, {accession: feature_idx})`. `status` overrides the column's
+    `pending` default. Undo with `delete_host_reference_graph`."""
+    reference_idx = await seed_host_reference(db, name=name, created_by_idx=created_by_idx)
+    if status is not None:
+        await db.execute(
+            "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+            reference_idx,
+            str(status),
+        )
+    features = {}
+    for accession in accessions:
+        feature_idx = await seed_bare_feature(db)
+        await seed_reference_membership(
+            db, reference_idx=reference_idx, feature_idx=feature_idx, accession=accession
+        )
+        features[accession] = feature_idx
+    return reference_idx, features
+
+
+async def seed_ready_host_reference(
+    db: asyncpg.Pool | asyncpg.Connection,
+    *,
+    name: str,
+    created_by_idx: int,
+    index_types: tuple[str, ...] = (),
+) -> int:
+    """An active host reference with one registered whole-reference index row per
+    entry of `index_types`: what the submit-time readiness check accepts for that
+    stage. No members. Undo with `delete_host_reference_graph`."""
+    reference_idx, _ = await seed_host_reference_with_members(
+        db,
+        name=name,
+        created_by_idx=created_by_idx,
+        accessions=[],
+        status=ReferenceStatus.ACTIVE,
+    )
+    for index_type in index_types:
+        await db.execute(
+            "INSERT INTO qiita.reference_index (reference_idx, index_type, fs_path, params)"
+            " VALUES ($1, $2, $3, '{}'::jsonb)",
+            reference_idx,
+            index_type,
+            f"/derived/references/{reference_idx}/{index_type}",
+        )
+    return reference_idx
+
+
+_UNCLAIMED_HOST_TERM_PREFIX = "test-host-"
+
+
+async def seed_unclaimed_host_term(db: asyncpg.Pool | asyncpg.Connection) -> int:
+    """A fresh terminology term to hang a test host-filter profile on, so the profile
+    contends with no real host's (host_term_idx, platform) row. Delete the term after
+    the profile (`delete_host_filter_profile`)."""
+    term_id = f"{_UNCLAIMED_HOST_TERM_PREFIX}{uuid.uuid4()}"
+    return await db.fetchval(
+        "INSERT INTO qiita.terminology_term (terminology_idx, term_id, label)"
+        " SELECT MIN(idx), $1, $1 FROM qiita.terminology RETURNING idx",
+        term_id,
+    )
+
+
+async def delete_host_filter_profile(pool: asyncpg.Pool, host_filter_profile_idx: int) -> None:
+    """Delete a test profile with its change history, and its host term when
+    `seed_unclaimed_host_term` minted it (a real host's term is left)."""
+    term_idx = await pool.fetchval(
+        "SELECT host_term_idx FROM qiita.host_filter_profile WHERE idx = $1",
+        host_filter_profile_idx,
+    )
+    await pool.execute(
+        "DELETE FROM qiita.host_filter_profile_change WHERE host_filter_profile_idx = $1",
+        host_filter_profile_idx,
+    )
+    await pool.execute(
+        "DELETE FROM qiita.host_filter_profile WHERE idx = $1", host_filter_profile_idx
+    )
+    if term_idx is not None:
+        await pool.execute(
+            "DELETE FROM qiita.terminology_term WHERE idx = $1 AND starts_with(term_id, $2)",
+            term_idx,
+            _UNCLAIMED_HOST_TERM_PREFIX,
+        )
+
+
+async def respond_during_reference_delete[T](
+    pool: asyncpg.Pool, reference_idx: int, send: Callable[[], Awaitable[T]]
+) -> T:
+    """Run `send` (a request naming `reference_idx`) while another connection deletes
+    the reference with the delete route's own gate and teardown, holding the
+    transaction open until `send` is blocked on it, then committing. Returns what
+    `send` returned once the delete committed. On a failure it rolls back, leaving
+    the reference whole for the caller's teardown."""
+    from ..actions.reference import assert_reference_deletable, delete_reference_cascade
+    from .postgres import cancel_unfinished, until_blocked_by
+
+    task = None
+    async with pool.acquire() as deleter:
+        held = deleter.transaction()
+        await held.start()
+        try:
+            await assert_reference_deletable(deleter, reference_idx, force=True, hold=True)
+            await delete_reference_cascade(deleter, reference_idx)
+            task = asyncio.create_task(send())
+            await asyncio.wait_for(until_blocked_by(pool, deleter, task), 10)
+            if task.done():
+                raise AssertionError("the request did not wait for the reference delete")
+        except BaseException:
+            await cancel_unfinished(task)
+            await held.rollback()
+            raise
+        await held.commit()
+    return await task
+
+
+async def delete_host_reference_graph(pool: asyncpg.Pool, reference_idxs: list[int]) -> None:
+    """Delete host references with their derivations, flags, members and the features
+    that no other reference holds, through the delete route's cascade: each derived
+    reference before the reference it was derived from, which the cascade's caller
+    must order. References already gone are skipped. Ungated: a test's teardown
+    removes what the route would refuse to."""
+    from ..actions.reference import delete_reference_cascade
+
+    remaining = set(reference_idxs)
+    async with pool.acquire() as conn, conn.transaction():
+        while remaining:
+            sources = {
+                r["source_reference_idx"]
+                for r in await conn.fetch(
+                    "SELECT source_reference_idx FROM qiita.reference_derivation"
+                    " WHERE reference_idx = ANY($1::bigint[])",
+                    list(remaining),
+                )
+            }
+            leaves = remaining - sources
+            if not leaves:
+                raise AssertionError(f"derivation cycle among references {sorted(remaining)}")
+            for reference_idx in sorted(leaves):
+                await delete_reference_cascade(conn, reference_idx)
+            remaining -= leaves
 
 
 def canonical_sequence_hashes(sequences: list[str]) -> list[uuid.UUID]:
@@ -1222,6 +1374,18 @@ async def seed_feature_genome(pool: asyncpg.Pool, *, feature_idx: int, genome_id
         "INSERT INTO qiita.feature_genome (feature_idx, genome_idx) VALUES ($1, $2)",
         feature_idx,
         genome_idx,
+    )
+
+
+async def seed_data_type_metric(pool: asyncpg.Pool, *, qc_check_idx: int) -> None:
+    """Insert a valid `prep_sample_data_type_metric` row for a `data_type` QC check."""
+    await pool.execute(
+        "INSERT INTO qiita.prep_sample_data_type_metric ("
+        "  qc_check_idx, n_sampled, marker_16s_n, marker_18s_n,"
+        "  marker_23s_28s_n, marker_5s_5_8s_n, unclassified_n, rfam_release, model_sha256)"
+        " VALUES ($1, 2000, 1000, 500, 0, 0, 500, '15.1', $2)",
+        qc_check_idx,
+        "0" * 64,
     )
 
 
