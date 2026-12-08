@@ -3108,6 +3108,298 @@ fn placement_current_macros_follow_membership_and_the_placements_asked_for() {
     let _ = reader.execute_batch(&cleanup);
 }
 
+/// `placement_genome_candidate_current` serves, from the current runs, every candidate
+/// of each MAG and LCG once, a MAG of two contigs included, and nothing of an UNBINNED
+/// subject or of a placement not asked for. After a re-assembly the run has one `stale`
+/// row and no candidate; a cohort prep_sample with no run has one `unplaced` row, before
+/// and after.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn placement_genome_candidate_serves_every_candidate_and_marks_runs_without_one() {
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+
+    let prep_sample: i64 = 979_010;
+    let assembly: i64 = 979_020;
+    let placement: i64 = 979_040;
+    // A placement of the same run that is not asked for: none of its rows is served.
+    let unasked: i64 = 979_041;
+    let base_ticket: i64 = 979_000_000 + std::process::id() as i64;
+    let cleanup = format!(
+        "DELETE FROM qiita_lake.assembly_membership WHERE prep_sample_idx = {prep_sample};
+         DELETE FROM qiita_lake.placement_run WHERE prep_sample_idx = {prep_sample};
+         DELETE FROM qiita_lake.placement_contig_status WHERE prep_sample_idx = {prep_sample};
+         DELETE FROM qiita_lake.placement_genome_status WHERE prep_sample_idx = {prep_sample};
+         DELETE FROM qiita_lake.placement_genome WHERE prep_sample_idx = {prep_sample};"
+    );
+    {
+        let conn = Connection::open_in_memory().unwrap();
+        ducklake::connect_ducklake(&conn, &connstr, &data_path).unwrap();
+        ducklake::ensure_lake_tables(&conn).unwrap();
+        conn.execute_batch(&cleanup).unwrap();
+    }
+
+    // (feature_idx, kind, bin_id, genome_idx): MAG on its consensus (901, two contigs),
+    // MAG whose consensus is none of its candidates (902), LCG (903), UNBINNED (904), MAG
+    // with no consensus (905).
+    let subjects: [(i64, &str, &str, i64); 6] = [
+        (979_101, "MAG", "bin.1", 901),
+        (979_106, "MAG", "bin.1", 901),
+        (979_102, "MAG", "bin.2", 902),
+        (979_103, "LCG", "lcg.1", 903),
+        (979_104, "UNBINNED", "c4", 904),
+        (979_105, "MAG", "bin.3", 905),
+    ];
+    let membership_values = |kinds: &[(i64, &str, &str, i64)]| {
+        let rows = kinds
+            .iter()
+            .map(|(f, k, b, g)| {
+                format!(
+                    "({prep_sample}::BIGINT, {assembly}::BIGINT, '{k}', '{b}', {f}::BIGINT, \
+                     NULL::VARCHAR, NULL::VARCHAR, NULL::DOUBLE, NULL::DOUBLE, {g}::BIGINT)"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "SELECT * FROM (VALUES {rows}) \
+                 t(prep_sample_idx, processing_idx, kind, bin_id, feature_idx, \
+                   raw_name, circularity, depth, mult, genome_idx)"
+        )
+    };
+    let fingerprint: String = Connection::open_in_memory()
+        .unwrap()
+        .query_row(
+            &format!(
+                "SELECT {} FROM (VALUES {}) t(feature_idx, kind, bin_id)",
+                ducklake::PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL,
+                subjects
+                    .iter()
+                    .map(|(f, k, b, _)| format!("({f}::BIGINT, '{k}', '{b}')"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let run_values = format!(
+        "SELECT * FROM (VALUES \
+             ({prep_sample}::BIGINT, {placement}::BIGINT, {assembly}::BIGINT, 18::BIGINT, \
+              MAP {{'batch_bases': '1000000'}}, '{fingerprint}', 1::BIGINT, \
+              now()::TIMESTAMPTZ), \
+             ({prep_sample}::BIGINT, {unasked}::BIGINT, {assembly}::BIGINT, 18::BIGINT, \
+              MAP {{'batch_bases': '1000000'}}, '{fingerprint}', 1::BIGINT, \
+              now()::TIMESTAMPTZ)) \
+             t(prep_sample_idx, processing_idx, assembly_processing_idx, reference_idx, \
+               placer_batch_settings, membership_fingerprint, work_ticket_idx, placed_at)"
+    );
+    let contig_status_values = format!(
+        "SELECT * FROM (VALUES {}) \
+             t(prep_sample_idx, processing_idx, feature_idx, genome_idx, kind, placed, \
+               n_candidates)",
+        [placement, unasked]
+            .iter()
+            .flat_map(|p| {
+                subjects.iter().map(move |(f, k, _, g)| {
+                    format!(
+                        "({prep_sample}::BIGINT, {p}::BIGINT, {f}::BIGINT, {g}::BIGINT, \
+                         '{k}', true, 1::INTEGER)"
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    // (genome_idx, jest_consensus_edge): the macro does not read them; the registration
+    // carries the table with the run's others.
+    let consensus: [(i64, &str); 5] = [
+        (901, "7"),
+        (902, "9"),
+        (903, "NULL"),
+        (904, "NULL"),
+        (905, "NULL"),
+    ];
+    let genome_status_values = format!(
+        "SELECT * FROM (VALUES {}) \
+             t(prep_sample_idx, processing_idx, genome_idx, placed, cap_applied, \
+               jest_consensus_edge)",
+        consensus
+            .iter()
+            .map(|(g, e)| {
+                format!(
+                    "({prep_sample}::BIGINT, {placement}::BIGINT, {g}::BIGINT, true, \
+                     NULL::BOOLEAN, {e}::BIGINT)"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    // (processing_idx, genome_idx, edge_num)
+    let candidates: [(i64, i64, i64); 10] = [
+        (placement, 901, 7),
+        (placement, 901, 8),
+        (placement, 902, 5),
+        (placement, 902, 6),
+        (placement, 903, 1),
+        (placement, 903, 2),
+        (placement, 903, 3),
+        (placement, 904, 4),
+        (placement, 905, 10),
+        (unasked, 903, 99),
+    ];
+    let genome_values = format!(
+        "SELECT * FROM (VALUES {}) \
+             t(prep_sample_idx, processing_idx, genome_idx, edge_num, likelihood, \
+               like_weight_ratio, distal_length, pendant_length, distance)",
+        candidates
+            .iter()
+            .map(|(p, g, e)| {
+                format!(
+                    "({prep_sample}::BIGINT, {p}::BIGINT, {g}::BIGINT, {e}::BIGINT, \
+                     -1.0::DOUBLE, 0.5::DOUBLE, 0.1::DOUBLE, 0.2::DOUBLE, 0.3::DOUBLE)"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+
+    register_parquets(
+        &connstr,
+        &data_path,
+        &[("assembly_membership", &membership_values(&subjects))],
+        base_ticket,
+    );
+    register_parquets(
+        &connstr,
+        &data_path,
+        &[
+            ("placement_run", &run_values),
+            ("placement_contig_status", &contig_status_values),
+            ("placement_genome_status", &genome_status_values),
+            ("placement_genome", &genome_values),
+        ],
+        base_ticket + 1,
+    );
+
+    let reader = Connection::open_in_memory().unwrap();
+    ducklake::connect_ducklake(&reader, &connstr, &data_path).unwrap();
+    // (prep_sample_idx, processing_idx, genome_idx, edge_num, run_status) of each row.
+    let candidates_for = |cohort: &[i64]| {
+        let cohort = cohort
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut stmt = reader
+            .prepare(&format!(
+                "SELECT prep_sample_idx, processing_idx, genome_idx, edge_num, run_status \
+                 FROM qiita_lake.placement_genome_candidate_current([{placement}]::BIGINT[], \
+                 [{cohort}]::BIGINT[]) ORDER BY ALL"
+            ))
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    };
+    let unplaced = prep_sample + 1;
+    let cohort = [prep_sample, unplaced];
+    // The types the control plane's answer schema reads, the NULL branches included.
+    let types = reader
+        .prepare(&format!(
+            "SELECT column_type FROM (DESCRIBE SELECT * FROM \
+             qiita_lake.placement_genome_candidate_current([{placement}]::BIGINT[], \
+             [{prep_sample}]::BIGINT[]))"
+        ))
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        types,
+        ["BIGINT", "BIGINT", "BIGINT", "BIGINT", "DOUBLE", "DOUBLE", "DOUBLE", "VARCHAR"]
+    );
+    let current = |g: i64, e: i64| {
+        (
+            prep_sample,
+            Some(placement),
+            Some(g),
+            Some(e),
+            ducklake::PLACEMENT_RUN_CURRENT.to_string(),
+        )
+    };
+    let unplaced_row = (
+        unplaced,
+        None,
+        None,
+        None,
+        ducklake::PLACEMENT_RUN_UNPLACED.to_string(),
+    );
+    assert_eq!(
+        candidates_for(&cohort),
+        vec![
+            current(901, 7),
+            current(901, 8),
+            current(902, 5),
+            current(902, 6),
+            current(903, 1),
+            current(903, 2),
+            current(903, 3),
+            current(905, 10),
+            unplaced_row.clone(),
+        ]
+    );
+
+    // Re-assembly: another membership, so the run is no longer current.
+    register_parquets(
+        &connstr,
+        &data_path,
+        &[(
+            "assembly_membership",
+            &membership_values(&[(979_101, "UNBINNED", "c1", 901)]),
+        )],
+        base_ticket + 2,
+    );
+    assert_eq!(
+        candidates_for(&cohort),
+        vec![
+            (
+                prep_sample,
+                Some(placement),
+                None,
+                None,
+                ducklake::PLACEMENT_RUN_STALE.to_string(),
+            ),
+            unplaced_row,
+        ],
+        "a stale run has its one row and no candidate"
+    );
+    assert_eq!(
+        candidates_for(&[prep_sample + 2]),
+        vec![(
+            prep_sample + 2,
+            None,
+            None,
+            None,
+            ducklake::PLACEMENT_RUN_UNPLACED.to_string()
+        )],
+        "only the cohort asked, with no run of the placement"
+    );
+
+    let _ = reader.execute_batch(&cleanup);
+}
+
 /// A re-registered myloasm run supersedes every one of its tables, including one
 /// that is empty this time: the delete keys come from `myloasm_run`, so an empty
 /// `myloasm_mapping` still removes the earlier run's mapping rows.
@@ -3129,6 +3421,7 @@ fn an_empty_myloasm_table_still_supersedes_the_runs_rows() {
         let conn = Connection::open_in_memory().unwrap();
         ducklake::connect_ducklake(&conn, &connstr, &data_path).unwrap();
         ducklake::ensure_myloasm_tables(&conn).unwrap();
+        ducklake::ensure_registered_file_table(&conn).unwrap();
         conn.execute_batch(&format!(
             "DELETE FROM qiita_lake.myloasm_run WHERE {where_clause};
              DELETE FROM qiita_lake.myloasm_mapping WHERE {where_clause};"

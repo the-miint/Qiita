@@ -1,10 +1,8 @@
 """Contract tests for `cli._common.fetch_binary` — the generic bulk-binary read.
 
-Nothing here is about the genome map; it is the transport helper's own behavior,
-pinned with a real socket server because the CLI's `httpx.Response` fakes yield a
-whole body as one chunk and so never exercise the loop.
-
-The map's own wire properties live in `tests/test_genome_map_parquet_contract.py`.
+It is the transport helper's own behavior, pinned with a real socket server because
+the CLI's `httpx.Response` fakes yield a whole body as one chunk and so never exercise
+the loop.
 """
 
 import socket
@@ -14,7 +12,7 @@ import time
 import httpx
 import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
-from qiita_common.parquet import PARQUET_MEDIA_TYPE
+from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE as MEDIA_TYPE
 
 from qiita_control_plane.cli import _common
 
@@ -42,7 +40,7 @@ def _serve_once(handler):
 
 def _headers(length):
     return (
-        b"HTTP/1.1 200 OK\r\nContent-Type: " + PARQUET_MEDIA_TYPE.encode() + b"\r\n"
+        b"HTTP/1.1 200 OK\r\nContent-Type: " + MEDIA_TYPE.encode() + b"\r\n"
         b"Content-Length: " + str(length).encode() + b"\r\n\r\n"
     )
 
@@ -53,10 +51,10 @@ def test_fetch_binary_returns_a_complete_body():
     payload = b"P" * 200_000
     port = _serve_once(lambda c: c.sendall(_headers(len(payload)) + payload))
     body, content_type = _common.fetch_binary(
-        f"http://{LOOPBACK_HOST}:{port}", "tok", "/x", accept=PARQUET_MEDIA_TYPE
+        f"http://{LOOPBACK_HOST}:{port}", "tok", "/x", accept=MEDIA_TYPE
     )
     assert body == payload
-    assert content_type == PARQUET_MEDIA_TYPE
+    assert content_type == MEDIA_TYPE
 
 
 def test_fetch_binary_gives_up_below_the_floor_rate():
@@ -76,7 +74,7 @@ def test_fetch_binary_gives_up_below_the_floor_rate():
             f"http://{LOOPBACK_HOST}:{port}",
             "tok",
             "/x",
-            accept=PARQUET_MEDIA_TYPE,
+            accept=MEDIA_TYPE,
             floor_rate=1_000_000,
             slack=0.2,
         )
@@ -91,9 +89,7 @@ def test_fetch_binary_raises_on_a_body_cut_short():
     payload = b"P" * 200_000
     port = _serve_once(lambda c: c.sendall(_headers(len(payload)) + payload[: len(payload) // 2]))
     with pytest.raises(httpx.RemoteProtocolError):
-        _common.fetch_binary(
-            f"http://{LOOPBACK_HOST}:{port}", "tok", "/x", accept=PARQUET_MEDIA_TYPE
-        )
+        _common.fetch_binary(f"http://{LOOPBACK_HOST}:{port}", "tok", "/x", accept=MEDIA_TYPE)
 
 
 def test_fetch_binary_accepts_a_chunked_body_with_no_content_length():
@@ -107,15 +103,13 @@ def test_fetch_binary_accepts_a_chunked_body_with_no_content_length():
 
     def chunked(conn):
         conn.sendall(
-            b"HTTP/1.1 200 OK\r\nContent-Type: " + PARQUET_MEDIA_TYPE.encode() + b"\r\n"
+            b"HTTP/1.1 200 OK\r\nContent-Type: " + MEDIA_TYPE.encode() + b"\r\n"
             b"Transfer-Encoding: chunked\r\n\r\n"
         )
         conn.sendall(b"%x\r\n" % len(payload) + payload + b"\r\n0\r\n\r\n")
 
     port = _serve_once(chunked)
-    body, _ = _common.fetch_binary(
-        f"http://{LOOPBACK_HOST}:{port}", "tok", "/x", accept=PARQUET_MEDIA_TYPE
-    )
+    body, _ = _common.fetch_binary(f"http://{LOOPBACK_HOST}:{port}", "tok", "/x", accept=MEDIA_TYPE)
     assert body == payload
 
 
@@ -126,7 +120,7 @@ def test_fetch_binary_still_bounds_a_body_with_no_content_length():
 
     def slow_chunked(conn):
         conn.sendall(
-            b"HTTP/1.1 200 OK\r\nContent-Type: " + PARQUET_MEDIA_TYPE.encode() + b"\r\n"
+            b"HTTP/1.1 200 OK\r\nContent-Type: " + MEDIA_TYPE.encode() + b"\r\n"
             b"Transfer-Encoding: chunked\r\n\r\n"
         )
         for i in range(0, len(payload), 5_000):
@@ -140,7 +134,7 @@ def test_fetch_binary_still_bounds_a_body_with_no_content_length():
             f"http://{LOOPBACK_HOST}:{port}",
             "tok",
             "/x",
-            accept=PARQUET_MEDIA_TYPE,
+            accept=MEDIA_TYPE,
             floor_rate=10_000_000,
             slack=0.2,
         )
@@ -159,7 +153,7 @@ class _FakeStream:
 
     def __init__(self, chunks_at, headers=None):
         self.chunks_at = chunks_at  # [(elapsed_seconds, payload), ...]
-        self.headers = headers or {"content-type": PARQUET_MEDIA_TYPE}
+        self.headers = headers or {"content-type": MEDIA_TYPE}
         self.is_success = True
 
     def __enter__(self):
@@ -188,7 +182,7 @@ def _drive(monkeypatch, chunks_at, **kwargs):
     ticks = iter([0.0, *(at for at, _ in chunks_at)])
     monkeypatch.setattr(_common.time, "monotonic", lambda: next(ticks))
     monkeypatch.setattr(_common.httpx, "stream", lambda *a, **k: stream)
-    return _common.fetch_binary("http://cp", "tok", "/x", accept=PARQUET_MEDIA_TYPE, **kwargs)
+    return _common.fetch_binary("http://cp", "tok", "/x", accept=MEDIA_TYPE, **kwargs)
 
 
 def test_a_transfer_that_dips_and_recovers_is_not_abandoned(monkeypatch):
@@ -256,9 +250,7 @@ def test_an_error_body_is_read_before_the_status_is_raised():
 
     port = _serve_once(not_found)
     with pytest.raises(httpx.HTTPStatusError) as exc:
-        _common.fetch_binary(
-            f"http://{LOOPBACK_HOST}:{port}", "tok", "/x", accept=PARQUET_MEDIA_TYPE
-        )
+        _common.fetch_binary(f"http://{LOOPBACK_HOST}:{port}", "tok", "/x", accept=MEDIA_TYPE)
     assert exc.value.response.status_code == 404
     assert "Reference not found" in exc.value.response.text
 
@@ -273,6 +265,6 @@ def test_a_json_body_is_posted(monkeypatch):
         return _FakeStream([(0.0, b"P")])
 
     monkeypatch.setattr(_common.httpx, "stream", stream)
-    _common.fetch_binary("http://cp", "tok", "/x", accept=PARQUET_MEDIA_TYPE, json={"a": 1})
-    _common.fetch_binary("http://cp", "tok", "/x", accept=PARQUET_MEDIA_TYPE)
+    _common.fetch_binary("http://cp", "tok", "/x", accept=MEDIA_TYPE, json={"a": 1})
+    _common.fetch_binary("http://cp", "tok", "/x", accept=MEDIA_TYPE)
     assert sent == [("POST", {"a": 1}), ("GET", None)]

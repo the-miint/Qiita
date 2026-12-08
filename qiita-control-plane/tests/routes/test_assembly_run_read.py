@@ -6,8 +6,10 @@
   may ask and how the run is authorized.
 * ``GET /assembly/{prep_sample_idx}/{processing_idx}/genome-map`` — that run's
   contig -> genome lookup, the de novo arm's twin of the reference genome map.
-* ``GET /assembly/{prep_sample_idx}/{processing_idx}/genome-quality/parquet`` — that
-  run's genomes with their CheckM scores, behind the genome map's gates.
+* ``POST /assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget`` — the
+  tickets for that run's genome map and CheckM rows, behind the genome map's gates.
+* ``POST /assembly/{processing_idx}/placement/doget`` — the ticket for where a
+  cohort's genomes of one assembly processing sit on a reference's tree.
 
 They are together because they share an authorization ladder that runs in the
 opposite order to the alignment routes' — access first, existence second — and that
@@ -18,39 +20,42 @@ import base64
 import json
 import secrets
 import struct
-import threading
 import uuid
 
-import pyarrow as pa
-import pyarrow.flight as flight
-import pyarrow.parquet as pq
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_ASSEMBLY_GENOME_MAP,
-    URL_ASSEMBLY_GENOME_MAP_PARQUET,
-    URL_ASSEMBLY_GENOME_QUALITY_PARQUET,
+    URL_ASSEMBLY_GENOME_MAP_DOGET,
+    URL_ASSEMBLY_PLACEMENT_DOGET,
     URL_ASSEMBLY_RUN_DOGET,
 )
 from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
     ASSEMBLED_SEQUENCE_TABLE,
+    ASSEMBLY_GENOME_MAP_TABLE,
     BIN_QUALITY_TABLE,
     KIND_LCG,
     KIND_MAG,
 )
 from qiita_common.auth_constants import Scope
+from qiita_common.models import ProcessingStatus
+from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
 
-from qiita_control_plane.denovo_genome_quality import genome_quality_parquet
-from qiita_control_plane.repositories.processing import mint_processing
+from qiita_control_plane.repositories.processing import (
+    mint_processing,
+    transition_processing_status,
+)
+from qiita_control_plane.routes._helpers import REFERENCE_NOT_FOUND_DETAIL
 from qiita_control_plane.testing.db_seeds import (
     seed_bare_feature,
+    seed_bare_reference,
     seed_biosample_with_sequenced_prep_sample,
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
-from qiita_control_plane.testing.flight import fake_bin_quality
+from qiita_control_plane.testing.flight import fake_placement
 
 pytestmark = pytest.mark.db
 
@@ -172,6 +177,7 @@ async def run(postgres_pool):
         "unminted_run": unminted_run,
         "pairs": {(features["lcg"], genomes["lcg"]), (features["mag"], genomes["mag"])},
         "genomes": genomes,
+        "principal_idx": principal_idx,
     }
 
     await teardown_entity_graph(
@@ -197,8 +203,8 @@ def _map_url(prep_sample_idx: int, processing_idx: int) -> str:
     )
 
 
-def _map_parquet_url(prep_sample_idx: int, processing_idx: int) -> str:
-    return URL_ASSEMBLY_GENOME_MAP_PARQUET.format(
+def _map_doget_url(prep_sample_idx: int, processing_idx: int) -> str:
+    return URL_ASSEMBLY_GENOME_MAP_DOGET.format(
         prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
     )
 
@@ -341,175 +347,240 @@ async def test_genome_map_refuses_over_its_cap_rather_than_truncating(ctx, run, 
     assert str(len(run["pairs"])) in resp.json()["detail"]
 
 
-async def test_genome_map_parquet_serves_the_same_pairs_uncapped(ctx, run, monkeypatch):
-    """The Parquet form is the same rows, and unlike the JSON form it has no cap.
-
-    The cap is patched to 1 so both routes answer the same run in one test: the
-    JSON route refuses, the Parquet route serves the whole map. `ROWS_SQL` is
-    shared text, so this asserts that sharing rather than re-deriving the pairs.
-    """
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
+async def test_genome_map_doget_signs_the_map_and_its_checkm_rows_for_the_run(
+    ctx, run, monkeypatch
+):
+    """One ticket for the run's genome map and one for its CheckM rows, each naming
+    this run and prep_sample only. Unlike the JSON map there is no cap: the cap is
+    patched to 1, the JSON route refuses, and the tickets are still signed."""
     monkeypatch.setattr("qiita_control_plane.routes.assembly.GENOME_MAP_HARD_CAP", 1)
-    refused = await ctx["admin"].get(_map_url(run["prep_sample_idx"], run["minted_run"]))
+    ps, minted = run["prep_sample_idx"], run["minted_run"]
+    refused = await ctx["admin"].get(_map_url(ps, minted))
     assert refused.status_code == 413, refused.text
 
-    served = await ctx["admin"].get(_map_parquet_url(run["prep_sample_idx"], run["minted_run"]))
-    assert served.status_code == 200, served.text
-    table = pq.read_table(pa.BufferReader(pa.py_buffer(served.content)))
-    assert (
-        set(
-            zip(
-                table.column("feature_idx").to_pylist(),
-                table.column("genome_idx").to_pylist(),
-            )
-        )
-        == run["pairs"]
-    )
+    resp = await ctx["admin"].post(_map_doget_url(ps, minted))
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    run_filter = {"prep_sample_idx": [ps], "processing_idx": [minted]}
+    for field, table in (
+        ("genome_map_ticket", ASSEMBLY_GENOME_MAP_TABLE),
+        ("genome_quality_ticket", BIN_QUALITY_TABLE),
+    ):
+        payload = _decode_ticket_payload(body[field])
+        assert (payload["table"], payload["filter"]) == (table, run_filter)
 
 
-async def test_genome_map_parquet_still_refuses_unminted_memberships(ctx, run):
-    """ACCEPTANCE: the 422 gate runs ahead of the body on the Parquet route too.
-
-    Dropping the cap does not drop the gate. A map short by a contig does not read
-    as short downstream — it reads as a genome that covered more of a smaller
-    length than it did — and no property of Parquet catches that, because the body
-    is complete and correct for the rows that exist. Both forms run
-    `_authorize_assembly_genome_map`, so the two cannot drift.
-    """
-    resp = await ctx["admin"].get(_map_parquet_url(run["prep_sample_idx"], run["unminted_run"]))
+async def test_genome_map_doget_still_refuses_unminted_memberships(ctx, run):
+    """The 422 gate runs before anything is signed. A map short by a contig does not
+    read as short downstream: it reads as a genome that covered more of a smaller
+    length than it did. The JSON map and this route share
+    `_authorize_assembly_genome_map`, so the two cannot drift."""
+    resp = await ctx["admin"].post(_map_doget_url(run["prep_sample_idx"], run["unminted_run"]))
     assert resp.status_code == 422, resp.text
     assert "assembly-genome backfill" in resp.json()["detail"]
 
 
-async def test_genome_map_parquet_404s_a_run_that_never_assembled(ctx, run):
-    """Same answer as the JSON form: the client recipe reads this 404 as "no de
-    novo arm for this prep_sample" and degrades to reference-only."""
-    resp = await ctx["admin"].get(_map_parquet_url(run["prep_sample_idx"], 10**9))
+async def test_genome_map_doget_404s_a_run_that_never_assembled(ctx, run):
+    """Same answer as the JSON form: the client reads this 404 as "no de novo arm for
+    this prep_sample" and degrades to reference-only."""
+    resp = await ctx["admin"].post(_map_doget_url(run["prep_sample_idx"], 10**9))
     assert resp.status_code == 404, resp.text
 
 
-async def test_genome_map_parquet_checks_access_before_existence(ctx, run):
-    """The disclosure order the JSON twin pins, on the new route: a caller with no
-    access to the prep_sample gets 403 for a run that does not exist, never a 404
-    that would confirm what does."""
-    resp = await ctx["user"].get(_map_parquet_url(run["prep_sample_idx"], 10**9))
+async def test_genome_map_doget_checks_access_before_existence(ctx, run):
+    """A caller with no access to the prep_sample gets 403 for a run that does not
+    exist, never a 404 that would confirm what does."""
+    resp = await ctx["user"].post(_map_doget_url(run["prep_sample_idx"], 10**9))
     assert resp.status_code == 403, resp.text
 
 
 # ---------------------------------------------------------------------------
-# The genome quality
+# The placements
 # ---------------------------------------------------------------------------
 
 
-def _quality_url(prep_sample_idx: int, processing_idx: int) -> str:
-    return URL_ASSEMBLY_GENOME_QUALITY_PARQUET.format(
-        prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
+@pytest_asyncio.fixture
+async def placements(postgres_pool, run, monkeypatch):
+    """A reference, and placements of the minted run minted as the runner mints them:
+    the current settings on build 7001 at cap fraction 0.25 (`current`), and beside it
+    one at another cap fraction, one on another build, one with an older krepp and one
+    with an older JEST version; behind faked krepp build and version reads."""
+    from qiita_common.placement_constants import (
+        JEST_VERSION_BINDING,
+        PLACEMENT_PROCESSING_VERSION,
+        PLACEMENT_PROCESSING_WORKFLOW,
+    )
+
+    from qiita_control_plane.runner import placement_processing_params
+
+    state = fake_placement(monkeypatch)
+    state["build"] = 7001
+    reference_idx = await seed_bare_reference(
+        postgres_pool, label="placement", created_by_idx=run["principal_idx"]
+    )
+    minted = {}
+    for name, build, krepp, cap, jest in (
+        ("current", 7001, state["krepp"], 0.25, None),
+        ("other_cap", 7001, state["krepp"], 0.5, None),
+        ("other_build", 7002, state["krepp"], 0.25, None),
+        ("older_krepp", 7001, "older-krepp", 0.25, None),
+        ("older_jest", 7001, state["krepp"], 0.25, "0.0.1"),
+    ):
+        params = placement_processing_params(
+            assembly_processing_idx=run["minted_run"],
+            reference_index_idx=build,
+            placer_version=krepp,
+            cap_fraction=cap,
+        )
+        if jest is not None:
+            params[JEST_VERSION_BINDING] = jest
+        async with postgres_pool.acquire() as conn:
+            row = await mint_processing(
+                conn,
+                workflow=PLACEMENT_PROCESSING_WORKFLOW,
+                version=PLACEMENT_PROCESSING_VERSION,
+                params=params,
+            )
+        minted[name] = row["processing_idx"]
+    hashes = {
+        r["processing_idx"]: bytes(r["params_hash"]).hex()
+        for r in await postgres_pool.fetch(
+            "SELECT processing_idx, params_hash FROM qiita.processing"
+            " WHERE processing_idx = ANY($1::bigint[])",
+            list(minted.values()),
+        )
+    }
+    yield {"state": state, "idx": minted, "hash": hashes, "reference_idx": reference_idx}
+    await postgres_pool.execute(
+        "DELETE FROM qiita.processing WHERE processing_idx = ANY($1::bigint[])",
+        list(minted.values()),
+    )
+    await postgres_pool.execute(
+        "DELETE FROM qiita.reference WHERE reference_idx = $1", reference_idx
     )
 
 
-@pytest.fixture
-def bin_quality(monkeypatch):
-    return fake_bin_quality(monkeypatch)
+def _placement_url(processing_idx: int) -> str:
+    return URL_ASSEMBLY_PLACEMENT_DOGET.format(processing_idx=processing_idx)
 
 
-async def test_genome_quality_serves_each_genome_with_its_scores(ctx, run, bin_quality):
-    """One row per MAG/LCG genome of the run, keyed by `genome_idx`, with the
-    scores of the `bin_quality` row carrying that genome; the ticket names this run
-    and prep_sample only."""
-    ps = run["prep_sample_idx"]
-    bin_quality["rows"] = [
-        (ps, run["genomes"]["lcg"], 97.5, 0.5),
-        (ps, run["genomes"]["mag"], 60.0, 12.0),
-    ]
-    resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
-    assert resp.status_code == 200, resp.text
-    table = pq.read_table(pa.BufferReader(pa.py_buffer(resp.content)))
-    # The types `qiita feature-table build` stages these columns as.
-    assert table.schema == pa.schema(
-        [
-            ("genome_idx", pa.int64()),
-            ("completeness", pa.float64()),
-            ("contamination", pa.float64()),
-        ]
+def _placement_body(run, placements, **overrides) -> dict:
+    return {
+        "reference_idx": placements["reference_idx"],
+        "prep_sample_idx": [run["prep_sample_idx"]],
+        "cap_fraction": 0.25,
+    } | overrides
+
+
+async def test_placement_signs_the_current_placements_ticket(ctx, run, placements):
+    """The ticket names the placement that the current settings mint at the asked cap
+    fraction, and the cohort, on the candidate surface; the answer names the placement
+    by its params_hash and counts the four others."""
+    ps, state, idx = run["prep_sample_idx"], placements["state"], placements["idx"]
+    resp = await ctx["admin"].post(
+        _placement_url(run["minted_run"]), json=_placement_body(run, placements)
     )
-    assert sorted(table.to_pylist(), key=lambda r: r["genome_idx"]) == sorted(
-        [
-            {"genome_idx": run["genomes"]["lcg"], "completeness": 97.5, "contamination": 0.5},
-            {"genome_idx": run["genomes"]["mag"], "completeness": 60.0, "contamination": 12.0},
-        ],
-        key=lambda r: r["genome_idx"],
+    assert resp.status_code == 201, resp.text
+    answer = resp.json()
+    expected_filter = {"processing_idx": [idx["current"]], "prep_sample_idx": [ps]}
+    assert answer["placement_params_hash"] == placements["hash"][idx["current"]]
+    assert answer["placements_under_other_settings"] == 4
+    payload = _decode_ticket_payload(answer["ticket"])
+    assert (payload["table"], payload["filter"]) == (
+        PLACEMENT_GENOME_CANDIDATE_TABLE,
+        expected_filter,
     )
-    assert bin_quality["filters"] == [
-        (BIN_QUALITY_TABLE, {"prep_sample_idx": [ps], "processing_idx": [run["minted_run"]]})
-    ]
+    assert state["filters"] == [(PLACEMENT_GENOME_CANDIDATE_TABLE, expected_filter)]
 
 
-async def test_genome_quality_builds_its_parquet_off_the_event_loop(
-    ctx, run, bin_quality, monkeypatch
+@pytest.mark.parametrize("no_placement", ["no active build", "no placement on the build"])
+async def test_placement_without_a_current_placement_answers_no_ticket(
+    ctx, run, placements, no_placement
 ):
-    ps = run["prep_sample_idx"]
-    bin_quality["rows"] = [
-        (ps, run["genomes"]["lcg"], 97.5, 0.5),
-        (ps, run["genomes"]["mag"], 60.0, 12.0),
-    ]
-    loop_thread = threading.get_ident()
-    seen: list[int] = []
-
-    def recording(table):
-        seen.append(threading.get_ident())
-        return genome_quality_parquet(table)
-
-    monkeypatch.setattr("qiita_control_plane.routes.assembly.genome_quality_parquet", recording)
-    resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
-    assert resp.status_code == 200, resp.text
-    assert seen and loop_thread not in seen
+    """No ticket and no params_hash, and every placement of the assembly processing
+    counted as under other settings."""
+    state = placements["state"]
+    state["build"] = None if no_placement == "no active build" else 7999
+    resp = await ctx["admin"].post(
+        _placement_url(run["minted_run"]), json=_placement_body(run, placements)
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json() == {
+        "ticket": None,
+        "placement_params_hash": None,
+        "placements_under_other_settings": 5,
+    }
+    assert state["filters"] == []
 
 
-async def test_genome_quality_refuses_a_run_with_an_unscored_genome(ctx, run, bin_quality):
-    """The MAG has a score and the LCG does not: 422, not a table one genome short."""
-    ps = run["prep_sample_idx"]
-    bin_quality["rows"] = [(ps, run["genomes"]["mag"], 60.0, 12.0)]
-    resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
-    assert resp.status_code == 422, resp.text
-    assert "no usable CheckM score" in resp.json()["detail"]
-    assert "backfill" not in resp.json()["detail"]
-
-
-async def test_genome_quality_refuses_rows_loaded_without_a_genome_idx(ctx, run, bin_quality):
-    """Rows loaded before `bin_quality` had `genome_idx` match no genome: 422, and the
-    detail names the backfill that rewrites them."""
-    ps = run["prep_sample_idx"]
-    bin_quality["rows"] = [(ps, None, 97.5, 0.5), (ps, None, 60.0, 12.0)]
-    resp = await ctx["admin"].get(_quality_url(ps, run["minted_run"]))
-    assert resp.status_code == 422, resp.text
-    detail = resp.json()["detail"]
-    assert "2 of the run's CheckM rows were loaded before each row recorded its genome" in detail
-    assert "assembly-gene-call backfill on the host" in detail
-
-
-async def test_genome_quality_runs_the_genome_map_gates_before_reading_the_lake(
-    ctx, run, bin_quality
+async def test_placement_does_not_read_a_deprecated_current_placement(
+    ctx, run, placements, postgres_pool
 ):
-    """403 without access, 422 on unminted memberships, 404 on a run that never
-    assembled, each before any `bin_quality` ticket is signed."""
-    ps = run["prep_sample_idx"]
-    no_access = await ctx["user"].get(_quality_url(ps, run["minted_run"]))
-    unminted = await ctx["admin"].get(_quality_url(ps, run["unminted_run"]))
-    missing = await ctx["admin"].get(_quality_url(ps, 10**9))
+    """The placement that the current settings mint, once deprecated, gets no ticket,
+    and the four other placements are counted without it."""
+    state, idx = placements["state"], placements["idx"]
+    await transition_processing_status(
+        postgres_pool,
+        processing_idx=idx["current"],
+        status=ProcessingStatus.DEPRECATED,
+        reason="test",
+        superseded_by=None,
+        principal_idx=run["principal_idx"],
+    )
+    resp = await ctx["admin"].post(
+        _placement_url(run["minted_run"]), json=_placement_body(run, placements)
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json() == {
+        "ticket": None,
+        "placement_params_hash": None,
+        "placements_under_other_settings": 4,
+    }
+    assert state["filters"] == []
+
+
+async def test_placement_reads_the_asked_cap_fraction(ctx, run, placements):
+    state, idx = placements["state"], placements["idx"]
+    resp = await ctx["admin"].post(
+        _placement_url(run["minted_run"]), json=_placement_body(run, placements, cap_fraction=0.5)
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["placement_params_hash"] == placements["hash"][idx["other_cap"]]
+    assert state["filters"][-1][1]["processing_idx"] == [idx["other_cap"]]
+
+
+@pytest.mark.parametrize("cap_fraction", [0, 1.5])
+async def test_placement_refuses_a_cap_fraction_outside_the_range(
+    ctx, run, placements, cap_fraction
+):
+    resp = await ctx["admin"].post(
+        _placement_url(run["minted_run"]),
+        json=_placement_body(run, placements, cap_fraction=cap_fraction),
+    )
+    assert resp.status_code == 422, resp.text
+    assert placements["state"]["filters"] == []
+
+
+async def test_placement_runs_its_gates_before_signing(ctx, run, placements):
+    """403 without access, even for an unknown reference; then 404 on an unknown
+    reference, 422 naming a placement as the assembly, 404 on a run that never
+    assembled; each before any ticket is signed."""
+    state = placements["state"]
+    body = _placement_body(run, placements)
+    unknown = {**body, "reference_idx": 10**9}
+    no_access = await ctx["user"].post(_placement_url(run["minted_run"]), json=body)
+    no_access_unknown = await ctx["user"].post(_placement_url(run["minted_run"]), json=unknown)
+    unknown_ref = await ctx["admin"].post(_placement_url(run["minted_run"]), json=unknown)
+    placement = await ctx["admin"].post(_placement_url(placements["idx"]["current"]), json=body)
+    missing = await ctx["admin"].post(_placement_url(10**9), json=body)
     assert no_access.status_code == 403, no_access.text
-    assert unminted.status_code == 422, unminted.text
-    assert "assembly-genome backfill" in unminted.json()["detail"]
+    assert no_access_unknown.status_code == 403, no_access_unknown.text
+    assert unknown_ref.status_code == 404, unknown_ref.text
+    assert unknown_ref.json()["detail"] == REFERENCE_NOT_FOUND_DETAIL
+    assert placement.status_code == 422, placement.text
+    assert "is a placement" in placement.json()["detail"]
     assert missing.status_code == 404, missing.text
-    assert bin_quality["filters"] == []
-
-
-async def test_genome_quality_answers_502_when_the_data_plane_read_fails(ctx, run, bin_quality):
-    bin_quality["error"] = flight.FlightUnavailableError("data plane down")
-    resp = await ctx["admin"].get(_quality_url(run["prep_sample_idx"], run["minted_run"]))
-    assert resp.status_code == 502, resp.text
-    assert "data plane down" in resp.json()["detail"]
+    assert state["filters"] == []
 
 
 # ---------------------------------------------------------------------------

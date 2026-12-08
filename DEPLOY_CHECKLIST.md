@@ -79,6 +79,43 @@ _None yet._
 - `[operator]` (#985) EBV clean-up of `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0, by `docs/runbooks/host-index-rebuild.md`: flag `chrEBV` and `HG02738#2#JBJXQK010000057.1` (step 2), `qiita reference derive-host` v1.1 (step 3), and verify it (step 4).
 - `[operator]` (#985) Once the derived reference is `active`: repoint the human illumina profile at it (step 5); for each active mask naming the old builds, `qiita-admin host-filter-profile mask-successor` (step 6); then `qiita-admin output-equivalence open mask <old> <successor>` and `decide … --verdict similar`, citing the data check that found no stored reads affected (step 7). No re-mask and no deprecation.
 
+- `[operator]` **Fill the lake's `genome_idx` in `assembly_membership` and `bin_quality` from
+  Postgres** after the restart (the data plane must serve the new `lake_genome_unfilled` /
+  `fill_lake_genome_idx` DoActions). The de novo genome map and genome quality now stream from
+  the lake and refuse a NULL `genome_idx`; on 2026-12-07 the lake held 182,885 such
+  `assembly_membership` MAG/LCG rows and 5,328 such `bin_quality` rows, all in the same 52 runs.
+  Dry run first: the `runs Postgres cannot fill whole` line should read 0 (a run listed there
+  is left out, with its reason: `unstamped`, which `backfill assembly-genome` stamps before a
+  rerun; `unstamped, ENA-flagged`, which that backfill skips; `absent from Postgres`; or
+  `scores without a subject`, which needs the run's lake rows changed). Then `--execute`: the `runs
+  with NULL genome_idx left in the lake` line, which it prints from a fresh read after the fill,
+  should read 0. Run as the control plane's service user, whose writes under
+  `PATH_SCRATCH/staging` the data plane already reads. (#1007)
+  ```bash
+  # [operator] in the pulled checkout
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
+    /home/qiita/qiita-miint/qiita-control-plane/.venv/bin/qiita-admin backfill lake-genome'
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
+    /home/qiita/qiita-miint/qiita-control-plane/.venv/bin/qiita-admin backfill lake-genome --execute'
+  ```
+
+- `[operator]` **Fill the lake's new `feature_genome` mirror from Postgres** after the restart
+  (the data plane must serve the new `sync_feature_genome` DoAction). The reference genome map
+  now streams from the lake and the client refuses it unless it holds the pair count and
+  checksum Postgres holds, so until this has run every `qiita feature-table build` that reads a
+  reference genome map with at least one pair is refused (the server-side build job reads
+  Postgres, so it is not refused); on 2026-12-07 `qiita.feature_genome` held 298,423 rows. Dry
+  run first, then `--execute`, then expect the `mirror rows after replace` line to equal the
+  `qiita.feature_genome rows` line. Each later reference load ends by replacing it (the new
+  `sync-feature-genome` workflow step). (#1007)
+  ```bash
+  # [operator] in the pulled checkout
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
+    /home/qiita/qiita-miint/qiita-control-plane/.venv/bin/qiita-admin reference feature-genome-sync'
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
+    /home/qiita/qiita-miint/qiita-control-plane/.venv/bin/qiita-admin reference feature-genome-sync --execute'
+  ```
+
 ### Notes (no host action)
 
 - (#985) Host references: contigs can be flagged not-host (`qiita-admin reference host-contig-flag`), a host reference derived without them (`qiita reference derive-host`, the new `host-reference-derive` workflow, synced by the usual `qiita-admin actions sync`), a host-filter profile repointed through `qiita-admin host-filter-profile repoint` (PATCH `/host-filter-profile/{idx}`, `mask_definition:lifecycle`) rather than a SQL `UPDATE`, and an existing mask given its successor on the repointed builds without a submission (`qiita-admin host-filter-profile mask-successor`, POST `/mask-definition/{idx}/successor`, `mask_definition:lifecycle`). Procedure, including the EBV clean-up of `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0: `docs/runbooks/host-index-rebuild.md`. No new scopes; the PAT that runs it needs `reference:read`, `reference:write`, `reference:exclusion:write` and `mask_definition:lifecycle`.
@@ -89,6 +126,32 @@ _None yet._
   an ENA import creating it, and the wait passes 3 s; they used to wait and fail with a 500 after
   10 s. The detail says another transaction holds it; if that import rolls back, the same request
   then succeeds.
+- (#1007) **The control plane and data plane go out together.** The new
+  `POST /api/v1/assembly/{processing_idx}/placement/doget` signs a
+  `placement_genome_candidate` DoGet ticket, and that surface joins the data plane's
+  `ALLOWED_TABLES` in the same change. A data plane that predates it refuses the ticket
+  (`unknown table`), so `qiita feature-table build --denovo-alignment-idx … --tree`
+  fails; every other route, `placement-run/current`
+  included, is unaffected. The standard `redeploy.md` restarts both, so this is an ordering
+  fact rather than a step.
+- (#1007) `GET /api/v1/reference/{reference_idx}/genome-map/parquet` is removed: a
+  `qiita feature-table build` from an older client fails on it until the client is upgraded.
+  The four reference-load workflows (`reference-add`, `local-reference-add`,
+  `host-reference-add`, `local-host-reference-add`) gain a last `sync-feature-genome` step,
+  which the deploy's `qiita-admin actions sync` (`redeploy.md`) picks up; a load whose sync
+  fails still succeeds, and `qiita-admin reference feature-genome-sync --execute` reconciles the
+  mirror.
+- (#1007) `GET /api/v1/assembly/{prep_sample_idx}/{processing_idx}/membership/parquet` is
+  removed: a `qiita assembly export` from an older client fails on it until the client is
+  upgraded. The new client streams the rows as the `assembly_membership` DoGet, which, like
+  `placement_genome_candidate`, a data plane that predates it refuses.
+- (#1007) `GET /api/v1/assembly/{prep_sample_idx}/{processing_idx}/genome-map/parquet` and
+  `.../genome-quality/parquet` are removed: a `qiita feature-table build --denovo-alignment-idx`
+  from an older client fails on them until the client is upgraded. The new client streams the
+  `assembly_genome_map` and `bin_quality` DoGets that `POST .../genome-map/doget` signs; a data
+  plane that predates `assembly_genome_map` refuses its ticket. A run whose lake rows still
+  carry a NULL `genome_idx` is refused by the new client until the bucket-6 `backfill
+  lake-genome` step has run.
 
 
 ## Deployed history

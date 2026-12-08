@@ -436,8 +436,7 @@ def fetch_binary(
     `json`, POST `json` as the request instead of a GET.
 
     Returns `(body, content_type)`. The type is handed back rather than checked
-    here because only the caller knows what it asked for; `PARQUET_MEDIA_TYPE`'s
-    comment names that as the client's assertion.
+    here because only the caller knows what it asked for, and asserts it.
 
     Two independent bounds, because they catch different failures:
 
@@ -453,8 +452,8 @@ def fetch_binary(
     while httpx yields decompressed ones. A rate check needs neither, and the
     loop below never has to ask whether a body is complete.
 
-    Verifying what arrived is the CALLER's, and the format is what does it — a
-    Parquet body cut short fails to parse. This adds only the transport's own
+    Verifying what arrived is the CALLER's, and the format is what does it — an
+    Arrow IPC body cut short fails to parse. This adds only the transport's own
     check, which httpx raises when a peer closes early against a declared length.
     """
     with httpx.stream(

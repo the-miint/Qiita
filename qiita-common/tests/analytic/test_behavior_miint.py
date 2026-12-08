@@ -1182,11 +1182,13 @@ def _stage_phylogeny(
     conn.execute(ft.phylogeny_table_sql("_phylo_src"))
 
 
-def _shear(conn) -> ft.TreeClearance:
-    """Drive the shear protocol as the client does: define the two arguments, diagnose,
-    check, then run what the clearance carries."""
-    for sql in ft.shear_input_statements():
+def _shear(conn, *, denovo: bool = False) -> ft.TreeClearance:
+    """Drive the shear protocol as the client does: define the shear's inputs, insert
+    the placements, diagnose, check, then run what the clearance carries."""
+    for sql in ft.shear_input_statements(denovo=denovo):
         conn.execute(sql)
+    (has_placements,) = conn.execute(ft.placement_exists_sql()).fetchone()
+    conn.execute(ft.resolved_tree_sql(has_placements=has_placements))
     cursor = conn.execute(ft.tree_diagnostics_sql())
     names = [d[0] for d in cursor.description]
     clearance = ft.check_tree_diagnostics(**dict(zip(names, cursor.fetchone(), strict=True)))
@@ -1230,6 +1232,108 @@ def test_the_sheared_tree_sums_the_branch_length_of_a_collapsed_ancestor(tmp_pat
     # inner2 survives (it keeps two children) and the root is renamed to nothing by the
     # shear; neither is a tip.
     assert sum(1 for row in rows if row[5]) == 3
+
+
+def _stage_denovo(conn, edge: dict[str, int], placements: list[tuple]) -> None:
+    """Published de novo genomes QF900-QF904 and their map: QF900, QF901 and QF904 from
+    prep_sample 1, QF902 from prep_sample 2 (its run is stale), QF903 from prep_sample 3
+    (its assembly run has no current placement). `placements` are `(genome_idx, edge
+    name, like_weight_ratio, params_hash)` rows of prep_sample 1, staged as the client
+    stages a candidate stream."""
+    conn.execute(
+        f"INSERT INTO {ft.GENOME_LABEL_TABLE} (genome_idx, feature_id) "
+        f"VALUES (900, 'QF900'), (901, 'QF901'), (902, 'QF902'), (903, 'QF903'), "
+        f"(904, 'QF904')"
+    )
+    conn.execute(
+        f"CREATE TABLE {ft.DENOVO_MAP_TABLE} AS SELECT * FROM (VALUES "
+        f"(1::BIGINT, 9000::BIGINT, 900::BIGINT), (1, 9010, 901), (2, 9020, 902), "
+        f"(3, 9030, 903), (1, 9040, 904)) t(prep_sample_idx, contig_id, genome_id)"
+    )
+    conn.execute(ft.placement_candidate_staging_sql())
+    for genome, edge_name, lwr, params_hash in placements:
+        conn.execute(
+            f"INSERT INTO {ft.PLACEMENT_CANDIDATE_STAGING_TABLE} VALUES"
+            " (1, 50, ?, ?, ?, 0.05, 0.01, 'current', ?)",
+            [genome, edge[edge_name], lwr, params_hash],
+        )
+    conn.execute(
+        f"INSERT INTO {ft.PLACEMENT_CANDIDATE_STAGING_TABLE} (prep_sample_idx,"
+        " processing_idx, run_status, placement_params_hash) VALUES (2, 50, 'stale', 'aa11')"
+    )
+    conn.execute(ft.denovo_placement_table_sql())
+    conn.execute("CREATE TABLE _no_placement AS SELECT 3::BIGINT AS prep_sample_idx")
+    conn.execute(ft.denovo_placement_gap_table_sql("_no_placement"))
+    conn.execute(ft.drop_placement_candidate_staging_sql())
+
+
+def _edges(conn) -> dict[str, int]:
+    conn.execute(f"UPDATE {ft.PHYLOGENY_TABLE} SET edge_id = node_index")
+    return dict(
+        conn.execute(
+            f"SELECT f.name, n.edge_id FROM {ft.PHYLOGENY_TABLE} n "
+            f"JOIN _tip_feature f USING (feature_idx)"
+        ).fetchall()
+    )
+
+
+def test_a_placed_de_novo_genome_is_a_tip_and_the_others_are_counted(tmp_path):
+    """QF900 has two candidates and is inserted on the one that miint keeps (c10's
+    edge; https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements); QF904
+    on its one candidate (c20's edge). QF901 has no candidate, QF902's run is stale and
+    QF903's assembly run has no current placement, so the three are left out and
+    counted, two of them by reason. The placed tip and the node it splits c10's edge at
+    carry no `edge_id`; c10 keeps its own, and its branch is cut at `distal_length`.
+    """
+    with _labeled() as conn:
+        _stage_phylogeny(conn, tmp_path)
+        edge = _edges(conn)
+        _stage_denovo(
+            conn,
+            edge,
+            [(900, "c10", 0.6, "h1"), (900, "c20", 0.4, "h1"), (904, "c40", 0.9, "h2")],
+        )
+        clearance = _shear(conn, denovo=True)
+        rows = _sheared(conn)
+        (hashes,) = zip(*conn.execute(ft.placement_params_hashes_sql()).fetchall(), strict=True)
+
+    assert (
+        clearance.tips,
+        clearance.denovo_without_placement,
+        clearance.denovo_stale_run,
+        clearance.denovo_no_current_placement,
+        clearance.has_placements,
+    ) == (5, 3, 1, 1, True)
+    tips = {
+        name: (branch, edge_id, parent)
+        for _, name, branch, edge_id, parent, is_tip in rows
+        if is_tip
+    }
+    assert set(tips) == {"GCF_000000100", "GCF_000000200", "GCF_000000400", "QF900", "QF904"}
+    assert tips["QF900"][1] is None
+    assert tips["QF900"][0] == pytest.approx(0.01)
+    # QF900 and c10 share the node that split c10's edge; c10 keeps its edge_id and the
+    # distal part of its branch.
+    assert tips["QF900"][2] == tips["GCF_000000100"][2]
+    assert tips["GCF_000000100"][1] == edge["c10"]
+    assert tips["GCF_000000100"][0] == pytest.approx(0.05)
+    assert tips["QF904"][2] == tips["GCF_000000400"][2]
+    # Each placement with a row for a published genome.
+    assert hashes == ("h1", "h2")
+
+
+def test_tree_resolve_placement_refuses_an_empty_placement_table(tmp_path):
+    """Why `resolved_tree_sql` shears the renamed tree itself when nothing was placed
+    (duckdb-miint#539)."""
+    with _labeled() as conn:
+        _stage_phylogeny(conn, tmp_path)
+        for sql in ft.shear_input_statements(denovo=False):
+            conn.execute(sql)
+        with pytest.raises(duckdb.InvalidInputException, match="is empty"):
+            conn.execute(
+                f"SELECT * FROM tree_resolve_placement("
+                f"'{ft.SHEAR_INPUT_RELATION}', '{ft.PLACEMENT_INPUT_RELATION}')"
+            ).fetchall()
 
 
 def test_an_unpublished_tip_is_sheared_away_rather_than_published_by_its_own_name(tmp_path):

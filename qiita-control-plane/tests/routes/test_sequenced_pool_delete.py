@@ -36,6 +36,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_study,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.flight import real_refusal
 
 pytestmark = pytest.mark.db
 
@@ -818,6 +819,45 @@ async def test_delete_pool_issues_ducklake_purge(
         assert body["read_mask_rows_deleted"] == 3
         # The data plane was handed the pool's (single) prep_sample.
         assert stub_data_plane_purge == [[ids["prep_sample_idx"]]]
+    finally:
+        await _cleanup(postgres_pool, ids)
+
+
+@pytest.mark.parametrize("error", ["refusal", "flight"], ids=["refused", "flight-error-control"])
+async def test_delete_pool_dataplane_refusal_is_502(
+    admin_client, postgres_pool, human_admin_session, monkeypatch, error
+):
+    """A data-plane refusal reaches pyarrow as `ArrowInvalid`, not a `FlightError`;
+    the route answers it 502 as it does a `FlightError` (the control), and the pool
+    survives for a retry."""
+    import pyarrow as pa
+
+    ids = await _seed_pool_with_sample(postgres_pool, human_admin_session["principal_idx"])
+    raised = (
+        pa.ArrowInvalid(real_refusal("refused"))
+        if error == "refusal"
+        else _flight.FlightUnavailableError("data plane down")
+    )
+
+    def _do_action(action_type, data_plane_url, token, timeout_seconds=None):
+        raise raised
+
+    from qiita_control_plane.actions import library
+
+    # The real primitive, which this file's autouse fixture stubs: the refusal is
+    # converted inside it.
+    monkeypatch.setattr(_sr_routes, "delete_pool_reads_data", library.delete_pool_reads_data)
+    monkeypatch.setattr(library, "_do_action", _do_action)
+    try:
+        resp = await admin_client.delete(_url(ids))
+        assert resp.status_code == 502, resp.text
+        assert "nothing removed yet" in resp.json()["detail"]
+        assert (
+            await postgres_pool.fetchval(
+                "SELECT 1 FROM qiita.sequenced_pool WHERE idx = $1", ids["pool_idx"]
+            )
+            == 1
+        )
     finally:
         await _cleanup(postgres_pool, ids)
 

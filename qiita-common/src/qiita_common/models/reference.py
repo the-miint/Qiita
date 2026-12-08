@@ -568,6 +568,30 @@ class ReferenceExclusionMutationResponse(BaseModel):
     synced_feature_count: int
 
 
+class ReferenceFeatureGenomeSyncResponse(BaseModel):
+    """Result of POST /reference/feature-genome/sync: the rows of the data plane's
+    `feature_genome` mirror after it was replaced from `qiita.feature_genome`."""
+
+    synced_row_count: int
+
+
+class ReferenceGenomeMapTicketResponse(BaseModel):
+    """POST /reference/{reference_idx}/genome-map/doget: a DoGet ticket for the
+    reference's `reference_genome_map` surface, and how many `(feature_idx,
+    genome_idx)` pairs Postgres holds for it with their checksum, which the client
+    checks the stream against (`_stage_genome_map` in `qiita feature-table build`
+    says why).
+
+    `pair_checksum` is `sum(feature_idx * genome_idx)` over the pairs, in decimal
+    digits. A string, not a JSON number: the sum passes 2**63 on a large reference
+    (feature_idx and genome_idx each run past 10**7), and a JSON reader that parses
+    numbers as doubles, as many do, would round it."""
+
+    ticket: str
+    pair_count: int
+    pair_checksum: str = Field(pattern=r"^[0-9]+$")
+
+
 class ReferenceExclusionSyncResponse(BaseModel):
     """Result of a force-resync (POST /reference/exclusion/sync): the number of
     excluded feature_idx now materialized in the data plane's exclusion mirror
@@ -673,9 +697,10 @@ class GenomeMapResponse(BaseModel):
     """Returned by GET /reference/{reference_idx}/genome-map: the whole
     reference's feature_idx → genome lookup, rolling alignment rows up to genomes.
 
-    The same rows are served uncapped at `GET .../genome-map/parquet`, which is
-    what a caller refused by the 413 below should call instead — and what the
-    client-side feature-table recipe reads.
+    The same pairs are streamed uncapped, without the provenance columns, on the
+    ticket `POST .../genome-map/doget` answers, which is what a caller refused by the
+    413 below should call instead — and what the client-side feature-table recipe
+    reads.
 
     One entry per (feature, genome) pair, ordered by (feature_idx, genome_idx). A
     feature shared across genomes (a plasmid) contributes one entry per genome, so
@@ -687,7 +712,7 @@ class GenomeMapResponse(BaseModel):
     short lookup table yields a WRONG feature table rather than a partial one. A
     200 is always the complete map, so the field could only ever be False — and a
     boolean that never varies is one a caller checks instead of the status
-    code. The Parquet form has no cap at all: `routes/_helpers.GENOME_MAP_HARD_CAP`
+    code. The streamed form has no cap at all: `routes/_helpers.GENOME_MAP_HARD_CAP`
     bounds this representation, not the data."""
 
     reference_idx: Annotated[int, Field(gt=0)]
@@ -711,7 +736,7 @@ class AssemblyGenomeMapResponse(BaseModel):
     each prep_sample's reads to both genomes.
 
     Refuses over its cap the way its reference twin does, for the same reason, and
-    has the same uncapped Parquet sibling at `.../genome-map/parquet`, and
+    has the same kind of uncapped streamed twin, at `POST .../genome-map/doget`, and
     carries no `truncated` for the same reason. 404s a run that never assembled —
     an unknown prep_sample, an unknown processing_idx, and a real pair that
     assembled nothing are one answer, matching the assembly DoGet routes."""
@@ -749,9 +774,9 @@ class AssemblyMembershipResponse(BaseModel):
     serves UNBINNED contigs too and does not read `genome_idx` at all. A contig in
     two subjects of the run is two entries.
 
-    Refuses over its cap with a 413 rather than truncating, and has an uncapped
-    Parquet sibling at `.../membership/parquet`, for the reason
-    `AssemblyGenomeMapResponse` gives.
+    Refuses over its cap with a 413 rather than truncating, for the reason
+    `AssemblyGenomeMapResponse` gives; the uncapped form is the human assembly run
+    mint's `assembly_membership` DoGet.
     """
 
     prep_sample_idx: Annotated[int, Field(gt=0)]

@@ -79,7 +79,7 @@ def placement_settings_params(
         "placer": PLACER_KREPP,
         PLACER_VERSION_BINDING: placer_version,
         "placer_settings": dict(PLACER_SETTINGS),
-        "cap_fraction": require_cap_fraction(cap_fraction),
+        CAP_FRACTION_BINDING: require_cap_fraction(cap_fraction),
         JEST_VERSION_BINDING: JEST_VERSION,
         JEST_PRE_ALPHA_BINDING: JEST_PRE_ALPHA,
         JEST_POST_ALPHA_BINDING: JEST_POST_ALPHA,

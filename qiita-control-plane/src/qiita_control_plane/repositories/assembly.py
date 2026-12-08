@@ -541,11 +541,9 @@ ASSEMBLY_GENOME_MAP_PAIRS_SQL = _ASSEMBLY_GENOME_MAP_FROM + _ASSEMBLY_GENOME_MAP
 # cannot differ.
 _ASSEMBLY_GENOME_SOURCE_JOIN = " JOIN qiita.genome g ON g.genome_idx = am.genome_idx"
 
-# The four-column, ordered row set BOTH map forms serve — the capped JSON read
-# (`fetch_assembly_genome_map`, which appends its LIMIT as `$3`) and the uncapped
-# Parquet body (`actions.library.assembly_genome_map_parquet`, which binds no
-# further placeholder). The reference twin `GENOME_MAP_ROWS_SQL` carries why the
-# text is shared rather than copied.
+# The four-column, ordered row set the capped JSON read serves
+# (`fetch_assembly_genome_map`, which appends its LIMIT as `$3`). The uncapped map is
+# the data plane's `assembly_genome_map` surface, which reads the lake copy.
 ASSEMBLY_GENOME_MAP_ROWS_SQL = (
     "SELECT DISTINCT am.feature_idx, am.genome_idx, g.source, g.source_id"
     + _ASSEMBLY_GENOME_MAP_FROM
@@ -673,16 +671,16 @@ async def count_assembly_membership_without_genome(
 # The export reads: every membership row of one run, and the readable roster
 # =============================================================================
 
-# One run's membership rows, every kind, with the assembler's report — the row set
-# both membership forms serve (the capped JSON read appends its LIMIT as `$3`; the
-# uncapped Parquet body binds nothing further). No `genome_idx` and no kind
+# One run's membership rows, every kind, with the assembler's report — the capped
+# JSON read's row set (it appends its LIMIT as `$3`). No `genome_idx` and no kind
 # allowlist, which are the two things that separate it from the genome map: an
 # export names a subject by `(kind, bin_id)`, and a residue contig is a subject a
 # person may want to look at even though no feature table counts it.
 #
 # The Postgres copy, which keeps a superseded row where the lake's copy replaced it
-# (`routes/assembly.py` module docstring). A consumer pairing these rows with the
-# run's streamed contigs compares the two feature sets rather than trusting either.
+# (`routes/assembly.py` module docstring). The uncapped form is the data plane's
+# `assembly_membership` surface over the lake's copy, which `qiita assembly export`
+# streams beside the run's contigs.
 ASSEMBLY_MEMBERSHIP_ROWS_SQL = (
     "SELECT feature_idx, kind, bin_id, raw_name, circularity, depth, mult"
     " FROM qiita.assembly_membership"

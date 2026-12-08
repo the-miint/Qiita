@@ -2772,6 +2772,49 @@ async def test_run_action_primitive_sync_reference_exclusion_stages_under_worksp
     assert captured["data_plane_url"] == "grpc://dp:50051"
 
 
+async def test_run_action_primitive_sync_feature_genome_stages_under_workspace(
+    tmp_path, monkeypatch
+):
+    """The sync-feature-genome arm threads the pool, keys and a workspace dest to its
+    primitive, as the exclusion arm does, and binds no output."""
+    from qiita_common.actions import WorkflowAction
+    from qiita_common.api_paths import LibraryPrimitive
+
+    from qiita_control_plane.actions import library as _lib
+    from qiita_control_plane.runner import _run_action_primitive
+
+    captured: dict = {}
+
+    async def _spy(pool, *, dest, signing_key, data_plane_url):
+        captured.update(
+            pool=pool, dest=dest, signing_key=signing_key, data_plane_url=data_plane_url
+        )
+        return {"synced_row_count": 7, "synced": True}
+
+    monkeypatch.setitem(_lib.LIBRARY, LibraryPrimitive.SYNC_FEATURE_GENOME, _spy)
+    pool = object()
+    entry = WorkflowAction(kind="action", name="sync-feature-genome", inputs=[], outputs=[])
+    out = await _run_action_primitive(
+        run_context(
+            pool=pool,
+            scope_target={"kind": "reference", "reference_idx": 1},
+            work_ticket_idx=1,
+            signing_key=b"\x00" * 32,
+            data_plane_url="grpc://dp:50051",
+        ),
+        entry,
+        {},
+        tmp_path,
+    )
+    assert out == {}
+    assert captured == {
+        "pool": pool,
+        "dest": tmp_path / "feature_genome.parquet",
+        "signing_key": b"\x00" * 32,
+        "data_plane_url": "grpc://dp:50051",
+    }
+
+
 # =============================================================================
 # Block-scope wiring (bulk-block read-mask): scope target + reconcile-block arm
 # =============================================================================

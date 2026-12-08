@@ -401,8 +401,8 @@ class AssemblyRunDoGetTicketRequest(BaseModel):
     The scientist-facing counterpart of ``AssemblyDoGetTicketRequest``: the run is
     named in the PATH, so the only thing left for the body is which surface to
     read. Same signed filter, same data-plane resolution. The closed ``table`` set
-    is the service route's plus ``bin_quality`` (``ASSEMBLY_RUN_DOGET_TABLES`` in
-    the route).
+    is the service route's plus ``bin_quality`` and ``assembly_membership``
+    (``ASSEMBLY_RUN_DOGET_TABLES`` in the route).
 
     Deliberately not a subclass of its twin: the identifiers moving from body to
     path is the whole difference, and inheriting the pair back in would let a
@@ -412,6 +412,51 @@ class AssemblyRunDoGetTicketRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     table: str = Field(min_length=1, max_length=MAX_TABLE_NAME_LENGTH)
+
+
+class AssemblyPlacementRequest(BaseModel):
+    """Body for POST /api/v1/assembly/{processing_idx}/placement/doget: the cohort
+    of one assembly processing whose subjects' placements a feature table's tree
+    inserts, the reference that the table is built on, and the cap fraction of the
+    placement to read. The route reads the placement on that reference's active krepp
+    build."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reference_idx: Annotated[int, Field(gt=0)]
+    prep_sample_idx: PrepSampleCohort
+    cap_fraction: Annotated[float, Field(gt=0, le=1)]
+
+
+class AssemblyGenomeMapTicketResponse(BaseModel):
+    """Answer of POST /api/v1/assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget:
+    base64 tickets for one run's genome map (`assembly_constants.ASSEMBLY_GENOME_MAP_TABLE`)
+    and its CheckM rows (`assembly_constants.BIN_QUALITY_TABLE`)."""
+
+    genome_map_ticket: str
+    genome_quality_ticket: str
+
+
+class AssemblyPlacementTicketResponse(BaseModel):
+    """Answer of POST /api/v1/assembly/{processing_idx}/placement/doget.
+
+    `ticket` (base64) streams the candidate placements of the cohort's runs of the
+    placement that the current settings mint for the assembly processing
+    (`placement_constants.PLACEMENT_GENOME_CANDIDATE_TABLE`), and
+    `placement_params_hash` (hex) names that placement; both are None when the assembly
+    processing has no such placement. `placements_under_other_settings` counts its
+    other active placements: under other settings, on another krepp build or at another
+    cap fraction."""
+
+    ticket: str | None
+    placement_params_hash: str | None
+    placements_under_other_settings: Annotated[int, Field(ge=0)]
+
+    @model_validator(mode="after")
+    def _ticket_and_hash_together(self) -> AssemblyPlacementTicketResponse:
+        if (self.ticket is None) != (self.placement_params_hash is None):
+            raise ValueError("ticket and placement_params_hash are both set or both None")
+        return self
 
 
 class ReadDoGetTicketRequest(BaseModel):

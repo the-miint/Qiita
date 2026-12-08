@@ -96,12 +96,10 @@ async def reference_sequence_set_hash(
     return digest.hexdigest()
 
 
-# The (feature, genome) pair set for one reference — THE definition, shared by
-# all three readers of it: this module's fetch and count, and
-# `actions.library.export_member_genome`'s Parquet cursor. Those three are
-# required to agree (the compute job consumes the Parquet, the client consumes
-# the map, and the count names the size the fetch refused), and sharing the text
-# is what makes agreeing structural rather than a promise in three docstrings.
+# The (feature, genome) pair set for one reference — THE definition: every reader of
+# the pair set in Postgres composes its query from this text, so the compute job's
+# Parquet, the capped map, and the counts the routes answer describe the same pairs
+# rather than promising to in each reader's docstring.
 # `$1` is the reference_idx; callers bind it in that position. Split in two only
 # because SQL puts every JOIN ahead of the WHERE and the fetch has one more.
 _GENOME_MAP_PAIRS_FROM = (
@@ -118,12 +116,10 @@ GENOME_MAP_PAIRS_SQL = _GENOME_MAP_PAIRS_FROM + _GENOME_MAP_PAIRS_WHERE
 # 1M-member reference, for an answer that could not differ.
 _GENOME_SOURCE_JOIN = " JOIN qiita.genome g ON g.genome_idx = fg.genome_idx"
 
-# The four-column, ordered row set BOTH map forms serve — the capped JSON read
-# (this module's `fetch_genome_map`, which appends its LIMIT as `$2`) and the
-# uncapped Parquet body (`actions.library.genome_map_parquet`, which binds no
-# further placeholder). Shared as text for the reason `GENOME_MAP_PAIRS_SQL` is:
-# the two forms answer the same question, and a client that got a different
-# answer from each would have no way to tell which one built its feature table.
+# The four-column, ordered row set the capped JSON read serves (this module's
+# `fetch_genome_map`, which appends its LIMIT as `$2`). The uncapped form is the data
+# plane's `reference_genome_map` surface over the lake's `feature_genome` mirror; the
+# ticket route answers `genome_map_fingerprint` beside it.
 GENOME_MAP_ROWS_SQL = (
     "SELECT rm.feature_idx, fg.genome_idx, g.source, g.source_id"
     + _GENOME_MAP_PAIRS_FROM
@@ -161,6 +157,21 @@ async def count_genome_map(db: asyncpg.Pool | asyncpg.Connection, reference_idx:
     they are 2x or 100x over the cap.
     """
     return await db.fetchval("SELECT count(*)" + GENOME_MAP_PAIRS_SQL, reference_idx)
+
+
+async def genome_map_fingerprint(
+    db: asyncpg.Pool | asyncpg.Connection, reference_idx: int
+) -> tuple[int, int]:
+    """The reference's pair count, as `count_genome_map` answers it, and
+    `sum(feature_idx * genome_idx)` over the same pairs, exact (`numeric`): what the
+    genome-map ticket route answers beside the ticket. A relink of a feature to another
+    genome keeps the count and moves the sum."""
+    count, checksum = await db.fetchrow(
+        "SELECT count(*), coalesce(sum(rm.feature_idx::numeric * fg.genome_idx), 0)"
+        + GENOME_MAP_PAIRS_SQL,
+        reference_idx,
+    )
+    return count, int(checksum)
 
 
 async def count_reference_shards(db: asyncpg.Pool | asyncpg.Connection, reference_idx: int) -> int:

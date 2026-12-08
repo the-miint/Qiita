@@ -21,6 +21,7 @@ import duckdb
 import pytest
 from qiita_common.assembly_constants import KIND_LCG, KIND_MAG, KIND_UNBINNED
 from qiita_common.models import GenomeSource
+from qiita_common.models.ena import EnaStatus
 from qiita_common.placement_constants import MEMBERSHIP_FINGERPRINT_SQL
 
 from qiita_control_plane.actions import library as lib
@@ -30,6 +31,7 @@ from qiita_control_plane.actions.sequenced_pool import (
 )
 from qiita_control_plane.backfill.assembly_genome import (
     BackfillPlan,
+    SkippedRun,
     apply_backfill,
     plan_backfill,
 )
@@ -433,18 +435,37 @@ async def test_backfill_stamps_unminted_rows_and_then_reports_nothing(postgres_p
 
 async def test_flagged_sequenced_sample_excluded_from_backfill_plan(postgres_pool, tmp_path):
     """A prep_sample whose sequenced_sample is ENA-flagged is left out of the
-    backfill plan entirely."""
+    backfill plan's subjects, and only its rows without a genome_idx are counted as
+    skipped; an unflagged prep_sample in the same plan is planned, not skipped."""
     principal_idx, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-flagged"
     )
     run_idx = pool_idx = None
+    other = None
     try:
+        _, other, other_proc, other_ref, other_feats, other_paths = await _setup(
+            postgres_pool, tmp_path, label="agm-unflagged"
+        )
         await lib.write_assembly_membership(postgres_pool, prep, proc, *paths)
+        # Every row but one loses its genome_idx, so the skipped count must leave the
+        # stamped row out.
         await postgres_pool.execute(
-            "UPDATE qiita.assembly_membership SET genome_idx = NULL WHERE prep_sample_idx = $1",
+            "UPDATE qiita.assembly_membership SET genome_idx = NULL WHERE prep_sample_idx = $1"
+            " AND feature_idx <> (SELECT min(feature_idx) FROM qiita.assembly_membership"
+            " WHERE prep_sample_idx = $1)",
             prep,
         )
-        await postgres_pool.execute("DELETE FROM qiita.genome WHERE prep_sample_idx = $1", prep)
+        await postgres_pool.execute(
+            "DELETE FROM qiita.genome g WHERE g.prep_sample_idx = $1 AND NOT EXISTS"
+            " (SELECT 1 FROM qiita.assembly_membership am WHERE am.genome_idx = g.genome_idx)",
+            prep,
+        )
+        await lib.write_assembly_membership(postgres_pool, other, other_proc, *other_paths)
+        await postgres_pool.execute(
+            "UPDATE qiita.assembly_membership SET genome_idx = NULL WHERE prep_sample_idx = $1",
+            other,
+        )
+        await postgres_pool.execute("DELETE FROM qiita.genome WHERE prep_sample_idx = $1", other)
 
         run_idx, pool_idx, _ss_idx = await seed_sequenced_sample_subtype(
             postgres_pool,
@@ -453,13 +474,30 @@ async def test_flagged_sequenced_sample_excluded_from_backfill_plan(postgres_poo
             sequenced_pool_item_id=f"item-{secrets.token_hex(4)}",
         )
         await postgres_pool.execute(
-            "UPDATE qiita.sequenced_sample SET ena_status = 'suppressed',"
+            "UPDATE qiita.sequenced_sample SET ena_status = $2,"
             " ena_availability_checked_at = now() WHERE prep_sample_idx = $1",
             prep,
+            EnaStatus.SUPPRESSED,
         )
 
         plan = await plan_backfill(postgres_pool)
         assert [s for s in plan.subjects if s.prep_sample_idx == prep] == []
+        unstamped = await postgres_pool.fetchval(
+            "SELECT count(*) FROM qiita.assembly_membership"
+            " WHERE prep_sample_idx = $1 AND genome_idx IS NULL",
+            prep,
+        )
+        stamped = await postgres_pool.fetchval(
+            "SELECT count(*) FROM qiita.assembly_membership"
+            " WHERE prep_sample_idx = $1 AND genome_idx IS NOT NULL",
+            prep,
+        )
+        assert stamped == 1
+        assert [s for s in plan.skipped_flagged if s.prep_sample_idx == prep] == [
+            SkippedRun(prep, proc, unstamped)
+        ]
+        assert [s for s in plan.subjects if s.prep_sample_idx == other] != []
+        assert [s for s in plan.skipped_flagged if s.prep_sample_idx == other] == []
     finally:
         if pool_idx is not None:
             await postgres_pool.execute(
@@ -468,6 +506,13 @@ async def test_flagged_sequenced_sample_excluded_from_backfill_plan(postgres_poo
             await postgres_pool.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
             await postgres_pool.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
         await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        if other is not None:
+            await _teardown(
+                postgres_pool,
+                prep_sample_idx=other,
+                reference_idx=other_ref,
+                feature_idxs=other_feats,
+            )
 
 
 async def test_the_pool_delete_order_is_what_unblocks_a_prep_sample(postgres_pool, tmp_path):

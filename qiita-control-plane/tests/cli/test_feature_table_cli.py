@@ -1,15 +1,16 @@
 """Unit tests for the client-side feature-table recipe's maps and relabel
 (`qiita_control_plane.cli.user.feature_table`) — no DB, no server, no data plane.
 
-Covers the route helpers — patching `httpx.request` for the JSON mints and
-`httpx.stream` for the two Parquet maps — what each response becomes once staged
-into DuckDB, and the relabel driver. The analytic and every refusal the relabel makes
+Covers the route helpers — patching `httpx.request` for the JSON mints and a fake
+Flight client for the genome map stream — what each becomes once staged into DuckDB,
+and the relabel driver. The analytic and every refusal the relabel makes
 are pinned against real miint in `qiita-common`'s
 `tests/analytic/test_behavior_miint.py`; what is specific here is the boundary
 between a REST response and a DuckDB relation, where a wrong column type or a lost
 row would surface as a confusing bind error two steps later.
 """
 
+import base64
 import json
 
 import duckdb
@@ -17,11 +18,13 @@ import httpx
 import pytest
 from qiita_common import analytic as ft
 from qiita_common.api_paths import (
-    URL_ASSEMBLY_GENOME_MAP_PARQUET,
+    PATH_ASSEMBLY_GENOME_MAP_DOGET,
+    PATH_ASSEMBLY_PREFIX,
+    PATH_REFERENCE_GENOME_MAP_DOGET,
+    PATH_REFERENCE_PREFIX,
     URL_EXPORTED_IDENTIFIER,
-    URL_REFERENCE_GENOME_MAP_PARQUET,
 )
-from qiita_common.parquet import PARQUET_COMPRESSION, PARQUET_MEDIA_TYPE
+from qiita_common.models import ReferenceGenomeMapTicketResponse
 
 from qiita_control_plane.cli.user import feature_table as ftc
 from qiita_control_plane.miint import connect_with_miint
@@ -80,111 +83,134 @@ def _fake_request(captured, *, status=200, json_body=None, text=""):
     return fake_request
 
 
-def _fake_stream(captured, *, status=200, content=b"", headers_out=None):
-    """Stand in for `httpx.stream`, which is what `fetch_binary` uses."""
-    import contextlib
-
-    @contextlib.contextmanager
-    def fake_stream(method, url, headers=None, timeout=None, **kwargs):
-        captured["method"] = method
-        captured["url"] = url
-        captured["headers"] = headers
-        captured["timeout"] = timeout
-        request = httpx.Request(method, url)
-        yield httpx.Response(
-            status,
-            content=content,
-            request=request,
-            headers=headers_out or {"content-type": PARQUET_MEDIA_TYPE},
-        )
-
-    return fake_stream
+_MAP_TICKET = b"genome-map-ticket"
 
 
-def _parquet_body(entries):
-    import pyarrow as pa
-    import pyarrow.parquet as pq
+class _MapFlightClient:
+    """Serves one genome map stream, and the `count_doget` it is checked against."""
 
-    sink = pa.BufferOutputStream()
-    pq.write_table(genome_map_table(entries), sink, compression=PARQUET_COMPRESSION)
-    return sink.getvalue().to_pybytes()
+    def __init__(self, entries):
+        self._table = genome_map_table(entries).select(["feature_idx", "genome_idx"])
+
+    def do_get(self, ticket, *options):
+        assert ticket.ticket == _MAP_TICKET
+        table = self._table
+
+        class _Stream:
+            def to_reader(self):
+                return table.to_reader()
+
+        return _Stream()
+
+    def do_action(self, action, *options):
+        import pyarrow.flight as flight
+
+        assert action.type == "count_doget"
+        return [flight.Result(json.dumps({"count": self._table.num_rows}).encode())]
 
 
-def test_fetch_genome_map_reads_the_parquet_route(monkeypatch):
-    """The client reads the Parquet form, not the JSON one — the JSON route 413s
-    above `GENOME_MAP_HARD_CAP`, which the deploy's references exceed."""
-    captured: dict = {}
-    monkeypatch.setattr(
-        ftc._common.httpx, "stream", _fake_stream(captured, content=_parquet_body(_ENTRIES))
+def _checksum(entries) -> int:
+    return sum(e["feature_idx"] * e["genome_idx"] for e in entries)
+
+
+def _map_ticket(pair_count: int, pair_checksum: int) -> ReferenceGenomeMapTicketResponse:
+    return ReferenceGenomeMapTicketResponse(
+        ticket=base64.b64encode(_MAP_TICKET).decode(),
+        pair_count=pair_count,
+        pair_checksum=str(pair_checksum),
     )
 
-    table = ftc._fetch_genome_map("http://cp", "qk_tok", reference_idx=7)
-    assert captured["method"] == "GET"
-    assert captured["url"] == f"http://cp{URL_REFERENCE_GENOME_MAP_PARQUET.format(reference_idx=7)}"
-    assert table.to_pylist() == _ENTRIES
 
-
-def test_fetch_assembly_genome_map_reads_its_own_parquet_route(monkeypatch):
-    """The de novo fetcher's URL, which nothing else asserts — the build tests
-    monkeypatch this function away, so a wrong `.format()` key would ship unseen.
-    Its reference twin has the same test above."""
-    captured: dict = {}
-    monkeypatch.setattr(
-        ftc._common.httpx, "stream", _fake_stream(captured, content=_parquet_body(_ENTRIES))
+def _stage_map(conn, entries, *, postgres=None, pair_count: int | None = None) -> None:
+    """Stage `entries` as the stream, against the count and checksum of `postgres`
+    (default: the same pairs), or `pair_count` in place of its count."""
+    postgres = entries if postgres is None else postgres
+    ftc._stage_genome_map(
+        conn,
+        _MapFlightClient(entries),
+        _map_ticket(len(postgres) if pair_count is None else pair_count, _checksum(postgres)),
+        reference_idx=7,
     )
 
-    table = ftc._fetch_assembly_genome_map(
+
+def test_the_genome_map_ticket_is_minted_on_its_own_route(monkeypatch):
+    """The mint's path, which the build tests replace with a fake."""
+    captured: dict = {}
+
+    def _call(method, base_url, token, path, **kwargs):
+        captured.update(method=method, path=path)
+        return {"ticket": "bWFw", "pair_count": 3, "pair_checksum": "12345678901234567890123"}
+
+    monkeypatch.setattr(ftc._common, "call", _call)
+    minted = ftc._create_genome_map_ticket("http://cp", "qk_tok", reference_idx=7)
+    assert captured == {
+        "method": "POST",
+        "path": PATH_REFERENCE_PREFIX + PATH_REFERENCE_GENOME_MAP_DOGET.format(reference_idx=7),
+    }
+    assert (minted.ticket, minted.pair_count, minted.pair_checksum) == (
+        "bWFw",
+        3,
+        "12345678901234567890123",
+    )
+
+
+def test_a_genome_map_short_of_its_pair_count_is_refused():
+    """The stream comes from the lake's `feature_genome` mirror; a count other than the
+    one Postgres answered is a mirror out of step, refused naming the resync, because a
+    map short by a pair rolls that feature up to no genome."""
+    with connect_with_miint() as conn:
+        with pytest.raises(RuntimeError, match="reference feature-genome-sync --execute"):
+            _stage_map(conn, _ENTRIES, pair_count=len(_ENTRIES) + 1)
+
+
+def test_a_relinked_genome_map_with_the_same_count_is_refused():
+    """A relink of a feature to another genome keeps the pair count; the checksum
+    moves, so a mirror that missed the relink is refused all the same."""
+    relinked = [dict(e) for e in _ENTRIES]
+    relinked[0]["genome_idx"] = 400
+    with connect_with_miint() as conn:
+        with pytest.raises(RuntimeError, match="differs from the reference's 3"):
+            _stage_map(conn, _ENTRIES, postgres=relinked)
+
+
+def test_a_genome_map_matching_count_and_checksum_is_staged():
+    with connect_with_miint() as conn:
+        _stage_map(conn, _ENTRIES)
+        assert conn.execute(f"SELECT count(*) FROM {ft.MAP_TABLE}").fetchone() == (3,)
+
+
+def test_a_genome_map_whose_checksum_passes_2_63_is_staged():
+    """The client's sum is HUGEINT (DuckDB 2.0.0), exact past 2**63 where a DOUBLE sum
+    would round, so a large reference's checksum equals Postgres's exact one."""
+    large = [
+        {"feature_idx": 3_037_000_500, "genome_idx": 3_037_000_500},
+        {"feature_idx": 9_007_199_254_740_993, "genome_idx": 3},
+    ]
+    assert _checksum(large) > 2**63
+    with connect_with_miint() as conn:
+        _stage_map(conn, large)
+        assert conn.execute(f"SELECT count(*) FROM {ft.MAP_TABLE}").fetchone() == (2,)
+
+
+def test_assembly_genome_tickets_are_minted_on_their_own_route(monkeypatch):
+    """The de novo mint's path, which nothing else asserts: the build tests replace
+    this function, so a wrong `.format()` key would ship unseen."""
+    captured: dict = {}
+
+    def _call(method, base_url, token, path, **kwargs):
+        captured.update(method=method, path=path)
+        return {"genome_map_ticket": "bWFw", "genome_quality_ticket": "cXVhbGl0eQ=="}
+
+    monkeypatch.setattr(ftc._common, "call", _call)
+    tickets = ftc._mint_assembly_genome_tickets(
         "http://cp", "qk_tok", prep_sample_idx=4, processing_idx=11
     )
-    assert captured["url"] == "http://cp" + URL_ASSEMBLY_GENOME_MAP_PARQUET.format(
-        prep_sample_idx=4, processing_idx=11
-    )
-    assert table.to_pylist() == _ENTRIES
-
-
-def test_a_map_body_that_is_not_parquet_is_named_not_parsed(monkeypatch):
-    """A wrong `Content-Type` is reported as what the server sent, rather than
-    reaching `read_table` and surfacing as an Arrow complaint about magic bytes."""
-    monkeypatch.setattr(
-        ftc._common.httpx,
-        "stream",
-        _fake_stream({}, content=b"<html>oops</html>", headers_out={"content-type": "text/html"}),
-    )
-    with pytest.raises(RuntimeError, match="text/html"):
-        ftc._fetch_genome_map("http://cp", "qk_tok", reference_idx=7)
-
-
-def test_fetch_genome_map_uses_the_bulk_timeout_not_the_shared_one(monkeypatch):
-    """This call gets a longer READ budget — above the gateway's own ceiling, so a
-    slow control plane surfaces as the gateway's 504 rather than a local
-    ReadTimeout. Connect keeps the shared, shorter budget: reaching the host is no
-    slower here than anywhere else, and a bare float would set every phase, making
-    an unreachable host take the read timeout to fail."""
-    captured: dict = {}
-    monkeypatch.setattr(
-        ftc._common.httpx, "stream", _fake_stream(captured, content=_parquet_body(_ENTRIES))
-    )
-
-    ftc._fetch_genome_map("http://cp", "qk_tok", reference_idx=7)
-    timeout = captured["timeout"]
-    assert timeout.read == ftc._common.BULK_READ_HTTP_TIMEOUT_SECONDS
-    assert timeout.read > ftc._common.GATEWAY_READ_TIMEOUT_SECONDS
-    assert timeout.connect == ftc._common.CLI_HTTP_TIMEOUT_SECONDS
-
-
-def test_a_refusal_from_the_map_route_reaches_the_caller(monkeypatch):
-    """There is nothing to fall back to: a lookup table silently missing rows yields
-    a WRONG feature table, not a short one. Any non-2xx has to arrive intact at
-    whoever can tell the user, body included."""
-    detail = "Reference not found"
-    monkeypatch.setattr(
-        ftc._common.httpx, "stream", _fake_stream({}, status=404, content=detail.encode())
-    )
-
-    with pytest.raises(httpx.HTTPStatusError) as exc:
-        ftc._fetch_genome_map("http://cp", "qk_tok", reference_idx=7)
-    assert exc.value.response.status_code == 404
-    assert detail in exc.value.response.text
+    assert captured == {
+        "method": "POST",
+        "path": PATH_ASSEMBLY_PREFIX
+        + PATH_ASSEMBLY_GENOME_MAP_DOGET.format(prep_sample_idx=4, processing_idx=11),
+    }
+    assert (tickets.genome_map_ticket, tickets.genome_quality_ticket) == ("bWFw", "cXVhbGl0eQ==")
 
 
 def test_mint_exported_identifiers_posts_the_alignment_and_the_cohort(monkeypatch):
@@ -226,7 +252,7 @@ def test_an_invalid_cohort_is_refused_before_the_round_trip(monkeypatch):
 def _staged(entries=None, identifiers=None, features=None):
     """Stage all three responses into a miint connection and describe what landed."""
     conn = connect_with_miint()
-    ftc._stage_genome_map(conn, genome_map_table(_ENTRIES if entries is None else entries))
+    _stage_map(conn, _ENTRIES if entries is None else entries)
     ftc._stage_exported_identifiers(conn, _IDENTIFIERS if identifiers is None else identifiers)
     ftc._stage_exported_features(conn, _FEATURES if features is None else features)
     return conn
@@ -296,7 +322,7 @@ def test_a_failed_staging_releases_its_source_too():
     fails on the relation that already exists, part-way through the loop."""
     with _staged() as conn:
         with pytest.raises(duckdb.CatalogException, match="already exists"):
-            ftc._stage_genome_map(conn, genome_map_table(_ENTRIES))
+            _stage_map(conn, _ENTRIES)
         with pytest.raises(duckdb.CatalogException):
             conn.execute(f"SELECT count(*) FROM {ftc._GENOME_MAP_SOURCE}")
 

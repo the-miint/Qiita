@@ -68,6 +68,7 @@ from qiita_common.models.ena_import import (
     ENA_IMPORT_BATCH_LIST_DEFAULT_LIMIT,
     ENA_IMPORT_BATCH_LIST_MAX_LIMIT,
 )
+from qiita_common.placement_constants import DEFAULT_CAP_FRACTION
 from qiita_common.work_ticket_constants import (
     FORCE_RESUBMIT_EXPLANATION,
 )
@@ -81,6 +82,7 @@ from .._reference_exclusion import add_user_exclusion_subparsers
 from .._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
 from ._helpers import (
     _UNSET,
+    _cap_fraction_arg,
     _handle_patch,
     _handle_read,
     _handle_study_scoped_call,
@@ -1696,8 +1698,32 @@ def _build_parser() -> argparse.ArgumentParser:
             " the rows this table publishes, as a node table (node_index, name,"
             " branch_length, edge_id, parent_index, is_tip) whose tip names are the"
             " table's own feature_ids. Branch lengths are preserved across pruned"
-            " ancestors. Refused, rather than approximated, if the reference has no tree"
-            " or its tips are not one-to-one with the published rows."
+            " ancestors. With --denovo-alignment-idx, each published de novo genome is"
+            " inserted where it was placed on the reference's tree, with a NULL edge_id;"
+            " one with no placement is left out of the tree, noted on stderr"
+            " and counted in the manifest. Refused, rather than approximated, if the"
+            " reference has no tree or its tips are not one-to-one with the published"
+            " reference rows, and, unless --tree-without-denovo-placement, if a published"
+            " de novo genome's assembly run has not been placed with the current"
+            " settings."
+        ),
+    )
+    p_ft_build.add_argument(
+        "--placement-cap-fraction",
+        type=_cap_fraction_arg,
+        help=(
+            "With --tree and --denovo-alignment-idx: the cap fraction of the placements"
+            f" the tree reads, in (0, 1] (default: {DEFAULT_CAP_FRACTION})."
+        ),
+    )
+    p_ft_build.add_argument(
+        "--tree-without-denovo-placement",
+        action="store_true",
+        help=(
+            "With --tree and --denovo-alignment-idx: build the tree even when a published"
+            " de novo genome's assembly run has not been placed with the current"
+            " settings at --placement-cap-fraction; those genomes are left out of the"
+            " tree and counted in the manifest."
         ),
     )
     p_ft_build.add_argument(

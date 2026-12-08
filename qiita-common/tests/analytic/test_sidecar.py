@@ -129,13 +129,58 @@ def test_the_staged_tree_drops_a_tips_own_name():
 def test_the_shear_input_names_tips_from_the_published_labels():
     """The tree the shear reads speaks the table's vocabulary, so a keep-set of
     published handles and the tree cannot disagree about which tip is which."""
-    published, keep_set = ft.shear_input_statements()
+    published, _, _, _, keep_set = ft.shear_input_statements(denovo=False)
     assert f"CREATE VIEW {ft.SHEAR_INPUT_RELATION} AS" in published
     assert "WHEN NOT p.is_tip THEN p.name" in published
     assert "WHEN b.feature_idx IS NULL THEN pub.feature_id" in published
     assert keep_set == (
         f"CREATE VIEW {ft.SHEAR_KEEP_SET_RELATION} AS "
-        f"SELECT feature_id AS name FROM {ft.GENOME_LABEL_TABLE}"
+        f"SELECT feature_id AS name FROM {ft.GENOME_LABEL_TABLE} "
+        f"ANTI JOIN {ft.DENOVO_WITHOUT_PLACEMENT_RELATION} u ON u.name = feature_id"
+    )
+
+
+def test_a_reference_only_build_reads_no_de_novo_relation():
+    """A reference-only build stages neither the de novo map nor placements; its
+    placement, no-placement and gap views are empty and name neither."""
+    _, placements, without_placement, gap, _ = ft.shear_input_statements(denovo=False)
+    for sql in (placements, without_placement, gap):
+        assert ft.DENOVO_PLACEMENT_TABLE not in sql
+        assert ft.DENOVO_MAP_TABLE not in sql
+        assert sql.endswith("WHERE false")
+
+
+def test_a_combined_build_places_only_published_de_novo_genomes_by_their_handles():
+    """The placements are named by the genome's published handle, and an unpublished
+    genome's rows drop out of the inner join; a published de novo genome with no
+    placement is the set the keep-set leaves out."""
+    _, placements, without_placement, gap, _ = ft.shear_input_statements(denovo=True)
+    assert (
+        f"FROM {ft.DENOVO_PLACEMENT_TABLE} p JOIN {ft.GENOME_LABEL_TABLE} l USING (genome_idx)"
+        in placements
+    )
+    assert f"JOIN {ft.DENOVO_PLACEMENT_GAP_TABLE} g" in gap
+    assert "l.feature_id AS fragment_id" in placements
+    assert f"SEMI JOIN {ft.DENOVO_MAP_TABLE} m ON m.genome_id = l.genome_idx" in without_placement
+    assert (
+        f"ANTI JOIN {ft.PLACEMENT_INPUT_RELATION} p ON p.fragment_id = l.feature_id"
+        in without_placement
+    )
+
+
+def test_the_resolved_tree_inserts_placements_only_when_there_are_some():
+    """`tree_resolve_placement` raises on an empty placement table (duckdb-miint#539),
+    so with none the shear reads the renamed tree itself."""
+    assert ft.resolved_tree_sql(has_placements=False) == (
+        f"CREATE VIEW {ft.RESOLVED_TREE_RELATION} AS SELECT {', '.join(ft.TREE_COLUMNS)} "
+        f"FROM {ft.SHEAR_INPUT_RELATION}"
+    )
+    assert f"CREATE TABLE {ft.RESOLVED_TREE_RELATION} AS SELECT " in ft.resolved_tree_sql(
+        has_placements=True
+    )
+    assert (
+        f"tree_resolve_placement('{ft.SHEAR_INPUT_RELATION}', '{ft.PLACEMENT_INPUT_RELATION}')"
+        in ft.resolved_tree_sql(has_placements=True)
     )
 
 
@@ -145,7 +190,7 @@ def test_the_tip_rename_reads_PUBLISHED_membership_and_not_the_whole_map():
     table never mentions. Both consumers of the restriction build it the same way, which is
     why it is one function.
     """
-    published, _ = ft.shear_input_statements()
+    published, *_ = ft.shear_input_statements(denovo=False)
     assert f"({ft.published_membership_sql()}) pub ON pub.feature_idx = p.feature_idx" in published
     # `MAP_TABLE` reaches the view only THROUGH that restriction, never on its own.
     assert f"JOIN {ft.MAP_TABLE} m ON m.contig_id" not in published
@@ -163,14 +208,14 @@ def test_an_unpublished_tip_is_left_nameless_rather_than_keeping_its_own():
     which never matches the keep-set (so it is sheared away) and cannot collide with a
     published handle. Its original name is a reference-internal FASTA header, and a
     published artifact should not carry one by accident."""
-    published, _ = ft.shear_input_statements()
+    published, *_ = ft.shear_input_statements(denovo=False)
     assert f"FROM {ft.PHYLOGENY_TABLE} p LEFT JOIN" in published
 
 
 def test_the_shear_collapses_and_refuses_a_missing_tip():
     sql = ft.sheared_tree_table_sql(clearance=ft.TreeClearance(tips=4))
     assert f"CREATE TABLE {ft.TREE_TABLE} AS SELECT " in sql
-    assert f"shear_tree('{ft.SHEAR_INPUT_RELATION}', '{ft.SHEAR_KEEP_SET_RELATION}'" in sql
+    assert f"shear_tree('{ft.RESOLVED_TREE_RELATION}', '{ft.SHEAR_KEEP_SET_RELATION}'" in sql
     assert "collapse := true" in sql
     assert "ignore_missing := false" in sql
 
@@ -196,10 +241,18 @@ def test_the_clearance_shears_then_releases_the_whole_reference_tree():
     statements = ft.TreeClearance(tips=3).statements
     assert statements[0] == ft.sheared_tree_table_sql(clearance=ft.TreeClearance(tips=3))
     assert statements[1:] == (
-        f"DROP VIEW {ft.SHEAR_INPUT_RELATION}",
+        f"DROP VIEW {ft.RESOLVED_TREE_RELATION}",
         f"DROP VIEW {ft.SHEAR_KEEP_SET_RELATION}",
+        f"DROP VIEW {ft.DENOVO_PLACEMENT_GAP_RELATION}",
+        f"DROP VIEW {ft.DENOVO_WITHOUT_PLACEMENT_RELATION}",
+        f"DROP VIEW {ft.PLACEMENT_INPUT_RELATION}",
+        f"DROP VIEW {ft.SHEAR_INPUT_RELATION}",
         f"DROP TABLE {ft.PHYLOGENY_TABLE}",
         f"DROP TABLE {ft.BLOCKED_FEATURE_TABLE}",
+    )
+    # With placements inserted, the resolved tree is a table.
+    assert ft.TreeClearance(tips=3, has_placements=True).statements[1] == (
+        f"DROP TABLE {ft.RESOLVED_TREE_RELATION}"
     )
 
 
@@ -207,6 +260,7 @@ def test_the_tree_diagnostics_measure_the_relations_the_shear_reads():
     """Not a second copy of the join: what was checked has to be what gets sheared."""
     sql = ft.tree_diagnostics_sql()
     assert ft.SHEAR_INPUT_RELATION in sql
+    assert ft.RESOLVED_TREE_RELATION in sql
     assert ft.SHEAR_KEEP_SET_RELATION in sql
     assert ft.PHYLOGENY_TABLE in sql
 
@@ -222,12 +276,25 @@ def _tree_check(**overrides):
         "untreed_example": None,
         "multi_tip_example": None,
         "blocked_tip_example": None,
+        "denovo_without_placement": 0,
+        "denovo_stale_run": 0,
+        "denovo_no_current_placement": 0,
+        "has_placements": False,
     } | overrides
     return ft.check_tree_diagnostics(**row)
 
 
 def test_a_clean_tree_clears_with_its_tip_count():
     assert _tree_check().tips == 4
+
+
+def test_de_novo_genomes_without_a_placement_are_counted_not_refused():
+    clearance = _tree_check(denovo_without_placement=2, has_placements=True)
+    assert (clearance.tips, clearance.denovo_without_placement, clearance.has_placements) == (
+        2,
+        2,
+        True,
+    )
 
 
 def test_check_refuses_a_reference_with_no_phylogeny():

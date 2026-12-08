@@ -1,14 +1,13 @@
 """qiita user CLI — the client-side feature table.
 
 The analytic itself is `qiita_common.analytic`, shared with the server-side
-compute job; this module is the half that only a client has: fetching the two
-identifier maps over REST, staging every input into the user's own DuckDB,
-relabeling the result to public handles, and writing the bundle — the table plus
-the map needed to read it — as one all-or-nothing commit.
+compute job; this module is the half that only a client has: streaming every input
+into the user's own DuckDB, relabeling the result to public handles, and writing the
+bundle — the table plus the map needed to read it — as one all-or-nothing commit.
 
-Nothing here reaches the database. The three data inputs arrive as Flight streams
-(the alignment slice and the reference lengths) or as REST reads (the genome map),
-and the public handles come from a mint route — all of them with the caller's own
+Nothing here reaches the database. The rows arrive as Flight streams from the data
+plane, each on a ticket a control-plane route signs after checking the caller's
+access; the public handles come from a mint route — all of them with the caller's own
 token, on the caller's own machine.
 """
 
@@ -30,8 +29,8 @@ from qiita_common import analytic as ft
 from qiita_common.api_paths import (
     PATH_ALIGNMENT_COHORT_DOGET,
     PATH_ALIGNMENT_PREFIX,
-    PATH_ASSEMBLY_GENOME_MAP_PARQUET,
-    PATH_ASSEMBLY_GENOME_QUALITY_PARQUET,
+    PATH_ASSEMBLY_GENOME_MAP_DOGET,
+    PATH_ASSEMBLY_PLACEMENT_DOGET,
     PATH_ASSEMBLY_PREFIX,
     PATH_ASSEMBLY_RUN_DOGET,
     PATH_DEFINITION_GROUP_PREFIX,
@@ -47,22 +46,30 @@ from qiita_common.api_paths import (
     PATH_REFERENCE_BY_IDX,
     PATH_REFERENCE_DOGET,
     PATH_REFERENCE_EXCLUSION_BY_IDX,
-    PATH_REFERENCE_GENOME_MAP_PARQUET,
+    PATH_REFERENCE_GENOME_MAP_DOGET,
     PATH_REFERENCE_PREFIX,
 )
-from qiita_common.assembly_constants import ASSEMBLED_SEQUENCE_TABLE, BIN_QUALITY_SCORE_COLUMNS
+from qiita_common.assembly_constants import (
+    ASSEMBLED_SEQUENCE_TABLE,
+    ASSEMBLY_GENOME_MAP_TABLE,
+    BIN_QUALITY_SCORE_COLUMNS,
+    BIN_QUALITY_TABLE,
+)
 from qiita_common.duckdb_relation import registered
-from qiita_common.flight_stream import counted_doget
+from qiita_common.flight_stream import counted_doget, read_all_counted
 from qiita_common.models import (
     INCLUDE_DEPRECATED_FLAG,
     MAX_EXPORTED_FEATURE_ENTITIES,
     AlignmentDefinitionStatus,
+    AssemblyGenomeMapTicketResponse,
+    AssemblyPlacementTicketResponse,
     DefinitionGroupResolveRequest,
     DefinitionGroupResolveResponse,
     DefinitionKind,
     ExportedFeatureRequest,
     ExportedIdentifierRequest,
     ExportedProcessingRequest,
+    ReferenceGenomeMapTicketResponse,
     SampleResolution,
     SampleResolutionReason,
     SampleResolutionState,
@@ -70,7 +77,7 @@ from qiita_common.models import (
     deprecated_read_refusal,
 )
 from qiita_common.models._base import MAX_COHORT_PREP_SAMPLE_IDX
-from qiita_common.parquet import PARQUET_MEDIA_TYPE
+from qiita_common.placement_constants import DEFAULT_CAP_FRACTION
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
 if TYPE_CHECKING:
@@ -80,6 +87,7 @@ from ...feature_table import (
     denovo_alignment_processing_idx,
     denovo_assembly_deprecation_error,
 )
+from ...problem_list import MAX_REPORTED_IDS
 from .. import _common
 from ._helpers import _UNSET
 from .alignment import (
@@ -105,6 +113,13 @@ _EXPORTED_FEATURE_SOURCE = "exported_feature_response"
 _EXCLUSION_SOURCE = "reference_exclusion_response"
 _DENOVO_GENOME_MAP_SOURCE = "denovo_genome_map_response"
 _DENOVO_GENOME_QUALITY_SOURCE = "denovo_genome_quality_response"
+_DENOVO_RUN_MAP_SOURCE = "denovo_run_genome_map_stream"
+_DENOVO_RUN_QUALITY_SOURCE = "denovo_run_bin_quality_stream"
+_DENOVO_RUN_SCORES_SOURCE = "denovo_run_genome_scores"
+_DENOVO_PLACEMENT_MAP_SOURCE = "denovo_placement_genome_map"
+# The prep_samples of the de novo parts whose assembly processing has no current
+# placement (no ticket to stream).
+_DENOVO_PLACEMENT_NO_TICKET_SOURCE = "denovo_placement_no_ticket"
 
 # The relations each Flight stream is registered as, for the duration of the one
 # CREATE that drains it (see `staged_stream`).
@@ -114,6 +129,7 @@ _DENOVO_ALIGNMENT_STREAM = "denovo_alignment_stream"
 _DENOVO_LENGTHS_STREAM = "denovo_lengths_stream"
 _TAXONOMY_STREAM = "reference_taxonomy_stream"
 _PHYLOGENY_STREAM = "reference_phylogeny_stream"
+_PLACEMENT_STREAM = "denovo_placement_stream"
 
 # One part's prep_samples, and the view of that part's rows of the streamed slice that
 # the gate's diagnostics read (see `_gate_clearance`).
@@ -135,50 +151,136 @@ _TAXONOMY_TABLE = TAXONOMY_SOURCE_TABLE
 _PHYLOGENY_TABLE = "reference_phylogeny"
 
 
-def _fetch_genome_map(base_url: str, token: str, *, reference_idx: int) -> pa.Table:
-    """GET the whole reference's `feature_idx → genome` map as an Arrow table: one
-    row per (feature, genome) pair with the genome's `source` / `source_id`.
-
-    The Parquet form, because the JSON one caps at `GENOME_MAP_HARD_CAP` — which
-    `routes/_helpers.py` records the deploy's references as exceeding — and
-    because that form needs no cap at all.
-    """
-    sub_path = PATH_REFERENCE_GENOME_MAP_PARQUET.format(reference_idx=reference_idx)
-    return _fetch_parquet(base_url, token, f"{PATH_REFERENCE_PREFIX}{sub_path}")
-
-
-def _fetch_assembly_genome_map(
-    base_url: str, token: str, *, prep_sample_idx: int, processing_idx: int
-) -> pa.Table:
-    """GET one assembly run's `feature_idx → genome` map, the de novo twin of
-    `_fetch_genome_map`.
-
-    **One call per cohort prep_sample**, because the map is run-scoped where the
-    reference one is whole-reference. The caller re-attaches the prep_sample the
-    response was scoped to — `_stage_denovo_genome_map` says why that key matters.
-
-    Refusals propagate, for the reason its twin's do, and one more of its own: the
-    route 422s a run whose memberships are not all genome-minted, because a map
-    short by a contig does not read as short — it reads as a genome that covered
-    more of a smaller length than it did.
-    """
-    sub_path = PATH_ASSEMBLY_GENOME_MAP_PARQUET.format(
-        prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
+def _create_genome_map_ticket(
+    base_url: str, token: str, *, reference_idx: int
+) -> ReferenceGenomeMapTicketResponse:
+    """Mint the DoGet ticket for the whole reference's `(feature_idx, genome_idx)`
+    map, with the pair count Postgres holds for it. Not the capped JSON route
+    (`GENOME_MAP_HARD_CAP`)."""
+    sub_path = PATH_REFERENCE_GENOME_MAP_DOGET.format(reference_idx=reference_idx)
+    return ReferenceGenomeMapTicketResponse.model_validate(
+        _common.call("POST", base_url, token, f"{PATH_REFERENCE_PREFIX}{sub_path}")
     )
-    return _fetch_parquet(base_url, token, f"{PATH_ASSEMBLY_PREFIX}{sub_path}")
 
 
-def _fetch_assembly_genome_quality(
-    base_url: str, token: str, *, prep_sample_idx: int, processing_idx: int
-) -> pa.Table:
-    """GET one assembly run's per-genome CheckM scores, `genome_idx` plus
-    `BIN_QUALITY_SCORE_COLUMNS`: the rows the server build gates on. One call per
-    prep_sample with a map, keyed as `_fetch_assembly_genome_map` is. Refusals
-    propagate; the route 422s a run with an unscored genome."""
-    sub_path = PATH_ASSEMBLY_GENOME_QUALITY_PARQUET.format(
-        prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
+def _fetch_assembly_placement(
+    base_url: str,
+    token: str,
+    *,
+    processing_idx: int,
+    prep_sample_idx: list[int],
+    reference_idx: int,
+    cap_fraction: float,
+) -> AssemblyPlacementTicketResponse:
+    """POST for the ticket to where one de novo part's MAGs and LCGs sit on the
+    reference's tree (`AssemblyPlacementTicketResponse`): one call per part, over its
+    whole cohort. Refusals propagate."""
+    sub_path = PATH_ASSEMBLY_PLACEMENT_DOGET.format(processing_idx=processing_idx)
+    return AssemblyPlacementTicketResponse.model_validate(
+        _common.call(
+            "POST",
+            base_url,
+            token,
+            f"{PATH_ASSEMBLY_PREFIX}{sub_path}",
+            json={
+                "reference_idx": reference_idx,
+                "prep_sample_idx": prep_sample_idx,
+                "cap_fraction": cap_fraction,
+            },
+        )
     )
-    return _fetch_parquet(base_url, token, f"{PATH_ASSEMBLY_PREFIX}{sub_path}")
+
+
+def _stage_placement_stream(con, flight_client, ticket: bytes, *, params_hash: str) -> None:
+    """Append one part's candidate stream to `ft.PLACEMENT_CANDIDATE_STAGING_TABLE`,
+    named by its placement's `params_hash`. Refuses a stream whose columns are not
+    `ft.PLACEMENT_CANDIDATE_SCHEMA`'s names and types, checked on the stream's schema
+    because the INSERT would cast a column it can parse."""
+    expected = ft.placement_candidate_arrow_schema()
+    with (
+        counted_doget(flight_client, ticket, name=_PLACEMENT_STREAM) as reader,
+        registered(con, _PLACEMENT_STREAM, reader),
+    ):
+        got = reader.schema.remove_metadata()
+        if not got.equals(expected):
+            raise RuntimeError(
+                f"the data plane streamed the placements as {got.to_string()!r}, expected"
+                f" {expected.to_string()!r}; the data plane may be from another release"
+                " than this client."
+            )
+        con.execute(
+            ft.placement_candidate_insert_sql(_PLACEMENT_STREAM), {"params_hash": params_hash}
+        )
+
+
+def _stage_denovo_placement(
+    con,
+    flight_client,
+    placements: list[tuple[Sequence[int], AssemblyPlacementTicketResponse]],
+    maps: dict[int, pa.Table],
+) -> int:
+    """Stage the de novo parts' placements (each part's prep_samples and its ticket
+    answer) into `DENOVO_PLACEMENT_TABLE`, and each prep_sample whose genomes have no
+    placement to read, with its reason, into `DENOVO_PLACEMENT_GAP_TABLE`: as not placed
+    with the current settings, every prep_sample of a part whose assembly processing has
+    no current placement and each prep_sample that the stream names as having no run of
+    it; as stale, each prep_sample that the stream names as placed over an earlier
+    membership.
+
+    Refuses a stream of other columns or types, a `run_status` outside
+    `PLACEMENT_RUN_STATUS_*`, and a placement whose genome is not in the run's genome map
+    as this build read it before the CheckM gate: the run's genomes changed after that
+    read, and the tree would describe other genomes than the table. Returns how many
+    placements under other settings the parts' assembly processings have."""
+    import pyarrow as pa  # noqa: PLC0415
+
+    con.execute(ft.placement_candidate_staging_sql())
+    no_ticket: list[int] = []
+    other_settings = 0
+    for samples, answer in placements:
+        other_settings += answer.placements_under_other_settings
+        if answer.ticket is None:
+            no_ticket += samples
+            continue
+        _stage_placement_stream(
+            con,
+            flight_client,
+            base64.b64decode(answer.ticket),
+            params_hash=answer.placement_params_hash,
+        )
+    unknown_status = [s for (s,) in con.execute(ft.placement_unknown_run_status_sql()).fetchall()]
+    if unknown_status:
+        raise RuntimeError(
+            f"the data plane streamed placements with run_status {unknown_status}; this"
+            " client knows only those of `PLACEMENT_RUN_STATUS_*`. The data plane may be"
+            " from another release than this client."
+        )
+    map_schema = pa.schema([("prep_sample_idx", pa.int64()), ("genome_idx", pa.int64())])
+    no_ticket_table = pa.table({"prep_sample_idx": pa.array(no_ticket, pa.int64())})
+    with (
+        registered(con, _DENOVO_PLACEMENT_NO_TICKET_SOURCE, no_ticket_table),
+        registered(con, _DENOVO_PLACEMENT_MAP_SOURCE, _with_prep_sample(maps, map_schema)),
+    ):
+        con.execute(ft.denovo_placement_table_sql())
+        con.execute(ft.denovo_placement_gap_table_sql(_DENOVO_PLACEMENT_NO_TICKET_SOURCE))
+        con.execute(ft.drop_placement_candidate_staging_sql())
+        unknown = [
+            prep_sample_idx
+            for (prep_sample_idx,) in con.execute(
+                f"SELECT DISTINCT p.prep_sample_idx FROM {ft.DENOVO_PLACEMENT_TABLE} p "
+                f"ANTI JOIN {_DENOVO_PLACEMENT_MAP_SOURCE} m USING (prep_sample_idx, genome_idx) "
+                f"ORDER BY 1"
+            ).fetchall()
+        ]
+    if unknown:
+        raise RuntimeError(
+            f"the placements of {len(unknown)} prep_sample(s),"
+            f" {unknown[:MAX_REPORTED_IDS]} among them, name genomes that their assembly"
+            " run's genome map did not hold when this build read it: the run's genomes"
+            " changed after this build read the genome map and before it read the"
+            " placements. Build the table again."
+        )
+    return other_settings
 
 
 def _fetch_processing(base_url: str, token: str, *, processing_idx: int) -> dict:
@@ -280,49 +382,103 @@ def _pinned(resolution: DefinitionGroupResolveResponse, as_of_event: str | None)
     return as_of_event if resolution.decisions is None else resolution.decisions.decision_set
 
 
-def _fetch_parquet(base_url: str, token: str, path: str) -> pa.Table:
-    """The shared half of the Parquet fetches (the two maps, the genome scores): read
-    the body and decode it.
-
-    **A refusal propagates.** There is nothing to fall back to — a lookup table
-    silently missing rows produces a WRONG feature table rather than a short one —
-    so any non-2xx travels up to whoever can show the user what happened.
-    """
-    import pyarrow as pa  # noqa: PLC0415
-    import pyarrow.parquet as pq  # noqa: PLC0415
-
-    body, content_type = _common.fetch_binary(base_url, token, path, accept=PARQUET_MEDIA_TYPE)
-    # A body that is not Parquet fails in `read_table` anyway, but with an Arrow error
-    # about magic bytes rather than a statement of what the server actually sent.
-    if _common.media_type(content_type) != PARQUET_MEDIA_TYPE:
-        raise RuntimeError(f"{path}: expected {PARQUET_MEDIA_TYPE}, server sent {content_type!r}")
-    return pq.read_table(pa.BufferReader(body))
-
-
-def _assembly_genome_map_or_none(
+def _mint_assembly_genome_tickets(
     base_url: str, token: str, *, prep_sample_idx: int, processing_idx: int
-) -> pa.Table | None:
-    """This prep_sample's run-scoped genome map, or `None` when it assembled nothing.
+) -> AssemblyGenomeMapTicketResponse:
+    """POST for the tickets of one assembly run's genome map and its CheckM rows, the
+    de novo twin of `_fetch_genome_map`. One call per cohort prep_sample, because the
+    map is run-scoped where the reference one is whole-reference. Refusals propagate:
+    a 409 on a run not completed and a 422 on unminted memberships end the build."""
+    sub_path = PATH_ASSEMBLY_GENOME_MAP_DOGET.format(
+        prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
+    )
+    return AssemblyGenomeMapTicketResponse.model_validate(
+        _common.call("POST", base_url, token, f"{PATH_ASSEMBLY_PREFIX}{sub_path}")
+    )
 
-    A 404 means the run's assembly produced no contigs, so the prep_sample has no de
-    novo arm: this returns `None` and the build counts that prep_sample against the
-    reference alone. Every other status propagates: a 422 on an unminted map and a 413 over the
-    cap end the build.
 
-    The submit-time twin of this is the server-side resolver's arm gate, which reads
+def _assembly_genome_or_none(
+    base_url: str,
+    token: str,
+    con,
+    flight_client,
+    *,
+    prep_sample_idx: int,
+    processing_idx: int,
+) -> tuple[pa.Table, pa.Table] | None:
+    """This prep_sample's run-scoped genome map, `(feature_idx, genome_idx)`, and its
+    genomes' CheckM scores, `genome_idx` plus `BIN_QUALITY_SCORE_COLUMNS`, streamed
+    from the data plane; or `None` when it assembled nothing.
+
+    A 404 on the mint means the run's assembly produced no contigs, so the prep_sample
+    has no de novo arm: this returns `None` and the build counts that prep_sample
+    against the reference alone. The server-side resolver's arm gate reads
     `assembly_sample` directly and can tell "assembled nothing" from "has not run
-    yet". A client has no such gate, so it takes the 404 at face value — which is
-    why the two drivers are not equally strict here, and the server one is the
-    stricter.
+    yet"; the mint's 404 is the client's only answer, which is why the server driver
+    is the stricter one.
+
+    Refused, rather than built short:
+    - a map row with no `genome_idx`: its contigs would be left out and their
+      genomes' length denominators come back short;
+    - a genome with no usable CheckM score, with the server build's wording
+      (`qiita_common.analytic.unscored_genome_detail`): the gate's
+      positive predicate would drop it at every bound without saying so.
     """
+
     try:
-        return _fetch_assembly_genome_map(
+        tickets = _mint_assembly_genome_tickets(
             base_url, token, prep_sample_idx=prep_sample_idx, processing_idx=processing_idx
         )
     except _common.httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
             return None
         raise
+    genome_map = read_all_counted(
+        flight_client,
+        base64.b64decode(tickets.genome_map_ticket),
+        name=ASSEMBLY_GENOME_MAP_TABLE,
+    )
+    unstamped = genome_map.column("genome_idx").null_count
+    if unstamped:
+        raise RuntimeError(
+            f"{unstamped} MAG/LCG contig(s) of prep_sample_idx={prep_sample_idx},"
+            f" processing_idx={processing_idx} have no genome stored for them yet, so"
+            " their genomes would come out short. Ask an operator to run"
+            " `qiita-admin backfill lake-genome --execute`, then build the table again."
+        )
+    quality = read_all_counted(
+        flight_client,
+        base64.b64decode(tickets.genome_quality_ticket),
+        name=BIN_QUALITY_TABLE,
+    )
+    with (
+        registered(con, _DENOVO_RUN_MAP_SOURCE, genome_map),
+        registered(con, _DENOVO_RUN_QUALITY_SOURCE, quality),
+    ):
+        genomes = (
+            f"(SELECT DISTINCT {prep_sample_idx}::BIGINT AS prep_sample_idx, genome_idx"
+            f" FROM {_DENOVO_RUN_MAP_SOURCE})"
+        )
+        scores = con.sql(
+            ft.genome_quality_join_sql(genomes, _DENOVO_RUN_QUALITY_SOURCE)
+        ).to_arrow_table()
+        with registered(con, _DENOVO_RUN_SCORES_SOURCE, scores):
+            unscored = dict(
+                con.execute(ft.genome_quality_unscored_sql(_DENOVO_RUN_SCORES_SOURCE)).fetchall()
+            )
+        if unscored:
+            [(keyless,)] = con.execute(
+                ft.genome_quality_keyless_sql(_DENOVO_RUN_QUALITY_SOURCE)
+            ).fetchall()
+            raise RuntimeError(
+                ft.unscored_genome_detail(
+                    unscored,
+                    keyless,
+                    processing_idx=processing_idx,
+                    max_reported=MAX_REPORTED_IDS,
+                )
+            )
+    return genome_map, scores
 
 
 def _staged_denovo_samples(con) -> list[int]:
@@ -551,8 +707,8 @@ def _stage_response(
     schema also reads the entries once, where a column-at-a-time comprehension walks them
     once per column, and drops the columns nobody staged for free.
 
-    JSON responses only. The two genome maps arrive as Parquet and stage their Arrow
-    table directly, having no dicts to walk.
+    JSON responses only. The streamed inputs stage their Arrow directly, having no dicts
+    to walk.
 
     Each caller below says which columns those are and why the rest are left behind; that
     choice is the only thing they differ in.
@@ -564,31 +720,54 @@ def _stage_response(
         con.execute(table_sql(relation))
 
 
-def _stage_genome_map(con, table: pa.Table) -> None:
-    """Stage the genome-map Parquet into the roll-up key, `MAP_TABLE`.
+def _stage_genome_map(
+    con, flight_client, minted: ReferenceGenomeMapTicketResponse, *, reference_idx: int
+) -> None:
+    """Stream the reference's genome map into the roll-up key, `MAP_TABLE`, and refuse
+    it unless it holds the pair count and checksum the ticket route read from Postgres.
 
-    Neither `source` nor `source_id` is staged. The map's job here is the roll-up key;
-    what a published row is NAMED comes from the exported-feature mint, which is the
-    only authority on whether a genome's accession is unique in the published namespace.
+    The surface serves only `(feature_idx, genome_idx)`: what a published row is NAMED
+    comes from the exported-feature mint, the only authority on whether a genome's
+    accession is unique in the published namespace.
 
-    The projection happens on the Arrow table rather than in the CREATE, so the two
-    columns nobody stages are dropped before DuckDB ever sees them. The Parquet
-    schema is typed, so an empty map stages BIGINT columns rather than NULL-typed
-    ones the first join would reject.
+    **The pair count and checksum detect a `feature_genome` mirror out of step with
+    Postgres for this reference.** The surface reads the lake mirror, and a map short by
+    a pair would roll that feature up to no genome. The count alone passes a relink of a
+    feature to another genome (the WoL genome repair makes them); the checksum,
+    `sum(feature_idx * genome_idx)`, moves with it. Every writer of the links replaces
+    the mirror after it writes: each reference load's last step, the WoL genome repair.
+    A reference delete leaves its links in the mirror until the next sync; they are
+    never served, because the surface joins the reference's own membership.
     """
-    # Released as soon as it is copied: the genome map is the largest staged input by
-    # far, and uncapped, so holding it alongside the relations copied out of it would
-    # double that for nothing.
-    with registered(con, _GENOME_MAP_SOURCE, table.select(_MAP_KEY_COLUMNS)):
-        con.execute(ft.map_table_sql(_GENOME_MAP_SOURCE))
+    with staged_stream(
+        con, flight_client, base64.b64decode(minted.ticket), relation=_GENOME_MAP_SOURCE
+    ) as source:
+        con.execute(ft.map_table_sql(source))
+    # fetchall: an open fetchone result makes the next `register` on `con` refuse.
+    [(rows, checksum)] = con.execute(
+        f"SELECT count(*), coalesce(sum(contig_id::HUGEINT * genome_id), 0) FROM {ft.MAP_TABLE}"
+    ).fetchall()
+    if rows != minted.pair_count or checksum != int(minted.pair_checksum):
+        differs = (
+            f"listed {rows} feature-to-genome link(s) where the reference has {minted.pair_count}"
+            if rows != minted.pair_count
+            else f"differs from the reference's {rows} feature-to-genome link(s)"
+        )
+        raise RuntimeError(
+            f"reference {reference_idx}'s stored genome map is out of date: it"
+            f" {differs}. Ask an operator to run `qiita-admin reference"
+            " feature-genome-sync --execute`, then build the table again."
+        )
 
 
 def _with_prep_sample(per_sample: dict[int, pa.Table], schema: pa.Schema) -> pa.Table:
     """`per_sample`'s tables, each projected to `schema`'s columns after
     `prep_sample_idx` and given that key, as one table of `schema`.
 
-    The key is re-attached here because the REST routes carry it in the path rather
-    than in each row; `AssemblyGenomeMapResponse` states what goes wrong without it.
+    The key is attached here because each run's map is read per prep_sample and its
+    rows do not carry it; `AssemblyGenomeMapResponse` states what goes wrong without
+    it. A run's scores already carry it (`genome_quality_join_sql` projects it) and
+    take the same value, so both kinds of table are built one way.
     `concat_tables` takes no `schema=` (it reads only `promote_options` out of its
     kwargs and drops the rest silently), and refuses an empty list outright, so the
     no-run case is the `empty_table()` branch: a cohort that assembled nothing still
@@ -671,7 +850,7 @@ def _stage_denovo_genome_map(
 
     # Spelled out rather than derived from the served schemas: importing them here
     # would pull server-side modules into the CLI. Each must name the same columns,
-    # with the same types, as the Parquet its route serves, plus `prep_sample_idx`.
+    # with the same types, as the stream it is read from, plus `prep_sample_idx`.
     map_schema = pa.schema(
         [
             ("prep_sample_idx", pa.int64()),
@@ -861,16 +1040,31 @@ def _build_taxonomy_sidecar(con) -> ft.TaxonomyClearance:
     return ft.run_diagnostics(con, ft.taxonomy_diagnostics_sql(), ft.check_taxonomy_diagnostics)
 
 
-def _shear_tree(con) -> ft.TreeClearance:
+def _shear_tree(
+    con,
+    *,
+    denovo: bool,
+    no_current_placement_refusal: Callable[[int], str] | None = None,
+) -> ft.TreeClearance:
     """Shear the reference's tree down to the rows the table publishes, and refuse a tree
     that cannot honestly accompany it.
 
     Runs after the row labels are minted, because the sheared tree's tips ARE those
     labels — one vocabulary across the table, the sidecar, and the tree.
+
+    `denovo`: a combined build, which staged the de novo placements; each placed de novo
+    genome is inserted as a tip before the shear (`ft.resolved_tree_sql`).
+    `no_current_placement_refusal`, when given, is the message for
+    the number of published de novo genomes whose assembly run has not been placed with
+    the current settings, and refuses the tree when there are any.
     """
-    for sql in ft.shear_input_statements():
+    for sql in ft.shear_input_statements(denovo=denovo):
         con.execute(sql)
+    (has_placements,) = con.execute(ft.placement_exists_sql()).fetchone()
+    con.execute(ft.resolved_tree_sql(has_placements=has_placements))
     clearance = ft.run_diagnostics(con, ft.tree_diagnostics_sql(), ft.check_tree_diagnostics)
+    if no_current_placement_refusal is not None and clearance.denovo_no_current_placement:
+        raise ValueError(no_current_placement_refusal(clearance.denovo_no_current_placement))
     # The clearance carries the rest in order — shear, then release the staged tree.
     for sql in clearance.statements:
         con.execute(sql)
@@ -1175,6 +1369,7 @@ def _manifest_denovo(
     quality_gate: _QualityGate | None,
     record: dict[str, Any] | None,
     left_out: list[dict[str, Any]] | None = None,
+    tree: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The de novo arm's record, or None when the build never asked for one (no
     `quality_gate`). `quality_gate` records the CheckM bounds the map was gated on.
@@ -1189,6 +1384,9 @@ def _manifest_denovo(
     `prep_samples_with_a_de_novo_arm`. `left_out` (`_listed_left_out`), present only
     for a deprecated de novo alignment read under --include-deprecated, lists the
     cohort's prep_samples that read left reference-only although they have a run on it.
+    `tree`, present only for a combined build with --tree, records the placements its
+    de novo tips came from, by `params_hash`, and how many published de novo genomes
+    had none and are not in the tree.
     """
     if quality_gate is None:
         return None
@@ -1199,6 +1397,7 @@ def _manifest_denovo(
         **record,
         "prep_samples_with_a_de_novo_arm": len(record["sample_part"]),
         **({"left_out": left_out} if left_out is not None else {}),
+        **({"tree": tree} if tree is not None else {}),
     }
 
 
@@ -2179,6 +2378,7 @@ def _run_build(
     requested_denovo = args.denovo_alignment_idx is not None
     denovo_parts: list[_DenovoPart] = []
     denovo_left_out: list[dict[str, Any]] | None = None
+    placements_under_other_settings = 0
     if requested_denovo:
         denovo_parts, denovo_left_out = _plan_denovo(
             args.base_url,
@@ -2192,32 +2392,34 @@ def _run_build(
             as_of_event=pinned,
         )
 
-    _stage_genome_map(con, _fetch_genome_map(args.base_url, token, reference_idx=reference_idx))
+    with flight.FlightClient(args.data_plane_url) as map_client:
+        _stage_genome_map(
+            con,
+            map_client,
+            _create_genome_map_ticket(args.base_url, token, reference_idx=reference_idx),
+            reference_idx=reference_idx,
+        )
     if requested_denovo:
         # One map per prep_sample with a de novo alignment, folded into one relation with
         # the prep_sample key re-attached. A prep_sample that assembled nothing 404s
-        # (`_assembly_genome_map_or_none` returns None); it is left out of the map and
+        # (`_assembly_genome_or_none` returns None); it is left out of the map and
         # counted against the reference alone. Each mapped prep_sample's genome scores
-        # are fetched from the same run, and the map is staged gated on them.
+        # are streamed from the same run, and the map is staged gated on them.
         maps: dict[int, pa.Table] = {}
         qualities: dict[int, pa.Table] = {}
-        for part in denovo_parts:
-            for prep_sample_idx in part.samples:
-                entries = _assembly_genome_map_or_none(
-                    args.base_url,
-                    token,
-                    prep_sample_idx=prep_sample_idx,
-                    processing_idx=part.processing_idx,
-                )
-                if entries is None:
-                    continue
-                maps[prep_sample_idx] = entries
-                qualities[prep_sample_idx] = _fetch_assembly_genome_quality(
-                    args.base_url,
-                    token,
-                    prep_sample_idx=prep_sample_idx,
-                    processing_idx=part.processing_idx,
-                )
+        with flight.FlightClient(args.data_plane_url) as genome_client:
+            for part in denovo_parts:
+                for prep_sample_idx in part.samples:
+                    read = _assembly_genome_or_none(
+                        args.base_url,
+                        token,
+                        con,
+                        genome_client,
+                        prep_sample_idx=prep_sample_idx,
+                        processing_idx=part.processing_idx,
+                    )
+                    if read is not None:
+                        maps[prep_sample_idx], qualities[prep_sample_idx] = read
         _stage_denovo_genome_map(con, maps, qualities, quality_gate=quality_gate)
         # **The de novo arm's cohort is the prep_samples the MAP named, not the build's.**
         # Every de novo surface is asked for exactly these: the run-scoped lengths 404
@@ -2254,6 +2456,30 @@ def _run_build(
                 f" requested.",
                 file=sys.stderr,
             )
+        if args.tree and denovo_parts:
+            # Where the de novo genomes sit on the reference's tree, read now, beside
+            # the maps that they are checked against (`_stage_denovo_placement`), on a
+            # Flight client of its own that closes once the placements are staged.
+            with flight.FlightClient(args.data_plane_url) as placement_client:
+                placements_under_other_settings = _stage_denovo_placement(
+                    con,
+                    placement_client,
+                    [
+                        (
+                            part.samples,
+                            _fetch_assembly_placement(
+                                args.base_url,
+                                token,
+                                processing_idx=part.processing_idx,
+                                prep_sample_idx=list(part.samples),
+                                reference_idx=reference_idx,
+                                cap_fraction=_placement_cap_fraction(args),
+                            ),
+                        )
+                        for part in denovo_parts
+                    ],
+                    maps,
+                )
     left_out_records = _left_out_identifiers(
         args.base_url,
         token,
@@ -2424,8 +2650,55 @@ def _run_build(
     clearances: dict[str, Any] = {}
     if args.taxonomy:
         clearances["taxonomy"] = _build_taxonomy_sidecar(con)
+    tree_placement = None
     if args.tree:
-        clearances["tree"] = _shear_tree(con)
+        cap = _placement_cap_fraction(args)
+
+        def no_current_placement(genomes: int) -> str:
+            return (
+                f"{genomes} published de novo genome(s) come from assembly runs that have"
+                f" not been placed on reference {reference_idx}'s tree with the current"
+                f" placement settings at cap fraction {cap}. The table's de novo assembly"
+                f" processings have {placements_under_other_settings} other placement(s):"
+                " under other settings, on another krepp build, or at another cap"
+                " fraction. A placement at another cap fraction is read with"
+                " --placement-cap-fraction. An operator places them with"
+                " `qiita-admin backfill assembly-placement"
+                f" --reference-idx {reference_idx} --cap-fraction {cap}`; or re-run with"
+                " --tree-without-denovo-placement to build the tree without them."
+            )
+
+        clearances["tree"] = _shear_tree(
+            con,
+            denovo=bool(denovo_parts),
+            no_current_placement_refusal=(
+                None
+                if not denovo_parts or args.tree_without_denovo_placement
+                else no_current_placement
+            ),
+        )
+        if denovo_parts:
+            tree = clearances["tree"]
+            tree_placement = {
+                "cap_fraction": cap,
+                "placement_params_hashes": [
+                    h for (h,) in con.execute(ft.placement_params_hashes_sql()).fetchall()
+                ],
+                "genomes_without_placement": tree.denovo_without_placement,
+                "genomes_in_stale_runs": tree.denovo_stale_run,
+                "genomes_with_no_current_placement": tree.denovo_no_current_placement,
+            }
+            if tree.denovo_without_placement:
+                print(
+                    f"note: {tree.denovo_without_placement} published de novo genome(s) have"
+                    f" no placement on reference {reference_idx}'s tree and are"
+                    f" left out of it: {tree.denovo_stale_run} from runs placed before their"
+                    " assembly last changed which contigs make up their genomes,"
+                    f" {tree.denovo_no_current_placement} from assembly runs not placed with"
+                    " the current settings, the rest with no candidate placement. The"
+                    " manifest counts them under table.denovo.tree.",
+                    file=sys.stderr,
+                )
 
     # LAST of the round trips, after everything that could refuse, because they are
     # WRITES: minting a public handle for a build that then fails would leave a permanent
@@ -2466,7 +2739,10 @@ def _run_build(
             files=files,
             tools=tools,
             denovo=_manifest_denovo(
-                quality_gate=quality_gate, record=denovo_record, left_out=denovo_left_out
+                quality_gate=quality_gate,
+                record=denovo_record,
+                left_out=denovo_left_out,
+                tree=tree_placement,
             ),
             decisions=(
                 None
@@ -2479,11 +2755,38 @@ def _run_build(
     return written, clearance.rows
 
 
+def _placement_cap_fraction(args: argparse.Namespace) -> float:
+    """The cap fraction of the placements that a combined tree reads."""
+    if args.placement_cap_fraction is None:
+        return DEFAULT_CAP_FRACTION
+    return args.placement_cap_fraction
+
+
+def _refuse_incoherent_placement_flags(args: argparse.Namespace) -> None:
+    """The placement flags are refused without `--tree` and `--denovo-alignment-idx`:
+    none of them changes a build that reads no placement."""
+    if args.tree and args.denovo_alignment_idx is not None:
+        return
+    given = [
+        flag
+        for flag, value in (
+            ("--tree-without-denovo-placement", args.tree_without_denovo_placement),
+            ("--placement-cap-fraction", args.placement_cap_fraction is not None),
+        )
+        if value
+    ]
+    if given:
+        raise ValueError(
+            f"{' and '.join(given)}: only valid with --tree and --denovo-alignment-idx."
+        )
+
+
 def _handle_feature_table_build(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Entry point for `qiita feature-table build`.
 
     Composes the analytic-export routes into a genome-keyed feature table on the
-    caller's own machine: two REST maps, two Flight streams, the coverage filter and
+    caller's own machine: the Flight streams (the alignment slice, the lengths, the
+    genome maps), the coverage filter and
     the optional CIGAR gate, then the relabel to public handles and the bundle. Nothing
     here touches a database, and nothing is computed server-side.
 
@@ -2506,13 +2809,14 @@ def _handle_feature_table_build(args: argparse.Namespace, parser: argparse.Argum
         return 1
 
     try:
-        # Before anything else, and before the connection: the two refusals that need
-        # nothing but the flags. An incoherent gate, a name already occupied, or a
-        # directory that is not there is not worth an extension INSTALL to discover —
+        # Before anything else, and before the connection: the refusals that need
+        # nothing but the flags. An incoherent gate or flag, a name already occupied, or
+        # a directory that is not there is not worth an extension INSTALL to discover —
         # `connect_with_miint` downloads a cold cache from the mirror — let alone a
         # cohort and a whole reference.
         gate = _gate_from_args(args)
         quality_gate = _quality_gate_from_args(args)
+        _refuse_incoherent_placement_flags(args)
         _bundle_targets(
             args.output,
             args.format,

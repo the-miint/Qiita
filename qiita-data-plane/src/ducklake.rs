@@ -1156,7 +1156,8 @@ pub(crate) const PLACEMENT_TABLES: &[&str] = &[
 /// the same registration's `placement_run`
 /// (`flight_service::registration::REPLACE_KEY_TABLES`). A reference delete deletes
 /// the runs whose `placement_run.reference_idx` is the reference
-/// (`flight_service::lake_edit`). None is Flight-readable.
+/// (`flight_service::lake_edit`). None is Flight-readable; the Flight surface
+/// `placement_genome_candidate` reads their candidates (`ensure_placement_current_macros`).
 pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS qiita_lake.placement_run (
@@ -1231,40 +1232,120 @@ pub fn ensure_placement_tables(conn: &Connection) -> Result<(), Box<dyn std::err
 /// which a qiita-common test pins equal to this text.
 pub(crate) const PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL: &str = "sha256(string_agg(feature_idx::VARCHAR || chr(9) || kind || chr(9) || bin_id, chr(10) ORDER BY feature_idx, kind, bin_id))";
 
+/// The CTEs that name the runs of the placements that `processing_idxs` names:
+/// `asked_run`, every run of them, current or not, and `current_run(prep_sample_idx,
+/// processing_idx)`, the ones placed over the membership the lake holds now. Shared by
+/// every macro below, so one placement and one membership decide "current" for all of
+/// them. With `cohort`, the macro also takes `prep_sample_idxs` (a `BIGINT[]`) and asks
+/// only for their runs, so no fingerprint is computed outside them.
+fn placement_current_run_ctes(cohort: bool) -> String {
+    let cohort_join = if cohort {
+        "SEMI JOIN (SELECT unnest(prep_sample_idxs) AS prep_sample_idx) c \
+           USING (prep_sample_idx)"
+    } else {
+        ""
+    };
+    format!(
+        "asked_run AS ( \
+             SELECT r.prep_sample_idx, r.processing_idx, r.assembly_processing_idx, \
+                    r.membership_fingerprint \
+             FROM qiita_lake.placement_run r \
+             SEMI JOIN (SELECT unnest(processing_idxs) AS processing_idx) p \
+               USING (processing_idx) \
+             {cohort_join}), \
+         lake_membership AS ( \
+             SELECT m.prep_sample_idx, m.processing_idx AS assembly_processing_idx, \
+                    {PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL} AS membership_fingerprint \
+             FROM qiita_lake.assembly_membership m \
+             SEMI JOIN asked_run a \
+               ON m.prep_sample_idx = a.prep_sample_idx \
+              AND m.processing_idx = a.assembly_processing_idx \
+             GROUP BY m.prep_sample_idx, m.processing_idx), \
+         current_run AS ( \
+             SELECT a.prep_sample_idx, a.processing_idx FROM asked_run a \
+             SEMI JOIN lake_membership \
+               USING (prep_sample_idx, assembly_processing_idx, membership_fingerprint))"
+    )
+}
+
+/// A subject's kind, as `placement_contig_status.kind` records it:
+/// `qiita_common.assembly_constants.KIND_MAG` / `KIND_LCG`, which a qiita-common test
+/// pins equal to these.
+pub(crate) const PLACEMENT_KIND_MAG: &str = "MAG";
+pub(crate) const PLACEMENT_KIND_LCG: &str = "LCG";
+
+/// The macro behind the Flight surface `placement_genome_candidate`
+/// (`flight_service::query`).
+pub(crate) const PLACEMENT_GENOME_CANDIDATE_MACRO: &str =
+    "qiita_lake.placement_genome_candidate_current";
+
+/// The columns of `placement_genome_candidate_current`, in its order: the run key, the
+/// subject, what miint's `tree_resolve_placement` reads of a placement
+/// (https://the-miint.github.io/duckdb-miint/phylogeny/#resolve-placements), and
+/// `run_status`, one of the three below.
+pub(crate) const PLACEMENT_GENOME_CANDIDATE_COLUMNS: &str = "prep_sample_idx, processing_idx, \
+     genome_idx, edge_num, like_weight_ratio, distal_length, pendant_length, run_status";
+
+/// `placement_genome_candidate_current`'s `run_status`: a candidate of a current run; the
+/// one row of a run placed over a membership that the lake no longer holds; the one row
+/// of a cohort prep_sample with no run of the asked placements.
+/// `qiita_common.placement_constants.PLACEMENT_RUN_STATUS_*`, which a qiita-common test
+/// pins equal to these.
+pub(crate) const PLACEMENT_RUN_CURRENT: &str = "current";
+pub(crate) const PLACEMENT_RUN_STALE: &str = "stale";
+pub(crate) const PLACEMENT_RUN_UNPLACED: &str = "unplaced";
+
 /// Create the placement tables' `<table>_current(processing_idxs)` macros
-/// (`ensure_placement_tables` says what they hold). `processing_idxs` is a
-/// `BIGINT[]` of placement processings, the ones the caller counts as current for
-/// the build, placer version and cap fraction it asks about; the lake does not hold
-/// those params. CREATE OR REPLACE, as `read_masked`: a macro holds no data, so a
-/// definition change is reconciled on every start.
+/// (`ensure_placement_tables` says what they hold) and
+/// `placement_genome_candidate_current(processing_idxs, prep_sample_idxs)`.
+/// `processing_idxs` is a `BIGINT[]` of placement processings, the ones that the caller
+/// counts as current for the settings it asks about; the lake does not hold those
+/// params. CREATE OR REPLACE, as `read_masked`: a macro holds no data, so a definition
+/// change is reconciled on every start.
+///
+/// `placement_genome_candidate_current` answers, in one statement, about the prep_samples
+/// of `prep_sample_idxs`:
+/// - from each current run, every candidate edge of each MAG and LCG (a subject's kind
+///   is its contigs' `placement_contig_status.kind`; an UNBINNED subject has no row);
+/// - one row for each run that is not current, and one for each prep_sample with no run
+///   of the asked placements, with NULL in every column but `prep_sample_idx`,
+///   `processing_idx` (NULL too for a prep_sample with no run) and `run_status`.
 pub fn ensure_placement_current_macros(
     conn: &Connection,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let ctes = placement_current_run_ctes(false);
     for table in PLACEMENT_TABLES {
         conn.execute_batch(&format!(
             "CREATE OR REPLACE MACRO qiita_lake.{table}_current(processing_idxs) AS TABLE \
-             WITH asked_run AS ( \
-                 SELECT r.prep_sample_idx, r.processing_idx, r.assembly_processing_idx, \
-                        r.membership_fingerprint \
-                 FROM qiita_lake.placement_run r \
-                 SEMI JOIN (SELECT unnest(processing_idxs) AS processing_idx) p \
-                   USING (processing_idx)), \
-             lake_membership AS ( \
-                 SELECT m.prep_sample_idx, m.processing_idx AS assembly_processing_idx, \
-                        {PLACEMENT_MEMBERSHIP_FINGERPRINT_SQL} AS membership_fingerprint \
-                 FROM qiita_lake.assembly_membership m \
-                 SEMI JOIN asked_run a \
-                   ON m.prep_sample_idx = a.prep_sample_idx \
-                  AND m.processing_idx = a.assembly_processing_idx \
-                 GROUP BY m.prep_sample_idx, m.processing_idx), \
-             current_run AS ( \
-                 SELECT a.prep_sample_idx, a.processing_idx FROM asked_run a \
-                 SEMI JOIN lake_membership \
-                   USING (prep_sample_idx, assembly_processing_idx, membership_fingerprint)) \
+             WITH {ctes} \
              SELECT t.* FROM qiita_lake.{table} t \
              SEMI JOIN current_run USING (prep_sample_idx, processing_idx);"
         ))?;
     }
+    let cohort_ctes = placement_current_run_ctes(true);
+    conn.execute_batch(&format!(
+        "CREATE OR REPLACE MACRO \
+         {PLACEMENT_GENOME_CANDIDATE_MACRO}(processing_idxs, prep_sample_idxs) AS TABLE \
+         WITH {cohort_ctes}, \
+         subject AS ( \
+             SELECT c.prep_sample_idx, c.processing_idx, c.genome_idx \
+             FROM qiita_lake.placement_contig_status c \
+             SEMI JOIN current_run USING (prep_sample_idx, processing_idx) \
+             WHERE c.kind IN ('{PLACEMENT_KIND_MAG}', '{PLACEMENT_KIND_LCG}')) \
+         SELECT {PLACEMENT_GENOME_CANDIDATE_COLUMNS} FROM ( \
+         SELECT g.prep_sample_idx, g.processing_idx, g.genome_idx, g.edge_num, \
+                g.like_weight_ratio, g.distal_length, g.pendant_length, \
+                '{PLACEMENT_RUN_CURRENT}' AS run_status \
+         FROM qiita_lake.placement_genome g \
+         SEMI JOIN subject USING (prep_sample_idx, processing_idx, genome_idx) \
+         UNION ALL BY NAME \
+         SELECT a.prep_sample_idx, a.processing_idx, '{PLACEMENT_RUN_STALE}' AS run_status \
+         FROM asked_run a ANTI JOIN current_run USING (prep_sample_idx, processing_idx) \
+         UNION ALL BY NAME \
+         SELECT c.prep_sample_idx, '{PLACEMENT_RUN_UNPLACED}' AS run_status \
+         FROM (SELECT DISTINCT unnest(prep_sample_idxs) AS prep_sample_idx) c \
+         ANTI JOIN asked_run USING (prep_sample_idx));"
+    ))?;
     Ok(())
 }
 
@@ -1389,6 +1470,24 @@ pub fn ensure_lake_tables(conn: &Connection) -> Result<(), Box<dyn std::error::E
     ensure_registered_file_table(conn)?;
     // Must run after reference + alignment tables — the `_visible` views join them.
     ensure_exclusion_tables(conn)?;
+    ensure_feature_genome_table(conn)?;
+    Ok(())
+}
+
+/// Create `feature_genome`, the lake mirror of the control plane's
+/// `qiita.feature_genome`: which genome each reference feature belongs to. The
+/// control plane owns the table and ships it whole through the `sync_feature_genome`
+/// DoAction (`flight_service::lake_edit`), as it ships `reference_exclusion`; the
+/// lake holds it so the `reference_genome_map` Flight surface can join it to
+/// `reference_membership`. No PK/UNIQUE/FK, as the sibling tables: Postgres owns its
+/// integrity and a sync is a full replace.
+pub fn ensure_feature_genome_table(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS qiita_lake.feature_genome (
+            feature_idx BIGINT NOT NULL,
+            genome_idx BIGINT NOT NULL
+        );",
+    )?;
     Ok(())
 }
 

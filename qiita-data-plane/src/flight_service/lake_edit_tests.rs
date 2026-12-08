@@ -876,6 +876,321 @@ fn sync_reference_exclusion_full_replace_is_idempotent() {
     );
 }
 
+/// `fill_lake_genome_idx` against a real DuckLake catalog, with the statement form
+/// it runs (`WITH ... UPDATE ... FROM staged`) pinned here so a DuckDB or ducklake
+/// bump re-runs it. In `assembly_membership` and `bin_quality` alike: NULL rows are
+/// filled from their subject, a set row keeps its value, a staged subject the lake no
+/// longer holds (Postgres keeps superseded rows) adds nothing, a run not planned is
+/// untouched even with a staged subject, and a NULL row of a planned run with no
+/// staged subject, in either table, refuses the whole fill and names the run (a run
+/// with no staged subject at all included). A staged subject with a NULL column
+/// refuses, and a rerun fills nothing.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn fill_lake_genome_idx_fills_only_nulls_and_refuses_a_gap() {
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+    let conn = Connection::open_in_memory().unwrap();
+    ducklake::connect_ducklake(&conn, &connstr, &data_path).unwrap();
+    ducklake::ensure_lake_tables(&conn).unwrap();
+
+    let (ps, other_ps, run): (i64, i64, i64) = (975_010, 975_011, 975_020);
+    let cleanup = format!(
+        "DELETE FROM qiita_lake.assembly_membership \
+         WHERE prep_sample_idx IN ({ps}, {other_ps}); \
+         DELETE FROM qiita_lake.bin_quality WHERE prep_sample_idx IN ({ps}, {other_ps});"
+    );
+    conn.execute_batch(&cleanup).unwrap();
+    // (prep_sample, kind, bin_id, feature_idx, genome_idx): a two-contig MAG and an
+    // LCG unstamped, an LCG already stamped, and another run's unstamped LCG.
+    conn.execute_batch(&format!(
+        "INSERT INTO qiita_lake.assembly_membership \
+             (prep_sample_idx, processing_idx, kind, bin_id, feature_idx, genome_idx) VALUES \
+         ({ps}, {run}, 'MAG', 'bin.1', 975_101, NULL), \
+         ({ps}, {run}, 'MAG', 'bin.1', 975_102, NULL), \
+         ({ps}, {run}, 'LCG', 'c1', 975_103, NULL), \
+         ({ps}, {run}, 'LCG', 'c2', 975_104, 7), \
+         ({other_ps}, {run}, 'LCG', 'c1', 975_105, NULL);"
+    ))
+    .unwrap();
+    // (prep_sample, kind, bin_id, genome_idx): the MAG's score unstamped, the stamped
+    // LCG's kept, a score whose subject has no membership row, and the other run's.
+    conn.execute_batch(&format!(
+        "INSERT INTO qiita_lake.bin_quality \
+             (prep_sample_idx, processing_idx, kind, bin_id, genome_idx) VALUES \
+         ({ps}, {run}, 'MAG', 'bin.1', NULL), \
+         ({ps}, {run}, 'LCG', 'c2', 7), \
+         ({ps}, {run}, 'LCG', 'c3', NULL), \
+         ({other_ps}, {run}, 'LCG', 'c1', NULL);"
+    ))
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, rows: &str| -> std::path::PathBuf {
+        let path = dir.path().join(name);
+        Connection::open_in_memory()
+            .unwrap()
+            .execute_batch(&format!(
+                "COPY (SELECT * FROM (VALUES {rows}) \
+                     t(prep_sample_idx, processing_idx, kind, bin_id, genome_idx)) \
+                 TO '{}' (FORMAT PARQUET)",
+                path.to_str().unwrap()
+            ))
+            .unwrap();
+        path
+    };
+    let genomes = || -> Vec<(i64, Option<i64>)> {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT feature_idx, genome_idx FROM qiita_lake.assembly_membership \
+                 WHERE prep_sample_idx IN ({ps}, {other_ps}) ORDER BY feature_idx"
+            ))
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        rows
+    };
+    let scores = || -> Vec<(String, Option<i64>)> {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT prep_sample_idx || ':' || bin_id, genome_idx FROM qiita_lake.bin_quality \
+                 WHERE prep_sample_idx IN ({ps}, {other_ps}) ORDER BY prep_sample_idx, bin_id"
+            ))
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        rows
+    };
+    let root = dir.path();
+    let plan = |runs: &[(i64, i64)]| -> Vec<PlannedRun> {
+        runs.iter()
+            .map(|&(prep_sample_idx, processing_idx)| PlannedRun {
+                prep_sample_idx,
+                processing_idx,
+            })
+            .collect()
+    };
+    let this_run = plan(&[(ps, run)]);
+
+    // The listing counts the c3 score, which matches no membership subject of its run,
+    // so the control plane can leave that run out; the other run's score has one.
+    let listed = lake_genome_unfilled(&conn).unwrap();
+    let without_subject = |ps_idx: i64| {
+        listed
+            .iter()
+            .find(|u| u.rows.prep_sample_idx == ps_idx && u.rows.processing_idx == run)
+            .map(|u| u.bin_quality_without_subject)
+    };
+    assert_eq!(without_subject(ps), Some(1));
+    assert_eq!(without_subject(other_ps), Some(0));
+
+    // The MAG's subject alone: the LCG c1 membership row and the c3 score of the same
+    // run have none, so nothing fills, and the refusal counts both and names the run.
+    let gap = write(
+        "gap.parquet",
+        &format!("({ps}::BIGINT, {run}::BIGINT, 'MAG', 'bin.1', 901::BIGINT)"),
+    );
+    let refused = fill_lake_genome_idx(
+        &attached_writer(&connstr, &data_path),
+        &gap,
+        root,
+        &this_run,
+    );
+    let err = refused.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        err.message()
+            .contains("1 lake assembly_membership row(s) and 1 lake bin_quality row(s)"),
+        "{}",
+        err.message()
+    );
+    assert!(
+        err.message().contains(&format!("({ps}, {run})")),
+        "{}",
+        err.message()
+    );
+    assert_eq!(
+        genomes()[0],
+        (975_101, None),
+        "a refused fill writes nothing"
+    );
+    // Every membership row covered, the c3 score not: refused on bin_quality alone.
+    let scores_gap = write(
+        "scores_gap.parquet",
+        &format!(
+            "({ps}::BIGINT, {run}::BIGINT, 'MAG', 'bin.1', 901::BIGINT), \
+             ({ps}, {run}, 'LCG', 'c1', 902)"
+        ),
+    );
+    let err = fill_lake_genome_idx(
+        &attached_writer(&connstr, &data_path),
+        &scores_gap,
+        root,
+        &this_run,
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        err.message()
+            .contains("0 lake assembly_membership row(s) and 1 lake bin_quality row(s)"),
+        "{}",
+        err.message()
+    );
+    assert_eq!(
+        (genomes()[0], scores()[0].clone()),
+        ((975_101, None), (format!("{ps}:bin.1"), None)),
+        "a fill refused on bin_quality writes neither table"
+    );
+
+    // Every subject of the run, the set LCG's under another genome_idx, a
+    // superseded subject the lake no longer holds, and a subject of the run not
+    // planned, whose NULL row must stay NULL.
+    let full = write(
+        "full.parquet",
+        &format!(
+            "({ps}::BIGINT, {run}::BIGINT, 'MAG', 'bin.1', 901::BIGINT), \
+             ({ps}, {run}, 'LCG', 'c1', 902), \
+             ({ps}, {run}, 'LCG', 'c2', 999), \
+             ({ps}, {run}, 'LCG', 'c3', 905), \
+             ({ps}, {run}, 'MAG', 'bin.9', 903), \
+             ({other_ps}, {run}, 'LCG', 'c1', 904)"
+        ),
+    );
+    // A staged subject with a NULL column refuses before any write.
+    let incomplete = write(
+        "incomplete.parquet",
+        &format!(
+            "({ps}::BIGINT, {run}::BIGINT, 'MAG', 'bin.1', 901::BIGINT), \
+             ({ps}, {run}, 'LCG', NULL, 902)"
+        ),
+    );
+    assert_eq!(
+        fill_lake_genome_idx(
+            &attached_writer(&connstr, &data_path),
+            &incomplete,
+            root,
+            &this_run
+        )
+        .unwrap_err()
+        .code(),
+        tonic::Code::InvalidArgument
+    );
+    // A planned run with no staged subject at all (no stamped Postgres row) refuses.
+    let unstamped = fill_lake_genome_idx(
+        &attached_writer(&connstr, &data_path),
+        &gap,
+        root,
+        &plan(&[(other_ps, run)]),
+    )
+    .unwrap_err();
+    assert_eq!(unstamped.code(), tonic::Code::FailedPrecondition);
+    assert!(unstamped
+        .message()
+        .contains("1 lake assembly_membership row(s) and 1 lake bin_quality row(s)"));
+    // No planned run refuses.
+    assert_eq!(
+        fill_lake_genome_idx(&attached_writer(&connstr, &data_path), &gap, root, &[])
+            .unwrap_err()
+            .code(),
+        tonic::Code::InvalidArgument
+    );
+    assert_eq!(
+        genomes()[0],
+        (975_101, None),
+        "the refused fills wrote nothing"
+    );
+
+    let filled = fill_lake_genome_idx(
+        &attached_writer(&connstr, &data_path),
+        &full,
+        root,
+        &this_run,
+    )
+    .expect("fill failed");
+    assert_eq!(filled["membership_rows"], 3);
+    assert_eq!(filled["bin_quality_rows"], 2);
+    assert_eq!(
+        filled["filled"],
+        serde_json::json!([{
+            "prep_sample_idx": ps,
+            "processing_idx": run,
+            "membership_rows": 3,
+            "bin_quality_rows": 2,
+        }])
+    );
+    assert_eq!(
+        genomes(),
+        vec![
+            (975_101, Some(901)),
+            (975_102, Some(901)),
+            (975_103, Some(902)),
+            (975_104, Some(7)),
+            (975_105, None),
+        ],
+        "NULLs filled, the set row kept, no row added, the other run untouched"
+    );
+    assert_eq!(
+        scores(),
+        vec![
+            (format!("{ps}:bin.1"), Some(901)),
+            (format!("{ps}:c2"), Some(7)),
+            (format!("{ps}:c3"), Some(905)),
+            (format!("{other_ps}:c1"), None),
+        ],
+        "bin_quality: NULLs filled, the set row kept, the other run untouched"
+    );
+
+    let rerun = fill_lake_genome_idx(
+        &attached_writer(&connstr, &data_path),
+        &full,
+        root,
+        &this_run,
+    )
+    .expect("rerun failed");
+    assert_eq!(rerun["membership_rows"], 0, "a rerun fills nothing");
+    assert_eq!(rerun["bin_quality_rows"], 0, "a rerun fills nothing");
+
+    let ambiguous = write(
+        "ambiguous.parquet",
+        &format!(
+            "({other_ps}::BIGINT, {run}::BIGINT, 'LCG', 'c1', 904::BIGINT), \
+             ({other_ps}, {run}, 'LCG', 'c1', 905)"
+        ),
+    );
+    assert_eq!(
+        fill_lake_genome_idx(
+            &attached_writer(&connstr, &data_path),
+            &ambiguous,
+            root,
+            &plan(&[(other_ps, run)])
+        )
+        .unwrap_err()
+        .code(),
+        tonic::Code::InvalidArgument
+    );
+
+    let unfilled = lake_genome_unfilled(&conn).unwrap();
+    assert!(unfilled.contains(&UnfilledRun {
+        rows: RunRows {
+            prep_sample_idx: other_ps,
+            processing_idx: run,
+            membership_rows: 1,
+            bin_quality_rows: 1,
+        },
+        bin_quality_without_subject: 0,
+    }));
+    assert!(!unfilled.iter().any(|r| r.rows.prep_sample_idx == ps));
+
+    conn.execute_batch(&cleanup).unwrap();
+}
+
 /// The mint against a real DuckLake catalog: what `execute` reports as
 /// `minted_rows`, the all-or-nothing gate, replay, and isolation between
 /// references. Pinned here so a DuckDB or ducklake bump re-runs them.
@@ -1062,4 +1377,119 @@ fn a_reference_delete_waits_for_the_lake_lock() {
         .expect("the delete once the lock is free");
     assert_eq!(counts["membership_deleted"], 1);
     assert_eq!(members(), 0);
+}
+
+/// `sync_feature_genome` replaces the `feature_genome` mirror wholesale, a rerun
+/// converges, and the `reference_genome_map` surface reads one reference's members
+/// joined to it: a member with no genome has no row, a pair whose feature is not a
+/// member of the reference is not served, and a feature of two genomes gives two rows.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn sync_feature_genome_replaces_the_mirror_and_the_map_reads_it() {
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+    let conn = Connection::open_in_memory().unwrap();
+    ducklake::connect_ducklake(&conn, &connstr, &data_path).unwrap();
+    ducklake::ensure_reference_tables(&conn).unwrap();
+    ducklake::ensure_feature_genome_table(&conn).unwrap();
+
+    let reference: i64 = 975_000;
+    let (f1, f2, f3, other) = (975_001_i64, 975_002_i64, 975_003_i64, 975_004_i64);
+    let stale: i64 = 975_099;
+    conn.execute_batch(&format!(
+        "DELETE FROM qiita_lake.reference_membership WHERE reference_idx = {reference};
+         INSERT INTO qiita_lake.reference_membership (reference_idx, feature_idx)
+         VALUES ({reference}, {f1}), ({reference}, {f2}), ({reference}, {f3});
+         DELETE FROM qiita_lake.feature_genome;
+         INSERT INTO qiita_lake.feature_genome VALUES ({stale}, 1);"
+    ))
+    .unwrap();
+
+    // f1 in genome 10, f2 in genomes 20 and 21, f3 in none; `other` is not a member.
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("feature_genome.parquet");
+    Connection::open_in_memory()
+        .unwrap()
+        .execute_batch(&format!(
+            "COPY (SELECT * FROM (VALUES ({f1}::BIGINT, 10::BIGINT), ({f2}, 20), ({f2}, 21), \
+                 ({other}, 30)) t(feature_idx, genome_idx)) TO '{}' (FORMAT PARQUET)",
+            src.to_str().unwrap()
+        ))
+        .unwrap();
+
+    let map = || -> Vec<(i64, i64)> {
+        let (sql, _) = crate::flight_service::query::build_query(
+            "reference_genome_map",
+            &crate::flight_service::test_support::filter_of(&[(
+                "reference_idx",
+                vec![serde_json::json!(reference)],
+            )]),
+            &[],
+            &[],
+        )
+        .unwrap();
+        let mut stmt = conn.prepare(&format!("{sql} ORDER BY ALL")).unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        rows
+    };
+    let mirror_rows = || -> i64 {
+        conn.query_row("SELECT count(*) FROM qiita_lake.feature_genome", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+
+    for attempt in ["first", "rerun"] {
+        let out = sync_feature_genome(&attached_writer(&connstr, &data_path), &src, dir.path())
+            .expect("sync");
+        assert_eq!(out["row_count"], 4, "{attempt}");
+        assert_eq!(mirror_rows(), 4, "{attempt}: the stale row is gone");
+        assert_eq!(map(), vec![(f1, 10), (f2, 20), (f2, 21)], "{attempt}");
+    }
+
+    let _ = conn.execute_batch(&format!(
+        "DELETE FROM qiita_lake.reference_membership WHERE reference_idx = {reference};
+         DELETE FROM qiita_lake.feature_genome;"
+    ));
+}
+
+/// `replace_mirror` formats its table and columns into SQL, so a pair outside
+/// `MIRROR_TABLES` is refused before anything runs.
+#[test]
+fn replace_mirror_refuses_a_table_outside_the_allowlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = replace_mirror(
+        &unattached_writer(),
+        "alignment",
+        "feature_idx",
+        &dir.path().join("x.parquet"),
+        dir.path(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::Internal);
+    assert!(
+        err.message().contains("is not one of MIRROR_TABLES"),
+        "{}",
+        err.message()
+    );
+}
+
+/// `delete_lake_rows` formats each table into a DELETE, so a table outside
+/// `ALIGNMENT_DELETE_TABLES` is refused before anything runs.
+#[test]
+fn delete_lake_rows_refuses_a_table_outside_the_allowlist() {
+    let err =
+        delete_lake_rows(&unattached_writer(), &["alignment", "read"], "true", &[]).unwrap_err();
+    assert_eq!(err.code(), tonic::Code::Internal);
+    assert!(
+        err.message()
+            .contains("read is not one of ALIGNMENT_DELETE_TABLES"),
+        "{}",
+        err.message()
+    );
 }

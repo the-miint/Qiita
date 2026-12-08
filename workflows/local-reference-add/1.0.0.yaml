@@ -248,6 +248,14 @@ steps:
   - action: sync-reference-exclusion
     inputs: []
     outputs: []
+  # Last: replace the data plane's `feature_genome` mirror with Postgres's, so the
+  # reference genome map Flight surface serves the links this load wrote. Status-
+  # neutral and best-effort for the reasons the step above gives; a stale mirror is
+  # reconciled by POST /reference/feature-genome/sync.
+  # See qiita_control_plane.actions.library.sync_feature_genome.
+  - action: sync-feature-genome
+    inputs: []
+    outputs: []
 
 action_ceiling:
   cpu: 16

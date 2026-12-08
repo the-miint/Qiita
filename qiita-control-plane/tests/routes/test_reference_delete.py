@@ -41,6 +41,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_unclaimed_host_term,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.flight import real_refusal
 from qiita_control_plane.testing.postgres import (
     cancel_unfinished,
     until_any_blocked,
@@ -856,6 +857,51 @@ async def test_delete_reference_data_plane_failure_returns_502(client, postgres_
     resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
     assert resp.status_code == 502
     # Reference row survives — safe to retry once the data plane is back.
+    assert (
+        await postgres_pool.fetchval(
+            "SELECT 1 FROM qiita.reference WHERE reference_idx = $1", ref_idx
+        )
+        == 1
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    ["refusal", "flight"],
+    ids=["refused", "flight-error-control"],
+)
+async def test_delete_reference_data_plane_refusal_returns_502(
+    client, postgres_pool, monkeypatch, error
+):
+    """A data-plane refusal reaches pyarrow as `ArrowInvalid`, not a `FlightError`; the
+    route answers it 502 as it does a `FlightError` (the control), and the reference
+    row survives."""
+    import pyarrow as pa
+    import pyarrow.flight as flight
+
+    ref_idx = await _create_ref(client, f"del-refused-{uuid.uuid4()}")
+    raised = (
+        pa.ArrowInvalid(real_refusal("lake busy elsewhere"))
+        if error == "refusal"
+        else flight.FlightUnavailableError("data plane down")
+    )
+
+    def _do_action(action_type, data_plane_url, token, timeout_seconds=None):
+        raise raised
+
+    from qiita_control_plane.actions import library
+
+    # The real primitive, which this file's autouse fixture stubs: the refusal is
+    # converted inside it.
+    monkeypatch.setattr(
+        "qiita_control_plane.routes.reference.delete_reference_data",
+        library.delete_reference_data,
+    )
+    monkeypatch.setattr(library, "_do_action", _do_action)
+
+    resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+    assert resp.status_code == 502, resp.text
+    assert "nothing removed yet" in resp.json()["detail"]
     assert (
         await postgres_pool.fetchval(
             "SELECT 1 FROM qiita.reference WHERE reference_idx = $1", ref_idx
