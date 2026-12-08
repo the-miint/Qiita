@@ -19,13 +19,21 @@ pytestmark = pytest.mark.db
 
 
 async def test_a_run_postgres_cannot_fill_whole_is_left_out(postgres_pool, monkeypatch):
-    """Left out: a run with an unstamped Postgres row, one with no stamped row, and one
-    whose lake bin_quality holds a NULL score matching no membership subject; a run
+    """Left out, each with its reason: a run with an unstamped Postgres row, one whose
+    unstamped row's sequenced_sample is ENA-flagged, one Postgres holds no row of, and
+    one whose lake bin_quality holds a NULL score matching no membership subject; a run
     whose rows Postgres stamped is planned."""
     db_pool = postgres_pool
     tag = token_hex(4)
     owner = await seed_user_principal(db_pool, prefix="lake-genome-plan", suffix=token_hex(4))
     biosample_idx, ps = await seed_biosample_with_sequenced_prep_sample(db_pool, owner_idx=owner)
+    flagged_biosample_idx, flagged_ps = await seed_biosample_with_sequenced_prep_sample(
+        db_pool, owner_idx=owner
+    )
+    await db_pool.execute(
+        "UPDATE qiita.sequenced_sample SET ena_status = 'suppressed' WHERE prep_sample_idx = $1",
+        flagged_ps,
+    )
     async with db_pool.acquire() as conn:
         runs = [
             (
@@ -36,15 +44,15 @@ async def test_a_run_postgres_cannot_fill_whole_is_left_out(postgres_pool, monke
                     params={"workflow": "long-read-assembly", "version": f"v-plan-{tag}-{i}"},
                 )
             )["processing_idx"]
-            for i in range(4)
+            for i in range(5)
         ]
-    stamped, unstamped, absent, orphan_scores = runs
+    stamped, unstamped, absent, orphan_scores, flagged = runs
     features = [
         await db_pool.fetchval(
             "INSERT INTO qiita.feature (sequence_hash) VALUES (gen_random_uuid())"
             " RETURNING feature_idx"
         )
-        for _ in range(4)
+        for _ in range(5)
     ]
     genome = await db_pool.fetchval(
         "INSERT INTO qiita.genome (source, source_id, prep_sample_idx)"
@@ -61,11 +69,12 @@ async def test_a_run_postgres_cannot_fill_whole_is_left_out(postgres_pool, monke
             (ps, unstamped, "MAG", "bin.1", features[1], genome),
             (ps, unstamped, "LCG", "c1", features[2], None),
             (ps, orphan_scores, "MAG", "bin.1", features[3], genome),
+            (flagged_ps, flagged, "LCG", "c1", features[4], None),
         ],
     )
     lake_runs = [
         {
-            "prep_sample_idx": ps,
+            "prep_sample_idx": flagged_ps if r == flagged else ps,
             "processing_idx": r,
             "membership_rows": 1,
             "bin_quality_rows": 1 if r == orphan_scores else 0,
@@ -81,16 +90,20 @@ async def test_a_run_postgres_cannot_fill_whole_is_left_out(postgres_pool, monke
     try:
         plan = await plan_backfill(db_pool, signing_key=b"k" * 32, data_plane_url="grpc://x:1")
         assert plan.covered == [lake_runs[0]]
-        assert [u.processing_idx for u in plan.uncovered] == sorted(
-            [unstamped, absent, orphan_scores]
+        assert sorted(u.processing_idx for u in plan.uncovered) == sorted(
+            [unstamped, absent, orphan_scores, flagged]
         )
         reasons = {u.processing_idx: u.reason for u in plan.uncovered}
-        assert reasons[unstamped].startswith("1 Postgres assembly_membership row(s) have no")
-        assert "no assembly_membership row of this run with a genome_idx" in reasons[absent]
-        assert "match no assembly_membership subject" in reasons[orphan_scores]
+        assert reasons[unstamped].startswith("unstamped: 1 Postgres")
+        assert reasons[flagged].startswith("unstamped, ENA-flagged: 1 Postgres")
+        assert reasons[absent].startswith("absent from Postgres")
+        assert reasons[orphan_scores].startswith("scores without a subject: 1 lake")
     finally:
         await teardown_entity_graph(
-            db_pool, study_idxs=[], biosample_idxs=[biosample_idx], prep_sample_idxs=[ps]
+            db_pool,
+            study_idxs=[],
+            biosample_idxs=[biosample_idx, flagged_biosample_idx],
+            prep_sample_idxs=[ps, flagged_ps],
         )
         await db_pool.execute(
             "DELETE FROM qiita.processing WHERE processing_idx = ANY($1::bigint[])", runs

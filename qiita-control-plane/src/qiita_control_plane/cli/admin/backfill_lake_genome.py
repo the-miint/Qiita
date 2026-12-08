@@ -130,10 +130,11 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         print(f"  ({u.prep_sample_idx}, {u.processing_idx}): {u.reason}")
     if after.runs:
         print(
-            "\nerror: the runs listed above keep their NULL rows. A run whose reason is"
-            " a Postgres row without a genome_idx is filled by running this again once"
-            " `backfill assembly-genome` has stamped it; one whose reason is a lake"
-            " bin_quality row with no subject needs its lake rows changed first.",
+            "\nerror: the runs listed above keep their NULL rows. Only an `unstamped`"
+            " run is filled by running this again, after `backfill assembly-genome`"
+            " stamps it; an `unstamped, ENA-flagged` run is one that backfill skips, an"
+            " `absent from Postgres` run is one Postgres does not hold, and a `scores"
+            " without a subject` run needs its lake rows changed.",
             file=sys.stderr,
         )
         return 1

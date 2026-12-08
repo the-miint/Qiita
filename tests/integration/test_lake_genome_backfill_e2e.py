@@ -6,7 +6,7 @@ stages (`fill_lake_genome_idx`).
 One run whose Postgres rows are stamped and whose lake rows are not (a two-contig MAG
 and an LCG, with their CheckM rows), plus a lake row already stamped, and a Postgres
 subject the lake no longer holds (Postgres keeps superseded rows, the lake replaces a
-run's rows). Then a run with NULL lake rows and no stamped Postgres row, which the plan
+run's rows). Then a run with NULL lake rows and no Postgres row, which the plan
 leaves out and the data plane refuses when asked for it anyway.
 """
 
@@ -180,7 +180,7 @@ async def test_the_backfill_fills_the_lakes_null_genome_idx_from_postgres(
 
     assert (await plan_backfill(postgres_pool, **keys)).runs == []
 
-    # A run with a NULL lake row and no stamped Postgres row: the plan leaves it out,
+    # A run with a NULL lake row and no Postgres row: the plan leaves it out,
     # and the data plane, asked to fill it anyway, refuses, names it and writes nothing.
     unstamped_run = run + 10**9
     lake = ducklake_connect(data_plane["data_path"])
@@ -206,6 +206,7 @@ async def test_the_backfill_fills_the_lakes_null_genome_idx_from_postgres(
         assert [(u.prep_sample_idx, u.processing_idx) for u in plan.uncovered] == [
             (ps, unstamped_run)
         ]
+        assert plan.uncovered[0].reason.startswith("absent from Postgres")
         assert plan.covered == []
         staging.joinpath(LAKE_GENOME_STAGING_SUBDIR).mkdir(parents=True, exist_ok=True)
         with pytest.raises(pa.ArrowInvalid, match="1 lake assembly_membership row") as refused:
