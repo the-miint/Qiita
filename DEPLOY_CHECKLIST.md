@@ -56,6 +56,15 @@ _None yet._
   default 1 MiB request limit on REST locations applies (the largest of the 51
   preflights stored on 2026-12-04 was 520,192 bytes, about 694 KB once
   encoded). (#N)
+- (#TBD) `POST /api/v1/study/lookup-by-accession`, `POST /api/v1/biosample/lookup-by-accession`
+  and `POST /api/v1/biosample/lookup-by-matrix-tube-id` are removed (404): a client still on them
+  moves to `POST /api/v1/study/lookup` / `POST /api/v1/biosample/lookup`, which take `key` and
+  `values` and return the same `resolved` / `missing` shape. `qiita_common.models` drops the
+  alias names `StudyLookupByAccessionResponse`, `BiosampleLookupByAccessionResponse`,
+  `BiosampleLookupByMatrixTubeIdResponse`, `SequencingRunLookupByInstrumentRunIdResponse`
+  (use `NaturalKeyLookupResponse`), `RosterProblem` (use `RequestItemProblem`) and
+  `RosterResolveFailure` (use `AllOrNothingFailure`).
+
 
 ## Deployed history
 

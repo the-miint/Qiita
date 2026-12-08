@@ -24,8 +24,6 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD,
     URL_BIOSAMPLE_LIST_BY_STUDY,
     URL_BIOSAMPLE_LOOKUP,
-    URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-    URL_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID,
     URL_BIOSAMPLE_LOOKUP_BY_STUDY,
     URL_BIOSAMPLE_METADATA_BY_STUDY,
     URL_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
@@ -2934,15 +2932,8 @@ async def test_patch_biosample_unknown_metadata_checklist_name_422(ctx):
 
 
 # ---------------------------------------------------------------------------
-# POST /biosample/lookup-by-accession — bulk accession → idx resolver
+# POST /biosample/lookup — bulk natural-key → idx resolver
 # ---------------------------------------------------------------------------
-# Resolves an N-accession list in one round trip. Used by the bundled
-# qiita submit-bcl-convert flow to translate preflight biosample_accession
-# values into the biosample_idx the sequenced-sample composer requires.
-# The auth surface intentionally exposes only (accession, idx) pairs — no
-# row columns — so the route stays accessible to wet_lab_admin- callers
-# whose pool may span studies they do not have access to. Per-row access
-# enforcement still applies to GET /biosample/{idx}.
 
 
 async def _seed_biosample_with_accession(
@@ -2969,174 +2960,6 @@ async def _seed_biosample_with_accession(
     return idx
 
 
-async def test_lookup_by_accession_returns_resolved_map_and_missing_list(ctx):
-    # Three accessions: two seeded, one absent. Expect the resolved map to
-    # carry the two seeded mappings and `missing` to surface the absent one.
-    owner_idx = ctx["wet_session"]["principal_idx"]
-    acc_a = unique_accession("LOOKUP-A")
-    acc_b = unique_accession("LOOKUP-B")
-    acc_missing = unique_accession("LOOKUP-MISS")
-    bs_a = await _seed_biosample_with_accession(ctx, accession=acc_a, owner_idx=owner_idx)
-    bs_b = await _seed_biosample_with_accession(ctx, accession=acc_b, owner_idx=owner_idx)
-
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": [acc_a, acc_b, acc_missing]},
-    )
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert body == {
-        "resolved": {acc_a: bs_a, acc_b: bs_b},
-        "missing": [acc_missing],
-    }
-
-
-async def test_lookup_by_accession_resolves_by_ena_sample_accession_when_specified(ctx):
-    # accession_field selects the ena_sample_accession column: a biosample
-    # seeded with that column resolves under the selector, while one seeded
-    # only with biosample_accession does not and is reported missing.
-    owner_idx = ctx["wet_session"]["principal_idx"]
-    ena_acc = unique_accession("LOOKUP-ENA")
-    bs_acc = unique_accession("LOOKUP-BS-ONLY")
-    ena_bs = await _seed_biosample_with_accession(
-        ctx, accession=ena_acc, owner_idx=owner_idx, field="ena_sample_accession"
-    )
-    await _seed_biosample_with_accession(ctx, accession=bs_acc, owner_idx=owner_idx)
-
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": [ena_acc, bs_acc], "accession_field": "ena_sample_accession"},
-    )
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == {"resolved": {ena_acc: ena_bs}, "missing": [bs_acc]}
-
-
-async def test_lookup_by_accession_dedups_input_preserving_order(ctx):
-    # Repeated accessions are deduped before the fetch; the response shape
-    # carries each accession once, in input-order.
-    owner_idx = ctx["wet_session"]["principal_idx"]
-    acc = unique_accession("LOOKUP-DUP")
-    bs = await _seed_biosample_with_accession(ctx, accession=acc, owner_idx=owner_idx)
-    acc_miss = unique_accession("LOOKUP-DUP-MISS")
-
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": [acc_miss, acc, acc_miss, acc]},
-    )
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert body["resolved"] == {acc: bs}
-    # Input-order dedup: first occurrence wins.
-    assert body["missing"] == [acc_miss]
-
-
-async def test_lookup_by_accession_excludes_retired_biosamples(ctx):
-    # A retired row is not in `resolved` (the composer would refuse to FK
-    # a fresh prep_sample to it anyway), so it lands in `missing`.
-    owner_idx = ctx["wet_session"]["principal_idx"]
-    acc = unique_accession("LOOKUP-RETIRED")
-    bs = await _seed_biosample_with_accession(ctx, accession=acc, owner_idx=owner_idx)
-    await retire_biosample(ctx["pool"], biosample_idx=bs, retired_by_idx=owner_idx)
-
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": [acc]},
-    )
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == {"resolved": {}, "missing": [acc]}
-
-
-async def test_lookup_by_accession_regular_user_passes(ctx):
-    # The route has no per-row access predicate (see route docstring); a
-    # regular user with biosample:read can resolve idxs for biosamples
-    # they cannot otherwise read via GET /biosample/{idx}. This keeps the
-    # bcl-convert flow accessible to operators whose pool spans studies
-    # they are not a member of.
-    owner_idx = ctx["wet_session"]["principal_idx"]
-    acc = unique_accession("LOOKUP-USER")
-    bs = await _seed_biosample_with_accession(ctx, accession=acc, owner_idx=owner_idx)
-
-    resp = await ctx["user"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": [acc]},
-    )
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == {"resolved": {acc: bs}, "missing": []}
-
-
-async def test_lookup_by_accession_anonymous_401(ctx):
-    from qiita_control_plane.main import app
-
-    app.state.pool = ctx["pool"]
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
-        resp = await anon.post(
-            URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-            json={"accessions": ["SAMN00000001"]},
-        )
-    assert resp.status_code == 401
-
-
-async def test_lookup_by_accession_missing_scope_403(ctx, no_biosample_read_client):
-    resp = await no_biosample_read_client.post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": ["SAMN00000001"]},
-    )
-    assert resp.status_code == 403
-    assert "biosample:read" in resp.json()["detail"]
-
-
-async def test_lookup_by_accession_rejects_empty_list_422(ctx):
-    # Pydantic min_length=1 rejects [] before the SQL runs.
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": []},
-    )
-    assert resp.status_code == 422
-
-
-async def test_lookup_by_accession_rejects_empty_string_422(ctx):
-    # Empty accession strings would silently match the empty string in the
-    # column if accepted; the per-element min_length=1 keeps that out.
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": [""]},
-    )
-    assert resp.status_code == 422
-
-
-async def test_lookup_by_accession_rejects_extra_field_422(ctx):
-    # extra='forbid' on the request model rejects unknown fields rather
-    # than silently dropping them.
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": ["SAMN00000001"], "unknown": "x"},
-    )
-    assert resp.status_code == 422
-
-
-async def test_lookup_by_accession_rejects_invalid_accession_field_422(ctx):
-    # accession_field outside BiosampleAccessionField is rejected by the
-    # Literal at the wire boundary with 422 before any DB work runs;
-    # matrix_tube_id is a lookup key but not an accession column, so it is
-    # out of set here.
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": ["SAMN00000001"], "accession_field": "matrix_tube_id"},
-    )
-    assert resp.status_code == 422
-
-
-# ---------------------------------------------------------------------------
-# POST /biosample/lookup-by-matrix-tube-id — bulk matrix_tube_id → idx resolver
-# ---------------------------------------------------------------------------
-# Mirrors the accession variant; the auth surface, dedup/missing semantics,
-# and retired-row exclusion are shared with lookup_biosample_by_accession
-# via resolve_natural_keys in routes/_helpers.py. The tests below cover the
-# per-key wire surface (route exists, format validator fires on bad input).
-# The shared behavior (auth tiers, dedup, retired-row exclusion) is exercised
-# once on the accession surface above.
-
-
 async def _seed_biosample_with_matrix_tube_id(ctx, *, matrix_tube_id: str, owner_idx: int) -> int:
     """Seed a non-retired biosample carrying the given matrix_tube_id;
     track for cleanup and return its idx."""
@@ -3150,52 +2973,7 @@ async def _seed_biosample_with_matrix_tube_id(ctx, *, matrix_tube_id: str, owner
     return idx
 
 
-async def test_lookup_by_matrix_tube_id_returns_resolved_map_and_missing_list(ctx):
-    """Tests the case where the lookup body carries a mix of present and
-    absent matrix_tube_id values: the response resolves the hits and
-    surfaces the misses verbatim, with leading zeros preserved end-to-end.
-    """
-    owner_idx = ctx["wet_session"]["principal_idx"]
-    tube_a = unique_matrix_tube_id()
-    tube_b = unique_matrix_tube_id()
-    tube_missing = unique_matrix_tube_id()
-    bs_a = await _seed_biosample_with_matrix_tube_id(
-        ctx, matrix_tube_id=tube_a, owner_idx=owner_idx
-    )
-    bs_b = await _seed_biosample_with_matrix_tube_id(
-        ctx, matrix_tube_id=tube_b, owner_idx=owner_idx
-    )
-
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID,
-        json={"matrix_tube_ids": [tube_a, tube_b, tube_missing]},
-    )
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == {
-        "resolved": {tube_a: bs_a, tube_b: bs_b},
-        "missing": [tube_missing],
-    }
-
-
-async def test_lookup_by_matrix_tube_id_rejects_bad_format_422(ctx):
-    """Tests the case where any element of `matrix_tube_ids` violates the
-    digits-only format: the per-element validator on the request model
-    rejects the body at the wire boundary with 422.
-    """
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID,
-        json={"matrix_tube_ids": [unique_matrix_tube_id(), "abc"]},
-    )
-    assert resp.status_code == 422
-
-
-# ---------------------------------------------------------------------------
-# POST /biosample/lookup — bulk natural-key → idx resolver
-# ---------------------------------------------------------------------------
-
-
-# same-pattern-ok: per-entity twin of the POST /study/lookup tests; the overlap with the
-# deprecated lookup routes' tests ends when those routes are removed
+# same-pattern-ok: per-entity twin of the POST /study/lookup tests
 async def test_lookup_biosample_resolves_by_export_entity_id(ctx):
     """Tests the case where the body keys on export_entity_id: a biosample's
     minted id resolves to that same id (the default return_key), and an unknown
@@ -3259,8 +3037,7 @@ async def test_lookup_biosample_resolves_by_matrix_tube_id_excluding_retired(ctx
     assert resp.json() == {"resolved": {live_tube: live_export_id}, "missing": [retired_tube]}
 
 
-# same-pattern-ok: per-entity twin of the POST /study/lookup tests; the overlap with the
-# deprecated lookup routes' tests ends when those routes are removed
+# same-pattern-ok: per-entity twin of the POST /study/lookup tests
 @pytest.mark.parametrize(
     "body",
     [
@@ -3281,8 +3058,7 @@ async def test_lookup_biosample_rejects_bad_body_422(ctx, body):
     assert resp.status_code == 422
 
 
-# same-pattern-ok: per-entity twin of the POST /study/lookup tests; the overlap with the
-# deprecated lookup routes' tests ends when those routes are removed
+# same-pattern-ok: per-entity twin of the POST /study/lookup tests
 async def test_lookup_biosample_missing_scope_403(ctx, no_biosample_read_client):
     """Tests the case where the caller's PAT scope set excludes
     Scope.BIOSAMPLE_READ: require_scope raises 403 before any DB work."""

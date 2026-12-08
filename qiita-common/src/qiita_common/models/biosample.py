@@ -22,17 +22,13 @@ from pydantic.types import Base64Bytes
 from qiita_common.auth_constants import SystemRole
 from qiita_common.models._base import (
     IDX_KEY,
-    MAX_NATURAL_KEY_LOOKUP_VALUES,
     AccessionText,
-    AllOrNothingFailure,
     MetadataRequestModel,
     NaturalKeyLookupRequest,
-    NaturalKeyLookupResponse,
     NonBlankName,
     NonBlankText,
     PatchRequestModel,
     ReadCounts,
-    RequestItemProblem,
     RequestItemWarning,
     check_no_repeats,
 )
@@ -923,31 +919,6 @@ class BiosampleBulkLinkResponse(BaseModel):
     already_linked: list[str]
 
 
-class BiosampleLookupByAccessionRequest(BaseModel):
-    """Body for the deprecated POST /api/v1/biosample/lookup-by-accession, which
-    BiosampleLookupRequest supersedes: resolves biosample accession values keyed
-    on the column named by `accession_field` (default biosample_accession).
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    accessions: list[NonBlankText] = Field(min_length=1, max_length=MAX_NATURAL_KEY_LOOKUP_VALUES)
-    accession_field: BiosampleAccessionField = "biosample_accession"
-
-
-# same-pattern-ok: per-key wire shape; parallels BiosampleLookupByAccessionRequest
-class BiosampleLookupByMatrixTubeIdRequest(BaseModel):
-    """Body for the deprecated POST /api/v1/biosample/lookup-by-matrix-tube-id,
-    which BiosampleLookupRequest supersedes.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    matrix_tube_ids: list[MatrixTubeIdText] = Field(
-        min_length=1, max_length=MAX_NATURAL_KEY_LOOKUP_VALUES
-    )
-
-
 # The two qiita.study accession columns a lookup may key on; each value is the
 # literal Postgres column name it selects.
 StudyAccessionField = Literal["ena_study_accession", "bioproject_accession"]
@@ -963,25 +934,6 @@ class StudyLookupRequest(NaturalKeyLookupRequest):
     """
 
     key: StudyLookupKey
-
-
-# same-pattern-ok: per-key wire shape; parallels BiosampleLookupByAccessionRequest
-class StudyLookupByAccessionRequest(BaseModel):
-    """Body for the deprecated POST /api/v1/study/lookup-by-accession, which
-    StudyLookupRequest supersedes: resolves study accession values keyed on
-    the column named by `accession_field` (default bioproject_accession).
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    accessions: list[NonBlankText] = Field(min_length=1, max_length=MAX_NATURAL_KEY_LOOKUP_VALUES)
-    accession_field: StudyAccessionField = "bioproject_accession"
-
-
-# The deprecated lookups' former response names; each is NaturalKeyLookupResponse.
-BiosampleLookupByAccessionResponse = NaturalKeyLookupResponse
-BiosampleLookupByMatrixTubeIdResponse = NaturalKeyLookupResponse
-StudyLookupByAccessionResponse = NaturalKeyLookupResponse
 
 
 def normalize_matrix_tube_id(raw: str) -> str:
@@ -1127,11 +1079,6 @@ class PreflightPresubmitResponse(BaseModel):
 
     presubmitted_preflight: Base64Bytes
     warnings: list[RequestItemWarning]
-
-
-# Roster-specific names for the shared all-or-nothing models.
-RosterProblem = RequestItemProblem
-RosterResolveFailure = AllOrNothingFailure
 
 
 class BiosamplePatchRequest(PatchRequestModel):
