@@ -7237,6 +7237,50 @@ async def test_import_biosamples_bulk_preview_new_owner_field(ctx):
     assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
 
 
+@pytest.mark.parametrize("unusable", ["linked", "not-text", "not-unique"])
+async def test_import_biosamples_bulk_preview_existing_owner_field_unusable(ctx, unusable):
+    """Tests the case where a file names an existing owner-biosample-id field that
+    cannot hold owner names (linked to a global field, not text, or not unique in
+    the study): the request is refused with the 409 that the approved run would
+    give, not a report, and nothing is created."""
+    study_idx, global_field, _ = await _seed_bulk_report_study(ctx, suffix="bulk-owner-unusable")
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    owner_field = unique_field_name("Owner")
+    if unusable == "linked":
+        await seed_globally_linked_study_field(
+            ctx["pool"],
+            spec=BIOSAMPLE_METADATA_SPEC,
+            study_idx=study_idx,
+            global_field_idx=global_field["idx"],
+            display_name=owner_field,
+            created_by_idx=wet_idx,
+        )
+    else:
+        await seed_local_study_field(
+            ctx["pool"],
+            spec=BIOSAMPLE_METADATA_SPEC,
+            study_idx=study_idx,
+            display_name=owner_field,
+            created_by_idx=wet_idx,
+            data_type=FieldDataType.NUMERIC if unusable == "not-text" else FieldDataType.TEXT,
+        )
+    rows = _bulk_rows(wet_idx, owner_field, ["A"])
+    payload = {"rows": rows, "columns": []}
+
+    resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
+
+    expected_details = {
+        "linked": f"owner_biosample_id_field_name {owner_field!r} is already bound to a"
+        " global field on this study",
+        "not-text": f"owner_biosample_id_field_name {owner_field!r} does not store text"
+        " (data_type is 'numeric'); name a different field",
+        "not-unique": f"owner_biosample_id_field_name {owner_field!r} does not declare its"
+        " values unique within this study; make it unique or name a different field",
+    }
+    assert (resp.status_code, resp.json()["detail"]) == (409, expected_details[unusable])
+    assert await _bulk_study_counts(ctx, study_idx) == (0, 2)
+
+
 @pytest.mark.parametrize("global_internal_names", [False, True], ids=["display", "internal"])
 async def test_import_biosamples_bulk_preview_owner_field_named_like_global(
     ctx, global_internal_names

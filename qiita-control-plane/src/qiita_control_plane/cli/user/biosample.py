@@ -307,8 +307,7 @@ def _new_field_entry(new_field: BiosampleBulkImportNewStudyFieldColumn) -> str:
 
 def _near_match_entry(near_match: FieldNearMatch) -> str:
     """Return one near-match hint, for example "'collection date' [global display_name]"."""
-    scope_label = "global" if near_match.source == "global" else "study-local"
-    return f"{near_match.name!r} [{scope_label} {near_match.name_kind}]"
+    return f"{near_match.name!r} [{near_match.source} {near_match.name_kind}]"
 
 
 def _blank_cells_entry(blank_cells: BiosampleBulkImportBlankCells) -> str:

@@ -205,17 +205,18 @@ A column blank in every row is skipped, and no field is created for it. Each val
 parsed into its field's data type when the biosamples are created.
 
 A global field's values on a study are written through a field named for the global
-field's display name, so a study field of that name that is not linked to the global
-field keeps the global field from being filled on that study. `bulk-create` is built to
-catch mistakes like this before anything is created, so it refuses, without a report, a
-file that would create such a field: with `--global-internal-names`, a new column whose
-header is a global field's display name; and, under either setting, an owner's biosample
-name field that would be created with a global field's display name. A user who means
-to create such a field can do it one at a time, with `create-field`
-([Appendix B](#appendix-b-creating-a-study-field-yourself)) or `qiita biosample create`
-([Appendix C](#appendix-c-adding-one-biosample-at-a-time)). Once such a field exists,
-every import that fills that global field on the study is refused, in bulk or one at a
-time.
+field's display name, and a study field of that name may exist that is not linked to the
+global field. Once one does, a column named for the global field itself (by its display
+name without `--global-internal-names`, or by its internal name with it) is refused on
+that study, in bulk or one at a time; a column named for a study field linked to the
+global field ([Appendix B](#appendix-b-creating-a-study-field-yourself)) still fills it.
+`bulk-create` is built to catch mistakes like this before anything is created, so it
+refuses, without a report, a file that would create such a field: with
+`--global-internal-names`, a new column whose header is a global field's display name;
+and, under either setting, an owner's biosample name field that would be created with a
+global field's display name. A user who means to create such a field can do it one at a
+time, with `create-field` ([Appendix B](#appendix-b-creating-a-study-field-yourself)) or
+`qiita biosample create` ([Appendix C](#appendix-c-adding-one-biosample-at-a-time)).
 
 The global fields `host taxon id` and `qiita sample type` need care. `host taxon id`
 names the host, and is left out when the biosample has no host (such as for an

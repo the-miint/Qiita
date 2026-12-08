@@ -267,7 +267,7 @@ Columns that would become new study-local text fields:
   - colection date (resembles 'collection date' [global display_name], 'collection_date' [global internal_name])
   - notes
 The owner's biosample name field that would be created (unique, text):
-  - sample_name (resembles 'sample_id' [study-local display_name])
+  - sample_name (resembles 'sample_id' [study display_name])
 Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):
   - depth: 1 of 2 cells blank
 Attribute columns with blank cells (the attribute stays unset and can be set later with `qiita biosample patch`):

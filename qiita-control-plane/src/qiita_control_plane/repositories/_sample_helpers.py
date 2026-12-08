@@ -2856,9 +2856,10 @@ async def create_study_field(
         # A display_name that already names a global field is accepted here on
         # purpose, as it is for the single import's owner-biosample-id field:
         # creating one field at a time lets a user who means it do so, though
-        # writes of that global on the study are then refused as shadowed. The
-        # bulk import refuses such a name, since it exists to keep standard users
-        # from that mistake. A delete surface for study fields is not built yet.
+        # writes keyed on that global's own names are then refused as shadowed on
+        # the study (a study field linked to the global still fills it). The bulk
+        # import refuses such a name, since it exists to keep standard users from
+        # that mistake. A delete surface for study fields is not built yet.
         idx, created, _ = await _get_or_create_local_study_field(
             conn,
             spec=spec,
@@ -2936,6 +2937,69 @@ async def create_study_field_and_read_back(
     return created_row
 
 
+def require_local_study_field_fit(
+    *,
+    spec: EntityMetadataSpec,
+    study_idx: int,
+    display_name: str,
+    study_field_idx: int,
+    found_global_field_idx: int | None,
+    found_data_type: str,
+    found_unique_in_study: bool,
+    data_type: FieldDataType,
+    unique_in_study: bool,
+    enforce_unique_in_study: bool,
+) -> None:
+    """Raise unless the study field found at display_name, described by the
+    found_* values, can take a purely-local write of data_type under the
+    unique_in_study policy, with the typed error naming the field:
+
+      - a globally-linked row raises LocalWriteOnGloballyLinkedFieldError:
+        writing a local-only value through it would let the value compete in
+        the cross-study global slot, the opposite of local-only intent.
+      - when the caller writes text, a row declaring another data_type raises
+        StudyFieldDataTypeNotTextError: refused rather than coerced, because a
+        value that has been through a type round-trip is a different value.
+        (The field-contract trigger would reject the value anyway; this turns
+        its raw error into a typed one naming the field.)
+      - enforce_unique_in_study pins the row's unique_in_study to
+        unique_in_study: a value whose meaning needs the policy raises
+        StudyFieldNotUniqueInStudyError when the row lacks it, a value every
+        entity of the study may share raises StudyFieldUniqueInStudyError when
+        the row declares it.
+    """
+    if found_global_field_idx is not None:
+        raise LocalWriteOnGloballyLinkedFieldError(
+            entity_kind=spec.entity_kind,
+            study_idx=study_idx,
+            display_name=display_name,
+            study_field_idx=study_field_idx,
+            found_global_field_idx=found_global_field_idx,
+        )
+    if data_type == FieldDataType.TEXT and found_data_type != FieldDataType.TEXT:
+        raise StudyFieldDataTypeNotTextError(
+            entity_kind=spec.entity_kind,
+            study_idx=study_idx,
+            display_name=display_name,
+            study_field_idx=study_field_idx,
+            data_type=str(found_data_type),
+        )
+    if enforce_unique_in_study and found_unique_in_study != unique_in_study:
+        if unique_in_study:
+            raise StudyFieldNotUniqueInStudyError(
+                entity_kind=spec.entity_kind,
+                study_idx=study_idx,
+                display_name=display_name,
+                study_field_idx=study_field_idx,
+            )
+        raise StudyFieldUniqueInStudyError(
+            entity_kind=spec.entity_kind,
+            study_idx=study_idx,
+            display_name=display_name,
+            study_field_idx=study_field_idx,
+        )
+
+
 async def resolve_local_study_field(
     conn: asyncpg.Connection,
     *,
@@ -2956,22 +3020,10 @@ async def resolve_local_study_field(
 
     The row comes back resolved whichever branch produced it, so the caller can
     judge what it got rather than being told only what this call asked for. A
-    resolution that contradicts the write is refused here, before any value
-    INSERT, with the typed error naming the field:
-
-      - a globally-linked row raises LocalWriteOnGloballyLinkedFieldError:
-        writing a local-only value through it would let the value compete in
-        the cross-study global slot, the opposite of local-only intent.
-      - when the caller writes text, a row declaring another data_type raises
-        StudyFieldDataTypeNotTextError: refused rather than coerced, because a
-        value that has been through a type round-trip is a different value.
-        (The field-contract trigger would reject the value anyway; this turns
-        its raw error into a typed one naming the field.)
-      - enforce_unique_in_study pins the resolved row's unique_in_study to
-        unique_in_study: a value whose meaning needs the policy raises
-        StudyFieldNotUniqueInStudyError when the row lacks it, a value every
-        entity of the study may share raises StudyFieldUniqueInStudyError when
-        the row declares it.
+    resolution that contradicts the write (a globally-linked row; a row of
+    another data_type when the caller writes text; with enforce_unique_in_study,
+    a row whose unique_in_study differs from unique_in_study) is refused here,
+    before any value INSERT, with a typed error naming the field.
 
     Requires a wrapping transaction: both get-or-create branches must share
     one snapshot (see _get_or_create_local_study_field).
@@ -2993,36 +3045,18 @@ async def resolve_local_study_field(
         tier_override=tier_override,
         unique_in_study=unique_in_study,
     )
-    if resolved_row[spec.study_field_global_fk_column] is not None:
-        raise LocalWriteOnGloballyLinkedFieldError(
-            entity_kind=spec.entity_kind,
-            study_idx=study_idx,
-            display_name=display_name,
-            study_field_idx=study_field_idx,
-            found_global_field_idx=resolved_row[spec.study_field_global_fk_column],
-        )
-    if data_type == FieldDataType.TEXT and resolved_row["data_type"] != FieldDataType.TEXT:
-        raise StudyFieldDataTypeNotTextError(
-            entity_kind=spec.entity_kind,
-            study_idx=study_idx,
-            display_name=display_name,
-            study_field_idx=study_field_idx,
-            data_type=resolved_row["data_type"],
-        )
-    if enforce_unique_in_study and resolved_row["unique_in_study"] != unique_in_study:
-        if unique_in_study:
-            raise StudyFieldNotUniqueInStudyError(
-                entity_kind=spec.entity_kind,
-                study_idx=study_idx,
-                display_name=display_name,
-                study_field_idx=study_field_idx,
-            )
-        raise StudyFieldUniqueInStudyError(
-            entity_kind=spec.entity_kind,
-            study_idx=study_idx,
-            display_name=display_name,
-            study_field_idx=study_field_idx,
-        )
+    require_local_study_field_fit(
+        spec=spec,
+        study_idx=study_idx,
+        display_name=display_name,
+        study_field_idx=study_field_idx,
+        found_global_field_idx=resolved_row[spec.study_field_global_fk_column],
+        found_data_type=resolved_row["data_type"],
+        found_unique_in_study=resolved_row["unique_in_study"],
+        data_type=data_type,
+        unique_in_study=unique_in_study,
+        enforce_unique_in_study=enforce_unique_in_study,
+    )
     return study_field_idx, created, resolved_row
 
 

@@ -145,6 +145,7 @@ from ..repositories.biosample import (
     fetch_biosample_idxs_for_study,
     fetch_biosamples_by_idxs,
     import_biosample_from_owner_biosample_id,
+    require_owner_biosample_id_field_fit,
     update_biosample,
 )
 from ..repositories.biosample_metadata import (
@@ -567,13 +568,22 @@ async def _bulk_import_report(
             raise HTTPException(status_code=422, detail=detail)
 
     # The owner_biosample_id field is created on first use, so the report names it
-    # when it is new, and refuses a name that would block a global, as above.
+    # when it is new, and refuses a name that would block a global, as above. An
+    # existing one must be able to hold owner names, or the approved run fails.
     owner_field_name = body.rows[0].owner_biosample_id_field_name
     existing_owner_fields = await fetch_study_fields_by_display_names(
         conn, spec=BIOSAMPLE_METADATA_SPEC, study_idx=study_idx, display_names=[owner_field_name]
     )
     new_owner_field = None
-    if owner_field_name not in existing_owner_fields:
+    if owner_field_name in existing_owner_fields:
+
+        async def _check_existing_owner_field() -> None:
+            require_owner_biosample_id_field_fit(
+                study_idx=study_idx, field=existing_owner_fields[owner_field_name]
+            )
+
+        await _with_import_error_mapping(conn, body.rows[0], tiers, _check_existing_owner_field)
+    else:
         globals_named_like_owner = await fetch_global_fields_by_keys(
             conn, spec=BIOSAMPLE_METADATA_SPEC, keys=[owner_field_name]
         )
