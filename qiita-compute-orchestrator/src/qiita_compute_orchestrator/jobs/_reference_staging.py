@@ -1,7 +1,7 @@
 """What a reference's staged lake rows look like, shared by the two jobs that stage
 them: `reference_load` (a reference ingested from FASTA) and `reference_derive` (a
-host reference derived from another, which stages sequences only for the contigs
-it masks).
+host reference derived from another, which stages sequences only for its masked
+copies).
 
 register-files names each DuckLake table after the staged file, so the file names
 here are the table names, and the writers here fix each table's column names and

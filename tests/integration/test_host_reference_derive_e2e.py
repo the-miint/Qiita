@@ -58,7 +58,10 @@ def _random_dna(seed: int, length: int) -> str:
 
 
 def _revcomp(seq: str) -> str:
-    return seq[::-1].translate(str.maketrans("ACGT", "TGCA"))
+    from qiita_compute_orchestrator.miint import open_miint_conn
+
+    with open_miint_conn() as conn:
+        return conn.execute("SELECT sequence_dna_reverse_complement(?)", [seq]).fetchone()[0]
 
 
 _EBV = _random_dna(99, 8000)

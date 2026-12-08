@@ -176,6 +176,12 @@ def _connect() -> duckdb.DuckDBPyConnection:
     return duckdb_connect()
 
 
+# Byte budget per `read_fastx` batch, for every CLI read of a local FASTA. It caps
+# the read-side vector, so a run of multi-MB genome records cannot materialize as one
+# giant batch before the query consumes it.
+READ_FASTX_MAX_BATCH_BYTES = "64MB"
+
+
 def connect_with_miint() -> duckdb.DuckDBPyConnection:
     """Open an in-memory DuckDB connection with the miint extension loaded.
 

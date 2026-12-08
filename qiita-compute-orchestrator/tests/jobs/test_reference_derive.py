@@ -12,9 +12,7 @@ Parquets.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
-import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -42,18 +40,28 @@ def _copy(conn, select: str, path: Path, params: list | None = None) -> Path:
 
 def _roster(path: Path, rows) -> Path:
     """The roster derive-host-membership writes. A row is `(feature_idx, excluded)`, or
-    `(feature_idx, excluded, mask)` where `mask` is `(name, oriented hash of, length, starts,
-    stops)`."""
+    `(feature_idx, excluded, mask)` where `mask` is `(accession, oriented hash, length,
+    [(start, stop), ...])`."""
     with duckdb.connect() as conn:
         conn.execute(
-            "CREATE TABLE r (feature_idx BIGINT, excluded BOOLEAN, contig_name VARCHAR,"
-            " oriented_sequence_hash VARCHAR, sequence_length_bp BIGINT,"
-            " mask_start_bps BIGINT[], mask_stop_bps BIGINT[])"
+            "CREATE TABLE r (feature_idx BIGINT, excluded BOOLEAN, accession VARCHAR,"
+            " oriented_sequence_hash UUID, sequence_length_bp BIGINT,"
+            " mask_intervals STRUCT(start_bp BIGINT, stop_bp BIGINT)[])"
         )
-        if rows:
-            conn.executemany(
-                "INSERT INTO r VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [(r[0], r[1], *(r[2] if len(r) > 2 else (None,) * 5)) for r in rows],
+        for r in rows:
+            accession, oriented, length, intervals = r[2] if len(r) > 2 else (None,) * 4
+            conn.execute(
+                "INSERT INTO r VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    r[0],
+                    r[1],
+                    accession,
+                    oriented,
+                    length,
+                    None
+                    if intervals is None
+                    else [{"start_bp": a, "stop_bp": b} for a, b in intervals],
+                ],
             )
         return _copy(conn, "SELECT * FROM r", path)
 
@@ -321,19 +329,31 @@ _CONTIG = "ACGTACGTAC" + "GGGGGGGGGG" + "TTGACCATGA" + "CATTAGCCAT"
 _MASKED = "ACGTACGTAC" + "N" * 10 + "TTGACCATGA" + "CATTAGCCAT"
 
 
-def _revcomp(seq: str) -> str:
-    return seq[::-1].translate(str.maketrans("ACGTN", "TGCAN"))
+def _miint(sql: str, sequence: str) -> str:
+    from qiita_compute_orchestrator.miint import open_miint_conn
+
+    with open_miint_conn() as conn:
+        return conn.execute(f"SELECT ({sql})::VARCHAR FROM (SELECT ? AS s)", [sequence]).fetchone()[
+            0
+        ]
 
 
-def _md5_uuid(seq: str) -> str:
-    return str(uuid.UUID(hashlib.md5(seq.encode()).hexdigest()))
+def _revcomp(sequence: str) -> str:
+    return _miint("sequence_dna_reverse_complement(s)", sequence)
 
 
-def _masked_roster(oriented: str = _CONTIG, length: int = len(_CONTIG), starts=(10,), stops=(20,)):
+def _oriented_hash(sequence: str) -> str:
+    """What the CLI records for `sequence` as the curator's FASTA holds it."""
+    from qiita_common.chunking import oriented_sequence_hash_expr
+
+    return _miint(oriented_sequence_hash_expr("s"), sequence)
+
+
+def _masked_roster(oriented: str = _CONTIG, length: int = len(_CONTIG), intervals=((10, 20),)):
     return [
         (1, False),
         (2, False),
-        (3, True, ("HG#2#c3", _md5_uuid(oriented), length, list(starts), list(stops))),
+        (3, True, ("HG#2#c3", _oriented_hash(oriented), length, list(intervals))),
         (4, True),
     ]
 
@@ -404,12 +424,22 @@ def test_mask_places_intervals_counted_on_the_other_strand(mask):
     """The curator's FASTA held the reverse complement of the stored bytes: the
     interval [20, 30) on it is [10, 20) on the stored strand, and the masked copy keeps
     the stored strand."""
-    out, _ = mask(_masked_roster(oriented=_revcomp(_CONTIG), starts=(20,), stops=(30,)))
+    out, _ = mask(_masked_roster(oriented=_revcomp(_CONTIG), intervals=((20, 30),)))
     assert _masked_sequence(out)[1] == _MASKED
 
 
 def test_mask_takes_several_intervals_in_one_pass(mask):
-    out, _ = mask(_masked_roster(starts=(0, 10, 39), stops=(2, 20, 40)))
+    out, _ = mask(_masked_roster(intervals=((0, 2), (10, 20), (39, 40))))
+    assert _masked_sequence(out)[1] == "NN" + _MASKED[2:39] + "N"
+
+
+def test_mask_reverses_the_order_of_several_intervals_on_the_other_strand(mask):
+    """[0, 1), [20, 30) and [38, 40) on the reverse complement are [0, 2), [10, 20)
+    and [39, 40) on the stored strand, in the opposite order, and touching intervals
+    are two stretches."""
+    out, _ = mask(
+        _masked_roster(oriented=_revcomp(_CONTIG), intervals=((0, 1), (20, 25), (25, 30), (38, 40)))
+    )
     assert _masked_sequence(out)[1] == "NN" + _MASKED[2:39] + "N"
 
 
@@ -429,7 +459,7 @@ def test_mask_refuses_intervals_it_cannot_place(mask, roster, stored, match):
 
 
 def test_mask_refuses_a_masked_contig_the_source_does_not_hold(mask):
-    roster = [(1, False), (5, True, ("gone", _md5_uuid(_CONTIG), 40, [10], [20]))]
+    roster = [(1, False), (5, True, ("gone", _oriented_hash(_CONTIG), 40, [(10, 20)]))]
     with pytest.raises(ValueError, match="no sequence chunks"):
         mask(roster)
 
@@ -481,7 +511,8 @@ def test_stage_holds_the_masked_copy_in_place_of_its_contig(stage):
             "do not match",
             id="stray-copy",
         ),
-        pytest.param([(3, "HG#2#c3", _MASKED_HASH, 2, _MASKED)], "kept member", id="is-kept"),
+        pytest.param([(3, "HG#2#c3", _MASKED_HASH, 2, _MASKED)], "member of the", id="is-kept"),
+        pytest.param([(3, "HG#2#c3", _MASKED_HASH, 4, _MASKED)], "member of the", id="is-left-out"),
     ],
 )
 def test_stage_refuses_masked_copies_that_disagree_with_the_roster(stage, masked, match):
@@ -499,20 +530,27 @@ def test_copy_adds_the_masked_copies_chunks(copy_chunks):
     ]
 
 
+_H = "00000000-0000-0000-0000-0000000000ff"
+
+
 @pytest.mark.parametrize(
     ("row", "match"),
     [
-        pytest.param((3, False, ("c3", "f", 40, [1], [2])), "kept", id="kept"),
-        pytest.param((3, True, ("c3", None, 40, [1], [2])), "orientation", id="no-orientation"),
-        pytest.param((3, True, ("c3", "f", 40, [1, 5], [2])), "matching", id="ragged"),
+        pytest.param((3, False, ("c3", _H, 40, [(1, 2)])), "kept", id="kept"),
+        pytest.param((3, True, ("c3", None, 40, [(1, 2)])), "orientation", id="no-orientation"),
+        pytest.param((3, True, ("c3", _H, 40, [])), "intervals", id="no-intervals"),
+        pytest.param((3, True, ("c3", _H, 40, [(1, 5), (4, 8)])), "overlap", id="overlap"),
+        pytest.param((3, True, ("c3", _H, 40, [(30, 41)])), "leave", id="past-the-end"),
     ],
 )
 def test_roster_refuses_a_masked_row_the_mask_cannot_use(stage, row, match):
+    """`_H` stands in for an orientation hash; the roster is refused before any
+    sequence is compared with it."""
     with pytest.raises(ValueError, match=match):
         stage(roster=[(1, False), row, (4, True)])
 
 
 def test_roster_whose_only_survivors_are_masked_keeps_them(copy_chunks):
-    roster = [(3, True, ("HG#2#c3", _md5_uuid(_CONTIG), 40, [10], [20])), (4, True)]
+    roster = [(3, True, ("HG#2#c3", _oriented_hash(_CONTIG), 40, [(10, 20)])), (4, True)]
     out, _ = copy_chunks(roster=roster, masked=[_MASKED_COPY])
     assert _rows(out["reference_sequence_chunks"], "feature_idx") == [(77,)]

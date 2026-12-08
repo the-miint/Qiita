@@ -3878,8 +3878,8 @@ async def test_host_reference_derive_walks_the_reference_to_active(
     # The real mint-features read reference_mask's manifest and handed both staging
     # jobs its feature map.
     masked = tmp_path / "steps" / "reference_mask"
-    assert inputs["reference_derive"]["manifest"] == masked / "manifest.parquet"
     for job in ("reference_derive", "reference_derive_chunks"):
+        assert inputs[job]["manifest"] == masked / "manifest.parquet"
         assert inputs[job]["masked_sequence_chunks"] == masked / "masked_sequence_chunks"
         assert inputs[job]["feature_map"].name == "feature_map.parquet"
         assert inputs[job]["feature_map"].exists()

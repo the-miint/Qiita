@@ -52,8 +52,8 @@ success_status: active
 failure_status: failed
 
 steps:
-  # Postgres membership (the source's, minus the snapshot) and the roster the two
-  # jobs below read. See qiita_control_plane.actions.library.derive_host_membership.
+  # Postgres membership (the source's, minus the snapshot) and the roster the
+  # three jobs below read. See qiita_control_plane.actions.library.derive_host_membership.
   - action: derive-host-membership
     target_status: loading
     inputs: []
@@ -74,7 +74,8 @@ steps:
       walltime: PT1H
 
   # A masked copy is new sequence: mint it, and add it to the derived reference's
-  # Postgres membership under the name its contig was flagged by.
+  # Postgres membership under its contig's accession (the header it was flagged by,
+  # for a contig with none).
   - action: mint-features
     inputs: [manifest]
     outputs: [feature_map]
@@ -103,7 +104,7 @@ steps:
   - step: reference_derive_chunks
     step_type: singleton
     module: qiita_compute_orchestrator.jobs.reference_derive_chunks
-    inputs: [derivation_roster, feature_map, masked_sequence_chunks]
+    inputs: [derivation_roster, manifest, feature_map, masked_sequence_chunks]
     params: {source_reference_idx: source_reference_idx}
     outputs: [reference_sequence_chunks]
     baseline_resources:

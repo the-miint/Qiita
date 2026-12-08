@@ -41,12 +41,8 @@ from ..miint import (
     duckdb_tmp_dir,
     resolve_duckdb_memory_gb,
 )
-from ._derivation_roster import load_derivation_roster
-from ._feature_load import (
-    build_feature_id_map,
-    write_feature_sequence_chunks,
-    write_feature_sequences,
-)
+from ._derivation_roster import load_derivation_roster, load_derived_features, require_inputs
+from ._feature_load import write_feature_sequence_chunks, write_feature_sequences
 from ._reference_staging import (
     REFERENCE_MEMBERSHIP_FILE,
     REFERENCE_SEQUENCE_CHUNKS_DIR,
@@ -82,48 +78,6 @@ class Inputs(BaseModel):
     masked_sequence_chunks: Path
     source_reference_idx: int
     reference_idx: int
-
-
-def load_derived_features(conn: duckdb.DuckDBPyConnection, inputs: Inputs) -> None:
-    """`derived`: each feature of the derived reference, `(feature_idx,
-    source_feature_idx)` — a kept feature is its own source, a masked copy names the
-    contig it was made from — plus `id_map` and `feature_map` for the masked copies.
-    Refuses a manifest that does not mask exactly the roster's masked contigs, or a
-    masked copy that is already a kept member."""
-    conn.execute(
-        "CREATE TEMP TABLE feature_map AS SELECT * FROM read_parquet(?)",
-        [str(inputs.feature_map)],
-    )
-    build_feature_id_map(conn, inputs.manifest)
-    conn.execute(
-        "CREATE TEMP TABLE derived AS"
-        " SELECT feature_idx, feature_idx AS source_feature_idx FROM kept"
-        " UNION ALL"
-        " SELECT i.feature_idx, m.source_feature_idx FROM id_map i"
-        " JOIN read_parquet(?) m USING (sequence_hash)",
-        [str(inputs.manifest)],
-    )
-    n, first = anomaly(
-        conn,
-        "WITH copies AS (SELECT * FROM derived WHERE feature_idx <> source_feature_idx)"
-        " SELECT feature_idx FROM masked"
-        " ANTI JOIN copies c ON c.source_feature_idx = masked.feature_idx"
-        " UNION ALL"
-        " SELECT source_feature_idx FROM copies"
-        " ANTI JOIN masked ON masked.feature_idx = copies.source_feature_idx",
-    )
-    if n:
-        raise ValueError(
-            f"the masked copies do not match the roster's masked contigs: {n} contig(s)"
-            f" masked by one and not the other, e.g. feature {first}"
-        )
-    n, first = anomaly(
-        conn, "SELECT feature_idx FROM derived GROUP BY 1 HAVING count(*) > 1 ORDER BY 1"
-    )
-    if n:
-        raise ValueError(
-            f"{n} masked cop(ies) are byte-identical to a kept member, e.g. feature {first}"
-        )
 
 
 async def _write_taxonomy(conn: duckdb.DuckDBPyConnection, inputs: Inputs, out: str) -> None:
@@ -176,14 +130,12 @@ async def _write_taxonomy(conn: duckdb.DuckDBPyConnection, inputs: Inputs, out: 
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
-    for label, path in [
-        ("derivation_roster", inputs.derivation_roster),
-        ("manifest", inputs.manifest),
-        ("feature_map", inputs.feature_map),
-        ("masked_sequence_chunks", inputs.masked_sequence_chunks),
-    ]:
-        if not path.exists():
-            raise FileNotFoundError(f"{label} not found: {path}")
+    require_inputs(
+        derivation_roster=inputs.derivation_roster,
+        manifest=inputs.manifest,
+        feature_map=inputs.feature_map,
+        masked_sequence_chunks=inputs.masked_sequence_chunks,
+    )
 
     # A directory holding only the staged tables: register-files registers every
     # Parquet file and Parquet directory under `staging_dir`, and the workspace also
@@ -206,7 +158,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 threads=_DUCKDB_THREADS,
             )
             load_derivation_roster(conn, inputs.derivation_roster)
-            load_derived_features(conn, inputs)
+            load_derived_features(conn, inputs.manifest, inputs.feature_map)
             write_reference_membership(
                 conn, inputs.reference_idx, "SELECT feature_idx FROM derived", membership_out
             )

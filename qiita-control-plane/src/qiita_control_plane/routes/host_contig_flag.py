@@ -121,20 +121,15 @@ async def flag_host_contig(
                     flagged_by_idx=user.principal_idx,
                 )
             except MaskConflict as exc:
-                raise _mask_conflict(reference_idx, "feature_idxs", exc) from exc
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"masked by their active flag on reference {reference_idx}"
+                        f" (feature_idxs: {exc.targets}), so they cannot be flagged to be"
+                        " left out; unflag them first"
+                    ),
+                ) from exc
     return _response(reference_idx, targets, created)
-
-
-def _mask_conflict(reference_idx: int, named_by: str, exc: MaskConflict) -> HTTPException:
-    """The 409 for a re-flag that asks for other masking than the active flag's."""
-    return HTTPException(
-        status_code=409,
-        detail=(
-            f"already flagged on reference {reference_idx} with other mask intervals, or"
-            f" with the same ones counted on the other strand ({named_by}: {exc.targets});"
-            " unflag them first to change what is masked"
-        ),
-    )
 
 
 async def _flag_sequences(
@@ -165,7 +160,14 @@ async def _flag_sequences(
             flagged_by_idx=user.principal_idx,
         )
     except MaskConflict as exc:
-        raise _mask_conflict(reference_idx, "contig_names", exc) from exc
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"already flagged on reference {reference_idx} with other mask intervals,"
+                f" or with the same ones counted on the other strand ({exc.targets});"
+                " unflag them first to change what is masked"
+            ),
+        ) from exc
     return sorted(feature_idxs.values()), created
 
 

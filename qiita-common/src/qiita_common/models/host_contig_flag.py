@@ -94,9 +94,9 @@ class HostContigSequence(BaseModel):
     `sequence_hash` is the canonical, strand-folded hash the member's feature was
     minted under (`qiita_common.chunking.canonical_sequence_hash_expr`), and resolves
     the member. `oriented_sequence_hash` is the md5 of the upper-cased sequence as the
-    FASTA holds it, as a UUID, and `sequence_length_bp` its length: together they fix
-    the strand `mask_intervals` are counted on, which host-reference-derive checks
-    against the stored bytes (`qiita_common.chunking.oriented_sequence_hash_expr`).
+    FASTA holds it, as a UUID (`qiita_common.chunking.oriented_sequence_hash_expr`),
+    and `sequence_length_bp` its length: together they fix the strand `mask_intervals`
+    are counted on (`qiita_compute_orchestrator.jobs.reference_mask` places them).
     `mask_intervals` masks those regions and keeps the contig; without them the contig
     is left out. They are sorted here, and must not overlap, pass the end of the
     contig, or cover all of it (leave it out instead)."""

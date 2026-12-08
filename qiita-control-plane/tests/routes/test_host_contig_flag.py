@@ -400,3 +400,63 @@ async def test_reflag_by_feature_idx_of_a_masked_contig_is_refused(ctx):
     assert str(ctx["features"][_HG]) in resp.json()["detail"]
     listed = (await ctx["admin"].get(_url(ctx["host_idx"]))).json()
     assert [f["feature_idx"] for f in listed] == [ctx["features"][_HG]]
+
+
+async def test_reflag_by_feature_idx_of_a_contig_left_out_by_sequence_is_unchanged(ctx):
+    """Only a masking flag conflicts with leaving a contig out: one made by sequence
+    that leaves it out already says the same."""
+    whole = {"sequences": [await _sequence(ctx, _HG)], "reason": "EBV"}
+    assert (await ctx["admin"].post(_url(ctx["host_idx"]), json=whole)).status_code == 201
+    resp = await ctx["admin"].post(
+        _url(ctx["host_idx"]), json={"feature_idxs": [ctx["features"][_HG]], "reason": "EBV"}
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["unchanged_feature_idxs"] == [ctx["features"][_HG]]
+
+
+async def test_a_leave_out_flag_racing_a_masking_flag_is_refused(ctx):
+    """The leave-out insert waits on the masking flag's uncommitted row, then sees it
+    once it commits and refuses, rather than reporting the contig unchanged."""
+    from qiita_common.models import HostContigSequence
+
+    from qiita_control_plane.repositories.host_contig_flag import (
+        MaskConflict,
+        flag_contigs,
+        flag_sequences,
+    )
+
+    pool, hg = ctx["pool"], ctx["features"][_HG]
+    principal_idx = ctx["admin_session"]["principal_idx"]
+    sequence = HostContigSequence(**await _sequence(ctx, _HG, intervals=[(10, 20)]))
+    async with pool.acquire() as masker, pool.acquire() as leaver:
+        masking = masker.transaction()
+        await masking.start()
+        await flag_sequences(
+            masker,
+            reference_idx=ctx["host_idx"],
+            sequences=[sequence],
+            feature_idxs={_HG: hg},
+            reason="EBV",
+            flagged_by_idx=principal_idx,
+        )
+
+        async def leave_out():
+            async with leaver.transaction():
+                await flag_contigs(
+                    leaver,
+                    reference_idx=ctx["host_idx"],
+                    feature_idxs=[hg],
+                    reason="EBV",
+                    flagged_by_idx=principal_idx,
+                )
+
+        racing = asyncio.create_task(leave_out())
+        await asyncio.sleep(0.2)
+        assert not racing.done()  # blocked on the masking flag's row
+        await masking.commit()
+        with pytest.raises(MaskConflict):
+            await asyncio.wait_for(racing, 10)
+    listed = (await ctx["admin"].get(_url(ctx["host_idx"]))).json()
+    assert [(f["feature_idx"], f["mask_intervals"]) for f in listed] == [
+        (hg, [{"start_bp": 10, "stop_bp": 20}])
+    ]

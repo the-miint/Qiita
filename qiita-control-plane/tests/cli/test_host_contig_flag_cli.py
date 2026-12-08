@@ -233,7 +233,13 @@ _CONTAMINATED = "TTGACCAGGTCAGTCCATGGACGTTACCGATCAGGTCCAATGCATGCC" * 4
 
 
 def _revcomp(seq: str) -> str:
-    return seq[::-1].translate(str.maketrans("ACGT", "TGCA"))
+    from qiita_control_plane.miint import connect_with_miint
+
+    conn = connect_with_miint()
+    try:
+        return conn.execute("SELECT sequence_dna_reverse_complement(?)", [seq]).fetchone()[0]
+    finally:
+        conn.close()
 
 
 def _write_fasta(path, records: dict[str, str]):
@@ -245,7 +251,8 @@ def test_sequence_file_records_hash_as_a_load_mints_them(tmp_path):
     """The canonical hash is the one a load mints the member under, so a record and its
     reverse complement resolve the same member; the oriented hash tells their strands
     apart, which is what the mask intervals are counted on. A soft-masked record
-    hashes as its upper case, as a load stores it."""
+    hashes as its upper case, as a load stores it. The oriented hash is checked
+    against a plain md5, independently of the expression that computes it."""
     import hashlib
 
     from qiita_control_plane.cli import _host_contig_flag as hcf

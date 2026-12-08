@@ -2231,11 +2231,13 @@ async def derive_host_membership(
             [
                 ("feature_idx", pa.int64()),
                 ("excluded", pa.bool_()),
-                ("contig_name", pa.string()),
-                ("oriented_sequence_hash", pa.string()),
+                ("accession", pa.string()),
+                ("oriented_sequence_hash", pa.uuid()),
                 ("sequence_length_bp", pa.int64()),
-                ("mask_start_bps", pa.list_(pa.int64())),
-                ("mask_stop_bps", pa.list_(pa.int64())),
+                (
+                    "mask_intervals",
+                    pa.list_(pa.struct([("start_bp", pa.int64()), ("stop_bp", pa.int64())])),
+                ),
             ]
         ),
         sink=out,

@@ -136,8 +136,8 @@ async def test_flagged_member_cannot_be_dropped_from_membership(postgres_pool):
 # ---------------------------------------------------------------------------
 
 
-async def _flag_by_sequence(conn, reference_idx: int, feature_idx: int, length: int | None) -> int:
-    """A flag that recorded the curator's orientation and length (None for neither)."""
+async def _flag_by_sequence(conn, reference_idx: int, feature_idx: int, length: int) -> int:
+    """A flag that recorded the curator's header, orientation and length."""
     return await conn.fetchval(
         "INSERT INTO qiita.host_contig_flag (reference_idx, feature_idx, reason, flagged_by_idx,"
         " contig_name, oriented_sequence_hash, sequence_length_bp)"
@@ -145,7 +145,7 @@ async def _flag_by_sequence(conn, reference_idx: int, feature_idx: int, length: 
         reference_idx,
         feature_idx,
         await _principal(conn),
-        None if length is None else uuid.uuid4(),
+        uuid.uuid4(),
         length,
     )
 
@@ -218,6 +218,18 @@ async def test_mask_interval_lies_inside_its_contig(postgres_pool, start, stop):
         flag_idx = await _flag_by_sequence(conn, reference_idx, feature_idx, 100)
         with pytest.raises(asyncpg.CheckViolationError):
             await _mask(conn, flag_idx, 100, start, stop)
+
+
+async def test_a_flags_mask_intervals_do_not_overlap(postgres_pool):
+    """Touching intervals are two stretches; overlapping ones are refused, since the
+    masking builds the contig from the stretches between them."""
+    async with rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        flag_idx = await _flag_by_sequence(conn, reference_idx, feature_idx, 100)
+        await _mask(conn, flag_idx, 100, 10, 20)
+        await _mask(conn, flag_idx, 100, 20, 30)
+        with pytest.raises(asyncpg.ExclusionViolationError):
+            await _mask(conn, flag_idx, 100, 25, 40)
 
 
 async def test_masked_flag_cannot_be_deleted_from_under_its_intervals(postgres_pool):

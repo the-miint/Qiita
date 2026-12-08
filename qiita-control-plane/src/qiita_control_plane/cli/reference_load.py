@@ -161,12 +161,6 @@ class UploadResult:
 _CHUNK_SIZE = CHUNK_SIZE
 _CHUNK_ROWS_PER_BATCH = CHUNK_ROW_GROUP_SIZE
 
-# Byte budget per read_fastx batch. Caps the read-side vector so a run of
-# multi-MB genome records can't materialize a giant batch before `sequence_split`
-# runs — the read-side memory lever (the DuckDB result streams to the
-# DoPut writer one bounded RecordBatch at a time via to_arrow_reader).
-READ_FASTX_MAX_BATCH_BYTES = "64MB"
-
 
 @dataclass(frozen=True)
 class UploadStream:
@@ -206,7 +200,11 @@ def _fasta_upload_stream(fasta_path: Path) -> Iterator[UploadStream]:
     the shared `is_empty_sequence_file` (matching `stage_local_fasta`)."""
     from qiita_common.duckdb_miint import is_empty_sequence_file
 
-    from qiita_control_plane.miint import arrow_batches, connect_with_miint
+    from qiita_control_plane.miint import (
+        READ_FASTX_MAX_BATCH_BYTES,
+        arrow_batches,
+        connect_with_miint,
+    )
 
     if is_empty_sequence_file(fasta_path):
         raise ValueError(f"FASTA file contains no records: {fasta_path}")

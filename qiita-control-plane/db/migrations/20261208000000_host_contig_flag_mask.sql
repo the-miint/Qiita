@@ -12,16 +12,14 @@
 -- Such a flag can also mask part of its contig rather than leave the contig out:
 -- a contig that is host sequence apart from an integrated or misassembled stretch
 -- of a virus keeps its host sequence, with the stretch replaced by Ns. The
--- intervals are counted on the sequence as the curator's FASTA holds it, which may
--- be the reverse complement of the bytes the lake stores (a feature is keyed by a
--- strand-folded hash, and the bytes kept are the first load's). So the flag records
--- the md5 of that sequence (`oriented_sequence_hash`, the md5 of the upper-cased
--- bytes, as a UUID like every stored hash) and its length; host-reference-derive
--- compares the stored bytes with it, and reverses the intervals when they are the
--- other strand.
+-- intervals are counted on the strand the curator's FASTA holds, which the flag
+-- records as the md5 of that sequence (`oriented_sequence_hash`) with its length;
+-- qiita_compute_orchestrator.jobs.reference_mask says how they are placed on the
+-- stored bytes.
 --
--- `contig_name` is not `accession`: the flag response joins the member's accession
--- in under that name, and the two differ whenever the member has none. Its bound is
+-- `contig_name` is a column of its own, not the member's `accession`: a member
+-- loaded before accessions were stored has none, and the header the curator read
+-- is all that names the contig. Its length bound is
 -- qiita_common.models.host_contig_flag.ContigAccession's.
 ALTER TABLE qiita.host_contig_flag
     ADD COLUMN contig_name            TEXT,
@@ -57,8 +55,10 @@ COMMENT ON COLUMN qiita.host_contig_flag.oriented_sequence_hash IS
 -- A flag with interval rows masks those regions and keeps its contig; a flag with
 -- none leaves the contig out. Intervals are 0-based and half-open, as in BED. The
 -- composite foreign key requires the flag to have recorded a length (only a flag
--- made by sequence does), and the CHECK holds each interval inside it. The route
--- refuses overlapping intervals and one covering the whole contig.
+-- made by sequence does), the CHECK holds each interval inside it, and the
+-- exclusion constraint refuses two of a flag's intervals that overlap (the masking
+-- assembles a contig from the stretches between its intervals). The request model
+-- also refuses intervals covering the whole contig.
 CREATE TABLE qiita.host_contig_flag_mask_interval (
     host_contig_flag_idx BIGINT NOT NULL,
     sequence_length_bp   BIGINT NOT NULL,
@@ -70,7 +70,12 @@ CREATE TABLE qiita.host_contig_flag_mask_interval (
         REFERENCES qiita.host_contig_flag (host_contig_flag_idx, sequence_length_bp)
         ON DELETE RESTRICT,
     CONSTRAINT host_contig_flag_mask_interval_bounds
-        CHECK (start_bp >= 0 AND stop_bp > start_bp AND stop_bp <= sequence_length_bp)
+        CHECK (start_bp >= 0 AND stop_bp > start_bp AND stop_bp <= sequence_length_bp),
+    -- btree_gist (20260904000000) provides the bigint equality operator class.
+    CONSTRAINT host_contig_flag_mask_interval_no_overlap
+        EXCLUDE USING gist (
+            host_contig_flag_idx WITH =, int8range(start_bp, stop_bp) WITH &&
+        )
 );
 
 COMMENT ON TABLE qiita.host_contig_flag_mask_interval IS
@@ -80,7 +85,20 @@ COMMENT ON TABLE qiita.host_contig_flag_mask_interval IS
 
 -- migrate:down
 
--- The table comment 20261207000004_host_contig_flag.sql wrote.
+-- Dropping the intervals would turn every active masking flag into one that leaves
+-- its contig out, and the next derivation would drop host sequence. Unflag them
+-- first.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM qiita.host_contig_flag_mask_interval i
+               JOIN qiita.host_contig_flag f USING (host_contig_flag_idx)
+               WHERE f.unflagged_at IS NULL) THEN
+        RAISE EXCEPTION 'active host contig flags mask regions of their contigs; unflag them before rolling this migration back';
+    END IF;
+END
+$$;
+
+-- The table comment before this migration.
 COMMENT ON TABLE qiita.host_contig_flag IS
     'One flag event: a contig of a host reference curated as not-host (a contaminant). '
     'Scoped to one reference (the composite FK holds it to a member), unlike the global '

@@ -133,9 +133,7 @@ def _hash_fasta_records(path: Path, contigs: list[str] | None) -> list[dict]:
     parse."""
     from qiita_common.duckdb_miint import is_empty_sequence_file
 
-    from qiita_control_plane.miint import connect_with_miint
-
-    from .reference_load import READ_FASTX_MAX_BATCH_BYTES
+    from qiita_control_plane.miint import READ_FASTX_MAX_BATCH_BYTES, connect_with_miint
 
     if is_empty_sequence_file(path):
         raise ValueError("holds no record")

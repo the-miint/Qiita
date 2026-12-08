@@ -216,18 +216,18 @@ async def test_a_masked_contig_is_left_out_and_its_masks_ride_the_roster(postgre
         rows = {
             r[0]: r[1:]
             for r in duckdb.sql(
-                "SELECT feature_idx, excluded, contig_name, oriented_sequence_hash,"
-                f" sequence_length_bp, mask_start_bps, mask_stop_bps FROM read_parquet('{roster}')"
+                "SELECT feature_idx, excluded, accession, oriented_sequence_hash,"
+                f" sequence_length_bp, mask_intervals FROM read_parquet('{roster}')"
             ).fetchall()
         }
-        assert rows[features["chr1"]] == (False, "chr1", None, None, None, None)
+        # Only a masked member carries the masking columns.
+        assert rows[features["chr1"]] == (False, None, None, None, None)
         assert rows[features[_HG]] == (
             True,
             _HG,
-            str(sequence.oriented_sequence_hash),
+            sequence.oriented_sequence_hash,
             1_167_810,
-            [292, 30_000],
-            [23_647, 30_100],
+            [{"start_bp": 292, "stop_bp": 23_647}, {"start_bp": 30_000, "stop_bp": 30_100}],
         )
     finally:
         await delete_host_reference_graph(

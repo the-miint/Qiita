@@ -64,7 +64,8 @@ class MaskConflict(Exception):
     """Contigs already actively flagged with other mask intervals (or none where these
     have some, or the other way round), sorted. A re-flag that kept the active flag
     would report the contig unchanged while ignoring what was asked for, so it is
-    refused; unflag first. `targets` names each as the request did."""
+    refused; unflag first. `targets` names each by its `contig_name` when the request
+    named contigs by sequence, else by `feature_idx`."""
 
     def __init__(self, targets: list):
         super().__init__(f"already flagged with other mask intervals: {targets}")
@@ -140,7 +141,7 @@ async def resolve_member_features(
 
 
 async def flag_contigs(
-    db: asyncpg.Pool | asyncpg.Connection,
+    conn: asyncpg.Connection,
     *,
     reference_idx: int,
     feature_idxs: list[int],
@@ -150,20 +151,13 @@ async def flag_contigs(
     """Flag each member in `feature_idxs` to be left out. Idempotent against the
     active-flag partial unique index: a contig already actively flagged keeps its
     original row and reason and is absent from the result, unless that flag masks the
-    contig rather than leaves it out, which raises MaskConflict before anything is
-    written. Returns the created rows, ordered by feature_idx so a response lists
-    them in a stable order."""
-    masked = await db.fetch(
-        "SELECT DISTINCT f.feature_idx FROM qiita.host_contig_flag f"
-        " JOIN qiita.host_contig_flag_mask_interval i USING (host_contig_flag_idx)"
-        " WHERE f.reference_idx = $1 AND f.feature_idx = ANY($2::bigint[])"
-        "   AND f.unflagged_at IS NULL ORDER BY 1",
-        reference_idx,
-        feature_idxs,
-    )
-    if masked:
-        raise MaskConflict([r["feature_idx"] for r in masked])
-    return await db.fetch(
+    contig rather than leaves it out, which raises MaskConflict.
+
+    Inserts first and checks after, as `flag_sequences` does: the insert waits on a
+    concurrent flag of the same contig, so the check sees that flag once it commits.
+    Run it in a transaction, which the MaskConflict rolls back. Returns the created
+    rows, ordered by feature_idx so a response lists them in a stable order."""
+    created = await conn.fetch(
         "WITH created AS ("
         "  INSERT INTO qiita.host_contig_flag"
         "    (reference_idx, feature_idx, reason, flagged_by_idx)"
@@ -176,6 +170,21 @@ async def flag_contigs(
         reason,
         flagged_by_idx,
     )
+    # A flag created here masks nothing, so an active masking flag on a target is one
+    # that was already there.
+    masked = await conn.fetch(
+        "SELECT f.feature_idx FROM qiita.host_contig_flag f"
+        " WHERE f.reference_idx = $1 AND f.feature_idx = ANY($2::bigint[])"
+        "   AND f.unflagged_at IS NULL"
+        "   AND EXISTS (SELECT 1 FROM qiita.host_contig_flag_mask_interval i"
+        "               WHERE i.host_contig_flag_idx = f.host_contig_flag_idx)"
+        " ORDER BY 1",
+        reference_idx,
+        feature_idxs,
+    )
+    if masked:
+        raise MaskConflict([r["feature_idx"] for r in masked])
+    return created
 
 
 async def flag_sequences(

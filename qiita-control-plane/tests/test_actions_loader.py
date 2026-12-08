@@ -625,7 +625,7 @@ def test_load_actions_loads_on_disk_host_reference_derive_yaml():
         ),
         (
             chunks,
-            ["derivation_roster", "feature_map", "masked_sequence_chunks"],
+            ["derivation_roster", "manifest", "feature_map", "masked_sequence_chunks"],
             "reference_sequence_chunks",
         ),
         (mask, ["derivation_roster"], "manifest"),

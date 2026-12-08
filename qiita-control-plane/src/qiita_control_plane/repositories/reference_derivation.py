@@ -19,25 +19,27 @@ SNAPSHOT_EXCLUDES_MEMBER_SQL = (
 
 
 # One row per member of source reference $2, for derived reference $1: `excluded`
-# when a snapshotted flag names it, and for a flag that masks its contig, what the
-# masking job needs — the name its masked copy is listed under (the member's
-# accession, else the header it was flagged by), the orientation and length the intervals
-# are counted on, and the intervals as two parallel arrays in start order. A flag
-# that leaves its contig out has NULL arrays.
+# when the snapshot excludes it (the predicate the membership copy uses, so the two
+# agree). A member whose snapshotted flag masks regions of it also carries the flag's
+# `oriented_sequence_hash` (as 16 bytes, which Arrow takes as a UUID),
+# `sequence_length_bp` and `mask_intervals` (start order), and `accession`, the name
+# its masked copy is listed under: the member's own accession, else the FASTA header
+# it was flagged by. Those are NULL on every other row.
 DERIVATION_ROSTER_SQL = (
-    "SELECT m.feature_idx, f.host_contig_flag_idx IS NOT NULL AS excluded,"
-    " coalesce(m.accession, f.contig_name) AS contig_name,"
-    " f.oriented_sequence_hash::text AS oriented_sequence_hash, f.sequence_length_bp,"
-    " i.mask_start_bps, i.mask_stop_bps"
+    f"SELECT m.feature_idx, {SNAPSHOT_EXCLUDES_MEMBER_SQL} AS excluded,"
+    " CASE WHEN x.mask_intervals IS NOT NULL"
+    "   THEN coalesce(m.accession, x.contig_name) END AS accession,"
+    " uuid_send(x.oriented_sequence_hash) AS oriented_sequence_hash,"
+    " x.sequence_length_bp, x.mask_intervals"
     " FROM qiita.reference_membership m"
-    " LEFT JOIN (qiita.reference_derivation_to_host_contig_flag s"
-    "   JOIN qiita.host_contig_flag f ON f.host_contig_flag_idx = s.host_contig_flag_idx)"
-    "   ON s.reference_idx = $1 AND f.feature_idx = m.feature_idx"
     " LEFT JOIN LATERAL ("
-    "   SELECT array_agg(start_bp ORDER BY start_bp) AS mask_start_bps,"
-    "          array_agg(stop_bp ORDER BY start_bp) AS mask_stop_bps"
-    "   FROM qiita.host_contig_flag_mask_interval"
-    "   WHERE host_contig_flag_idx = f.host_contig_flag_idx) i ON true"
+    "   SELECT f.contig_name, f.oriented_sequence_hash, f.sequence_length_bp,"
+    "          array_agg(ROW(i.start_bp, i.stop_bp) ORDER BY i.start_bp) AS mask_intervals"
+    "   FROM qiita.reference_derivation_to_host_contig_flag s"
+    "   JOIN qiita.host_contig_flag f USING (host_contig_flag_idx)"
+    "   JOIN qiita.host_contig_flag_mask_interval i USING (host_contig_flag_idx)"
+    "   WHERE s.reference_idx = $1 AND f.feature_idx = m.feature_idx"
+    "   GROUP BY f.host_contig_flag_idx) x ON true"
     " WHERE m.reference_idx = $2"
 )
 
