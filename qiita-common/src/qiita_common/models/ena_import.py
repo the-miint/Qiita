@@ -83,14 +83,19 @@ SRA_BUCKET_URL = "https://sra-pub-run-odp.s3.amazonaws.com"
 
 
 class IntegrityCheck(StrEnum):
-    """The check a stored run's reads passed. The values are the CHECK on
-    `qiita.sequenced_sample.download_integrity_check`.
+    """The check a stored run's reads passed, or that one was skipped. The values are
+    the CHECK on `qiita.sequenced_sample.download_integrity_check`.
 
     - `fastq_md5`: from ENA, each FASTQ checked against ENA's `fastq_md5` (by miint, and
       by the job for a paired run's unpaired FASTQ), and the run's spot and base counts
       against the Portal's `read_count` / `base_count` when it reports them. It does not
-      record whether counts were compared, nor a FASTQ miint read unchecked because ENA
-      lists no `fastq_md5` for it.
+      record whether counts were compared.
+    - `fastq_md5_skipped`: from ENA, as `fastq_md5`, except that miint read at least one
+      of the run's FASTQs without checking its md5, as `miint_warnings()` reported (when
+      it skips is under `verify_md5` at
+      https://the-miint.github.io/duckdb-miint/insdc_ena/; most often ENA lists no
+      `fastq_md5` for the file). The run's other files may have been checked; the run
+      counts as unchecked.
     - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
       Portal's `read_count` / `base_count`, on top of the checksums miint's SRA reader
       verifies;
@@ -98,8 +103,9 @@ class IntegrityCheck(StrEnum):
     - `sra_checksums`: from SRA, only the checksums miint's SRA reader verifies, because the
       Portal reports no reads for the run.
 
-    `fastq_md5` goes only with ENA as the source, the other two only with SRA; the
-    `sequenced_sample_reads_source_pair` CHECK refuses any other pairing.
+    `fastq_md5` and `fastq_md5_skipped` go only with ENA as the source, the other two
+    only with SRA; the `sequenced_sample_reads_source_pair` CHECK refuses any other
+    pairing.
 
     miint's SRA reader (`read_ncbi_sra_sequences`) verifies
     every checksum the object stores, but not every column stores one, so some damage
@@ -109,6 +115,7 @@ class IntegrityCheck(StrEnum):
     """
 
     FASTQ_MD5 = "fastq_md5"
+    FASTQ_MD5_SKIPPED = "fastq_md5_skipped"
     PORTAL_COUNTS = "portal_counts"
     SRA_CHECKSUMS = "sra_checksums"
 

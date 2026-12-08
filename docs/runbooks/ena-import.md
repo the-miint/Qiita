@@ -626,7 +626,9 @@ object holds all 12,924 reads as unpaired spots, while ENA's FASTQs pair 3,652 o
 
 `download_integrity_check` records the strongest check a run's source has, not every
 check that ran: `fastq_md5` for a run from ENA whether or not the Portal reported counts
-to compare, and also when miint skipped a FASTQ's md5 because ENA lists none (below).
+to compare. A run from ENA with any FASTQ miint read without checking its md5 (below) is
+`fastq_md5_skipped` instead; the job reads that from the warning miint writes to
+`miint_warnings()`.
 
 **md5 verification.** `read_ena_sequences` verifies each FASTQ it downloads against
 ENA's published `fastq_md5` by default (`verify_md5`, duckdb-miint#172; see miint's
@@ -645,9 +647,9 @@ written" answer and a gzip that ends before its end marker. A run whose file ret
 404 fails at once.
 
 Where verification does not apply (an SFF run, a file that is not gzip-compressed, no
-`fastq_md5` from ENA) the run still registers, except for a paired run's unpaired FASTQ,
-which the job reads only when it can verify it (above). A run that comes back empty fails
-permanently.
+`fastq_md5` from ENA) the run still registers, recorded `fastq_md5_skipped`, except for a
+paired run's unpaired FASTQ, which the job reads only when it can verify it (above). A run
+that comes back empty fails permanently.
 
 **Dropped connections are retried by DuckDB.** A FASTQ download retries a dropped HTTP
 request up to 8 times, at random waits that add up to about 35 s on average and 70 s at
