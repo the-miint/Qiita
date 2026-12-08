@@ -4,5 +4,5 @@
   FASTQ miint read without checking its md5, most often because ENA lists no
   `fastq_md5` for the file, was recorded `download_integrity_check = fastq_md5`. It is now
   `fastq_md5_skipped`, read from the warning miint writes to `miint_warnings()`
-  (duckdb-miint#536); one unchecked file is enough. `fastq_md5` now means every FASTQ of
-  the run was checked. Runs from SRA are unchanged.
+  (duckdb-miint#536); one unchecked file is enough. From now on `fastq_md5` means every
+  FASTQ of the run was checked; runs stored earlier are not relabelled. Runs from SRA are unchanged.

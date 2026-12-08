@@ -36,6 +36,17 @@ _None yet._
 
 - `[operator]` (#1012) `make verify-deploy`'s action list shows `host-reference-derive` 1.1.0. Its sync disables 1.0.0, whose YAML this PR deletes (no ticket ran it).
 - `[admin]` (#1016) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sra-reader-fn=ok`: the staged miint has `read_ncbi_sra_sequences` (mirror build `6f8c746c48` or later), which `download-ena-study` reads SRA runs with.
+- `[admin]` **The staged miint has duckdb-miint#536**, whose warning `ingest_ena_reads` reads to record an ENA run with an unchecked FASTQ as `fastq_md5_skipped`; an older build records it `fastq_md5`, with no error. Check for `insdc_accession_kind`, added in the same build; expect `1`. (#TBD)
+  ```bash
+  sudo -u qiita-orch bash -c 'set -a; source /etc/qiita/compute-orchestrator.env; set +a; \
+    /opt/qiita/compute-orchestrator/.venv/bin/python -' <<'EOF'
+  import duckdb
+  from qiita_common.duckdb_miint import miint_connect_config, miint_load_sql
+  c = duckdb.connect(config=miint_connect_config())
+  c.execute(miint_load_sql())
+  print(c.execute("SELECT count(*) FROM duckdb_functions() WHERE function_name = 'insdc_accession_kind'").fetchone()[0])
+  EOF
+  ```
 
 ### 6. After the deploy verifies green
 
