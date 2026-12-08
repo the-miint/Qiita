@@ -16,13 +16,21 @@ from qiita_common.api_paths import (
     URL_STUDY_LOOKUP,
 )
 from qiita_common.auth_constants import API_PREFIX
-from qiita_common.models import EXPORT_ENTITY_ID, IDX_KEY, UNIQUE_FIELD_KEY, AllOrNothingFailure
+from qiita_common.models import (
+    EXPORT_ENTITY_ID,
+    IDX_KEY,
+    UNIQUE_FIELD_KEY,
+    AllOrNothingFailure,
+    BiosampleBulkImportPreview,
+    FieldDataType,
+)
 from qiita_common.models.biosample import (
     BIOSAMPLE_BULK_IMPORT_MAX_ROWS,
     BIOSAMPLE_BULK_LINK_MAX_VALUES,
 )
 
 from qiita_control_plane.cli import _common as cli_common
+from qiita_control_plane.cli.user import biosample as cli_biosample
 from qiita_control_plane.cli.user import main
 
 from .conftest import _stub_post
@@ -142,6 +150,16 @@ def _expected_rows(
     ]
 
 
+def _expected_body(
+    owner_idx: int, owner_biosample_id_column: str = _OWNER_BIOSAMPLE_ID_COLUMN, **extra
+) -> dict:
+    """The request body `_TSV_TEXT` becomes, as `_expected_rows` describes its rows."""
+    return {
+        "columns": ["matrix_tube_id", "biosample_accession", "host taxon id", "depth"],
+        "rows": _expected_rows(owner_idx, owner_biosample_id_column, **extra),
+    }
+
+
 def _bulk_create_argv(
     tsv_file: Path,
     *study_args: str,
@@ -187,9 +205,172 @@ def test__handle_biosample_bulk_create(monkeypatch, tmp_path):
     calls = [(r["method"], r["url"], r["json"]) for r in captured["requests"]]
     expected_calls = [
         ("GET", _BASE + URL_AUTH_WHOAMI, None),
-        ("POST", _BASE + _BULK_URL, {"rows": _expected_rows(42)}),
+        ("POST", _BASE + _BULK_URL, _expected_body(42)),
     ]
     assert (rc, calls, _read_output(tmp_path)) == (0, expected_calls, _EXPECTED_OUTPUT)
+
+
+_APPROVAL_CODE = "3f9a1c0e2b7d"
+# A pre-approval report with an entry in every list.
+_PREVIEW_DETAIL = {
+    "message": "nothing was created: this file needs approval.",
+    "approval_code": _APPROVAL_CODE,
+    "report": {
+        "global_field_columns": [
+            {
+                "column": "host taxon id",
+                "matched_on": "display_name",
+                "internal_name": "host_taxon_id",
+                "display_name": "host taxon id",
+                "data_type": FieldDataType.TERMINOLOGY,
+            }
+        ],
+        "study_field_columns": [
+            {
+                "column": "depth",
+                "data_type": FieldDataType.TEXT,
+                "linked_global_internal_name": None,
+            },
+            {
+                "column": "site",
+                "data_type": FieldDataType.TEXT,
+                "linked_global_internal_name": "sampling_site",
+            },
+        ],
+        "new_study_local_field_columns": [
+            {
+                "column": "colection date",
+                "near_matches": [
+                    {"name": "collection date", "source": "global", "name_kind": "display_name"},
+                    {"name": "collection_date", "source": "global", "name_kind": "internal_name"},
+                ],
+            },
+            {"column": "notes", "near_matches": []},
+        ],
+        "blank_cells": [{"column": "depth", "blank_count": 1, "row_count": 2}],
+        "blank_attribute_cells": [{"column": "matrix_tube_id", "blank_count": 1, "row_count": 2}],
+        "empty_columns": ["extra"],
+        "new_owner_biosample_id_field": {
+            "column": _OWNER_BIOSAMPLE_ID_COLUMN,
+            "near_matches": [{"name": "sample_id", "source": "study", "name_kind": "display_name"}],
+        },
+    },
+}
+# What `_PREVIEW_DETAIL` prints to stderr after its header.
+_PREVIEW_REPORT_TEXT = """
+Columns that would fill a global field:
+  - host taxon id: global field 'host taxon id' (internal_name 'host_taxon_id'), matched on display_name; data type terminology
+Columns that would fill an existing study field:
+  - depth: data type text
+  - site: data type text; linked to global field with internal_name 'sampling_site'
+Columns that would become new study-local text fields:
+  - colection date (resembles 'collection date' [global display_name], 'collection_date' [global internal_name])
+  - notes
+The owner's biosample name field that would be created (unique, text):
+  - sample_name (resembles 'sample_id' [study display_name])
+Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):
+  - depth: 1 of 2 cells blank
+Attribute columns with blank cells (the attribute stays unset and can be set later with `qiita biosample patch`):
+  - matrix_tube_id: 1 of 2 cells blank
+Columns blank in every row (skipped; no field is created):
+  - extra
+"""  # noqa: E501
+_PREVIEW_HEADER_TEXT = f"""Nothing was created. The report below shows how each column of the file would be used.
+If every column is used as you intend, approve it by rerunning this command with --approval-code {_APPROVAL_CODE}.
+If not, change the file (for example, rename a column to a global field's name), then rerun without --approval-code for a new report.
+"""  # noqa: E501
+
+
+def test__handle_biosample_bulk_create_prints_preview(monkeypatch, tmp_path, capsys):
+    """Tests the case where the route answers with the pre-approval report: the
+    report prints to stderr under the approval instructions, the command exits 1,
+    and no output file is written."""
+    captured: dict = {}
+    _stub_post(
+        monkeypatch, captured, response_json={"detail": _PREVIEW_DETAIL}, status=409, whoami_idx=42
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(_bulk_create_argv(_write_tsv_file(tmp_path)))
+
+    output_written = (tmp_path / _OUTPUT_FILE_NAME).exists()
+    stderr = capsys.readouterr().err
+    expected = (1, False, _PREVIEW_HEADER_TEXT + _PREVIEW_REPORT_TEXT)
+    assert (exc_info.value.code, output_written, stderr) == expected
+
+
+def test__handle_biosample_bulk_create_preview_marker_key():
+    """Tests the case where the key that marks a 409 detail as a pre-approval
+    report is checked against the preview model: it is one of its fields."""
+    assert cli_biosample._BULK_IMPORT_PREVIEW_MARKER_KEY in BiosampleBulkImportPreview.model_fields
+
+
+def test__handle_biosample_bulk_create_sends_approval_code(monkeypatch, tmp_path):
+    """Tests the case where --approval-code is given: the request carries it, and
+    the created biosamples are written as usual."""
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json=_BULK_RESPONSE, whoami_idx=42)
+
+    rc = main(
+        _bulk_create_argv(_write_tsv_file(tmp_path), extra=("--approval-code", _APPROVAL_CODE))
+    )
+
+    expected_body = {**_expected_body(42), "approval_code": _APPROVAL_CODE}
+    assert (rc, captured["json"], _read_output(tmp_path)) == (0, expected_body, _EXPECTED_OUTPUT)
+
+
+def test__handle_biosample_bulk_create_stale_approval_code(monkeypatch, tmp_path, capsys):
+    """Tests the case where --approval-code is given and the route still answers
+    with a report: the stderr text first says that the code does not match the
+    file's current report."""
+    captured: dict = {}
+    _stub_post(
+        monkeypatch, captured, response_json={"detail": _PREVIEW_DETAIL}, status=409, whoami_idx=42
+    )
+    old_code = "0123456789ab"
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(_bulk_create_argv(_write_tsv_file(tmp_path), extra=("--approval-code", old_code)))
+
+    stderr = capsys.readouterr().err
+    stale_line = f"Approval code {old_code} does not match the file's current report.\n"
+    expected = (1, stale_line + _PREVIEW_HEADER_TEXT + _PREVIEW_REPORT_TEXT)
+    assert (exc_info.value.code, stderr) == expected
+
+
+def test__handle_biosample_bulk_create_other_409_unchanged(monkeypatch, tmp_path, capsys):
+    """Tests the case where the route refuses with a 409 that is not a report:
+    it prints as any HTTP error does."""
+    captured: dict = {}
+    detail = "rows 0 and 1 (counting from 0) both give owner_biosample_id_value 'X'"
+    _stub_post(monkeypatch, captured, response_json={"detail": detail}, status=409, whoami_idx=42)
+
+    rc = main(_bulk_create_argv(_write_tsv_file(tmp_path)))
+
+    stderr = capsys.readouterr().err
+    expected_stderr = f'http error 409: {{"detail":"{detail}"}}\n'
+    assert (rc, stderr) == (1, expected_stderr)
+
+
+def test__handle_biosample_bulk_create_lists_column_blank_in_every_row(monkeypatch, tmp_path):
+    """Tests the case where the file has a column that is blank in every row:
+    no row carries it, but the request's columns still list it in file order."""
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json=_BULK_RESPONSE, whoami_idx=42)
+    tsv_text = "sample_name\tnotes\tdepth\nSMK-001\t\t5\nSMK-002\t \t6\n"
+
+    rc = main(_bulk_create_argv(_write_tsv_file(tmp_path, tsv_text)))
+
+    posted = [r["json"] for r in captured["requests"] if r["method"] == "POST"]
+    common = {"owner_idx": 42, "owner_biosample_id_field_name": _OWNER_BIOSAMPLE_ID_COLUMN}
+    expected_body = {
+        "columns": ["notes", "depth"],
+        "rows": [
+            {**common, "owner_biosample_id_value": "SMK-001", "metadata": {"depth": "5"}},
+            {**common, "owner_biosample_id_value": "SMK-002", "metadata": {"depth": "6"}},
+        ],
+    }
+    assert (rc, posted) == (0, [expected_body])
 
 
 @pytest.mark.parametrize("blank_line", ["\n", "\t\t\t\t\n"], ids=["empty-line", "tab-only-line"])
@@ -205,7 +386,7 @@ def test__handle_biosample_bulk_create_ignores_trailing_blank_line(
     rc = main(_bulk_create_argv(_write_tsv_file(tmp_path, _TSV_TEXT + blank_line)))
 
     posted = [r["json"] for r in captured["requests"] if r["method"] == "POST"]
-    expected = (0, [{"rows": _expected_rows(42)}], _EXPECTED_OUTPUT)
+    expected = (0, [_expected_body(42)], _EXPECTED_OUTPUT)
     assert (rc, posted, _read_output(tmp_path)) == expected
 
 
@@ -221,8 +402,8 @@ def test__handle_biosample_bulk_create_explicit_owner_and_internal_names(monkeyp
     rc = main(argv)
 
     calls = [(r["method"], r["url"], r["json"]) for r in captured["requests"]]
-    expected_rows = _expected_rows(11, global_internal_names=True)
-    expected_calls = [("POST", _BASE + _BULK_URL, {"rows": expected_rows})]
+    expected_body = _expected_body(11, global_internal_names=True)
+    expected_calls = [("POST", _BASE + _BULK_URL, expected_body)]
     assert (rc, calls, _read_output(tmp_path)) == (0, expected_calls, _EXPECTED_OUTPUT)
 
 
@@ -243,7 +424,7 @@ def test__handle_biosample_bulk_create_accepts_owner_biosample_id_column_contain
     calls = [(r["method"], r["url"], r["json"]) for r in captured["requests"]]
     expected_calls = [
         ("GET", _BASE + URL_AUTH_WHOAMI, None),
-        ("POST", _BASE + _BULK_URL, {"rows": _expected_rows(42, owner_biosample_id_column)}),
+        ("POST", _BASE + _BULK_URL, _expected_body(42, owner_biosample_id_column)),
     ]
     expected_output = _EXPECTED_OUTPUT.replace(
         _OWNER_BIOSAMPLE_ID_COLUMN, owner_biosample_id_column, 1
@@ -401,7 +582,7 @@ def test__handle_biosample_bulk_create_by_study_export_id(monkeypatch, tmp_path)
             {"key": EXPORT_ENTITY_ID, "values": ["QS7"], "return_key": IDX_KEY},
         ),
         ("GET", _BASE + URL_AUTH_WHOAMI, None),
-        ("POST", _BASE + _BULK_URL, {"rows": _expected_rows(42)}),
+        ("POST", _BASE + _BULK_URL, _expected_body(42)),
     ]
     assert (rc, calls, _read_output(tmp_path)) == (0, expected_calls, _EXPECTED_OUTPUT)
 
@@ -838,12 +1019,14 @@ _ALL_OR_NOTHING_DETAIL = {
 }
 
 
-def test_all_or_nothing_failure_from():
+def test_structured_detail_from():
     """Tests the case where the error is a 422 whose detail lists every problem:
     the refusal comes back as the shared model."""
     error = _http_status_error(422, json={"detail": _ALL_OR_NOTHING_DETAIL})
 
-    failure = cli_common.all_or_nothing_failure_from(error)
+    failure = cli_common.structured_detail_from(
+        error, status_code=422, marker_key="problems", model=AllOrNothingFailure
+    )
 
     assert failure == AllOrNothingFailure.model_validate(_ALL_OR_NOTHING_DETAIL)
 
@@ -860,11 +1043,13 @@ def test_all_or_nothing_failure_from():
         pytest.param(409, {"json": {"detail": _ALL_OR_NOTHING_DETAIL}}, id="not_a_422"),
     ],
 )
-def test_all_or_nothing_failure_from_other_error(status_code, content):
+def test_structured_detail_from_other_error(status_code, content):
     """Tests the case where the error is not a 422 listing problems: None."""
     error = _http_status_error(status_code, **content)
 
-    failure = cli_common.all_or_nothing_failure_from(error)
+    failure = cli_common.structured_detail_from(
+        error, status_code=422, marker_key="problems", model=AllOrNothingFailure
+    )
 
     assert failure is None
 

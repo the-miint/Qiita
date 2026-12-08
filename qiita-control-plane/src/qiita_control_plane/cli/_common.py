@@ -39,6 +39,7 @@ import time
 import urllib.parse
 import webbrowser
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import NoReturn
 
@@ -738,23 +739,30 @@ def print_http_status_error(resp: httpx.Response) -> None:
     print(f"http error {resp.status_code}: {resp.text}", file=sys.stderr)
 
 
-def all_or_nothing_failure_from(exc: httpx.HTTPStatusError) -> AllOrNothingFailure | None:
-    """The `AllOrNothingFailure` that `exc` carries when it is a 422 whose `detail`
-    is one, else None."""
-    # Only a JSON 422 can carry the failure; a proxy's 422 may not be JSON at all
-    if exc.response.status_code != 422:
+def structured_detail_from[M: BaseModel](
+    exc: httpx.HTTPStatusError, *, status_code: int, marker_key: str, model: type[M]
+) -> M | None:
+    """Return the structured refusal that `exc` carries, validated as `model`,
+    or None when `exc` is some other error.
+
+    An error answer's `detail` may be a plain string, a list of request-validation
+    errors, or a dict that some route sends as a structured refusal. `marker_key`
+    is a key that only that dict carries, and it is how the refusal is recognized;
+    for example, a 422 `AllOrNothingFailure` is recognized by its "problems" key.
+    A dict that holds `marker_key` but does not fit `model` raises ValidationError.
+    """
+    if exc.response.status_code != status_code:
         return None
     try:
         body = exc.response.json()
     except ValueError:
         return None
 
-    # A request-shape 422 carries a list of validation errors instead
     detail = body.get("detail") if isinstance(body, dict) else None
-    if not isinstance(detail, dict) or "problems" not in detail:
+    if not isinstance(detail, dict) or marker_key not in detail:
         return None
-    failure = AllOrNothingFailure.model_validate(detail)
-    return failure
+    structured = model.model_validate(detail)
+    return structured
 
 
 def exit_with_all_or_nothing_failure(
@@ -783,14 +791,45 @@ def call_all_or_nothing(
     A refusal that lists its problems exits as `exit_with_all_or_nothing_failure`
     does, with `label_for` and `advice`; any other non-2xx status raises
     httpx.HTTPStatusError, as `call` does."""
+    body = call_with_structured_refusal(
+        method,
+        base_url,
+        token,
+        path,
+        json=json,
+        status_code=422,
+        marker_key="problems",
+        model=AllOrNothingFailure,
+        on_refusal=partial(exit_with_all_or_nothing_failure, label_for=label_for, advice=advice),
+    )
+    return body
+
+
+def call_with_structured_refusal[M: BaseModel](
+    method: str,
+    base_url: str,
+    token: str,
+    path: str,
+    *,
+    json: dict,
+    status_code: int,
+    marker_key: str,
+    model: type[M],
+    on_refusal: Callable[[M], NoReturn],
+) -> dict | list:
+    """Call a route, returning the decoded body of a 2xx answer. A refusal that
+    `structured_detail_from` recognizes by `status_code`, `marker_key` and
+    `model` goes to `on_refusal`, which reports it and exits; any other non-2xx
+    answer raises httpx.HTTPStatusError."""
     try:
         body = call(method, base_url, token, path, json=json)
     except httpx.HTTPStatusError as exc:
-        failure = all_or_nothing_failure_from(exc)
-        # An error that lists no problems (e.g. a request-shape 422) is not a refusal
-        if failure is None:
+        refusal = structured_detail_from(
+            exc, status_code=status_code, marker_key=marker_key, model=model
+        )
+        if refusal is None:
             raise
-        exit_with_all_or_nothing_failure(failure, label_for=label_for, advice=advice)
+        on_refusal(refusal)
     return body
 
 

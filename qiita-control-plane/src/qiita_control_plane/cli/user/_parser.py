@@ -1,7 +1,4 @@
-"""qiita user CLI — argparse parser construction.
-
-Split out of the former single-file ``cli.user`` module; behavior unchanged.
-"""
+"""qiita user CLI — argparse parser construction."""
 
 import argparse
 from pathlib import Path
@@ -41,6 +38,7 @@ from qiita_common.api_paths import (
 )
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
+    BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
     EXPORT_ENTITY_ID,
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
@@ -48,6 +46,7 @@ from qiita_common.models import (
     INCLUDE_DEPRECATED_UPSTREAM_FLAG,
     LEGACY_IDX_RESERVED_CEILING,
     MINIMAP2_HOST_PRESETS,
+    PREP_SAMPLE_GLOBAL_FIELD_IDX_WIRE,
     REDRIVABLE_WORK_TICKET_STATES,
     STORABLE_ACCESS_TIERS,
     BiosamplePatchRequest,
@@ -82,6 +81,7 @@ from .._reference_exclusion import add_user_exclusion_subparsers
 from .._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
 from ._helpers import (
     _UNSET,
+    GLOBAL_FIELD_INTERNAL_NAME_DEST,
     _cap_fraction_arg,
     _handle_patch,
     _handle_read,
@@ -97,6 +97,7 @@ from .amplicon import _handle_submit_golay_demux
 from .assembly import DEFAULT_EXPORT_KINDS, EXPORT_KINDS, _handle_assembly_export
 from .auth import _handle_login, _handle_profile_set, _handle_whoami
 from .biosample import (
+    _APPROVAL_CODE_FLAG,
     _BIOSAMPLE_KEY_CHOICES,
     _BULK_CREATE_OUTPUT_FIELDS,
     _KEY_FLAG,
@@ -229,7 +230,7 @@ def _add_follow_on_args(subparser: argparse.ArgumentParser) -> None:
 
 def _add_unique_field_args(subparser: argparse.ArgumentParser) -> None:
     """Declare the flags that name one biosample by a unique-in-study field."""
-    subparser.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(subparser)
     subparser.add_argument(
         "--unique-field-display-name",
         required=True,
@@ -245,27 +246,49 @@ def _add_unique_field_args(subparser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_study_field_create_args(subparser: argparse.ArgumentParser, *, entity_noun: str) -> None:
+def _add_study_field_create_args(
+    subparser: argparse.ArgumentParser,
+    *,
+    entity_noun: str,
+    global_field_path: str,
+    global_field_idx_key: str,
+) -> None:
     """Declare the flags every study-local field create subcommand takes.
 
-    `entity_noun` names the entity in the link flag and in help text; that
-    flag's dest matches the request model's alias for the global-field link, so
-    the parsed namespace feeds body construction directly.
+    `entity_noun` names the entity in the link flags and in help text.
+    `global_field_idx_key` is the request model's alias for the global-field
+    link, and the idx link flag's dest, so the parsed namespace feeds body
+    construction directly. `global_field_path` is the route that lists the
+    entity's global fields.
     """
-    subparser.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(subparser)
     subparser.add_argument(
         "--display-name",
         required=True,
         help="the field's display_name (unique within the study)",
     )
     subparser.add_argument("--description")
-    subparser.add_argument(
-        f"--{entity_noun.replace('_', '-')}-global-field-idx",
+    hyphenated = entity_noun.replace("_", "-")
+    link_group = subparser.add_mutually_exclusive_group()
+    link_group.add_argument(
+        f"--{hyphenated}-global-field-idx",
+        dest=global_field_idx_key,
         type=int,
         help=(
             f"link the new field to this existing {entity_noun}_global_field;"
-            " omit for a purely-local field (then --data-type is required)"
+            " omit both link flags for a purely-local field (then --data-type is required)"
         ),
+    )
+    internal_name_flag = f"--{hyphenated}-global-field-internal-name"
+    link_group.add_argument(
+        internal_name_flag,
+        dest=GLOBAL_FIELD_INTERNAL_NAME_DEST,
+        help=f"link the new field to the {entity_noun}_global_field with this internal_name",
+    )
+    subparser.set_defaults(
+        global_field_list_path=global_field_path,
+        global_field_idx_key=global_field_idx_key,
+        global_field_internal_name_flag=internal_name_flag,
     )
     subparser.add_argument(
         "--data-type",
@@ -331,7 +354,7 @@ def _add_field_list_subcommands(
         "list-fields",
         help=f"List a study's {hyphenated} field definitions",
     )
-    p_list_fields.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_list_fields)
     p_list_fields.set_defaults(
         handler=_handle_read,
         read_path=study_field_path,
@@ -365,7 +388,7 @@ def _add_field_exception_subcommands(
     )
 
     def _add_target_args(subparser: argparse.ArgumentParser) -> None:
-        subparser.add_argument("--study-idx", type=int, required=True)
+        _add_study_arg(subparser)
         subparser.add_argument(f"--{hyphenated}-idx", type=int, required=True)
         subparser.add_argument(
             "--study-field-idx",
@@ -640,7 +663,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "create",
         help="Create a biosample on a study (POST /study/{S}/biosample)",
     )
-    p_biosample_create.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_biosample_create)
     p_biosample_create.add_argument(
         "--owner-idx",
         type=int,
@@ -701,7 +724,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "tab-separated file with a header row, one biosample per row; columns named"
             f" {', '.join(BIOSAMPLE_ATTRIBUTE_FIELDS)} set those attributes, the"
             f" column that {_OWNER_BIOSAMPLE_ID_FIELD_NAME_FLAG} names sets the owner_biosample_id,"
-            " and every other column is metadata keyed on its header"
+            " and every other column is metadata keyed on its header; a column that names"
+            " no field and has a value becomes a new study-local text field"
         ),
     )
     p_biosample_bulk_create.add_argument(
@@ -727,6 +751,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "TSV file to write the created biosamples' identifiers to, one row per biosample"
             " in the input file's row order; it must not exist, and is written only on success"
+        ),
+    )
+    p_biosample_bulk_create.add_argument(
+        _APPROVAL_CODE_FLAG,
+        help=(
+            "the code printed at the top of a run's report; rerun with it to approve the"
+            " report and create the biosamples (if the report has changed since, nothing is"
+            " created and a new report is printed)"
         ),
     )
     _add_global_internal_names_arg(p_biosample_bulk_create, keys="the TSV file's column headers")
@@ -788,7 +820,15 @@ def _build_parser() -> argparse.ArgumentParser:
         "create-field",
         help="Create a study-local biosample field (POST /study/{S}/biosample-field)",
     )
-    _add_study_field_create_args(p_biosample_create_field, entity_noun="biosample")
+    biosample_global_field_path = (
+        f"{PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT}"
+    )
+    _add_study_field_create_args(
+        p_biosample_create_field,
+        entity_noun="biosample",
+        global_field_path=biosample_global_field_path,
+        global_field_idx_key=BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
+    )
     p_biosample_create_field.set_defaults(
         handler=_handle_study_scoped_call,
         study_call_method="POST",
@@ -801,9 +841,7 @@ def _build_parser() -> argparse.ArgumentParser:
         p_biosample_sub,
         entity_noun="biosample",
         study_field_path=biosample_study_field_path,
-        global_field_path=(
-            f"{PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT}"
-        ),
+        global_field_path=biosample_global_field_path,
     )
 
     p_biosample_link = p_biosample_sub.add_parser(
@@ -925,7 +963,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "list-idxs",
         help="List biosample idxs in a study (GET /study/{S}/biosample/list-idxs)",
     )
-    p_biosample_list.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_biosample_list)
     p_biosample_list.set_defaults(
         handler=_handle_read,
         read_path=f"{PATH_STUDY_PREFIX}{PATH_BIOSAMPLE_LIST_BY_STUDY}",
@@ -1217,7 +1255,15 @@ def _build_parser() -> argparse.ArgumentParser:
         "create-field",
         help="Create a study-local prep-sample field (POST /study/{S}/prep-sample-field)",
     )
-    _add_study_field_create_args(p_prepsample_create_field, entity_noun="prep_sample")
+    prep_sample_global_field_path = (
+        f"{PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT}"
+    )
+    _add_study_field_create_args(
+        p_prepsample_create_field,
+        entity_noun="prep_sample",
+        global_field_path=prep_sample_global_field_path,
+        global_field_idx_key=PREP_SAMPLE_GLOBAL_FIELD_IDX_WIRE,
+    )
     p_prepsample_create_field.set_defaults(
         handler=_handle_study_scoped_call,
         study_call_method="POST",
@@ -1230,9 +1276,7 @@ def _build_parser() -> argparse.ArgumentParser:
         p_prepsample_sub,
         entity_noun="prep_sample",
         study_field_path=prep_sample_study_field_path,
-        global_field_path=(
-            f"{PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT}"
-        ),
+        global_field_path=prep_sample_global_field_path,
     )
 
     p_prepsample_retire = p_prepsample_sub.add_parser(

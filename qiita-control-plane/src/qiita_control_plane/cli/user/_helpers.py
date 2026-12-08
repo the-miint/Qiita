@@ -18,6 +18,10 @@ from qiita_common.models import (
 
 from .. import _common
 
+# The namespace attribute that holds the internal_name given to create-field's
+# global-field link flag.
+GLOBAL_FIELD_INTERNAL_NAME_DEST = "global_field_internal_name"
+
 
 def _inspect_run_folder(
     base_url: str, token: str, run_folder: Path, platform: Platform
@@ -258,6 +262,30 @@ def _proportion_or_none_arg(raw: str) -> float | None:
     return _proportion_arg(raw)
 
 
+def _resolve_global_field_internal_name(
+    args: argparse.Namespace, parser: argparse.ArgumentParser, base_url: str, token: str
+) -> None:
+    """If a global field is named by internal_name, fill the namespace's idx link
+    with that field's idx, read from the entity's global-field list. The name is
+    matched stripped; a blank name, or one that no global field has, exits
+    through `parser.error`."""
+    raw_internal_name = getattr(args, GLOBAL_FIELD_INTERNAL_NAME_DEST, None)
+    if raw_internal_name is None:
+        return
+    flag = args.global_field_internal_name_flag
+    internal_name = raw_internal_name.strip()
+    if not internal_name:
+        parser.error(f"{flag}: must not be blank")
+    rows = _common.call("GET", base_url, token, args.global_field_list_path)
+    idx_key = args.global_field_idx_key
+
+    # Exactly one global field can carry the name: internal_name is unique.
+    matched_idxs = [row[idx_key] for row in rows if row["internal_name"] == internal_name]
+    if not matched_idxs:
+        parser.error(f"{flag} {internal_name}: no global field has this internal_name")
+    setattr(args, idx_key, matched_idxs[0])
+
+
 def _handle_read(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Fetch a resource (GET) and print its JSON body.
 
@@ -268,9 +296,14 @@ def _handle_read(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
     then fails loudly rather than dialing a literal `{...}` segment.
     """
     idx_arg = args.read_idx_arg
-    fill = {} if idx_arg is None else {idx_arg: getattr(args, idx_arg)}
-    path = args.read_path.format(**fill)
-    return _common.run_http_subcommand(lambda t: _common.call("GET", args.base_url, t, path))
+
+    def _run(token: str) -> dict | list:
+        _common.resolve_study_idx(args, parser, args.base_url, token)
+        fill = {} if idx_arg is None else {idx_arg: getattr(args, idx_arg)}
+        path = args.read_path.format(**fill)
+        return _common.call("GET", args.base_url, token, path)
+
+    return _common.run_http_subcommand(_run)
 
 
 def _handle_study_scoped_call(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -281,22 +314,29 @@ def _handle_study_scoped_call(args: argparse.Namespace, parser: argparse.Argumen
     request model the flags map to or None for a route that takes no body,
     and the names of any repeatable KEY=VALUE flags. Both the fold and the
     body construction precede the token read, so invalid flags exit 2
-    without a request going out. A study named by its export id is resolved
-    to its idx before the path is filled. A command may also supply
-    `study_call_reuse_note`, a template filled like the path, which is printed to
-    stderr when the route answers 200.
+    without a request going out; the one exception is a global field named by
+    internal_name, which must be resolved to its idx before the body can be
+    validated. A study named by its export id is resolved to its idx before the
+    path is filled. A command may also supply `study_call_reuse_note`, a
+    template filled like the path, which is printed to stderr when the route
+    answers 200.
     """
     _fold_flag_values(args, parser, args.study_call_kv_flags, _common.parse_kv_pairs)
     model = args.study_call_model
-    body = None if model is None else _build_body(model, args, parser)
+    awaits_global_field = getattr(args, GLOBAL_FIELD_INTERNAL_NAME_DEST, None) is not None
+    body = None if model is None or awaits_global_field else _build_body(model, args, parser)
     method = args.study_call_method
     reuse_note = getattr(args, "study_call_reuse_note", None)
 
     def _run(token: str) -> dict | list:
         _common.resolve_study_idx(args, parser, args.base_url, token)
+        request_body = body
+        if awaits_global_field:
+            _resolve_global_field_internal_name(args, parser, args.base_url, token)
+            request_body = _build_body(model, args, parser)
         path = args.study_call_path.format(**vars(args))
         response, status_code = _common.call_with_status(
-            method, args.base_url, token, path, json=body
+            method, args.base_url, token, path, json=request_body
         )
         if reuse_note is not None and status_code == 200:
             print(reuse_note.format(**vars(args)), file=sys.stderr)

@@ -41,6 +41,28 @@ NOT_SETTABLE_ON_LINKED_FIELD = (
 # Defined here so the wire models and the repository layer share one definition.
 type MetadataFieldScope = Literal["global", "local"]
 
+# The name a metadata key is matched on for a global field.
+type FieldKeyColumn = Literal["display_name", "internal_name"]
+
+# Which catalog a near-match name came from: the global fields' names, or the
+# study's own field names. Not MetadataFieldScope, though the values look alike:
+# a scope says which kind of field a value is written through, so a study field
+# linked to a global has scope "global", whereas a study field's display_name is
+# the study's own name for it, whatever the field is linked to.
+type FieldNameSource = Literal["global", "study"]
+
+
+class FieldNearMatch(BaseModel):
+    """A field name that a name matching no field resembles (a column header, or
+    an owner_biosample_id field name): a global field's display_name or
+    internal_name, or a study field's display_name."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    source: FieldNameSource
+    name_kind: FieldKeyColumn
+
 
 def derive_metadata_field_scope(global_link: object) -> MetadataFieldScope:
     """Map a nullable global-linkage marker to the scope it implies.

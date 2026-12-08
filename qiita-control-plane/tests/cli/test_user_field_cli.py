@@ -45,9 +45,10 @@ def test_list_fields_fills_the_path_from_study_idx(monkeypatch, surface):
 
 
 @pytest.mark.parametrize("surface", _FIELD_CLI_SURFACES)
-def test_list_fields_requires_study_idx(surface):
-    """Tests the case where the study-scoped list omits its required idx flag:
-    argparse rejects the invocation with exit 2, before any request."""
+def test_list_fields_requires_study_flag(surface):
+    """Tests the case where the study-scoped list is given neither study flag
+    (--study-export-id nor --study-idx): argparse rejects the invocation with
+    exit 2, before any request."""
     with pytest.raises(SystemExit) as exc_info:
         main([surface.subcommand, "list-fields"])
     assert exc_info.value.code == 2

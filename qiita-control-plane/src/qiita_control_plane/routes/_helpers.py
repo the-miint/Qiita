@@ -1029,11 +1029,13 @@ async def raise_http_for_sample_metadata_write_error(
             conflict = "a purely-local field of that name"
         else:
             conflict = "a field of that name bound to a different global field"
+        # The write path does not know the caller's key; the display_name stands in.
+        field_key = exc.caller_key if exc.caller_key is not None else exc.display_name
         raise HTTPException(
             status_code=422,
             detail=(
-                f"metadata field {exc.display_name!r} conflicts with"
-                f" {conflict} already on this study"
+                f"metadata field {field_key!r} fills global field {exc.display_name!r},"
+                f" but this study already has {conflict}"
             ),
         )
     if isinstance(exc, DuplicateGlobalFieldTargetError):

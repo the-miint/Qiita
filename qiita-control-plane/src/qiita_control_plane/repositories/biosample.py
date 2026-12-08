@@ -23,11 +23,13 @@ from qiita_common.models import (
 
 from . import RowLock, require_transaction, row_lock_clause, update_row
 from ._sample_helpers import (
+    FieldRow,
     ResolvedFieldValue,
     fetch_missing_value_reason_idxs_by_names,
     fetch_study_idxs_by_entity_idx,
     link_entity_to_studies,
     preflight_sample_metadata,
+    require_local_study_field_fit,
     require_tiers_read_every_value,
     resolve_local_study_field,
     validate_primary_secondary_studies,
@@ -52,6 +54,16 @@ from .study_access import CallerMetadataTiers
 # owner-id value; a test pins the two together (docs/architecture/data-model.md,
 # "Metadata visibility tiers").
 OWNER_BIOSAMPLE_ID_TIER_OVERRIDE: Tier = Tier.MEMBER
+
+# The shape the owner-biosample-id field must have, whether the import creates it
+# or reuses an existing one; import_biosample_from_owner_biosample_id's docstring
+# says why each part matters. A reused field keeps its own tier: the tier override
+# applies only to a field the import creates.
+_OWNER_BIOSAMPLE_ID_FIELD_SHAPE = {
+    "data_type": FieldDataType.TEXT,
+    "unique_in_study": True,
+    "enforce_unique_in_study": True,
+}
 
 
 async def insert_biosample(
@@ -397,6 +409,25 @@ class BiosampleImportResult:
     deferred_metadata: Sequence[ResolvedFieldValue] | None = None
 
 
+def require_owner_biosample_id_field_fit(*, study_idx: int, field: FieldRow) -> None:
+    """Raise unless an existing study field fits `_OWNER_BIOSAMPLE_ID_FIELD_SHAPE`,
+    the shape the import creates the owner-biosample-id field with, so a field the
+    import would refuse is refused before it is reused; the error names the field."""
+    # Only a global-field row lacks unique_in_study, and it is not a study field.
+    if field.unique_in_study is None:
+        raise ValueError(f"{field.display_name!r} is a global field row, not a study field")
+    require_local_study_field_fit(
+        spec=BIOSAMPLE_METADATA_SPEC,
+        study_idx=study_idx,
+        display_name=field.display_name,
+        study_field_idx=field.idx,
+        found_global_field_idx=field.global_field_idx,
+        found_data_type=field.data_type,
+        found_unique_in_study=field.unique_in_study,
+        **_OWNER_BIOSAMPLE_ID_FIELD_SHAPE,
+    )
+
+
 async def import_biosample_from_owner_biosample_id(
     conn: asyncpg.Connection,
     *,
@@ -549,10 +580,8 @@ async def import_biosample_from_owner_biosample_id(
     )
 
     # tier_override creates the field at OWNER_BIOSAMPLE_ID_TIER_OVERRIDE (the
-    # constant says why).
-    # The shape this PII write needs -- purely-local, text, unique within the
-    # study; the docstring above says why each matters -- is refused by the
-    # resolver when the resolved row contradicts it.
+    # constant says why). The resolver refuses a resolved row that contradicts
+    # _OWNER_BIOSAMPLE_ID_FIELD_SHAPE.
     (
         field_idx,
         field_created,
@@ -565,8 +594,7 @@ async def import_biosample_from_owner_biosample_id(
         created_by_idx=caller_idx,
         required=True,
         tier_override=OWNER_BIOSAMPLE_ID_TIER_OVERRIDE,
-        unique_in_study=True,
-        enforce_unique_in_study=True,
+        **_OWNER_BIOSAMPLE_ID_FIELD_SHAPE,
     )
 
     await insert_owner_biosample_id_metadata(

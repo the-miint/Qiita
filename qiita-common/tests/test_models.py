@@ -16,6 +16,8 @@ from qiita_common.models import (
     IDX_KEY,
     MATRIX_TUBE_ID_PATTERN,
     UNIQUE_FIELD_KEY,
+    BiosampleBulkImportRequest,
+    BiosampleImportRequest,
     BiosampleLookupByAccessionRequest,
     BiosampleLookupByMatrixTubeIdRequest,
     BiosampleLookupRequest,
@@ -32,6 +34,8 @@ from qiita_common.models._base import (
     check_no_repeats,
 )
 from qiita_common.models.biosample import (
+    BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH,
+    BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS,
     BIOSAMPLE_BULK_LINK_MAX_VALUES,
     LOOKUP_IDX_PATTERN,
     BiosampleBulkLinkRequest,
@@ -1779,12 +1783,13 @@ def test_terminology_manifest_file_non_bare_path(declared_path):
 # ---------------------------------------------------------------------------
 
 
-def _bulk_row(value: str, *, owner_idx: int = 7, field: str = "id", keys: int = 0) -> dict:
+def _bulk_row(value: str, *, owner_idx: int = 7, field: str = "id", keys: int = 0, **extra) -> dict:
     return {
         "owner_idx": owner_idx,
         "owner_biosample_id_field_name": field,
         "owner_biosample_id_value": value,
         "metadata": {f"k{k}": "x" for k in range(keys)},
+        **extra,
     }
 
 
@@ -1792,17 +1797,17 @@ def test_bulk_import_request_accepts_exactly_the_caps():
     from qiita_common.models.biosample import (
         BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES,
         BIOSAMPLE_BULK_IMPORT_MAX_ROWS,
-        BiosampleBulkImportRequest,
     )
 
     rows = [_bulk_row(f"v{i}") for i in range(BIOSAMPLE_BULK_IMPORT_MAX_ROWS)]
-    assert len(BiosampleBulkImportRequest(rows=rows).rows) == BIOSAMPLE_BULK_IMPORT_MAX_ROWS
+    accepted = BiosampleBulkImportRequest(rows=rows, columns=[])
+    assert len(accepted.rows) == BIOSAMPLE_BULK_IMPORT_MAX_ROWS
     keys = 100
     rows = [
         _bulk_row(f"v{i}", keys=keys)
         for i in range(BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES // keys)
     ]
-    BiosampleBulkImportRequest(rows=rows)
+    BiosampleBulkImportRequest(rows=rows, columns=[f"k{k}" for k in range(keys)])
 
 
 @pytest.mark.parametrize("over", ["rows", "values"])
@@ -1810,16 +1815,22 @@ def test_bulk_import_request_refuses_one_over_a_cap(over):
     from qiita_common.models.biosample import (
         BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES,
         BIOSAMPLE_BULK_IMPORT_MAX_ROWS,
-        BiosampleBulkImportRequest,
     )
 
+    # Each case stays within the column cap, so only the cap under test is exceeded.
     if over == "rows":
         rows = [_bulk_row(f"v{i}") for i in range(BIOSAMPLE_BULK_IMPORT_MAX_ROWS + 1)]
+        columns = []
     else:
-        rows = [_bulk_row("v0", keys=BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES)]
+        keys = 100
+        rows = [
+            _bulk_row(f"v{i}", keys=keys)
+            for i in range(BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES // keys)
+        ]
         rows.append(_bulk_row("one-more", keys=1))
-    with pytest.raises(ValidationError, match="send the sheet in several requests"):
-        BiosampleBulkImportRequest(rows=rows)
+        columns = [f"k{k}" for k in range(keys)]
+    with pytest.raises(ValidationError, match="send the file in several requests"):
+        BiosampleBulkImportRequest(rows=rows, columns=columns)
 
 
 @pytest.mark.parametrize(
@@ -1827,13 +1838,163 @@ def test_bulk_import_request_refuses_one_over_a_cap(over):
     [
         ({"owner_idx": 8}, "same owner_idx"),
         ({"field": "other"}, "same owner_biosample_id_field_name"),
+        ({"global_internal_names": True}, "same global_internal_names"),
     ],
 )
-def test_bulk_import_request_is_one_owner_and_one_id_field(second, message):
-    from qiita_common.models.biosample import BiosampleBulkImportRequest
+def test_bulk_import_request_rows_share_batch_settings(second, message):
+    with pytest.raises(ValidationError, match=message):
+        BiosampleBulkImportRequest(rows=[_bulk_row("a"), _bulk_row("b", **second)], columns=[])
+
+
+@pytest.mark.parametrize(
+    ("columns", "second_row_extra", "message"),
+    [
+        pytest.param(["k0", "k0"], {}, r"columns must not repeat: \['k0'\]", id="repeated"),
+        pytest.param(
+            ["k0", "id"],
+            {},
+            "columns must not list the owner_biosample_id field 'id'",
+            id="owner-field-listed",
+        ),
+        pytest.param(
+            [],
+            {},
+            r"row 0 \(rows count from 0\) has column\(s\) not in columns: \['k0'\]",
+            id="metadata-key-not-listed",
+        ),
+        pytest.param(
+            ["k0"],
+            {"matrix_tube_id": "0012345678"},
+            r"row 1 \(rows count from 0\) has column\(s\) not in columns: \['matrix_tube_id'\]",
+            id="attribute-not-listed",
+        ),
+    ],
+)
+def test_bulk_import_request_refuses_rows_that_disagree_with_columns(
+    columns, second_row_extra, message
+):
+    """Tests the case where `columns` repeats a name or lists the
+    owner_biosample_id field, or a row carries a column that `columns` does not
+    list: the request is refused, naming the fault."""
+    rows = [_bulk_row("a", keys=1), {**_bulk_row("b"), **second_row_extra}]
 
     with pytest.raises(ValidationError, match=message):
-        BiosampleBulkImportRequest(rows=[_bulk_row("a"), _bulk_row("b", **second)])
+        BiosampleBulkImportRequest(rows=rows, columns=columns)
+
+
+def test_bulk_import_request_caps_columns():
+    """Tests the case where `columns` lists exactly the cap, then one more: the
+    first is accepted and the second refused."""
+    row = _bulk_row("a")
+    at_cap = [f"c{c}" for c in range(BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS)]
+    accepted = BiosampleBulkImportRequest(rows=[row], columns=at_cap)
+
+    with pytest.raises(ValidationError, match=f"at most {BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS} items"):
+        BiosampleBulkImportRequest(rows=[row], columns=[*at_cap, "one-more"])
+    expected = {
+        "rows": [BiosampleImportRequest.model_validate(row).model_dump()],
+        "columns": at_cap,
+        "approval_code": None,
+    }
+    assert accepted.model_dump() == expected
+
+
+def test_bulk_import_request_accepts_attribute_named_metadata_column():
+    """Tests the case where every row that fills a column named like a biosample
+    attribute carries it as a metadata key: the request is accepted as sent."""
+    rows = [{**_bulk_row("a"), "metadata": {"matrix_tube_id": "rack 3"}}, _bulk_row("b")]
+
+    accepted = BiosampleBulkImportRequest(rows=rows, columns=["matrix_tube_id"])
+
+    expected = {
+        "rows": [BiosampleImportRequest.model_validate(row).model_dump() for row in rows],
+        "columns": ["matrix_tube_id"],
+        "approval_code": None,
+    }
+    assert accepted.model_dump() == expected
+
+
+@pytest.mark.parametrize("metadata_row", [0, 1], ids=["same-row", "other-row"])
+def test_bulk_import_request_refuses_column_used_both_ways(metadata_row):
+    """Tests the case where rows use one column both as a biosample attribute and
+    as a metadata key: the request is refused, naming the column and both rows."""
+    rows = [{**_bulk_row("a"), "matrix_tube_id": "0012345678"}, _bulk_row("b")]
+    rows[metadata_row]["metadata"] = {"matrix_tube_id": "rack 3"}
+
+    refusal = (
+        f"column 'matrix_tube_id' is set as a biosample attribute in row 0 and"
+        f" carried as a metadata key in row {metadata_row}"
+    )
+    with pytest.raises(ValidationError, match=refusal):
+        BiosampleBulkImportRequest(rows=rows, columns=["matrix_tube_id"])
+
+
+def test_bulk_import_request_accepts_column_blank_in_every_row():
+    """Tests the case where `columns` lists a metadata column that no row fills
+    and an attribute column that only one row sets: the request is accepted as
+    sent, with no approval code."""
+    rows = [
+        {**_bulk_row("a", keys=1), "matrix_tube_id": "0012345678"},
+        _bulk_row("b", keys=1),
+    ]
+    columns = ["k0", "notes", "matrix_tube_id"]
+
+    accepted = BiosampleBulkImportRequest(rows=rows, columns=columns)
+
+    expected = {
+        "rows": [BiosampleImportRequest.model_validate(row).model_dump() for row in rows],
+        "columns": columns,
+        "approval_code": None,
+    }
+    assert accepted.model_dump() == expected
+
+
+def test_bulk_import_request_attribute_columns():
+    """Tests the case where a file has an attribute column that a row sets, one
+    that no row sets, and one named like an attribute that a row carries as a
+    metadata key: the first two, in file order, are the attribute columns."""
+    rows = [
+        {**_bulk_row("a"), "biosample_accession": "SAMN00000001"},
+        {**_bulk_row("b"), "metadata": {"matrix_tube_id": "rack 3"}},
+    ]
+    columns = ["matrix_tube_id", "biosample_accession", "k0", "ena_sample_accession"]
+
+    request = BiosampleBulkImportRequest(rows=rows, columns=columns)
+
+    assert request.attribute_columns == ["biosample_accession", "ena_sample_accession"]
+
+
+def test_bulk_import_request_accepts_approval_code():
+    """Tests the case where `approval_code` is lowercase hex of exactly the code
+    length: the request is accepted as sent."""
+    row = _bulk_row("a")
+    code = "0123456789abcdef"[:BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH]
+
+    accepted = BiosampleBulkImportRequest(rows=[row], columns=[], approval_code=code)
+
+    expected = {
+        "rows": [BiosampleImportRequest.model_validate(row).model_dump()],
+        "columns": [],
+        "approval_code": code,
+    }
+    assert accepted.model_dump() == expected
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "a" * (BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH - 1),
+        "a" * (BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH + 1),
+        "A" * BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH,
+        "g" * BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH,
+    ],
+    ids=["one-short", "one-long", "uppercase", "not-hex"],
+)
+def test_bulk_import_request_refuses_malformed_approval_code(code):
+    """Tests the case where `approval_code` is not lowercase hex of exactly the
+    code length: the request is refused."""
+    with pytest.raises(ValidationError, match="approval_code"):
+        BiosampleBulkImportRequest(rows=[_bulk_row("a")], columns=[], approval_code=code)
 
 
 @pytest.mark.parametrize(

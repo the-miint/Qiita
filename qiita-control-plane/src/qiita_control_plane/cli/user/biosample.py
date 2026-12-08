@@ -4,8 +4,9 @@ import argparse
 import json
 import sys
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
-from typing import get_args
+from typing import NoReturn, get_args
 
 import duckdb
 from pydantic import BaseModel, ValidationError
@@ -21,13 +22,18 @@ from qiita_common.models import (
     EXPORT_ENTITY_ID,
     IDX_KEY,
     UNIQUE_FIELD_KEY,
+    BiosampleBulkImportBlankCells,
+    BiosampleBulkImportNewStudyFieldColumn,
+    BiosampleBulkImportPreview,
     BiosampleBulkImportRequest,
     BiosampleBulkImportResponse,
     BiosampleBulkLinkRequest,
     BiosampleIdentifierKey,
     BiosampleImportRequest,
     BiosampleStudyLookupRequest,
+    FieldNearMatch,
 )
+from qiita_common.models.biosample import BIOSAMPLE_BULK_IMPORT_STALE_CODE
 
 from ...delimited_text import count_data_lines, read_headed_tsv
 from .. import _common
@@ -40,6 +46,21 @@ _OWNER_BIOSAMPLE_ID_FIELD_NAME_FLAG = "--owner-biosample-id-field-name"
 _KEY_FLAG = "--key"
 _UNIQUE_FIELD_NAME_FLAG = "--unique-field-name"
 _RETURN_KEY_FLAG = "--return-key"
+_APPROVAL_CODE_FLAG = "--approval-code"
+# Only a bulk import's pre-approval report carries this key in a 409 detail.
+_BULK_IMPORT_PREVIEW_MARKER_KEY = "approval_code"
+_BULK_IMPORT_PREVIEW_HEADER = (
+    "Nothing was created. The report below shows how each column of the file would be used.\n"
+    f"If every column is used as you intend, approve it by rerunning this command with {_APPROVAL_CODE_FLAG} {{code}}.\n"  # noqa: E501
+    f"If not, change the file (for example, rename a column to a global field's name), then rerun without {_APPROVAL_CODE_FLAG} for a new report."  # noqa: E501
+)
+_GLOBAL_FIELD_COLUMNS_TITLE = "Columns that would fill a global field:"
+_STUDY_FIELD_COLUMNS_TITLE = "Columns that would fill an existing study field:"
+_NEW_FIELD_COLUMNS_TITLE = "Columns that would become new study-local text fields:"
+_NEW_OWNER_FIELD_TITLE = "The owner's biosample name field that would be created (unique, text):"
+_BLANK_CELLS_TITLE = "Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):"  # noqa: E501
+_BLANK_ATTRIBUTE_CELLS_TITLE = "Attribute columns with blank cells (the attribute stays unset and can be set later with `qiita biosample patch`):"  # noqa: E501
+_EMPTY_COLUMNS_TITLE = "Columns blank in every row (skipped; no field is created):"
 # The CLI's spelling of a biosample's idx.
 _BIOSAMPLE_IDX = "biosample_idx"
 # Each `--key` choice to the request key that it sends: every identifier kind that
@@ -93,6 +114,7 @@ def _handle_biosample_create(args: argparse.Namespace, parser: argparse.Argument
     args.metadata = _common.parse_kv_pairs(args.metadata, parser, flag="--metadata")
 
     def _run(token: str) -> dict:
+        _common.resolve_study_idx(args, parser, args.base_url, token)
         _common.resolve_owner_idx(args, args.base_url, token)
         body = _build_body(BiosampleImportRequest, args, parser)
         return _post_biosample(args.base_url, token, args.study_idx, body)
@@ -223,10 +245,91 @@ def _bulk_create_rows(
     return request_rows
 
 
+def _format_bulk_import_preview(
+    preview: BiosampleBulkImportPreview, *, sent_code: str | None
+) -> str:
+    """Return the stderr text for a bulk import's pre-approval report, opening
+    with the stale-code line when the run sent `sent_code` and it no longer
+    matches."""
+    report = preview.report
+    new_column_lines = [_new_field_entry(c) for c in report.new_study_local_field_columns]
+    new_owner_field = report.new_owner_biosample_id_field
+    new_owner_field_lines = [] if new_owner_field is None else [_new_field_entry(new_owner_field)]
+    study_field_lines = [
+        f"{c.column}: data type {c.data_type}"
+        + (
+            f"; linked to global field with internal_name {c.linked_global_internal_name!r}"
+            if c.linked_global_internal_name
+            else ""
+        )
+        for c in report.study_field_columns
+    ]
+    # Each section's title and one entry per column; an empty section is left out.
+    sections = [
+        (
+            _GLOBAL_FIELD_COLUMNS_TITLE,
+            [
+                f"{c.column}: global field {c.display_name!r} (internal_name"
+                f" {c.internal_name!r}), matched on {c.matched_on}; data type {c.data_type}"
+                for c in report.global_field_columns
+            ],
+        ),
+        (_STUDY_FIELD_COLUMNS_TITLE, study_field_lines),
+        (_NEW_FIELD_COLUMNS_TITLE, new_column_lines),
+        (_NEW_OWNER_FIELD_TITLE, new_owner_field_lines),
+        (_BLANK_CELLS_TITLE, [_blank_cells_entry(b) for b in report.blank_cells]),
+        (
+            _BLANK_ATTRIBUTE_CELLS_TITLE,
+            [_blank_cells_entry(b) for b in report.blank_attribute_cells],
+        ),
+        (_EMPTY_COLUMNS_TITLE, report.empty_columns),
+    ]
+
+    lines = (
+        [] if sent_code is None else [BIOSAMPLE_BULK_IMPORT_STALE_CODE.format(old_code=sent_code)]
+    )
+    lines += [_BULK_IMPORT_PREVIEW_HEADER.format(code=preview.approval_code), ""]
+    for title, entries in sections:
+        if entries:
+            lines.append(title)
+            lines += [f"  - {entry}" for entry in entries]
+    preview_text = "\n".join(lines)
+    return preview_text
+
+
+def _new_field_entry(new_field: BiosampleBulkImportNewStudyFieldColumn) -> str:
+    """Return one new-field entry, with the field names that it resembles."""
+    if not new_field.near_matches:
+        return new_field.column
+    hints = ", ".join(_near_match_entry(m) for m in new_field.near_matches)
+    return f"{new_field.column} (resembles {hints})"
+
+
+def _near_match_entry(near_match: FieldNearMatch) -> str:
+    """Return one near-match hint, for example "'collection date' [global display_name]"."""
+    return f"{near_match.name!r} [{near_match.source} {near_match.name_kind}]"
+
+
+def _blank_cells_entry(blank_cells: BiosampleBulkImportBlankCells) -> str:
+    """Return one blank-cell entry, for example "depth: 3 of 10 cells blank"."""
+    return f"{blank_cells.column}: {blank_cells.blank_count} of {blank_cells.row_count} cells blank"
+
+
+def _exit_with_bulk_import_preview(
+    preview: BiosampleBulkImportPreview, *, sent_code: str | None
+) -> NoReturn:
+    """Print `preview`'s report to stderr, with the stale-code line when
+    `sent_code` is given, and exit 1."""
+    preview_text = _format_bulk_import_preview(preview, sent_code=sent_code)
+    print(preview_text, file=sys.stderr)
+    sys.exit(1)
+
+
 def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Create one biosample per row of a TSV file on a study, in one
     all-or-nothing request, then write each created biosample's identifiers to
-    the TSV file named by --output."""
+    the TSV file named by --output. A file whose report needs approval gets the
+    report on stderr and exit 1, with nothing created or written."""
     owner_biosample_id_column = args.owner_biosample_id_field_name.strip()
     folded_refused_names = {name.casefold() for name in _REFUSED_OWNER_BIOSAMPLE_ID_COLUMN_NAMES}
     if owner_biosample_id_column.casefold() in folded_refused_names:
@@ -251,12 +354,26 @@ def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.Arg
         _common.resolve_study_idx(args, parser, args.base_url, token)
         _common.resolve_owner_idx(args, args.base_url, token)
         request_rows = _bulk_create_rows(tsv_rows, owner_biosample_id_column, args)
-        rows_namespace = argparse.Namespace(rows=request_rows)
-        body = _build_body(BiosampleBulkImportRequest, rows_namespace, parser)
+        # Every column but the owner_biosample_id one, including any blank in every row.
+        columns = [name for name in tsv_rows[0] if name != owner_biosample_id_column]
+        request_namespace = argparse.Namespace(
+            rows=request_rows, columns=columns, approval_code=args.approval_code
+        )
+        body = _build_body(BiosampleBulkImportRequest, request_namespace, parser)
         bulk_path = f"{PATH_STUDY_PREFIX}{PATH_BIOSAMPLE_BULK_BY_STUDY}".format(
             study_idx=args.study_idx
         )
-        created_raw = _common.call("POST", args.base_url, token, bulk_path, json=body)
+        created_raw = _common.call_with_structured_refusal(
+            "POST",
+            args.base_url,
+            token,
+            bulk_path,
+            json=body,
+            status_code=409,
+            marker_key=_BULK_IMPORT_PREVIEW_MARKER_KEY,
+            model=BiosampleBulkImportPreview,
+            on_refusal=partial(_exit_with_bulk_import_preview, sent_code=args.approval_code),
+        )
         created = BiosampleBulkImportResponse.model_validate(created_raw)
         if len(created.results) != len(tsv_rows):
             print(
