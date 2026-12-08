@@ -67,7 +67,10 @@ from run_preflight.db import (
     InputSampleIdentifiers,
     PlatformSampleInfo,
     ProjectIdentifiers,
+    ProjectIdentity,
+    get_project_identities,
 )
+from run_preflight.file_io import load_db_file
 
 from qiita_control_plane.cli import _common as cli_common
 from qiita_control_plane.cli.user import _read_preflight_rows, main
@@ -5017,14 +5020,14 @@ def test_run_preflight_update_lane_blank_reason_errors(monkeypatch, capsys):
     assert "reason" in capsys.readouterr().err
 
 
-def _presubmit_argv(preflight: Path, output: Path, *extra: str) -> list[str]:
-    """Return the argv for `qiita run-preflight presubmit` on these paths."""
+def _run_preflight_argv(subcommand: str, input_path: Path, output: Path, *extra: str) -> list[str]:
+    """Return the argv for `qiita run-preflight <subcommand>` on these paths."""
     argv = [
         "--base-url",
         _BASE,
         "run-preflight",
-        "presubmit",
-        str(preflight),
+        subcommand,
+        str(input_path),
         "--output",
         str(output),
         *extra,
@@ -5032,7 +5035,7 @@ def _presubmit_argv(preflight: Path, output: Path, *extra: str) -> list[str]:
     return argv
 
 
-def _fake_presubmit_route(monkeypatch, response: httpx.Response) -> list[dict]:
+def _fake_cli_request(monkeypatch, response: httpx.Response) -> list[dict]:
     """Patch the CLI's HTTP request to answer `response`; return the list that
     records each request's method, url and json."""
     requests: list[dict] = []
@@ -5055,7 +5058,7 @@ def test__handle_run_preflight_presubmit_writes_output(monkeypatch, tmp_path, ca
     preflight.write_bytes(b"uploaded preflight")
     output = tmp_path / "out.db"
     warnings = [{"item_id": "input_sample_idx=3;run=R;plate=P", "message": "is flagged"}]
-    requests = _fake_presubmit_route(
+    requests = _fake_cli_request(
         monkeypatch,
         httpx.Response(
             200,
@@ -5066,7 +5069,7 @@ def test__handle_run_preflight_presubmit_writes_output(monkeypatch, tmp_path, ca
         ),
     )
 
-    rc = main(_presubmit_argv(preflight, output, "--check-legacy-sample-name"))
+    rc = main(_run_preflight_argv("presubmit", preflight, output, "--check-legacy-sample-name"))
 
     expected = (
         0,
@@ -5098,12 +5101,12 @@ def test__handle_run_preflight_presubmit_problems(monkeypatch, tmp_path, capsys)
         message="1 of 2 items have problems",
         problems=[RequestItemProblem(item_id="P1", message="has no study identifier")],
     )
-    _fake_presubmit_route(
+    _fake_cli_request(
         monkeypatch, httpx.Response(422, json={"detail": failure.model_dump(mode="json")})
     )
 
     with pytest.raises(SystemExit) as exit_info:
-        main(_presubmit_argv(preflight, output))
+        main(_run_preflight_argv("presubmit", preflight, output))
 
     expected = (
         1,
@@ -5116,13 +5119,12 @@ def test__handle_run_preflight_presubmit_problems(monkeypatch, tmp_path, capsys)
     assert actual == expected
 
 
+@pytest.mark.parametrize("subcommand", ["presubmit", "convert-legacy"])
 @pytest.mark.parametrize("output_kind", ["existing", "input", "missing-directory"])
-def test__handle_run_preflight_presubmit_unusable_output(
-    monkeypatch, tmp_path, capsys, output_kind
-):
-    """Tests the case where --output already exists, names the input file, or is
-    in a directory that does not exist: the command exits 2 naming the path,
-    sends nothing, and leaves any file there as it was."""
+def test__require_new_output_run_preflight(monkeypatch, tmp_path, capsys, output_kind, subcommand):
+    """Tests the case where a run-preflight command's --output already exists,
+    names the input file, or is in a directory that does not exist: the command
+    exits 2 saying so, sends nothing, and leaves any file there as it was."""
     preflight = tmp_path / "in.db"
     preflight.write_bytes(b"uploaded preflight")
     output = {
@@ -5132,42 +5134,52 @@ def test__handle_run_preflight_presubmit_unusable_output(
     }[output_kind]
     if output_kind == "existing":
         output.write_bytes(b"an earlier output")
-    requests = _fake_presubmit_route(monkeypatch, httpx.Response(500))
+    requests = _fake_cli_request(monkeypatch, httpx.Response(500))
 
     with pytest.raises(SystemExit) as exit_info:
-        main(_presubmit_argv(preflight, output))
+        main(_run_preflight_argv(subcommand, preflight, output))
 
     actual = (
         exit_info.value.code,
-        str(output) in capsys.readouterr().err,
+        capsys.readouterr().err.splitlines()[-1].split("error: ", 1)[1],
         requests,
         output.read_bytes() if output.exists() else None,
     )
-    expected_contents = {
-        "existing": b"an earlier output",
-        "input": b"uploaded preflight",
-        "missing-directory": None,
+    expected_message, expected_contents = {
+        "existing": (
+            f"--output {output} already exists; remove it or choose another --output",
+            b"an earlier output",
+        ),
+        "input": (f"--output {output} is the input file; choose a new path", b"uploaded preflight"),
+        "missing-directory": (f"--output {output}: no such directory to write into", None),
     }[output_kind]
-    assert actual == (2, True, [], expected_contents)
+    assert actual == (2, expected_message, [], expected_contents)
 
 
-@pytest.mark.parametrize("input_kind", ["missing", "directory"])
-def test__handle_run_preflight_presubmit_unreadable_input(
-    monkeypatch, tmp_path, capsys, input_kind
-):
-    """Tests the case where the preflight path names no file, or a directory:
-    the command exits 2 naming the path and sends nothing."""
-    preflight = tmp_path / "in.db"
+@pytest.mark.parametrize("subcommand", ["presubmit", "convert-legacy"])
+@pytest.mark.parametrize("input_kind", ["missing", "directory", "empty"])
+def test__require_local_file_run_preflight(monkeypatch, tmp_path, capsys, input_kind, subcommand):
+    """Tests the case where a run-preflight command's input path names no file,
+    a directory, or an empty file: the command exits 2 naming the path, sends
+    nothing, and writes no output file."""
+    input_path = tmp_path / "in.db"
     if input_kind == "directory":
-        preflight.mkdir()
+        input_path.mkdir()
+    elif input_kind == "empty":
+        input_path.write_bytes(b"")
     output = tmp_path / "out.db"
-    requests = _fake_presubmit_route(monkeypatch, httpx.Response(500))
+    requests = _fake_cli_request(monkeypatch, httpx.Response(500))
 
     with pytest.raises(SystemExit) as exit_info:
-        main(_presubmit_argv(preflight, output))
+        main(_run_preflight_argv(subcommand, input_path, output))
 
-    actual = (exit_info.value.code, str(preflight) in capsys.readouterr().err, requests)
-    assert actual == (2, True, [])
+    actual = (
+        exit_info.value.code,
+        str(input_path) in capsys.readouterr().err,
+        requests,
+        output.exists(),
+    )
+    assert actual == (2, True, [], False)
 
 
 def test_write_bytes_output(tmp_path):
@@ -5204,7 +5216,7 @@ def test__handle_run_preflight_presubmit_write_fails(monkeypatch, tmp_path, caps
     preflight.write_bytes(b"uploaded preflight")
     output = tmp_path / "out.db"
     encoded = base64.b64encode(b"returned preflight").decode()
-    _fake_presubmit_route(
+    _fake_cli_request(
         monkeypatch,
         httpx.Response(200, json={"presubmitted_preflight": encoded, "warnings": []}),
     )
@@ -5215,7 +5227,7 @@ def test__handle_run_preflight_presubmit_write_fails(monkeypatch, tmp_path, caps
     monkeypatch.setattr(cli_common, "write_bytes_output", _failing_write)
 
     with pytest.raises(SystemExit) as exit_info:
-        main(_presubmit_argv(preflight, output))
+        main(_run_preflight_argv("presubmit", preflight, output))
 
     expected = (
         1,
@@ -5238,18 +5250,216 @@ def test__handle_run_preflight_presubmit_too_large(monkeypatch, tmp_path, capsys
     preflight = tmp_path / "in.db"
     preflight.write_bytes(b"uploaded preflight")
     output = tmp_path / "out.db"
-    _fake_presubmit_route(
+    _fake_cli_request(
         monkeypatch, httpx.Response(413, text="<html>413 Request Entity Too Large</html>")
     )
 
     with pytest.raises(SystemExit) as exit_info:
-        main(_presubmit_argv(preflight, output))
+        main(_run_preflight_argv("presubmit", preflight, output))
 
     expected = (
         1,
         "error: the preflight is larger than the server accepts (HTTP 413)\n",
         False,
     )
+    actual = (exit_info.value.code, capsys.readouterr().err, output.exists())
+    assert actual == expected
+
+
+def _write_two_project_legacy_csv(tmp_path: Path) -> Path:
+    """Write a copy of `_ILLUMINA_CSV` whose third sample belongs to a second
+    project, OtherProject_88888, and return its path."""
+    csv_text = _ILLUMINA_CSV.read_text()
+    csv_text = csv_text.replace(
+        "MyProject_99999,sample_plate_1,sample_3", "OtherProject_88888,sample_plate_1,sample_3"
+    )
+    csv_text = csv_text.replace(
+        "MyProject_99999,99999,True,AACC,GGTT,False,some protocol,some description,False,,\n",
+        "MyProject_99999,99999,True,AACC,GGTT,False,some protocol,some description,False,,\n"
+        "OtherProject_88888,88888,True,AACC,GGTT,False,some protocol,some description,False,,\n",
+    )
+    csv_text = csv_text.replace(
+        "MyProject_99999,foo@bar.org,,,,,,,,,\n",
+        "MyProject_99999,foo@bar.org,,,,,,,,,\nOtherProject_88888,foo@bar.org,,,,,,,,,\n",
+    )
+    legacy_csv = tmp_path / "two-projects.csv"
+    legacy_csv.write_text(csv_text)
+    return legacy_csv
+
+
+def test__handle_run_preflight_convert_legacy_writes_output(monkeypatch, tmp_path, capsys):
+    """Tests the case where each of the CSV's two projects is given its own export
+    id: the preflight is written to --output with each project's
+    study_export_entity_id set to the id given for it, the output path is printed
+    as JSON, and nothing is sent."""
+    output = tmp_path / "out.db"
+    requests = _fake_cli_request(monkeypatch, httpx.Response(500))
+
+    rc = main(
+        _run_preflight_argv(
+            "convert-legacy",
+            _write_two_project_legacy_csv(tmp_path),
+            output,
+            "--project-study-export-id",
+            "MyProject_99999=QS1",
+            "--project-study-export-id",
+            "OtherProject_88888=QS7",
+        )
+    )
+
+    conn = load_db_file(str(output))
+    try:
+        identities = get_project_identities(conn)
+    finally:
+        conn.close()
+    # project_idx is assigned by the conversion, so each is copied from the actual
+    idx_by_name = {identity.project_name: idx for idx, identity in identities.items()}
+    expected_identities = {
+        idx_by_name[project_name]: ProjectIdentity(
+            project_idx=idx_by_name[project_name],
+            project_name=project_name,
+            identifiers=ProjectIdentifiers(
+                bioproject_accession=None,
+                ena_study_accession=None,
+                study_export_entity_id=export_id,
+            ),
+        )
+        for project_name, export_id in (("MyProject_99999", "QS1"), ("OtherProject_88888", "QS7"))
+    }
+    expected = (0, [], expected_identities, {"output": str(output)})
+    actual = (rc, requests, identities, json.loads(capsys.readouterr().out))
+    assert actual == expected
+
+
+def test__handle_run_preflight_convert_legacy_repeated_export_id(monkeypatch, tmp_path, capsys):
+    """Tests the case where two projects are given the same export id: the command
+    exits 2 naming the flag, sends nothing, and writes no output file."""
+    output = tmp_path / "out.db"
+    requests = _fake_cli_request(monkeypatch, httpx.Response(500))
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(
+            _run_preflight_argv(
+                "convert-legacy",
+                _write_two_project_legacy_csv(tmp_path),
+                output,
+                "--project-study-export-id",
+                "MyProject_99999=QS1",
+                "--project-study-export-id",
+                "OtherProject_88888=QS1",
+            )
+        )
+
+    error_line = capsys.readouterr().err.splitlines()[-1]
+    expected = (
+        2,
+        "--project-study-export-id: UNIQUE constraint failed: project.study_export_entity_id;"
+        " nothing was written",
+        [],
+        False,
+    )
+    actual = (exit_info.value.code, error_line.split("error: ", 1)[1], requests, output.exists())
+    assert actual == expected
+
+
+@pytest.mark.parametrize(
+    ("pairs", "expected_problems"),
+    [
+        ([], "no export id given for project(s) 'MyProject_99999'"),
+        (
+            ["MyProject_99999=QS1", "Other_1=QS2"],
+            f"no project named 'Other_1' in {_ILLUMINA_CSV}",
+        ),
+        (
+            ["Other_1=QS2"],
+            "no export id given for project(s) 'MyProject_99999';"
+            f" no project named 'Other_1' in {_ILLUMINA_CSV}",
+        ),
+    ],
+    ids=["unnamed", "unknown", "both"],
+)
+def test__handle_run_preflight_convert_legacy_project_mismatch(
+    monkeypatch, tmp_path, capsys, pairs, expected_problems
+):
+    """Tests the case where a project in the CSV is given no export id, a flag
+    names a project that is not in the CSV, or both: the command exits 2 listing
+    every such project, and writes no output file."""
+    output = tmp_path / "out.db"
+    requests = _fake_cli_request(monkeypatch, httpx.Response(500))
+    flag_args = [arg for pair in pairs for arg in ("--project-study-export-id", pair)]
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(_run_preflight_argv("convert-legacy", _ILLUMINA_CSV, output, *flag_args))
+
+    error_line = capsys.readouterr().err.splitlines()[-1]
+    expected = (
+        2,
+        f"--project-study-export-id: {expected_problems}; nothing was written",
+        [],
+        False,
+    )
+    actual = (
+        exit_info.value.code,
+        error_line.split("error: ", 1)[1],
+        requests,
+        output.exists(),
+    )
+    assert actual == expected
+
+
+@pytest.mark.parametrize("csv_kind", ["not-a-samplesheet", "repeated-row"])
+def test__handle_run_preflight_convert_legacy_invalid_csv(monkeypatch, tmp_path, capsys, csv_kind):
+    """Tests the case where the CSV is not a legacy run samplesheet, or repeats a
+    sample row: the command exits 2 naming the CSV, sends nothing, and writes no
+    output file."""
+    first_row = (
+        "MyProject_99999,sample_plate_1,sample_1,CCGACTAT,sample_plate_1.sample.1.A1,"
+        "TTGTCGGT,iTru5_01_A,A1,iTru7_107_07,sample.1,1\n"
+    )
+    csv_text = {
+        "not-a-samplesheet": "not,a,samplesheet\n",
+        "repeated-row": _ILLUMINA_CSV.read_text().replace(first_row, first_row * 2),
+    }[csv_kind]
+    legacy_csv = tmp_path / "run.csv"
+    legacy_csv.write_text(csv_text)
+    output = tmp_path / "out.db"
+    requests = _fake_cli_request(monkeypatch, httpx.Response(500))
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(_run_preflight_argv("convert-legacy", legacy_csv, output))
+
+    actual = (
+        exit_info.value.code,
+        str(legacy_csv) in capsys.readouterr().err,
+        requests,
+        output.exists(),
+    )
+    assert actual == (2, True, [], False)
+
+
+def test__handle_run_preflight_convert_legacy_write_fails(monkeypatch, tmp_path, capsys):
+    """Tests the case where writing --output fails: the command names the path
+    and the cause, exits 1, and leaves no output file."""
+    output = tmp_path / "out.db"
+    _fake_cli_request(monkeypatch, httpx.Response(500))
+
+    def _failing_write(path, data):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli_common, "write_bytes_output", _failing_write)
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(
+            _run_preflight_argv(
+                "convert-legacy",
+                _ILLUMINA_CSV,
+                output,
+                "--project-study-export-id",
+                "MyProject_99999=QS1",
+            )
+        )
+
+    expected = (1, f"error: writing --output {output} failed: disk full\n", False)
     actual = (exit_info.value.code, capsys.readouterr().err, output.exists())
     assert actual == expected
 

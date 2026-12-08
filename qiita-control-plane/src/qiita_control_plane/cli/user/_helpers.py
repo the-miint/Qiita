@@ -21,11 +21,26 @@ from .. import _common
 _OUTPUT_FLAG = "--output"
 
 
-def _require_new_output(output: Path, parser: argparse.ArgumentParser) -> None:
-    """Exit through `parser.error` unless a new file can be written at `output`."""
+def _require_new_output(
+    output: Path, parser: argparse.ArgumentParser, *, input_path: Path | None = None
+) -> None:
+    """Exit through `parser.error` unless a new file can be written at `output`.
+    When `input_path` is given and `output` names the same file, the message says
+    so, rather than advising that the file be removed."""
+    if input_path is not None and output.resolve() == input_path.resolve():
+        parser.error(f"{_OUTPUT_FLAG} {output} is the input file; choose a new path")
     try:
         _common.require_new_output_file(output, flag=_OUTPUT_FLAG)
     except (FileNotFoundError, PermissionError, FileExistsError) as exc:
+        parser.error(str(exc))
+
+
+def _require_local_file(path: Path, parser: argparse.ArgumentParser, *, flag: str) -> None:
+    """Exit through `parser.error`, naming `flag`, unless `path` is a regular
+    file on this machine that is not empty."""
+    try:
+        _common.require_local_file(path, flag=flag)
+    except ValueError as exc:
         parser.error(str(exc))
 
 

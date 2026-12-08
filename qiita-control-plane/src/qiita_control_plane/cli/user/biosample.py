@@ -230,7 +230,7 @@ def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.Arg
 
     # Check the output path and read the input file first, so an unusable output path
     # or an unreadable input file stops the command before any biosample is created.
-    _require_new_output(args.output, parser)
+    _require_new_output(args.output, parser, input_path=args.tsv_file)
     tsv_rows = _read_tsv_with_column(
         args.tsv_file,
         owner_biosample_id_column,
@@ -308,7 +308,7 @@ def _lookup_column_to_tsv(
         )
 
     # Check the output, read the file, and build the request before any request is sent.
-    _require_new_output(args.output, parser)
+    _require_new_output(args.output, parser, input_path=args.tsv_file)
     tsv_rows = _read_tsv_with_column(args.tsv_file, column, parser, column_flag=column_flag)
     _refuse_blank_cells(tsv_rows, column, args.tsv_file, parser)
     lookup_request = _build_values_request(build_request, tsv_rows, column, args.tsv_file, parser)

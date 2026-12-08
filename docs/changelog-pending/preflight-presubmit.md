@@ -24,11 +24,35 @@
 - **`qiita run-preflight presubmit PREFLIGHT --output PATH
   [--check-legacy-sample-name]` (#N)** sends a preflight file to that route,
   writes the returned preflight to `--output`, and prints the output path and the
-  warnings as JSON. When `--output` already exists, names the input file, or is in
-  a directory it cannot write into, it exits with an error naming the path and
-  sends nothing. It lists every problem on a 422, says when the preflight is larger
-  than the server accepts, and prints the returned preflight base64-encoded if
-  writing `--output` fails after the server has made its changes.
+  warnings as JSON. When the preflight file is missing, a directory or empty, or
+  `--output` already exists, names the input file, or is in a directory it cannot
+  write into, it exits with an error naming the path and sends nothing. It lists
+  every problem on a 422, says when the preflight is larger than the server
+  accepts, and prints the returned preflight base64-encoded if writing `--output`
+  fails after the server has made its changes.
+- **`qiita run-preflight convert-legacy CSV --output PATH
+  --project-study-export-id PROJECT_NAME=EXPORT_ID ...` (#N)** builds the
+  preflight file for a legacy run, which has a legacy samplesheet CSV instead of
+  a preflight file. The user runs it on that CSV and, with one
+  `--project-study-export-id` flag per project, pairs each project's name as the
+  CSV writes it with the export id of the project's study in Qiita. The command
+  converts the CSV into a preflight file, sets each project's
+  `study_export_entity_id` to the export id given for it, writes the file to
+  `--output`, and prints the output path as JSON. It runs entirely on the user's
+  machine and sends nothing to the server. When any project in the CSV is given
+  no export id, or a flag names a project that is not in the CSV, the command
+  lists every such project and writes no file. It replaces the Python snippet
+  that the getting-started runbook used for this step.
 - **A `control_source` global biosample field (#N),** readable at the admin tier
   only, recording which uploaded preflight and input sample a control biosample was
   created for.
+
+### Fixed
+
+- **`qiita biosample bulk-create` and `qiita biosample lookup` no longer tell the
+  user to remove their input TSV (#N).** When `--output` named the same file as
+  `--tsv-file`, both commands stopped before sending anything, but their message
+  said the output "already exists; remove it or choose another --output", which
+  advised deleting the input file. They now stop with "`--output <path>` is the
+  input file; choose a new path", as `qiita run-preflight presubmit` and
+  `qiita run-preflight convert-legacy` do.

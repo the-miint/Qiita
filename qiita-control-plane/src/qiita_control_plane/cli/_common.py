@@ -325,6 +325,15 @@ def require_new_output_file(path: Path, *, flag: str) -> None:
         raise FileExistsError(f"{flag} {path} already exists; remove it or choose another {flag}")
 
 
+def require_local_file(path: Path, *, flag: str) -> None:
+    """Raise ValueError, naming `flag`, unless `path` is a regular file on this
+    machine that is not empty."""
+    if not path.is_file():
+        raise ValueError(f"{flag} {path} is not a regular file")
+    if path.stat().st_size == 0:
+        raise ValueError(f"{flag} {path} is empty")
+
+
 def write_tsv_output(
     path: Path, columns: tuple[str, ...], rows: Sequence[Sequence[str | None]]
 ) -> None:

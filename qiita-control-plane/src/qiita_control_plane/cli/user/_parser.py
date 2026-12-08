@@ -144,8 +144,12 @@ from .reference import (
     _handle_reference_load,
 )
 from .sequencing import (
+    _LEGACY_CSV_ARG,
+    _PREFLIGHT_ARG,
+    _PROJECT_STUDY_EXPORT_ID_FLAG,
     _handle_prep_protocol_list,
     _handle_prep_sample_retire,
+    _handle_run_preflight_convert_legacy,
     _handle_run_preflight_presubmit,
     _handle_run_preflight_update_lane,
     _handle_sequenced_pool_create,
@@ -1102,7 +1106,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_rp_presubmit.add_argument(
-        "preflight", type=Path, help="The preflight file (kl-run-preflight SQLite) to send"
+        _PREFLIGHT_ARG, type=Path, help="The preflight file (kl-run-preflight SQLite) to send"
     )
     p_rp_presubmit.add_argument(
         _OUTPUT_FLAG,
@@ -1121,6 +1125,33 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_rp_presubmit.set_defaults(handler=_handle_run_preflight_presubmit)
+    p_rp_convert_legacy = p_run_preflight_sub.add_parser(
+        "convert-legacy",
+        help=(
+            "Convert a legacy run samplesheet CSV into a preflight file, setting each"
+            " project's study export id; local only, nothing is sent to the server"
+        ),
+    )
+    p_rp_convert_legacy.add_argument(
+        _LEGACY_CSV_ARG, type=Path, help="The legacy run samplesheet CSV to convert"
+    )
+    p_rp_convert_legacy.add_argument(
+        _OUTPUT_FLAG,
+        type=Path,
+        required=True,
+        help="Where to write the preflight file; must not exist",
+    )
+    p_rp_convert_legacy.add_argument(
+        _PROJECT_STUDY_EXPORT_ID_FLAG,
+        action="append",
+        dest="project_study_export_id",
+        metavar="PROJECT_NAME=EXPORT_ID",
+        help=(
+            "A project's name in the CSV and its study's export_entity_id; repeat once"
+            " per project. Every project in the CSV must be named, or nothing is written"
+        ),
+    )
+    p_rp_convert_legacy.set_defaults(handler=_handle_run_preflight_convert_legacy)
 
     p_seqsample = sub.add_parser("sequenced-sample", help="Sequenced-sample operations")
     p_seqsample_sub = p_seqsample.add_subparsers(dest="sequenced_sample_cmd", required=True)

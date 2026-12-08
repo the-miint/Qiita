@@ -818,6 +818,35 @@ def test__handle_biosample_lookup_refuses_existing_output(monkeypatch, tmp_path,
     assert outcome == (2, [], True, "SENTINEL\n")
 
 
+@pytest.mark.parametrize("subcommand", ["bulk-create", "lookup"])
+def test__require_new_output_biosample_input_file(monkeypatch, tmp_path, capsys, subcommand):
+    """Tests the case where a biosample command's --output names its --tsv-file:
+    the command exits 2 saying --output is the input file, sends nothing, and
+    leaves the TSV file as it was."""
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json={"resolved": {}, "missing": []})
+    tsv_file = tmp_path / _OUTPUT_FILE_NAME
+    tsv_file.write_text(_TSV_TEXT, encoding="utf-8")
+    argv = {
+        "bulk-create": _bulk_create_argv(tsv_file, output=tsv_file),
+        "lookup": _lookup_argv(
+            tsv_file, "--key", EXPORT_ENTITY_ID, "--return-key", "biosample_idx"
+        ),
+    }[subcommand]
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(argv)
+
+    outcome = (
+        exc_info.value.code,
+        captured["requests"],
+        capsys.readouterr().err.splitlines()[-1].split("error: ", 1)[1],
+        _read_output(tmp_path),
+    )
+    expected = (2, [], f"--output {tsv_file} is the input file; choose a new path", _TSV_TEXT)
+    assert outcome == expected
+
+
 def _http_status_error(status_code: int, **content) -> httpx.HTTPStatusError:
     """An HTTPStatusError for a response with `status_code` and `content`, as
     httpx.Response takes it (`json=` or `text=`)."""

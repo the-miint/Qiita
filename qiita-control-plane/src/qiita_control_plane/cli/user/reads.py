@@ -79,18 +79,6 @@ def _classify(path: Path) -> str:
     )
 
 
-def _check_local_file(path: Path, *, flag: str) -> None:
-    """Refuse a file this machine cannot read, before anything is uploaded.
-
-    Unlike the host-path route, this check is meaningful: the file is on the
-    machine running the CLI, so what it sees is what will be sent.
-    """
-    if not path.is_file():
-        raise ValueError(f"{flag} {path} is not a regular file")
-    if path.stat().st_size == 0:
-        raise ValueError(f"{flag} {path} is empty")
-
-
 async def do_submit_reads(
     *,
     http: Any,
@@ -233,13 +221,15 @@ def _handle_submit_reads(args: argparse.Namespace, parser: argparse.ArgumentPars
     if not args.data_plane_url:
         parser.error("--data-plane-url is required (the reads are streamed to the data plane)")
 
+    # Unlike a host path, which only the server can check, these files are on this
+    # machine, so what the check sees here is what will be uploaded
     forward = args.fastq or args.bam
     try:
-        _check_local_file(forward, flag="--fastq" if args.fastq else "--bam")
+        _common.require_local_file(forward, flag="--fastq" if args.fastq else "--bam")
         if args.reverse_fastq is not None:
             if args.bam is not None:
                 parser.error("--reverse-fastq is only meaningful with --fastq")
-            _check_local_file(args.reverse_fastq, flag="--reverse-fastq")
+            _common.require_local_file(args.reverse_fastq, flag="--reverse-fastq")
         _classify(forward)
     except ValueError as exc:
         parser.error(str(exc))
