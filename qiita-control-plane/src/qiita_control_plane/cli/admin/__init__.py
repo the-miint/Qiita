@@ -1071,7 +1071,7 @@ def _handle_backfill_assembly_genome(
                 " belongs to an ENA-flagged sequenced_sample, which this backfill skips."
             )
         else:
-            # The empty plan IS the completeness signal a feature-table build wants.
+            # No subjects and no skipped runs: the completeness signal (`plan_backfill`).
             print("\nnothing to do — every assembly_membership row carries a genome_idx.")
         return 0
 

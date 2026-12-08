@@ -440,11 +440,12 @@ async def test_flagged_sequenced_sample_excluded_from_backfill_plan(postgres_poo
     principal_idx, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-flagged"
     )
-    _, other, other_proc, other_ref, other_feats, other_paths = await _setup(
-        postgres_pool, tmp_path, label="agm-unflagged"
-    )
     run_idx = pool_idx = None
+    other = None
     try:
+        _, other, other_proc, other_ref, other_feats, other_paths = await _setup(
+            postgres_pool, tmp_path, label="agm-unflagged"
+        )
         await lib.write_assembly_membership(postgres_pool, prep, proc, *paths)
         # Every row but one loses its genome_idx, so the skipped count must leave the
         # stamped row out.
@@ -505,9 +506,13 @@ async def test_flagged_sequenced_sample_excluded_from_backfill_plan(postgres_poo
             await postgres_pool.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
             await postgres_pool.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
         await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
-        await _teardown(
-            postgres_pool, prep_sample_idx=other, reference_idx=other_ref, feature_idxs=other_feats
-        )
+        if other is not None:
+            await _teardown(
+                postgres_pool,
+                prep_sample_idx=other,
+                reference_idx=other_ref,
+                feature_idxs=other_feats,
+            )
 
 
 async def test_the_pool_delete_order_is_what_unblocks_a_prep_sample(postgres_pool, tmp_path):
