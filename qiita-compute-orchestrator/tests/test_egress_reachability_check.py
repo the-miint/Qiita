@@ -1,7 +1,7 @@
 """The egress check behind the compute-readiness probe job's reachability rows.
 
-Never touches the network: `urlopen` is replaced per case, except where miint is asked
-for its SRA URL. What is pinned is the host lists the deploy actually asks about, the
+Never touches the network: `urlopen` is replaced per case, and the SRA URL comes from
+the staged miint's LOAD. What is pinned is the host lists the deploy actually asks about, the
 row each belongs to, and the verdict for each shape a blocked host produces —
 including an HTTP status, which a blocking gateway serves and which therefore must not
 read as reachable.
@@ -33,7 +33,7 @@ def _urlopen(verdicts: dict[str, Exception | None]):
     return fake
 
 
-def test_checks_both_ena_archives_by_default():
+def test_ena_row_checks_both_ena_archives():
     """The two hosts an ENA import reaches: metadata resolve on the control
     plane, read download on the compute nodes (docs/runbooks/ena-import.md).
     Dropping one here would silently shrink what the deploy proves, so the

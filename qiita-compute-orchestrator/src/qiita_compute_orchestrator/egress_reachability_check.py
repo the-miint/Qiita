@@ -1,4 +1,4 @@
-"""Does this host have outbound HTTPS to the hosts one probe row names?
+"""Does this host have outbound HTTPS to the hosts that one probe row names?
 
 Run as a module, from the interpreter under test, with a row name from `HOSTS_BY_ROW`:
 
@@ -8,7 +8,7 @@ Exit 0, `ok (N hosts)` on stdout. Exit 1, a single line naming each host that
 could not be reached and why. The caller prints the row (`ena-from-compute=fail
 err=...`), as it does for the miint probes, so this prints the payload only.
 
-**Why this exists.** ENA import resolves study/sample metadata from
+**Why this exists.** ENA import resolves study and biosample metadata from
 `www.ebi.ac.uk` on the control plane and downloads reads on the compute nodes. A
 firewall, NAT or proxy that blocks outbound HTTPS passes every other deploy check
 and then fails at runtime, so the deploy probes egress: `deploy/verify.sh`
@@ -31,11 +31,10 @@ still surfaces first at resolve or download.
 **Why a module and not `curl`.** Not availability — the same probe script runs
 `curl` on the compute node for `cp-from-compute`. It is that the host lists, the
 reachable/unreachable verdict and the one-line detail are then one unit with unit
-tests (`tests/test_egress_reachability_check.py`); the same loop inlined in the
-generated bash script would be covered by `bash -n` and nothing else. The module
-form also shares `native_import_check`'s `err=` contract, so the caller captures
-both the same way. Deliberately no miint LOAD: a red row then means egress, never a
-broken extension.
+tests; the same loop inlined in the generated bash script would be covered by
+`bash -n` and nothing else. The module form also shares `native_import_check`'s
+`err=` contract, so the caller captures both the same way. The module does not LOAD
+miint, so a red row means egress, never a broken extension.
 """
 
 import sys
@@ -85,7 +84,7 @@ def main(hosts: tuple[str, ...]) -> int:
 
 
 def main_for_row(argv: list[str]) -> int:
-    """`main` over the hosts of the one row `argv` names. Anything else exits 1 naming
+    """`main` over the hosts of the row that `argv` names. Anything else exits 1 naming
     the known rows, so a typo in the probe script turns its row red."""
     if len(argv) != 1 or argv[0] not in HOSTS_BY_ROW:
         print(f"expected one row name, one of {', '.join(HOSTS_BY_ROW)}; got {argv!r}")
