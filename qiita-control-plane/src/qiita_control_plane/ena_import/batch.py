@@ -37,7 +37,7 @@ from typing import Any
 import asyncpg
 from fastapi import FastAPI, HTTPException, status
 from pydantic import TypeAdapter
-from qiita_common.ena_accession import EnaAccessionKind, validate_import_accession
+from qiita_common.insdc_accession import InsdcAccessionKind, validate_import_accession
 from qiita_common.models import Tier, WorkTicketState
 from qiita_common.models.ena import EnaStatus
 from qiita_common.models.ena_import import (
@@ -169,8 +169,8 @@ async def create_ena_import_batch(
     # De-duplicate, order-preserving: a repeated accession in one request would
     # otherwise fan out concurrent items registering the same study.
     validated = [validate_import_accession(a) for a in accessions]
-    studies = list(dict.fromkeys(a for kind, a in validated if kind is EnaAccessionKind.STUDY))
-    runs = list(dict.fromkeys(a for kind, a in validated if kind is EnaAccessionKind.RUN))
+    studies = list(dict.fromkeys(a for kind, a in validated if kind is InsdcAccessionKind.STUDY))
+    runs = list(dict.fromkeys(a for kind, a in validated if kind is InsdcAccessionKind.RUN))
 
     async with pool.acquire() as conn, conn.transaction():
         batch_idx = await insert_ena_import_batch(

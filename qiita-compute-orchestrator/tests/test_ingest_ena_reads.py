@@ -24,7 +24,7 @@ from pydantic import ValidationError
 from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.duckdb_miint import MIINT_ENA_PORTAL_URL_BASE_VAR
-from qiita_common.ena_accession import RUN_ACCESSION_FORM
+from qiita_common.insdc_accession import RUN_ACCESSION_FORM
 from qiita_common.models import FailureType, WorkTicketFailureStage, WorkTicketState
 from qiita_common.models.ena_import import (
     DEFAULT_DOWNLOAD_SOURCES,

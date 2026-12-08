@@ -386,12 +386,12 @@ async def test_create_ena_import_batch_seeds_pending_items(
 async def test_create_ena_import_batch_rejects_invalid_accession_writes_nothing(
     postgres_pool, admin_principal, batch_cleanup
 ):
-    from qiita_common.ena_accession import InvalidEnaAccessionError
+    from qiita_common.insdc_accession import InvalidInsdcAccessionError
 
     good = unique_ena_accession("PRJNA")
     bad = "SAMN0000001"  # a SAMPLE accession, not a study accession
 
-    with pytest.raises(InvalidEnaAccessionError):
+    with pytest.raises(InvalidInsdcAccessionError):
         await create_ena_import_batch(
             postgres_pool,
             accessions=[good, bad],
@@ -3415,10 +3415,10 @@ async def test_create_ena_import_batch_makes_one_ungrouped_item_for_all_runs(
 async def test_create_ena_import_batch_rejects_sample_and_experiment_writing_nothing(
     postgres_pool, admin_principal, bad
 ):
-    from qiita_common.ena_accession import InvalidEnaAccessionError
+    from qiita_common.insdc_accession import InvalidInsdcAccessionError
 
     before = await postgres_pool.fetchval("SELECT count(*) FROM qiita.ena_import_batch")
-    with pytest.raises(InvalidEnaAccessionError):
+    with pytest.raises(InvalidInsdcAccessionError):
         await create_ena_import_batch(
             postgres_pool, accessions=[unique_ena_accession("SRR"), bad], principal=admin_principal
         )

@@ -78,7 +78,7 @@ async def submit_ena_import_batch(
             principal=principal,
         )
     except ValueError as exc:
-        # InvalidEnaAccessionError, raised before any row is written.
+        # InvalidInsdcAccessionError, raised before any row is written.
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc

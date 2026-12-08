@@ -11,12 +11,6 @@ download workflow + CO job (`ingest_ena_reads`) plus `submit`'s ticket builder;
 and the batch driver that fans this out across studies.
 """
 
-from qiita_common.ena_accession import (
-    EnaAccessionKind,
-    InvalidEnaAccessionError,
-    detect_accession_kind,
-)
-
 from .attribute_mapping import map_ena_attributes
 from .availability import BROWSER_API_BASE_URL, EnaAvailabilityClient
 from .batch import (
@@ -54,21 +48,18 @@ __all__ = [
     "DOWNLOAD_ENA_STUDY_ACTION_VERSION",
     "BatchImportItemHandle",
     "CreatedPool",
-    "EnaAccessionKind",
     "EnaAccessionNotFoundError",
     "EnaAvailabilityClient",
     "EnaRunRegistrationOutcome",
     "EnaRunRegistrationStatus",
     "EnaStudyRegistrationResult",
     "HarmonizationResult",
-    "InvalidEnaAccessionError",
     "MiintEnaResolver",
     "UnmappableEnaLibraryStrategyError",
     "UnmappableEnaPlatformError",
     "UnsupportedEnaLibraryStrategyError",
     "build_download_ena_study_ticket",
     "create_ena_import_batch",
-    "detect_accession_kind",
     "fetch_batch_status",
     "build_biosample_metadata",
     "map_ena_attributes",

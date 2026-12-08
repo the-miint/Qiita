@@ -85,12 +85,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.duckdb_miint import MIINT_ENA_PORTAL_URL_BASE_VAR
-from qiita_common.ena_accession import (
+from qiita_common.http_status import is_transient_error_text, is_transient_http_status
+from qiita_common.insdc_accession import (
     RUN_ACCESSION_FORM,
-    InvalidEnaAccessionError,
+    InvalidInsdcAccessionError,
     validate_run_accession,
 )
-from qiita_common.http_status import is_transient_error_text, is_transient_http_status
 from qiita_common.models import FailureType, WorkTicketFailureStage
 from qiita_common.models.ena_import import (
     DEFAULT_DOWNLOAD_SOURCES,
@@ -796,7 +796,7 @@ def _is_scannable_run(accession: str) -> bool:
     scan takes the stored value, so a padded one is not scannable."""
     try:
         return validate_run_accession(accession) == accession
-    except InvalidEnaAccessionError:
+    except InvalidInsdcAccessionError:
         return False
 
 

@@ -19,13 +19,13 @@ from collections.abc import Callable
 from time import monotonic
 
 import duckdb
-from qiita_common.ena_accession import (
-    EnaAccessionKind,
-    InvalidEnaAccessionError,
+from qiita_common.http_status import is_transient_error_text, is_transient_http_status
+from qiita_common.insdc_accession import (
+    InsdcAccessionKind,
+    InvalidInsdcAccessionError,
     detect_accession_kind,
     validate_study_accession,
 )
-from qiita_common.http_status import is_transient_error_text, is_transient_http_status
 from qiita_common.models.ena import EnaRunRecord, EnaSampleAttributes, EnaStudyHeader
 
 from qiita_control_plane.miint import connect_with_miint_staged
@@ -174,7 +174,7 @@ class MiintEnaResolver:
     def resolve_runs(self, run_accessions: list[str]) -> list[EnaRunRecord]:
         """The listed runs, in one query. Returns only the runs ENA returned; raises
         `EnaAccessionNotFoundError` only when it returned none."""
-        _require_kind(run_accessions, EnaAccessionKind.RUN)
+        _require_kind(run_accessions, InsdcAccessionKind.RUN)
         columns, rows = _query_ena_runs(run_accessions)
         if not rows:
             raise EnaAccessionNotFoundError(
@@ -188,7 +188,7 @@ class MiintEnaResolver:
     ) -> list[EnaSampleAttributes]:
         """Attributes for the listed biosamples. ENA omits a biosample it has no record of, so
         each one with no attributes returned is logged as a warning, not raised."""
-        _require_kind(sample_accessions, EnaAccessionKind.SAMPLE)
+        _require_kind(sample_accessions, InsdcAccessionKind.SAMPLE)
         rows = _present_sample_attributes(sample_accessions)
         returned = {sample_accession for sample_accession, _ in rows}
         for accession in dict.fromkeys(sample_accessions):
@@ -226,7 +226,7 @@ def _present_sample_attributes(
     return []
 
 
-def _require_kind(accessions: list[str], kind: EnaAccessionKind) -> None:
+def _require_kind(accessions: list[str], kind: InsdcAccessionKind) -> None:
     for accession in accessions:
         if detect_accession_kind(accession) is not kind:
-            raise InvalidEnaAccessionError(f"'{accession}' is not a {kind.value} accession")
+            raise InvalidInsdcAccessionError(f"'{accession}' is not a {kind.value} accession")
