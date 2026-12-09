@@ -17,6 +17,8 @@ from qiita_common.api_paths import (
 )
 from qiita_common.auth_constants import API_PREFIX
 from qiita_common.models import (
+    BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+    BIOSAMPLE_FIELD_HOST_TAXON_ID,
     EXPORT_ENTITY_ID,
     IDX_KEY,
     UNIQUE_FIELD_KEY,
@@ -90,7 +92,8 @@ _LOOKUP_IDENTIFIERS: dict[str, tuple[str | int, str | int]] = {
     "biosample_idx": (517, 518),
 }
 _TSV_TEXT = (
-    "sample_name\tmatrix_tube_id\tbiosample_accession\thost taxon id\t depth \n"
+    "sample_name\tmatrix_tube_id\tbiosample_accession\t"
+    f"{BIOSAMPLE_DISPLAY_HOST_TAXON_ID}\t depth \n"
     "SMK-001\t0012345678\tSAMN01\t9606\t 5 \n"
     "SMK-002\t\t\t9606\t\n"
 )
@@ -142,11 +145,15 @@ def _expected_rows(
         {
             **common,
             "owner_biosample_id_value": "SMK-001",
-            "metadata": {"host taxon id": "9606", "depth": "5"},
+            "metadata": {BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "9606", "depth": "5"},
             "biosample_accession": "SAMN01",
             "matrix_tube_id": "0012345678",
         },
-        {**common, "owner_biosample_id_value": "SMK-002", "metadata": {"host taxon id": "9606"}},
+        {
+            **common,
+            "owner_biosample_id_value": "SMK-002",
+            "metadata": {BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "9606"},
+        },
     ]
 
 
@@ -155,7 +162,12 @@ def _expected_body(
 ) -> dict:
     """The request body `_TSV_TEXT` becomes, as `_expected_rows` describes its rows."""
     return {
-        "columns": ["matrix_tube_id", "biosample_accession", "host taxon id", "depth"],
+        "columns": [
+            "matrix_tube_id",
+            "biosample_accession",
+            BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+            "depth",
+        ],
         "rows": _expected_rows(owner_idx, owner_biosample_id_column, **extra),
     }
 
@@ -218,10 +230,10 @@ _PREVIEW_DETAIL = {
     "report": {
         "global_field_columns": [
             {
-                "column": "host taxon id",
+                "column": BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
                 "matched_on": "display_name",
-                "internal_name": "host_taxon_id",
-                "display_name": "host taxon id",
+                "internal_name": BIOSAMPLE_FIELD_HOST_TAXON_ID,
+                "display_name": BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
                 "data_type": FieldDataType.TERMINOLOGY,
             }
         ],
@@ -257,9 +269,9 @@ _PREVIEW_DETAIL = {
     },
 }
 # What `_PREVIEW_DETAIL` prints to stderr after its header.
-_PREVIEW_REPORT_TEXT = """
+_PREVIEW_REPORT_TEXT = f"""
 Columns that would fill a global field:
-  - host taxon id: global field 'host taxon id' (internal_name 'host_taxon_id'), matched on display_name; data type terminology
+  - {BIOSAMPLE_DISPLAY_HOST_TAXON_ID}: global field '{BIOSAMPLE_DISPLAY_HOST_TAXON_ID}' (internal_name '{BIOSAMPLE_FIELD_HOST_TAXON_ID}'), matched on display_name; data type terminology
 Columns that would fill an existing study field:
   - depth: data type text
   - site: data type text; linked to global field with internal_name 'sampling_site'

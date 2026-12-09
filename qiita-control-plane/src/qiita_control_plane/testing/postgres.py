@@ -248,6 +248,11 @@ async def _until(pool: asyncpg.Pool, task: asyncio.Task, query: str, *args) -> N
         await asyncio.sleep(0.01)
 
 
+# How long cancel_unfinished waits for a cancelled task to end, so a task slow to
+# end on cancel cannot hold up the failed test's teardown.
+_REAP_TIMEOUT_S = 15
+
+
 async def cancel_unfinished(*tasks: asyncio.Task | None) -> None:
     """Cancel and reap each task that a failed test left running, so it cannot write
     during teardown and hide the failure. A task that already ended is only reaped;
@@ -258,7 +263,7 @@ async def cancel_unfinished(*tasks: asyncio.Task | None) -> None:
         if not task.done():
             task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
-            await task
+            await asyncio.wait_for(task, _REAP_TIMEOUT_S)
 
 
 @contextlib.asynccontextmanager

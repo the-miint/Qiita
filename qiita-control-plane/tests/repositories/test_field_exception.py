@@ -11,7 +11,7 @@ import pytest
 from qiita_common.models import Tier
 
 from qiita_control_plane.testing.db_seeds import seed_field_exception
-from qiita_control_plane.testing.locks import wait_until_blocked_by
+from qiita_control_plane.testing.postgres import until_blocked_by
 
 from .conftest import (
     METADATA_WRITE_LOCK_TIMEOUT,
@@ -140,7 +140,8 @@ async def test_exception_waits_behind_an_uncommitted_unique_declaration(ctx, spe
         try:
             await _declare_unique(declarer, spec, field_idx)
             task = asyncio.create_task(_insert())
-            await wait_until_blocked_by(pool, declarer, task, timeout_s=_WAIT_S)
+            await asyncio.wait_for(until_blocked_by(pool, declarer, task), _WAIT_S)
+            assert not task.done()
         finally:
             await tx.commit()
 
@@ -168,7 +169,8 @@ async def test_unique_declaration_waits_behind_an_uncommitted_exception(ctx, spe
         try:
             await _seed_exception(ctx, spec, entity_idx=entity_idx, field_idx=field_idx, on=setter)
             task = asyncio.create_task(_declare())
-            await wait_until_blocked_by(pool, setter, task, timeout_s=_WAIT_S)
+            await asyncio.wait_for(until_blocked_by(pool, setter, task), _WAIT_S)
+            assert not task.done()
         finally:
             await tx.commit()
 

@@ -17,7 +17,12 @@ import secrets
 import pytest
 import pytest_asyncio
 from qiita_common.api_paths import URL_MASK_DEFINITION_STATUS, URL_SEQUENCED_POOL_BLOCK_MASK_PLAN
-from qiita_common.models import HOST_FILTER_INDEX_TYPE_RYPE, MISSING_REASON_NOT_APPLICABLE
+from qiita_common.models import (
+    BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+    BIOSAMPLE_FIELD_HOST_TAXON_ID,
+    HOST_FILTER_INDEX_TYPE_RYPE,
+    MISSING_REASON_NOT_APPLICABLE,
+)
 
 from qiita_control_plane import block_planner
 from qiita_control_plane.repositories._sample_helpers import (
@@ -111,7 +116,8 @@ async def planned(ctx, monkeypatch):
         f"blkplan-study-{suffix}",
     )
     host_gf_idx = await db.fetchval(
-        "SELECT idx FROM qiita.biosample_global_field WHERE internal_name = 'host_taxon_id'"
+        "SELECT idx FROM qiita.biosample_global_field WHERE internal_name = $1",
+        BIOSAMPLE_FIELD_HOST_TAXON_ID,
     )
     async with db.acquire() as conn, conn.transaction():
         field_idx, _ = await _get_or_create_globally_linked_study_field(
@@ -119,7 +125,7 @@ async def planned(ctx, monkeypatch):
             spec=BIOSAMPLE_METADATA_SPEC,
             study_idx=study_idx,
             global_field_idx=host_gf_idx,
-            display_name="host taxon id",
+            display_name=BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
             created_by_idx=owner,
         )
     not_applicable_idx = await fetch_missing_value_reason_idx(db, MISSING_REASON_NOT_APPLICABLE)

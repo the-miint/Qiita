@@ -1,7 +1,8 @@
 """Unit tests for the qiita-admin login flow's pure helpers.
 
-Covers the loopback handler (captures ot_code, ignores probes, renders the
-done page) and the token writer (atomic write, mode 0600, parent mkdir).
+Covers the loopback bind (preferred ports, then an OS-picked one), the loopback
+handler (captures ot_code, ignores probes, renders the done page) and the token
+writer (atomic write, mode 0600, parent mkdir).
 The full process-spawn smoke is exercised by tests/integration via the
 real control plane + JwksHarness; this file's tests are stdlib-only and run
 in <100ms without I/O beyond a tmp dir.
@@ -13,11 +14,11 @@ CLI shares them with qiita-admin.
 import http.client
 import http.server
 import os
-import threading
 from pathlib import Path
 
 import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
+from qiita_common.testing.loopback import serve_on_loopback
 
 from qiita_control_plane.cli._common import (
     LoopbackResult,
@@ -27,31 +28,60 @@ from qiita_control_plane.cli._common import (
 )
 
 # ---------------------------------------------------------------------------
+# Loopback bind
+# ---------------------------------------------------------------------------
+
+
+def test_bind_loopback_with_no_preferred_port_takes_an_os_picked_one():
+    srv, port = bind_loopback()
+    try:
+        assert port != 0
+        assert srv.server_address == (LOOPBACK_HOST, port)
+    finally:
+        srv.server_close()
+
+
+def test_bind_loopback_takes_a_free_preferred_port():
+    probe, free_port = bind_loopback()
+    probe.server_close()
+
+    srv, port = bind_loopback(preferred_ports=(free_port,))
+    try:
+        assert port == free_port
+        assert srv.server_address == (LOOPBACK_HOST, free_port)
+    finally:
+        srv.server_close()
+
+
+def test_bind_loopback_falls_back_when_every_preferred_port_is_taken():
+    holder, taken_port = bind_loopback()
+    try:
+        srv, port = bind_loopback(preferred_ports=(taken_port,))
+        try:
+            assert port != taken_port
+            assert srv.server_address == (LOOPBACK_HOST, port)
+        finally:
+            srv.server_close()
+    finally:
+        holder.server_close()
+
+
+# ---------------------------------------------------------------------------
 # Loopback handler
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture
 def loopback_server():
-    """Spin up a one-shot loopback server bound to an OS-picked port. Yields
-    `(server, port, result)`; tear-down is in the finally."""
+    """Serve the login callback handler on an OS-picked loopback port. Yields
+    `(port, result)`."""
     result = LoopbackResult()
-    server, port = bind_loopback()
-    server.RequestHandlerClass = loopback_handler_factory(result)
-    # poll_interval bounds how long shutdown() waits for the serve_forever loop
-    # to notice the stop flag; the 0.5s default added ~0.5s to each test's
-    # teardown here.
-    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
-    thread.start()
-    try:
-        yield server, port, result
-    finally:
-        server.shutdown()
-        server.server_close()
+    with serve_on_loopback(loopback_handler_factory(result)) as port:
+        yield port, result
 
 
 def test_loopback_captures_ot_code_and_signals_main_thread(loopback_server):
-    server, port, result = loopback_server
+    port, result = loopback_server
 
     conn = http.client.HTTPConnection(LOOPBACK_HOST, port, timeout=2)
     conn.request("GET", "/?ot_code=hello-world-123")
@@ -68,7 +98,7 @@ def test_loopback_captures_ot_code_and_signals_main_thread(loopback_server):
 def test_loopback_ignores_favicon_and_other_probes(loopback_server):
     """Background tabs / extensions / browsers may probe /favicon.ico or
     other paths. None of those should set the event prematurely."""
-    server, port, result = loopback_server
+    port, result = loopback_server
 
     for path in ("/favicon.ico", "/robots.txt", "/some-random-path"):
         conn = http.client.HTTPConnection(LOOPBACK_HOST, port, timeout=2)
@@ -84,7 +114,7 @@ def test_loopback_ignores_favicon_and_other_probes(loopback_server):
 def test_loopback_ignores_root_get_without_ot_code(loopback_server):
     """A bare GET / shouldn't trip the capture; the handler must require
     the ?ot_code= query param to set the event."""
-    server, port, result = loopback_server
+    port, result = loopback_server
 
     conn = http.client.HTTPConnection(LOOPBACK_HOST, port, timeout=2)
     conn.request("GET", "/")

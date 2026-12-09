@@ -51,6 +51,7 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import BEARER_PREFIX, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
+    BIOSAMPLE_FIELD_HOST_TAXON_ID,
     BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
     EXPORT_ENTITY_ID,
     IDX_KEY,
@@ -6021,7 +6022,7 @@ def test_biosample_patch_metadata_by_unique_field_global_internal_names_opt_in(m
             "patch-metadata-by-unique-field",
         ]
         + _UNIQUE_FIELD_ARGS
-        + ["--metadata", "host_taxon_id=9606"]
+        + ["--metadata", f"{BIOSAMPLE_FIELD_HOST_TAXON_ID}=9606"]
     )
 
     assert main(base) == 0

@@ -153,7 +153,7 @@ async def _stage_assembly(pool, tmp_path, feature_idxs):
 async def _setup(postgres_pool, tmp_path, *, label):
     suffix = secrets.token_hex(4)
     principal_idx = await seed_user_principal(postgres_pool, prefix=label, suffix=suffix)
-    _bs, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
+    biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
         postgres_pool, owner_idx=principal_idx
     )
     version = f"v-{label}-{suffix}"
@@ -189,14 +189,25 @@ async def _setup(postgres_pool, tmp_path, *, label):
         for h in hashes
     ]
     paths = await _stage_assembly(postgres_pool, tmp_path, feature_idxs)
-    return principal_idx, prep_sample_idx, processing_idx, reference_idx, feature_idxs, paths
+    return (
+        principal_idx,
+        biosample_idx,
+        prep_sample_idx,
+        processing_idx,
+        reference_idx,
+        feature_idxs,
+        paths,
+    )
 
 
-async def _teardown(pool, *, prep_sample_idx, reference_idx, feature_idxs):
+async def _teardown(
+    pool, *, owner_idx, biosample_idx, prep_sample_idx, reference_idx, feature_idxs
+):
     """The order matters: qiita.genome cannot go while a feature_genome row
     points at it (bare FK) or an assembly_membership row does (likewise). Robust
     to a test that failed part-way, which is when it runs, and to a test that
-    deleted the prep_sample itself as its subject."""
+    deleted the prep_sample itself as its subject: the biosample and owner come
+    from `_setup`, not from the prep_sample row."""
     await pool.execute(
         "DELETE FROM qiita.assembly_membership WHERE prep_sample_idx = $1", prep_sample_idx
     )
@@ -213,24 +224,14 @@ async def _teardown(pool, *, prep_sample_idx, reference_idx, feature_idxs):
     )
     await pool.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", reference_idx)
 
-    # The sample chain and its owner are derived rather than passed: `_setup`
-    # seeds them for every test and nothing here was clearing them. The genome
-    # goes with the sweep, which reaches it through this prep_sample.
-    owner = await pool.fetchrow(
-        "SELECT b.idx AS biosample_idx, b.owner_idx FROM qiita.prep_sample p"
-        " JOIN qiita.biosample b ON b.idx = p.biosample_idx"
-        " WHERE p.idx = $1",
-        prep_sample_idx,
-    )
-    if owner is None:
-        return
+    # The genome goes with the sweep, which reaches it through this prep_sample.
     await teardown_entity_graph(
         pool,
         study_idxs=[],
-        biosample_idxs=[owner["biosample_idx"]],
+        biosample_idxs=[biosample_idx],
         prep_sample_idxs=[prep_sample_idx],
     )
-    await delete_principal(pool, [owner["owner_idx"]])
+    await delete_principal(pool, [owner_idx])
 
 
 async def _subjects(pool, prep_sample_idx):
@@ -247,7 +248,7 @@ async def _subjects(pool, prep_sample_idx):
 async def test_mint_writes_one_genome_per_subject(postgres_pool, tmp_path):
     """One genome per (prep_sample, processing, kind, bin_id): the MAG's two
     contigs share one, the LCG and the unbinned contig each get their own."""
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-subjects"
     )
     try:
@@ -276,7 +277,14 @@ async def test_mint_writes_one_genome_per_subject(postgres_pool, tmp_path):
                 prep_sample_idx=prep, processing_idx=proc, kind=kind, bin_id=bin_id
             )
     finally:
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )
 
 
 async def test_a_rerun_restamps_rather_than_leaving_a_null(postgres_pool, tmp_path):
@@ -286,7 +294,7 @@ async def test_a_rerun_restamps_rather_than_leaving_a_null(postgres_pool, tmp_pa
     natural PK. Under DO NOTHING it would keep its NULL genome_idx, which a
     genome-level roll-up over these contigs would have to drop rather than report.
     """
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-rerun"
     )
     try:
@@ -313,7 +321,14 @@ async def test_a_rerun_restamps_rather_than_leaving_a_null(postgres_pool, tmp_pa
             == 3
         )
     finally:
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )
 
 
 async def test_a_shared_contig_never_reaches_the_reference_graph(postgres_pool, tmp_path):
@@ -323,7 +338,7 @@ async def test_a_shared_contig_never_reaches_the_reference_graph(postgres_pool, 
     content-addressed feature_idx. The assembly mint must leave every
     reference-side reader of that feature exactly as it found it.
     """
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-shared"
     )
     shared_feature = feats[0]
@@ -387,7 +402,14 @@ async def test_a_shared_contig_never_reaches_the_reference_graph(postgres_pool, 
         }
         assert shared_feature not in excluded
     finally:
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )
         await postgres_pool.execute(
             "DELETE FROM qiita.genome WHERE genome_idx = $1", ref_genome_idx
         )
@@ -397,7 +419,7 @@ async def test_backfill_stamps_unminted_rows_and_then_reports_nothing(postgres_p
     """The backfill converges on the same genomes the inline mint produces, and a
     second run is a no-op — the empty plan being the completeness signal a
     feature-table build reads."""
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-backfill"
     )
     try:
@@ -430,22 +452,35 @@ async def test_backfill_stamps_unminted_rows_and_then_reports_nothing(postgres_p
         again = await plan_backfill(postgres_pool)
         assert [s for s in again.subjects if s.prep_sample_idx == prep] == []
     finally:
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )
 
 
 async def test_flagged_sequenced_sample_excluded_from_backfill_plan(postgres_pool, tmp_path):
     """A prep_sample whose sequenced_sample is ENA-flagged is left out of the
     backfill plan's subjects, and only its rows without a genome_idx are counted as
     skipped; an unflagged prep_sample in the same plan is planned, not skipped."""
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-flagged"
     )
     run_idx = pool_idx = None
     other = None
     try:
-        _, other, other_proc, other_ref, other_feats, other_paths = await _setup(
-            postgres_pool, tmp_path, label="agm-unflagged"
-        )
+        (
+            other_owner,
+            other_bs,
+            other,
+            other_proc,
+            other_ref,
+            other_feats,
+            other_paths,
+        ) = await _setup(postgres_pool, tmp_path, label="agm-unflagged")
         await lib.write_assembly_membership(postgres_pool, prep, proc, *paths)
         # Every row but one loses its genome_idx, so the skipped count must leave the
         # stamped row out.
@@ -505,10 +540,19 @@ async def test_flagged_sequenced_sample_excluded_from_backfill_plan(postgres_poo
             )
             await postgres_pool.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
             await postgres_pool.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )
         if other is not None:
             await _teardown(
                 postgres_pool,
+                owner_idx=other_owner,
+                biosample_idx=other_bs,
                 prep_sample_idx=other,
                 reference_idx=other_ref,
                 feature_idxs=other_feats,
@@ -524,7 +568,7 @@ async def test_the_pool_delete_order_is_what_unblocks_a_prep_sample(postgres_poo
     Detach, delete genomes, delete prep_sample — in that order, or not at all.
     """
 
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-cascade"
     )
     try:
@@ -557,7 +601,14 @@ async def test_the_pool_delete_order_is_what_unblocks_a_prep_sample(postgres_poo
             == 0
         )
     finally:
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )
 
 
 async def test_a_reference_claimed_genome_blocks_the_pool_delete_before_it_purges(
@@ -572,7 +623,7 @@ async def test_a_reference_claimed_genome_blocks_the_pool_delete_before_it_purge
     which a rollback does not restore. So the refusal has to happen up front, and
     `force` must not override it: force cannot make the genome deletable.
     """
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-gate"
     )
     shared_feature = feats[0]
@@ -616,7 +667,14 @@ async def test_a_reference_claimed_genome_blocks_the_pool_delete_before_it_purge
         await postgres_pool.execute(
             "DELETE FROM qiita.sequencing_run WHERE created_by_idx = $1", principal_idx
         )
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )
 
 
 async def test_the_genome_map_admits_mag_and_lcg_but_not_unbinned(postgres_pool, tmp_path):
@@ -632,7 +690,7 @@ async def test_the_genome_map_admits_mag_and_lcg_but_not_unbinned(postgres_pool,
     and the cohort Parquet the compute job reads. A filter applied to one only would
     make the two describe different tables.
     """
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-mapkinds"
     )
     try:
@@ -663,7 +721,14 @@ async def test_the_genome_map_admits_mag_and_lcg_but_not_unbinned(postgres_pool,
             }
         assert exported == admitted
     finally:
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )
 
 
 async def test_an_unminted_unbinned_row_does_not_refuse_the_cohort(postgres_pool, tmp_path):
@@ -674,7 +739,7 @@ async def test_an_unminted_unbinned_row_does_not_refuse_the_cohort(postgres_pool
     reaches rows the map reads — so a NULL on an UNBINNED row, which the map skips
     anyway, must not refuse a cohort whose MAG and LCG rows are all minted.
     """
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-mapcount"
     )
     try:
@@ -711,7 +776,14 @@ async def test_an_unminted_unbinned_row_does_not_refuse_the_cohort(postgres_pool
             postgres_pool, prep_sample_idx=[prep], processing_idx=proc
         ) == {prep: 1}
     finally:
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )
 
 
 async def test_a_kind_nobody_listed_does_not_reach_the_map(postgres_pool, tmp_path):
@@ -724,7 +796,7 @@ async def test_a_kind_nobody_listed_does_not_reach_the_map(postgres_pool, tmp_pa
     novo feature table by default; this is the case that tells the two spellings
     apart, since asserting MAG in and UNBINNED out passes under either.
     """
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-newkind"
     )
     try:
@@ -747,7 +819,14 @@ async def test_a_kind_nobody_listed_does_not_reach_the_map(postgres_pool, tmp_pa
         assert novel_genome is not None
         assert novel_genome not in {r["genome_idx"] for r in rows}
     finally:
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )
 
 
 async def test_one_genome_per_subject_is_enforced_by_the_database(postgres_pool, tmp_path):
@@ -761,7 +840,7 @@ async def test_one_genome_per_subject_is_enforced_by_the_database(postgres_pool,
     so, which is why it is worth refusing at the write rather than de-duplicating at
     every read.
     """
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-exclude"
     )
     try:
@@ -811,13 +890,20 @@ async def test_one_genome_per_subject_is_enforced_by_the_database(postgres_pool,
             KIND_MAG,
         )
     finally:
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )
 
 
 async def test_subject_genome_map_names_each_subject_by_its_minted_genome(postgres_pool, tmp_path):
     """export-subject-genome-map writes one `(kind, bin_id, genome_idx)` row per subject
     the run's membership holds, with the genome write_assembly_membership stamped."""
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-export"
     )
     try:
@@ -835,7 +921,14 @@ async def test_subject_genome_map_names_each_subject_by_its_minted_genome(postgr
         assert {(k, b): g for k, b, g in rows} == expected
         assert len(rows) == len(expected), "one row per subject"
     finally:
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )
 
 
 def _fingerprint(rows) -> str:
@@ -854,7 +947,7 @@ async def test_assembly_membership_export_names_each_contigs_subject_and_genome(
     write_assembly_membership stamped on each, when the lake's rows are the same; it
     refuses when the lake puts a contig in another subject, and a run with a row without
     a genome or with no rows."""
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-export-membership"
     )
     lake: list[tuple] = []
@@ -913,13 +1006,20 @@ async def test_assembly_membership_export_names_each_contigs_subject_and_genome(
                 postgres_pool, prep, proc + 10_000_000, tmp_path, **keys
             )
     finally:
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )
 
 
 async def test_subject_genome_map_refuses_a_run_with_an_unminted_subject(postgres_pool, tmp_path):
     """A membership row without a genome (one written before genomes were minted)
     fails the export rather than leaving its subject out of the map."""
-    principal_idx, prep, proc, ref, feats, paths = await _setup(
+    principal_idx, bs, prep, proc, ref, feats, paths = await _setup(
         postgres_pool, tmp_path, label="agm-export-null"
     )
     try:
@@ -935,4 +1035,11 @@ async def test_subject_genome_map_refuses_a_run_with_an_unminted_subject(postgre
         with pytest.raises(RuntimeError, match="0 membership row"):
             await lib.export_subject_genome_map(postgres_pool, prep, proc + 10_000_000, tmp_path)
     finally:
-        await _teardown(postgres_pool, prep_sample_idx=prep, reference_idx=ref, feature_idxs=feats)
+        await _teardown(
+            postgres_pool,
+            owner_idx=principal_idx,
+            biosample_idx=bs,
+            prep_sample_idx=prep,
+            reference_idx=ref,
+            feature_idxs=feats,
+        )

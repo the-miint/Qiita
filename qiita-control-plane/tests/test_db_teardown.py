@@ -40,6 +40,7 @@ from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
     delete_principal,
     resolve_ena_study_idxs,
+    teardown_ena_import_batch,
     teardown_ena_study_graph,
     teardown_entity_graph,
 )
@@ -273,6 +274,51 @@ async def test_delete_principal_removes_the_user_row_first(postgres_pool):
         "principal": await _count(postgres_pool, "principal", "idx", [principal_idx]),
     }
     assert survivors == {"user": 0, "principal": 0}
+
+
+@pytest.mark.db
+async def test_teardown_ena_import_batch_drops_an_item_with_no_study(postgres_pool):
+    """Tests the case where a batch holds one item that never registered (no
+    study_idx, which the sweep keys batch items on) beside one that did.
+
+    Both items and the batch go; the registered item's study is left for its own
+    teardown.
+    """
+    principal_idx = await seed_user_principal(
+        postgres_pool, prefix="teardown-batch", suffix=secrets.token_hex(4)
+    )
+    study_idx = await seed_study(postgres_pool, owner_idx=principal_idx, title="batch probe")
+    batch_idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.ena_import_batch (submitted_by_principal_idx) VALUES ($1) RETURNING idx",
+        principal_idx,
+    )
+    item_idxs = [
+        await postgres_pool.fetchval(
+            "INSERT INTO qiita.ena_import_batch_item"
+            " (batch_idx, ena_study_accession, study_idx) VALUES ($1, $2, $3) RETURNING idx",
+            batch_idx,
+            unique_ena_accession("PRJNA"),
+            item_study_idx,
+        )
+        for item_study_idx in (None, study_idx)
+    ]
+    try:
+        await teardown_ena_import_batch(postgres_pool, batch_idx)
+
+        survivors = {
+            "ena_import_batch_item": await _count(
+                postgres_pool, "ena_import_batch_item", "idx", item_idxs
+            ),
+            "ena_import_batch": await _count(postgres_pool, "ena_import_batch", "idx", [batch_idx]),
+            "study": await _count(postgres_pool, "study", "idx", [study_idx]),
+        }
+        assert survivors == {"ena_import_batch_item": 0, "ena_import_batch": 0, "study": 1}
+    finally:
+        await teardown_ena_import_batch(postgres_pool, batch_idx)
+        await teardown_entity_graph(
+            postgres_pool, study_idxs=[study_idx], biosample_idxs=[], prep_sample_idxs=[]
+        )
+        await delete_principal(postgres_pool, principal_idx)
 
 
 @pytest.mark.db

@@ -38,6 +38,7 @@ from qiita_control_plane.testing.db_seeds import (
 from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
     delete_principal,
+    teardown_ena_import_batch,
     teardown_entity_graph,
 )
 from qiita_control_plane.testing.migrations import MIGRATIONS_DIR, migrate_down, migrate_up
@@ -93,7 +94,7 @@ async def mig(postgres_pool):
         biosample_idxs=ctx["biosample_idxs"],
         prep_sample_idxs=ctx["prep_sample_idxs"],
     )
-    await delete_idxs(postgres_pool, "ena_import_batch", [batch_idx])
+    await teardown_ena_import_batch(postgres_pool, batch_idx)
     await delete_idxs(postgres_pool, "sequenced_pool", ctx["sequenced_pools"])
     await delete_idxs(postgres_pool, "sequencing_run", ctx["sequencing_runs"])
     await delete_principal(postgres_pool, [principal_idx])

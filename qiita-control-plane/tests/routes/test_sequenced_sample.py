@@ -44,6 +44,8 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
+    BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+    BIOSAMPLE_FIELD_HOST_TAXON_ID,
     ComputeTarget,
     FailureType,
     FieldDataType,
@@ -98,6 +100,7 @@ from qiita_control_plane.testing.db_teardown import (
     delete_principal,
     teardown_entity_graph,
 )
+from qiita_control_plane.testing.postgres import until_advisory_lock_awaited
 from qiita_control_plane.testing.unique_names import unique_accession
 from qiita_control_plane.workspace import (
     STEP_MANIFEST_FILENAME,
@@ -1725,7 +1728,10 @@ def _no_host_filter(biosample_idx: int) -> dict:
         "host_term_idx": None,
         "rype_reference_idx": None,
         "minimap2_reference_idx": None,
-        "reason": f"host_taxon_id is not set on biosample {biosample_idx}, so it has no host",
+        "reason": (
+            f"{BIOSAMPLE_FIELD_HOST_TAXON_ID} is not set on biosample {biosample_idx},"
+            " so it has no host"
+        ),
         "host_absent": True,
     }
 
@@ -3365,7 +3371,8 @@ async def _bind_host_taxon_field(ctx, study_idx):
     NULL and the sample would (correctly) resolve as having no host set.
     """
     global_field_idx = await ctx["pool"].fetchval(
-        "SELECT idx FROM qiita.biosample_global_field WHERE internal_name = 'host_taxon_id'"
+        "SELECT idx FROM qiita.biosample_global_field WHERE internal_name = $1",
+        BIOSAMPLE_FIELD_HOST_TAXON_ID,
     )
     async with ctx["pool"].acquire() as conn, conn.transaction():
         field_idx, _ = await _get_or_create_globally_linked_study_field(
@@ -3373,7 +3380,7 @@ async def _bind_host_taxon_field(ctx, study_idx):
             spec=BIOSAMPLE_METADATA_SPEC,
             study_idx=study_idx,
             global_field_idx=global_field_idx,
-            display_name="host taxon id",
+            display_name=BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
             created_by_idx=ctx["wet_session"]["principal_idx"],
         )
     return field_idx
@@ -4413,19 +4420,16 @@ async def _seed_download_ticket(ctx, *, pool_idx: int, state: str) -> int:
     return ticket_idx
 
 
-async def _observed_waiter_on_run_lock(pool, run_idx: int) -> None:
-    """Poll pg_stat_activity joined to pg_locks until a backend is observed
-    WAITING (an ungranted advisory lock) on (POOL_RESOLVE_LOCK_CLASS,
-    run_idx). Callers bound the poll with asyncio.wait_for."""
-    while await pool.fetchval(
-        "SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity a"
-        " JOIN pg_locks l ON l.pid = a.pid"
-        " WHERE a.wait_event_type = 'Lock' AND l.locktype = 'advisory'"
-        "   AND NOT l.granted AND l.classid = $1 AND l.objid = $2)",
-        POOL_RESOLVE_LOCK_CLASS,
-        run_idx & INT4_MASK,
-    ):
-        await asyncio.sleep(0.01)
+async def _observed_waiter_on_run_lock(pool, run_idx: int, task: asyncio.Task) -> None:
+    """Wait until `task` is queued on the run's (POOL_RESOLVE_LOCK_CLASS, run_idx)
+    advisory lock in this database, failing if it ended first."""
+    await asyncio.wait_for(
+        until_advisory_lock_awaited(
+            pool, lock_class=POOL_RESOLVE_LOCK_CLASS, key=run_idx & INT4_MASK, task=task
+        ),
+        timeout=10,
+    )
+    assert not task.done(), "the task ended without waiting on the run lock"
 
 
 @pytest.mark.parametrize(
@@ -4558,8 +4562,8 @@ async def test_import_latest_download_ticket_wins(ctx, older, newer, expected):
 async def test_import_waits_out_held_sequencing_run_lock(ctx):
     """The route takes its sequencing_run advisory key before inserting: a raw
     connection holds (POOL_RESOLVE_LOCK_CLASS, run_idx) open, the POST fires
-    as a task, and the test polls pg_stat_activity/pg_locks until the route's
-    backend is observed WAITING on that key (bounded wait). The raw
+    as a task, and the test waits until the route's backend is queued on that
+    key (bounded wait). The raw
     transaction then exits (commit or rollback), releasing the lock, and the
     POST must complete 201."""
     run_idx, pool_idx, study_idx, bs_idx, protocol_idx = await _seed_roster_case(ctx, "roster-lock")
@@ -4583,7 +4587,7 @@ async def test_import_waits_out_held_sequencing_run_lock(ctx):
             post_task = asyncio.create_task(
                 _post_sequenced_sample(ctx["wet"], ctx, run_idx, pool_idx, **body)
             )
-            await asyncio.wait_for(_observed_waiter_on_run_lock(ctx["pool"], run_idx), timeout=10)
+            await _observed_waiter_on_run_lock(ctx["pool"], run_idx, post_task)
     finally:
         await ctx["pool"].release(conn)
         if post_task is not None:
@@ -4621,7 +4625,7 @@ async def test_import_staged_check_reads_under_the_run_lock(ctx):
             post_task = asyncio.create_task(
                 _post_sequenced_sample(ctx["wet"], ctx, run_idx, pool_idx, **body)
             )
-            await asyncio.wait_for(_observed_waiter_on_run_lock(ctx["pool"], run_idx), timeout=10)
+            await _observed_waiter_on_run_lock(ctx["pool"], run_idx, post_task)
             await conn.execute(
                 "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
                 ticket_idx,
@@ -4638,10 +4642,10 @@ async def test_native_insert_lands_in_staged_roster(ctx, monkeypatch, tmp_path):
     """A native insert racing the download roster read lands in the staged
     roster. One sample is registered and committed first; a second POST is
     then parked inside the composer (gated) while it holds the run's advisory
-    lock, and _stage_ena_run_roster is launched alongside. The test polls
-    pg_locks until staging is observed WAITING on the route's key (bounded
-    wait), releases the gate, and asserts the POST answered 201 and the staged
-    ena_run_map.parquet carries the new sample's ena_run_accession next to the
+    lock, and _stage_ena_run_roster is launched alongside. The test waits
+    until staging is queued on the route's key (bounded wait), releases the
+    gate, and asserts the POST answered 201 and the staged ena_run_map.parquet
+    carries the new sample's ena_run_accession next to the
     pre-existing one."""
     run_idx, pool_idx, study_idx, bs_idx, protocol_idx = await _seed_roster_case(ctx, "roster-race")
     pre_accession = unique_accession("ERR")
@@ -4700,7 +4704,7 @@ async def test_native_insert_lands_in_staged_roster(ctx, monkeypatch, tmp_path):
                 workspace=tmp_path / "ws",
             )
         )
-        await asyncio.wait_for(_observed_waiter_on_run_lock(ctx["pool"], run_idx), timeout=10)
+        await _observed_waiter_on_run_lock(ctx["pool"], run_idx, stage_task)
     finally:
         release_gate.set()
         tasks = [post_task] + ([stage_task] if stage_task is not None else [])
@@ -5665,9 +5669,7 @@ async def test_patch_run_accession_staged_check_reads_under_the_run_lock(ctx):
                     ctx, sample, {"ena_run_accession": unique_accession("ERR")}, etag=etag
                 )
             )
-            await asyncio.wait_for(
-                _observed_waiter_on_run_lock(ctx["pool"], sample["run_idx"]), timeout=10
-            )
+            await _observed_waiter_on_run_lock(ctx["pool"], sample["run_idx"], patch_task)
             await conn.execute(
                 "UPDATE qiita.work_ticket SET state = $1 WHERE work_ticket_idx = $2",
                 WorkTicketState.PROCESSING.value,
@@ -5701,9 +5703,7 @@ async def test_patch_run_accession_takes_run_lock_before_row_lock(ctx):
                     ctx, sample, {"ena_run_accession": unique_accession("ERR")}, etag=etag
                 )
             )
-            await asyncio.wait_for(
-                _observed_waiter_on_run_lock(ctx["pool"], sample["run_idx"]), timeout=10
-            )
+            await _observed_waiter_on_run_lock(ctx["pool"], sample["run_idx"], patch_task)
             await conn.execute(
                 "SELECT 1 FROM qiita.sequenced_sample ss"
                 " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
