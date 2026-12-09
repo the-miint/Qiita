@@ -20,8 +20,8 @@
   its contig's taxonomy; the source's own feature is untouched.
   The ticket fails before minting if the stored contig matches neither strand of the
   flagged sequence, or if a mask changes nothing. The masking is assembled in SQL until
-  miint has an interval-masking scalar (duckdb-miint#543). Syncing 1.1.0 deprecates 1.0.0, and
-  `qiita reference derive-host` submits 1.1.0.
+  miint has an interval-masking scalar (duckdb-miint#543). Syncing 1.1.0 deprecates
+  1.0.0, and `qiita reference derive-host` submits 1.1.0.
 - **The host index rebuild runbook flags by sequence (#1012).**
   [`docs/runbooks/host-index-rebuild.md`](../runbooks/host-index-rebuild.md) now leaves
   `chrEBV` out and masks the 23 kb EBV stretch of `HG02738#2#JBJXQK010000057.1`, flagging

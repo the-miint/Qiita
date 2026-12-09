@@ -20,8 +20,8 @@ from ._sql_anomaly import anomaly
 def load_derivation_roster(conn: duckdb.DuckDBPyConnection, path: Path) -> None:
     """Load the roster as `roster` (`feature_idx, excluded`), `kept` (the members
     copied unchanged) and `masked` (the excluded members whose flag masks regions of
-    them: `feature_idx, accession, oriented_sequence_hash, sequence_length_bp,
-    mask_intervals`). Refuses a roster that cannot describe a derivation: empty,
+    them: `feature_idx, excluded, accession, oriented_sequence_hash,
+    sequence_length_bp, mask_intervals`). Refuses a roster that cannot describe a derivation: empty,
     NULL, a feature listed twice, nothing excluded, nothing kept or masked, or a
     masked row missing what the masking needs or with intervals that overlap or leave
     the contig. The file crosses a process boundary, so it is checked here rather

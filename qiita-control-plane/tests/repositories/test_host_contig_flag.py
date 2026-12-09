@@ -157,18 +157,39 @@ async def test_unflag_is_soft_and_listing_hides_it_by_default(ctx):
     )
 
 
-async def test_flag_writes_refuse_a_connection_outside_a_transaction(ctx):
+@pytest.mark.parametrize("writer", ["flag_contigs", "flag_sequences"])
+async def test_flag_writes_refuse_a_connection_outside_a_transaction(ctx, writer):
     """They insert before they refuse a conflict; without a transaction the insert
     would stand."""
-    from qiita_control_plane.repositories.host_contig_flag import flag_contigs
+    import uuid
 
+    from qiita_common.models import HostContigSequence
+
+    from qiita_control_plane.repositories import host_contig_flag
+
+    feature_idx = ctx["features"]["chrEBV"]
+    targets = (
+        {"feature_idxs": [feature_idx]}
+        if writer == "flag_contigs"
+        else {
+            "sequences": [
+                HostContigSequence(
+                    contig_name="chrEBV",
+                    sequence_hash=uuid.UUID(int=1),
+                    oriented_sequence_hash=uuid.UUID(int=1),
+                    sequence_length_bp=100,
+                )
+            ],
+            "feature_idxs": {"chrEBV": feature_idx},
+        }
+    )
     async with ctx["pool"].acquire() as conn:
         with pytest.raises(RuntimeError, match="outside a transaction"):
-            await flag_contigs(
+            await getattr(host_contig_flag, writer)(
                 conn,
                 reference_idx=ctx["reference_idx"],
-                feature_idxs=[ctx["features"]["chrEBV"]],
                 reason="EBV",
                 flagged_by_idx=ctx["principal_idx"],
+                **targets,
             )
     assert await list_host_contig_flags(ctx["pool"], ctx["reference_idx"]) == []

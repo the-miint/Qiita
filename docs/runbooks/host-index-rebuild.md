@@ -124,9 +124,9 @@ The flag is all-or-nothing: if one record matches no member of `S`, nothing is
 flagged and the `422` names it. Check that the FASTA is the one `S` was loaded from:
 a record edited since (a different assembly release, soft-masking changed to hard
 N) is other sequence. A record the BED names past its end, or with overlapping
-intervals, is refused by the route (`422`) and nothing is flagged. To change a contig's mask, remove its
-flag by the `feature_idx` the list shows (`host-contig-flag remove --feature-idx`)
-and flag it again.
+intervals, is refused by the route (`422`) and nothing is flagged. To change a
+contig's mask, remove its flag by the `feature_idx` the list shows
+(`host-contig-flag remove --feature-idx`) and flag it again.
 
 For a reference whose members do carry accessions, `--accession` and
 `--accession-file` still flag contigs to leave out, and `--feature-idx` names a

@@ -130,13 +130,20 @@ async def flag_host_contig(
                     flagged_by_idx=user.principal_idx,
                 )
         except MaskConflict as exc:
+            if body.sequences is not None:
+                detail = (
+                    f"already flagged on reference {reference_idx} with other mask"
+                    " intervals, or with the same ones counted on the other strand"
+                    f" (contigs: {exc.targets})"
+                )
+            else:
+                detail = (
+                    f"masked by their active flag on reference {reference_idx}"
+                    f" (feature_idxs: {exc.targets}), so they cannot be flagged to be left out"
+                )
             raise HTTPException(
                 status_code=409,
-                detail=(
-                    f"already flagged on reference {reference_idx} to be masked otherwise"
-                    f" than this request asks: {exc.targets}; unflag them first to change"
-                    " how they are masked"
-                ),
+                detail=f"{detail}; unflag them first to change how they are flagged",
             ) from exc
     return _response(reference_idx, targets, created)
 

@@ -1,4 +1,4 @@
-"""Checks a native job runs on its inputs before any work.
+"""Input checks a native job makes before any work.
 
 A private shared helper, not a native job: it exports neither `Inputs` nor
 `execute`, and its leading underscore exempts it from the boot-time job scan.

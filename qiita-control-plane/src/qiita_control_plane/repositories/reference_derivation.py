@@ -26,7 +26,7 @@ SNAPSHOT_EXCLUDES_MEMBER_SQL = (
 # its masked copy is listed under: the member's own accession, else the FASTA header
 # it was flagged by. Those are NULL on every other row.
 DERIVATION_ROSTER_SQL = (
-    # The snapshot's masking flags, aggregated once and hash-joined: a correlated
+    # The snapshot's masking flags, aggregated once before the join: a correlated
     # aggregate would run once per member of the source.
     "WITH masking AS ("
     "  SELECT f.feature_idx, f.contig_name, f.oriented_sequence_hash, f.sequence_length_bp,"
