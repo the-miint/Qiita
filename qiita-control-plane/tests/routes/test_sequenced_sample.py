@@ -1647,7 +1647,7 @@ async def test_list_sequenced_sample_idxs_regular_user_role_403(ctx):
         URL_SEQUENCED_SAMPLE_LIST_BY_RUN.format(sequencing_run_idx=seeded["run_idx"])
     )
     assert resp.status_code == 403
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 async def test_list_sequenced_sample_idxs_nonexistent_run_404(ctx):
@@ -2007,7 +2007,7 @@ async def test_list_pool_samples_regular_user_role_403(ctx):
         )
     )
     assert resp.status_code == 403
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 # ===========================================================================
@@ -2625,7 +2625,7 @@ async def test_get_sequenced_sample_regular_user_role_403(ctx):
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"])
     )
     assert resp.status_code == 403
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 async def test_get_sequenced_sample_nonexistent_404(ctx):
@@ -2896,7 +2896,7 @@ async def test_patch_sequenced_sample_regular_user_role_403(
         headers={IF_MATCH_HEADER: pre_etag},
     )
     assert resp.status_code == 403
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 async def test_patch_sequenced_sample_service_account_403_pending_restructure(ctx):
@@ -2957,7 +2957,7 @@ async def test_patch_sequenced_sample_service_account_403_pending_restructure(ct
             headers={IF_MATCH_HEADER: pre_etag},
         )
     assert resp.status_code == 403, resp.text
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 async def test_patch_sequenced_sample_nonexistent_404(ctx):
@@ -3266,7 +3266,7 @@ async def test_list_run_samples_regular_user_role_403(ctx):
         URL_SEQUENCED_SAMPLE_LIST_BY_RUN_FULL.format(sequencing_run_idx=run_idx)
     )
     assert resp.status_code == 403
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 async def test_list_run_samples_anonymous_401(ctx):

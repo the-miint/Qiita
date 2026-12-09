@@ -825,7 +825,7 @@ async def test_submit_resource_override_requires_admin_403(
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 403, resp.text
-    assert "wet_lab_admin" in resp.text
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.text
 
 
 async def test_submit_prep_sample_scope_persists_idx(
@@ -1434,7 +1434,7 @@ async def test_submit_force_requires_admin_403(
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 403, resp.text
-    assert "wet_lab_admin" in resp.text
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.text
 
 
 async def test_submit_force_noop_on_non_pool_scope(
@@ -1742,7 +1742,7 @@ async def test_submit_host_path_by_user_returns_403(
     )
     assert resp.status_code == 403, resp.text
     detail = resp.json()["detail"]
-    assert "wet_lab_admin" in detail["reason"]
+    assert str(SystemRole.WET_LAB_ADMIN) in detail["reason"]
     assert detail["context_keys"] == ["fastq_path"]
     assert detail["upload_instead"] == ["fastq_upload_idx"]
 

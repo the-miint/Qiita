@@ -2654,7 +2654,7 @@ async def test_patch_biosample_service_account_403_pending_restructure(ctx):
             headers={IF_MATCH_HEADER: if_match},
         )
     assert resp.status_code == 403, resp.text
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 async def test_patch_biosample_anonymous_401(ctx):
