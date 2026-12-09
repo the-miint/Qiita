@@ -1,7 +1,8 @@
 """Unit tests for the qiita-admin login flow's pure helpers.
 
-Covers the loopback handler (captures ot_code, ignores probes, renders the
-done page) and the token writer (atomic write, mode 0600, parent mkdir).
+Covers the loopback bind (preferred ports, then an OS-picked one), the loopback
+handler (captures ot_code, ignores probes, renders the done page) and the token
+writer (atomic write, mode 0600, parent mkdir).
 The full process-spawn smoke is exercised by tests/integration via the
 real control plane + JwksHarness; this file's tests are stdlib-only and run
 in <100ms without I/O beyond a tmp dir.
@@ -21,9 +22,49 @@ from qiita_common.testing.loopback import serve_on_loopback
 
 from qiita_control_plane.cli._common import (
     LoopbackResult,
+    bind_loopback,
     loopback_handler_factory,
     write_token,
 )
+
+# ---------------------------------------------------------------------------
+# Loopback bind
+# ---------------------------------------------------------------------------
+
+
+def test_bind_loopback_with_no_preferred_port_takes_an_os_picked_one():
+    srv, port = bind_loopback()
+    try:
+        assert port != 0
+        assert srv.server_address == (LOOPBACK_HOST, port)
+    finally:
+        srv.server_close()
+
+
+def test_bind_loopback_takes_a_free_preferred_port():
+    probe, free_port = bind_loopback()
+    probe.server_close()
+
+    srv, port = bind_loopback(preferred_ports=(free_port,))
+    try:
+        assert port == free_port
+        assert srv.server_address == (LOOPBACK_HOST, free_port)
+    finally:
+        srv.server_close()
+
+
+def test_bind_loopback_falls_back_when_every_preferred_port_is_taken():
+    holder, taken_port = bind_loopback()
+    try:
+        srv, port = bind_loopback(preferred_ports=(taken_port,))
+        try:
+            assert port != taken_port
+            assert srv.server_address == (LOOPBACK_HOST, port)
+        finally:
+            srv.server_close()
+    finally:
+        holder.server_close()
+
 
 # ---------------------------------------------------------------------------
 # Loopback handler
