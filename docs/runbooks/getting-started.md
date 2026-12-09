@@ -134,12 +134,20 @@ The values describe the study:
 
 `qiita study create --help` lists every option.
 
+To change any of these values later, name the study and give only the values to change;
+`qiita study get` shows the study as it stands:
+
+```bash
+qiita study patch --study-export-id "$STUDY_EXPORT_ID" --notes "Stool tubes moved to freezer C, rack 1."
+qiita study get --study-export-id "$STUDY_EXPORT_ID"
+```
+
 The study is yours: you can do everything below on it without anyone granting you
 access. To let someone else in, they log in to Qiita once, then:
 
 ```bash
-qiita study access grant --study-idx "$STUDY_IDX" --email colleague@example.org --tier member
-qiita study access list --study-idx "$STUDY_IDX"
+qiita study access grant --study-export-id "$STUDY_EXPORT_ID" --email colleague@example.org --tier member
+qiita study access list --study-export-id "$STUDY_EXPORT_ID"
 ```
 
 `--tier` is `viewer`, `member`, or `admin`; creating biosamples, prep_samples or

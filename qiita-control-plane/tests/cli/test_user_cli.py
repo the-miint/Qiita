@@ -4801,6 +4801,43 @@ def test_patch_subcommand_get_etag_then_patch_if_match(
     assert patch_req["json"] == expected_body
 
 
+def test_study_patch_names_the_study_by_export_id(monkeypatch):
+    """Tests the case where `study patch` names its study by --study-export-id: the
+    id is resolved through the study lookup before the ETag GET, and the GET and
+    PATCH go to the study it names."""
+    import httpx as _httpx
+
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli.user import main
+
+    requests: list[dict] = []
+
+    def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
+        requests.append({"method": method, "url": url, "headers": headers, "json": json})
+        if url.endswith(URL_STUDY_LOOKUP):
+            body = {"resolved": {"QS7": 7}, "missing": []}
+            return _httpx.Response(200, json=body, request=_httpx.Request(method, url))
+        if method == "GET":
+            return _httpx.Response(
+                200, json={}, headers={ETAG_HEADER: "etag-v1"}, request=_httpx.Request(method, url)
+            )
+        return _httpx.Response(200, json={"ok": True}, request=_httpx.Request(method, url))
+
+    monkeypatch.setattr(_common.httpx, "request", fake_request)
+    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+
+    argv = ["study", "patch", "--study-export-id", "QS7", "--ena-study-accession", "PRJEB1"]
+    assert main(["--base-url", _BASE, *argv]) == 0
+    study_url = f"{_BASE}{URL_STUDY_BY_IDX.format(study_idx=7)}"
+    assert [(r["method"], r["url"]) for r in requests] == [
+        ("POST", f"{_BASE}{URL_STUDY_LOOKUP}"),
+        ("GET", study_url),
+        ("PATCH", study_url),
+    ]
+    assert requests[2]["headers"][IF_MATCH_HEADER] == "etag-v1"
+    assert requests[2]["json"] == {"ena_study_accession": "PRJEB1"}
+
+
 @pytest.mark.parametrize(
     "argv",
     [
@@ -5667,6 +5704,7 @@ def test__add_study_field_create_args_link_flags_exclusive(surface, monkeypatch)
 # sends once the study resolves to 7.
 _UNIQUE_FIELD_PAIR = {"unique_field_display_name": "host subject id", "unique_field_value": "HS-1"}
 _STUDY_EXPORT_ID_CASES = [
+    pytest.param(["study", "get"], [], ("GET", URL_STUDY_BY_IDX), None, id="study-get"),
     pytest.param(
         ["biosample", "create"],
         ["--owner-idx", "3", "--owner-biosample-id-field-name", "sid"]

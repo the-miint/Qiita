@@ -567,9 +567,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_study_get = p_study_sub.add_parser(
         "get",
-        help="Fetch a study by idx (GET /study/{study_idx})",
+        help="Fetch a study (GET /study/{study_idx})",
     )
-    p_study_get.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_study_get)
     p_study_get.set_defaults(
         handler=_handle_read,
         read_path=study_by_idx_path,
@@ -580,7 +580,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "patch",
         help="Update editable study fields (PATCH /study/{study_idx})",
     )
-    p_study_patch.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_study_patch)
     p_study_patch.add_argument("--title")
     p_study_patch.add_argument("--principal-investigator-idx", type=int)
     p_study_patch.add_argument("--alias")
@@ -610,14 +610,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "list",
         help="List everyone with access to a study and their tier (GET /study/{S}/access)",
     )
-    p_access_list.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_access_list)
     p_access_list.set_defaults(handler=_handle_study_access_list)
 
     p_access_grant = p_study_access_sub.add_parser(
         "grant",
         help="Give someone access to a study (POST /study/{S}/access)",
     )
-    p_access_grant.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_access_grant)
     p_access_grant.add_argument(
         "--email",
         required=True,
@@ -632,7 +632,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "set-tier",
         help="Change someone's tier on a study (PATCH /study/{S}/access/{P})",
     )
-    p_access_set_tier.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_access_set_tier)
     p_access_set_tier.add_argument(
         "--principal-idx",
         type=int,
@@ -648,7 +648,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "revoke",
         help="Remove someone's access to a study (DELETE /study/{S}/access/{P})",
     )
-    p_access_revoke.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_access_revoke)
     p_access_revoke.add_argument(
         "--principal-idx",
         type=int,

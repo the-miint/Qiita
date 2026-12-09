@@ -360,7 +360,10 @@ def _handle_patch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
     _fold_flag_values(args, parser, args.patch_json_fields, _common.parse_json_arg)
     body = _build_body(args.patch_model, args, parser)
     idx_arg = args.patch_idx_arg
-    path = args.patch_path.format(**{idx_arg: getattr(args, idx_arg)})
-    return _common.run_http_subcommand(
-        lambda t: _common.patch_with_if_match(args.base_url, t, path, body)
-    )
+
+    def _run(token: str) -> dict:
+        _common.resolve_study_idx(args, parser, args.base_url, token)
+        path = args.patch_path.format(**{idx_arg: getattr(args, idx_arg)})
+        return _common.patch_with_if_match(args.base_url, token, path, body)
+
+    return _common.run_http_subcommand(_run)

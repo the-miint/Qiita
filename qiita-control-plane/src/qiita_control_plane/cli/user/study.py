@@ -73,33 +73,49 @@ def _handle_study_list(args: argparse.Namespace, parser: argparse.ArgumentParser
 
 def _handle_study_access_list(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """GET /study/{S}/access — every access row on the study."""
-    path = _ACCESS_PATH.format(study_idx=args.study_idx)
-    return _common.run_http_subcommand(lambda t: _common.call("GET", args.base_url, t, path))
+
+    def _run(token: str) -> dict | list:
+        _common.resolve_study_idx(args, parser, args.base_url, token)
+        path = _ACCESS_PATH.format(study_idx=args.study_idx)
+        return _common.call("GET", args.base_url, token, path)
+
+    return _common.run_http_subcommand(_run)
 
 
 def _handle_study_access_grant(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """POST /study/{S}/access — grant a tier to the account using --email."""
     body = _build_body(StudyAccessGrant, args, parser)
-    path = _ACCESS_PATH.format(study_idx=args.study_idx)
-    return _common.run_http_subcommand(
-        lambda t: _common.call("POST", args.base_url, t, path, json=body)
-    )
+
+    def _run(token: str) -> dict:
+        _common.resolve_study_idx(args, parser, args.base_url, token)
+        path = _ACCESS_PATH.format(study_idx=args.study_idx)
+        return _common.call("POST", args.base_url, token, path, json=body)
+
+    return _common.run_http_subcommand(_run)
 
 
 def _handle_study_access_set_tier(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """PATCH /study/{S}/access/{P} — change one grantee's tier."""
     body = _build_body(StudyAccessTierUpdate, args, parser)
-    path = _ACCESS_BY_PRINCIPAL_PATH.format(
-        study_idx=args.study_idx, principal_idx=args.principal_idx
-    )
-    return _common.run_http_subcommand(
-        lambda t: _common.call("PATCH", args.base_url, t, path, json=body)
-    )
+
+    def _run(token: str) -> dict:
+        _common.resolve_study_idx(args, parser, args.base_url, token)
+        path = _ACCESS_BY_PRINCIPAL_PATH.format(
+            study_idx=args.study_idx, principal_idx=args.principal_idx
+        )
+        return _common.call("PATCH", args.base_url, token, path, json=body)
+
+    return _common.run_http_subcommand(_run)
 
 
 def _handle_study_access_revoke(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """DELETE /study/{S}/access/{P} — remove one grantee's row; prints it."""
-    path = _ACCESS_BY_PRINCIPAL_PATH.format(
-        study_idx=args.study_idx, principal_idx=args.principal_idx
-    )
-    return _common.run_http_subcommand(lambda t: _common.call("DELETE", args.base_url, t, path))
+
+    def _run(token: str) -> dict:
+        _common.resolve_study_idx(args, parser, args.base_url, token)
+        path = _ACCESS_BY_PRINCIPAL_PATH.format(
+            study_idx=args.study_idx, principal_idx=args.principal_idx
+        )
+        return _common.call("DELETE", args.base_url, token, path)
+
+    return _common.run_http_subcommand(_run)

@@ -10,3 +10,7 @@
   `preflight.db` into the step workspace (and so into its manifest), and the connection
   it hands to `save_bclconvert_v1_csv` now has the shipped schema patches applied and
   foreign keys on; the samplesheet is unchanged.
+- **`qiita study get`, `study patch` and `study access list|grant|set-tier|revoke` accept
+  `--study-export-id` (#TBD),** as the other study-scoped subcommands do; `--study-idx`
+  still works. The getting-started runbook names the study by its export id in its
+  access examples and shows `qiita study patch`.
