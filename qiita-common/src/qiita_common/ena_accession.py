@@ -3,10 +3,12 @@
 ENA, SRA and DDBJ mirror each other, and every accession below resolves through
 ENA's API regardless of which archive minted it.
 
-Validate an accession up front so a bad one fails loud here, in Python, with an
-actionable message before any network/DuckDB call; miint classifies by prefix alone
-(duckdb-miint#288). An accession is a known prefix followed by ASCII digits; a
-sample prefix may carry one extra letter (SAMEA, SAMEG), per ENA's accession guide.
+Validate an accession up front, in Python and without a miint connection, so a bad
+one fails loud with an actionable message before any network or DuckDB call. An
+accession is a known prefix followed by ASCII digits; a sample prefix may carry one
+extra letter (SAMEA, SAMEG), per ENA's accession guide. miint's
+`insdc_accession_kind` accepts the same forms
+(https://the-miint.github.io/duckdb-miint/insdc_ena/#insdc-accession-kind).
 `ERS` is not accepted as a sample because `read_ena` cannot resolve it
 (https://the-miint.github.io/duckdb-miint/insdc_ena/).
 """

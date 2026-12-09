@@ -86,7 +86,7 @@ async def _study_with_caller_at(ctx, tier: str | None) -> int:
             ctx,
             study_idx=study_idx,
             principal_idx=ctx["user_session"]["principal_idx"],
-            tier=tier,
+            access_tier=tier,
             granted_by_idx=owner,
         )
     return study_idx
@@ -94,7 +94,7 @@ async def _study_with_caller_at(ctx, tier: str | None) -> int:
 
 async def _insert_row(ctx, study_idx: int, principal_idx: int, tier: str) -> None:
     await _grant_study_access(
-        ctx, study_idx=study_idx, principal_idx=principal_idx, tier=tier, granted_by_idx=None
+        ctx, study_idx=study_idx, principal_idx=principal_idx, access_tier=tier, granted_by_idx=None
     )
 
 

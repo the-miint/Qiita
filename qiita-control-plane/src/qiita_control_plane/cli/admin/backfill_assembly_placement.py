@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 import sys
 from collections import Counter
 
@@ -27,7 +26,7 @@ from ...backfill.assembly_placement import (
     submit_runs,
 )
 from .. import _common
-from ._helpers import EXIT_PRECONDITION_FAILED, open_admin_pool
+from ._helpers import EXIT_PRECONDITION_FAILED, open_admin_pool, requires_database_url
 
 # The reference the backfill places on unless --reference-idx names another: the one
 # that holds the krepp build Qiita places on.
@@ -107,11 +106,8 @@ def _print_plan(plan: BackfillPlan) -> None:
             print(f"    {status.value}, {reason}: {n}")
 
 
-def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    database_url = os.environ.get("DATABASE_URL")
-    if not database_url:
-        print("error: DATABASE_URL not set", file=sys.stderr)
-        return EXIT_PRECONDITION_FAILED
+@requires_database_url
+def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser, database_url: str) -> int:
     if args.limit is not None and args.limit <= 0:
         print("error: --limit must be positive", file=sys.stderr)
         return EXIT_PRECONDITION_FAILED

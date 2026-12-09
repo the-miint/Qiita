@@ -4,7 +4,7 @@ target_kind: sequenced_pool
 
 description: >
   Download a registered ENA study's reads, each run from NCBI's SRA via miint
-  `read_sra` or from ENA via `read_ena_sequences` (`download_source`, SRA first
+  `read_ncbi_sra_sequences` or from ENA via `read_ena_sequences` (`download_source`, SRA first
   by default), and store them once into the DuckLake `read` table — the ENA-fetch
   analog of the bcl-convert workflow (metadata + identity registration
   happens beforehand, in the control plane's `ena_import` module; this

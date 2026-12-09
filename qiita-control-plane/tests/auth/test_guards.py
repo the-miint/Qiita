@@ -34,7 +34,11 @@ from qiita_control_plane.repositories.study_access import (
     CallerMetadataTiers,
     CallerStudyAccessRow,
 )
-from qiita_control_plane.testing.db_seeds import seed_study, set_study_default_tier
+from qiita_control_plane.testing.db_seeds import (
+    seed_study,
+    seed_study_access,
+    set_study_default_tier,
+)
 from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
     delete_principal,
@@ -512,12 +516,11 @@ async def test_require_study_access_owner_bypasses(study_access_ctx):
 async def test_require_study_access_admin_tier_meets_member_min(study_access_ctx):
     from qiita_control_plane.auth.guards import require_study_access
 
-    await study_access_ctx["pool"].execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier)"
-        " VALUES ($1, $2, $3)",
-        study_access_ctx["study_idx"],
-        study_access_ctx["caller_idx"],
-        Tier.ADMIN,
+    await seed_study_access(
+        study_access_ctx["pool"],
+        study_idx=study_access_ctx["study_idx"],
+        principal_idx=study_access_ctx["caller_idx"],
+        access_tier=Tier.ADMIN,
     )
     dep = require_study_access(Tier.MEMBER)
     caller = _human_with_idx(study_access_ctx["caller_idx"])
@@ -535,12 +538,11 @@ async def test_require_study_access_viewer_tier_below_member_min_raises_403(
 ):
     from qiita_control_plane.auth.guards import require_study_access
 
-    await study_access_ctx["pool"].execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier)"
-        " VALUES ($1, $2, $3)",
-        study_access_ctx["study_idx"],
-        study_access_ctx["caller_idx"],
-        Tier.VIEWER,
+    await seed_study_access(
+        study_access_ctx["pool"],
+        study_idx=study_access_ctx["study_idx"],
+        principal_idx=study_access_ctx["caller_idx"],
+        access_tier=Tier.VIEWER,
     )
     dep = require_study_access(Tier.MEMBER)
     caller = _human_with_idx(study_access_ctx["caller_idx"])
@@ -923,13 +925,12 @@ async def test_require_caller_owns_pool_missing_pool_raises_404(run_and_pool_ctx
 # ---------------------------------------------------------------------------
 
 
-async def _grant(ctx, tier: Tier) -> None:
-    await ctx["pool"].execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier)"
-        " VALUES ($1, $2, $3)",
-        ctx["study_idx"],
-        ctx["caller_idx"],
-        tier,
+async def _grant(ctx, access_tier: Tier) -> None:
+    await seed_study_access(
+        ctx["pool"],
+        study_idx=ctx["study_idx"],
+        principal_idx=ctx["caller_idx"],
+        access_tier=access_tier,
     )
 
 
@@ -1379,12 +1380,11 @@ async def test_caller_metadata_tiers_maps_grants_and_ownership(study_access_ctx)
         pool, owner_idx=caller_idx, title=f"req-sa-owned-{secrets.token_hex(4)}"
     )
     try:
-        await pool.execute(
-            "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier)"
-            " VALUES ($1, $2, $3)",
-            study_access_ctx["study_idx"],
-            caller_idx,
-            Tier.VIEWER,
+        await seed_study_access(
+            pool,
+            study_idx=study_access_ctx["study_idx"],
+            principal_idx=caller_idx,
+            access_tier=Tier.VIEWER,
         )
 
         tiers = await caller_metadata_tiers(pool, _human_with_idx(caller_idx))
@@ -1415,12 +1415,11 @@ async def test_caller_metadata_tiers_service_account_reads_at_its_grants(study_a
         SYSTEM_PRINCIPAL_IDX,
     )
     try:
-        await pool.execute(
-            "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier)"
-            " VALUES ($1, $2, $3)",
-            study_access_ctx["study_idx"],
-            service_idx,
-            Tier.MEMBER,
+        await seed_study_access(
+            pool,
+            study_idx=study_access_ctx["study_idx"],
+            principal_idx=service_idx,
+            access_tier=Tier.MEMBER,
         )
         caller = ServiceAccount(
             principal_idx=service_idx,

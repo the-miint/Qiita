@@ -8,8 +8,9 @@ The compute-readiness probe job reports it as `sra-from-compute`. The verdict, t
 output and why it is a module are `ena_reachability_check`'s; this names the host.
 
 **What a red row means.** `ingest_ena_reads` reads each run from this bucket first
-(`sra_run_url`) and falls back to ENA when it cannot, so a blocked bucket does not
-fail imports: every run then comes from ENA, after httpfs's retries on each one.
+(`read_ncbi_sra_sequences`, at miint's default `miint_sra_run_url`) and falls back to
+ENA when it cannot, so a blocked bucket does not fail imports: every run then comes
+from ENA, after httpfs's retries on each one.
 That is why it is a row of its own rather than a host of `ena-from-compute`, whose
 red does mean every import fails.
 """

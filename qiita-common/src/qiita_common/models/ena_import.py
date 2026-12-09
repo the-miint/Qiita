@@ -76,10 +76,9 @@ class DownloadSource(StrEnum):
 # The order `ingest_ena_reads` tries the sources in when a ticket names none.
 DEFAULT_DOWNLOAD_SOURCES: tuple[DownloadSource, ...] = (DownloadSource.SRA, DownloadSource.ENA)
 
-# NCBI's public copy of the SRA on AWS Open Data, read anonymously. A public run's object
-# is `<bucket>/sra/<run>/<run>`, the location NCBI's SRA Data Locator
-# (`locate.ncbi.nlm.nih.gov/sdl/2/retrieve?acc=<run>`) names; a run with no object
-# answers 404.
+# NCBI's public copy of the SRA on AWS Open Data, which `read_ncbi_sra_sequences` reads
+# runs from (miint's `miint_sra_run_url` default), and the host the `sra-from-compute`
+# probe asks about.
 SRA_BUCKET_URL = "https://sra-pub-run-odp.s3.amazonaws.com"
 
 
@@ -93,18 +92,20 @@ class IntegrityCheck(StrEnum):
       record whether counts were compared, nor a FASTQ miint read unchecked because ENA
       lists no `fastq_md5` for it.
     - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
-      Portal's `read_count` / `base_count`, on top of the checksums `read_sra` verifies;
+      Portal's `read_count` / `base_count`, on top of the checksums miint's SRA reader
+      verifies;
       the spot count alone where the Portal reports no `base_count` (0 or none).
-    - `sra_checksums`: from SRA, only the checksums `read_sra` verifies, because the
+    - `sra_checksums`: from SRA, only the checksums miint's SRA reader verifies, because the
       Portal reports no reads for the run.
 
     `fastq_md5` goes only with ENA as the source, the other two only with SRA; the
     `sequenced_sample_reads_source_pair` CHECK refuses any other pairing.
 
-    `read_sra` verifies every checksum the object stores, but not every column stores
-    one, so some damage goes undetected; SRA objects carry no digest that maps to
-    `fastq_md5` (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`,
-    "Behavior").
+    miint's SRA reader (`read_ncbi_sra_sequences`) verifies
+    every checksum the object stores, but not every column stores one, so some damage
+    goes undetected; SRA objects carry no digest that maps to `fastq_md5`
+    (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`, "Behavior";
+    https://the-miint.github.io/duckdb-miint/internals/sra-reader/).
     """
 
     FASTQ_MD5 = "fastq_md5"

@@ -18,7 +18,11 @@ from qiita_control_plane.repositories.study_access import (
     fetch_caller_study_access,
     fetch_caller_study_access_all,
 )
-from qiita_control_plane.testing.db_seeds import seed_study, set_study_default_tier
+from qiita_control_plane.testing.db_seeds import (
+    seed_study,
+    seed_study_access,
+    set_study_default_tier,
+)
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
 
 pytestmark = pytest.mark.db
@@ -92,13 +96,11 @@ async def test_fetch_caller_study_access_returns_owner_with_null_tier_when_calle
 async def test_fetch_caller_study_access_returns_caller_tier_when_access_row_exists(access_ctx):
     # Grant the caller a member-tier access row, then verify the JOIN
     # surfaces it as a Tier enum member.
-    await access_ctx["pool"].execute(
-        "INSERT INTO qiita.study_access"
-        "  (study_idx, principal_idx, access_tier)"
-        " VALUES ($1, $2, $3)",
-        access_ctx["study_idx"],
-        access_ctx["caller_idx"],
-        Tier.MEMBER,
+    await seed_study_access(
+        access_ctx["pool"],
+        study_idx=access_ctx["study_idx"],
+        principal_idx=access_ctx["caller_idx"],
+        access_tier=Tier.MEMBER,
     )
 
     row = await fetch_caller_study_access(
@@ -147,16 +149,6 @@ async def test_fetch_caller_study_access_surfaces_non_default_default_tier(acces
     )
 
 
-async def _grant(pool, *, study_idx, principal_idx, tier):
-    await pool.execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier)"
-        " VALUES ($1, $2, $3)",
-        study_idx,
-        principal_idx,
-        tier,
-    )
-
-
 async def test_fetch_caller_study_access_all_returns_every_owned_or_granted_study(access_ctx):
     """One row per study the caller owns or holds a grant on, and no other.
 
@@ -175,11 +167,18 @@ async def test_fetch_caller_study_access_all_returns_every_owned_or_granted_stud
     unrelated = await seed_study(pool, owner_idx=owner_idx, title=f"sa-none-{secrets.token_hex(4)}")
     extra_studies = [owned, owned_and_granted, unrelated]
     try:
-        await _grant(
-            pool, study_idx=access_ctx["study_idx"], principal_idx=caller_idx, tier=Tier.VIEWER
+        await seed_study_access(
+            pool,
+            study_idx=access_ctx["study_idx"],
+            principal_idx=caller_idx,
+            access_tier=Tier.VIEWER,
         )
-        await _grant(pool, study_idx=owned_and_granted, principal_idx=caller_idx, tier=Tier.MEMBER)
-        await _grant(pool, study_idx=unrelated, principal_idx=owner_idx, tier=Tier.ADMIN)
+        await seed_study_access(
+            pool, study_idx=owned_and_granted, principal_idx=caller_idx, access_tier=Tier.MEMBER
+        )
+        await seed_study_access(
+            pool, study_idx=unrelated, principal_idx=owner_idx, access_tier=Tier.ADMIN
+        )
 
         rows = await fetch_caller_study_access_all(pool, principal_idx=caller_idx)
 

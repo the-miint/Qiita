@@ -24,7 +24,7 @@ from qiita_common.api_paths import (
     URL_MASK_DEFINITION_PREFIX,
     URL_MASK_DEFINITION_PREP_SAMPLE,
 )
-from qiita_common.models import ScopeTargetKind
+from qiita_common.models import ScopeTargetKind, Tier
 
 from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
@@ -538,7 +538,7 @@ async def test_user_sees_a_mask_over_a_study_they_admin(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=user_idx,
-        tier="admin",
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["admin_session"]["principal_idx"],
     )
     prep_sample_idx, pool_idx = await _seed_sample_on_pool(
@@ -567,7 +567,7 @@ async def test_user_without_study_admin_sees_neither_the_sample_nor_the_mask(ctx
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="member",
+        access_tier=Tier.MEMBER,
         granted_by_idx=admin_idx,
     )
     prep_sample_idx, pool_idx = await _seed_sample_on_pool(
@@ -617,7 +617,7 @@ async def test_user_needs_admin_on_every_linked_study(ctx):
         ctx,
         study_idx=granted,
         principal_idx=user_idx,
-        tier="admin",
+        access_tier=Tier.ADMIN,
         granted_by_idx=admin_idx,
     )
     prep_sample_idx, _pool_idx = await _seed_sample_on_pool(

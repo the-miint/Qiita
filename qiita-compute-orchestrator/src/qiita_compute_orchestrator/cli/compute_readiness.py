@@ -224,6 +224,43 @@ async def check_cp_healthz(cp_url: str, co_to_cp_token: str) -> CheckResult:
 # ---------------------------------------------------------------------------
 
 
+def _registration_probe(var: str, row: str, functions: list[str]) -> str:
+    """Bash for a probe row that passes when every name in `functions` is registered
+    in the staged miint's `duckdb_functions()`, and otherwise reports the missing
+    ones. Existence only: for functions that cannot be invoked cheaply at deploy."""
+    names = ", ".join(f"'{f}'" for f in functions)
+    return f"""{var}="$(mktemp)"
+cat > "${var}" <<'PYEOF'
+import sys
+try:
+    import duckdb
+    from qiita_common.duckdb_miint import miint_connect_config, miint_load_sql
+    conn = duckdb.connect(":memory:", config=miint_connect_config())
+    conn.execute(miint_load_sql())
+    want = [{names}]
+    rows = conn.execute(
+        "SELECT DISTINCT function_name FROM duckdb_functions() "
+        "WHERE function_name IN ({names})"
+    ).fetchall()
+    have = [r[0] for r in rows]
+    missing = [f for f in want if f not in have]
+    if missing:
+        print("missing miint functions: " + ", ".join(missing))
+        sys.exit(1)
+except Exception as exc:
+    msg = (type(exc).__name__ + ": " + str(exc)).replace(chr(10), " ").replace(chr(13), " ")
+    print(msg[:{MAX_DETAIL}])
+    sys.exit(1)
+PYEOF
+if MIINT_ERR="$("$PYTHON" -P "${var}" 2>/dev/null)"; then
+    echo "{_PROBE_LINE_PREFIX} {row}=ok"
+else
+    echo "{_PROBE_LINE_PREFIX} {row}=fail err=$MIINT_ERR"
+fi
+rm -f "${var}"
+"""
+
+
 def build_probe_script(*, path_scratch: str) -> str:
     """Bash script the probe SLURM job runs on a compute node. Every
     informational line is prefixed with `compute-readiness:` so the
@@ -247,6 +284,25 @@ def build_probe_script(*, path_scratch: str) -> str:
     # in /etc/qiita/compute-orchestrator.env stays
     # `SLURM_NATIVE_PYTHON`; only the probe job's per-job env uses
     # the renamed key.
+    hostfilter_probe = _registration_probe(
+        "MIINT_HOSTFILTER_PROBE",
+        "miint-host-filter-fns",
+        ["save_minimap2_index", "align_minimap2"],
+    )
+    amplicon_probe = _registration_probe(
+        "MIINT_AMPLICON_PROBE",
+        "miint-amplicon-fns",
+        [
+            "align_sortmerna_rrna",
+            "detect_chimera_uchime_denovo",
+            "align_mafft",
+            "deblur",
+            "sequence_dna_as_regexp",
+        ],
+    )
+    sra_probe = _registration_probe(
+        "MIINT_SRA_PROBE", "miint-sra-reader-fn", ["read_ncbi_sra_sequences"]
+    )
     return f"""#!/bin/bash
 # Stay forgiving: a missing env var should produce a `*=fail` line,
 # not abort the probe and lose all subsequent diagnostics.
@@ -376,43 +432,10 @@ fi
 rm -f "$MIINT_SPLIT_PROBE"
 
 # The host-filter functions `save_minimap2_index` (the build_minimap2_index step)
-# and `align_minimap2` (the host_filter step) are the newest miint additions the
-# deploy depends on. Unlike read_fastx / sequence_split there was no probe for
-# them, so a v1.5.3 mirror build missing either was only caught at the first
-# host-reference build. Check both are REGISTERED in the staged build's
-# duckdb_functions() so a missing one fails here, at deploy. Existence-only:
-# invoking them needs a real index / alignment, but registration is exactly the
-# bucket-2 mirror prerequisite. No curly braces in the Python below — the whole
-# script is an f-string, so a `{{...}}` set literal would have to be doubled;
-# lists ([]) sidestep that.
-MIINT_HOSTFILTER_PROBE="$(mktemp)"
-cat > "$MIINT_HOSTFILTER_PROBE" <<'PYEOF'
-import sys
-try:
-    import duckdb
-    from qiita_common.duckdb_miint import miint_connect_config, miint_load_sql
-    conn = duckdb.connect(":memory:", config=miint_connect_config())
-    conn.execute(miint_load_sql())
-    want = ["save_minimap2_index", "align_minimap2"]
-    rows = conn.execute(
-        "SELECT DISTINCT function_name FROM duckdb_functions() "
-        "WHERE function_name IN ('save_minimap2_index', 'align_minimap2')"
-    ).fetchall()
-    have = [r[0] for r in rows]
-    missing = [f for f in want if f not in have]
-    if missing:
-        raise RuntimeError("missing miint host-filter functions: " + ", ".join(missing))
-except Exception as exc:
-    msg = (type(exc).__name__ + ": " + str(exc)).replace(chr(10), " ").replace(chr(13), " ")
-    print(msg[:{MAX_DETAIL}])
-    sys.exit(1)
-PYEOF
-if MIINT_ERR="$("$PYTHON" -P "$MIINT_HOSTFILTER_PROBE" 2>/dev/null)"; then
-    echo "{_PROBE_LINE_PREFIX} miint-host-filter-fns=ok"
-else
-    echo "{_PROBE_LINE_PREFIX} miint-host-filter-fns=fail err=$MIINT_ERR"
-fi
-rm -f "$MIINT_HOSTFILTER_PROBE"
+# and `align_minimap2` (the host_filter step) are registered in the staged build,
+# so a build missing either fails here, at deploy, not at the first host-reference
+# build. Existence only: invoking them needs a real index / alignment.
+{hostfilter_probe}
 
 # `infer_trim` (the read-mask lima chain's trim reconciler) is a table MACRO, not a
 # scalar, so registration alone proves little — INVOKE it. It is cheap: two
@@ -508,46 +531,19 @@ fi
 rm -f "$MIINT_BOUNDARY_PROBE"
 
 # The amplicon deblur pipeline (align_sortmerna_rrna → detect_chimera_uchime_denovo
-# → align_mafft → deblur, plus the sequence_dna_as_regexp orient step) is the newest
-# set of miint functions the deploy depends on. These are all statically linked
-# in-process (NOT behind the GPL boundary, unlike bowtie2/FastTree/Prodigal), so a registration
-# check is the right level: assert every amplicon FUNCTION is REGISTERED in the staged
+# → align_mafft → deblur, plus the sequence_dna_as_regexp orient step) runs on
+# miint functions that are all statically linked in-process (NOT behind the GPL
+# boundary, unlike bowtie2/FastTree/Prodigal), so a registration check is the
+# right level: assert every amplicon FUNCTION is REGISTERED in the staged
 # build, so a stale build missing one fails at deploy, not at the first amplicon
-# submit. Existence-only: invoking deblur needs real 16S input. Lists ([]), not set
-# literals, so the enclosing f-string needs no brace doubling.
-MIINT_AMPLICON_PROBE="$(mktemp)"
-cat > "$MIINT_AMPLICON_PROBE" <<'PYEOF'
-import sys
-try:
-    import duckdb
-    from qiita_common.duckdb_miint import miint_connect_config, miint_load_sql
-    conn = duckdb.connect(":memory:", config=miint_connect_config())
-    conn.execute(miint_load_sql())
-    want = [
-        "align_sortmerna_rrna", "detect_chimera_uchime_denovo",
-        "align_mafft", "deblur", "sequence_dna_as_regexp",
-    ]
-    rows = conn.execute(
-        "SELECT DISTINCT function_name FROM duckdb_functions() "
-        "WHERE function_name IN ('align_sortmerna_rrna', 'detect_chimera_uchime_denovo', "
-        "'align_mafft', 'deblur', 'sequence_dna_as_regexp')"
-    ).fetchall()
-    have = [r[0] for r in rows]
-    missing = [f for f in want if f not in have]
-    if missing:
-        print("missing miint amplicon functions: " + ", ".join(missing))
-        sys.exit(1)
-except Exception as exc:
-    msg = (type(exc).__name__ + ": " + str(exc)).replace(chr(10), " ").replace(chr(13), " ")
-    print(msg[:500])
-    sys.exit(1)
-PYEOF
-if MIINT_ERR="$("$PYTHON" "$MIINT_AMPLICON_PROBE" 2>/dev/null)"; then
-    echo "{_PROBE_LINE_PREFIX} miint-amplicon-fns=ok"
-else
-    echo "{_PROBE_LINE_PREFIX} miint-amplicon-fns=fail err=$MIINT_ERR"
-fi
-rm -f "$MIINT_AMPLICON_PROBE"
+# submit. Existence-only: invoking deblur needs real 16S input.
+{amplicon_probe}
+
+# `download-ena-study` reads each SRA run with `read_ncbi_sra_sequences`. A staged
+# build without it raises a catalog error at the first run, which the import does
+# not treat as SRA being unable to supply the run, so the step fails rather than
+# falling back to ENA. Registration only: invoking it fetches a run from NCBI.
+{sra_probe}
 
 # The per-ticket workspace that SLURM jobs run in (qiita_common.workspace).
 SF="${{PATH_SCRATCH:-{sf_default}}}/{WORK_TICKET_SUBDIR}"

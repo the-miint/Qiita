@@ -1,20 +1,19 @@
-"""qiita-admin CLI — shared direct-DB constants and the pool every direct-DB
-subcommand opens.
-
-Split out of the former single-file ``cli.admin`` module.
+"""qiita-admin CLI — helpers for the direct-DB subcommands: the pool and
+single-connection openers, the precondition exit code, and the DATABASE_URL check
+for a subcommand that needs no other setting.
 """
 
 import argparse
 import functools
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 import asyncpg
 
-# Direct-DB connection timeout for the bootstrap subcommand. Short because the
-# DB is expected to be reachable on the operator's network; a multi-second
-# stall here masks misconfiguration.
+# Connection timeout for every direct-DB opener below. Short because the DB is
+# expected to be reachable on the operator's network; a multi-second stall here
+# masks misconfiguration.
 _DB_CONNECT_TIMEOUT_SECONDS = 5
 
 # Exit code for a precondition the operator must fix before the command can run
@@ -44,18 +43,29 @@ def requires_database_url(
     return run
 
 
-async def open_admin_pool(database_url: str) -> asyncpg.Pool:
-    """Open the small direct-DB pool the admin/backfill subcommands run against.
-
-    Wraps every connect failure — bad URL, wrong credentials, host unreachable —
-    in a RuntimeError naming the underlying exception, which is the one error type
-    the handlers map to exit 1.
-    """
+async def _opened_or_runtime_error[T](open_db: Callable[[], Awaitable[T]]) -> T:
+    """Await `open_db`, wrapping every connect failure — bad URL, wrong credentials,
+    host unreachable — in a RuntimeError naming the underlying exception, which is
+    the one error type the handlers map to exit 1."""
     try:
-        return await asyncpg.create_pool(
-            database_url, timeout=_DB_CONNECT_TIMEOUT_SECONDS, min_size=1, max_size=4
-        )
+        return await open_db()
     except Exception as exc:  # noqa: BLE001 — show full reason, including OS errors
         raise RuntimeError(
             f"could not connect to DATABASE_URL: {type(exc).__name__}: {exc}"
         ) from exc
+
+
+async def open_admin_pool(database_url: str) -> asyncpg.Pool:
+    """Open the small direct-DB pool the admin/backfill subcommands run against."""
+    return await _opened_or_runtime_error(
+        lambda: asyncpg.create_pool(
+            database_url, timeout=_DB_CONNECT_TIMEOUT_SECONDS, min_size=1, max_size=4
+        )
+    )
+
+
+async def open_admin_connection(database_url: str) -> asyncpg.Connection:
+    """Open one direct-DB connection, for a subcommand that needs no pool."""
+    return await _opened_or_runtime_error(
+        lambda: asyncpg.connect(database_url, timeout=_DB_CONNECT_TIMEOUT_SECONDS)
+    )

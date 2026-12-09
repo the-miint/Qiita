@@ -1268,10 +1268,10 @@ def _outcomes_by_run(outputs) -> dict[str, dict]:
     return {o["ena_run_accession"]: o for o in json.loads(outputs["run_outcomes"].read_text())}
 
 
-# A 503 that outlasted httpfs's retries, as `read_sra` reports it from duckdb-miint
-# `9acdaee` on: an HTTPException with the status in `status_code`.
+# A 503 that outlasted httpfs's retries, as `read_ncbi_sra_sequences` reports it: an
+# HTTPException with the status in `status_code`.
 _SRA_503_TEXT = (
-    "HTTP Error: read_sra: SRR001: HTTP GET error on "
+    "HTTP Error: read_ncbi_sra_sequences: SRR001: HTTP GET error on "
     "'https://sra-pub-run-odp.s3.amazonaws.com/sra/SRR001/SRR001' (HTTP 503 Service Unavailable)"
 )
 _SRA_503 = _http_error(503, _SRA_503_TEXT)
@@ -1336,14 +1336,15 @@ def test_a_run_on_sra_is_stored_from_sra_and_ena_is_not_asked(fake_mint, monkeyp
     "sra_failure",
     [
         duckdb.IOException(
-            "IO Error: read_sra: SRR001: HTTP HEAD error on "
+            "IO Error: read_ncbi_sra_sequences: SRR001: HTTP HEAD error on "
             "'https://sra-pub-run-odp.s3.amazonaws.com/sra/SRR001/SRR001' (HTTP 404 Not Found)"
         ),
         duckdb.InvalidInputException(
-            "Invalid Input Error: read_sra: SRR001: SRA Lite: original qualities removed"
+            "Invalid Input Error: read_ncbi_sra_sequences: SRR001: "
+            "SRA Lite: original qualities removed"
         ),
-        duckdb.InvalidInputException("Invalid Input Error: read_sra: SRR001: cSRA"),
-        duckdb.IOException("IO Error: read_sra: SRR001: blob checksum mismatch"),
+        duckdb.InvalidInputException("Invalid Input Error: read_ncbi_sra_sequences: SRR001: cSRA"),
+        duckdb.IOException("IO Error: read_ncbi_sra_sequences: SRR001: blob checksum mismatch"),
         _SRA_503,
         "count-mismatch",
         "zero-rows",
@@ -1417,7 +1418,7 @@ def test_each_run_falls_back_on_its_own(fake_mint, monkeypatch, tmp_path):
     fakes = _Sources(
         sra={
             "SRR001": _SRA_ROWS,
-            "SRR002": duckdb.IOException("read_sra: SRR002: (HTTP 404 Not Found)"),
+            "SRR002": duckdb.IOException("read_ncbi_sra_sequences: SRR002: (HTTP 404 Not Found)"),
         },
         ena={"SRR002": _ENA_ROWS},
     ).install(monkeypatch)
@@ -1436,7 +1437,7 @@ def test_a_run_no_source_can_supply_fails_naming_both(fake_mint, monkeypatch, tm
     which one was asked."""
     _Sources(
         sra={
-            "SRR001": duckdb.IOException("read_sra: SRR001: (HTTP 404 Not Found)"),
+            "SRR001": duckdb.IOException("read_ncbi_sra_sequences: SRR001: (HTTP 404 Not Found)"),
             "SRR002": _SRA_ROWS,
         },
         ena={"SRR001": duckdb.IOException("read_ena_sequences: no sequence data found")},
@@ -1499,9 +1500,9 @@ def test_an_unrecognised_sra_error_fails_the_step_without_asking_ena(
     fake_mint, monkeypatch, tmp_path, error
 ):
     """Out of memory, a full disk or the job's own SQL is the job's fault, not SRA's:
-    none names the run as `read_sra`'s errors do, so it propagates as is, and the runner
-    retries with more memory or an operator sees it, rather than the run falling back
-    to ENA or being recorded as a bad run."""
+    none names the run as `read_ncbi_sra_sequences`'s errors do, so it propagates as
+    is, and the runner retries with more memory or an operator sees it, rather than
+    the run falling back to ENA or being recorded as a bad run."""
     fakes = _Sources(sra={"SRR001": error}, portal={"SRR001": (1, 8)}).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
 
@@ -1733,7 +1734,7 @@ def test_a_pinned_source_that_fails_for_good_fails_the_run_saying_why(
         _run(inputs, tmp_path / "ws1")
 
     fakes.sra["SRR001"] = duckdb.IOException(
-        "IO Error: read_sra: SRR001: HTTP HEAD error on '...' (HTTP 404 Not Found)"
+        "IO Error: read_ncbi_sra_sequences: SRR001: HTTP HEAD error on '...' (HTTP 404 Not Found)"
     )
     with pytest.raises(BackendFailure) as exc:
         _run(inputs, tmp_path / "ws2")
@@ -1763,7 +1764,7 @@ def test_a_record_with_nothing_numbered_pins_nothing(cp_ranges, monkeypatch, tmp
         _run(inputs, tmp_path / "ws1")
     monkeypatch.setattr(retry_module, "mint_sequence_range", real_mint)
     fakes.sra["SRR001"] = duckdb.IOException(
-        "IO Error: read_sra: SRR001: HTTP HEAD error on '...' (HTTP 404 Not Found)"
+        "IO Error: read_ncbi_sra_sequences: SRR001: HTTP HEAD error on '...' (HTTP 404 Not Found)"
     )
 
     outputs = _run(inputs, tmp_path / "ws2")
@@ -2296,14 +2297,6 @@ def test_a_run_nothing_numbered_still_tries_sra_first(cp_ranges, monkeypatch, tm
     assert _outcomes_by_run(outputs)["SRR001"]["reads_source"] == "sra"
 
 
-def test_sra_run_url_is_ncbis_open_data_object():
-    """The object NCBI's SRA Data Locator names for a public run, read anonymously."""
-    assert (
-        ingest_module.sra_run_url("SRR32306058")
-        == "https://sra-pub-run-odp.s3.amazonaws.com/sra/SRR32306058/SRR32306058"
-    )
-
-
 # ---------------------------------------------------------------------------
 # SRA integrity: spot and base counts against the ENA Portal
 # ---------------------------------------------------------------------------
@@ -2380,7 +2373,7 @@ _LIVE = pytest.mark.skipif(
 def test_reads_an_ncbi_run_ena_lacks_from_sra_live(tmp_path, run, counts):
     """Two runs of PRJNA1222153 that ENA lists with no reads and no `fastq_ftp` are read
     from their SRA objects through the unmocked seams. The Portal has no counts for
-    them, so only `read_sra`'s checksums apply. The expected spots, spots with mates
+    them, so only miint's SRA checksums apply. The expected spots, spots with mates
     and bases are NCBI's own, from SRA RunInfo
     (`trace.ncbi.nlm.nih.gov/Traces/sra-db-be/runinfo?acc=<run>`, 2026-11-30)."""
     intermediate = tmp_path / "sra.parquet"

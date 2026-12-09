@@ -30,6 +30,7 @@ from qiita_common.api_paths import (
     URL_SEQUENCED_SAMPLE_BY_STUDY_AND_IDX,
     URL_SEQUENCED_SAMPLE_METADATA_BY_STUDY,
 )
+from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
     BIOSAMPLE_FIELD_HOST_TAXON_ID,
@@ -510,7 +511,7 @@ async def test_global_value_from_another_study_is_checked_there(ctx):
         ctx,
         study_idx=other_study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.MEMBER,
+        access_tier=Tier.MEMBER,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     after = await ctx["user"].get(url)
@@ -663,7 +664,7 @@ async def test_hidden_write_moves_nothing_the_viewer_reads(ctx, surface):
         resp = await client.get(url)
         assert resp.status_code == 200, resp.text
         body = resp.json()
-        return resp.headers["ETag"], body[s.record_stamp], body["last_metadata_change_at"]
+        return resp.headers[ETAG_HEADER], body[s.record_stamp], body["last_metadata_change_at"]
 
     viewer_before = await stamps(ctx["user"])
     wet_before = await stamps(ctx["wet"])
@@ -697,7 +698,7 @@ async def test_sequenced_sample_metadata_write_moves_its_etag_not_its_record(ctx
 
     after = await ctx["wet"].get(url)
     assert after.status_code == 200, after.text
-    assert after.headers["ETag"] != before.headers["ETag"]
+    assert after.headers[ETAG_HEADER] != before.headers[ETAG_HEADER]
     assert after.json()["last_metadata_change_at"] != before.json()["last_metadata_change_at"]
     assert after.json()["effective_updated_at"] == before.json()["effective_updated_at"]
 
@@ -708,17 +709,17 @@ async def test_patch_biosample_refuses_an_etag_a_metadata_write_made_stale(ctx):
     study_idx = await _seed_study_for_case(ctx, "wet_lab_admin")
     corpus = await _seed_biosample_corpus(ctx, study_idx)
     url = URL_BIOSAMPLE_BY_IDX.format(biosample_idx=corpus.entity_idx)
-    stale = (await ctx["wet"].get(url)).headers["ETag"]
+    stale = (await ctx["wet"].get(url)).headers[ETAG_HEADER]
 
     await _write_global(ctx, BIOSAMPLE_METADATA_SPEC, corpus, hidden=False)
 
     refused = await ctx["wet"].patch(
-        url, json={"submission_error": "transient"}, headers={"If-Match": stale}
+        url, json={"submission_error": "transient"}, headers={IF_MATCH_HEADER: stale}
     )
     assert refused.status_code == 412, refused.text
-    fresh = (await ctx["wet"].get(url)).headers["ETag"]
+    fresh = (await ctx["wet"].get(url)).headers[ETAG_HEADER]
     accepted = await ctx["wet"].patch(
-        url, json={"submission_error": "transient"}, headers={"If-Match": fresh}
+        url, json={"submission_error": "transient"}, headers={IF_MATCH_HEADER: fresh}
     )
     assert accepted.status_code == 200, accepted.text
 
@@ -729,17 +730,17 @@ async def test_patch_sequenced_sample_refuses_an_etag_a_metadata_write_made_stal
     study_idx = await _seed_study_for_case(ctx, "wet_lab_admin")
     corpus = await _seed_sequenced_sample_corpus(ctx, study_idx)
     url = URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=corpus.entity_idx)
-    stale = (await ctx["wet"].get(url)).headers["ETag"]
+    stale = (await ctx["wet"].get(url)).headers[ETAG_HEADER]
 
     await _write_global(ctx, PREP_SAMPLE_METADATA_SPEC, corpus, hidden=False)
 
     refused = await ctx["wet"].patch(
-        url, json={"ena_experiment_accession": "ERX9000002"}, headers={"If-Match": stale}
+        url, json={"ena_experiment_accession": "ERX9000002"}, headers={IF_MATCH_HEADER: stale}
     )
     assert refused.status_code == 412, refused.text
-    fresh = (await ctx["wet"].get(url)).headers["ETag"]
+    fresh = (await ctx["wet"].get(url)).headers[ETAG_HEADER]
     accepted = await ctx["wet"].patch(
-        url, json={"ena_experiment_accession": "ERX9000002"}, headers={"If-Match": fresh}
+        url, json={"ena_experiment_accession": "ERX9000002"}, headers={IF_MATCH_HEADER: fresh}
     )
     assert accepted.status_code == 200, accepted.text
 
