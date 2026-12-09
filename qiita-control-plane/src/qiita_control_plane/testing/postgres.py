@@ -248,10 +248,8 @@ async def _until(pool: asyncpg.Pool, task: asyncio.Task, query: str, *args) -> N
         await asyncio.sleep(0.01)
 
 
-# How long cancel_unfinished waits for a cancelled task to end. A failed test
-# reaps before its own transaction rolls back, so a task still waiting on a lock
-# that transaction holds may not end on cancel; the bound turns that into a
-# teardown that moves on rather than a suite that hangs.
+# How long cancel_unfinished waits for a cancelled task to end, so a task slow to
+# end on cancel cannot hold up the failed test's teardown.
 _REAP_TIMEOUT_S = 15
 
 
