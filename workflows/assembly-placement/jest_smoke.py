@@ -8,6 +8,10 @@ above alpha), while contig 22 sits on one edge. Asserts every placed contig has 
 contig 21 does not pass and has no post-consensus percentile, and each genome has a
 consensus.
 
+Also asserts each null comes out byte for byte the same when made again on another
+thread count: reference-index-register's retry accepts a null already in the build only
+when it is the one the step made (`krepp_index_register.place_nulls`).
+
 Run as `python3 jest_smoke.py <work dir>`, with `JEST` on PATH.
 """
 
@@ -37,15 +41,19 @@ def main(work_dir: str) -> None:
     jest = work / "jest_inputs"
     jest.mkdir(parents=True)
     (jest / "labelled.nwk").write_text(TREE + "\n")
+    again = work / "again"
+    again.mkdir()
     for command, name in (
         ("random-placement-uncertainty", "pre_null.json"),
         ("random-placement-dispersion", "post_null.json"),
     ):
-        subprocess.run(
-            ["JEST", command, "-t", str(jest / "labelled.nwk"), "-o", str(jest / name),
-             "--trials", str(TRIALS), "-rp", "10", "-n", "1"],
-            check=True,
-        )  # fmt: skip
+        for out, threads in ((jest, "1"), (again, "2")):
+            subprocess.run(
+                ["JEST", command, "-t", str(jest / "labelled.nwk"), "-o", str(out / name),
+                 "--trials", str(TRIALS), "-rp", "10", "-n", threads],
+                check=True,
+            )  # fmt: skip
+        assert (jest / name).read_bytes() == (again / name).read_bytes(), name
     (jest / "settings.json").write_text(
         json.dumps({"pre_alpha": 0.05, "post_alpha": 0.05, "trials": TRIALS})
     )

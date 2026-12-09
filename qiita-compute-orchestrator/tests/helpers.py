@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import shutil
 from pathlib import Path
 
 import duckdb
@@ -103,3 +104,19 @@ def write_jest_nulls(folder: Path, trials: int = 3, *, flat: bool = False) -> No
     for rel, fmt in JEST_NULL_FORMATS.items():
         path = folder / Path(rel).name if flat else folder / rel
         path.write_text(json.dumps({"format": fmt, "trials": trials, "scores": [0.1] * trials}))
+
+
+# JEST's labeled tree for the krepp index the conftest builds: KREPP_TREE_NEWICK with the
+# edge numbers krepp writes.
+KREPP_JEST_LABELLED = "((g0:1{0},g1:1{1}):1{2},(g2:1{3},g3:1{4}):1{5}){6};\n"
+
+
+def place_krepp_build(index: Path, folder: Path) -> Path:
+    """A krepp build folder as an operator places it: `index` copied to `index/`, and
+    `jest/labelled.nwk`."""
+    from qiita_compute_orchestrator.krepp_build import JEST_LABELLED_TREE
+
+    shutil.copytree(index, folder / "index")
+    (folder / "jest").mkdir()
+    (folder / JEST_LABELLED_TREE).write_text(KREPP_JEST_LABELLED)
+    return folder

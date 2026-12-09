@@ -71,7 +71,7 @@ steps:
     outputs: [krepp_index_meta]
     # Not measured. The step reads every file of the build once to hash it
     # (111,220,176,217 bytes for w43 r0-15, per the build's own listing), on `cpu`
-    # threads; the checks before that read only the metadata text and the trees.
+    # threads, and reads the two nulls (about 240 MB each) to record their trial count.
     baseline_resources:
       cpu: 8
       mem_gb: 8

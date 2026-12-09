@@ -16,9 +16,8 @@ The build is a folder at ``PATH_DERIVED/references/{reference_idx}/krepp/{build_
   compared: JEST reads the file for its edge numbers and clade labels.
 
 Output `jest_tree`: a copy of ``labelled.nwk`` in the step's workspace, for the
-`jest_nulls` container step (``workflows/assembly-placement/jest_nulls.sh``), which
-reads step outputs, not the build folder. ``krepp_index_register`` then copies the
-nulls into the build and seals it.
+`jest_nulls` container step (``workflows/assembly-placement/jest_nulls.sh``): a
+container step reads step outputs, not the build folder.
 """
 
 from __future__ import annotations

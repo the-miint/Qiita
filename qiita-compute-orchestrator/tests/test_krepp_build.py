@@ -13,14 +13,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 from pathlib import Path
 
 import pytest
-from helpers import write_jest_nulls
+from helpers import place_krepp_build, write_jest_nulls
 
 from qiita_compute_orchestrator.krepp_build import (
-    JEST_LABELLED_TREE,
     JEST_POST_NULL,
     JEST_PRE_NULL,
     MANIFEST_JEST_NULL_TRIALS_KEY,
@@ -40,12 +38,7 @@ from qiita_compute_orchestrator.node_cache import (
 @pytest.fixture
 def build(krepp_built_index, tmp_path) -> Path:
     """A build folder: the index plus JEST's files, not yet registered."""
-    folder = tmp_path / "w43_test"
-    shutil.copytree(krepp_built_index, folder / "index")
-    (folder / "jest").mkdir()
-    (folder / JEST_LABELLED_TREE).write_text(
-        "((g0:1{0},g1:1{1}):1{2},(g2:1{3},g3:1{4}):1{5}){6};\n"
-    )
+    folder = place_krepp_build(krepp_built_index, tmp_path / "w43_test")
     write_jest_nulls(folder)
     return folder
 

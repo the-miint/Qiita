@@ -47,7 +47,7 @@ What a row does not carry is read from the run's own rows or the assembly run
   contigs' lengths, the N not counted.
 
 `edge_num` is the build's edge number. Registration checked that the build numbers
-its edges as the reference tree's `edge_id` does (`jobs/krepp_index_register.py`).
+its edges as the reference tree's `edge_id` does (`jobs/krepp_index_check.py`).
 
 Neither component can import the other, so a test pins each column list here against
 `qiita-data-plane/src/ducklake.rs`.
