@@ -33,10 +33,9 @@ from qiita_control_plane.repositories.biosample import insert_biosample
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 from qiita_control_plane.testing.db_seeds import (
-    seed_biosample_global_field,
     seed_biosample_with_sequenced_prep_sample,
+    seed_global_field_for_spec,
     seed_local_study_field,
-    seed_prep_sample_global_field,
     seed_sequenced_prep_sample,
     seed_sequenced_sample_subtype,
     seed_study,
@@ -437,28 +436,16 @@ async def _seed_global_field_for_spec(
     internal_name = internal_name if internal_name is not None else f"gf_{suffix}"
     display_name = f"GF {suffix}"
 
-    # Branch on the spec's entity_kind to pick the matching seed helper;
-    # both write to structurally-parallel *_global_field tables.
-    if spec.entity_kind is SampleEntityKind.BIOSAMPLE:
-        gf_idx = await seed_biosample_global_field(
-            ctx["pool"],
-            internal_name=internal_name,
-            display_name=display_name,
-            data_type=data_type,
-            created_by_idx=ctx["principal_idx"],
-            terminology_idx=terminology_idx,
-        )
-        ctx["created"]["biosample_global_field"].append(gf_idx)
-    else:
-        gf_idx = await seed_prep_sample_global_field(
-            ctx["pool"],
-            internal_name=internal_name,
-            display_name=display_name,
-            data_type=data_type,
-            created_by_idx=ctx["principal_idx"],
-            terminology_idx=terminology_idx,
-        )
-        ctx["created"]["prep_sample_global_field"].append(gf_idx)
+    gf_idx = await seed_global_field_for_spec(
+        ctx["pool"],
+        spec=spec,
+        internal_name=internal_name,
+        display_name=display_name,
+        data_type=data_type,
+        created_by_idx=ctx["principal_idx"],
+        terminology_idx=terminology_idx,
+    )
+    ctx["created"][f"{spec.entity_kind}_global_field"].append(gf_idx)
     return FieldRow(
         idx=gf_idx,
         display_name=display_name,

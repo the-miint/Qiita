@@ -956,6 +956,7 @@ async def seed_global_field_for_spec(
     display_name: str,
     data_type: FieldDataType,
     created_by_idx: int,
+    terminology_idx: int | None = None,
     default_tier: Tier | None = None,
 ) -> int:
     """`seed_biosample_global_field` or `seed_prep_sample_global_field`, as
@@ -971,6 +972,7 @@ async def seed_global_field_for_spec(
         display_name=display_name,
         data_type=data_type,
         created_by_idx=created_by_idx,
+        terminology_idx=terminology_idx,
         default_tier=default_tier,
     )
 
