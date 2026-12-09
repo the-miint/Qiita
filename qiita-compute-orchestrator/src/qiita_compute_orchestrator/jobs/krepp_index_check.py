@@ -37,7 +37,6 @@ from ..derived_store import KREPP_INDEX_SUBDIR, krepp_build_relpath, relative_pa
 from ..krepp_build import (
     JEST_LABELLED_TREE,
     JEST_NULL_FORMATS,
-    PARTIAL_SUFFIX,
     KreppBuildInvalid,
     inventory_index,
     link_build,
@@ -50,6 +49,7 @@ from ..miint import (
     resolve_duckdb_memory_gb,
 )
 from ..node_cache import default_threads
+from ..publish import PARTIAL_SUFFIX
 from ._phylogeny import tree_difference
 
 _TREE_COLUMNS = "node_index, parent_index, edge_id, branch_length, is_tip, name"
@@ -125,7 +125,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     if not (folder / JEST_LABELLED_TREE).is_file():
         raise KreppBuildInvalid("inventory", f"{JEST_LABELLED_TREE} is missing")
     # A `.partial` null that a killed sealing step left is removed when the sealing
-    # step copies that null again (krepp_build.copy_into_place).
+    # step copies that null again (krepp_build.copy_unless_present).
     stray = [
         rel
         for rel in stray_files(folder, inventory)
