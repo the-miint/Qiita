@@ -16,6 +16,7 @@ from qiita_common.api_paths import (
     PATH_BIOSAMPLE_FIELD_EXCEPTION,
     PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX,
     PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT,
+    PATH_BIOSAMPLE_GLOBAL_FIELD_TERM,
     PATH_BIOSAMPLE_LIST_BY_STUDY,
     PATH_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
     PATH_BIOSAMPLE_PREFIX,
@@ -24,6 +25,7 @@ from qiita_common.api_paths import (
     PATH_BIOSAMPLE_STUDY_LIST,
     PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX,
     PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT,
+    PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     PATH_PREP_SAMPLE_PREFIX,
     PATH_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
     PATH_PREP_SAMPLE_STUDY_LIST,
@@ -348,8 +350,9 @@ def _add_field_list_subcommands(
     entity_noun: str,
     study_field_path: str,
     global_field_path: str,
+    global_field_term_path: str,
 ) -> None:
-    """Declare one entity's two field-listing subcommands.
+    """Declare one entity's field-listing subcommands.
 
     `entity_noun` names the entity in help text.
     """
@@ -374,6 +377,22 @@ def _add_field_list_subcommands(
         handler=_handle_read,
         read_path=global_field_path,
         read_idx_arg=None,
+    )
+
+    p_list_terms = entity_sub.add_parser(
+        "list-terms",
+        help=f"List the terms that a terminology-typed global {hyphenated} field accepts",
+    )
+    p_list_terms.add_argument(
+        "--field",
+        dest="internal_name",
+        required=True,
+        help="the global field's internal_name, as list-global-fields prints it",
+    )
+    p_list_terms.set_defaults(
+        handler=_handle_read,
+        read_path=global_field_term_path,
+        read_idx_arg="internal_name",
     )
 
 
@@ -873,6 +892,9 @@ def _build_parser() -> argparse.ArgumentParser:
         entity_noun="biosample",
         study_field_path=biosample_study_field_path,
         global_field_path=biosample_global_field_path,
+        global_field_term_path=(
+            f"{PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_TERM}"
+        ),
     )
 
     p_biosample_link = p_biosample_sub.add_parser(
@@ -1365,6 +1387,9 @@ def _build_parser() -> argparse.ArgumentParser:
         entity_noun="prep_sample",
         study_field_path=prep_sample_study_field_path,
         global_field_path=prep_sample_global_field_path,
+        global_field_term_path=(
+            f"{PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM}"
+        ),
     )
 
     p_prepsample_retire = p_prepsample_sub.add_parser(

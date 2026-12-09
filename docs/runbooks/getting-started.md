@@ -238,11 +238,13 @@ environmental biosample). It takes an NCBI taxonomy id — the number, not the n
 matched against the NCBI Taxonomy your site has loaded. How much that covers is a
 per-site choice: a deploy starts with a small seeded set (`9606` human, `10090` mouse, a
 few metagenome taxa), and an operator can load a full NCBI release, after which the
-whole taxonomy is accepted. An id your site does not have is refused, and there is no
-self-service way to list or add one — ask your operator. `qiita sample type` takes one
-of a fixed list of terms, such as `feces`, `plasma`, `sea_water` or `control_blank`;
-ask your operator for the full list. A blank or other control is marked by a
-`control_*` term in it, which makes the biosample a control whatever its
+whole taxonomy is accepted. An id your site does not have is refused, and only your
+operator can add one. On a site with only the seeded set, `qiita biosample list-terms
+--field host_taxon_id` lists its ids; on a site that has loaded a full NCBI release, the
+command refuses with `too_many_terms`. `qiita sample type` takes one of a fixed list of
+terms, such as `feces`, `plasma`, `sea_water` or `control_blank`; `qiita biosample
+list-terms --field qiita_sample_type` prints every one. A blank or other control is
+marked by a `control_*` term in it, which makes the biosample a control whatever its
 `host taxon id`.
 
 Extraction blanks need no biosample from this step if you prepare the preflight with
