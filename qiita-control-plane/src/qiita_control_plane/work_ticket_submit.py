@@ -49,6 +49,7 @@ from .auth.principal import HumanUser, Principal, ServiceAccount
 from .config import Settings
 from .dispatch import schedule_dispatch
 from .ingest_path import IngestPathError, named_host_paths, resolve_ingest_path
+from .repositories._sample_helpers import SampleEntityKind
 from .repositories.prep_sample import fetch_active_study_idxs_for_prep_sample
 from .repositories.reference_index import active_krepp_build
 
@@ -771,7 +772,9 @@ async def _gate_submission(
         if actual_kind is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=resource_not_found_detail("prep_sample", scope_target["prep_sample_idx"]),
+                detail=resource_not_found_detail(
+                    SampleEntityKind.PREP_SAMPLE, scope_target["prep_sample_idx"]
+                ),
             )
         if actual_kind not in action["target_processing_kinds"]:
             raise HTTPException(

@@ -119,6 +119,7 @@ from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx
 from ..repositories._sample_helpers import (
     LocalWriteOnGloballyLinkedFieldError,
     ResolvedFieldValue,
+    SampleEntityKind,
     StudyFieldDataTypeNotTextError,
     StudyFieldNotUniqueInStudyError,
     UniqueInStudyViolation,
@@ -1946,7 +1947,8 @@ async def get_biosample(
         row = await fetch_biosample(conn, biosample_idx)
         if row is None:
             raise HTTPException(
-                status_code=404, detail=resource_not_found_detail("biosample", biosample_idx)
+                status_code=404,
+                detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
             )
 
         # Retired-row carve-out (see docstring): treat as not found until the
@@ -1954,7 +1956,8 @@ async def get_biosample(
         # across roles so the 404 contract is unconditional in the meantime.
         if row["retired"]:
             raise HTTPException(
-                status_code=404, detail=resource_not_found_detail("biosample", biosample_idx)
+                status_code=404,
+                detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
             )
 
         # METADATA_BYPASS_ROLE and above are admitted, as is the biosample's
@@ -2238,7 +2241,8 @@ async def patch_biosample(
             updated_row = await update_biosample(conn, biosample_idx, fields=fields)
             if updated_row is None:
                 raise HTTPException(
-                    status_code=404, detail=resource_not_found_detail("biosample", biosample_idx)
+                    status_code=404,
+                    detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
                 )
 
             # Re-read global metadata under the row lock; a metadata write

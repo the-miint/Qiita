@@ -10,6 +10,7 @@ from ..auth.guards import COHORT_MIN_TIER, require_scope, resource_not_found_det
 from ..auth.principal import Principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory
 from ..repositories import fetch_entity_exists
+from ..repositories._sample_helpers import SampleEntityKind
 from ..repositories.prep_sample_qc_check import (
     fetch_qc_checks_by_prep_sample_idx,
     fetch_qc_verdict_by_prep_sample_idx,
@@ -33,7 +34,8 @@ async def get_prep_sample_qc_check_route(
     async with snapshot() as conn:
         if not await fetch_entity_exists(conn, "prep_sample", prep_sample_idx):
             raise HTTPException(
-                status_code=404, detail=resource_not_found_detail("prep_sample", prep_sample_idx)
+                status_code=404,
+                detail=resource_not_found_detail(SampleEntityKind.PREP_SAMPLE, prep_sample_idx),
             )
         rows = await fetch_qc_checks_by_prep_sample_idx(conn, prep_sample_idx)
         verdict = await fetch_qc_verdict_by_prep_sample_idx(conn, prep_sample_idx)
