@@ -1,8 +1,8 @@
 ### Changed
 
 - **`GET /qc-check/{prep_sample_idx}` answers a missing prep_sample with `prep_sample N not
-  found` (#1020),** as `PATCH /prep-sample/{prep_sample_idx}/retired` and the work-ticket submit do; it said
-  `prep_sample_idx N not found`.
+  found` (#1020),** as `PATCH /prep-sample/{prep_sample_idx}/retired` and the
+  work-ticket submit do; it said `prep_sample_idx N not found`.
 - **The control plane's `<label> <idx> not found` 404 details come from
   `resource_not_found_detail` (#1020).** The hand-built details moved onto it with their
   labels unchanged, so no other detail's wording changes.
