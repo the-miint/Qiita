@@ -355,11 +355,16 @@ def test_a_cleared_keep_set_of_no_tips_builds_the_tree_without_the_shear():
     and the table written beside this one is a real, empty file. `shear_tree` cannot say
     it: a tree sheared to nothing raises. Same short-circuit, and same one-relation-name
     discipline, as `ogu_output_table_sql`'s empty path."""
+    import duckdb
+
     sql = ft.sheared_tree_table_sql(clearance=ft.TreeClearance(tips=0))
     assert "shear_tree" not in sql
-    assert sql.endswith("WHERE false")
-    for name, sql_type in ft.TREE_SCHEMA.items():
-        assert f"CAST(NULL AS {sql_type}) AS {name}" in sql
+    with duckdb.connect() as con:
+        con.execute(sql)
+        described = con.execute(f"DESCRIBE {ft.TREE_TABLE}").fetchall()
+        rows = con.execute(f"SELECT count(*) FROM {ft.TREE_TABLE}").fetchone()[0]
+    assert [(name, sql_type) for name, sql_type, *_ in described] == list(ft.TREE_SCHEMA.items())
+    assert rows == 0
 
 
 # --- The sequences sidecar -------------------------------------------------------------

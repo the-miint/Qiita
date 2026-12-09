@@ -16,6 +16,7 @@ from ..placement_constants import (
     PLACEMENT_RUN_STATUS_UNPLACED,
     PLACEMENT_RUN_STATUSES,
 )
+from ..sql import cast_projection
 from ..taxonomy import (
     RANK_COLUMNS,
     genome_representative_taxonomy_select_sql,
@@ -577,8 +578,8 @@ def sheared_tree_table_sql(*, clearance: TreeClearance) -> str:
     `TreeClearance` for the reason `gated_alignment_table_sql` takes a `GateClearance`.
     """
     if not clearance.tips:
-        casts = ", ".join(
-            f"CAST(NULL AS {sql_type}) AS {name}" for name, sql_type in TREE_SCHEMA.items()
+        casts = cast_projection(
+            TREE_TABLE, tuple(TREE_SCHEMA.items()), dict.fromkeys(TREE_SCHEMA, "NULL")
         )
         return f"CREATE TABLE {TREE_TABLE} AS SELECT {casts} WHERE false"
     return (

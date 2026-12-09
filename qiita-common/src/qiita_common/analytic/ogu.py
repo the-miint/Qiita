@@ -22,6 +22,7 @@ argument.
 
 from __future__ import annotations
 
+from ..sql import cast_projection
 from .coverage import (
     CoverageScope,
     coverage_alignments_view_sql,
@@ -195,8 +196,8 @@ def empty_ogu_select_sql() -> str:
     threshold — but `woltka_ogu` rejects an all-NULL `sample_id` source, so the
     caller short-circuits to this instead of calling woltka on nothing.
     """
-    casts = ", ".join(
-        f"CAST(NULL AS {sql_type}) AS {name}" for name, sql_type in OUTPUT_SCHEMA.items()
+    casts = cast_projection(
+        OGU_OUTPUT_TABLE, tuple(OUTPUT_SCHEMA.items()), dict.fromkeys(OUTPUT_SCHEMA, "NULL")
     )
     return f"SELECT {casts} WHERE false"
 
