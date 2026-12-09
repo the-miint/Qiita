@@ -40,6 +40,7 @@ from qiita_control_plane.testing.db_seeds import (
 )
 from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
+    teardown_ena_import_batch,
     teardown_entity_graph,
 )
 from qiita_control_plane.testing.unique_names import unique_ena_accession
@@ -714,7 +715,7 @@ async def test_digest_flags_a_partially_landed_download_ticket(env):
     finally:
         await pool.execute("DELETE FROM qiita.work_ticket WHERE sequenced_pool_idx = $1", pool_idx)
         if batch_idx is not None:
-            await delete_idxs(pool, "ena_import_batch", [batch_idx])
+            await teardown_ena_import_batch(pool, batch_idx)
         await teardown_entity_graph(
             pool,
             study_idxs=[],
