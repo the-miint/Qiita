@@ -13,15 +13,14 @@ CLI shares them with qiita-admin.
 import http.client
 import http.server
 import os
-import threading
 from pathlib import Path
 
 import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
+from qiita_common.testing.loopback import serve_on_loopback
 
 from qiita_control_plane.cli._common import (
     LoopbackResult,
-    bind_loopback,
     loopback_handler_factory,
     write_token,
 )
@@ -33,25 +32,15 @@ from qiita_control_plane.cli._common import (
 
 @pytest.fixture
 def loopback_server():
-    """Spin up a one-shot loopback server bound to an OS-picked port. Yields
-    `(server, port, result)`; tear-down is in the finally."""
+    """Serve the login callback handler on an OS-picked loopback port. Yields
+    `(port, result)`."""
     result = LoopbackResult()
-    server, port = bind_loopback()
-    server.RequestHandlerClass = loopback_handler_factory(result)
-    # poll_interval bounds how long shutdown() waits for the serve_forever loop
-    # to notice the stop flag; the 0.5s default added ~0.5s to each test's
-    # teardown here.
-    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
-    thread.start()
-    try:
-        yield server, port, result
-    finally:
-        server.shutdown()
-        server.server_close()
+    with serve_on_loopback(loopback_handler_factory(result)) as port:
+        yield port, result
 
 
 def test_loopback_captures_ot_code_and_signals_main_thread(loopback_server):
-    server, port, result = loopback_server
+    port, result = loopback_server
 
     conn = http.client.HTTPConnection(LOOPBACK_HOST, port, timeout=2)
     conn.request("GET", "/?ot_code=hello-world-123")
@@ -68,7 +57,7 @@ def test_loopback_captures_ot_code_and_signals_main_thread(loopback_server):
 def test_loopback_ignores_favicon_and_other_probes(loopback_server):
     """Background tabs / extensions / browsers may probe /favicon.ico or
     other paths. None of those should set the event prematurely."""
-    server, port, result = loopback_server
+    port, result = loopback_server
 
     for path in ("/favicon.ico", "/robots.txt", "/some-random-path"):
         conn = http.client.HTTPConnection(LOOPBACK_HOST, port, timeout=2)
@@ -84,7 +73,7 @@ def test_loopback_ignores_favicon_and_other_probes(loopback_server):
 def test_loopback_ignores_root_get_without_ot_code(loopback_server):
     """A bare GET / shouldn't trip the capture; the handler must require
     the ?ot_code= query param to set the event."""
-    server, port, result = loopback_server
+    port, result = loopback_server
 
     conn = http.client.HTTPConnection(LOOPBACK_HOST, port, timeout=2)
     conn.request("GET", "/")
