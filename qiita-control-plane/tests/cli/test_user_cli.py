@@ -50,9 +50,11 @@ from qiita_common.api_paths import (
 )
 from qiita_common.auth_constants import BEARER_PREFIX, SystemRole
 from qiita_common.models import (
+    BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
     EXPORT_ENTITY_ID,
     IDX_KEY,
     LEGACY_IDX_RESERVED_CEILING,
+    PREP_SAMPLE_GLOBAL_FIELD_IDX_WIRE,
     BiosampleRef,
     StudyRef,
 )
@@ -907,16 +909,30 @@ def test_biosample_create_passes_through_optional_fields(monkeypatch):
     assert body["matrix_tube_id"] == "0123456789"
 
 
-def test_biosample_create_requires_required_flags(capsys):
-    """Missing any of --study-idx / --owner-biosample-id-field-name /
-    --owner-biosample-id-value should produce an argparse error (exit 2)."""
-    from qiita_control_plane.cli.user import main
-
+@pytest.mark.parametrize(
+    ("given", "expected_error"),
+    [
+        pytest.param(
+            [],
+            "the following arguments are required:"
+            " --owner-biosample-id-field-name, --owner-biosample-id-value",
+            id="no-flags",
+        ),
+        pytest.param(
+            ["--owner-biosample-id-field-name", "sid", "--owner-biosample-id-value", "S1"],
+            "one of the arguments --study-export-id --study-idx is required",
+            id="no-study-flag",
+        ),
+    ],
+)
+def test_biosample_create_missing_flag_exits_2(capsys, given, expected_error):
+    """Tests the case where `biosample create` lacks a flag it requires:
+    argparse exits 2 and its error line names what is missing."""
     with pytest.raises(SystemExit) as exc_info:
-        main(["biosample", "create"])
-    assert exc_info.value.code == 2
-    err = capsys.readouterr().err
-    assert "--study-idx" in err
+        main(["biosample", "create", *given])
+    error_line = capsys.readouterr().err.splitlines()[-1]
+    expected_line = f"qiita biosample create: error: {expected_error}"
+    assert (exc_info.value.code, error_line) == (2, expected_line)
 
 
 def test_biosample_create_rejects_malformed_metadata(capsys):
@@ -4677,8 +4693,9 @@ def test_read_subcommand_issues_get(monkeypatch, argv, expected_url):
         ["biosample", "list-idxs"],
     ],
 )
-def test_read_subcommand_requires_idx(argv):
-    """Tests the case where a read subcommand's required idx flag is omitted;
+def test_read_subcommand_requires_identifying_flag(argv):
+    """Tests the case where a read subcommand is given no flag naming its
+    resource (an idx flag, or for `biosample list-idxs` either study flag);
     argparse rejects the invocation with exit 2."""
     from qiita_control_plane.cli.user import main
 
@@ -5336,9 +5353,11 @@ class _FieldCliSurface(NamedTuple):
 
     subcommand: str
     global_fk_flag: str
+    internal_name_flag: str  # links to a global field by its internal_name instead
     url_template: str  # create-field and list-fields share this study-scoped path
     model_name: str  # the request model argparse validates against, named in the exit-2 stderr line
     global_field_url: str  # the registry list; no path parameter
+    global_field_idx_key: str  # the request's and the registry rows' key for the global field idx
 
 
 _FIELD_CLI_SURFACES = [
@@ -5346,9 +5365,11 @@ _FIELD_CLI_SURFACES = [
         _FieldCliSurface(
             "biosample",
             "--biosample-global-field-idx",
+            "--biosample-global-field-internal-name",
             URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
             "BiosampleStudyFieldCreateRequest",
             URL_BIOSAMPLE_GLOBAL_FIELD_LIST,
+            BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
         ),
         id="biosample",
     ),
@@ -5356,9 +5377,11 @@ _FIELD_CLI_SURFACES = [
         _FieldCliSurface(
             "prep-sample",
             "--prep-sample-global-field-idx",
+            "--prep-sample-global-field-internal-name",
             URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
             "PrepSampleStudyFieldCreateRequest",
             URL_PREP_SAMPLE_GLOBAL_FIELD_LIST,
+            PREP_SAMPLE_GLOBAL_FIELD_IDX_WIRE,
         ),
         id="prep_sample",
     ),
@@ -5440,7 +5463,7 @@ def test_create_field_linked_omits_type_columns(surface, monkeypatch):
     assert rc == 0
     assert captured["json"] == {
         "display_name": "Sample pH",
-        surface.global_fk_flag.removeprefix("--").replace("-", "_"): 7,
+        surface.global_field_idx_key: 7,
     }
 
 
@@ -5509,6 +5532,220 @@ def test_create_field_required_boolean_optional(monkeypatch):
         {"display_name": "pH", "data_type": "text", "required": False},
         {"display_name": "pH", "data_type": "text"},
     ]
+
+
+# Global-field list rows as the registry returns them, keyed on each entity's
+# wire name for the idx; only the keys that the internal_name lookup reads are kept.
+def _global_field_rows(idx_key: str) -> list[dict]:
+    return [
+        {idx_key: 6, "internal_name": "temp"},
+        {idx_key: 7, "internal_name": "ph"},
+    ]
+
+
+def _create_field_by_internal_name(surface: _FieldCliSurface, internal_name: str) -> int:
+    """Run `create-field` on study 5, linking by `internal_name`; return its exit code."""
+    rc = main(
+        [
+            "--base-url",
+            _BASE,
+            surface.subcommand,
+            "create-field",
+            "--study-idx",
+            "5",
+            "--display-name",
+            "pH of sample",
+            surface.internal_name_flag,
+            internal_name,
+        ]
+    )
+    return rc
+
+
+@pytest.mark.parametrize("surface", _FIELD_CLI_SURFACES)
+@pytest.mark.parametrize("internal_name", ["ph", "  ph "], ids=["exact", "padded"])
+def test__resolve_global_field_internal_name(surface, internal_name, monkeypatch):
+    """Tests the case where `create-field` links its field to a global field by
+    internal_name, given exactly or with surrounding whitespace: the global-field
+    list is read, and the field is created linked to the idx of the field with
+    that internal_name."""
+    captured: dict = {}
+    _stub_post(
+        monkeypatch,
+        captured,
+        response_json={},
+        responses_by_url={
+            surface.global_field_url: _global_field_rows(surface.global_field_idx_key)
+        },
+    )
+
+    rc = _create_field_by_internal_name(surface, internal_name)
+
+    sent = [(r["method"], r["url"], r["json"]) for r in captured["requests"]]
+    expected_sent = [
+        ("GET", f"{_BASE}{surface.global_field_url}", None),
+        (
+            "POST",
+            f"{_BASE}{surface.url_template.format(study_idx=5)}",
+            {"display_name": "pH of sample", surface.global_field_idx_key: 7},
+        ),
+    ]
+    assert (rc, sent) == (0, expected_sent)
+
+
+@pytest.mark.parametrize("surface", _FIELD_CLI_SURFACES)
+@pytest.mark.parametrize(
+    ("internal_name", "expected_error", "expected_methods"),
+    [
+        pytest.param(
+            "acidity",
+            " acidity: no global field has this internal_name",
+            ["GET"],
+            id="unknown",
+        ),
+        pytest.param("   ", ": must not be blank", [], id="blank"),
+    ],
+)
+def test__resolve_global_field_internal_name_refused_exits_2(
+    surface, internal_name, expected_error, expected_methods, monkeypatch, capsys
+):
+    """Tests the case where the internal_name given is blank or names no global
+    field: the command exits 2, its error line naming the flag and the fault,
+    before any request (blank) or after only the list read (unknown)."""
+    captured: dict = {}
+    _stub_post(
+        monkeypatch,
+        captured,
+        response_json={},
+        responses_by_url={
+            surface.global_field_url: _global_field_rows(surface.global_field_idx_key)
+        },
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        _create_field_by_internal_name(surface, internal_name)
+
+    methods = [r["method"] for r in captured["requests"]]
+    error_line = capsys.readouterr().err.splitlines()[-1]
+    expected_line = f"qiita: error: {surface.internal_name_flag}{expected_error}"
+    assert (exc_info.value.code, methods, error_line) == (2, expected_methods, expected_line)
+
+
+@pytest.mark.parametrize("surface", _FIELD_CLI_SURFACES)
+def test__add_study_field_create_args_link_flags_exclusive(surface, monkeypatch):
+    """Tests the case where `create-field` is given both the global field's idx
+    and its internal_name: argparse exits 2 before any request."""
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json={})
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                surface.subcommand,
+                "create-field",
+                "--study-idx",
+                "5",
+                "--display-name",
+                "pH of sample",
+                surface.global_fk_flag,
+                "7",
+                surface.internal_name_flag,
+                "ph",
+            ]
+        )
+
+    assert (exc_info.value.code, captured["requests"]) == (2, [])
+
+
+# Subcommands that take --study-export-id and have no export-id test of their own:
+# each case gives the subcommand, its remaining flags, and the request that it
+# sends once the study resolves to 7.
+_UNIQUE_FIELD_PAIR = {"unique_field_display_name": "host subject id", "unique_field_value": "HS-1"}
+_STUDY_EXPORT_ID_CASES = [
+    pytest.param(
+        ["biosample", "create"],
+        ["--owner-idx", "3", "--owner-biosample-id-field-name", "sid"]
+        + ["--owner-biosample-id-value", "S1"],
+        ("POST", URL_BIOSAMPLE_BY_STUDY),
+        {"owner_idx": 3, "owner_biosample_id_field_name": "sid", "owner_biosample_id_value": "S1"},
+        id="biosample-create",
+    ),
+    pytest.param(
+        ["biosample", "list-idxs"], [], ("GET", URL_BIOSAMPLE_LIST_BY_STUDY), None, id="list-idxs"
+    ),
+    pytest.param(
+        ["biosample", "list-fields"],
+        [],
+        ("GET", URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY),
+        None,
+        id="biosample-list-fields",
+    ),
+    pytest.param(
+        ["prep-sample", "list-fields"],
+        [],
+        ("GET", URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY),
+        None,
+        id="prep-sample-list-fields",
+    ),
+    pytest.param(
+        ["biosample", "create-field"],
+        ["--display-name", "pH", "--data-type", "text"],
+        ("POST", URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY),
+        {"display_name": "pH", "data_type": "text"},
+        id="biosample-create-field",
+    ),
+    pytest.param(
+        ["prep-sample", "create-field"],
+        ["--display-name", "pH", "--data-type", "text"],
+        ("POST", URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY),
+        {"display_name": "pH", "data_type": "text"},
+        id="prep-sample-create-field",
+    ),
+    pytest.param(
+        ["biosample", "get-by-unique-field"],
+        ["--unique-field-display-name", "host subject id", "--unique-field-value", "HS-1"],
+        ("POST", URL_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD),
+        _UNIQUE_FIELD_PAIR,
+        id="get-by-unique-field",
+    ),
+    pytest.param(
+        ["biosample", "patch-metadata-by-unique-field"],
+        ["--unique-field-display-name", "host subject id", "--unique-field-value", "HS-1"]
+        + ["--metadata", "pH=7"],
+        ("PATCH", URL_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD),
+        {**_UNIQUE_FIELD_PAIR, "metadata": {"pH": "7"}},
+        id="patch-metadata-by-unique-field",
+    ),
+]
+
+
+@pytest.mark.parametrize(("subcommand", "rest", "method_and_url", "body"), _STUDY_EXPORT_ID_CASES)
+def test_main_resolves_study_export_id(monkeypatch, subcommand, rest, method_and_url, body):
+    """Tests the case where a study-scoped subcommand names its study by
+    --study-export-id: the id is resolved through the study lookup, and the
+    request goes to the study it names."""
+    captured: dict = {}
+    _stub_post(
+        monkeypatch,
+        captured,
+        response_json={},
+        status=200,
+        responses_by_url={URL_STUDY_LOOKUP: {"resolved": {"QS7": 7}, "missing": []}},
+    )
+
+    rc = main(["--base-url", _BASE, *subcommand, "--study-export-id", "QS7", *rest])
+
+    sent = [(r["method"], r["url"], r["json"]) for r in captured["requests"]]
+    method, url_template = method_and_url
+    expected_sent = [
+        (
+            "POST",
+            f"{_BASE}{URL_STUDY_LOOKUP}",
+            {"key": EXPORT_ENTITY_ID, "values": ["QS7"], "return_key": IDX_KEY},
+        ),
+        (method, f"{_BASE}{url_template.format(study_idx=7)}", body),
+    ]
+    assert (rc, sent) == (0, expected_sent)
 
 
 # ---------------------------------------------------------------------------
@@ -5832,8 +6069,8 @@ def test_biosample_get_by_unique_field_requires_identifying_pair(monkeypatch, ca
     assert f"the following arguments are required: {omitted}" in capsys.readouterr().err
 
 
-def test_biosample_get_by_unique_field_requires_study_idx(monkeypatch, capsys):
-    """Tests the case where --study-idx is missing: the study is the only
+def test_biosample_get_by_unique_field_requires_study_flag(monkeypatch, capsys):
+    """Tests the case where no study flag is given: the study is the only
     thing filling the path template, so its absence must refuse rather than
     dial a path with a placeholder left unresolved."""
     from qiita_control_plane.cli.user import main
@@ -5857,7 +6094,8 @@ def test_biosample_get_by_unique_field_requires_study_idx(monkeypatch, capsys):
 
     assert exc.value.code == 2
     assert captured["requests"] == []
-    assert "the following arguments are required: --study-idx" in capsys.readouterr().err
+    expected_err = "one of the arguments --study-export-id --study-idx is required"
+    assert expected_err in capsys.readouterr().err
 
 
 def test_biosample_get_by_unique_field_rejects_blank_value(monkeypatch, capsys):

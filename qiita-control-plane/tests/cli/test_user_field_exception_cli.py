@@ -13,6 +13,7 @@ import pytest
 from qiita_common.api_paths import (
     URL_BIOSAMPLE_FIELD_EXCEPTION,
     URL_SEQUENCED_SAMPLE_FIELD_EXCEPTION,
+    URL_STUDY_LOOKUP,
 )
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 
@@ -73,13 +74,16 @@ def _url(surface: _Surface) -> str:
 
 
 def _serve(monkeypatch, *, existing: bool) -> list[dict]:
-    """Stub the transport: a GET finds an exception (with an ETag) when
-    `existing`, else 404; a PUT echoes an exception; a DELETE answers 204."""
+    """Stub the transport: the study lookup resolves export id QS5 to study 5; a
+    GET finds an exception (with an ETag) when `existing`, else 404; a PUT echoes
+    an exception; a DELETE answers 204."""
     requests: list[dict] = []
 
     def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
         requests.append({"method": method, "url": url, "headers": headers or {}, "json": json})
         req = httpx.Request(method, url)
+        if url.endswith(URL_STUDY_LOOKUP):
+            return httpx.Response(200, json={"resolved": {"QS5": 5}, "missing": []}, request=req)
         if method == "GET":
             if not existing:
                 return httpx.Response(404, json={"detail": "no exception"}, request=req)
@@ -230,3 +234,34 @@ def test_set_field_exception_refuses_a_bad_body_before_any_request(
     assert requests == []
     # The refusal is the body's, not argparse failing to know the verb.
     assert "invalid choice: 'set-field-exception'" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("surface", _SURFACES, ids=_IDS)
+@pytest.mark.parametrize(
+    ("verb", "existing", "extra", "methods"),
+    (
+        ("get-field-exception", True, (), ["GET"]),
+        (
+            "set-field-exception",
+            False,
+            ("--tier-override", "admin", "--reason", "PII"),
+            ["GET", "PUT"],
+        ),
+        ("clear-field-exception", True, (), ["GET", "DELETE"]),
+    ),
+    ids=("get", "set", "clear"),
+)
+def test_field_exception_by_study_export_id(monkeypatch, surface, verb, existing, extra, methods):
+    """Tests the case where a field-exception subcommand names its study by
+    --study-export-id: the id is resolved through the study lookup first, and
+    every later request goes to the study it names."""
+    requests = _serve(monkeypatch, existing=existing)
+    argv = _argv(surface, verb, *extra)
+    study_flag_at = argv.index("--study-idx")
+    argv[study_flag_at : study_flag_at + 2] = ["--study-export-id", "QS5"]
+
+    rc = main(argv)
+
+    sent = [(r["method"], r["url"]) for r in requests]
+    expected_sent = [("POST", _BASE + URL_STUDY_LOOKUP)] + [(m, _url(surface)) for m in methods]
+    assert (rc, sent) == (0, expected_sent)

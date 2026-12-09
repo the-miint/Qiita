@@ -32,7 +32,7 @@
   repointed away from or another profile also names, and one whose params the
   submission's builder no longer reproduces.
 - **Runbook for rebuilding a host index without contaminated contigs (#985):**
-  [`docs/runbooks/host-index-rebuild.md`](../runbooks/host-index-rebuild.md), from
+  [`docs/runbooks/host-index-rebuild.md`](../../runbooks/host-index-rebuild.md), from
   flagging to the successor masks and their `similar` output equivalences, written for the Epstein–Barr virus contigs (`chrEBV`,
   `HG02738#2#JBJXQK010000057.1`) in `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0.
 

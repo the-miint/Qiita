@@ -30,6 +30,7 @@ from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX
 from qiita_common.models import (
     MISSING_REASON_VALUE_COLUMN,
     FieldDataType,
+    FieldNearMatch,
     FieldWriteOutcome,
     MissingReasonRef,
     TerminologyTermRef,
@@ -57,6 +58,8 @@ from qiita_control_plane.repositories._sample_helpers import (
     GlobalMetadataRow,
     LocalWriteOnGloballyLinkedFieldError,
     MetadataChecklistUnknownError,
+    MetadataColumnClassification,
+    MetadataFieldTierError,
     MetadataParseError,
     MetadataRow,
     MetadataUnknownFieldsError,
@@ -75,7 +78,10 @@ from qiita_control_plane.repositories._sample_helpers import (
     _get_or_create_globally_linked_study_field,
     _get_or_create_local_study_field,
     _insert_metadata,
+    _is_near_match,
+    _near_match_key,
     _update_metadata,
+    classify_metadata_columns,
     coordinate_degree_bound,
     create_study_field,
     create_study_field_and_read_back,
@@ -115,6 +121,7 @@ from qiita_control_plane.testing.db_seeds import (
     retire_biosample_to_study_link,
     retire_prep_sample_to_study_link,
     seed_biosample_global_field,
+    seed_globally_linked_study_field,
     seed_local_study_field,
     seed_prep_sample_global_field,
     seed_study,
@@ -4882,6 +4889,96 @@ async def test_preflight_sample_metadata_global_internal_names_suppresses_shadow
     assert resolved_display == [(_global_resolved(alias_row, study_field_idx=alias_idx), "v")]
 
 
+async def _seed_field_named(ctx, spec, display_name: str, global_field_idx: int | None) -> None:
+    """Seed a study field named display_name on ctx's study: purely local when
+    global_field_idx is None, else linked to that global field."""
+    if global_field_idx is None:
+        await seed_local_study_field(
+            ctx["pool"],
+            spec=spec,
+            study_idx=ctx["study_idx"],
+            display_name=display_name,
+            created_by_idx=ctx["principal_idx"],
+        )
+    else:
+        await seed_globally_linked_study_field(
+            ctx["pool"],
+            spec=spec,
+            study_idx=ctx["study_idx"],
+            global_field_idx=global_field_idx,
+            display_name=display_name,
+            created_by_idx=ctx["principal_idx"],
+        )
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [BIOSAMPLE_METADATA_SPEC, PREP_SAMPLE_METADATA_SPEC],
+    ids=["biosample", "prep_sample"],
+)
+@pytest.mark.parametrize("linked_to_other_global", [False, True], ids=["local", "other-global"])
+async def test_preflight_sample_metadata_global_internal_names_display_name_field_taken(
+    ctx, spec, linked_to_other_global
+):
+    """Tests the case where, with global_internal_names, a key matches a global
+    field by internal_name and the study already has a field named for that
+    global's display_name that is purely local or linked to another global:
+    StudyFieldConflictError is raised, naming the key."""
+    gf_row = await _seed_global_field_for_spec(ctx, spec, FieldDataType.TEXT)
+    gf_other = await _seed_global_field_for_spec(ctx, spec, FieldDataType.TEXT)
+    found = gf_other.idx if linked_to_other_global else None
+    await _seed_field_named(ctx, spec, gf_row.display_name, found)
+
+    async with ctx["pool"].acquire() as conn:
+        with pytest.raises(StudyFieldConflictError) as excinfo:
+            await preflight_sample_metadata(
+                conn,
+                spec=spec,
+                study_idx=ctx["study_idx"],
+                metadata={gf_row.internal_name: "v"},
+                allow_local=True,
+                global_internal_names=True,
+                tiers=ADMIN_EVERYWHERE,
+            )
+
+    error = excinfo.value
+    outcome = (
+        error.display_name,
+        error.caller_key,
+        error.expected_global_field_idx,
+        error.found_global_field_idx,
+    )
+    assert outcome == (gf_row.display_name, gf_row.internal_name, gf_row.idx, found)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [BIOSAMPLE_METADATA_SPEC, PREP_SAMPLE_METADATA_SPEC],
+    ids=["biosample", "prep_sample"],
+)
+async def test_preflight_sample_metadata_global_internal_names_display_name_field_same_global(
+    ctx, spec
+):
+    """Tests the case where, with global_internal_names, a key matches a global
+    field by internal_name and the study's field named for that global's
+    display_name is linked to the same global: the key resolves to the global."""
+    gf_row = await _seed_global_field_for_spec(ctx, spec, FieldDataType.TEXT)
+    await _seed_field_named(ctx, spec, gf_row.display_name, gf_row.idx)
+
+    async with ctx["pool"].acquire() as conn:
+        resolved = await preflight_sample_metadata(
+            conn,
+            spec=spec,
+            study_idx=ctx["study_idx"],
+            metadata={gf_row.internal_name: "v"},
+            allow_local=True,
+            global_internal_names=True,
+            tiers=ADMIN_EVERYWHERE,
+        )
+
+    assert resolved == [(_global_resolved(gf_row, caller_key=gf_row.internal_name), "v")]
+
+
 @pytest.mark.parametrize(
     "spec",
     [BIOSAMPLE_METADATA_SPEC, PREP_SAMPLE_METADATA_SPEC],
@@ -4922,6 +5019,272 @@ async def test_preflight_sample_metadata_global_internal_names_duplicate_target(
 
     assert excinfo.value.global_field_idx == gf_row.idx
     assert set(excinfo.value.field_keys) == {internal_name, alias_name}
+
+
+# ---------------------------------------------------------------------------
+# classify_metadata_columns and near matching
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("collection_date", "collection date"),
+        ("Collection Date", "collection date"),
+        ("  COLLECTION__DATE ", "collection date"),
+        ("collection\tdate", "collection date"),
+    ],
+)
+def test__near_match_key(name, expected):
+    """Tests the case where a name differs from another only by case, by
+    underscores for spaces, or by repeated or surrounding whitespace: its key
+    ignores all of these."""
+    assert _near_match_key(name) == expected
+
+
+@pytest.mark.parametrize(
+    ("header", "name", "expected"),
+    [
+        ("Collection Date", "collection_date", True),
+        ("colection_date", "collection_date", True),
+        ("sample_type", "sample_time", False),
+        ("ph", "temp", False),
+        # The pair just above the cutoff (ratio 0.867) and the pair just below it (0.848).
+        ("collection_time", "collection_type", True),
+        ("collection_method", "collection_depth", False),
+    ],
+)
+def test__is_near_match(header, name, expected):
+    """Tests the case where a header equals a field name once normalized, is a
+    typo of it, or is a different name, including pairs either side of the
+    cutoff: only names at or above the cutoff are near matches."""
+    assert _is_near_match(_near_match_key(header), _near_match_key(name)) is expected
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [BIOSAMPLE_METADATA_SPEC, PREP_SAMPLE_METADATA_SPEC],
+    ids=["biosample", "prep_sample"],
+)
+async def test_classify_metadata_columns(ctx, spec):
+    """Tests the case where the columns fill a global field directly, a study
+    field linked to a global, and a purely-local field, and others name no field:
+    the first three resolve as preflight_sample_metadata resolves them, and each
+    of the rest is new, with the global and study-local names that it resembles,
+    all in input order."""
+    study_idx = ctx["study_idx"]
+    gf_direct = await _seed_global_field_for_spec(ctx, spec, FieldDataType.TEXT)
+    gf_aliased = await _seed_global_field_for_spec(ctx, spec, FieldDataType.TEXT)
+    gf_resembled = await _seed_global_field_for_spec(ctx, spec, FieldDataType.TEXT)
+    alias_name = unique_field_name("classify_alias")
+    local_name = unique_field_name("classify_local")
+    async with ctx["pool"].acquire() as conn, conn.transaction():
+        alias_idx, _ = await _get_or_create_globally_linked_study_field(
+            conn,
+            spec=spec,
+            study_idx=study_idx,
+            global_field_idx=gf_aliased.idx,
+            display_name=alias_name,
+            created_by_idx=ctx["principal_idx"],
+        )
+        local_idx, _, _ = await _get_or_create_local_study_field(
+            conn,
+            spec=spec,
+            study_idx=study_idx,
+            display_name=local_name,
+            created_by_idx=ctx["principal_idx"],
+            data_type=FieldDataType.NUMERIC,
+        )
+
+    # A new name with no near match, one equal to a global field's names once
+    # normalized, and a typo of the local field's name.
+    unrelated_column = unique_field_name("brand_new")
+    resembling_column = gf_resembled.display_name.replace(" ", "_").upper()
+    typo_column = local_name[:-1]
+    columns = [
+        unrelated_column,
+        gf_direct.display_name,
+        resembling_column,
+        alias_name,
+        typo_column,
+        local_name,
+    ]
+    async with ctx["pool"].acquire() as conn:
+        classification = await classify_metadata_columns(
+            conn, spec=spec, study_idx=study_idx, columns=columns, tiers=ADMIN_EVERYWHERE
+        )
+
+    alias_row = FieldRow(
+        idx=alias_idx,
+        display_name=alias_name,
+        data_type=FieldDataType.TEXT,
+        terminology_idx=None,
+        global_field_idx=gf_aliased.idx,
+        internal_name=gf_aliased.internal_name,
+    )
+    local_row = FieldRow(
+        idx=local_idx,
+        display_name=local_name,
+        data_type=FieldDataType.NUMERIC,
+        terminology_idx=None,
+        global_field_idx=None,
+        internal_name=None,
+    )
+    expected = MetadataColumnClassification(
+        resolved={
+            gf_direct.display_name: _global_resolved(gf_direct),
+            alias_name: _global_resolved(alias_row, study_field_idx=alias_idx),
+            local_name: _local_resolved(local_row),
+        },
+        new_columns={
+            unrelated_column: [],
+            resembling_column: [
+                FieldNearMatch(
+                    name=gf_resembled.display_name, source="global", name_kind="display_name"
+                ),
+                FieldNearMatch(
+                    name=gf_resembled.internal_name, source="global", name_kind="internal_name"
+                ),
+            ],
+            typo_column: [
+                FieldNearMatch(name=local_name, source="study", name_kind="display_name")
+            ],
+        },
+    )
+    expected_orders = (
+        [gf_direct.display_name, alias_name, local_name],
+        [unrelated_column, resembling_column, typo_column],
+    )
+    actual_orders = (list(classification.resolved), list(classification.new_columns))
+    assert (classification, actual_orders) == (expected, expected_orders)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [BIOSAMPLE_METADATA_SPEC, PREP_SAMPLE_METADATA_SPEC],
+    ids=["biosample", "prep_sample"],
+)
+async def test_classify_metadata_columns_global_internal_names(ctx, spec):
+    """Tests the case where the columns are keyed on global internal_names: a
+    column that is a global's internal_name resolves to it, and a column that is
+    another global's display_name is new, with that global's names offered and
+    labeled by namespace."""
+    gf_keyed = await _seed_global_field_for_spec(ctx, spec, FieldDataType.TEXT)
+    gf_displayed = await _seed_global_field_for_spec(ctx, spec, FieldDataType.TEXT)
+    columns = [gf_keyed.internal_name, gf_displayed.display_name]
+
+    async with ctx["pool"].acquire() as conn:
+        classification = await classify_metadata_columns(
+            conn,
+            spec=spec,
+            study_idx=ctx["study_idx"],
+            columns=columns,
+            tiers=ADMIN_EVERYWHERE,
+            global_internal_names=True,
+        )
+
+    expected = MetadataColumnClassification(
+        resolved={
+            gf_keyed.internal_name: _global_resolved(gf_keyed, caller_key=gf_keyed.internal_name)
+        },
+        new_columns={
+            gf_displayed.display_name: [
+                FieldNearMatch(
+                    name=gf_displayed.display_name, source="global", name_kind="display_name"
+                ),
+                FieldNearMatch(
+                    name=gf_displayed.internal_name, source="global", name_kind="internal_name"
+                ),
+            ]
+        },
+    )
+    assert classification == expected
+
+
+async def test_classify_metadata_columns_raises_on_repeated_column(ctx):
+    """Tests the case where a column appears twice: the classification raises
+    ValueError naming it, before any field is looked up."""
+    repeated_name = unique_field_name("classify_repeated")
+
+    async with ctx["pool"].acquire() as conn:
+        with pytest.raises(ValueError) as excinfo:
+            await classify_metadata_columns(
+                conn,
+                spec=BIOSAMPLE_METADATA_SPEC,
+                study_idx=ctx["study_idx"],
+                columns=[repeated_name, "other", repeated_name],
+                tiers=ADMIN_EVERYWHERE,
+            )
+
+    assert str(excinfo.value) == f"metadata columns must not repeat: {[repeated_name]}"
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [BIOSAMPLE_METADATA_SPEC, PREP_SAMPLE_METADATA_SPEC],
+    ids=["biosample", "prep_sample"],
+)
+async def test_classify_metadata_columns_raises_on_conflict(ctx, spec):
+    """Tests the case where a column is a global field's display_name and the
+    study holds a field of that name linked to a different global: the
+    classification raises StudyFieldConflictError rather than classifying it."""
+    study_idx = ctx["study_idx"]
+    gf_target = await _seed_global_field_for_spec(ctx, spec, FieldDataType.TEXT)
+    gf_other = await _seed_global_field_for_spec(ctx, spec, FieldDataType.TEXT)
+    async with ctx["pool"].acquire() as conn, conn.transaction():
+        await _get_or_create_globally_linked_study_field(
+            conn,
+            spec=spec,
+            study_idx=study_idx,
+            global_field_idx=gf_other.idx,
+            display_name=gf_target.display_name,
+            created_by_idx=ctx["principal_idx"],
+        )
+
+    async with ctx["pool"].acquire() as conn:
+        with pytest.raises(StudyFieldConflictError) as excinfo:
+            await classify_metadata_columns(
+                conn,
+                spec=spec,
+                study_idx=study_idx,
+                columns=[gf_target.display_name],
+                tiers=ADMIN_EVERYWHERE,
+            )
+
+    error = excinfo.value
+    actual = (error.display_name, error.expected_global_field_idx, error.found_global_field_idx)
+    assert actual == (gf_target.display_name, gf_target.idx, gf_other.idx)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [BIOSAMPLE_METADATA_SPEC, PREP_SAMPLE_METADATA_SPEC],
+    ids=["biosample", "prep_sample"],
+)
+async def test_classify_metadata_columns_raises_on_field_above_tier(ctx, spec):
+    """Tests the case where a column names a study-local field whose tier is
+    above the caller's: the classification raises MetadataFieldTierError naming
+    that column and the tier its field requires."""
+    study_idx = ctx["study_idx"]
+    restricted_name = unique_field_name("classify_restricted")
+    async with ctx["pool"].acquire() as conn, conn.transaction():
+        await _get_or_create_local_study_field(
+            conn,
+            spec=spec,
+            study_idx=study_idx,
+            display_name=restricted_name,
+            created_by_idx=ctx["principal_idx"],
+            tier_override=Tier.ADMIN,
+        )
+    member = CallerMetadataTiers(study_tiers={study_idx: Tier.MEMBER}, default=Tier.PUBLIC)
+
+    async with ctx["pool"].acquire() as conn:
+        with pytest.raises(MetadataFieldTierError) as excinfo:
+            await classify_metadata_columns(
+                conn, spec=spec, study_idx=study_idx, columns=[restricted_name], tiers=member
+            )
+
+    assert excinfo.value.refused == {restricted_name: Tier.ADMIN}
 
 
 # ---------------------------------------------------------------------------

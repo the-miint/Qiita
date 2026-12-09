@@ -37,6 +37,8 @@ from qiita_common.models._base import (
 from qiita_common.models.host_filter_profile import HostFilterResolution
 from qiita_common.models.reference import FieldDataType
 from qiita_common.models.sample_field import (
+    FieldKeyColumn,
+    FieldNearMatch,
     MetadataFieldScope,
     SampleGlobalFieldResponse,
     SampleStudyFieldCreateRequest,
@@ -156,39 +158,75 @@ class BiosampleStudyLinkResponse(BaseModel):
 # location, finish well inside the gateway's 60 s read timeout, and not hold the
 # per-owner insert lock (taken by each biosample INSERT until commit) past the
 # pool's 10 s command timeout, which would fail other imports for that owner.
-# The request body binds first: a real sheet runs ~34 bytes per metadata value,
+# The request body binds first: a real file runs ~34 bytes per metadata value,
 # so 25,000 values is ~0.85 MiB. With the batch writing its metadata in a few
-# statements, a 75-column sheet imports at ~9 ms per row, so that is ~3 s. The
-# row cap bounds batches of very narrow rows. A sheet over either cap is sent
+# statements, a 75-column file imports at ~9 ms per row, so that is ~3 s. The
+# row cap bounds batches of very narrow rows. A file over either cap is sent
 # in several requests.
 BIOSAMPLE_BULK_IMPORT_MAX_ROWS = 2_000
 BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES = 25_000
+
+# A batch's column list is capped too, since a column blank in every row costs
+# nothing in `rows`. The limit is set based on what a realistic user could
+# manually review, not on technical limits: each new column costs ~1 ms
+# (classified, then created as a study field) and ~26 bytes of the request body
+# (test-measured with 14 global biosample fields), so 200 columns add ~0.2 s and
+# ~5 KB, well inside the time and body limits above.
+BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS = 200
+
+BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH = 12
+_BULK_IMPORT_APPROVAL_CODE_PATTERN = rf"^[0-9a-f]{{{BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH}}}$"
+BIOSAMPLE_BULK_IMPORT_STALE_CODE = (
+    "Approval code {old_code} does not match the file's current report."
+)
+
+# The row settings that every row of one bulk biosample import must share.
+_BULK_IMPORT_SHARED_ROW_SETTINGS = (
+    "owner_idx",
+    "owner_biosample_id_field_name",
+    "global_internal_names",
+)
 
 
 class BiosampleBulkImportRequest(BaseModel):
     """Body for POST /api/v1/study/{study_idx}/biosample/bulk.
 
     One `rows` entry per biosample, each the SAME shape as the single-biosample
-    import — so a sheet of N biosamples loads in one call instead of N, one row per
+    import — so a file of N biosamples loads in one call instead of N, one row per
     biosample and one text cell per (biosample, field). The route applies the rows
     in ONE transaction — all succeed or nothing is written — and a failing row is
-    named by its index (counting from 0) so the caller can fix the sheet and
+    named by its index (counting from 0) so the caller can fix the file and
     resubmit. See `BiosampleImportRequest` for the per-row contract (text-valued
     metadata keyed on a field display_name, owner id, accessions,
     matrix_tube_id).
 
-    A batch is one sheet from one owner: every row names the same `owner_idx`
-    and the same `owner_biosample_id_field_name`. One owner means the batch
-    takes one per-owner insert lock, so two concurrent batches cannot take two
-    owners' locks in opposite orders and deadlock; one id field means a sheet's
-    id column becomes one unique field on the study, not several. Sizes are
-    capped by `BIOSAMPLE_BULK_IMPORT_MAX_ROWS` and
-    `BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES`.
+    A batch is one file from one owner: every row names the same `owner_idx`,
+    the same `owner_biosample_id_field_name` and the same `global_internal_names`.
+    One owner means the batch takes one per-owner insert lock, so two concurrent
+    batches cannot take two owners' locks in opposite orders and deadlock; one
+    id field means a file's id column becomes one unique field on the study,
+    not several. A batch's rows and metadata values are capped by
+    `BIOSAMPLE_BULK_IMPORT_MAX_ROWS` and `BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES`,
+    and its columns by `BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS`.
+
+    `columns` names every metadata and attribute column of the file, in file
+    order and without the owner_biosample_id column; every metadata key and
+    attribute that a row carries is among them, so a column that no row carries
+    was blank in every row. A column that a row carries as a metadata key is a
+    metadata column even when it is named like an attribute, and no row may then
+    set that attribute; a column named like an attribute that no row carries as
+    a metadata key is that attribute's column. `approval_code`, when given, is
+    the `approval_code` of a `BiosampleBulkImportPreview` that an earlier
+    request was answered with; it approves that preview's report, so any file
+    that produces the same report on the same study, with the same
+    `global_internal_names` setting, is approved by it.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     rows: list[BiosampleImportRequest] = Field(min_length=1)
+    columns: list[NonBlankName] = Field(max_length=BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS)
+    approval_code: Annotated[str, Field(pattern=_BULK_IMPORT_APPROVAL_CODE_PATTERN)] | None = None
 
     @field_validator("rows", mode="before")
     @classmethod
@@ -199,7 +237,7 @@ class BiosampleBulkImportRequest(BaseModel):
         if len(rows) > BIOSAMPLE_BULK_IMPORT_MAX_ROWS:
             raise ValueError(
                 f"at most {BIOSAMPLE_BULK_IMPORT_MAX_ROWS} rows per request, got"
-                f" {len(rows)}; send the sheet in several requests"
+                f" {len(rows)}; send the file in several requests"
             )
         values = sum(
             len(row["metadata"])
@@ -209,27 +247,143 @@ class BiosampleBulkImportRequest(BaseModel):
         if values > BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES:
             raise ValueError(
                 f"at most {BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES} metadata values"
-                f" per request, got {values} across {len(rows)} rows; send the sheet"
+                f" per request, got {values} across {len(rows)} rows; send the file"
                 " in several requests"
             )
         return rows
 
     @model_validator(mode="after")
-    def _one_owner_and_one_id_field(self) -> BiosampleBulkImportRequest:
+    def _rows_share_batch_settings(self) -> BiosampleBulkImportRequest:
         first = self.rows[0]
         for i, row in enumerate(self.rows):
-            if row.owner_idx != first.owner_idx:
+            for setting in _BULK_IMPORT_SHARED_ROW_SETTINGS:
+                first_value, row_value = getattr(first, setting), getattr(row, setting)
+                if row_value != first_value:
+                    raise ValueError(
+                        f"every row must name the same {setting}: row 0 has"
+                        f" {first_value!r}, row {i} has {row_value!r} (rows count from 0)"
+                    )
+        return self
+
+    @model_validator(mode="after")
+    def _rows_within_columns(self) -> BiosampleBulkImportRequest:
+        check_no_repeats(self.columns, field="columns")
+        id_field = self.rows[0].owner_biosample_id_field_name
+        if id_field in self.columns:
+            raise ValueError(f"columns must not list the owner_biosample_id field {id_field!r}")
+
+        # A row's columns are its metadata keys and the attributes that it sets.
+        listed = set(self.columns)
+        attribute_row_for: dict[str, int] = {}
+        metadata_row_for: dict[str, int] = {}
+        for i, row in enumerate(self.rows):
+            set_attributes = [a for a in BIOSAMPLE_ATTRIBUTE_FIELDS if getattr(row, a) is not None]
+            unlisted = [c for c in [*row.metadata, *set_attributes] if c not in listed]
+            if unlisted:
                 raise ValueError(
-                    f"every row must name the same owner_idx: row 0 has"
-                    f" {first.owner_idx}, row {i} has {row.owner_idx} (rows count from 0)"
+                    f"row {i} (rows count from 0) has column(s) not in columns: {unlisted}"
                 )
-            if row.owner_biosample_id_field_name != first.owner_biosample_id_field_name:
+            for attribute in set_attributes:
+                attribute_row_for.setdefault(attribute, i)
+            for key in row.metadata:
+                metadata_row_for.setdefault(key, i)
+
+        # A column is one kind throughout, since the report gives it one entry.
+        for column, i in attribute_row_for.items():
+            if column in metadata_row_for:
                 raise ValueError(
-                    "every row must name the same owner_biosample_id_field_name: row 0"
-                    f" has {first.owner_biosample_id_field_name!r}, row {i} has"
-                    f" {row.owner_biosample_id_field_name!r} (rows count from 0)"
+                    f"column {column!r} is set as a biosample attribute in row {i} and"
+                    f" carried as a metadata key in row {metadata_row_for[column]} (rows"
+                    " count from 0); a column must be one or the other"
                 )
         return self
+
+    @property
+    def attribute_columns(self) -> list[str]:
+        """Return the attribute columns, in file order: a column named like a
+        biosample attribute that no row carries as a metadata key. Every other
+        column is a metadata column."""
+        metadata_keys = {key for row in self.rows for key in row.metadata}
+        attribute_columns = [
+            c for c in self.columns if c in BIOSAMPLE_ATTRIBUTE_FIELDS and c not in metadata_keys
+        ]
+        return attribute_columns
+
+
+class BiosampleBulkImportGlobalFieldColumn(BaseModel):
+    """A column that fills a global field, matched on the field's `matched_on` name."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    column: str
+    matched_on: FieldKeyColumn
+    internal_name: str
+    display_name: str
+    data_type: FieldDataType
+
+
+class BiosampleBulkImportStudyFieldColumn(BaseModel):
+    """A column that fills an existing study field, with the internal_name of the
+    global field that the study field is linked to, or None when it is purely
+    local."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    column: str
+    data_type: FieldDataType
+    linked_global_internal_name: str | None
+
+
+class BiosampleBulkImportNewStudyFieldColumn(BaseModel):
+    """A name that matches no field and would become a new study-local text
+    field (a metadata column, or the owner_biosample_id field, which is created
+    unique), with the field names that it resembles."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    column: str
+    near_matches: list[FieldNearMatch]
+
+
+class BiosampleBulkImportBlankCells(BaseModel):
+    """How many of a column's `row_count` cells are blank."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    column: str
+    blank_count: Annotated[int, Field(ge=1)]
+    row_count: Annotated[int, Field(ge=1)]
+
+
+class BiosampleBulkImportReport(BaseModel):
+    """How a bulk biosample import would use each column of its file: the
+    metadata columns that fill a global field, fill an existing study field, or
+    would become new local text fields; the metadata and attribute columns with
+    blank cells; the metadata columns blank in every row, which are skipped; and
+    the owner_biosample_id field when the import would create it, or None when
+    the study already has it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    global_field_columns: list[BiosampleBulkImportGlobalFieldColumn]
+    study_field_columns: list[BiosampleBulkImportStudyFieldColumn]
+    new_study_local_field_columns: list[BiosampleBulkImportNewStudyFieldColumn]
+    blank_cells: list[BiosampleBulkImportBlankCells]
+    blank_attribute_cells: list[BiosampleBulkImportBlankCells]
+    empty_columns: list[str]
+    new_owner_biosample_id_field: BiosampleBulkImportNewStudyFieldColumn | None
+
+
+class BiosampleBulkImportPreview(BaseModel):
+    """The `detail` of a bulk biosample import that needs approval and created
+    nothing: the report, and the approval code that approves that report and
+    no other."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    message: str
+    approval_code: str
+    report: BiosampleBulkImportReport
 
 
 class BiosampleBulkImportResponse(BaseModel):
