@@ -20,10 +20,10 @@ from qiita_compute_orchestrator.krepp_build import (
     JEST_VERSION_FILE,
     MANIFEST_JEST_NULL_TRIALS_KEY,
     MANIFEST_JEST_VERSION_KEY,
-    PARTIAL_SUFFIX,
     KreppBuildInvalid,
 )
 from qiita_compute_orchestrator.miint import open_miint_conn
+from qiita_compute_orchestrator.publish import PARTIAL_SUFFIX
 
 _JOB = "qiita_compute_orchestrator.jobs.krepp_index_register"
 

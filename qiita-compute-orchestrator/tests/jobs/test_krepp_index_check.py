@@ -15,10 +15,10 @@ from qiita_compute_orchestrator.derived_store import krepp_build_relpath
 from qiita_compute_orchestrator.jobs import krepp_index_check as job
 from qiita_compute_orchestrator.krepp_build import (
     JEST_LABELLED_TREE,
-    PARTIAL_SUFFIX,
     KreppBuildInvalid,
 )
 from qiita_compute_orchestrator.node_cache import all_files
+from qiita_compute_orchestrator.publish import PARTIAL_SUFFIX
 
 _JOB = "qiita_compute_orchestrator.jobs.krepp_index_check"
 

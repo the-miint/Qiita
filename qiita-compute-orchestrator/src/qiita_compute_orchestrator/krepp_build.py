@@ -37,6 +37,7 @@ import duckdb
 
 from .derived_store import KREPP_INDEX_SUBDIR
 from .node_cache import MANIFEST, SHA256SUMS, SealedFolderInvalid, all_files, seal
+from .publish import published
 
 JEST_SUBDIR = "jest"
 JEST_LABELLED_TREE = f"{JEST_SUBDIR}/labelled.nwk"
@@ -75,10 +76,6 @@ MANIFEST_JEST_NULL_TRIALS_KEY = "jest_null_trials"
 MANIFEST_JEST_VERSION_KEY = "jest_version"
 JEST_VERSION_FILE = "jest_version.txt"
 _JEST_VERSION_LINE = re.compile(r"JEST (\S+)\n?")
-# The name a file is copied to before it is renamed into place, so a copy cut short (a
-# walltime kill, a lost node) leaves no truncated file for a retry to refuse; a retry
-# deletes a leftover one first, since the sealing step refuses a file not in a build.
-PARTIAL_SUFFIX = ".partial"
 
 
 class KreppBuildInvalid(SealedFolderInvalid):
@@ -184,23 +181,17 @@ def stray_files(folder: Path, inventory: Inventory) -> list[str]:
 
 
 def copy_unless_present(src: Path, dst: Path, *, check: str, differs: str) -> None:
-    """Copy `src` to `dst` (copy_into_place), or keep `dst` when it already holds the
-    same bytes (a retry). Raises KreppBuildInvalid(`check`, `differs`) when it holds
+    """Copy `src` to `dst` (``publish.published``; the sealing step refuses a leftover
+    partial, as a file not in a build), or keep `dst` when it already holds the same
+    bytes (a retry). Raises KreppBuildInvalid(`check`, `differs`) when it holds
     others."""
     if dst.exists():
         if not filecmp.cmp(src, dst, shallow=False):
             raise KreppBuildInvalid(check, differs)
         return
     dst.parent.mkdir(parents=True, exist_ok=True)
-    copy_into_place(src, dst)
-
-
-def copy_into_place(src: Path, dst: Path) -> None:
-    """Copy `src` to `dst` by way of PARTIAL_SUFFIX."""
-    partial = dst.with_name(dst.name + PARTIAL_SUFFIX)
-    partial.unlink(missing_ok=True)
-    shutil.copyfile(src, partial)
-    os.replace(partial, dst)
+    with published(dst) as (partial,):
+        shutil.copyfile(src, partial)
 
 
 def read_jest_version(made: Path) -> str:

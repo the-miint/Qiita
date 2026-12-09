@@ -43,12 +43,12 @@ from pathlib import Path
 
 from .config import get_settings, resolve_path_node_local
 from .derived_store import relative_path_under
+from .publish import PARTIAL_SUFFIX
 
 SHA256SUMS = "SHA256SUMS"
 MANIFEST = "manifest.json"
 # Lock files, one per cached folder, under PATH_NODE_LOCAL.
 LOCK_DIR = ".locks"
-_PARTIAL_SUFFIX = ".partial"
 _CHUNK = 8 << 20
 
 # `probe`'s exit codes; the readiness probe script maps each to the node-cache row.
@@ -236,7 +236,7 @@ def _locked(root: Path, relpath: str) -> Iterator[None]:
 
 
 def _partial(target: Path) -> Path:
-    return target.parent / f".{target.name}{_PARTIAL_SUFFIX}"
+    return target.parent / f".{target.name}{PARTIAL_SUFFIX}"
 
 
 def _copy_hashed(src: Path, dst: Path, want: str) -> None:
