@@ -161,6 +161,7 @@ from ..deps import (
     get_db_pool,
     get_flight_signing_key,
     get_scratch_staging,
+    get_snapshot_conn_factory,
     get_tx_conn_factory,
 )
 from ..preflight import open_blob
@@ -819,6 +820,7 @@ async def get_sequenced_pool_alignment_cohort(
     sequenced_pool_idx: Annotated[int, Field(gt=0)],
     alignment_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     caller: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
     _pool_in_run: None = Depends(require_sequenced_pool_in_run),
@@ -891,10 +893,10 @@ async def get_sequenced_pool_alignment_cohort(
                 include_deprecated_upstream=include_deprecated_upstream,
             )
         if exact and prep_sample_idxs:
-            cohort, left_out = await _exact_cohort(pool, alignment_idx, prep_sample_idxs)
+            cohort, left_out = await _exact_cohort(snapshot, alignment_idx, prep_sample_idxs)
         elif admitted:
             cohort, left_out = await _upstream_read_cohort(
-                pool, alignment_idx, cohort, admitted, as_of_event
+                snapshot, alignment_idx, cohort, admitted, as_of_event
             )
     return PoolAlignmentCohort(
         sequencing_run_idx=sequencing_run_idx,
@@ -906,7 +908,7 @@ async def get_sequenced_pool_alignment_cohort(
 
 
 async def _upstream_read_cohort(
-    pool: asyncpg.Pool,
+    snapshot: TxConnFactory,
     alignment_idx: int,
     cohort: list[int],
     admitted: frozenset[DefinitionKind],
@@ -916,7 +918,7 @@ async def _upstream_read_cohort(
     upstream kinds, under `as_of_event`'s decision set when given: the prep_samples it
     keeps, and those it leaves out (`definition_resolver.upstream_read_left_out`) with
     their biosample handles; both ascending."""
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    async with snapshot() as conn:
         resolution = await resolve_group(
             conn,
             kind=DefinitionKind.ALIGNMENT,
@@ -949,12 +951,12 @@ async def _with_handles(
 
 
 async def _exact_cohort(
-    pool: asyncpg.Pool, alignment_idx: int, prep_sample_idxs: list[int]
+    snapshot: TxConnFactory, alignment_idx: int, prep_sample_idxs: list[int]
 ) -> tuple[list[int], list[PoolAlignmentCohortLeftOut]]:
     """`prep_sample_idxs` read under `alignment_idx` alone (`resolve_exact`): those it
     resolves `processed`, and those it leaves out (`definition_resolver.NO_RUN_TO_READ`
     states the rule), each with its biosample's accession and `QB<n>` handle; both ascending."""
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    async with snapshot() as conn:
         resolution = await resolve_exact(
             conn,
             kind=DefinitionKind.ALIGNMENT,

@@ -82,6 +82,7 @@ from ..deps import (
     get_data_plane_url,
     get_db_pool,
     get_flight_signing_key,
+    get_snapshot_conn_factory,
     get_tx_conn_factory,
 )
 from ..dispatch import schedule_dispatch
@@ -549,6 +550,7 @@ async def create_alignment_cohort_doget_ticket(
     alignment_idx: Annotated[int, Field(gt=0)],
     body: AlignmentCohortDoGetTicketRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     signing_key: bytes = Depends(get_flight_signing_key),
     caller: HumanUser = Depends(require_complete_profile),
     _scope: Principal = Depends(require_scope(Scope.ALIGNMENT_DOGET)),
@@ -596,10 +598,7 @@ async def create_alignment_cohort_doget_ticket(
     )
     cohort = read.cohort
     try:
-        async with (
-            pool.acquire() as conn,
-            conn.transaction(isolation="repeatable_read", readonly=True),
-        ):
+        async with snapshot() as conn:
             groups = await load_groups_as_of(conn, body.as_of_event)
             if read.exact:
                 resolution = await resolve_exact(

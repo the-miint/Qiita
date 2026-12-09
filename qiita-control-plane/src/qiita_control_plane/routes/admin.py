@@ -66,7 +66,13 @@ from ..auth.tickets import sign_ticket
 from ..auth.token import mint_api_token
 from ..block_read import READ_MASKED_TABLE
 from ..definition_resolver import cohort_refusal, resolve_exact, resolve_group
-from ..deps import TxConnFactory, get_db_pool, get_flight_signing_key, get_tx_conn_factory
+from ..deps import (
+    TxConnFactory,
+    get_db_pool,
+    get_flight_signing_key,
+    get_snapshot_conn_factory,
+    get_tx_conn_factory,
+)
 from ..repositories.block import MASK_SAMPLE_COMPLETED
 from ..repositories.mask_definition import fetch_mask_definition_by_idx
 from ..repositories.study_access import fetch_grantee_by_email
@@ -685,7 +691,7 @@ _MASKED_EXPORT_ROSTER_SQL = (
 @router.get(PATH_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT)
 async def export_masked_read_manifest(
     sequenced_pool_idx: int,
-    pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     _role: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
     _scope: Principal = Depends(require_scope(Scope.ADMIN_MASKED_READ_EXPORT)),
     mask_idx: int = Query(gt=0),
@@ -722,7 +728,7 @@ async def export_masked_read_manifest(
     One read-only snapshot, so the roster and its resolution see one state of the
     gates, tickets and output-equivalence verdicts.
     """
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    async with snapshot() as conn:
         run_idx = await conn.fetchval(
             "SELECT sequencing_run_idx FROM qiita.sequenced_pool WHERE idx = $1",
             sequenced_pool_idx,
@@ -767,7 +773,7 @@ async def export_masked_read_manifest(
 @router.post(PATH_ADMIN_MASKED_READ_EXPORT_TICKET, status_code=201)
 async def create_masked_read_export_ticket(
     body: MaskedReadExportTicketRequest,
-    pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     signing_key: bytes = Depends(get_flight_signing_key),
     _role: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
     _scope: Principal = Depends(require_scope(Scope.ADMIN_MASKED_READ_EXPORT)),
@@ -808,7 +814,7 @@ async def create_masked_read_export_ticket(
 
     # One snapshot for the mask's status, its gate and the resolution, so the mode
     # picked (exact or group) matches the status the resolution reads.
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    async with snapshot() as conn:
         row = await conn.fetchrow(
             "SELECT md.mask_idx, md.status, md.deprecation_reason, msamp.state AS mask_state"
             "  FROM qiita.mask_definition md"

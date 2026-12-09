@@ -2076,7 +2076,7 @@ async def lookup_biosample_by_matrix_tube_id(
 )
 async def resolve_biosample_roster(
     body: RosterResolveRequest,
-    pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     user: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
     _study_scope: Principal = Depends(require_scope(Scope.STUDY_READ)),
@@ -2096,7 +2096,7 @@ async def resolve_biosample_roster(
     read-only snapshot, so a concurrent retire cannot mix two states.
     """
     _ = user
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    async with snapshot() as conn:
         facts = await fetch_roster_facts(conn, body.rows)
     resolved, problems = classify_roster(body.rows, facts)
     if problems:
