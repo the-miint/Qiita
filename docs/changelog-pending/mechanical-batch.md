@@ -3,9 +3,14 @@
 - **The CLI exits through `sys.exit` everywhere (#TBD).** Six `raise SystemExit(1)` sites in
   `cli/_bootstrap.py` and `cli/user/pool.py` call `sys.exit(1)`; status and messages are
   unchanged.
-- **`submit-bcl-convert` and `submit-pacbio-ingest` read `--preflight-blob` once (#TBD).**
-  The bytes they upload are the bytes they validate: the pre-flight readers take those
-  bytes and load them with `load_db_bytes`, as the server's reader does.
+- **`submit-bcl-convert`, `submit-pacbio-ingest` and `submit-golay-demux` read
+  `--preflight-blob` once (#TBD).** The bytes they upload are the bytes they validate: the
+  pre-flight readers take those bytes and load them with `load_db_bytes`, as the server's
+  reader does. `submit-golay-demux` therefore refuses a legacy CSV sheet up front; the
+  runner never accepted one, since it loads the stored blob as SQLite.
+- **A missing or unreadable `--preflight-blob` says so (#TBD).** The three submit
+  commands answer "does not exist" for a missing path and quote the OS error (such as
+  "Permission denied") for one they cannot read, where they said "is not a regular file".
 - **`bcl_convert_prep` loads the pool's pre-flight in memory (#TBD).** It no longer writes
   `preflight.db` into the step workspace (and so into its manifest), and the connection
   that it hands to `save_bclconvert_v1_csv` now has the shipped schema patches applied and

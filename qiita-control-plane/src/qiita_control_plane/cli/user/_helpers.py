@@ -3,6 +3,7 @@
 import argparse
 import math
 import sqlite3
+import stat
 import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -71,11 +72,21 @@ def _resolve_run_folder(
 
 def _read_preflight_blob(path: Path, parser: argparse.ArgumentParser) -> bytes:
     """Read the --preflight-blob file once, for both the local parse and the upload,
-    so what is validated is what is uploaded. A path that is not a regular file, or
-    an empty file, exits 2 via `parser.error` before any network call."""
-    if not path.is_file():
-        parser.error(f"--preflight-blob {path} is not a regular file")
-    blob = path.read_bytes()
+    so what is validated is what is uploaded.
+
+    A missing path, a path that cannot be read (the OS error is quoted, so a
+    permission problem says so), a path that is not a regular file, and an empty
+    file each exit 2 via `parser.error` before any network call. `stat` is called
+    rather than `Path.is_file`, which answers False for a path it cannot look at."""
+    try:
+        mode = path.stat().st_mode
+        if not stat.S_ISREG(mode):
+            parser.error(f"--preflight-blob {path} is not a regular file")
+        blob = path.read_bytes()
+    except FileNotFoundError:
+        parser.error(f"--preflight-blob {path} does not exist")
+    except OSError as exc:
+        parser.error(f"--preflight-blob {path}: cannot read: {exc.strerror}")
     if not blob:
         parser.error(f"--preflight-blob {path} is empty")
     return blob

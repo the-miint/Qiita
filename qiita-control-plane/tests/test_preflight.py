@@ -26,6 +26,7 @@ real sheet semantics: `pacbio_absquant` + a filled `twist_adaptor_id` +
 from __future__ import annotations
 
 import argparse
+import os
 import sqlite3
 
 import pytest
@@ -446,16 +447,43 @@ def test_control_samples_counts_a_control_with_no_accession_rather_than_dropping
 
 @pytest.mark.parametrize(
     ("kind", "message"),
-    [("directory", "is not a regular file"), ("empty-file", "is empty")],
+    [
+        ("missing", "does not exist"),
+        ("directory", "is not a regular file"),
+        ("empty-file", "is empty"),
+    ],
 )
 def test_read_preflight_blob_refuses_an_unusable_path(tmp_path, kind, message):
-    """Tests the cases where --preflight-blob names a directory or an empty file:
-    the read exits through the parser with a message naming the path."""
+    """Tests the cases where --preflight-blob names a missing path, a directory or
+    an empty file: the read exits through the parser with a message naming the path."""
     from qiita_control_plane.cli.user._helpers import _read_preflight_blob
 
     path = tmp_path
-    if kind == "empty-file":
+    if kind == "missing":
+        path = tmp_path / "absent.db"
+    elif kind == "empty-file":
         path = tmp_path / "empty.db"
         path.write_bytes(b"")
     with pytest.raises(RaisingParser.Error, match=f"--preflight-blob {path} {message}"):
         _read_preflight_blob(path, RaisingParser())
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any permission bits")
+@pytest.mark.parametrize("locked", ["file", "parent"])
+def test_read_preflight_blob_names_a_permission_failure(tmp_path, locked):
+    """Tests the cases where the pre-flight file, or the directory holding it, cannot
+    be read: the message says permission was denied, not that the path is not a
+    regular file."""
+    from qiita_control_plane.cli.user._helpers import _read_preflight_blob
+
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    path = parent / "preflight.db"
+    path.write_bytes(b"SQLite format 3\x00")
+    target = path if locked == "file" else parent
+    target.chmod(0)
+    try:
+        with pytest.raises(RaisingParser.Error, match="cannot read: Permission denied"):
+            _read_preflight_blob(path, RaisingParser())
+    finally:
+        target.chmod(0o700)
