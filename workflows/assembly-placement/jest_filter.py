@@ -11,8 +11,9 @@ Reads, from params.json inputs:
 - `jest_inputs`: a directory holding `labelled.nwk` (the build's tree with JEST's
   edge numbers and clade labels), JEST's two nulls for that tree (`pre_null.json`,
   `post_null.json`) and `settings.json` (`pre_alpha`, `post_alpha`, and `trials`, the
-  nulls' trial count), written by `contig_place` from the build and from
-  `qiita_common.placement_constants`.
+  nulls' trial count). `contig_place` hard-links the first three from the build's
+  master copy, which this step reads and does not change, and writes `settings.json`
+  from `qiita_common.placement_constants`.
 
 Runs `JEST subgenome-consensus` once over the MAG contigs that the index placed, as a
 jplace whose tree is `labelled.nwk`, with a genome map that weights each contig by its

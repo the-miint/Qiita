@@ -278,6 +278,14 @@ The **device numbers** of `<persistent>/ducklake` and `<scratch>/ticket` /
 separate filesystems"). Matching numbers mean both are on one mount; raise it with
 infra before going on.
 
+`PATH_DERIVED` and `<scratch>/ticket`, by contrast, must be one filesystem: a placement
+hard-links its krepp build's JEST files into its ticket workspace
+([storage](../architecture/storage.md)). Their device numbers must match:
+```bash
+# [either]
+stat -c '%n  device=%d' "$PATH_DERIVED" <scratch>/ticket
+```
+
 ### 0.4 nginx + TLS + DNS
 
 Required:

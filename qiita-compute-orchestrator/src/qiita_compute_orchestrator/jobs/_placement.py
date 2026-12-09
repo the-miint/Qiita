@@ -25,10 +25,9 @@ from qiita_common.placement_constants import (
     PLACER_VERSION_BINDING,
 )
 
-from ..config import get_settings
 from ..data_plane_client import open_assembly_chunk_stream
-from ..derived_store import KREPP_INDEX_SUBDIR, relative_path_under
-from ..node_cache import materialize
+from ..derived_store import KREPP_INDEX_SUBDIR
+from ..node_cache import master_path, materialize
 from ..subject import stage_subject
 
 # Which placement step records the minted settings and which refuses a record that
@@ -88,7 +87,7 @@ def open_build(reference_index_idx: str, relpath: str, sums_sha256: str) -> Buil
     return Build(
         reference_index_idx=int(reference_index_idx),
         folder=folder,
-        master=relative_path_under(get_settings().path_derived, relpath),
+        master=master_path(relpath),
     )
 
 

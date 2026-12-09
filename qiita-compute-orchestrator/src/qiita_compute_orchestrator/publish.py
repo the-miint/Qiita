@@ -3,8 +3,8 @@
 A file is written to a `.partial` sibling and renamed into place (``os.replace``, one
 step on one filesystem) once it is complete. A write cut short (a walltime kill, an
 OOM kill, a lost node) leaves no truncated file at the path for a retry to take as
-done or to refuse; the partial is removed when the write fails, and a retry removes
-one a killed run left.
+done or to refuse. The partial is removed when the write fails, and a retry removes a
+partial that a killed run left.
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ def partial_path(path: Path) -> Path:
 
 @contextmanager
 def published(*paths: Path) -> Iterator[tuple[Path, ...]]:
-    """Yield each of `paths`' partial (``partial_path``) to write; when the block ends
-    without raising, rename each into place, in order. The partials are removed
+    """Yield the partial path (``partial_path``) for each of `paths`, to write; when the
+    block ends without raising, rename each into place, in order. The partials are removed
     before the block and after it."""
     partials = tuple(partial_path(p) for p in paths)
     for partial in partials:

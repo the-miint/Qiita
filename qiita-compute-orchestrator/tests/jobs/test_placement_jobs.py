@@ -3,6 +3,7 @@ contigs staged in place of the lake stream and the build in place of the node ca
 
 from __future__ import annotations
 
+import errno
 import json
 import re
 import shutil
@@ -66,7 +67,11 @@ def build(krepp_built_index, tmp_path, monkeypatch):
     (folder / MANIFEST).write_text(
         json.dumps({MANIFEST_JEST_NULL_TRIALS_KEY: 3, MANIFEST_JEST_VERSION_KEY: JEST_VERSION})
     )
-    b = _placement.Build(reference_index_idx=77, folder=folder, master=folder)
+    # The master is another folder with the same files, as a node's copy is, so a test
+    # can tell which one a step read.
+    master = tmp_path / "master"
+    shutil.copytree(folder, master)
+    b = _placement.Build(reference_index_idx=77, folder=folder, master=master)
     for module in (contig_place, njoin_place):
         monkeypatch.setattr(module, "open_build", lambda *_a: b)
 
@@ -188,6 +193,17 @@ async def test_contig_place_refuses_a_build_whose_nulls_another_jest_made(
     image may refuse its nulls, or read them otherwise, after the placement ran."""
     (build.folder / MANIFEST).write_text(json.dumps({MANIFEST_JEST_NULL_TRIALS_KEY: 3, **recorded}))
     with pytest.raises(RuntimeError, match=f"{named}.*run JEST {JEST_VERSION}"):
+        await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws")
+
+
+async def test_contig_place_names_the_filesystem_rule_when_a_link_crosses_filesystems(
+    build, tmp_path, placer_version, monkeypatch
+):
+    def _cross(src, dst):
+        raise OSError(errno.EXDEV, "Invalid cross-device link", str(src))
+
+    monkeypatch.setattr(contig_place.os, "link", _cross)
+    with pytest.raises(RuntimeError, match="PATH_DERIVED and PATH_SCRATCH must be one filesystem"):
         await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws")
 
 
