@@ -74,7 +74,7 @@ from qiita_control_plane.testing.dispatch import (
     opened_data_plane_gate,
     wait_until_gated,
 )
-from qiita_control_plane.testing.postgres import POSTGRES_POOL_MAX_SIZE
+from qiita_control_plane.testing.postgres import POSTGRES_POOL_MAX_SIZE, until_advisory_lock_awaited
 from qiita_control_plane.testing.unique_names import (
     unique_accession,
     unique_ena_accession,
@@ -2098,23 +2098,17 @@ async def test_failed_reimport_keeps_the_study_an_earlier_batch_created(
     await _cleanup_study(postgres_pool, accession)
 
 
-async def _wait_for_a_study_lock_waiter(postgres_pool, accession: str) -> None:
-    """Wait until an import waits on *accession*'s study lock in this test's database.
-
-    pg_locks is cluster-wide, and each xdist worker has its own database on the same
-    server, so another worker's waiter must not count."""
-    for _ in range(200):
-        if await postgres_pool.fetchval(
-            "SELECT count(*) FROM pg_locks"
-            " WHERE locktype = 'advisory' AND classid = $1 AND objid = hashtext($2)::oid"
-            " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
-            " AND NOT granted",
-            STUDY_ACCESSION_LOCK_CLASS,
-            accession,
-        ):
-            return
-        await asyncio.sleep(0.05)
-    raise AssertionError("no import is waiting on the study lock")
+async def _wait_for_a_study_lock_waiter(postgres_pool, accession: str, task) -> None:
+    """Wait until `task` waits on *accession*'s study lock, failing if it ended first.
+    The lock's second key is `hashtext(accession)`, as `pg_locks` shows it."""
+    key = await postgres_pool.fetchval("SELECT hashtext($1)::oid", accession)
+    await asyncio.wait_for(
+        until_advisory_lock_awaited(
+            postgres_pool, lock_class=STUDY_ACCESSION_LOCK_CLASS, key=key, task=task
+        ),
+        timeout=10,
+    )
+    assert not task.done(), "the second import ended without waiting on the study lock"
 
 
 async def test_study_lock_wait_gives_up_naming_the_accession(
@@ -2186,7 +2180,7 @@ async def test_concurrent_first_imports_of_one_accession_serialize_on_the_study(
     task_a = schedule_ena_import_batch(batch_app, items=items_a, principal=admin_principal)
     await entered.wait()
     task_b = schedule_ena_import_batch(batch_app, items=items_b, principal=admin_principal)
-    await _wait_for_a_study_lock_waiter(postgres_pool, accession)
+    await _wait_for_a_study_lock_waiter(postgres_pool, accession, task_b)
     release.set()
     await asyncio.gather(task_a, task_b)
 

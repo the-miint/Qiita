@@ -49,6 +49,7 @@ from qiita_control_plane.testing.db_teardown import (
     delete_principal,
     teardown_ena_study_graph,
 )
+from qiita_control_plane.testing.postgres import until_advisory_lock_awaited
 from qiita_control_plane.testing.tiers import ADMIN_EVERYWHERE
 from qiita_control_plane.testing.unique_names import unique_accession, unique_ena_accession
 
@@ -1047,7 +1048,6 @@ async def test_concurrent_registration_same_study_platform_mints_one_pool(reg):
 
     insert_runs: list[int] = []
     a_reached_insert = asyncio.Event()  # A read "no pool", paused before INSERT
-    b_reached_insert = asyncio.Event()  # B reached its own INSERT
     release_a = asyncio.Event()  # release A to INSERT + commit
 
     orig_insert = registration.insert_sequenced_pool
@@ -1058,8 +1058,6 @@ async def test_concurrent_registration_same_study_platform_mints_one_pool(reg):
         if first:
             a_reached_insert.set()
             await release_a.wait()
-        else:
-            b_reached_insert.set()
         return await orig_insert(
             conn,
             sequencing_run_idx=sequencing_run_idx,
@@ -1067,25 +1065,19 @@ async def test_concurrent_registration_same_study_platform_mints_one_pool(reg):
             **kwargs,
         )
 
-    async def b_blocked_or_inserting():
-        while not b_reached_insert.is_set():
-            if await reg["pool"].fetchval(
-                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity a"
-                " JOIN pg_locks l ON l.pid = a.pid"
-                " WHERE a.wait_event_type = 'Lock' AND l.locktype = 'advisory'"
-                "   AND NOT l.granted AND l.classid = $1 AND l.objid = $2)",
-                POOL_RESOLVE_LOCK_CLASS,
-                run_idx,
-            ):
-                return
-            await asyncio.sleep(0.01)
-
     with patch.object(registration, "insert_sequenced_pool", gated_insert):
         task_a = asyncio.create_task(_register(reg, study_header=header, ena_runs=[run_1]))
         try:
             await asyncio.wait_for(a_reached_insert.wait(), timeout=10)
             task_b = asyncio.create_task(_register(reg, study_header=header, ena_runs=[run_2]))
-            await asyncio.wait_for(b_blocked_or_inserting(), timeout=10)
+            # B either queues on the run lock or, were the lock missing, inserts and
+            # ends; the single-pool assertions below tell the two apart.
+            await asyncio.wait_for(
+                until_advisory_lock_awaited(
+                    reg["pool"], lock_class=POOL_RESOLVE_LOCK_CLASS, key=run_idx, task=task_b
+                ),
+                timeout=10,
+            )
         finally:
             release_a.set()
         results = await asyncio.wait_for(asyncio.gather(task_a, task_b), timeout=10)
@@ -1133,10 +1125,10 @@ async def test_roster_staging_waits_out_inflight_registration(reg, tmp_path):
     holds one registered run, so without the lock B would stage a
     plausible-but-short roster (the pre-existing run, missing A's) — the
     silent loss shape the race actually had — rather than an obviously empty
-    one. The test polls pg_stat_activity/pg_locks until B is observed WAITING
-    on A's advisory lock, then releases A and asserts B's staged roster carries
-    both runs. Without the resolve-through-insert lock the staging read never
-    waits and the poll times out."""
+    one. The test waits until B is queued on A's advisory lock, then releases A
+    and asserts B's staged roster carries both runs. Without the
+    resolve-through-insert lock the staging read never waits, B ends first, and
+    the assertion that B is still waiting fails."""
     import asyncio
     from unittest.mock import patch
 
@@ -1192,17 +1184,6 @@ async def test_roster_staging_waits_out_inflight_registration(reg, tmp_path):
         await release_a.wait()
         return await orig_register_one(conn, **kwargs)
 
-    async def staging_blocked_on_lock():
-        while await reg["pool"].fetchval(
-            "SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity a"
-            " JOIN pg_locks l ON l.pid = a.pid"
-            " WHERE a.wait_event_type = 'Lock' AND l.locktype = 'advisory'"
-            "   AND NOT l.granted AND l.classid = $1 AND l.objid = $2)",
-            POOL_RESOLVE_LOCK_CLASS,
-            seq_run_idx,
-        ):
-            await asyncio.sleep(0.01)
-
     results: list = []
     with patch.object(registration, "_register_one_ena_run", gated_register_one):
         task_a = asyncio.create_task(_register(reg, study_header=header, ena_runs=[run_1]))
@@ -1217,7 +1198,13 @@ async def test_roster_staging_waits_out_inflight_registration(reg, tmp_path):
                     workspace=tmp_path / "ws",
                 )
             )
-            await asyncio.wait_for(staging_blocked_on_lock(), timeout=10)
+            await asyncio.wait_for(
+                until_advisory_lock_awaited(
+                    reg["pool"], lock_class=POOL_RESOLVE_LOCK_CLASS, key=seq_run_idx, task=task_b
+                ),
+                timeout=10,
+            )
+            assert not task_b.done(), "staging ended without waiting on the run lock"
         finally:
             release_a.set()
             tasks = [task_a] + ([task_b] if task_b is not None else [])
