@@ -96,7 +96,7 @@ def sample_scope_sql(
     link, `prep_sample_idx` matches directly, and `visible_to_principal_idx` applies
     the per-study predicate. Pass None for `visible_to_principal_idx` only for a
     caller holding the bypass role, or for one that applies its own read gate to the
-    rows returned — it means "see every sample".
+    rows returned — it means "see every prep_sample".
     """
     # `alias` is interpolated into SQL, not bound. Every caller passes a module
     # constant, so nothing reaches this from a request today; the check is what

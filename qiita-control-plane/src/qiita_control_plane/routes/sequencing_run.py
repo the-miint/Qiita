@@ -1166,9 +1166,9 @@ async def submit_block_mask_plan(
     Resolves each sample's `mask_idx` (shared identity with per-sample read-mask),
     partitions by mask, tiles each partition into fixed ~10M-read blocks, persists
     the `block`/`block_member` cover-map + a PENDING `mask_sample` gate per sample,
-    creates one block work_ticket per block, and dispatches each. Returns the plan
-    (blocks + tickets + partition/sample counts) with HTTP 202; a pool with
-    nothing to do returns 202 with zero counts.
+    creates one block work_ticket per block, held for the fan-out pump to release.
+    Returns the plan (blocks + tickets + partition/sample counts) with HTTP 202; a
+    pool with nothing to do returns 202 with zero counts.
 
     Same gate as the pool read/QC endpoints — a HumanUser with
     `Scope.PREP_SAMPLE_WRITE` at system_role ≥ wet_lab_admin (host filtering / QC
@@ -1298,10 +1298,10 @@ async def submit_align_plan(
     reads were produced under), mints one `alignment_idx` over the sharded reference
     + aligner + shard-set + mask, tiles them into fixed ~10M-read blocks, persists
     the `block`/`block_member` cover-map + a PENDING `alignment_sample` gate per
-    sample, creates one block work_ticket per block, and dispatches each. Returns the
-    plan (blocks + tickets + partition/sample counts) with HTTP 202; a pool with
-    nothing to align (all samples still masking, or none masked under this mask)
-    returns 202 with zero counts.
+    sample, creates one block work_ticket per block, held for the fan-out pump to
+    release. Returns the plan (blocks + tickets + partition/sample counts) with
+    HTTP 202; a pool with nothing to align (all samples still masking, or none
+    masked under this mask) returns 202 with zero counts.
 
     Same gate as block-mask-plan — a HumanUser with `Scope.PREP_SAMPLE_WRITE` at
     system_role ≥ wet_lab_admin (alignment re-materializes host-depleted,

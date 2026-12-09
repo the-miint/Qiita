@@ -14,7 +14,7 @@ planner:
      arithmetic over `qiita.sequence_range` bounds — no read data touched);
   4. persists the `block` / `block_member` cover-map + a `mask_sample` PENDING
      gate per sample, creates one block `work_ticket` per block, back-fills
-     `block.work_ticket_idx`, and dispatches each;
+     `block.work_ticket_idx`, and hands the held tickets to the fan-out pump;
   5. records each prep_sample that ingest found empty as masked under the mask its
      own host-filter decision resolves to — there is nothing to tile, and nothing
      left to mask.

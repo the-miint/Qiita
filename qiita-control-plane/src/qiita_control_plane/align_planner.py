@@ -19,7 +19,7 @@ planner:
      persists the `block` / `block_member` cover-map + an `alignment_sample`
      PENDING gate per sample, creates one block `work_ticket` per block (carrying
      `mask_idx` AND `alignment_idx` + the align action_context), back-fills
-     `block.work_ticket_idx`, and dispatches each.
+     `block.work_ticket_idx`, and hands the held tickets to the fan-out pump.
 
 The block stack (block / block_member / tiling / the block work_ticket + in-flight
 gate) is WHY-agnostic and shared verbatim with read masking — only the WHY column
