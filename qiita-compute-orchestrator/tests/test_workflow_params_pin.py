@@ -380,7 +380,7 @@ def test_build_rype_index_cpu_stays_within_duckdb_threads():
         )
 
 
-@pytest.mark.parametrize("step", ["reference_derive", "reference_derive_chunks"])
+@pytest.mark.parametrize("step", ["reference_mask", "reference_derive", "reference_derive_chunks"])
 def test_host_reference_derive_jobs_are_sized_to_their_duckdb_settings(step):
     """Each derive job's baseline `cpu:` is its DuckDB pool, and its `mem_gb:` holds
     its DuckDB cap plus that pool's headroom: the cap bounds DuckDB however large the

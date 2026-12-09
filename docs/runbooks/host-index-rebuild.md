@@ -2,25 +2,33 @@
 
 For a system_admin, working from the deploy host.
 
-How to take contigs known not to be host out of a host-filter index: flag them,
-build a new host reference without them, point the host-filter profile at it, and
-give each mask minted against the old reference a successor on the new one. The first use was Epstein–Barr virus (EBV) in
-`HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0: `chrEBV` from GRCh38 and
-`HG02738#2#JBJXQK010000057.1` from the HG02738 maternal haplotype. With them in the
-index, EBV reads were masked as human.
+How to take sequence known not to be host out of a host-filter index: flag the
+contigs that carry it, build a new host reference that leaves each flagged contig out
+or masks its contaminated stretch with Ns, point the host-filter profile at it, and
+give each mask minted against the old reference a successor on the new one. The
+first use was Epstein–Barr virus (EBV) in `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0:
+`GRCh38#0#chrEBV` from GRCh38, which is the EBV genome and is left out, and
+`HG02738#2#JBJXQK010000057.1` from the HG02738 maternal haplotype, a 1.17 Mb host
+contig whose first 26 kb are EBV, which are masked. With them in the index, EBV reads
+were masked as human.
 
 Nothing here edits a built index or an existing mask. The new reference is a second
-reference beside the old one, and its features are the old one's own (no FASTA is
-read, nothing is re-hashed). The old reference stays active, because the masks
-already minted against it keep naming it. The rebuild runs on the cluster as a
-`host-reference-derive` work ticket. Its builders and their sizing are
-`host-reference-add`'s, so a source that `host-reference-add` could index can be
-re-derived with the same resources.
+reference beside the old one. The contigs it keeps are the old one's own features (no
+FASTA is loaded, nothing is re-hashed); a masked contig is new sequence, stored as a
+feature of its own, and the old one's copy is untouched. The old reference stays
+active, because the masks already minted against it keep naming it. The rebuild runs
+on the cluster as a `host-reference-derive` work ticket. Its builders and their
+sizing are `host-reference-add`'s, so a source that `host-reference-add` could index
+can be re-derived with the same resources.
 
 ## What you need
 
 - The contigs to flag, from a screen of the source assemblies against the
-  contaminant done beforehand (see "Before you start").
+  contaminant done beforehand (see "Before you start"), and, for each contig to
+  mask, the contaminated stretch as a BED interval.
+- The FASTA files `S` was loaded from (or any FASTA holding the same contig
+  sequences, on either strand), on the deploy host: a flag names a contig by its
+  sequence.
 - A PAT for a system_admin carrying `reference:read`, `reference:write`,
   `reference:exclusion:write` and `mask_definition:lifecycle` (the repoint, the
   successor masks and their output equivalences), plus `prep_sample:write` if step 7
@@ -39,11 +47,19 @@ host-filter profile.
 This runbook starts from a list of contigs already known not to be host. For the EBV
 clean-up, every HPRC contig was screened against EBV, which found the two above.
 
-**A flag removes a whole contig.** Flag a contig that *is* the contaminant: its length
-is about the contaminant genome's (EBV's is ~172 kb), and most of it aligns. A long
-host contig with a short contaminant-like stretch is a host contig, and flagging it
-would drop host sequence from the filter. Leave it, and raise it with whoever curates
-the source assemblies.
+**Leave out a contig that *is* the contaminant; mask one that carries it.** A contig
+whose length is about the contaminant genome's (EBV's is ~172 kb), and that aligns
+along most of it, is the contaminant: flag it whole. A long host contig with a
+contaminant stretch is host sequence: flag it with the stretch as a mask interval, so
+the derived reference keeps the rest of the contig with the stretch as Ns. Take the
+interval from the screen's alignment, on the contig's own coordinates (the target
+side of a PAF line), then check its edges by aligning short windows of the contig
+(250 bp, say) to the contaminant: a whole-contig alignment can cover only part of a
+repeat array, as it did for HG02738, whose EBV runs from its first base to about
+25,828, past the alignment's 292–23,647. PAF and BED are both 0-based and
+half-open, so a PAF target start and end go into the BED unchanged; from a 1-based
+tool (SAM, BLAST), subtract one from the start. Raise a masked contig with whoever
+curates the source assemblies as well.
 
 The profile's second stage, its `minimap2_reference_idx`, needs the same care. It
 is often the same reference as the first stage (`host-reference-add` builds both
@@ -75,23 +91,52 @@ is `S` too (step 5).
 
 ## 2. Flag the contigs
 
+Flag by sequence. The members of a reference loaded before accessions were stored
+(as `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0 was) have none, so they cannot be
+named by accession; and only a flag made by sequence can mask. Write the mask
+intervals as a BED file, one line per interval (name, start, end; further columns
+are ignored):
+
+```bash
+printf 'HG02738#2#JBJXQK010000057.1\t0\t25828\tEBV\n' > ebv-mask.bed
+```
+
+Then flag every contig in one call, naming each record of the FASTA to flag with
+`--contig` (repeat it for each). The name is the record's header exactly as the FASTA
+holds it, PanSN prefix included. `--all-records` flags every record of the file
+instead, for a FASTA holding only the contigs to flag; the CLI refuses
+`--sequence-file` with neither. A contig the BED names is masked; one it does not is
+left out:
+
 ```bash
 qiita-admin reference host-contig-flag add --reference-idx <S> \
-    --accession 'chrEBV' --accession 'HG02738#2#JBJXQK010000057.1' \
-    --reason "Epstein-Barr virus genome; masks EBV reads as human"
+    --sequence-file contaminated-contigs.fa \
+    --contig 'GRCh38#0#chrEBV' --contig 'HG02738#2#JBJXQK010000057.1' \
+    --mask-bed ebv-mask.bed \
+    --reason "Epstein-Barr virus: GRCh38#0#chrEBV is the genome; HG02738 begins with 26 kb of it"
 qiita reference host-contig-flag list --reference-idx <S>
 ```
 
-Quote each accession: a pangenome accession contains `#`, which an unquoted shell
-argument would turn into a comment. For many contigs, use `--accession-file` (one
-per line; lines starting with `#` are comments).
+`contaminated-contigs.fa` is any FASTA holding the two records, such as the two
+source assembly FASTAs concatenated, or the two records extracted from them
+(`samtools faidx`). Quote each name: a pangenome name contains `#`, which an
+unquoted shell argument would turn into a comment. The CLI hashes each named record
+the way a load does and sends the hashes, the length and the intervals; the BED's
+coordinates are on the record as this FASTA holds it, and the derive places them on
+whichever strand `S` stored. The list shows each flag's `contig_name` and its mask
+intervals.
 
-The flag is all-or-nothing: if one accession does not resolve, nothing is flagged
-and the `422` names every one that did not. An accession can be missing because
-its contig was byte-identical to another and was stored once under the
-alphabetically first name. That other contig is the same sequence, so the screen
-hit it too: flag it by its own accession, or flag the shared sequence by
-`feature_idx` (`--feature-idx`).
+The flag is all-or-nothing: if one record matches no member of `S`, nothing is
+flagged and the `422` names it. Check that the FASTA is the one `S` was loaded from:
+a record edited since (a different assembly release, soft-masking changed to hard
+N) is other sequence. A record the BED names past its end, or with overlapping
+intervals, is refused by the route (`422`) and nothing is flagged. To change a
+contig's mask, remove its flag by the `feature_idx` the list shows
+(`host-contig-flag remove --feature-idx`) and flag it again.
+
+For a reference whose members do carry accessions, `--accession` and
+`--accession-file` still flag contigs to leave out, and `--feature-idx` names a
+member directly.
 
 Flags change nothing on their own. The built index and every mask stay as they are.
 
@@ -109,7 +154,12 @@ preset; `--no-rype-index` / `--no-minimap2-index`, `--rype-w` and
 `--minimap2-preset` override that.
 
 The job writes the kept contigs' sequence chunks to its workspace before the
-builders read them, so the scratch it needs is about the size of `S`'s chunks.
+builders read them, so the scratch it needs is about the size of `S`'s chunks. A
+masked contig is held whole in memory while it is masked, a few MB for a pangenome
+contig. The ticket fails before minting anything if a masked contig's stored
+sequence matches neither strand of the one it was flagged from, or if masking would
+change nothing (the interval is already N): the coordinates would land on other
+sequence.
 
 The snapshot is fixed: flagging or unflagging on `S` afterwards does not change `D`.
 To exclude more contigs later, flag them on `S` and derive again (`--version 1.2`).
@@ -121,7 +171,8 @@ qiita reference derivation --reference-idx <D>    # source S, and the flags excl
 qiita reference list --host --active              # D is active
 ```
 
-In `make lake-shell`, check that `D` has `S`'s members less the flagged ones, and
+In `make lake-shell`, check that `D` has `S`'s members less the ones left out (a
+masked contig is replaced by its masked copy, so it does not change the count), and
 that the EBV genome no longer classifies as host. Tile EBV into 150 bp reads and
 classify them against each reference's rype index, at the host filter's threshold
 (`_RYPE_THRESHOLD` in `jobs/host_filter.py`; substitute its current value for
@@ -151,15 +202,16 @@ FROM rype_classify('<fs_path of S or D>', 'ebv_tile', id_column := 'read_id', th
 ```
 
 Expect many host tiles against `S` and none, or a few borderline ones, against `D`.
-Run the same tiling over a human sequence that was kept (a stretch of any kept
-contig) as a control: it must be host against both.
+Run the same tiling over human sequence that was kept as a control: a stretch of any
+kept contig, and the unmasked part of each masked contig (for HG02738, from base
+25828 on). It must be host against both.
 
 ## 5. Point the profile at the derived reference
 
 ```bash
 qiita-admin host-filter-profile repoint --profile-idx <P> \
     --rype-reference-idx <D> --minimap2-reference-idx <D> \
-    --reason "EBV contigs removed: chrEBV, HG02738#2#JBJXQK010000057.1"
+    --reason "EBV removed: GRCh38#0#chrEBV left out, HG02738#2#JBJXQK010000057.1 masked"
 qiita host-filter-profile history --profile-idx <P>
 ```
 
@@ -248,7 +300,7 @@ For each pair from step 6:
 ```bash
 qiita-admin output-equivalence open mask <old mask> <successor>
 qiita-admin output-equivalence decide <output_equivalence_idx> --verdict similar \
-    --reason "host index rebuilt without EBV contigs (reference <D>); data check found no stored reads affected by them"
+    --reason "host index rebuilt without EBV (reference <D>); data check found no stored reads affected by them"
 ```
 
 `open` prints the `output_equivalence_idx`. A `similar` verdict puts the two masks in

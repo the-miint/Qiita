@@ -3,22 +3,31 @@ without them, and check that host filtering stops removing what they matched.
 
 The source is loaded the production way (`qiita reference load --host`'s entry point
 over the ASGI control plane, a live data plane, LocalBackend and the real rype
-build): three human contigs plus two that carry Epstein-Barr virus, a `chrEBV` and an
-HG02738 contig, which overlap. The two are flagged through the route and
-`qiita reference derive-host`'s entry point runs host-reference-derive. A read drawn
-from EBV is host under the source's rype index and not under the derived one; a read
-from a kept contig is host under both.
+build): three human contigs plus two that carry Epstein-Barr virus, a `chrEBV` that
+is all EBV and an HG02738 contig that is host sequence around an EBV stretch. The two
+are flagged by sequence, the way the runbook flags a reference loaded before
+accessions were stored (`qiita-admin reference host-contig-flag add --sequence-file
+--mask-bed`'s own hashing and BED parse): `chrEBV` whole, to be left out, and HG02738
+over its EBV stretch, to be masked. The curator's FASTA holds HG02738 reverse
+complemented, so the BED's coordinates are on the other strand from the stored bytes.
+`qiita reference derive-host`'s entry point then runs host-reference-derive.
 
-The two derive jobs reach the data plane with the data plane's secret
+A read drawn from EBV is host under the source's rype index and not under the
+derived one; a read from a kept contig, or from either host flank of the masked one,
+is host under both.
+
+The derive jobs reach the data plane with the data plane's secret
 (`signed_stream_opener`) rather than a ticket from the control plane.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import random
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import duckdb
 import pytest
@@ -26,6 +35,7 @@ from qiita_common.api_paths import (
     URL_REFERENCE_BY_IDX,
     URL_REFERENCE_HOST_CONTIG_FLAG,
 )
+from qiita_common.chunking import reassemble_chunks_expr
 from qiita_common.models import (
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
@@ -48,19 +58,35 @@ def _random_dna(seed: int, length: int) -> str:
     return "".join(random.Random(seed).choices("ACGT", k=length))
 
 
+def _revcomp(seq: str) -> str:
+    from qiita_compute_orchestrator.miint import open_miint_conn
+
+    with open_miint_conn() as conn:
+        return conn.execute("SELECT sequence_dna_reverse_complement(?)", [seq]).fetchone()[0]
+
+
 _EBV = _random_dna(99, 8000)
+_MASKED_NAME = "HG02738#2#JBJXQK010000057.1"
+# Uneven flanks, so the interval reversed onto the other strand lands elsewhere.
+_LEFT, _RIGHT = _random_dna(5, 1500), _random_dna(6, 2500)
+_EBV_START, _EBV_STOP = len(_LEFT), len(_LEFT) + 5000
 _CONTIGS = {
     "chr1": _random_dna(1, 4000),
     "chr2": _random_dna(2, 4000),
     "HG00438#1#JAHBCB010000001.1": _random_dna(3, 4000),
     "chrEBV": _EBV[:5000],
-    "HG02738#2#JBJXQK010000057.1": _EBV[3000:],
+    _MASKED_NAME: _LEFT + _EBV[3000:] + _RIGHT,
 }
-_FLAGGED = ["chrEBV", "HG02738#2#JBJXQK010000057.1"]
+_MASKED_LENGTH = len(_CONTIGS[_MASKED_NAME])
 # One read from EBV's shared stretch and one from each contig's own stretch, so no
-# single flag removes all three; and one from a kept contig.
+# single flag removes all three; one from a kept contig, and one from each host flank
+# of the masked contig.
 _EBV_READS = {1: _EBV[3500:3650], 2: _EBV[500:650], 3: _EBV[7000:7150]}
-_HUMAN_READ = {4: _CONTIGS["chr2"][1000:1150]}
+_HUMAN_READS = {
+    4: _CONTIGS["chr2"][1000:1150],
+    5: _LEFT[200:350],
+    6: _RIGHT[1000:1150],
+}
 
 
 @pytest.fixture
@@ -76,15 +102,31 @@ def source_files(tmp_path):
 
 
 @pytest.fixture
+def curator_files(tmp_path):
+    """What the curator flags from: a FASTA of the two contigs, the masked one on the
+    other strand, and a BED of its EBV stretch counted on that strand."""
+    fasta = tmp_path / "curator.fasta"
+    fasta.write_text(
+        f">chrEBV\n{_CONTIGS['chrEBV']}\n>{_MASKED_NAME}\n{_revcomp(_CONTIGS[_MASKED_NAME])}\n"
+    )
+    bed = tmp_path / "ebv.bed"
+    bed.write_text(
+        f"{_MASKED_NAME}\t{_MASKED_LENGTH - _EBV_STOP}\t{_MASKED_LENGTH - _EBV_START}\tEBV\n"
+    )
+    return fasta, bed
+
+
+@pytest.fixture
 async def synced_host_actions(postgres_pool, tmp_path):
     """host-reference-add and host-reference-derive at their on-disk versions, which
     the two CLI entry points submit."""
     from qiita_control_plane.actions import load_actions, sync_actions
 
-    for action_id in ("host-reference-add", "host-reference-derive"):
+    for action_id, version in (("host-reference-add", "1.0.0"), ("host-reference-derive", "1.1.0")):
         dest = tmp_path / "workflows" / action_id
         dest.mkdir(parents=True)
-        (dest / "1.0.0.yaml").write_text((_WORKFLOWS / action_id / "1.0.0.yaml").read_text())
+        source = _WORKFLOWS / action_id / f"{version}.yaml"
+        (dest / f"{version}.yaml").write_text(source.read_text())
     actions = load_actions(tmp_path / "workflows")
     async with postgres_pool.acquire() as conn:
         await sync_actions(conn, actions)
@@ -132,6 +174,25 @@ def _lake(data_plane, sql: str, params: list) -> list[tuple]:
         conn.close()
 
 
+async def _members(pool, reference_idx: int) -> dict[str, int]:
+    """accession -> feature_idx of the reference's Postgres membership."""
+    rows = await pool.fetch(
+        "SELECT accession, feature_idx FROM qiita.reference_membership WHERE reference_idx = $1",
+        reference_idx,
+    )
+    return {r["accession"]: r["feature_idx"] for r in rows}
+
+
+def _flag_body(curator_files) -> dict:
+    """The POST body `host-contig-flag add --sequence-file --mask-bed` sends."""
+    from qiita_control_plane.cli._host_contig_flag import _sequences
+
+    fasta, bed = curator_files
+    args = SimpleNamespace(sequence_file=fasta, contigs=None, all_records=True, mask_bed=bed)
+    sequences = _sequences(args, argparse.ArgumentParser())
+    return {"sequences": sequences, "reason": "Epstein-Barr virus contamination"}
+
+
 def _chunk_counts(data_plane, reference_idx: int) -> list[tuple]:
     return _lake(
         data_plane,
@@ -147,13 +208,18 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
     data_plane,
     synced_host_actions,
     source_files,
+    curator_files,
     flight_client,
     cli_cp_client,
     human_admin_session,
     monkeypatch,
     tmp_path,
 ):
-    from qiita_compute_orchestrator.jobs import reference_derive, reference_derive_chunks
+    from qiita_compute_orchestrator.jobs import (
+        reference_derive,
+        reference_derive_chunks,
+        reference_mask,
+    )
     from qiita_control_plane.cli._reference_derivation import do_host_reference_derive
     from qiita_control_plane.cli.reference_load import do_reference_load
 
@@ -163,13 +229,12 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
         "open_reference_taxonomy_stream",
         signed_stream_opener(data_plane, TAXONOMY_SOURCE_TABLE, "reference_taxonomy"),
     )
-    monkeypatch.setattr(
-        reference_derive_chunks,
-        "open_reference_chunk_stream",
-        signed_stream_opener(data_plane, "reference_sequence_chunks", "reference_chunks"),
-    )
+    chunk_stream = signed_stream_opener(data_plane, "reference_sequence_chunks", "reference_chunks")
+    for job in (reference_derive_chunks, reference_mask):
+        monkeypatch.setattr(job, "open_reference_chunk_stream", chunk_stream)
     token = human_admin_session["token"]
     fasta, taxonomy = source_files
+    reads = _EBV_READS | _HUMAN_READS
     created: list[int] = []
     try:
         loaded = await do_reference_load(
@@ -191,14 +256,13 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
         assert loaded["work_ticket"]["state"] == WorkTicketState.COMPLETED, loaded["work_ticket"]
         source_indexes = await _indexes(postgres_pool, source)
         assert set(source_indexes) == {HOST_FILTER_INDEX_TYPE_RYPE, HOST_FILTER_INDEX_TYPE_MINIMAP2}
-        assert _host_reads(
-            source_indexes[HOST_FILTER_INDEX_TYPE_RYPE][0], _EBV_READS | _HUMAN_READ
-        ) == {1, 2, 3, 4}
+        assert _host_reads(source_indexes[HOST_FILTER_INDEX_TYPE_RYPE][0], reads) == set(reads)
         chunks_before = _chunk_counts(data_plane, source)
+        source_members = await _members(postgres_pool, source)
 
         flagged = await cli_cp_client.post(
             URL_REFERENCE_HOST_CONTIG_FLAG.format(reference_idx=source),
-            json={"accessions": _FLAGGED, "reason": "Epstein-Barr virus contamination"},
+            json=_flag_body(curator_files),
         )
         assert flagged.status_code == 201, flagged.text
 
@@ -235,31 +299,22 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
         assert {k: derived_indexes[HOST_FILTER_INDEX_TYPE_RYPE][1][k] for k in ("k", "w")} == {
             k: source_indexes[HOST_FILTER_INDEX_TYPE_RYPE][1][k] for k in ("k", "w")
         }
-        assert derived_indexes[HOST_FILTER_INDEX_TYPE_MINIMAP2][1]["num_subjects"] == 3
+        # The three kept contigs and the masked copy.
+        assert derived_indexes[HOST_FILTER_INDEX_TYPE_MINIMAP2][1]["num_subjects"] == 4
 
-        # The acceptance check: EBV is no longer host; the human contig still is.
-        assert _host_reads(
-            derived_indexes[HOST_FILTER_INDEX_TYPE_RYPE][0], _EBV_READS | _HUMAN_READ
-        ) == {4}
+        # The acceptance check: EBV is no longer host; the human sequence, the masked
+        # contig's flanks included, still is.
+        rype = derived_indexes[HOST_FILTER_INDEX_TYPE_RYPE][0]
+        assert _host_reads(rype, reads) == set(_HUMAN_READS)
 
-        kept = [
-            r["feature_idx"]
-            for r in await postgres_pool.fetch(
-                "SELECT feature_idx FROM qiita.reference_membership WHERE reference_idx = $1"
-                " AND accession <> ALL($2::text[]) ORDER BY 1",
-                source,
-                _FLAGGED,
-            )
-        ]
-        assert len(kept) == 3
-        assert [
-            r["feature_idx"]
-            for r in await postgres_pool.fetch(
-                "SELECT feature_idx FROM qiita.reference_membership WHERE reference_idx = $1"
-                " ORDER BY 1",
-                target,
-            )
-        ] == kept
+        # The kept contigs as the source holds them, and a new feature for the masked
+        # copy, listed under the header it was flagged by.
+        members = await _members(postgres_pool, target)
+        kept = {n: f for n, f in source_members.items() if n not in ("chrEBV", _MASKED_NAME)}
+        assert {n: f for n, f in members.items() if n != _MASKED_NAME} == kept
+        masked_feature = members[_MASKED_NAME]
+        assert masked_feature not in source_members.values()
+        everything = sorted(members.values())
         assert [
             f
             for (f,) in _lake(
@@ -268,15 +323,27 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
                 " ORDER BY 1",
                 [target],
             )
-        ] == kept
+        ] == everything
+        # The masked copy inherits its contig's lineage.
         assert _lake(
             data_plane,
             "SELECT feature_idx, genus, species FROM qiita_lake.reference_taxonomy"
             " WHERE reference_idx = ? ORDER BY 1",
             [target],
-        ) == [(f, "Homo", "Homo sapiens") for f in kept]
-        # Nothing was registered into the chunks table: the source's rows are the
-        # derived reference's too, unduplicated.
+        ) == [(f, "Homo", "Homo sapiens") for f in everything]
+
+        # The masked copy is the contig on its stored strand with the EBV stretch as
+        # Ns: the reverse-complement BED was placed back onto the stored bytes.
+        contig = _CONTIGS[_MASKED_NAME]
+        expected = contig[:_EBV_START] + "N" * (_EBV_STOP - _EBV_START) + contig[_EBV_STOP:]
+        assert _lake(
+            data_plane,
+            f"SELECT {reassemble_chunks_expr()}"
+            " FROM qiita_lake.reference_sequence_chunks WHERE feature_idx = ?",
+            [masked_feature],
+        ) == [(expected,)]
+        # Only the masked copy was registered into the chunks table: the kept contigs'
+        # rows are the source's, unduplicated, and the source's own contig is untouched.
         assert _chunk_counts(data_plane, source) == chunks_before
     finally:
         # The derived reference first: a reference something was derived from is

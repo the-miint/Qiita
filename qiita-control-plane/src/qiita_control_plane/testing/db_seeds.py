@@ -1423,3 +1423,12 @@ async def cleanup_reference_graph(
             "DELETE FROM qiita.genome WHERE genome_idx = ANY($1::bigint[])", list(genome_idxs)
         )
     await pool.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", reference_idx)
+
+
+async def flag_contigs_committed(pool: asyncpg.Pool, **kwargs) -> list[asyncpg.Record]:
+    """`repositories.host_contig_flag.flag_contigs` in a transaction of its own, for a
+    test that seeds flags rather than tests a route."""
+    from ..repositories.host_contig_flag import flag_contigs
+
+    async with pool.acquire() as conn, conn.transaction():
+        return await flag_contigs(conn, **kwargs)

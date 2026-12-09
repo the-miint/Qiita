@@ -26,7 +26,7 @@ from qiita_common.models.reference import GenomeSource, ReferenceStatus
 
 from qiita_control_plane.actions.reference import assert_reference_deletable
 from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
-from qiita_control_plane.repositories.host_contig_flag import flag_contigs, unflag_contigs
+from qiita_control_plane.repositories.host_contig_flag import unflag_contigs
 from qiita_control_plane.repositories.host_filter_profile import (
     lock_host_filter_profile,
     repoint_host_filter_profile,
@@ -35,6 +35,7 @@ from qiita_control_plane.repositories.reference_derivation import create_derived
 from qiita_control_plane.testing.db_seeds import (
     delete_host_filter_profile,
     delete_host_reference_graph,
+    flag_contigs_committed,
     seed_host_filter_profile,
     seed_host_reference_with_members,
     seed_ready_host_reference,
@@ -923,7 +924,7 @@ async def test_delete_host_reference_removes_its_contig_flags(client, postgres_p
         status=ReferenceStatus.ACTIVE,
     )
     client._created_refs.append(ref_idx)
-    await flag_contigs(
+    await flag_contigs_committed(
         postgres_pool,
         reference_idx=ref_idx,
         feature_idxs=[features["chr1"], features["chrEBV"]],
@@ -960,7 +961,7 @@ async def _derive_from_flagged_source(postgres_pool) -> tuple[int, int]:
         accessions=["chr1", "chrEBV"],
         status=ReferenceStatus.ACTIVE,
     )
-    await flag_contigs(
+    await flag_contigs_committed(
         postgres_pool,
         reference_idx=source_idx,
         feature_idxs=[features["chrEBV"]],

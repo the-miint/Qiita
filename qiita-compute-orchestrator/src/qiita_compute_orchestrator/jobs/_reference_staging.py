@@ -1,6 +1,7 @@
 """What a reference's staged lake rows look like, shared by the two jobs that stage
 them: `reference_load` (a reference ingested from FASTA) and `reference_derive` (a
-host reference derived from another).
+host reference derived from another, which stages sequences only for its masked
+copies).
 
 register-files names each DuckLake table after the staged file, so the file names
 here are the table names, and the writers here fix each table's column names and
@@ -19,6 +20,10 @@ from ..miint import PARQUET_OPTS_AT_REST
 
 REFERENCE_MEMBERSHIP_FILE = "reference_membership.parquet"
 REFERENCE_TAXONOMY_FILE = "reference_taxonomy.parquet"
+REFERENCE_SEQUENCES_FILE = "reference_sequences.parquet"
+# A directory of `part_*.parquet` files; register-files takes a top-level directory
+# as a multi-file table named after it.
+REFERENCE_SEQUENCE_CHUNKS_DIR = "reference_sequence_chunks"
 
 
 def write_reference_membership(

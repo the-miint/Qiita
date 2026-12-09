@@ -4,21 +4,26 @@ the roster the reference_derive job reads.
 """
 
 import secrets
+import uuid
 
 import duckdb
 import pytest
 import pytest_asyncio
-from qiita_common.models import ReferenceStatus
+from qiita_common.models import HostContigSequence, ReferenceStatus
 
 from qiita_control_plane.actions.library import (
     DERIVATION_ROSTER_OUTPUT_BASENAME,
     derive_host_membership,
 )
 from qiita_control_plane.actions.reference import transition_reference_status
-from qiita_control_plane.repositories.host_contig_flag import flag_contigs, unflag_contigs
+from qiita_control_plane.repositories.host_contig_flag import (
+    flag_sequences,
+    unflag_contigs,
+)
 from qiita_control_plane.repositories.reference_derivation import create_derived_reference
 from qiita_control_plane.testing.db_seeds import (
     delete_host_reference_graph,
+    flag_contigs_committed,
     seed_host_reference_with_members,
     seed_reference_membership,
 )
@@ -40,7 +45,7 @@ async def ctx(postgres_pool):
         accessions=["chr1", "chr2", _EBV, _HG],
         status=ReferenceStatus.ACTIVE,
     )
-    await flag_contigs(
+    await flag_contigs_committed(
         postgres_pool,
         reference_idx=source_idx,
         feature_idxs=[features[_EBV], features[_HG]],
@@ -104,7 +109,7 @@ async def test_replay_uses_the_snapshot_not_the_current_flags(ctx, tmp_path):
         feature_idxs=[f[_HG]],
         unflagged_by_idx=ctx["principal_idx"],
     )
-    await flag_contigs(
+    await flag_contigs_committed(
         ctx["pool"],
         reference_idx=ctx["source_idx"],
         feature_idxs=[f["chr1"]],
@@ -153,3 +158,121 @@ async def test_refuses_membership_that_disagrees_with_the_snapshot(ctx, tmp_path
     )
     with pytest.raises(RuntimeError, match="membership"):
         await derive_host_membership(ctx["pool"], ctx["derived_idx"], ctx["source_idx"], tmp_path)
+
+
+async def test_a_masked_contig_is_left_out_and_its_masks_ride_the_roster(postgres_pool, tmp_path):
+    """The masked copy is minted and added later; here the contig is left out like
+    any flagged one, and the roster carries what the masking job needs. A member with
+    no accession (a reference loaded before the column existed) is named by the
+    header it was flagged under."""
+    suffix = secrets.token_hex(4)
+    principal_idx = await postgres_pool.fetchval("SELECT MIN(idx) FROM qiita.principal")
+    source_idx, features = await seed_host_reference_with_members(
+        postgres_pool,
+        name=f"dhm-mask-{suffix}",
+        created_by_idx=principal_idx,
+        accessions=["chr1", _HG],
+        status=ReferenceStatus.ACTIVE,
+    )
+    await postgres_pool.execute(
+        "UPDATE qiita.reference_membership SET accession = NULL"
+        " WHERE reference_idx = $1 AND feature_idx = $2",
+        source_idx,
+        features[_HG],
+    )
+    sequence = HostContigSequence(
+        contig_name=_HG,
+        sequence_hash=uuid.uuid4(),
+        oriented_sequence_hash=uuid.uuid4(),
+        sequence_length_bp=1_167_810,
+        mask_intervals=[
+            {"start_bp": 30_000, "stop_bp": 30_100},
+            {"start_bp": 292, "stop_bp": 23_647},
+        ],
+    )
+    derived_idx = None
+    try:
+        async with postgres_pool.acquire() as conn, conn.transaction():
+            await flag_sequences(
+                conn,
+                reference_idx=source_idx,
+                sequences=[sequence],
+                feature_idxs={_HG: features[_HG]},
+                reason="EBV",
+                flagged_by_idx=principal_idx,
+            )
+            derived_idx = await create_derived_reference(
+                conn,
+                source_reference_idx=source_idx,
+                name=f"dhm-mask-derived-{suffix}",
+                version="1.1",
+                created_by_idx=principal_idx,
+            )
+        await transition_reference_status(postgres_pool, derived_idx, ReferenceStatus.LOADING)
+
+        roster = await derive_host_membership(postgres_pool, derived_idx, source_idx, tmp_path)
+
+        assert set(await _membership(postgres_pool, derived_idx)) == {features["chr1"]}
+        rows = {
+            r[0]: r[1:]
+            for r in duckdb.sql(
+                "SELECT feature_idx, excluded, accession, oriented_sequence_hash,"
+                f" sequence_length_bp, mask_intervals FROM read_parquet('{roster}')"
+            ).fetchall()
+        }
+        # Only a masked member carries the masking columns.
+        assert rows[features["chr1"]] == (False, None, None, None, None)
+        assert rows[features[_HG]] == (
+            True,
+            _HG,
+            sequence.oriented_sequence_hash,
+            1_167_810,
+            [{"start_bp": 292, "stop_bp": 23_647}, {"start_bp": 30_000, "stop_bp": 30_100}],
+        )
+    finally:
+        await delete_host_reference_graph(
+            postgres_pool, [i for i in (derived_idx, source_idx) if i is not None]
+        )
+
+
+async def test_a_derivation_whose_only_survivors_are_masked_keeps_them(postgres_pool):
+    suffix = secrets.token_hex(4)
+    principal_idx = await postgres_pool.fetchval("SELECT MIN(idx) FROM qiita.principal")
+    source_idx, features = await seed_host_reference_with_members(
+        postgres_pool,
+        name=f"dhm-only-masked-{suffix}",
+        created_by_idx=principal_idx,
+        accessions=[_HG],
+        status=ReferenceStatus.ACTIVE,
+    )
+    derived_idx = None
+    try:
+        async with postgres_pool.acquire() as conn, conn.transaction():
+            await flag_sequences(
+                conn,
+                reference_idx=source_idx,
+                sequences=[
+                    HostContigSequence(
+                        contig_name=_HG,
+                        sequence_hash=uuid.uuid4(),
+                        oriented_sequence_hash=uuid.uuid4(),
+                        sequence_length_bp=100,
+                        mask_intervals=[{"start_bp": 10, "stop_bp": 20}],
+                    )
+                ],
+                feature_idxs={_HG: features[_HG]},
+                reason="EBV",
+                flagged_by_idx=principal_idx,
+            )
+            derived_idx = await create_derived_reference(
+                conn,
+                source_reference_idx=source_idx,
+                name=f"dhm-only-masked-derived-{suffix}",
+                version="1.1",
+                created_by_idx=principal_idx,
+            )
+    finally:
+        await delete_host_reference_graph(
+            postgres_pool, [i for i in (derived_idx, source_idx) if i is not None]
+        )
+    assert derived_idx is not None

@@ -558,8 +558,9 @@ _HOST_INDEX_KNOBS = ("build_rype", "build_minimap2", "rype_w", "minimap2_preset"
 
 
 def test_load_actions_loads_on_disk_host_reference_derive_yaml():
-    """`workflows/host-reference-derive/1.0.0.yaml` builds a host reference out of
-    another one's lake rows: the membership copy, the two derive jobs, then
+    """`workflows/host-reference-derive/1.1.0.yaml` builds a host reference out of
+    another one's lake rows: the membership copy, the masked copies (made, minted and
+    added to the membership as a load adds sequences), the two staging jobs, then
     host-reference-add's index tail. The tail and its knobs are compared to
     host-reference-add's whole, so the two workflows cannot build an index
     differently."""
@@ -570,6 +571,7 @@ def test_load_actions_loads_on_disk_host_reference_derive_yaml():
     derive = by_id["host-reference-derive"]
     host = by_id["host-reference-add"]
 
+    assert derive.version == "1.1.0"
     assert derive.target_kind == ScopeTargetKind.REFERENCE
     assert (derive.success_status, derive.failure_status) == (
         ReferenceStatus.ACTIVE,
@@ -580,6 +582,9 @@ def test_load_actions_loads_on_disk_host_reference_derive_yaml():
 
     assert [s.name for s in derive.steps] == [
         "derive-host-membership",
+        "reference_mask",
+        "mint-features",
+        "write-membership",
         "reference_derive",
         "reference_derive_chunks",
         "build_rype_index",
@@ -588,7 +593,7 @@ def test_load_actions_loads_on_disk_host_reference_derive_yaml():
         "register-index",
         "register-index",
     ]
-    # It mints no feature, so there is nothing new for an exclusion to catch.
+    # The comment at the end of the YAML says why.
     assert LibraryPrimitive.SYNC_REFERENCE_EXCLUSION not in {s.name for s in derive.steps}
 
     membership = derive.steps[0]
@@ -599,12 +604,23 @@ def test_load_actions_loads_on_disk_host_reference_derive_yaml():
         [],
         ["derivation_roster"],
     )
-    stage, chunks = derive.steps[1], derive.steps[2]
-    for step, output in ((stage, "staging_dir"), (chunks, "reference_sequence_chunks")):
+    mask, mint, write, stage, chunks = derive.steps[1:6]
+    # The same bindings host-reference-add mints and links a loaded sequence by.
+    host_steps = {s.name: s for s in host.steps}
+    for step in (mint, write):
+        assert (step.inputs, step.outputs) == (
+            host_steps[step.name].inputs,
+            host_steps[step.name].outputs,
+        )
+    masked = ["derivation_roster", "manifest", "feature_map", "masked_sequence_chunks"]
+    for step, inputs, outputs in (
+        (mask, ["derivation_roster"], ["manifest", "masked_sequence_chunks"]),
+        (stage, masked, ["staging_dir"]),
+        (chunks, masked, ["reference_sequence_chunks"]),
+    ):
         assert step.module == f"qiita_compute_orchestrator.jobs.{step.name}"
-        assert step.inputs == ["derivation_roster"]
+        assert (step.inputs, step.outputs) == (inputs, outputs)
         assert step.params == {"source_reference_idx": "source_reference_idx"}
-        assert step.outputs == [output]
 
     def tail(action):
         return [

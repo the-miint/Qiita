@@ -40,7 +40,7 @@ from . import _common
 _log = logging.getLogger(__name__)
 
 HOST_REFERENCE_DERIVE_ACTION_ID = "host-reference-derive"
-HOST_REFERENCE_DERIVE_ACTION_VERSION = "1.0.0"
+HOST_REFERENCE_DERIVE_ACTION_VERSION = "1.1.0"
 
 # The host-filter index types the workflow can build, each with its builder's
 # selection key in the action context and the build param `derive-host` carries

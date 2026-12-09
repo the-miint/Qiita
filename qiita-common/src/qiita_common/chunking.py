@@ -176,3 +176,14 @@ def canonical_sequence_hash_expr(seq: str) -> str:
     """
     norm = normalized_sequence_expr(seq)
     return f"LEAST(md5({norm})::uuid, md5(sequence_dna_reverse_complement({norm}))::uuid)"
+
+
+def oriented_sequence_hash_expr(seq: str) -> str:
+    """SQL expression for the md5 of the sequence `seq` on the strand it is given in,
+    normalized as stored (`normalized_sequence_expr`), as a 16-byte DuckDB UUID.
+
+    Unlike `canonical_sequence_hash_expr`, which hashes whichever strand sorts first
+    and so names a sequence and its reverse complement alike, this one differs
+    between the two strands, so it says which strand a sequence was given on. Plain
+    SQL text; it needs no miint."""
+    return f"md5({normalized_sequence_expr(seq)})::uuid"

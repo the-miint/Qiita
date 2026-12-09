@@ -161,12 +161,6 @@ class UploadResult:
 _CHUNK_SIZE = CHUNK_SIZE
 _CHUNK_ROWS_PER_BATCH = CHUNK_ROW_GROUP_SIZE
 
-# Byte budget per read_fastx batch. Caps the read-side vector so a run of
-# multi-MB genome records can't materialize a giant batch before `sequence_split`
-# runs — the read-side memory lever (the DuckDB result streams to the
-# DoPut writer one bounded RecordBatch at a time via to_arrow_reader).
-_READ_FASTX_MAX_BATCH_BYTES = "64MB"
-
 
 @dataclass(frozen=True)
 class UploadStream:
@@ -206,7 +200,11 @@ def _fasta_upload_stream(fasta_path: Path) -> Iterator[UploadStream]:
     the shared `is_empty_sequence_file` (matching `stage_local_fasta`)."""
     from qiita_common.duckdb_miint import is_empty_sequence_file
 
-    from qiita_control_plane.miint import arrow_batches, connect_with_miint
+    from qiita_control_plane.miint import (
+        READ_FASTX_MAX_BATCH_BYTES,
+        arrow_batches,
+        connect_with_miint,
+    )
 
     if is_empty_sequence_file(fasta_path):
         raise ValueError(f"FASTA file contains no records: {fasta_path}")
@@ -218,7 +216,7 @@ def _fasta_upload_stream(fasta_path: Path) -> Iterator[UploadStream]:
         # instead. What the masking costs is on `SOFT_MASK_WARNING`.
         if conn.execute(
             "SELECT 1 FROM read_fastx(?, max_batch_bytes:='"
-            f"{_READ_FASTX_MAX_BATCH_BYTES}') "
+            f"{READ_FASTX_MAX_BATCH_BYTES}') "
             f"WHERE {soft_masked_expr('sequence1')} LIMIT 1",
             [str(fasta_path)],
         ).fetchall():
@@ -230,7 +228,7 @@ def _fasta_upload_stream(fasta_path: Path) -> Iterator[UploadStream]:
             conn,
             "SELECT read_id, c.chunk_index, c.chunk_data FROM ("
             f"  SELECT read_id, UNNEST({sequence_split_expr('sequence1')}) AS c"
-            f"  FROM read_fastx(?, max_batch_bytes:='{_READ_FASTX_MAX_BATCH_BYTES}')"
+            f"  FROM read_fastx(?, max_batch_bytes:='{READ_FASTX_MAX_BATCH_BYTES}')"
             ")",
             [str(fasta_path)],
             _CHUNK_ROWS_PER_BATCH,

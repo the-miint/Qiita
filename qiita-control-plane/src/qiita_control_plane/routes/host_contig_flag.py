@@ -1,8 +1,10 @@
 """Host contig flags: curate contigs of a host reference as not-host.
 
-POST /reference/{idx}/host-contig-flag and POST .../host-contig-flag/unflag flag
-and soft-unflag (`reference:exclusion:write`; `auth/scopes.py` says why that
-scope); GET lists them (`reference:read`). What a flag does and does not change is stated on the
+POST /reference/{idx}/host-contig-flag and POST .../host-contig-flag/unflag flag and
+soft-unflag (`reference:exclusion:write`; `auth/scopes.py` says why that scope). A
+flag names its contig by accession, feature_idx or its own sequence; only the last
+can mask regions of the contig (`HostContigSequence` says why). GET lists them
+(`reference:read`). What a flag does and does not change is stated on the
 qiita.host_contig_flag migration.
 """
 
@@ -29,10 +31,14 @@ from ..auth.principal import HumanUser, Principal
 from ..deps import get_db_pool
 from ..repositories.host_contig_flag import (
     AmbiguousAccession,
+    MaskConflict,
     UnresolvedContig,
     flag_contigs,
+    flag_model,
+    flag_sequences,
     list_host_contig_flags,
     resolve_member_features,
+    resolve_member_sequences,
     unflag_contigs,
 )
 from ._helpers import lock_active_host_reference, require_reference_exists
@@ -81,7 +87,7 @@ def _response(
     changed_idxs = {r["feature_idx"] for r in changed}
     return HostContigFlagMutationResponse(
         reference_idx=reference_idx,
-        changed=[HostContigFlag.model_validate(dict(r)) for r in changed],
+        changed=[flag_model(r) for r in changed],
         unchanged_feature_idxs=[i for i in targets if i not in changed_idxs],
     )
 
@@ -96,20 +102,67 @@ async def flag_host_contig(
 ) -> HostContigFlagMutationResponse:
     """Flag contigs of an active host reference as not-host. All-or-nothing: every
     target must resolve to exactly one member or nothing is flagged. A contig
-    already actively flagged keeps its original flag and is reported unchanged."""
+    already actively flagged keeps its original flag and is reported unchanged,
+    unless the request asks for other mask intervals (409)."""
     async with pool.acquire() as conn, conn.transaction():
         await lock_active_host_reference(conn, reference_idx, action="have contigs flagged")
-        targets = await _resolve(
-            conn, reference_idx, accessions=body.accessions, feature_idxs=body.feature_idxs
-        )
-        created = await flag_contigs(
-            conn,
-            reference_idx=reference_idx,
-            feature_idxs=targets,
-            reason=body.reason,
-            flagged_by_idx=user.principal_idx,
-        )
+        try:
+            if body.sequences is not None:
+                by_name = await _resolve_sequences(conn, reference_idx, body)
+                targets = sorted(by_name.values())
+                created = await flag_sequences(
+                    conn,
+                    reference_idx=reference_idx,
+                    sequences=body.sequences,
+                    feature_idxs=by_name,
+                    reason=body.reason,
+                    flagged_by_idx=user.principal_idx,
+                )
+            else:
+                targets = await _resolve(
+                    conn, reference_idx, accessions=body.accessions, feature_idxs=body.feature_idxs
+                )
+                created = await flag_contigs(
+                    conn,
+                    reference_idx=reference_idx,
+                    feature_idxs=targets,
+                    reason=body.reason,
+                    flagged_by_idx=user.principal_idx,
+                )
+        except MaskConflict as exc:
+            if body.sequences is not None:
+                detail = (
+                    f"already flagged on reference {reference_idx} with other mask"
+                    " intervals, or with the same ones counted on the other strand"
+                    f" (contigs: {exc.targets})"
+                )
+            else:
+                detail = (
+                    f"masked by their active flag on reference {reference_idx}"
+                    f" (feature_idxs: {exc.targets}), so they cannot be flagged to be left out"
+                )
+            raise HTTPException(
+                status_code=409,
+                detail=f"{detail}; unflag them first to change how they are flagged",
+            ) from exc
     return _response(reference_idx, targets, created)
+
+
+async def _resolve_sequences(
+    conn: asyncpg.Connection, reference_idx: int, body: HostContigFlagCreateRequest
+) -> dict[str, int]:
+    """`{contig_name: feature_idx}` for contigs named by their sequence; 422 naming
+    every one no member of the reference holds."""
+    try:
+        return await resolve_member_sequences(conn, reference_idx, body.sequences)
+    except UnresolvedContig as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"no member of reference {reference_idx} has the sequence of: {exc.missing};"
+                " check that the FASTA is the one the reference was loaded from"
+            ),
+        ) from exc
 
 
 @router.post(PATH_REFERENCE_HOST_CONTIG_FLAG_UNFLAG)
@@ -148,4 +201,4 @@ async def list_host_contig_flag(
     from a reference with nothing flagged."""
     await require_reference_exists(pool, reference_idx)
     rows = await list_host_contig_flags(pool, reference_idx, include_unflagged=include_unflagged)
-    return [HostContigFlag.model_validate(dict(r)) for r in rows]
+    return [flag_model(r) for r in rows]
