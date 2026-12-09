@@ -70,24 +70,26 @@ def _resolve_run_folder(
 
 
 def _load_preflight_conn(
-    preflight_blob: Path, parser: argparse.ArgumentParser, *, flag: str
+    blob: bytes, preflight_blob: Path, parser: argparse.ArgumentParser, *, flag: str
 ) -> sqlite3.Connection:
-    """Load an operator-supplied preflight SQLite into a detached connection.
+    """Load an operator-supplied preflight SQLite, already read into `blob`, into a
+    detached connection.
 
-    `load_db_file` reads the file into an in-memory copy, so the operator's
-    preflight is never written to — schema patches land in memory and are
-    discarded. Caller owns the returned connection and must close it.
+    The caller reads the file once and hands the same bytes to this loader and to the
+    upload, so what is validated is what is uploaded. `load_db_bytes` works on an
+    in-memory copy, so schema patches land in memory and are discarded. Caller owns
+    the returned connection and must close it.
 
-    Requires a path that opens for reading; an OS-level open failure propagates.
-    A file that carries no SQLite header, is truncated, or was written against a
-    newer preflight schema than this client ships raises via `parser.error`, so the
-    CLI surfaces one stderr line and exits 2 before any network call. `flag` names
-    the option the path came from, so the message points at what the operator typed.
+    Bytes that carry no SQLite header, are truncated, or were written against a newer
+    preflight schema than this client ships raise via `parser.error`, so the CLI
+    surfaces one stderr line and exits 2 before any network call. `flag` and
+    `preflight_blob` name the option and the path the bytes came from, so the message
+    points at what the operator typed.
     """
-    from run_preflight import load_db_file  # noqa: PLC0415
+    from run_preflight import load_db_bytes  # noqa: PLC0415
 
     try:
-        conn = load_db_file(preflight_blob)
+        conn = load_db_bytes(blob)
     except (sqlite3.DatabaseError, ValueError) as exc:
         parser.error(f"{flag} {preflight_blob}: cannot load preflight SQLite: {exc}")
     return conn

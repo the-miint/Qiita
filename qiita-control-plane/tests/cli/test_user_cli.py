@@ -2706,7 +2706,7 @@ def _seed_bcl_folder(tmp_path: Path, name: str, *, with_runinfo: bool = True) ->
 def preflight_stub(monkeypatch, tmp_path):
     """Install a fake `run_preflight` module + return a blob-path builder.
 
-    The reader imports `load_db_file` and `get_illumina_sample_info` from
+    The reader imports `load_db_bytes` and `get_illumina_sample_info` from
     `run_preflight` at call time; the fixture patches `sys.modules["run_preflight"]`
     so the test controls every per-sample input without a real SQLite schema.
 
@@ -2729,7 +2729,7 @@ def preflight_stub(monkeypatch, tmp_path):
                 pass
 
         stub_module = types.ModuleType("run_preflight")
-        stub_module.load_db_file = lambda _blob: _StubConn()
+        stub_module.load_db_bytes = lambda _blob: _StubConn()
         if raises is not None:
             captured_exc = raises
 
@@ -3453,7 +3453,7 @@ def test__read_preflight_rows_round_trips_library_records(preflight_stub):
     from qiita_control_plane.cli.user import _PreflightRow, _read_preflight_rows
 
     blob = preflight_stub(rows=[(7, "SAMN001", "PRJ001", ["PRJ002", "PRJ003"])])
-    rows = _read_preflight_rows(blob, argparse.ArgumentParser())
+    rows = _read_preflight_rows(blob.read_bytes(), blob, argparse.ArgumentParser())
     expected = [
         _PreflightRow(
             illumina_sample_idx=7,
@@ -3518,7 +3518,7 @@ def test__read_preflight_rows_reads_a_real_preflight(
     from qiita_control_plane.cli.user import _PreflightRow, _read_preflight_rows
 
     db = illumina_preflight(biosample_kind, project_kind)
-    rows = _read_preflight_rows(db, argparse.ArgumentParser())
+    rows = _read_preflight_rows(db.read_bytes(), db, argparse.ArgumentParser())
     expected = [
         _PreflightRow(illumina_sample_idx=idx, refs=SampleRefs(biosample, project_ref, ()))
         for idx, biosample in zip((1, 2, 3), biosample_refs, strict=True)
@@ -3535,7 +3535,7 @@ def test__read_preflight_rows_refuses_a_missing_identifier(illumina_preflight, c
 
     project_only = illumina_preflight(biosample_kind=None)
     with pytest.raises(SystemExit) as exc_info:
-        _read_preflight_rows(project_only, argparse.ArgumentParser())
+        _read_preflight_rows(project_only.read_bytes(), project_only, argparse.ArgumentParser())
     assert exc_info.value.code == 2
     err = capsys.readouterr().err
     assert f"{ERR_CATEGORY_MISSING_IDENTIFIER}: illumina_sample_idx=1 (biosample)" in err
@@ -3549,7 +3549,7 @@ def test__read_preflight_rows_overlong_identifier(
     db = illumina_preflight()
     set_overlong_matrix_tube_ids(db)
     with pytest.raises(SystemExit) as exc_info:
-        _read_preflight_rows(db, argparse.ArgumentParser())
+        _read_preflight_rows(db.read_bytes(), db, argparse.ArgumentParser())
     assert exc_info.value.code == 2
     err = capsys.readouterr().err
     assert f"sample_idx 1: {overlong_tube_message}" in err

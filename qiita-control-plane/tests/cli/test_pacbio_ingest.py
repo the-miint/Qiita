@@ -221,7 +221,7 @@ def test_read_preflight_rows_case5(
     conn.commit()
     conn.close()
 
-    rows = _read_pacbio_preflight_rows(db, RaisingParser())
+    rows = _read_pacbio_preflight_rows(db.read_bytes(), db, RaisingParser())
     expected = [
         _PacbioPreflightRow(
             pacbio_sample_idx=idx,
@@ -249,7 +249,7 @@ def test_read_preflight_rows_accepts_barcode_shared_across_samples(build_case5_p
     conn.execute("UPDATE pacbio_sample SET barcode_id = 'bc3011' WHERE barcode_id = 'bc0112'")
     conn.commit()
     conn.close()
-    rows = _read_pacbio_preflight_rows(db, RaisingParser())  # no raise
+    rows = _read_pacbio_preflight_rows(db.read_bytes(), db, RaisingParser())  # no raise
     assert [r.pacbio_sample_idx for r in rows] == [1, 2, 3]  # distinct identities
     assert [r.barcode for r in rows].count("bc3011") == 2  # the shared barcode
 
@@ -260,7 +260,7 @@ def test_read_preflight_rows_fails_on_missing_identifier(build_case5_preflight):
     surfaces its message."""
     db = build_case5_preflight(populate_accessions=False)
     with pytest.raises(RaisingParser.Error, match="missing required identifier"):
-        _read_pacbio_preflight_rows(db, RaisingParser())
+        _read_pacbio_preflight_rows(db.read_bytes(), db, RaisingParser())
 
 
 def test__read_pacbio_preflight_rows_overlong_identifier(
@@ -271,7 +271,7 @@ def test__read_pacbio_preflight_rows_overlong_identifier(
     db = build_case5_preflight()
     set_overlong_matrix_tube_ids(db)
     with pytest.raises(RaisingParser.Error, match=overlong_tube_message):
-        _read_pacbio_preflight_rows(db, RaisingParser())
+        _read_pacbio_preflight_rows(db.read_bytes(), db, RaisingParser())
 
 
 def test__read_pacbio_preflight_rows_rejects_a_non_sqlite_blob(tmp_path, capsys):
@@ -287,7 +287,7 @@ def test__read_pacbio_preflight_rows_rejects_a_non_sqlite_blob(tmp_path, capsys)
 
     parser = argparse.ArgumentParser(prog="qiita")
     with pytest.raises(SystemExit) as excinfo:
-        _read_pacbio_preflight_rows(not_a_db, parser)
+        _read_pacbio_preflight_rows(not_a_db.read_bytes(), not_a_db, parser)
 
     assert excinfo.value.code == 2
     assert "cannot load preflight SQLite" in capsys.readouterr().err
@@ -308,7 +308,7 @@ def test__read_pacbio_preflight_rows_leaves_the_source_unwritten(build_case5_pre
     before = db.read_bytes()
     db.chmod(0o444)
 
-    rows = _read_pacbio_preflight_rows(db, RaisingParser())
+    rows = _read_pacbio_preflight_rows(db.read_bytes(), db, RaisingParser())
 
     assert rows, "case-5 fixture produced no CLI rows"
     assert db.read_bytes() == before
@@ -833,7 +833,7 @@ def test_read_preflight_rows_rejects_non_pacbio_sheet(build_case5_preflight):
     conn.commit()
     conn.close()
     with pytest.raises(RaisingParser.Error, match="not a.*PacBio sheet"):
-        _read_pacbio_preflight_rows(db, RaisingParser())
+        _read_pacbio_preflight_rows(db.read_bytes(), db, RaisingParser())
 
 
 def test_validate_protocol_rejects_twisted_on_metag():

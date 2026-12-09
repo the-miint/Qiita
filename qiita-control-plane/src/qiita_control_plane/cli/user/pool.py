@@ -91,9 +91,10 @@ class _PreflightRow(NamedTuple):
 
 
 def _read_preflight_rows(
-    preflight_blob: Path, parser: argparse.ArgumentParser
+    blob: bytes, preflight_blob: Path, parser: argparse.ArgumentParser
 ) -> list[_PreflightRow]:
-    """Load the preflight SQLite and return one `_PreflightRow` per illumina_sample row.
+    """Load the preflight SQLite in `blob` (read from `preflight_blob`) and return one
+    `_PreflightRow` per illumina_sample row.
 
     Errors that the operator can fix (an unloadable preflight, a library refusal)
     raise via parser.error so the CLI surfaces a single stderr line and exits 2
@@ -101,7 +102,7 @@ def _read_preflight_rows(
     """
     from run_preflight import get_illumina_sample_info  # noqa: PLC0415
 
-    conn = _load_preflight_conn(preflight_blob, parser, flag="--preflight-blob")
+    conn = _load_preflight_conn(blob, preflight_blob, parser, flag="--preflight-blob")
     try:
         illumina_samples = get_illumina_sample_info(conn)
         parsed = [
@@ -403,7 +404,7 @@ def _handle_submit_bcl_convert(args: argparse.Namespace, parser: argparse.Argume
     # Open the preflight SQLite locally and pull the per-sample rows
     # before any network call. Errors here are operator-actionable and
     # land as parser.error / exit 2.
-    preflight_rows = _read_preflight_rows(args.preflight_blob, parser)
+    preflight_rows = _read_preflight_rows(blob_bytes, args.preflight_blob, parser)
 
     # Host filtering is not decided here. bcl-convert only demultiplexes the run;
     # what a sample is depleted against is resolved from its own host_taxon_id

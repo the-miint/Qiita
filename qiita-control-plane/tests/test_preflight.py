@@ -301,7 +301,7 @@ def test_cli_and_route_readers_agree_on_case5(build_case5_preflight):
     fixture — including the KEY, which the rekey turned from the barcode into
     pacbio_sample_idx."""
     db = build_case5_preflight()
-    rows = _read_pacbio_preflight_rows(db, argparse.ArgumentParser())
+    rows = _read_pacbio_preflight_rows(db.read_bytes(), db, argparse.ArgumentParser())
     protocol = pacbio_protocol_from_blob(db.read_bytes())
 
     assert rows, "case-5 fixture produced no CLI rows"
