@@ -171,7 +171,10 @@ async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_pat
 
 @pytest.mark.parametrize(
     ("recorded", "named"),
-    [({}, "no recorded JEST version"), ({MANIFEST_JEST_VERSION_KEY: "0.4.12"}, "JEST 0.4.12")],
+    [
+        ({}, "records no JEST version"),
+        ({MANIFEST_JEST_VERSION_KEY: "0.4.12"}, "made by JEST 0.4.12"),
+    ],
 )
 async def test_contig_place_refuses_a_build_whose_nulls_another_jest_made(
     build, tmp_path, placer_version, recorded, named
@@ -179,7 +182,7 @@ async def test_contig_place_refuses_a_build_whose_nulls_another_jest_made(
     """A build whose manifest records no JEST version, or another one: the jest_filter
     image may refuse its nulls, or read them otherwise, after the placement ran."""
     (build.folder / MANIFEST).write_text(json.dumps({MANIFEST_JEST_NULL_TRIALS_KEY: 3, **recorded}))
-    with pytest.raises(RuntimeError, match=f"made by {named}.*run JEST {JEST_VERSION}"):
+    with pytest.raises(RuntimeError, match=f"{named}.*run JEST {JEST_VERSION}"):
         await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws")
 
 

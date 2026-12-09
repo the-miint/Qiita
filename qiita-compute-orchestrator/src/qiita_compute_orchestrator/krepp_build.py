@@ -67,7 +67,7 @@ MANIFEST_SETTINGS_KEY = "settings"
 # which registration compares with the reference's tree.
 MANIFEST_TREE_FILE_KEY = "tree_file"
 # The manifest field holding the trial count of JEST's two nulls, which JEST must be
-# told (`--trials`) and refuses when it differs from a null's own.
+# told (`--trials`; JEST_PRE_NULL's comment).
 MANIFEST_JEST_NULL_TRIALS_KEY = "jest_null_trials"
 # The manifest field holding the version of the JEST that made the nulls. The nulls do
 # not carry it, so the jest_nulls step writes `JEST --version` beside them, in
@@ -176,6 +176,25 @@ def jest_null_trials(folder: Path) -> int:
     return trials[JEST_PRE_NULL]
 
 
+def stray_files(folder: Path, inventory: Inventory) -> list[str]:
+    """The files in build `folder` that are not part of a build: not in its index
+    (`inventory`), not JEST_FILES, and not the two files sealing writes."""
+    content = [rel for rel in all_files(folder) if rel not in (SHA256SUMS, MANIFEST)]
+    return sorted(set(content) - {*inventory.files, *JEST_FILES})
+
+
+def copy_unless_present(src: Path, dst: Path, *, check: str, differs: str) -> None:
+    """Copy `src` to `dst` (copy_into_place), or keep `dst` when it already holds the
+    same bytes (a retry). Raises KreppBuildInvalid(`check`, `differs`) when it holds
+    others."""
+    if dst.exists():
+        if not filecmp.cmp(src, dst, shallow=False):
+            raise KreppBuildInvalid(check, differs)
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    copy_into_place(src, dst)
+
+
 def copy_into_place(src: Path, dst: Path) -> None:
     """Copy `src` to `dst` by way of PARTIAL_SUFFIX."""
     partial = dst.with_name(dst.name + PARTIAL_SUFFIX)
@@ -208,9 +227,10 @@ def link_build(source: Path, folder: Path) -> None:
     the job's account allowed to link `source`'s files.
 
     A file already in `folder` is kept when it is `source`'s (a retry). Raises
-    KreppBuildInvalid (`from_build`) when `folder` is `source`, when `folder`'s index/
-    holds a file that is not `source`'s, when its labelled.nwk differs, or when a link
-    fails; from `inventory_index` when `source` holds no build index."""
+    KreppBuildInvalid (`from_build`) when `folder` is `source`, when `source` has no
+    labelled.nwk, when `folder`'s index/ holds a file that is not `source`'s, when its
+    labelled.nwk differs, or when a link fails; from `inventory_index` when `source`
+    holds no build index. Nothing is linked when `source` has no labelled.nwk."""
     if folder.resolve() == source.resolve():
         raise KreppBuildInvalid("from_build", f"{folder} is the build it would be made from")
     files = inventory_index(source / KREPP_INDEX_SUBDIR).files
@@ -237,14 +257,12 @@ def link_build(source: Path, folder: Path) -> None:
             os.link(src, dst)
         except OSError as exc:
             raise KreppBuildInvalid("from_build", f"cannot hard-link {src}: {exc}") from exc
-    if tree_dst.exists():
-        if not filecmp.cmp(tree_src, tree_dst, shallow=False):
-            raise KreppBuildInvalid(
-                "from_build", f"{tree_dst} is in the folder and differs from {source.name}'s"
-            )
-        return
-    tree_dst.parent.mkdir(parents=True, exist_ok=True)
-    copy_into_place(tree_src, tree_dst)
+    copy_unless_present(
+        tree_src,
+        tree_dst,
+        check="from_build",
+        differs=f"{tree_dst} is in the folder and differs from {source.name}'s",
+    )
 
 
 def write_build_files(
@@ -258,8 +276,7 @@ def write_build_files(
     for rel in JEST_FILES:
         if not (folder / rel).is_file():
             raise KreppBuildInvalid("inventory", f"{rel} is missing")
-    content = [rel for rel in all_files(folder) if rel not in (SHA256SUMS, MANIFEST)]
-    stray = sorted(set(content) - {*inventory.files, *JEST_FILES})
+    stray = stray_files(folder, inventory)
     if stray:
         raise KreppBuildInvalid("inventory", f"files that are not part of a build: {stray}")
     fields = {

@@ -17,7 +17,6 @@ from the same tree, trial count and seed), and refused otherwise.
 
 from __future__ import annotations
 
-import filecmp
 import json
 from pathlib import Path
 
@@ -34,7 +33,7 @@ from ..krepp_build import (
     MANIFEST_JEST_VERSION_KEY,
     MANIFEST_SETTINGS_KEY,
     KreppBuildInvalid,
-    copy_into_place,
+    copy_unless_present,
     read_jest_version,
     write_build_files,
 )
@@ -59,15 +58,13 @@ def place_nulls(made: Path, folder: Path) -> None:
         src, dst = made / Path(rel).name, folder / rel
         if not src.is_file():
             raise KreppBuildInvalid("jest_null", f"the jest_nulls step wrote no {src.name}")
-        if dst.exists():
-            if not filecmp.cmp(src, dst, shallow=False):
-                raise KreppBuildInvalid(
-                    "jest_null",
-                    f"{rel} is in the folder and differs from the one this registration made;"
-                    " the nulls are Qiita's to write: remove it and register again",
-                )
-            continue
-        copy_into_place(src, dst)
+        copy_unless_present(
+            src,
+            dst,
+            check="jest_null",
+            differs=f"{rel} is in the folder and differs from the one this registration made;"
+            " the nulls are Qiita's to write: remove it and register again",
+        )
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
