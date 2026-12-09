@@ -4,7 +4,6 @@ answers back. JEST itself runs only in the image (its extensions are x86-64 Linu
 
 from __future__ import annotations
 
-import csv
 import importlib.util
 import json
 from pathlib import Path
@@ -31,10 +30,26 @@ def _option(args: list[str], name: str) -> str:
 
 
 def _write_tsv(path: Path, header: list[str], rows: list[list]) -> None:
-    with path.open("w", newline="") as stream:
-        writer = csv.writer(stream, delimiter="\t")
-        writer.writerow(header)
-        writer.writerows(rows)
+    """A tab-separated file with a header, each value as Python's str() writes it (a
+    flag reads `True` / `False`, as JEST writes it)."""
+    with duckdb.connect() as conn:
+        conn.execute(f"CREATE TABLE t ({', '.join(f'"{h}" VARCHAR' for h in header)})")
+        if rows:
+            conn.executemany(
+                f"INSERT INTO t VALUES ({', '.join('?' * len(header))})",
+                [[str(v) for v in row] for row in rows],
+            )
+        conn.execute(f"COPY t TO '{path}' (HEADER, DELIMITER '\t')")
+
+
+def _read_map(path: Path) -> list[tuple[str, str]]:
+    """The driver's genome map: (contig name, genome) per line, in file order."""
+    with duckdb.connect() as conn:
+        return conn.execute(
+            "SELECT name, genome FROM read_csv(?, delim = '\t', header = false,"
+            " columns = {'name': 'VARCHAR', 'genome': 'VARCHAR', 'bp': 'VARCHAR'})",
+            [str(path)],
+        ).fetchall()
 
 
 class _Jest:
@@ -62,11 +77,12 @@ class _Jest:
     def __call__(self, args: list[str]) -> None:
         self.args = args
         self.map = Path(_option(args, "-g")).read_text()
+        rows = _read_map(Path(_option(args, "-g")))
         jplace = Path(_option(args, "-i"))
         self.jplace = json.loads(jplace.read_text())
         out = Path(_option(args, "-o"))
         stem = jplace.stem
-        genome = {name: g for name, g, _bp in (line.split("\t") for line in self.map.splitlines())}
+        genome = dict(rows)
         names = sorted((p["n"][0] for p in self.jplace["placements"]), reverse=True)
         _write_tsv(
             out / f"{stem}_preconsensus_filter.tsv",
@@ -93,7 +109,7 @@ class _Jest:
             ],
         )
         first: dict[str, str] = {}
-        for name, g, _bp in (line.split("\t") for line in self.map.splitlines()):
+        for name, g in rows:
             first.setdefault(g, name)
         by_name = {p["n"][0]: p for p in self.jplace["placements"]}
         _write_tsv(

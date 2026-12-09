@@ -51,7 +51,7 @@ qiita ticket submit --action-id reference-index-register --action-version 1.0.0 
 
 The ticket checks the folder and the trees, makes JEST's two filter nulls for the tree
 in the JEST image (`workflows/assembly-placement/jest_nulls.sh` says how, and what it
-took for reference 18's tree: about 12 minutes on 16 CPUs), puts them in `jest/`, then
+took for reference 18's tree), puts them in `jest/`, then
 hashes every file and writes `manifest.json` and `SHA256SUMS`, recording the JEST
 version that made the nulls. A null already in `jest/` that is not the one it made is
 refused, not overwritten. With `from_build_label` it first makes the folder; a folder

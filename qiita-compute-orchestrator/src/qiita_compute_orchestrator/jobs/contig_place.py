@@ -1,6 +1,7 @@
 """Native job: place every contig of every subject of an assembly run on its own, with
 krepp, on the build the ticket is fixed to (`_placement`), refusing unless the loaded
-krepp is the placer version the placement was minted for.
+krepp is the placer version the placement was minted for, and the build's JEST nulls
+were made by the JEST that placements run (JEST_VERSION).
 
 Reads the run's membership export (`export-assembly-membership`: feature_idx, kind,
 bin_id, genome_idx) and the run's contigs from the lake. A contig in one and not
@@ -146,10 +147,13 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     manifest = json.loads((build.folder / MANIFEST).read_text())
     made_by = manifest.get(MANIFEST_JEST_VERSION_KEY)
     if made_by != JEST_VERSION:
-        made = "no recorded JEST version" if made_by is None else f"JEST {made_by}"
+        made = (
+            f"its {MANIFEST} records no JEST version ({MANIFEST_JEST_VERSION_KEY!r})"
+            if made_by is None
+            else f"its JEST nulls were made by JEST {made_by}"
+        )
         raise RuntimeError(
-            f"build {build.reference_index_idx}'s JEST nulls were made by {made}"
-            f" ({MANIFEST_JEST_VERSION_KEY!r} in its {MANIFEST}), and placements run JEST"
+            f"build {build.reference_index_idx}: {made}, and placements run JEST"
             f" {JEST_VERSION}; register a new build from it (from_build_label;"
             " docs/runbooks/krepp-index.md) and activate it"
         )

@@ -8,7 +8,8 @@ The build is a folder at ``PATH_DERIVED/references/{reference_idx}/krepp/{build_
 build of the same reference (``krepp_build.link_build``), for new nulls over its index.
 Checks, cheapest first, before the nulls are made:
 
-- its settings and tree can be read (``krepp_build.inventory_index``);
+- its settings and tree can be read (``krepp_build.inventory_index``), and it holds
+  no file that is not part of a build (``krepp_build.stray_files``);
 - its tree is the reference's tree as a placement sees it
   (``_phylogeny.tree_difference``): every edge number, parent edge number, branch
   length and tip name (``_phylogeny`` says why each counts). The reference's tree
@@ -33,7 +34,15 @@ from pydantic import BaseModel
 from ..config import get_settings
 from ..data_plane_client import open_reference_phylogeny_stream
 from ..derived_store import KREPP_INDEX_SUBDIR, krepp_build_relpath, relative_path_under
-from ..krepp_build import JEST_LABELLED_TREE, KreppBuildInvalid, inventory_index, link_build
+from ..krepp_build import (
+    JEST_LABELLED_TREE,
+    JEST_NULL_FORMATS,
+    PARTIAL_SUFFIX,
+    KreppBuildInvalid,
+    inventory_index,
+    link_build,
+    stray_files,
+)
 from ..miint import (
     apply_duckdb_settings,
     duckdb_tmp_dir,
@@ -49,8 +58,6 @@ _TREE_COLUMNS = "node_index, parent_index, edge_id, branch_length, is_tip, name"
 # allocation by resolve_duckdb_memory_gb; this is the off-SLURM ceiling, the step's
 # `mem_gb`.
 _DUCKDB_MEMORY_GB = 8
-
-JEST_TREE_FILE = "labelled.nwk"
 
 
 class Inputs(BaseModel):
@@ -117,6 +124,14 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     inventory = inventory_index(folder / KREPP_INDEX_SUBDIR)
     if not (folder / JEST_LABELLED_TREE).is_file():
         raise KreppBuildInvalid("inventory", f"{JEST_LABELLED_TREE} is missing")
+    # A null copy a killed sealing step left is the sealing step's to clear.
+    stray = [
+        rel
+        for rel in stray_files(folder, inventory)
+        if rel.removesuffix(PARTIAL_SUFFIX) not in JEST_NULL_FORMATS
+    ]
+    if stray:
+        raise KreppBuildInvalid("inventory", f"files that are not part of a build: {stray}")
     threads = default_threads()
     with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
         apply_duckdb_settings(
@@ -126,6 +141,6 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             threads=threads,
         )
         await check_trees(conn, inputs.reference_idx, folder, inventory.tree_file)
-    tree = workspace / JEST_TREE_FILE
+    tree = workspace / Path(JEST_LABELLED_TREE).name
     shutil.copyfile(folder / JEST_LABELLED_TREE, tree)
     return {"jest_tree": tree}

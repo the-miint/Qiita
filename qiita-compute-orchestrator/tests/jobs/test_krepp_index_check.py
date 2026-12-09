@@ -15,6 +15,7 @@ from qiita_compute_orchestrator.derived_store import krepp_build_relpath
 from qiita_compute_orchestrator.jobs import krepp_index_check as job
 from qiita_compute_orchestrator.krepp_build import (
     JEST_LABELLED_TREE,
+    PARTIAL_SUFFIX,
     KreppBuildInvalid,
 )
 from qiita_compute_orchestrator.node_cache import all_files
@@ -166,3 +167,17 @@ async def test_refuses_to_make_a_build_from_one_without_a_jest_tree_before_linki
     with pytest.raises(KreppBuildInvalid, match="has no jest/labelled.nwk"):
         await _run(tmp_path, "t2", from_build_label="t1")
     assert not (derived.folder.parent / "t2").exists()
+
+
+async def test_refuses_a_file_that_is_not_part_of_a_build_before_the_nulls(derived, tmp_path):
+    (derived.folder / "jest" / "null.txt").write_text("0.1\n")
+    with pytest.raises(KreppBuildInvalid, match="not part of a build"):
+        await _run(tmp_path)
+
+
+async def test_passes_the_nulls_and_a_null_copy_a_killed_sealing_step_left(derived, tmp_path):
+    from helpers import write_jest_nulls
+
+    write_jest_nulls(derived.folder)
+    (derived.folder / "jest" / ("pre_null.json" + PARTIAL_SUFFIX)).write_text("{")
+    assert (await _run(tmp_path)).read_text() == KREPP_JEST_LABELLED

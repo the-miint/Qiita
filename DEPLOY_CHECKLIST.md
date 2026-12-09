@@ -46,7 +46,7 @@ _None yet._
 - `[admin]` (#1016) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sra-reader-fn=ok`: the staged miint has `read_ncbi_sra_sequences` (mirror build `6f8c746c48` or later), which `download-ena-study` reads SRA runs with.
 - `[operator]` (#TBD) **Register the new build, then activate it**
   (`docs/runbooks/krepp-index.md` §2–3). Registration now runs three steps: the checks, the
-  `jest_nulls` step in the JEST image (two nulls, about 12 minutes on 16 CPUs for this tree),
+  `jest_nulls` step in the JEST image (two nulls; `jest_nulls.sh` has the time measured for this tree),
   and the sealing. `from_build_label` makes the new folder from `w43_r0-25` (index
   hard-linked, `labelled.nwk` copied):
   ```bash
