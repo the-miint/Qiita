@@ -33,6 +33,7 @@ from qiita_common.api_paths import (
     URL_PREP_SAMPLE_STUDY_LIST,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import FieldDataType
 from qiita_common.models.reference import Tier
 
@@ -614,7 +615,7 @@ async def patch_study_field(
 
     if_match None omits the header, which is how the 428 case is driven.
     """
-    headers = {} if if_match is None else {"If-Match": if_match}
+    headers = {} if if_match is None else {IF_MATCH_HEADER: if_match}
     return await client.patch(
         surface.by_idx_url_template.format(study_idx=study_idx, study_field_idx=study_field_idx),
         json=body,
@@ -1303,7 +1304,7 @@ async def assert_submission_error_cleared_on_new_attempt(
     entity-specific assertions on top.
     """
     seed = await client.patch(
-        url, json={"submission_error": "ENA timed out"}, headers={"If-Match": initial_etag}
+        url, json={"submission_error": "ENA timed out"}, headers={IF_MATCH_HEADER: initial_etag}
     )
     assert seed.status_code == 200, seed.text
     assert seed.json()["submission_error"] == "ENA timed out"
@@ -1311,7 +1312,7 @@ async def assert_submission_error_cleared_on_new_attempt(
     bump = await client.patch(
         url,
         json={"last_submission_at": "2026-02-01T08:30:00+00:00"},
-        headers={"If-Match": seed.headers["ETag"]},
+        headers={IF_MATCH_HEADER: seed.headers[ETAG_HEADER]},
     )
     assert bump.status_code == 200, bump.text
     body = bump.json()

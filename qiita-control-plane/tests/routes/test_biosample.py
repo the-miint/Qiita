@@ -33,6 +33,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_STUDY_LINK,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
     EXPORT_ENTITY_ID,
@@ -1667,7 +1668,7 @@ async def no_biosample_read_client(make_pat_client):
 def _assert_etag_quoted(resp) -> None:
     """Confirm the ETag header is present and wrapped in double quotes.
     Format inside the quotes is opaque-by-contract."""
-    etag = resp.headers.get("ETag")
+    etag = resp.headers.get(ETAG_HEADER)
     assert etag is not None and etag.startswith('"') and etag.endswith('"')
 
 
@@ -2520,7 +2521,7 @@ async def test_patch_biosample_wet_lab_admin_happy_path(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"biosample_accession": new_acc},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 200, resp.text
     _assert_etag_quoted(resp)
@@ -2574,7 +2575,7 @@ async def test_patch_biosample_explicit_null_clears_field(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"metadata_checklist_name": None},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["metadata_checklist"] is None
@@ -2590,10 +2591,10 @@ async def test_patch_biosample_etag_advances(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"submission_error": "transient"},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 200, resp.text
-    new_etag = resp.headers["ETag"]
+    new_etag = resp.headers[ETAG_HEADER]
     assert new_etag != if_match
     assert new_etag.startswith('"') and new_etag.endswith('"')
 
@@ -2650,7 +2651,7 @@ async def test_patch_biosample_service_account_403_pending_restructure(ctx):
         resp = await svc.patch(
             URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
             json={"submission_error": "subsystem-recorded"},
-            headers={"If-Match": if_match},
+            headers={IF_MATCH_HEADER: if_match},
         )
     assert resp.status_code == 403, resp.text
     assert "wet_lab_admin" in resp.json()["detail"]
@@ -2668,7 +2669,7 @@ async def test_patch_biosample_anonymous_401(ctx):
         resp = await anon.patch(
             URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
             json={"submission_error": "x"},
-            headers={"If-Match": if_match},
+            headers={IF_MATCH_HEADER: if_match},
         )
     assert resp.status_code == 401
 
@@ -2682,7 +2683,7 @@ async def test_patch_biosample_regular_user_403(ctx):
     resp = await ctx["user"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"submission_error": "x"},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 403
 
@@ -2698,7 +2699,7 @@ async def test_patch_biosample_missing_scope_403(ctx, no_biosample_write_patch_c
     resp = await no_biosample_write_patch_client.patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"submission_error": "x"},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 403
 
@@ -2712,7 +2713,7 @@ async def test_patch_biosample_missing_if_match_428(ctx):
         json={"submission_error": "x"},
     )
     assert resp.status_code == 428
-    assert "If-Match" in resp.json()["detail"]
+    assert IF_MATCH_HEADER in resp.json()["detail"]
 
 
 async def test_patch_biosample_mismatched_if_match_412(ctx):
@@ -2722,7 +2723,7 @@ async def test_patch_biosample_mismatched_if_match_412(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"submission_error": "x"},
-        headers={"If-Match": '"2000-01-01T00:00:00+00:00"'},
+        headers={IF_MATCH_HEADER: '"2000-01-01T00:00:00+00:00"'},
     )
     assert resp.status_code == 412
 
@@ -2734,7 +2735,7 @@ async def test_patch_biosample_nonexistent_404(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=max_idx + 100_000),
         json={"submission_error": "x"},
-        headers={"If-Match": '"2000-01-01T00:00:00+00:00"'},
+        headers={IF_MATCH_HEADER: '"2000-01-01T00:00:00+00:00"'},
     )
     assert resp.status_code == 404
 
@@ -2753,7 +2754,7 @@ async def test_patch_biosample_retired_409(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"submission_error": "x"},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 409
     assert "retired" in resp.json()["detail"]
@@ -2768,7 +2769,7 @@ async def test_patch_biosample_empty_body_422(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422
 
@@ -2782,7 +2783,7 @@ async def test_patch_biosample_immutable_field_422(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"retired": True},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422
 
@@ -2804,7 +2805,7 @@ async def test_patch_biosample_owner_ineligibility_422(ctx, kind: IneligibilityK
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"owner_idx": bad_owner},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"] == _ELIGIBILITY_DETAIL
@@ -2851,7 +2852,7 @@ async def test_patch_biosample_owner_self_incomplete_profile_422(ctx):
         resp = await caller.patch(
             URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
             json={"owner_idx": caller_idx},
-            headers={"If-Match": if_match},
+            headers={IF_MATCH_HEADER: if_match},
         )
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"] == _ELIGIBILITY_DETAIL
@@ -2887,7 +2888,7 @@ async def test_patch_biosample_duplicate_unique_column_409(ctx, column, make_val
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_b),
         json={column: value},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 409
     assert column in resp.json()["detail"]
@@ -2903,7 +2904,7 @@ async def test_patch_biosample_unknown_metadata_checklist_name_422(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"metadata_checklist_name": missing_name},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422
     expected_detail = (
@@ -5761,7 +5762,7 @@ async def test_lookup_biosample_in_study_by_unique_field(ctx):
     by_idx = await ctx["wet"].get(
         URL_BIOSAMPLE_BY_STUDY_AND_IDX.format(study_idx=study_idx, biosample_idx=bs_idx)
     )
-    assert resp.headers["ETag"] == by_idx.headers["ETag"]
+    assert resp.headers[ETAG_HEADER] == by_idx.headers[ETAG_HEADER]
 
 
 async def test_lookup_biosample_in_study_by_unique_field_nul_value_422(ctx):
@@ -5795,7 +5796,7 @@ async def test_lookup_biosample_in_study_by_unique_field_matches_by_idx_read(ctx
     assert by_field.status_code == 200, by_field.text
     assert by_idx.status_code == 200, by_idx.text
     assert by_field.json() == by_idx.json()
-    assert by_field.headers["ETag"] == by_idx.headers["ETag"]
+    assert by_field.headers[ETAG_HEADER] == by_idx.headers[ETAG_HEADER]
 
 
 async def test_lookup_biosample_in_study_by_unique_field_strips_padding(ctx):

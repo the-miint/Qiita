@@ -40,6 +40,7 @@ from qiita_common.api_paths import (
     URL_STUDY_PREFIX,
 )
 from qiita_common.auth_constants import Scope
+from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     IDX_KEY,
     LEGACY_IDX_RESERVED_CEILING,
@@ -795,7 +796,7 @@ async def test_get_study_view_follows_the_callers_tier(ctx, default_tier, grant,
         assert body["export_entity_id"] == await fetch_export_entity_id(
             ctx["pool"], kind=EntityKind.STUDY, entity_idx=study_idx
         )
-        assert "ETag" not in resp.headers
+        assert ETAG_HEADER not in resp.headers
     elif view == StudyRecordView.PUBLIC:
         assert set(body) == {
             "view",
@@ -817,7 +818,7 @@ async def test_get_study_view_follows_the_callers_tier(ctx, default_tier, grant,
         assert body["export_entity_id"] == await fetch_export_entity_id(
             ctx["pool"], kind=EntityKind.STUDY, entity_idx=study_idx
         )
-        assert "ETag" not in resp.headers
+        assert ETAG_HEADER not in resp.headers
     else:
         assert body["notes"] == "private note"
 
@@ -843,7 +844,7 @@ async def test_get_study_sets_etag_header(ctx):
 def _assert_etag_quoted(resp) -> None:
     """Confirm the ETag header is present and wrapped in double quotes
     (RFC 7232 entity-tag grammar). The inside is opaque-by-contract."""
-    etag = resp.headers.get("ETag")
+    etag = resp.headers.get(ETAG_HEADER)
     assert etag is not None and etag.startswith('"') and etag.endswith('"')
 
 
@@ -879,7 +880,7 @@ async def test_patch_study_owner_self_patch_happy_path(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"alias": "alias-post"},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 200, resp.text
     _assert_etag_quoted(resp)
@@ -905,7 +906,7 @@ async def test_patch_study_admin_tier_grant_happy_path(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"notes": "patched-by-tier-admin"},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["notes"] == "patched-by-tier-admin"
@@ -921,7 +922,7 @@ async def test_patch_study_wet_lab_admin_role_bypass(ctx):
     resp = await ctx["wet"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"notes": "patched-by-wet"},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["notes"] == "patched-by-wet"
@@ -941,10 +942,10 @@ async def test_patch_study_etag_advances_on_ena_accession_round_trip(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"ena_study_accession": new_acc},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 200, resp.text
-    new_etag = resp.headers["ETag"]
+    new_etag = resp.headers[ETAG_HEADER]
     assert new_etag != if_match
     assert resp.json()["ena_study_accession"] == new_acc
 
@@ -961,7 +962,7 @@ async def test_patch_study_sets_bioproject_accession(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"bioproject_accession": new_acc},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["bioproject_accession"] == new_acc
@@ -1019,7 +1020,7 @@ async def test_patch_study_submission_field_forbidden_422(ctx, field, value):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={field: value},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422
 
@@ -1034,7 +1035,7 @@ async def test_patch_study_anonymous_401(ctx):
         resp = await anon.patch(
             URL_STUDY_BY_IDX.format(study_idx=1),
             json={"alias": "x"},
-            headers={"If-Match": '"unused"'},
+            headers={IF_MATCH_HEADER: '"unused"'},
         )
     assert resp.status_code == 401
 
@@ -1051,7 +1052,7 @@ async def test_patch_study_caller_without_study_write_scope_403(ctx, no_study_wr
     resp = await no_study_write_client.patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"alias": "x"},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 403
     assert "study:write" in resp.json()["detail"]
@@ -1067,7 +1068,7 @@ async def test_patch_study_caller_with_scope_without_tier_403(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"alias": "x"},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 403
 
@@ -1081,7 +1082,7 @@ async def test_patch_study_nonexistent_404(ctx):
     resp = await ctx["wet"].patch(
         URL_STUDY_BY_IDX.format(study_idx=max_idx + 100_000),
         json={"alias": "x"},
-        headers={"If-Match": '"unused"'},
+        headers={IF_MATCH_HEADER: '"unused"'},
     )
     assert resp.status_code == 404
 
@@ -1097,7 +1098,7 @@ async def test_patch_study_mismatched_if_match_412(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"alias": "x"},
-        headers={"If-Match": '"stale"'},
+        headers={IF_MATCH_HEADER: '"stale"'},
     )
     assert resp.status_code == 412
     assert resp.json()["detail"] == "If-Match did not match"
@@ -1128,7 +1129,7 @@ async def test_patch_study_empty_body_422(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422
 
@@ -1145,7 +1146,7 @@ async def test_patch_study_extra_forbidden_field_422(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"owner_idx": ctx["user_session"]["principal_idx"]},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422
 
@@ -1162,7 +1163,7 @@ async def test_patch_study_explicit_null_title_422(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"title": None},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422
     assert "title" in resp.text
@@ -1179,7 +1180,7 @@ async def test_patch_study_empty_title_422(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"title": ""},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422
 
@@ -1198,7 +1199,7 @@ async def test_patch_study_unknown_pi_idx_422(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"principal_investigator_idx": max_idx + 100_000},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422
     assert (
@@ -1220,7 +1221,7 @@ async def test_patch_study_pi_is_service_account_422(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"principal_investigator_idx": svc_idx},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422
     assert (
@@ -1247,7 +1248,7 @@ async def test_patch_study_duplicate_ena_accession_409(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"ena_study_accession": shared_accession},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 409
     assert resp.json()["detail"] == "ena_study_accession already in use"
@@ -1274,7 +1275,7 @@ async def test_patch_study_duplicate_bioproject_accession_409(ctx):
     resp = await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={"bioproject_accession": shared_accession},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 409
     assert resp.json()["detail"] == "bioproject_accession already in use"
@@ -1330,7 +1331,7 @@ async def _patch_new_study(ctx, field: str, value: str):
     return await ctx["user"].patch(
         URL_STUDY_BY_IDX.format(study_idx=study_idx),
         json={field: value},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
 
 
@@ -1382,7 +1383,7 @@ async def test_patch_waiting_on_a_concurrent_patch_of_the_row_still_answers_412(
                     ctx["user"].patch(
                         URL_STUDY_BY_IDX.format(study_idx=study_idx),
                         json={"alias": "second"},
-                        headers={"If-Match": if_match},
+                        headers={IF_MATCH_HEADER: if_match},
                     )
                 )
                 await asyncio.wait_for(until_blocked_by(ctx["pool"], holder, task), timeout=10)

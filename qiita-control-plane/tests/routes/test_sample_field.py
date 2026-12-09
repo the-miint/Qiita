@@ -12,6 +12,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 from qiita_common.api_paths import URL_BIOSAMPLE_BY_STUDY
+from qiita_common.http_headers import ETAG_HEADER
 from qiita_common.models import FieldDataType, Tier
 from qiita_common.models.biosample import BIOSAMPLE_DISPLAY_HOST_TAXON_ID
 
@@ -332,8 +333,8 @@ async def test_patch_study_field_edits_and_returns_new_etag(ctx, surface):
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["description"] == "edited"
-    assert resp.headers["ETag"] != before
-    assert resp.headers["ETag"] == await _etag(ctx, surface, field_idx)
+    assert resp.headers[ETAG_HEADER] != before
+    assert resp.headers[ETAG_HEADER] == await _etag(ctx, surface, field_idx)
 
 
 @pytest.mark.parametrize("surface", SAMPLE_FIELD_SURFACES, ids=_surface_id)
@@ -551,7 +552,7 @@ async def test_get_study_field_returns_the_row_and_an_etag(ctx, surface):
     assert resp.status_code == 200, resp.text
     listed = await ctx["user"].get(surface.url_template.format(study_idx=study_idx))
     assert resp.json() in listed.json()
-    assert resp.headers["ETag"] == await _etag(ctx, surface, field_idx)
+    assert resp.headers[ETAG_HEADER] == await _etag(ctx, surface, field_idx)
 
 
 @pytest.mark.parametrize("surface", SAMPLE_FIELD_SURFACES, ids=_surface_id)
@@ -573,7 +574,7 @@ async def test_get_study_field_etag_is_accepted_as_if_match(ctx, surface):
         client=ctx["user"],
         study_idx=study_idx,
         study_field_idx=field_idx,
-        if_match=read.headers["ETag"],
+        if_match=read.headers[ETAG_HEADER],
         description="edited",
     )
 
@@ -601,7 +602,7 @@ async def test_create_study_field_etag_is_accepted_as_if_match(ctx, surface):
         client=ctx["user"],
         study_idx=study_idx,
         study_field_idx=created.json()[surface.idx_key],
-        if_match=created.headers["ETag"],
+        if_match=created.headers[ETAG_HEADER],
         description="edited",
     )
 
@@ -872,7 +873,7 @@ async def test_patch_study_field_widens_to_text(ctx, surface):
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["data_type"] == "text"
-    assert resp.headers["ETag"] != before
+    assert resp.headers[ETAG_HEADER] != before
     assert await _stored_values(ctx, surface, field_idx) == [("1.50", None)]
 
 
@@ -975,7 +976,7 @@ async def test_patch_study_field_widen_already_text_unchanged(ctx, surface):
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["data_type"] == "text"
-    assert resp.headers["ETag"] == before
+    assert resp.headers[ETAG_HEADER] == before
 
 
 @pytest.mark.parametrize("surface", SAMPLE_FIELD_SURFACES, ids=_surface_id)
