@@ -409,7 +409,7 @@ async def test_post_biosample_regular_user_admin_tier_passes(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
 
@@ -435,7 +435,7 @@ async def test_post_biosample_regular_user_viewer_tier_403(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
 
@@ -1557,7 +1557,7 @@ async def test_list_biosample_idxs_viewer_access_returns_payload(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["admin_session"]["principal_idx"],
     )
 
@@ -1728,7 +1728,7 @@ async def test_get_biosample_via_study_access_returns_response(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
 
@@ -2111,7 +2111,7 @@ async def test_get_biosample_via_a_retired_link_to_a_granted_study_403(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=wet_idx,
     )
     await retire_biosample_to_study_link(
@@ -2360,7 +2360,11 @@ async def test_get_biosample_in_study_admin_tier_returns_response(ctx):
     study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="get-admin-tier")
     bs_idx = await _seed_link_to_study(ctx, study_idx=study_idx, owner_idx=wet_idx)
     await _grant_study_access(
-        ctx, study_idx=study_idx, principal_idx=user_idx, tier=Tier.ADMIN, granted_by_idx=wet_idx
+        ctx,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=wet_idx,
     )
 
     resp = await ctx["user"].get(
@@ -3601,7 +3605,7 @@ async def test_create_biosample_field_admin_local(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     display_name = unique_field_name("Local")
@@ -3640,7 +3644,7 @@ async def test_create_biosample_field_admin_linked_inherits(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     suffix = secrets.token_hex(4)
@@ -5082,7 +5086,7 @@ async def test_patch_biosample_metadata_admin_tier_writes(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
 

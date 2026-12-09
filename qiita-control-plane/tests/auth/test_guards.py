@@ -925,12 +925,12 @@ async def test_require_caller_owns_pool_missing_pool_raises_404(run_and_pool_ctx
 # ---------------------------------------------------------------------------
 
 
-async def _grant(ctx, tier: Tier) -> None:
+async def _grant(ctx, access_tier: Tier) -> None:
     await seed_study_access(
         ctx["pool"],
         study_idx=ctx["study_idx"],
         principal_idx=ctx["caller_idx"],
-        access_tier=tier,
+        access_tier=access_tier,
     )
 
 

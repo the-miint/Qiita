@@ -344,13 +344,13 @@ async def make_caller_own_run(ctx, run_idx: int, *, principal_idx: int) -> None:
     )
 
 
-async def _grant_study_access(ctx, *, study_idx, principal_idx, tier, granted_by_idx):
+async def _grant_study_access(ctx, *, study_idx, principal_idx, access_tier, granted_by_idx):
     """Insert a study_access row at the named tier."""
     await seed_study_access(
         ctx["pool"],
         study_idx=study_idx,
         principal_idx=principal_idx,
-        access_tier=tier,
+        access_tier=access_tier,
         granted_by_idx=granted_by_idx,
     )
 
@@ -702,7 +702,7 @@ async def _seed_authz_case_study(ctx, *, owner_key: str | None, grant_tier, case
             ctx,
             study_idx=study_idx,
             principal_idx=ctx["user_session"]["principal_idx"],
-            tier=grant_tier,
+            access_tier=grant_tier,
             granted_by_idx=ctx["wet_session"]["principal_idx"],
         )
     return study_idx
@@ -1548,7 +1548,11 @@ async def pool_alignment_seed(role_keyed_clients):
     study_2 = await _seed_study(tracked, owner_idx=owner, suffix="align-disc-2")
     # The reader can see study_1 and NOT study_2 — the whole point of the shape.
     await _grant_study_access(
-        tracked, study_idx=study_1, principal_idx=reader, tier=Tier.VIEWER, granted_by_idx=owner
+        tracked,
+        study_idx=study_1,
+        principal_idx=reader,
+        access_tier=Tier.VIEWER,
+        granted_by_idx=owner,
     )
 
     samples: list[tuple[int, int, int]] = []  # (biosample, prep_sample, sequenced_sample)

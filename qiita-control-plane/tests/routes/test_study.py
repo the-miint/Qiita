@@ -771,7 +771,7 @@ async def test_get_study_view_follows_the_callers_tier(ctx, default_tier, grant,
             ctx,
             study_idx=study_idx,
             principal_idx=ctx["user_session"]["principal_idx"],
-            tier=grant,
+            access_tier=grant,
             granted_by_idx=other_owner,
         )
 
@@ -898,7 +898,7 @@ async def test_patch_study_admin_tier_grant_happy_path(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     if_match = await etag_for_row(ctx["pool"], table="qiita.study", row_idx=study_idx)
@@ -1726,7 +1726,7 @@ async def _seed_list_fixture(ctx) -> tuple[str, dict[str, int]]:
         ctx,
         study_idx=idxs["shared"],
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=other,
     )
     resp = await _post_study(ctx["user"], ctx, title=f"{token} own")
@@ -1968,7 +1968,7 @@ async def test_list_studies_stops_after_the_fill_round_cap_and_resumes(ctx):
             ctx,
             study_idx=idx,
             principal_idx=ctx["user_session"]["principal_idx"],
-            tier=tier,
+            access_tier=tier,
             granted_by_idx=other,
         )
         return idx
@@ -2015,7 +2015,7 @@ async def test_list_studies_summary_reader_cannot_search_fields_they_cannot_read
         ctx,
         study_idx=idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=other,
     )
 
@@ -2089,7 +2089,7 @@ async def test_list_studies_cursor_does_not_reveal_matches_on_hidden_fields(ctx,
                 ctx,
                 study_idx=created.json()["study_idx"],
                 principal_idx=ctx["user_session"]["principal_idx"],
-                tier=Tier.VIEWER,
+                access_tier=Tier.VIEWER,
                 granted_by_idx=other,
             )
 
@@ -2122,7 +2122,7 @@ async def test_list_studies_grant_at_the_default_tier_searches_the_full_record(c
         ctx,
         study_idx=idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.MEMBER,
+        access_tier=Tier.MEMBER,
         granted_by_idx=other,
     )
     rows = (await _list(ctx["user"], q=secret))["studies"]
@@ -2170,7 +2170,7 @@ async def test_list_studies_role_reader_searches_the_full_record_under_min_tier(
         ctx,
         study_idx=idx,
         principal_idx=ctx["wet_session"]["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=other,
     )
     rows = (await _list(ctx["wet"], q=secret, min_tier=Tier.VIEWER))["studies"]
@@ -2215,7 +2215,7 @@ async def test_list_studies_pages_past_a_dropped_row_mid_page(ctx):
             ctx,
             study_idx=idx,
             principal_idx=ctx["user_session"]["principal_idx"],
-            tier=grant,
+            access_tier=grant,
             granted_by_idx=other,
         )
         if grant == Tier.MEMBER:

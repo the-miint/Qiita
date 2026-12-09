@@ -123,7 +123,7 @@ async def _viewer_study(ctx) -> int:
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["admin_session"]["principal_idx"],
     )
     return study_idx

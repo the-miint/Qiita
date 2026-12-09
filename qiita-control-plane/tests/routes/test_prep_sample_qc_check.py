@@ -154,7 +154,7 @@ async def _as_viewer(ctx, study_idx: int) -> None:
         ctx["seed_ctx"],
         study_idx=study_idx,
         principal_idx=ctx["user_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["owner_idx"],
     )
 

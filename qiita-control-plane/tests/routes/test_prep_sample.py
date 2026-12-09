@@ -265,7 +265,7 @@ async def test_create_prep_sample_field_admin_local(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     display_name = unique_field_name("Local")

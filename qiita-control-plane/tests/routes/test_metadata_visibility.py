@@ -511,7 +511,7 @@ async def test_global_value_from_another_study_is_checked_there(ctx):
         ctx,
         study_idx=other_study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.MEMBER,
+        access_tier=Tier.MEMBER,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     after = await ctx["user"].get(url)

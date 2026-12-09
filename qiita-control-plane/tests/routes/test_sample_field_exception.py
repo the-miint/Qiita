@@ -726,7 +726,7 @@ async def test_value_another_study_wrote_needs_admin_there(ctx, surface):
         ctx,
         study_idx=other_study_idx,
         principal_idx=_user_idx(ctx),
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=_wet_idx(ctx),
     )
     resp = await _put(ctx["user"], url, Tier.ADMIN, if_match=etag)

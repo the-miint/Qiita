@@ -780,7 +780,7 @@ async def test_import_sequenced_sample_from_run_regular_user_admin_tier_passes(c
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     bs_idx = await _seed_biosample_linked_to_study(
@@ -2106,7 +2106,7 @@ async def test_list_sequenced_sample_idxs_in_study_viewer_access_returns_payload
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["admin_session"]["principal_idx"],
     )
 
@@ -3626,7 +3626,7 @@ async def test_get_sequenced_sample_in_study_admin_tier_returns_response(ctx):
         ctx,
         study_idx=seeded["study_idx"],
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
 
@@ -3665,7 +3665,7 @@ async def test_get_sequenced_sample_in_study_viewer_and_member_read(ctx, tier):
         ctx,
         study_idx=seeded["study_idx"],
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=tier,
+        access_tier=tier,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
 
@@ -4259,7 +4259,7 @@ async def test_patch_sequenced_sample_metadata_viewer_tier_403(ctx):
         ctx,
         study_idx=seeded["study_idx"],
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     resp = await _patch_sequenced_metadata(
@@ -4279,7 +4279,7 @@ async def test_patch_sequenced_sample_metadata_member_tier_writes(ctx):
         ctx,
         study_idx=seeded["study_idx"],
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.MEMBER,
+        access_tier=Tier.MEMBER,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     resp = await _patch_sequenced_metadata(
@@ -4323,7 +4323,7 @@ async def test_patch_sequenced_sample_metadata_admin_tier_writes(ctx):
         ctx,
         study_idx=seeded["study_idx"],
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     resp = await _patch_sequenced_metadata(
@@ -5017,7 +5017,7 @@ async def test_list_sequenced_pools_in_study_viewer_access_allowed(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["admin_session"]["principal_idx"],
     )
     run_idx, pool_idx = await _seed_run_and_pool(ctx, "pv")

@@ -538,7 +538,7 @@ async def test_user_sees_a_mask_over_a_study_they_admin(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=user_idx,
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["admin_session"]["principal_idx"],
     )
     prep_sample_idx, pool_idx = await _seed_sample_on_pool(
@@ -567,7 +567,7 @@ async def test_user_without_study_admin_sees_neither_the_sample_nor_the_mask(ctx
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.MEMBER,
+        access_tier=Tier.MEMBER,
         granted_by_idx=admin_idx,
     )
     prep_sample_idx, pool_idx = await _seed_sample_on_pool(
@@ -617,7 +617,7 @@ async def test_user_needs_admin_on_every_linked_study(ctx):
         ctx,
         study_idx=granted,
         principal_idx=user_idx,
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=admin_idx,
     )
     prep_sample_idx, _pool_idx = await _seed_sample_on_pool(
