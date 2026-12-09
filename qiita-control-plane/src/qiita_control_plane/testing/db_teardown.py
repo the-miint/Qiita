@@ -338,19 +338,16 @@ _EQUIVALENCE_EVENT_NO_DELETE = "output_equivalence_event_no_delete"
 async def teardown_ena_import_batch(pool: _Executor, batch_idxs: int | Iterable[int]) -> None:
     """Delete these ENA import batches and every item in them.
 
-    The sweep reaches a batch item through its study_idx, which an item that failed
-    before registration (a run-list accession that never expanded) does not have, so
-    the items go by batch here, then the batches. An item that did register
-    references its study under RESTRICT: call this before tearing that study down,
-    or after a sweep that already took the item. Runs before delete_principal for
-    the submitting principal, which each batch references under RESTRICT.
+    The items go by the CASCADE on their batch_idx, so an item that failed before
+    registration (a run-list accession that never expanded) goes too, though it has
+    no study_idx for the sweep to reach it by. An item that did register references
+    its study under RESTRICT: call this before tearing that study down, or after a
+    sweep that already took the item. Runs before delete_principal for the
+    submitting principal, which each batch references under RESTRICT.
     """
     named = _as_idx_list(batch_idxs)
     if not named:
         return
-    await pool.execute(
-        "DELETE FROM qiita.ena_import_batch_item WHERE batch_idx = ANY($1::bigint[])", named
-    )
     await delete_idxs(pool, "ena_import_batch", named)
 
 
