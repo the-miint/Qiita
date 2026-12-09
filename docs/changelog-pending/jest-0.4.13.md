@@ -5,11 +5,12 @@
   (`random-placement-uncertainty` for the pre-consensus filter, `random-placement-dispersion`
   for the post-consensus one), and the driver now runs `JEST subgenome-consensus` with them,
   contig-length weights and `--post-filter`. The post-consensus alpha stays 1e-5 and the 33%
-  cap stays as it was. On the exp8 simulation (17,893 assemblies), against JEST 0.3.2 at
+  cap stays as it was. On a simulation of 17,893 assemblies (240 complete genomes cut to real
+  MAGs' contig lengths, with and without contigs from other genomes), against JEST 0.3.2 at
   0.3.3's alphas with the cap, the final edge changed for 1.5–3.5% of assemblies without a
   mid or far donor and for 9.2% with one; the exact-edge rate changed by −0.011 to +0.001 in
-  the groups without a mid or far donor, and by +0.067 with one. JEST took about 90 s on 4 CPUs
-  per simulation shard (about 150 assemblies). The image is now
+  the groups without a mid or far donor, and by +0.067 with one. JEST took about 90 s on 4
+  CPUs per simulation shard (about 150 assemblies). The image is now
   `assembly-placement-jest-0.4.13.sif`, which `assembly-placement` 1.0.0 and
   `long-read-assembly` 1.0.3 use at the same versions.
 - **A krepp build holds JEST's two nulls, `jest/pre_null.json` and `jest/post_null.json`, in

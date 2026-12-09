@@ -34,8 +34,9 @@ JEST_SUBDIR = "jest"
 JEST_LABELLED_TREE = f"{JEST_SUBDIR}/labelled.nwk"
 # JEST's nulls, written by `JEST random-placement-uncertainty` (pre-consensus) and
 # `JEST random-placement-dispersion` (post-consensus) from the build's tree
-# (docs/runbooks/krepp-index.md). JEST checks each against the tree it is handed and the
-# trial count it is told; registration checks the two agree on that count and records it.
+# (docs/runbooks/krepp-index.md). JEST refuses a null made from another tree geometry or
+# with another trial count, number of random placements per trial or seed than the run
+# it is handed to; registration checks the two agree on their trial count and records it.
 JEST_PRE_NULL = f"{JEST_SUBDIR}/pre_null.json"
 JEST_POST_NULL = f"{JEST_SUBDIR}/post_null.json"
 JEST_FILES = (JEST_LABELLED_TREE, JEST_PRE_NULL, JEST_POST_NULL)
@@ -136,9 +137,9 @@ def inventory_index(index_dir: Path) -> Inventory:
 
 def jest_null_trials(folder: Path) -> int:
     """The trial count JEST's two nulls in `folder` share. Raises KreppBuildInvalid
-    (`jest_null`) when a null is not the JSON JEST writes for its filter, holds a score
-    count other than its trials, or the two counts differ. Whether a null belongs to the
-    tree is JEST's check, at the first placement (it compares the tree's hash)."""
+    (`jest_null`) when a null is not the JSON JEST writes for its filter or the two
+    counts differ. Whether a null fits the tree and the sampling settings is JEST's check,
+    at the first placement."""
     trials: dict[str, int] = {}
     for rel, fmt in JEST_NULL_FORMATS.items():
         try:
@@ -148,12 +149,9 @@ def jest_null_trials(folder: Path) -> int:
         if not isinstance(null, dict) or null.get("format") != fmt:
             found = null.get("format") if isinstance(null, dict) else type(null).__name__
             raise KreppBuildInvalid("jest_null", f"{rel} has format {found!r}, not {fmt!r}")
-        n, scores = null.get("trials"), null.get("scores")
+        n = null.get("trials")
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
             raise KreppBuildInvalid("jest_null", f"{rel} has trials {n!r}")
-        if not isinstance(scores, list) or len(scores) != n:
-            got = len(scores) if isinstance(scores, list) else type(scores).__name__
-            raise KreppBuildInvalid("jest_null", f"{rel} holds {got} scores for {n} trials")
         trials[rel] = n
     if len(set(trials.values())) != 1:
         raise KreppBuildInvalid("jest_null", f"the nulls' trial counts differ: {trials}")

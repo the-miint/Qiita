@@ -41,7 +41,12 @@ _None yet._
 - `deploy/build-sifs.sh` in `activate.sh` builds `assembly-placement-jest-0.4.13.sif`, which
   `assembly-placement` 1.0.0 and `long-read-assembly` 1.0.3 now name. From the restart until
   bucket 5's build is active, `contig_place` refuses the active `w43_r0-25` (registered without
-  JEST 0.4's nulls), so a placement in that window fails before it places. (#TBD)
+  JEST 0.4's nulls), so a placement in that window fails before it places. A ticket is fixed
+  to its reference's active build before its first step, and every redrive reads that build
+  back ([reference-data](docs/architecture/reference-data.md#krepp-placement-index-builds)),
+  so a long-read-assembly 1.0.3 ticket started before bucket 5's activation fails at
+  `contig_place` however long it runs: start the deploy with none running, and submit none
+  until the new build is active. (#TBD)
 
 ### 5. Verify
 

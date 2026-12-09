@@ -41,14 +41,23 @@ class _Jest:
     """`JEST subgenome-consensus` as far as the driver reads it: contig 2 is flagged by
     the pre-consensus filter, contig 3 by the post-consensus one; each genome's consensus
     is its first contig's first edge. Rows are written in reverse name order, so a
-    driver that matched them by position would mislabel them. `drop_post` leaves a
-    contig out of the post-consensus file."""
+    driver that matched them by position would mislabel them. The keyword arguments
+    break one thing each: `drop_pre` / `drop_post` leave a contig out of a filter's
+    file, `flag` is what contig 1's pre-consensus `filtered` reads, and `extra_consensus`
+    adds a consensus row for a genome."""
 
-    def __init__(self, drop_post: str | None = None):
+    def __init__(
+        self,
+        drop_pre: str | None = None,
+        drop_post: str | None = None,
+        flag: str | None = None,
+        extra_consensus: str | None = None,
+    ):
         self.args: list[str] = []
         self.map = ""
         self.jplace: dict = {}
-        self.drop_post = drop_post
+        self.drop_pre, self.drop_post = drop_pre, drop_post
+        self.flag, self.extra_consensus = flag, extra_consensus
 
     def __call__(self, args: list[str]) -> None:
         self.args = args
@@ -62,7 +71,17 @@ class _Jest:
         _write_tsv(
             out / f"{stem}_preconsensus_filter.tsv",
             ["query", "group", "mean_distance", "null_percentile", "filtered"],
-            [[n, genome[n], 0.1, 0.5 if n == "2" else 0.0, n == "2"] for n in names],
+            [
+                [
+                    n,
+                    genome[n],
+                    0.1,
+                    0.5 if n == "2" else 0.0,
+                    self.flag if n == "1" and self.flag else n == "2",
+                ]
+                for n in names
+                if n != self.drop_pre
+            ],
         )
         _write_tsv(
             out / f"{stem}_postconsensus_filter.tsv",
@@ -80,7 +99,8 @@ class _Jest:
         _write_tsv(
             out / f"{stem}_subgenome_consensus.tsv",
             ["group", "consensus_label", "edge_num", "distal_length"],
-            [[g, "x", by_name[first[g]]["p"][0][0], 0.1] for g in sorted(first, reverse=True)],
+            [[g, "x", by_name[first[g]]["p"][0][0], 0.1] for g in sorted(first, reverse=True)]
+            + ([[self.extra_consensus, "x", 1, 0.1]] if self.extra_consensus else []),
         )
 
 
@@ -191,9 +211,21 @@ def test_jest_results_are_matched_to_contigs_by_name(run):
     assert consensus == [(900, 7), (901, 4)]
 
 
-def test_a_contig_that_passed_the_first_filter_needs_a_post_score(tmp_path, monkeypatch):
-    with pytest.raises(SystemExit, match="no post-consensus score"):
-        _main(tmp_path, monkeypatch, _Jest(drop_post="4"))
+@pytest.mark.parametrize(
+    ("jest", "message"),
+    [
+        (_Jest(drop_post="4"), "no post-consensus score"),
+        (_Jest(drop_pre="4"), "pre-consensus filter does not cover"),
+        (_Jest(flag="yes"), "has filtered='yes'"),
+        (_Jest(extra_consensus="902"), "consensus for genome '902', which has no contig"),
+        (_Jest(extra_consensus="900"), "more than one consensus"),
+    ],
+)
+def test_jest_output_the_driver_cannot_match_is_refused(tmp_path, monkeypatch, jest, message):
+    """Each break in what JEST hands back stops the step rather than writing rows for
+    the wrong contigs or genomes; genome 902 is the LCG, never handed to JEST."""
+    with pytest.raises(SystemExit, match=message):
+        _main(tmp_path, monkeypatch, jest)
 
 
 def test_the_drivers_copies_are_the_constants_they_copy():
