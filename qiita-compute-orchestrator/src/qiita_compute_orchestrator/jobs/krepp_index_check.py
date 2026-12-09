@@ -124,7 +124,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     inventory = inventory_index(folder / KREPP_INDEX_SUBDIR)
     if not (folder / JEST_LABELLED_TREE).is_file():
         raise KreppBuildInvalid("inventory", f"{JEST_LABELLED_TREE} is missing")
-    # A null copy a killed sealing step left is the sealing step's to clear.
+    # A `.partial` null that a killed sealing step left is removed when the sealing
+    # step copies that null again (krepp_build.copy_into_place).
     stray = [
         rel
         for rel in stray_files(folder, inventory)
