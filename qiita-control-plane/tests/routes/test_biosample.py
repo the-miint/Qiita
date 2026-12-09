@@ -36,6 +36,8 @@ from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
+    BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+    BIOSAMPLE_FIELD_HOST_TAXON_ID,
     EXPORT_ENTITY_ID,
     IDX_KEY,
     UNIQUE_FIELD_KEY,
@@ -1925,7 +1927,7 @@ async def test_get_biosample_carries_missing_reason_marker(ctx):
     }
     # _post_biosample injects the enforced-required host_taxon_id; it is not what
     # this test is about, so drop it before the whole-response comparison.
-    rj["global_metadata"].pop("host_taxon_id", None)
+    rj["global_metadata"].pop(BIOSAMPLE_FIELD_HOST_TAXON_ID, None)
     assert rj == expected
 
 
@@ -2009,7 +2011,7 @@ async def test_get_biosample_carries_terminology_term(ctx):
         },
         "caller_system_role": "wet_lab_admin",
     }
-    rj["global_metadata"].pop("host_taxon_id", None)
+    rj["global_metadata"].pop(BIOSAMPLE_FIELD_HOST_TAXON_ID, None)
     assert rj == expected
 
 
@@ -2216,7 +2218,7 @@ async def test_get_biosample_returns_only_global_metadata(ctx):
             "value": "HOST-99",
         }
     }
-    rj["global_metadata"].pop("host_taxon_id", None)
+    rj["global_metadata"].pop(BIOSAMPLE_FIELD_HOST_TAXON_ID, None)
     assert rj["global_metadata"] == expected_metadata
 
 
@@ -2306,7 +2308,7 @@ async def test_get_biosample_in_study_returns_global_and_local_metadata(ctx, own
     rj = resp.json()
     # The import auto-injects a required host_taxon_id row; drop it so the
     # equality pins only the Host Subject ID field this test actually set.
-    rj["global_metadata"].pop("host_taxon_id", None)
+    rj["global_metadata"].pop(BIOSAMPLE_FIELD_HOST_TAXON_ID, None)
     expected = {
         "biosample_idx": bs_idx,
         "export_entity_id": await fetch_export_entity_id(
@@ -6598,7 +6600,7 @@ async def test_import_waiting_on_the_owner_lock_past_the_timeout_is_a_503(ctx, p
             URL_BIOSAMPLE_BY_STUDY.format(study_idx=study_idx),
             json={
                 **_bulk_rows(wet_idx, field_name, ["S"])[0],
-                "metadata": {"host taxon id": "not applicable"},
+                "metadata": {BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "not applicable"},
             },
         )
         bulk = await _post_biosamples_bulk(
@@ -6636,7 +6638,7 @@ async def test_bulk_import_phase2_transient_is_a_503(ctx, monkeypatch, exc):
     study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="bulk-phase2")
     rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), ["A", "B"])
     for row in rows:
-        row["metadata"] = {"host taxon id": "not applicable"}
+        row["metadata"] = {BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "not applicable"}
 
     resp = await _post_biosamples_bulk(ctx["wet"], ctx, study_idx, rows)
     assert resp.status_code == 503, resp.text
@@ -6747,7 +6749,10 @@ async def test_bulk_import_writes_every_rows_metadata_in_one_batch(ctx, monkeypa
     wet_idx = ctx["wet_session"]["principal_idx"]
     rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), ["A", "B", "C"])
     for i, row in enumerate(rows):
-        row["metadata"] = {field_name: f"depth {i}", "host taxon id": "not applicable"}
+        row["metadata"] = {
+            field_name: f"depth {i}",
+            BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "not applicable",
+        }
 
     resp = await _post_biosamples_bulk(ctx["wet"], ctx, study_idx, rows)
     assert resp.status_code == 201, resp.text
@@ -6765,8 +6770,9 @@ async def test_bulk_import_writes_every_rows_metadata_in_one_batch(ctx, monkeypa
     host = await ctx["pool"].fetchval(
         "SELECT count(*) FROM qiita.biosample_metadata m"
         " JOIN qiita.biosample_global_field g ON g.idx = m.global_field_idx"
-        " WHERE g.internal_name = 'host_taxon_id' AND m.biosample_idx = ANY($1::bigint[])",
+        " WHERE g.internal_name = $2 AND m.biosample_idx = ANY($1::bigint[])",
         biosample_idxs,
+        BIOSAMPLE_FIELD_HOST_TAXON_ID,
     )
     assert host == 3
 

@@ -21,6 +21,7 @@ import secrets
 import pytest
 import pytest_asyncio
 from qiita_common.models import (
+    BIOSAMPLE_FIELD_HOST_TAXON_ID,
     MISSING_REASON_CONTROL_SAMPLE,
     MISSING_REASON_NOT_PROVIDED,
     NCBI_TAXONOMY_HUMAN_TERM_ID,
@@ -291,11 +292,12 @@ async def _host_taxon_of(ctx, biosample_idx):
         "SELECT tt.term_id, mvr.name AS reason"
         "  FROM qiita.biosample_metadata bm"
         "  JOIN qiita.biosample_global_field bgf"
-        "    ON bgf.idx = bm.global_field_idx AND bgf.internal_name = 'host_taxon_id'"
+        "    ON bgf.idx = bm.global_field_idx AND bgf.internal_name = $2"
         "  LEFT JOIN qiita.terminology_term tt ON tt.idx = bm.value_terminology_term_idx"
         "  LEFT JOIN qiita.missing_value_reason mvr ON mvr.idx = bm.value_missing_reason_idx"
         " WHERE bm.biosample_idx = $1",
         biosample_idx,
+        BIOSAMPLE_FIELD_HOST_TAXON_ID,
     )
 
 

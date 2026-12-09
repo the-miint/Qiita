@@ -44,6 +44,8 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
+    BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+    BIOSAMPLE_FIELD_HOST_TAXON_ID,
     ComputeTarget,
     FailureType,
     FieldDataType,
@@ -3365,7 +3367,8 @@ async def _bind_host_taxon_field(ctx, study_idx):
     NULL and the sample would (correctly) resolve as having no host set.
     """
     global_field_idx = await ctx["pool"].fetchval(
-        "SELECT idx FROM qiita.biosample_global_field WHERE internal_name = 'host_taxon_id'"
+        "SELECT idx FROM qiita.biosample_global_field WHERE internal_name = $1",
+        BIOSAMPLE_FIELD_HOST_TAXON_ID,
     )
     async with ctx["pool"].acquire() as conn, conn.transaction():
         field_idx, _ = await _get_or_create_globally_linked_study_field(
@@ -3373,7 +3376,7 @@ async def _bind_host_taxon_field(ctx, study_idx):
             spec=BIOSAMPLE_METADATA_SPEC,
             study_idx=study_idx,
             global_field_idx=global_field_idx,
-            display_name="host taxon id",
+            display_name=BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
             created_by_idx=ctx["wet_session"]["principal_idx"],
         )
     return field_idx

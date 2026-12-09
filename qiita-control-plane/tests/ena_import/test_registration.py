@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 from qiita_common.models import (
+    BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+    BIOSAMPLE_DISPLAY_TAXON_ID,
     LEGACY_IDX_RESERVED_CEILING,
     MISSING_REASON_NOT_PROVIDED,
     FieldDataType,
@@ -133,8 +135,9 @@ async def _taxon_fields(pool, sample_accession: str) -> dict[str, str]:
         " JOIN qiita.biosample_global_field gf ON gf.idx = bm.global_field_idx"
         " LEFT JOIN qiita.terminology_term tt ON tt.idx = bm.value_terminology_term_idx"
         " LEFT JOIN qiita.missing_value_reason mvr ON mvr.idx = bm.value_missing_reason_idx"
-        " WHERE b.ena_sample_accession = $1 AND gf.display_name IN ('host taxon id', 'taxon id')",
+        " WHERE b.ena_sample_accession = $1 AND gf.display_name = ANY($2::text[])",
         sample_accession,
+        [BIOSAMPLE_DISPLAY_HOST_TAXON_ID, BIOSAMPLE_DISPLAY_TAXON_ID],
     )
     return {r["display_name"]: r["term_id"] or r["reason"] for r in rows}
 
@@ -321,11 +324,11 @@ async def test_harmonized_attributes_land_on_global_fields_and_checklist(reg):
         "geographic location (latitude)",
         "geographic location (longitude)",
         "depth",
-        "host taxon id",
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
         "taxon id",
     }
-    assert by_display_name["host taxon id"]["value_text"] is None
-    assert by_display_name["host taxon id"]["value_missing_reason_idx"] is not None
+    assert by_display_name[BIOSAMPLE_DISPLAY_HOST_TAXON_ID]["value_text"] is None
+    assert by_display_name[BIOSAMPLE_DISPLAY_HOST_TAXON_ID]["value_missing_reason_idx"] is not None
     # collection_date is TEXT (rebound from DATE) -- verbatim ISO8601 text.
     assert by_display_name["collection date"]["value_text"] == "2019-06-01"
     assert (
@@ -581,10 +584,10 @@ async def test_underscore_mixs_tags_harmonize_to_correct_global_fields(reg):
         "geographic location (latitude)",
         "geographic location (longitude)",
         "depth",
-        "host taxon id",
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
         "taxon id",
     }
-    assert by_display_name["host taxon id"]["value_text"] is None
+    assert by_display_name[BIOSAMPLE_DISPLAY_HOST_TAXON_ID]["value_text"] is None
     assert by_display_name["collection date"]["value_text"] == "2021-11-15"
     assert by_display_name["geographic location (country and/or sea)"]["value_text"] == "Japan"
     assert by_display_name["geographic location (latitude)"]["value_numeric"] == Decimal("35.6895")
@@ -640,7 +643,7 @@ async def test_repeated_handled_tags_register_as_study_local_json_arrays(reg):
     )
     assert {r["display_name"] for r in global_names} == {
         "geographic location (country and/or sea)",
-        "host taxon id",
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
         "taxon id",
     }
     local_rows = await reg["pool"].fetch(
@@ -743,7 +746,7 @@ async def test_human_gut_run_stores_host_and_taxon_as_term_references(reg):
     assert result.ena_runs[0].status == EnaRunRegistrationStatus.REGISTERED
     assert result.ena_runs[0].harmonization.warnings == []
     assert await _taxon_fields(reg["pool"], run.sample_accession) == {
-        "host taxon id": "9606",
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "9606",
         "taxon id": "408170",
     }
 
@@ -773,7 +776,7 @@ async def test_host_tax_id_outside_the_seeded_terminology_registers_as_not_provi
     assert result.ena_runs[0].status == EnaRunRegistrationStatus.REGISTERED
     assert len(result.ena_runs[0].harmonization.warnings) == 2
     assert await _taxon_fields(reg["pool"], run.sample_accession) == {
-        "host taxon id": "not provided",
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "not provided",
         "taxon id": "not provided",
     }
 
@@ -798,12 +801,12 @@ async def test_every_fixture_study_registers_with_only_seeded_terms_or_missing_r
     assert [o.status for o in result.ena_runs] == [EnaRunRegistrationStatus.REGISTERED] * 5
     for run in runs:
         stored = await _taxon_fields(reg["pool"], run.sample_accession)
-        assert set(stored) <= {"host taxon id", "taxon id"}
+        assert set(stored) <= {BIOSAMPLE_DISPLAY_HOST_TAXON_ID, "taxon id"}
         assert "taxon id" in stored
         assert all(v.isdigit() or v == "not provided" for v in stored.values())
 
 
-@pytest.mark.parametrize("tag", ["taxon id", "host taxon id"])
+@pytest.mark.parametrize("tag", ["taxon id", BIOSAMPLE_DISPLAY_HOST_TAXON_ID])
 async def test_attribute_tag_naming_a_written_taxon_field_is_skipped_with_a_warning(reg, tag):
     study_accession = unique_ena_accession("PRJNA")
     run = _fixture_run("ena_runs_human_gut.json", study_accession=study_accession)
@@ -823,7 +826,7 @@ async def test_attribute_tag_naming_a_written_taxon_field_is_skipped_with_a_warn
     assert any(repr(tag) in w for w in outcome.harmonization.warnings)
     assert outcome.harmonization.retained_unmapped == ["site"]
     assert await _taxon_fields(reg["pool"], run.sample_accession) == {
-        "host taxon id": "9606",
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "9606",
         "taxon id": "408170",
     }
 

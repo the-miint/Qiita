@@ -12,6 +12,7 @@ from pydantic import ValidationError
 import qiita_common.models as models_module
 from qiita_common.auth_constants import MAX_ACCESSION_LENGTH
 from qiita_common.models import (
+    BIOSAMPLE_FIELD_HOST_TAXON_ID,
     EXPORT_ENTITY_ID,
     IDX_KEY,
     MATRIX_TUBE_ID_PATTERN,
@@ -1375,7 +1376,7 @@ def test_metadata_field_write_result_round_trips_own_serialization():
     from qiita_common.models import FieldWriteOutcome, MetadataFieldWriteResult
 
     original = MetadataFieldWriteResult(
-        internal_name="host_taxon_id",
+        internal_name=BIOSAMPLE_FIELD_HOST_TAXON_ID,
         outcome=FieldWriteOutcome.UNCHANGED,
         value="9606",
     )

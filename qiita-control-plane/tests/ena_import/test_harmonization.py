@@ -5,7 +5,12 @@ import json
 from pathlib import Path
 
 import pytest
-from qiita_common.models import MISSING_REASON_NOT_PROVIDED, FieldDataType
+from qiita_common.models import (
+    BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+    BIOSAMPLE_DISPLAY_TAXON_ID,
+    MISSING_REASON_NOT_PROVIDED,
+    FieldDataType,
+)
 from qiita_common.models.biosample import (
     BIOSAMPLE_FIELD_GEOGRAPHIC_LOCATION_LATITUDE,
     BIOSAMPLE_FIELD_GEOGRAPHIC_LOCATION_LONGITUDE,
@@ -47,7 +52,11 @@ _HUMAN_GUT = _run("ena_runs_human_gut.json")
 
 def _fields(run: EnaRunRecord):
     global_metadata, _, result = _build(run)
-    return global_metadata.get("host taxon id"), global_metadata["taxon id"], result.warnings
+    return (
+        global_metadata.get(BIOSAMPLE_DISPLAY_HOST_TAXON_ID),
+        global_metadata["taxon id"],
+        result.warnings,
+    )
 
 
 def test_human_gut_run_takes_host_and_taxon_from_ena():
@@ -177,14 +186,17 @@ def test_control_type_attributes_never_set_qiita_sample_type(
 
     assert "qiita sample type" not in global_metadata
     assert local_metadata == {neg_tag: neg_value, pos_tag: pos_value}
-    assert global_metadata["host taxon id"] == "9606"
+    assert global_metadata[BIOSAMPLE_DISPLAY_HOST_TAXON_ID] == "9606"
 
 
-@pytest.mark.parametrize("tag", ["taxon id", "host taxon id"])
+@pytest.mark.parametrize("tag", ["taxon id", BIOSAMPLE_DISPLAY_HOST_TAXON_ID])
 def test_attribute_tag_naming_a_written_taxon_field_is_dropped_and_reported(tag):
     global_metadata, local_metadata, result = _build(_HUMAN_GUT, {tag: ["1"], "site": ["lab"]})
 
-    assert (global_metadata["host taxon id"], global_metadata["taxon id"]) == ("9606", "408170")
+    assert (global_metadata[BIOSAMPLE_DISPLAY_HOST_TAXON_ID], global_metadata["taxon id"]) == (
+        "9606",
+        "408170",
+    )
     assert local_metadata == {"site": "lab"}
     assert result.retained_unmapped == ["site"]
     assert any(repr(tag) in w for w in result.warnings)
@@ -225,7 +237,7 @@ def test_table_host_that_is_not_loaded_is_not_provided_with_a_warning():
         loaded_term_ids=frozenset({"408170"}),
     )
 
-    assert global_metadata["host taxon id"] == "not provided"
+    assert global_metadata[BIOSAMPLE_DISPLAY_HOST_TAXON_ID] == "not provided"
     assert any("9606" in w for w in result.warnings)
 
 
@@ -234,7 +246,10 @@ def test_empty_run_marks_both_taxon_fields_not_provided():
 
     global_metadata, local_metadata, result = _build(run)
 
-    assert global_metadata == {"host taxon id": "not provided", "taxon id": "not provided"}
+    assert global_metadata == {
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "not provided",
+        "taxon id": "not provided",
+    }
     assert local_metadata == {}
     assert result.mapped_count == 0
     assert result.warnings
@@ -248,7 +263,7 @@ def test_build_biosample_metadata_single_values_map_as_before():
     assert global_metadata == {
         "depth": "10",
         "collection date": "2019-06-01",
-        "host taxon id": "9606",
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "9606",
         "taxon id": "408170",
     }
     assert local_metadata == {"host": "Homo sapiens"}
@@ -267,7 +282,7 @@ def test_build_biosample_metadata_multi_valued_tags_never_reach_a_handler():
         },
     )
 
-    assert global_metadata == {"host taxon id": "9606", "taxon id": "408170"}
+    assert global_metadata == {BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "9606", "taxon id": "408170"}
     assert local_metadata == {
         "depth": '["10", "5"]',
         "collection_date": '["2017", "2019-06-01"]',
@@ -290,7 +305,10 @@ def test_ena_import_source_has_no_bare_taxon_id_literals():
     offenders = [
         p.name
         for p in package_dir.glob("*.py")
-        if '"host taxon id"' in p.read_text() or '"taxon id"' in p.read_text()
+        if any(
+            f'"{name}"' in p.read_text()
+            for name in (BIOSAMPLE_DISPLAY_HOST_TAXON_ID, BIOSAMPLE_DISPLAY_TAXON_ID)
+        )
     ]
     assert not offenders
 
