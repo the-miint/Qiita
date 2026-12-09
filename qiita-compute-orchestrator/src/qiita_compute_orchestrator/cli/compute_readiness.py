@@ -549,6 +549,38 @@ else
 fi
 rm -f "$MIINT_AMPLICON_PROBE"
 
+# `download-ena-study` reads each SRA run with `read_ncbi_sra_sequences`. A staged
+# build without it fails that step at its first run with a catalog error, which
+# `_is_sra_supply_error` does not treat as SRA being unable to supply the run, so
+# the import fails instead of falling back to ENA. Registration only: invoking it
+# fetches a run from NCBI.
+MIINT_SRA_PROBE="$(mktemp)"
+cat > "$MIINT_SRA_PROBE" <<'PYEOF'
+import sys
+try:
+    import duckdb
+    from qiita_common.duckdb_miint import miint_connect_config, miint_load_sql
+    conn = duckdb.connect(":memory:", config=miint_connect_config())
+    conn.execute(miint_load_sql())
+    rows = conn.execute(
+        "SELECT 1 FROM duckdb_functions() "
+        "WHERE function_name = 'read_ncbi_sra_sequences' LIMIT 1"
+    ).fetchall()
+    if not rows:
+        print("missing miint function: read_ncbi_sra_sequences")
+        sys.exit(1)
+except Exception as exc:
+    msg = (type(exc).__name__ + ": " + str(exc)).replace(chr(10), " ").replace(chr(13), " ")
+    print(msg[:500])
+    sys.exit(1)
+PYEOF
+if MIINT_ERR="$("$PYTHON" "$MIINT_SRA_PROBE" 2>/dev/null)"; then
+    echo "{_PROBE_LINE_PREFIX} miint-sra-reader-fn=ok"
+else
+    echo "{_PROBE_LINE_PREFIX} miint-sra-reader-fn=fail err=$MIINT_ERR"
+fi
+rm -f "$MIINT_SRA_PROBE"
+
 # The per-ticket workspace that SLURM jobs run in (qiita_common.workspace).
 SF="${{PATH_SCRATCH:-{sf_default}}}/{WORK_TICKET_SUBDIR}"
 if [ -d "$SF" ]; then

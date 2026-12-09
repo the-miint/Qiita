@@ -374,6 +374,15 @@ def test_probe_script_checks_amplicon_functions():
     assert "miint-amplicon-fns=fail" in script
 
 
+def test_probe_script_checks_the_sra_reader_function():
+    """The probe asserts `read_ncbi_sra_sequences`, which `download-ena-study`
+    reads SRA runs with, is registered in the staged miint build."""
+    script = cr.build_probe_script(path_scratch="/scratch/qiita")
+    assert "read_ncbi_sra_sequences" in script
+    assert "miint-sra-reader-fn=ok" in script
+    assert "miint-sra-reader-fn=fail" in script
+
+
 def test_probe_script_checks_gpl_boundary():
     """The probe INVOKES `save_bowtie2_index`, which shells to the GPL-boundary
     host — the one miint surface no other probe exercised, and the exact thing

@@ -31,10 +31,7 @@ _None yet._
 
 ### 5. Verify
 
-- `[admin]` (#TBD) The staged miint has `read_ncbi_sra_sequences`, which `download-ena-study` now reads SRA runs with (mirror build `6f8c746c48` or later; the deploy restages when the mirror build changed). Prints `(1,)`:
-  ```
-  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; cd /tmp && /opt/qiita/control-plane/.venv/bin/python -c "from qiita_control_plane.miint import connect_with_miint_staged; print(connect_with_miint_staged().execute(\"SELECT count(*) FROM duckdb_functions() WHERE function_name = '"'"'read_ncbi_sra_sequences'"'"'\").fetchone())"'
-  ```
+- (#TBD) `sudo make verify-deploy`'s compute-readiness output has `miint-sra-reader-fn=ok`: the staged miint has `read_ncbi_sra_sequences` (mirror build `6f8c746c48` or later), which `download-ena-study` reads SRA runs with.
 
 ### 6. After the deploy verifies green
 
