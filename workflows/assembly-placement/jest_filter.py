@@ -22,7 +22,8 @@ those contigs against that consensus (not refitted). When the pre-consensus filt
 fails every contig of a MAG, `--keep-all-if-empty` keeps them all: JEST reports them
 not flagged, scores them in the post-consensus filter, and gives the MAG a consensus.
 JEST reports, per contig and filter, the null percentile and whether it flagged the
-contig (percentile above the alpha). Results are matched to contigs by name and each
+contig: a percentile above the alpha flags it, except where `--keep-all-if-empty` keeps
+a MAG's contigs. Results are matched to contigs by name and each
 consensus to its MAG by the genome name, never by position. A contig passes when
 neither filter flagged it. The cap is not applied here; `njoin_place` applies it.
 

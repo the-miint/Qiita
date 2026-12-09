@@ -34,9 +34,9 @@ JEST_SUBDIR = "jest"
 JEST_LABELLED_TREE = f"{JEST_SUBDIR}/labelled.nwk"
 # JEST's nulls, written by `JEST random-placement-uncertainty` (pre-consensus) and
 # `JEST random-placement-dispersion` (post-consensus) from the build's tree
-# (docs/runbooks/krepp-index.md). JEST refuses a null made from another tree geometry or
-# with another trial count, number of random placements per trial or seed than the run
-# it is handed to; registration checks the two agree on their trial count and records it.
+# (docs/runbooks/krepp-index.md). At each placement JEST refuses a null whose tree
+# geometry, trial count, random placements per trial or seed differ from the run's;
+# registration checks the two agree on their trial count and records it.
 JEST_PRE_NULL = f"{JEST_SUBDIR}/pre_null.json"
 JEST_POST_NULL = f"{JEST_SUBDIR}/post_null.json"
 JEST_FILES = (JEST_LABELLED_TREE, JEST_PRE_NULL, JEST_POST_NULL)
@@ -138,8 +138,7 @@ def inventory_index(index_dir: Path) -> Inventory:
 def jest_null_trials(folder: Path) -> int:
     """The trial count JEST's two nulls in `folder` share. Raises KreppBuildInvalid
     (`jest_null`) when a null is not the JSON JEST writes for its filter or the two
-    counts differ. Whether a null fits the tree and the sampling settings is JEST's check,
-    at the first placement."""
+    counts differ. The rest is JEST's check (JEST_PRE_NULL's comment)."""
     trials: dict[str, int] = {}
     for rel, fmt in JEST_NULL_FORMATS.items():
         try:

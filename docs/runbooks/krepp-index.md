@@ -48,11 +48,11 @@ apptainer exec --no-home "$SIF" JEST random-placement-dispersion \
   -t "$B/jest/labelled.nwk" -o "$B/jest/post_null.json" --trials 10000000 -rp 10 -n 16
 ```
 
-Measured with JEST 0.4.12 on reference 18's tree, each took about 6 minutes on 16 CPUs,
-peaked at 17.9 GB, and wrote about 240 MB. Registration checks that the two are JEST's pre and
-post nulls with one trial count, and records it; JEST checks, at each placement, that
-they were made from the tree it is handed. A build folder is sealed at registration,
-so a build that needs new nulls (a new JEST that changes them) is a new build label.
+Measured with JEST 0.4.12 on reference 18's tree, each took about 6 minutes on 16
+CPUs, peaked at 17.9 GB, and wrote about 240 MB. Registration checks that the two are
+JEST's pre and post nulls with one trial count, and records it. A build folder is
+sealed at registration, so a build that needs new nulls (a new JEST that changes them)
+is a new build label.
 
 ## 2. Register
 

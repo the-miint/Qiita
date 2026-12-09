@@ -152,7 +152,7 @@ def _edit_null(folder: Path, rel: str, **fields) -> None:
     ],
 )
 def test_registration_refuses_nulls_jest_would_not_take(build, edit, message):
-    """A 0.3 null.txt in place of a 0.4 null, a pre null where the post one goes, or
+    """A 0.3 null.txt in place of a 0.4 null, a post null where the pre one goes, or
     nulls of different trial counts."""
     edit(build)
     with pytest.raises(KreppBuildInvalid, match=message) as exc:
