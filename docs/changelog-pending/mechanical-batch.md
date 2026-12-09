@@ -8,9 +8,11 @@
   pre-flight readers take those bytes and load them with `load_db_bytes`, as the server's
   reader does. `submit-golay-demux` therefore refuses a legacy CSV sheet up front; the
   runner never accepted one, since it loads the stored blob as SQLite.
-- **A missing or unreadable `--preflight-blob` says so (#TBD).** The three submit
-  commands answer "does not exist" for a missing path and quote the OS error (such as
-  "Permission denied") for one they cannot read, where they said "is not a regular file".
+- **A missing or unreadable input file says so (#TBD).** The three submit commands'
+  `--preflight-blob`, `sequenced-pool create --run-preflight-blob` and `submit-reads`'
+  local files answer "does not exist" for a missing path and quote the OS error (such as
+  "Permission denied") for one they cannot reach, where they said "is not a regular file".
+  `sequenced-pool create` reads its file through the same helper as the submit commands.
 - **`bcl_convert_prep` loads the pool's pre-flight in memory (#TBD).** It no longer writes
   `preflight.db` into the step workspace (and so into its manifest), and the connection
   that it hands to `save_bclconvert_v1_csv` now has the shipped schema patches applied and

@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -85,9 +86,15 @@ def _check_local_file(path: Path, *, flag: str) -> None:
     Unlike the host-path route, this check is meaningful: the file is on the
     machine running the CLI, so what it sees is what will be sent.
     """
-    if not path.is_file():
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        raise ValueError(f"{flag} {path} does not exist") from None
+    except OSError as exc:
+        raise ValueError(f"{flag} {path}: cannot read: {exc.strerror}") from exc
+    if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"{flag} {path} is not a regular file")
-    if path.stat().st_size == 0:
+    if info.st_size == 0:
         raise ValueError(f"{flag} {path} is empty")
 
 
