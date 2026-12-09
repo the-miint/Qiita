@@ -11,7 +11,7 @@ consensus.
 Also asserts each null comes out byte for byte the same when made again on another
 thread count: reference-index-register's retry accepts a null already in the build only
 when it is the one the step made (`krepp_index_register.place_nulls`). And asserts the
-driver's JEST run leaves the nulls it is given as they were (bytes, inode, mtime):
+driver's JEST run does not change the nulls that it reads (bytes, inode, mtime):
 `contig_place` hands them over as hard links to the build's sealed master copy.
 
 Run as `python3 jest_smoke.py <work dir>`, with `JEST` on PATH.

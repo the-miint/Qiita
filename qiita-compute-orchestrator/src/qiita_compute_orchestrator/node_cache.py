@@ -329,6 +329,11 @@ def evict(relpaths: Iterable[str]) -> None:
                     shutil.rmtree(path)
 
 
+def master_path(relpath: str) -> Path:
+    """The master copy of the sealed folder at `relpath`, under PATH_DERIVED."""
+    return relative_path_under(get_settings().path_derived, relpath)
+
+
 def materialize(
     relpath: str,
     expected_sums_sha256: str,
@@ -341,7 +346,7 @@ def materialize(
     removed folder's space is free for this one. Raises SealedFolderInvalid when the
     master or a copy is not the recorded folder, NodeCacheError when the node cannot
     hold it."""
-    master = relative_path_under(get_settings().path_derived, relpath)
+    master = master_path(relpath)
     root = _node_root()
     if root is None:
         verify_sealed(master, expected_sums_sha256)

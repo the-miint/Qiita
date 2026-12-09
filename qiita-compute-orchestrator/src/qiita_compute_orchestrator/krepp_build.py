@@ -181,10 +181,10 @@ def stray_files(folder: Path, inventory: Inventory) -> list[str]:
 
 
 def copy_unless_present(src: Path, dst: Path, *, check: str, differs: str) -> None:
-    """Copy `src` to `dst` (``publish.published``; the sealing step refuses a leftover
-    partial, as a file not in a build), or keep `dst` when it already holds the same
-    bytes (a retry). Raises KreppBuildInvalid(`check`, `differs`) when it holds
-    others."""
+    """Copy `src` to `dst` by way of a partial (``publish.published``), or keep `dst`
+    when it already holds the same bytes (a retry). Raises KreppBuildInvalid(`check`,
+    `differs`) when it holds others. A partial left in a build would fail its sealing
+    as a file that is not part of a build."""
     if dst.exists():
         if not filecmp.cmp(src, dst, shallow=False):
             raise KreppBuildInvalid(check, differs)

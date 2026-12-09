@@ -25,7 +25,7 @@ def test_a_failed_write_leaves_neither_the_file_nor_its_partial(tmp_path):
     assert not a.exists() and not partial_path(a).exists()
 
 
-def test_a_partial_a_killed_run_left_is_removed_first(tmp_path):
+def test_a_partial_that_a_killed_run_left_is_removed_first(tmp_path):
     a = tmp_path / "a.parquet"
     partial_path(a).write_text("left by a killed run")
     with published(a) as (pa,):

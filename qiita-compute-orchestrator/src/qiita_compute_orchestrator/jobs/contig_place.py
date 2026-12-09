@@ -30,6 +30,7 @@ Outputs:
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -222,14 +223,22 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     # A retry writes the directory again from the build.
     shutil.rmtree(jest_dir, ignore_errors=True)
     jest_dir.mkdir()
-    # Hard links, not copies: the nulls of a 10^7-trial build are about 240 MB each
-    # (jest_nulls.sh), and a container step reads only paths under its inputs. They
-    # link to the master copy, not to a node's copy (PATH_NODE_LOCAL), because os.link
-    # needs one filesystem (EXDEV otherwise): on the cluster PATH_DERIVED and
-    # PATH_SCRATCH are one Lustre filesystem, the node cache is not. JEST leaves the
-    # nulls it is given as they are (the image's %test, jest_smoke.py, checks it).
+    # Hard links, not copies, of the nulls (jest_nulls.sh has their size): a container
+    # step reads only paths under its inputs. They link to the master copy, not to a
+    # node's copy (PATH_NODE_LOCAL), because os.link needs one filesystem: PATH_DERIVED
+    # and PATH_SCRATCH are one (docs/architecture/storage.md), the node cache is not.
+    # JEST does not change the nulls that it reads (the image's %test, jest_smoke.py,
+    # checks it).
     for rel in JEST_FILES:
-        os.link(build.master / rel, jest_dir / Path(rel).name)
+        try:
+            os.link(build.master / rel, jest_dir / Path(rel).name)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            raise RuntimeError(
+                f"cannot hard-link {build.master / rel} into {jest_dir}: PATH_DERIVED and"
+                " PATH_SCRATCH must be one filesystem (docs/architecture/storage.md)"
+            ) from exc
     (jest_dir / JEST_SETTINGS_FILE).write_text(
         json.dumps(
             {
