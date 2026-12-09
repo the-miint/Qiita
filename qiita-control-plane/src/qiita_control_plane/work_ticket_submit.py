@@ -44,7 +44,7 @@ from .actions.reference import (
     ReferenceNotFound,
     transition_reference_status,
 )
-from .auth.guards import require_caller_has_admin_on_all_studies
+from .auth.guards import require_caller_has_admin_on_all_studies, resource_not_found_detail
 from .auth.principal import HumanUser, Principal, ServiceAccount
 from .config import Settings
 from .dispatch import schedule_dispatch
@@ -771,7 +771,7 @@ async def _gate_submission(
         if actual_kind is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=(f"prep_sample {scope_target['prep_sample_idx']!r} not found"),
+                detail=resource_not_found_detail("prep_sample", scope_target["prep_sample_idx"]),
             )
         if actual_kind not in action["target_processing_kinds"]:
             raise HTTPException(

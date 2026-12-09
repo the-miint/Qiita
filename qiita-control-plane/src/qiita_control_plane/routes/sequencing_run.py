@@ -146,6 +146,7 @@ from ..auth.guards import (
     require_sequenced_pool_in_run,
     require_sequencing_run_exists,
     require_service_with_scope,
+    resource_not_found_detail,
 )
 from ..auth.principal import HumanUser, Principal, ServiceAccount
 from ..definition_resolver import (
@@ -308,7 +309,7 @@ async def get_sequencing_run(
     row = await fetch_sequencing_run(pool, sequencing_run_idx)
     if row is None:
         raise HTTPException(
-            status_code=404, detail=f"sequencing_run {sequencing_run_idx} not found"
+            status_code=404, detail=resource_not_found_detail("sequencing_run", sequencing_run_idx)
         )
     data = dict(row)
     data["sequencing_run_idx"] = data.pop("idx")
@@ -564,7 +565,8 @@ async def update_sequenced_pool_preflight_lane(
             await assert_pool_preflight_editable(conn, sequenced_pool_idx)
         except SequencedPoolNotFound:
             raise HTTPException(
-                status_code=404, detail=f"sequenced_pool {sequenced_pool_idx} not found"
+                status_code=404,
+                detail=resource_not_found_detail("sequenced_pool", sequenced_pool_idx),
             )
         except PreflightNotEditable as exc:
             raise HTTPException(status_code=409, detail=str(exc))
@@ -658,7 +660,7 @@ async def get_sequenced_pool(
     # concurrent delete between the dependency and this read.
     if row is None:
         raise HTTPException(
-            status_code=404, detail=f"sequenced_pool {sequenced_pool_idx} not found"
+            status_code=404, detail=resource_not_found_detail("sequenced_pool", sequenced_pool_idx)
         )
     # Shape via model_validate(dict(row)), like get_sequencing_run: rename idx and
     # pop the aggregate columns into the nested read_metrics, leaving exactly the
@@ -715,7 +717,7 @@ async def get_sequenced_pool_qc_report(
     # belt-and-suspenders against a concurrent delete.
     if rollup is None:
         raise HTTPException(
-            status_code=404, detail=f"sequenced_pool {sequenced_pool_idx} not found"
+            status_code=404, detail=resource_not_found_detail("sequenced_pool", sequenced_pool_idx)
         )
     rows = await fetch_sequenced_pool_sample_qc_reports(pool, sequenced_pool_idx)
 
@@ -1485,7 +1487,7 @@ async def delete_sequenced_pool(
         )
     except SequencedPoolNotFound:
         raise HTTPException(
-            status_code=404, detail=f"sequenced_pool {sequenced_pool_idx} not found"
+            status_code=404, detail=resource_not_found_detail("sequenced_pool", sequenced_pool_idx)
         )
     except SequencedPoolDeleteBlocked as exc:
         raise HTTPException(status_code=409, detail=str(exc))
@@ -1517,7 +1519,8 @@ async def delete_sequenced_pool(
             await assert_sequenced_pool_deletable(conn, sequenced_pool_idx, force=True)
         except SequencedPoolNotFound:
             raise HTTPException(
-                status_code=404, detail=f"sequenced_pool {sequenced_pool_idx} not found"
+                status_code=404,
+                detail=resource_not_found_detail("sequenced_pool", sequenced_pool_idx),
             )
         except SequencedPoolDeleteBlocked as exc:
             raise HTTPException(status_code=409, detail=str(exc))

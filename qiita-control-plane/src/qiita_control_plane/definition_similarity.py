@@ -94,6 +94,7 @@ from qiita_common.models import (
     OutputEquivalenceVerdict,
 )
 
+from .auth.guards import resource_not_found_detail
 from .decision_set import DecisionSet, load_decision_set
 from .repositories import (
     READ_COMMITTED,
@@ -181,7 +182,7 @@ class EquivalenceNotFound(Exception):
 
 class DefinitionNotFound(Exception):
     def __init__(self, kind: DefinitionKind, idx: int) -> None:
-        super().__init__(f"{kind.value} definition {idx} not found")
+        super().__init__(resource_not_found_detail(f"{kind.value} definition", idx))
         self.kind = kind
         self.idx = idx
 

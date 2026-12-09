@@ -85,6 +85,7 @@ from ..auth.guards import (
     require_complete_profile,
     require_scope,
     require_service_with_scope,
+    resource_not_found_detail,
 )
 from ..auth.principal import HumanUser, Principal, ServiceAccount
 from ..auth.tickets import sign_ticket
@@ -546,7 +547,9 @@ async def list_assembly_export_roster(
             pool, caller=caller, prep_sample_idx=[prep_sample_idx], min_tier=COHORT_MIN_TIER
         )
     if await refuse_placement_processing(pool, processing_idx, why=PLACEMENT_HAS_NO_GATE) is None:
-        raise HTTPException(status_code=404, detail=f"processing {processing_idx} not found")
+        raise HTTPException(
+            status_code=404, detail=resource_not_found_detail("processing", processing_idx)
+        )
     rows = await fetch_processing_prep_samples(
         pool,
         processing_idx,

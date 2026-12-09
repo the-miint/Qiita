@@ -22,7 +22,7 @@ from qiita_common.models import (
     admitted_deprecated_upstream_kinds,
 )
 
-from ..auth.guards import COHORT_MIN_TIER, require_human, require_scope
+from ..auth.guards import COHORT_MIN_TIER, require_human, require_scope, resource_not_found_detail
 from ..auth.principal import HumanUser, Principal
 from ..definition_resolver import DefinitionNotObservable, require_observable, resolve_group
 from ..deps import TxConnFactory, get_snapshot_conn_factory
@@ -62,7 +62,7 @@ async def resolve_definition_group_route(
         if (body.definition_kind, body.definition_idx) not in groups.definitions:
             raise HTTPException(
                 status_code=404,
-                detail=f"{body.definition_kind.value} {body.definition_idx} not found",
+                detail=resource_not_found_detail(body.definition_kind.value, body.definition_idx),
             )
         try:
             require_observable(groups, body.definition_kind, body.definition_idx)

@@ -111,6 +111,7 @@ from ..auth.guards import (
     require_scope,
     require_study_access,
     require_study_exists,
+    resource_not_found_detail,
     resource_retired_detail,
 )
 from ..auth.principal import HumanUser, Principal
@@ -1944,13 +1945,17 @@ async def get_biosample(
         # avoids a confusing "no access" 403 on a row that does not exist.
         row = await fetch_biosample(conn, biosample_idx)
         if row is None:
-            raise HTTPException(status_code=404, detail=f"biosample {biosample_idx} not found")
+            raise HTTPException(
+                status_code=404, detail=resource_not_found_detail("biosample", biosample_idx)
+            )
 
         # Retired-row carve-out (see docstring): treat as not found until the
         # planned wet-lab+ retired-retrieval surface lands. Applied uniformly
         # across roles so the 404 contract is unconditional in the meantime.
         if row["retired"]:
-            raise HTTPException(status_code=404, detail=f"biosample {biosample_idx} not found")
+            raise HTTPException(
+                status_code=404, detail=resource_not_found_detail("biosample", biosample_idx)
+            )
 
         # METADATA_BYPASS_ROLE and above are admitted, as is the biosample's
         # owner; anyone else needs one active link to a study whose data the
@@ -2232,7 +2237,9 @@ async def patch_biosample(
             # loudly rather than indexing into None.
             updated_row = await update_biosample(conn, biosample_idx, fields=fields)
             if updated_row is None:
-                raise HTTPException(status_code=404, detail=f"biosample {biosample_idx} not found")
+                raise HTTPException(
+                    status_code=404, detail=resource_not_found_detail("biosample", biosample_idx)
+                )
 
             # Re-read global metadata under the row lock; a metadata write
             # waits on it (qiita.biosample_metadata_touch_biosample), so none

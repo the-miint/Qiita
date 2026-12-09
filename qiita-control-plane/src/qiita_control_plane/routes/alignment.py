@@ -68,6 +68,7 @@ from ..auth.guards import (
     require_human,
     require_scope,
     require_service_with_scope,
+    resource_not_found_detail,
 )
 from ..auth.principal import HumanUser, Principal, ServiceAccount
 from ..auth.tickets import sign_ticket
@@ -336,7 +337,7 @@ async def rerun_alignment_block_route(
             status_code=404,
             detail={
                 "reason": "not_found",
-                "detail": f"work_ticket {body.work_ticket_idx} not found",
+                "detail": resource_not_found_detail("work_ticket", body.work_ticket_idx),
             },
         )
     # The ticket's own checks answer before the gate, so a ticket of another action
@@ -693,7 +694,9 @@ async def _denovo_arm_covered(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     run = await fetch_processing_by_idx(pool, processing_idx)
     if run is None:
-        raise HTTPException(status_code=404, detail=f"assembly run {processing_idx} not found")
+        raise HTTPException(
+            status_code=404, detail=resource_not_found_detail("assembly run", processing_idx)
+        )
     deprecated = denovo_assembly_deprecation_error(
         processing_idx=processing_idx, status=run["status"], superseded_by=run["superseded_by"]
     )
