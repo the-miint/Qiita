@@ -25,8 +25,8 @@ manifest is one streaming scan — no sequence bytes through Python. The scan ru
 twice: pass 1 keeps only `(read_id, length, filepath)` for the sanity checks, so
 the full sequences are never materialized; pass 2 re-reads every file and streams
 read → split → Parquet without landing sequences in a table (pass 2's comment
-in `execute` says why). An empty file is read as no records (`allow_empty`); a
-manifest of only empty files is refused.
+in `execute` says why). Empty files are pre-filtered out (`read_fastx` raises on a
+0-record input, and one empty path aborts the scan).
 
 **Bounded memory is config, not algorithm.** `read_fastx(..., max_batch_bytes)`
 caps each read batch by bytes so a multi-MB genome record (GG2 reaches ~21 MB)
@@ -58,6 +58,7 @@ from qiita_common.chunking import (
     sequence_split_expr,
     soft_masked_expr,
 )
+from qiita_common.duckdb_miint import is_empty_sequence_file
 from qiita_common.parquet import validate_parquet_path
 
 from ..miint import (
@@ -182,9 +183,15 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             # read_fastx takes a VARCHAR[] of paths — one streaming scan of the whole
             # manifest, which closes each file once it has read it (duckdb-miint#261;
             # undocumented, duckdb-miint#378), and no full-sequence temp table.
-            # `allow_empty` reads an empty file as no records; without it one empty
-            # file aborts the scan.
-            paths = [str(p) for p in fasta_paths]
+            # Pre-filter empties: read_fastx raises "Empty file" on a 0-record input,
+            # and one empty file aborts the scan. The pre-filter itself opens and reads
+            # a byte from every path, one at a time, which is the remaining per-path
+            # Python round-trip in this job.
+            paths = [str(p) for p in fasta_paths if not is_empty_sequence_file(p)]
+            if not paths:
+                raise ValueError(
+                    f"manifest lists only empty FASTA files: {inputs.fasta_manifest_path}"
+                )
 
             # Pass 1 — lengths + filepath only; no sequence bytes retained, so
             # the sanity checks (empty-body, dup read_id) cost a tiny table
@@ -196,13 +203,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 "SELECT read_id, length(sequence1) AS length, filepath, "
                 f"{soft_masked_expr('sequence1')} AS soft_masked "
                 f"FROM read_fastx(?, max_batch_bytes:='{_READ_FASTX_MAX_BATCH_BYTES}', "
-                "include_filepath:=true, allow_empty:=true)",
+                "include_filepath:=true)",
                 [paths],
             )
-            if conn.execute("SELECT count(*) FROM read_sanity").fetchone()[0] == 0:
-                raise ValueError(
-                    f"manifest lists only empty FASTA files: {inputs.fasta_manifest_path}"
-                )
 
             # Empty-body records: a named read with no sequence is bad data.
             # read_fastx surfaces them as length-0 rows, so detect in SQL.
@@ -256,8 +259,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 "COPY ("
                 "  SELECT read_id, c.chunk_index, c.chunk_data FROM ("
                 f"    SELECT read_id, UNNEST({sequence_split_expr('sequence1')}) AS c "
-                f"    FROM read_fastx(?, max_batch_bytes:='{_READ_FASTX_MAX_BATCH_BYTES}', "
-                "allow_empty:=true)"
+                f"    FROM read_fastx(?, max_batch_bytes:='{_READ_FASTX_MAX_BATCH_BYTES}')"
                 "  )"
                 f") TO '{part_out}' ({PARQUET_OPTS_CHUNKED_TRANSFER})",
                 [paths],

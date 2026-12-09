@@ -106,7 +106,7 @@ from pathlib import Path
 import duckdb
 from pydantic import BaseModel
 from qiita_common.backend_failure import StepNoData
-from qiita_common.duckdb_miint import holds_sequence_record
+from qiita_common.duckdb_miint import is_empty_sequence_file
 from qiita_common.parquet import validate_parquet_path
 
 from ..cp_client import make_cp_client
@@ -249,23 +249,18 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         if p is not None and str(p) != str(given)
     ]
 
-    # Empty-input check (`holds_sequence_record`, plain or .gz). An empty well
-    # is a terminal no-data outcome, NOT a failure: raise StepNoData before
-    # the read — no Parquet is written and no sequence-range is minted.
-    # A non-empty R1 paired with an empty R2 is equally no-data (the pair has
-    # no reads to write); `read_fastx` would raise on that pair.
-    with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
-        apply_duckdb_settings(
-            conn, duckdb_tmp, memory_gb=_DUCKDB_MEMORY_GB, threads=_DUCKDB_THREADS
-        )
-        r1_holds = holds_sequence_record(conn, fastq_path)
-        r2_holds = reverse_fastq_path is None or holds_sequence_record(conn, reverse_fastq_path)
-    if not r1_holds:
+    # Empty-input check via a Python decompressed-stream peek (handles
+    # plain and .gz). An empty well is a terminal no-data outcome, NOT a
+    # failure: raise StepNoData before any DuckDB work — no Parquet is
+    # written and no sequence-range is minted. Detecting it here also
+    # sidesteps miint's exception wording. A non-empty R1 paired with an
+    # empty R2 is equally no-data (the pair has no reads to write).
+    if is_empty_sequence_file(fastq_path):
         raise StepNoData(
             step_name=YAML_STEP_NAME,
             reason=f"FASTQ file contains no records: {fastq_path}",
         )
-    if not r2_holds:
+    if reverse_fastq_path is not None and is_empty_sequence_file(reverse_fastq_path):
         raise StepNoData(
             step_name=YAML_STEP_NAME,
             reason=f"reverse FASTQ file contains no records: {reverse_fastq_path}",

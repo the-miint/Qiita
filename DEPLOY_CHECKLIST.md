@@ -43,7 +43,6 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#TBD) The long-read-assembly checkm SIF auto-rebuilds on deploy: it no longer stages qiita-common's `duckdb_miint.py`, and `residue_split.py` reads an empty refined bin with `read_fastx(allow_empty := true)`.
 - (#TBD) `download-ena-study` 1.0.0 reads SRA runs by accession (`read_ncbi_sra_sequences`) instead of `read_sra` over a built URL; its YAML changed only in the description, and `actions sync` picks that up.
 
 ## Deployed history

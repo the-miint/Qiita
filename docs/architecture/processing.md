@@ -208,7 +208,7 @@ listed runs (a re-import's new runs
 get a new pool once an earlier pool's download is under way; runs that a completed
 download did not read get a new, forced ticket on that pool). That ticket then
 runs like any other workflow: a native `ingest_ena_reads` step (each run from NCBI's SRA
-via `read_sra`, or from ENA via `read_ena_sequences` when SRA cannot supply it, + the
+via `read_ncbi_sra_sequences`, or from ENA via `read_ena_sequences` when SRA cannot supply it, + the
 same mint-then-sort-and-assign pipeline `ingest_reads` uses), the standard
 `register-files` action into DuckLake, and `persist-ena-run-outcomes`, which records
 where each stored run came from, and each run that could not be stored, releasing the

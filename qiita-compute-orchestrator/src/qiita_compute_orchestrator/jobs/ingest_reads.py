@@ -69,7 +69,7 @@ from pathlib import Path
 from pydantic import BaseModel
 from qiita_common.api_paths import compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind, StepNoData
-from qiita_common.duckdb_miint import holds_sequence_record
+from qiita_common.duckdb_miint import is_empty_sequence_file
 from qiita_common.models import WorkTicketFailureStage
 from qiita_common.parquet import validate_parquet_path
 
@@ -149,21 +149,6 @@ def _match_fastq(convert_dir: Path, pool_item_id: str, read_tag: str) -> Path | 
         f"{len(matches)} {read_tag} FASTQs matched {pool_item_id} (lane-split runs "
         f"are not supported): {', '.join(m.name for m in matches)}"
     )
-
-
-def _holds_reads(
-    fastq_path: Path,
-    reverse_fastq_path: Path | None,
-    duckdb_tmp: Path,
-    memory_gb: int,
-    threads: int,
-) -> bool:
-    """True when the well's FASTQ, and its mate if paired, each hold a record. A well
-    with either file empty is an empty well: paired, one empty mate would fail
-    `read_fastx` (`holds_sequence_record`)."""
-    with open_miint_conn() as conn:
-        apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
-        return all(holds_sequence_record(conn, p) for p in (fastq_path, reverse_fastq_path) if p)
 
 
 def _stage_intermediate_reads(
@@ -249,16 +234,15 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 )
             r2 = _match_fastq(inputs.convert_dir, pool_item_id, "R2")
 
-            # Per-sample DuckDB temp dir so concurrent slots never collide on spill.
-            sample_tmp = duckdb_tmp / str(prep_sample_idx)
-            sample_tmp.mkdir(parents=True, exist_ok=True)
-
             # Empty well — expected, not an error. No range minted, no reads.
-            if not await asyncio.to_thread(_holds_reads, r1, r2, sample_tmp, memory_gb, threads):
+            if is_empty_sequence_file(r1) or (r2 is not None and is_empty_sequence_file(r2)):
                 return "empty"
 
             durable.parent.mkdir(parents=True, exist_ok=True)
             intermediate = durable.parent / "_intermediate_reads.parquet"
+            # Per-sample DuckDB temp dir so concurrent slots never collide on spill.
+            sample_tmp = duckdb_tmp / str(prep_sample_idx)
+            sample_tmp.mkdir(parents=True, exist_ok=True)
             try:
                 # One FASTQ parse: stage the intermediate and take the read count
                 # from its COPY row-count return (no second parse), then mint the

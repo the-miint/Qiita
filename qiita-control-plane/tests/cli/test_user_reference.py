@@ -10,7 +10,6 @@ propagation, and the Arrow-conversion helpers.
 
 from __future__ import annotations
 
-import gzip
 import logging
 from pathlib import Path
 
@@ -1465,14 +1464,13 @@ def test_fasta_upload_stream_warns_on_soft_masked_input(tmp_path, caplog):
     assert "soft-masked" not in caplog.text
 
 
-@pytest.mark.parametrize("name", ["empty.fasta", "empty.fasta.gz"])
-def test_fasta_upload_stream_rejects_empty_file(tmp_path, name):
-    """An empty FASTA, plain or a gzip member with no content, is rejected with a
-    clear message instead of a raw read_fastx 'Empty file' error."""
+def test_fasta_upload_stream_rejects_empty_file(tmp_path):
+    """An empty FASTA is rejected with a clear message instead of a raw
+    read_fastx 'Empty file' error (matching stage_local_fasta's guard)."""
     from qiita_control_plane.cli.reference_load import _fasta_upload_stream
 
-    empty = tmp_path / name
-    empty.write_bytes(gzip.compress(b"") if name.endswith(".gz") else b"")
+    empty = tmp_path / "empty.fasta"
+    empty.write_text("")
     with pytest.raises(ValueError, match="no records"):
         with _fasta_upload_stream(empty):
             pass

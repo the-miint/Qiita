@@ -187,21 +187,6 @@ def test_empty_well_is_skipped(fake_mint, tmp_path):
     assert not (outputs["read_staging_dir"] / "read" / "11.parquet").exists()
 
 
-def test_a_well_with_one_empty_mate_is_skipped(fake_mint, tmp_path):
-    """R1 holds reads, R2 is a gzip member with no content: an empty well, as when
-    both are empty. `read_fastx` would refuse the pair."""
-    convert_dir = _seed_convert_dir(tmp_path, {"10": [("a", "ACGT")], "11": [("b", "ACGT")]})
-    proj = convert_dir / "MyProject"
-    _write_fastq_gz(proj / "10_S1_L001_R2_001.fastq.gz", [("a", "TTTT")])
-    _write_fastq_gz(proj / "11_S1_L001_R2_001.fastq.gz", [])
-    inputs = _inputs(tmp_path, convert_dir, [(10, "10"), (11, "11")])
-
-    _run(inputs, tmp_path / "ws")
-
-    assert fake_mint == [(10, 1)]
-    assert not compute_reads_staging_path(inputs.reads_staging_root, 11).exists()
-
-
 def test_missing_required_r1_fails_bad_input(fake_mint, tmp_path):
     """A roster sample with no R1 FASTQ on disk is a broken pool: BAD_INPUT,
     naming the offending sample."""

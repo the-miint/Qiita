@@ -131,7 +131,8 @@ def require_non_empty_fasta(prog: str, path: str) -> None:
     """Reject a zero-byte input before `read_fastx` sees it.
 
     `read_fastx` RAISES on a zero-record input ("Error Empty file: …") rather than
-    returning no rows unless the caller passes `allow_empty`. Each entrypoint already
+    returning no rows — the same trap `qiita_common.duckdb_miint`'s
+    `is_empty_sequence_file` exists for on the native side. Each entrypoint already
     skips its splitter when the FASTA is empty; this is the second gate, so a direct
     invocation gets the caller's message instead of a DuckDB traceback.
     """

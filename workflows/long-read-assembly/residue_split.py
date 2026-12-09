@@ -66,7 +66,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-# `miint_connect` and `chunking` sit beside this file, both in the
+# `miint_connect`, `chunking` and `duckdb_miint` sit beside this file, both in the
 # repo and at /opt/qiita in the image. Running the script directly puts that
 # directory on sys.path already; the insert is for the `.def` %test, which loads
 # this module by spec and does not.
@@ -75,11 +75,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     # Anywhere qiita-common is installed — the repo, the tests, the services.
     from qiita_common.chunking import canonical_sequence_hash_expr  # noqa: E402
+    from qiita_common.duckdb_miint import is_empty_sequence_file  # noqa: E402
 except ModuleNotFoundError:
     # The image, where qiita-common is not installed and build-sif.sh has staged
-    # that same file beside this one as /opt/qiita/chunking.py (declared in this
-    # image's HASH_INPUTS). Two paths to ONE file, not two copies.
+    # those same files beside this one as /opt/qiita/<name>.py (both declared in
+    # this image's HASH_INPUTS). Two paths to ONE file, not two copies.
     from chunking import canonical_sequence_hash_expr  # noqa: E402
+    from duckdb_miint import is_empty_sequence_file  # noqa: E402
 
 from miint_connect import (  # noqa: E402
     FASTA_SUFFIX,
@@ -110,12 +112,16 @@ _BIN_GLOBS = ("*.fna", "*.fna.gz", "*.fa", "*.fa.gz", "*.fasta", "*.fasta.gz")
 
 
 def _bin_files(bins_dir: Path) -> list[Path]:
-    """Every refined-bin FASTA directly under `bins_dir`, sorted. An empty one is
-    kept: the scan below reads it as no records (`allow_empty`)."""
+    """Every non-empty refined-bin FASTA directly under `bins_dir`, sorted.
+
+    Empty is `is_empty_sequence_file`'s definition; its docstring says why not
+    `st_size`. Dropped here rather than caught after the read because one empty path
+    aborts the whole multi-file scan below, not just its own bin.
+    """
     found: list[Path] = []
     for pattern in _BIN_GLOBS:
         found.extend(bins_dir.glob(pattern))
-    return sorted(set(found))
+    return sorted(p for p in set(found) if not is_empty_sequence_file(p))
 
 
 def main(argv: list[str]) -> int:
@@ -146,7 +152,7 @@ def main(argv: list[str]) -> int:
             con.execute(
                 "CREATE TEMP TABLE binned_hash AS SELECT DISTINCT "
                 f"{canonical_sequence_hash_expr('sequence1')} AS sequence_hash "
-                f"FROM read_fastx({bin_glob}, allow_empty := true)"
+                f"FROM read_fastx({bin_glob})"
             )
         else:
             con.execute("CREATE TEMP TABLE binned_hash (sequence_hash UUID)")

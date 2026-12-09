@@ -11,27 +11,18 @@ The third pins that one multi-path scan closes each file once it has read it,
 which `stage_local_fasta` relies on when it hands its whole manifest to one call.
 The reading page does not state it (duckdb-miint#378).
 
-The last two pin `allow_empty` (https://the-miint.github.io/duckdb-miint/reading/) on
-the inputs our callers hand it: an empty `.gz` is still gzip framing on disk, and
-`stage_local_fasta`, `assembly_hash` and `residue_split` pass an empty file among
-others in one scan.
-
 Runs against the team-mirror miint build staged by the session-autouse fixture in
 tests/conftest.py (`open_miint_conn` is LOAD-only).
 """
 
 from __future__ import annotations
 
-import gzip
 import json
 import subprocess
 import sys
 import textwrap
 
-import duckdb
-import pytest
 from helpers import write_fasta
-from qiita_common.duckdb_miint import holds_sequence_record
 
 from qiita_compute_orchestrator.miint import open_miint_conn
 
@@ -127,48 +118,3 @@ def test_a_scan_of_many_paths_closes_each_file_once_read(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == [_MANY_PATHS, _DESCRIPTOR_LIMIT]
-
-
-def _write(path, payload: bytes):
-    if path.name.endswith(".gz"):
-        with gzip.open(path, "wb") as fh:
-            fh.write(payload)
-    else:
-        path.write_bytes(payload)
-    return path
-
-
-@pytest.mark.parametrize(
-    ("name", "payload", "holds"),
-    [
-        ("empty.fa", b"", False),
-        ("empty.fa.gz", b"", False),
-        ("one.fa", b">x\nACGT\n", True),
-        ("one.fa.gz", b">x\nACGT\n", True),
-        ("one.fq.gz", b"@x\nACGT\n+\nIIII\n", True),
-    ],
-)
-def test_holds_sequence_record(tmp_path, name, payload, holds):
-    """Empty and one-record files, plain and gzipped. The empty `.gz` is a gzip
-    member with no content, which is still bytes on disk."""
-    path = _write(tmp_path / name, payload)
-    if name == "empty.fa.gz":
-        assert path.stat().st_size > 0
-
-    with open_miint_conn() as conn:
-        assert holds_sequence_record(conn, path) is holds
-
-
-def test_allow_empty_reads_an_empty_file_among_others_as_no_records(tmp_path):
-    """One scan over an empty `.gz` beside a FASTA with records returns that FASTA's
-    records; without `allow_empty` the empty file fails the scan."""
-    empty = str(_write(tmp_path / "empty.fa.gz", b""))
-    full = str(write_fasta(tmp_path / "full.fa", [("f1", "ACGT"), ("f2", "GGCC")]))
-    scan = "SELECT read_id FROM read_fastx(?{opts}) ORDER BY read_id"
-
-    with open_miint_conn() as conn:
-        rows = conn.execute(scan.format(opts=", allow_empty := true"), [[empty, full]]).fetchall()
-        with pytest.raises(duckdb.Error, match="Empty file"):
-            conn.execute(scan.format(opts=""), [[empty, full]]).fetchall()
-
-    assert rows == [("f1",), ("f2",)]

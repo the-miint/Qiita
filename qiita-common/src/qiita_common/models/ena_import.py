@@ -101,7 +101,7 @@ class IntegrityCheck(StrEnum):
     `fastq_md5` goes only with ENA as the source, the other two only with SRA; the
     `sequenced_sample_reads_source_pair` CHECK refuses any other pairing.
 
-    miint's SRA reader (`read_ncbi_sra_sequences` shares `read_sra`'s decoder) verifies
+    miint's SRA reader (`read_ncbi_sra_sequences`) verifies
     every checksum the object stores, but not every column stores one, so some damage
     goes undetected; SRA objects carry no digest that maps to `fastq_md5`
     (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`, "Behavior";

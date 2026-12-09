@@ -134,7 +134,7 @@ def _load_subjects(conn, genomes_dir: Path, refined_bins_dir: Path) -> None:
         conn.executemany("INSERT INTO file_meta VALUES (?, ?, ?)", meta)
         source = (
             f"read_fastx($files, max_batch_bytes := '{READ_FASTX_MAX_BATCH_BYTES}', "
-            "include_filepath := true, allow_empty := true)"
+            "include_filepath := true)"
         )
         params["files"] = [row[0] for row in meta]
     else:

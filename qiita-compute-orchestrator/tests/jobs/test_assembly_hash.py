@@ -19,7 +19,6 @@ empty -> StepNoData.
 from __future__ import annotations
 
 import asyncio
-import gzip
 import hashlib
 import os
 from functools import cache
@@ -454,15 +453,14 @@ def test_no_contigs_is_no_data(tmp_path, write_empty_files):
 
     Both shapes `assemble.sh` can leave behind: an empty genomes_dir (the assembler
     produced nothing), and present-but-zero-record circular.fa + noLCG.fa (its
-    writers truncate both files into existence), here beside a refined bin that is a
-    gzip member with no content. The empty files are scanned (`allow_empty`) and
-    found to hold no record.
+    writers truncate both files into existence). `read_fastx` raises on a 0-record
+    input, so the empty ones must be dropped before the scan, not scanned and found
+    empty.
     """
     genomes, refined = _layout(tmp_path)
     if write_empty_files:
         (genomes / "circular.fa").write_text("")
         (genomes / "noLCG.fa").write_text("")
-        (refined / "bin.1.fa.gz").write_bytes(gzip.compress(b""))
     with pytest.raises(StepNoData):
         _run(
             Inputs(
