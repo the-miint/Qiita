@@ -76,7 +76,7 @@ def _run(import_main):
     except ImportError as exc:
         if _is_qiita_common_staleness(exc):
             _print_staleness_hint(exc)
-            raise SystemExit(1) from exc
+            sys.exit(1)
         raise
     return main()
 

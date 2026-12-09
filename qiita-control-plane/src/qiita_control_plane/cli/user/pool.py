@@ -294,7 +294,7 @@ def _provision_run_pool_roster(
                     " preflight) and re-run.",
                     file=sys.stderr,
                 )
-                raise SystemExit(1)
+                sys.exit(1)
             prep_sample_idx = existing["prep_sample_idx"]
             sequenced_sample_idx = existing.get("sequenced_sample_idx")
             reused = True
@@ -328,7 +328,7 @@ def _provision_run_pool_roster(
                         " before re-running.",
                         file=sys.stderr,
                     )
-                    raise SystemExit(1) from exc
+                    sys.exit(1)
                 raise
             prep_sample_idx = sample_resp["prep_sample_idx"]
             sequenced_sample_idx = sample_resp["sequenced_sample_idx"]
@@ -558,7 +558,7 @@ def _assert_host_reference_ready(
             f" (status={reference.get('status')!r}); load it to completion"
             " before host-filtering\n"
         )
-        raise SystemExit(1)
+        sys.exit(1)
     indexes = _common.call(
         "GET",
         base_url,
@@ -571,7 +571,7 @@ def _assert_host_reference_ready(
             f"{flag} host reference {reference_idx} has no {index_type!r} index"
             f" (has {sorted(index_types)}); build it with host-reference-add\n"
         )
-        raise SystemExit(1)
+        sys.exit(1)
 
 
 # PacBio read-mask gates, derived per sample from the roster's pre-flight facts.
@@ -1194,10 +1194,10 @@ def _handle_submit_host_filter_pool(
         if failures:
             # Each failure was non-fatal on its own, but exit non-zero so a
             # partial fan-out isn't mistaken for full success by an operator or a
-            # script. Print the summary here since the raise skips the default
+            # script. Print the summary here since the exit skips the default
             # success printer.
             print(json.dumps(summary, indent=2))
-            raise SystemExit(1)
+            sys.exit(1)
         return summary
 
     return _common.run_http_subcommand(_run)
