@@ -37,6 +37,7 @@ from qiita_control_plane.ena_import.registration import (
     EnaRunRegistrationStatus,
     register_ena_study,
 )
+from qiita_control_plane.repositories import INT4_MASK
 from qiita_control_plane.repositories._sample_helpers import (
     StudyFieldDataTypeNotTextError,
     StudyFieldUniqueInStudyError,
@@ -1074,7 +1075,10 @@ async def test_concurrent_registration_same_study_platform_mints_one_pool(reg):
             # ends; the single-pool assertions below tell the two apart.
             await asyncio.wait_for(
                 until_advisory_lock_awaited(
-                    reg["pool"], lock_class=POOL_RESOLVE_LOCK_CLASS, key=run_idx, task=task_b
+                    reg["pool"],
+                    lock_class=POOL_RESOLVE_LOCK_CLASS,
+                    key=run_idx & INT4_MASK,
+                    task=task_b,
                 ),
                 timeout=10,
             )
@@ -1200,7 +1204,10 @@ async def test_roster_staging_waits_out_inflight_registration(reg, tmp_path):
             )
             await asyncio.wait_for(
                 until_advisory_lock_awaited(
-                    reg["pool"], lock_class=POOL_RESOLVE_LOCK_CLASS, key=seq_run_idx, task=task_b
+                    reg["pool"],
+                    lock_class=POOL_RESOLVE_LOCK_CLASS,
+                    key=seq_run_idx & INT4_MASK,
+                    task=task_b,
                 ),
                 timeout=10,
             )
