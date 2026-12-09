@@ -21,3 +21,7 @@
 - **Biosample responses are built from the row (#TBD),** as the study responses already
   are: `_biosample_core_row_dict` passes the row's columns through instead of naming each
   one. Response bodies are unchanged.
+- **One `IncompleteMintError` and one mint gap helper (#TBD).** The identifier and feature
+  mints share `repositories.IncompleteMintError`, whose `missing` maps each idx column to
+  the requested values left without an identifier, and `missing_by_column`. The mint
+  routes' status codes and details are unchanged.

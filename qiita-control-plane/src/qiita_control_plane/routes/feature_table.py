@@ -39,7 +39,7 @@ from ..auth.guards import (
 from ..auth.principal import HumanUser, Principal
 from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
 from ..miint import run_on_connection
-from ..repositories.exported_feature import IncompleteMintError
+from ..repositories import IncompleteMintError
 from ..stored_feature_table import (
     Cohort,
     CohortError,
@@ -202,10 +202,11 @@ async def feature_table(
         except IncompleteMintError as exc:
             # A stored value names a feature with no qiita.feature row: the lake and the
             # registry disagree, a server fault. The idxs go to the log, not the caller.
-            _log.error("feature table: no feature row for feature_idx %s", exc.feature_idx)
+            unnamed = exc.missing["feature_idx"]
+            _log.error("feature table: no feature row for feature_idx %s", unnamed)
             raise HTTPException(
                 status_code=500,
-                detail=f"{len(exc.feature_idx)} of the table's features have no feature"
+                detail=f"{len(unnamed)} of the table's features have no feature"
                 " record to name them, so the table cannot be published; the server log"
                 " names them.",
             ) from exc

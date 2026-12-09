@@ -33,7 +33,8 @@ from qiita_common.models import (
 from ..auth.guards import require_human, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..deps import get_db_pool
-from ..repositories.exported_feature import IncompleteMintError, mint_exported_features
+from ..repositories import IncompleteMintError
+from ..repositories.exported_feature import mint_exported_features
 from ._helpers import first_few, require_reference_exists
 
 router = APIRouter(prefix=PATH_EXPORTED_FEATURE_PREFIX, tags=["exported-feature"])
@@ -96,15 +97,17 @@ async def mint_exported_feature_map(
             created_by_idx=caller.principal_idx,
         )
     except IncompleteMintError as exc:
+        unknown_genomes = exc.missing["genome_idx"]
+        unknown_features = exc.missing["feature_idx"]
         detail = []
-        if exc.genome_idx:
+        if unknown_genomes:
             detail.append(
-                f"{len(exc.genome_idx)} unknown genome_idx (e.g. {first_few(exc.genome_idx)})"
+                f"{len(unknown_genomes)} unknown genome_idx (e.g. {first_few(unknown_genomes)})"
             )
-        if exc.feature_idx:
+        if unknown_features:
             detail.append(
-                f"{len(exc.feature_idx)} feature_idx not in reference {body.reference_idx}"
-                f" (e.g. {first_few(exc.feature_idx)})"
+                f"{len(unknown_features)} feature_idx not in reference {body.reference_idx}"
+                f" (e.g. {first_few(unknown_features)})"
             )
         raise HTTPException(
             status_code=422,
