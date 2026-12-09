@@ -299,8 +299,8 @@ def test_missing_by_column_reports_the_gap():
     """The mints' all-or-nothing guard. Exercised directly because the only thing
     that makes it fire — an alignment_definition row deleted between the INSERT and the
     SELECT of one READ COMMITTED transaction — cannot be staged deterministically
-    without racing two connections, and the promise it protects (every requested sample
-    is present or the request fails) is the response's headline claim."""
+    without racing two connections, and the promise it protects (every requested
+    prep_sample is present or the request fails) is the response's headline claim."""
     from qiita_control_plane.repositories import missing_by_column
 
     def gap(rows, wanted):
