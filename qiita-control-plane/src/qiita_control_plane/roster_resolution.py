@@ -1,8 +1,9 @@
-"""Resolve a pool roster to biosamples and studies by their external identifiers.
+"""Resolve biosample and study references, and pool rosters made of them, to
+records by their external identifiers.
 
-Every problem across the roster is collected before anything is refused, so
-one response names them all. `classify_roster` holds the rules and is pure;
-`fetch_roster_facts` gathers what it needs in a fixed number of queries.
+Every identifier on a reference must name the same record. Each miss,
+unnormalizable value or disagreement becomes a collected problem rather than an
+exception, so one pass reports them all.
 """
 
 from collections.abc import Awaitable, Callable, Mapping

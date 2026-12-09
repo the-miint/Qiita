@@ -374,7 +374,6 @@ def _classify_control(
     # A retired biosample is left alone, with a warning for each link it lacks
     retired_biosample_linked_study_idxs = facts.links_of_retired_biosamples.get(biosample.idx)
     if retired_biosample_linked_study_idxs is not None:
-        # Warn once per study, naming it as the first project that names it does
         first_study_by_idx: dict[int, ResolvedRef] = {}
         for study in studies:
             first_study_by_idx.setdefault(study.idx, study)

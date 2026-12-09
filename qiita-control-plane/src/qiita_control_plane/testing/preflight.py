@@ -78,7 +78,7 @@ def by_sample_name(
 def do_not_use_warnings(
     input_sample_identities: list[InputSampleIdentity],
 ) -> list[RequestItemWarning]:
-    """Return the warning presubmit gives each do-not-use sample, in order."""
+    """Return the warning presubmit gives each do-not-use input sample, in order."""
     warnings = [
         RequestItemWarning(
             item_id=input_sample_identity.locator,

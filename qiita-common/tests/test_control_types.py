@@ -92,6 +92,8 @@ def test_wrong_keys_raise(text):
         ("          fixed:\n            f: v", "          from_preflight: {}", "fixed"),
         # A template that sets the qiita_sample_type its term key implies
         ("            f: v", "            qiita_sample_type: a", "qiita_sample_type"),
+        # A template that sets the control_source presubmit writes
+        ("            f: v", "            control_source: a", "control_source"),
         # A fixed value that is not text
         ("            f: v", "            f: 1", "'f'"),
         # not_control given as text, not a list

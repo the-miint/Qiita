@@ -8,8 +8,11 @@ from importlib import resources
 
 import yaml
 
-from qiita_common.models import BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE
+from qiita_common.models import BIOSAMPLE_FIELD_CONTROL_SOURCE, BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE
 
+_PRESUBMIT_OWNED_FIELDS = frozenset(
+    {BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE, BIOSAMPLE_FIELD_CONTROL_SOURCE}
+)
 _PREFLIGHT_SAMPLE_TYPES_KEY = "preflight_sample_types"
 _METADATA_CHECKLIST_KEY = "metadata_checklist"
 _METADATA_KEY = "metadata"
@@ -161,10 +164,11 @@ def _parse_template(
 
     # Fixed values are text, keyed by internal_name
     fixed = _require_mapping(metadata[_FIXED_KEY], f"{label} {_FIXED_KEY}")
-    if BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE in fixed:
+    presubmit_owned_fields = sorted(_PRESUBMIT_OWNED_FIELDS.intersection(fixed))
+    if presubmit_owned_fields:
         raise ValueError(
-            f"{label} sets {BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE}, which its term"
-            f" {term_id!r} already implies"
+            f"{label} under term {term_id!r} sets {', '.join(presubmit_owned_fields)},"
+            " which presubmit sets itself"
         )
     for field_name, value in fixed.items():
         if not isinstance(field_name, str) or not isinstance(value, str):

@@ -11,15 +11,18 @@ account, as step 5 does — step 5 names a folder on the sequencer's filesystem,
 naming one is reserved. If you do not have that account, hand both of those to
 someone who does.
 
-**Do the steps in order.** The submit reads a **preflight file** — the sheet
-describing your run — and for every row in it looks up a biosample and a study that
-must already be in Qiita. It matches them on their identifiers — accessions or
-the export IDs Qiita assigns — and if it cannot find one it tells you which and
-stops without creating anything. So the study comes first, then its biosamples,
-then a preflight file naming both by those identifiers, then the submit.
+**Do the steps in order.** The submit reads a **preflight file** — a SQLite file
+describing your run's input samples, plates, and projects — and for every row
+in it looks up the row's biosample and the study of each project the row belongs
+to, which must already be in Qiita. It matches them on their identifiers —
+accessions or the export IDs Qiita assigns — and if it cannot find one it tells
+you which and stops without creating anything. So the study is created first,
+then its biosamples, then a preflight file, and then the submit is run.
 
-You build the preflight file yourself, outside Qiita, and can then have Qiita
-create and link the biosamples for its extraction blanks (step 4).
+The preflight file comes from whoever prepped the run; for a legacy run, you
+build it from the legacy samplesheet with `qiita run-preflight convert-legacy`.
+Either way, Qiita can then automatically create and link the biosamples for its
+extraction blanks (step 4).
 
 Examples use `https://qiita-miint.ucsd.edu/` — substitute your own site, its
 paths, and its protocol numbers. You need an account: sign-up is by invitation,
@@ -564,11 +567,11 @@ users.
 ### Prepare the preflight for submission
 
 Once the preflight file has its identifiers set, a `wet_lab_admin` (or above) can
-have Qiita check the file and fill in its extraction blanks, as shown below. Note that for a file built
-from a legacy run with `qiita run-preflight convert-legacy`, only the project
-identifiers are set, so add `--check-legacy-sample-name` to the command below; it
-fills in the rows' biosample identifiers, as described further down this
-section.
+have Qiita check the file and fill in its extraction blanks, as shown below.
+Note that for a file built from a legacy run with `qiita run-preflight
+convert-legacy`, only the project identifiers are set, so add
+`--check-legacy-sample-name` to the command below; it fills in the rows'
+biosample identifiers, as described further down this section.
 
 ```bash
 qiita run-preflight presubmit ./preflight.db --output ./preflight-with-export-ids.db

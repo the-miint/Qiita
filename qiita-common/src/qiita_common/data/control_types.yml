@@ -2,7 +2,7 @@
 # A control term may list the preflight sample_types that it is the qiita_sample_type
 # for: a new biosample created for an input sample of such a type takes this term as its
 # qiita_sample_type, plus that type's metadata checklist and fixed metadata (keyed by
-# global field internal_name), which may not set qiita_sample_type itself.
+# global field internal_name).
 negative:
   control_blank:
     preflight_sample_types:

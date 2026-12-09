@@ -122,6 +122,7 @@ from qiita_common.models import (
     WorkTicketState,
     merge_qc_reports,
 )
+from run_preflight import dump_db_bytes, update_lane
 
 from .. import align_planner, block_planner
 from ..actions.library import DataPlaneRefused, delete_pool_reads_data
@@ -500,15 +501,12 @@ def _apply_preflight_lane_update(
 
     The edit lands in the detached copy ``open_blob`` returns; the pending schema
     patches it applies there can change the returned bytes even on a zero-row update,
-    which is intended (it keeps a stored preflight current). The ``run_preflight``
-    import is lazy so the git-pinned dependency only loads on this rare edit path.
+    which is intended (it keeps a stored preflight current).
 
     Only update_lane's own ``ValueError`` (bad request) becomes
     ``_LaneUpdateRejected``. A blob that will not load raises ``ValueError`` too, so
     the load is kept outside the ``except`` — ``open_blob`` performs it on entry — and
     propagates as 5xx rather than being mislabeled a bad request."""
-    from run_preflight import dump_db_bytes, update_lane  # noqa: PLC0415
-
     with open_blob(blob) as conn:
         try:
             rows_updated = update_lane(conn, platform, from_lane, to_lane, reason)
