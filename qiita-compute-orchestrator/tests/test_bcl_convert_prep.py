@@ -120,7 +120,14 @@ async def test_execute_rejects_missing_bcl_input_dir(_stub_run_preflight, tmp_pa
         await execute(inputs, tmp_path)
 
 
-_METAGENOMIC_CSV = Path(__file__).resolve().parent / "data" / "good_standard_metagv100.csv"
+_METAGENOMIC_CSV = (
+    Path(__file__).resolve().parents[2]
+    / "qiita-control-plane"
+    / "tests"
+    / "cli"
+    / "data"
+    / "good_standard_metagv100.csv"
+)
 
 
 def _data_rows(text: str, columns: tuple[str, ...]) -> list[tuple[str, ...]]:
