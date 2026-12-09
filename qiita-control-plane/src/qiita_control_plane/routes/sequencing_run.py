@@ -1161,13 +1161,13 @@ async def submit_block_mask_plan(
     staging_root: Path | None = Depends(get_scratch_staging),
 ) -> BlockMaskPlanResponse:
     """Plan + submit the pool's bulk-block read masking in ONE call — the
-    block-compute analog of the per-sample submit-host-filter-pool fan-out.
+    block-compute analog of the per-prep_sample submit-host-filter-pool fan-out.
 
-    Resolves each sample's `mask_idx` (shared identity with per-sample read-mask),
+    Resolves each prep_sample's `mask_idx` (shared identity with per-prep_sample read-mask),
     partitions by mask, tiles each partition into fixed ~10M-read blocks, persists
-    the `block`/`block_member` cover-map + a PENDING `mask_sample` gate per sample,
+    the `block`/`block_member` cover-map + a PENDING `mask_sample` gate per prep_sample,
     creates one block work_ticket per block, held for the fan-out pump to release.
-    Returns the plan (blocks + tickets + partition/sample counts) with HTTP 202; a
+    Returns the plan (blocks + tickets + partition/prep_sample counts) with HTTP 202; a
     pool with nothing to do returns 202 with zero counts.
 
     Same gate as the pool read/QC endpoints — a HumanUser with
@@ -1293,21 +1293,21 @@ async def submit_align_plan(
     """Plan + submit the pool's bulk-block sharded alignment in ONE call — the
     align analog of block-mask-plan.
 
-    Selects the pool's samples masked-complete under the caller-supplied `mask_idx`
+    Selects the pool's prep_samples masked-complete under the caller-supplied `mask_idx`
     (alignment does NOT re-derive the mask config — the caller names the mask its
     reads were produced under), mints one `alignment_idx` over the sharded reference
     + aligner + shard-set + mask, tiles them into fixed ~10M-read blocks, persists
     the `block`/`block_member` cover-map + a PENDING `alignment_sample` gate per
-    sample, creates one block work_ticket per block, held for the fan-out pump to
-    release. Returns the plan (blocks + tickets + partition/sample counts) with
-    HTTP 202; a pool with nothing to align (all samples still masking, or none
+    prep_sample, creates one block work_ticket per block, held for the fan-out pump to
+    release. Returns the plan (blocks + tickets + partition/prep_sample counts) with
+    HTTP 202; a pool with nothing to align (all prep_samples still masking, or none
     masked under this mask) returns 202 with zero counts.
 
     Same gate as block-mask-plan — a HumanUser with `Scope.PREP_SAMPLE_WRITE` at
     system_role ≥ wet_lab_admin (alignment re-materializes host-depleted,
     human-derived reads, a privileged lab operation).
     `require_sequenced_pool_in_run` fronts 404 (no such pool) / 422 (pool not under
-    this run). A nonexistent `mask_idx` is 404; a mask under which no pool sample is
+    this run). A nonexistent `mask_idx` is 404; a mask under which no pool prep_sample is
     masked-complete is 422.
     """
     # Dispatch is fire-and-forget in-process; refuse if the orchestrator hop is

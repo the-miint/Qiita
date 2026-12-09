@@ -1,19 +1,19 @@
 """Block planner / tiler for bulk-block read masking.
 
 Decouples the COMPUTE unit (a fixed ~10M-read block) from the ACCOUNTING unit
-(per-sample completion). Given a pool's samples + filtering criteria, the
+(per-prep_sample completion). Given a pool's prep_samples + filtering criteria, the
 planner:
 
-  1. resolves each sample's `mask_idx` AT SUBMIT TIME (so it can be the partition
-     key), reusing the same `_build_mask_params` shape the per-sample runner mints
-     under — with `filter_workflow="read-mask"` so a block-masked sample and a
-     per-sample `read-mask` of the identical config collapse to ONE mask_idx;
-  2. partitions the samples by resolved `mask_idx` (a pool can span several —
+  1. resolves each prep_sample's `mask_idx` AT SUBMIT TIME (so it can be the partition
+     key), reusing the same `_build_mask_params` shape the per-prep_sample runner mints
+     under — with `filter_workflow="read-mask"` so a block-masked prep_sample and a
+     per-prep_sample `read-mask` of the identical config collapse to ONE mask_idx;
+  2. partitions the prep_samples by resolved `mask_idx` (a pool can span several —
      mixed prep_protocol / instrument);
   3. tiles each partition into ≤`_BLOCK_TARGET_READS`-read blocks (pure metadata
      arithmetic over `qiita.sequence_range` bounds — no read data touched);
   4. persists the `block` / `block_member` cover-map + a `mask_sample` PENDING
-     gate per sample, creates one block `work_ticket` per block, back-fills
+     gate per prep_sample, creates one block `work_ticket` per block, back-fills
      `block.work_ticket_idx`, and hands the held tickets to the fan-out pump;
   5. records each prep_sample that ingest found empty as masked under the mask its
      own host-filter decision resolves to — there is nothing to tile, and nothing
@@ -582,7 +582,8 @@ async def plan_and_submit_blocks(
     persists the `block` / `block_member` cover-map, a PENDING `mask_sample` gate
     per sample, and one block `work_ticket` per block (scope `block`, carrying the
     partition's `mask_idx` and the host/instrument `action_context`), back-filling
-    `block.work_ticket_idx`. After commit each ticket is dispatched.
+    `block.work_ticket_idx`. After commit the held tickets go to the fan-out pump,
+    which releases up to the cohort's cap.
 
     `adapter_set_hashes` is resolved by the caller over the canonical adapter set
     and threaded into the mask identity so it matches what a per-sample read-mask

@@ -2,22 +2,22 @@
 
 The align analog of `block_planner`: decouples the COMPUTE unit (a block, sized per
 PLATFORM — ~10M reads short-read, ~1M long-read; see
-`_BLOCK_TARGET_READS_BY_PLATFORM`) from the ACCOUNTING unit (per-sample completion).
-Given a pool's samples + a sharded reference + a caller-named `mask_idx`, the
+`_BLOCK_TARGET_READS_BY_PLATFORM`) from the ACCOUNTING unit (per-prep_sample completion).
+Given a pool's prep_samples + a sharded reference + a caller-named `mask_idx`, the
 planner:
 
-  1. selects the pool's samples whose `mask_sample` gate is `completed` under the
+  1. selects the pool's prep_samples whose `mask_sample` gate is `completed` under the
      caller-named `mask_idx`. Alignment does NOT re-derive the mask config — it is
      TOLD which mask its reads were produced under (a nonexistent `mask_idx` is a
-     404; a pool with no sample masked-complete under it is a 422);
+     404; a pool with no prep_sample masked-complete under it is a 422);
   2. asserts the reference is ACTIVE + sharded (router + per-aligner shard rows)
      via the resolver, failing 4xx early otherwise;
   3. mints one `alignment_idx` over `{reference_idx, aligner, mask_idx, shard_ids}`
      (the mask-style identity, deduped fleet-wide) for the single mask being aligned;
-  4. tiles the to-align samples into blocks of ≤ the platform's read target (reusing
+  4. tiles the to-align prep_samples into blocks of ≤ the platform's read target (reusing
      the PURE `block_planner.tile_partition` over `qiita.sequence_range` bounds),
      persists the `block` / `block_member` cover-map + an `alignment_sample`
-     PENDING gate per sample, creates one block `work_ticket` per block (carrying
+     PENDING gate per prep_sample, creates one block `work_ticket` per block (carrying
      `mask_idx` AND `alignment_idx` + the align action_context), back-fills
      `block.work_ticket_idx`, and hands the held tickets to the fan-out pump.
 
@@ -331,7 +331,8 @@ async def plan_and_submit_alignments(
     `block_member` cover-map, a PENDING `alignment_sample` gate per sample, and one
     block `work_ticket` per block (scope `block`, carrying `mask_idx` +
     `alignment_idx` + the align `action_context`), back-filling
-    `block.work_ticket_idx`. After commit each ticket is dispatched.
+    `block.work_ticket_idx`. After commit the held tickets go to the fan-out pump,
+    which releases up to the cohort's cap.
 
     `target_reads` is the block size; `None` (the normal case, and the only one the
     route uses) resolves it FROM THE PLATFORM via `_BLOCK_TARGET_READS_BY_PLATFORM` —
