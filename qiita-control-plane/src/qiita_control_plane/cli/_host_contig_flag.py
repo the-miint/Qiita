@@ -171,9 +171,16 @@ def _sequences(args: argparse.Namespace, parser: argparse.ArgumentParser) -> lis
     hashed before any HTTP call so a bad file is a usage error, not a traceback. The
     BED is read first: it is small, and the FASTA may be a whole genome."""
     if args.sequence_file is None:
-        if args.contigs is not None or args.mask_bed is not None:
-            parser.error("--contig and --mask-bed name records of --sequence-file")
+        if args.contigs is not None or args.mask_bed is not None or args.all_records:
+            parser.error("--contig, --all-records and --mask-bed name records of --sequence-file")
         return None
+    # Flagging every record of a FASTA by mistake would leave a whole assembly out of
+    # the next derive, so that has to be asked for by name.
+    if (args.contigs is None) == (not args.all_records):
+        parser.error(
+            "--sequence-file needs --contig naming each record to flag, or --all-records"
+            " to flag every record of the file (not both)"
+        )
     masks = {}
     if args.mask_bed is not None:
         try:
@@ -307,8 +314,8 @@ def add_admin_host_contig_flag_subparsers(reference_sub) -> None:
         help=(
             "A FASTA (gzip allowed) holding the contigs as the reference was loaded from:"
             " each record is found in the reference by its sequence, which works when its"
-            " members carry no accession. Every record is flagged unless --contig names"
-            " some."
+            " members carry no accession. Name the records to flag with --contig, or"
+            " pass --all-records."
         ),
     )
     p_add.add_argument(
@@ -316,7 +323,13 @@ def add_admin_host_contig_flag_subparsers(reference_sub) -> None:
         action="append",
         dest="contigs",
         default=None,
-        help="With --sequence-file: flag only the record with this header (repeatable).",
+        help="With --sequence-file: flag the record with this header (repeatable).",
+    )
+    p_add.add_argument(
+        "--all-records",
+        action="store_true",
+        dest="all_records",
+        help="With --sequence-file: flag every record of the file, in place of --contig.",
     )
     p_add.add_argument(
         "--mask-bed",

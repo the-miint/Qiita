@@ -176,11 +176,13 @@ def _mask(conn: duckdb.DuckDBPyConnection) -> None:
         " GROUP BY p.feature_idx, o.accession, o.sequence_length_bp)"
     )
     # Bases already N under every interval: the mask would change nothing, so the
-    # intervals are not on the stretch the flag was meant to mask.
+    # intervals are not on the stretch the flag was meant to mask. Compared by the
+    # hash a load mints, which ignores case: chunks stored before loads upper-cased
+    # them may hold `n` where the copy holds `N`.
     n, first = anomaly(
         conn,
         "SELECT m.accession FROM masked_sequences m JOIN stored s USING (feature_idx)"
-        " WHERE m.sequence = s.sequence ORDER BY 1",
+        f" WHERE m.sequence_hash = {canonical_sequence_hash_expr('s.sequence')} ORDER BY 1",
     )
     if n:
         raise ValueError(

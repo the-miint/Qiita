@@ -188,7 +188,7 @@ def _flag_body(curator_files) -> dict:
     from qiita_control_plane.cli._host_contig_flag import _sequences
 
     fasta, bed = curator_files
-    args = SimpleNamespace(sequence_file=fasta, contigs=None, mask_bed=bed)
+    args = SimpleNamespace(sequence_file=fasta, contigs=None, all_records=True, mask_bed=bed)
     sequences = _sequences(args, argparse.ArgumentParser())
     return {"sequences": sequences, "reason": "Epstein-Barr virus contamination"}
 

@@ -425,6 +425,29 @@ def test_mask_places_intervals_counted_on_the_other_strand(mask):
     assert _masked_sequence(out)[1] == _MASKED
 
 
+def test_mask_places_intervals_on_a_lower_case_contig_flagged_on_the_other_strand(mask):
+    """Chunks stored before loads upper-cased them may be lower case. The curator's
+    upper-case FASTA holds the other strand; [22, 28) on it is [12, 18) on the stored
+    strand, across the chunk edge at 15. The copy is stored upper case, as a load
+    stores, and minted under the hash of those bytes."""
+    out, _ = mask(
+        _masked_roster(oriented=_revcomp(_CONTIG), intervals=((22, 28),)),
+        stored=_CONTIG.lower(),
+    )
+    expected = _CONTIG[:12] + "N" * 6 + _CONTIG[18:]
+    manifest, sequence = _masked_sequence(out)
+    assert sequence == expected
+    assert manifest == [("HG#2#c3", _canonical_hash(expected), len(_CONTIG), 3)]
+
+
+def test_mask_refuses_intervals_already_lower_case_n(mask):
+    """A lower-case `n` is already masked: the copy would be the source member's own
+    sequence, so the job refuses before anything is minted."""
+    stored = _CONTIG[:10].lower() + "n" * 10 + _CONTIG[20:].lower()
+    with pytest.raises(ValueError, match="changes nothing"):
+        mask(_masked_roster(oriented=stored.upper()), stored=stored)
+
+
 def test_mask_takes_several_intervals_in_one_pass(mask):
     out, _ = mask(_masked_roster(intervals=((0, 2), (10, 20), (39, 40))))
     assert _masked_sequence(out)[1] == "NN" + _MASKED[2:39] + "N"

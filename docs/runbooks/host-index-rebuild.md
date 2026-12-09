@@ -7,9 +7,9 @@ contigs that carry it, build a new host reference that leaves each flagged conti
 or masks its contaminated stretch with Ns, point the host-filter profile at it, and
 give each mask minted against the old reference a successor on the new one. The
 first use was Epstein–Barr virus (EBV) in `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0:
-`chrEBV` from GRCh38, which is the EBV genome and is left out, and
+`GRCh38#0#chrEBV` from GRCh38, which is the EBV genome and is left out, and
 `HG02738#2#JBJXQK010000057.1` from the HG02738 maternal haplotype, a 1.17 Mb host
-contig with about 23 kb of EBV, which is masked. With them in the index, EBV reads
+contig whose first 26 kb are EBV, which are masked. With them in the index, EBV reads
 were masked as human.
 
 Nothing here edits a built index or an existing mask. The new reference is a second
@@ -53,10 +53,13 @@ along most of it, is the contaminant: flag it whole. A long host contig with a
 contaminant stretch is host sequence: flag it with the stretch as a mask interval, so
 the derived reference keeps the rest of the contig with the stretch as Ns. Take the
 interval from the screen's alignment, on the contig's own coordinates (the target
-side of a PAF line). PAF and BED are both 0-based and half-open, so a PAF target
-start and end go into the BED unchanged; from a 1-based tool (SAM, BLAST), subtract
-one from the start. Raise a masked contig with whoever curates the source
-assemblies as well.
+side of a PAF line), then check its edges by aligning short windows of the contig
+(250 bp, say) to the contaminant: a whole-contig alignment can cover only part of a
+repeat array, as it did for HG02738, whose EBV runs from its first base to about
+25,828, past the alignment's 292–23,647. PAF and BED are both 0-based and
+half-open, so a PAF target start and end go into the BED unchanged; from a 1-based
+tool (SAM, BLAST), subtract one from the start. Raise a masked contig with whoever
+curates the source assemblies as well.
 
 The profile's second stage, its `minimap2_reference_idx`, needs the same care. It
 is often the same reference as the first stage (`host-reference-add` builds both
@@ -95,19 +98,22 @@ intervals as a BED file, one line per interval (name, start, end; further column
 are ignored):
 
 ```bash
-printf 'HG02738#2#JBJXQK010000057.1\t292\t23647\tEBV\n' > ebv-mask.bed
+printf 'HG02738#2#JBJXQK010000057.1\t0\t25828\tEBV\n' > ebv-mask.bed
 ```
 
 Then flag every contig in one call, naming each record of the FASTA to flag with
-`--contig` (repeat it for each; without it, every record of the file is flagged).
-A contig the BED names is masked; one it does not is left out:
+`--contig` (repeat it for each). The name is the record's header exactly as the FASTA
+holds it, PanSN prefix included. `--all-records` flags every record of the file
+instead, for a FASTA holding only the contigs to flag; the CLI refuses
+`--sequence-file` with neither. A contig the BED names is masked; one it does not is
+left out:
 
 ```bash
 qiita-admin reference host-contig-flag add --reference-idx <S> \
     --sequence-file contaminated-contigs.fa \
-    --contig 'chrEBV' --contig 'HG02738#2#JBJXQK010000057.1' \
+    --contig 'GRCh38#0#chrEBV' --contig 'HG02738#2#JBJXQK010000057.1' \
     --mask-bed ebv-mask.bed \
-    --reason "Epstein-Barr virus: chrEBV is the genome; HG02738 carries 23 kb of it"
+    --reason "Epstein-Barr virus: GRCh38#0#chrEBV is the genome; HG02738 begins with 26 kb of it"
 qiita reference host-contig-flag list --reference-idx <S>
 ```
 
@@ -198,14 +204,14 @@ FROM rype_classify('<fs_path of S or D>', 'ebv_tile', id_column := 'read_id', th
 Expect many host tiles against `S` and none, or a few borderline ones, against `D`.
 Run the same tiling over human sequence that was kept as a control: a stretch of any
 kept contig, and the unmasked part of each masked contig (for HG02738, from base
-23647 on). It must be host against both.
+25828 on). It must be host against both.
 
 ## 5. Point the profile at the derived reference
 
 ```bash
 qiita-admin host-filter-profile repoint --profile-idx <P> \
     --rype-reference-idx <D> --minimap2-reference-idx <D> \
-    --reason "EBV removed: chrEBV left out, HG02738#2#JBJXQK010000057.1 masked"
+    --reason "EBV removed: GRCh38#0#chrEBV left out, HG02738#2#JBJXQK010000057.1 masked"
 qiita host-filter-profile history --profile-idx <P>
 ```
 

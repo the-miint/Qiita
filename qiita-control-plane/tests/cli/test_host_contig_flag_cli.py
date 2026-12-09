@@ -335,7 +335,8 @@ def test_add_posts_whole_and_masked_contigs_from_a_fasta_and_bed(tmp_path, monke
     bed = tmp_path / "m.bed"
     bed.write_text("HG#2#c1\t10\t20\n")
     captured = _run_add(
-        ["--sequence-file", str(fasta), "--mask-bed", str(bed), "--reason", "EBV"], monkeypatch
+        ["--sequence-file", str(fasta), "--all-records", "--mask-bed", str(bed), "--reason", "EBV"],
+        monkeypatch,
     )
     assert captured["url"].endswith(_url(4).removeprefix("http://cp"))
     by_name = {s["contig_name"]: s for s in captured["json"]["sequences"]}
@@ -348,14 +349,20 @@ def test_add_posts_whole_and_masked_contigs_from_a_fasta_and_bed(tmp_path, monke
     ("argv", "message"),
     [
         (["--accession", "chrEBV", "--mask-bed", "m.bed"], "name records of --sequence-file"),
-        (["--sequence-file", "a.fa", "--mask-bed", "other.bed"], "not flagged"),
+        (["--sequence-file", "a.fa", "--all-records", "--mask-bed", "other.bed"], "not flagged"),
+        (["--sequence-file", "a.fa"], "--all-records"),
+        (["--sequence-file", "a.fa", "--contig", "chrEBV", "--all-records"], "not both"),
+        (["--accession", "chrEBV", "--all-records"], "name records of --sequence-file"),
         (["--sequence-file", "a.fa", "--contig", "chrNOPE"], "no record named"),
-        (["--sequence-file", "absent.fa"], "absent.fa"),
-        (["--sequence-file", "bad.fa"], "--sequence-file bad.fa"),
+        (["--sequence-file", "absent.fa", "--all-records"], "absent.fa"),
+        (["--sequence-file", "bad.fa", "--all-records"], "--sequence-file bad.fa"),
     ],
     ids=[
         "bed-without-fasta",
         "bed-names-another-contig",
+        "fasta-without-contig-or-all-records",
+        "contig-and-all-records",
+        "all-records-without-fasta",
         "unknown-contig",
         "missing-fasta",
         "unparseable-fasta",
