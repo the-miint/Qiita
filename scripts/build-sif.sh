@@ -204,16 +204,12 @@ sif_satisfies_verify() {
     grep -qE "${VERIFY_MATCH}" <<<"${verify_output}"
 }
 
-# Idempotency check: if a SIF already exists AND satisfies VERIFY_MATCH,
-# leave it alone.
-#
-# The skip now requires BOTH gates to pass: VERIFY_CMD's output satisfies
-# VERIFY_MATCH *and* the build-inputs hash matches the stamp from the last
-# build. VERIFY_MATCH alone is blind to the image-baked artifacts (entrypoint.sh,
-# manifest_writer.py, the def's %post) — a fix to one of those used to be skipped
-# here and never reach the host, which forced a manual FORCE=1. The hash closes
-# that gap, so FORCE=1 is now only an emergency override (e.g. to rebuild against a
-# re-vendored SOURCES, which the hash intentionally ignores).
+# Idempotency check: an existing SIF is left alone only when both gates pass:
+# VERIFY_CMD's output satisfies VERIFY_MATCH, and the build-inputs hash matches the
+# stamp from the last build. VERIFY_MATCH alone cannot see the image-baked
+# artifacts (entrypoint.sh, manifest_writer.py, the def's %post); the hash covers
+# them. FORCE=1 rebuilds unconditionally, for a change the hash ignores, such as a
+# re-vendored SOURCES.
 if [[ "${FORCE:-}" == "1" ]]; then
     echo "FORCE=1 — rebuilding ${SIF_PATH} unconditionally (skipping idempotency check)."
 elif [[ -f "${SIF_PATH}" ]]; then
