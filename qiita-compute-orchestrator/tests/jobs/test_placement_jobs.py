@@ -207,6 +207,19 @@ async def test_contig_place_names_the_filesystem_rule_when_a_link_crosses_filesy
         await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws")
 
 
+async def test_contig_place_passes_on_a_link_error_that_is_not_a_cross_filesystem_one(
+    build, tmp_path, placer_version, monkeypatch
+):
+    def _refused(src, dst):
+        raise OSError(errno.EPERM, "Operation not permitted", str(src))
+
+    monkeypatch.setattr(contig_place.os, "link", _refused)
+    with pytest.raises(OSError) as exc:
+        await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws")
+    assert exc.value.errno == errno.EPERM
+    assert "one filesystem" not in str(exc.value)
+
+
 async def test_contig_place_refuses_another_placer_version(build, tmp_path):
     with pytest.raises(RuntimeError, match="one placement uses one krepp"):
         await contig_place.execute(_inputs(tmp_path, "not-this-one"), tmp_path / "ws")

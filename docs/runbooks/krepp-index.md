@@ -28,9 +28,11 @@ PATH_DERIVED/references/18/krepp/w43_r0-25/
   jest/    labelled.nwk (the backbone tree with JEST's clade labels), nothing else
 ```
 
-The SLURM job user must be able to write into the top-level folder and into `jest/`
-(registration writes JEST's two filter nulls into `jest/` and two files into the
-top-level folder) and read everything.
+The SLURM job user must own every file and be able to write into the top-level folder
+and into `jest/`: registration writes JEST's two filter nulls into `jest/` and two
+files into the top-level folder, and makes every file read-only (`0440`), which only a
+file's owner can do. It refuses a build with a file it does not own before it makes
+the nulls.
 
 A new build of an existing build's index, for nulls another JEST makes, is not placed
 by hand: name the existing build in `from_build_label` (§2), and registration makes
