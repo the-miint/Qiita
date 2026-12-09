@@ -58,7 +58,7 @@ from qiita_common.models import (
 
 from ...preflight import SHEET_TYPE_PACBIO_ABSQUANT, SampleRefs, sample_refs
 from .. import _common
-from ._helpers import _inspect_run_folder, _load_preflight_conn
+from ._helpers import _inspect_run_folder, _load_preflight_conn, _read_preflight_blob
 
 # The bundled bcl-convert submission flow's action_id. Its version, below, is pinned
 # here so it does not drift from the workflow YAML the operator's deploy
@@ -395,13 +395,7 @@ def _handle_submit_bcl_convert(args: argparse.Namespace, parser: argparse.Argume
     # catch. Only the shape is worth asserting locally.
     if not args.bcl_input_dir.is_absolute():
         parser.error(f"--bcl-input-dir must be absolute, got {args.bcl_input_dir}")
-    if not args.preflight_blob.is_file():
-        parser.error(f"--preflight-blob {args.preflight_blob} is not a regular file")
-    # Read once: these bytes are both parsed below and uploaded, so what is
-    # validated is what is uploaded.
-    blob_bytes = args.preflight_blob.read_bytes()
-    if not blob_bytes:
-        parser.error(f"--preflight-blob {args.preflight_blob} is empty")
+    blob_bytes = _read_preflight_blob(args.preflight_blob, parser)
 
     # Open the preflight SQLite locally and pull the per-sample rows
     # before any network call. Errors here are operator-actionable and

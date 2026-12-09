@@ -69,6 +69,18 @@ def _resolve_run_folder(
     )
 
 
+def _read_preflight_blob(path: Path, parser: argparse.ArgumentParser) -> bytes:
+    """Read the --preflight-blob file once, for both the local parse and the upload,
+    so what is validated is what is uploaded. A path that is not a regular file, or
+    an empty file, exits 2 via `parser.error` before any network call."""
+    if not path.is_file():
+        parser.error(f"--preflight-blob {path} is not a regular file")
+    blob = path.read_bytes()
+    if not blob:
+        parser.error(f"--preflight-blob {path} is empty")
+    return blob
+
+
 def _load_preflight_conn(
     blob: bytes, preflight_blob: Path, parser: argparse.ArgumentParser, *, flag: str
 ) -> sqlite3.Connection:

@@ -197,14 +197,15 @@ fi
 # writing then dies of SIGPIPE, and the match reads as "does not satisfy".
 sif_satisfies_verify() {
     local verify_output
+    # `apptainer exec` runs the embedded binary in a fresh namespace. VERIFY_CMD is
+    # word-split on purpose: it carries args.
     # shellcheck disable=SC2086
     verify_output="$(apptainer exec "${SIF_PATH}" ${VERIFY_CMD} 2>&1)" || return 1
     grep -qE "${VERIFY_MATCH}" <<<"${verify_output}"
 }
 
 # Idempotency check: if a SIF already exists AND satisfies VERIFY_MATCH,
-# leave it alone. `apptainer exec` runs the embedded binary in a fresh
-# namespace. VERIFY_CMD is intentionally word-split (it carries args).
+# leave it alone.
 #
 # The skip now requires BOTH gates to pass: VERIFY_CMD's output satisfies
 # VERIFY_MATCH *and* the build-inputs hash matches the stamp from the last

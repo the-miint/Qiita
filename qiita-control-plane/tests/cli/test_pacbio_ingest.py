@@ -6,8 +6,7 @@ Three surfaces, all pure-unit (no Postgres):
   * `_read_pacbio_preflight_rows` — the preflight reader (kl-run-preflight's
     `get_pacbio_sample_info`), exercised end-to-end against a REAL kl-run-preflight
     SQLite built from the pinned case-5 fixture (good_pacbio_absquantv11.csv),
-    including the load failure an unusable file produces and the read-only source
-    the load must leave untouched.
+    including the load failure an unusable file produces.
   * `_handle_submit_pacbio_ingest` — the full submit flow, HTTP mocked, asserting
     the run/pool/sample setup and the per-sample bam-to-parquet fan-out.
 """
