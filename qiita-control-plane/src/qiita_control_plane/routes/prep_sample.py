@@ -42,10 +42,12 @@ from ..auth.guards import (
     require_scope,
     require_study_access,
     require_study_exists,
+    resource_not_found_detail,
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_tx_conn_factory
 from ..repositories._sample_helpers import (
+    SampleEntityKind,
     fetch_active_studies_for_entity,
     fetch_global_fields,
     fetch_study_fields_for_study,
@@ -143,7 +145,10 @@ async def set_prep_sample_retired_route(
                 detail=f"prep_sample {prep_sample_idx} is published and cannot be modified",
             ) from exc
         if not exists:
-            raise HTTPException(status_code=404, detail=f"prep_sample {prep_sample_idx} not found")
+            raise HTTPException(
+                status_code=404,
+                detail=resource_not_found_detail(SampleEntityKind.PREP_SAMPLE, prep_sample_idx),
+            )
 
 
 # same-pattern-ok: FastAPI registers each route explicitly, so the decorator,

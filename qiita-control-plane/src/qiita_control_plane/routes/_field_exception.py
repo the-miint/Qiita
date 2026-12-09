@@ -19,7 +19,7 @@ from qiita_common.models import (
     Tier,
 )
 
-from ..auth.guards import resource_retired_detail, tier_at_least
+from ..auth.guards import resource_not_found_detail, resource_retired_detail, tier_at_least
 from ..repositories._sample_helpers import (
     EntityMetadataSpec,
     FieldExceptionSlot,
@@ -84,7 +84,8 @@ async def _resolve_target(
     )
     if field is None:
         raise HTTPException(
-            status_code=404, detail=f"{spec.entity_kind} field {study_field_idx} not found"
+            status_code=404,
+            detail=resource_not_found_detail(f"{spec.entity_kind} field", study_field_idx),
         )
     _row, metadata_entity_idx = await resolve_linked_study_entity(
         conn,
@@ -96,7 +97,9 @@ async def _resolve_target(
         noun=noun,
         retired_status=409 if write else 404,
         retired_detail=(
-            resource_retired_detail(noun, entity_idx) if write else f"{noun} {entity_idx} not found"
+            resource_retired_detail(noun, entity_idx)
+            if write
+            else resource_not_found_detail(noun, entity_idx)
         ),
         unlinked_detail=detail_for_unlinked_entity(
             noun=noun, entity_idx=entity_idx, study_idx=study_idx

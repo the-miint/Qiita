@@ -111,6 +111,7 @@ from ..auth.guards import (
     require_scope,
     require_study_access,
     require_study_exists,
+    resource_not_found_detail,
     resource_retired_detail,
 )
 from ..auth.principal import HumanUser, Principal
@@ -118,6 +119,7 @@ from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx
 from ..repositories._sample_helpers import (
     LocalWriteOnGloballyLinkedFieldError,
     ResolvedFieldValue,
+    SampleEntityKind,
     StudyFieldDataTypeNotTextError,
     StudyFieldNotUniqueInStudyError,
     UniqueInStudyViolation,
@@ -1944,13 +1946,19 @@ async def get_biosample(
         # avoids a confusing "no access" 403 on a row that does not exist.
         row = await fetch_biosample(conn, biosample_idx)
         if row is None:
-            raise HTTPException(status_code=404, detail=f"biosample {biosample_idx} not found")
+            raise HTTPException(
+                status_code=404,
+                detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
+            )
 
         # Retired-row carve-out (see docstring): treat as not found until the
         # planned wet-lab+ retired-retrieval surface lands. Applied uniformly
         # across roles so the 404 contract is unconditional in the meantime.
         if row["retired"]:
-            raise HTTPException(status_code=404, detail=f"biosample {biosample_idx} not found")
+            raise HTTPException(
+                status_code=404,
+                detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
+            )
 
         # METADATA_BYPASS_ROLE and above are admitted, as is the biosample's
         # owner; anyone else needs one active link to a study whose data the
@@ -2076,7 +2084,7 @@ async def lookup_biosample_by_matrix_tube_id(
 )
 async def resolve_biosample_roster(
     body: RosterResolveRequest,
-    pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     user: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
     _study_scope: Principal = Depends(require_scope(Scope.STUDY_READ)),
@@ -2096,7 +2104,7 @@ async def resolve_biosample_roster(
     read-only snapshot, so a concurrent retire cannot mix two states.
     """
     _ = user
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    async with snapshot() as conn:
         facts = await fetch_roster_facts(conn, body.rows)
     resolved, problems = classify_roster(body.rows, facts)
     if problems:
@@ -2232,7 +2240,10 @@ async def patch_biosample(
             # loudly rather than indexing into None.
             updated_row = await update_biosample(conn, biosample_idx, fields=fields)
             if updated_row is None:
-                raise HTTPException(status_code=404, detail=f"biosample {biosample_idx} not found")
+                raise HTTPException(
+                    status_code=404,
+                    detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
+                )
 
             # Re-read global metadata under the row lock; a metadata write
             # waits on it (qiita.biosample_metadata_touch_biosample), so none

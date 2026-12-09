@@ -33,7 +33,7 @@ from qiita_common.models import (
 
 from ..auth import study_access_policy as policy
 from ..auth.audit import record_event
-from ..auth.guards import require_scope
+from ..auth.guards import require_scope, resource_not_found_detail
 from ..auth.principal import Principal
 from ..deps import TxConnFactory, get_db_pool, get_tx_conn_factory
 from ..repositories.study_access import (
@@ -71,7 +71,7 @@ async def _standing(
         conn, principal_idx=caller.principal_idx, study_idx=study_idx
     )
     if row is None:
-        raise HTTPException(status_code=404, detail=f"study {study_idx} not found")
+        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", study_idx))
     return policy.standing_of(caller, row)
 
 

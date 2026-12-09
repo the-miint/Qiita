@@ -290,4 +290,6 @@ async def test_admin_reads_foreign_prep_sample(ctx):
 
 async def test_admin_gets_404_for_nonexistent_prep_sample(ctx):
     bogus = await ctx["pool"].fetchval("SELECT COALESCE(MAX(idx), 0) FROM qiita.prep_sample") + 999
-    assert (await ctx["wet"].get(_url(bogus))).status_code == 404
+    resp = await ctx["wet"].get(_url(bogus))
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == f"prep_sample {bogus} not found"

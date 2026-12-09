@@ -982,7 +982,7 @@ async def require_sequenced_pool_in_run(
     if pool_row is None:
         raise HTTPException(
             status_code=404,
-            detail=f"sequenced_pool {sequenced_pool_idx} not found",
+            detail=resource_not_found_detail("sequenced_pool", sequenced_pool_idx),
         )
     if pool_row["sequencing_run_idx"] != sequencing_run_idx:
         raise HTTPException(
@@ -1038,7 +1038,7 @@ def require_study_access(
         if row is None:
             raise HTTPException(
                 status_code=404,
-                detail=f"study {study_idx} not found",
+                detail=resource_not_found_detail("study", study_idx),
             )
 
         # The owner, the tier ladder and a public default all go through the

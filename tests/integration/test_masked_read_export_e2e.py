@@ -58,6 +58,7 @@ from qiita_control_plane.testing.db_teardown import (
     delete_output_equivalences,
     teardown_entity_graph,
 )
+from qiita_control_plane.testing.postgres import snapshot_factory
 
 from conftest import ducklake_connect
 
@@ -101,7 +102,7 @@ async def _real_bridge(postgres_pool, secret: bytes, *, pool_idx: int, mask_idx:
     roster = (
         await export_masked_read_manifest(
             sequenced_pool_idx=pool_idx,
-            pool=postgres_pool,
+            snapshot=snapshot_factory(postgres_pool),
             _role=None,
             _scope=None,
             mask_idx=mask_idx,
@@ -117,7 +118,7 @@ async def _real_bridge(postgres_pool, secret: bytes, *, pool_idx: int, mask_idx:
         key = (sample["prep_sample_idx"], sample["resolution"]["definition_idx"])
         resp = await create_masked_read_export_ticket(
             body=MaskedReadExportTicketRequest(prep_sample_idx=key[0], mask_idx=key[1]),
-            pool=postgres_pool,
+            snapshot=snapshot_factory(postgres_pool),
             signing_key=secret,
             _role=None,
             _scope=None,

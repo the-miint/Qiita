@@ -118,6 +118,7 @@ from ..deps import (
     TxConnFactory,
     get_db_pool,
     get_flight_signing_key,
+    get_snapshot_conn_factory,
     get_tx_conn_factory,
 )
 from ..repositories.block import MASK_SAMPLE_COMPLETED, fetch_mask_sample_state
@@ -389,6 +390,7 @@ async def list_mask_prep_samples_route(
 async def get_syndna_read_count_route(
     mask_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     caller: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
     study_idx: int | None = Query(
@@ -453,7 +455,7 @@ async def get_syndna_read_count_route(
             detail="name at least one of study_idx, sequenced_pool_idx, prep_sample_idx",
         )
     named = sorted(set(prep_sample_idx or []))
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    async with snapshot() as conn:
         if study_idx is not None:
             await require_caller_has_tier_on_all_studies(
                 conn, caller=caller, study_idxs=[study_idx], min_tier=COHORT_MIN_TIER

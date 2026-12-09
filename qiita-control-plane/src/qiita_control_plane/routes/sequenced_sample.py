@@ -79,6 +79,7 @@ from ..auth.guards import (
     require_sequencing_run_exists,
     require_study_access,
     require_study_exists,
+    resource_not_found_detail,
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
@@ -1072,7 +1073,7 @@ async def get_sequenced_sample(
         if row is None:
             raise HTTPException(
                 status_code=404,
-                detail=f"sequenced_sample {sequenced_sample_idx} not found",
+                detail=resource_not_found_detail("sequenced_sample", sequenced_sample_idx),
             )
 
         # Retired-row carve-out (see docstring): treat as not found until the
@@ -1080,7 +1081,7 @@ async def get_sequenced_sample(
         if row["retired"]:
             raise HTTPException(
                 status_code=404,
-                detail=f"sequenced_sample {sequenced_sample_idx} not found",
+                detail=resource_not_found_detail("sequenced_sample", sequenced_sample_idx),
             )
 
         # Pull globally-linked metadata for the supertype prep_sample; the
@@ -1178,7 +1179,7 @@ async def patch_sequenced_sample(
             if ids is None:
                 raise HTTPException(
                     status_code=404,
-                    detail=f"sequenced_sample {sequenced_sample_idx} not found",
+                    detail=resource_not_found_detail("sequenced_sample", sequenced_sample_idx),
                 )
             sequencing_run_idx = ids["sequencing_run_idx"]
             await _lock_run_or_503(conn, sequencing_run_idx)
@@ -1194,7 +1195,7 @@ async def patch_sequenced_sample(
             if row is None:
                 raise HTTPException(
                     status_code=404,
-                    detail=f"sequenced_sample {sequenced_sample_idx} not found",
+                    detail=resource_not_found_detail("sequenced_sample", sequenced_sample_idx),
                 )
             if row["retired"]:
                 raise HTTPException(
@@ -1229,7 +1230,7 @@ async def patch_sequenced_sample(
                 # loudly rather than indexing into None.
                 raise HTTPException(
                     status_code=404,
-                    detail=f"sequenced_sample {sequenced_sample_idx} not found",
+                    detail=resource_not_found_detail("sequenced_sample", sequenced_sample_idx),
                 )
 
             # Re-read global metadata under the prep_sample row lock; a

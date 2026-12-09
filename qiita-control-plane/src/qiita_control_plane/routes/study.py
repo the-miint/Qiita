@@ -52,6 +52,7 @@ from ..auth.guards import (
     require_scope,
     require_study_access,
     require_study_exists,
+    resource_not_found_detail,
     study_access_via,
     study_record_view,
 )
@@ -389,7 +390,7 @@ async def get_study(
     )
     if access is None:
         # Deleted between the existence guard and here.
-        raise HTTPException(status_code=404, detail=f"study {study_idx} not found")
+        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", study_idx))
     view = study_record_view(access, caller=principal)
     if view is None:
         raise HTTPException(
@@ -399,7 +400,7 @@ async def get_study(
     row = await fetch_study(pool, study_idx)
     if row is None:
         # Deleted between the existence guard and here.
-        raise HTTPException(status_code=404, detail=f"study {study_idx} not found")
+        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", study_idx))
     if view is StudyRecordView.SUMMARY:
         return StudyRecordSummary.model_validate(
             {
@@ -493,7 +494,9 @@ async def patch_study(
             await _bound_accession_wait(conn)
             updated_row = await update_study(conn, study_idx, fields=fields)
             if updated_row is None:
-                raise HTTPException(status_code=404, detail=f"study {study_idx} not found")
+                raise HTTPException(
+                    status_code=404, detail=resource_not_found_detail("study", study_idx)
+                )
         except asyncpg.UniqueViolationError as exc:
             raise_for_unique_violation(
                 exc,
