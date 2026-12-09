@@ -731,7 +731,7 @@ The example keeps the `biosample_idx`:
 
 ```bash
 BIOSAMPLE_IDX=$(qiita biosample create \
-    --study-idx "$STUDY_IDX" \
+    --study-export-id "$STUDY_EXPORT_ID" \
     --owner-biosample-id-field-name sample_id \
     --owner-biosample-id-value SAMPLE-1 \
     --biosample-accession SAMN0000001 \

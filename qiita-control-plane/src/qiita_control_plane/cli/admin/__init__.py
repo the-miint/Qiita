@@ -68,7 +68,6 @@ from .._host_contig_flag import add_admin_host_contig_flag_subparsers
 from .._host_filter_profile import add_admin_host_filter_profile_subparsers
 from .._reference_exclusion import add_admin_exclusion_subparsers
 from ._helpers import (
-    _DB_CONNECT_TIMEOUT_SECONDS,
     EXIT_PRECONDITION_FAILED,
     open_admin_pool,
     requires_database_url,
@@ -828,14 +827,10 @@ async def _backfill_host_taxon_id(database_url: str, *, execute: bool) -> tuple[
         await pool.close()
 
 
+@requires_database_url
 def _handle_backfill_host_taxon_id(
-    args: argparse.Namespace, parser: argparse.ArgumentParser
+    args: argparse.Namespace, parser: argparse.ArgumentParser, database_url: str
 ) -> int:
-    database_url = os.environ.get("DATABASE_URL")
-    if not database_url:
-        print("error: DATABASE_URL not set", file=sys.stderr)
-        return 2
-
     try:
         plan, written = asyncio.run(_backfill_host_taxon_id(database_url, execute=args.execute))
     except RuntimeError as exc:
@@ -923,14 +918,10 @@ async def _backfill_mask_adapter_hash(
         await pool.close()
 
 
+@requires_database_url
 def _handle_backfill_mask_adapter_hash(
-    args: argparse.Namespace, parser: argparse.ArgumentParser
+    args: argparse.Namespace, parser: argparse.ArgumentParser, database_url: str
 ) -> int:
-    database_url = os.environ.get("DATABASE_URL")
-    if not database_url:
-        print("error: DATABASE_URL not set", file=sys.stderr)
-        return 2
-
     reference_idx = args.reference_idx
     if reference_idx is None:
         # Same parse the CP settings loader applies to this var, so a
@@ -1041,14 +1032,10 @@ async def _backfill_assembly_genome(
         await pool.close()
 
 
+@requires_database_url
 def _handle_backfill_assembly_genome(
-    args: argparse.Namespace, parser: argparse.ArgumentParser
+    args: argparse.Namespace, parser: argparse.ArgumentParser, database_url: str
 ) -> int:
-    database_url = os.environ.get("DATABASE_URL")
-    if not database_url:
-        print("error: DATABASE_URL not set", file=sys.stderr)
-        return 2
-
     try:
         plan, stamped = asyncio.run(_backfill_assembly_genome(database_url, execute=args.execute))
     except RuntimeError as exc:
@@ -1100,13 +1087,10 @@ async def _backfill_syndna_read_count(
         await pool.close()
 
 
+@requires_database_url
 def _handle_backfill_syndna_read_count(
-    args: argparse.Namespace, parser: argparse.ArgumentParser
+    args: argparse.Namespace, parser: argparse.ArgumentParser, database_url: str
 ) -> int:
-    database_url = os.environ.get("DATABASE_URL")
-    if not database_url:
-        print("error: DATABASE_URL not set", file=sys.stderr)
-        return 2
     scratch = os.environ.get("PATH_SCRATCH")
     if not scratch or not Path(scratch).is_absolute():
         print("error: PATH_SCRATCH must be set to an absolute path", file=sys.stderr)
@@ -1258,7 +1242,6 @@ def _handle_scratch_reclaim(
 
 
 __all__ = [
-    "_DB_CONNECT_TIMEOUT_SECONDS",
     "_DEFAULT_ORCHESTRATOR_VENV",
     "_FAILURE_STAGES_REJECTING_STEP_NAME",
     "_FAILURE_STAGES_REQUIRING_STEP_NAME",

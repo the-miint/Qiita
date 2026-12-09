@@ -6,11 +6,9 @@ Split out of the former single-file ``cli.admin`` module; behavior unchanged.
 import argparse
 import asyncio
 import json
-import os
 import sys
 from pathlib import Path
 
-import asyncpg
 from pydantic import ValidationError
 
 from qiita_control_plane.actions import (
@@ -19,7 +17,7 @@ from qiita_control_plane.actions import (
     sync_actions,
 )
 
-from ._helpers import _DB_CONNECT_TIMEOUT_SECONDS
+from ._helpers import open_admin_connection, requires_database_url
 
 # ---------------------------------------------------------------------------
 # actions sync — direct-DB upsert of YAML-authoritative columns
@@ -33,12 +31,7 @@ async def _sync_actions(database_url: str, workflows_dir: Path) -> dict:
     actions = load_actions(workflows_dir)
     if not actions:
         return {"found": 0, "inserted": 0, "updated": 0}
-    try:
-        conn = await asyncpg.connect(database_url, timeout=_DB_CONNECT_TIMEOUT_SECONDS)
-    except Exception as exc:  # noqa: BLE001 — show full reason, including OS errors
-        raise RuntimeError(
-            f"could not connect to DATABASE_URL: {type(exc).__name__}: {exc}"
-        ) from exc
+    conn = await open_admin_connection(database_url)
     try:
         result = await sync_actions(conn, actions)
     finally:
@@ -46,11 +39,10 @@ async def _sync_actions(database_url: str, workflows_dir: Path) -> dict:
     return {"found": len(actions), **result}
 
 
-def _handle_actions_sync(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    database_url = os.environ.get("DATABASE_URL")
-    if not database_url:
-        print("error: DATABASE_URL not set", file=sys.stderr)
-        return 2
+@requires_database_url
+def _handle_actions_sync(
+    args: argparse.Namespace, parser: argparse.ArgumentParser, database_url: str
+) -> int:
     try:
         result = asyncio.run(_sync_actions(database_url, args.workflows_dir))
     except (FileNotFoundError, DuplicateActionError, ValidationError, RuntimeError) as exc:

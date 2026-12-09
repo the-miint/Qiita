@@ -6,13 +6,11 @@ Split out of the former single-file ``cli.admin`` module; behavior unchanged.
 import argparse
 import asyncio
 import json
-import os
 import sys
 
-import asyncpg
 from qiita_common.models import NON_TERMINAL_WORK_TICKET_STATES
 
-from ._helpers import _DB_CONNECT_TIMEOUT_SECONDS
+from ._helpers import open_admin_connection, requires_database_url
 
 # ---------------------------------------------------------------------------
 # ticket force-fail — direct-DB transition of a non-terminal work_ticket
@@ -75,12 +73,7 @@ async def _force_fail_ticket(
     can extend this later.
     """
     _validate_force_fail_args(stage, step_name)
-    try:
-        conn = await asyncpg.connect(database_url, timeout=_DB_CONNECT_TIMEOUT_SECONDS)
-    except Exception as exc:  # noqa: BLE001 — show full reason, including OS errors
-        raise RuntimeError(
-            f"could not connect to DATABASE_URL: {type(exc).__name__}: {exc}"
-        ) from exc
+    conn = await open_admin_connection(database_url)
     try:
         async with conn.transaction():
             current_state = await conn.fetchval(
@@ -129,11 +122,10 @@ async def _force_fail_ticket(
         await conn.close()
 
 
-def _handle_ticket_force_fail(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    database_url = os.environ.get("DATABASE_URL")
-    if not database_url:
-        print("error: DATABASE_URL not set", file=sys.stderr)
-        return 2
+@requires_database_url
+def _handle_ticket_force_fail(
+    args: argparse.Namespace, parser: argparse.ArgumentParser, database_url: str
+) -> int:
     try:
         result = asyncio.run(
             _force_fail_ticket(
