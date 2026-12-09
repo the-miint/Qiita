@@ -4623,8 +4623,9 @@ async def test_import_staged_check_reads_under_the_run_lock(ctx):
             )
             await asyncio.wait_for(_observed_waiter_on_run_lock(ctx["pool"], run_idx), timeout=10)
             await conn.execute(
-                "UPDATE qiita.work_ticket SET state = 'processing' WHERE work_ticket_idx = $1",
+                "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
                 ticket_idx,
+                WorkTicketState.PROCESSING.value,
             )
     finally:
         await ctx["pool"].release(conn)
