@@ -444,9 +444,12 @@ def _write_duckdb_miint_stubs(tmp_path: Path) -> None:
 # exits 1 with one line, and only the message tells the two apart.
 _EXPECTED_STUB_FAILURE = {
     "MIINT_SPLIT_PROBE": "RuntimeError: sequence_split contract drift: []",
-    "MIINT_HOSTFILTER_PROBE": (
-        "RuntimeError: missing miint host-filter functions: save_minimap2_index, align_minimap2"
+    "MIINT_HOSTFILTER_PROBE": "missing miint functions: save_minimap2_index, align_minimap2",
+    "MIINT_AMPLICON_PROBE": (
+        "missing miint functions: align_sortmerna_rrna, detect_chimera_uchime_denovo, "
+        "align_mafft, deblur, sequence_dna_as_regexp"
     ),
+    "MIINT_SRA_PROBE": "missing miint functions: read_ncbi_sra_sequences",
     "MIINT_INFERTRIM_PROBE": "RuntimeError: infer_trim contract drift: []",
     "MIINT_BOUNDARY_PROBE": "RuntimeError: save_bowtie2_index did not report success",
 }
