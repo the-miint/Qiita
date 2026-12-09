@@ -1,4 +1,5 @@
-"""Integration tests for the global sample-field registry routes.
+"""Integration tests for the global sample-field registry routes and the
+per-field term list.
 
 Both entities' registries are read by the same handler shape over the same
 generic repository read, so every behavior is asserted once here and
@@ -11,10 +12,17 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope
-from qiita_common.models import BIOSAMPLE_FIELD_HOST_TAXON_ID, FieldDataType
+from qiita_common.models import (
+    BIOSAMPLE_FIELD_HOST_TAXON_ID,
+    BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
+    FieldDataType,
+    GlobalFieldTermsRefusal,
+    TerminologyTermObsoletionKind,
+)
 
 from qiita_control_plane.main import app
-from qiita_control_plane.testing.db_seeds import seed_terminology
+from qiita_control_plane.repositories import _sample_helpers
+from qiita_control_plane.testing.db_seeds import delete_terminology_cascade, seed_terminology
 from qiita_control_plane.testing.db_teardown import delete_idxs
 
 from .conftest import (
@@ -52,7 +60,8 @@ _REGISTRY_COLUMNS = (
 async def ctx(role_keyed_clients):
     """Per-test fixture: role-keyed clients plus a `created` tracker for the
     rows the seeds add. A global field's terminology FK is ON DELETE RESTRICT,
-    so the fields drop before the terminology they point at."""
+    so the fields drop before the terminology they point at, which drops with
+    its terms."""
     created: dict = {
         "biosample_global_field": [],
         "prep_sample_global_field": [],
@@ -62,7 +71,8 @@ async def ctx(role_keyed_clients):
     pool = role_keyed_clients["pool"]
     await delete_idxs(pool, "biosample_global_field", created["biosample_global_field"])
     await delete_idxs(pool, "prep_sample_global_field", created["prep_sample_global_field"])
-    await delete_idxs(pool, "terminology", created["terminology"])
+    for terminology_idx in created["terminology"]:
+        await delete_terminology_cascade(pool, terminology_idx)
 
 
 async def _registry_rows(pool, *, surface: SampleFieldSurface, actual: list[dict]) -> list[dict]:
@@ -183,6 +193,223 @@ async def test_list_global_fields_scope_is_the_whole_gate(ctx, surface, make_pat
     own = await own_scope_client.get(surface.global_field_url)
     other = await other_scope_client.get(surface.global_field_url)
     none = await no_scope_client.get(surface.global_field_url)
+
+    assert (own.status_code, other.status_code, none.status_code) == (200, 403, 403), (
+        f"own={own.text} other={other.text} none={none.text}"
+    )
+
+
+async def _seed_terminology_field(
+    ctx, *, surface: SampleFieldSurface, terms: list[tuple[str, str, bool]]
+) -> str:
+    """Seed a terminology holding `terms` as (term_id, label, is_obsolete),
+    inserted in the order given, and a global field of `surface`'s entity bound
+    to it; return the field's internal_name."""
+    suffix = secrets.token_hex(4)
+    version = "1.0.0"
+    terminology_idx = await seed_terminology(
+        ctx["pool"], name=f"gf-terms-{suffix}", version=version
+    )
+    ctx["created"]["terminology"].append(terminology_idx)
+    # An obsolete row must carry its obsoletion kind and version, by the table's
+    # terminology_term_obsoletion_columns_aligned CHECK.
+    await ctx["pool"].executemany(
+        "INSERT INTO qiita.terminology_term"
+        " (terminology_idx, term_id, label, is_obsolete, obsoletion_kind, obsoleted_in_version)"
+        " VALUES ($1, $2, $3, $4,"
+        "  CASE WHEN $4 THEN $5::qiita.terminology_term_obsoletion_kind END,"
+        "  CASE WHEN $4 THEN $6 END)",
+        [
+            (
+                terminology_idx,
+                *term,
+                str(TerminologyTermObsoletionKind.SOURCE_DEPRECATED),
+                version,
+            )
+            for term in terms
+        ],
+    )
+    internal_name = f"terms_{suffix}"
+    global_idx = await surface.seed_global_field(
+        ctx["pool"],
+        internal_name=internal_name,
+        display_name=f"Terms {suffix}",
+        data_type=FieldDataType.TERMINOLOGY,
+        created_by_idx=SYSTEM_PRINCIPAL_IDX,
+        terminology_idx=terminology_idx,
+    )
+    ctx["created"][surface.global_created_key].append(global_idx)
+    return internal_name
+
+
+def _term_url(surface: SampleFieldSurface, internal_name: str) -> str:
+    return surface.global_field_term_url.format(internal_name=internal_name)
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+async def test_list_global_field_terms_in_byte_order_with_obsolete(ctx, surface):
+    """Tests the case where a terminology-typed field's terms are listed: each
+    comes back as its term_id, label and is_obsolete, obsolete ones included, in
+    byte order of term_id. The ids are chosen so a locale collation (case-folded,
+    underscore-blind) would order them differently, and one label is empty,
+    which the table allows."""
+    terms = [
+        ("ab", "ab label", False),
+        ("a_b", "a_b label", True),
+        ("B", "", False),
+        ("a", "a label", False),
+    ]
+    internal_name = await _seed_terminology_field(ctx, surface=surface, terms=terms)
+
+    resp = await ctx["user"].get(_term_url(surface, internal_name))
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == [
+        {"term_id": "B", "label": "", "is_obsolete": False},
+        {"term_id": "a", "label": "a label", "is_obsolete": False},
+        {"term_id": "a_b", "label": "a_b label", "is_obsolete": True},
+        {"term_id": "ab", "label": "ab label", "is_obsolete": False},
+    ]
+
+
+# The terms the seed migration binds to `qiita sample type`, in byte order of
+# term_id. A migration that adds a term adds it here.
+_SEEDED_QIITA_SAMPLE_TYPE_TERMS = [
+    ("aquarium_water", "aquarium water"),
+    ("artificial_sea_water", "artificial sea water"),
+    ("cerebrospinal_fluid", "cerebrospinal fluid"),
+    ("control_blank", "control blank"),
+    ("control_sea_water", "control sea water"),
+    ("control_spike_in", "control spike in"),
+    ("control_sterile_water", "control sterile water"),
+    ("estuarine_water_filter", "estuarine water filter"),
+    ("feces", "feces"),
+    ("plasma", "plasma"),
+    ("sea_water", "sea water"),
+    ("sea_water_filter", "sea water filter"),
+]
+
+
+async def test_list_global_field_terms_qiita_sample_type(ctx):
+    """Tests the case where the seeded global `qiita sample type` field's terms
+    are listed by its internal_name: every seeded term comes back."""
+    url = _term_url(BIOSAMPLE_FIELD_SURFACE, BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE)
+
+    resp = await ctx["user"].get(url)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == [
+        {"term_id": term_id, "label": label, "is_obsolete": False}
+        for term_id, label in _SEEDED_QIITA_SAMPLE_TYPE_TERMS
+    ]
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+async def test_list_global_field_terms_unknown_field_404(ctx, surface):
+    """Tests the case where no global field of the entity has the requested
+    internal_name: 404, naming it."""
+    internal_name = f"no_such_field_{secrets.token_hex(4)}"
+
+    resp = await ctx["user"].get(_term_url(surface, internal_name))
+
+    assert resp.status_code == 404, resp.text
+    assert internal_name in resp.json()["detail"]
+
+
+async def test_list_global_field_terms_is_scoped_to_its_entity(ctx):
+    """Tests the case where a biosample global field's internal_name is asked of
+    the prep_sample registry: 404, since each prefix reads only its own table."""
+    url = _term_url(PREP_SAMPLE_FIELD_SURFACE, BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE)
+
+    resp = await ctx["user"].get(url)
+
+    assert resp.status_code == 404, resp.text
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+async def test_list_global_field_terms_field_without_terminology_409(ctx, surface):
+    """Tests the case where the field exists but is not terminology-typed: 409
+    with reason no_terminology, naming the field and its data type."""
+    global_idx = await _seed_field_global(ctx, surface=surface, label="noterm")
+    internal_name = await ctx["pool"].fetchval(
+        f"SELECT internal_name FROM {surface.global_field_table} WHERE idx = $1", global_idx
+    )
+
+    resp = await ctx["user"].get(_term_url(surface, internal_name))
+
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    assert detail["reason"] == GlobalFieldTermsRefusal.NO_TERMINOLOGY
+    assert internal_name in detail["detail"]
+    assert repr(str(FieldDataType.TEXT)) in detail["detail"]
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+async def test_list_global_field_terms_cap_boundary(ctx, surface, monkeypatch):
+    """Tests the case at the response cap: a terminology holding exactly the
+    cap's number of terms is listed, and one more term turns it into a 409
+    with reason too_many_terms, naming the cap. The cap is
+    lowered so the boundary is cheap to seed."""
+    monkeypatch.setattr(_sample_helpers, "MAX_GLOBAL_FIELD_TERMS", 3)
+    terms = [(f"t{i}", f"term {i}", False) for i in range(3)]
+    internal_name = await _seed_terminology_field(ctx, surface=surface, terms=terms)
+    url = _term_url(surface, internal_name)
+
+    at_cap = await ctx["user"].get(url)
+    terminology_idx = ctx["created"]["terminology"][-1]
+    await ctx["pool"].execute(
+        "INSERT INTO qiita.terminology_term (terminology_idx, term_id, label)"
+        " VALUES ($1, 't3', 'term 3')",
+        terminology_idx,
+    )
+    over_cap = await ctx["user"].get(url)
+
+    assert at_cap.status_code == 200, at_cap.text
+    assert len(at_cap.json()) == 3
+    assert over_cap.status_code == 409, over_cap.text
+    detail = over_cap.json()["detail"]
+    assert detail["reason"] == GlobalFieldTermsRefusal.TOO_MANY_TERMS
+    assert "has more than 3 terms" in detail["detail"]
+
+
+def test_list_global_field_terms_declares_its_errors():
+    """Tests the case where the OpenAPI spec is read: both term routes declare
+    the 404 and 409 they answer."""
+    paths = app.openapi()["paths"]
+
+    for surface in (BIOSAMPLE_FIELD_SURFACE, PREP_SAMPLE_FIELD_SURFACE):
+        responses = paths[surface.global_field_term_url]["get"]["responses"]
+        assert {"404", "409"} <= responses.keys(), surface.global_field_term_url
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+async def test_list_global_field_terms_anonymous_401(ctx, surface):
+    """Tests the case where an unauthenticated caller lists a field's terms:
+    the require_human gate rejects with 401."""
+    app.state.pool = ctx["pool"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
+        resp = await anon.get(_term_url(surface, "any_field"))
+    assert resp.status_code == 401
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+async def test_list_global_field_terms_scope_is_the_whole_gate(ctx, surface, make_pat_client):
+    """Tests the case where the caller holds exactly one entity read scope and
+    no study grants: the entity's own scope admits it with no study check, and
+    neither the sibling entity's scope nor no scope does."""
+    internal_name = await _seed_terminology_field(
+        ctx, surface=surface, terms=[("x", "x label", False)]
+    )
+    url = _term_url(surface, internal_name)
+    own_scope_client = await make_pat_client(label="gft-own-scope", scopes=[surface.read_scope])
+    other_scope_client = await make_pat_client(
+        label="gft-other-scope", scopes=[sibling_field_surface(surface).read_scope]
+    )
+    no_scope_client = await make_pat_client(label="gft-no-scope", scopes=[Scope.SELF_PROFILE])
+
+    own = await own_scope_client.get(url)
+    other = await other_scope_client.get(url)
+    none = await no_scope_client.get(url)
 
     assert (own.status_code, other.status_code, none.status_code) == (200, 403, 403), (
         f"own={own.text} other={other.text} none={none.text}"

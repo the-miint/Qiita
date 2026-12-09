@@ -117,6 +117,22 @@ class TerminologyResponse(BaseModel):
     loaded_at: AwareDatetime
 
 
+class TerminologyTermResponse(BaseModel):
+    """One term in the terminology bound to a terminology-typed global field.
+
+    `term_id` is the value as written in a metadata file. It is the same string
+    that `TerminologyTermRef.term_id` holds when a stored value is read.
+    `label` is the term's display name. Neither is constrained beyond what
+    qiita.terminology_term holds (NOT NULL, possibly empty), so a stored row
+    never fails the response. `is_obsolete` marks a term its source retired; an
+    import still accepts it, so it stays in the list for a client to filter.
+    """
+
+    term_id: str
+    label: str
+    is_obsolete: bool
+
+
 # A terminology's `active` state is not terminal: reloading the same
 # terminology drops the row back to `loading` for the duration of the new load,
 # and `failed` -> `loading` retries a failed load in place without deleting term

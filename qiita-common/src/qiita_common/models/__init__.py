@@ -350,6 +350,7 @@ from qiita_common.models.sample_field import (
     STUDY_FIELD_IDX_ATTR,
     FieldKeyColumn,
     FieldNearMatch,
+    GlobalFieldTermsRefusal,
     MetadataFieldScope,
     SampleFieldExceptionPutRequest,
     SampleFieldExceptionResponse,
@@ -496,6 +497,7 @@ from qiita_common.models.terminology import (
     TerminologyResponse,
     TerminologyStatus,
     TerminologyTermObsoletionKind,
+    TerminologyTermResponse,
     TerminologyVersion,
 )
 from qiita_common.models.upload import (
@@ -727,6 +729,8 @@ __all__ = [
     "TerminologyManifestFile",
     "TerminologyName",
     "TerminologyResponse",
+    "TerminologyTermResponse",
+    "GlobalFieldTermsRefusal",
     "TerminologyStatus",
     "TerminologyTermObsoletionKind",
     "TerminologyVersion",

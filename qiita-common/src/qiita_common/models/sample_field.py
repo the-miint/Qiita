@@ -6,6 +6,7 @@ fields that carry its entity-qualified name on the wire; every other column,
 and the purely-local vs globally-linked mode coupling, lives here.
 """
 
+from enum import StrEnum
 from typing import Annotated, ClassVar, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -282,3 +283,12 @@ class SampleFieldExceptionResponse(BaseModel):
     updated_by_idx: Annotated[int, Field(gt=0)]
     created_at: AwareDatetime
     updated_at: AwareDatetime
+
+
+class GlobalFieldTermsRefusal(StrEnum):
+    """The `reason` code of the 409 refusing to list a global field's terms."""
+
+    # The field's data type is not terminology, so it has no terms.
+    NO_TERMINOLOGY = "no_terminology"
+    # The field's terminology holds more terms than one response lists.
+    TOO_MANY_TERMS = "too_many_terms"

@@ -27,6 +27,7 @@ from qiita_common.api_paths import (
     PATH_BIOSAMPLE_FIELD_EXCEPTION,
     PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX,
     PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT,
+    PATH_BIOSAMPLE_GLOBAL_FIELD_TERM,
     PATH_BIOSAMPLE_LIST_BY_STUDY,
     PATH_BIOSAMPLE_LOOKUP,
     PATH_BIOSAMPLE_LOOKUP_BY_ACCESSION,
@@ -93,6 +94,7 @@ from qiita_common.models import (
     StudyListItem,
     StudyListResponse,
     StudyScopedBiosampleResponse,
+    TerminologyTermResponse,
     Tier,
 )
 from qiita_common.models.biosample import (
@@ -181,6 +183,7 @@ from ._field_exception import (
 from ._helpers import (
     GENERIC_CHECK_VIOLATION,
     GENERIC_FK_VIOLATION,
+    GLOBAL_FIELD_TERMS_RESPONSES,
     SAMPLE_METADATA_WRITE_ERRORS,
     SAMPLE_STUDIES_HARD_CAP,
     UNIQUE_FIELD_LOOKUP_ERRORS,
@@ -201,6 +204,7 @@ from ._helpers import (
     raise_http_for_unique_field_lookup_error,
     raise_transient_retry,
     read_and_map_study_field,
+    read_global_field_terms,
     read_study_scoped_entity,
     representation_etag,
     require_etag_match,
@@ -1034,6 +1038,25 @@ async def list_biosample_global_fields(
         map_global_field_row(row, response_model=BiosampleGlobalFieldResponse) for row in rows
     ]
     return fields
+
+
+# same-pattern-ok: cross-entity twin of list_prep_sample_global_field_terms; the
+# gate and the spec are the declaration, over the shared read_global_field_terms.
+@global_field_router.get(PATH_BIOSAMPLE_GLOBAL_FIELD_TERM, responses=GLOBAL_FIELD_TERMS_RESPONSES)
+async def list_biosample_global_field_terms(
+    internal_name: str,
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
+    _user: HumanUser = Depends(require_human),
+    _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
+) -> list[TerminologyTermResponse]:
+    """List the terms that a terminology-typed global biosample field accepts.
+
+    Gated as list_biosample_global_fields is, for the same reason: the terms
+    are part of a global field's definition, not any study's data.
+    """
+    return await read_global_field_terms(
+        snapshot, spec=BIOSAMPLE_METADATA_SPEC, internal_name=internal_name
+    )
 
 
 # Hard cap on the bulk-id read. Sized to comfortably cover any single
