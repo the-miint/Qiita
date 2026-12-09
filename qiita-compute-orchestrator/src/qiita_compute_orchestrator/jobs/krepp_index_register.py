@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import filecmp
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -49,11 +50,19 @@ class Inputs(BaseModel):
     jest_nulls: Path
 
 
+# The name a null is copied to before it is renamed into place, so a copy cut short (a
+# walltime kill, a lost node) leaves no truncated null for a retry to refuse; a retry
+# deletes a leftover one first, since the sealing step refuses a file not in a build.
+PARTIAL_SUFFIX = ".partial"
+
+
 def place_nulls(made: Path, folder: Path) -> None:
     """Copy the two nulls in `made` into the build `folder`. Raises KreppBuildInvalid
     (`jest_null`) when `made` lacks one, or the folder holds one that differs."""
     for rel in JEST_NULL_FORMATS:
         src, dst = made / Path(rel).name, folder / rel
+        partial = dst.with_name(dst.name + PARTIAL_SUFFIX)
+        partial.unlink(missing_ok=True)
         if not src.is_file():
             raise KreppBuildInvalid("jest_null", f"the jest_nulls step wrote no {src.name}")
         if dst.exists():
@@ -64,7 +73,8 @@ def place_nulls(made: Path, folder: Path) -> None:
                     " the nulls are Qiita's to write: remove it and register again",
                 )
             continue
-        shutil.copyfile(src, dst)
+        shutil.copyfile(src, partial)
+        os.replace(partial, dst)
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:

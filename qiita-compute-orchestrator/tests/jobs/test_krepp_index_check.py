@@ -4,13 +4,12 @@ data plane, is stubbed by a local table."""
 
 from __future__ import annotations
 
-import shutil
 import types
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-from helpers import KREPP_TREE_NEWICK
+from helpers import KREPP_JEST_LABELLED, KREPP_TREE_NEWICK, place_krepp_build
 
 from qiita_compute_orchestrator.derived_store import krepp_build_relpath
 from qiita_compute_orchestrator.jobs import krepp_index_check as job
@@ -20,7 +19,6 @@ from qiita_compute_orchestrator.krepp_build import (
 )
 
 _JOB = "qiita_compute_orchestrator.jobs.krepp_index_check"
-_LABELLED = "((g0:1{0},g1:1{1}):1{2},(g2:1{3},g3:1{4}):1{5}){6};\n"
 
 
 @pytest.fixture
@@ -30,9 +28,7 @@ def derived(krepp_built_index, tmp_path, monkeypatch):
     edge_id = node_index)."""
     root = tmp_path / "derived"
     folder = root / krepp_build_relpath(18, "t1")
-    shutil.copytree(krepp_built_index, folder / "index")
-    (folder / "jest").mkdir()
-    (folder / JEST_LABELLED_TREE).write_text(_LABELLED)
+    place_krepp_build(krepp_built_index, folder)
     monkeypatch.setattr(f"{_JOB}.get_settings", lambda: types.SimpleNamespace(path_derived=root))
     state = {
         "lake_sql": "SELECT * REPLACE (node_index AS edge_id) FROM read_newick('{nwk}')",
@@ -61,7 +57,7 @@ async def _run(tmp_path: Path) -> Path:
 
 async def test_hands_on_the_jest_tree_of_a_build_whose_tree_is_the_references(derived, tmp_path):
     tree = await _run(tmp_path)
-    assert tree.read_text() == _LABELLED
+    assert tree.read_text() == KREPP_JEST_LABELLED
     assert tree.parent == tmp_path
     assert not (derived.folder / "SHA256SUMS").exists()
 
@@ -81,7 +77,7 @@ async def test_refuses_a_tree_numbered_another_way(derived, tmp_path):
     assert exc.value.check == "tree"
 
 
-async def test_registers_a_build_whose_lengths_are_an_ulp_from_the_references(derived, tmp_path):
+async def test_accepts_a_build_whose_lengths_are_an_ulp_from_the_references(derived, tmp_path):
     # See BRANCH_LENGTH_RELATIVE_TOLERANCE.
     derived.state["lake_sql"] = (
         "SELECT * REPLACE (node_index AS edge_id, nextafter(branch_length, 2.0) AS branch_length)"
@@ -108,6 +104,6 @@ async def test_refuses_a_reference_tree_without_edge_numbers(derived, tmp_path):
 
 
 async def test_refuses_a_jest_tree_with_other_edges(derived, tmp_path):
-    (derived.folder / JEST_LABELLED_TREE).write_text(_LABELLED.replace("{6}", "{9}"))
+    (derived.folder / JEST_LABELLED_TREE).write_text(KREPP_JEST_LABELLED.replace("{6}", "{9}"))
     with pytest.raises(KreppBuildInvalid, match="JEST's labeled tree"):
         await _run(tmp_path)

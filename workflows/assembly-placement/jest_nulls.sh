@@ -6,10 +6,9 @@
 # $QIITA_OUTPUT_PATH/jest_nulls/{pre_null.json,post_null.json}; krepp_index_register
 # copies them into the build.
 #
-# 10^7 trials: what the JEST 0.4 benchmark ran its nulls at (it tried post alpha 1e-6,
-# for which JEST's own default would be ceil(10/alpha) = 10^7). 10 random placements per
-# trial and seed 48 are JEST's defaults, which jest_filter.py leaves in place; JEST
-# refuses a null made with other settings. Measured with JEST 0.4.12 on reference 18's
+# 10^7 trials: the count the JEST 0.4 benchmark made its nulls at (it tried post alpha
+# down to 1e-6). 10 random placements per trial and seed 48 are JEST's defaults, which
+# jest_filter.py leaves in place; JEST refuses a null made with other settings. Measured with JEST 0.4.12 on reference 18's
 # tree, 16 CPUs: 6:15 and 5:47, 17.9 GB peak, about 240 MB each.
 source /opt/qiita/_lib.sh
 

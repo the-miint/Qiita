@@ -4,19 +4,17 @@ jest_nulls step's nulls into the build, seals it, and hands register-index its m
 from __future__ import annotations
 
 import json
-import shutil
 import types
 from pathlib import Path
 
 import pytest
-from helpers import write_jest_nulls
+from helpers import place_krepp_build, write_jest_nulls
 from qiita_common.krepp import SHA256SUMS_SHA256_PARAM
 from qiita_common.models import INDEX_TYPE_KREPP, ReferenceIndexState
 
 from qiita_compute_orchestrator.derived_store import krepp_build_relpath
 from qiita_compute_orchestrator.jobs import krepp_index_register as job
 from qiita_compute_orchestrator.krepp_build import (
-    JEST_LABELLED_TREE,
     JEST_PRE_NULL,
     MANIFEST_JEST_NULL_TRIALS_KEY,
     KreppBuildInvalid,
@@ -32,11 +30,7 @@ def derived(krepp_built_index, tmp_path, monkeypatch):
     nulls), and `made`, the jest_nulls step's output directory."""
     root = tmp_path / "derived"
     folder = root / krepp_build_relpath(18, "t1")
-    shutil.copytree(krepp_built_index, folder / "index")
-    (folder / "jest").mkdir()
-    (folder / JEST_LABELLED_TREE).write_text(
-        "((g0:1{0},g1:1{1}):1{2},(g2:1{3},g3:1{4}):1{5}){6};\n"
-    )
+    place_krepp_build(krepp_built_index, folder)
     made = tmp_path / "step" / "jest_nulls"
     made.mkdir(parents=True)
     write_jest_nulls(made, flat=True)
@@ -83,6 +77,15 @@ async def test_refuses_a_null_in_the_folder_that_differs_from_the_one_made(deriv
     assert not (derived.folder / "SHA256SUMS").exists()
 
 
+async def test_a_copy_cut_short_is_cleared_and_made_again(derived, tmp_path):
+    """A partial copy left by a killed attempt is not a file of the build."""
+    partial = derived.folder / (JEST_PRE_NULL + job.PARTIAL_SUFFIX)
+    partial.write_text('{"format": "jest_pre')
+    meta = await _run(derived, tmp_path)
+    assert not partial.exists()
+    assert meta["params"][MANIFEST_JEST_NULL_TRIALS_KEY] == 3
+
+
 async def test_refuses_when_the_step_made_no_null(derived, tmp_path):
     (derived.made / "post_null.json").unlink()
     with pytest.raises(KreppBuildInvalid, match="wrote no post_null.json"):
@@ -98,3 +101,17 @@ async def test_records_the_builds_krepp_version(derived, tmp_path):
             "SELECT version FROM miint_versions() WHERE library = 'krepp-version'"
         ).fetchone()
     assert meta["params"]["krepp_version"] == linked
+
+
+def test_the_null_step_writes_the_names_this_step_reads():
+    """jest_nulls.sh cannot import this package; a renamed null or output fails here
+    rather than at a registration."""
+    from qiita_compute_orchestrator.krepp_build import JEST_POST_NULL
+
+    script = (
+        Path(__file__).resolve().parents[3] / "workflows" / "assembly-placement" / "jest_nulls.sh"
+    ).read_text()
+    for rel in (JEST_PRE_NULL, JEST_POST_NULL):
+        assert f'"${{OUT}}/{Path(rel).name}"' in script
+    assert "qiita_finish jest_nulls=jest_nulls" in script
+    assert "jest_nulls" in job.Inputs.model_fields

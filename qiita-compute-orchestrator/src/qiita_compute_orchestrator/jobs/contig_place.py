@@ -145,8 +145,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         raise RuntimeError(
             f"build {build.reference_index_idx} was registered without JEST's two nulls"
             f" ({MANIFEST_JEST_NULL_TRIALS_KEY!r} is not in its {MANIFEST}); register the"
-            " index again under a new build label, which makes them"
-            " (docs/runbooks/krepp-index.md), and activate it"
+            " index again under a new build label (registration makes the nulls;"
+            " docs/runbooks/krepp-index.md) and activate it"
         )
     batch_settings = place_krepp_batch_settings(inputs.batch_size, inputs.batch_bases)
     threads = default_threads()
