@@ -201,14 +201,24 @@ fi
 # here and never reach the host, which forced a manual FORCE=1. The hash closes
 # that gap, so FORCE=1 is now only an emergency override (e.g. to rebuild against a
 # re-vendored SOURCES, which the hash intentionally ignores).
+# Whether the SIF at SIF_PATH satisfies the spec: VERIFY_CMD exits 0 and its output
+# matches VERIFY_MATCH. Both gates below go through this. The output is captured
+# and grepped as a here-string, not piped: under pipefail, a `grep -q` reading a
+# pipe exits on its first match, a VERIFY_CMD still writing then dies of SIGPIPE,
+# and the match reads as "does not satisfy".
+sif_satisfies_verify() {
+    local verify_output
+    # shellcheck disable=SC2086
+    verify_output="$(apptainer exec "${SIF_PATH}" ${VERIFY_CMD} 2>&1)" || return 1
+    grep -qE "${VERIFY_MATCH}" <<<"${verify_output}"
+}
+
 if [[ "${FORCE:-}" == "1" ]]; then
     echo "FORCE=1 — rebuilding ${SIF_PATH} unconditionally (skipping idempotency check)."
 elif [[ -f "${SIF_PATH}" ]]; then
     have_hash=""
     [[ -f "${HASH_PATH}" ]] && have_hash="$(cat "${HASH_PATH}")"
-    # shellcheck disable=SC2086
-    if [[ "${have_hash}" == "${WANT_HASH}" ]] \
-        && apptainer exec "${SIF_PATH}" ${VERIFY_CMD} 2>&1 | grep -qE "${VERIFY_MATCH}"; then
+    if [[ "${have_hash}" == "${WANT_HASH}" ]] && sif_satisfies_verify; then
         echo "Existing SIF at ${SIF_PATH} satisfies '${VERIFY_MATCH}' and build inputs are unchanged — nothing to do."
         exit 0
     fi
@@ -285,8 +295,7 @@ done
 
 # Re-verify after build so a build that silently produced a broken SIF
 # fails this script rather than only surfacing inside a SLURM job.
-# shellcheck disable=SC2086
-if ! apptainer exec "${SIF_PATH}" ${VERIFY_CMD} 2>&1 | grep -qE "${VERIFY_MATCH}"; then
+if ! sif_satisfies_verify; then
     echo "Built SIF at ${SIF_PATH} does not satisfy '${VERIFY_MATCH}';" >&2
     echo "investigate the build log above before retrying." >&2
     exit 1

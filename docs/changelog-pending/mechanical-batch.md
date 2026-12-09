@@ -14,3 +14,7 @@
   `--study-export-id` (#TBD),** as the other study-scoped subcommands do; `--study-idx`
   still works. The getting-started runbook names the study by its export id in its
   access examples and shows `qiita study patch`.
+- **`build-sif.sh`'s VERIFY gates read all of `VERIFY_CMD`'s output (#TBD).** Both gates
+  capture the output and grep it as a here-string, so a long output can no longer make a
+  match read as a miss under `pipefail` (a spurious rebuild at the idempotency gate, an
+  aborted deploy after the build).
