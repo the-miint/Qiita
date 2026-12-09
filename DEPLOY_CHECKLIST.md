@@ -19,17 +19,7 @@ _None yet._
 
 ### 2. One-time host setup
 
-- `[operator]` **Make the folder of reference 18's next krepp build, `w43_r0-25-j0413`**: the
-  same index and `labelled.nwk` as `w43_r0-25`; registration (bucket 5) makes JEST 0.4's nulls
-  in it. Hard links keep the 186 GB index from being copied on disk; a sealed folder refuses
-  symlinks. As the account that owns `w43_r0-25`; the SLURM job user must be able to write
-  into the folder and its `jest/`: (#TBD)
-  ```bash
-  K=/qmounts/qiita_data/working_dir/qiita-miint-derived/references/18/krepp
-  mkdir -p "$K/w43_r0-25-j0413/jest"
-  cp -al "$K/w43_r0-25/index" "$K/w43_r0-25-j0413/index"
-  cp "$K/w43_r0-25/jest/labelled.nwk" "$K/w43_r0-25-j0413/jest/"
-  ```
+_None yet._
 
 ### 3. Migrations
 
@@ -57,13 +47,14 @@ _None yet._
 - `[operator]` (#TBD) **Register the new build, then activate it**
   (`docs/runbooks/krepp-index.md` §2–3). Registration now runs three steps: the checks, the
   `jest_nulls` step in the JEST image (two nulls, about 12 minutes on 16 CPUs for this tree),
-  and the sealing:
+  and the sealing. `from_build_label` makes the new folder from `w43_r0-25` (index
+  hard-linked, `labelled.nwk` copied):
   ```bash
   qiita ticket submit --action-id reference-index-register --action-version 1.0.0 \
-    --scope-target-json '{"kind": "reference", "reference_idx": 18}' --context-json '{"build_label": "w43_r0-25-j0413"}'
+    --scope-target-json '{"kind": "reference", "reference_idx": 18}' --context-json '{"build_label": "w43_r0-25-j0413", "from_build_label": "w43_r0-25"}'
   # then reference-index-activate with the new row's reference_index_idx; w43_r0-25 becomes retired
   ```
-  Its row's `params.jest_null_trials` is `10000000`. The image check:
+  Its row's `params.jest_null_trials` is `10000000` and `params.jest_version` is `0.4.13`. The image check:
   `cd /tmp && sudo -u qiita-orch apptainer exec --no-home "$PATH_DERIVED/images/assembly-placement-jest-0.4.13.sif" cat /opt/qiita/jest.pins`
   prints `Version: 0.4.13`.
 

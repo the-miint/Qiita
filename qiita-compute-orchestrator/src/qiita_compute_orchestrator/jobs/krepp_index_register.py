@@ -3,7 +3,8 @@ and seal it.
 
 The build is a folder at ``PATH_DERIVED/references/{reference_idx}/krepp/{build_label}/``
 (``derived_store.krepp_build_relpath``) that ``krepp_index_check`` checked. This step
-copies the `jest_nulls` step's two nulls into its ``jest/`` and writes Qiita's files into
+copies the `jest_nulls` step's two nulls into its ``jest/``, records the JEST version
+that step wrote beside them, and writes Qiita's files into
 it (``write_build_files``: every file hashed once, manifest.json and SHA256SUMS
 written); the ``register-index`` action that follows records it `registered`. Nothing
 serves a registered build: the ``reference-index-activate`` workflow makes it the
@@ -18,8 +19,6 @@ from __future__ import annotations
 
 import filecmp
 import json
-import os
-import shutil
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -32,8 +31,11 @@ from ..krepp_build import (
     JEST_NULL_FORMATS,
     KREPP_VERSION_KEY,
     MANIFEST_JEST_NULL_TRIALS_KEY,
+    MANIFEST_JEST_VERSION_KEY,
     MANIFEST_SETTINGS_KEY,
     KreppBuildInvalid,
+    copy_into_place,
+    read_jest_version,
     write_build_files,
 )
 from ..node_cache import default_threads
@@ -42,7 +44,7 @@ from ..node_cache import default_threads
 class Inputs(BaseModel):
     """`reference_idx` and `work_ticket_idx` are injected scope scalars;
     `build_label` names the folder (one path segment); `jest_nulls` is the
-    `jest_nulls` step's directory of the two nulls."""
+    `jest_nulls` step's directory of the two nulls and the JEST version that made them."""
 
     reference_idx: int
     work_ticket_idx: int
@@ -50,19 +52,11 @@ class Inputs(BaseModel):
     jest_nulls: Path
 
 
-# The name a null is copied to before it is renamed into place, so a copy cut short (a
-# walltime kill, a lost node) leaves no truncated null for a retry to refuse; a retry
-# deletes a leftover one first, since the sealing step refuses a file not in a build.
-PARTIAL_SUFFIX = ".partial"
-
-
 def place_nulls(made: Path, folder: Path) -> None:
     """Copy the two nulls in `made` into the build `folder`. Raises KreppBuildInvalid
     (`jest_null`) when `made` lacks one, or the folder holds one that differs."""
     for rel in JEST_NULL_FORMATS:
         src, dst = made / Path(rel).name, folder / rel
-        partial = dst.with_name(dst.name + PARTIAL_SUFFIX)
-        partial.unlink(missing_ok=True)
         if not src.is_file():
             raise KreppBuildInvalid("jest_null", f"the jest_nulls step wrote no {src.name}")
         if dst.exists():
@@ -73,18 +67,19 @@ def place_nulls(made: Path, folder: Path) -> None:
                     " the nulls are Qiita's to write: remove it and register again",
                 )
             continue
-        shutil.copyfile(src, partial)
-        os.replace(partial, dst)
+        copy_into_place(src, dst)
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     relpath = krepp_build_relpath(inputs.reference_idx, inputs.build_label)
     folder = relative_path_under(get_settings().path_derived, relpath)
+    jest_version = read_jest_version(inputs.jest_nulls)
     place_nulls(inputs.jest_nulls, folder)
     sums_sha256, manifest = write_build_files(
         folder,
         reference_idx=inputs.reference_idx,
         build_label=inputs.build_label,
+        jest_version=jest_version,
         threads=default_threads(),
     )
     settings = manifest[MANIFEST_SETTINGS_KEY]
@@ -101,6 +96,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             "h": int(settings["h"]),
             "m": int(settings["m"]),
             MANIFEST_JEST_NULL_TRIALS_KEY: manifest[MANIFEST_JEST_NULL_TRIALS_KEY],
+            MANIFEST_JEST_VERSION_KEY: manifest[MANIFEST_JEST_VERSION_KEY],
             "file_count": len(manifest["files"]),
             "bytes": sum(manifest["files"].values()),
         },

@@ -22,6 +22,7 @@ from qiita_compute_orchestrator.krepp_build import (
     JEST_POST_NULL,
     JEST_PRE_NULL,
     MANIFEST_JEST_NULL_TRIALS_KEY,
+    MANIFEST_JEST_VERSION_KEY,
     RECORDED_METADATA_KEYS,
     KreppBuildInvalid,
     inventory_index,
@@ -44,7 +45,9 @@ def build(krepp_built_index, tmp_path) -> Path:
 
 
 def _register(folder: Path) -> tuple[str, dict]:
-    return write_build_files(folder, reference_idx=18, build_label=folder.name, threads=2)
+    return write_build_files(
+        folder, reference_idx=18, build_label=folder.name, jest_version="0.4.13", threads=2
+    )
 
 
 def test_inventory_reads_what_krepp_writes(krepp_built_index):
@@ -67,6 +70,7 @@ def test_registration_is_deterministic(build):
     assert SHA256SUMS not in listed and MANIFEST in listed
     assert manifest["build_label"] == build.name and manifest["settings"]["m"] == "4"
     assert manifest[MANIFEST_JEST_NULL_TRIALS_KEY] == 3
+    assert manifest[MANIFEST_JEST_VERSION_KEY] == "0.4.13"
     assert verify_sealed(build, first) == manifest
 
 

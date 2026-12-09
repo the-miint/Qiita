@@ -37,10 +37,11 @@ from pydantic import BaseModel
 from qiita_common.parquet import validate_parquet_path
 from qiita_common.placement_constants import (
     JEST_SETTINGS_FILE,
+    JEST_VERSION,
     MEMBERSHIP_FINGERPRINT_SQL,
 )
 
-from ..krepp_build import JEST_FILES, MANIFEST_JEST_NULL_TRIALS_KEY
+from ..krepp_build import JEST_FILES, MANIFEST_JEST_NULL_TRIALS_KEY, MANIFEST_JEST_VERSION_KEY
 from ..miint import (
     PARQUET_OPTS_TRANSFER,
     apply_duckdb_settings,
@@ -138,14 +139,17 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         inputs.placement_build_path,
         inputs.placement_build_sums_sha256,
     )
-    # Checked before placing: the jest_filter step needs the build's nulls and their
-    # trial count, and would fail after the placement without them.
+    # Checked before placing: the jest_filter step runs JEST_VERSION on the build's
+    # nulls, and a null another JEST made (or none, before JEST 0.4) would fail it, or be
+    # read under another JEST's rules, after the placement ran.
     manifest = json.loads((build.folder / MANIFEST).read_text())
-    if MANIFEST_JEST_NULL_TRIALS_KEY not in manifest:
+    made_by = manifest.get(MANIFEST_JEST_VERSION_KEY)
+    if made_by != JEST_VERSION:
+        made = "no recorded JEST version" if made_by is None else f"JEST {made_by}"
         raise RuntimeError(
-            f"build {build.reference_index_idx} was registered without JEST's two nulls"
-            f" ({MANIFEST_JEST_NULL_TRIALS_KEY!r} is not in its {MANIFEST}); register the"
-            " index again under a new build label (registration makes the nulls;"
+            f"build {build.reference_index_idx}'s JEST nulls were made by {made}"
+            f" ({MANIFEST_JEST_VERSION_KEY!r} in its {MANIFEST}), and placements run JEST"
+            f" {JEST_VERSION}; register a new build from it (from_build_label;"
             " docs/runbooks/krepp-index.md) and activate it"
         )
     batch_settings = place_krepp_batch_settings(inputs.batch_size, inputs.batch_bases)

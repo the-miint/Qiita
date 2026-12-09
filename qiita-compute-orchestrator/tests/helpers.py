@@ -98,12 +98,17 @@ def krepp_genomes() -> dict[str, str]:
 def write_jest_nulls(folder: Path, trials: int = 3, *, flat: bool = False) -> None:
     """JEST's two filter nulls, as far as registration reads them: each file's
     `format`, its `trials` and one score per trial. In a build folder's `jest/`, or with
-    `flat` directly in `folder`, as the jest_nulls step writes them."""
-    from qiita_compute_orchestrator.krepp_build import JEST_NULL_FORMATS
+    `flat` directly in `folder` with the version file, as the jest_nulls step writes
+    them (JEST_VERSION, as `JEST --version` prints it)."""
+    from qiita_common.placement_constants import JEST_VERSION
+
+    from qiita_compute_orchestrator.krepp_build import JEST_NULL_FORMATS, JEST_VERSION_FILE
 
     for rel, fmt in JEST_NULL_FORMATS.items():
         path = folder / Path(rel).name if flat else folder / rel
         path.write_text(json.dumps({"format": fmt, "trials": trials, "scores": [0.1] * trials}))
+    if flat:
+        (folder / JEST_VERSION_FILE).write_text(f"JEST {JEST_VERSION}\n")
 
 
 # JEST's labeled tree for the krepp index the conftest builds: KREPP_TREE_NEWICK with the

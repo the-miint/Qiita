@@ -4,7 +4,9 @@ makes JEST's nulls from it.
 
 The build is a folder at ``PATH_DERIVED/references/{reference_idx}/krepp/{build_label}/``
 (``derived_store.krepp_build_relpath``) holding ``index/`` and ``jest/labelled.nwk``
-(``krepp_build``). Checks, cheapest first, before the nulls are made:
+(``krepp_build``). With `from_build_label`, this step first makes the folder from that
+build of the same reference (``krepp_build.link_build``), for new nulls over its index.
+Checks, cheapest first, before the nulls are made:
 
 - its settings and tree can be read (``krepp_build.inventory_index``);
 - its tree is the reference's tree as a placement sees it
@@ -31,7 +33,7 @@ from pydantic import BaseModel
 from ..config import get_settings
 from ..data_plane_client import open_reference_phylogeny_stream
 from ..derived_store import KREPP_INDEX_SUBDIR, krepp_build_relpath, relative_path_under
-from ..krepp_build import JEST_LABELLED_TREE, KreppBuildInvalid, inventory_index
+from ..krepp_build import JEST_LABELLED_TREE, KreppBuildInvalid, inventory_index, link_build
 from ..miint import (
     apply_duckdb_settings,
     duckdb_tmp_dir,
@@ -53,11 +55,13 @@ JEST_TREE_FILE = "labelled.nwk"
 
 class Inputs(BaseModel):
     """`reference_idx` and `work_ticket_idx` are injected scope scalars;
-    `build_label` names the folder (one path segment)."""
+    `build_label` names the folder (one path segment); `from_build_label`, when given,
+    names the build to make it from."""
 
     reference_idx: int
     work_ticket_idx: int
     build_label: str
+    from_build_label: str | None = None
 
 
 async def check_trees(
@@ -101,8 +105,15 @@ async def check_trees(
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
-    relpath = krepp_build_relpath(inputs.reference_idx, inputs.build_label)
-    folder = relative_path_under(get_settings().path_derived, relpath)
+    derived = get_settings().path_derived
+    folder = relative_path_under(
+        derived, krepp_build_relpath(inputs.reference_idx, inputs.build_label)
+    )
+    if inputs.from_build_label is not None:
+        source = relative_path_under(
+            derived, krepp_build_relpath(inputs.reference_idx, inputs.from_build_label)
+        )
+        link_build(source, folder)
     inventory = inventory_index(folder / KREPP_INDEX_SUBDIR)
     if not (folder / JEST_LABELLED_TREE).is_file():
         raise KreppBuildInvalid("inventory", f"{JEST_LABELLED_TREE} is missing")

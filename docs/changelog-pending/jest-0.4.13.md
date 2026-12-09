@@ -17,8 +17,12 @@
   krepp build is placed with `index/` and `jest/labelled.nwk` only; the workflow checks it
   (`krepp_index_check`), makes `jest/pre_null.json` and `jest/post_null.json` at 10^7 trials
   in the JEST image (the new `jest_nulls` step), and seals it with them, recording their trial
-  count in the manifest and in `reference_index.params`. They replace `jest/null.txt`.
-  `contig_place` refuses, before placing, a build registered without them.
+  count and the JEST version that made them (`jest_version`) in the manifest and in
+  `reference_index.params`. They replace `jest/null.txt`. `contig_place` refuses, before
+  placing, a build whose nulls were made by another JEST version, or registered without
+  them. A new context key, `from_build_label`, makes the build folder from another build of
+  the reference (the index hard-linked, `labelled.nwk` copied), so a build for a new JEST
+  is no longer placed by hand.
 - **`placement_genome_filter.pre_p` and `post_p` hold JEST 0.4's null percentiles (#TBD)**: the
   fraction of the filter's null below the contig's score; JEST flags a contig whose
   percentile is above the alpha. Rows of placements made with JEST 0.3 keep 0.3's p-values;
