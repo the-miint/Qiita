@@ -1796,36 +1796,25 @@ async def delete_biosample_field_exception(
 def _biosample_core_row_dict(
     row: asyncpg.Record, *, metadata_last_change: datetime | None
 ) -> dict[str, object]:
-    """Map a qiita.biosample row's columns to BiosampleResponse field names.
+    """A qiita.biosample row as BiosampleResponse's core fields.
 
-    Centralizes the column -> field mapping (the idx -> biosample_idx rename
-    aside, every key matches its column; export_entity_id is read from
-    qiita.exported_entity). last_metadata_change_at is
-    `metadata_last_change`, when the response's own metadata values last
-    changed (`fetch_visible_metadata_last_change`); the row omits
-    biosample.last_metadata_change_at. Excludes the metadata dicts and caller_system_role.
-    Runs no DB queries.
+    The row's columns pass through under their own names, with four adjustments:
+    idx is renamed biosample_idx; export_entity_id goes through
+    `require_export_entity_id`, so a NULL raises rather than validating as missing;
+    metadata_checklist is built from its two columns; and last_metadata_change_at is
+    `metadata_last_change`, when the response's own metadata values last changed
+    (`fetch_visible_metadata_last_change`). Columns the response does not declare are
+    dropped when the model validates. Excludes the metadata dicts and
+    caller_system_role. Runs no DB queries.
     """
     return {
+        **dict(row),
         "biosample_idx": row["idx"],
         "export_entity_id": require_export_entity_id(row, kind=EntityKind.BIOSAMPLE),
-        "owner_idx": row["owner_idx"],
         "metadata_checklist": MetadataChecklistRef.from_row(
             row["metadata_checklist_idx"], row["metadata_checklist_name"]
         ),
-        "biosample_accession": row["biosample_accession"],
-        "ena_sample_accession": row["ena_sample_accession"],
-        "matrix_tube_id": row["matrix_tube_id"],
-        "last_submission_at": row["last_submission_at"],
-        "submission_error": row["submission_error"],
         "last_metadata_change_at": metadata_last_change,
-        "created_by_idx": row["created_by_idx"],
-        "created_at": row["created_at"],
-        "updated_at": row["updated_at"],
-        "retired": row["retired"],
-        "retired_by_idx": row["retired_by_idx"],
-        "retired_at": row["retired_at"],
-        "retire_reason": row["retire_reason"],
     }
 
 

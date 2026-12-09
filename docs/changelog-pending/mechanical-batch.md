@@ -18,3 +18,6 @@
   capture the output and grep it as a here-string, so a long output can no longer make a
   match read as a miss under `pipefail` (a spurious rebuild at the idempotency gate, an
   aborted deploy after the build).
+- **Biosample responses are built from the row (#TBD),** as the study responses already
+  are: `_biosample_core_row_dict` passes the row's columns through instead of naming each
+  one. Response bodies are unchanged.
