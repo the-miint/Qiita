@@ -223,10 +223,8 @@ with a disposition ledger and a stop rule. The rules it applies live in
 `.claude/agents/qiita-reviewer.md`. One pass is not a review: the fixes change the
 diff, and the next pass reads what the fixes wrote.
 
-A finding that is wording, a stale pointer, a missing doc row, or a mechanical
-substitution is fixed in the PR whose review found it, inside its hunks or not; a
-follow-up issue is for what needs a design decision, a probe, or a change too large to
-review with the PR. The skill's disposition table carries the rule.
+An `[outside-subject]` finding is taken rather than deferred; the skill's disposition
+table says when it may be deferred.
 
 The loop ends by printing a `## Reviewer loop` block for the PR description: the commit
 it reviewed, each fix it made outside the PR's subject, and each finding it declined
