@@ -265,7 +265,7 @@ The hierarchical claim is enforced by a unit test (`test_role_ceilings_are_hiera
 | `require_role_at_least(role)` | factory; 401 on Anonymous, 403 on insufficient role (always 403 for ServiceAccount because they don't fit the hierarchy) |
 | `require_scope(scope)` | factory; 401 on Anonymous, 403 if `scope` not in the principal's scope set. Works for both kinds. |
 | `check_scope(p, scope)` | the check that `require_scope` makes, called in a handler that learns the scope from the body or from the row that it acts on (the output-equivalence routes). |
-| `require_complete_profile` | depends on `require_human`; 422 with `{reason: "profile_incomplete", missing_fields: [...]}` if `profile_complete=False` |
+| `require_complete_profile` | depends on `require_human`; 422 with body `{detail: {detail: "profile incomplete", reason: "profile_incomplete"}}` if `profile_complete=False` |
 
 Guards compose: a route can `Depends(require_role_at_least("system_admin"))` AND `Depends(require_scope("admin:user"))` AND `Depends(require_human)` simultaneously. FastAPI dedupes the underlying `get_current_principal` call across deps in one request.
 
