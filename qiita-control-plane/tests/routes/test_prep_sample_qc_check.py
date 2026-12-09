@@ -9,7 +9,6 @@ from qiita_common.api_paths import URL_QC_CHECK_BY_PREP_SAMPLE
 from qiita_common.models import QcCheck, QcCheckState, QcSeverity, Tier, WorkTicketState
 from qiita_common.qc_metrics import MarkerClass
 
-from qiita_control_plane.auth.guards import resource_not_found_detail
 from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
     seed_action_if_absent,
@@ -293,4 +292,4 @@ async def test_admin_gets_404_for_nonexistent_prep_sample(ctx):
     bogus = await ctx["pool"].fetchval("SELECT COALESCE(MAX(idx), 0) FROM qiita.prep_sample") + 999
     resp = await ctx["wet"].get(_url(bogus))
     assert resp.status_code == 404
-    assert resp.json()["detail"] == resource_not_found_detail("prep_sample", bogus)
+    assert resp.json()["detail"] == f"prep_sample {bogus} not found"
