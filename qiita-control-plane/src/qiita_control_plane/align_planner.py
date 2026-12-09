@@ -320,15 +320,15 @@ async def plan_and_submit_alignments(
 ) -> dict[str, Any]:
     """Plan + submit a pool's bulk-block sharded-alignment work.
 
-    Aligns the pool's samples whose reads are masked-complete under the
+    Aligns the pool's prep_samples whose reads are masked-complete under the
     caller-named `mask_idx`. Alignment does NOT re-derive the mask config — the
     caller names the mask its reads were produced under, so a pool masked any way
-    (per-sample or block; any host / adapter / lima / syndna config) aligns by
-    pointing at the `mask_idx` it produced. Selects the samples whose `mask_sample`
+    (per-prep_sample or block; any host / adapter / lima / syndna config) aligns by
+    pointing at the `mask_idx` it produced. Selects the prep_samples whose `mask_sample`
     gate is `completed` under that `mask_idx`, mints one `alignment_idx` over
     `{reference_idx, aligner, mask_idx, shard_ids}`, tiles them into
     ≤`target_reads`-read blocks, then in ONE transaction persists the `block` /
-    `block_member` cover-map, a PENDING `alignment_sample` gate per sample, and one
+    `block_member` cover-map, a PENDING `alignment_sample` gate per prep_sample, and one
     block `work_ticket` per block (scope `block`, carrying `mask_idx` +
     `alignment_idx` + the align `action_context`), back-filling
     `block.work_ticket_idx`. After commit the held tickets go to the fan-out pump,
@@ -342,13 +342,13 @@ async def plan_and_submit_alignments(
     (`test_align_plan_explicit_target_reads_overrides_the_platform`); no production
     caller passes it.
 
-    `only_missing` drops samples already carrying an `alignment_sample` row for
+    `only_missing` drops prep_samples already carrying an `alignment_sample` row for
     their resolved alignment (an interrupted plan re-runs only the gap). On a fresh
-    plan any already-gated sample raises `AlignResubmitError` (409).
+    plan any already-gated prep_sample raises `AlignResubmitError` (409).
 
     Raises `AlignMaskNotFound` (404) if `mask_idx` does not exist,
     `AlignMaskDeprecated` (409) if its config has been deprecated,
-    `AlignNoMasksFound` (422) if no pool sample is masked under it,
+    `AlignNoMasksFound` (422) if no pool prep_sample is masked under it,
     `AlignReferenceNotFound` (404) / `AlignReferenceNotReady` (409) if the reference
     can't be aligned against; asyncpg errors on a genuine DB fault (fail loud).
     Samples that can't be planned are reported (not raised) in the
