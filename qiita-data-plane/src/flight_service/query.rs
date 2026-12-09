@@ -484,17 +484,23 @@ fn is_alignment_doget_surface(table: &str) -> bool {
     table == "alignment_visible"
 }
 
-/// Tables `build_query` refuses to serve on an empty filter.
+/// The tables `build_query` serves on an empty filter, as a whole-table SELECT.
 ///
 /// The `reference_*` tables are broadly readable by design (an unfiltered SELECT
-/// there mirrors the anonymous REST `GET /reference/{idx}`), so the refusal is
-/// per-table rather than global. What is listed is the view an empty filter
-/// would turn into a whole sink: the alignment. The assembly and amplicon surfaces
-/// are not listed and do not need to be: like `read_masked`, their scope IS their
-/// query shape, which has no empty form to refuse.
-fn requires_scoped_filter(table: &str) -> bool {
-    is_alignment_doget_surface(table)
-}
+/// there mirrors the anonymous REST `GET /reference/{idx}`). Every other table that
+/// reaches the generic path is refused an empty filter, `alignment_visible` among
+/// them, and so is a table added to `ALLOWED_TABLES` later until it is listed here:
+/// an unfiltered read is opted into, not inherited. The block-read, `read_masked`,
+/// assembly, amplicon and other special surfaces return before the empty-filter
+/// check, because their scope IS their query shape.
+pub(super) const UNFILTERED_READ_TABLES: &[&str] = &[
+    "reference_sequences",
+    "reference_sequence_chunks",
+    "reference_taxonomy_visible",
+    "reference_phylogeny",
+    "reference_placements",
+    "reference_annotation",
+];
 
 /// The DoGet surfaces whose scope is one assembly RUN.
 ///
@@ -644,19 +650,13 @@ pub(super) fn build_query(
     }
 
     if filter.is_empty() {
-        // Defense-in-depth against a full-table read leak. The human-read surface
-        // no longer reaches here at all — `read_masked` is a macro that cannot be
-        // called without a scope (above), which retires the "requiring
-        // prep_sample_idx for read_masked" half of the follow-up this comment used
-        // to track. `alignment_visible` is still guarded here: the CP always
-        // scopes it to (alignment_idx, prep_sample_idx), and an empty filter would
-        // dump the whole sink (and bypass the projection). This rejects only the
-        // *empty* case, not every under-scoped one: a non-empty but non-scoping
-        // filter (e.g. feature_idx alone) still passes today. Making an unfiltered
-        // read opt-in via an allowlist is still a tracked durability follow-up.
-        // Which tables are refused, and why the reference_* ones are not, is at
-        // `requires_scoped_filter`.
-        if requires_scoped_filter(table) {
+        // Defense-in-depth against a full-table read leak: an empty filter on
+        // `alignment_visible`, which the CP always scopes to (alignment_idx,
+        // prep_sample_idx), would dump the whole sink and bypass the projection.
+        // This rejects only the *empty* case, not every under-scoped one: a
+        // non-empty but non-scoping filter (e.g. feature_idx alone) still passes.
+        // Which tables may be read unfiltered is at `UNFILTERED_READ_TABLES`.
+        if !UNFILTERED_READ_TABLES.contains(&table) {
             return Err(Status::invalid_argument(format!(
                 "{table} requires a non-empty filter (refusing full-table read)"
             )));

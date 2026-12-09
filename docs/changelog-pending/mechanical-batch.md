@@ -27,3 +27,7 @@
   routes' status codes and details are unchanged.
 - **The analytic empty-tree and empty-OGU projections are built by `cast_projection`
   (#TBD),** not by hand, and tests run each and pin its column names and types.
+- **The data plane refuses an empty DoGet filter on any table outside an allowlist
+  (#TBD).** `UNFILTERED_READ_TABLES` names the six `reference_*` tables that may be read
+  whole; every other table on the generic path, including one added to `ALLOWED_TABLES`
+  later, needs a filter. No table Flight serves today changes behavior.
