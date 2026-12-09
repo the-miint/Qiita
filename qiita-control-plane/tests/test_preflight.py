@@ -442,3 +442,20 @@ def test_control_samples_counts_a_control_with_no_accession_rather_than_dropping
 
     assert found.accessions == set()
     assert found.unusable > 0
+
+
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    [("directory", "is not a regular file"), ("empty-file", "is empty")],
+)
+def test_read_preflight_blob_refuses_an_unusable_path(tmp_path, kind, message):
+    """Tests the cases where --preflight-blob names a directory or an empty file:
+    the read exits through the parser with a message naming the path."""
+    from qiita_control_plane.cli.user._helpers import _read_preflight_blob
+
+    path = tmp_path
+    if kind == "empty-file":
+        path = tmp_path / "empty.db"
+        path.write_bytes(b"")
+    with pytest.raises(RaisingParser.Error, match=f"--preflight-blob {path} {message}"):
+        _read_preflight_blob(path, RaisingParser())
