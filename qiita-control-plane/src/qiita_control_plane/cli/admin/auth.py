@@ -1,6 +1,8 @@
 """qiita-admin CLI — login / whoami / token revoke-all subcommands.
 
-Split out of the former single-file ``cli.admin`` module; behavior unchanged.
+`login` stores the admin's token, `whoami` prints the principal it resolves to,
+and `token revoke-all` revokes every API token of one principal through the
+admin route.
 """
 
 import argparse

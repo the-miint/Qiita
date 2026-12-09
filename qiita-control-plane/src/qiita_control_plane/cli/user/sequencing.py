@@ -1,6 +1,9 @@
 """qiita user CLI — sequencing-run / sequenced-pool / sequenced-sample / prep subcommands.
 
-Split out of the former single-file ``cli.user`` module; behavior unchanged.
+Creates and looks up sequencing runs, lists and creates sequenced pools,
+reassigns the lane on a pool's run-preflight, creates sequenced samples, lists
+prep protocols, and retires or un-retires a prep_sample, each through its REST
+route.
 """
 
 import argparse

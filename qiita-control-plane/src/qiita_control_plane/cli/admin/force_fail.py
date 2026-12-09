@@ -1,6 +1,8 @@
 """qiita-admin CLI — ticket force-fail subcommand (direct DB).
 
-Split out of the former single-file ``cli.admin`` module; behavior unchanged.
+Moves one non-terminal work_ticket to `failed` with a permanent failure at the
+stage (and step) the operator names, over a direct database connection. An
+already-terminal ticket is refused.
 """
 
 import argparse

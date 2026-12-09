@@ -1,6 +1,8 @@
 """qiita-admin CLI — owner-biosample-id export subcommand.
 
-Split out of the former single-file ``cli.admin`` module; behavior unchanged.
+Fetches a study's owner-biosample-id export from the admin route and writes it
+to a 0600 TSV (with the sequencing-pathway columns when filtered to a pool),
+printing only a row count, since the owner names can carry PII.
 """
 
 import argparse

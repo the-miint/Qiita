@@ -2,24 +2,24 @@
 
 The align analog of `block_planner`: decouples the COMPUTE unit (a block, sized per
 PLATFORM — ~10M reads short-read, ~1M long-read; see
-`_BLOCK_TARGET_READS_BY_PLATFORM`) from the ACCOUNTING unit (per-sample completion).
-Given a pool's samples + a sharded reference + a caller-named `mask_idx`, the
+`_BLOCK_TARGET_READS_BY_PLATFORM`) from the ACCOUNTING unit (per-prep_sample completion).
+Given a pool's prep_samples + a sharded reference + a caller-named `mask_idx`, the
 planner:
 
-  1. selects the pool's samples whose `mask_sample` gate is `completed` under the
+  1. selects the pool's prep_samples whose `mask_sample` gate is `completed` under the
      caller-named `mask_idx`. Alignment does NOT re-derive the mask config — it is
      TOLD which mask its reads were produced under (a nonexistent `mask_idx` is a
-     404; a pool with no sample masked-complete under it is a 422);
+     404; a pool with no prep_sample masked-complete under it is a 422);
   2. asserts the reference is ACTIVE + sharded (router + per-aligner shard rows)
      via the resolver, failing 4xx early otherwise;
   3. mints one `alignment_idx` over `{reference_idx, aligner, mask_idx, shard_ids}`
      (the mask-style identity, deduped fleet-wide) for the single mask being aligned;
-  4. tiles the to-align samples into blocks of ≤ the platform's read target (reusing
+  4. tiles the to-align prep_samples into blocks of ≤ the platform's read target (reusing
      the PURE `block_planner.tile_partition` over `qiita.sequence_range` bounds),
      persists the `block` / `block_member` cover-map + an `alignment_sample`
-     PENDING gate per sample, creates one block `work_ticket` per block (carrying
+     PENDING gate per prep_sample, creates one block `work_ticket` per block (carrying
      `mask_idx` AND `alignment_idx` + the align action_context), back-fills
-     `block.work_ticket_idx`, and dispatches each.
+     `block.work_ticket_idx`, and hands the held tickets to the fan-out pump.
 
 The block stack (block / block_member / tiling / the block work_ticket + in-flight
 gate) is WHY-agnostic and shared verbatim with read masking — only the WHY column
@@ -320,18 +320,19 @@ async def plan_and_submit_alignments(
 ) -> dict[str, Any]:
     """Plan + submit a pool's bulk-block sharded-alignment work.
 
-    Aligns the pool's samples whose reads are masked-complete under the
+    Aligns the pool's prep_samples whose reads are masked-complete under the
     caller-named `mask_idx`. Alignment does NOT re-derive the mask config — the
     caller names the mask its reads were produced under, so a pool masked any way
-    (per-sample or block; any host / adapter / lima / syndna config) aligns by
-    pointing at the `mask_idx` it produced. Selects the samples whose `mask_sample`
+    (per-prep_sample or block; any host / adapter / lima / syndna config) aligns by
+    pointing at the `mask_idx` it produced. Selects the prep_samples whose `mask_sample`
     gate is `completed` under that `mask_idx`, mints one `alignment_idx` over
     `{reference_idx, aligner, mask_idx, shard_ids}`, tiles them into
     ≤`target_reads`-read blocks, then in ONE transaction persists the `block` /
-    `block_member` cover-map, a PENDING `alignment_sample` gate per sample, and one
+    `block_member` cover-map, a PENDING `alignment_sample` gate per prep_sample, and one
     block `work_ticket` per block (scope `block`, carrying `mask_idx` +
     `alignment_idx` + the align `action_context`), back-filling
-    `block.work_ticket_idx`. After commit each ticket is dispatched.
+    `block.work_ticket_idx`. After commit the held tickets go to the fan-out pump,
+    which releases up to the cohort's cap.
 
     `target_reads` is the block size; `None` (the normal case, and the only one the
     route uses) resolves it FROM THE PLATFORM via `_BLOCK_TARGET_READS_BY_PLATFORM` —
@@ -341,13 +342,13 @@ async def plan_and_submit_alignments(
     (`test_align_plan_explicit_target_reads_overrides_the_platform`); no production
     caller passes it.
 
-    `only_missing` drops samples already carrying an `alignment_sample` row for
+    `only_missing` drops prep_samples already carrying an `alignment_sample` row for
     their resolved alignment (an interrupted plan re-runs only the gap). On a fresh
-    plan any already-gated sample raises `AlignResubmitError` (409).
+    plan any already-gated prep_sample raises `AlignResubmitError` (409).
 
     Raises `AlignMaskNotFound` (404) if `mask_idx` does not exist,
     `AlignMaskDeprecated` (409) if its config has been deprecated,
-    `AlignNoMasksFound` (422) if no pool sample is masked under it,
+    `AlignNoMasksFound` (422) if no pool prep_sample is masked under it,
     `AlignReferenceNotFound` (404) / `AlignReferenceNotReady` (409) if the reference
     can't be aligned against; asyncpg errors on a genuine DB fault (fail loud).
     Samples that can't be planned are reported (not raised) in the

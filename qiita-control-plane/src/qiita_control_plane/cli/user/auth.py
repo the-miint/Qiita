@@ -1,6 +1,7 @@
 """qiita user CLI — login / whoami / profile subcommands.
 
-Split out of the former single-file ``cli.user`` module; behavior unchanged.
+`login` stores the user's token, `whoami` prints the principal it resolves to,
+and `profile set` PATCHes only the profile fields given on the command line.
 """
 
 import argparse

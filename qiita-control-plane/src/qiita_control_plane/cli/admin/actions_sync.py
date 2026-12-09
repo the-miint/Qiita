@@ -1,6 +1,8 @@
 """qiita-admin CLI — actions sync subcommand (direct-DB upsert).
 
-Split out of the former single-file ``cli.admin`` module; behavior unchanged.
+Loads every action YAML under the workflows directory and upserts them into
+`qiita.action` in one transaction over a direct database connection (see
+`actions.sync`), printing the found / inserted / updated counts as JSON.
 """
 
 import argparse
