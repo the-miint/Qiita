@@ -176,9 +176,8 @@ async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_pat
 async def test_contig_place_refuses_a_build_whose_nulls_another_jest_made(
     build, tmp_path, placer_version, recorded, named
 ):
-    """A build registered before JEST 0.4 has `null.txt` and no recorded version; one
-    registered under another JEST has nulls the jest_filter image may refuse, or read
-    otherwise, after the placement ran."""
+    """A build whose manifest records no JEST version, or another one: the jest_filter
+    image may refuse its nulls, or read them otherwise, after the placement ran."""
     (build.folder / MANIFEST).write_text(json.dumps({MANIFEST_JEST_NULL_TRIALS_KEY: 3, **recorded}))
     with pytest.raises(RuntimeError, match=f"made by {named}.*run JEST {JEST_VERSION}"):
         await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws")

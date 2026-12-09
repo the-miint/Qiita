@@ -57,7 +57,7 @@ version that made the nulls. A null already in `jest/` that is not the one it ma
 refused, not overwritten. With `from_build_label` it first makes the folder; a folder
 already holding files that are not the existing build's is refused. A placement
 refuses a build whose nulls another JEST version made: after a JEST bump, register a
-new build `from_build_label` the active one and activate it. The new row is `registered`, and is not served
+new build with `from_build_label` set to the active build's label, and activate it. The new row is `registered`, and is not served
 until it is activated. Its row, from `GET /api/v1/reference/18/index` (`reference:read`),
 has the `reference_index_idx` and, in `params.sha256sums_sha256`, the hash every copy is
 checked against. Do not change the folder after this: a job that reads it refuses a
