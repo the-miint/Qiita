@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import httpx
 import pytest
@@ -35,7 +36,7 @@ _FIXTURE_SAMPLE_IDENTITIES_SQL = "SELECT biosample_accession, matrix_tube_id FRO
 
 def test_read_amplicon_preflight_rows_v1(build_amplicon_preflight):
     db = build_amplicon_preflight()
-    rows = _read_amplicon_preflight_rows(db, RaisingParser())
+    rows = _read_amplicon_preflight_rows(db.read_bytes(), db, RaisingParser())
 
     assert len(rows) == 181
     # Every row carries a Golay barcode + its orientation flag, keyed to a resolved
@@ -53,14 +54,27 @@ def test_read_amplicon_preflight_rows_fails_on_missing_accession(build_amplicon_
     fast: `get_amplicon_sample_info` raises and the CLI surfaces its message."""
     db = build_amplicon_preflight(populate_accessions=False)
     with pytest.raises(RaisingParser.Error):
-        _read_amplicon_preflight_rows(db, RaisingParser())
+        _read_amplicon_preflight_rows(db.read_bytes(), db, RaisingParser())
 
 
-def test_read_amplicon_preflight_rows_rejects_non_sqlite(tmp_path):
+_LEGACY_CSV = Path(__file__).resolve().parent / "data" / "good_standard_metagv100.csv"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"this is not a sqlite file", id="text"),
+        pytest.param(_LEGACY_CSV.read_bytes(), id="legacy-csv"),
+    ],
+)
+def test_read_amplicon_preflight_rows_rejects_non_sqlite(tmp_path, content):
+    """Tests the case where the pre-flight is not a SQLite, a legacy CSV sheet
+    included: the runner loads the stored blob as SQLite only, so the CLI refuses it
+    before any request."""
     bad = tmp_path / "not.db"
-    bad.write_bytes(b"this is not a sqlite file")
-    with pytest.raises(RaisingParser.Error):
-        _read_amplicon_preflight_rows(bad, RaisingParser())
+    bad.write_bytes(content)
+    with pytest.raises(RaisingParser.Error, match="cannot load preflight SQLite"):
+        _read_amplicon_preflight_rows(bad.read_bytes(), bad, RaisingParser())
 
 
 # ---------------------------------------------------------------------------

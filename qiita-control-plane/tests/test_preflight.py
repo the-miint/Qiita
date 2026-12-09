@@ -205,7 +205,7 @@ def test_cli_and_server_amplicon_readers_agree(build_amplicon_preflight, barcode
     validator and agree sample for sample, in both orientations."""
     db = build_amplicon_preflight(barcodes_are_rc=barcodes_are_rc)
     roster = amplicon_barcode_from_blob(db.read_bytes())
-    rows = _read_amplicon_preflight_rows(db, argparse.ArgumentParser())
+    rows = _read_amplicon_preflight_rows(db.read_bytes(), db, argparse.ArgumentParser())
     assert {
         str(r.prepped_sample_idx): AmpliconBarcode(r.barcode, r.barcodes_are_rc) for r in rows
     } == roster
@@ -233,7 +233,7 @@ def test_amplicon_samples_refuse_what_the_cli_refuses(build_amplicon_preflight, 
     with pytest.raises(AmpliconPreflightError, match=message):
         amplicon_barcode_from_blob(db.read_bytes())
     with pytest.raises(RaisingParser.Error, match=message):
-        _read_amplicon_preflight_rows(db, RaisingParser())
+        _read_amplicon_preflight_rows(db.read_bytes(), db, RaisingParser())
 
 
 def test_amplicon_samples_overlong_identifier(
@@ -246,7 +246,7 @@ def test_amplicon_samples_overlong_identifier(
     with pytest.raises(AmpliconPreflightError, match=overlong_tube_message):
         amplicon_barcode_from_blob(db.read_bytes())
     with pytest.raises(RaisingParser.Error, match=overlong_tube_message):
-        _read_amplicon_preflight_rows(db, RaisingParser())
+        _read_amplicon_preflight_rows(db.read_bytes(), db, RaisingParser())
 
 
 def test_amplicon_samples_refuse_a_non_amplicon_preflight(build_case5_preflight):
