@@ -157,3 +157,12 @@ async def test_refuses_to_make_a_build_from_itself(derived, tmp_path):
 async def test_refuses_to_make_a_build_from_one_that_is_not_there(derived, tmp_path):
     with pytest.raises(KreppBuildInvalid, match="is not a directory"):
         await _run(tmp_path, "t2", from_build_label="t0")
+
+
+async def test_refuses_to_make_a_build_from_one_without_a_jest_tree_before_linking(
+    derived, tmp_path
+):
+    (derived.folder / JEST_LABELLED_TREE).unlink()
+    with pytest.raises(KreppBuildInvalid, match="has no jest/labelled.nwk"):
+        await _run(tmp_path, "t2", from_build_label="t1")
+    assert not (derived.folder.parent / "t2").exists()

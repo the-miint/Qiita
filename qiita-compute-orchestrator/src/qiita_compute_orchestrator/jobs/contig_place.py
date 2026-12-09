@@ -140,8 +140,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         inputs.placement_build_sums_sha256,
     )
     # Checked before placing: the jest_filter step runs JEST_VERSION on the build's
-    # nulls, and a null another JEST made (or none, before JEST 0.4) would fail it, or be
-    # read under another JEST's rules, after the placement ran.
+    # nulls, and a null another JEST made, or a build whose manifest records no JEST
+    # version, would fail it, or be read under another JEST's rules, after the placement
+    # ran.
     manifest = json.loads((build.folder / MANIFEST).read_text())
     made_by = manifest.get(MANIFEST_JEST_VERSION_KEY)
     if made_by != JEST_VERSION:

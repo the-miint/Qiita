@@ -40,7 +40,7 @@ PATH_PERSISTENT/                            durable, backed up
   references/staging/<name>/<version>/     operator-staged reference source files (docs/reference-data-staging.md)
   persistent/                               shared FS, never auto-deleted; cluster purge exemption requested
     references/<reference_idx>/<index>/     built reference indexes (PATH_DERIVED/references; derived_store.py)
-    references/<reference_idx>/krepp/<build_label>/  master copy of a krepp build, placed by hand, sealed at registration
+    references/<reference_idx>/krepp/<build_label>/  master copy of a krepp build, placed by hand or made from another build, sealed at registration
   qiita-miint/                              recommended PATH_NODE_LOCAL (optional): the node cache, on each compute node's own disk
     .locks/<sha256 of path>.lock            one per cached folder; jobs on a node take it in turn
     references/<reference_idx>/krepp/<build_label>/  this node's copy of a sealed folder, made by the first job that needed it

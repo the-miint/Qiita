@@ -69,9 +69,8 @@ MANIFEST_TREE_FILE_KEY = "tree_file"
 # The manifest field holding the trial count of JEST's two nulls, which JEST must be
 # told (`--trials`) and refuses when it differs from a null's own.
 MANIFEST_JEST_NULL_TRIALS_KEY = "jest_null_trials"
-# The manifest field holding the version of the JEST that made the nulls; a placement
-# refuses a build whose nulls another JEST made (jobs.contig_place). The nulls do not
-# carry it, so the jest_nulls step writes `JEST --version` beside them, in
+# The manifest field holding the version of the JEST that made the nulls. The nulls do
+# not carry it, so the jest_nulls step writes `JEST --version` beside them, in
 # JEST_VERSION_FILE.
 MANIFEST_JEST_VERSION_KEY = "jest_version"
 JEST_VERSION_FILE = "jest_version.txt"
@@ -215,6 +214,9 @@ def link_build(source: Path, folder: Path) -> None:
     if folder.resolve() == source.resolve():
         raise KreppBuildInvalid("from_build", f"{folder} is the build it would be made from")
     files = inventory_index(source / KREPP_INDEX_SUBDIR).files
+    tree_src, tree_dst = source / JEST_LABELLED_TREE, folder / JEST_LABELLED_TREE
+    if not tree_src.is_file():
+        raise KreppBuildInvalid("from_build", f"{source.name} has no {JEST_LABELLED_TREE}")
     if (folder / KREPP_INDEX_SUBDIR).is_dir():
         held = {f"{KREPP_INDEX_SUBDIR}/{n}" for n in all_files(folder / KREPP_INDEX_SUBDIR)}
         other = sorted(held - set(files))
@@ -235,17 +237,14 @@ def link_build(source: Path, folder: Path) -> None:
             os.link(src, dst)
         except OSError as exc:
             raise KreppBuildInvalid("from_build", f"cannot hard-link {src}: {exc}") from exc
-    src, dst = source / JEST_LABELLED_TREE, folder / JEST_LABELLED_TREE
-    if not src.is_file():
-        raise KreppBuildInvalid("from_build", f"{source.name} has no {JEST_LABELLED_TREE}")
-    if dst.exists():
-        if not filecmp.cmp(src, dst, shallow=False):
+    if tree_dst.exists():
+        if not filecmp.cmp(tree_src, tree_dst, shallow=False):
             raise KreppBuildInvalid(
-                "from_build", f"{dst} is in the folder and differs from {source.name}'s"
+                "from_build", f"{tree_dst} is in the folder and differs from {source.name}'s"
             )
         return
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    copy_into_place(src, dst)
+    tree_dst.parent.mkdir(parents=True, exist_ok=True)
+    copy_into_place(tree_src, tree_dst)
 
 
 def write_build_files(
