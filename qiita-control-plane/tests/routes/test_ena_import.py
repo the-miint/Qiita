@@ -32,6 +32,7 @@ from qiita_control_plane.ena_import import (
 from qiita_control_plane.ena_import.batch import build_ena_import_study_semaphore
 from qiita_control_plane.testing.db_teardown import (
     resolve_ena_study_idxs,
+    teardown_ena_import_batch,
     teardown_ena_study_graph,
 )
 from qiita_control_plane.testing.dispatch import opened_data_plane_gate
@@ -148,10 +149,7 @@ async def eib_client(postgres_pool, stub_compute_backend_client):
         ac._created_batches = created_batches  # type: ignore[attr-defined]
         yield ac
 
-    if created_batches:
-        await postgres_pool.execute(
-            "DELETE FROM qiita.ena_import_batch WHERE idx = ANY($1::bigint[])", created_batches
-        )
+    await teardown_ena_import_batch(postgres_pool, created_batches)
     if created_principals:
         async with postgres_pool.acquire() as conn:
             async with conn.transaction():

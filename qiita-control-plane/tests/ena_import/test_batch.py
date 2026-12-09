@@ -67,6 +67,7 @@ from qiita_control_plane.testing.db_seeds import (
 from qiita_control_plane.testing.db_teardown import (
     delete_principal,
     resolve_ena_study_idxs,
+    teardown_ena_import_batch,
     teardown_ena_study_graph,
 )
 from qiita_control_plane.testing.dispatch import (
@@ -342,13 +343,10 @@ async def dummy_reference_idx(postgres_pool, admin_principal):
 
 @pytest_asyncio.fixture
 async def batch_cleanup(postgres_pool):
-    """Tracks batch idxs created by a test; deletes them (CASCADE handles items) at teardown."""
+    """Tracks batch idxs created by a test; tears them and their items down after it."""
     batch_idxs: list[int] = []
     yield batch_idxs
-    if batch_idxs:
-        await postgres_pool.execute(
-            "DELETE FROM qiita.ena_import_batch WHERE idx = ANY($1::bigint[])", batch_idxs
-        )
+    await teardown_ena_import_batch(postgres_pool, batch_idxs)
 
 
 # ---------------------------------------------------------------------------
@@ -606,7 +604,7 @@ async def test_process_one_study_rejects_non_audience_principal_no_ticket_create
     await _cleanup_study(postgres_pool, accession)
     # Drop the batch before its submitting principal -- submitted_by_principal_idx
     # FKs (RESTRICT) into qiita.principal, and batch_cleanup only runs at teardown.
-    await postgres_pool.execute("DELETE FROM qiita.ena_import_batch WHERE idx = $1", batch_idx)
+    await teardown_ena_import_batch(postgres_pool, batch_idx)
     await delete_principal(postgres_pool, non_audience_pidx)
 
 
