@@ -1,5 +1,6 @@
-"""qiita-admin CLI — what every direct-DB subcommand shares: the DATABASE_URL
-check, the pool and single-connection openers, and the precondition exit code.
+"""qiita-admin CLI — helpers for the direct-DB subcommands: the pool and
+single-connection openers, the precondition exit code, and the DATABASE_URL check
+for a subcommand that needs no other setting.
 """
 
 import argparse
