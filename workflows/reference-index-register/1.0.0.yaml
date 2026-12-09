@@ -6,8 +6,10 @@ description: >
   Register a krepp placement index that was built outside Qiita onto an existing
   reference. The build is placed by hand at
   `PATH_DERIVED/references/{reference_idx}/krepp/{build_label}/` (`index/` with the
-  krepp files, `jest/labelled.nwk` with JEST's labeled tree), and this workflow checks
-  it — its settings and tree can be read, the tree is the reference's own with its
+  krepp files, `jest/labelled.nwk` with JEST's labeled tree), or, with
+  `from_build_label`, made there from another build of the reference (its index
+  hard-linked, its labelled.nwk copied) for new nulls over the same index. This
+  workflow checks it — its settings and tree can be read, the tree is the reference's own with its
   edge numbers, and it holds no symlinks — makes JEST's two filter nulls for the tree
   in the JEST image (`assembly-placement-jest-0.4.13.sif`, which
   `workflows/assembly-placement/sif-build.d/jest.env` builds) and puts them in
@@ -36,15 +38,20 @@ context_schema:
     build_label:
       type: string
       pattern: "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$"
+    # A build of the same reference to make `build_label`'s folder from.
+    from_build_label:
+      type: string
+      pattern: "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$"
 
 steps:
   # Not measured. Reads the build's metadata texts and its two trees, and the
-  # reference's tree from the lake.
+  # reference's tree from the lake; with from_build_label, links the index file by
+  # file (182 files in w43_r0-25's index/) and copies labelled.nwk.
   - step: krepp_index_check
     step_type: singleton
     module: qiita_compute_orchestrator.jobs.krepp_index_check
     inputs: []
-    params: {build_label: build_label}
+    params: {build_label: build_label, from_build_label: from_build_label}
     outputs: [jest_tree]
     baseline_resources:
       cpu: 4

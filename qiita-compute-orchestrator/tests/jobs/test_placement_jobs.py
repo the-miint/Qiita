@@ -25,7 +25,10 @@ from qiita_common.placement_constants import (
 
 from qiita_compute_orchestrator.jobs import _placement, contig_place, njoin_place, placement_load
 from qiita_compute_orchestrator.jobs._assembly_subjects import MIN_RESIDUE_LENGTH_BP
-from qiita_compute_orchestrator.krepp_build import MANIFEST_JEST_NULL_TRIALS_KEY
+from qiita_compute_orchestrator.krepp_build import (
+    MANIFEST_JEST_NULL_TRIALS_KEY,
+    MANIFEST_JEST_VERSION_KEY,
+)
 from qiita_compute_orchestrator.miint import open_miint_conn
 from qiita_compute_orchestrator.node_cache import MANIFEST
 
@@ -58,7 +61,9 @@ def build(krepp_built_index, tmp_path, monkeypatch):
     (folder / "jest").mkdir()
     (folder / "jest" / "labelled.nwk").write_text("((g0:1{0},g1:1{1})E0:1{2});\n")
     write_jest_nulls(folder)
-    (folder / MANIFEST).write_text(json.dumps({MANIFEST_JEST_NULL_TRIALS_KEY: 3}))
+    (folder / MANIFEST).write_text(
+        json.dumps({MANIFEST_JEST_NULL_TRIALS_KEY: 3, MANIFEST_JEST_VERSION_KEY: JEST_VERSION})
+    )
     b = _placement.Build(reference_index_idx=77, folder=folder)
     for module in (contig_place, njoin_place):
         monkeypatch.setattr(module, "open_build", lambda *_a: b)
@@ -164,13 +169,18 @@ async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_pat
     ]
 
 
-async def test_contig_place_refuses_a_build_registered_without_the_nulls(
-    build, tmp_path, placer_version
+@pytest.mark.parametrize(
+    ("recorded", "named"),
+    [({}, "no recorded JEST version"), ({MANIFEST_JEST_VERSION_KEY: "0.4.12"}, "JEST 0.4.12")],
+)
+async def test_contig_place_refuses_a_build_whose_nulls_another_jest_made(
+    build, tmp_path, placer_version, recorded, named
 ):
-    """A build registered before JEST 0.4 has `null.txt` and no recorded trial count; the
-    jest_filter image would fail on it after the placement ran."""
-    (build.folder / MANIFEST).write_text(json.dumps({}))
-    with pytest.raises(RuntimeError, match="registered without JEST's two nulls"):
+    """A build registered before JEST 0.4 has `null.txt` and no recorded version; one
+    registered under another JEST has nulls the jest_filter image may refuse, or read
+    otherwise, after the placement ran."""
+    (build.folder / MANIFEST).write_text(json.dumps({MANIFEST_JEST_NULL_TRIALS_KEY: 3, **recorded}))
+    with pytest.raises(RuntimeError, match=f"made by {named}.*run JEST {JEST_VERSION}"):
         await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws")
 
 

@@ -17,6 +17,7 @@ from qiita_compute_orchestrator.krepp_build import (
     JEST_LABELLED_TREE,
     KreppBuildInvalid,
 )
+from qiita_compute_orchestrator.node_cache import all_files
 
 _JOB = "qiita_compute_orchestrator.jobs.krepp_index_check"
 
@@ -48,9 +49,10 @@ def derived(krepp_built_index, tmp_path, monkeypatch):
     return types.SimpleNamespace(folder=folder, state=state)
 
 
-async def _run(tmp_path: Path) -> Path:
+async def _run(tmp_path: Path, build_label: str = "t1", **context) -> Path:
     out = await job.execute(
-        job.Inputs(reference_idx=18, work_ticket_idx=1, build_label="t1"), tmp_path
+        job.Inputs(reference_idx=18, work_ticket_idx=1, build_label=build_label, **context),
+        tmp_path,
     )
     return out["jest_tree"]
 
@@ -107,3 +109,51 @@ async def test_refuses_a_jest_tree_with_other_edges(derived, tmp_path):
     (derived.folder / JEST_LABELLED_TREE).write_text(KREPP_JEST_LABELLED.replace("{6}", "{9}"))
     with pytest.raises(KreppBuildInvalid, match="JEST's labeled tree"):
         await _run(tmp_path)
+
+
+async def test_makes_a_build_from_another_and_checks_it(derived, tmp_path):
+    """The new folder's index files are the source's own (hard links), so the index is
+    not stored twice, and its JEST tree is a copy; a retry finds them in place."""
+    new = derived.folder.parent / "t2"
+    for _ in range(2):
+        tree = await _run(tmp_path, "t2", from_build_label="t1")
+        assert tree.read_text() == KREPP_JEST_LABELLED
+    names = all_files(derived.folder / "index")
+    assert names and all_files(new / "index") == names
+    for name in names:
+        assert (new / "index" / name).samefile(derived.folder / "index" / name)
+    assert not (new / JEST_LABELLED_TREE).samefile(derived.folder / JEST_LABELLED_TREE)
+    assert (new / JEST_LABELLED_TREE).read_text() == KREPP_JEST_LABELLED
+
+
+@pytest.mark.parametrize(
+    ("edit", "match"),
+    [
+        (lambda new, _src: (new / "index" / "extra").write_text("x"), "index files t1 does not"),
+        (
+            lambda new, src: (new / "index" / sorted(all_files(src / "index"))[0]).write_text("x"),
+            "is not t1's",
+        ),
+        (lambda new, _src: (new / JEST_LABELLED_TREE).write_text("(a,b);\n"), "differs from t1's"),
+    ],
+)
+async def test_refuses_to_make_a_build_over_a_folder_holding_other_files(
+    derived, tmp_path, edit, match
+):
+    new = derived.folder.parent / "t2"
+    (new / "index").mkdir(parents=True)
+    (new / "jest").mkdir()
+    edit(new, derived.folder)
+    with pytest.raises(KreppBuildInvalid, match=match) as exc:
+        await _run(tmp_path, "t2", from_build_label="t1")
+    assert exc.value.check == "from_build"
+
+
+async def test_refuses_to_make_a_build_from_itself(derived, tmp_path):
+    with pytest.raises(KreppBuildInvalid, match="the build it would be made from"):
+        await _run(tmp_path, "t1", from_build_label="t1")
+
+
+async def test_refuses_to_make_a_build_from_one_that_is_not_there(derived, tmp_path):
+    with pytest.raises(KreppBuildInvalid, match="is not a directory"):
+        await _run(tmp_path, "t2", from_build_label="t0")

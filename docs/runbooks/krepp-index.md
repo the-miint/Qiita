@@ -30,9 +30,14 @@ PATH_DERIVED/references/18/krepp/w43_r0-25/
 
 The SLURM job user must be able to write into the top-level folder and into `jest/`
 (registration writes JEST's two filter nulls into `jest/` and two files into the
-top-level folder) and read everything. To reuse another build's index (a new build
-of the same index for another JEST), hard-link it (`cp -al`): a sealed folder refuses
-symlinks.
+top-level folder) and read everything.
+
+A new build of an existing build's index, for nulls another JEST makes, is not placed
+by hand: name the existing build in `from_build_label` (§2), and registration makes
+the folder, hard-linking the index (the two folders share its files on disk; a sealed
+folder refuses symlinks) and copying `labelled.nwk`. The job user then also needs
+write access to `references/18/krepp/` and the right to hard-link the existing build's
+index files.
 
 ## 2. Register
 
@@ -40,13 +45,19 @@ symlinks.
 qiita ticket submit --action-id reference-index-register --action-version 1.0.0 \
   --scope-target-json '{"kind": "reference", "reference_idx": 18}' \
   --context-json '{"build_label": "w43_r0-25"}'
+# or, a new build of w43_r0-25's index:
+#   --context-json '{"build_label": "w43_r0-25-j0413", "from_build_label": "w43_r0-25"}'
 ```
 
 The ticket checks the folder and the trees, makes JEST's two filter nulls for the tree
 in the JEST image (`workflows/assembly-placement/jest_nulls.sh` says how, and what it
 took for reference 18's tree: about 12 minutes on 16 CPUs), puts them in `jest/`, then
-hashes every file and writes `manifest.json` and `SHA256SUMS`. A null already in
-`jest/` that is not the one it made is refused, not overwritten. The new row is `registered`, and is not served
+hashes every file and writes `manifest.json` and `SHA256SUMS`, recording the JEST
+version that made the nulls. A null already in `jest/` that is not the one it made is
+refused, not overwritten. With `from_build_label` it first makes the folder; a folder
+already holding files that are not the existing build's is refused. A placement
+refuses a build whose nulls another JEST version made: after a JEST bump, register a
+new build `from_build_label` the active one and activate it. The new row is `registered`, and is not served
 until it is activated. Its row, from `GET /api/v1/reference/18/index` (`reference:read`),
 has the `reference_index_idx` and, in `params.sha256sums_sha256`, the hash every copy is
 checked against. Do not change the folder after this: a job that reads it refuses a
