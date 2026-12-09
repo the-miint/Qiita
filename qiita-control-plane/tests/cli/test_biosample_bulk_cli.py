@@ -92,7 +92,8 @@ _LOOKUP_IDENTIFIERS: dict[str, tuple[str | int, str | int]] = {
     "biosample_idx": (517, 518),
 }
 _TSV_TEXT = (
-    "sample_name\tmatrix_tube_id\tbiosample_accession\thost taxon id\t depth \n"
+    "sample_name\tmatrix_tube_id\tbiosample_accession\t"
+    f"{BIOSAMPLE_DISPLAY_HOST_TAXON_ID}\t depth \n"
     "SMK-001\t0012345678\tSAMN01\t9606\t 5 \n"
     "SMK-002\t\t\t9606\t\n"
 )
