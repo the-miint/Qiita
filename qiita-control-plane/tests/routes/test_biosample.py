@@ -74,6 +74,7 @@ from qiita_control_plane.testing.db_teardown import (
     delete_principal,
     teardown_entity_graph,
 )
+from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 from qiita_control_plane.testing.tiers import ADMIN_EVERYWHERE
 from qiita_control_plane.testing.unique_names import (
     unique_accession,
@@ -82,6 +83,7 @@ from qiita_control_plane.testing.unique_names import (
 )
 
 from .conftest import (
+    _REQUEST_TIMEOUT_S,
     BIOSAMPLE_FIELD_SURFACE,
     BIOSAMPLE_STUDY_LIST_SURFACE,
     OWNER_INELIGIBILITY_KINDS,
@@ -93,11 +95,9 @@ from .conftest import (
     STUDY_SCOPED_SAMPLE_READ_AUTHZ_CASES,
     STUDY_SCOPED_SAMPLE_WRITE_AUTHZ_CASES,
     IneligibilityKind,
-    _cancel,
     _finish,
     _grant_study_access,
     _seed_study,
-    _wait_until_blocked_by,
     assert_owner_ineligibility_422,
     assert_sample_study_list,
     assert_study_field_create_authz,
@@ -3944,12 +3944,13 @@ async def test_create_biosample_study_link_waits_for_concurrent_owner_change(ctx
                 ctx["wet_session"]["principal_idx"],
             )
             task = asyncio.create_task(_post_study_link(ctx["user"], study_idx, biosample_idx))
-            await _wait_until_blocked_by(ctx["pool"], other, task)
+            await asyncio.wait_for(until_blocked_by(ctx["pool"], other, task), _REQUEST_TIMEOUT_S)
+            assert not task.done()
             await tr.commit()
             committed = True
             resp = await _finish(task)
         finally:
-            await _cancel(task)
+            await cancel_unfinished(task)
             if not committed:
                 await tr.rollback()
 
@@ -3987,7 +3988,7 @@ async def test_create_biosample_study_link_not_blocked_by_open_fk_insert(ctx):
             )
             resp = await _finish(task)
         finally:
-            await _cancel(task)
+            await cancel_unfinished(task)
             await tr.rollback()
 
     assert resp.status_code == 201, resp.text
@@ -4354,12 +4355,13 @@ async def test_link_biosamples_bulk_identifier_changed_before_lock(ctx):
             task = asyncio.create_task(
                 _post_bulk_link(ctx["user"], study_idx, "matrix_tube_id", [old_tube_id])
             )
-            await _wait_until_blocked_by(ctx["pool"], other, task)
+            await asyncio.wait_for(until_blocked_by(ctx["pool"], other, task), _REQUEST_TIMEOUT_S)
+            assert not task.done()
             await tr.commit()
             committed = True
             resp = await _finish(task)
         finally:
-            await _cancel(task)
+            await cancel_unfinished(task)
             if not committed:
                 await tr.rollback()
 

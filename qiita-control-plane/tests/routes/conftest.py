@@ -10,7 +10,6 @@ through the ordered sweep.
 """
 
 import asyncio
-import contextlib
 import itertools
 import json
 import secrets
@@ -71,7 +70,6 @@ from qiita_control_plane.testing.db_teardown import (
     delete_output_equivalences,
     teardown_entity_graph,
 )
-from qiita_control_plane.testing.locks import wait_until_blocked_by
 from qiita_control_plane.testing.unique_names import unique_field_name
 
 # Bounds every wait on a request task, so a request that never returns fails
@@ -392,17 +390,6 @@ async def swap_grant_for_public_default(pool, *, study_idx: int, principal_idx: 
 
 async def _finish(task: asyncio.Task):
     return await asyncio.wait_for(task, _REQUEST_TIMEOUT_S)
-
-
-async def _wait_until_blocked_by(pool, blocker, task: asyncio.Task) -> None:
-    await wait_until_blocked_by(pool, blocker, task, timeout_s=_REQUEST_TIMEOUT_S)
-
-
-async def _cancel(task: asyncio.Task | None) -> None:
-    if task is not None and not task.done():
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await asyncio.wait_for(task, _REQUEST_TIMEOUT_S)
 
 
 # ---------------------------------------------------------------------------
