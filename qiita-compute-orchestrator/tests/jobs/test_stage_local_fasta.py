@@ -30,6 +30,7 @@ Coverage:
 
 from __future__ import annotations
 
+import gzip
 import logging
 from pathlib import Path
 
@@ -282,12 +283,13 @@ async def test_manifest_blanks_and_comments_ignored(tmp_path):
     assert {rid for rid, _idx, _data in rows} == {"g1", "g2"}
 
 
-async def test_empty_file_skipped(tmp_path):
-    """A manifest-listed file with zero records contributes nothing but does
-    not error; sibling files still ingest."""
+@pytest.mark.parametrize("name", ["empty.fa", "empty.fa.gz"])
+async def test_empty_file_skipped(tmp_path, name):
+    """A manifest-listed file with zero records, plain or a gzip member with no
+    content, contributes nothing but does not error; sibling files still ingest."""
     fa1 = write_fasta(tmp_path / "a.fa", [("g1", "ACGT")])
-    empty = tmp_path / "empty.fa"
-    empty.write_text("")
+    empty = tmp_path / name
+    empty.write_bytes(gzip.compress(b"") if name.endswith(".gz") else b"")
     fa2 = write_fasta(tmp_path / "c.fa", [("g2", "TTTT")])
     manifest = _write_manifest(tmp_path / "m.txt", [str(fa1), str(empty), str(fa2)])
 

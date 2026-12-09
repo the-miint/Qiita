@@ -316,24 +316,21 @@ def test_checkm_runs_the_residue_pass_and_names_the_files_assembly_load_reads() 
 def test_the_splitter_and_its_qiita_common_sources_ship_in_the_image() -> None:
     """%files-copied and named in HASH_INPUTS.
 
-    `chunking.py` and `duckdb_miint.py` are qiita-common's files, so the image carries
-    the SAME hash expression `assembly_hash` uses and the SAME emptiness rule, rather
-    than copies. Omitting any of the three from HASH_INPUTS leaves the two-gate
-    idempotency check green on an edited splitter, so the deploy would keep serving
-    the old SIF while the repo says the residue is scored.
+    `chunking.py` is qiita-common's file, so the image carries the SAME hash expression
+    `assembly_hash` uses rather than a copy. Omitting either from HASH_INPUTS leaves
+    the two-gate idempotency check green on an edited splitter, so the deploy would
+    keep serving the old SIF while the repo says the residue is scored.
     """
     def_body = _CHECKM_DEF.read_text()
     assert "residue_split.py /opt/qiita/residue_split.py" in def_body
     assert "chunking.py /opt/qiita/chunking.py" in def_body
-    assert "duckdb_miint.py /opt/qiita/duckdb_miint.py" in def_body
 
     hash_inputs = _CHECKM_ENV.read_text()
     declared = next(line for line in hash_inputs.splitlines() if line.startswith("HASH_INPUTS="))
     assert "residue_split.py" in declared, declared
-    # The path, not just the basename: each entry has to resolve to qiita-common's
+    # The path, not just the basename: the entry has to resolve to qiita-common's
     # file for the single-sourcing above to hold.
-    for staged in ("chunking.py", "duckdb_miint.py"):
-        assert f"qiita-common/src/qiita_common/{staged}" in declared, declared
+    assert "qiita-common/src/qiita_common/chunking.py" in declared, declared
 
 
 def _assembly_hash_residue(fixture_dir: Path, tmp_path: Path) -> set[str]:
@@ -465,24 +462,10 @@ def test_the_bin_globs_match_assembly_hashs(split_module) -> None:
     )
 
 
-def test_the_splitter_imports_qiita_commons_emptiness_check(split_module) -> None:
-    """`residue_split.is_empty_sequence_file` IS `qiita_common`'s, not a copy of it.
-
-    The image has no qiita-common, so the module falls back to the `duckdb_miint.py`
-    that `build-sif.sh` stages beside it from this same source file. Here, where
-    qiita-common IS importable, this is what fails if someone reintroduces a local
-    definition: the name would still resolve, and every other test would stay green.
-    """
-    from qiita_common.duckdb_miint import is_empty_sequence_file
-
-    assert split_module.is_empty_sequence_file is is_empty_sequence_file
-
-
 def test_an_empty_gzipped_bin_does_not_abort_the_split(tmp_path, staged_miint) -> None:
-    """An empty `.fa.gz` beside a real bin is skipped, not handed to `read_fastx`.
+    """An empty `.fa.gz` beside a real bin reads as no records (`allow_empty`).
 
-    `is_empty_sequence_file`'s own tests cover the rule; this covers `_bin_files`
-    applying it, where getting it wrong costs the step rather than one bin.
+    Getting it wrong costs the step rather than one bin.
 
     Two ways to be wrong, and this separates them: aborting the scan shows up as a
     non-zero exit, and dropping the whole bins glob shows up as the binned contig
@@ -537,29 +520,11 @@ def test_residue_split_uses_miint_and_never_installs() -> None:
         "residue_split no longer imports the canonical hash expression; a local copy "
         "is the drift the single-sourcing exists to prevent"
     )
-    # `duckdb_miint` is qiita-common's WHOLE miint module, so the copy staged into the
-    # image carries the installer as well as the one function wanted here. The image's
-    # `%test` guard is anchored at a quoted INSTALL and so cannot see an import of it;
-    # this is the check that can.
-    #
-    # Both branches are matched separately and counted, not collected into a set: the
-    # two lines import the same name, so a set of them collapses to one element and
-    # DELETING either branch would leave the assertion green. Only the fallback runs
-    # in the container, so losing it is the half that fails at run time on a ticket.
-    imports = re.findall(r"^\s*from (qiita_common\.)?duckdb_miint import (.+)$", code, re.M)
-    qualified = [names for prefix, names in imports if prefix]
-    bare = [names for prefix, names in imports if not prefix]
-    assert len(qualified) == 1 and len(bare) == 1, (
-        f"residue_split must import from duckdb_miint on both branches — the "
-        f"qiita_common one for the repo and the bare one for the image; found "
-        f"{len(qualified)} qualified and {len(bare)} bare"
+    # The image no longer stages qiita-common's `duckdb_miint`, which carries the
+    # installer: an import of it would fail in the container, at run time on a ticket.
+    assert not re.search(r"^\s*from (qiita_common\.)?duckdb_miint import", code, re.M), (
+        "residue_split imports from duckdb_miint, which the checkm image does not stage"
     )
-    for names in qualified + bare:
-        assert names.split("#")[0].strip() == "is_empty_sequence_file", (
-            f"residue_split imports {names!r} from duckdb_miint; it may take only "
-            "is_empty_sequence_file — this image LOADs the deploy-staged extension "
-            "and never INSTALLs"
-        )
 
 
 def test_without_the_staged_extension_the_residue_split_fails(tmp_path) -> None:

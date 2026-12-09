@@ -45,11 +45,14 @@ the cluster, after the tool has already done its work.
 
 from __future__ import annotations
 
-import gzip
 import json
 import os
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import duckdb
 
 MIINT_MIRROR_URL = "https://ftp.microbio.me/pub/miint"
 
@@ -233,27 +236,20 @@ def miint_job_env() -> dict[str, str]:
     return {v: os.environ[v] for v in MIINT_REQUIRED_JOB_VARS}
 
 
-def is_empty_sequence_file(path: Path) -> bool:
-    """True iff `path` decompresses to zero bytes — i.e., it holds no
-    FASTQ/FASTA content. Callers pre-check with this before handing the path to
-    miint's `read_fastx`, which throws `std::runtime_error("Empty file: " +
-    path)` on zero-record inputs (see duckdb-miint/src/SequenceReader.cpp).
-    Pre-checking routes empty inputs through an explicit code path instead of
-    catching the exception and matching its wording. An upstream fix that let
-    miint return a 0-row relation here would make this pre-check unnecessary.
+def holds_sequence_record(conn: duckdb.DuckDBPyConnection, path: Path) -> bool:
+    """True when the FASTA/FASTQ at `path` holds at least one record. `allow_empty`
+    reads an empty file, gzip-framed or not, as zero records
+    (https://the-miint.github.io/duckdb-miint/reading/), and `LIMIT 1` stops the scan
+    at the first. `conn` has miint loaded.
 
-    Why a decompressed-stream peek and not `os.path.getsize == 0`: the realistic
-    empty case is a `.fastq.gz` from a sequencing run that produced no reads —
-    still ~20 bytes of gzip framing on disk, but `gzip.open(...).read(1)`
-    returns `b""`.
-
-    Files with bytes but no parseable records (stray whitespace, comment lines)
-    report False here and surface as a duckdb.Error from `read_fastx`
-    downstream. That's a real data error and should fail loudly, not be
-    silently treated as empty."""
-    opener = gzip.open if path.suffix == ".gz" else open
-    with opener(path, "rb") as f:
-        return f.read(1) == b""
+    For a caller that has to know a file is empty before it reads the file with
+    others: a pair with one empty mate fails `read_fastx` even with `allow_empty`."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM read_fastx(?, allow_empty := true) LIMIT 1", [str(path)]
+        ).fetchone()
+        is not None
+    )
 
 
 def setup_miint_test_env(component: str) -> None:

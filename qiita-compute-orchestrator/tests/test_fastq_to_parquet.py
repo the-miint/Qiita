@@ -279,9 +279,8 @@ def test_execute_empty_input_is_no_data(fake_mint, tmp_path):
     would reject count=0 anyway, and the runner transitions the ticket to
     NO_DATA so the pool can still reach a "done" state.
 
-    Detection runs in Python (decompressed-stream peek) before any DuckDB
-    work, so it doesn't depend on miint's exception wording — see
-    miint.is_empty_sequence_file. The signal carries the YAML step name."""
+    Detection (`holds_sequence_record`) runs before the read, so it doesn't
+    depend on miint's exception wording. The signal carries the YAML step name."""
     empty = tmp_path / "empty.fastq"
     empty.write_text("")
 

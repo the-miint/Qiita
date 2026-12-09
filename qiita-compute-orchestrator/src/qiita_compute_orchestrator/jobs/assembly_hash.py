@@ -107,7 +107,6 @@ from pydantic import BaseModel
 from qiita_common.assembly_constants import KIND_LCG, KIND_MAG, KIND_UNBINNED
 from qiita_common.backend_failure import StepNoData
 from qiita_common.chunking import canonical_sequence_hash_expr, sequence_split_expr
-from qiita_common.duckdb_miint import is_empty_sequence_file
 from qiita_common.parquet import validate_parquet_path
 
 from ..miint import (
@@ -176,7 +175,7 @@ def _fasta_files(base: Path) -> list[Path]:
 
 
 def _file_meta(genomes_dir: Path, refined_bins_dir: Path) -> list[tuple[str, str, str | None]]:
-    """Build the `(filepath, kind, bin_id)` rows for every non-empty contig FASTA.
+    """Build the `(filepath, kind, bin_id)` rows for every contig FASTA.
 
     - LCG: the single `<genomes_dir>/circular.fa` multi-FASTA of circular contigs.
       `bin_id` is NULL — an LCG contig is its own genome, so its bin_id is the
@@ -191,8 +190,7 @@ def _file_meta(genomes_dir: Path, refined_bins_dir: Path) -> list[tuple[str, str
       that raises. The rest of the tail would key them as one bin, and the
       synthetic read_id needs `(kind, bin_id)` to name one file (module docstring).
 
-    Empty files are dropped (`read_fastx` raises on a 0-record input, and one empty
-    path aborts the whole `VARCHAR[]` scan).
+    An empty file is kept: `execute`'s scan reads it as no records (`allow_empty`).
 
     An absent `refined_bins_dir` is refused, as `residue_split.py` refuses it:
     bin_refine creates it even when it refines no bin, and read as no bins it would
@@ -202,12 +200,10 @@ def _file_meta(genomes_dir: Path, refined_bins_dir: Path) -> list[tuple[str, str
     meta: list[tuple[str, str, str | None]] = []
     for name, kind in ((LCG_FILE, KIND_LCG), (NOLCG_FILE, KIND_UNBINNED)):
         path = genomes_dir / name
-        if path.is_file() and not is_empty_sequence_file(path):
+        if path.is_file():
             meta.append((str(path), kind, None))
     bin_files: dict[str, Path] = {}
     for path in _fasta_files(refined_bins_dir):
-        if is_empty_sequence_file(path):
-            continue
         bin_id = _local_id(path)
         if bin_id in bin_files:
             raise ValueError(
@@ -223,17 +219,19 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     meta = _file_meta(inputs.genomes_dir, inputs.refined_bins_dir)
 
     # A sample whose assembler produced no contig at all is a terminal no-data
-    # outcome — nothing to hash, not a failure.
+    # outcome — nothing to hash, not a failure: no contig FASTA, or (after pass 1)
+    # only empty ones.
+    no_contigs = StepNoData(
+        step_name=YAML_STEP_NAME,
+        reason=(
+            f"no contigs to hash for prep_sample_idx={inputs.prep_sample_idx} "
+            f"(no LCG at {inputs.genomes_dir}/{LCG_FILE}, no contigs at "
+            f"{inputs.genomes_dir}/{NOLCG_FILE}, no MAG under "
+            f"{inputs.refined_bins_dir})"
+        ),
+    )
     if not meta:
-        raise StepNoData(
-            step_name=YAML_STEP_NAME,
-            reason=(
-                f"no contigs to hash for prep_sample_idx={inputs.prep_sample_idx} "
-                f"(no LCG at {inputs.genomes_dir}/{LCG_FILE}, no contigs at "
-                f"{inputs.genomes_dir}/{NOLCG_FILE}, no MAG under "
-                f"{inputs.refined_bins_dir})"
-            ),
-        )
+        raise no_contigs
     paths = [row[0] for row in meta]
 
     workspace.mkdir(parents=True, exist_ok=True)
@@ -281,10 +279,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 f"  {canonical_sequence_hash_expr('rf.sequence1')} AS sequence_hash, "
                 "  CAST(length(rf.sequence1) AS BIGINT) AS sequence_length_bp "
                 f"FROM read_fastx(?, max_batch_bytes:='{READ_FASTX_MAX_BATCH_BYTES}', "
-                "  include_filepath:=true) rf "
+                "  include_filepath:=true, allow_empty:=true) rf "
                 "JOIN file_meta fm ON rf.filepath = fm.filepath",
                 [paths],
             )
+            if conn.execute("SELECT count(*) FROM contig").fetchone()[0] == 0:
+                raise no_contigs
 
             # Reduce the UNBINNED rows to the RESIDUE: drop the noLCG contigs a
             # refined bin already claims, matched on the canonical sequence_hash
@@ -348,7 +348,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 "    SELECT w.sequence_hash AS sequence_hash, "
                 f"      UNNEST({sequence_split_expr('rf.sequence1')}) AS c "
                 f"    FROM read_fastx(?, max_batch_bytes:='{READ_FASTX_MAX_BATCH_BYTES}', "
-                "      include_filepath:=true) rf "
+                "      include_filepath:=true, allow_empty:=true) rf "
                 "    JOIN file_meta fm ON rf.filepath = fm.filepath "
                 f"    JOIN winner w ON w.read_id = ({_READ_ID_EXPR})"
                 "  )"

@@ -201,18 +201,16 @@ def _fasta_upload_stream(fasta_path: Path) -> Iterator[UploadStream]:
     reader pulls from it lazily as the DoPut writer consumes batches — and
     closed on exit.
 
-    An empty FASTA is rejected up front with a clear message: `read_fastx`
-    raises a raw "Empty file" error on a zero-record input, so pre-check with
-    the shared `is_empty_sequence_file` (matching `stage_local_fasta`)."""
-    from qiita_common.duckdb_miint import is_empty_sequence_file
+    An empty FASTA is rejected up front with a clear message
+    (`holds_sequence_record`), before anything is uploaded."""
+    from qiita_common.duckdb_miint import holds_sequence_record
 
     from qiita_control_plane.miint import arrow_batches, connect_with_miint
 
-    if is_empty_sequence_file(fasta_path):
-        raise ValueError(f"FASTA file contains no records: {fasta_path}")
-
     conn = connect_with_miint()
     try:
+        if not holds_sequence_record(conn, fasta_path):
+            raise ValueError(f"FASTA file contains no records: {fasta_path}")
         # A second read of the FASTA, bounded by LIMIT 1 — `stage_local_fasta` warns
         # on the same predicate for the --local path, where it rides an existing scan
         # instead. What the masking costs is on `SOFT_MASK_WARNING`.

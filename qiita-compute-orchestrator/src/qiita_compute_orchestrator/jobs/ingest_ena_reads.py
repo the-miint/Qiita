@@ -3,12 +3,12 @@ sequenced_pool's reads from NCBI's SRA or from ENA into the DuckLake `read` tabl
 once. The archive-fetch analog of `ingest_reads`.
 
 Each run is fetched from the first source in `download_source` that has it (default SRA,
-then ENA): from SRA, miint's `read_sra` over the run's public `.sra` object
-(`sra_run_url`); from ENA, `read_ena_sequences` over its FASTQs, plus a paired run's
-unpaired FASTQ, which it skips (`_stage_run_reads`). Either way every spot is stored, an
-unpaired one with `sequence2` NULL, in spot order, and the staged reads are checked
-against the ENA Portal's counts (`_check_portal_counts`). Run metadata stays on ENA. A
-run SRA cannot supply falls back to the next source: no object, a kind `read_sra`
+then ENA): from SRA, miint's `read_ncbi_sra_sequences` by run accession; from ENA,
+`read_ena_sequences` over its FASTQs, plus a paired run's unpaired FASTQ, which it
+skips (`_stage_run_reads`). Either way every spot is stored, an unpaired one with
+`sequence2` NULL, in spot order, and the staged reads are checked against the ENA
+Portal's counts (`_check_portal_counts`). Run metadata stays on ENA. A run SRA cannot
+supply falls back to the next source: no object, a kind `read_ncbi_sra_sequences`
 refuses (cSRA, SRA Lite, consensus databases, unknown encodings), damage, a transient
 error that outlasted httpfs's retries (`MIINT_HTTP_RETRY_SETTINGS`), no reads, or spot
 and base counts that disagree with the ENA Portal's (`_check_portal_counts`);
@@ -34,9 +34,8 @@ transient failure fails the step so the ticket retries; on its last attempt
 unrecognized error (OOM, local staging), or no run stored, fails the step.
 
 Gotchas specific to the SRA source:
-- `read_sra` reads the object by byte range through httpfs, one request at a time
-  per run (docs/duckdb-miint.md, `read_sra`). What its checks cover, and what each
-  `IntegrityCheck` adds, is on `IntegrityCheck`.
+- What `read_ncbi_sra_sequences`'s checks cover, and what each `IntegrityCheck` adds,
+  is on `IntegrityCheck`.
 - `MIINT_ENA_PORTAL_URL_BASE` set (`MIINT_ENA_PORTAL_URL_BASE_VAR`) means miint's ENA reads
   go to a stand-in whose local copy is meant to win, so SRA is skipped. The check reads
   the job's own environment, where miint reads it, so it fires exactly where miint's
@@ -96,7 +95,6 @@ from qiita_common.models import FailureType, WorkTicketFailureStage
 from qiita_common.models.ena_import import (
     DEFAULT_DOWNLOAD_SOURCES,
     MAX_ENA_DOWNLOAD_RUN_CONCURRENCY,
-    SRA_BUCKET_URL,
     DownloadSource,
     FailedRunOutcome,
     IntegrityCheck,
@@ -296,12 +294,6 @@ class _SourceRefused(Exception):
     why."""
 
 
-def sra_run_url(run_accession: str) -> str:
-    """The public `.sra` object of `run_accession` in NCBI's bucket (`SRA_BUCKET_URL`):
-    `read_sra` takes a path, not a run accession (duckdb-miint#510)."""
-    return f"{SRA_BUCKET_URL}/sra/{run_accession}/{run_accession}"
-
-
 def _check_portal_counts(
     source: DownloadSource,
     run_accession: str,
@@ -374,7 +366,7 @@ def _stage_run_reads_sra(
     memory_gb: int,
     threads: int,
 ) -> tuple[int, int, int]:
-    """Read one run's `.sra` object via `read_sra` into the intermediate Parquet, the
+    """Read one run from SRA via `read_ncbi_sra_sequences` into the intermediate Parquet, the
     same six columns as `_stage_run_reads`, on a connection of its own. Returns the
     spot (row) count, how many of them are pairs, and their bases, for
     `_check_portal_counts`. Raises `duckdb.Error` (see `_is_sra_supply_error`)."""
@@ -383,9 +375,9 @@ def _stage_run_reads_sra(
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
         conn.execute(
             "COPY ( SELECT sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
-            "FROM read_sra(?) ) "
+            "FROM read_ncbi_sra_sequences(?) ) "
             f"TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
-            [sra_run_url(run_accession)],
+            [run_accession],
         )
     return _intermediate_counts(intermediate_path)
 
@@ -567,8 +559,8 @@ def _merge_unpaired(
     `sequence_index` in spot order. Returns the row count. The unpaired FASTQs are the
     ones `read_ena_sequences` skips (duckdb-miint#529).
 
-    `read_sra` returns spots in ascending order
-    (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`), so numbering by
+    `read_ncbi_sra_sequences` returns spots in order
+    (https://the-miint.github.io/duckdb-miint/insdc_ncbi/#read-sra-runs), so numbering by
     the spot number in `<run>.<spot>` gives SRA's rows SRA's `sequence_index`. The
     check reads only the read ids (the pairs' `read_id` column and the unpaired
     FASTQs). When the spots are exactly 1..N, each spot is its own `sequence_index`
@@ -621,7 +613,7 @@ def _merge_unpaired(
 def _is_unavailable(exc: BaseException) -> bool:
     """True for a network-shaped error, or a transient or zero HTTP status; status 0
     means no usable HTTP status, so it retries. httpfs, miint's ENA client and
-    `read_sra` raise duckdb.HTTPException with the status in `status_code`."""
+    `read_ncbi_sra_sequences` raise duckdb.HTTPException with the status in `status_code`."""
     status = getattr(exc, "status_code", None)
     return is_transient_error_text(str(exc)) or (
         status is not None and (status == 0 or is_transient_http_status(status))
@@ -707,14 +699,15 @@ def _classify_ena_fetch_error(
 
 def _is_sra_supply_error(run_accession: str, exc: Exception) -> bool:
     """True when `exc` says SRA could not supply the run, so the next source is asked:
-    counts that disagree (`_SourceRefused`), or a refusal or fetch failure `read_sra`
-    raised for the run, whose text starts `read_sra: <run>` (docs/duckdb-miint.md,
-    `read_sra`). Anything else, a local disk error or out of memory among them, is the
-    job's own failure."""
+    counts that disagree (`_SourceRefused`), or a refusal, fetch failure or damage
+    `read_ncbi_sra_sequences` raised for the run, whose text names it
+    `read_ncbi_sra_sequences: <run>: `
+    (https://the-miint.github.io/duckdb-miint/insdc_ncbi/#read-sra-runs). Anything
+    else, a local disk error or out of memory among them, is the job's own failure."""
     if isinstance(exc, _SourceRefused):
         return True
     return isinstance(exc, duckdb.IOException | duckdb.InvalidInputException) and (
-        f"read_sra: {run_accession}" in str(exc)
+        f"read_ncbi_sra_sequences: {run_accession}: " in str(exc)
     )
 
 

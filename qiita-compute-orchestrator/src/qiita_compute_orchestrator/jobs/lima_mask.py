@@ -36,14 +36,14 @@ lima does not emit an empty file and exit 0 — it exits 1 with `FATAL ... Could
 find matching barcodes!` and writes nothing, so `lima.sh` fails the step and this
 job never runs. (Control: the byte-identical BAM plus ONE adaptered read exits 0
 and clips it, so the trigger really is "no adapters anywhere", not the fixture.)
-The branch below is kept because it is one cheap line and `lima_out_fastq` is an
-external tool's file — but do not read it as the documented behavior of an
-adapter-free sample. What that sample SHOULD do (fail the ticket loudly, as it does
+The job reads `lima_out_fastq` with `allow_empty` because it is an external
+tool's file — but do not read that as the documented behavior of an adapter-free
+sample. What that sample SHOULD do (fail the ticket loudly, as it does
 now, versus mask every read out) is an assay decision, not a behavioral one, and is
 not settled here.
 
-`read_fastx` REJECTS an empty file (`Error: Empty file`), so the guard hands
-`infer_trim` an empty typed relation rather than letting it crash the step.
+An empty output reaches `infer_trim` as no clipped reads, so every pass read becomes
+`twist_no_adaptor`.
 """
 
 from __future__ import annotations
@@ -52,7 +52,6 @@ from pathlib import Path
 
 import duckdb
 from pydantic import BaseModel
-from qiita_common.duckdb_miint import is_empty_sequence_file
 from qiita_common.models import ReadMaskReason
 from qiita_common.parquet import validate_parquet_path
 
@@ -205,30 +204,20 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 )
                 carry_select = _carry_select(_INCOMING)
 
-            if is_empty_sequence_file(inputs.lima_out_fastq):
-                # A GUARD, not the adapter-free path: probed, lima FATALs rather than
-                # emitting an empty output, so the step fails before reaching here (see
-                # the module docstring). Kept only because `read_fastx` raises `Empty
-                # file` rather than returning zero rows, and this job must not crash on
-                # an external tool's file — hand infer_trim an empty typed relation.
-                conn.execute(
-                    f"CREATE VIEW {_QCD} AS "
-                    "SELECT NULL::BIGINT AS sequence_index, NULL::VARCHAR AS sequence "
-                    "WHERE false"
-                )
-            else:
-                # Match lima's output back to what we SENT it, on `read_id`. LEFT
-                # JOIN, not JOIN: a record whose name is not in `_ORIG` — a corrupted
-                # name, a stale output, or a read we deliberately excluded (a
-                # spike-in) — must surface as a NULL key for the guard to raise on,
-                # not vanish and silently become `twist_no_adaptor`. `sequence_index`
-                # comes from `_ORIG`, so it pairs with the same-named column there.
-                conn.execute(
-                    f"CREATE VIEW {_QCD} AS "
-                    "SELECT o.sequence_index AS sequence_index, f.sequence1 AS sequence "
-                    f"FROM read_fastx('{lima_sql}') f "
-                    f"LEFT JOIN {_ORIG} o ON o.read_id = f.read_id"
-                )
+            # Match lima's output back to what we SENT it, on `read_id`. LEFT
+            # JOIN, not JOIN: a record whose name is not in `_ORIG` — a corrupted
+            # name, a stale output, or a read we deliberately excluded (a
+            # spike-in) — must surface as a NULL key for the guard to raise on,
+            # not vanish and silently become `twist_no_adaptor`. `sequence_index`
+            # comes from `_ORIG`, so it pairs with the same-named column there.
+            # `allow_empty`: an empty lima output reads as no records (the module
+            # docstring says why one does not arrive from the lima step).
+            conn.execute(
+                f"CREATE VIEW {_QCD} AS "
+                "SELECT o.sequence_index AS sequence_index, f.sequence1 AS sequence "
+                f"FROM read_fastx('{lima_sql}', allow_empty := true) f "
+                f"LEFT JOIN {_ORIG} o ON o.read_id = f.read_id"
+            )
             _assert_lima_reads_are_known(conn, inputs.lima_out_fastq)
             # One row per ORIGINAL (pass) read. `infer_trim` returns NULL/NULL for a
             # read lima omitted -> twist_no_adaptor with zero trims. Single-end, so
