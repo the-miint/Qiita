@@ -149,7 +149,7 @@ sync until the broader cleanup happens:
   — Docker-mode Postgres user/password/db/port/major version
 - [`tests/integration/conftest.py`](../../tests/integration/conftest.py)
   — DB-name literals in the catalog-reset SQL
-- [`qiita-data-plane/src/ducklake.rs`](../../qiita-data-plane/src/ducklake.rs)
+- [`qiita-data-plane/src/test_catalog.rs`](../../qiita-data-plane/src/test_catalog.rs)
   — Rust test-fixture connection string fallback
 - [`Makefile`](../../Makefile) — `PG_PSQL`, `test-integration-rust` recipe SQL,
   the `dev-setup` Postgres install hint
