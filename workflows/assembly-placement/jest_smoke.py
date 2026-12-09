@@ -10,7 +10,9 @@ consensus.
 
 Also asserts each null comes out byte for byte the same when made again on another
 thread count: reference-index-register's retry accepts a null already in the build only
-when it is the one the step made (`krepp_index_register.place_nulls`).
+when it is the one the step made (`krepp_index_register.place_nulls`). And asserts the
+driver's JEST run leaves the nulls it is given as they were (bytes, inode, mtime):
+`contig_place` hands them over as hard links to the build's sealed master copy.
 
 Run as `python3 jest_smoke.py <work dir>`, with `JEST` on PATH.
 """
@@ -88,6 +90,10 @@ def main(work_dir: str) -> None:
             }
         )
     )
+    nulls = {
+        name: ((jest / name).read_bytes(), (jest / name).stat().st_ino, (jest / name).stat().st_mtime_ns)
+        for name in ("pre_null.json", "post_null.json")
+    }  # fmt: skip
     (work / "out").mkdir()
     (work / "jest_work").mkdir()
     driver = Path(__file__).with_name("jest_filter.py")
@@ -102,6 +108,13 @@ def main(work_dir: str) -> None:
         ],
         check=True,
     )
+    for name, before in nulls.items():
+        after = (
+            (jest / name).read_bytes(),
+            (jest / name).stat().st_ino,
+            (jest / name).stat().st_mtime_ns,
+        )
+        assert after == before, f"the driver's JEST run changed {name}"  # fmt: skip
     result = work / "out" / "jest_result"
     rows = {
         f: (post_p, passed)

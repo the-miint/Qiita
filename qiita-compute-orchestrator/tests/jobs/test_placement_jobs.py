@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from pathlib import Path
 
 import duckdb
 import pyarrow as pa
@@ -26,6 +27,7 @@ from qiita_common.placement_constants import (
 from qiita_compute_orchestrator.jobs import _placement, contig_place, njoin_place, placement_load
 from qiita_compute_orchestrator.jobs._assembly_subjects import MIN_RESIDUE_LENGTH_BP
 from qiita_compute_orchestrator.krepp_build import (
+    JEST_FILES,
     MANIFEST_JEST_NULL_TRIALS_KEY,
     MANIFEST_JEST_VERSION_KEY,
 )
@@ -64,7 +66,7 @@ def build(krepp_built_index, tmp_path, monkeypatch):
     (folder / MANIFEST).write_text(
         json.dumps({MANIFEST_JEST_NULL_TRIALS_KEY: 3, MANIFEST_JEST_VERSION_KEY: JEST_VERSION})
     )
-    b = _placement.Build(reference_index_idx=77, folder=folder)
+    b = _placement.Build(reference_index_idx=77, folder=folder, master=folder)
     for module in (contig_place, njoin_place):
         monkeypatch.setattr(module, "open_build", lambda *_a: b)
 
@@ -167,6 +169,9 @@ async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_pat
         "pre_null.json",
         "settings.json",
     ]
+    for rel in JEST_FILES:
+        linked = out["jest_inputs"] / Path(rel).name
+        assert linked.samefile(build.master / rel), f"{rel} is a link to the master copy"
 
 
 @pytest.mark.parametrize(
