@@ -42,6 +42,7 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_RUN,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     ComputeTarget,
     FailureType,
@@ -779,7 +780,7 @@ async def test_import_sequenced_sample_from_run_regular_user_admin_tier_passes(c
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="admin",
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     bs_idx = await _seed_biosample_linked_to_study(
@@ -1646,7 +1647,7 @@ async def test_list_sequenced_sample_idxs_regular_user_role_403(ctx):
         URL_SEQUENCED_SAMPLE_LIST_BY_RUN.format(sequencing_run_idx=seeded["run_idx"])
     )
     assert resp.status_code == 403
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 async def test_list_sequenced_sample_idxs_nonexistent_run_404(ctx):
@@ -2006,7 +2007,7 @@ async def test_list_pool_samples_regular_user_role_403(ctx):
         )
     )
     assert resp.status_code == 403
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 # ===========================================================================
@@ -2105,7 +2106,7 @@ async def test_list_sequenced_sample_idxs_in_study_viewer_access_returns_payload
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="viewer",
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["admin_session"]["principal_idx"],
     )
 
@@ -2381,7 +2382,7 @@ async def test_get_sequenced_sample_wet_lab_admin_no_metadata(ctx):
     assert rj == expected
 
     # ETag is set in RFC 7232 quoted form; opaque to the test beyond shape.
-    etag = resp.headers["ETag"]
+    etag = resp.headers[ETAG_HEADER]
     assert etag.startswith('"') and etag.endswith('"')
 
 
@@ -2429,13 +2430,13 @@ async def test_get_sequenced_sample_carries_global_metadata(ctx):
         "design_description": {
             "display_name": "Design description",
             "description": None,
-            "data_type": "text",
+            "data_type": FieldDataType.TEXT,
             "value": "amp-007",
         },
         "title": {
             "display_name": "Title",
             "description": None,
-            "data_type": "text",
+            "data_type": FieldDataType.TEXT,
             "value": "Wet-lab amplicon prep 007",
         },
     }
@@ -2493,7 +2494,7 @@ async def test_get_sequenced_sample_carries_missing_reason_marker(ctx):
         internal_name: {
             "display_name": display_name,
             "description": None,
-            "data_type": "numeric",
+            "data_type": FieldDataType.NUMERIC,
             "value": {"kind": "missing_reason", "idx": reason_idx, "name": reason_name},
         },
     }
@@ -2549,7 +2550,7 @@ async def test_get_sequenced_sample_carries_terminology_term(ctx):
         internal_name: {
             "display_name": display_name,
             "description": None,
-            "data_type": "terminology",
+            "data_type": FieldDataType.TERMINOLOGY,
             "value": {
                 "kind": "terminology_term",
                 "idx": term_row["idx"],
@@ -2624,7 +2625,7 @@ async def test_get_sequenced_sample_regular_user_role_403(ctx):
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"])
     )
     assert resp.status_code == 403
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 async def test_get_sequenced_sample_nonexistent_404(ctx):
@@ -2671,7 +2672,7 @@ async def _get_etag(client, sequenced_sample_idx: int) -> str:
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=sequenced_sample_idx)
     )
     assert resp.status_code == 200, resp.text
-    return resp.headers["ETag"]
+    return resp.headers[ETAG_HEADER]
 
 
 # ===========================================================================
@@ -2688,7 +2689,7 @@ async def test_patch_sequenced_sample_single_field_writes_and_bumps_etag(ctx):
     resp = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"]),
         json={"ena_experiment_accession": "ERX9000001"},
-        headers={"If-Match": pre_etag},
+        headers={IF_MATCH_HEADER: pre_etag},
     )
     assert resp.status_code == 200, resp.text
     rj = resp.json()
@@ -2705,7 +2706,7 @@ async def test_patch_sequenced_sample_single_field_writes_and_bumps_etag(ctx):
     assert rj == expected
 
     # ETag bumps off the bumped sequenced_sample.updated_at via the trigger.
-    new_etag = resp.headers["ETag"]
+    new_etag = resp.headers[ETAG_HEADER]
     assert new_etag != pre_etag
     assert new_etag.startswith('"') and new_etag.endswith('"')
 
@@ -2727,7 +2728,7 @@ async def test_patch_sequenced_sample_all_subtype_fields(ctx):
     resp = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"]),
         json=body,
-        headers={"If-Match": pre_etag},
+        headers={IF_MATCH_HEADER: pre_etag},
     )
     assert resp.status_code == 200, resp.text
     rj = resp.json()
@@ -2755,7 +2756,7 @@ async def test_patch_sequenced_sample_system_admin_happy_path(ctx):
     resp = await ctx["admin"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"]),
         json={"submission_error": "transient ENA outage"},
-        headers={"If-Match": pre_etag},
+        headers={IF_MATCH_HEADER: pre_etag},
     )
     assert resp.status_code == 200, resp.text
     rj = resp.json()
@@ -2824,7 +2825,7 @@ async def test_patch_sequenced_sample_stale_if_match_412(ctx):
     r1 = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"]),
         json={"ena_experiment_accession": "ERX1"},
-        headers={"If-Match": pre_etag},
+        headers={IF_MATCH_HEADER: pre_etag},
     )
     assert r1.status_code == 200, r1.text
 
@@ -2832,7 +2833,7 @@ async def test_patch_sequenced_sample_stale_if_match_412(ctx):
     r2 = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"]),
         json={"ena_run_accession": "ERR1"},
-        headers={"If-Match": pre_etag},
+        headers={IF_MATCH_HEADER: pre_etag},
     )
     assert r2.status_code == 412
     assert r2.json()["detail"] == "If-Match did not match"
@@ -2858,7 +2859,7 @@ async def test_patch_sequenced_sample_anonymous_401(ctx):
         resp = await anon.patch(
             URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"]),
             json={"ena_experiment_accession": "ERX1"},
-            headers={"If-Match": pre_etag},
+            headers={IF_MATCH_HEADER: pre_etag},
         )
     assert resp.status_code == 401
 
@@ -2877,7 +2878,7 @@ async def test_patch_sequenced_sample_non_admin_no_scope_403(ctx, no_prep_sample
     resp = await no_prep_sample_write_client.patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"]),
         json={"ena_experiment_accession": "ERX1"},
-        headers={"If-Match": pre_etag},
+        headers={IF_MATCH_HEADER: pre_etag},
     )
     assert resp.status_code == 403
 
@@ -2892,10 +2893,10 @@ async def test_patch_sequenced_sample_regular_user_role_403(
     resp = await regular_user_with_prep_sample_write_client.patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"]),
         json={"ena_experiment_accession": "ERX1"},
-        headers={"If-Match": pre_etag},
+        headers={IF_MATCH_HEADER: pre_etag},
     )
     assert resp.status_code == 403
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 async def test_patch_sequenced_sample_service_account_403_pending_restructure(ctx):
@@ -2953,10 +2954,10 @@ async def test_patch_sequenced_sample_service_account_403_pending_restructure(ct
         resp = await svc.patch(
             URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"]),
             json={"submission_error": "subsystem-recorded"},
-            headers={"If-Match": pre_etag},
+            headers={IF_MATCH_HEADER: pre_etag},
         )
     assert resp.status_code == 403, resp.text
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 async def test_patch_sequenced_sample_nonexistent_404(ctx):
@@ -2966,7 +2967,7 @@ async def test_patch_sequenced_sample_nonexistent_404(ctx):
     resp = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=max_ss + 100_000),
         json={"ena_experiment_accession": "ERX1"},
-        headers={"If-Match": '"2026-01-01T00:00:00+00:00"'},
+        headers={IF_MATCH_HEADER: '"2026-01-01T00:00:00+00:00"'},
     )
     assert resp.status_code == 404
     assert "sequenced_sample" in resp.json()["detail"]
@@ -2985,7 +2986,7 @@ async def test_patch_sequenced_sample_retired_prep_sample_409(ctx):
     resp = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"]),
         json={"ena_experiment_accession": "ERX1"},
-        headers={"If-Match": pre_etag},
+        headers={IF_MATCH_HEADER: pre_etag},
     )
     assert resp.status_code == 409
     assert "retired" in resp.json()["detail"]
@@ -3002,7 +3003,7 @@ async def test_patch_sequenced_sample_ena_experiment_accession_collision_409(ctx
     r1 = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=a["sequenced_sample_idx"]),
         json={"ena_experiment_accession": "ERX_DUP"},
-        headers={"If-Match": etag_a},
+        headers={IF_MATCH_HEADER: etag_a},
     )
     assert r1.status_code == 200, r1.text
 
@@ -3010,7 +3011,7 @@ async def test_patch_sequenced_sample_ena_experiment_accession_collision_409(ctx
     r2 = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=b["sequenced_sample_idx"]),
         json={"ena_experiment_accession": "ERX_DUP"},
-        headers={"If-Match": etag_b},
+        headers={IF_MATCH_HEADER: etag_b},
     )
     assert r2.status_code == 409
     assert r2.json()["detail"] == "ena_experiment_accession already in use"
@@ -3026,7 +3027,7 @@ async def test_patch_sequenced_sample_ena_run_accession_collision_409(ctx):
     r1 = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=a["sequenced_sample_idx"]),
         json={"ena_run_accession": "ERR_DUP"},
-        headers={"If-Match": etag_a},
+        headers={IF_MATCH_HEADER: etag_a},
     )
     assert r1.status_code == 200, r1.text
 
@@ -3034,7 +3035,7 @@ async def test_patch_sequenced_sample_ena_run_accession_collision_409(ctx):
     r2 = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=b["sequenced_sample_idx"]),
         json={"ena_run_accession": "ERR_DUP"},
-        headers={"If-Match": etag_b},
+        headers={IF_MATCH_HEADER: etag_b},
     )
     assert r2.status_code == 409
     assert r2.json()["detail"] == "ena_run_accession already in use"
@@ -3052,7 +3053,7 @@ async def test_patch_sequenced_sample_empty_body_422(ctx):
     resp = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"]),
         json={},
-        headers={"If-Match": pre_etag},
+        headers={IF_MATCH_HEADER: pre_etag},
     )
     assert resp.status_code == 422
 
@@ -3064,7 +3065,7 @@ async def test_patch_sequenced_sample_extra_field_422(ctx):
     resp = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"]),
         json={"ena_experiment_accession": "ERX1", "not_a_field": 5},
-        headers={"If-Match": pre_etag},
+        headers={IF_MATCH_HEADER: pre_etag},
     )
     assert resp.status_code == 422
 
@@ -3077,7 +3078,7 @@ async def test_patch_sequenced_sample_supertype_field_422(ctx):
     resp = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=seeded["sequenced_sample_idx"]),
         json={"owner_idx": ctx["wet_session"]["principal_idx"]},
-        headers={"If-Match": pre_etag},
+        headers={IF_MATCH_HEADER: pre_etag},
     )
     assert resp.status_code == 422
 
@@ -3265,7 +3266,7 @@ async def test_list_run_samples_regular_user_role_403(ctx):
         URL_SEQUENCED_SAMPLE_LIST_BY_RUN_FULL.format(sequencing_run_idx=run_idx)
     )
     assert resp.status_code == 403
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 async def test_list_run_samples_anonymous_401(ctx):
@@ -3587,13 +3588,13 @@ async def test_get_sequenced_sample_in_study_returns_global_and_local_metadata(c
             "design_description": {
                 "display_name": "Design description",
                 "description": None,
-                "data_type": "text",
+                "data_type": FieldDataType.TEXT,
                 "value": "amp-007",
             },
             "title": {
                 "display_name": "Title",
                 "description": None,
-                "data_type": "text",
+                "data_type": FieldDataType.TEXT,
                 "value": "Wet-lab amplicon prep 007",
             },
         },
@@ -3605,13 +3606,13 @@ async def test_get_sequenced_sample_in_study_returns_global_and_local_metadata(c
         local_display_name: {
             "display_name": local_display_name,
             "description": None,
-            "data_type": "text",
+            "data_type": FieldDataType.TEXT,
             "value": "LOCAL-1",
         }
     }
     assert rj == expected
 
-    etag = resp.headers["ETag"]
+    etag = resp.headers[ETAG_HEADER]
     assert etag.startswith('"') and etag.endswith('"')
 
 
@@ -3625,7 +3626,7 @@ async def test_get_sequenced_sample_in_study_admin_tier_returns_response(ctx):
         ctx,
         study_idx=seeded["study_idx"],
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="admin",
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
 
@@ -3648,7 +3649,7 @@ async def test_get_sequenced_sample_in_study_admin_tier_returns_response(ctx):
     expected["local_metadata"] = {}
     assert rj == expected
 
-    etag = resp.headers["ETag"]
+    etag = resp.headers[ETAG_HEADER]
     assert etag.startswith('"') and etag.endswith('"')
 
 
@@ -3664,7 +3665,7 @@ async def test_get_sequenced_sample_in_study_viewer_and_member_read(ctx, tier):
         ctx,
         study_idx=seeded["study_idx"],
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=tier,
+        access_tier=tier,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
 
@@ -4258,7 +4259,7 @@ async def test_patch_sequenced_sample_metadata_viewer_tier_403(ctx):
         ctx,
         study_idx=seeded["study_idx"],
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="viewer",
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     resp = await _patch_sequenced_metadata(
@@ -4278,7 +4279,7 @@ async def test_patch_sequenced_sample_metadata_member_tier_writes(ctx):
         ctx,
         study_idx=seeded["study_idx"],
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="member",
+        access_tier=Tier.MEMBER,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     resp = await _patch_sequenced_metadata(
@@ -4322,7 +4323,7 @@ async def test_patch_sequenced_sample_metadata_admin_tier_writes(ctx):
         ctx,
         study_idx=seeded["study_idx"],
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="admin",
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     resp = await _patch_sequenced_metadata(
@@ -4622,8 +4623,9 @@ async def test_import_staged_check_reads_under_the_run_lock(ctx):
             )
             await asyncio.wait_for(_observed_waiter_on_run_lock(ctx["pool"], run_idx), timeout=10)
             await conn.execute(
-                "UPDATE qiita.work_ticket SET state = 'processing' WHERE work_ticket_idx = $1",
+                "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
                 ticket_idx,
+                WorkTicketState.PROCESSING.value,
             )
     finally:
         await ctx["pool"].release(conn)
@@ -5015,7 +5017,7 @@ async def test_list_sequenced_pools_in_study_viewer_access_allowed(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="viewer",
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["admin_session"]["principal_idx"],
     )
     run_idx, pool_idx = await _seed_run_and_pool(ctx, "pv")
@@ -5411,7 +5413,7 @@ async def _patch_sample(ctx, sample: dict, body: dict, *, etag: str | None = Non
     return await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=sample["sequenced_sample_idx"]),
         json=body,
-        headers={"If-Match": etag},
+        headers={IF_MATCH_HEADER: etag},
     )
 
 

@@ -49,6 +49,7 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_STEP_LOGS,
 )
 from qiita_common.auth_constants import BEARER_PREFIX, SystemRole
+from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
     EXPORT_ENTITY_ID,
@@ -4781,7 +4782,7 @@ def test_patch_subcommand_get_etag_then_patch_if_match(
         requests.append({"method": method, "url": url, "headers": headers, "json": json})
         if method == "GET":
             return _httpx.Response(
-                200, json={}, headers={"ETag": "etag-v1"}, request=_httpx.Request(method, url)
+                200, json={}, headers={ETAG_HEADER: "etag-v1"}, request=_httpx.Request(method, url)
             )
         return _httpx.Response(200, json={"ok": True}, request=_httpx.Request(method, url))
 
@@ -4794,7 +4795,7 @@ def test_patch_subcommand_get_etag_then_patch_if_match(
     get_req, patch_req = requests
     assert get_req["url"] == f"https://q.example.test{expected_url}"
     assert patch_req["url"] == f"https://q.example.test{expected_url}"
-    assert patch_req["headers"]["If-Match"] == "etag-v1"
+    assert patch_req["headers"][IF_MATCH_HEADER] == "etag-v1"
     assert patch_req["headers"]["Authorization"] == f"{BEARER_PREFIX}qk_test"
     assert patch_req["json"] == expected_body
 
@@ -4828,7 +4829,10 @@ def test_patch_subcommand_conflict_exits_1(monkeypatch, capsys):
     def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
         if method == "GET":
             return _httpx.Response(
-                200, json={}, headers={"ETag": "etag-stale"}, request=_httpx.Request(method, url)
+                200,
+                json={},
+                headers={ETAG_HEADER: "etag-stale"},
+                request=_httpx.Request(method, url),
             )
         return _httpx.Response(
             412, json={"detail": "If-Match did not match"}, request=_httpx.Request(method, url)

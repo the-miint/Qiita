@@ -12,6 +12,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 from qiita_common.api_paths import URL_BIOSAMPLE_BY_STUDY
+from qiita_common.http_headers import ETAG_HEADER
 from qiita_common.models import FieldDataType, Tier
 from qiita_common.models.biosample import BIOSAMPLE_DISPLAY_HOST_TAXON_ID
 
@@ -24,10 +25,8 @@ from .conftest import (
     _STUDY_FIELD_MEMBER_FLOOR_AUTHZ,
     SAMPLE_FIELD_SURFACES,
     STUDY_FIELD_CREATE_AUTHZ_CASES,
-    _grant_study_access,
     _seed_authz_case_study,
     _seed_field_global,
-    _seed_study,
     assert_study_field_authz,
     etag_for_row,
     get_study_field,
@@ -80,27 +79,14 @@ def _surface_id(surface):
     return surface.idx_key.removesuffix("_study_field_idx")
 
 
-async def _study_with_admin_grant(ctx, suffix):
-    """Seed a study owned by the wet-lab session and grant the user session
-    ADMIN on it, so that no tier rule refuses the field edits under test.
-    """
-    study_idx = await _seed_study(ctx, owner_idx=ctx["wet_session"]["principal_idx"], suffix=suffix)
-    await _grant_study_access(
-        ctx,
-        study_idx=study_idx,
-        principal_idx=ctx["user_session"]["principal_idx"],
-        tier="admin",
-        granted_by_idx=ctx["wet_session"]["principal_idx"],
-    )
-    return study_idx
-
-
 @pytest.mark.parametrize("surface", SAMPLE_FIELD_SURFACES, ids=_surface_id)
 async def test_create_study_field_accepts_unique_in_study(ctx, surface):
     """Tests the case where a purely-local field of an eligible type is created
     with study-local uniqueness: the flag comes back on the 201 body.
     """
-    study_idx = await _study_with_admin_grant(ctx, "uis-ok")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="uis-ok"
+    )
     display_name = unique_field_name("Local")
 
     resp = await post_study_field(
@@ -108,7 +94,7 @@ async def test_create_study_field_accepts_unique_in_study(ctx, surface):
         client=ctx["user"],
         study_idx=study_idx,
         display_name=display_name,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
         unique_in_study=True,
     )
 
@@ -121,14 +107,16 @@ async def test_create_study_field_defaults_unique_in_study_false(ctx, surface):
     """Tests the case where a field is created without asking for uniqueness:
     the stored policy is off, and the response says so.
     """
-    study_idx = await _study_with_admin_grant(ctx, "uis-def")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="uis-def"
+    )
 
     resp = await post_study_field(
         surface=surface,
         client=ctx["user"],
         study_idx=study_idx,
         display_name=unique_field_name("Local"),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 201, resp.text
@@ -143,7 +131,9 @@ async def test_create_study_field_rejects_unique_on_ineligible_type(ctx, surface
     reached, and says which rule was broken rather than reporting a database
     rejection.
     """
-    study_idx = await _study_with_admin_grant(ctx, "uis-inelig")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="uis-inelig"
+    )
     # A terminology field is rejected for want of terminology_idx before
     # uniqueness is considered, so supply one to reach the rule under test.
     extra = {}
@@ -169,7 +159,9 @@ async def test_create_study_field_rejects_unique_on_linked_field(ctx, surface):
     """Tests the case where a globally-linked field asks for study-local
     uniqueness: the linked mode refuses it alongside the inherited columns.
     """
-    study_idx = await _study_with_admin_grant(ctx, "uis-linked")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="uis-linked"
+    )
 
     resp = await post_study_field(
         surface=surface,
@@ -189,14 +181,16 @@ async def test_list_study_fields_reports_unique_in_study(ctx, surface):
     """Tests the case where a flagged field is read back through the list
     route: the stored policy travels on the read, not just the create.
     """
-    study_idx = await _study_with_admin_grant(ctx, "uis-list")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="uis-list"
+    )
     display_name = unique_field_name("Local")
     await post_study_field(
         surface=surface,
         client=ctx["user"],
         study_idx=study_idx,
         display_name=display_name,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
         unique_in_study=True,
     )
 
@@ -219,7 +213,7 @@ async def _seed_terminology(ctx):
     return terminology_idx
 
 
-async def _seed_editable_field(ctx, surface, *, study_idx, data_type="text", **body):
+async def _seed_editable_field(ctx, surface, *, study_idx, data_type=FieldDataType.TEXT, **body):
     """Create one purely-local field on `study_idx` and return its idx."""
     resp = await post_study_field(
         surface=surface,
@@ -288,7 +282,7 @@ async def test_patch_study_field_authz(
             client=ctx_["wet"],
             study_idx=study_idx,
             display_name=unique_field_name("Authz"),
-            data_type="text",
+            data_type=FieldDataType.TEXT,
         )
         assert resp.status_code == 201, resp.text
         field_idx = resp.json()[surface_.idx_key]
@@ -317,7 +311,9 @@ async def test_patch_study_field_edits_and_returns_new_etag(ctx, surface):
     """Tests the case where a cosmetic edit succeeds: the body reflects the
     change and the ETag moves, so a caller's next If-Match is the new one.
     """
-    study_idx = await _study_with_admin_grant(ctx, "pat-ok")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="pat-ok"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx)
     before = await _etag(ctx, surface, field_idx)
 
@@ -332,8 +328,8 @@ async def test_patch_study_field_edits_and_returns_new_etag(ctx, surface):
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["description"] == "edited"
-    assert resp.headers["ETag"] != before
-    assert resp.headers["ETag"] == await _etag(ctx, surface, field_idx)
+    assert resp.headers[ETAG_HEADER] != before
+    assert resp.headers[ETAG_HEADER] == await _etag(ctx, surface, field_idx)
 
 
 @pytest.mark.parametrize("surface", SAMPLE_FIELD_SURFACES, ids=_surface_id)
@@ -341,7 +337,9 @@ async def test_patch_study_field_without_if_match_428(ctx, surface):
     """Tests the case where a caller omits If-Match: the edit is refused
     rather than applied without concurrency control.
     """
-    study_idx = await _study_with_admin_grant(ctx, "pat-428")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="pat-428"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx)
 
     resp = await patch_study_field(
@@ -361,7 +359,9 @@ async def test_patch_study_field_stale_if_match_412(ctx, surface):
     """Tests the case where a caller's ETag predates someone else's edit: the
     second write is refused instead of silently overwriting the first.
     """
-    study_idx = await _study_with_admin_grant(ctx, "pat-412")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="pat-412"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx)
     stale = await _etag(ctx, surface, field_idx)
     first = await patch_study_field(
@@ -391,7 +391,9 @@ async def test_patch_study_field_enables_unique_in_study(ctx, surface):
     """Tests the case where a study decides after the fact that a field
     identifies its samples: the policy is switched on and reads back.
     """
-    study_idx = await _study_with_admin_grant(ctx, "pat-uniq")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="pat-uniq"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx)
 
     resp = await patch_study_field(
@@ -413,7 +415,9 @@ async def test_patch_study_field_unique_on_ineligible_type_422(ctx, surface, dat
     """Tests the case where uniqueness is asked for on a field whose type cannot
     carry it: the stored type decides, since the body carries no type of its own.
     """
-    study_idx = await _study_with_admin_grant(ctx, "pat-inelig")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="pat-inelig"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type=data_type)
 
     resp = await patch_study_field(
@@ -438,7 +442,9 @@ async def test_patch_study_field_inherited_attribute_on_linked_422(ctx, surface,
     """Tests the case where an attribute the global field owns is set on a
     linked row: it is refused, since the linked row stores none of them.
     """
-    study_idx = await _study_with_admin_grant(ctx, "pat-linked")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="pat-linked"
+    )
     global_idx = await _seed_field_global(ctx, surface=surface, label="pat")
     created = await post_study_field(
         surface=surface,
@@ -468,14 +474,16 @@ async def test_patch_study_field_display_name_collision_409(ctx, surface):
     """Tests the case where a rename takes a name another field on the study
     already holds: the study's field names stay distinct.
     """
-    study_idx = await _study_with_admin_grant(ctx, "pat-dup")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="pat-dup"
+    )
     taken = unique_field_name("Taken")
     first = await post_study_field(
         surface=surface,
         client=ctx["user"],
         study_idx=study_idx,
         display_name=taken,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
     assert first.status_code == 201, first.text
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx)
@@ -498,8 +506,12 @@ async def test_patch_study_field_from_another_study_404(ctx, surface):
     """Tests the case where the field exists but belongs to a different study:
     the answer is 404, not 403, so it does not confirm the field elsewhere.
     """
-    owning_study_idx = await _study_with_admin_grant(ctx, "pat-own")
-    other_study_idx = await _study_with_admin_grant(ctx, "pat-other")
+    owning_study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="pat-own"
+    )
+    other_study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="pat-other"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=owning_study_idx)
 
     resp = await patch_study_field(
@@ -517,7 +529,9 @@ async def test_patch_study_field_from_another_study_404(ctx, surface):
 @pytest.mark.parametrize("surface", SAMPLE_FIELD_SURFACES, ids=_surface_id)
 async def test_patch_study_field_absent_404(ctx, surface):
     """Tests the case where the field idx names no row at all."""
-    study_idx = await _study_with_admin_grant(ctx, "pat-absent")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="pat-absent"
+    )
 
     resp = await patch_study_field(
         surface=surface,
@@ -541,7 +555,9 @@ async def test_get_study_field_returns_the_row_and_an_etag(ctx, surface):
     """Tests the case where one field is read by idx: the body is the same
     shape the list route returns for that row, and the header carries the tag.
     """
-    study_idx = await _study_with_admin_grant(ctx, "get-ok")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="get-ok"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx)
 
     resp = await get_study_field(
@@ -551,7 +567,7 @@ async def test_get_study_field_returns_the_row_and_an_etag(ctx, surface):
     assert resp.status_code == 200, resp.text
     listed = await ctx["user"].get(surface.url_template.format(study_idx=study_idx))
     assert resp.json() in listed.json()
-    assert resp.headers["ETag"] == await _etag(ctx, surface, field_idx)
+    assert resp.headers[ETAG_HEADER] == await _etag(ctx, surface, field_idx)
 
 
 @pytest.mark.parametrize("surface", SAMPLE_FIELD_SURFACES, ids=_surface_id)
@@ -560,7 +576,9 @@ async def test_get_study_field_etag_is_accepted_as_if_match(ctx, surface):
     it: the read's ETag is the If-Match the edit wants, with no out-of-band
     knowledge of how the tag is built.
     """
-    study_idx = await _study_with_admin_grant(ctx, "get-rt")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="get-rt"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx)
 
     read = await get_study_field(
@@ -573,7 +591,7 @@ async def test_get_study_field_etag_is_accepted_as_if_match(ctx, surface):
         client=ctx["user"],
         study_idx=study_idx,
         study_field_idx=field_idx,
-        if_match=read.headers["ETag"],
+        if_match=read.headers[ETAG_HEADER],
         description="edited",
     )
 
@@ -586,13 +604,15 @@ async def test_create_study_field_etag_is_accepted_as_if_match(ctx, surface):
     create response's ETag is enough, so minting and editing need no read
     between them.
     """
-    study_idx = await _study_with_admin_grant(ctx, "post-rt")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="post-rt"
+    )
     created = await post_study_field(
         surface=surface,
         client=ctx["user"],
         study_idx=study_idx,
         display_name=unique_field_name("Minted"),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
     assert created.status_code == 201, created.text
 
@@ -601,7 +621,7 @@ async def test_create_study_field_etag_is_accepted_as_if_match(ctx, surface):
         client=ctx["user"],
         study_idx=study_idx,
         study_field_idx=created.json()[surface.idx_key],
-        if_match=created.headers["ETag"],
+        if_match=created.headers[ETAG_HEADER],
         description="edited",
     )
 
@@ -613,8 +633,12 @@ async def test_get_study_field_from_another_study_404(ctx, surface):
     """Tests the case where a field is addressed under a study that does not
     hold it: the read answers 404 rather than confirming it exists elsewhere.
     """
-    holding_study_idx = await _study_with_admin_grant(ctx, "get-holder")
-    other_study_idx = await _study_with_admin_grant(ctx, "get-other")
+    holding_study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="get-holder"
+    )
+    other_study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="get-other"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=holding_study_idx)
 
     resp = await get_study_field(
@@ -632,7 +656,9 @@ async def test_get_study_field_absent_404(ctx, surface):
     """Tests the case where no field carries the path's idx: the read answers
     404 with the same wording an out-of-study field gets.
     """
-    study_idx = await _study_with_admin_grant(ctx, "get-absent")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="get-absent"
+    )
 
     resp = await get_study_field(
         surface=surface,
@@ -655,7 +681,9 @@ async def test_patch_study_field_enable_unique_over_duplicates_409(ctx, surface)
     of its samples already share a value: the change is refused whole, so the
     field never ends up claiming a distinctness its data does not have.
     """
-    study_idx = await _study_with_admin_grant(ctx, "uniq-dup")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="uniq-dup"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx)
     for _ in range(2):
         await seed_sample_with_value(
@@ -682,7 +710,9 @@ async def test_patch_study_field_enable_unique_over_missing_marker_422(ctx, surf
     of its samples carries a missing-value marker: a field that identifies
     samples cannot hold a sample it has not named.
     """
-    study_idx = await _study_with_admin_grant(ctx, "uniq-miss")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="uniq-miss"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx)
     await seed_sample_with_value(
         ctx,
@@ -715,7 +745,9 @@ async def test_patch_study_field_unique_on_published_sample_409(ctx, surface):
     Only the declaring direction reaches publication. Clearing the policy is
     refused before the write, which the relax test below pins.
     """
-    study_idx = await _study_with_admin_grant(ctx, "uniq-pub")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="uniq-pub"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, unique_in_study=False)
     await seed_sample_with_value(
         ctx,
@@ -750,7 +782,9 @@ async def test_patch_study_field_relax_unique_in_study_422(ctx, surface, publish
     The published arm pins the order: this refusal answers before publication
     does, because it is judged ahead of the write the publication lock guards.
     """
-    study_idx = await _study_with_admin_grant(ctx, "uniq-relax")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="uniq-relax"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, unique_in_study=True)
     await seed_sample_with_value(
         ctx,
@@ -784,7 +818,9 @@ async def test_patch_study_field_unique_in_study_no_op_allowed(ctx, surface, sto
     Without this, the relax refusal could be reading the body alone and
     refusing every `false` a client re-sends with the rest of a field.
     """
-    study_idx = await _study_with_admin_grant(ctx, "uniq-noop-flag")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="uniq-noop-flag"
+    )
     field_idx = await _seed_editable_field(
         ctx, surface, study_idx=study_idx, unique_in_study=stored
     )
@@ -811,7 +847,9 @@ async def test_patch_study_field_resends_unique_on_published_sample(ctx, surface
     while its uniqueness policy is re-sent unchanged: the propagation trigger
     treats that as no change, so the edit lands rather than being frozen.
     """
-    study_idx = await _study_with_admin_grant(ctx, "uniq-noop")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="uniq-noop"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, unique_in_study=True)
     await seed_sample_with_value(
         ctx,
@@ -849,8 +887,12 @@ async def test_patch_study_field_widens_to_text(ctx, surface):
     already holds is carried into value_text rather than stranded, the body
     reports the new type, and the ETag moves.
     """
-    study_idx = await _study_with_admin_grant(ctx, "wid-ok")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="numeric")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="wid-ok"
+    )
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.NUMERIC
+    )
     await seed_sample_with_value(
         ctx,
         surface,
@@ -867,12 +909,12 @@ async def test_patch_study_field_widens_to_text(ctx, surface):
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=before,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["data_type"] == "text"
-    assert resp.headers["ETag"] != before
+    assert resp.headers[ETAG_HEADER] != before
     assert await _stored_values(ctx, surface, field_idx) == [("1.50", None)]
 
 
@@ -882,8 +924,12 @@ async def test_patch_study_field_widens_and_enables_unique_in_study(ctx, surface
     unique: eligibility is judged against the type the field ends at, not the
     closed value set it started from.
     """
-    study_idx = await _study_with_admin_grant(ctx, "wid-uniq")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="boolean")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="wid-uniq"
+    )
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.BOOLEAN
+    )
 
     resp = await patch_study_field(
         surface=surface,
@@ -891,7 +937,7 @@ async def test_patch_study_field_widens_and_enables_unique_in_study(ctx, surface
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=await _etag(ctx, surface, field_idx),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
         unique_in_study=True,
     )
 
@@ -907,14 +953,16 @@ async def test_patch_study_field_widen_terminology_422(ctx, surface):
     and the answer names the type it refused rather than describing the one
     type that reaches this arm today.
     """
-    study_idx = await _study_with_admin_grant(ctx, "wid-term")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="wid-term"
+    )
     terminology_idx = await seed_terminology(ctx["pool"], name=unique_field_name("widen-term"))
     ctx["created"]["terminology"].append(terminology_idx)
     field_idx = await _seed_editable_field(
         ctx,
         surface,
         study_idx=study_idx,
-        data_type="terminology",
+        data_type=FieldDataType.TERMINOLOGY,
         terminology_idx=terminology_idx,
     )
 
@@ -924,7 +972,7 @@ async def test_patch_study_field_widen_terminology_422(ctx, surface):
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=await _etag(ctx, surface, field_idx),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 422, resp.text
@@ -939,7 +987,9 @@ async def test_patch_study_field_narrowing_target_422(ctx, surface, target):
     """Tests the case where a caller names any target but text: only widening
     is expressible, so the body is refused before the route runs.
     """
-    study_idx = await _study_with_admin_grant(ctx, "wid-narrow")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="wid-narrow"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx)
 
     resp = await patch_study_field(
@@ -960,7 +1010,9 @@ async def test_patch_study_field_widen_already_text_unchanged(ctx, surface):
     asked for already holds, so nothing is written and the caller's tag stays
     good, keeping a retry harmless.
     """
-    study_idx = await _study_with_admin_grant(ctx, "wid-noop")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="wid-noop"
+    )
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx)
     before = await _etag(ctx, surface, field_idx)
 
@@ -970,12 +1022,12 @@ async def test_patch_study_field_widen_already_text_unchanged(ctx, surface):
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=before,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["data_type"] == "text"
-    assert resp.headers["ETag"] == before
+    assert resp.headers[ETAG_HEADER] == before
 
 
 @pytest.mark.parametrize("surface", SAMPLE_FIELD_SURFACES, ids=_surface_id)
@@ -984,8 +1036,12 @@ async def test_patch_study_field_widen_published_409(ctx, surface):
     move would rewrite frozen rows, so the widen is refused whole and the
     declaration is left alone.
     """
-    study_idx = await _study_with_admin_grant(ctx, "wid-pub")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="numeric")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="wid-pub"
+    )
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.NUMERIC
+    )
     await seed_sample_with_value(
         ctx,
         surface,
@@ -1002,7 +1058,7 @@ async def test_patch_study_field_widen_published_409(ctx, surface):
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=await _etag(ctx, surface, field_idx),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 409, resp.text
@@ -1015,8 +1071,12 @@ async def test_patch_study_field_widen_retired_link_409(ctx, surface):
     study has been retired: the move is an ordinary write those rows refuse, so
     the widen is refused whole and names retirement rather than publication.
     """
-    study_idx = await _study_with_admin_grant(ctx, "wid-ret")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="numeric")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="wid-ret"
+    )
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.NUMERIC
+    )
     await seed_sample_with_value(
         ctx,
         surface,
@@ -1033,7 +1093,7 @@ async def test_patch_study_field_widen_retired_link_409(ctx, surface):
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=await _etag(ctx, surface, field_idx),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 409, resp.text
@@ -1051,8 +1111,12 @@ async def test_patch_study_field_widen_contention_503(ctx, surface, error, monke
     write: the caller is told the condition is transient rather than receiving
     an unclassified failure.
     """
-    study_idx = await _study_with_admin_grant(ctx, "wid-cont")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="numeric")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="wid-cont"
+    )
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.NUMERIC
+    )
 
     async def _contended(conn, **kwargs):
         raise error("contended")
@@ -1065,7 +1129,7 @@ async def test_patch_study_field_widen_contention_503(ctx, surface, error, monke
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=await _etag(ctx, surface, field_idx),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 503, resp.text
@@ -1083,8 +1147,12 @@ async def test_patch_study_field_unique_contention_503(ctx, surface, error, monk
     a concurrent write: the caller is told the condition is transient rather
     than receiving an unclassified failure.
     """
-    study_idx = await _study_with_admin_grant(ctx, "uniq-cont")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="text")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="uniq-cont"
+    )
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.TEXT
+    )
 
     async def _contended(conn, **kwargs):
         raise error("contended")
@@ -1115,8 +1183,12 @@ async def test_patch_study_field_row_read_contention_503(ctx, surface, error, mo
     of the same field: the caller is told the condition is transient rather
     than receiving an unclassified failure.
     """
-    study_idx = await _study_with_admin_grant(ctx, "read-cont")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="text")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="read-cont"
+    )
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.TEXT
+    )
 
     async def _contended(conn, **kwargs):
         raise error("contended")
@@ -1156,9 +1228,15 @@ async def test_patch_study_field_widen_admits_a_concurrent_write(ctx, surface, m
     """
     spec = surface.metadata_spec
     owner_idx = ctx["wet_session"]["principal_idx"]
-    study_idx = await _study_with_admin_grant(ctx, "admits")
-    holder_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="text")
-    target_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="numeric")
+    study_idx = await _seed_authz_case_study(
+        ctx, owner_key="wet", grant_tier=Tier.ADMIN, case="admits"
+    )
+    holder_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.TEXT
+    )
+    target_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.NUMERIC
+    )
     entity_idx = await seed_sample_with_value(
         ctx, surface, study_idx=study_idx, study_field_idx=holder_idx, value="held"
     )
@@ -1199,7 +1277,7 @@ async def test_patch_study_field_widen_admits_a_concurrent_write(ctx, surface, m
         study_idx=study_idx,
         study_field_idx=target_idx,
         if_match=await _etag(ctx, surface, target_idx),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     # Without this the patch could stop being reached -- the route no longer
@@ -1248,7 +1326,7 @@ async def test_create_field_with_tier_override_requires_admin(ctx, surface, tier
         client=ctx["user"],
         study_idx=study_idx,
         display_name=display_name,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
         tier_override=Tier.VIEWER,
     )
 
@@ -1277,7 +1355,7 @@ async def test_create_local_field_above_caller_tier_refused(ctx, surface):
         client=ctx["user"],
         study_idx=study_idx,
         display_name=display_name,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 403, resp.text
@@ -1338,7 +1416,7 @@ async def test_patch_field_tier_override_requires_admin(ctx, surface, tier, expe
         client=ctx["wet"],
         study_idx=study_idx,
         display_name=unique_field_name("TierEdit"),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
     assert created.status_code == 201, created.text
     field_idx = created.json()[surface.idx_key]
@@ -1541,7 +1619,7 @@ async def test_patch_field_above_caller_tier_refused(ctx, surface):
         client=ctx["wet"],
         study_idx=study_idx,
         display_name=display_name,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
         tier_override=Tier.ADMIN,
     )
     assert created.status_code == 201, created.text

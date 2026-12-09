@@ -9,7 +9,7 @@ from qiita_common.api_paths import (
     URL_PREP_SAMPLE_RETIRED,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX
-from qiita_common.models import FieldDataType
+from qiita_common.models import FieldDataType, Tier
 
 from qiita_control_plane.main import app
 from qiita_control_plane.repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
@@ -265,13 +265,13 @@ async def test_create_prep_sample_field_admin_local(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="admin",
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     display_name = unique_field_name("Local")
 
     resp = await _post_prep_sample_field(
-        ctx["user"], ctx, study_idx, display_name=display_name, data_type="numeric"
+        ctx["user"], ctx, study_idx, display_name=display_name, data_type=FieldDataType.NUMERIC
     )
     assert resp.status_code == 201, resp.text
     body = resp.json()
@@ -285,7 +285,7 @@ async def test_create_prep_sample_field_admin_local(ctx):
         "prep_sample_global_field_idx": None,
         "display_name": display_name,
         "description": None,
-        "data_type": "numeric",
+        "data_type": FieldDataType.NUMERIC,
         "required": False,
         "terminology_idx": None,
         "tier_override": None,
@@ -324,7 +324,7 @@ async def test_create_prep_sample_field_linked_inherits(ctx):
         "prep_sample_global_field_idx": global_idx,
         "display_name": display_name,
         "description": "linked",
-        "data_type": "numeric",
+        "data_type": FieldDataType.NUMERIC,
         "required": False,
         "terminology_idx": None,
         "tier_override": None,
@@ -349,7 +349,7 @@ async def test_create_prep_sample_field_linked_with_data_type_422(ctx):
         study_idx,
         display_name=unique_field_name("Both"),
         prep_sample_global_field_idx=global_idx,
-        data_type="numeric",
+        data_type=FieldDataType.NUMERIC,
     )
     assert resp.status_code == 422
 
@@ -377,7 +377,11 @@ async def test_create_prep_sample_field_terminology_coupling_422(ctx):
     )
 
     resp = await _post_prep_sample_field(
-        ctx["user"], ctx, study_idx, display_name=unique_field_name("Term"), data_type="terminology"
+        ctx["user"],
+        ctx,
+        study_idx,
+        display_name=unique_field_name("Term"),
+        data_type=FieldDataType.TERMINOLOGY,
     )
     assert resp.status_code == 422
 
@@ -443,7 +447,7 @@ async def test_list_prep_sample_fields_in_study_resolves_linked_and_local(ctx):
     local_name = unique_field_name("AAA-local")
     linked_name = unique_field_name("ZZZ-linked")
     local_resp = await _post_prep_sample_field(
-        ctx["user"], ctx, study_idx, display_name=local_name, data_type="text"
+        ctx["user"], ctx, study_idx, display_name=local_name, data_type=FieldDataType.TEXT
     )
     assert local_resp.status_code == 201, local_resp.text
     linked_resp = await _post_prep_sample_field(
@@ -467,7 +471,7 @@ async def test_list_prep_sample_fields_in_study_resolves_linked_and_local(ctx):
             "prep_sample_global_field_idx": None,
             "display_name": local_name,
             "description": None,
-            "data_type": "text",
+            "data_type": FieldDataType.TEXT,
             "required": False,
             "terminology_idx": None,
             "tier_override": None,
@@ -482,7 +486,7 @@ async def test_list_prep_sample_fields_in_study_resolves_linked_and_local(ctx):
             "prep_sample_global_field_idx": global_idx,
             "display_name": linked_name,
             "description": None,
-            "data_type": "terminology",
+            "data_type": FieldDataType.TERMINOLOGY,
             "required": True,
             "terminology_idx": terminology_idx,
             "tier_override": None,
@@ -514,7 +518,7 @@ async def test_list_prep_sample_fields_in_study_excludes_other_studies(ctx):
     name_a = unique_field_name("OnlyA")
     for study_idx, name in ((study_a, name_a), (study_b, unique_field_name("OnlyB"))):
         created = await _post_prep_sample_field(
-            ctx["user"], ctx, study_idx, display_name=name, data_type="text"
+            ctx["user"], ctx, study_idx, display_name=name, data_type=FieldDataType.TEXT
         )
         assert created.status_code == 201, created.text
 

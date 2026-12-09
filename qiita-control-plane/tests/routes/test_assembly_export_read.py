@@ -35,6 +35,7 @@ from qiita_common.assembly_constants import (
     KIND_MAG,
     KIND_UNBINNED,
 )
+from qiita_common.models import Tier
 
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.testing.db_seeds import (
@@ -43,6 +44,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
     seed_prep_sample_to_study_link,
     seed_sequenced_sample_subtype,
+    seed_study_access,
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
@@ -107,12 +109,12 @@ async def export(postgres_pool, regular_user_session):
         )
 
     viewed, other = await _study("viewed"), await _study("other")
-    await db.execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, 'viewer', $3)",
-        viewed,
-        viewer_idx,
-        owner,
+    await seed_study_access(
+        db,
+        study_idx=viewed,
+        principal_idx=viewer_idx,
+        access_tier=Tier.VIEWER,
+        granted_by_idx=owner,
     )
 
     samples, biosamples = {}, {}

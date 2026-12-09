@@ -33,6 +33,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_STUDY_LINK,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
     EXPORT_ENTITY_ID,
@@ -408,7 +409,7 @@ async def test_post_biosample_regular_user_admin_tier_passes(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="admin",
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
 
@@ -434,7 +435,7 @@ async def test_post_biosample_regular_user_viewer_tier_403(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="viewer",
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
 
@@ -1433,7 +1434,7 @@ async def _seed_authz_sample_with_unique_value(ctx, study_idx):
         URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY.format(study_idx=study_idx),
         json={
             "display_name": _AUTHZ_FIELD_NAME,
-            "data_type": "text",
+            "data_type": FieldDataType.TEXT,
             "unique_in_study": True,
             "tier_override": Tier.PUBLIC,
         },
@@ -1556,7 +1557,7 @@ async def test_list_biosample_idxs_viewer_access_returns_payload(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="viewer",
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["admin_session"]["principal_idx"],
     )
 
@@ -1667,7 +1668,7 @@ async def no_biosample_read_client(make_pat_client):
 def _assert_etag_quoted(resp) -> None:
     """Confirm the ETag header is present and wrapped in double quotes.
     Format inside the quotes is opaque-by-contract."""
-    etag = resp.headers.get("ETag")
+    etag = resp.headers.get(ETAG_HEADER)
     assert etag is not None and etag.startswith('"') and etag.endswith('"')
 
 
@@ -1727,7 +1728,7 @@ async def test_get_biosample_via_study_access_returns_response(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="viewer",
+        access_tier=Tier.VIEWER,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
 
@@ -1916,7 +1917,7 @@ async def test_get_biosample_carries_missing_reason_marker(ctx):
             internal_name: {
                 "display_name": display_name,
                 "description": None,
-                "data_type": "numeric",
+                "data_type": FieldDataType.NUMERIC,
                 "value": {"kind": "missing_reason", "idx": reason_idx, "name": reason_name},
             },
         },
@@ -1996,7 +1997,7 @@ async def test_get_biosample_carries_terminology_term(ctx):
             internal_name: {
                 "display_name": display_name,
                 "description": None,
-                "data_type": "terminology",
+                "data_type": FieldDataType.TERMINOLOGY,
                 "value": {
                     "kind": "terminology_term",
                     "idx": term_row["idx"],
@@ -2110,7 +2111,7 @@ async def test_get_biosample_via_a_retired_link_to_a_granted_study_403(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="viewer",
+        access_tier=Tier.VIEWER,
         granted_by_idx=wet_idx,
     )
     await retire_biosample_to_study_link(
@@ -2211,7 +2212,7 @@ async def test_get_biosample_returns_only_global_metadata(ctx):
         internal_name: {
             "display_name": display_name,
             "description": "Host's stable identifier",
-            "data_type": "text",
+            "data_type": FieldDataType.TEXT,
             "value": "HOST-99",
         }
     }
@@ -2332,7 +2333,7 @@ async def test_get_biosample_in_study_returns_global_and_local_metadata(ctx, own
             internal_name: {
                 "display_name": display_name,
                 "description": "Host's stable identifier",
-                "data_type": "text",
+                "data_type": FieldDataType.TEXT,
                 "value": "HOST-99",
             }
         },
@@ -2340,7 +2341,7 @@ async def test_get_biosample_in_study_returns_global_and_local_metadata(ctx, own
             owner_field_name: {
                 "display_name": owner_field_name,
                 "description": None,
-                "data_type": "text",
+                "data_type": FieldDataType.TEXT,
                 "value": "OWNER-ID-1",
             }
         },
@@ -2359,7 +2360,11 @@ async def test_get_biosample_in_study_admin_tier_returns_response(ctx):
     study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="get-admin-tier")
     bs_idx = await _seed_link_to_study(ctx, study_idx=study_idx, owner_idx=wet_idx)
     await _grant_study_access(
-        ctx, study_idx=study_idx, principal_idx=user_idx, tier="admin", granted_by_idx=wet_idx
+        ctx,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=wet_idx,
     )
 
     resp = await ctx["user"].get(
@@ -2520,7 +2525,7 @@ async def test_patch_biosample_wet_lab_admin_happy_path(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"biosample_accession": new_acc},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 200, resp.text
     _assert_etag_quoted(resp)
@@ -2574,7 +2579,7 @@ async def test_patch_biosample_explicit_null_clears_field(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"metadata_checklist_name": None},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["metadata_checklist"] is None
@@ -2590,10 +2595,10 @@ async def test_patch_biosample_etag_advances(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"submission_error": "transient"},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 200, resp.text
-    new_etag = resp.headers["ETag"]
+    new_etag = resp.headers[ETAG_HEADER]
     assert new_etag != if_match
     assert new_etag.startswith('"') and new_etag.endswith('"')
 
@@ -2650,10 +2655,10 @@ async def test_patch_biosample_service_account_403_pending_restructure(ctx):
         resp = await svc.patch(
             URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
             json={"submission_error": "subsystem-recorded"},
-            headers={"If-Match": if_match},
+            headers={IF_MATCH_HEADER: if_match},
         )
     assert resp.status_code == 403, resp.text
-    assert "wet_lab_admin" in resp.json()["detail"]
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.json()["detail"]
 
 
 async def test_patch_biosample_anonymous_401(ctx):
@@ -2668,7 +2673,7 @@ async def test_patch_biosample_anonymous_401(ctx):
         resp = await anon.patch(
             URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
             json={"submission_error": "x"},
-            headers={"If-Match": if_match},
+            headers={IF_MATCH_HEADER: if_match},
         )
     assert resp.status_code == 401
 
@@ -2682,7 +2687,7 @@ async def test_patch_biosample_regular_user_403(ctx):
     resp = await ctx["user"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"submission_error": "x"},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 403
 
@@ -2698,7 +2703,7 @@ async def test_patch_biosample_missing_scope_403(ctx, no_biosample_write_patch_c
     resp = await no_biosample_write_patch_client.patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"submission_error": "x"},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 403
 
@@ -2712,7 +2717,7 @@ async def test_patch_biosample_missing_if_match_428(ctx):
         json={"submission_error": "x"},
     )
     assert resp.status_code == 428
-    assert "If-Match" in resp.json()["detail"]
+    assert IF_MATCH_HEADER in resp.json()["detail"]
 
 
 async def test_patch_biosample_mismatched_if_match_412(ctx):
@@ -2722,7 +2727,7 @@ async def test_patch_biosample_mismatched_if_match_412(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"submission_error": "x"},
-        headers={"If-Match": '"2000-01-01T00:00:00+00:00"'},
+        headers={IF_MATCH_HEADER: '"2000-01-01T00:00:00+00:00"'},
     )
     assert resp.status_code == 412
 
@@ -2734,7 +2739,7 @@ async def test_patch_biosample_nonexistent_404(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=max_idx + 100_000),
         json={"submission_error": "x"},
-        headers={"If-Match": '"2000-01-01T00:00:00+00:00"'},
+        headers={IF_MATCH_HEADER: '"2000-01-01T00:00:00+00:00"'},
     )
     assert resp.status_code == 404
 
@@ -2753,7 +2758,7 @@ async def test_patch_biosample_retired_409(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"submission_error": "x"},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 409
     assert "retired" in resp.json()["detail"]
@@ -2768,7 +2773,7 @@ async def test_patch_biosample_empty_body_422(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422
 
@@ -2782,7 +2787,7 @@ async def test_patch_biosample_immutable_field_422(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"retired": True},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422
 
@@ -2804,7 +2809,7 @@ async def test_patch_biosample_owner_ineligibility_422(ctx, kind: IneligibilityK
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"owner_idx": bad_owner},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"] == _ELIGIBILITY_DETAIL
@@ -2851,7 +2856,7 @@ async def test_patch_biosample_owner_self_incomplete_profile_422(ctx):
         resp = await caller.patch(
             URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
             json={"owner_idx": caller_idx},
-            headers={"If-Match": if_match},
+            headers={IF_MATCH_HEADER: if_match},
         )
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"] == _ELIGIBILITY_DETAIL
@@ -2887,7 +2892,7 @@ async def test_patch_biosample_duplicate_unique_column_409(ctx, column, make_val
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_b),
         json={column: value},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 409
     assert column in resp.json()["detail"]
@@ -2903,7 +2908,7 @@ async def test_patch_biosample_unknown_metadata_checklist_name_422(ctx):
     resp = await ctx["wet"].patch(
         URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx),
         json={"metadata_checklist_name": missing_name},
-        headers={"If-Match": if_match},
+        headers={IF_MATCH_HEADER: if_match},
     )
     assert resp.status_code == 422
     expected_detail = (
@@ -3600,13 +3605,13 @@ async def test_create_biosample_field_admin_local(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="admin",
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     display_name = unique_field_name("Local")
 
     resp = await _post_biosample_field(
-        ctx["user"], ctx, study_idx, display_name=display_name, data_type="numeric"
+        ctx["user"], ctx, study_idx, display_name=display_name, data_type=FieldDataType.NUMERIC
     )
     assert resp.status_code == 201, resp.text
     body = resp.json()
@@ -3616,7 +3621,7 @@ async def test_create_biosample_field_admin_local(ctx):
         "biosample_global_field_idx": None,
         "display_name": display_name,
         "description": None,
-        "data_type": "numeric",
+        "data_type": FieldDataType.NUMERIC,
         "required": False,
         "terminology_idx": None,
         "tier_override": None,
@@ -3639,7 +3644,7 @@ async def test_create_biosample_field_admin_linked_inherits(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="admin",
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     suffix = secrets.token_hex(4)
@@ -3669,7 +3674,7 @@ async def test_create_biosample_field_admin_linked_inherits(ctx):
         "biosample_global_field_idx": global_idx,
         "display_name": display_name,
         "description": "linked",
-        "data_type": "numeric",
+        "data_type": FieldDataType.NUMERIC,
         "required": False,
         "terminology_idx": None,
         "tier_override": None,
@@ -3715,7 +3720,7 @@ async def test_create_biosample_field_terminology_coupling_422(ctx):
     )
     resp = await ctx["user"].post(
         URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY.format(study_idx=study_idx),
-        json={"display_name": unique_field_name("X"), "data_type": "terminology"},
+        json={"display_name": unique_field_name("X"), "data_type": FieldDataType.TERMINOLOGY},
     )
     assert resp.status_code == 422
 
@@ -3732,7 +3737,7 @@ async def test_create_biosample_field_linked_with_data_type_422(ctx):
         json={
             "display_name": unique_field_name("X"),
             "biosample_global_field_idx": 1,
-            "data_type": "text",
+            "data_type": FieldDataType.TEXT,
         },
     )
     assert resp.status_code == 422
@@ -4408,7 +4413,9 @@ async def _patch_biosample_metadata(
     )
 
 
-async def _seed_study_with_unique_field(ctx, *, suffix, unique_in_study=True, data_type="text"):
+async def _seed_study_with_unique_field(
+    ctx, *, suffix, unique_in_study=True, data_type=FieldDataType.TEXT
+):
     """Seed a wet-owned study carrying one purely-local field. Returns
     (study_idx, display_name, study_field_idx).
 
@@ -5079,7 +5086,7 @@ async def test_patch_biosample_metadata_admin_tier_writes(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="admin",
+        access_tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
 
@@ -5138,7 +5145,7 @@ async def test_list_biosample_fields_in_study_resolves_linked_and_local(ctx):
     local_name = unique_field_name("AAA-local")
     linked_name = unique_field_name("ZZZ-linked")
     local_resp = await _post_biosample_field(
-        ctx["user"], ctx, study_idx, display_name=local_name, data_type="text"
+        ctx["user"], ctx, study_idx, display_name=local_name, data_type=FieldDataType.TEXT
     )
     assert local_resp.status_code == 201, local_resp.text
     linked_resp = await _post_biosample_field(
@@ -5158,7 +5165,7 @@ async def test_list_biosample_fields_in_study_resolves_linked_and_local(ctx):
             "biosample_global_field_idx": None,
             "display_name": local_name,
             "description": None,
-            "data_type": "text",
+            "data_type": FieldDataType.TEXT,
             "required": False,
             "terminology_idx": None,
             "tier_override": None,
@@ -5173,7 +5180,7 @@ async def test_list_biosample_fields_in_study_resolves_linked_and_local(ctx):
             "biosample_global_field_idx": global_idx,
             "display_name": linked_name,
             "description": None,
-            "data_type": "terminology",
+            "data_type": FieldDataType.TERMINOLOGY,
             "required": True,
             "terminology_idx": terminology_idx,
             "tier_override": None,
@@ -5205,7 +5212,7 @@ async def test_list_biosample_fields_in_study_excludes_other_studies(ctx):
     name_a = unique_field_name("OnlyA")
     for study_idx, name in ((study_a, name_a), (study_b, unique_field_name("OnlyB"))):
         created = await _post_biosample_field(
-            ctx["user"], ctx, study_idx, display_name=name, data_type="text"
+            ctx["user"], ctx, study_idx, display_name=name, data_type=FieldDataType.TEXT
         )
         assert created.status_code == 201, created.text
 
@@ -5295,7 +5302,7 @@ async def test_import_biosample_rejects_owner_id_field_not_unique_in_study(ctx):
     field_name = unique_field_name()
     created = await ctx["wet"].post(
         URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY.format(study_idx=study_idx),
-        json={"display_name": field_name, "data_type": "text"},
+        json={"display_name": field_name, "data_type": FieldDataType.TEXT},
     )
     assert created.status_code == 201, created.text
 
@@ -5322,7 +5329,7 @@ async def test_import_biosample_accepts_owner_id_field_already_unique_in_study(c
     field_name = unique_field_name()
     created = await ctx["wet"].post(
         URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY.format(study_idx=study_idx),
-        json={"display_name": field_name, "data_type": "text", "unique_in_study": True},
+        json={"display_name": field_name, "data_type": FieldDataType.TEXT, "unique_in_study": True},
     )
     assert created.status_code == 201, created.text
 
@@ -5350,7 +5357,7 @@ async def test_import_biosample_rejects_owner_id_field_not_text(ctx):
     field_name = unique_field_name()
     created = await ctx["wet"].post(
         URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY.format(study_idx=study_idx),
-        json={"display_name": field_name, "data_type": "numeric"},
+        json={"display_name": field_name, "data_type": FieldDataType.NUMERIC},
     )
     assert created.status_code == 201, created.text
 
@@ -5466,7 +5473,7 @@ async def test_patch_biosample_metadata_redeclared_field_409(ctx, monkeypatch):
     widen lands, there being no seam in the route between the two steps.
     """
     study_idx, display_name, field_idx = await _seed_study_with_unique_field(
-        ctx, suffix="md-redecl", unique_in_study=False, data_type="numeric"
+        ctx, suffix="md-redecl", unique_in_study=False, data_type=FieldDataType.NUMERIC
     )
     biosample_idx = await seed_biosample(
         ctx["pool"],
@@ -5558,7 +5565,9 @@ async def _lookup_by_unique_field(client, study_idx, display_name, value):
     )
 
 
-async def _seed_biosample_carrying_unique_value(ctx, *, suffix, value, data_type="text"):
+async def _seed_biosample_carrying_unique_value(
+    ctx, *, suffix, value, data_type=FieldDataType.TEXT
+):
     """Seed a study with one unique_in_study field and a biosample carrying
     `value` through it. Returns (study_idx, display_name, biosample_idx).
     """
@@ -5761,7 +5770,7 @@ async def test_lookup_biosample_in_study_by_unique_field(ctx):
     by_idx = await ctx["wet"].get(
         URL_BIOSAMPLE_BY_STUDY_AND_IDX.format(study_idx=study_idx, biosample_idx=bs_idx)
     )
-    assert resp.headers["ETag"] == by_idx.headers["ETag"]
+    assert resp.headers[ETAG_HEADER] == by_idx.headers[ETAG_HEADER]
 
 
 async def test_lookup_biosample_in_study_by_unique_field_nul_value_422(ctx):
@@ -5795,7 +5804,7 @@ async def test_lookup_biosample_in_study_by_unique_field_matches_by_idx_read(ctx
     assert by_field.status_code == 200, by_field.text
     assert by_idx.status_code == 200, by_idx.text
     assert by_field.json() == by_idx.json()
-    assert by_field.headers["ETag"] == by_idx.headers["ETag"]
+    assert by_field.headers[ETAG_HEADER] == by_idx.headers[ETAG_HEADER]
 
 
 async def test_lookup_biosample_in_study_by_unique_field_strips_padding(ctx):
@@ -5874,7 +5883,11 @@ async def _setup_other_study(ctx, case):
     other_study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix=f"{case}-b")
     created = await ctx["wet"].post(
         URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY.format(study_idx=other_study_idx),
-        json={"display_name": display_name, "data_type": "text", "unique_in_study": True},
+        json={
+            "display_name": display_name,
+            "data_type": FieldDataType.TEXT,
+            "unique_in_study": True,
+        },
     )
     assert created.status_code == 201, created.text
     return other_study_idx, display_name, "Sample 1"

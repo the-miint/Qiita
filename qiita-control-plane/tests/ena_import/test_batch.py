@@ -935,19 +935,21 @@ async def test_fetch_batch_status_rolls_up_downloading_to_done(
         " (action_id, action_version, originator_principal_idx,"
         "  scope_target_kind, reference_idx, action_context, state)"
         " VALUES ($1, $2, $3, 'reference'::qiita.scope_target_kind, $4, '{}'::jsonb,"
-        "         'completed'::qiita.work_ticket_state)"
+        "         $5::qiita.work_ticket_state)"
         " RETURNING work_ticket_idx",
         action_id,
         version,
         admin_principal.principal_idx,
         dummy_reference_idx,
+        WorkTicketState.COMPLETED.value,
     )
     await postgres_pool.execute(
         "UPDATE qiita.ena_import_batch_item"
-        " SET state = 'downloading', download_work_ticket_idxs = $2"
+        " SET state = $3, download_work_ticket_idxs = $2"
         " WHERE idx = $1",
         item.idx,
         [ticket_idx],
+        BatchItemState.DOWNLOADING.value,
     )
 
     status = await fetch_batch_status(postgres_pool, batch_idx=batch_idx)
@@ -977,19 +979,21 @@ async def test_fetch_batch_status_rolls_up_in_flight_ticket_to_downloading(
         " (action_id, action_version, originator_principal_idx,"
         "  scope_target_kind, reference_idx, action_context, state)"
         " VALUES ($1, $2, $3, 'reference'::qiita.scope_target_kind, $4, '{}'::jsonb,"
-        "         'processing'::qiita.work_ticket_state)"
+        "         $5::qiita.work_ticket_state)"
         " RETURNING work_ticket_idx",
         action_id,
         version,
         admin_principal.principal_idx,
         dummy_reference_idx,
+        WorkTicketState.PROCESSING.value,
     )
     await postgres_pool.execute(
         "UPDATE qiita.ena_import_batch_item"
-        " SET state = 'downloading', download_work_ticket_idxs = $2"
+        " SET state = $3, download_work_ticket_idxs = $2"
         " WHERE idx = $1",
         item.idx,
         [ticket_idx],
+        BatchItemState.DOWNLOADING.value,
     )
 
     status = await fetch_batch_status(postgres_pool, batch_idx=batch_idx)
@@ -1019,7 +1023,7 @@ async def test_fetch_batch_status_rolls_up_failed_ticket_without_failing_batch(
         "  scope_target_kind, reference_idx, action_context, state,"
         "  failure_type, failure_stage, failure_reason)"
         " VALUES ($1, $2, $3, 'reference'::qiita.scope_target_kind, $4, '{}'::jsonb,"
-        "         'failed'::qiita.work_ticket_state,"
+        "         $5::qiita.work_ticket_state,"
         "         'permanent'::qiita.failure_type, 'submission'::qiita.work_ticket_failure_stage,"
         "         'boom')"
         " RETURNING work_ticket_idx",
@@ -1027,13 +1031,15 @@ async def test_fetch_batch_status_rolls_up_failed_ticket_without_failing_batch(
         version,
         admin_principal.principal_idx,
         dummy_reference_idx,
+        WorkTicketState.FAILED.value,
     )
     await postgres_pool.execute(
         "UPDATE qiita.ena_import_batch_item"
-        " SET state = 'downloading', download_work_ticket_idxs = $2"
+        " SET state = $3, download_work_ticket_idxs = $2"
         " WHERE idx = $1",
         item.idx,
         [ticket_idx],
+        BatchItemState.DOWNLOADING.value,
     )
 
     status = await fetch_batch_status(postgres_pool, batch_idx=batch_idx)
@@ -1305,10 +1311,11 @@ async def test_fetch_batch_status_missing_ticket_row_stays_downloading(
     missing_ticket_idx = 2_000_000_000  # no work_ticket row exists for this idx
     await postgres_pool.execute(
         "UPDATE qiita.ena_import_batch_item"
-        " SET state = 'downloading', download_work_ticket_idxs = $2"
+        " SET state = $3, download_work_ticket_idxs = $2"
         " WHERE idx = $1",
         items[0].idx,
         [missing_ticket_idx],
+        BatchItemState.DOWNLOADING.value,
     )
 
     status = await fetch_batch_status(postgres_pool, batch_idx=batch_idx)
@@ -1666,9 +1673,10 @@ async def test_reconcile_redrives_registered_item_stranded_before_submit(
     )
     await postgres_pool.execute(
         "UPDATE qiita.ena_import_batch_item"
-        " SET state = 'registered', download_work_ticket_idxs = '{}'"
+        " SET state = $2, download_work_ticket_idxs = '{}'"
         " WHERE idx = $1",
         items[0].idx,
+        BatchItemState.REGISTERED.value,
     )
 
     scheduled = await reconcile_inflight_batches(batch_app)
@@ -1704,8 +1712,9 @@ async def test_reconcile_registered_item_reuses_already_submitted_ticket(
     # Rewind to `registered` but KEEP the ticket + array (crash after the submit,
     # before the downloading flip).
     await postgres_pool.execute(
-        "UPDATE qiita.ena_import_batch_item SET state = 'registered' WHERE idx = $1",
+        "UPDATE qiita.ena_import_batch_item SET state = $2 WHERE idx = $1",
         items[0].idx,
+        BatchItemState.REGISTERED.value,
     )
 
     scheduled = await reconcile_inflight_batches(batch_app)
@@ -2335,7 +2344,9 @@ async def test_reimport_puts_new_runs_in_a_new_pool_once_the_old_download_comple
     (first_ticket,) = await _item_ticket_idxs(postgres_pool, first_items[0].idx)
     await _store_reads(postgres_pool, admin_principal, f"SRR-{accession}-1")
     await postgres_pool.execute(
-        "UPDATE qiita.work_ticket SET state = 'completed' WHERE work_ticket_idx = $1", first_ticket
+        "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
+        first_ticket,
+        WorkTicketState.COMPLETED.value,
     )
 
     monkeypatch.setattr(
@@ -2371,7 +2382,9 @@ async def test_reimport_with_no_new_runs_reuses_the_completed_ticket(
     (first_ticket,) = await _item_ticket_idxs(postgres_pool, first_items[0].idx)
     await _store_reads(postgres_pool, admin_principal, f"SRR-{accession}")
     await postgres_pool.execute(
-        "UPDATE qiita.work_ticket SET state = 'completed' WHERE work_ticket_idx = $1", first_ticket
+        "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
+        first_ticket,
+        WorkTicketState.COMPLETED.value,
     )
 
     second_idx, second_items = await _drive_one_study(
@@ -2395,7 +2408,7 @@ async def test_reimport_with_no_new_runs_reuses_the_completed_ticket(
     await _cleanup_study(postgres_pool, accession)
 
 
-@pytest.mark.parametrize("ended_state", ["failed", "cancelled"])
+@pytest.mark.parametrize("ended_state", [WorkTicketState.FAILED, WorkTicketState.CANCELLED])
 async def test_reimport_resubmits_a_download_that_did_not_complete(
     batch_app,
     postgres_pool,
@@ -2410,17 +2423,19 @@ async def test_reimport_resubmits_a_download_that_did_not_complete(
     )
     batch_cleanup.append(first_idx)
     (first_ticket,) = await _item_ticket_idxs(postgres_pool, first_items[0].idx)
-    if ended_state == "failed":
+    if ended_state is WorkTicketState.FAILED:
         await postgres_pool.execute(
-            "UPDATE qiita.work_ticket SET state = 'failed', failure_type = 'permanent',"
+            "UPDATE qiita.work_ticket SET state = $2, failure_type = 'permanent',"
             " failure_stage = 'submission', failure_reason = 'boom'"
             " WHERE work_ticket_idx = $1",
             first_ticket,
+            WorkTicketState.FAILED.value,
         )
     else:
         await postgres_pool.execute(
-            "UPDATE qiita.work_ticket SET state = 'cancelled' WHERE work_ticket_idx = $1",
+            "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
             first_ticket,
+            WorkTicketState.CANCELLED.value,
         )
 
     second_idx, second_items = await _drive_one_study(
@@ -2561,19 +2576,21 @@ async def test_fetch_batch_status_rolls_up_cancelled_ticket_to_failed(
         " (action_id, action_version, originator_principal_idx,"
         "  scope_target_kind, reference_idx, action_context, state)"
         " VALUES ($1, $2, $3, 'reference'::qiita.scope_target_kind, $4, '{}'::jsonb,"
-        "         'cancelled'::qiita.work_ticket_state)"
+        "         $5::qiita.work_ticket_state)"
         " RETURNING work_ticket_idx",
         action_id,
         version,
         admin_principal.principal_idx,
         dummy_reference_idx,
+        WorkTicketState.CANCELLED.value,
     )
     await postgres_pool.execute(
         "UPDATE qiita.ena_import_batch_item"
-        " SET state = 'downloading', download_work_ticket_idxs = $2"
+        " SET state = $3, download_work_ticket_idxs = $2"
         " WHERE idx = $1",
         items[0].idx,
         [ticket_idx],
+        BatchItemState.DOWNLOADING.value,
     )
 
     status = await fetch_batch_status(postgres_pool, batch_idx=batch_idx)
@@ -2595,12 +2612,14 @@ async def test_redrive_drops_a_ticket_it_replaced(
     batch_cleanup.append(batch_idx)
     (failed_ticket,) = await _item_ticket_idxs(postgres_pool, items[0].idx)
     await postgres_pool.execute(
-        "UPDATE qiita.work_ticket SET state = 'cancelled' WHERE work_ticket_idx = $1",
+        "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
         failed_ticket,
+        WorkTicketState.CANCELLED.value,
     )
     await postgres_pool.execute(
-        "UPDATE qiita.ena_import_batch_item SET state = 'registered' WHERE idx = $1",
+        "UPDATE qiita.ena_import_batch_item SET state = $2 WHERE idx = $1",
         items[0].idx,
+        BatchItemState.REGISTERED.value,
     )
 
     assert await reconcile_inflight_batches(batch_app) == 1
@@ -2609,7 +2628,9 @@ async def test_redrive_drops_a_ticket_it_replaced(
     (replacement,) = await _item_ticket_idxs(postgres_pool, items[0].idx)
     assert replacement != failed_ticket
     await postgres_pool.execute(
-        "UPDATE qiita.work_ticket SET state = 'completed' WHERE work_ticket_idx = $1", replacement
+        "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
+        replacement,
+        WorkTicketState.COMPLETED.value,
     )
     status = await fetch_batch_status(postgres_pool, batch_idx=batch_idx)
     assert status.items[0].state == BatchItemState.DONE
@@ -3239,7 +3260,9 @@ async def test_reimport_tickets_a_held_run_its_completed_download_never_fetched(
 
     await _store_reads(postgres_pool, admin_principal, run3)
     await postgres_pool.execute(
-        "UPDATE qiita.work_ticket SET state = 'completed' WHERE work_ticket_idx = $1", ticket
+        "UPDATE qiita.work_ticket SET state = $2 WHERE work_ticket_idx = $1",
+        ticket,
+        WorkTicketState.COMPLETED.value,
     )
 
     monkeypatch.setattr(_QUERY_RUNS, both)

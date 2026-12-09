@@ -127,7 +127,7 @@ async def ctx(
         seed_ctx,
         study_idx=study_idx,
         principal_idx=regular_user_session["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=principal_idx,
     )
 

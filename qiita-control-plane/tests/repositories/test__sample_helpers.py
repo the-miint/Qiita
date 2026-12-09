@@ -121,6 +121,7 @@ from qiita_control_plane.testing.db_seeds import (
     retire_biosample_to_study_link,
     retire_prep_sample_to_study_link,
     seed_biosample_global_field,
+    seed_global_field_for_spec,
     seed_globally_linked_study_field,
     seed_local_study_field,
     seed_prep_sample_global_field,
@@ -2500,18 +2501,12 @@ async def _seed_global_field(
     terminology_idx: int | None = None,
 ) -> int:
     """Seed a *_global_field row for the entity named by spec, track for
-    cleanup, return its idx. Branches on spec.entity_kind because the two
-    seed helpers take entity-specific table identifiers internally.
-    terminology_idx is forwarded; the *_global_field CHECK enforces the
-    iff coupling with data_type=TERMINOLOGY.
+    cleanup, return its idx. terminology_idx is forwarded; the *_global_field
+    CHECK enforces the iff coupling with data_type=TERMINOLOGY.
     """
-    seeder = (
-        seed_biosample_global_field
-        if spec.entity_kind is SampleEntityKind.BIOSAMPLE
-        else seed_prep_sample_global_field
-    )
-    idx = await seeder(
+    idx = await seed_global_field_for_spec(
         ctx["pool"],
+        spec=spec,
         internal_name=internal_name,
         display_name=display_name,
         data_type=data_type,
