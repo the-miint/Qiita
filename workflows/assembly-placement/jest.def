@@ -5,15 +5,15 @@ From: mambaorg/micromamba:1.5.8
 # each MAG's contig placements. Invoked as `apptainer exec <sif> /opt/qiita/jest_filter.sh`;
 # the %runscript is unused.
 #
-# JEST is jest-phylo 0.3.3 from PyPI. The wheel ships a prebuilt `_CTree` extension
-# (CPython abi3, manylinux_2_34 x86-64; the base image's glibc is 2.36) and declares
-# only typer, which is installed from conda with JEST's other imports.
-# jest_filter.py calls `_CTree` itself and matches p-values to contigs by name.
+# JEST is jest-phylo 0.4.13 from PyPI. The wheel ships JEST's prebuilt C++ extensions
+# and declares only typer, which is installed from conda with JEST's other imports
+# (numpy, treeswift). jest_filter.py runs the `JEST` command line and matches its
+# results to contigs by name.
 
 %labels
     workflow assembly-placement
     tool jest
-    version 0.3.3
+    version 0.4.13
 
 %files
     ../_shared/manifest_writer.py /opt/qiita/manifest_writer.py
@@ -33,8 +33,8 @@ From: mambaorg/micromamba:1.5.8
     # what _lib.sh needs (params.json, manifest_writer.py).
     micromamba install -y -n base -c conda-forge -c bioconda \
         python=3.12 numpy scipy treeswift typer python-duckdb=2.0.0 pip jq findutils
-    JEST_WHEEL="https://files.pythonhosted.org/packages/47/5a/ebd56dc4a4e2e07ee833e02081ec124aedd6b76a3dc3faf136811041610a/jest_phylo-0.3.3-cp310-abi3-manylinux_2_34_x86_64.whl"
-    JEST_WHEEL_SHA256="24dddc2194602b3270335b75c9a9fb5851c5a60906ec98deb4b2c28b515dd352"
+    JEST_WHEEL="PENDING-PYPI-0.4.13"
+    JEST_WHEEL_SHA256="PENDING-PYPI-0.4.13"
     /opt/conda/bin/pip install --no-deps "${JEST_WHEEL}#sha256=${JEST_WHEEL_SHA256}"
     /opt/conda/bin/pip show jest-phylo | grep '^Version:' > /opt/qiita/jest.pins
 
@@ -46,8 +46,9 @@ From: mambaorg/micromamba:1.5.8
     set -e
     # A writable HOME, as bin_refine.def's %test says why.
     export HOME="$(mktemp -d)"
-    grep -x -F 'Version: 0.3.3' /opt/qiita/jest.pins
-    python3 -c "import JEST; from JEST import _CTree; assert JEST.__version__ == '0.3.3', JEST.__version__"
+    grep -x -F 'Version: 0.4.13' /opt/qiita/jest.pins
+    python3 -c "import JEST; from JEST import _CTree; assert JEST.__version__ == '0.4.13', JEST.__version__"
+    test "$(JEST --version)" = "JEST 0.4.13"
     python3 -c "import duckdb; assert duckdb.__version__ == '2.0.0', duckdb.__version__"
     jq --version
     python3 -c "import importlib.util as u; s=u.spec_from_file_location('mw','/opt/qiita/manifest_writer.py'); m=u.module_from_spec(s); s.loader.exec_module(m)"

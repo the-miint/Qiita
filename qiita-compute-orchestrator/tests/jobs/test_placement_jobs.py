@@ -10,7 +10,7 @@ import shutil
 import duckdb
 import pyarrow as pa
 import pytest
-from helpers import krepp_genomes
+from helpers import krepp_genomes, write_jest_nulls
 from qiita_common.assembly_constants import KIND_LCG, KIND_MAG, KIND_UNBINNED
 from qiita_common.duckdb_relation import registered
 from qiita_common.krepp import linked_krepp_version
@@ -25,7 +25,9 @@ from qiita_common.placement_constants import (
 
 from qiita_compute_orchestrator.jobs import _placement, contig_place, njoin_place, placement_load
 from qiita_compute_orchestrator.jobs._assembly_subjects import MIN_RESIDUE_LENGTH_BP
+from qiita_compute_orchestrator.krepp_build import MANIFEST_JEST_NULL_TRIALS_KEY
 from qiita_compute_orchestrator.miint import open_miint_conn
+from qiita_compute_orchestrator.node_cache import MANIFEST
 
 # feature_idx -> (kind, genome_idx, sequence). 1-3 are pieces of g0 in one MAG, 4 a
 # piece of g3 in the same MAG, 5 an LCG made of g2, 6 a short unbinned contig (not a
@@ -55,7 +57,8 @@ def build(krepp_built_index, tmp_path, monkeypatch):
     shutil.copytree(krepp_built_index, folder / "index")
     (folder / "jest").mkdir()
     (folder / "jest" / "labelled.nwk").write_text("((g0:1{0},g1:1{1})E0:1{2});\n")
-    (folder / "jest" / "null.txt").write_text("1.0\n")
+    write_jest_nulls(folder)
+    (folder / MANIFEST).write_text(json.dumps({MANIFEST_JEST_NULL_TRIALS_KEY: 3}))
     b = _placement.Build(reference_index_idx=77, folder=folder)
     for module in (contig_place, njoin_place):
         monkeypatch.setattr(module, "open_build", lambda *_a: b)
@@ -143,7 +146,7 @@ async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_pat
     assert info["placer_version"] == placer_version
     assert {k: info[k] for k in _JEST} == _JEST
     settings = json.loads((out["jest_inputs"] / "settings.json").read_text())
-    assert settings == {"pre_alpha": JEST_PRE_ALPHA, "post_alpha": JEST_POST_ALPHA}
+    assert settings == {"pre_alpha": JEST_PRE_ALPHA, "post_alpha": JEST_POST_ALPHA, "trials": 3}
     with duckdb.connect() as con:
         # Shuffled rows and other genomes give the same fingerprint; another kind does not.
         con.execute("CREATE TABLE m (feature_idx BIGINT, kind VARCHAR, bin_id VARCHAR)")
@@ -155,9 +158,20 @@ async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_pat
     assert info["membership_fingerprint"] == same != other
     assert sorted(p.name for p in out["jest_inputs"].iterdir()) == [
         "labelled.nwk",
-        "null.txt",
+        "post_null.json",
+        "pre_null.json",
         "settings.json",
     ]
+
+
+async def test_contig_place_refuses_a_build_registered_without_the_nulls(
+    build, tmp_path, placer_version
+):
+    """A build registered before JEST 0.4 has `null.txt` and no recorded trial count; the
+    jest_filter image would fail on it after the placement ran."""
+    (build.folder / MANIFEST).write_text(json.dumps({}))
+    with pytest.raises(RuntimeError, match="registered without JEST's two nulls"):
+        await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws")
 
 
 async def test_contig_place_refuses_another_placer_version(build, tmp_path):

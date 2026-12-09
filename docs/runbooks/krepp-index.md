@@ -25,12 +25,33 @@ same folder overwritten.
 PATH_DERIVED/references/18/krepp/w43_r0-25/
   index/   the krepp index directory as krepp_index_create wrote it, all partitions
            of one index, nothing else (registration hashes whatever is there)
-  jest/    labelled.nwk (the backbone tree with JEST's clade labels) and null.txt
-           (its null distribution)
+  jest/    labelled.nwk (the backbone tree with JEST's clade labels), and JEST's two
+           filter nulls for that tree: pre_null.json and post_null.json
 ```
 
 The SLURM job user must be able to write into the top-level folder (registration writes
 two files there) and read everything.
+
+Make the two nulls with the JEST image the placements run
+(`assembly-placement-jest-<version>.sif`, `workflows/assembly-placement/sif-build.d/jest.env`),
+from `jest/labelled.nwk`, at 10^7 trials and JEST's default sampling (10 random
+placements per trial, seed 48), which is what the placements check them against:
+
+```
+B=PATH_DERIVED/references/18/krepp/w43_r0-25
+SIF=PATH_DERIVED/images/assembly-placement-jest-0.4.13.sif
+cd /tmp
+apptainer exec --no-home "$SIF" JEST random-placement-uncertainty \
+  -t "$B/jest/labelled.nwk" -o "$B/jest/pre_null.json" --trials 10000000 -rp 10 -n 16
+apptainer exec --no-home "$SIF" JEST random-placement-dispersion \
+  -t "$B/jest/labelled.nwk" -o "$B/jest/post_null.json" --trials 10000000 -rp 10 -n 16
+```
+
+For reference 18's tree each took about 6 minutes on 16 CPUs (JEST 0.4.12, which
+writes the same nulls), peaked at 17.9 GB, and wrote about 240 MB. Registration checks that the two are JEST's pre and
+post nulls with one trial count, and records it; JEST checks, at each placement, that
+they were made from the tree it is handed. A build folder is sealed at registration,
+so a build that needs new nulls (a new JEST that changes them) is a new build label.
 
 ## 2. Register
 

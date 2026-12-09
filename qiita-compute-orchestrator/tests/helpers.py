@@ -1,6 +1,7 @@
 """Shared test constants and builders for qiita-compute-orchestrator."""
 
 import gzip
+import json
 from pathlib import Path
 
 import duckdb
@@ -91,3 +92,14 @@ def krepp_genomes() -> dict[str, str]:
 
     rng = random.Random(1)
     return {f"g{i}": "".join(rng.choice("ACGT") for _ in range(20000)) for i in range(4)}
+
+
+def write_jest_nulls(folder: Path, trials: int = 3) -> None:
+    """JEST's two filter nulls in a build folder's `jest/`, as far as registration reads
+    them: each file's `format`, its `trials` and one score per trial."""
+    from qiita_compute_orchestrator.krepp_build import JEST_NULL_FORMATS
+
+    for rel, fmt in JEST_NULL_FORMATS.items():
+        (folder / rel).write_text(
+            json.dumps({"format": fmt, "trials": trials, "scores": [0.1] * trials})
+        )
