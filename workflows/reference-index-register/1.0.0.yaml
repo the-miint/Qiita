@@ -76,7 +76,7 @@ steps:
     inputs: [jest_nulls]
     params: {build_label: build_label}
     outputs: [krepp_index_meta]
-    # Not measured. The step reads every file of the build once to hash it
+    # The step as a whole is not measured. It reads every file of the build once to hash it
     # (111,220,176,217 bytes for w43 r0-15, per the build's own listing), on `cpu`
     # threads, and parses each null whole to record its trial count: json.load of a
     # 10^7-trial null (JEST 0.4.13, reference 18's tree) peaked at 0.63 GB RSS.

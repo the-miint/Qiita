@@ -181,3 +181,10 @@ async def test_passes_the_nulls_and_a_null_copy_a_killed_sealing_step_left(deriv
     write_jest_nulls(derived.folder)
     (derived.folder / "jest" / ("pre_null.json" + PARTIAL_SUFFIX)).write_text("{")
     assert (await _run(tmp_path)).read_text() == KREPP_JEST_LABELLED
+
+
+@pytest.mark.parametrize("rel", ["jest/labelled.nwk.partial", "other.partial"])
+async def test_refuses_a_partial_copy_that_is_not_a_nulls(derived, tmp_path, rel):
+    (derived.folder / rel).write_text("x")
+    with pytest.raises(KreppBuildInvalid, match="not part of a build"):
+        await _run(tmp_path)
