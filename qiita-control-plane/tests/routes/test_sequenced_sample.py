@@ -2430,13 +2430,13 @@ async def test_get_sequenced_sample_carries_global_metadata(ctx):
         "design_description": {
             "display_name": "Design description",
             "description": None,
-            "data_type": "text",
+            "data_type": FieldDataType.TEXT,
             "value": "amp-007",
         },
         "title": {
             "display_name": "Title",
             "description": None,
-            "data_type": "text",
+            "data_type": FieldDataType.TEXT,
             "value": "Wet-lab amplicon prep 007",
         },
     }
@@ -2494,7 +2494,7 @@ async def test_get_sequenced_sample_carries_missing_reason_marker(ctx):
         internal_name: {
             "display_name": display_name,
             "description": None,
-            "data_type": "numeric",
+            "data_type": FieldDataType.NUMERIC,
             "value": {"kind": "missing_reason", "idx": reason_idx, "name": reason_name},
         },
     }
@@ -2550,7 +2550,7 @@ async def test_get_sequenced_sample_carries_terminology_term(ctx):
         internal_name: {
             "display_name": display_name,
             "description": None,
-            "data_type": "terminology",
+            "data_type": FieldDataType.TERMINOLOGY,
             "value": {
                 "kind": "terminology_term",
                 "idx": term_row["idx"],
@@ -3588,13 +3588,13 @@ async def test_get_sequenced_sample_in_study_returns_global_and_local_metadata(c
             "design_description": {
                 "display_name": "Design description",
                 "description": None,
-                "data_type": "text",
+                "data_type": FieldDataType.TEXT,
                 "value": "amp-007",
             },
             "title": {
                 "display_name": "Title",
                 "description": None,
-                "data_type": "text",
+                "data_type": FieldDataType.TEXT,
                 "value": "Wet-lab amplicon prep 007",
             },
         },
@@ -3606,7 +3606,7 @@ async def test_get_sequenced_sample_in_study_returns_global_and_local_metadata(c
         local_display_name: {
             "display_name": local_display_name,
             "description": None,
-            "data_type": "text",
+            "data_type": FieldDataType.TEXT,
             "value": "LOCAL-1",
         }
     }

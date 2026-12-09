@@ -148,7 +148,7 @@ async def test_list_global_fields_carries_description_and_terminology(ctx, surfa
         "internal_name": f"term_{suffix}",
         "display_name": f"Term {suffix}",
         "description": description,
-        "data_type": "terminology",
+        "data_type": FieldDataType.TERMINOLOGY,
         "default_tier": "public",
         "required": False,
         "terminology_idx": terminology_idx,

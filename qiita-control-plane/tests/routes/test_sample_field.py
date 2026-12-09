@@ -109,7 +109,7 @@ async def test_create_study_field_accepts_unique_in_study(ctx, surface):
         client=ctx["user"],
         study_idx=study_idx,
         display_name=display_name,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
         unique_in_study=True,
     )
 
@@ -129,7 +129,7 @@ async def test_create_study_field_defaults_unique_in_study_false(ctx, surface):
         client=ctx["user"],
         study_idx=study_idx,
         display_name=unique_field_name("Local"),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 201, resp.text
@@ -197,7 +197,7 @@ async def test_list_study_fields_reports_unique_in_study(ctx, surface):
         client=ctx["user"],
         study_idx=study_idx,
         display_name=display_name,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
         unique_in_study=True,
     )
 
@@ -220,7 +220,7 @@ async def _seed_terminology(ctx):
     return terminology_idx
 
 
-async def _seed_editable_field(ctx, surface, *, study_idx, data_type="text", **body):
+async def _seed_editable_field(ctx, surface, *, study_idx, data_type=FieldDataType.TEXT, **body):
     """Create one purely-local field on `study_idx` and return its idx."""
     resp = await post_study_field(
         surface=surface,
@@ -289,7 +289,7 @@ async def test_patch_study_field_authz(
             client=ctx_["wet"],
             study_idx=study_idx,
             display_name=unique_field_name("Authz"),
-            data_type="text",
+            data_type=FieldDataType.TEXT,
         )
         assert resp.status_code == 201, resp.text
         field_idx = resp.json()[surface_.idx_key]
@@ -476,7 +476,7 @@ async def test_patch_study_field_display_name_collision_409(ctx, surface):
         client=ctx["user"],
         study_idx=study_idx,
         display_name=taken,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
     assert first.status_code == 201, first.text
     field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx)
@@ -593,7 +593,7 @@ async def test_create_study_field_etag_is_accepted_as_if_match(ctx, surface):
         client=ctx["user"],
         study_idx=study_idx,
         display_name=unique_field_name("Minted"),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
     assert created.status_code == 201, created.text
 
@@ -851,7 +851,9 @@ async def test_patch_study_field_widens_to_text(ctx, surface):
     reports the new type, and the ETag moves.
     """
     study_idx = await _study_with_admin_grant(ctx, "wid-ok")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="numeric")
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.NUMERIC
+    )
     await seed_sample_with_value(
         ctx,
         surface,
@@ -868,7 +870,7 @@ async def test_patch_study_field_widens_to_text(ctx, surface):
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=before,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 200, resp.text
@@ -884,7 +886,9 @@ async def test_patch_study_field_widens_and_enables_unique_in_study(ctx, surface
     closed value set it started from.
     """
     study_idx = await _study_with_admin_grant(ctx, "wid-uniq")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="boolean")
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.BOOLEAN
+    )
 
     resp = await patch_study_field(
         surface=surface,
@@ -892,7 +896,7 @@ async def test_patch_study_field_widens_and_enables_unique_in_study(ctx, surface
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=await _etag(ctx, surface, field_idx),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
         unique_in_study=True,
     )
 
@@ -915,7 +919,7 @@ async def test_patch_study_field_widen_terminology_422(ctx, surface):
         ctx,
         surface,
         study_idx=study_idx,
-        data_type="terminology",
+        data_type=FieldDataType.TERMINOLOGY,
         terminology_idx=terminology_idx,
     )
 
@@ -925,7 +929,7 @@ async def test_patch_study_field_widen_terminology_422(ctx, surface):
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=await _etag(ctx, surface, field_idx),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 422, resp.text
@@ -971,7 +975,7 @@ async def test_patch_study_field_widen_already_text_unchanged(ctx, surface):
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=before,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 200, resp.text
@@ -986,7 +990,9 @@ async def test_patch_study_field_widen_published_409(ctx, surface):
     declaration is left alone.
     """
     study_idx = await _study_with_admin_grant(ctx, "wid-pub")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="numeric")
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.NUMERIC
+    )
     await seed_sample_with_value(
         ctx,
         surface,
@@ -1003,7 +1009,7 @@ async def test_patch_study_field_widen_published_409(ctx, surface):
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=await _etag(ctx, surface, field_idx),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 409, resp.text
@@ -1017,7 +1023,9 @@ async def test_patch_study_field_widen_retired_link_409(ctx, surface):
     the widen is refused whole and names retirement rather than publication.
     """
     study_idx = await _study_with_admin_grant(ctx, "wid-ret")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="numeric")
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.NUMERIC
+    )
     await seed_sample_with_value(
         ctx,
         surface,
@@ -1034,7 +1042,7 @@ async def test_patch_study_field_widen_retired_link_409(ctx, surface):
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=await _etag(ctx, surface, field_idx),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 409, resp.text
@@ -1053,7 +1061,9 @@ async def test_patch_study_field_widen_contention_503(ctx, surface, error, monke
     an unclassified failure.
     """
     study_idx = await _study_with_admin_grant(ctx, "wid-cont")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="numeric")
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.NUMERIC
+    )
 
     async def _contended(conn, **kwargs):
         raise error("contended")
@@ -1066,7 +1076,7 @@ async def test_patch_study_field_widen_contention_503(ctx, surface, error, monke
         study_idx=study_idx,
         study_field_idx=field_idx,
         if_match=await _etag(ctx, surface, field_idx),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 503, resp.text
@@ -1085,7 +1095,9 @@ async def test_patch_study_field_unique_contention_503(ctx, surface, error, monk
     than receiving an unclassified failure.
     """
     study_idx = await _study_with_admin_grant(ctx, "uniq-cont")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="text")
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.TEXT
+    )
 
     async def _contended(conn, **kwargs):
         raise error("contended")
@@ -1117,7 +1129,9 @@ async def test_patch_study_field_row_read_contention_503(ctx, surface, error, mo
     than receiving an unclassified failure.
     """
     study_idx = await _study_with_admin_grant(ctx, "read-cont")
-    field_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="text")
+    field_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.TEXT
+    )
 
     async def _contended(conn, **kwargs):
         raise error("contended")
@@ -1158,8 +1172,12 @@ async def test_patch_study_field_widen_admits_a_concurrent_write(ctx, surface, m
     spec = surface.metadata_spec
     owner_idx = ctx["wet_session"]["principal_idx"]
     study_idx = await _study_with_admin_grant(ctx, "admits")
-    holder_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="text")
-    target_idx = await _seed_editable_field(ctx, surface, study_idx=study_idx, data_type="numeric")
+    holder_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.TEXT
+    )
+    target_idx = await _seed_editable_field(
+        ctx, surface, study_idx=study_idx, data_type=FieldDataType.NUMERIC
+    )
     entity_idx = await seed_sample_with_value(
         ctx, surface, study_idx=study_idx, study_field_idx=holder_idx, value="held"
     )
@@ -1200,7 +1218,7 @@ async def test_patch_study_field_widen_admits_a_concurrent_write(ctx, surface, m
         study_idx=study_idx,
         study_field_idx=target_idx,
         if_match=await _etag(ctx, surface, target_idx),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     # Without this the patch could stop being reached -- the route no longer
@@ -1249,7 +1267,7 @@ async def test_create_field_with_tier_override_requires_admin(ctx, surface, tier
         client=ctx["user"],
         study_idx=study_idx,
         display_name=display_name,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
         tier_override=Tier.VIEWER,
     )
 
@@ -1278,7 +1296,7 @@ async def test_create_local_field_above_caller_tier_refused(ctx, surface):
         client=ctx["user"],
         study_idx=study_idx,
         display_name=display_name,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
     assert resp.status_code == 403, resp.text
@@ -1339,7 +1357,7 @@ async def test_patch_field_tier_override_requires_admin(ctx, surface, tier, expe
         client=ctx["wet"],
         study_idx=study_idx,
         display_name=unique_field_name("TierEdit"),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
     assert created.status_code == 201, created.text
     field_idx = created.json()[surface.idx_key]
@@ -1542,7 +1560,7 @@ async def test_patch_field_above_caller_tier_refused(ctx, surface):
         client=ctx["wet"],
         study_idx=study_idx,
         display_name=display_name,
-        data_type="text",
+        data_type=FieldDataType.TEXT,
         tier_override=Tier.ADMIN,
     )
     assert created.status_code == 201, created.text

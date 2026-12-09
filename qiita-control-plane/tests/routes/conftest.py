@@ -747,7 +747,7 @@ async def _send_study_field_create(ctx, surface, client, study_idx):
         client=client,
         study_idx=study_idx,
         display_name=unique_field_name("Authz"),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
 
@@ -854,7 +854,7 @@ async def _send_study_field_get(ctx, surface, client, study_idx):
         client=ctx["wet"],
         study_idx=study_idx,
         display_name=unique_field_name("Authz"),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
     study_field_idx = seeded.json()[surface.idx_key] if seeded.status_code == 201 else 1
     return await get_study_field(
@@ -920,10 +920,10 @@ async def assert_study_field_create_conflict(
             client=ctx["user"],
             study_idx=study_idx,
             display_name=display_name,
-            data_type="text",
+            data_type=FieldDataType.TEXT,
         )
         assert first.status_code == 201, first.text
-        body = {"display_name": display_name, "data_type": "text"}
+        body = {"display_name": display_name, "data_type": FieldDataType.TEXT}
 
     resp = await post_study_field(surface=surface, client=ctx["user"], study_idx=study_idx, **body)
     assert resp.status_code == expected_status, resp.text
