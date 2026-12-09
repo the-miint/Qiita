@@ -59,6 +59,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_action_if_absent,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.postgres import snapshot_factory
 
 from conftest import ducklake_connect
 
@@ -367,7 +368,7 @@ async def _export_ticket_or_status(pool, data_plane, *, prep_sample_idx, mask_id
     try:
         await create_masked_read_export_ticket(
             body=MaskedReadExportTicketRequest(prep_sample_idx=prep_sample_idx, mask_idx=mask_idx),
-            pool=pool,
+            snapshot=snapshot_factory(pool),
             signing_key=data_plane["secret"],
             _role=None,
             _scope=None,
