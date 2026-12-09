@@ -520,7 +520,7 @@ async def test_require_study_access_admin_tier_meets_member_min(study_access_ctx
         study_access_ctx["pool"],
         study_idx=study_access_ctx["study_idx"],
         principal_idx=study_access_ctx["caller_idx"],
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
     )
     dep = require_study_access(Tier.MEMBER)
     caller = _human_with_idx(study_access_ctx["caller_idx"])
@@ -542,7 +542,7 @@ async def test_require_study_access_viewer_tier_below_member_min_raises_403(
         study_access_ctx["pool"],
         study_idx=study_access_ctx["study_idx"],
         principal_idx=study_access_ctx["caller_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
     )
     dep = require_study_access(Tier.MEMBER)
     caller = _human_with_idx(study_access_ctx["caller_idx"])
@@ -930,7 +930,7 @@ async def _grant(ctx, tier: Tier) -> None:
         ctx["pool"],
         study_idx=ctx["study_idx"],
         principal_idx=ctx["caller_idx"],
-        tier=tier,
+        access_tier=tier,
     )
 
 
@@ -1384,7 +1384,7 @@ async def test_caller_metadata_tiers_maps_grants_and_ownership(study_access_ctx)
             pool,
             study_idx=study_access_ctx["study_idx"],
             principal_idx=caller_idx,
-            tier=Tier.VIEWER,
+            access_tier=Tier.VIEWER,
         )
 
         tiers = await caller_metadata_tiers(pool, _human_with_idx(caller_idx))
@@ -1419,7 +1419,7 @@ async def test_caller_metadata_tiers_service_account_reads_at_its_grants(study_a
             pool,
             study_idx=study_access_ctx["study_idx"],
             principal_idx=service_idx,
-            tier=Tier.MEMBER,
+            access_tier=Tier.MEMBER,
         )
         caller = ServiceAccount(
             principal_idx=service_idx,

@@ -653,17 +653,19 @@ async def seed_study_access(
     *,
     study_idx: int,
     principal_idx: int,
-    tier: Tier,
+    access_tier: Tier,
     granted_by_idx: int | None = None,
 ) -> None:
-    """Grant `principal_idx` `tier` on `study_idx`: one qiita.study_access row,
-    with `granted_by_idx` NULL unless given."""
+    """Grant `principal_idx` `access_tier` on `study_idx`: one qiita.study_access
+    row, with `granted_by_idx` NULL unless given. The repository's
+    `insert_study_access` takes a connection and requires a grantor; tests seed
+    through a pool, often with no grantor."""
     await db.execute(
         "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
         " VALUES ($1, $2, $3::qiita.tier, $4)",
         study_idx,
         principal_idx,
-        tier,
+        access_tier,
         granted_by_idx,
     )
 

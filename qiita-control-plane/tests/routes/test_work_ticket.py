@@ -1080,7 +1080,7 @@ async def test_submit_prep_sample_user_with_admin_tier_passes(
         postgres_pool,
         study_idx=study_idx,
         principal_idx=user_idx,
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=granted_by_idx,
     )
 
@@ -1727,7 +1727,7 @@ async def test_submit_host_path_by_user_returns_403(
         postgres_pool,
         study_idx=study_idx,
         principal_idx=user_idx,
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=granted_by_idx,
     )
 
@@ -1764,7 +1764,7 @@ async def test_submit_upload_handle_by_user_passes(
         postgres_pool,
         study_idx=study_idx,
         principal_idx=user_idx,
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=granted_by_idx,
     )
 
@@ -3464,7 +3464,7 @@ async def host_path_ticket(
         postgres_pool,
         study_idx=study_idx,
         principal_idx=user_idx,
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=granted_by_idx,
     )
     return await _seed_scoped_ticket(
@@ -3524,7 +3524,7 @@ async def test_run_applies_the_study_access_gate(
         postgres_pool,
         study_idx=study_idx,
         principal_idx=user_idx,
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=granted_by_idx,
     )
     resp = await _run(wt_client, token, idx)

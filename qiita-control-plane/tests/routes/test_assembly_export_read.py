@@ -113,7 +113,7 @@ async def export(postgres_pool, regular_user_session):
         db,
         study_idx=viewed,
         principal_idx=viewer_idx,
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=owner,
     )
 

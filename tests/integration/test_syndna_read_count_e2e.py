@@ -17,6 +17,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
     seed_prep_sample_to_study_link,
+    seed_study_access,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 
@@ -39,13 +40,12 @@ async def seeded(postgres_pool, human_admin_session, regular_user_session, data_
         owner,
         f"syndna-e2e-{tag}",
     )
-    await db.execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, $3::qiita.tier, $4)",
-        study_idx,
-        regular_user_session["principal_idx"],
-        Tier.VIEWER,
-        owner,
+    await seed_study_access(
+        db,
+        study_idx=study_idx,
+        principal_idx=regular_user_session["principal_idx"],
+        access_tier=Tier.VIEWER,
+        granted_by_idx=owner,
     )
     biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
         db, owner_idx=owner

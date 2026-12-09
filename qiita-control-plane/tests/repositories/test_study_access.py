@@ -100,7 +100,7 @@ async def test_fetch_caller_study_access_returns_caller_tier_when_access_row_exi
         access_ctx["pool"],
         study_idx=access_ctx["study_idx"],
         principal_idx=access_ctx["caller_idx"],
-        tier=Tier.MEMBER,
+        access_tier=Tier.MEMBER,
     )
 
     row = await fetch_caller_study_access(
@@ -168,12 +168,17 @@ async def test_fetch_caller_study_access_all_returns_every_owned_or_granted_stud
     extra_studies = [owned, owned_and_granted, unrelated]
     try:
         await seed_study_access(
-            pool, study_idx=access_ctx["study_idx"], principal_idx=caller_idx, tier=Tier.VIEWER
+            pool,
+            study_idx=access_ctx["study_idx"],
+            principal_idx=caller_idx,
+            access_tier=Tier.VIEWER,
         )
         await seed_study_access(
-            pool, study_idx=owned_and_granted, principal_idx=caller_idx, tier=Tier.MEMBER
+            pool, study_idx=owned_and_granted, principal_idx=caller_idx, access_tier=Tier.MEMBER
         )
-        await seed_study_access(pool, study_idx=unrelated, principal_idx=owner_idx, tier=Tier.ADMIN)
+        await seed_study_access(
+            pool, study_idx=unrelated, principal_idx=owner_idx, access_tier=Tier.ADMIN
+        )
 
         rows = await fetch_caller_study_access_all(pool, principal_idx=caller_idx)
 

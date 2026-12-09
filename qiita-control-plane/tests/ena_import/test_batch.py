@@ -2408,7 +2408,7 @@ async def test_reimport_with_no_new_runs_reuses_the_completed_ticket(
     await _cleanup_study(postgres_pool, accession)
 
 
-@pytest.mark.parametrize("ended_state", ["failed", "cancelled"])
+@pytest.mark.parametrize("ended_state", [WorkTicketState.FAILED, WorkTicketState.CANCELLED])
 async def test_reimport_resubmits_a_download_that_did_not_complete(
     batch_app,
     postgres_pool,
@@ -2423,7 +2423,7 @@ async def test_reimport_resubmits_a_download_that_did_not_complete(
     )
     batch_cleanup.append(first_idx)
     (first_ticket,) = await _item_ticket_idxs(postgres_pool, first_items[0].idx)
-    if ended_state == "failed":
+    if ended_state is WorkTicketState.FAILED:
         await postgres_pool.execute(
             "UPDATE qiita.work_ticket SET state = $2, failure_type = 'permanent',"
             " failure_stage = 'submission', failure_reason = 'boom'"

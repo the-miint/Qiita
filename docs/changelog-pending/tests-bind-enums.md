@@ -1,10 +1,10 @@
 ### Fixed
 
-- **The integration test Postgres reports healthy only once its final server is up
-  (#TBD).** Its compose healthcheck connects over TCP. The postgres image applies
-  `initdb/` through a temporary server that listens on the Unix socket only, and a
-  socket check could pass against it, so the next `psql` met the restart ("the database
-  system is starting up").
+- **The test Postgres reports healthy only once its final server is up (#TBD).** Its
+  compose healthcheck connects over TCP. The postgres image applies `initdb/` through a
+  temporary server that listens on the Unix socket only, and a socket check could pass
+  against it, so the next connection met the restart ("the database system is starting
+  up").
 
 ### Changed
 

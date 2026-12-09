@@ -350,7 +350,7 @@ async def _grant_study_access(ctx, *, study_idx, principal_idx, tier, granted_by
         ctx["pool"],
         study_idx=study_idx,
         principal_idx=principal_idx,
-        tier=tier,
+        access_tier=tier,
         granted_by_idx=granted_by_idx,
     )
 
@@ -661,7 +661,7 @@ PUBLIC_DEFAULT_CASE = "public_default"
 # The rows sit at the MEMBER floor, so a member grant is admitted and a viewer
 # grant is the case below it. What a member may then create or edit is bounded
 # by the field's tier, which the field-rule tests pin, not this table.
-_STUDY_FIELD_MEMBER_FLOOR_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
+_STUDY_FIELD_MEMBER_FLOOR_AUTHZ: dict[str, tuple[str | None, Tier | None, str, int | None]] = {
     "owner": ("user", None, "user", None),
     "admin_grant": ("wet", Tier.ADMIN, "user", None),
     "member_grant": ("wet", Tier.MEMBER, "user", None),
@@ -712,7 +712,7 @@ async def assert_study_field_authz(
     ctx,
     *,
     case: str,
-    cases: dict[str, tuple[str | None, str | None, str, int | None]],
+    cases: dict[str, tuple[str | None, Tier | None, str, int | None]],
     surface: SampleFieldSurface,
     no_scope_client,
     send,
@@ -774,7 +774,7 @@ async def assert_study_field_create_authz(
 # expected status) for the list route. Mirrors the create matrix but at the
 # VIEWER floor, so a member grant must succeed here; that pair is what
 # pins the two routes to different tiers.
-_STUDY_FIELD_LIST_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
+_STUDY_FIELD_LIST_AUTHZ: dict[str, tuple[str | None, Tier | None, str, int | None]] = {
     "owner": ("user", None, "user", None),
     "viewer_grant": ("wet", Tier.VIEWER, "user", None),
     "member_grant": ("wet", Tier.MEMBER, "user", None),
@@ -942,7 +942,7 @@ async def assert_study_field_create_conflict(
 # unauthenticated client the driver builds rather than one the caller supplies.
 # What each tier then sees of the biosample's or sequenced_sample's values is
 # not this table's subject; the metadata visibility route tests pin that.
-_STUDY_SCOPED_SAMPLE_READ_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
+_STUDY_SCOPED_SAMPLE_READ_AUTHZ: dict[str, tuple[str | None, Tier | None, str, int | None]] = {
     "owner": ("user", None, "user", None),
     "viewer_grant": ("wet", Tier.VIEWER, "user", None),
     "member_grant": ("wet", Tier.MEMBER, "user", None),
@@ -960,7 +960,7 @@ STUDY_SCOPED_SAMPLE_READ_AUTHZ_CASES = tuple(_STUDY_SCOPED_SAMPLE_READ_AUTHZ)
 # member and viewer grants pin the floor from either side. Which fields and
 # values a member may then write is not this table's subject; the metadata
 # visibility route tests pin that.
-_STUDY_SCOPED_SAMPLE_WRITE_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
+_STUDY_SCOPED_SAMPLE_WRITE_AUTHZ: dict[str, tuple[str | None, Tier | None, str, int | None]] = {
     "owner": ("user", None, "user", None),
     "admin_grant": ("wet", Tier.ADMIN, "user", None),
     "member_grant": ("wet", Tier.MEMBER, "user", None),
@@ -975,7 +975,7 @@ _STUDY_SCOPED_SAMPLE_WRITE_AUTHZ: dict[str, tuple[str | None, str | None, str, i
 STUDY_SCOPED_SAMPLE_WRITE_AUTHZ_CASES = tuple(_STUDY_SCOPED_SAMPLE_WRITE_AUTHZ)
 
 # The write rows at the ADMIN floor instead: a member grant is the case below it.
-_STUDY_SCOPED_SAMPLE_ADMIN_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
+_STUDY_SCOPED_SAMPLE_ADMIN_AUTHZ: dict[str, tuple[str | None, Tier | None, str, int | None]] = {
     **{k: v for k, v in _STUDY_SCOPED_SAMPLE_WRITE_AUTHZ.items() if k != "member_grant"},
     "below_admin_member": ("wet", Tier.MEMBER, "user", 403),
 }
@@ -989,7 +989,7 @@ _UNUSED_SAMPLE_IDX = 1
 async def _assert_study_scoped_sample_authz(
     ctx,
     *,
-    cases: dict[str, tuple[str | None, str | None, str, int | None]],
+    cases: dict[str, tuple[str | None, Tier | None, str, int | None]],
     case: str,
     no_scope_client,
     seed_sample,
