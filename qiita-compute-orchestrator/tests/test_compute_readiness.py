@@ -345,9 +345,8 @@ def test_probe_script_checks_miint_sequence_split():
 def test_probe_script_checks_miint_host_filter_functions():
     """The probe asserts the host-filter functions `save_minimap2_index`
     (build_minimap2_index step) and `align_minimap2` (host_filter step) are
-    registered in the staged miint build. They are the newest additions and had no
-    probe before, so a v1.5.3 mirror build missing either was only caught at the
-    first host-reference build; this surfaces it at deploy."""
+    registered in the staged miint build, so a build missing either fails at
+    deploy, not at the first host-reference build."""
     script = cr.build_probe_script(path_scratch="/scratch/qiita")
     assert "save_minimap2_index" in script
     assert "align_minimap2" in script
@@ -359,8 +358,8 @@ def test_probe_script_checks_miint_host_filter_functions():
 def test_probe_script_checks_amplicon_functions():
     """The probe asserts the amplicon deblur functions (align_sortmerna_rrna,
     detect_chimera_uchime_denovo, align_mafft, deblur, sequence_dna_as_regexp) are
-    registered in the staged miint build — the newest deploy dependency, so a stale
-    build missing one surfaces at deploy, not at the first amplicon submit."""
+    registered in the staged miint build, so a build missing one fails at deploy,
+    not at the first amplicon submit."""
     script = cr.build_probe_script(path_scratch="/scratch/qiita")
     for fn in (
         "align_sortmerna_rrna",

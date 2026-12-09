@@ -432,13 +432,9 @@ fi
 rm -f "$MIINT_SPLIT_PROBE"
 
 # The host-filter functions `save_minimap2_index` (the build_minimap2_index step)
-# and `align_minimap2` (the host_filter step) are the newest miint additions the
-# deploy depends on. Unlike read_fastx / sequence_split there was no probe for
-# them, so a v1.5.3 mirror build missing either was only caught at the first
-# host-reference build. Check both are REGISTERED in the staged build's
-# duckdb_functions() so a missing one fails here, at deploy. Existence-only:
-# invoking them needs a real index / alignment, but registration is exactly the
-# bucket-2 mirror prerequisite.
+# and `align_minimap2` (the host_filter step) are registered in the staged build,
+# so a build missing either fails here, at deploy, not at the first host-reference
+# build. Existence only: invoking them needs a real index / alignment.
 {hostfilter_probe}
 
 # `infer_trim` (the read-mask lima chain's trim reconciler) is a table MACRO, not a
@@ -535,10 +531,10 @@ fi
 rm -f "$MIINT_BOUNDARY_PROBE"
 
 # The amplicon deblur pipeline (align_sortmerna_rrna → detect_chimera_uchime_denovo
-# → align_mafft → deblur, plus the sequence_dna_as_regexp orient step) is the newest
-# set of miint functions the deploy depends on. These are all statically linked
-# in-process (NOT behind the GPL boundary, unlike bowtie2/FastTree/Prodigal), so a registration
-# check is the right level: assert every amplicon FUNCTION is REGISTERED in the staged
+# → align_mafft → deblur, plus the sequence_dna_as_regexp orient step) runs on
+# miint functions that are all statically linked in-process (NOT behind the GPL
+# boundary, unlike bowtie2/FastTree/Prodigal), so a registration check is the
+# right level: assert every amplicon FUNCTION is REGISTERED in the staged
 # build, so a stale build missing one fails at deploy, not at the first amplicon
 # submit. Existence-only: invoking deblur needs real 16S input.
 {amplicon_probe}
