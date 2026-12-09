@@ -1,8 +1,9 @@
 ### Changed
 
-- **Docs and comments name prep_sample where they mean it (#TBD).** `docs/auth.md`'s
-  `alignment:doget` and exported-identifier text, `_sample_scope.py`'s module docstring,
-  and the resource comments in long-read-assembly 1.0.0 and 1.0.1.
+- **Docs, docstrings and workflow comments name prep_sample where they mean it (#TBD)**,
+  in `docs/auth.md`, the architecture docs, the sample-scope, planner and plan-route
+  docstrings, and long-read-assembly 1.0.0 and 1.0.1. The planner and plan-route
+  docstrings also say their block tickets are held for the fan-out pump.
 - **The architecture docs describe the fan-out throttle (#TBD).** `processing.md` states
   once how the shard, read-mask block and align block planners insert their children
   held and release them up to `FANOUT_MAX_INFLIGHT`; the sharded-index and align fan-out
@@ -13,8 +14,8 @@
 - **Module docstrings under `cli/` say what each module does (#TBD)**, not where it was
   split from. `checkm.env` states in place why the retired checkm images stay on the
   deploy host, and long-read-assembly 1.0.1's description no longer names
-  `CHANGELOG.md` as where its changelog entry is; the next `actions sync` rewrites that
-  stored description.
+  `CHANGELOG.md` as where its changelog entry is. The next `actions sync` rewrites the
+  stored descriptions of 1.0.0 and 1.0.1.
 - **A small fix the reviewer loop finds outside a PR's subject is made in that PR
   (#TBD).** The `qiita-review` skill defers it to an issue only when it needs a design
   choice, a probe, or a change too large to review with the PR, and never declines it as

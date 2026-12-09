@@ -683,9 +683,9 @@ async def filter_prep_samples_caller_can_read(
     advertising a cohort the mint then 403s. It is not the only such predicate in
     the repo: `repositories/_sample_scope.py`'s `_CALLER_MAY_SEE_SAMPLE` answers
     a similar-sounding question for the gate-roster reads, at `admin` rather than
-    at the tier the calling route passes, and reaches the OPPOSITE verdict on an orphan. Do not
-    assume a prep_sample's readability has one answer everywhere; assume it has
-    one answer here.
+    at the tier the calling route passes, and reaches the OPPOSITE verdict on an
+    orphan. Do not assume a prep_sample's readability has one answer everywhere;
+    assume it has one answer here.
     """
     prep_sample_idxs = list(dict.fromkeys(prep_sample_idxs))
     if not prep_sample_idxs or caller.has_role_at_least(bypass_role):

@@ -31,7 +31,7 @@ description: >
 
   Everything here is per-prep_sample. Cross-prep_sample dereplication / taxonomy / abundance
   (galah/gtdbtk/GToTree/coverm) is a separate downstream stage that reads these
-  stored per-prep_sample results across many preps.
+  stored per-prep_sample results across many prep_samples.
 
 scopes: []
 
