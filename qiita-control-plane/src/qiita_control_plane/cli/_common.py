@@ -304,8 +304,8 @@ def commit_partials(
 
 def require_new_output_file(path: Path, *, flag: str) -> None:
     """Refuse an output `path` whose directory is missing or cannot be written
-    into, or that already exists, naming `flag`, so a command can refuse before it
-    changes anything.
+    into, that already exists, or whose `<path>.partial` already exists, naming
+    `flag`, so a command can refuse before it changes anything.
 
     Raises FileNotFoundError, PermissionError or FileExistsError.
     """
@@ -324,6 +324,12 @@ def require_new_output_file(path: Path, *, flag: str) -> None:
         raise PermissionError(f"{flag} {path}: cannot write into {parent}")
     if path.exists(follow_symlinks=False):
         raise FileExistsError(f"{flag} {path} already exists; remove it or choose another {flag}")
+    partial = _output_partial_path(path)
+    if partial.exists(follow_symlinks=False):
+        raise FileExistsError(
+            f"{flag} {path}: {partial} already exists, and writing {flag} would replace it;"
+            f" choose another {flag}"
+        )
 
 
 def require_local_file(path: Path, *, flag: str) -> None:
@@ -352,18 +358,37 @@ def write_bytes_output(path: Path, data: bytes) -> None:
     `<path>.partial` and renamed into place, so a failed write leaves no file at
     `path` and no partial behind.
 
-    Raises FileExistsError when `path` appears while the data is written, or
-    OSError from the write or the rename.
+    Raises FileExistsError when a file is already at `<path>.partial` or `path`
+    appears while the data is written, or OSError from the write or the rename.
     """
     _write_new_output(path, lambda partial: partial.write_bytes(data))
 
 
-def _write_new_output(path: Path, write_partial: Callable[[Path], object]) -> None:
-    """Write a new file at `path` by calling `write_partial` on `<path>.partial`,
-    then renaming the partial into place; a file that appears at `path` in the
-    meantime is left as it was, and the partial is removed."""
+def _output_partial_path(path: Path) -> Path:
+    """Return the path that a new output file at `path` is written to before it
+    is renamed into place."""
     # The partial lives in the same directory, so the rename cannot cross filesystems.
     partial = path.with_name(path.name + ".partial")
+    return partial
+
+
+def _write_new_output(path: Path, write_partial: Callable[[Path], object]) -> None:
+    """Write a new file at `path` by calling `write_partial` on `<path>.partial`,
+    then renaming the partial into place.
+
+    When a file is already at `<path>.partial`, raise FileExistsError before
+    writing anything, leaving that file as it was. When a file appears at `path`
+    while the partial is written, leave it as it was, delete the partial that
+    this function wrote, and raise FileExistsError.
+    """
+    partial = _output_partial_path(path)
+
+    # Create the partial exclusively before the commit: on failure the commit
+    # deletes its partials, so a file already there must be refused first
+    try:
+        partial.open("xb").close()
+    except FileExistsError:
+        raise FileExistsError(f"{partial} already exists; left as it was") from None
 
     def _write() -> None:
         write_partial(partial)

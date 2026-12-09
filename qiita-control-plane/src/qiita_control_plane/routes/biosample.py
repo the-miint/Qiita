@@ -2125,7 +2125,7 @@ async def resolve_biosample_roster(
 async def presubmit_preflight_route(
     body: PreflightPresubmitRequest,
     tx: TxConnFactory = Depends(get_tx_conn_factory),
-    user: HumanUser = Depends(require_human),
+    user: HumanUser = Depends(require_complete_profile),
     _biosample_scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_WRITE)),
     _study_read_scope: Principal = Depends(require_scope(Scope.STUDY_READ)),
     _study_write_scope: Principal = Depends(require_scope(Scope.STUDY_WRITE)),
@@ -2144,9 +2144,11 @@ async def presubmit_preflight_route(
     presubmit's warnings and the preflight, with the export id of each created
     biosample and of each legacy sample_name match written into it.
 
-    Auth: a human at wet_lab_admin or above, with `biosample:write`,
-    `study:read` and `study:write`. A wet_lab_admin reads metadata at the admin
-    tier on every study, which creating a control biosample requires.
+    Auth: a human with a complete profile, at wet_lab_admin or above, with
+    `biosample:write`, `study:read` and `study:write`. A wet_lab_admin reads
+    metadata at the admin tier on every study, which creating a control
+    biosample requires.
+    The caller becomes the owner of each control biosample created.
 
     All writes run in one transaction. When presubmit finds problems, nothing
     is written and the route answers 422 with an `AllOrNothingFailure` naming

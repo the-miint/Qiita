@@ -3818,6 +3818,45 @@ async def test_presubmit_preflight_route_regular_user_403(ctx):
     assert resp.status_code == 403, resp.text
 
 
+async def test_presubmit_preflight_route_incomplete_profile_422(ctx):
+    """Tests the case where the caller is a wet_lab_admin whose profile is
+    incomplete: the route answers 422 profile_incomplete before reading the
+    preflight, since it would make the caller the owner of every control it
+    creates."""
+    # The app is built at import time, so it is imported after the test setup
+    from qiita_control_plane.auth.token import mint_api_token  # noqa: PLC0415
+    from qiita_control_plane.main import app  # noqa: PLC0415
+
+    # Seed a wet_lab_admin with an incomplete profile and a token holding every scope
+    suffix = secrets.token_hex(4)
+    caller_idx = await seed_user_principal(
+        ctx["pool"],
+        prefix=_SEED_PREFIX,
+        suffix=f"presubmit-incomplete-{suffix}",
+        profile_complete=False,
+        system_role=SystemRole.WET_LAB_ADMIN,
+    )
+    ctx["created"]["user_principals"].append(caller_idx)
+    plaintext, _ = await mint_api_token(
+        ctx["pool"],
+        principal_idx=caller_idx,
+        label=f"presubmit-incomplete-{suffix}",
+        scopes=[Scope.BIOSAMPLE_WRITE, Scope.STUDY_READ, Scope.STUDY_WRITE],
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {plaintext}"},
+    ) as caller:
+        resp = await caller.post(
+            URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(b"not a preflight")
+        )
+
+    expected = (422, {"detail": {"detail": "profile incomplete", "reason": "profile_incomplete"}})
+    assert (resp.status_code, resp.json()) == expected
+
+
 @pytest.mark.parametrize(
     "missing_scope", [Scope.BIOSAMPLE_WRITE, Scope.STUDY_READ, Scope.STUDY_WRITE]
 )

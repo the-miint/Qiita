@@ -5137,16 +5137,21 @@ def test__handle_run_preflight_presubmit_problems(monkeypatch, tmp_path, capsys)
 
 
 @pytest.mark.parametrize("subcommand", ["presubmit", "convert-legacy"])
-@pytest.mark.parametrize("output_kind", ["existing", "input", "missing-directory"])
+@pytest.mark.parametrize(
+    "output_kind", ["existing", "input", "input-is-partial", "missing-directory"]
+)
 def test__require_new_output_run_preflight(monkeypatch, tmp_path, capsys, output_kind, subcommand):
     """Tests the case where a run-preflight command's --output already exists,
-    names the input file, or is in a directory that does not exist: the command
-    exits 2 saying so, sends nothing, and leaves any file there as it was."""
-    preflight = tmp_path / "in.db"
+    names the input file, has the input file at its partial path, or is in a
+    directory that does not exist: the command exits 2 saying so, sends nothing,
+    and leaves the input and any file at --output as they were."""
+    input_name = "out.db.partial" if output_kind == "input-is-partial" else "in.db"
+    preflight = tmp_path / input_name
     preflight.write_bytes(b"uploaded preflight")
     output = {
         "existing": tmp_path / "out.db",
         "input": preflight,
+        "input-is-partial": tmp_path / "out.db",
         "missing-directory": tmp_path / "missing" / "out.db",
     }[output_kind]
     if output_kind == "existing":
@@ -5161,6 +5166,7 @@ def test__require_new_output_run_preflight(monkeypatch, tmp_path, capsys, output
         capsys.readouterr().err.splitlines()[-1].split("error: ", 1)[1],
         requests,
         output.read_bytes() if output.exists() else None,
+        preflight.read_bytes(),
     )
     expected_message, expected_contents = {
         "existing": (
@@ -5168,9 +5174,14 @@ def test__require_new_output_run_preflight(monkeypatch, tmp_path, capsys, output
             b"an earlier output",
         ),
         "input": (f"--output {output} is the input file; choose a new path", b"uploaded preflight"),
+        "input-is-partial": (
+            f"--output {output}: {preflight} already exists, and writing --output would"
+            " replace it; choose another --output",
+            None,
+        ),
         "missing-directory": (f"--output {output}: no such directory to write into", None),
     }[output_kind]
-    assert actual == (2, expected_message, [], expected_contents)
+    assert actual == (2, expected_message, [], expected_contents, b"uploaded preflight")
 
 
 @pytest.mark.parametrize("subcommand", ["presubmit", "convert-legacy"])
@@ -5222,6 +5233,21 @@ def test_write_bytes_output_path_taken(tmp_path):
 
     actual = (path.read_bytes(), path.with_name("out.db.partial").exists())
     assert actual == (b"an earlier output", False)
+
+
+def test_write_bytes_output_partial_taken(tmp_path):
+    """Tests the case where a file is already at the partial path:
+    FileExistsError is raised before anything is written, the file is left as it
+    was, and nothing is written at the path."""
+    path = tmp_path / "out.db"
+    partial = path.with_name("out.db.partial")
+    partial.write_bytes(b"someone else's file")
+
+    with pytest.raises(FileExistsError, match="out.db.partial already exists"):
+        cli_common.write_bytes_output(path, b"returned preflight")
+
+    actual = (partial.read_bytes(), path.exists())
+    assert actual == (b"someone else's file", False)
 
 
 def test__handle_run_preflight_presubmit_write_fails(monkeypatch, tmp_path, capsys):
