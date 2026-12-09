@@ -36,7 +36,7 @@ description: >
 scopes: []
 
 audience:
-  # A processing workflow over a sample's already-stored masked reads. Available
+  # A processing workflow over a prep_sample's already-stored masked reads. Available
   # to end users and above; no service-account (LIMS) submission today.
   service: false
   human_roles: [user, wet_lab_admin, system_admin]
@@ -263,7 +263,7 @@ steps:
   # Re-key the contigs to feature_idx (REUSED reference_load writers) and read the
   # CheckM/DAS_Tool metrics → the four DuckLake-shape staging Parquets. Threads
   # processing_idx via params: (signals the runner to mint the run identity before
-  # the step loop). A sample with no refined bin writes bin_quality empty (a success).
+  # the step loop). A prep_sample with no refined bin writes bin_quality empty (a success).
   # `genomes_dir` is read for the per-contig attribute sidecar only; the contig
   # SEQUENCES still arrive hash-keyed via assembly_chunks. It is an INPUT rather
   # than a new output on assemble because a step's declared outputs are re-bound
