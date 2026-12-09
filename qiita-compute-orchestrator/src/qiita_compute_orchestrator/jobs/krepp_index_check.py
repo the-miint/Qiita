@@ -9,7 +9,8 @@ build of the same reference (``krepp_build.link_build``), for new nulls over its
 Checks, cheapest first, before the nulls are made:
 
 - its settings and tree can be read (``krepp_build.inventory_index``), and it holds
-  no file that is not part of a build (``krepp_build.stray_files``);
+  no file that is not part of a build (``krepp_build.stray_files``), and the job's
+  account owns every file;
 - its tree is the reference's tree as a placement sees it
   (``_phylogeny.tree_difference``): every edge number, parent edge number, branch
   length and tip name (``_phylogeny`` says why each counts). The reference's tree
@@ -25,6 +26,7 @@ container step reads step outputs, not the build folder.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -48,7 +50,7 @@ from ..miint import (
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
-from ..node_cache import default_threads
+from ..node_cache import all_files, default_threads
 from ..publish import PARTIAL_SUFFIX
 from ._phylogeny import tree_difference
 
@@ -133,6 +135,16 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     ]
     if stray:
         raise KreppBuildInvalid("inventory", f"files that are not part of a build: {stray}")
+    # Sealing makes every file read-only (krepp_build.write_build_files), and only a
+    # file's owner may change its mode: checked here, before the nulls and the hashing.
+    uid = os.geteuid()
+    others = [rel for rel in all_files(folder) if (folder / rel).stat().st_uid != uid]
+    if others:
+        raise KreppBuildInvalid(
+            "owner",
+            f"{len(others)} files are not owned by the job's account (uid {uid}), which"
+            f" sealing makes read-only, e.g. {others[:5]}",
+        )
     threads = default_threads()
     with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
         apply_duckdb_settings(

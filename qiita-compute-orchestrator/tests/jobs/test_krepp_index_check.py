@@ -188,3 +188,11 @@ async def test_refuses_a_partial_copy_that_is_not_a_nulls(derived, tmp_path, rel
     (derived.folder / rel).write_text("x")
     with pytest.raises(KreppBuildInvalid, match="not part of a build"):
         await _run(tmp_path)
+
+
+async def test_refuses_a_build_with_a_file_the_job_does_not_own(derived, tmp_path, monkeypatch):
+    """chmod needs the owner, and sealing makes every file read-only."""
+    monkeypatch.setattr(job.os, "geteuid", lambda: -7)
+    with pytest.raises(KreppBuildInvalid, match="not owned by the job's account") as exc:
+        await _run(tmp_path)
+    assert exc.value.check == "owner"
