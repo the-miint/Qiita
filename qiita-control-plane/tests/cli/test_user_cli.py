@@ -1606,8 +1606,7 @@ def test_sequenced_pool_create_refuses_missing_blob_file(capsys, tmp_path):
         )
     assert exc_info.value.code == 2
     err = capsys.readouterr().err
-    assert "--run-preflight-blob" in err
-    assert "not a regular file" in err
+    assert f"--run-preflight-blob {missing} does not exist" in err
 
 
 def test_sequenced_pool_create_refuses_empty_blob_file(capsys, tmp_path):

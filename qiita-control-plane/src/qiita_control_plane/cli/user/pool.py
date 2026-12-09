@@ -395,7 +395,7 @@ def _handle_submit_bcl_convert(args: argparse.Namespace, parser: argparse.Argume
     # catch. Only the shape is worth asserting locally.
     if not args.bcl_input_dir.is_absolute():
         parser.error(f"--bcl-input-dir must be absolute, got {args.bcl_input_dir}")
-    blob_bytes = _read_preflight_blob(args.preflight_blob, parser)
+    blob_bytes = _read_preflight_blob(args.preflight_blob, parser, flag="--preflight-blob")
 
     # Open the preflight SQLite locally and pull the per-sample rows
     # before any network call. Errors here are operator-actionable and

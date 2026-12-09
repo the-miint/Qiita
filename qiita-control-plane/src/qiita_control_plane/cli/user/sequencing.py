@@ -27,7 +27,7 @@ from qiita_common.models import (
 )
 
 from .. import _common
-from ._helpers import _build_body
+from ._helpers import _build_body, _read_preflight_blob
 
 
 def _post_sequencing_run(base_url: str, token: str, body: dict) -> dict:
@@ -140,11 +140,7 @@ def _handle_sequenced_pool_create(args: argparse.Namespace, parser: argparse.Arg
     """
     if args.run_preflight_blob is not None:
         blob_path: Path = args.run_preflight_blob
-        if not blob_path.is_file():
-            parser.error(f"--run-preflight-blob {blob_path} is not a regular file")
-        blob_bytes = blob_path.read_bytes()
-        if not blob_bytes:
-            parser.error(f"--run-preflight-blob {blob_path} is empty")
+        blob_bytes = _read_preflight_blob(blob_path, parser, flag="--run-preflight-blob")
         # Pydantic's Base64Bytes interprets input as an *already* base64-
         # encoded string and decodes it. We base64-encode here so the model
         # round-trips back to the same raw bytes; mode="json" then re-encodes

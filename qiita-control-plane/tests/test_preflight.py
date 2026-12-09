@@ -465,7 +465,7 @@ def test_read_preflight_blob_refuses_an_unusable_path(tmp_path, kind, message):
         path = tmp_path / "empty.db"
         path.write_bytes(b"")
     with pytest.raises(RaisingParser.Error, match=f"--preflight-blob {path} {message}"):
-        _read_preflight_blob(path, RaisingParser())
+        _read_preflight_blob(path, RaisingParser(), flag="--preflight-blob")
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any permission bits")
@@ -484,6 +484,6 @@ def test_read_preflight_blob_names_a_permission_failure(tmp_path, locked):
     target.chmod(0)
     try:
         with pytest.raises(RaisingParser.Error, match="cannot read: Permission denied"):
-            _read_preflight_blob(path, RaisingParser())
+            _read_preflight_blob(path, RaisingParser(), flag="--preflight-blob")
     finally:
         target.chmod(0o700)

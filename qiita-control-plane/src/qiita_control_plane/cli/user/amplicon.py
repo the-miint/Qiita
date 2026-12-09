@@ -119,7 +119,7 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
     bcl-convert sample_map) differs. The run folder is resolved from the run id
     server-side, exactly as submit-bcl-convert resolves its BCL folder.
     """
-    blob_bytes = _read_preflight_blob(args.preflight_blob, parser)
+    blob_bytes = _read_preflight_blob(args.preflight_blob, parser, flag="--preflight-blob")
     follow_on = _follow_on_from_args(args, parser)
 
     # Open the preflight locally and pull the per-sample rows before any network

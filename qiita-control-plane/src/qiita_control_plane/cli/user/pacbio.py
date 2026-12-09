@@ -355,7 +355,7 @@ def _handle_submit_pacbio_ingest(args: argparse.Namespace, parser: argparse.Argu
     # asserting locally.
     if not args.run_folder.is_absolute():
         parser.error(f"--run-folder must be absolute, got {args.run_folder}")
-    blob_bytes = _read_preflight_blob(args.preflight_blob, parser)
+    blob_bytes = _read_preflight_blob(args.preflight_blob, parser, flag="--preflight-blob")
 
     preflight_rows = _read_pacbio_preflight_rows(blob_bytes, args.preflight_blob, parser)
 
