@@ -849,12 +849,15 @@ fn build_query_raw_alignment_is_not_the_doget_surface() {
         sql.starts_with("SELECT * FROM qiita_lake.alignment WHERE"),
         "raw alignment must NOT get the projection — expected a bare SELECT *, got: {sql}"
     );
-    // And no mandatory-scope guard: an empty filter is not refused (unlike the
-    // view), further proof it is not the special surface.
+    // An empty filter is refused because raw alignment is not in
+    // UNFILTERED_READ_TABLES, not by the view's alignment_idx rule.
     let empty = auth::TicketFilter::new();
+    let err = build_query("alignment", &empty, &[], &[])
+        .expect_err("raw alignment is not in the unfiltered-read allowlist");
     assert!(
-        build_query("alignment", &empty, &[], &[]).is_ok(),
-        "raw alignment gets no alignment_idx requirement (it is not the surface)"
+        err.message().contains("requires a non-empty filter"),
+        "{}",
+        err.message()
     );
 }
 
@@ -1978,14 +1981,48 @@ async fn alignment_visible_doget_omits_blocked_feature() {
 }
 
 #[test]
+fn build_query_refuses_an_empty_filter_on_a_table_not_in_the_allowlist() {
+    // A table that reaches the generic path and is not in UNFILTERED_READ_TABLES
+    // is refused an empty filter, including one no other rule knows about: a table
+    // added to ALLOWED_TABLES later must opt in to an unfiltered read.
+    let empty = auth::TicketFilter::new();
+    let err = build_query("a_table_added_later", &empty, &[], &[])
+        .expect_err("an empty filter on a table outside the allowlist is refused");
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    assert!(
+        err.message().contains("requires a non-empty filter"),
+        "{}",
+        err.message()
+    );
+}
+
+#[test]
+fn unfiltered_read_tables_are_reference_tables_flight_serves() {
+    // The allowlist may only name tables Flight serves at all, and only the
+    // reference data that is broadly readable by design.
+    for table in UNFILTERED_READ_TABLES {
+        assert!(
+            ALLOWED_TABLES.contains(table),
+            "{table} is not in ALLOWED_TABLES"
+        );
+        assert!(
+            table.starts_with("reference_"),
+            "{table} is not a reference table"
+        );
+    }
+}
+
+#[test]
 fn build_query_reference_table_allows_empty_filter() {
     // Reference tables are broadly readable by design (mirrors the
     // anonymous REST reference GET), so an unfiltered SELECT is legitimate.
     let empty = auth::TicketFilter::new();
-    let (sql, table) = build_query("reference_sequences", &empty, &[], &[])
-        .expect("empty filter on a reference table is allowed");
-    assert_eq!(table, "qiita_lake.reference_sequences");
-    assert_eq!(sql, "SELECT * FROM qiita_lake.reference_sequences");
+    for name in UNFILTERED_READ_TABLES {
+        let (sql, table) = build_query(name, &empty, &[], &[])
+            .expect("empty filter on a reference table is allowed");
+        assert_eq!(table, format!("qiita_lake.{name}"));
+        assert_eq!(sql, format!("SELECT * FROM qiita_lake.{name}"));
+    }
 }
 
 // ------------------------------------------------------------------

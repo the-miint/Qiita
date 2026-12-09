@@ -32,7 +32,12 @@ from qiita_common.models import (
 
 from ...preflight import AmpliconPreflightError, SampleRefs, amplicon_samples
 from .. import _common
-from ._helpers import _follow_on_from_args, _resolve_run_folder
+from ._helpers import (
+    _follow_on_from_args,
+    _load_preflight_conn,
+    _read_preflight_blob,
+    _resolve_run_folder,
+)
 from .pool import _provision_run_pool_roster
 
 # Pinned to the workflow YAML the operator's deploy syncs into qiita.action; keep
@@ -59,7 +64,7 @@ class _AmpliconPreflightRow(NamedTuple):
 
 
 def _read_amplicon_preflight_rows(
-    preflight_blob: Path, parser: argparse.ArgumentParser
+    blob: bytes, preflight_blob: Path, parser: argparse.ArgumentParser
 ) -> list[_AmpliconPreflightRow]:
     """One `_AmpliconPreflightRow` per amplicon_sample.
 
@@ -68,17 +73,11 @@ def _read_amplicon_preflight_rows(
     accepts. Every refusal (not a SQLite, not an amplicon sheet, no samples, a
     missing barcode or identifier) raises via parser.error so the CLI surfaces one
     stderr line and exits 2 before any network call — matching
-    `pool.py::_read_preflight_rows`.
+    `pool.py::_read_preflight_rows`. `blob` is loaded the way the runner loads the
+    pool's stored blob (`_load_preflight_conn`, SQLite only); `preflight_blob` names
+    the file in messages.
     """
-    from run_preflight import load_file  # noqa: PLC0415
-
-    try:
-        conn = load_file(str(preflight_blob))
-    except (FileNotFoundError, sqlite3.DatabaseError, ValueError) as exc:
-        # load_file's error contract: FileNotFoundError (no such path),
-        # sqlite3.DatabaseError (truncated SQLite), ValueError (not a SQLite / bad
-        # legacy CSV). All mean "not a usable preflight file" here.
-        parser.error(f"--preflight-blob {preflight_blob}: not a readable SQLite file: {exc}")
+    conn = _load_preflight_conn(blob, preflight_blob, parser, flag="--preflight-blob")
     try:
         samples = amplicon_samples(conn)
     except AmpliconPreflightError as exc:
@@ -120,16 +119,12 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
     bcl-convert sample_map) differs. The run folder is resolved from the run id
     server-side, exactly as submit-bcl-convert resolves its BCL folder.
     """
-    if not args.preflight_blob.is_file():
-        parser.error(f"--preflight-blob {args.preflight_blob} is not a regular file")
+    blob_bytes = _read_preflight_blob(args.preflight_blob, parser, flag="--preflight-blob")
     follow_on = _follow_on_from_args(args, parser)
-    blob_bytes = args.preflight_blob.read_bytes()
-    if not blob_bytes:
-        parser.error(f"--preflight-blob {args.preflight_blob} is empty")
 
     # Open the preflight locally and pull the per-sample rows before any network
     # call. Errors here are operator-actionable (parser.error, exit 2).
-    preflight_rows = _read_amplicon_preflight_rows(args.preflight_blob, parser)
+    preflight_rows = _read_amplicon_preflight_rows(blob_bytes, args.preflight_blob, parser)
 
     pool_body = SequencedPoolCreateRequest(
         run_preflight_blob=base64.b64encode(blob_bytes).decode("ascii"),

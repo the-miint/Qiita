@@ -34,7 +34,7 @@ of glue.
 
 from __future__ import annotations
 
-import sqlite3
+import contextlib
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -80,12 +80,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         dispatch of the bcl_convert step to look up
         ``baseline_resources.profiles[<model_name>]``.
 
-    Side-effect file (metagenomic only): ``workspace/preflight.db`` is the raw
-    blob written for ``save_bclconvert_v1_csv``. The launcher walks the entire
-    output tree and includes every file in the manifest (chmodded 0o440), so this
-    intermediate is tracked even though it isn't a named output. The verifier
-    accepts that. The amplicon path builds the dummy sheet from RunInfo.xml and
-    fetches no preflight, so it writes no ``preflight.db``.
+    The metagenomic path loads the pool's pre-flight blob in memory
+    (``load_db_bytes``, which applies the shipped schema patches and enables
+    foreign keys) and writes no copy of it to the workspace. The amplicon path
+    builds the dummy sheet from RunInfo.xml and fetches no pre-flight.
     """
     if not inputs.bcl_input_dir.is_absolute():
         raise ValueError(f"bcl_input_dir must be absolute, got {inputs.bcl_input_dir!r}")
@@ -113,7 +111,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             build_amplicon_dummy_sample_sheet(reads, sample_id), encoding="utf-8"
         )
     else:
-        from run_preflight import save_bclconvert_v1_csv  # noqa: PLC0415
+        from run_preflight import load_db_bytes, save_bclconvert_v1_csv  # noqa: PLC0415
 
         async with make_cp_client() as http:
             preflight = await fetch_sequenced_pool_preflight(
@@ -121,9 +119,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 sequencing_run_idx=inputs.sequencing_run_idx,
                 sequenced_pool_idx=inputs.sequenced_pool_idx,
             )
-        preflight_db = workspace / "preflight.db"
-        preflight_db.write_bytes(preflight.run_preflight_blob)
-        with sqlite3.connect(str(preflight_db)) as conn:
+        with contextlib.closing(load_db_bytes(preflight.run_preflight_blob)) as conn:
             save_bclconvert_v1_csv(conn, str(samplesheet))
 
     instrument_model_file = workspace / "instrument_model.txt"

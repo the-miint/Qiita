@@ -34,6 +34,7 @@ captures both the same way. Deliberately no miint LOAD: a red row then means
 egress, never a broken extension.
 """
 
+import sys
 import urllib.request
 
 from .native_import_check import MAX_DETAIL
@@ -70,4 +71,4 @@ def main(hosts: tuple[str, ...] = ENA_HOSTS) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

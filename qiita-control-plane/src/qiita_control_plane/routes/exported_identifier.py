@@ -32,8 +32,8 @@ from qiita_common.models import (
 from ..auth.guards import require_human, require_human_with_role, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..deps import get_db_pool
+from ..repositories import IncompleteMintError
 from ..repositories.exported_identifier import (
-    IncompleteMintError,
     MaskSampleNotCompleteError,
     mint_exported_identifiers,
     mint_exported_mask_identifiers,
@@ -112,12 +112,13 @@ async def mint_exported_identifier_map(
         # `BLOCK_MASK_ACTION_ID`, says how one can be removed). 409 rather than 500
         # because nothing is wrong with the request: the alignment it named stopped
         # existing mid-flight.
+        missing = exc.missing["prep_sample_idx"]
         raise HTTPException(
             status_code=409,
             detail=(
                 f"alignment {body.alignment_idx} changed while minting; no identifier"
-                f" for {len(exc.missing)} prep_sample(s) (e.g."
-                f" {first_few(exc.missing)}). Nothing partial was returned — retry"
+                f" for {len(missing)} prep_sample(s) (e.g."
+                f" {first_few(missing)}). Nothing partial was returned — retry"
             ),
         ) from exc
     identifiers = [ExportedIdentifier.model_validate(dict(row)) for row in rows]

@@ -30,7 +30,7 @@ from qiita_common.models.reference import CLASSIFYING_REFERENCE_KINDS, Reference
 from qiita_common.taxonomy import RANK_COLUMNS
 
 from qiita_control_plane.auth.token import mint_api_token
-from qiita_control_plane.repositories.exported_feature import IncompleteMintError
+from qiita_control_plane.repositories import IncompleteMintError
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.testing.db_seeds import (
     seed_prep_sample_to_study_link,
@@ -804,7 +804,7 @@ async def test_a_value_whose_feature_cannot_be_named_is_a_500_without_its_idx(
     says so, without the internal feature_idx, which the caller never sent."""
 
     async def _incomplete(*_, **__):
-        raise IncompleteMintError(genome_idx=[], feature_idx=[77])
+        raise IncompleteMintError({"genome_idx": [], "feature_idx": [77]})
 
     monkeypatch.setattr("qiita_control_plane.routes.feature_table.mint_feature_labels", _incomplete)
     run = amplicon_run

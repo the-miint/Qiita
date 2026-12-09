@@ -1,7 +1,7 @@
 """Tests for the bcl_convert_prep native job module.
 
-Three layers, none requiring the ``run_preflight`` dep at collection
-time:
+Four layers, none requiring the ``run_preflight`` dep at collection time (the last
+imports it inside the test):
 
 - Discovery: the shipped module is importable and passes the native-job
   contract scan. This is the regression guard for the import chain
@@ -11,13 +11,20 @@ time:
   shape and rejects missing/ill-typed fields.
 - ``execute`` fail-fast: with ``run_preflight`` stubbed in, the up-front
   absolute/exists/is-dir guards raise ValueError before any CP round-trip.
+- ``execute`` on the metagenomic path, with the CP fetch stubbed and a real
+  pre-flight built by ``run_preflight``.
 """
 
 from __future__ import annotations
 
+import contextlib
+import csv
+import sqlite3
 import sys
 import types
+from pathlib import Path
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -111,3 +118,84 @@ async def test_execute_rejects_missing_bcl_input_dir(_stub_run_preflight, tmp_pa
     )
     with pytest.raises(ValueError, match="not found or not a directory"):
         await execute(inputs, tmp_path)
+
+
+_METAGENOMIC_CSV = (
+    Path(__file__).resolve().parents[2]
+    / "qiita-control-plane"
+    / "tests"
+    / "cli"
+    / "data"
+    / "good_standard_metagv100.csv"
+)
+
+
+def _data_rows(text: str, columns: tuple[str, ...]) -> list[tuple[str, ...]]:
+    """`columns` of each row in a sample sheet's [Data] section, in order."""
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("[Data]")) + 1
+    section = []
+    for line in lines[start:]:
+        if line.startswith("[") or not line.strip(","):
+            break
+        section.append(line)
+    return [tuple(row[c] for c in columns) for row in csv.DictReader(section)]
+
+
+async def test_execute_metagenomic_loads_the_preflight_in_memory(monkeypatch, tmp_path):
+    """Tests the metagenomic path against a real pre-flight built from a standard
+    metagenomic sheet.
+
+    The samplesheet is byte-identical to what the same writer produces from the
+    pre-flight file opened with a bare `sqlite3.connect`, it carries the source
+    sheet's lanes, indexes and projects, and the workspace holds no copy of the
+    pre-flight."""
+    from run_preflight import save_bclconvert_v1_csv
+    from run_preflight.legacy.api import migrate_legacy_csv_to_db_file
+
+    from qiita_compute_orchestrator.jobs import bcl_convert_prep
+
+    db = tmp_path / "preflight-source.db"
+    migrate_legacy_csv_to_db_file(str(_METAGENOMIC_CSV), str(db))
+    blob = db.read_bytes()
+
+    expected_sheet = tmp_path / "expected.csv"
+    with contextlib.closing(sqlite3.connect(str(db))) as conn:
+        save_bclconvert_v1_csv(conn, str(expected_sheet))
+
+    run_folder = tmp_path / "run"
+    run_folder.mkdir()
+    (run_folder / "RunInfo.xml").write_text(
+        '<?xml version="1.0"?>\n<RunInfo>\n'
+        '  <Run Id="220913_FS10001793_28_BRD91222" Number="28">\n'
+        "    <Instrument>FS10001773</Instrument>\n"
+        "  </Run>\n</RunInfo>\n",
+        encoding="utf-8",
+    )
+
+    async def _fetch(**_kwargs):
+        return types.SimpleNamespace(run_preflight_blob=blob)
+
+    monkeypatch.setattr(bcl_convert_prep, "make_cp_client", lambda: httpx.AsyncClient())
+    monkeypatch.setattr(bcl_convert_prep, "fetch_sequenced_pool_preflight", _fetch)
+
+    workspace = tmp_path / "workspace"
+    outputs = await execute(
+        Inputs(
+            bcl_input_dir=str(run_folder),
+            sequenced_pool_idx=3,
+            sequencing_run_idx=7,
+            work_ticket_idx=99,
+        ),
+        workspace,
+    )
+
+    assert outputs["samplesheet"].read_bytes() == expected_sheet.read_bytes()
+    columns = ("Lane", "index", "index2", "Sample_Project")
+    source_rows = _data_rows(_METAGENOMIC_CSV.read_text(), columns)
+    assert len(source_rows) == 3
+    assert _data_rows(outputs["samplesheet"].read_text(), columns) == source_rows
+    assert sorted(p.name for p in workspace.iterdir()) == [
+        "instrument_model.txt",
+        "samplesheet.csv",
+    ]

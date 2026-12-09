@@ -1606,8 +1606,7 @@ def test_sequenced_pool_create_refuses_missing_blob_file(capsys, tmp_path):
         )
     assert exc_info.value.code == 2
     err = capsys.readouterr().err
-    assert "--run-preflight-blob" in err
-    assert "not a regular file" in err
+    assert f"--run-preflight-blob {missing} does not exist" in err
 
 
 def test_sequenced_pool_create_refuses_empty_blob_file(capsys, tmp_path):
@@ -2706,7 +2705,7 @@ def _seed_bcl_folder(tmp_path: Path, name: str, *, with_runinfo: bool = True) ->
 def preflight_stub(monkeypatch, tmp_path):
     """Install a fake `run_preflight` module + return a blob-path builder.
 
-    The reader imports `load_db_file` and `get_illumina_sample_info` from
+    The reader imports `load_db_bytes` and `get_illumina_sample_info` from
     `run_preflight` at call time; the fixture patches `sys.modules["run_preflight"]`
     so the test controls every per-sample input without a real SQLite schema.
 
@@ -2729,7 +2728,7 @@ def preflight_stub(monkeypatch, tmp_path):
                 pass
 
         stub_module = types.ModuleType("run_preflight")
-        stub_module.load_db_file = lambda _blob: _StubConn()
+        stub_module.load_db_bytes = lambda _blob: _StubConn()
         if raises is not None:
             captured_exc = raises
 
@@ -3453,7 +3452,7 @@ def test__read_preflight_rows_round_trips_library_records(preflight_stub):
     from qiita_control_plane.cli.user import _PreflightRow, _read_preflight_rows
 
     blob = preflight_stub(rows=[(7, "SAMN001", "PRJ001", ["PRJ002", "PRJ003"])])
-    rows = _read_preflight_rows(blob, argparse.ArgumentParser())
+    rows = _read_preflight_rows(blob.read_bytes(), blob, argparse.ArgumentParser())
     expected = [
         _PreflightRow(
             illumina_sample_idx=7,
@@ -3518,7 +3517,7 @@ def test__read_preflight_rows_reads_a_real_preflight(
     from qiita_control_plane.cli.user import _PreflightRow, _read_preflight_rows
 
     db = illumina_preflight(biosample_kind, project_kind)
-    rows = _read_preflight_rows(db, argparse.ArgumentParser())
+    rows = _read_preflight_rows(db.read_bytes(), db, argparse.ArgumentParser())
     expected = [
         _PreflightRow(illumina_sample_idx=idx, refs=SampleRefs(biosample, project_ref, ()))
         for idx, biosample in zip((1, 2, 3), biosample_refs, strict=True)
@@ -3535,7 +3534,7 @@ def test__read_preflight_rows_refuses_a_missing_identifier(illumina_preflight, c
 
     project_only = illumina_preflight(biosample_kind=None)
     with pytest.raises(SystemExit) as exc_info:
-        _read_preflight_rows(project_only, argparse.ArgumentParser())
+        _read_preflight_rows(project_only.read_bytes(), project_only, argparse.ArgumentParser())
     assert exc_info.value.code == 2
     err = capsys.readouterr().err
     assert f"{ERR_CATEGORY_MISSING_IDENTIFIER}: illumina_sample_idx=1 (biosample)" in err
@@ -3549,7 +3548,7 @@ def test__read_preflight_rows_overlong_identifier(
     db = illumina_preflight()
     set_overlong_matrix_tube_ids(db)
     with pytest.raises(SystemExit) as exc_info:
-        _read_preflight_rows(db, argparse.ArgumentParser())
+        _read_preflight_rows(db.read_bytes(), db, argparse.ArgumentParser())
     assert exc_info.value.code == 2
     err = capsys.readouterr().err
     assert f"sample_idx 1: {overlong_tube_message}" in err
@@ -4801,6 +4800,43 @@ def test_patch_subcommand_get_etag_then_patch_if_match(
     assert patch_req["json"] == expected_body
 
 
+def test_study_patch_names_the_study_by_export_id(monkeypatch):
+    """Tests the case where `study patch` names its study by --study-export-id: the
+    id is resolved through the study lookup before the ETag GET, and the GET and
+    PATCH go to the study it names."""
+    import httpx as _httpx
+
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli.user import main
+
+    requests: list[dict] = []
+
+    def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
+        requests.append({"method": method, "url": url, "headers": headers, "json": json})
+        if url.endswith(URL_STUDY_LOOKUP):
+            body = {"resolved": {"QS7": 7}, "missing": []}
+            return _httpx.Response(200, json=body, request=_httpx.Request(method, url))
+        if method == "GET":
+            return _httpx.Response(
+                200, json={}, headers={ETAG_HEADER: "etag-v1"}, request=_httpx.Request(method, url)
+            )
+        return _httpx.Response(200, json={"ok": True}, request=_httpx.Request(method, url))
+
+    monkeypatch.setattr(_common.httpx, "request", fake_request)
+    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+
+    argv = ["study", "patch", "--study-export-id", "QS7", "--ena-study-accession", "PRJEB1"]
+    assert main(["--base-url", _BASE, *argv]) == 0
+    study_url = f"{_BASE}{URL_STUDY_BY_IDX.format(study_idx=7)}"
+    assert [(r["method"], r["url"]) for r in requests] == [
+        ("POST", f"{_BASE}{URL_STUDY_LOOKUP}"),
+        ("GET", study_url),
+        ("PATCH", study_url),
+    ]
+    assert requests[2]["headers"][IF_MATCH_HEADER] == "etag-v1"
+    assert requests[2]["json"] == {"ena_study_accession": "PRJEB1"}
+
+
 @pytest.mark.parametrize(
     "argv",
     [
@@ -5667,6 +5703,7 @@ def test__add_study_field_create_args_link_flags_exclusive(surface, monkeypatch)
 # sends once the study resolves to 7.
 _UNIQUE_FIELD_PAIR = {"unique_field_display_name": "host subject id", "unique_field_value": "HS-1"}
 _STUDY_EXPORT_ID_CASES = [
+    pytest.param(["study", "get"], [], ("GET", URL_STUDY_BY_IDX), None, id="study-get"),
     pytest.param(
         ["biosample", "create"],
         ["--owner-idx", "3", "--owner-biosample-id-field-name", "sid"]
@@ -5751,6 +5788,34 @@ def test_main_resolves_study_export_id(monkeypatch, subcommand, rest, method_and
         (method, f"{_BASE}{url_template.format(study_idx=7)}", body),
     ]
     assert (rc, sent) == (0, expected_sent)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["study", "get"], id="study-get"),
+        pytest.param(["study", "patch", "--ena-study-accession", "PRJEB1"], id="study-patch"),
+    ],
+)
+def test_study_unknown_export_id_exits_before_the_route(monkeypatch, capsys, argv):
+    """Tests the case where `study get` or `study patch` names its study by an
+    --study-export-id that names no study: the command exits 2 with an error naming
+    the id, and sends nothing past the lookup."""
+    captured: dict = {}
+    _stub_post(
+        monkeypatch,
+        captured,
+        response_json={},
+        status=200,
+        responses_by_url={URL_STUDY_LOOKUP: {"resolved": {}, "missing": ["QS404"]}},
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--base-url", _BASE, *argv, "--study-export-id", "QS404"])
+
+    sent = [r["url"] for r in captured["requests"]]
+    assert (exc_info.value.code, sent) == (2, [f"{_BASE}{URL_STUDY_LOOKUP}"])
+    assert "QS404" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------

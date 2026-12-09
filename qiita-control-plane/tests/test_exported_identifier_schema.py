@@ -295,17 +295,34 @@ async def test_deleting_the_alignment_does_not_give_the_alignment_idx_back(postg
     )
 
 
-def test_missing_from_reports_the_gap():
-    """The mint's all-or-nothing guard. Exercised directly because the only thing
+def test_missing_by_column_reports_the_gap():
+    """The mints' all-or-nothing guard. Exercised directly because the only thing
     that makes it fire — an alignment_definition row deleted between the INSERT and the
     SELECT of one READ COMMITTED transaction — cannot be staged deterministically
-    without racing two connections, and the promise it protects (every requested sample
-    is present or the request fails) is the response's headline claim."""
-    from qiita_control_plane.repositories.exported_identifier import _missing_from
+    without racing two connections, and the promise it protects (every requested
+    prep_sample is present or the request fails) is the response's headline claim."""
+    from qiita_control_plane.repositories import missing_by_column
+
+    def gap(rows, wanted):
+        return missing_by_column(rows, {"prep_sample_idx": wanted})["prep_sample_idx"]
 
     rows = [{"prep_sample_idx": 4}, {"prep_sample_idx": 9}]
-    assert _missing_from(rows, [4, 9]) == []
-    assert _missing_from(rows, [4, 7, 9, 2]) == [2, 7]
-    assert _missing_from([], [5]) == [5]
+    assert gap(rows, [4, 9]) == []
+    assert gap(rows, [4, 7, 9, 2]) == [2, 7]
+    assert gap([], [5]) == [5]
     # Deduped input must not report a phantom gap.
-    assert _missing_from(rows, [4, 4, 9]) == []
+    assert gap(rows, [4, 4, 9]) == []
+
+
+def test_missing_by_column_reports_each_column_and_skips_nulls():
+    """Tests the two-column case the feature mint uses: each column's gap is found
+    on its own, and a row's NULL in one column does not count as carrying a value
+    there."""
+    from qiita_control_plane.repositories import missing_by_column
+
+    rows = [
+        {"genome_idx": 3, "feature_idx": None},
+        {"genome_idx": None, "feature_idx": 8},
+    ]
+    requested = {"genome_idx": [3, 5], "feature_idx": [8, 1]}
+    assert missing_by_column(rows, requested) == {"genome_idx": [5], "feature_idx": [1]}

@@ -15,6 +15,8 @@ That is why it is a row of its own rather than a host of `ena-from-compute`, who
 red does mean every import fails.
 """
 
+import sys
+
 from qiita_common.models.ena_import import SRA_BUCKET_URL
 
 from . import ena_reachability_check
@@ -29,4 +31,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

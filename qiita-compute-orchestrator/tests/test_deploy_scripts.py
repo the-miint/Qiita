@@ -2011,6 +2011,56 @@ def _call_build_inputs_hash(repo_root: Path, wf: Path, shared: Path) -> str:
     return result.stdout.strip()
 
 
+def test_build_sif_idempotency_gate_reads_long_verify_output(tmp_path: Path) -> None:
+    """Tests the case where an existing SIF's VERIFY_CMD prints its match and then
+    megabytes more: the idempotency gate still sees the match and skips the build
+    (the mechanism is at `sif_satisfies_verify` in build-sif.sh). The stub
+    `apptainer build` fails, so a gate that misses the match fails the test."""
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "deploy").mkdir()
+    shutil.copy(_BUILD_SIF, repo / "scripts" / "build-sif.sh")
+    shutil.copy(_COMMON, repo / "deploy" / "_common.sh")
+    wf, shared = _make_workflow_tree(repo)
+    (wf / "sif-build.env").write_text(
+        'SIF_FILENAME="demo.sif"\nVERIFY_CMD="demo --version"\nVERIFY_MATCH="^demo 1\\.0$"\n'
+    )
+    images = tmp_path / "derived" / "images"
+    images.mkdir(parents=True)
+    (images / "demo.sif").write_text("sif")
+    (images / "demo.sif.buildhash").write_text(_call_build_inputs_hash(repo, wf, shared) + "\n")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    apptainer = bin_dir / "apptainer"
+    apptainer.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "$1" == exec ]]; then\n'
+        "    echo 'demo 1.0'\n"
+        # The stub shell writes the output itself, as a real VERIFY_CMD does, so the
+        # writer is the process a reader that stops early would kill
+        "    for _ in $(seq 200000); do echo 'more verify output'; done\n"
+        "    exit 0\n"
+        "fi\n"
+        "echo 'unexpected apptainer build' >&2\n"
+        "exit 1\n"
+    )
+    apptainer.chmod(0o755)
+
+    result = subprocess.run(
+        ["bash", str(repo / "scripts" / "build-sif.sh"), "demo"],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "PATH_DERIVED": str(tmp_path / "derived"),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert "nothing to do" in result.stdout
+
+
 def test_build_inputs_hash_is_deterministic(tmp_path: Path) -> None:
     wf, shared = _make_workflow_tree(tmp_path)
     assert _call_build_inputs_hash(tmp_path, wf, shared) == _call_build_inputs_hash(

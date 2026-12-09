@@ -52,7 +52,7 @@ from qiita_common.models import (
 
 from ...preflight import SHEET_TYPE_PACBIO_ABSQUANT, SampleRefs, sample_refs
 from .. import _common
-from ._helpers import _inspect_run_folder, _load_preflight_conn
+from ._helpers import _inspect_run_folder, _load_preflight_conn, _read_preflight_blob
 from .pool import _provision_run_pool_roster
 
 # action_id + version for the per-sample read loader this command fans out to.
@@ -98,9 +98,10 @@ class _PacbioPreflightRow(NamedTuple):
 
 
 def _read_pacbio_preflight_rows(
-    preflight_blob: Path, parser: argparse.ArgumentParser
+    blob: bytes, preflight_blob: Path, parser: argparse.ArgumentParser
 ) -> list[_PacbioPreflightRow]:
-    """Load the preflight SQLite and return one `_PacbioPreflightRow` per `pacbio_sample` row.
+    """Load the preflight SQLite in `blob` (read from `preflight_blob`) and return one
+    `_PacbioPreflightRow` per `pacbio_sample` row.
 
     Reads via kl-run-preflight's `get_pacbio_sample_info` (the PacBio analog of
     `get_illumina_sample_info` that `pool._read_preflight_rows` uses): per sample it
@@ -118,7 +119,7 @@ def _read_pacbio_preflight_rows(
     from run_preflight import get_pacbio_sample_info  # noqa: PLC0415
     from run_preflight.db import get_run_legacy_format, get_single_run_idx  # noqa: PLC0415
 
-    conn = _load_preflight_conn(preflight_blob, parser, flag="--preflight-blob")
+    conn = _load_preflight_conn(blob, preflight_blob, parser, flag="--preflight-blob")
     try:
         run_idx = get_single_run_idx(conn)
         legacy_format = get_run_legacy_format(conn.cursor(), run_idx)
@@ -354,13 +355,9 @@ def _handle_submit_pacbio_ingest(args: argparse.Namespace, parser: argparse.Argu
     # asserting locally.
     if not args.run_folder.is_absolute():
         parser.error(f"--run-folder must be absolute, got {args.run_folder}")
-    if not args.preflight_blob.is_file():
-        parser.error(f"--preflight-blob {args.preflight_blob} is not a regular file")
-    blob_bytes = args.preflight_blob.read_bytes()
-    if not blob_bytes:
-        parser.error(f"--preflight-blob {args.preflight_blob} is empty")
+    blob_bytes = _read_preflight_blob(args.preflight_blob, parser, flag="--preflight-blob")
 
-    preflight_rows = _read_pacbio_preflight_rows(args.preflight_blob, parser)
+    preflight_rows = _read_pacbio_preflight_rows(blob_bytes, args.preflight_blob, parser)
 
     run_body = SequencingRunCreateRequest(
         instrument_run_id=args.instrument_run_id,

@@ -27,6 +27,8 @@ from collections.abc import Sequence
 import asyncpg
 from qiita_common.models import GenomeSource
 
+from . import IncompleteMintError, missing_by_column
+
 # Every caller-visible column. `accession` rides along even when it lost, so a
 # caller who gets a QF handle for an entity that plainly has an accession can tell
 # "there was none" from "another entity published it first".
@@ -145,22 +147,6 @@ _SELECT_OBSERVED = (
 )
 
 
-class IncompleteMintError(RuntimeError):
-    """The mint came back short of the entity set it was asked for.
-
-    Carries the missing identifiers so the route can say which.
-    """
-
-    def __init__(self, *, genome_idx: list[int], feature_idx: list[int]) -> None:
-        self.genome_idx = genome_idx
-        self.feature_idx = feature_idx
-        total = len(genome_idx) + len(feature_idx)
-        super().__init__(
-            f"{total} entit(ies) have no live exported feature identifier after minting:"
-            f" genome_idx={genome_idx}, feature_idx={feature_idx}"
-        )
-
-
 async def _offer(
     conn: asyncpg.Connection,
     *,
@@ -201,23 +187,6 @@ async def _live(
     return await conn.fetch(_SELECT_LIVE, list(genome_idx), reference_idx, list(feature_idx))
 
 
-def _missing(
-    rows: Sequence[asyncpg.Record], genome_idx: Sequence[int], feature_idx: Sequence[int]
-) -> tuple[list[int], list[int]]:
-    """The requested entities with no row in `rows`, each ascending.
-
-    A separate function because it is the only part of the mint that can be
-    exercised without racing two transactions, and what it guards — every requested
-    entity is named, or the request fails — is the response's headline promise.
-    """
-    seen_genomes = {row["genome_idx"] for row in rows if row["genome_idx"] is not None}
-    seen_features = {row["feature_idx"] for row in rows if row["feature_idx"] is not None}
-    return (
-        sorted(set(genome_idx) - seen_genomes),
-        sorted(set(feature_idx) - seen_features),
-    )
-
-
 async def _mint(
     pool: asyncpg.Pool,
     *,
@@ -234,25 +203,26 @@ async def _mint(
         "feature_idx": feature_idx,
         "observed": observed,
     }
+    requested = {"genome_idx": genome_idx, "feature_idx": feature_idx}
     async with pool.acquire() as conn, conn.transaction():
         await _offer(conn, **entities, created_by_idx=created_by_idx, accession=True)
         rows = await _live(conn, **entities)
-        unnamed_genomes, unnamed_features = _missing(rows, genome_idx, feature_idx)
-        if unnamed_genomes or unnamed_features:
+        unnamed = missing_by_column(rows, requested)
+        if any(unnamed.values()):
             await _offer(
                 conn,
-                genome_idx=unnamed_genomes,
+                genome_idx=unnamed["genome_idx"],
                 reference_idx=reference_idx,
-                feature_idx=unnamed_features,
+                feature_idx=unnamed["feature_idx"],
                 created_by_idx=created_by_idx,
                 accession=False,
                 observed=observed,
             )
             rows = await _live(conn, **entities)
-            unnamed_genomes, unnamed_features = _missing(rows, genome_idx, feature_idx)
+            unnamed = missing_by_column(rows, requested)
 
-    if unnamed_genomes or unnamed_features:
-        raise IncompleteMintError(genome_idx=unnamed_genomes, feature_idx=unnamed_features)
+    if any(unnamed.values()):
+        raise IncompleteMintError(unnamed)
     return rows
 
 

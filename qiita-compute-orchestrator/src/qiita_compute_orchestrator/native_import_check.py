@@ -42,6 +42,8 @@ raises a multi-line message; collapsing it is what keeps the probe log's
 one-check-per-line contract (`_parse_probe_log`).
 """
 
+import sys
+
 # Also interpolated into the generated compute-node probe script, so the two
 # callers' `err=` fields truncate alike: enough to name the module and the error,
 # short enough not to swamp the probe log.
@@ -77,4 +79,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())
