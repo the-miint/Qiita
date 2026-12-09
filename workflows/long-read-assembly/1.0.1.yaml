@@ -32,8 +32,8 @@ description: >
   re-run under. Those assemblies additionally predate the `bin_refine` consensus fix,
   and a run's identity is `{workflow, version, mask_idx, assembler}` and does not
   cover container images, so they could not have been corrected under the identity
-  they already have. The changelog carries that; the deploy checklist carries what the
-  operator does about it.
+  they already have. The changelog entry in
+  docs/changelog-archive/2026-10-09-cbe09ce9.md records that.
 
   A sync is directory-wide and leaves only the HIGHEST version of an action_id
   enabled: a sync auto-deprecates every other version of an action_id

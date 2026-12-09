@@ -7,7 +7,7 @@ target_kind: prep_sample
 # masked-reads FASTQ the pipeline consumes (no intermediate Parquet).
 
 description: >
-  Per-sample metagenome assembly → MAG recovery for masked, ready-for-consumption
+  Per-prep_sample metagenome assembly → MAG recovery for masked, ready-for-consumption
   PacBio HiFi long reads. The runner STREAMS the
   prep_sample's masked reads (the read_masked pass-set for `mask_idx`:
   host/human/QC-failing reads excluded, recorded trims applied) from the data
@@ -29,9 +29,9 @@ description: >
   into the DuckLake-shape Parquets, and register-files loads the `assembled_sequence`,
   `assembled_sequence_chunks`, `assembly_membership`, and `bin_quality` tables.
 
-  Everything here is per-sample. Cross-sample dereplication / taxonomy / abundance
+  Everything here is per-prep_sample. Cross-prep_sample dereplication / taxonomy / abundance
   (galah/gtdbtk/GToTree/coverm) is a separate downstream stage that reads these
-  stored per-sample results across many preps.
+  stored per-prep_sample results across many preps.
 
 scopes: []
 

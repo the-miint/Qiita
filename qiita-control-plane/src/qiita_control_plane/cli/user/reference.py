@@ -1,9 +1,10 @@
 """qiita user CLI — reference list / load / export subcommands.
 
 `reference list` lists references with their built index types. `reference
-load` uploads a FASTA (and optional inputs) and drives the reference-add
-workflow to a terminal state. `reference export` writes one FASTA.gz or Parquet
-file per genome, streaming its sequence chunks from the data plane.
+load` submits a reference-add workflow (uploading its inputs, or naming them by
+path under `--local`) and, unless `--no-watch`, waits for its ticket to finish.
+`reference export` writes one FASTA.gz or Parquet file per genome, streaming
+its sequence chunks from the data plane.
 """
 
 import argparse
