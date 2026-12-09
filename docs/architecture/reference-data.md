@@ -192,7 +192,7 @@ This `PATH_DERIVED` tree is **derived storage**, the orchestrator's third storag
 
 A krepp index is built outside Qiita and registered onto an existing reference whose tree is in the lake. Its `qiita.reference_index.state` changes after it is recorded (registered → active → retired → removed; the `reference_index_lifecycle_is_krepp` CHECK keeps every other type `active`), and it is a sealed folder the node cache can serve (`NODE_CACHED_INDEX_TYPES`, [storage](storage.md)):
 
-1. The build is placed by hand at `PATH_DERIVED/references/{reference_idx}/krepp/{build_label}/` — `index/` with krepp's files, `jest/` with the two files JEST reads: `labelled.nwk`, the backbone tree with its clade labels, and `null.txt`, its null distribution.
+1. The build is placed by hand at `PATH_DERIVED/references/{reference_idx}/krepp/{build_label}/` — `index/` with krepp's files, `jest/` with the files JEST reads: `labelled.nwk`, the backbone tree with its clade labels, and JEST's two filter nulls for that tree, `pre_null.json` and `post_null.json` (`krepp_build.py`; [the runbook](../runbooks/krepp-index.md) says how they are made).
 2. `reference-index-register` checks it, seals it (`manifest.json` and `SHA256SUMS`, `node_cache.seal`) and records it `registered` (`jobs/krepp_index_register.py` says what it checks). Its tree must be the reference's tree by edge number, parent edge, branch length and tip name, lengths compared within a relative tolerance (`jobs/_phylogeny.py` says why each counts, and why the tolerance). The row's `fs_path` is relative to `PATH_DERIVED`, and its `params` carry the hash of `SHA256SUMS`.
 3. `reference-index-activate` makes the build `active`, retiring the reference's previous active build in the same transaction. At most one krepp build per reference is active.
 4. `qiita-admin krepp-index remove` marks a registered or retired build `removed`, refused while a ticket fixed to it may still read it (`repositories.reference_index.tickets_running_on_build`). A reference with a build not yet removed cannot be deleted.
@@ -204,7 +204,7 @@ A krepp index is built outside Qiita and registered onto an existing reference w
 Each subject of a long-read-assembly run (`jobs/_assembly_subjects.py` says which contigs make one) is placed on a krepp build of a reference, by long-read-assembly 1.0.3 after it assembles, or by `assembly-placement` for a run that completed without it:
 
 1. `contig_place` places every contig of every subject on its own, in one `place_krepp` call, and gives each an outcome row, placed or not.
-2. `jest_filter` runs JEST on each MAG's placed contigs: a contig fails when its pre-consensus or post-consensus p-value is above its alpha.
+2. `jest_filter` runs JEST on each MAG's placed contigs: a contig fails when its null percentile in the pre-consensus or the post-consensus filter is above that filter's alpha.
 3. `njoin_place` joins each MAG's kept contigs (the ones that passed and the ones the index did not place, or all of them when dropping the failed ones would take more than the cap's share of the MAG's bases) with N between them (`NJOIN_GAP_BASES`) in `feature_idx` order, and places each joined MAG once. A one-contig subject's genome-level placement is its contig's.
 4. `placement_load` stages the six lake tables, and `register-files` loads them.
 

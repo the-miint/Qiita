@@ -15,8 +15,10 @@ Outputs:
   `feature_idx` then `place_krepp`'s columns.
 - `contig_status`: `contig_status.parquet`, one row per subject contig:
   `feature_idx`, `genome_idx`, `kind`, `bp`, `placed`, `n_candidates`.
-- `jest_inputs`: a directory with the build's `labelled.nwk` and `null.txt`, and
-  `settings.json` (the JEST alphas the placement was minted for), for the JEST image.
+- `jest_inputs`: a directory with the build's JEST files (`krepp_build.JEST_FILES`:
+  `labelled.nwk` and the two nulls) and `settings.json` (the JEST alphas the placement
+  was minted for, and the nulls' trial count from the build's manifest), for the JEST
+  image.
 - `placement_info`: `placement_info.json`, what the later steps check and
   `placement_load` records in `placement_run` about this placement: the build, the
   minted settings the runner bound to this step (`_placement.CONTIG_PLACE_SETTINGS`), the
@@ -38,7 +40,7 @@ from qiita_common.placement_constants import (
     MEMBERSHIP_FINGERPRINT_SQL,
 )
 
-from ..krepp_build import JEST_LABELLED_TREE, JEST_NULL
+from ..krepp_build import JEST_FILES, MANIFEST_JEST_NULL_TRIALS_KEY
 from ..miint import (
     PARQUET_OPTS_TRANSFER,
     apply_duckdb_settings,
@@ -46,7 +48,7 @@ from ..miint import (
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
-from ..node_cache import default_threads
+from ..node_cache import MANIFEST, default_threads
 from ._assembly_subjects import subject_contig_predicate
 from ._placement import (
     CANDIDATE_COLUMNS,
@@ -136,6 +138,15 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         inputs.placement_build_path,
         inputs.placement_build_sums_sha256,
     )
+    # Checked before placing: the jest_filter step needs the build's nulls and their
+    # trial count, and would fail after the placement without them.
+    manifest = json.loads((build.folder / MANIFEST).read_text())
+    if MANIFEST_JEST_NULL_TRIALS_KEY not in manifest:
+        raise RuntimeError(
+            f"build {build.reference_index_idx} was registered without JEST's two nulls"
+            f" ({MANIFEST_JEST_NULL_TRIALS_KEY!r} is not in its {MANIFEST}); register a"
+            " build that holds them (docs/runbooks/krepp-index.md) and activate it"
+        )
     batch_settings = place_krepp_batch_settings(inputs.batch_size, inputs.batch_bases)
     threads = default_threads()
     with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
@@ -200,10 +211,16 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     # A retry writes the directory again from the build.
     shutil.rmtree(jest_dir, ignore_errors=True)
     jest_dir.mkdir()
-    for rel in (JEST_LABELLED_TREE, JEST_NULL):
+    for rel in JEST_FILES:
         shutil.copyfile(build.folder / rel, jest_dir / Path(rel).name)
     (jest_dir / JEST_SETTINGS_FILE).write_text(
-        json.dumps({"pre_alpha": inputs.jest_pre_alpha, "post_alpha": inputs.jest_post_alpha})
+        json.dumps(
+            {
+                "pre_alpha": inputs.jest_pre_alpha,
+                "post_alpha": inputs.jest_post_alpha,
+                "trials": manifest[MANIFEST_JEST_NULL_TRIALS_KEY],
+            }
+        )
     )
     info = {
         "reference_index_idx": build.reference_index_idx,

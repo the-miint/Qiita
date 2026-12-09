@@ -12,14 +12,18 @@ of what krepp writes — `metadata-*.txt` texts carrying RECORDED_METADATA_KEYS 
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 from pathlib import Path
 
 import pytest
+from helpers import write_jest_nulls
 
 from qiita_compute_orchestrator.krepp_build import (
     JEST_LABELLED_TREE,
-    JEST_NULL,
+    JEST_POST_NULL,
+    JEST_PRE_NULL,
+    MANIFEST_JEST_NULL_TRIALS_KEY,
     RECORDED_METADATA_KEYS,
     KreppBuildInvalid,
     inventory_index,
@@ -35,14 +39,14 @@ from qiita_compute_orchestrator.node_cache import (
 
 @pytest.fixture
 def build(krepp_built_index, tmp_path) -> Path:
-    """A build folder: the index plus the two JEST files, not yet registered."""
+    """A build folder: the index plus JEST's files, not yet registered."""
     folder = tmp_path / "w43_test"
     shutil.copytree(krepp_built_index, folder / "index")
     (folder / "jest").mkdir()
     (folder / JEST_LABELLED_TREE).write_text(
         "((g0:1{0},g1:1{1}):1{2},(g2:1{3},g3:1{4}):1{5}){6};\n"
     )
-    (folder / JEST_NULL).write_text("0.1\n0.2\n")
+    write_jest_nulls(folder)
     return folder
 
 
@@ -69,12 +73,13 @@ def test_registration_is_deterministic(build):
     listed = [line.split("  ", 1)[1] for line in (build / SHA256SUMS).read_text().splitlines()]
     assert SHA256SUMS not in listed and MANIFEST in listed
     assert manifest["build_label"] == build.name and manifest["settings"]["m"] == "4"
+    assert manifest[MANIFEST_JEST_NULL_TRIALS_KEY] == 3
     assert verify_sealed(build, first) == manifest
 
 
 def test_registration_refuses_a_folder_edited_since(build):
     _register(build)
-    (build / JEST_NULL).write_text("0.3\n")
+    write_jest_nulls(build, trials=4)
     with pytest.raises(SealedFolderInvalid, match="changed since it was sealed"):
         _register(build)
 
@@ -83,8 +88,10 @@ def test_registration_refuses_a_folder_edited_since(build):
     ("edit", "check"),
     [
         (lambda f: (f / "extra.txt").write_text("x"), "inventory"),
-        (lambda f: (f / JEST_NULL).unlink(), "inventory"),
-        (lambda f: (f / "index" / "extra").symlink_to(f / JEST_NULL), "link"),
+        (lambda f: (f / JEST_PRE_NULL).unlink(), "inventory"),
+        (lambda f: (f / JEST_POST_NULL).unlink(), "inventory"),
+        (lambda f: (f / "jest" / "null.txt").write_text("0.1\n"), "inventory"),
+        (lambda f: (f / "index" / "extra").symlink_to(f / JEST_PRE_NULL), "link"),
         (lambda f: (f / "index" / "sub").symlink_to(f / "jest"), "link"),
     ],
 )
@@ -127,3 +134,28 @@ def test_registration_refuses_differing_trees(build):
     with pytest.raises(KreppBuildInvalid) as exc:
         _register(build)
     assert exc.value.check == "tree"
+
+
+def _edit_null(folder: Path, rel: str, **fields) -> None:
+    null = json.loads((folder / rel).read_text())
+    null.update(fields)
+    (folder / rel).write_text(json.dumps(null))
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (lambda f: _edit_null(f, JEST_PRE_NULL, format="jest_postconsensus_null"), "has format"),
+        (lambda f: _edit_null(f, JEST_POST_NULL, trials=4, scores=[0.1] * 4), "counts differ"),
+        (lambda f: _edit_null(f, JEST_PRE_NULL, scores=[0.1]), "holds 1 scores for 3 trials"),
+        (lambda f: _edit_null(f, JEST_POST_NULL, trials=True), "has trials True"),
+        (lambda f: (f / JEST_PRE_NULL).write_text("1.0\n2.0\n"), "not readable JSON"),
+    ],
+)
+def test_registration_refuses_nulls_jest_would_not_take(build, edit, message):
+    """A 0.3 null.txt in place of a 0.4 null, nulls of different trial counts, or a
+    null missing scores: JEST would refuse each at the first placement."""
+    edit(build)
+    with pytest.raises(KreppBuildInvalid, match=message) as exc:
+        _register(build)
+    assert exc.value.check == "jest_null"

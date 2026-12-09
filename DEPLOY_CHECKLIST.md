@@ -19,7 +19,16 @@ _None yet._
 
 ### 2. One-time host setup
 
-_None yet._
+- `[operator]` **Make the folder of reference 18's next krepp build, `w43_r0-25-j0413`**: the
+  same index and `labelled.nwk` as `w43_r0-25`, for JEST 0.4's nulls (bucket 5). Hard links
+  keep the 186 GB index from being copied on disk; a sealed folder refuses symlinks. As the
+  account that owns `w43_r0-25`: (#TBD)
+  ```bash
+  K=/qmounts/qiita_data/working_dir/qiita-miint-derived/references/18/krepp
+  mkdir -p "$K/w43_r0-25-j0413/jest"
+  cp -al "$K/w43_r0-25/index" "$K/w43_r0-25-j0413/index"
+  cp "$K/w43_r0-25/jest/labelled.nwk" "$K/w43_r0-25-j0413/jest/"
+  ```
 
 ### 3. Migrations
 
@@ -29,15 +38,38 @@ _None yet._
 
 ### 4. Deploy
 
-_None yet._
+- `deploy/build-sifs.sh` in `activate.sh` builds `assembly-placement-jest-0.4.13.sif`, which
+  `assembly-placement` 1.0.0 and `long-read-assembly` 1.0.3 now name. From the restart until
+  bucket 5's build is active, `contig_place` refuses the active `w43_r0-25` (registered without
+  JEST 0.4's nulls), so a placement in that window fails before it places. (#TBD)
 
 ### 5. Verify
 
 - `[operator]` (#1012) `make verify-deploy`'s action list shows `host-reference-derive` 1.1.0. Its sync disables 1.0.0, whose YAML this PR deletes (no ticket ran it).
+- `[operator]` (#TBD) **Make JEST's two nulls in the new folder, register it, activate it**
+  (`docs/runbooks/krepp-index.md` §1–3). On a compute node with 16 CPUs and 32 GB, as the
+  folder's owner; each null took about 6 minutes and wrote about 240 MB:
+  ```bash
+  K=/qmounts/qiita_data/working_dir/qiita-miint-derived/references/18/krepp/w43_r0-25-j0413
+  SIF=/qmounts/qiita_data/working_dir/qiita-miint-derived/images/assembly-placement-jest-0.4.13.sif
+  cd /tmp
+  apptainer exec --no-home "$SIF" JEST random-placement-uncertainty -t "$K/jest/labelled.nwk" -o "$K/jest/pre_null.json" --trials 10000000 -rp 10 -n 16
+  apptainer exec --no-home "$SIF" JEST random-placement-dispersion -t "$K/jest/labelled.nwk" -o "$K/jest/post_null.json" --trials 10000000 -rp 10 -n 16
+  qiita ticket submit --action-id reference-index-register --action-version 1.0.0 \
+    --scope-target-json '{"kind": "reference", "reference_idx": 18}' --context-json '{"build_label": "w43_r0-25-j0413"}'
+  # then reference-index-activate with the new row's reference_index_idx; w43_r0-25 becomes retired
+  ```
+  The image check: `cd /tmp && sudo -u qiita-orch apptainer exec --no-home "$SIF" cat /opt/qiita/jest.pins` prints `Version: 0.4.13`.
+
 - `[admin]` (#1016) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sra-reader-fn=ok`: the staged miint has `read_ncbi_sra_sequences` (mirror build `6f8c746c48` or later), which `download-ena-study` reads SRA runs with.
 
 ### 6. After the deploy verifies green
 
+- `[operator]` (#TBD) **Re-place every assembly run with JEST 0.4.13 on `w43_r0-25-j0413`**:
+  `qiita-admin backfill assembly-placement`, then `--execute`, re-run until nothing is writable
+  (`docs/runbooks/krepp-index.md` §4). Each node copies the new build (186 GB) on its first
+  placement, since it is another folder. Remove `w43_r0-25` (§5) once no ticket fixed to it
+  is running.
 - `[operator]` (#985) EBV clean-up of `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0, by `docs/runbooks/host-index-rebuild.md`: flag `GRCh38#0#chrEBV` and `HG02738#2#JBJXQK010000057.1` by sequence from the source FASTA, with a BED masking HG02738 over `0 25828` (step 2; the members have no accession, so `--accession` cannot name them) (#1012), `qiita reference derive-host` v1.1 (step 3), and verify it, including that HG02738's unmasked part is still host (step 4).
   - (#1026) Step 2's flags were written on reference 6 on 2026-12-10. That day's derive, reference 21 (v1.1), failed in `derive-host-membership` on the 10 s statement timeout and is `failed`. After this deploy, redrive its ticket, `qiita ticket run 18126`: the redrive resets reference 21 from `failed` to `pending` and resumes at `derive-host-membership`, which moves it to `loading`. If `qiita ticket run` answers with an error, or the ticket fails again at the same step, run step 3 again as `--version 1.2` (the name and version are unique, so 1.1 needs reference 21 deleted first, which only `DELETE /api/v1/reference/21` does).
   - (#1027) That redrive, on 2026-12-10 after the #1026 deploy, got past `derive-host-membership`, `reference_mask`, `mint-features` and `write-membership`, then failed in `reference_derive`: reference 6's lake taxonomy repeats identical rows for 11,801 features. After this deploy, redrive it again, `qiita ticket run 18126`; it resumes at `reference_derive`, and that job's step log warns "11801 feature(s) have repeated taxonomy rows in reference 6".
@@ -46,6 +78,9 @@ _None yet._
 ### Notes (no host action)
 
 - (#1012) Host contig flags can name a contig by its sequence (`host-contig-flag add --sequence-file F (--contig … | --all-records) [--mask-bed B]`) and mask regions of it with Ns instead of leaving it out; `host-reference-derive` 1.1.0 builds the masked copy as a new feature. POST `/reference/{idx}/host-contig-flag` takes `sequences`, and answers `409` to a re-flag that asks for other masking than the active flag's.
+- (#TBD) Placements made with JEST 0.3.3 stop being current (`jest_version` and the pre alpha,
+  now 0.01, are part of the placement's processing); their rows stay. In those made with
+  0.4.13, `placement_genome_filter.pre_p`/`post_p` hold JEST's null percentiles, not p-values.
 - (#1016) `download-ena-study` 1.0.0 reads SRA runs by accession (`read_ncbi_sra_sequences`) instead of `read_sra` over a built URL; its YAML changed only in the description, and `actions sync` picks that up.
 - (#1020) `GET /qc-check/{prep_sample_idx}`'s 404 detail for a missing prep_sample reads `prep_sample N not found` (was `prep_sample_idx N not found`), matching `PATCH /prep-sample/{prep_sample_idx}/retired`.
 - New route `POST /api/v1/biosample/presubmit-preflight` (wet_lab_admin, with
