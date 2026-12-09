@@ -648,6 +648,26 @@ async def set_study_default_tier(pool: asyncpg.Pool, *, study_idx: int, tier: Ti
         raise AssertionError(f"no study {study_idx} to set default_tier on")
 
 
+async def seed_study_access(
+    db: asyncpg.Pool | asyncpg.Connection,
+    *,
+    study_idx: int,
+    principal_idx: int,
+    tier: Tier,
+    granted_by_idx: int | None = None,
+) -> None:
+    """Grant `principal_idx` `tier` on `study_idx`: one qiita.study_access row,
+    with `granted_by_idx` NULL unless given."""
+    await db.execute(
+        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
+        " VALUES ($1, $2, $3::qiita.tier, $4)",
+        study_idx,
+        principal_idx,
+        tier,
+        granted_by_idx,
+    )
+
+
 async def seed_exported_entity_probe(
     pool: asyncpg.Pool,
     *,

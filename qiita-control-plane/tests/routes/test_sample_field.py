@@ -90,7 +90,7 @@ async def _study_with_admin_grant(ctx, suffix):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="admin",
+        tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     return study_idx

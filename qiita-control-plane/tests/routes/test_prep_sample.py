@@ -9,7 +9,7 @@ from qiita_common.api_paths import (
     URL_PREP_SAMPLE_RETIRED,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX
-from qiita_common.models import FieldDataType
+from qiita_common.models import FieldDataType, Tier
 
 from qiita_control_plane.main import app
 from qiita_control_plane.repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
@@ -265,7 +265,7 @@ async def test_create_prep_sample_field_admin_local(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier="admin",
+        tier=Tier.ADMIN,
         granted_by_idx=ctx["wet_session"]["principal_idx"],
     )
     display_name = unique_field_name("Local")

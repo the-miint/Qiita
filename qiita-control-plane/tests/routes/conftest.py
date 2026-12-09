@@ -63,6 +63,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_sequenced_sample_subtype,
     seed_service_principal,
     seed_study,
+    seed_study_access,
     seed_user_principal,
     set_study_default_tier,
 )
@@ -345,13 +346,12 @@ async def make_caller_own_run(ctx, run_idx: int, *, principal_idx: int) -> None:
 
 async def _grant_study_access(ctx, *, study_idx, principal_idx, tier, granted_by_idx):
     """Insert a study_access row at the named tier."""
-    await ctx["pool"].execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, $3::qiita.tier, $4)",
-        study_idx,
-        principal_idx,
-        tier,
-        granted_by_idx,
+    await seed_study_access(
+        ctx["pool"],
+        study_idx=study_idx,
+        principal_idx=principal_idx,
+        tier=tier,
+        granted_by_idx=granted_by_idx,
     )
 
 
@@ -663,12 +663,12 @@ PUBLIC_DEFAULT_CASE = "public_default"
 # by the field's tier, which the field-rule tests pin, not this table.
 _STUDY_FIELD_MEMBER_FLOOR_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
     "owner": ("user", None, "user", None),
-    "admin_grant": ("wet", "admin", "user", None),
-    "member_grant": ("wet", "member", "user", None),
+    "admin_grant": ("wet", Tier.ADMIN, "user", None),
+    "member_grant": ("wet", Tier.MEMBER, "user", None),
     "wet_lab_admin_bypass": ("user", None, "wet", None),
     "no_access": ("wet", None, "user", 403),
     PUBLIC_DEFAULT_CASE: ("wet", None, "user", 403),
-    "below_member_viewer": ("wet", "viewer", "user", 403),
+    "below_member_viewer": ("wet", Tier.VIEWER, "user", 403),
     "missing_scope": ("user", None, "no_scope", 403),
     "nonexistent_study": (None, None, "wet", 404),
 }
@@ -776,9 +776,9 @@ async def assert_study_field_create_authz(
 # pins the two routes to different tiers.
 _STUDY_FIELD_LIST_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
     "owner": ("user", None, "user", None),
-    "viewer_grant": ("wet", "viewer", "user", None),
-    "member_grant": ("wet", "member", "user", None),
-    "admin_grant": ("wet", "admin", "user", None),
+    "viewer_grant": ("wet", Tier.VIEWER, "user", None),
+    "member_grant": ("wet", Tier.MEMBER, "user", None),
+    "admin_grant": ("wet", Tier.ADMIN, "user", None),
     "wet_lab_admin_bypass": ("user", None, "wet", None),
     "no_access": ("wet", None, "user", 403),
     PUBLIC_DEFAULT_CASE: ("wet", None, "user", None),
@@ -944,9 +944,9 @@ async def assert_study_field_create_conflict(
 # not this table's subject; the metadata visibility route tests pin that.
 _STUDY_SCOPED_SAMPLE_READ_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
     "owner": ("user", None, "user", None),
-    "viewer_grant": ("wet", "viewer", "user", None),
-    "member_grant": ("wet", "member", "user", None),
-    "admin_grant": ("wet", "admin", "user", None),
+    "viewer_grant": ("wet", Tier.VIEWER, "user", None),
+    "member_grant": ("wet", Tier.MEMBER, "user", None),
+    "admin_grant": ("wet", Tier.ADMIN, "user", None),
     "wet_lab_admin_bypass": ("user", None, "wet", None),
     "no_access": ("wet", None, "user", 403),
     PUBLIC_DEFAULT_CASE: ("wet", None, "user", None),
@@ -962,12 +962,12 @@ STUDY_SCOPED_SAMPLE_READ_AUTHZ_CASES = tuple(_STUDY_SCOPED_SAMPLE_READ_AUTHZ)
 # visibility route tests pin that.
 _STUDY_SCOPED_SAMPLE_WRITE_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
     "owner": ("user", None, "user", None),
-    "admin_grant": ("wet", "admin", "user", None),
-    "member_grant": ("wet", "member", "user", None),
+    "admin_grant": ("wet", Tier.ADMIN, "user", None),
+    "member_grant": ("wet", Tier.MEMBER, "user", None),
     "wet_lab_admin_bypass": ("user", None, "wet", None),
     "no_access": ("wet", None, "user", 403),
     PUBLIC_DEFAULT_CASE: ("wet", None, "user", 403),
-    "below_member_viewer": ("wet", "viewer", "user", 403),
+    "below_member_viewer": ("wet", Tier.VIEWER, "user", 403),
     "missing_scope": ("user", None, "no_scope", 403),
     "anonymous": ("user", None, "anon", 401),
     "nonexistent_study": (None, None, "wet", 404),
@@ -977,7 +977,7 @@ STUDY_SCOPED_SAMPLE_WRITE_AUTHZ_CASES = tuple(_STUDY_SCOPED_SAMPLE_WRITE_AUTHZ)
 # The write rows at the ADMIN floor instead: a member grant is the case below it.
 _STUDY_SCOPED_SAMPLE_ADMIN_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
     **{k: v for k, v in _STUDY_SCOPED_SAMPLE_WRITE_AUTHZ.items() if k != "member_grant"},
-    "below_admin_member": ("wet", "member", "user", 403),
+    "below_admin_member": ("wet", Tier.MEMBER, "user", 403),
 }
 STUDY_SCOPED_SAMPLE_ADMIN_AUTHZ_CASES = tuple(_STUDY_SCOPED_SAMPLE_ADMIN_AUTHZ)
 
