@@ -17,5 +17,5 @@
   stored description.
 - **A small fix the reviewer loop finds outside a PR's subject is made in that PR
   (#TBD).** The `qiita-review` skill defers it to an issue only when it needs a design
-  choice, a probe, or a change too large to review with the PR; `CLAUDE.md` says the
-  same under "Reviewing a branch".
+  choice, a probe, or a change too large to review with the PR, and never declines it as
+  outside the PR's subject; `CLAUDE.md`'s "Reviewing a branch" points to the rule.
