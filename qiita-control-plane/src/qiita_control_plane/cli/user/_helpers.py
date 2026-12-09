@@ -75,10 +75,8 @@ def _load_preflight_conn(
     """Load an operator-supplied preflight SQLite, already read into `blob`, into a
     detached connection.
 
-    The caller reads the file once and hands the same bytes to this loader and to the
-    upload, so what is validated is what is uploaded. `load_db_bytes` works on an
-    in-memory copy, so schema patches land in memory and are discarded. Caller owns
-    the returned connection and must close it.
+    `load_db_bytes` works on an in-memory copy, so schema patches land in memory and
+    are discarded. Caller owns the returned connection and must close it.
 
     Bytes that carry no SQLite header, are truncated, or were written against a newer
     preflight schema than this client ships raise via `parser.error`, so the CLI
@@ -355,7 +353,8 @@ def _handle_patch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
     template), `patch_idx_arg` (the namespace attr that fills it), and
     `patch_json_fields` (flags parsed from JSON before validation). An
     empty update (no field flags) fails the model's at-least-one-field
-    rule and exits 2.
+    rule and exits 2. A study named by its export id is resolved to its idx
+    before the path is filled; an id that names no study exits 2 there.
     """
     _fold_flag_values(args, parser, args.patch_json_fields, _common.parse_json_arg)
     body = _build_body(args.patch_model, args, parser)

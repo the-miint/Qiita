@@ -18,6 +18,7 @@ imports it inside the test):
 from __future__ import annotations
 
 import contextlib
+import csv
 import sqlite3
 import sys
 import types
@@ -119,23 +120,29 @@ async def test_execute_rejects_missing_bcl_input_dir(_stub_run_preflight, tmp_pa
         await execute(inputs, tmp_path)
 
 
-_METAGENOMIC_CSV = (
-    Path(__file__).resolve().parents[2]
-    / "qiita-control-plane"
-    / "tests"
-    / "cli"
-    / "data"
-    / "good_standard_metagv100.csv"
-)
+_METAGENOMIC_CSV = Path(__file__).resolve().parent / "data" / "good_standard_metagv100.csv"
+
+
+def _data_rows(text: str, columns: tuple[str, ...]) -> list[tuple[str, ...]]:
+    """`columns` of each row in a sample sheet's [Data] section, in order."""
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("[Data]")) + 1
+    section = []
+    for line in lines[start:]:
+        if line.startswith("[") or not line.strip(","):
+            break
+        section.append(line)
+    return [tuple(row[c] for c in columns) for row in csv.DictReader(section)]
 
 
 async def test_execute_metagenomic_loads_the_preflight_in_memory(monkeypatch, tmp_path):
-    """Tests the metagenomic path against a real pre-flight built from the control
-    plane's standard metagenomic sheet.
+    """Tests the metagenomic path against a real pre-flight built from a standard
+    metagenomic sheet.
 
-    The samplesheet matches the one the earlier file round-trip wrote (the blob
-    written to disk and opened with a bare `sqlite3.connect`), and the workspace
-    holds no copy of the pre-flight."""
+    The samplesheet is byte-identical to what the same writer produces from the
+    pre-flight file opened with a bare `sqlite3.connect`, it carries the source
+    sheet's lanes, indexes and projects, and the workspace holds no copy of the
+    pre-flight."""
     from run_preflight import save_bclconvert_v1_csv
     from run_preflight.legacy.api import migrate_legacy_csv_to_db_file
 
@@ -177,6 +184,10 @@ async def test_execute_metagenomic_loads_the_preflight_in_memory(monkeypatch, tm
     )
 
     assert outputs["samplesheet"].read_bytes() == expected_sheet.read_bytes()
+    columns = ("Lane", "index", "index2", "Sample_Project")
+    source_rows = _data_rows(_METAGENOMIC_CSV.read_text(), columns)
+    assert len(source_rows) == 3
+    assert _data_rows(outputs["samplesheet"].read_text(), columns) == source_rows
     assert sorted(p.name for p in workspace.iterdir()) == [
         "instrument_model.txt",
         "samplesheet.csv",

@@ -18,15 +18,16 @@ def sql_string_literal(value: str | Path) -> str:
 def cast_projection(
     table: str, columns: tuple[tuple[str, str], ...], sources: dict[str, str]
 ) -> str:
-    """The SELECT list for `table`'s staging Parquet: every column of `columns`, in
-    order, as `CAST(<sources[column]> AS <type>) AS <column>`.
+    """A SELECT list with `table`'s columns and lake types: every column of
+    `columns`, in order, as `CAST(<sources[column]> AS <type>) AS <column>`.
 
     `sources` maps each column to the SQL that fills it (a tool-output reference, a
     run scalar, or the literal `NULL`) and must name exactly these columns: a missing
-    one would write a narrower Parquet than the lake table and a stray one would be
-    dropped in silence, and both would surface only as a register-files rejection at
-    the end of the run. Every column is CAST, so a write whose sources are all `NULL`
-    still carries the lake types; a bare `NULL` would take an ambiguous type.
+    one would give a narrower result than the lake table and a stray one would be
+    dropped in silence; written to a staging Parquet, both would surface only as a
+    register-files rejection at the end of the run. Every column is CAST, so a result
+    whose sources are all `NULL` still carries the lake types; a bare `NULL` would take
+    an ambiguous type.
 
     Each source is SQL pasted in as is, so it must be built from constants and
     integers, never from text a caller or a file supplied.

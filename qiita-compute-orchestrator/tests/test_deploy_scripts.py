@@ -2013,10 +2013,9 @@ def _call_build_inputs_hash(repo_root: Path, wf: Path, shared: Path) -> str:
 
 def test_build_sif_idempotency_gate_reads_long_verify_output(tmp_path: Path) -> None:
     """Tests the case where an existing SIF's VERIFY_CMD prints its match and then
-    megabytes more. The idempotency gate still sees the match and skips the build:
-    a gate that piped the output into `grep -q` under pipefail could kill the
-    still-writing command with SIGPIPE and read the match as a miss. The stub
-    `apptainer build` fails, so a skipped gate fails the test."""
+    megabytes more: the idempotency gate still sees the match and skips the build
+    (the mechanism is at `sif_satisfies_verify` in build-sif.sh). The stub
+    `apptainer build` fails, so a gate that misses the match fails the test."""
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
     (repo / "deploy").mkdir()
@@ -2038,8 +2037,8 @@ def test_build_sif_idempotency_gate_reads_long_verify_output(tmp_path: Path) -> 
         "#!/usr/bin/env bash\n"
         'if [[ "$1" == exec ]]; then\n'
         "    echo 'demo 1.0'\n"
-        # The stub shell writes the output itself, as a real VERIFY_CMD does, so a
-        # reader that stops early kills it with SIGPIPE
+        # The stub shell writes the output itself, as a real VERIFY_CMD does, so the
+        # writer is the process a reader that stops early would kill
         "    for _ in $(seq 200000); do echo 'more verify output'; done\n"
         "    exit 0\n"
         "fi\n"

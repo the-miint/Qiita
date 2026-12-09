@@ -849,8 +849,8 @@ fn build_query_raw_alignment_is_not_the_doget_surface() {
         sql.starts_with("SELECT * FROM qiita_lake.alignment WHERE"),
         "raw alignment must NOT get the projection — expected a bare SELECT *, got: {sql}"
     );
-    // An empty filter is refused by the allowlist every table outside
-    // UNFILTERED_READ_TABLES meets, not by the view's alignment_idx rule.
+    // An empty filter is refused because raw alignment is not in
+    // UNFILTERED_READ_TABLES, not by the view's alignment_idx rule.
     let empty = auth::TicketFilter::new();
     let err = build_query("alignment", &empty, &[], &[])
         .expect_err("raw alignment is not in the unfiltered-read allowlist");

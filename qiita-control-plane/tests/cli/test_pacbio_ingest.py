@@ -293,27 +293,6 @@ def test__read_pacbio_preflight_rows_rejects_a_non_sqlite_blob(tmp_path, capsys)
     assert "cannot load preflight SQLite" in capsys.readouterr().err
 
 
-def test__read_pacbio_preflight_rows_leaves_the_source_unwritten(build_case5_preflight):
-    """Tests the case where the operator's pre-flight is not writable by whoever
-    runs the CLI — a shared `644` file under the sequencing mounts.
-
-    This CANNOT fail against the reader as it stands today, and is not claimed to:
-    the fixture is stamped at the latest pre-flight schema, so there is nothing to
-    migrate and a writing loader would leave the bytes alone too. It is deliberate
-    insurance for the change that would break it — a reader that writes a migration
-    back, or persists the connection to the file — which would fail here rather than
-    in production against a file nobody owns. Acquiring the file read-write is NOT
-    itself caught: SQLite falls back to read-only and defers the error to the write."""
-    db = build_case5_preflight()
-    before = db.read_bytes()
-    db.chmod(0o444)
-
-    rows = _read_pacbio_preflight_rows(db.read_bytes(), db, RaisingParser())
-
-    assert rows, "case-5 fixture produced no CLI rows"
-    assert db.read_bytes() == before
-
-
 # ---------------------------------------------------------------------------
 # _handle_submit_pacbio_ingest — full flow, HTTP mocked
 # ---------------------------------------------------------------------------

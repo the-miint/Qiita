@@ -8,7 +8,7 @@
   bytes and load them with `load_db_bytes`, as the server's reader does.
 - **`bcl_convert_prep` loads the pool's pre-flight in memory (#TBD).** It no longer writes
   `preflight.db` into the step workspace (and so into its manifest), and the connection
-  it hands to `save_bclconvert_v1_csv` now has the shipped schema patches applied and
+  that it hands to `save_bclconvert_v1_csv` now has the shipped schema patches applied and
   foreign keys on; the samplesheet is unchanged.
 - **`qiita study get`, `study patch` and `study access list|grant|set-tier|revoke` accept
   `--study-export-id` (#TBD),** as the other study-scoped subcommands do; `--study-idx`
@@ -31,5 +31,5 @@
   (#TBD).** `UNFILTERED_READ_TABLES` names the six `reference_*` tables that may be read
   whole; every other table on the generic path, including one added to `ALLOWED_TABLES`
   later, needs a filter. No table Flight serves today changes behavior.
-- **`qiita.metadata_field_tier`'s comment says "field exception" (#TBD),** the term the
-  `*_field_exception` tables, routes and docs use, through a new comment-only migration.
+- **`qiita.metadata_field_tier`'s comment says "field exception" (#TBD),** the term that
+  the `*_field_exception` tables, routes and docs use, through a new comment-only migration.

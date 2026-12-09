@@ -134,8 +134,9 @@ The values describe the study:
 
 `qiita study create --help` lists every option.
 
-To change any of these values later, name the study and give only the values to change;
-`qiita study get` shows the study as it stands:
+`qiita study patch` changes any of these values except `--default-tier`: name the
+study and give only the values to change. `qiita study get` shows the study as it
+stands:
 
 ```bash
 qiita study patch --study-export-id "$STUDY_EXPORT_ID" --notes "Stool tubes moved to freezer C, rack 1."

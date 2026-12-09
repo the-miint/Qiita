@@ -1,5 +1,5 @@
 -- Comment only; no schema change. The function's COMMENT names the per-value
--- exception by the term the tables, routes and docs use: a field exception.
+-- exception by the term that the tables, routes and docs use: a field exception.
 
 -- migrate:up
 

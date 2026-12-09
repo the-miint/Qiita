@@ -5791,6 +5791,34 @@ def test_main_resolves_study_export_id(monkeypatch, subcommand, rest, method_and
     assert (rc, sent) == (0, expected_sent)
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["study", "get"], id="study-get"),
+        pytest.param(["study", "patch", "--ena-study-accession", "PRJEB1"], id="study-patch"),
+    ],
+)
+def test_study_unknown_export_id_exits_before_the_route(monkeypatch, capsys, argv):
+    """Tests the case where `study get` or `study patch` names its study by an
+    --study-export-id that names no study: the command exits 2 with an error naming
+    the id, and sends nothing past the lookup."""
+    captured: dict = {}
+    _stub_post(
+        monkeypatch,
+        captured,
+        response_json={},
+        status=200,
+        responses_by_url={URL_STUDY_LOOKUP: {"resolved": {}, "missing": ["QS404"]}},
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--base-url", _BASE, *argv, "--study-export-id", "QS404"])
+
+    sent = [r["url"] for r in captured["requests"]]
+    assert (exc_info.value.code, sent) == (2, [f"{_BASE}{URL_STUDY_LOOKUP}"])
+    assert "QS404" in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------------------
 # submit-align-pool
 # ---------------------------------------------------------------------------

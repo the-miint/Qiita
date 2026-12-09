@@ -357,6 +357,8 @@ def _handle_submit_pacbio_ingest(args: argparse.Namespace, parser: argparse.Argu
         parser.error(f"--run-folder must be absolute, got {args.run_folder}")
     if not args.preflight_blob.is_file():
         parser.error(f"--preflight-blob {args.preflight_blob} is not a regular file")
+    # Read once: these bytes are both parsed below and uploaded, so what is
+    # validated is what is uploaded.
     blob_bytes = args.preflight_blob.read_bytes()
     if not blob_bytes:
         parser.error(f"--preflight-blob {args.preflight_blob} is empty")

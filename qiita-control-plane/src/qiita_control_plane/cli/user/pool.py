@@ -397,6 +397,8 @@ def _handle_submit_bcl_convert(args: argparse.Namespace, parser: argparse.Argume
         parser.error(f"--bcl-input-dir must be absolute, got {args.bcl_input_dir}")
     if not args.preflight_blob.is_file():
         parser.error(f"--preflight-blob {args.preflight_blob} is not a regular file")
+    # Read once: these bytes are both parsed below and uploaded, so what is
+    # validated is what is uploaded.
     blob_bytes = args.preflight_blob.read_bytes()
     if not blob_bytes:
         parser.error(f"--preflight-blob {args.preflight_blob} is empty")

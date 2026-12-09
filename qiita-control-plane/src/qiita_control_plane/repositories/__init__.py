@@ -250,7 +250,7 @@ class IncompleteMintError(RuntimeError):
     """A mint of exported identifiers came back short of what it was asked for.
 
     `missing` maps each idx column the mint tracks to the requested values that have
-    no live identifier, ascending (`missing_by_column`), so the route can say which.
+    no live identifier, ascending (`missing_by_column`).
     """
 
     def __init__(self, missing: Mapping[str, list[int]]) -> None:
@@ -265,8 +265,7 @@ def missing_by_column(
 ) -> dict[str, list[int]]:
     """For each column, the requested idxs that no row in `rows` carries, ascending.
 
-    A NULL in a row's column is not a value it carries. Kept apart from the mints so
-    their all-or-nothing guard can be exercised without racing two transactions.
+    A NULL in a row's column is not a value it carries.
     """
     gaps: dict[str, list[int]] = {}
     for column, wanted in requested.items():

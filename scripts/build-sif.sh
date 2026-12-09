@@ -190,6 +190,18 @@ else
     WANT_HASH="$(qiita_sif_build_inputs_hash "${REPO_ROOT}" "${WORKFLOW_DIR}" "${SHARED_DIR}")"
 fi
 
+# Whether the SIF at SIF_PATH satisfies the spec: VERIFY_CMD exits 0 and its output
+# matches VERIFY_MATCH. The idempotency skip and the post-build check both call
+# this. The output is captured and grepped as a here-string, not piped: under
+# pipefail, a `grep -q` reading a pipe exits on its first match, a VERIFY_CMD still
+# writing then dies of SIGPIPE, and the match reads as "does not satisfy".
+sif_satisfies_verify() {
+    local verify_output
+    # shellcheck disable=SC2086
+    verify_output="$(apptainer exec "${SIF_PATH}" ${VERIFY_CMD} 2>&1)" || return 1
+    grep -qE "${VERIFY_MATCH}" <<<"${verify_output}"
+}
+
 # Idempotency check: if a SIF already exists AND satisfies VERIFY_MATCH,
 # leave it alone. `apptainer exec` runs the embedded binary in a fresh
 # namespace. VERIFY_CMD is intentionally word-split (it carries args).
@@ -201,18 +213,6 @@ fi
 # here and never reach the host, which forced a manual FORCE=1. The hash closes
 # that gap, so FORCE=1 is now only an emergency override (e.g. to rebuild against a
 # re-vendored SOURCES, which the hash intentionally ignores).
-# Whether the SIF at SIF_PATH satisfies the spec: VERIFY_CMD exits 0 and its output
-# matches VERIFY_MATCH. Both gates below go through this. The output is captured
-# and grepped as a here-string, not piped: under pipefail, a `grep -q` reading a
-# pipe exits on its first match, a VERIFY_CMD still writing then dies of SIGPIPE,
-# and the match reads as "does not satisfy".
-sif_satisfies_verify() {
-    local verify_output
-    # shellcheck disable=SC2086
-    verify_output="$(apptainer exec "${SIF_PATH}" ${VERIFY_CMD} 2>&1)" || return 1
-    grep -qE "${VERIFY_MATCH}" <<<"${verify_output}"
-}
-
 if [[ "${FORCE:-}" == "1" ]]; then
     echo "FORCE=1 — rebuilding ${SIF_PATH} unconditionally (skipping idempotency check)."
 elif [[ -f "${SIF_PATH}" ]]; then
