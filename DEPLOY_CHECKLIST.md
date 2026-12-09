@@ -31,7 +31,10 @@ _None yet._
 
 ### 5. Verify
 
-_None yet._
+- `[admin]` (#TBD) The staged miint has `read_ncbi_sra_sequences`, which `download-ena-study` now reads SRA runs with (mirror build `6f8c746c48` or later; the deploy restages when the mirror build changed). Prints `(1,)`:
+  ```
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; cd /tmp && /opt/qiita/control-plane/.venv/bin/python -c "from qiita_control_plane.miint import connect_with_miint_staged; print(connect_with_miint_staged().execute(\"SELECT count(*) FROM duckdb_functions() WHERE function_name = '"'"'read_ncbi_sra_sequences'"'"'\").fetchone())"'
+  ```
 
 ### 6. After the deploy verifies green
 
@@ -40,7 +43,8 @@ _None yet._
 
 ### Notes (no host action)
 
-_None yet._
+- (#TBD) The long-read-assembly checkm SIF auto-rebuilds on deploy: it no longer stages qiita-common's `duckdb_miint.py`, and `residue_split.py` reads an empty refined bin with `read_fastx(allow_empty := true)`.
+- (#TBD) `download-ena-study` 1.0.0 reads SRA runs by accession (`read_ncbi_sra_sequences`) instead of `read_sra` over a built URL; its YAML changed only in the description, and `actions sync` picks that up.
 
 ## Deployed history
 
