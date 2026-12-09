@@ -6,10 +6,13 @@ description: >
   Register a krepp placement index that was built outside Qiita onto an existing
   reference. The build is placed by hand at
   `PATH_DERIVED/references/{reference_idx}/krepp/{build_label}/` (`index/` with the
-  krepp files, `jest/` with JEST's labeled tree and its null distribution), and this workflow checks
+  krepp files, `jest/labelled.nwk` with JEST's labeled tree), and this workflow checks
   it — its settings and tree can be read, the tree is the reference's own with its
-  edge numbers, and it holds no symlinks — seals it (writes manifest.json and
-  SHA256SUMS into it), and records it in qiita.reference_index as `registered`. A
+  edge numbers, and it holds no symlinks — makes JEST's two filter nulls for the tree
+  in the JEST image (`assembly-placement-jest-0.4.13.sif`, which
+  `workflows/assembly-placement/sif-build.d/jest.env` builds) and puts them in
+  `jest/`, seals it (writes manifest.json and SHA256SUMS into it), and records it in
+  qiita.reference_index as `registered`. A
   registered build is not used until `reference-index-activate` makes it the
   reference's active build. Jobs read it through the node cache (PATH_NODE_LOCAL, when
   set), which copies it to a node on first use. docs/runbooks/krepp-index.md has the whole procedure.
@@ -35,10 +38,35 @@ context_schema:
       pattern: "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$"
 
 steps:
+  # Not measured. Reads the build's metadata texts and its two trees, and the
+  # reference's tree from the lake.
+  - step: krepp_index_check
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.krepp_index_check
+    inputs: []
+    params: {build_label: build_label}
+    outputs: [jest_tree]
+    baseline_resources:
+      cpu: 4
+      mem_gb: 8
+      walltime: PT1H
+
+  # jest_nulls.sh carries the measurement these resources rest on.
+  - step: jest_nulls
+    step_type: singleton
+    container: assembly-placement-jest-0.4.13.sif
+    entrypoint: /opt/qiita/jest_nulls.sh
+    inputs: [jest_tree]
+    outputs: [jest_nulls]
+    baseline_resources:
+      cpu: 16
+      mem_gb: 32
+      walltime: PT2H
+
   - step: krepp_index_register
     step_type: singleton
     module: qiita_compute_orchestrator.jobs.krepp_index_register
-    inputs: []
+    inputs: [jest_nulls]
     params: {build_label: build_label}
     outputs: [krepp_index_meta]
     # Not measured. The step reads every file of the build once to hash it
@@ -54,6 +82,6 @@ steps:
     outputs: []
 
 action_ceiling:
-  cpu: 8
-  mem_gb: 32
+  cpu: 16
+  mem_gb: 64
   walltime: PT24H
