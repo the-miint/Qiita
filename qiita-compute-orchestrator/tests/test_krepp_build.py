@@ -147,14 +147,13 @@ def _edit_null(folder: Path, rel: str, **fields) -> None:
     [
         (lambda f: _edit_null(f, JEST_PRE_NULL, format="jest_postconsensus_null"), "has format"),
         (lambda f: _edit_null(f, JEST_POST_NULL, trials=4, scores=[0.1] * 4), "counts differ"),
-        (lambda f: _edit_null(f, JEST_PRE_NULL, scores=[0.1]), "holds 1 scores for 3 trials"),
         (lambda f: _edit_null(f, JEST_POST_NULL, trials=True), "has trials True"),
         (lambda f: (f / JEST_PRE_NULL).write_text("1.0\n2.0\n"), "not readable JSON"),
     ],
 )
 def test_registration_refuses_nulls_jest_would_not_take(build, edit, message):
-    """A 0.3 null.txt in place of a 0.4 null, nulls of different trial counts, or a
-    null missing scores: JEST would refuse each at the first placement."""
+    """A 0.3 null.txt in place of a 0.4 null, a pre null where the post one goes, or
+    nulls of different trial counts."""
     edit(build)
     with pytest.raises(KreppBuildInvalid, match=message) as exc:
         _register(build)

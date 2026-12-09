@@ -16,9 +16,11 @@ Reads, from params.json inputs:
 
 Runs `JEST subgenome-consensus` once over the MAG contigs that the index placed, as a
 jplace whose tree is `labelled.nwk`, with a genome map that weights each contig by its
-length: the pre-consensus filter, each MAG's consensus over the contigs that pass it,
-and the post-consensus filter of those contigs against that consensus (not refitted).
-JEST's defaults stand for the rest (method `exponential_mode`, `--keep-all-if-empty`).
+length, method `exponential_mode` and `--keep-all-if-empty`: the pre-consensus filter,
+each MAG's consensus over the contigs that pass it, and the post-consensus filter of
+those contigs against that consensus (not refitted). When the pre-consensus filter
+fails every contig of a MAG, `--keep-all-if-empty` keeps them all: JEST reports them
+not flagged, scores them in the post-consensus filter, and gives the MAG a consensus.
 JEST reports, per contig and filter, the null percentile and whether it flagged the
 contig (percentile above the alpha). Results are matched to contigs by name and each
 consensus to its MAG by the genome name, never by position. A contig passes when
@@ -179,6 +181,8 @@ def main(params_path: str, out_root: str, work_dir: str, threads: str) -> None:
                 "--trials", str(trials),
                 "--pre-null-path", str(jest_dir / PRE_NULL_FILE),
                 "--post-null-path", str(jest_dir / POST_NULL_FILE),
+                "--method", "exponential_mode",
+                "--keep-all-if-empty",
                 "--post-filter",
                 "--pre-alpha", repr(pre_alpha),
                 "--post-alpha", repr(post_alpha),
