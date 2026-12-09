@@ -1,7 +1,5 @@
-"""qiita-admin CLI — shared direct-DB constants and the pool every direct-DB
-subcommand opens.
-
-Split out of the former single-file ``cli.admin`` module.
+"""qiita-admin CLI — what every direct-DB subcommand shares: the DATABASE_URL
+check, the pool and single-connection openers, and the precondition exit code.
 """
 
 import argparse

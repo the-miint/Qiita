@@ -831,7 +831,6 @@ async def _backfill_host_taxon_id(database_url: str, *, execute: bool) -> tuple[
 def _handle_backfill_host_taxon_id(
     args: argparse.Namespace, parser: argparse.ArgumentParser, database_url: str
 ) -> int:
-
     try:
         plan, written = asyncio.run(_backfill_host_taxon_id(database_url, execute=args.execute))
     except RuntimeError as exc:
@@ -923,7 +922,6 @@ async def _backfill_mask_adapter_hash(
 def _handle_backfill_mask_adapter_hash(
     args: argparse.Namespace, parser: argparse.ArgumentParser, database_url: str
 ) -> int:
-
     reference_idx = args.reference_idx
     if reference_idx is None:
         # Same parse the CP settings loader applies to this var, so a
@@ -1038,7 +1036,6 @@ async def _backfill_assembly_genome(
 def _handle_backfill_assembly_genome(
     args: argparse.Namespace, parser: argparse.ArgumentParser, database_url: str
 ) -> int:
-
     try:
         plan, stamped = asyncio.run(_backfill_assembly_genome(database_url, execute=args.execute))
     except RuntimeError as exc:

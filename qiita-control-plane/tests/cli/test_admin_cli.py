@@ -34,6 +34,8 @@ from qiita_common.models import (
 
 from qiita_control_plane.cli.admin._helpers import (
     EXIT_PRECONDITION_FAILED,
+    open_admin_connection,
+    open_admin_pool,
     requires_database_url,
 )
 from qiita_control_plane.repositories.block import MASK_SAMPLE_COMPLETED
@@ -3306,6 +3308,30 @@ def test_requires_database_url_empty(monkeypatch, capsys):
     assert rc == EXIT_PRECONDITION_FAILED
     assert calls == []
     assert "DATABASE_URL" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("opener", "asyncpg_name"),
+    [
+        pytest.param(open_admin_pool, "create_pool", id="pool"),
+        pytest.param(open_admin_connection, "connect", id="connection"),
+    ],
+)
+async def test_admin_opener_wraps_a_connect_failure(monkeypatch, opener, asyncpg_name):
+    """Tests the case where asyncpg cannot open the database: each opener raises a
+    RuntimeError naming the underlying exception's type and text, chained to it."""
+    cause = OSError("connection refused")
+
+    async def refuse(*_args, **_kwargs):
+        raise cause
+
+    monkeypatch.setattr(asyncpg, asyncpg_name, refuse)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        await opener("postgresql://unreachable/db")
+
+    assert str(excinfo.value) == "could not connect to DATABASE_URL: OSError: connection refused"
+    assert excinfo.value.__cause__ is cause
 
 
 def test_export_stem_is_the_accession_and_the_export_id():
