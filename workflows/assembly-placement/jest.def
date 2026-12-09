@@ -1,9 +1,11 @@
 Bootstrap: docker
 From: mambaorg/micromamba:1.5.8
 
-# Image for the assembly-placement `jest_filter` step: JEST's outlier filters over
-# each MAG's contig placements. Invoked as `apptainer exec <sif> /opt/qiita/jest_filter.sh`;
-# the %runscript is unused.
+# Image for the assembly-placement `jest_filter` step (JEST's outlier filters over
+# each MAG's contig placements, /opt/qiita/jest_filter.sh) and the
+# reference-index-register `jest_nulls` step (JEST's filter nulls for a build's tree,
+# /opt/qiita/jest_nulls.sh). Invoked as `apptainer exec <sif> <entrypoint>`; the
+# %runscript is unused.
 #
 # JEST is jest-phylo 0.4.13 from PyPI. The wheel ships JEST's prebuilt C++ extensions
 # and declares only typer, which is installed from conda with JEST's other imports
@@ -19,6 +21,7 @@ From: mambaorg/micromamba:1.5.8
     ../_shared/manifest_writer.py /opt/qiita/manifest_writer.py
     ../_shared/_lib.sh /opt/qiita/_lib.sh
     jest_filter.sh /opt/qiita/jest_filter.sh
+    jest_nulls.sh /opt/qiita/jest_nulls.sh
     jest_filter.py /opt/qiita/jest_filter.py
     jest_smoke.py /opt/qiita/jest_smoke.py
 
@@ -39,7 +42,7 @@ From: mambaorg/micromamba:1.5.8
     /opt/conda/bin/pip install --no-deps "${JEST_WHEEL}#sha256=${JEST_WHEEL_SHA256}"
     /opt/conda/bin/pip show jest-phylo | grep '^Version:' > /opt/qiita/jest.pins
 
-    chmod 0755 /opt/qiita/_lib.sh /opt/qiita/jest_filter.sh
+    chmod 0755 /opt/qiita/_lib.sh /opt/qiita/jest_filter.sh /opt/qiita/jest_nulls.sh
     chmod 0644 /opt/qiita/manifest_writer.py /opt/qiita/jest_filter.py /opt/qiita/jest_smoke.py /opt/qiita/jest.pins
     micromamba clean -a -y
 
@@ -55,6 +58,7 @@ From: mambaorg/micromamba:1.5.8
     python3 -c "import importlib.util as u; s=u.spec_from_file_location('mw','/opt/qiita/manifest_writer.py'); m=u.module_from_spec(s); s.loader.exec_module(m)"
     grep -q 'python3 /opt/qiita/manifest_writer\.py' /opt/qiita/_lib.sh
     grep -q '/opt/qiita/jest_filter\.py' /opt/qiita/jest_filter.sh
+    grep -q 'JEST random-placement-dispersion' /opt/qiita/jest_nulls.sh
     # The driver end to end with this JEST (jest_smoke.py says what it pins).
     python3 /opt/qiita/jest_smoke.py "$(mktemp -d)/smoke"
 

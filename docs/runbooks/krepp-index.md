@@ -25,34 +25,14 @@ same folder overwritten.
 PATH_DERIVED/references/18/krepp/w43_r0-25/
   index/   the krepp index directory as krepp_index_create wrote it, all partitions
            of one index, nothing else (registration hashes whatever is there)
-  jest/    labelled.nwk (the backbone tree with JEST's clade labels), and JEST's two
-           filter nulls for that tree: pre_null.json and post_null.json
+  jest/    labelled.nwk (the backbone tree with JEST's clade labels), nothing else
 ```
 
-The SLURM job user must be able to write into the top-level folder (registration writes
-two files there) and read everything.
-
-Make the two nulls with the JEST image the placements run
-(`assembly-placement-jest-<version>.sif`, `workflows/assembly-placement/sif-build.d/jest.env`),
-from `jest/labelled.nwk`, at 10^7 trials and JEST's default sampling (10 random
-placements per trial, seed 48): JEST refuses, at each placement, a null made with
-other sampling settings or from another tree.
-
-```
-B=PATH_DERIVED/references/18/krepp/w43_r0-25
-SIF=PATH_DERIVED/images/assembly-placement-jest-0.4.13.sif
-cd /tmp
-apptainer exec --no-home "$SIF" JEST random-placement-uncertainty \
-  -t "$B/jest/labelled.nwk" -o "$B/jest/pre_null.json" --trials 10000000 -rp 10 -n 16
-apptainer exec --no-home "$SIF" JEST random-placement-dispersion \
-  -t "$B/jest/labelled.nwk" -o "$B/jest/post_null.json" --trials 10000000 -rp 10 -n 16
-```
-
-Measured with JEST 0.4.12 on reference 18's tree, each took about 6 minutes on 16
-CPUs, peaked at 17.9 GB, and wrote about 240 MB. Registration checks that the two are
-JEST's pre and post nulls with one trial count, and records it. A build folder is
-sealed at registration, so a build that needs new nulls (a new JEST that changes them)
-is a new build label.
+The SLURM job user must be able to write into the top-level folder and into `jest/`
+(registration writes JEST's two filter nulls into `jest/` and two files into the
+top-level folder) and read everything. To reuse another build's index (a new build
+of the same index for another JEST), hard-link it (`cp -al`): a sealed folder refuses
+symlinks.
 
 ## 2. Register
 
@@ -62,8 +42,11 @@ qiita ticket submit --action-id reference-index-register --action-version 1.0.0 
   --context-json '{"build_label": "w43_r0-25"}'
 ```
 
-The job checks the folder and the trees, then hashes every file and
-writes `manifest.json` and `SHA256SUMS`. The new row is `registered`, and is not served
+The ticket checks the folder and the trees, makes JEST's two filter nulls for the tree
+in the JEST image (`workflows/assembly-placement/jest_nulls.sh` says how, and what it
+took for reference 18's tree: about 12 minutes on 16 CPUs), puts them in `jest/`, then
+hashes every file and writes `manifest.json` and `SHA256SUMS`. A null already in
+`jest/` that is not the one it made is refused, not overwritten. The new row is `registered`, and is not served
 until it is activated. Its row, from `GET /api/v1/reference/18/index` (`reference:read`),
 has the `reference_index_idx` and, in `params.sha256sums_sha256`, the hash every copy is
 checked against. Do not change the folder after this: a job that reads it refuses a

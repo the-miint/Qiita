@@ -13,11 +13,12 @@
   CPUs per simulation shard (about 150 assemblies). The image is now
   `assembly-placement-jest-0.4.13.sif`, which `assembly-placement` 1.0.0 and
   `long-read-assembly` 1.0.3 use at the same versions.
-- **A krepp build holds JEST's two nulls, `jest/pre_null.json` and `jest/post_null.json`, in
-  place of `jest/null.txt` (#TBD).** Registration refuses a build without them, or with nulls
-  that are not JEST's or disagree on their trial count, and records the count in the build's
-  manifest; `contig_place` refuses, before placing, a build registered without it.
-  `docs/runbooks/krepp-index.md` says how to make them.
+- **`reference-index-register` makes JEST's two filter nulls for the build's tree (#TBD).** A
+  krepp build is placed with `index/` and `jest/labelled.nwk` only; the workflow checks it
+  (`krepp_index_check`), makes `jest/pre_null.json` and `jest/post_null.json` at 10^7 trials
+  in the JEST image (the new `jest_nulls` step), and seals it with them, recording their trial
+  count in the manifest and in `reference_index.params`. They replace `jest/null.txt`.
+  `contig_place` refuses, before placing, a build registered without them.
 - **`placement_genome_filter.pre_p` and `post_p` hold JEST 0.4's null percentiles (#TBD)**: the
   fraction of the filter's null below the contig's score; JEST flags a contig whose
   percentile is above the alpha. Rows of placements made with JEST 0.3 keep 0.3's p-values;

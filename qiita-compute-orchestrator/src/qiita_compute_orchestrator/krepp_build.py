@@ -2,7 +2,8 @@
 
 A build is made outside Qiita and placed, by hand, at its master path under
 PATH_DERIVED (``derived_store.krepp_build_relpath``). Registration
-(``jobs.krepp_index_register``) inventories it and seals it (``node_cache.seal``),
+(``jobs.krepp_index_check``, the ``jest_nulls`` step, ``jobs.krepp_index_register``)
+checks it, makes JEST's nulls into it, inventories it and seals it (``node_cache.seal``),
 so a job can read it through ``node_cache.materialize``, which copies it to the
 node's PATH_NODE_LOCAL on first use when that is set.
 
@@ -11,8 +12,9 @@ Layout::
     SHA256SUMS      `sha256sum -c` format, every file but itself
     manifest.json   the recorded index settings, the tree file, every file's size
     index/          the krepp files as krepp wrote them (`place_krepp`'s index directory)
-    jest/           labelled.nwk (the backbone tree with JEST's clade labels) and JEST's two
-                    filter nulls for that tree, pre_null.json and post_null.json
+    jest/           labelled.nwk (the backbone tree with JEST's clade labels), placed by
+                    hand, and JEST's two filter nulls for that tree, pre_null.json and
+                    post_null.json, which registration makes
 
 Of krepp's files Qiita reads two kinds: the ``metadata-*.txt`` texts (``key: value``
 lines carrying RECORDED_METADATA_KEYS) and the ``tree-*`` files; a test pins both
@@ -32,11 +34,12 @@ from .node_cache import MANIFEST, SHA256SUMS, SealedFolderInvalid, all_files, se
 
 JEST_SUBDIR = "jest"
 JEST_LABELLED_TREE = f"{JEST_SUBDIR}/labelled.nwk"
-# JEST's nulls, written by `JEST random-placement-uncertainty` (pre-consensus) and
-# `JEST random-placement-dispersion` (post-consensus) from the build's tree
-# (docs/runbooks/krepp-index.md). At each placement JEST refuses a null whose tree
-# geometry, trial count, random placements per trial or seed differ from the run's;
-# registration checks the two agree on their trial count and records it.
+# JEST's nulls, which registration's `jest_nulls` step makes from the build's tree
+# (`JEST random-placement-uncertainty` for the pre-consensus filter,
+# `JEST random-placement-dispersion` for the post-consensus one;
+# workflows/assembly-placement/jest_nulls.sh). At each placement JEST refuses a null
+# whose tree geometry, trial count, random placements per trial or seed differ from the
+# run's; registration checks the two agree on their trial count and records it.
 JEST_PRE_NULL = f"{JEST_SUBDIR}/pre_null.json"
 JEST_POST_NULL = f"{JEST_SUBDIR}/post_null.json"
 JEST_FILES = (JEST_LABELLED_TREE, JEST_PRE_NULL, JEST_POST_NULL)
