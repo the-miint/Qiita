@@ -19,6 +19,7 @@ import pytest
 from helpers import place_krepp_build, write_jest_nulls
 
 from qiita_compute_orchestrator.krepp_build import (
+    JEST_NULL_FORMATS,
     JEST_POST_NULL,
     JEST_PRE_NULL,
     MANIFEST_JEST_NULL_TRIALS_KEY,
@@ -32,8 +33,10 @@ from qiita_compute_orchestrator.node_cache import (
     MANIFEST,
     SHA256SUMS,
     SealedFolderInvalid,
+    all_files,
     verify_sealed,
 )
+from qiita_compute_orchestrator.slurm.contract import EXPECTED_FILE_MODE
 
 
 @pytest.fixture
@@ -72,10 +75,14 @@ def test_registration_is_deterministic(build):
     assert manifest[MANIFEST_JEST_NULL_TRIALS_KEY] == 3
     assert manifest[MANIFEST_JEST_VERSION_KEY] == "0.4.13"
     assert verify_sealed(build, first) == manifest
+    modes = {rel: (build / rel).stat().st_mode & 0o777 for rel in all_files(build)}
+    assert set(modes.values()) == {EXPECTED_FILE_MODE}, modes
 
 
 def test_registration_refuses_a_folder_edited_since(build):
     _register(build)
+    for rel in JEST_NULL_FORMATS:  # sealed read-only; an edit makes them writable first
+        (build / rel).chmod(0o640)
     write_jest_nulls(build, trials=4)
     with pytest.raises(SealedFolderInvalid, match="changed since it was sealed"):
         _register(build)
