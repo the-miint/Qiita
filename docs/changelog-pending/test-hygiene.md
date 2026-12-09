@@ -1,10 +1,10 @@
 ### Changed
 
-- **Tests name the biosample taxon fields through `qiita_common`'s constants (#TBD).**
+- **Tests name the biosample taxon fields through `qiita_common`'s constants (#1019).**
   The remaining test copies of `host_taxon_id` / "host taxon id" and `taxon_id` / "taxon
   id" use `BIOSAMPLE_FIELD_*` / `BIOSAMPLE_DISPLAY_*`; SQL that named them binds the
   constant.
-- **Tests share their lock waits, reapers, loopback servers and teardowns (#TBD).** Waits
+- **Tests share their lock waits, reapers, loopback servers and teardowns (#1019).** Waits
   on a held lock go through `testing.postgres`'s `until_blocked_by` and
   `until_advisory_lock_awaited` (the latter filters `pg_locks` by the current database),
   failed concurrency tests reap through `cancel_unfinished`, and `testing/locks.py` is
