@@ -22,7 +22,9 @@
   placing, a build whose nulls were made by another JEST version, or registered without
   them. A new context key, `from_build_label`, makes the build folder from another build of
   the reference (the index hard-linked, `labelled.nwk` copied), so a build for a new JEST
-  is no longer placed by hand.
+  is no longer placed by hand. `contig_place` hands the build's JEST files to the JEST image
+  as hard links into its workspace, not copies, so `PATH_SCRATCH` and `PATH_DERIVED` must be
+  one filesystem.
 - **`placement_genome_filter.pre_p` and `post_p` hold JEST 0.4's null percentiles (#TBD)**: the
   fraction of the filter's null below the contig's score; JEST flags a contig whose
   percentile is above the alpha. Rows of placements made with JEST 0.3 keep 0.3's p-values;

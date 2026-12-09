@@ -72,6 +72,10 @@ _None yet._
 
 ### Notes (no host action)
 
+- (#TBD) `contig_place` hard-links the active krepp build's JEST files from `PATH_DERIVED`
+  into its ticket workspace under `PATH_SCRATCH` instead of copying them, so the two must be
+  one filesystem (`os.link` fails otherwise). On the deploy host they are (both under
+  `/qmounts/qiita_data/working_dir`, one Lustre device).
 - (#TBD) `reference-index-register` 1.0.0 gains two steps ahead of its sealing step
   (`krepp_index_check`, `jest_nulls`), synced by the usual `qiita-admin actions sync`; a
   registration ticket that ran before the deploy cannot be redriven (its step rows no longer

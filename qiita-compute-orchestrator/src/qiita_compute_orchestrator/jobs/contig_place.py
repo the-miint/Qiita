@@ -17,9 +17,9 @@ Outputs:
 - `contig_status`: `contig_status.parquet`, one row per subject contig:
   `feature_idx`, `genome_idx`, `kind`, `bp`, `placed`, `n_candidates`.
 - `jest_inputs`: a directory with the build's JEST files (`krepp_build.JEST_FILES`:
-  `labelled.nwk` and the two nulls) and `settings.json` (the JEST alphas the placement
-  was minted for, and the nulls' trial count from the build's manifest), for the JEST
-  image.
+  `labelled.nwk` and the two nulls), hard links to the build's master copy, and
+  `settings.json` (the JEST alphas the placement was minted for, and the nulls' trial
+  count from the build's manifest), for the JEST image.
 - `placement_info`: `placement_info.json`, what the later steps check and
   `placement_load` records in `placement_run` about this placement: the build, the
   minted settings the runner bound to this step (`_placement.CONTIG_PLACE_SETTINGS`), the
@@ -31,6 +31,7 @@ Outputs:
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -221,8 +222,14 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     # A retry writes the directory again from the build.
     shutil.rmtree(jest_dir, ignore_errors=True)
     jest_dir.mkdir()
+    # Hard links, not copies: the nulls of a 10^7-trial build are about 240 MB each
+    # (jest_nulls.sh), and a container step reads only paths under its inputs. They
+    # link to the master copy, not to a node's copy (PATH_NODE_LOCAL), because os.link
+    # needs one filesystem (EXDEV otherwise): on the cluster PATH_DERIVED and
+    # PATH_SCRATCH are one Lustre filesystem, the node cache is not. JEST leaves the
+    # nulls it is given as they are (the image's %test, jest_smoke.py, checks it).
     for rel in JEST_FILES:
-        shutil.copyfile(build.folder / rel, jest_dir / Path(rel).name)
+        os.link(build.master / rel, jest_dir / Path(rel).name)
     (jest_dir / JEST_SETTINGS_FILE).write_text(
         json.dumps(
             {
