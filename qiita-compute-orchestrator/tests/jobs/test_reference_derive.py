@@ -441,18 +441,18 @@ def test_mask_reverses_the_order_of_several_intervals_on_the_other_strand(mask):
 
 
 @pytest.mark.parametrize(
-    ("roster", "stored", "match"),
+    ("flagged", "stored", "match"),
     [
-        pytest.param(_masked_roster(length=41), _CONTIG, "length", id="other-length"),
-        pytest.param(
-            _masked_roster(oriented=_CONTIG[::-1]), _CONTIG, "neither strand", id="other-sequence"
-        ),
-        pytest.param(_masked_roster(oriented=_MASKED), _MASKED, "changes nothing", id="already-n"),
+        pytest.param({"length": 41}, _CONTIG, "length", id="other-length"),
+        pytest.param({"oriented": _CONTIG[::-1]}, _CONTIG, "neither strand", id="other-sequence"),
+        pytest.param({"oriented": _MASKED}, _MASKED, "changes nothing", id="already-n"),
     ],
 )
-def test_mask_refuses_intervals_it_cannot_place(mask, roster, stored, match):
+def test_mask_refuses_intervals_it_cannot_place(mask, flagged, stored, match):
+    # The roster is built here, not in the parameters: hashing needs miint, which
+    # the session fixture stages only after collection.
     with pytest.raises(ValueError, match=match):
-        mask(roster, stored=stored)
+        mask(_masked_roster(**flagged), stored=stored)
 
 
 def test_mask_refuses_a_masked_contig_the_source_does_not_hold(mask):
