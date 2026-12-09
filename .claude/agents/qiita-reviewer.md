@@ -248,7 +248,7 @@ If removing a sentence would not confuse a future reader, it does not belong.
 Safety must not rest on convention or a comment; and a guard must be real, so do not add one for a state that cannot occur.
 
 - **Default-deny guards.** Structure auth guards and validators so the default path raises.
-- **A write that acts on everything when its selector is omitted asks for that by name.** A command or request whose filter is optional, and whose default is the whole input (every record of a file, every member of a reference), makes the whole set a typo away. Require the selector or an explicit flag for the whole set, refuse neither, and test the omission.
+- **A write that acts on everything when its selector is omitted asks for that by name.** A command or request whose filter is optional, and whose default is the whole input (every record of a file, every member of a reference), acts on the whole set when a call leaves the selector out. Require the selector or an explicit flag for the whole set, refuse a call with neither or both, and test the omission.
 - **Fail-closed allowlist, not fail-open denylist.** A guard that rejects known-bad values lets every future value through. Invert it and pin the rejection with a test.
 - **Co-locate a dynamic-SQL allowlist with the construction site**: an assert directly above the f-string, not a validator elsewhere. When a PR makes a SQL-building helper public or adds a build site, ask whether inputs can reach the SQL text at that site [soft].
 - **Enforce assumptions.** A migration that assumes "no rows reference this" raises if rows exist; a seed that must match N rows asserts it; an invariant enforced only in the CLI while the server accepts anything is not enforced.
