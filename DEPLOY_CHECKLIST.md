@@ -54,7 +54,9 @@ _None yet._
     --scope-target-json '{"kind": "reference", "reference_idx": 18}' --context-json '{"build_label": "w43_r0-25-j0413", "from_build_label": "w43_r0-25"}'
   # then reference-index-activate with the new row's reference_index_idx; w43_r0-25 becomes retired
   ```
-  Its row's `params.jest_null_trials` is `10000000` and `params.jest_version` is `0.4.13`. The image check:
+  Its row's `params.jest_null_trials` is `10000000` and `params.jest_version` is `0.4.13`.
+  Sealing makes the new build's files `0440`; its index files are `w43_r0-25`'s (hard links),
+  so theirs become `0440` too. The image check:
   `cd /tmp && sudo -u qiita-orch apptainer exec --no-home "$PATH_DERIVED/images/assembly-placement-jest-0.4.13.sif" cat /opt/qiita/jest.pins`
   prints `Version: 0.4.13`.
 

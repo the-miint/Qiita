@@ -24,7 +24,8 @@
   the reference (the index hard-linked, `labelled.nwk` copied), so a build for a new JEST
   is no longer placed by hand. `contig_place` hands the build's JEST files to the JEST image
   as hard links into its workspace, not copies, so `PATH_SCRATCH` and `PATH_DERIVED` must be
-  one filesystem.
+  one filesystem. Registration makes a build's files read-only (`0440`, the mode a step's
+  outputs get), so a placement leaves the build's modes as they are.
 - **`placement_genome_filter.pre_p` and `post_p` hold JEST 0.4's null percentiles (#TBD)**: the
   fraction of the filter's null below the contig's score; JEST flags a contig whose
   percentile is above the alpha. Rows of placements made with JEST 0.3 keep 0.3's p-values;

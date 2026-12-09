@@ -38,6 +38,7 @@ import duckdb
 from .derived_store import KREPP_INDEX_SUBDIR
 from .node_cache import MANIFEST, SHA256SUMS, SealedFolderInvalid, all_files, seal
 from .publish import published
+from .slurm.contract import EXPECTED_FILE_MODE
 
 JEST_SUBDIR = "jest"
 JEST_LABELLED_TREE = f"{JEST_SUBDIR}/labelled.nwk"
@@ -260,7 +261,8 @@ def write_build_files(
     folder: Path, *, reference_idx: int, build_label: str, jest_version: str, threads: int = 1
 ) -> tuple[str, dict]:
     """Inventory the folder and seal it (``node_cache.seal``) with `jest_version`, the
-    JEST that made its nulls; return (sha256 of SHA256SUMS, manifest). Refuses a file
+    JEST that made its nulls, and make every file in it read-only; return (sha256 of
+    SHA256SUMS, manifest). Refuses a file
     that is not part of a build, and a folder sealed earlier with other content, which
     means it was edited after an earlier registration."""
     inventory = inventory_index(folder / KREPP_INDEX_SUBDIR)
@@ -279,4 +281,10 @@ def write_build_files(
         MANIFEST_JEST_NULL_TRIALS_KEY: jest_null_trials(folder),
         MANIFEST_JEST_VERSION_KEY: jest_version,
     }
-    return seal(folder, fields, threads=threads)
+    sealed = seal(folder, fields, threads=threads)
+    # Every file read-only, at the mode a native step's outputs get (EXPECTED_FILE_MODE):
+    # contig_place hard-links the JEST files into its outputs, and the launcher sets
+    # those to that mode, so a placement leaves the build's modes as they are.
+    for rel in all_files(folder):
+        (folder / rel).chmod(EXPECTED_FILE_MODE)
+    return sealed
