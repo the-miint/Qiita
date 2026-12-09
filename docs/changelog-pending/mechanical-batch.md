@@ -31,3 +31,5 @@
   (#TBD).** `UNFILTERED_READ_TABLES` names the six `reference_*` tables that may be read
   whole; every other table on the generic path, including one added to `ALLOWED_TABLES`
   later, needs a filter. No table Flight serves today changes behavior.
+- **`qiita.metadata_field_tier`'s comment says "field exception" (#TBD),** the term the
+  `*_field_exception` tables, routes and docs use, through a new comment-only migration.
