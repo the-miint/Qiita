@@ -72,8 +72,8 @@ from qiita_control_plane.testing.db_teardown import (
 )
 from qiita_control_plane.testing.unique_names import unique_field_name
 
-# Bounds every wait on a request task, so a request that never returns fails
-# the test instead of hanging the suite.
+# Bounds each wait a test makes on a request task, so a request that never
+# returns fails the test instead of hanging the suite.
 _REQUEST_TIMEOUT_S = 15
 
 
