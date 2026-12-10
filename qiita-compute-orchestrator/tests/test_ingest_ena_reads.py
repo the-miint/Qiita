@@ -2420,6 +2420,18 @@ def test_a_file_miint_read_without_its_md5_is_reported(
     assert ingest_module._intermediate_counts(intermediate)[0] == 3
 
 
+def test_another_runs_md5_skip_does_not_count(monkeypatch):
+    """ERR1 also pins the closing quote: a bare prefix match would take ERR10's warning."""
+    with _portal_stand_in("SINGLE", _SINGLE, [""]) as port:
+        monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://127.0.0.1:{port}/portal/api")
+        with ingest_module.open_miint_conn() as conn:
+            conn.execute(
+                "SELECT count(*) FROM read_ena_sequences('ERR10', download_method => 'http')"
+            ).fetchall()
+            assert ingest_module._md5_skipped(conn, "ERR10") is True
+            assert ingest_module._md5_skipped(conn, "ERR1") is False
+
+
 # ---------------------------------------------------------------------------
 # SRA integrity: spot and base counts against the ENA Portal
 # ---------------------------------------------------------------------------

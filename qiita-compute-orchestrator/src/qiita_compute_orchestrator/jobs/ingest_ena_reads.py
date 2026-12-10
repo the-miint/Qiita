@@ -461,8 +461,8 @@ _MD5_SKIPPED_WARNING = "read_ena_sequences: WARNING: md5 verification skipped fo
 
 
 def _md5_skipped(conn: duckdb.DuckDBPyConnection, run_accession: str) -> bool:
-    """Whether `read_ena_sequences` read a file of the run on `conn` without checking
-    its md5. The warning names the run, so one from another run's read never counts."""
+    """Whether `read_ena_sequences` read a file of `run_accession` on `conn` without
+    checking its md5."""
     (found,) = conn.execute(
         "SELECT EXISTS (SELECT 1 FROM miint_warnings() WHERE starts_with(message, ?))",
         [_MD5_SKIPPED_WARNING.format(run=run_accession)],
