@@ -26,7 +26,7 @@ _None yet._
 - `[operator]` (#1012) Run `make migrate` — adds `20261209000000_host_contig_flag_mask`: columns on `host_contig_flag` for a flag made by sequence, and a new, empty `host_contig_flag_mask_interval` table. No out-of-band setup.
 - `[operator]` (#1021) The same `make migrate` adds `20261210000000_metadata_field_tier_comment`: a new COMMENT on `qiita.metadata_field_tier`, no schema change.
 - `[operator]` (#N) The same `make migrate` adds `20261211000000_control_source_field`: inserts the `control_source` global biosample field (text, admin tier, not required); it fails if a `control_source` field already exists. No out-of-band setup.
-- `[operator]` (#TBD) The same `make migrate` adds `20261214000000_sequenced_sample_fastq_md5_skipped`: `download_integrity_check` may hold `fastq_md5_skipped` (ENA runs only); replaces two CHECKs, no row changes, no out-of-band setup.
+- `[operator]` (#1037) The same `make migrate` adds `20261214000000_sequenced_sample_fastq_md5_skipped`: `download_integrity_check` may hold `fastq_md5_skipped` (ENA runs only); replaces two CHECKs, no row changes, no out-of-band setup.
 
 ### 4. Deploy
 
@@ -35,7 +35,7 @@ _None yet._
 ### 5. Verify
 
 - `[operator]` (#1012) `make verify-deploy`'s action list shows `host-reference-derive` 1.1.0. Its sync disables 1.0.0, whose YAML this PR deletes (no ticket ran it).
-- `[admin]` (#1016) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sra-reader-fn=ok`: the staged miint has `read_ncbi_sra_sequences` (mirror build `6f8c746c48` or later), which `download-ena-study` reads SRA runs with. (#TBD) The rows also include `miint-ena-md5-skip-warning=ok`: the staged miint has duckdb-miint#536, whose md5-skip warning `ingest_ena_reads` reads to record a run `fastq_md5_skipped` (under an older build such a run reads `fastq_md5`, with no error). Mirror build `6f8c746c48` has it.
+- `[admin]` (#1016) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sra-reader-fn=ok`: the staged miint has `read_ncbi_sra_sequences` (mirror build `6f8c746c48` or later), which `download-ena-study` reads SRA runs with. (#1037) The rows also include `miint-ena-md5-skip-warning=ok`: the staged miint has duckdb-miint#536, whose md5-skip warning `ingest_ena_reads` reads to record a run `fastq_md5_skipped` (under an older build such a run reads `fastq_md5`, with no error). Mirror build `6f8c746c48` has it.
 
 ### 6. After the deploy verifies green
 
@@ -57,7 +57,7 @@ _None yet._
   default 1 MiB request limit on REST locations applies (the largest of the 51
   preflights stored on 2026-12-04 was 520,192 bytes, about 694 KB once
   encoded). (#N)
-- (#TBD) `download_integrity_check` (per run in `GET /ena-import-batch/{idx}`) has a new value, `fastq_md5_skipped`: a run from ENA with a FASTQ miint read without checking its md5, most often because ENA lists no `fastq_md5` for it. Such runs used to read `fastq_md5`; a client that treats that value as "md5-checked" should treat the new one as not. The job reads it from the warning duckdb-miint#536 added, so a staged miint before that build keeps recording `fastq_md5` for them.
+- (#1037) `download_integrity_check` (per run in `GET /ena-import-batch/{idx}`) has a new value, `fastq_md5_skipped`: a run from ENA with a FASTQ miint read without checking its md5, most often because ENA lists no `fastq_md5` for it. Such runs used to read `fastq_md5`; a client that treats that value as "md5-checked" should treat the new one as not. The job reads it from the warning duckdb-miint#536 added, so a staged miint before that build keeps recording `fastq_md5` for them.
 
 ## Deployed history
 

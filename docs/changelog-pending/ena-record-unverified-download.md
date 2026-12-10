@@ -1,6 +1,6 @@
 ### Fixed
 
-- **An ENA run read without an md5 check is recorded as such (#TBD).** A run whose
+- **An ENA run read without an md5 check is recorded as such (#1037).** A run whose
   FASTQ miint read without checking its md5, most often because ENA lists no
   `fastq_md5` for the file, was recorded `download_integrity_check = fastq_md5`. It is now
   `fastq_md5_skipped`, read from the warning that miint writes to `miint_warnings()`
