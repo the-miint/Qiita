@@ -26,8 +26,10 @@ groups are computed from):
      A published manifest cites the settings it was built under. Masks and alignments
      are cited by both; a processing (amplicon) is cited by `exported_identifier`
      alone — it has no `exported_processing` row;
-  2c. for a mask or a processing, every reference the new params name exists
-     (`reference_missing`), held as a mint holds it (`hold_named_references`);
+  2c. every reference the edit adds to the params exists (`reference_missing`). Each
+     one the new params name is held as a mint holds it (`hold_named_references`),
+     before the group lock, so an edit waiting out a reference delete does not hold
+     it;
   3. the edit changes something, and no other definition of the kind has the new
      params (`SettingsEditRefused`, `no_change` / `params_taken`; a concurrent mint
      of the same params that the check misses hits the `params_hash` UNIQUE
@@ -69,7 +71,7 @@ from qiita_common.models import (
 )
 from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
 
-from .actions.reference import NamedReferenceMissing, hold_named_references
+from .actions.reference import NamedReferenceMissing, hold_named_references, named_references
 from .definition_similarity import (
     DefinitionNotFound,
     EquivalenceRefused,
@@ -135,6 +137,13 @@ async def edit_definition_settings(
         raise SettingsEditInvalid(
             f"an {kind.value} has no workflow or version column; edit its params"
         )
+    # Before the group lock: the hold waits out a reference delete in flight, which must
+    # not keep every deprecation and decision waiting on the group lock meanwhile.
+    before = await fetch_definition(conn, kind, idx)
+    if before is None:
+        raise DefinitionNotFound(kind, idx)
+    held_against = before.params
+    await _hold_added_references(conn, kind, idx, params, held_against)
     await lock_groups_exclusive(conn)
     current = await fetch_definition(conn, kind, idx)
     if current is None:
@@ -174,13 +183,9 @@ async def edit_definition_settings(
         )
     await _refuse_live_work(conn, t, kind, idx)
     await _refuse_published(conn, t, kind, idx)
-    if kind in (DefinitionKind.PROCESSING, DefinitionKind.MASK):
-        try:
-            await hold_named_references(conn, params)
-        except NamedReferenceMissing as exc:
-            raise SettingsEditRefused(
-                DefinitionSettingsRefusal.REFERENCE_MISSING, f"{kind.value} {idx}: {exc}"
-            ) from exc
+    if named_references(current.params) != named_references(held_against):
+        # Another edit changed them between the hold and the group lock.
+        await _hold_added_references(conn, kind, idx, params, current.params)
 
     params_hash = canonical_params_hash(params)
     await assert_params_survive_storage(conn, params, params_hash)
@@ -227,6 +232,21 @@ async def edit_definition_settings(
         edit_idx,
     )
     return SettingsEditResult(edit=edit, repaired_output_equivalence_idx=repaired)
+
+
+async def _hold_added_references(
+    conn: asyncpg.Connection,
+    kind: DefinitionKind,
+    idx: int,
+    params: dict[str, Any],
+    current: dict[str, Any],
+) -> None:
+    try:
+        await hold_named_references(conn, params, already_named=current)
+    except NamedReferenceMissing as exc:
+        raise SettingsEditRefused(
+            DefinitionSettingsRefusal.REFERENCE_MISSING, f"{kind.value} {idx}: {exc}"
+        ) from exc
 
 
 # The tables whose live rows cite a definition by the kind's id column.
