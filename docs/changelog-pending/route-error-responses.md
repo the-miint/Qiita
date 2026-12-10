@@ -1,6 +1,6 @@
 ### Changed
 
-- **The OpenAPI spec lists the error statuses each route can answer (#TBD).** Every
+- **The OpenAPI spec lists the error statuses each route can answer (#1041).** Every
   route's entry now names the 4xx and 5xx statuses it can answer, each with what it means
   and the `{"detail": ...}` body: 401 and 403 from the access guards, 404 and 409, the 412
   and 428 of an If-Match write, and 503, whose `Retry-After` header says when the identical
