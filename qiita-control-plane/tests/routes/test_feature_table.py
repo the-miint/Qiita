@@ -26,12 +26,16 @@ from qiita_common.api_paths import URL_FEATURE_TABLE
 from qiita_common.auth_constants import Scope
 from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_feature_table
 from qiita_common.flight_stream import StreamRowCountMismatch
+from qiita_common.models.processing import ProcessingStatus
 from qiita_common.models.reference import CLASSIFYING_REFERENCE_KINDS, ReferenceStatus
 from qiita_common.taxonomy import RANK_COLUMNS
 
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.repositories import IncompleteMintError
-from qiita_control_plane.repositories.processing import mint_processing
+from qiita_control_plane.repositories.processing import (
+    mint_processing,
+    transition_processing_status,
+)
 from qiita_control_plane.testing.db_seeds import (
     seed_bare_reference,
     seed_prep_sample_to_study_link,
@@ -63,6 +67,18 @@ async def _mint_run(db, owner_idx, prep_sample_idxs, **params):
         owner_idx,
     )
     return run["processing_idx"]
+
+
+async def _deprecate(db, processing_idxs, by_idx):
+    for processing_idx in processing_idxs:
+        await transition_processing_status(
+            db,
+            processing_idx=processing_idx,
+            status=ProcessingStatus.DEPRECATED,
+            reason="test",
+            superseded_by=None,
+            principal_idx=by_idx,
+        )
 
 
 @pytest.fixture
@@ -375,13 +391,7 @@ async def test_a_reference_since_deleted_is_refused_as_one(
     assert resp.status_code == 409, resp.text
     assert "a reference since deleted" in resp.json()["detail"], resp.text
 
-    await db.execute(
-        "UPDATE qiita.processing SET status = 'deprecated', deprecated_at = now(),"
-        " deprecated_by_idx = $2, deprecation_reason = 'test'"
-        " WHERE processing_idx = ANY($1::bigint[])",
-        [run["processing_idx"], run["runs"][-1]],
-        run["owner_idx"],
-    )
+    await _deprecate(db, [run["processing_idx"], run["runs"][-1]], run["owner_idx"])
     resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a")))
     assert resp.status_code == 409, resp.text
     assert "since deleted, so the table cannot name it" in resp.json()["detail"], resp.text
@@ -473,13 +483,7 @@ async def test_a_deprecated_run_is_not_selected(role_keyed_clients, amplicon_run
     run, db = amplicon_run, role_keyed_clients["pool"]
     other = await _mint_run(db, run["owner_idx"], [run["ps_a"]], trim=100)
     run["runs"].append(other)
-    await db.execute(
-        "UPDATE qiita.processing SET status = 'deprecated', deprecated_at = now(),"
-        " deprecated_by_idx = $2, deprecation_reason = 'test'"
-        " WHERE processing_idx = $1",
-        other,
-        run["owner_idx"],
-    )
+    await _deprecate(db, [other], run["owner_idx"])
     resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a")))
     assert resp.status_code == 200, resp.text
     assert set(_answer(resp)[1].column("sample").to_pylist()) == {
