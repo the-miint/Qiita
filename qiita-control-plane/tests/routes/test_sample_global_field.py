@@ -307,13 +307,14 @@ async def test_list_global_field_terms_qiita_sample_type(ctx):
 @pytest.mark.parametrize("surface", SURFACES)
 async def test_list_global_field_terms_unknown_field_404(ctx, surface):
     """Tests the case where no global field of the entity has the requested
-    internal_name: 404, naming it."""
+    internal_name: 404, naming the entity and the field."""
     internal_name = f"no_such_field_{secrets.token_hex(4)}"
 
     resp = await ctx["user"].get(_term_url(surface, internal_name))
 
     assert resp.status_code == 404, resp.text
-    assert internal_name in resp.json()["detail"]
+    entity = surface.metadata_spec.entity_kind
+    assert resp.json()["detail"] == f"{entity} global field {internal_name!r} not found"
 
 
 async def test_list_global_field_terms_is_scoped_to_its_entity(ctx):

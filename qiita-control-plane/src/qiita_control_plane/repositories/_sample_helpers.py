@@ -2873,11 +2873,12 @@ MAX_GLOBAL_FIELD_TERMS = 20_000
 
 
 class GlobalFieldNotFoundError(Exception):
-    """No *_global_field row has the requested internal_name."""
+    """No *_global_field row has the requested internal_name. The message
+    follows `resource_not_found_detail`'s form, with the name in place of an idx."""
 
-    def __init__(self, internal_name: str) -> None:
+    def __init__(self, entity_kind: SampleEntityKind, internal_name: str) -> None:
         self.internal_name = internal_name
-        super().__init__(f"no global field named {internal_name!r}")
+        super().__init__(f"{entity_kind} global field {internal_name!r} not found")
 
 
 class GlobalFieldTermsRefused(Exception):
@@ -2901,7 +2902,8 @@ async def fetch_global_field_terms(
 
     Obsolete terms are included, as the import's term lookup
     (`fetch_terminology_term_idxs_by_term_ids`) accepts them. An import also
-    takes a missing-value reason in place of a term; those are not listed here.
+    takes a missing-value reason in place of a term; GET /missing-value-reason
+    lists those.
 
     Takes a connection so the caller can hold every read to one snapshot.
     Raises GlobalFieldNotFoundError or GlobalFieldTermsRefused.
@@ -2912,7 +2914,7 @@ async def fetch_global_field_terms(
         internal_name,
     )
     if field is None:
-        raise GlobalFieldNotFoundError(internal_name)
+        raise GlobalFieldNotFoundError(spec.entity_kind, internal_name)
     if field["terminology_idx"] is None:
         raise GlobalFieldTermsRefused(
             GlobalFieldTermsRefusal.NO_TERMINOLOGY,

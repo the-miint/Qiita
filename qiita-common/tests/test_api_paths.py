@@ -545,6 +545,12 @@ _TRIPLES: list[tuple[str, str, str]] = [
         "PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX",
         "PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM",
     ),
+    # /missing-value-reason
+    (
+        "URL_MISSING_VALUE_REASON_LIST",
+        "PATH_MISSING_VALUE_REASON_PREFIX",
+        "PATH_MISSING_VALUE_REASON_ROOT",
+    ),
     # /feature-table
     ("URL_FEATURE_TABLE", "PATH_FEATURE_TABLE_PREFIX", "PATH_FEATURE_TABLE_ROOT"),
     # /read-masked

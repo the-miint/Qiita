@@ -133,6 +133,16 @@ class TerminologyTermResponse(BaseModel):
     is_obsolete: bool
 
 
+class MissingValueReasonResponse(BaseModel):
+    """One qiita.missing_value_reason row: a reason a metadata value may be
+    written in place of a value. `name` is the reason as written in a metadata
+    file (such as `not provided`); `description` says when it applies.
+    """
+
+    name: Annotated[str, Field(min_length=1)]
+    description: str | None
+
+
 # A terminology's `active` state is not terminal: reloading the same
 # terminology drops the row back to `loading` for the duration of the new load,
 # and `failed` -> `loading` retries a failed load in place without deleting term

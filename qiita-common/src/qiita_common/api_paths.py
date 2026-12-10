@@ -164,6 +164,16 @@ PATH_PREP_PROTOCOL_ROOT = ""  # list against the prefix itself
 
 URL_PREP_PROTOCOL_PREFIX = f"{API_PREFIX}{PATH_PREP_PROTOCOL_PREFIX}"
 
+# =============================================================================
+# /missing-value-reason/*
+# =============================================================================
+
+PATH_MISSING_VALUE_REASON_PREFIX = "/missing-value-reason"
+PATH_MISSING_VALUE_REASON_ROOT = ""  # list against the prefix itself
+
+URL_MISSING_VALUE_REASON_PREFIX = f"{API_PREFIX}{PATH_MISSING_VALUE_REASON_PREFIX}"
+URL_MISSING_VALUE_REASON_LIST = f"{URL_MISSING_VALUE_REASON_PREFIX}{PATH_MISSING_VALUE_REASON_ROOT}"
+
 
 # =============================================================================
 # Library primitive names

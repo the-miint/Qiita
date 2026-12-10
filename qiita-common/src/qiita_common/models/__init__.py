@@ -490,6 +490,7 @@ from qiita_common.models.study import (
 from qiita_common.models.terminology import (
     MAX_TERMINOLOGY_VERSION_LENGTH,
     VALID_TERMINOLOGY_STATUS_TRANSITIONS,
+    MissingValueReasonResponse,
     TerminologyFilename,
     TerminologyManifest,
     TerminologyManifestFile,
@@ -730,6 +731,7 @@ __all__ = [
     "TerminologyName",
     "TerminologyResponse",
     "TerminologyTermResponse",
+    "MissingValueReasonResponse",
     "TerminologyStatus",
     "TerminologyTermObsoletionKind",
     "TerminologyVersion",

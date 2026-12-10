@@ -23,6 +23,8 @@ from qiita_common.api_paths import (
     PATH_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
     PATH_BIOSAMPLE_STUDY_LINK,
     PATH_BIOSAMPLE_STUDY_LIST,
+    PATH_MISSING_VALUE_REASON_PREFIX,
+    PATH_MISSING_VALUE_REASON_ROOT,
     PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX,
     PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT,
     PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM,
@@ -42,6 +44,7 @@ from qiita_common.api_paths import (
 )
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
+    BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
     BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
     EXPORT_ENTITY_ID,
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
@@ -351,10 +354,13 @@ def _add_field_list_subcommands(
     study_field_path: str,
     global_field_path: str,
     global_field_term_path: str,
+    default_term_field: str | None,
 ) -> None:
     """Declare one entity's field-listing subcommands.
 
-    `entity_noun` names the entity in help text.
+    `entity_noun` names the entity in help text. `default_term_field` is the
+    internal_name `list-terms` reads when --field is omitted; None makes --field
+    required.
     """
     hyphenated = entity_noun.replace("_", "-")
 
@@ -381,13 +387,21 @@ def _add_field_list_subcommands(
 
     p_list_terms = entity_sub.add_parser(
         "list-terms",
-        help=f"List the terms that a terminology-typed global {hyphenated} field accepts",
+        help=(
+            f"List the terms that a terminology-typed global {hyphenated} field accepts;"
+            " a missing value is written as one of the reasons"
+            " `qiita missing-value-reason list` prints"
+        ),
     )
+    field_help = "the global field's internal_name, as list-global-fields prints it"
+    if default_term_field is not None:
+        field_help += f" (default: {default_term_field})"
     p_list_terms.add_argument(
         "--field",
         dest="internal_name",
-        required=True,
-        help="the global field's internal_name, as list-global-fields prints it",
+        required=default_term_field is None,
+        default=default_term_field,
+        help=field_help,
     )
     p_list_terms.set_defaults(
         handler=_handle_read,
@@ -895,6 +909,7 @@ def _build_parser() -> argparse.ArgumentParser:
         global_field_term_path=(
             f"{PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_TERM}"
         ),
+        default_term_field=BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
     )
 
     p_biosample_link = p_biosample_sub.add_parser(
@@ -1390,6 +1405,7 @@ def _build_parser() -> argparse.ArgumentParser:
         global_field_term_path=(
             f"{PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM}"
         ),
+        default_term_field=None,
     )
 
     p_prepsample_retire = p_prepsample_sub.add_parser(
@@ -2553,6 +2569,22 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Include retired protocols (default: only non-retired)",
     )
     p_prep_protocol_list.set_defaults(handler=_handle_prep_protocol_list)
+
+    p_missing_value_reason = sub.add_parser(
+        "missing-value-reason", help="Missing-value reason discovery (read-only)"
+    )
+    p_missing_value_reason_sub = p_missing_value_reason.add_subparsers(
+        dest="missing_value_reason_cmd", required=True
+    )
+    p_missing_value_reason_list = p_missing_value_reason_sub.add_parser(
+        "list",
+        help="List the reasons a metadata file may write in place of any field's value",
+    )
+    p_missing_value_reason_list.set_defaults(
+        handler=_handle_read,
+        read_path=f"{PATH_MISSING_VALUE_REASON_PREFIX}{PATH_MISSING_VALUE_REASON_ROOT}",
+        read_idx_arg=None,
+    )
 
     p_submit_bcl = sub.add_parser(
         "submit-bcl-convert",
