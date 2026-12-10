@@ -2907,9 +2907,9 @@ async def fetch_global_field_terms(
     the terminology bound to the global field `internal_name`.
 
     Raises TerminologyGlobalFieldNotFoundError when no row has the name or the
-    field is not terminology-typed, alike, so the anonymous term routes don't
-    reveal a field's existence or data type; GlobalFieldTermsRefused when the
-    terminology holds more than MAX_GLOBAL_FIELD_TERMS terms.
+    field is not terminology-typed (one error for both), and
+    GlobalFieldTermsRefused when the terminology holds more than
+    MAX_GLOBAL_FIELD_TERMS terms.
     """
     terminology_idx = await conn.fetchval(
         f"SELECT terminology_idx FROM {spec.global_field_table} WHERE internal_name = $1",

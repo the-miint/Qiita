@@ -1753,7 +1753,9 @@ async def read_global_field_terms(
     snapshot: TxConnFactory, *, spec: EntityMetadataSpec, internal_name: str
 ) -> list[TerminologyTermResponse]:
     """Read a global field's terms in one snapshot; map not-found to 404 and a
-    refusal to 409 `{detail, reason}`."""
+    refusal to 409 `{detail, reason}`. A field that is not terminology-typed gets
+    the unknown-field 404, so an anonymous caller learns nothing of which fields
+    exist or their data types."""
     try:
         async with snapshot() as conn:
             rows = await fetch_global_field_terms(conn, spec=spec, internal_name=internal_name)
