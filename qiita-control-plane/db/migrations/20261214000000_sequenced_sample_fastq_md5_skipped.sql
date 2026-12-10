@@ -26,7 +26,10 @@ COMMENT ON COLUMN qiita.sequenced_sample.download_integrity_check IS
   'each means. Set together with reads_source, and only with the source the check belongs to.';
 
 -- migrate:down
--- Fails on a row holding 'fastq_md5_skipped' rather than relabel it as checked.
+UPDATE qiita.sequenced_sample
+  SET reads_source = NULL, download_integrity_check = NULL
+  WHERE download_integrity_check = 'fastq_md5_skipped';
+
 ALTER TABLE qiita.sequenced_sample
   DROP CONSTRAINT sequenced_sample_reads_source_pair,
   DROP CONSTRAINT sequenced_sample_download_integrity_check_check,
