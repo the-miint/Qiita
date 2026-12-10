@@ -8,6 +8,7 @@ for admin-flow calls and the regular-user PAT for self-management calls.
 import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_USER_ME, URL_USER_PREFIX
+from qiita_common.auth_constants import SystemRole
 
 pytestmark = pytest.mark.db
 
@@ -87,7 +88,7 @@ async def test_post_users_creates_principal_and_user(admin_app, postgres_pool, h
         body["principal_idx"],
     )
     assert p_row["display_name"] == "Alice Adams"
-    assert p_row["system_role"] == "user"
+    assert p_row["system_role"] == SystemRole.USER
     # created_by_idx is the admin's principal_idx (the actor).
     assert p_row["created_by_idx"] == human_admin_session["principal_idx"]
 
