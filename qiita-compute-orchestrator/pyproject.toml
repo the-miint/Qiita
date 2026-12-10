@@ -27,7 +27,7 @@ dependencies = [
     # silently swap in. The control plane pins the same SHA (it imports
     # `get_illumina_sample_info` from the same release) so a re-vendor
     # is a coordinated bump; an integration parity test enforces parity.
-    "run-preflight @ git+https://github.com/the-miint/kl-run-preflight@f89f197821824ee5d69db3bedf0fd1267d04df85",
+    "run-preflight @ git+https://github.com/the-miint/kl-run-preflight@f5c6c38941e4d4bf99966bf38c926ef54bfb36a7",
 ]
 
 [dependency-groups]

@@ -436,7 +436,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "pyarrow", specifier = ">=19" },
     { name = "qiita-common", directory = "../qiita-common" },
-    { name = "run-preflight", git = "https://github.com/the-miint/kl-run-preflight?rev=f89f197821824ee5d69db3bedf0fd1267d04df85" },
+    { name = "run-preflight", git = "https://github.com/the-miint/kl-run-preflight?rev=f5c6c38941e4d4bf99966bf38c926ef54bfb36a7" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
 ]
 
@@ -476,8 +476,8 @@ wheels = [
 
 [[package]]
 name = "run-preflight"
-version = "2026.6.1.post38+gf89f197"
-source = { git = "https://github.com/the-miint/kl-run-preflight?rev=f89f197821824ee5d69db3bedf0fd1267d04df85#f89f197821824ee5d69db3bedf0fd1267d04df85" }
+version = "2026.6.1.post44+gf5c6c38"
+source = { git = "https://github.com/the-miint/kl-run-preflight?rev=f5c6c38941e4d4bf99966bf38c926ef54bfb36a7#f5c6c38941e4d4bf99966bf38c926ef54bfb36a7" }
 
 [[package]]
 name = "starlette"

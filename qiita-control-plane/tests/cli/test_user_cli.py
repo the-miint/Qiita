@@ -63,9 +63,12 @@ from qiita_common.models import (
     RequestItemProblem,
     StudyRef,
 )
-from run_preflight.constants import InputSampleIdentifierKind, ProjectIdentifierKind
-from run_preflight.db import (
+from run_preflight.constants import (
     ERR_CATEGORY_MISSING_IDENTIFIER,
+    InputSampleIdentifierKind,
+    ProjectIdentifierKind,
+)
+from run_preflight.db import (
     InputSampleIdentifiers,
     PlatformSampleInfo,
     ProjectIdentifiers,

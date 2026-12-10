@@ -35,7 +35,7 @@ dependencies = [
     # an integration parity test enforces parity. A bump whose release adds a
     # schema patch that can refuse existing values needs
     # `qiita-admin check-stored-preflights` run from the new build before deploy.
-    "run-preflight @ git+https://github.com/the-miint/kl-run-preflight@f89f197821824ee5d69db3bedf0fd1267d04df85",
+    "run-preflight @ git+https://github.com/the-miint/kl-run-preflight@f5c6c38941e4d4bf99966bf38c926ef54bfb36a7",
 ]
 
 [project.scripts]
