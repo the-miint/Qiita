@@ -1176,10 +1176,9 @@ async def fetch_missing_value_reason_names(
 async def fetch_missing_value_reasons(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
 ) -> list[asyncpg.Record]:
-    """Return (name, description, is_obsolete) for every qiita.missing_value_reason
-    row, in the order the migrations seeded them."""
+    """Return (name, description, is_obsolete) for every qiita.missing_value_reason row."""
     return await pool_or_conn.fetch(
-        "SELECT name, description, is_obsolete FROM qiita.missing_value_reason ORDER BY idx"
+        "SELECT name, description, is_obsolete FROM qiita.missing_value_reason ORDER BY name"
     )
 
 

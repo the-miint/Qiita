@@ -28,8 +28,6 @@ async def list_missing_value_reasons(
     pool: asyncpg.Pool = Depends(get_db_pool),
     _principal: Principal = Depends(get_current_principal),
 ) -> list[MissingValueReasonResponse]:
-    """Anonymous-OK list of every missing-value reason, obsolete ones included
-    as a metadata write accepts them, in the order the migrations seeded them.
-    Unbounded: only a migration writes the table."""
+    """Every missing-value reason, obsolete ones included."""
     rows = await fetch_missing_value_reasons(pool)
     return [MissingValueReasonResponse.model_validate(dict(r)) for r in rows]

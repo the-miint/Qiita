@@ -541,6 +541,18 @@ class MissingReasonRef(BaseModel):
         return MISSING_REASON_VALUE_COLUMN
 
 
+class MissingValueReasonResponse(BaseModel):
+    """One qiita.missing_value_reason row: a reason that a metadata file may
+    give in place of a field's value. `name` is the reason as written in a metadata
+    file (such as `not provided`); `description` says when it applies.
+    `is_obsolete` marks a reason retired from the curated set.
+    """
+
+    name: Annotated[str, Field(min_length=1)]
+    description: str | None
+    is_obsolete: bool
+
+
 class TerminologyTermRef(BaseModel):
     """Resolved-once shape for a metadata text value matched against a
     qiita.terminology_term row scoped to the field's terminology_idx.
