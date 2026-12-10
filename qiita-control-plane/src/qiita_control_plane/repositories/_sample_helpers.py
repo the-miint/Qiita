@@ -2878,13 +2878,12 @@ async def fetch_global_fields(
 MAX_GLOBAL_FIELD_TERMS = 20_000
 
 
-class GlobalFieldNotFoundError(Exception):
-    """No *_global_field row has this internal_name; message: <entity> global
-    field '<name>' not found."""
+class TerminologyGlobalFieldNotFoundError(Exception):
+    """No terminology-typed *_global_field row has this internal_name."""
 
     def __init__(self, entity_kind: SampleEntityKind, internal_name: str) -> None:
         self.internal_name = internal_name
-        super().__init__(f"{entity_kind} global field {internal_name!r} not found")
+        super().__init__(f"no terminology-typed {entity_kind} global field {internal_name!r}")
 
 
 class GlobalFieldTermsRefused(Exception):
@@ -2905,23 +2904,17 @@ async def fetch_global_field_terms(
     """Return (term_id, label, alternate_label, is_obsolete) for every term in
     the terminology bound to the global field `internal_name`.
 
-    Raises GlobalFieldNotFoundError when no row has the name, and
-    GlobalFieldTermsRefused when the field has no terminology or more than
-    MAX_GLOBAL_FIELD_TERMS terms.
+    Raises TerminologyGlobalFieldNotFoundError when no row has the name or the
+    field is not terminology-typed, alike, so the anonymous term routes don't
+    reveal a field's existence or data type; GlobalFieldTermsRefused when the
+    terminology holds more than MAX_GLOBAL_FIELD_TERMS terms.
     """
-    field = await conn.fetchrow(
-        f"SELECT data_type, terminology_idx FROM {spec.global_field_table}"
-        " WHERE internal_name = $1",
+    terminology_idx = await conn.fetchval(
+        f"SELECT terminology_idx FROM {spec.global_field_table} WHERE internal_name = $1",
         internal_name,
     )
-    if field is None:
-        raise GlobalFieldNotFoundError(spec.entity_kind, internal_name)
-    if field["terminology_idx"] is None:
-        raise GlobalFieldTermsRefused(
-            GlobalFieldTermsRefusal.NO_TERMINOLOGY,
-            f"global field {internal_name!r} has data type"
-            f" {field['data_type']!r}, not a terminology",
-        )
+    if terminology_idx is None:
+        raise TerminologyGlobalFieldNotFoundError(spec.entity_kind, internal_name)
 
     # No is_obsolete filter: an import accepts an obsolete term, so the list a
     # user writes a file from has to hold it too.
@@ -2931,7 +2924,7 @@ async def fetch_global_field_terms(
         " WHERE terminology_idx = $1 LIMIT $2)"
         # Byte order, not the server's locale: the changelog promises it and a test pins it.
         ' SELECT * FROM capped ORDER BY term_id COLLATE "C"',
-        field["terminology_idx"],
+        terminology_idx,
         MAX_GLOBAL_FIELD_TERMS + 1,
     )
     if len(rows) > MAX_GLOBAL_FIELD_TERMS:

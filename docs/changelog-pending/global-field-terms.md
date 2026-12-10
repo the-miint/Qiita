@@ -10,9 +10,9 @@
   `qiita biosample list-terms --field <internal_name>` reads another biosample global
   field, and `qiita prep-sample list-terms --field <internal_name>` with
   `GET /prep-sample-global-field/{internal_name}/term` does the same for prep_sample
-  global fields. An unknown field is a 404. A field whose terms cannot be listed is a 409
-  whose `detail.reason` says why: `no_terminology`, or `too_many_terms` for a terminology
-  over 20,000 terms, such as a full NCBI Taxonomy load.
+  global fields. Neither needs a login. A field that does not exist or is not
+  terminology-typed is a 404, the same for both. A terminology over 20,000 terms, such as
+  a full NCBI Taxonomy load, is a 409 with `detail.reason` `too_many_terms`.
 - **`qiita missing-value-reason list` prints the missing-value reasons (#1043).** A
   metadata file may write one, such as `not provided`, in place of a field's value.
   It reads `GET /missing-value-reason`, which returns each reason's `name`,

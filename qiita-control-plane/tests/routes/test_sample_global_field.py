@@ -303,17 +303,35 @@ async def test_list_global_field_terms_qiita_sample_type(ctx):
     ]
 
 
+async def _anonymous_get(ctx, url: str):
+    app.state.pool = ctx["pool"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
+        return await anon.get(url)
+
+
+@pytest.mark.parametrize("anonymous", [False, True], ids=["user", "anonymous"])
 @pytest.mark.parametrize("surface", SURFACES)
-async def test_list_global_field_terms_unknown_field_404(ctx, surface):
-    """Tests the case where no global field of the entity has the requested
-    internal_name: 404, naming the entity and the field."""
-    internal_name = f"no_such_field_{secrets.token_hex(4)}"
-
-    resp = await ctx["user"].get(_term_url(surface, internal_name))
-
-    assert resp.status_code == 404, resp.text
+async def test_list_global_field_terms_404_alike_for_unknown_and_non_terminology(
+    ctx, surface, anonymous
+):
+    """Tests the case where the field does not exist, or exists but is not
+    terminology-typed: the same 404 for both, naming neither existence nor data
+    type, whether or not the caller is logged in."""
+    unknown = f"no_such_field_{secrets.token_hex(4)}"
+    global_idx = await _seed_field_global(ctx, surface=surface, label="noterm")
+    non_terminology = await ctx["pool"].fetchval(
+        f"SELECT internal_name FROM {surface.global_field_table} WHERE idx = $1", global_idx
+    )
     entity = surface.metadata_spec.entity_kind
-    assert resp.json()["detail"] == f"{entity} global field {internal_name!r} not found"
+
+    for internal_name in (unknown, non_terminology):
+        url = _term_url(surface, internal_name)
+        resp = await (_anonymous_get(ctx, url) if anonymous else ctx["user"].get(url))
+
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["detail"] == (
+            f"no terminology-typed {entity} global field {internal_name!r}"
+        )
 
 
 async def test_list_global_field_terms_is_scoped_to_its_entity(ctx):
@@ -324,24 +342,6 @@ async def test_list_global_field_terms_is_scoped_to_its_entity(ctx):
     resp = await ctx["user"].get(url)
 
     assert resp.status_code == 404, resp.text
-
-
-@pytest.mark.parametrize("surface", SURFACES)
-async def test_list_global_field_terms_field_without_terminology_409(ctx, surface):
-    """Tests the case where the field exists but is not terminology-typed: 409
-    with reason no_terminology, naming the field and its data type."""
-    global_idx = await _seed_field_global(ctx, surface=surface, label="noterm")
-    internal_name = await ctx["pool"].fetchval(
-        f"SELECT internal_name FROM {surface.global_field_table} WHERE idx = $1", global_idx
-    )
-
-    resp = await ctx["user"].get(_term_url(surface, internal_name))
-
-    assert resp.status_code == 409, resp.text
-    detail = resp.json()["detail"]
-    assert detail["reason"] == GlobalFieldTermsRefusal.NO_TERMINOLOGY
-    assert internal_name in detail["detail"]
-    assert repr(str(FieldDataType.TEXT)) in detail["detail"]
 
 
 @pytest.mark.parametrize("surface", SURFACES)
@@ -388,8 +388,6 @@ async def test_list_global_field_terms_anonymous(ctx, surface):
     internal_name = await _seed_terminology_field(
         ctx, surface=surface, terms=[("x", "x label", False)]
     )
-    app.state.pool = ctx["pool"]
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
-        resp = await anon.get(_term_url(surface, internal_name))
+    resp = await _anonymous_get(ctx, _term_url(surface, internal_name))
     assert resp.status_code == 200, resp.text
     assert [t["term_id"] for t in resp.json()] == ["x"]
