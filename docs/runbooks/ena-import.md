@@ -629,8 +629,8 @@ object holds all 12,924 reads as unpaired spots, while ENA's FASTQs pair 3,652 o
 check that ran: `fastq_md5` for a run from ENA whether or not the Portal reported counts
 to compare. A run from ENA with any FASTQ that miint read without checking its md5 (below) is
 `fastq_md5_skipped` instead; the job reads that from the warning that miint writes to
-`miint_warnings()`. A run stored before that value existed, or under a staged miint
-before duckdb-miint#536, reads `fastq_md5` even if a file went unchecked.
+`miint_warnings()`. When a run reads `fastq_md5` though a file went unchecked is listed
+on `IntegrityCheck` (`qiita_common/models/ena_import.py`).
 
 **md5 verification.** `read_ena_sequences` verifies each FASTQ it downloads against
 ENA's published `fastq_md5` by default (`verify_md5`, duckdb-miint#172; see miint's
@@ -648,8 +648,8 @@ status) are retried the same way, as are ENA's "Not all results may have been
 written" answer and a gzip that ends before its end marker. A run whose file returns a
 404 fails at once.
 
-Where verification does not apply (an SFF run, a file that is not gzip-compressed, no
-`fastq_md5` from ENA) the run still registers, recorded `fastq_md5_skipped`, except for a
+Where verification does not apply (miint lists the cases under `verify_md5`) the run
+still registers, recorded `fastq_md5_skipped` (the exceptions are on `IntegrityCheck`), except for a
 paired run's unpaired FASTQ, which the job reads only when it can verify it (above). A run
 that comes back empty fails permanently.
 
