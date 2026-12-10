@@ -344,8 +344,9 @@ shared with find it and recognize it, without the fields its tier does not
 reach. The public view is what a reader outside the study sees of a public
 study: what describes it, without its internal idxs, notes, extra metadata or
 submission state. It also leaves out `updated_at`, which moves when a field it
-leaves out changes. Its `GET /api/v1/study` row carries neither `study_idx` nor
-`updated_at`; `export_entity_id` is the handle. Two places still return a
+leaves out changes. Its `GET /api/v1/study` row and its biosample study-list
+row carry no `study_idx` (and the listing row no `updated_at`);
+`export_entity_id` is the handle. Two places still return a
 `study_idx` to such a caller: the listing's cursor, `next_after_study_idx`, and
 `POST /api/v1/study/lookup`.
 

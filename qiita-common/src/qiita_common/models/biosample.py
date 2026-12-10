@@ -1273,12 +1273,15 @@ class SequencedSampleListResponse(BaseModel):
 
 
 class StudyListItem(BaseModel):
-    """One study a biosample or prep_sample is actively linked to: its idx, its
-    public handle, its title, and its BioProject and ENA study accessions. Both
+    """One study a biosample or prep_sample is actively linked to: its public
+    handle, its title, and its BioProject and ENA study accessions. Both
     accession columns are nullable until their submissions succeed.
+
+    `study_idx` is None when only the study's public default admits the caller:
+    the public view (docs/architecture/data-model.md).
     """
 
-    study_idx: int
+    study_idx: Annotated[int, Field(gt=0)] | None
     export_entity_id: str
     title: str
     bioproject_accession: str | None

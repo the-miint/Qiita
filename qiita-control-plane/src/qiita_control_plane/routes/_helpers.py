@@ -2264,17 +2264,21 @@ def build_idxs_list_response(
 
 
 def build_study_list_response(
-    rows: list[asyncpg.Record], *, caller_system_role: SystemRole
+    rows: list[asyncpg.Record],
+    *,
+    caller_system_role: SystemRole,
+    public_view: frozenset[int] = frozenset(),
 ) -> StudyListResponse:
     """Build a sample's capped StudyListResponse from
     `fetch_active_studies_for_entity` rows, fetched with
-    `limit=SAMPLE_STUDIES_HARD_CAP + 1`."""
+    `limit=SAMPLE_STUDIES_HARD_CAP + 1`. A study in `public_view` is listed
+    without its study_idx."""
     kept, truncated = cap_rows(rows, SAMPLE_STUDIES_HARD_CAP)
     studies = [
         StudyListItem.model_validate(
             {
                 **dict(row),
-                "study_idx": row["idx"],
+                "study_idx": None if row["idx"] in public_view else row["idx"],
                 "export_entity_id": require_export_entity_id(row, kind=EntityKind.STUDY),
             }
         )

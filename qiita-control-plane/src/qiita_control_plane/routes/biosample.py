@@ -91,6 +91,7 @@ from qiita_common.models import (
     SampleStudyFieldPatchRequest,
     SampleUniqueFieldRef,
     StudyListResponse,
+    StudyRecordView,
     StudyScopedBiosampleResponse,
     Tier,
 )
@@ -117,6 +118,7 @@ from ..auth.guards import (
     require_study_exists,
     resource_not_found_detail,
     resource_retired_detail,
+    study_record_view,
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
@@ -171,7 +173,7 @@ from ..repositories.exported_entity import (
     fetch_exported_entities,
     require_export_entity_id,
 )
-from ..repositories.study_access import CallerMetadataTiers
+from ..repositories.study_access import CallerMetadataTiers, fetch_caller_study_access_batch
 from ._field_exception import (
     delete_field_exception_or_raise,
     put_and_map_field_exception,
@@ -1927,12 +1929,25 @@ async def list_studies_for_biosample(
     and above see every linked study; anyone else sees only the linked studies
     they may read (docs/architecture/data-model.md, "Who reads a study's data"),
     so the biosample's owner, admitted by ownership, can get an empty list.
-    Retired biosample_to_study links are excluded. The `truncated` flag
-    indicates the underlying set exceeded the hard cap.
+    A study only its public default admits the caller to is listed in the
+    public view, without its study_idx. Retired biosample_to_study links are
+    excluded. The `truncated` flag indicates the underlying set exceeded the
+    hard cap.
     """
     # One snapshot, so the biosample row, the read filter and the study rows agree.
+    public_view: frozenset[int] = frozenset()
     async with snapshot() as conn:
         _, readable = await _admit_biosample_reader(conn, user, biosample_idx)
+        if readable is not None:
+            access = await fetch_caller_study_access_batch(
+                conn, principal_idx=user.principal_idx, study_idxs=list(readable)
+            )
+            public_view = frozenset(
+                idx
+                for idx, row in access.items()
+                if study_record_view(row, caller=user, bypass_role=METADATA_BYPASS_ROLE)
+                is StudyRecordView.PUBLIC
+            )
         # Over-fetch by one so the cap can tell a full page from a cut one.
         rows = await fetch_active_studies_for_entity(
             conn,
@@ -1941,7 +1956,9 @@ async def list_studies_for_biosample(
             limit=SAMPLE_STUDIES_HARD_CAP + 1,
             among_study_idxs=None if readable is None else list(readable),
         )
-    return build_study_list_response(rows, caller_system_role=user.system_role)
+    return build_study_list_response(
+        rows, caller_system_role=user.system_role, public_view=public_view
+    )
 
 
 async def _admit_biosample_reader(
