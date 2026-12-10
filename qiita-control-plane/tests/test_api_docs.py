@@ -16,7 +16,12 @@ from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from qiita_common.api_paths import URL_BIOSAMPLE_LOOKUP, URL_STUDY_LOOKUP
+from qiita_common.api_paths import (
+    URL_BIOSAMPLE_LOOKUP,
+    URL_BIOSAMPLE_PREFIX,
+    URL_STUDY_LOOKUP,
+    URL_STUDY_PREFIX,
+)
 
 # Substrings that betray a leak back to an external CDN / font host. The
 # whole point of vendoring is that none of these appear in the rendered
@@ -63,6 +68,23 @@ async def test_openapi_schema_served_lookups_not_deprecated(url):
         r = await ac.get("/openapi.json")
     assert r.status_code == 200
     assert r.json()["paths"][url]["post"].get("deprecated", False) is False
+
+
+# The removed lookup routes have no constants left, so their segments are spelled here.
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"{URL_STUDY_PREFIX}/lookup-by-accession",
+        f"{URL_BIOSAMPLE_PREFIX}/lookup-by-accession",
+        f"{URL_BIOSAMPLE_PREFIX}/lookup-by-matrix-tube-id",
+    ],
+)
+async def test_removed_lookup_routes_answer_405(url):
+    """Tests the case where a client still POSTs to a removed lookup route: 405,
+    as the changelog promises."""
+    async with _client() as ac:
+        r = await ac.post(url, json={})
+    assert (r.status_code, r.json()) == (405, {"detail": "Method Not Allowed"})
 
 
 async def test_swagger_ui_served_from_local_assets():
