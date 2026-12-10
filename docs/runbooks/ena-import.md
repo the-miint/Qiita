@@ -649,8 +649,7 @@ written" answer and a gzip that ends before its end marker. A run whose file ret
 404 fails at once.
 
 Where verification does not apply (miint lists the cases under `verify_md5`) the run
-still registers, recorded `fastq_md5_skipped` (the exceptions are on `IntegrityCheck`), except for a
-paired run's unpaired FASTQ, which the job reads only when it can verify it (above). A run
+still registers, recorded `fastq_md5_skipped`, except for a paired run's unpaired FASTQ, which the job reads only when it can verify it (above). A run
 that comes back empty fails permanently.
 
 **Dropped connections are retried by DuckDB.** A FASTQ download retries a dropped HTTP
