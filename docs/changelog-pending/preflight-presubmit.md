@@ -16,8 +16,9 @@
   Presubmitting the same bytes again reuses the biosample created for each
   control named by nothing, and writes its export id back, instead of creating
   another; of two presubmits of the same bytes at once, the one that would
-  create such a control second answers 409, having written nothing. The response returns the preflight with the new
-  biosamples' export ids written in, plus warnings for input samples flagged
+  create such a control second answers 409, having written nothing. The
+  response returns the preflight with the new biosamples' export ids written
+  in, plus warnings for input samples flagged
   do-not-use, for studies a retired control biosample was not linked to, and for
   studies whose link to a control biosample is retired and was left so. When
   any input sample or project cannot be resolved, nothing is written and the

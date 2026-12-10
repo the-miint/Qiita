@@ -616,8 +616,8 @@ names, and prints that path and any warnings as JSON:
 A warning names a row marked `do_not_use`, which is skipped; a study that a
 control's biosample was not linked to because that biosample is retired; or a
 study whose link to a control's biosample is retired, which presubmit leaves
-retired. None of these stops the command. `--output` must name a new file; the command does not overwrite
-anything, including the file you sent.
+retired. None of these stops the command. `--output` must name a new file; the
+command does not overwrite anything, including the file you sent.
 
 If anything cannot be resolved — a project or biosample identifier that names
 nothing, a control type Qiita has no template for, two blanks to be created that

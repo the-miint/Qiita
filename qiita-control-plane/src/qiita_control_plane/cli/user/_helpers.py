@@ -3,7 +3,6 @@
 import argparse
 import math
 import sqlite3
-import stat
 import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -99,21 +98,16 @@ def _read_preflight_blob(path: Path, parser: argparse.ArgumentParser, *, flag: s
     to upload, so what is validated is what is uploaded. `flag` names the option in
     messages.
 
-    A missing path, a path that cannot be read (the OS error is quoted, so a
-    permission problem says so), a path that is not a regular file, and an empty
-    file each exit 2 via `parser.error` before any network call. `stat` is called
-    rather than `Path.is_file`, which answers False for a path it cannot look at."""
+    A missing path, a path that cannot be looked at or read (the OS error is
+    quoted, so a permission problem says so), a path that is not a regular file,
+    and an empty file each exit 2 via `parser.error` before any network call."""
+    _require_local_file(path, parser, flag=flag)
+
+    # The file can pass the checks and still refuse to be read
     try:
-        mode = path.stat().st_mode
-        if not stat.S_ISREG(mode):
-            parser.error(f"{flag} {path} is not a regular file")
         blob = path.read_bytes()
-    except FileNotFoundError:
-        parser.error(f"{flag} {path} does not exist")
     except OSError as exc:
         parser.error(f"{flag} {path}: cannot read: {exc.strerror}")
-    if not blob:
-        parser.error(f"{flag} {path} is empty")
     return blob
 
 

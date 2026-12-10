@@ -40,6 +40,7 @@ from qiita_control_plane.preflight_presubmit import (
     PreflightPresubmitFacts,
     PreflightPresubmitPlan,
     PreflightPresubmitResult,
+    _constructed_owner_biosample_id,
     _create_control_biosample,
     classify_preflight,
     fetch_presubmit_facts,
@@ -327,8 +328,9 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
                     _item(
                         RequestItemWarning,
                         31,
-                        "the biosample an earlier presubmit of this file created is retired,"
-                        " so it is not linked to the study with export_entity_id 'QS2'",
+                        "the biosample that an earlier presubmit of this file created is"
+                        " retired, so it is not linked to the study with export_entity_id"
+                        " 'QS2'",
                     )
                 ],
             ),
@@ -560,6 +562,17 @@ def test_classify_preflight_project_not_in_run_raises():
         classify_preflight(
             [sample], PROJECT_IDENTITIES, TEMPLATES, FACTS, check_legacy_sample_name=False
         )
+
+
+def test__constructed_owner_biosample_id():
+    """Tests the case where a known control_source is turned into an owner biosample
+    id: the id is the stored one, so a change to the derivation, which would stop
+    reruns of already-presubmitted files from finding their controls, fails here."""
+    control_source = f"preflight_sha256={FAKE_PREFLIGHT_SHA256};{_locator(7)}"
+
+    owner_biosample_id = _constructed_owner_biosample_id(control_source)
+
+    assert owner_biosample_id == "c4d3e0d0-d90c-5667-aa30-be1b6013475c"
 
 
 def test_load_preflight_control_templates_keys_are_library_control_types():

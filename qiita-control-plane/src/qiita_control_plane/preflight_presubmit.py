@@ -148,13 +148,10 @@ class PreflightPresubmitResult:
     together with presubmit's warnings.
 
     On success, `presubmitted_preflight` holds the uploaded preflight's bytes
-    with a biosample_export_entity_id written into each input sample whose
-    biosample presubmit found by legacy sample_name or created as a control,
-    and `problems` is empty. When `problems` is non-empty,
-    `presubmitted_preflight` is None and nothing was written to the database.
-    `warnings` is filled either way: each input sample flagged do-not-use, and
-    each study that a retired control biosample was not linked to. `item_count`
-    is the number of input samples plus the number of projects checked.
+    with presubmit's export ids written in, and `problems` is empty. When
+    `problems` is non-empty, `presubmitted_preflight` is None and nothing was
+    written to the database. `warnings` is filled either way. `item_count` is the
+    number of input samples plus the number of projects checked.
     """
 
     presubmitted_preflight: bytes | None
@@ -169,11 +166,13 @@ class MalformedPreflightError(Exception):
 
 
 class _UnusableLookupFieldError(Exception):
-    """A study's field cannot be looked up by value: it is missing, or not
-    unique within the study. `study_description` names the study."""
+    """A study's field cannot be looked up by value. `study_description` names
+    the study, and `field_missing` is True when the study has no such field and
+    False when the field is not unique within the study."""
 
-    def __init__(self, study_description: str) -> None:
+    def __init__(self, study_description: str, *, field_missing: bool) -> None:
         self.study_description = study_description
+        self.field_missing = field_missing
         super().__init__(study_description)
 
 
@@ -383,7 +382,8 @@ def _classify_control(
         plan.export_ids_to_write_back[identity.input_sample_idx] = previously_created_idx
         if studies_resolved:
             biosample = ResolvedRef(
-                previously_created_idx, "the biosample an earlier presubmit of this file created"
+                previously_created_idx,
+                "the biosample that an earlier presubmit of this file created",
             )
             _plan_existing_control(identity, biosample, studies, facts, plan)
         return
@@ -510,16 +510,14 @@ async def presubmit_preflight(
     tiers: CallerMetadataTiers,
     check_legacy_sample_name: bool,
 ) -> PreflightPresubmitResult:
-    """Link each control's existing, unretired biosample to every study of the
-    control's projects that it has no link row with; create a biosample from
-    its sample_type's template for each control named by nothing, or only by a
-    tube id that no biosample has; and write into the preflight the export id
-    of each created biosample and of each biosample found by the legacy
-    sample_name lookup. All writes are in `conn`'s transaction.
+    """Read the preflight in `preflight_bytes`, decide what presubmitting it
+    changes, and, when that finds no problems, make those changes in `conn`'s
+    transaction: link existing control biosamples to studies, create control
+    biosamples, and write export ids into the preflight, which is returned. When
+    it finds problems, return them with nothing written.
 
     `tiers` must hold admin on the primary study of every control whose
     biosample is created; RuntimeError otherwise.
-    When classification finds problems, return them with nothing written.
     Raises MalformedPreflightError when the bytes are not a readable preflight,
     and LegacySampleNameFieldError when `check_legacy_sample_name` is set and a
     primary study has no unique sample_name field.
@@ -817,7 +815,7 @@ async def _fetch_legacy_sample_name_matches(
             unusable_field_matches_nothing=False,
         )
     except _UnusableLookupFieldError as exc:
-        if isinstance(exc.__cause__, MetadataUnknownFieldsError):
+        if exc.field_missing:
             raise LegacySampleNameFieldError(
                 f"{exc.study_description} has no biosample field"
                 f" {LEGACY_SAMPLE_NAME_DISPLAY_NAME!r}, so the legacy sample_name lookup"
@@ -889,8 +887,8 @@ async def _fetch_unique_field_matches(
     names no study is absent, as is one whose value no biosample holds. A primary
     study whose field is missing, or not unique within the study, matches
     nothing when `unusable_field_matches_nothing` is set; otherwise it raises
-    _UnusableLookupFieldError naming the study, chained from a
-    MetadataUnknownFieldsError or a StudyFieldNotUniqueInStudyError.
+    _UnusableLookupFieldError naming the study and saying which of the two it
+    is.
     """
     # Group the values by primary study
     study_by_input_sample_idx: dict[int, ResolvedRef] = {}
@@ -921,7 +919,10 @@ async def _fetch_unique_field_matches(
             )
         except (MetadataUnknownFieldsError, StudyFieldNotUniqueInStudyError) as exc:
             if not unusable_field_matches_nothing:
-                raise _UnusableLookupFieldError(description_by_study_idx[study_idx]) from exc
+                field_missing = isinstance(exc, MetadataUnknownFieldsError)
+                raise _UnusableLookupFieldError(
+                    description_by_study_idx[study_idx], field_missing=field_missing
+                ) from exc
             matches_by_study_idx[study_idx] = {}
 
     # Map each input sample to the biosample its value names, if any
