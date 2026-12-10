@@ -1,6 +1,7 @@
 """DB tests for the settings lock on mask_definition, alignment_definition and
 processing, and its one audited path, PATCH /admin/definition-settings/{kind}/{idx}."""
 
+import asyncio
 import json
 import secrets
 
@@ -13,6 +14,8 @@ from qiita_common.api_paths import (
     URL_ADMIN_OUTPUT_EQUIVALENCE,
     URL_ADMIN_OUTPUT_EQUIVALENCE_DECISION,
     URL_ADMIN_OUTPUT_EQUIVALENCE_REVOKE,
+    URL_MASK_DEFINITION_STATUS,
+    URL_PROCESSING_STATUS,
 )
 from qiita_common.hashing import canonical_params_hash
 from qiita_common.models import (
@@ -23,7 +26,9 @@ from qiita_common.models import (
     DefinitionSettingsEditKind,
     DefinitionSettingsRefusal,
     FailureType,
+    MaskDefinitionStatus,
     OutputEquivalenceRefusal,
+    ProcessingStatus,
     ScopeTargetKind,
     WorkTicketFailureStage,
     WorkTicketState,
@@ -185,7 +190,20 @@ async def test_an_edit_cannot_add_a_deleted_reference(postgres_pool, clients, de
     assert await _params(postgres_pool, kind, idx) == params
 
 
-@pytest.mark.parametrize("kind", list(DefinitionKind))
+_DEPRECATE = {
+    DefinitionKind.MASK: (
+        lambda idx: URL_MASK_DEFINITION_STATUS.format(mask_idx=idx),
+        MaskDefinitionStatus.DEPRECATED,
+    ),
+    DefinitionKind.PROCESSING: (
+        lambda idx: URL_PROCESSING_STATUS.format(processing_idx=idx),
+        ProcessingStatus.DEPRECATED,
+    ),
+}
+
+
+# An alignment blocks a delete of its reference at any status, so none names a deleted one.
+@pytest.mark.parametrize("kind", [DefinitionKind.MASK, DefinitionKind.PROCESSING])
 async def test_an_edit_keeps_a_deleted_reference_the_settings_already_name(
     postgres_pool, clients, defs, kind
 ):
@@ -193,6 +211,11 @@ async def test_an_edit_keeps_a_deleted_reference_the_settings_already_name(
     key leaves that one as it was."""
     deleted = await _deleted_reference(postgres_pool)
     idx = await defs["make"](kind, threshold=1, **{_REFERENCE_KEY[kind]: deleted})
+    status_url, deprecated = _DEPRECATE[kind]
+    resp = await clients["admin"].patch(
+        status_url(idx), json={"status": deprecated.value, "reason": _REASON}
+    )
+    assert resp.status_code == 200, resp.text
     params = await _params(postgres_pool, kind, idx)
 
     resp = await clients["admin"].patch(
@@ -201,6 +224,75 @@ async def test_an_edit_keeps_a_deleted_reference_the_settings_already_name(
 
     assert resp.status_code == 200, resp.text
     assert (await _params(postgres_pool, kind, idx))[_REFERENCE_KEY[kind]] == deleted
+
+
+async def test_an_edit_rechecks_references_another_edit_changed_meanwhile(
+    postgres_pool, clients, defs, monkeypatch
+):
+    """An edit holds what it adds against the settings it read before the group lock.
+    When another edit drops a deleted reference while this one waits for that lock,
+    this one's stale settings now add it back, and it is refused."""
+    from qiita_control_plane.definition_settings import edit_definition_settings
+    from qiita_control_plane.repositories import output_equivalence
+
+    monkeypatch.setattr(output_equivalence, "GROUP_LOCK_EXCLUSIVE_ATTEMPTS", 400)
+    kind, key = DefinitionKind.PROCESSING, _REFERENCE_KEY[DefinitionKind.PROCESSING]
+    deleted = await _deleted_reference(postgres_pool)
+    kept = await seed_bare_reference(postgres_pool, label="settings-edit-kept")
+    idx = await defs["make"](kind, threshold=1, **{key: deleted})
+    stale = await _params(postgres_pool, kind, idx)
+    waiting = None
+    try:
+        async with postgres_pool.acquire() as side:
+            pending = side.transaction()
+            await pending.start()
+            try:
+                await output_equivalence.lock_groups_exclusive(side)
+                waiting = asyncio.create_task(
+                    clients["admin"].patch(
+                        _url(kind, idx),
+                        json={"params": {**stale, "threshold": 2}, "reason": _REASON},
+                    )
+                )
+                await asyncio.wait_for(_until_retrying_the_group_lock(side, waiting), 10)
+                await edit_definition_settings(
+                    side,
+                    kind=kind,
+                    idx=idx,
+                    params={**stale, key: kept},
+                    workflow=None,
+                    version=None,
+                    reason=_REASON,
+                    principal_idx=defs["owner"],
+                )
+            except BaseException:
+                if waiting is not None and not waiting.done():
+                    waiting.cancel()
+                await pending.rollback()
+                raise
+            await pending.commit()
+        resp = await waiting
+
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"]["reason"] == DefinitionSettingsRefusal.REFERENCE_MISSING
+        assert (await _params(postgres_pool, kind, idx))[key] == kept
+    finally:
+        await postgres_pool.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", kept)
+
+
+async def _until_retrying_the_group_lock(side, task) -> None:
+    """Return once another session of this database is retrying the group lock."""
+    while not task.done():
+        # Inside a transaction pg_stat_activity is read once and kept; clear it to re-read.
+        await side.execute("SELECT pg_stat_clear_snapshot()")
+        if await side.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()"
+            " AND pid <> pg_backend_pid() AND state LIKE 'idle in transaction%'"
+            " AND query LIKE '%pg_try_advisory_xact_lock%')"
+        ):
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"the edit finished without waiting: {task.result().text}")
 
 
 @pytest.mark.parametrize("kind", list(DefinitionKind))
