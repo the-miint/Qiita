@@ -1542,67 +1542,14 @@ def _settings_url(kind: DefinitionKind, idx: int) -> str:
     return URL_ADMIN_DEFINITION_SETTINGS.format(definition_kind=kind.value, definition_idx=idx)
 
 
-async def _mint_mask_naming(pool, principal_idx, ref_idx):
-    """A read mask whose settings name `ref_idx` as its host rype reference."""
-    from qiita_control_plane.repositories.mask_definition import mint_mask_definition
-
-    version = f"v-{uuid.uuid4()}"
-    async with pool.acquire() as conn:
-        return await mint_mask_definition(
-            conn,
-            filter_workflow="ref-delete-test",
-            filter_version=version,
-            params={"filter_version": version, "host_rype_reference_idx": ref_idx},
-            principal_idx=principal_idx,
-        )
-
-
-@pytest.mark.parametrize("kind", [DefinitionKind.PROCESSING, DefinitionKind.MASK])
-async def test_a_settings_edit_cannot_name_a_deleted_reference(
-    client, postgres_pool, human_admin_session, kind
-):
-    kept = await _create_ref(client, f"del-edit-kept-{uuid.uuid4()}")
-    doomed = await _create_ref(client, f"del-edit-doomed-{uuid.uuid4()}")
-    if kind is DefinitionKind.PROCESSING:
-        row = await _mint_run_naming(postgres_pool, kept)
-        idx, key, table, col = (
-            row["processing_idx"],
-            "sortmerna_reference_idx",
-            "qiita.processing",
-            "processing_idx",
-        )
-    else:
-        row = await _mint_mask_naming(postgres_pool, human_admin_session["principal_idx"], kept)
-        idx, key, table, col = (
-            row["mask_idx"],
-            "host_rype_reference_idx",
-            "qiita.mask_definition",
-            "mask_idx",
-        )
-    params = json.loads(
-        await postgres_pool.fetchval(f"SELECT params FROM {table} WHERE {col} = $1", idx)
-    )
-    try:
-        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=doomed))
-        assert resp.status_code == 200, resp.text
-
-        resp = await client.patch(
-            _settings_url(kind, idx), json={"params": {**params, key: doomed}, "reason": "test"}
-        )
-        assert resp.status_code == 409, resp.text
-        assert resp.json()["detail"]["reason"] == DefinitionSettingsRefusal.REFERENCE_MISSING
-        stored = await postgres_pool.fetchval(f"SELECT params FROM {table} WHERE {col} = $1", idx)
-        assert json.loads(stored)[key] == kept
-    finally:
-        await postgres_pool.execute(f"DELETE FROM {table} WHERE {col} = $1", idx)
-
-
 async def test_a_settings_edit_waits_for_a_delete_and_is_refused(client, postgres_pool):
     """The edit holds the references the new settings name, so one made during a delete
-    waits for it and then finds the reference gone."""
+    waits for it and then finds the reference gone. It waits before taking the group
+    lock, so a deprecation meanwhile is not held up behind it."""
     kept = await _create_ref(client, f"del-racing-edit-kept-{uuid.uuid4()}")
     doomed = await _create_ref(client, f"del-racing-edit-doomed-{uuid.uuid4()}")
     run = await _mint_run_naming(postgres_pool, kept)
+    bystander = await _mint_run_naming(postgres_pool, kept)
     url = _settings_url(DefinitionKind.PROCESSING, run["processing_idx"])
     params = {**json.loads(run["params"]), "sortmerna_reference_idx": doomed}
     patch = None
@@ -1620,6 +1567,16 @@ async def test_a_settings_edit_waits_for_a_delete_and_is_refused(client, postgre
                 )
                 await asyncio.wait_for(until_blocked_by(postgres_pool, deleter, patch), 10)
                 assert not patch.done(), "the edit must wait for the delete"
+                deprecated = await asyncio.wait_for(
+                    _set_status(
+                        client,
+                        URL_PROCESSING_STATUS.format(processing_idx=bystander["processing_idx"]),
+                        ProcessingStatus.DEPRECATED,
+                        "test",
+                    ),
+                    10,
+                )
+                assert deprecated.status_code == 200, deprecated.text
             except BaseException:
                 await cancel_unfinished(patch)
                 await pending.rollback()
@@ -1630,5 +1587,6 @@ async def test_a_settings_edit_waits_for_a_delete_and_is_refused(client, postgre
         assert resp.json()["detail"]["reason"] == DefinitionSettingsRefusal.REFERENCE_MISSING
     finally:
         await postgres_pool.execute(
-            "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
+            "DELETE FROM qiita.processing WHERE processing_idx = ANY($1::bigint[])",
+            [run["processing_idx"], bystander["processing_idx"]],
         )

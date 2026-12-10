@@ -36,7 +36,10 @@ from qiita_common.placement_constants import (
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
 from qiita_control_plane.repositories.mask_definition import mint_mask_definition
 from qiita_control_plane.repositories.processing import mint_processing
-from qiita_control_plane.testing.db_seeds import seed_biosample_with_sequenced_prep_sample
+from qiita_control_plane.testing.db_seeds import (
+    seed_bare_reference,
+    seed_biosample_with_sequenced_prep_sample,
+)
 from qiita_control_plane.testing.db_teardown import (
     delete_output_equivalences,
     teardown_entity_graph,
@@ -150,6 +153,54 @@ async def _params(pool, kind, idx) -> dict:
 
 def _url(kind, idx) -> str:
     return URL_ADMIN_DEFINITION_SETTINGS.format(definition_kind=kind.value, definition_idx=idx)
+
+
+# The key under which each kind's params name a reference.
+_REFERENCE_KEY = {
+    DefinitionKind.MASK: "host_rype_reference_idx",
+    DefinitionKind.ALIGNMENT: "reference_idx",
+    DefinitionKind.PROCESSING: "sortmerna_reference_idx",
+}
+
+
+async def _deleted_reference(pool) -> int:
+    idx = await seed_bare_reference(pool, label="settings-edit-deleted")
+    await pool.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", idx)
+    return idx
+
+
+@pytest.mark.parametrize("kind", list(DefinitionKind))
+async def test_an_edit_cannot_add_a_deleted_reference(postgres_pool, clients, defs, kind):
+    deleted = await _deleted_reference(postgres_pool)
+    idx = await defs["make"](kind)
+    params = await _params(postgres_pool, kind, idx)
+
+    resp = await clients["admin"].patch(
+        _url(kind, idx),
+        json={"params": {**params, _REFERENCE_KEY[kind]: deleted}, "reason": _REASON},
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["reason"] == DefinitionSettingsRefusal.REFERENCE_MISSING
+    assert await _params(postgres_pool, kind, idx) == params
+
+
+@pytest.mark.parametrize("kind", list(DefinitionKind))
+async def test_an_edit_keeps_a_deleted_reference_the_settings_already_name(
+    postgres_pool, clients, defs, kind
+):
+    """A deprecated run or mask may name a reference deleted since; editing another
+    key leaves that one as it was."""
+    deleted = await _deleted_reference(postgres_pool)
+    idx = await defs["make"](kind, threshold=1, **{_REFERENCE_KEY[kind]: deleted})
+    params = await _params(postgres_pool, kind, idx)
+
+    resp = await clients["admin"].patch(
+        _url(kind, idx), json={"params": {**params, "threshold": 2}, "reason": _REASON}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert (await _params(postgres_pool, kind, idx))[_REFERENCE_KEY[kind]] == deleted
 
 
 @pytest.mark.parametrize("kind", list(DefinitionKind))

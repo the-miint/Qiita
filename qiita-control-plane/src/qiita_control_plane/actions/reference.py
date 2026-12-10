@@ -64,14 +64,26 @@ class NamedReferenceMissing(ValueError):
         super().__init__(f"the settings name references {reference_idxs}, which do not exist")
 
 
-async def hold_named_references(conn: asyncpg.Connection, params: Mapping[str, Any]) -> None:
-    """Key-share lock each reference that `params` names, for the caller's transaction, so a
-    reference delete waits for the write and then counts it (`assert_reference_deletable`).
-    Raises `NamedReferenceMissing` for one already deleted."""
-    require_transaction(conn)
+def named_references(params: Mapping[str, Any]) -> set[int]:
+    """The reference_idxs that a run's, mask's or alignment's settings name."""
     named = {v for k, v in params.items() if k.endswith(_REFERENCE_SETTING_SUFFIX)}
     named.add(mask_syndna_reference(params))
     named.discard(None)
+    return named
+
+
+async def hold_named_references(
+    conn: asyncpg.Connection,
+    params: Mapping[str, Any],
+    *,
+    already_named: Mapping[str, Any] | None = None,
+) -> None:
+    """Key-share lock each reference that `params` names, for the caller's transaction, so a
+    reference delete waits for the write and then counts it (`assert_reference_deletable`).
+    Raises `NamedReferenceMissing` for one already deleted, unless `already_named` (the
+    settings being replaced) names it too: an edit is refused only for what it adds."""
+    require_transaction(conn)
+    named = named_references(params)
     if not named:
         return
     held = await conn.fetch(
@@ -79,8 +91,11 @@ async def hold_named_references(conn: asyncpg.Connection, params: Mapping[str, A
         " ORDER BY reference_idx FOR KEY SHARE",
         sorted(named),
     )
-    if missing := sorted(named - {r["reference_idx"] for r in held}):
-        raise NamedReferenceMissing(missing)
+    missing = named - {r["reference_idx"] for r in held}
+    if already_named is not None:
+        missing -= named_references(already_named)
+    if missing:
+        raise NamedReferenceMissing(sorted(missing))
 
 
 # Work-ticket states that block a reference delete. In-flight states block
@@ -231,14 +246,14 @@ async def assert_reference_deletable(
     `hold=True` locks the reference row until the caller's transaction ends, which must be a
     READ COMMITTED one (under REPEATABLE READ the counts after the wait would not see what
     the wait was for). An INSERT of a row whose foreign key names the reference (a work
-    ticket, a genome derivation) takes a key-share lock on it, as a run or mask mint, return
-    to active or settings edit does on each reference that its settings name
+    ticket, a genome derivation) takes a key-share lock on it, as a run or mask mint, a return
+    to active or a settings edit of any definition does on each reference that its settings name
     (`hold_named_references`): one that has not committed yet makes this wait and then count
     its row, and one that starts later waits for the delete. So does a write that reads the
     reference through `routes._helpers.share_reference_row` first (a contig flag or unflag,
     a derive, a profile repoint). A write that leaves no such lock is not held out: a change
-    to an existing ticket's state, an alignment definition, whose reference is JSON, or a
-    mask minted through `POST /mask-definition`."""
+    to an existing ticket's state, an alignment definition's mint, whose reference is JSON,
+    or a mask minted through `POST /mask-definition`."""
     lock = row_lock_clause(conn, "update" if hold else None)
     status = await conn.fetchval(
         f"SELECT status FROM qiita.reference WHERE reference_idx = $1{lock}", reference_idx
