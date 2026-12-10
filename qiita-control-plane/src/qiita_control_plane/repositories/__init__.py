@@ -69,9 +69,6 @@ INT4_MASK = 0x7FFF_FFFF
 #                                  global range-allocation lock)
 #   principal role triggers        1-arg, principal_idx (the auth and role-typed FK
 #                                  triggers; tg_principal_must_be_user takes it shared)
-#   sequenced_sample ENA experiment trigger   2-arg class 0x0E5A_0001,
-#                                  hashtext(ena_experiment_accession) (writers of one
-#                                  experiment accession vs its one-biosample check)
 
 
 # The isolation levels at which a transaction reads every statement from one

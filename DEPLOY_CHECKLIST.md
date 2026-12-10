@@ -26,7 +26,7 @@ _None yet._
 - `[operator]` (#1012) Run `make migrate` — adds `20261209000000_host_contig_flag_mask`: columns on `host_contig_flag` for a flag made by sequence, and a new, empty `host_contig_flag_mask_interval` table. No out-of-band setup.
 - `[operator]` (#1021) The same `make migrate` adds `20261210000000_metadata_field_tier_comment`: a new COMMENT on `qiita.metadata_field_tier`, no schema change.
 - `[operator]` (#N) The same `make migrate` adds `20261211000000_control_source_field`: inserts the `control_source` global biosample field (text, admin tier, not required); it fails if a `control_source` field already exists. No out-of-band setup.
-- `[operator]` (#N) The same `make migrate` adds `20261215000000_sequenced_sample_ena_experiment_shared_by_runs`: drops the UNIQUE constraint on `sequenced_sample.ena_experiment_accession` and adds a trigger that lets an accession repeat only within one biosample, plus an index on the column. No out-of-band setup. Its down step refuses, naming the accessions, once two sequenced_samples share one (the re-import in bucket 6 makes that so).
+- `[operator]` (#N) The same `make migrate` adds `20261215000000_sequenced_sample_ena_experiment_shared_by_runs`: drops the UNIQUE constraint on `sequenced_sample.ena_experiment_accession` and adds a table `qiita.ena_experiment`, backfilled with one row per accession held today and kept by triggers, that lets an accession repeat only within one biosample, plus an index on the column. No out-of-band setup. Its down step refuses, naming the accessions, once two sequenced_samples share one (the re-import in bucket 6 makes that so).
 
 ### 4. Deploy
 
