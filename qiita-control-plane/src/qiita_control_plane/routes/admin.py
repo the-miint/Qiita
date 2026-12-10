@@ -73,7 +73,7 @@ from ..deps import (
     get_snapshot_conn_factory,
     get_tx_conn_factory,
 )
-from ..error_responses import error_responses
+from ..error_responses import error_responses, unprocessable_or
 from ..repositories.block import MASK_SAMPLE_COMPLETED
 from ..repositories.mask_definition import fetch_mask_definition_by_idx
 from ..repositories.study_access import fetch_grantee_by_email
@@ -101,7 +101,12 @@ def _decode_detail(raw) -> dict:
     PATH_ADMIN_SERVICE_ACCOUNT,
     status_code=201,
     response_model=ServiceAccountCreateResponse,
-    responses=error_responses(409),
+    responses=error_responses(409)
+    | {
+        422: unprocessable_or(
+            "a requested scope is unknown or not granted to service accounts (rejected_scopes)"
+        )
+    },
 )
 async def create_service_account(
     body: ServiceAccountCreate,

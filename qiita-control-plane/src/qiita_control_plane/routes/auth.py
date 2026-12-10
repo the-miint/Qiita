@@ -87,7 +87,7 @@ from ..auth.scopes import (
 )
 from ..auth.token import mint_api_token
 from ..deps import TxConnFactory, get_db_pool, get_settings, get_tx_conn_factory
-from ..error_responses import error_responses
+from ..error_responses import error_responses, unprocessable_or
 
 router = APIRouter(prefix=PATH_AUTH_PREFIX, tags=["auth"])
 
@@ -135,7 +135,13 @@ async def whoami(p: Principal = Depends(get_current_principal)) -> WhoAmIRespons
     PATH_AUTH_PAT,
     status_code=201,
     response_model=ApiTokenMintResponse,
-    responses=error_responses(401, 503),
+    responses=error_responses(401, 503)
+    | {
+        422: unprocessable_or(
+            "the profile is incomplete (reason, missing_fields) or a requested scope is"
+            " unknown or above your role (rejected_scopes)"
+        )
+    },
 )
 async def mint_pat(
     body: ApiTokenMintRequest,

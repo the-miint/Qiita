@@ -7,8 +7,7 @@ be declared with `raises` on the function that chooses it. A 500 is an unplanned
 failure any route can answer, so it is not declared.
 
 The reader follows a call only by name or `module.name`; it does not follow a
-method call or a callable passed as an argument, nor read an error `Response`
-a route returns.
+method call or a callable passed as an argument.
 
 Pure unit: the app is imported, not started, and the source is parsed.
 """
@@ -79,9 +78,10 @@ def _namespace(fn: Fn) -> dict[str, Any]:
 
 
 def _http_exception_statuses(fn: Fn) -> list[int]:
-    """The status of each `HTTPException(...)` in `fn`'s body, `_UNREADABLE` for
-    one that is not a literal. A status copied from the HTTPException an
-    `except` clause caught re-raises a status the body already counted."""
+    """The status of each `HTTPException(...)`, and each error `JSONResponse(...)`,
+    in `fn`'s body, `_UNREADABLE` for one that is not a literal. A status copied
+    from the HTTPException an `except` clause caught re-raises a status the body
+    already counted."""
     node = _body(fn)
     caught = {
         h.name
@@ -95,15 +95,20 @@ def _http_exception_statuses(fn: Fn) -> list[int]:
         if not (
             isinstance(call, ast.Call)
             and isinstance(call.func, ast.Name)
-            and call.func.id == "HTTPException"
+            and call.func.id in {"HTTPException", "JSONResponse"}
         ):
             continue
-        value = {k.arg: k.value for k in call.keywords}.get(
-            "status_code", call.args[0] if call.args else None
-        )
+        keywords = {k.arg: k.value for k in call.keywords}
+        if call.func.id == "JSONResponse":
+            if "status_code" not in keywords:
+                continue  # a 200
+            value = keywords["status_code"]
+        else:
+            value = keywords.get("status_code", call.args[0] if call.args else None)
         match value:
             case ast.Constant(value=int(status)):
-                found.append(status)
+                if status >= 400:
+                    found.append(status)
             case ast.Attribute(attr=attr) if attr in _STATUS_NAMES:
                 found.append(_STATUS_NAMES[attr])
             case ast.Attribute(value=ast.Name(id=name), attr="status_code") if name in caught:
