@@ -96,10 +96,10 @@ the download against the current roster; runs already stored are not fetched aga
 
 ### Importing chosen runs
 
-Run accessions (`SRR…`, `ERR…`, `DRR…`) may be mixed with study accessions in one
-submit. The runs become a single ungrouped item that the control plane resolves in the
-background and splits into one item per study they belong to; each item then registers
-only its own listed runs. The study is created or reused exactly as for a
+Run accessions may be mixed with study accessions in one submit. The runs become a
+single ungrouped item that the control plane resolves in the background and splits
+into one item per study they belong to; each item then registers only its own listed
+runs. The study is created or reused exactly as for a
 whole-study import, so the same import-created-study guard applies.
 
 - **Biosamples ENA has no record of.** A run whose biosample ENA never mirrored (some NCBI
