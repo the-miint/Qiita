@@ -80,7 +80,7 @@ SELECT miint_version();          -- extension build SHA — the first sanity che
 SELECT * FROM miint_versions();  -- every embedded tool version (see below)
 ```
 
-**`miint_warnings()` is not a load-time probe** — an earlier revision of this file described it as one ("non-fatal load-time issues, e.g. GPL boundary not installed"), which is wrong twice over: a missing gpl-boundary is reported by *throwing* at call time, not by a warning row, and the table is empty on a clean load.
+**`miint_warnings()` is not a load-time probe**: a missing gpl-boundary is reported by *throwing* at call time, not by a warning row, and the table is empty on a clean load.
 
 It is a **runtime log of non-fatal warnings**, and it matters because some functions **degrade silently rather than failing**. The one that matters for ENA is `read_ena_sequences`: a scan of several runs skips or retries individual runs and still returns a successful-looking result — the skipped runs appear only here:
 
