@@ -4,9 +4,6 @@ Each status's meaning is written once, here. A route declares the statuses its
 own body can answer by number, `responses=error_responses(404, 409)`, and a
 FastAPI dependency declares its own with `raises`, so a status a guard answers
 reaches every route that depends on the guard (`declare_dependency_errors`).
-A helper whose status is chosen at runtime declares its set with `raises`, and
-so does a helper that answers fewer statuses than the mark of a helper that it
-calls.
 """
 
 from collections.abc import Callable, Iterator
@@ -20,8 +17,7 @@ from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER
 # The attribute `raises` sets on a function.
 RAISES_ATTR = "qiita_raises"
 
-# An error body: FastAPI's HTTPException answer, `{"detail": ...}`. `detail` is a
-# string unless the status's description says otherwise.
+# An error body: FastAPI's HTTPException answer, `{"detail": ...}`.
 _ERROR_BODY = {
     "application/json": {
         "schema": {
@@ -105,12 +101,8 @@ def error_response(status: int) -> dict[str, Any]:
 
 
 def error_responses(*statuses: int) -> dict[int | str, dict[str, Any]]:
-    """The `responses=` mapping for a route that answers `statuses`.
-
-    A route whose body answers a status with its own documented shape (an
-    `AllOrNothingFailure`, a `{detail, reason}` refusal) merges its entry over
-    this one: `error_responses(404) | {422: unprocessable_or(...)}`.
-    """
+    """The `responses=` mapping for a route that answers `statuses`. A route
+    merges its own entry over it: `error_responses(404) | {422: unprocessable_or(...)}`."""
     return {status: error_response(status) for status in sorted(set(statuses))}
 
 
@@ -125,8 +117,8 @@ def unprocessable_or(reason: str) -> dict[str, Any]:
 
 def raises[F: Callable[..., Any]](*statuses: int) -> Callable[[F], F]:
     """Declare the error statuses a dependency can answer, or a helper's where
-    they are not literals in its body (see the module docstring). Returns the
-    function unchanged apart from the mark."""
+    they are not literals in its body. Returns the function unchanged apart
+    from the mark."""
     for status in statuses:
         error_response(status)  # fail at import on an undeclared status
 
