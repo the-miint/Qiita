@@ -76,7 +76,6 @@ from ..repositories._sample_helpers import (
     DuplicateValueDifferentStudyError,
     DuplicateValueSameStudyError,
     EntityMetadataSpec,
-    GlobalFieldNotFoundError,
     GlobalFieldTermsRefused,
     MetadataChecklistUnknownError,
     MetadataFieldTierError,
@@ -94,6 +93,7 @@ from ..repositories._sample_helpers import (
     StudyFieldConflictError,
     StudyFieldNotUniqueInStudyError,
     StudyUniqueValueConflictError,
+    TerminologyGlobalFieldNotFoundError,
     TransientWriteRaceError,
     UniqueInStudyViolation,
     ValueRewriteOnUniqueFieldError,
@@ -1739,7 +1739,7 @@ def map_global_field_row[T: SampleGlobalFieldResponse](
 
 
 GLOBAL_FIELD_TERMS_RESPONSES: dict[int | str, dict[str, Any]] = {
-    404: {"description": "No global field has this internal_name"},
+    404: {"description": "No terminology-typed global field has this internal_name"},
     409: {
         "description": (
             "The field's terms cannot be listed; detail is {detail, reason}, reason"
@@ -1757,7 +1757,7 @@ async def read_global_field_terms(
     try:
         async with snapshot() as conn:
             rows = await fetch_global_field_terms(conn, spec=spec, internal_name=internal_name)
-    except GlobalFieldNotFoundError as exc:
+    except TerminologyGlobalFieldNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except GlobalFieldTermsRefused as exc:
         raise HTTPException(

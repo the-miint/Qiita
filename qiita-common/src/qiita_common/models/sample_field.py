@@ -291,7 +291,5 @@ class SampleFieldExceptionResponse(BaseModel):
 class GlobalFieldTermsRefusal(StrEnum):
     """The `reason` code of the 409 refusing to list a global field's terms."""
 
-    # The field's data type is not terminology, so it has no terms.
-    NO_TERMINOLOGY = "no_terminology"
     # The field's terminology holds more terms than one response lists.
     TOO_MANY_TERMS = "too_many_terms"
