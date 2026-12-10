@@ -35,7 +35,7 @@ _None yet._
 ### 5. Verify
 
 - `[operator]` (#1012) `make verify-deploy`'s action list shows `host-reference-derive` 1.1.0. Its sync disables 1.0.0, whose YAML this PR deletes (no ticket ran it).
-- `[admin]` (#1016) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sra-reader-fn=ok`: the staged miint has `read_ncbi_sra_sequences` (mirror build `6f8c746c48` or later), which `download-ena-study` reads SRA runs with. (#TBD) That build also has duckdb-miint#536's md5-skip warning, which `ingest_ena_reads` reads to record a run `fastq_md5_skipped`; under an older build such a run reads `fastq_md5`, with no error.
+- `[admin]` (#1016) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sra-reader-fn=ok`: the staged miint has `read_ncbi_sra_sequences` (mirror build `6f8c746c48` or later), which `download-ena-study` reads SRA runs with. (#TBD) The rows also include `miint-ena-md5-skip-warning=ok`: the staged miint has duckdb-miint#536, whose md5-skip warning `ingest_ena_reads` reads to record a run `fastq_md5_skipped` (under an older build such a run reads `fastq_md5`, with no error). Mirror build `6f8c746c48` has it.
 
 ### 6. After the deploy verifies green
 

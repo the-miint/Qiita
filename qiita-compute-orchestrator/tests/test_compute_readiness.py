@@ -375,6 +375,16 @@ def test_probe_script_checks_the_sra_reader_function():
     assert "miint-sra-reader-fn=fail" in script
 
 
+def test_probe_script_checks_the_ena_md5_skip_warning_build():
+    """The probe asserts the staged miint has duckdb-miint#536, whose warning
+    `ingest_ena_reads` reads to record `fastq_md5_skipped`, by `insdc_accession_kind`,
+    which came in the same change."""
+    script = cr.build_probe_script(path_scratch="/scratch/qiita")
+    assert "'insdc_accession_kind'" in script
+    assert "miint-ena-md5-skip-warning=ok" in script
+    assert "miint-ena-md5-skip-warning=fail" in script
+
+
 def test_probe_script_checks_gpl_boundary():
     """The probe INVOKES `save_bowtie2_index`, which shells to the GPL-boundary
     host — the one miint surface no other probe exercised, and the exact thing
@@ -442,6 +452,7 @@ _EXPECTED_STUB_FAILURE = {
         "align_mafft, deblur, sequence_dna_as_regexp"
     ),
     "MIINT_SRA_PROBE": "missing miint functions: read_ncbi_sra_sequences",
+    "MIINT_ENA_MD5_PROBE": "missing miint functions: insdc_accession_kind",
     "MIINT_INFERTRIM_PROBE": "RuntimeError: infer_trim contract drift: []",
     "MIINT_BOUNDARY_PROBE": "RuntimeError: save_bowtie2_index did not report success",
 }

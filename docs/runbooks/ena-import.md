@@ -337,7 +337,7 @@ did.
   its `failure_reason` lists the failed runs, and each shows in `ena_runs` as
   `download_failed` with its `failure_reason` and `failure_type`. Each run whose
   reads are stored shows its `reads_source` (`sra` or `ena`) and the
-  `download_integrity_check` its reads passed; both are null for a run stored before sources
+  `download_integrity_check` its reads passed or skipped; both are null for a run stored before sources
   were recorded. Also admin-only.
 
 A control-plane restart re-drives every item still `pending`, `resolving` or
@@ -567,7 +567,8 @@ no reads for has only those checksums (`sra_checksums`), and one it reports a
 `read_count` but no `base_count` for (0 or none) is compared by its read count alone; a
 run read from ENA is checked against `fastq_md5` (below) and, when the Portal reports
 counts, against them too. The
-check applied is recorded beside the source (`download_integrity_check`). What each
+check applied is recorded beside the source (`download_integrity_check`), or
+`fastq_md5_skipped` when miint skipped one. What each
 check covers and misses, including the read count ENA reports for some paired runs, is
 on `IntegrityCheck` and `_check_portal_counts`.
 

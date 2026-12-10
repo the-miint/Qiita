@@ -6,4 +6,6 @@
   `fastq_md5_skipped`, read from the warning that miint writes to `miint_warnings()`
   (duckdb-miint#536); one unchecked file is enough. From now on, under a staged miint with
   duckdb-miint#536, `fastq_md5` means every FASTQ of the run was checked; runs stored
-  earlier are not relabeled. Runs from SRA are unchanged.
+  earlier are not relabeled. Runs from SRA are unchanged. A new compute-readiness row,
+  `miint-ena-md5-skip-warning`, fails the deploy when the staged miint predates
+  duckdb-miint#536.
