@@ -220,9 +220,8 @@ async def _mint(
             )
             rows = await _live(conn, **entities)
             unnamed = missing_by_column(rows, requested)
-
-    if any(unnamed.values()):
-        raise IncompleteMintError(unnamed)
+        if any(unnamed.values()):
+            raise IncompleteMintError(unnamed)
     return rows
 
 
