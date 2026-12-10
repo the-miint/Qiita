@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
+from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER
 
 # The attribute `raises` sets on a function.
 RAISES_ATTR = "qiita_raises"
@@ -75,6 +76,16 @@ _RETRY_AFTER_HEADER = {
     }
 }
 
+_STALE_SCOPE_HEADER = {
+    STALE_TOKEN_SCOPE_HEADER: {
+        "description": (
+            "Present when the token predates a scope the caller's role now grants;"
+            " sign in again for a fresh token."
+        ),
+        "schema": {"type": "string"},
+    }
+}
+
 
 def error_response(status: int) -> dict[str, Any]:
     """The OpenAPI response object for one error status."""
@@ -88,6 +99,8 @@ def error_response(status: int) -> dict[str, Any]:
     }
     if status == 503:
         response["headers"] = _RETRY_AFTER_HEADER
+    if status == 403:
+        response["headers"] = _STALE_SCOPE_HEADER
     return response
 
 
