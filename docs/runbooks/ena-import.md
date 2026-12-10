@@ -722,14 +722,9 @@ HEAD those hosts so a blocked one fails at deploy rather than at the first impor
 does *not* prove, and which hatch skips which are in
 [`redeploy.md` §7](redeploy.md#7-verify).
 
-An accession must be one of these prefixes followed by digits, e.g. `PRJEB11419`:
-
-| Kind | Prefixes |
-|---|---|
-| study | `PRJNA`, `PRJEB`, `PRJDB`, `ERP`, `SRP`, `DRP` |
-| sample | `SAMN`, `SAME`, `SAMD`, optionally followed by one letter (`SAMEA`, `SAMEG`) |
-| run | `SRR`, `ERR`, `DRR` |
-| experiment | `SRX`, `ERX`, `DRX` |
+An accession is checked against miint's
+[`insdc_accession_kind`](https://the-miint.github.io/duckdb-miint/insdc_ena/#insdc-accession-kind)
+forms.
 
 Submit takes study and run accessions; anything else, including a well-formed sample or
 experiment, is refused at submit (CLI exit 2, HTTP 422) and no batch is created. An accession
