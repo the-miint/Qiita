@@ -98,23 +98,23 @@ def _http_exception_statuses(fn: Fn) -> list[int]:
             and call.func.id in {"HTTPException", "JSONResponse"}
         ):
             continue
-        keywords = {k.arg: k.value for k in call.keywords}
-        if call.func.id == "JSONResponse":
-            if "status_code" not in keywords:
-                continue  # a 200
-            value = keywords["status_code"]
-        else:
-            value = keywords.get("status_code", call.args[0] if call.args else None)
+        position = 1 if call.func.id == "JSONResponse" else 0
+        value = {k.arg: k.value for k in call.keywords}.get(
+            "status_code", call.args[position] if len(call.args) > position else None
+        )
         match value:
+            case None if call.func.id == "JSONResponse":
+                continue  # a 200
             case ast.Constant(value=int(status)):
-                if status >= 400:
-                    found.append(status)
-            case ast.Attribute(attr=attr) if attr in _STATUS_NAMES:
-                found.append(_STATUS_NAMES[attr])
-            case ast.Attribute(value=ast.Name(id=name), attr="status_code") if name in caught:
                 pass
+            case ast.Attribute(attr=attr) if attr in _STATUS_NAMES:
+                status = _STATUS_NAMES[attr]
+            case ast.Attribute(value=ast.Name(id=name), attr="status_code") if name in caught:
+                continue
             case _:
-                found.append(_UNREADABLE)
+                status = _UNREADABLE
+        if status == _UNREADABLE or status >= 400:
+            found.append(status)
     return found
 
 

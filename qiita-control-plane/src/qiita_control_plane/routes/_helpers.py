@@ -7,7 +7,7 @@ endpoints — same input shape, same on-the-wire output.
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, NoReturn
+from typing import Literal, NoReturn, get_args
 
 import asyncpg
 from fastapi import HTTPException
@@ -691,7 +691,8 @@ def detail_for_retired_unique_field_entity(
     return f"the {clause} is retired"
 
 
-RETIRED_STATUSES = (404, 409)
+RetiredStatus = Literal[404, 409]
+RETIRED_STATUSES = get_args(RetiredStatus)
 
 
 @raises(*RETIRED_STATUSES)
@@ -704,7 +705,7 @@ async def resolve_linked_study_entity(
     metadata_idx_column: str,
     study_idx: int,
     noun: str,
-    retired_status: Literal[404, 409],
+    retired_status: RetiredStatus,
     retired_detail: str,
     unlinked_detail: str,
 ) -> tuple[asyncpg.Record, int]:
