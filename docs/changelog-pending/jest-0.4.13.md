@@ -1,6 +1,6 @@
 ### Changed
 
-- **The `jest_filter` image runs JEST 0.4.13, at pre-consensus alpha 0.01 (#TBD).** JEST 0.4
+- **The `jest_filter` image runs JEST 0.4.13, at pre-consensus alpha 0.01 (#1047).** JEST 0.4
   replaces 0.3's filters with indexed ones calibrated against two nulls made once per tree
   (`random-placement-uncertainty` for the pre-consensus filter, `random-placement-dispersion`
   for the post-consensus one), and the driver now runs `JEST subgenome-consensus` with them,
@@ -13,7 +13,7 @@
   CPUs per simulation shard (about 150 assemblies). The image is now
   `assembly-placement-jest-0.4.13.sif`, which `assembly-placement` 1.0.0 and
   `long-read-assembly` 1.0.3 use at the same versions.
-- **`reference-index-register` makes JEST's two filter nulls for the build's tree (#TBD).** A
+- **`reference-index-register` makes JEST's two filter nulls for the build's tree (#1047).** A
   krepp build is placed with `index/` and `jest/labelled.nwk` only; the workflow checks it
   (`krepp_index_check`), makes `jest/pre_null.json` and `jest/post_null.json` at 10^7 trials
   in the JEST image (the new `jest_nulls` step), and seals it with them, recording their trial
@@ -26,7 +26,7 @@
   as hard links into its workspace, not copies, so `PATH_SCRATCH` and `PATH_DERIVED` must be
   one filesystem. Registration makes a build's files read-only (`0440`, the mode a step's
   outputs get), so a placement leaves the build's modes as they are.
-- **`placement_genome_filter.pre_p` and `post_p` hold JEST 0.4's null percentiles (#TBD)**: the
+- **`placement_genome_filter.pre_p` and `post_p` hold JEST 0.4's null percentiles (#1047)**: the
   fraction of the filter's null below the contig's score; JEST flags a contig whose
   percentile is above the alpha. Rows of placements made with JEST 0.3 keep 0.3's p-values;
   the placement's `jest_version` says which. `jest_version` and the alpha are part of a

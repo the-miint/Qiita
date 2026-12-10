@@ -38,13 +38,13 @@ _None yet._
   ([reference-data](docs/architecture/reference-data.md#krepp-placement-index-builds)), so a
   long-read-assembly 1.0.3 ticket started before bucket 5's activation fails at
   `contig_place` however long it runs: start the deploy with none running, and submit none
-  until the new build is active. (#TBD)
+  until the new build is active. (#1047)
 
 ### 5. Verify
 
 - `[operator]` (#1012) `make verify-deploy`'s action list shows `host-reference-derive` 1.1.0. Its sync disables 1.0.0, whose YAML this PR deletes (no ticket ran it).
 - `[admin]` (#1016) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sra-reader-fn=ok`: the staged miint has `read_ncbi_sra_sequences` (mirror build `6f8c746c48` or later), which `download-ena-study` reads SRA runs with.
-- `[operator]` (#TBD) **Register the new build, then activate it**
+- `[operator]` (#1047) **Register the new build, then activate it**
   (`docs/runbooks/krepp-index.md` §2–3). Registration now runs three steps: the checks, the
   `jest_nulls` step in the JEST image (two nulls; `jest_nulls.sh` has the time measured for this tree),
   and the sealing. `from_build_label` makes the new folder from `w43_r0-25` (index
@@ -62,7 +62,7 @@ _None yet._
 
 ### 6. After the deploy verifies green
 
-- `[operator]` (#TBD) **Re-place every assembly run with JEST 0.4.13 on `w43_r0-25-j0413`**:
+- `[operator]` (#1047) **Re-place every assembly run with JEST 0.4.13 on `w43_r0-25-j0413`**:
   `qiita-admin backfill assembly-placement`, then `--execute`, re-run until nothing is writable
   (`docs/runbooks/krepp-index.md` §4). Each node copies the new build (186 GB) on its first
   placement, since it is another folder. Remove `w43_r0-25` (§5) once no ticket fixed to it
@@ -74,15 +74,15 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#TBD) `contig_place` hard-links the active krepp build's JEST files from `PATH_DERIVED`
+- (#1047) `contig_place` hard-links the active krepp build's JEST files from `PATH_DERIVED`
   into its ticket workspace under `PATH_SCRATCH` instead of copying them, so the two must be
   one filesystem (`os.link` fails otherwise). On the deploy host they are (both under
   `/qmounts/qiita_data/working_dir`, one Lustre device).
-- (#TBD) `reference-index-register` 1.0.0 gains two steps ahead of its sealing step
+- (#1047) `reference-index-register` 1.0.0 gains two steps ahead of its sealing step
   (`krepp_index_check`, `jest_nulls`), synced by the usual `qiita-admin actions sync`; a
   registration ticket that ran before the deploy cannot be redriven (its step rows no longer
   match) and is submitted again.
-- (#TBD) Placements made with JEST 0.3.3 stop being current (`jest_version` and the pre alpha,
+- (#1047) Placements made with JEST 0.3.3 stop being current (`jest_version` and the pre alpha,
   now 0.01, are part of the placement's processing); their rows stay. In those made with
   0.4.13, `placement_genome_filter.pre_p`/`post_p` hold JEST's null percentiles, not p-values.
 - (#1012) Host contig flags can name a contig by its sequence (`host-contig-flag add --sequence-file F (--contig … | --all-records) [--mask-bed B]`) and mask regions of it with Ns instead of leaving it out; `host-reference-derive` 1.1.0 builds the masked copy as a new feature. POST `/reference/{idx}/host-contig-flag` takes `sequences`, and answers `409` to a re-flag that asks for other masking than the active flag's.
