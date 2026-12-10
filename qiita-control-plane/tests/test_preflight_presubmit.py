@@ -41,6 +41,7 @@ from qiita_control_plane.preflight_presubmit import (
     PreflightPresubmitPlan,
     PreflightPresubmitResult,
     _constructed_owner_biosample_id,
+    _control_source,
     _create_control_biosample,
     classify_preflight,
     fetch_presubmit_facts,
@@ -565,10 +566,10 @@ def test_classify_preflight_project_not_in_run_raises():
 
 
 def test__constructed_owner_biosample_id():
-    """Tests the case where a known control_source is turned into an owner biosample
-    id: the id is the stored one, so a change to the derivation, which would stop
-    reruns of already-presubmitted files from finding their controls, fails here."""
-    control_source = f"preflight_sha256={FAKE_PREFLIGHT_SHA256};{_locator(7)}"
+    """Tests the case where a fixed control's owner biosample id is derived: the id
+    equals a stored literal, so any change to its derivation fails here."""
+    control = _sample(7, sample_type="extraction_blank")
+    control_source = _control_source(FAKE_PREFLIGHT_SHA256, control)
 
     owner_biosample_id = _constructed_owner_biosample_id(control_source)
 

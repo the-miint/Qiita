@@ -252,14 +252,22 @@ _CHECK_VIOLATION_MESSAGES: dict[str, str] = {
     "biosample_matrix_tube_id_format": ("matrix_tube_id must be exactly 10 digits"),
 }
 _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
+# A lock wait past the pool's command timeout surfaces as either of these.
+_LOCK_WAIT_ERRORS = (TimeoutError, asyncpg.QueryCanceledError)
+_AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
+_MSG_BULK_IMPORT_INTERRUPTED = "the batch waited on another import or edit on this study or for this owner and was interrupted; nothing was stored — resubmit the identical request"  # noqa: E501
+_MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL = "column {column!r} would become a new study-local field with the same name as a global field; rename it to the global field's internal_name {internal_name!r}, or link it to that global field with create-field"  # noqa: E501
+_MSG_BULK_IMPORT_OWNER_FIELD_NAMES_GLOBAL = "owner_biosample_id_field_name {name!r} would become a new study-local field with the same name as a global field; choose a different name"  # noqa: E501
+_MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
+_MSG_BULK_IMPORT_APPROVAL_STALE = f"nothing was created. {BIOSAMPLE_BULK_IMPORT_STALE_CODE}"
+_MSG_BULK_IMPORT_APPROVAL_STEPS = "If every column in {report} is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
 
 
 @dataclass(frozen=True)
 class _OwnerFieldWording:
-    """How an import's refusals about its owner-biosample-id field name that field
-    and what they tell the caller to change. `duplicate_value_detail` is the 409
-    for an owner biosample id another biosample already holds; None builds it
-    from the request body."""
+    """How an import's refusals about its owner-biosample-id field word it. When
+    `duplicate_value_detail` is None, the 409 for a repeated owner biosample id is
+    built from the request body."""
 
     field_label: str
     collides_with: str
@@ -268,7 +276,6 @@ class _OwnerFieldWording:
     duplicate_value_detail: str | None
 
 
-# For a caller whose request names the owner-biosample-id field
 _REQUEST_OWNER_FIELD_WORDING = _OwnerFieldWording(
     field_label="owner_biosample_id_field_name",
     collides_with="owner_biosample_id_field_name",
@@ -288,15 +295,6 @@ _PRESUBMIT_OWNER_FIELD_WORDING = _OwnerFieldWording(
         " nothing was written, so send the file again"
     ),
 )
-# A lock wait past the pool's command timeout surfaces as either of these.
-_LOCK_WAIT_ERRORS = (TimeoutError, asyncpg.QueryCanceledError)
-_AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
-_MSG_BULK_IMPORT_INTERRUPTED = "the batch waited on another import or edit on this study or for this owner and was interrupted; nothing was stored — resubmit the identical request"  # noqa: E501
-_MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL = "column {column!r} would become a new study-local field with the same name as a global field; rename it to the global field's internal_name {internal_name!r}, or link it to that global field with create-field"  # noqa: E501
-_MSG_BULK_IMPORT_OWNER_FIELD_NAMES_GLOBAL = "owner_biosample_id_field_name {name!r} would become a new study-local field with the same name as a global field; choose a different name"  # noqa: E501
-_MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
-_MSG_BULK_IMPORT_APPROVAL_STALE = f"nothing was created. {BIOSAMPLE_BULK_IMPORT_STALE_CODE}"
-_MSG_BULK_IMPORT_APPROVAL_STEPS = "If every column in {report} is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
 
 
 @router.post(PATH_BIOSAMPLE_BY_STUDY, status_code=201)
@@ -415,13 +413,11 @@ async def _with_import_error_mapping[T](
     The single place a biosample import's failures are translated, so every
     route that imports biosamples maps the same errors to the same statuses.
     `owner_field_wording` sets how refusals about the owner-biosample-id field
-    name it and what they say to change. `body` supplies the owner biosample id
-    and field name that a 409 for a repeated owner biosample id names, when the
-    wording builds that 409 from the request; with neither, that violation gets
-    the generic unique-violation message. Known composer-side validation errors
-    and DB-level violations become 422 / 409 responses; composer-specific
-    exceptions are caught first so their detail wins over the generic asyncpg
-    fallbacks.
+    name it and what they say to change. `body`, when given, supplies the owner
+    biosample id and field name for a 409 whose wording is built from the
+    request. Known composer-side validation errors and DB-level violations become
+    422 / 409 responses; composer-specific exceptions are caught first so their
+    detail wins over the generic asyncpg fallbacks.
     """
     owner_field_label = owner_field_wording.field_label
     try:

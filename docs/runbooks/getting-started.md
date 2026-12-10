@@ -598,8 +598,9 @@ The command sends the file to Qiita, which, in one all-or-nothing step:
   changes nothing in Qiita for it.
 
 The command writes the file back, with the `biosample_export_entity_id` of each
-biosample it created or found by sample name filled in, to the path `--output`
-names, and prints that path and any warnings as JSON:
+biosample it created, found by sample name, or found from an earlier run on the
+same file filled in, to the path `--output` names, and prints that path and any
+warnings as JSON:
 
 ```text
 {
