@@ -38,6 +38,7 @@ from qiita_common.api_paths import (
     PATH_STUDY_BY_IDX,
     PATH_STUDY_PREFIX,
 )
+from qiita_common.ena_accession import RUN_ACCESSION_FORM
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
     BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
@@ -1289,7 +1290,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_seqsample_create.add_argument(
         "--ena-run-accession",
-        help="ENA run accession (ERR…), if this sequenced_sample already has one",
+        help=f"ENA run accession ({RUN_ACCESSION_FORM}), if this sequenced_sample already has one",
     )
     _add_global_internal_names_arg(p_seqsample_create)
     p_seqsample_create.set_defaults(handler=_handle_sequenced_sample_create)
@@ -1300,7 +1301,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_seqsample_patch.add_argument("--sequenced-sample-idx", type=int, required=True)
     p_seqsample_patch.add_argument("--ena-experiment-accession")
-    p_seqsample_patch.add_argument("--ena-run-accession")
+    p_seqsample_patch.add_argument(
+        "--ena-run-accession", help=f"ENA run accession ({RUN_ACCESSION_FORM})"
+    )
     p_seqsample_patch.set_defaults(
         handler=_handle_patch,
         patch_model=SequencedSamplePatchRequest,
