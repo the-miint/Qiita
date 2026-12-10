@@ -286,13 +286,28 @@ def test_both_jobs_refuse_a_bad_roster(request, job, roster, match):
         pytest.param({}, "no taxonomy", id="empty"),
         pytest.param({**_TAXONOMY, 99: _TAXONOMY[1]}, "not in the roster", id="stray"),
         pytest.param(
-            [*_TAXONOMY.items(), (1, _TAXONOMY[2])], "more than one taxonomy row", id="repeated"
+            [*_TAXONOMY.items(), (1, _TAXONOMY[2])], "more than one lineage", id="two-lineages"
         ),
     ],
 )
 def test_stage_refuses_taxonomy_that_disagrees_with_the_roster(stage, taxonomy, match):
     with pytest.raises(ValueError, match=match):
         stage(taxonomy=taxonomy)
+
+
+def test_identical_repeated_taxonomy_rows_are_kept_once(stage, caplog):
+    repeated = [*_TAXONOMY.items(), (1, _TAXONOMY[1]), (1, _TAXONOMY[1]), (2, _TAXONOMY[2])]
+    with caplog.at_level(logging.WARNING):
+        out, _ = stage(taxonomy=repeated)
+    taxonomy = _rows(out["staging_dir"] / "reference_taxonomy.parquet")
+    assert taxonomy == [(DERIVED, f, *_TAXONOMY[f]) for f in (1, 2)]
+    assert "2 feature(s) have repeated taxonomy rows" in caplog.text
+
+
+def test_taxonomy_without_repeats_warns_of_none(stage, caplog):
+    with caplog.at_level(logging.WARNING):
+        stage()
+    assert "repeated taxonomy rows" not in caplog.text
 
 
 def test_a_failed_stage_leaves_nothing_staged(stage, tmp_path):
