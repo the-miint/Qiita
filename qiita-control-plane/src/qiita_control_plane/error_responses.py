@@ -4,8 +4,9 @@ Each status's meaning is written once, here. A route declares the statuses its
 own body can answer by number, `responses=error_responses(404, 409)`, and a
 FastAPI dependency declares its own with `raises`, so a status a guard answers
 reaches every route that depends on the guard (`declare_dependency_errors`).
-A helper whose status is chosen at runtime, or that answers fewer statuses
-than a helper it calls declares, declares its set with `raises` too.
+A helper whose status is chosen at runtime declares its set with `raises`, and
+so does a helper that answers fewer statuses than the mark of a helper that it
+calls.
 """
 
 from collections.abc import Callable, Iterator
@@ -101,9 +102,9 @@ def error_responses(*statuses: int) -> dict[int | str, dict[str, Any]]:
 
 
 def raises[F: Callable[..., Any]](*statuses: int) -> Callable[[F], F]:
-    """Declare the error statuses a dependency or helper can answer, where they
-    are not literals in its body (see the module docstring). Returns the function
-    unchanged apart from the mark."""
+    """Declare the error statuses a dependency can answer, or a helper's where
+    they are not literals in its body (see the module docstring). Returns the
+    function unchanged apart from the mark."""
     for status in statuses:
         error_response(status)  # fail at import on an undeclared status
 

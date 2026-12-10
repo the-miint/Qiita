@@ -231,16 +231,17 @@ def test_dependency_declares_what_its_body_raises(name: str) -> None:
 def test_raises_mark_covers_the_literal_statuses() -> None:
     """A mark may narrow what a marked callee declares (it knows the arguments it
     passes), but not leave out a literal status it or an unmarked callee raises."""
-    marked = {fn for route in _routes() for fn in _scan(route.endpoint).marked}
-    marked |= {fn for fn in _dependencies().values() if hasattr(fn, RAISES_ATTR)}
-    uncovered = {
-        _name(fn): sorted(own)
-        for fn in marked
-        if (
-            own := _scan(fn, bearer_exempt=True, add_marks=False).statuses
-            - getattr(fn, RAISES_ATTR)
-        )
-    }
+    pending = {fn for route in _routes() for fn in _scan(route.endpoint).marked}
+    pending |= {fn for fn in _dependencies().values() if hasattr(fn, RAISES_ATTR)}
+    checked: set[Fn] = set()
+    uncovered: dict[str, list[int]] = {}
+    while pending:
+        fn = pending.pop()
+        checked.add(fn)
+        scan = _scan(fn, bearer_exempt=True, add_marks=False)
+        pending |= scan.marked - checked
+        if own := scan.statuses - getattr(fn, RAISES_ATTR):
+            uncovered[_name(fn)] = sorted(own)
     assert not uncovered, f"these raise statuses beyond their @raises: {uncovered}"
 
 
