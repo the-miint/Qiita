@@ -2290,7 +2290,7 @@ async def test_list_studies_for_biosample_lists_only_readable_studies(ctx, read_
             ctx,
             study_idx=readable_idx,
             principal_idx=ctx["user_session"]["principal_idx"],
-            tier=Tier.VIEWER,
+            access_tier=Tier.VIEWER,
             granted_by_idx=wet_idx,
         )
     biosample_idx = await _seed_wet_biosample_in_studies(ctx, [readable_idx, hidden_idx])
@@ -2339,7 +2339,7 @@ async def test_list_studies_for_biosample_retired_link_is_no_read_path(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=wet_idx,
     )
     biosample_idx = await _seed_wet_biosample_in_studies(ctx, [study_idx, other_idx])
@@ -2363,7 +2363,7 @@ async def test_list_studies_for_biosample_retired_biosample_404(ctx):
         ctx,
         study_idx=study_idx,
         principal_idx=ctx["user_session"]["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=wet_idx,
     )
     biosample_idx = await _seed_wet_biosample_in_studies(ctx, [study_idx])
