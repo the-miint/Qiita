@@ -93,8 +93,20 @@ async def _write_taxonomy(conn: duckdb.DuckDBPyConnection, inputs: Inputs, out: 
     async with open_reference_taxonomy_stream(
         conn, reference_idx=inputs.source_reference_idx
     ) as rel:
-        conn.execute(f"CREATE TEMP TABLE source_taxonomy AS SELECT * FROM {rel}")
+        conn.execute(f"CREATE TEMP TABLE streamed_taxonomy AS SELECT * FROM {rel}")
     source = f"reference {inputs.source_reference_idx}"
+    # A source's lake taxonomy can repeat a feature's identical row, once per FASTA
+    # header that collapsed onto the feature (measured 2026-12-10 on
+    # HPRCr2-hg38-T2TCHM13v2.0-gencode49 v1.0: 11,801 features, up to 32 rows each,
+    # none with two lineages). Identical rows are one lineage; rows that differ are
+    # refused below.
+    warn_anomaly(
+        _LOG,
+        conn,
+        "SELECT feature_idx FROM streamed_taxonomy GROUP BY 1 HAVING count(*) > 1 ORDER BY 1",
+        f"feature(s) have repeated taxonomy rows in {source}; identical ones are kept once",
+    )
+    conn.execute("CREATE TEMP TABLE source_taxonomy AS SELECT DISTINCT * FROM streamed_taxonomy")
     if not conn.execute("SELECT EXISTS (FROM source_taxonomy)").fetchone()[0]:
         raise ValueError(f"{source} streamed no taxonomy; every host reference is loaded with one")
     n, first = anomaly(
@@ -112,7 +124,7 @@ async def _write_taxonomy(conn: duckdb.DuckDBPyConnection, inputs: Inputs, out: 
     )
     if n:
         raise ValueError(
-            f"{source} streamed more than one taxonomy row for {n} feature(s), e.g. {first}"
+            f"{source} streamed more than one lineage for {n} feature(s), e.g. {first}"
         )
     warn_anomaly(
         _LOG,
