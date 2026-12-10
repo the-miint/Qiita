@@ -26,7 +26,7 @@ _None yet._
 - `[operator]` (#1012) Run `make migrate` — adds `20261209000000_host_contig_flag_mask`: columns on `host_contig_flag` for a flag made by sequence, and a new, empty `host_contig_flag_mask_interval` table. No out-of-band setup.
 - `[operator]` (#1021) The same `make migrate` adds `20261210000000_metadata_field_tier_comment`: a new COMMENT on `qiita.metadata_field_tier`, no schema change.
 - `[operator]` (#N) The same `make migrate` adds `20261211000000_control_source_field`: inserts the `control_source` global biosample field (text, admin tier, not required); it fails if a `control_source` field already exists. No out-of-band setup.
-- `20261208000001_sequenced_sample_fastq_md5_skipped.sql`: lets `download_integrity_check` hold `fastq_md5_skipped` (ENA runs only); replaces two CHECKs, no row changes; plain `make migrate`, no setup. (#TBD)
+- `[operator]` (#TBD) The same `make migrate` adds `20261214000000_sequenced_sample_fastq_md5_skipped`: `download_integrity_check` may hold `fastq_md5_skipped` (ENA runs only); replaces two CHECKs, no row changes, no out-of-band setup.
 
 ### 4. Deploy
 
@@ -35,18 +35,7 @@ _None yet._
 ### 5. Verify
 
 - `[operator]` (#1012) `make verify-deploy`'s action list shows `host-reference-derive` 1.1.0. Its sync disables 1.0.0, whose YAML this PR deletes (no ticket ran it).
-- `[admin]` (#1016) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sra-reader-fn=ok`: the staged miint has `read_ncbi_sra_sequences` (mirror build `6f8c746c48` or later), which `download-ena-study` reads SRA runs with.
-- `[admin]` **The staged miint has duckdb-miint#536**, whose warning `ingest_ena_reads` reads to record an ENA run with an unchecked FASTQ as `fastq_md5_skipped`; an older build records it `fastq_md5`, with no error. Check for `insdc_accession_kind`, added in the same build; expect `1`. (#TBD)
-  ```bash
-  sudo -u qiita-orch bash -c 'set -a; source /etc/qiita/compute-orchestrator.env; set +a; \
-    /opt/qiita/compute-orchestrator/.venv/bin/python -' <<'EOF'
-  import duckdb
-  from qiita_common.duckdb_miint import miint_connect_config, miint_load_sql
-  c = duckdb.connect(config=miint_connect_config())
-  c.execute(miint_load_sql())
-  print(c.execute("SELECT count(*) FROM duckdb_functions() WHERE function_name = 'insdc_accession_kind'").fetchone()[0])
-  EOF
-  ```
+- `[admin]` (#1016) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sra-reader-fn=ok`: the staged miint has `read_ncbi_sra_sequences` (mirror build `6f8c746c48` or later), which `download-ena-study` reads SRA runs with. (#TBD) That build also has duckdb-miint#536's md5-skip warning, which `ingest_ena_reads` reads to record a run `fastq_md5_skipped`; under an older build such a run reads `fastq_md5`, with no error.
 
 ### 6. After the deploy verifies green
 
