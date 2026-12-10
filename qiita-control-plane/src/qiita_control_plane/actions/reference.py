@@ -11,12 +11,18 @@ from collections.abc import Mapping
 from typing import Any
 
 import asyncpg
-from qiita_common.api_paths import URL_ALIGNMENT_DEFINITION_STATUS
+from qiita_common.api_paths import (
+    URL_ALIGNMENT_DEFINITION_STATUS,
+    URL_MASK_DEFINITION_STATUS,
+    URL_PROCESSING_STATUS,
+)
 from qiita_common.models import (
     INDEX_TYPE_KREPP,
     NON_TERMINAL_WORK_TICKET_STATES,
     TERMINAL_WORK_TICKET_STATES,
     VALID_STATUS_TRANSITIONS,
+    MaskDefinitionStatus,
+    ProcessingStatus,
     ReferenceIndexState,
     ReferenceResponse,
     ReferenceStatus,
@@ -60,7 +66,7 @@ class NamedReferenceMissing(ValueError):
 
 async def hold_named_references(conn: asyncpg.Connection, params: Mapping[str, Any]) -> None:
     """Key-share lock each reference that `params` names, for the caller's transaction, so a
-    reference delete waits for the mint and then counts it (`assert_reference_deletable`).
+    reference delete waits for the write and then counts it (`assert_reference_deletable`).
     Raises `NamedReferenceMissing` for one already deleted."""
     require_transaction(conn)
     named = {v for k, v in params.items() if k.endswith(_REFERENCE_SETTING_SUFFIX)}
@@ -163,8 +169,8 @@ class ReferenceDeleteBlocked(Exception):
         elif processing_runs or read_masks:
             reason = (
                 f"{processing_runs} processing run(s) and {read_masks} read mask(s) name it"
-                " in their settings; a re-run of those settings would be refused, so it"
-                " cannot be deleted, with or without force"
+                f" in their settings; deprecate them first (PATCH {URL_PROCESSING_STATUS}"
+                f" / {URL_MASK_DEFINITION_STATUS}). Force does not override this"
             )
         elif in_flight:
             reason = (
@@ -205,21 +211,21 @@ async def assert_reference_deletable(
     tickets reference it (in-flight always; terminal unless force), if any
     alignment definition aligns against it, if it asserts any genome derivation, if
     any reference was derived from it, if a host-filter profile or profile change
-    names it, or if a processing run's or read mask's settings name it (all always,
-    even with force). Run this *before* any destructive step so a blocked delete
-    touches nothing.
+    names it, or if an active (or still-running) processing run's or read mask's
+    settings name it (all always, even with force). Run this *before* any destructive
+    step so a blocked delete touches nothing.
 
-    `hold=True` locks the reference row until the caller's transaction ends, which must
-    be a READ COMMITTED one (under REPEATABLE READ the counts after the wait would not
-    see what the wait was for). An INSERT of a row whose foreign key names the reference
-    (a work ticket, a genome derivation) takes a key-share lock on it, as a run or mask
-    mint does on each reference that its settings name (`hold_named_references`): one that
-    has not committed yet makes this wait and then count its row, and one that starts
-    later waits for the delete. So does a write that reads the reference through
-    `routes._helpers.share_reference_row` first (a contig flag or unflag, a derive, a
-    profile repoint). A write that leaves no such lock is not held out: a change to an
-    existing ticket's state, an alignment definition, whose reference is JSON, or a mask
-    minted through `POST /mask-definition`."""
+    `hold=True` locks the reference row until the caller's transaction ends, which must be a
+    READ COMMITTED one (under REPEATABLE READ the counts after the wait would not see what
+    the wait was for). An INSERT of a row whose foreign key names the reference (a work
+    ticket, a genome derivation) takes a key-share lock on it, as a run or mask mint or
+    return to active does on each reference that its settings name
+    (`hold_named_references`): one that has not committed yet makes this wait and then count
+    its row, and one that starts later waits for the delete. So does a write that reads the
+    reference through `routes._helpers.share_reference_row` first (a contig flag or unflag,
+    a derive, a profile repoint). A write that leaves no such lock is not held out: a change
+    to an existing ticket's state, an alignment definition, whose reference is JSON, or a
+    mask minted through `POST /mask-definition`."""
     lock = row_lock_clause(conn, "update" if hold else None)
     status = await conn.fetchval(
         f"SELECT status FROM qiita.reference WHERE reference_idx = $1{lock}", reference_idx
@@ -280,16 +286,26 @@ async def assert_reference_deletable(
         INDEX_TYPE_KREPP,
         ReferenceIndexState.REMOVED.value,
     )
+    # A deprecated run counts while a ticket of it is unfinished: an amplicon ticket
+    # leaves work_ticket.reference_idx NULL, so the ticket gate above cannot see it.
     processing_runs = await conn.fetchval(
-        f"SELECT count(*) FROM qiita.processing WHERE {_SETTING_NAMES_REFERENCE_SQL}",
+        "SELECT count(*) FROM qiita.processing p"
+        f" WHERE {_SETTING_NAMES_REFERENCE_SQL}"
+        "   AND (p.status = $3 OR EXISTS (SELECT 1 FROM qiita.work_ticket wt"
+        "        WHERE wt.processing_idx = p.processing_idx AND wt.state::text = ANY($4::text[])))",
         reference_idx,
         _REFERENCE_SETTING_SUFFIX,
+        ProcessingStatus.ACTIVE.value,
+        list(_WORK_TICKET_IN_FLIGHT_STATES),
     )
+    # A mask's SynDNA reference counts whatever the mask's status: the syndna export
+    # reads a deprecated mask's inserts from it.
     read_masks = await conn.fetchval(
         "SELECT count(*) FROM qiita.mask_definition"
-        f" WHERE {_SETTING_NAMES_REFERENCE_SQL} OR {SYNDNA_REFERENCE_SQL} = $1",
+        f" WHERE ({_SETTING_NAMES_REFERENCE_SQL} AND status = $3) OR {SYNDNA_REFERENCE_SQL} = $1",
         reference_idx,
         _REFERENCE_SETTING_SUFFIX,
+        MaskDefinitionStatus.ACTIVE.value,
     )
     if (
         alignment_definitions

@@ -14,6 +14,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_HOST_FILTER_PROFILE_BY_IDX,
+    URL_MASK_DEFINITION_STATUS,
+    URL_PROCESSING_STATUS,
     URL_REFERENCE_BY_IDX,
     URL_REFERENCE_PREFIX,
 )
@@ -1282,6 +1284,109 @@ async def test_delete_reference_blocked_by_a_read_mask_naming_it(
         assert "0 processing run(s) and 1 read mask(s)" in resp.json()["detail"]
         resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=unrelated))
         assert resp.status_code == 200, resp.text
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask["mask_idx"]
+        )
+
+
+async def _set_status(client, url, status):
+    body = {"status": status, "reason": "test"} if status == "deprecated" else {"status": status}
+    return await client.patch(url, json=body)
+
+
+async def test_a_deprecated_run_does_not_block_and_cannot_return_to_active(client, postgres_pool):
+    ref_idx = await _create_ref(client, f"del-deprecated-run-{uuid.uuid4()}")
+    run = await _mint_run_naming(postgres_pool, ref_idx)
+    status_url = URL_PROCESSING_STATUS.format(processing_idx=run["processing_idx"])
+    try:
+        assert (await _set_status(client, status_url, "deprecated")).status_code == 200
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+        assert resp.status_code == 200, resp.text
+
+        resp = await _set_status(client, status_url, "active")
+        assert resp.status_code == 409, resp.text
+        assert f"references [{ref_idx}], which do not exist" in resp.json()["detail"]
+        assert (
+            await postgres_pool.fetchval(
+                "SELECT status FROM qiita.processing WHERE processing_idx = $1",
+                run["processing_idx"],
+            )
+            == "deprecated"
+        )
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
+        )
+
+
+async def test_a_deprecated_run_with_an_unfinished_ticket_blocks(client, postgres_pool):
+    """The ticket is scoped to another reference, as an amplicon ticket names none."""
+    ref_idx = await _create_ref(client, f"del-deprecated-running-{uuid.uuid4()}")
+    carrier = await _create_ref(client, f"del-deprecated-carrier-{uuid.uuid4()}")
+    run = await _mint_run_naming(postgres_pool, ref_idx)
+    wt_idx, _, _ = await _seed_work_ticket(postgres_pool, carrier, "processing")
+    await postgres_pool.execute(
+        "UPDATE qiita.work_ticket SET processing_idx = $2 WHERE work_ticket_idx = $1",
+        wt_idx,
+        run["processing_idx"],
+    )
+    status_url = URL_PROCESSING_STATUS.format(processing_idx=run["processing_idx"])
+    try:
+        assert (await _set_status(client, status_url, "deprecated")).status_code == 200
+        resp = await client.delete(
+            URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params={"force": "true"}
+        )
+        assert resp.status_code == 409, resp.text
+        assert "1 processing run(s) and 0 read mask(s)" in resp.json()["detail"]
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", wt_idx
+        )
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
+        )
+
+
+@pytest.mark.parametrize(
+    ("names_reference", "deletable"),
+    [
+        (lambda idx: {"host_rype_reference_idx": idx}, True),
+        (lambda idx: {"resolved_syndna": {"reference_idx": idx}}, False),
+    ],
+    ids=["host-rype", "syndna"],
+)
+async def test_a_deprecated_read_mask_blocks_only_by_its_syndna_reference(
+    client, postgres_pool, human_admin_session, names_reference, deletable
+):
+    """The syndna export reads a deprecated mask's SynDNA reference, so that one keeps
+    blocking. A mask whose reference is gone cannot return to active."""
+    from qiita_control_plane.repositories.mask_definition import mint_mask_definition
+
+    ref_idx = await _create_ref(client, f"del-deprecated-mask-{uuid.uuid4()}")
+    version = f"v-{uuid.uuid4()}"
+    async with postgres_pool.acquire() as conn:
+        mask = await mint_mask_definition(
+            conn,
+            filter_workflow="ref-delete-test",
+            filter_version=version,
+            params={"filter_version": version, **names_reference(ref_idx)},
+            principal_idx=human_admin_session["principal_idx"],
+        )
+    status_url = URL_MASK_DEFINITION_STATUS.format(mask_idx=mask["mask_idx"])
+    try:
+        assert (await _set_status(client, status_url, "deprecated")).status_code == 200
+        resp = await client.delete(
+            URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params={"force": "true"}
+        )
+        if not deletable:
+            assert resp.status_code == 409, resp.text
+            assert "0 processing run(s) and 1 read mask(s)" in resp.json()["detail"]
+            return
+        assert resp.status_code == 200, resp.text
+        resp = await _set_status(client, status_url, "active")
+        assert resp.status_code == 409, resp.text
+        assert f"references [{ref_idx}], which do not exist" in resp.json()["detail"]
     finally:
         await postgres_pool.execute(
             "DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask["mask_idx"]

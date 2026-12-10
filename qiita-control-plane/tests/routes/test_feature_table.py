@@ -375,9 +375,7 @@ async def test_a_reference_since_deleted_is_refused_as_one(
     role_keyed_clients, amplicon_run, sortmerna_references
 ):
     """A run's params keep a deleted reference's idx, which names nothing to cite: alone
-    it is refused, and among other references it is named as deleted. The delete gate
-    refuses a reference a run names, so this state exists only where the reference was
-    deleted before that gate was added; the raw DELETE stands in for that delete."""
+    it is refused, and among other references it is named as deleted."""
     run, db = amplicon_run, role_keyed_clients["pool"]
     gone, kept = sortmerna_references
     for ref in (gone, kept):

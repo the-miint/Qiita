@@ -62,6 +62,7 @@ from qiita_common.models import (
     ProcessingSummary,
 )
 
+from ..actions.reference import NamedReferenceMissing, hold_named_references
 from ..auth.guards import require_human, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..definition_similarity import EquivalenceRefused, refuse_deprecating_with_joining_equivalences
@@ -288,7 +289,8 @@ async def update_processing_status_route(
     re-supplying the replacement clears it.
 
     Deprecating is refused (409) while the run is a side of a joining output
-    equivalence, `same` or `similar` (`definition_similarity`).
+    equivalence, `same` or `similar` (`definition_similarity`). Returning it to active
+    is refused (409) when a reference its settings name has been deleted.
 
     system_admin only (`processing:lifecycle`).
     """
@@ -306,8 +308,12 @@ async def update_processing_status_route(
                 superseded_by=body.superseded_by,
                 principal_idx=caller.principal_idx,
             )
+            if body.status is ProcessingStatus.ACTIVE:
+                await hold_named_references(conn, json.loads(row["params"]))
     except ProcessingNotFound:
         raise HTTPException(status_code=404, detail=_MSG_PROCESSING_NOT_FOUND)
+    except NamedReferenceMissing as exc:
+        raise HTTPException(status_code=409, detail=f"{exc}; it cannot be set active") from exc
     except EquivalenceRefused as exc:
         raise equivalence_refused_http(exc) from exc
     except asyncpg.ForeignKeyViolationError as exc:
