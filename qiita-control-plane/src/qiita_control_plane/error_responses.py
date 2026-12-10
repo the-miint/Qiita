@@ -5,9 +5,9 @@ own body can answer by number, `responses=error_responses(404, 409)`, and a
 FastAPI dependency declares its own with `raises`, so a status a guard answers
 reaches every route that depends on the guard (`declare_dependency_errors`).
 
-`tests/test_openapi_error_responses.py` holds both to the code: it reads each
-route's body and each dependency's body for the statuses they raise, and fails
-when one is not declared. Where a status is not a literal the test can read
+A test holds both to the code: it reads each route's body and each
+dependency's body for the statuses they raise, and fails when one is not
+declared. Where a status is not a literal the test can read
 (one chosen at runtime), the function that raises it declares the set with
 `raises`, and the test reads that instead of the body.
 """
@@ -67,7 +67,7 @@ _DESCRIPTIONS: dict[int, str] = {
     ),
     404: "The resource, or one the request names, does not exist or is hidden from the caller.",
     409: "The request conflicts with the stored state; detail says how.",
-    410: "The resource the request names exists but is deprecated or retired for this use.",
+    410: "The action or workflow version the request runs exists but is deprecated.",
     412: "If-Match did not match the resource's current ETag; read it again.",
     413: "The request, or a list in it, is larger than this route accepts.",
     422: (

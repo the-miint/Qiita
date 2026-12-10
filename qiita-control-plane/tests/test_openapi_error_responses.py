@@ -13,7 +13,6 @@ Pure unit: the app is imported, not started, and the source is parsed.
 import ast
 import importlib
 import inspect
-import sys
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -132,7 +131,9 @@ def _declared_raises(node: FunctionNode) -> frozenset[int] | None:
             and isinstance(decorator.func, ast.Name)
             and decorator.func.id == "raises"
         ):
-            return frozenset(_status_of(arg) for arg in decorator.args)  # type: ignore[misc]
+            statuses = [_status_of(arg) for arg in decorator.args]
+            assert None not in statuses, f"@raises on {node.name} takes literal statuses"
+            return frozenset(s for s in statuses if s is not None)
     return None
 
 
@@ -300,7 +301,9 @@ def test_every_declared_422_can_find_the_validation_schema() -> None:
     assert "HTTPValidationError" in app.openapi()["components"]["schemas"]
 
 
-def test_scanner_reads_this_module_tree() -> None:
-    """Guard the reader itself: it must find the route modules it walks."""
-    assert f"{_PACKAGE}.routes.biosample" in _modules()
-    assert sys.modules[_PACKAGE].__file__ is not None
+def test_reader_finds_every_route_and_a_known_status() -> None:
+    """Guard the reader itself: it locates every route, and it reads a status
+    that a route body is known to raise through a helper."""
+    assert all(_node_of(route.endpoint) is not None for route in _routes())
+    roster = next(r for r in _routes() if r.name == "resolve_biosample_roster")
+    assert 422 in _body_scan(*_node_of(roster.endpoint)).statuses  # type: ignore[misc]
