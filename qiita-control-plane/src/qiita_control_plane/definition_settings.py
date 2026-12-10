@@ -29,7 +29,7 @@ groups are computed from):
   2c. every reference the edit adds to the params exists (`reference_missing`). Each
      one the new params name is held as a mint holds it (`hold_named_references`),
      before the group lock, so an edit waiting out a reference delete does not hold
-     it;
+     the group lock meanwhile;
   3. the edit changes something, and no other definition of the kind has the new
      params (`SettingsEditRefused`, `no_change` / `params_taken`; a concurrent mint
      of the same params that the check misses hits the `params_hash` UNIQUE
@@ -137,8 +137,7 @@ async def edit_definition_settings(
         raise SettingsEditInvalid(
             f"an {kind.value} has no workflow or version column; edit its params"
         )
-    # Before the group lock: the hold waits out a reference delete in flight, which must
-    # not keep every deprecation and decision waiting on the group lock meanwhile.
+    # Step 2c, taken before the group lock (module docstring).
     before = await fetch_definition(conn, kind, idx)
     if before is None:
         raise DefinitionNotFound(kind, idx)
