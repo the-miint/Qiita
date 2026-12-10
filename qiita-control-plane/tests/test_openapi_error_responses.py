@@ -296,7 +296,8 @@ def test_exception_refuses_a_status_its_mark_does_not_declare(build: Callable[[]
 
 
 async def test_retired_status_refuses_a_status_its_mark_does_not_declare() -> None:
-    """Its `raises` mark is built from RETIRED_STATUSES; the check comes before any read."""
+    """`resolve_linked_study_entity`'s `raises` mark is built from RETIRED_STATUSES;
+    it checks `retired_status` before any read."""
     with pytest.raises(ValueError, match="not in"):
         await resolve_linked_study_entity(
             None,
