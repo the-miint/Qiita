@@ -73,6 +73,7 @@ async def mig(postgres_pool):
         "lane_2": sequenced_sample_idxs[1],
         "other_biosample": sequenced_sample_idxs[2],
         "lanes_biosample_idx": biosample_idxs[0],
+        "lane_1_prep_sample": prep_sample_idxs[0],
         "other_biosample_idx": biosample_idxs[1],
     }
     await teardown_entity_graph(
@@ -300,3 +301,25 @@ async def test_releasing_the_last_holder_waits_for_a_new_holder_and_keeps_the_cl
                 await adder_tr.rollback()
             await _clear_experiments(mig["pool"], mig["lane_1"], mig["lane_2"])
     assert excinfo.value.constraint_name == _ONE_BIOSAMPLE
+
+
+async def test_a_prep_sample_holding_an_experiment_accession_cannot_change_biosample(mig):
+    """The claim names the biosample its holders are of. Moving a holder's
+    prep_sample to another biosample would leave the accession under a sample the
+    claim does not name, so the move is refused; with no accession held it is not
+    this rule's business."""
+    move = "UPDATE qiita.prep_sample SET biosample_idx = $2 WHERE idx = $1"
+    accession = unique_accession("SRX")
+    async with mig["pool"].acquire() as conn:
+        tr = conn.transaction()
+        await tr.start()
+        try:
+            await conn.execute(move, mig["lane_1_prep_sample"], mig["other_biosample_idx"])
+            await conn.execute(move, mig["lane_1_prep_sample"], mig["lanes_biosample_idx"])
+            await _set_experiment(conn, mig["lane_1"], accession)
+            with pytest.raises(asyncpg.CheckViolationError) as excinfo:
+                await conn.execute(move, mig["lane_1_prep_sample"], mig["other_biosample_idx"])
+        finally:
+            await tr.rollback()
+    assert excinfo.value.constraint_name == "prep_sample_biosample_held_by_ena_experiment"
+    assert accession in str(excinfo.value)
