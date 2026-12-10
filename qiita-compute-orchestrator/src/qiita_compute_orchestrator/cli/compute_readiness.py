@@ -348,8 +348,8 @@ fi
 # rather than in a pipeline, because a pipeline's status is the LAST command's —
 # `if VAR="$(python ... | tr ...)"` reads tr's 0 and reports ok on every failure.
 #
-# The row name stays a literal at each call site: the script-vs-parser parity
-# test reads `<key>=<value>` out of this script's text.
+# Each row name appears literally in the generated script: the script-vs-parser
+# parity test reads `<key>=<value>` out of its text.
 #
 # MODULE_PROBE_RC keeps the module's exit code for a probe whose codes mean more than
 # ok/fail (node-cache), and MODULE_PROBE_ERR keeps its output on success too.

@@ -294,10 +294,8 @@ def test_probe_script_checks_egress_from_compute_one_row_per_host_set():
 
 
 def test_probe_script_runs_every_module_probe_through_one_helper():
-    """native-import, ena-from-compute, sra-from-compute and node-cache share one capture
-    path, so they cannot drift into different ideas of what reaches the operator's `err=`
-    field. Each row name appears literally in the generated script, where
-    `_parse_probe_log` and the script-vs-parser parity test read it."""
+    """Every module probe goes through one capture path, so none can drift into its own
+    idea of what reaches the operator's `err=` field."""
     script = cr.build_probe_script(path_scratch="/scratch/qiita")
     assert script.count("run_module_probe() {") == 1
     assert script.count("run_module_probe qiita_compute_orchestrator.") == 4
