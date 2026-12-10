@@ -4499,7 +4499,9 @@ async def test_create_biosample_study_link_nonexistent_biosample(ctx, caller_key
     resp = await _post_study_link(ctx[caller_key], study_idx, missing_idx)
 
     assert resp.status_code == 404, resp.text
-    assert resp.json() == {"detail": f"biosample {missing_idx} not found"}
+    assert resp.json() == {
+        "detail": resource_not_found_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, missing_idx)
+    }
 
 
 @_BIOSAMPLE_STATE_CALLERS
@@ -4615,7 +4617,11 @@ async def test_create_biosample_study_link_unowned_retired_biosample(ctx):
 
     link_row = await _fetch_link_row(ctx["pool"], biosample_idx=biosample_idx, study_idx=study_idx)
     outcome = (resp.status_code, resp.json(), link_row)
-    assert outcome == (404, {"detail": f"biosample {biosample_idx} not found"}, None)
+    assert outcome == (
+        404,
+        {"detail": resource_not_found_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx)},
+        None,
+    )
 
 
 async def test_create_biosample_study_link_already_linked_active(ctx):
