@@ -2161,7 +2161,8 @@ async def resolve_biosample_roster(
 
 @biosample_router.post(
     PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
-    responses={422: {"description": "The preflight cannot be presubmitted"}},
+    responses=error_responses(409, 503)
+    | {422: {"description": "The preflight cannot be presubmitted"}},
 )
 async def presubmit_preflight_route(
     body: PreflightPresubmitRequest,
