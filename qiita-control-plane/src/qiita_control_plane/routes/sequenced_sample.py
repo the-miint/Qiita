@@ -161,8 +161,7 @@ _BIOSAMPLE_LINK_TRIGGER_NAME = "prep_sample_to_study_reject_without_biosample_li
 
 # The two ENA-accession rules, named because both the create and the PATCH
 # constraint maps below key on them. The experiment rule is the trigger of
-# this name, which raises a unique_violation naming it as the constraint
-# (db/migrations/20261215000000_sequenced_sample_ena_experiment_shared_by_runs.sql).
+# this name, which raises a unique_violation naming it as the constraint.
 _ENA_EXPERIMENT_ACCESSION_ONE_BIOSAMPLE = "sequenced_sample_ena_experiment_accession_one_biosample"
 _ENA_RUN_ACCESSION_UNIQUE = "sequenced_sample_ena_run_accession_unique"
 
