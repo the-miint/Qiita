@@ -629,8 +629,8 @@ object holds all 12,924 reads as unpaired spots, while ENA's FASTQs pair 3,652 o
 check that ran: `fastq_md5` for a run from ENA whether or not the Portal reported counts
 to compare. A run from ENA with any FASTQ that miint read without checking its md5 (below) is
 `fastq_md5_skipped` instead; the job reads that from the warning that miint writes to
-`miint_warnings()`. When a run reads `fastq_md5` though a file went unchecked is listed
-on `IntegrityCheck` (`qiita_common/models/ena_import.py`).
+`miint_warnings()`. The cases where a run reads `fastq_md5` though a file went unchecked
+are listed on `IntegrityCheck` (`qiita_common/models/ena_import.py`).
 
 **md5 verification.** `read_ena_sequences` verifies each FASTQ it downloads against
 ENA's published `fastq_md5` by default (`verify_md5`, duckdb-miint#172; see miint's
