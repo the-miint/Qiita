@@ -57,7 +57,7 @@ _SETTING_NAMES_REFERENCE_SQL = (
 
 
 class NamedReferenceMissing(ValueError):
-    """Settings being minted name references that do not exist."""
+    """Settings being minted or returned to active name references that do not exist."""
 
     def __init__(self, reference_idxs: list[int]) -> None:
         self.reference_idxs = reference_idxs
@@ -169,8 +169,10 @@ class ReferenceDeleteBlocked(Exception):
         elif processing_runs or read_masks:
             reason = (
                 f"{processing_runs} processing run(s) and {read_masks} read mask(s) name it"
-                f" in their settings; deprecate them first (PATCH {URL_PROCESSING_STATUS}"
-                f" / {URL_MASK_DEFINITION_STATUS}). Force does not override this"
+                " in their settings. An active run or mask stops blocking once deprecated"
+                f" (PATCH {URL_PROCESSING_STATUS} / {URL_MASK_DEFINITION_STATUS}), a"
+                " deprecated run once its tickets finish; a mask's SynDNA reference blocks"
+                " whatever the mask's status. Force does not override this"
             )
         elif in_flight:
             reason = (
@@ -211,8 +213,9 @@ async def assert_reference_deletable(
     tickets reference it (in-flight always; terminal unless force), if any
     alignment definition aligns against it, if it asserts any genome derivation, if
     any reference was derived from it, if a host-filter profile or profile change
-    names it, or if an active (or still-running) processing run's or read mask's
-    settings name it (all always, even with force). Run this *before* any destructive
+    names it, or if an active processing run or read mask, a deprecated run with an
+    unfinished ticket, or any mask as its SynDNA reference names it in its settings (all
+    always, even with force). Run this *before* any destructive
     step so a blocked delete touches nothing.
 
     `hold=True` locks the reference row until the caller's transaction ends, which must be a

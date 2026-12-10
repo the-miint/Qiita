@@ -22,7 +22,9 @@ from qiita_common.api_paths import (
 from qiita_common.models import (
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
+    MaskDefinitionStatus,
     Platform,
+    ProcessingStatus,
 )
 from qiita_common.models.reference import GenomeSource, ReferenceStatus
 
@@ -1290,8 +1292,10 @@ async def test_delete_reference_blocked_by_a_read_mask_naming_it(
         )
 
 
-async def _set_status(client, url, status):
-    body = {"status": status, "reason": "test"} if status == "deprecated" else {"status": status}
+async def _set_status(client, url, status, reason=None):
+    body = (
+        {"status": status.value} if reason is None else {"status": status.value, "reason": reason}
+    )
     return await client.patch(url, json=body)
 
 
@@ -1300,11 +1304,13 @@ async def test_a_deprecated_run_does_not_block_and_cannot_return_to_active(clien
     run = await _mint_run_naming(postgres_pool, ref_idx)
     status_url = URL_PROCESSING_STATUS.format(processing_idx=run["processing_idx"])
     try:
-        assert (await _set_status(client, status_url, "deprecated")).status_code == 200
+        assert (
+            await _set_status(client, status_url, ProcessingStatus.DEPRECATED, "test")
+        ).status_code == 200
         resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
         assert resp.status_code == 200, resp.text
 
-        resp = await _set_status(client, status_url, "active")
+        resp = await _set_status(client, status_url, ProcessingStatus.ACTIVE)
         assert resp.status_code == 409, resp.text
         assert f"references [{ref_idx}], which do not exist" in resp.json()["detail"]
         assert (
@@ -1312,7 +1318,7 @@ async def test_a_deprecated_run_does_not_block_and_cannot_return_to_active(clien
                 "SELECT status FROM qiita.processing WHERE processing_idx = $1",
                 run["processing_idx"],
             )
-            == "deprecated"
+            == ProcessingStatus.DEPRECATED
         )
     finally:
         await postgres_pool.execute(
@@ -1333,7 +1339,9 @@ async def test_a_deprecated_run_with_an_unfinished_ticket_blocks(client, postgre
     )
     status_url = URL_PROCESSING_STATUS.format(processing_idx=run["processing_idx"])
     try:
-        assert (await _set_status(client, status_url, "deprecated")).status_code == 200
+        assert (
+            await _set_status(client, status_url, ProcessingStatus.DEPRECATED, "test")
+        ).status_code == 200
         resp = await client.delete(
             URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params={"force": "true"}
         )
@@ -1343,6 +1351,43 @@ async def test_a_deprecated_run_with_an_unfinished_ticket_blocks(client, postgre
         await postgres_pool.execute(
             "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", wt_idx
         )
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
+        )
+
+
+async def test_a_return_to_active_waits_for_a_delete_and_is_refused(client, postgres_pool):
+    """The status route holds the references a run names, so a return to active during a
+    delete waits for it and then finds the reference gone."""
+    ref_idx = await _create_ref(client, f"del-racing-reactivate-{uuid.uuid4()}")
+    run = await _mint_run_naming(postgres_pool, ref_idx)
+    status_url = URL_PROCESSING_STATUS.format(processing_idx=run["processing_idx"])
+    patch = None
+    try:
+        resp = await _set_status(client, status_url, ProcessingStatus.DEPRECATED, "test")
+        assert resp.status_code == 200, resp.text
+        async with postgres_pool.acquire() as deleter:
+            pending = deleter.transaction()
+            await pending.start()
+            try:
+                await assert_reference_deletable(deleter, ref_idx, force=False, hold=True)
+                await deleter.execute(
+                    "DELETE FROM qiita.reference WHERE reference_idx = $1", ref_idx
+                )
+                patch = asyncio.create_task(
+                    _set_status(client, status_url, ProcessingStatus.ACTIVE)
+                )
+                await asyncio.wait_for(until_blocked_by(postgres_pool, deleter, patch), 10)
+                assert not patch.done(), "the return to active must wait for the delete"
+            except BaseException:
+                await cancel_unfinished(patch)
+                await pending.rollback()
+                raise
+            await pending.commit()
+        resp = await patch
+        assert resp.status_code == 409, resp.text
+        assert f"references [{ref_idx}], which do not exist" in resp.json()["detail"]
+    finally:
         await postgres_pool.execute(
             "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
         )
@@ -1375,7 +1420,9 @@ async def test_a_deprecated_read_mask_blocks_only_by_its_syndna_reference(
         )
     status_url = URL_MASK_DEFINITION_STATUS.format(mask_idx=mask["mask_idx"])
     try:
-        assert (await _set_status(client, status_url, "deprecated")).status_code == 200
+        assert (
+            await _set_status(client, status_url, MaskDefinitionStatus.DEPRECATED, "test")
+        ).status_code == 200
         resp = await client.delete(
             URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params={"force": "true"}
         )
@@ -1384,7 +1431,7 @@ async def test_a_deprecated_read_mask_blocks_only_by_its_syndna_reference(
             assert "0 processing run(s) and 1 read mask(s)" in resp.json()["detail"]
             return
         assert resp.status_code == 200, resp.text
-        resp = await _set_status(client, status_url, "active")
+        resp = await _set_status(client, status_url, MaskDefinitionStatus.ACTIVE)
         assert resp.status_code == 409, resp.text
         assert f"references [{ref_idx}], which do not exist" in resp.json()["detail"]
     finally:
