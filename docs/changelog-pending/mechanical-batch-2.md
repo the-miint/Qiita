@@ -15,3 +15,9 @@
   `qiita_common.parquet.RowGroupBuffer` holds the buffer-to-`ROW_GROUP_SIZE_BYTES` loop
   that the masked-read export, the reference genome export and the control plane's cursor
   export each carried; the files they write are unchanged.
+- **The study lookup models live in `qiita_common.models.study` (#TBD).**
+  `StudyAccessionField`, `StudyLookupKey`, `StudyLookupRequest` and
+  `StudyLookupByAccessionRequest`, with the deprecated `StudyLookupByAccessionResponse`
+  alias, moved there from `models/biosample.py`. Imports through
+  `qiita_common.models` are unchanged, and so is the OpenAPI schema; code importing them
+  from `qiita_common.models.biosample` directly has to import from `models.study`.
