@@ -124,8 +124,7 @@ class TerminologyTermResponse(BaseModel):
     that `TerminologyTermRef.term_id` holds when a stored value is read.
     `label` is the term's display name. Neither is constrained beyond what
     qiita.terminology_term holds (NOT NULL, possibly empty), so a stored row
-    never fails the response. `is_obsolete` marks a term its source retired; an
-    import still accepts it, so it stays in the list for a client to filter.
+    never fails the response. `is_obsolete` marks a term its source retired.
     """
 
     term_id: str
@@ -137,10 +136,12 @@ class MissingValueReasonResponse(BaseModel):
     """One qiita.missing_value_reason row: a reason a metadata value may be
     written in place of a value. `name` is the reason as written in a metadata
     file (such as `not provided`); `description` says when it applies.
+    `is_obsolete` marks a reason retired from the curated set.
     """
 
     name: Annotated[str, Field(min_length=1)]
     description: str | None
+    is_obsolete: bool
 
 
 # A terminology's `active` state is not terminal: reloading the same

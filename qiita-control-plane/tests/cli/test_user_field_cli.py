@@ -84,7 +84,7 @@ def test_prep_sample_list_terms_requires_field():
 def test_missing_value_reason_list_gets_the_catalog(monkeypatch, capsys):
     """Tests the case where `qiita missing-value-reason list` runs: it GETs the
     catalog with no parameters and prints the body as it came."""
-    body = [{"name": "not provided", "description": "a value may be given later"}]
+    body = [{"name": "not provided", "description": "given later", "is_obsolete": False}]
 
     captured = _run(monkeypatch, ["missing-value-reason", "list"], response_json=body)
 

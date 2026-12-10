@@ -1755,12 +1755,7 @@ async def read_global_field_terms(
     snapshot: TxConnFactory, *, spec: EntityMetadataSpec, internal_name: str
 ) -> list[TerminologyTermResponse]:
     """Read a global field's terms for a GET /<entity>-global-field/{internal_name}/term
-    route, every query in one snapshot.
-
-    The response is a bare list, as the global-field list
-    (`list_<entity>_global_fields`) is, because a list can be paged by an
-    `after=<term_id>` query parameter and a `Link: <...>; rel="next"` header
-    without a change to the path or the shape. A terminology over
+    route, every query in one snapshot. A terminology over
     MAX_GLOBAL_FIELD_TERMS is refused rather than truncated.
     """
     try:

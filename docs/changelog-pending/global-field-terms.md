@@ -15,5 +15,5 @@
   read scope and no study access.
 - **`qiita missing-value-reason list` prints the missing-value reasons (#TBD).** A
   metadata file may write one, such as `not provided`, in place of a global field's value.
-  It reads `GET /missing-value-reason`, which returns each reason's `name` and
-  `description` and needs no login.
+  It reads `GET /missing-value-reason`, which returns each reason's `name`,
+  `description` and `is_obsolete`, and needs no login.

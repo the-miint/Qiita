@@ -1173,6 +1173,16 @@ async def fetch_missing_value_reason_names(
     return frozenset(r["name"] for r in rows)
 
 
+async def fetch_missing_value_reasons(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
+) -> list[asyncpg.Record]:
+    """Return (name, description, is_obsolete) for every qiita.missing_value_reason
+    row, in the order the migrations seeded them."""
+    return await pool_or_conn.fetch(
+        "SELECT name, description, is_obsolete FROM qiita.missing_value_reason ORDER BY idx"
+    )
+
+
 async def fetch_terminology_term_idxs_by_term_ids(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
@@ -2899,11 +2909,7 @@ async def fetch_global_field_terms(
     """Return (term_id, label, is_obsolete) for every term in the terminology
     bound to the global field `internal_name` of spec.global_field_table, in byte
     order of term_id, so the order does not move with the server's locale.
-
-    Obsolete terms are included, as the import's term lookup
-    (`fetch_terminology_term_idxs_by_term_ids`) accepts them. An import also
-    takes a missing-value reason in place of a term; GET /missing-value-reason
-    lists those.
+    Obsolete terms are included.
 
     Takes a connection so the caller can hold every read to one snapshot.
     Raises GlobalFieldNotFoundError or GlobalFieldTermsRefused.
@@ -2937,6 +2943,8 @@ async def fetch_global_field_terms(
             f"global field {internal_name!r} has more than {MAX_GLOBAL_FIELD_TERMS}"
             " terms, the most a response lists",
         )
+    # No is_obsolete filter: an import accepts an obsolete term, so the list a
+    # user writes a file from has to hold it too.
     rows = await conn.fetch(
         "SELECT term_id, label, is_obsolete FROM qiita.terminology_term"
         " WHERE terminology_idx = $1"
