@@ -57,11 +57,9 @@ _None yet._
   preflights stored on 2026-12-04 was 520,192 bytes, about 694 KB once
   encoded). (#N)
 - (#1040) `POST /api/v1/study/lookup-by-accession`, `POST /api/v1/biosample/lookup-by-accession`
-  and `POST /api/v1/biosample/lookup-by-matrix-tube-id` are removed, and a POST to them answers
-  405. A client still on them moves to `POST /api/v1/study/lookup` / `POST /api/v1/biosample/lookup`
-  with the values in `values` (was `accessions` / `matrix_tube_ids`), the column in `key` (was
-  `accession_field`, or `matrix_tube_id` for the tube route), and `"return_key": "idx"` to keep
-  idxs, since the default is `export_entity_id`.
+  and `POST /api/v1/biosample/lookup-by-matrix-tube-id` are removed and answer 405. Clients move
+  to `POST /api/v1/study/lookup` / `POST /api/v1/biosample/lookup`; the field mapping is in
+  the #1040 changelog entry.
 
 ## Deployed history
 
