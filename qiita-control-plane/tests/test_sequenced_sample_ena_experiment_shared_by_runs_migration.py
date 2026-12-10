@@ -323,3 +323,35 @@ async def test_a_prep_sample_holding_an_experiment_accession_cannot_change_biosa
             await tr.rollback()
     assert excinfo.value.constraint_name == "prep_sample_biosample_held_by_ena_experiment"
     assert accession in str(excinfo.value)
+
+
+async def test_a_move_of_the_prep_sample_waits_for_an_uncommitted_claim_and_is_refused(mig):
+    """A claim not yet committed is invisible to a move in another transaction, and
+    setting the accession does not touch the foreign key, so nothing else locks the
+    prep_sample. The claim holds it FOR SHARE: the move must wait, then see the
+    committed accession and be refused; otherwise both commit and the claim names a
+    biosample its holder has left."""
+    move = "UPDATE qiita.prep_sample SET biosample_idx = $2 WHERE idx = $1"
+    accession = unique_accession("SRX")
+    async with mig["pool"].acquire() as claimer, mig["pool"].acquire() as mover:
+        task, committed = None, False
+        claimer_tr = claimer.transaction()
+        await claimer_tr.start()
+        try:
+            await _set_experiment(claimer, mig["lane_1"], accession)
+            task = asyncio.create_task(
+                mover.execute(move, mig["lane_1_prep_sample"], mig["other_biosample_idx"])
+            )
+            await asyncio.wait_for(until_blocked_by(mig["pool"], claimer, task), timeout=10)
+            assert not task.done()
+            await claimer_tr.commit()
+            committed = True
+            with pytest.raises(asyncpg.CheckViolationError) as excinfo:
+                await asyncio.wait_for(task, timeout=10)
+        finally:
+            await cancel_unfinished(task)
+            if not committed:
+                await claimer_tr.rollback()
+            await _clear_experiments(mig["pool"], mig["lane_1"])
+    assert excinfo.value.constraint_name == "prep_sample_biosample_held_by_ena_experiment"
+    assert accession in str(excinfo.value)
