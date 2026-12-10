@@ -568,7 +568,7 @@ no reads for has only those checksums (`sra_checksums`), and one it reports a
 run read from ENA is checked against `fastq_md5` (below) and, when the Portal reports
 counts, against them too. The
 check applied is recorded beside the source (`download_integrity_check`), or
-`fastq_md5_skipped` when miint skipped one. What each
+`fastq_md5_skipped` when miint read one of the run's FASTQs without checking its md5. What each
 check covers and misses, including the read count ENA reports for some paired runs, is
 on `IntegrityCheck` and `_check_portal_counts`.
 
