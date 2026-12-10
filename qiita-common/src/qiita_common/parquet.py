@@ -1,6 +1,11 @@
 """Shared Parquet helpers used across qiita services."""
 
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
 
 # DuckDB COPY option sets for the Parquet qiita writes, one per kind of file. A writer
 # picks the set for where its file ends up; there is no unqualified set to reach for.
@@ -60,10 +65,52 @@ PARQUET_OPTS_INTERMEDIATE: str = _copy_options(PARQUET_COMPRESSION_INTERMEDIATE)
 
 # The `ROW_GROUP_SIZE_BYTES '64MB'` cap above, as an int, for writers that size row
 # groups themselves. DuckDB's MB is decimal (its MiB is binary), so this is 64,000,000;
-# a test pins the two equal. Sizing by encoded bytes (not a fixed row count) is what
+# a test pins the two equal. Sizing by bytes (not a fixed row count) is what
 # keeps row groups sane across qiita's varying row widths — a fixed row count large
 # enough for narrow reads is far too big for wide rows.
 ROW_GROUP_SIZE_BYTES: int = 64_000_000
+
+
+class RowGroupBuffer:
+    """Feeds a `pyarrow.parquet.ParquetWriter` one row group per `threshold` bytes of
+    buffered Arrow data (default `ROW_GROUP_SIZE_BYTES`), rather than one per batch.
+
+    A writer fed each incoming batch as it arrives writes one row group per batch. The
+    data plane streams ~2048-row DuckDB chunks and a cursor yields fetch-sized ones, so
+    that fragments a file into many small row groups: worse compression and worse
+    row-group pruning. Buffering to the threshold writes fewer, larger groups, at a peak
+    memory bounded by it. The size counted is the batches' in-memory `nbytes`;
+    `ROW_GROUP_SIZE_BYTES` says why bytes rather than rows.
+
+    The caller owns the writer: it is created before the first batch, so an empty input
+    still produces a valid, typed Parquet, and the caller closes it after `flush()`.
+    """
+
+    def __init__(self, writer: pq.ParquetWriter, *, threshold: int = ROW_GROUP_SIZE_BYTES):
+        self._writer = writer
+        self._threshold = threshold
+        self._buffered: list[pa.Table] = []
+        self._buffered_bytes = 0
+
+    def add(self, data: pa.Table | pa.RecordBatch) -> None:
+        """Buffer `data`, writing the buffer as one row group once it reaches the
+        threshold."""
+        import pyarrow as pa  # noqa: PLC0415
+
+        table = data if isinstance(data, pa.Table) else pa.Table.from_batches([data])
+        self._buffered.append(table)
+        self._buffered_bytes += table.nbytes
+        if self._buffered_bytes >= self._threshold:
+            self.flush()
+
+    def flush(self) -> None:
+        """Write whatever is buffered as one row group."""
+        import pyarrow as pa  # noqa: PLC0415
+
+        if self._buffered:
+            self._writer.write_table(pa.concat_tables(self._buffered))
+            self._buffered = []
+            self._buffered_bytes = 0
 
 
 def validate_parquet_path(path: Path) -> str:

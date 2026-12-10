@@ -15,20 +15,3 @@
   `qiita_common.parquet.RowGroupBuffer` holds the buffer-to-`ROW_GROUP_SIZE_BYTES` loop
   that the masked-read export, the reference genome export and the control plane's cursor
   export each carried; the files they write are unchanged.
-- **The study lookup models live in `qiita_common.models.study` (#TBD).**
-  `StudyAccessionField`, `StudyLookupKey`, `StudyLookupRequest` and
-  `StudyLookupByAccessionRequest`, with the deprecated `StudyLookupByAccessionResponse`
-  alias, moved there from `models/biosample.py`. Imports through
-  `qiita_common.models` are unchanged, and so is the OpenAPI schema; code importing them
-  from `qiita_common.models.biosample` directly has to import from `models.study`.
-- **A sequenced sample's `ena_run_accession` must be a run accession (#TBD).** Create
-  (`POST /sequencing-run/{R}/sequenced-pool/{P}/sequenced-sample`) and
-  `PATCH /sequenced-sample/{idx}` answer `422` to an experiment, sample or study accession,
-  or text of no accession form, instead of storing it for a later download to expand to
-  every run under it.
-- **`scripts/lake-gc.sh` attaches the catalog `READ_ONLY` for a report (#TBD).** Only
-  `--reclaim` and `--reclaim-orphans` attach it writable, so a report cannot change the
-  catalog even if a `dry_run` argument were wrong. A new integration test runs the report
-  with the real `duckdb` 2.0.0 CLI against a catalog whose data path the account cannot
-  write; CI's `setup-libduckdb` action installs that CLI (`cli: "true"`) from the same
-  release as libduckdb.
