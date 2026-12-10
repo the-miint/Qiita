@@ -106,6 +106,7 @@ from ..auth.guards import (
     caller_metadata_tiers,
     classify_owned_resource_refusal,
     filter_studies_caller_can_read,
+    no_read_path_detail,
     raise_for_owned_resource_refusal,
     require_complete_profile,
     require_eligible_owner,
@@ -1978,7 +1979,7 @@ async def _admit_biosample_reader(
     if not readable and row["owner_idx"] != user.principal_idx:
         raise HTTPException(
             status_code=403,
-            detail=f"caller has no read path to biosample {biosample_idx}",
+            detail=no_read_path_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx),
         )
     return row, readable
 

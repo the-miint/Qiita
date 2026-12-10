@@ -58,7 +58,11 @@ from qiita_common.models.biosample import BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LE
 from run_preflight import InputSampleIdentifiers, InputSampleIdentity, load_db_bytes
 
 from qiita_control_plane import preflight_presubmit
-from qiita_control_plane.auth.guards import resource_not_found_detail, resource_not_owned_detail
+from qiita_control_plane.auth.guards import (
+    no_read_path_detail,
+    resource_not_found_detail,
+    resource_not_owned_detail,
+)
 from qiita_control_plane.repositories import _sample_helpers as sample_helpers
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.exported_entity import EntityKind
@@ -2301,7 +2305,7 @@ async def test_list_studies_for_biosample_lists_only_readable_studies(ctx, read_
         "studies": [await study_list_item(ctx["pool"], readable_idx)],
         "count": 1,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert (resp.status_code, resp.json()) == (200, expected)
 
@@ -2324,7 +2328,12 @@ async def test_list_studies_for_biosample_owner_without_a_readable_study(ctx):
 
     resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
 
-    expected = {"studies": [], "count": 0, "truncated": False, "caller_system_role": "user"}
+    expected = {
+        "studies": [],
+        "count": 0,
+        "truncated": False,
+        "caller_system_role": SystemRole.USER,
+    }
     assert (resp.status_code, resp.json()) == (200, expected)
 
 
@@ -2349,7 +2358,7 @@ async def test_list_studies_for_biosample_retired_link_is_no_read_path(ctx):
 
     resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
 
-    expected_detail = f"caller has no read path to biosample {biosample_idx}"
+    expected_detail = no_read_path_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx)
     assert (resp.status_code, resp.json()) == (403, {"detail": expected_detail})
 
 
@@ -2371,7 +2380,10 @@ async def test_list_studies_for_biosample_retired_biosample_404(ctx):
 
     resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
 
-    expected = (404, {"detail": resource_not_found_detail("biosample", biosample_idx)})
+    expected = (
+        404,
+        {"detail": resource_not_found_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx)},
+    )
     assert (resp.status_code, resp.json()) == expected
 
 

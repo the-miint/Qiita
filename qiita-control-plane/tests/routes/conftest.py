@@ -16,6 +16,7 @@ import secrets
 import uuid
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
+from functools import partial
 from typing import NamedTuple, get_args
 
 import pytest
@@ -36,7 +37,7 @@ from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import FieldDataType
 from qiita_common.models.reference import Tier
 
-from qiita_control_plane.auth.guards import resource_not_found_detail
+from qiita_control_plane.auth.guards import no_read_path_detail, resource_not_found_detail
 from qiita_control_plane.repositories import UpdatableTable
 from qiita_control_plane.repositories._sample_helpers import EntityMetadataSpec, SampleEntityKind
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
@@ -1073,9 +1074,9 @@ class SampleStudyListSurface(NamedTuple):
     idx_param: str  # the path placeholder naming the sample
     metadata_spec: EntityMetadataSpec
     read_scope: Scope  # what the read requires
-    # The 403 detail for a regular user with no grant on any linked study,
-    # formatted with sample_idx.
-    regular_user_refusal: str
+    # The 403 detail for a regular user with no grant on any linked study, given
+    # the sample's idx.
+    regular_user_refusal: Callable[[int], str]
     # Whether a retired sample answers 404 rather than its roster.
     hides_retired_sample: bool
 
@@ -1085,7 +1086,7 @@ BIOSAMPLE_STUDY_LIST_SURFACE = SampleStudyListSurface(
     idx_param="biosample_idx",
     metadata_spec=BIOSAMPLE_METADATA_SPEC,
     read_scope=Scope.BIOSAMPLE_READ,
-    regular_user_refusal="caller has no read path to biosample {sample_idx}",
+    regular_user_refusal=partial(no_read_path_detail, BIOSAMPLE_METADATA_SPEC.entity_kind),
     hides_retired_sample=True,
 )
 PREP_SAMPLE_STUDY_LIST_SURFACE = SampleStudyListSurface(
@@ -1093,7 +1094,9 @@ PREP_SAMPLE_STUDY_LIST_SURFACE = SampleStudyListSurface(
     idx_param="prep_sample_idx",
     metadata_spec=PREP_SAMPLE_METADATA_SPEC,
     read_scope=Scope.PREP_SAMPLE_READ,
-    regular_user_refusal=f"requires system_role at least {str(SystemRole.WET_LAB_ADMIN)!r}",
+    regular_user_refusal=lambda _sample_idx: (
+        f"requires system_role at least {str(SystemRole.WET_LAB_ADMIN)!r}"
+    ),
     hides_retired_sample=False,
 )
 
@@ -1264,7 +1267,7 @@ async def assert_sample_study_list(
         assert (resp.status_code, scope_refused) == (403, True), resp.text
         return
     refusals = {
-        "regular_user": (403, surface.regular_user_refusal.format(sample_idx=sample_idx)),
+        "regular_user": (403, surface.regular_user_refusal(sample_idx)),
         "anonymous": (401, "authentication required"),
     }
     if surface.hides_retired_sample:

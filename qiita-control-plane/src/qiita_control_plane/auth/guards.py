@@ -807,6 +807,11 @@ def resource_retired_detail(resource_label: str, resource_idx: int) -> str:
     return f"{resource_label} {resource_idx} is retired"
 
 
+def no_read_path_detail(resource_label: str, resource_idx: int) -> str:
+    """The 403 detail for a read refused because no read path admits the caller."""
+    return f"caller has no read path to {resource_label} {resource_idx}"
+
+
 def resource_not_owned_detail(resource_label: str, resource_idx: int) -> str:
     """The 403 detail for an action refused because someone else owns the resource."""
     return f"caller does not own {resource_label} {resource_idx}"
