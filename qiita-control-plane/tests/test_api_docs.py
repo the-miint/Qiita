@@ -1,4 +1,5 @@
-"""Tests for the self-hosted OpenAPI docs surface.
+"""Tests for the self-hosted OpenAPI docs surface, and for what the spec and
+routing say about the lookup routes.
 
 FastAPI's default `/docs` and `/redoc` pull Swagger UI / ReDoc JS+CSS from
 the jsdelivr CDN, which renders blank behind a strict CSP or on a host (or
@@ -70,7 +71,7 @@ async def test_openapi_schema_served_lookups_not_deprecated(url):
     assert r.json()["paths"][url]["post"].get("deprecated", False) is False
 
 
-# The removed lookup routes have no constants left, so their segments are spelled here.
+# These paths have no constants; the segments are spelled here.
 @pytest.mark.parametrize(
     "url",
     [
@@ -80,8 +81,8 @@ async def test_openapi_schema_served_lookups_not_deprecated(url):
     ],
 )
 async def test_removed_lookup_routes_answer_405(url):
-    """Tests the case where a client still POSTs to a removed lookup route: 405,
-    as the changelog promises."""
+    """Tests the case where a client still POSTs to a removed lookup route: the
+    path still matches an `{idx}` route, which takes no POST, so it answers 405."""
     async with _client() as ac:
         r = await ac.post(url, json={})
     assert (r.status_code, r.json()) == (405, {"detail": "Method Not Allowed"})
