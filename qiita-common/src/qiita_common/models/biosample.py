@@ -1278,7 +1278,7 @@ class StudyListItem(BaseModel):
     handle, its title, and its BioProject and ENA study accessions. Both
     accession columns are nullable until their submissions succeed. A study the
     caller can read only through its public default is a `StudyListPublicItem`
-    instead.
+    instead; `record_view` tells the two apart.
     """
 
     study_idx: Annotated[int, Field(gt=0)]

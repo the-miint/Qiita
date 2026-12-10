@@ -2276,17 +2276,24 @@ async def _seed_wet_biosample_in_studies(ctx, study_idxs: list[int]) -> int:
     return biosample_idx
 
 
-@pytest.mark.parametrize("read_path", ["viewer_grant", PUBLIC_DEFAULT_CASE])
+_READ_PATH_VIEW = {
+    "owner": StudyRecordView.FULL,
+    "viewer_grant": StudyRecordView.SUMMARY,
+    PUBLIC_DEFAULT_CASE: StudyRecordView.PUBLIC,
+}
+
+
+@pytest.mark.parametrize("read_path", list(_READ_PATH_VIEW))
 async def test_list_studies_for_biosample_lists_only_readable_studies(ctx, read_path):
     """Tests the case where a regular user may read one of a biosample's two linked
-    studies, through a grant or a public default: 200 listing that study alone,
-    with its handle and title, and nothing of the other. Through the public
-    default it carries no study_idx key.
+    studies, as its owner, through a grant or through a public default: 200
+    listing that study alone at its record view, and nothing of the other.
+    Through the public default it carries no study_idx key.
     """
     wet_idx = ctx["wet_session"]["principal_idx"]
     readable_idx = await _seed_study(
         ctx,
-        owner_idx=wet_idx,
+        owner_idx=ctx["user_session"]["principal_idx"] if read_path == "owner" else wet_idx,
         suffix="roster-readable",
         default_tier=Tier.PUBLIC if read_path == PUBLIC_DEFAULT_CASE else None,
     )
@@ -2303,9 +2310,8 @@ async def test_list_studies_for_biosample_lists_only_readable_studies(ctx, read_
 
     resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
 
-    view = StudyRecordView.PUBLIC if read_path == PUBLIC_DEFAULT_CASE else StudyRecordView.SUMMARY
     expected = {
-        "studies": [await study_list_item(ctx["pool"], readable_idx, view)],
+        "studies": [await study_list_item(ctx["pool"], readable_idx, _READ_PATH_VIEW[read_path])],
         "count": 1,
         "truncated": False,
         "caller_system_role": SystemRole.USER,

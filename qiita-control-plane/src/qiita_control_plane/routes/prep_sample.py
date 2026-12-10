@@ -78,8 +78,8 @@ async def list_studies_for_prep_sample(
     _role: Principal = Depends(require_role_at_least(SystemRole.WET_LAB_ADMIN)),
 ) -> StudyListResponse:
     """List the studies this prep_sample is actively linked to, ascending by
-    study_idx, each with its export_entity_id, title, and BioProject and ENA
-    study accessions.
+    study_idx, each with its export_entity_id, title, BioProject and ENA study
+    accessions, and record_view.
 
     Caller must be a HumanUser with Scope.PREP_SAMPLE_READ and system_role at
     least wet_lab_admin; 404 on a missing prep_sample. Retired
@@ -102,7 +102,7 @@ async def list_studies_for_prep_sample(
             entity_idx=prep_sample_idx,
             limit=SAMPLE_STUDIES_HARD_CAP + 1,
         )
-    # wet_lab_admin and above read every study in full.
+    # The role gate admits only METADATA_BYPASS_ROLE and above, who read every study in full.
     return build_study_list_response(rows, caller_system_role=user.system_role, record_views=None)
 
 

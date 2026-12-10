@@ -1921,8 +1921,8 @@ async def list_studies_for_biosample(
     _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
 ) -> StudyListResponse:
     """List the studies that this biosample is actively linked to and the caller
-    may read, ascending by study_idx, each with its export_entity_id, title, and
-    BioProject and ENA study accessions.
+    may read, ascending by study_idx, each with its export_entity_id, title,
+    BioProject and ENA study accessions, and record_view.
 
     Admits the callers that GET /biosample/{biosample_idx} admits
     (`_admit_biosample_reader`), with its 401, 403 and 404s. METADATA_BYPASS_ROLE
