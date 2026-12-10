@@ -7,7 +7,9 @@ be declared with `raises` on the function that chooses it. A 500 is an unplanned
 failure any route can answer, so it is not declared.
 
 The reader follows a call only by name or `module.name`; it does not follow a
-method call or a callable passed as an argument.
+method call or a callable passed as an argument. It reads a status only from a
+bare `HTTPException(...)` or `JSONResponse(...)`, not another response class or
+a qualified name such as `responses.JSONResponse`.
 
 Pure unit: the app is imported, not started, and the source is parsed.
 """
@@ -23,11 +25,13 @@ from typing import Any
 import pytest
 from fastapi.dependencies.utils import get_flat_params
 from fastapi.routing import APIRoute
+from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER
 from starlette import status as starlette_status
 
 from qiita_control_plane.actions.align_rerun import AlignRerunRefused
 from qiita_control_plane.error_responses import RAISES_ATTR, dependency_statuses
 from qiita_control_plane.main import app
+from qiita_control_plane.routes._helpers import resolve_linked_study_entity
 from qiita_control_plane.stored_feature_table import CohortError
 
 _PACKAGE = "qiita_control_plane"
@@ -289,3 +293,34 @@ def test_exception_refuses_a_status_its_mark_does_not_declare(build: Callable[[]
     """Their routes' `raises` marks are built from STATUSES, so a status outside it fails."""
     with pytest.raises(ValueError, match="not in"):
         build()
+
+
+async def test_retired_status_refuses_a_status_its_mark_does_not_declare() -> None:
+    """Its `raises` mark is built from RETIRED_STATUSES; the check comes before any read."""
+    with pytest.raises(ValueError, match="not in"):
+        await resolve_linked_study_entity(
+            None,
+            spec=None,
+            fetch_row=None,
+            entity_idx=1,
+            metadata_idx_column="x",
+            study_idx=1,
+            noun="x",
+            retired_status=410,
+            retired_detail="x",
+            unlinked_detail="x",
+        )
+
+
+@pytest.mark.parametrize(
+    ("status", "header"), [("403", STALE_TOKEN_SCOPE_HEADER), ("503", "Retry-After")]
+)
+def test_every_declared_status_carries_its_header(status: str, header: str) -> None:
+    entries = [
+        operation["responses"][status]
+        for item in app.openapi()["paths"].values()
+        for operation in item.values()
+        if status in operation.get("responses", {})
+    ]
+    assert entries
+    assert all(header in entry.get("headers", {}) for entry in entries)

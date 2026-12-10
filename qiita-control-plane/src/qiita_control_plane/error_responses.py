@@ -75,8 +75,8 @@ _RETRY_AFTER_HEADER = {
 _STALE_SCOPE_HEADER = {
     STALE_TOKEN_SCOPE_HEADER: {
         "description": (
-            "Present when the token predates a scope the caller's role now grants;"
-            " sign in again for a fresh token."
+            "Present on a missing-scope 403 when the caller's role grants the scope"
+            " but the token does not carry it; a token minted with that scope fixes it."
         ),
         "schema": {"type": "string"},
     }
