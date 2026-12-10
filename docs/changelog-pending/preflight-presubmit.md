@@ -14,7 +14,8 @@
   to the primary study on first use; and each standard input sample is checked
   to name an existing biosample. The response returns the preflight with the new
   biosamples' export ids written in, plus warnings for input samples flagged
-  do-not-use and for studies a retired control biosample was not linked to. When
+  do-not-use, for studies a retired control biosample was not linked to, and for
+  studies whose link to a control biosample is retired and was left so. When
   any input sample or project cannot be resolved, nothing is written and the
   route answers 422 listing every problem. Only negative controls with a
   template (only `extraction_blank` has one) are supported, and two such

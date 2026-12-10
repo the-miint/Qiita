@@ -120,6 +120,7 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
+from ..natural_key_resolution import classify_roster, fetch_roster_facts
 from ..preflight_presubmit import (
     LegacySampleNameFieldError,
     MalformedPreflightError,
@@ -171,7 +172,6 @@ from ..repositories.exported_entity import (
     require_export_entity_id,
 )
 from ..repositories.study_access import CallerMetadataTiers
-from ..roster_resolution import classify_roster, fetch_roster_facts
 from ._field_exception import (
     delete_field_exception_or_raise,
     put_and_map_field_exception,
@@ -377,18 +377,24 @@ async def _with_import_error_mapping[T](
     route that imports biosamples answers identically. `body` supplies the owner
     biosample id and field name that a 409 for a repeated owner biosample id
     names; with None, that violation gets the generic unique-violation message.
+    With a `body`, a refusal about the owner-biosample-id field names the request
+    field that chose it and says what to change; with None, the caller never named
+    the field, so the refusal names it in plain words with no remediation.
     Known composer-side validation errors and DB-level violations become 422 /
     409 responses; composer-specific exceptions are caught first so their detail
     wins over the generic asyncpg fallbacks.
     """
+    # Name the owner-biosample-id field the way its caller knows it
+    owner_field_label = (
+        "owner biosample id field name" if body is None else "owner_biosample_id_field_name"
+    )
     try:
         return await operation()
     except BiosampleOwnerIdFieldCollisionError as exc:
+        collides_with = "the owner biosample id field name" if body is None else owner_field_label
         raise HTTPException(
             status_code=422,
-            detail=(
-                f"metadata key {exc.display_name!r} collides with the owner biosample id field name"
-            ),
+            detail=f"metadata key {exc.display_name!r} collides with {collides_with}",
         )
     except BiosampleOwnerIdMissingValueError as exc:
         # owner_biosample_id_value matches a missing_value_reason name.
@@ -412,7 +418,7 @@ async def _with_import_error_mapping[T](
         raise HTTPException(
             status_code=409,
             detail=(
-                f"owner biosample id field name {exc.display_name!r} is"
+                f"{owner_field_label} {exc.display_name!r} is"
                 " already bound to a global field on this study"
             ),
         )
@@ -420,21 +426,23 @@ async def _with_import_error_mapping[T](
         # The named field exists on this study but does not declare that
         # its values are unique within it, so it cannot serve as the
         # owner's identifier.
+        remedy = "" if body is None else "; make it unique or name a different field"
         raise HTTPException(
             status_code=409,
             detail=(
-                f"owner biosample id field name {exc.display_name!r} does not"
-                " declare its values unique within this study"
+                f"{owner_field_label} {exc.display_name!r} does not"
+                f" declare its values unique within this study{remedy}"
             ),
         )
     except StudyFieldDataTypeNotTextError as exc:
         # The named field exists on this study but stores something other
         # than text, so it cannot hold the identifier as submitted.
+        remedy = "" if body is None else "; name a different field"
         raise HTTPException(
             status_code=409,
             detail=(
-                f"owner biosample id field name {exc.display_name!r} does not store"
-                f" text (data_type is {exc.data_type!r})"
+                f"{owner_field_label} {exc.display_name!r} does not store"
+                f" text (data_type is {exc.data_type!r}){remedy}"
             ),
         )
     except asyncpg.UniqueViolationError as exc:
@@ -2093,7 +2101,7 @@ async def resolve_biosample_roster(
     """Resolve a pool roster to biosample_idx + study links, by any external
     identifier of each entity, in one round trip.
 
-    The rules live in `roster_resolution`; this route gathers the facts and
+    The rules live in `natural_key_resolution`; this route gathers the facts and
     maps the outcome. Any unresolved row refuses the whole roster with a 422
     whose `detail` is an `AllOrNothingFailure` naming every problem, so a
     submitter fixes the sheet once rather than one miss per attempt.

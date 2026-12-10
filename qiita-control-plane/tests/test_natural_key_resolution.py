@@ -18,7 +18,7 @@ from qiita_common.models import (
     StudyRef,
 )
 
-from qiita_control_plane.roster_resolution import (
+from qiita_control_plane.natural_key_resolution import (
     BIOSAMPLE_REF_SPEC,
     STUDY_REF_SPEC,
     RefLookup,

@@ -1224,7 +1224,7 @@ async def test_post_biosample_metadata_owner_id_collision_422(ctx):
     )
     assert resp.status_code == 422
     assert shared_name in resp.json()["detail"]
-    assert "owner biosample id field name" in resp.json()["detail"]
+    assert "owner_biosample_id_field_name" in resp.json()["detail"]
 
 
 async def test_post_biosample_owner_id_missing_value_marker_422(ctx):
@@ -3765,6 +3765,46 @@ async def test_presubmit_preflight_route_tube_taken_after_lookup_409(
         "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
     )
     expected = (409, {"detail": "matrix_tube_id already in use"}, 1)
+    assert (resp.status_code, resp.json(), linked_count) == expected
+
+
+async def test_presubmit_preflight_route_owner_field_not_unique_409(ctx, build_amplicon_preflight):
+    """Tests the case where the project's study already has a field named like the
+    one presubmit stores a created control's owner biosample id in, and that field
+    is not unique in the study: the route answers 409 naming the field without the
+    request-field wording, since the caller never named it, and creates nothing."""
+    preflight_bytes, _, bioproject = _amplicon_preflight_with_one_usable_sample(
+        build_amplicon_preflight,
+        AMPLICON_CONTROL_SAMPLE,
+        ("biosample_accession", "matrix_tube_id"),
+    )
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+    await seed_local_study_field(
+        ctx["pool"],
+        spec=BIOSAMPLE_METADATA_SPEC,
+        study_idx=study_idx,
+        display_name=preflight_presubmit.CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD,
+        created_by_idx=ctx["wet_session"]["principal_idx"],
+    )
+
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(preflight_bytes)
+    )
+
+    linked_count = await ctx["pool"].fetchval(
+        "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    owner_field = preflight_presubmit.CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD
+    expected_detail = (
+        f"owner biosample id field name {owner_field!r} does not declare its values"
+        " unique within this study"
+    )
+    expected = (409, {"detail": expected_detail}, 0)
     assert (resp.status_code, resp.json(), linked_count) == expected
 
 
@@ -7609,12 +7649,12 @@ async def test_import_biosamples_bulk_preview_existing_owner_field_unusable(ctx,
     resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, payload)
 
     expected_details = {
-        "linked": f"owner biosample id field name {owner_field!r} is already bound to a"
+        "linked": f"owner_biosample_id_field_name {owner_field!r} is already bound to a"
         " global field on this study",
-        "not-text": f"owner biosample id field name {owner_field!r} does not store text"
-        " (data_type is 'numeric')",
-        "not-unique": f"owner biosample id field name {owner_field!r} does not declare its"
-        " values unique within this study",
+        "not-text": f"owner_biosample_id_field_name {owner_field!r} does not store text"
+        " (data_type is 'numeric'); name a different field",
+        "not-unique": f"owner_biosample_id_field_name {owner_field!r} does not declare its"
+        " values unique within this study; make it unique or name a different field",
     }
     assert (resp.status_code, resp.json()["detail"]) == (409, expected_details[unusable])
     assert await _bulk_study_counts(ctx, study_idx) == (0, 2)

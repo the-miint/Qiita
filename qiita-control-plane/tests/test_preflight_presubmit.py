@@ -27,7 +27,7 @@ from run_preflight import (
     ProjectIdentity,
 )
 from run_preflight.constants import SAMPLE_TYPE_STANDARD
-from run_preflight.db import ProjectIdentifiers
+from run_preflight.db import ProjectIdentifiers, create_db
 
 from qiita_control_plane.preflight_presubmit import (
     CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD,
@@ -110,10 +110,11 @@ PROJECT_IDENTITIES = {
 }
 
 # Biosample 29 is retired and linked to study 101 only, and biosample 28 is
-# retired with no links; study 101 holds a biosample 25 whose sample_name is "S5"
+# retired with no links; biosample 27 is live, with a retired link to study 102;
+# study 101 holds a biosample 25 whose sample_name is "S5"
 FACTS = PreflightPresubmitFacts(
     biosample_by_key={
-        "biosample_accession": {"SAMN1": 21, "SAMN8": 28, "SAMN9": 29},
+        "biosample_accession": {"SAMN1": 21, "SAMN7": 27, "SAMN8": 28, "SAMN9": 29},
         "ena_sample_accession": {},
         "export_entity_id": {"QB22": 22},
         "matrix_tube_id": {TUBE: 23},
@@ -125,6 +126,7 @@ FACTS = PreflightPresubmitFacts(
     },
     legacy_sample_name_matches={101: {"S5": 25}},
     links_of_retired_biosamples={28: frozenset(), 29: frozenset({101})},
+    retired_links_of_live_biosamples={27: frozenset({102})},
 )
 
 
@@ -285,6 +287,23 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
                 ]
             ),
             id="control-resolves-retired",
+        ),
+        pytest.param(
+            [_sample(26, sample_type="extraction_blank", accession="SAMN7", secondaries=(2,))],
+            False,
+            PreflightPresubmitPlan(
+                study_links_to_add=[(27, 101)],
+                warnings=[
+                    _item(
+                        RequestItemWarning,
+                        26,
+                        "the link between the biosample with biosample_accession 'SAMN7' and"
+                        " the study with export_entity_id 'QS2' is retired, so presubmit does"
+                        " not relink them",
+                    )
+                ],
+            ),
+            id="control-resolves-live-with-retired-link",
         ),
         pytest.param(
             [_sample(10, sample_type="extraction_blank", tube="404", secondaries=(2,))],
@@ -514,6 +533,24 @@ def test_classify_preflight_project_not_in_run_raises():
         )
 
 
+def test_load_preflight_control_templates_keys_are_library_control_types():
+    """Tests the case where the packaged templates are checked against the sample
+    types kl-run-preflight's schema defines: every template is keyed by one of its
+    non-standard sample types, so a misspelled key cannot silently leave that
+    control type with no template."""
+    conn = create_db(":memory:")
+    try:
+        cursor = conn.execute("SELECT name FROM sample_type")
+        sample_type_rows = cursor.fetchall()
+    finally:
+        conn.close()
+    library_control_types = {name for (name,) in sample_type_rows} - {SAMPLE_TYPE_STANDARD}
+
+    template_keys = set(load_preflight_control_templates())
+    unknown_keys = template_keys - library_control_types
+    assert unknown_keys == set()
+
+
 async def _seed_caller_and_study(
     conn: asyncpg.Connection, bioproject: str | None = None
 ) -> tuple[int, int, str]:
@@ -565,11 +602,12 @@ async def _seed_biosample(
 async def test_fetch_presubmit_facts(postgres_pool):
     """Tests the case where input samples are named by external identifiers: a
     live and a retired biosample are found, the retired one with every link row
-    it has, a value naming nothing is absent, and a do-not-use input sample is
-    not looked up."""
+    it has and the live one with its retired links, a value naming nothing is
+    absent, and a do-not-use input sample is not looked up."""
     async with rolled_back(postgres_pool) as conn:
-        # One live biosample by accession; one retired, by tube, with a retired
-        # link to a second study; one that only a do-not-use input sample names
+        # One live biosample by accession, with a retired link to a second study;
+        # one retired, by tube, with a retired link to that study; one that only a
+        # do-not-use input sample names
         caller_idx, study_idx, bioproject = await _seed_caller_and_study(conn)
         _, other_study_idx, _ = await _seed_caller_and_study(conn)
         live_accession = unique_ena_accession("SAMN")
@@ -577,7 +615,11 @@ async def test_fetch_presubmit_facts(postgres_pool):
             conn,
             caller_idx=caller_idx,
             primary_study_idx=study_idx,
+            secondary_study_idxs=(other_study_idx,),
             biosample_accession=live_accession,
+        )
+        await retire_biosample_to_study_link(
+            conn, biosample_idx=live_idx, study_idx=other_study_idx, retired_by_idx=caller_idx
         )
         tube = unique_matrix_tube_id()
         retired_idx = await _seed_biosample(
@@ -625,6 +667,7 @@ async def test_fetch_presubmit_facts(postgres_pool):
         study_by_key={**NO_STUDIES, "bioproject_accession": {bioproject: study_idx}},
         legacy_sample_name_matches={},
         links_of_retired_biosamples={retired_idx: frozenset({study_idx, other_study_idx})},
+        retired_links_of_live_biosamples={live_idx: frozenset({other_study_idx})},
     )
     assert facts == expected
 
@@ -1017,6 +1060,69 @@ async def test_presubmit_preflight_links_existing_control(postgres_pool, build_a
     uploaded_control = by_sample_name(input_sample_identities, AMPLICON_CONTROL_SAMPLE)
     returned_control = by_sample_name(returned_identities, AMPLICON_CONTROL_SAMPLE)
     assert returned_control.biosample == uploaded_control.biosample
+
+
+@pytest.mark.db
+async def test_presubmit_preflight_existing_control_retired_link_warned(
+    postgres_pool, build_amplicon_preflight
+):
+    """Tests the case where a control's tube names an existing active biosample
+    whose link to the project's study is retired: the link stays retired, the
+    preflight is returned, and a warning names the biosample and the study."""
+    original = build_amplicon_preflight().read_bytes()
+    original_identities, _ = read_preflight(original)
+    control = by_sample_name(original_identities, AMPLICON_CONTROL_SAMPLE)
+    preflight_bytes = edit_preflight(
+        original,
+        keep={control.input_sample_idx},
+        clear={control.input_sample_idx: ("biosample_accession",)},
+    )
+    input_sample_identities, project_identities = read_preflight(preflight_bytes)
+    (project_identity,) = project_identities.values()
+    bioproject = project_identity.identifiers.bioproject_accession
+    tube = normalize_matrix_tube_id(control.biosample.matrix_tube_id)
+
+    async with rolled_back(postgres_pool) as conn:
+        # The control's biosample lives in another study; its link to the
+        # project's study is retired
+        caller_idx, study_idx, _ = await _seed_caller_and_study(conn, bioproject)
+        _, other_study_idx, _ = await _seed_caller_and_study(conn)
+        biosample_idx = await _seed_biosample(
+            conn,
+            caller_idx=caller_idx,
+            primary_study_idx=other_study_idx,
+            secondary_study_idxs=(study_idx,),
+            matrix_tube_id=tube,
+        )
+        await retire_biosample_to_study_link(
+            conn, biosample_idx=biosample_idx, study_idx=study_idx, retired_by_idx=caller_idx
+        )
+
+        result = await _presubmit(conn, preflight_bytes, caller_idx)
+        linked_study_idxs = await _fetch_active_linked_study_idxs(conn, biosample_idx)
+
+    # Each do-not-use input sample is warned about, and the control's warning
+    # comes in its own place among them
+    retired_link_warning = RequestItemWarning(
+        item_id=control.locator,
+        message=f"sample_name {control.sample_name!r}: the link between the biosample with"
+        f" matrix_tube_id {tube!r} and the study with bioproject_accession {bioproject!r}"
+        " is retired, so presubmit does not relink them",
+    )
+    expected_warnings = []
+    for input_sample_identity in input_sample_identities:
+        if input_sample_identity.input_sample_idx == control.input_sample_idx:
+            expected_warnings.append(retired_link_warning)
+        else:
+            expected_warnings.extend(do_not_use_warnings([input_sample_identity]))
+    expected_result = PreflightPresubmitResult(
+        presubmitted_preflight=result.presubmitted_preflight,
+        problems=[],
+        warnings=expected_warnings,
+        item_count=len(input_sample_identities) + len(project_identities),
+    )
+    expected = (expected_result, [other_study_idx])
+    assert (result, linked_study_idxs) == expected
 
 
 @pytest.mark.db

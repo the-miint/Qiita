@@ -44,6 +44,14 @@ from run_preflight import (
 )
 from run_preflight.constants import SAMPLE_TYPE_STANDARD
 
+from qiita_control_plane.natural_key_resolution import (
+    BIOSAMPLE_REF_SPEC,
+    STUDY_REF_SPEC,
+    ResolvedRef,
+    fetch_by_key,
+    lookup_ref,
+    resolve_ref,
+)
 from qiita_control_plane.preflight import open_blob, ref_from_record
 from qiita_control_plane.repositories import require_transaction
 from qiita_control_plane.repositories._sample_helpers import (
@@ -54,6 +62,7 @@ from qiita_control_plane.repositories._sample_helpers import (
     resolve_unique_field_values,
 )
 from qiita_control_plane.repositories.biosample import (
+    fetch_active_study_idxs_by_biosample_idx,
     fetch_biosample_idxs_by_natural_key,
     fetch_biosamples_by_idxs,
     fetch_study_idxs_by_biosample_idx,
@@ -65,14 +74,6 @@ from qiita_control_plane.repositories.exported_entity import (
     fetch_export_entity_ids_by_idx,
 )
 from qiita_control_plane.repositories.study_access import CallerMetadataTiers
-from qiita_control_plane.roster_resolution import (
-    BIOSAMPLE_REF_SPEC,
-    STUDY_REF_SPEC,
-    ResolvedRef,
-    fetch_by_key,
-    lookup_ref,
-    resolve_ref,
-)
 
 _BIOSAMPLE_REF_SPEC_WITH_RETIRED = replace(
     BIOSAMPLE_REF_SPEC, fetch=partial(fetch_biosample_idxs_by_natural_key, include_retired=True)
@@ -98,13 +99,15 @@ class PreflightPresubmitFacts:
     `legacy_sample_name_matches` maps a study_idx to {sample_name:
     biosample_idx}. `links_of_retired_biosamples` maps each retired biosample
     among the matches to every study that it has a link row with, active or
-    retired.
+    retired. `retired_links_of_live_biosamples` maps each biosample among the
+    matches that is not retired to every study whose link row with it is retired.
     """
 
     biosample_by_key: dict[BiosampleLookupKey, dict[str, int]]
     study_by_key: dict[StudyLookupKey, dict[str, int]]
     legacy_sample_name_matches: dict[int, dict[str, int]] = field(default_factory=dict)
     links_of_retired_biosamples: dict[int, frozenset[int]] = field(default_factory=dict)
+    retired_links_of_live_biosamples: dict[int, frozenset[int]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -371,12 +374,14 @@ def _classify_control(
     if biosample is None or not studies_resolved:
         return
 
+    # Each study once, as the first project naming it describes it
+    first_study_by_idx: dict[int, ResolvedRef] = {}
+    for study in studies:
+        first_study_by_idx.setdefault(study.idx, study)
+
     # A retired biosample is left alone, with a warning for each link it lacks
     retired_biosample_linked_study_idxs = facts.links_of_retired_biosamples.get(biosample.idx)
     if retired_biosample_linked_study_idxs is not None:
-        first_study_by_idx: dict[int, ResolvedRef] = {}
-        for study in studies:
-            first_study_by_idx.setdefault(study.idx, study)
         for study in first_study_by_idx.values():
             if study.idx not in retired_biosample_linked_study_idxs:
                 plan.warnings.append(
@@ -388,8 +393,22 @@ def _classify_control(
                     )
                 )
         return
-    for study_idx in dict.fromkeys(study.idx for study in studies):
-        plan.study_links_to_add.append((biosample.idx, study_idx))
+
+    # A live biosample is linked to each study, except one whose link to it is
+    # retired, which is left alone with a warning
+    retired_link_study_idxs = facts.retired_links_of_live_biosamples.get(biosample.idx, frozenset())
+    for study in first_study_by_idx.values():
+        if study.idx in retired_link_study_idxs:
+            plan.warnings.append(
+                _item(
+                    RequestItemWarning,
+                    identity,
+                    f"the link between {biosample.description} and {study.description} is"
+                    " retired, so presubmit does not relink them",
+                )
+            )
+        else:
+            plan.study_links_to_add.append((biosample.idx, study.idx))
 
 
 def _resolve_sample(
@@ -570,7 +589,7 @@ async def _create_control_biosample(
     template = control_biosample_to_create.template
     identity = control_biosample_to_create.identity
 
-    # Why control_source exists: see migration 20261208000000_control_source_field.sql.
+    # Why control_source exists: see migration 20261211000000_control_source_field.sql.
     # A caller that never received the result holds only the uploaded file, so the
     # hash is of the bytes as uploaded, and the locator names the control within it.
     control_source = f"preflight_sha256={preflight_sha256};{identity.locator}"
@@ -631,8 +650,9 @@ async def fetch_presubmit_facts(
     tiers: CallerMetadataTiers,
 ) -> PreflightPresubmitFacts:
     """Read the biosamples and studies that the usable input samples' and the
-    projects' identifiers name, retired biosamples included, and every study
-    link of each retired biosample among them. With `check_legacy_sample_name`
+    projects' identifiers name, retired biosamples included, every study link of
+    each retired biosample among them, and every retired study link of each live
+    one. With `check_legacy_sample_name`
     set, also read the legacy sample_name matches; a primary study with no
     unique sample_name field raises LegacySampleNameFieldError.
     """
@@ -664,12 +684,15 @@ async def fetch_presubmit_facts(
         legacy_sample_name_matches = await _fetch_legacy_sample_name_matches(
             conn, usable_input_sample_identities, project_identities, study_by_key, tiers
         )
-    links_of_retired_biosamples = await _fetch_links_for_retired_biosamples(conn, biosample_by_key)
+    links_of_retired_biosamples, retired_links_of_live_biosamples = await _fetch_study_links(
+        conn, biosample_by_key
+    )
     facts = PreflightPresubmitFacts(
         biosample_by_key=biosample_by_key,
         study_by_key=study_by_key,
         legacy_sample_name_matches=legacy_sample_name_matches,
         links_of_retired_biosamples=links_of_retired_biosamples,
+        retired_links_of_live_biosamples=retired_links_of_live_biosamples,
     )
     return facts
 
@@ -738,22 +761,31 @@ async def _fetch_legacy_sample_name_matches(
     return matches
 
 
-async def _fetch_links_for_retired_biosamples(
+async def _fetch_study_links(
     conn: asyncpg.Connection,
     biosample_by_key: Mapping[str, dict[str, int]],
-) -> dict[int, frozenset[int]]:
+) -> tuple[dict[int, frozenset[int]], dict[int, frozenset[int]]]:
     """Return, for each retired biosample among the inputs, every study it has
-    a link row with, active or retired."""
+    a link row with, active or retired; and, for each live biosample among them,
+    every study whose link row with it is retired."""
     # get every biosample idx out of the {stored value: idx} entries in biosample_by_key
     # and build a (unique) set of them
     matched_idxs = sorted({idx for hits in biosample_by_key.values() for idx in hits.values()})
     rows_by_idx = await fetch_biosamples_by_idxs(conn, matched_idxs)
+    all_links = await fetch_study_idxs_by_biosample_idx(conn, matched_idxs, include_retired=True)
+
     retired_idxs = [idx for idx, row in rows_by_idx.items() if row["retired"]]
-    links = await fetch_study_idxs_by_biosample_idx(conn, retired_idxs, include_retired=True)
-    retired_biosample_linked_study_idxs = {
-        idx: frozenset(links.get(idx, [])) for idx in retired_idxs
+    links_of_retired_biosamples = {idx: frozenset(all_links.get(idx, [])) for idx in retired_idxs}
+
+    live_idxs = [idx for idx, row in rows_by_idx.items() if not row["retired"]]
+    active_links = await fetch_active_study_idxs_by_biosample_idx(conn, live_idxs)
+    # A live biosample's retired links are its link rows less its active ones
+    retired_links_of_live_biosamples = {
+        idx: frozenset(all_links.get(idx, [])) - frozenset(active_links.get(idx, []))
+        for idx in live_idxs
     }
-    return retired_biosample_linked_study_idxs
+
+    return links_of_retired_biosamples, retired_links_of_live_biosamples
 
 
 def _ref_or_none[RefT: (BiosampleRef, StudyRef)](
