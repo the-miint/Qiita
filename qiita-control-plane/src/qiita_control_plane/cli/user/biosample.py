@@ -57,7 +57,7 @@ _GLOBAL_FIELD_COLUMNS_TITLE = "Columns that would fill a global field:"
 _STUDY_FIELD_COLUMNS_TITLE = "Columns that would fill an existing study field:"
 _NEW_FIELD_COLUMNS_TITLE = "Columns that would become new study-local text fields:"
 _NEW_OWNER_FIELD_TITLE = "The owner's biosample name field that would be created (unique, text):"
-_BLANK_CELLS_TITLE = "Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):"  # noqa: E501
+_BLANK_CELLS_TITLE = "Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value reason such as 'not collected' or 'not provided' in the cell):"  # noqa: E501
 _BLANK_ATTRIBUTE_CELLS_TITLE = "Attribute columns with blank cells (the attribute stays unset and can be set later with `qiita biosample patch`):"  # noqa: E501
 _EMPTY_COLUMNS_TITLE = "Columns blank in every row (skipped; no field is created):"
 # The CLI's spelling of a biosample's idx.

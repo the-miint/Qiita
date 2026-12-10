@@ -197,7 +197,7 @@ rule as for a study's accessions: do not invent one.
 is that biosample's value for it.
 
 A blank cell records nothing for that biosample. To record *why* a value is missing,
-write a missing-value term such as `not applicable`, `not collected` or `not provided`
+write a missing-value reason such as `not applicable`, `not collected` or `not provided`
 in the cell instead; `qiita missing-value-reason list` prints them all. Spaces around a
 header or a cell are ignored.
 
@@ -307,7 +307,7 @@ Columns that would fill a global field:
   - host_taxon_id: global field 'host taxon id' (internal_name 'host_taxon_id'), matched on internal_name; data type terminology
 The owner's biosample name field that would be created (unique, text):
   - sample_id
-Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):
+Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value reason such as 'not collected' or 'not provided' in the cell):
   - host_taxon_id: 1 of 4 cells blank
 ```
 
@@ -369,7 +369,7 @@ Columns that would become new study-local text fields:
   - sample_position
 The owner's biosample name field that would be created (unique, text):
   - sample_code
-Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):
+Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value reason such as 'not collected' or 'not provided' in the cell):
   - host_taxon_id: 1 of 5 cells blank
   - sampling_timepoint: 1 of 5 cells blank
   - notes: 2 of 5 cells blank

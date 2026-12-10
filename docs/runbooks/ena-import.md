@@ -437,7 +437,7 @@ when it disagrees with the host the biosample's `tax_id` implies, with a warning
 curated list of biosample taxa with an implied host, or none) or to the bare `metagenome`
 taxon, is not a host and is ignored, with a warning.
 
-With no usable `host_tax_id`, a free-text `host` that is not a missing-value term such as
+With no usable `host_tax_id`, a free-text `host` that is not a missing-value reason such as
 `missing` gives `not provided` and a warning quoting the text. Otherwise the host comes
 from the table: the listed human and mouse metagenomes give that host, and the listed
 hostless environments such as seawater or soil leave `host taxon id` out, meaning the

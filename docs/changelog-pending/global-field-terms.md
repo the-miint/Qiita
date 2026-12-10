@@ -16,3 +16,8 @@
   metadata file may write one, such as `not provided`, in place of a field's value.
   It reads `GET /missing-value-reason`, which returns each reason's `name`,
   `description` and `is_obsolete`.
+
+### Changed
+
+- **User-facing text says "missing-value reason", not "missing-value term" (#1043),**
+  including the blank-cells note that `qiita biosample bulk-create` prints.
