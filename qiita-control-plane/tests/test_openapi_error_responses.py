@@ -132,9 +132,10 @@ def _callees(fn: Fn) -> list[Fn]:
     return found
 
 
-def _scan(fn: Fn, *, bearer_exempt: bool = False) -> _Scan:
+def _scan(fn: Fn, *, bearer_exempt: bool = False, add_marks: bool = True) -> _Scan:
     """What `fn`'s body raises: its own HTTPExceptions, and what each package
-    function it calls raises, taking a callee's `raises` mark over its body.
+    function it calls raises, taking a callee's `raises` mark over its body
+    (or, without `add_marks`, skipping a marked callee).
     With `bearer_exempt`, `_BEARER_RESOLUTION_STATUSES` are left out."""
     scan = _Scan()
     seen: set[Fn] = set()
@@ -147,7 +148,8 @@ def _scan(fn: Fn, *, bearer_exempt: bool = False) -> _Scan:
         seen.add(body)
         marked = getattr(callee, RAISES_ATTR, None)
         if marked is not None and callee is not fn:
-            scan.statuses |= marked
+            if add_marks:
+                scan.statuses |= marked
             scan.marked.add(callee)
             continue
         exempt = _BEARER_RESOLUTION_STATUSES.get(_name(body), ()) if bearer_exempt else ()
@@ -227,16 +229,15 @@ def test_dependency_declares_what_its_body_raises(name: str) -> None:
 
 
 def test_raises_mark_covers_the_literal_statuses() -> None:
-    """A mark may narrow what a callee declares (it knows the arguments it passes),
-    but not leave out a status its own body raises."""
+    """A mark may narrow what a marked callee declares (it knows the arguments it
+    passes), but not leave out a literal status it or an unmarked callee raises."""
     marked = {fn for route in _routes() for fn in _scan(route.endpoint).marked}
     marked |= {fn for fn in _dependencies().values() if hasattr(fn, RAISES_ATTR)}
     uncovered = {
         _name(fn): sorted(own)
         for fn in marked
         if (
-            own := set(_http_exception_statuses(inspect.unwrap(fn)))
-            - {_UNREADABLE, *_UNDECLARED}
+            own := _scan(fn, bearer_exempt=True, add_marks=False).statuses
             - getattr(fn, RAISES_ATTR)
         )
     }
