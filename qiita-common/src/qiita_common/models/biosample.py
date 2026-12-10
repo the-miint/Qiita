@@ -1291,8 +1291,8 @@ class StudyListPublicItem(BaseModel):
     """A `StudyListItem` for a study the caller can read only through its public
     default (the public view, docs/architecture/data-model.md): no `study_idx`.
 
-    Its fields are listed here rather than shared with `StudyListItem` through a
-    base class, so that a field added for other readers cannot reach it.
+    Its fields are listed here, not inherited, for the reason `StudyPublicSummary`
+    gives.
     """
 
     export_entity_id: str
@@ -1305,7 +1305,7 @@ class StudyListResponse(BaseModel):
     """Returned by the biosample and prep-sample study lists (GET
     /biosample/{biosample_idx}/study/list, /prep-sample/{prep_sample_idx}/study/list).
 
-    Carries richer per-study rows (StudyListItem), so the
+    Carries richer per-study rows (StudyListItem or StudyListPublicItem), so the
     segment is `list` rather than `list-idxs`. `truncated` mirrors
     IdxsListResponse semantics: true when the underlying set exceeded the
     route's hard cap.
