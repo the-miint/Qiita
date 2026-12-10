@@ -1,6 +1,6 @@
 ### Removed
 
-- **The three deprecated lookup routes and six alias model names (#TBD).**
+- **The three deprecated lookup routes and six alias model names (#1040).**
   `POST /api/v1/study/lookup-by-accession`, `POST /api/v1/biosample/lookup-by-accession` and
   `POST /api/v1/biosample/lookup-by-matrix-tube-id` are no longer served (a POST to them
   answers 405). `POST /api/v1/study/lookup` and `POST /api/v1/biosample/lookup` replace them:
