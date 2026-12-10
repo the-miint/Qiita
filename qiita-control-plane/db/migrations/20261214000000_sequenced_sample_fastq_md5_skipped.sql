@@ -1,5 +1,5 @@
 -- A download_integrity_check value for an ENA run miint read without checking some
--- file's md5 (IntegrityCheck.FASTQ_MD5_SKIPPED), so 'fastq_md5' means every file was.
+-- file's md5 (IntegrityCheck.FASTQ_MD5_SKIPPED).
 
 -- migrate:up
 ALTER TABLE qiita.sequenced_sample
@@ -26,6 +26,7 @@ COMMENT ON COLUMN qiita.sequenced_sample.download_integrity_check IS
   'each means. Set together with reads_source, and only with the source the check belongs to.';
 
 -- migrate:down
+-- sequenced_sample_publication_lock refuses this UPDATE once such a row's prep_sample is published.
 UPDATE qiita.sequenced_sample
   SET reads_source = NULL, download_integrity_check = NULL
   WHERE download_integrity_check = 'fastq_md5_skipped';
