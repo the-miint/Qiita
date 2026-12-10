@@ -12,6 +12,7 @@ migration rather than a copy. The session database already has the migration
 applied; each test runs the halves in a transaction that it rolls back.
 """
 
+import asyncio
 import secrets
 
 import asyncpg
@@ -30,6 +31,7 @@ from qiita_control_plane.testing.db_teardown import (
     teardown_entity_graph,
 )
 from qiita_control_plane.testing.migrations import MIGRATIONS_DIR, migrate_down, migrate_up
+from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 from qiita_control_plane.testing.unique_names import unique_accession
 
 pytestmark = pytest.mark.db
@@ -91,6 +93,15 @@ async def _set_experiment(
         "UPDATE qiita.sequenced_sample SET ena_experiment_accession = $2 WHERE idx = $1",
         sequenced_sample_idx,
         accession,
+    )
+
+
+async def _clear_experiments(pool: asyncpg.Pool, *sequenced_sample_idxs: int) -> None:
+    """Commit NULL over the accessions a test committed, releasing their claims."""
+    await pool.execute(
+        "UPDATE qiita.sequenced_sample SET ena_experiment_accession = NULL"
+        " WHERE idx = ANY($1::bigint[])",
+        list(sequenced_sample_idxs),
     )
 
 
@@ -231,3 +242,61 @@ async def test_lock_table_use_does_not_grow_with_the_accessions_a_transaction_se
             await tr.rollback()
     assert after_three == after_one
     assert advisory == 0
+
+
+async def test_a_writer_of_another_biosample_waits_for_the_first_claim_and_is_refused(mig):
+    """Two transactions giving one new accession to two biosamples each find no
+    holder in their own snapshot. The claim's primary key makes the second wait for
+    the first, then refuses it once the first commits; without that, both would
+    commit and the accession would name two samples."""
+    accession = unique_accession("SRX")
+    async with mig["pool"].acquire() as first, mig["pool"].acquire() as second:
+        task, committed = None, False
+        first_tr = first.transaction()
+        await first_tr.start()
+        try:
+            await _set_experiment(first, mig["lane_1"], accession)
+            task = asyncio.create_task(_set_experiment(second, mig["other_biosample"], accession))
+            await asyncio.wait_for(until_blocked_by(mig["pool"], first, task), timeout=10)
+            assert not task.done()
+            await first_tr.commit()
+            committed = True
+            with pytest.raises(asyncpg.UniqueViolationError) as excinfo:
+                await asyncio.wait_for(task, timeout=10)
+        finally:
+            await cancel_unfinished(task)
+            if not committed:
+                await first_tr.rollback()
+            await _clear_experiments(mig["pool"], mig["lane_1"], mig["other_biosample"])
+    assert excinfo.value.constraint_name == _ONE_BIOSAMPLE
+
+
+async def test_releasing_the_last_holder_waits_for_a_new_holder_and_keeps_the_claim(mig):
+    """lane_1 holds the accession and a transaction gives it to lane_2 too, uncommitted,
+    while another clears lane_1. The clearing one must wait and then see lane_2 as a
+    holder; if it dropped the claim, lane_2 would hold an unclaimed accession and
+    another biosample could take it."""
+    accession = unique_accession("SRX")
+    await _set_experiment(mig["pool"], mig["lane_1"], accession)
+    async with mig["pool"].acquire() as adder, mig["pool"].acquire() as clearer:
+        task, committed = None, False
+        adder_tr = adder.transaction()
+        await adder_tr.start()
+        try:
+            await _set_experiment(adder, mig["lane_2"], accession)
+            task = asyncio.create_task(_set_experiment(clearer, mig["lane_1"], None))
+            await asyncio.wait_for(until_blocked_by(mig["pool"], adder, task), timeout=10)
+            assert not task.done()
+            await adder_tr.commit()
+            committed = True
+            await asyncio.wait_for(task, timeout=10)
+
+            assert await _claimed_biosample(mig["pool"], accession) == mig["lanes_biosample_idx"]
+            with pytest.raises(asyncpg.UniqueViolationError) as excinfo:
+                await _set_experiment(mig["pool"], mig["other_biosample"], accession)
+        finally:
+            await cancel_unfinished(task)
+            if not committed:
+                await adder_tr.rollback()
+            await _clear_experiments(mig["pool"], mig["lane_1"], mig["lane_2"])
+    assert excinfo.value.constraint_name == _ONE_BIOSAMPLE
