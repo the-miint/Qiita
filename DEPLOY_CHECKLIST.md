@@ -57,6 +57,7 @@ _None yet._
   preflights stored on 2026-12-04 was 520,192 bytes, about 694 KB once
   encoded). (#N)
 - (#TBD) `DELETE /reference/{reference_idx}` answers `409`, even with `force`, for a reference that a processing run's or read mask's settings name (an amplicon run's SortMeRNA reference, a mask's host or SynDNA reference). Such a reference was deletable before.
+- (#TBD) `POST /feature-table` refuses (`409`) amplicon runs over different SortMeRNA references, which it used to merge; a client names one with the `sortmerna_reference` parameter (`{"name", "version"}`). The answer's `parameters` gains a `sortmerna_reference` key (a `{name, version}` object, or `null`), so a client that reads it as flat scalars needs updating.
 
 ## Deployed history
 

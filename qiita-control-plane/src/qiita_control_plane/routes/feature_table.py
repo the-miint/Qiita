@@ -50,6 +50,7 @@ from ..stored_feature_table import (
     mint_feature_labels,
     open_table,
     open_taxonomy,
+    reference_by_handle,
     resolve_cohort,
     resolve_scope,
     source_of,
@@ -133,16 +134,10 @@ async def _classifying_reference(pool: asyncpg.Pool, handle: ReferenceHandle) ->
     is servable (`require_servable_reference`) and it carries a taxonomy: its kind is in
     `CLASSIFYING_REFERENCE_KINDS`, and it is not a host reference, which is used to remove
     host reads and has no taxonomy."""
-    row = await pool.fetchrow(
-        "SELECT reference_idx, status, kind, is_host FROM qiita.reference"
-        " WHERE name = $1 AND version = $2",
-        handle.name,
-        handle.version,
-    )
-    if row is None:
-        raise HTTPException(
-            status_code=404, detail=f"no reference named ({handle.name!r}, {handle.version!r})"
-        )
+    try:
+        row = await reference_by_handle(pool, handle)
+    except CohortError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
     require_servable_reference(row["status"])
     if row["kind"] not in CLASSIFYING_REFERENCE_KINDS or row["is_host"]:
         what = "a host reference" if row["is_host"] else f"a {row['kind']!r} reference"

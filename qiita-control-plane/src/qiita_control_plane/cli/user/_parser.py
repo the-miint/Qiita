@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 
+from qiita_common.amplicon_constants import SORTMERNA_REFERENCE_PARAMETER
 from qiita_common.analytic import (
     CIRCULAR_MIN_COVERAGE,
     CIRCULAR_MIN_IDENTITY,
@@ -1973,7 +1974,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Draw only on runs with this setting (repeatable). The method's runs over the"
             " cohort must agree on the settings that make features comparable; when they"
-            " do not, the refusal lists the ones found to choose from."
+            " do not, the refusal lists the ones found to choose from. A reference setting"
+            f" ({SORTMERNA_REFERENCE_PARAMETER}) takes its name and version as JSON:"
+            f""" {SORTMERNA_REFERENCE_PARAMETER}='{{"name": "NAME", "version": "VERSION"}}'."""
         ),
     )
     select_cohort = p_ft_select.add_mutually_exclusive_group(required=True)
