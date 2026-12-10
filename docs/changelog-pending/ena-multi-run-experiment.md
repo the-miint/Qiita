@@ -1,6 +1,6 @@
 ### Fixed
 
-- **An ENA import registers every run of an experiment that has several runs (#N).**
+- **An ENA import registers every run of an experiment that has several runs (#1045).**
   ENA records one library sequenced on several lanes as one experiment with one run per
   lane. The import registers each run as its own sequenced_sample, and every run after
   the first failed with a duplicate-key error on `ena_experiment_accession`, so the
@@ -10,7 +10,7 @@
 ### Changed
 
 - **Two sequenced_samples of one biosample may carry the same ENA experiment accession
-  (#N).** POST `/sequencing-run/{idx}/sequenced-pool/{idx}/sequenced-sample` and PATCH
+  (#1045).** POST `/sequencing-run/{idx}/sequenced-pool/{idx}/sequenced-sample` and PATCH
   `/sequenced-sample/{idx}` accept an `ena_experiment_accession` that another
   sequenced_sample of the same biosample holds, where they answered `409` before. One
   held by a sequenced_sample of another biosample still answers `409 ena_experiment_accession
