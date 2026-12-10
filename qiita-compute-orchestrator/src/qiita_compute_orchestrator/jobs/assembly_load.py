@@ -99,6 +99,7 @@ from ._feature_load import (
     write_feature_sequence_chunks,
     write_feature_sequences,
 )
+from ._inputs import require_inputs
 from ._myloasm_provenance import (
     CONTIG_FEATURE_TABLE,
     read_names_from_sequence_idx,
@@ -176,13 +177,8 @@ class Inputs(BaseModel):
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
+    require_inputs(inputs)
     for label, path in [
-        ("manifest", inputs.manifest),
-        ("feature_map", inputs.feature_map),
-        ("assembly_chunks", inputs.assembly_chunks),
-        ("bin_map", inputs.bin_map),
-        ("gene_feature_map", inputs.gene_feature_map),
-        ("subject_genome_map", inputs.subject_genome_map),
         ("gene_calls gene file", inputs.gene_calls / GENE_CALL_GENE_FILE),
         ("gene_calls contig file", inputs.gene_calls / GENE_CALL_CONTIG_FILE),
     ]:

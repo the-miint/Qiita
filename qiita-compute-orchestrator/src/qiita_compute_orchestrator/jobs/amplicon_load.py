@@ -37,6 +37,7 @@ from ..miint import (
     resolve_duckdb_memory_gb,
 )
 from ._feature_load import build_feature_id_map
+from ._inputs import require_inputs
 
 YAML_STEP_NAME = "amplicon_load"
 
@@ -67,14 +68,7 @@ class Inputs(BaseModel):
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
-    for label, path in [
-        ("asv_counts", inputs.asv_counts),
-        ("feature_map", inputs.feature_map),
-        ("manifest", inputs.manifest),
-        ("asv_sequences", inputs.asv_sequences),
-    ]:
-        if not path.exists():
-            raise FileNotFoundError(f"{label} not found: {path}")
+    require_inputs(inputs)
 
     workspace.mkdir(parents=True, exist_ok=True)
     staging = workspace / "amplicon_staging"
