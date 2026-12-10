@@ -3,9 +3,9 @@ accession.
 
 The migration (db/migrations/20261215000000_sequenced_sample_ena_experiment_shared_by_runs.sql)
 replaces UNIQUE (ena_experiment_accession) on qiita.sequenced_sample with a
-trigger that lets the accession repeat only within one biosample. Its down step
-restores UNIQUE, so it must refuse, naming the accessions, while two
-sequenced_samples share one.
+claim per accession in qiita.ena_experiment, kept by triggers, that lets the
+accession repeat only within one biosample. Its down step restores UNIQUE, so it
+must refuse, naming the accessions, while two sequenced_samples share one.
 
 The up- and down-SQL are read from the file, so the test tracks the real
 migration rather than a copy. The session database already has the migration
@@ -70,6 +70,8 @@ async def mig(postgres_pool):
         "lane_1": sequenced_sample_idxs[0],
         "lane_2": sequenced_sample_idxs[1],
         "other_biosample": sequenced_sample_idxs[2],
+        "lanes_biosample_idx": biosample_idxs[0],
+        "other_biosample_idx": biosample_idxs[1],
     }
     await teardown_entity_graph(
         postgres_pool,
@@ -82,10 +84,19 @@ async def mig(postgres_pool):
     await delete_principal(postgres_pool, [owner])
 
 
-async def _set_experiment(conn: asyncpg.Connection, sequenced_sample_idx: int, accession: str):
+async def _set_experiment(
+    conn: asyncpg.Connection, sequenced_sample_idx: int, accession: str | None
+):
     await conn.execute(
         "UPDATE qiita.sequenced_sample SET ena_experiment_accession = $2 WHERE idx = $1",
         sequenced_sample_idx,
+        accession,
+    )
+
+
+async def _claimed_biosample(executor, accession: str) -> int | None:
+    return await executor.fetchval(
+        "SELECT biosample_idx FROM qiita.ena_experiment WHERE ena_experiment_accession = $1",
         accession,
     )
 
@@ -167,5 +178,56 @@ async def test_down_restores_unique_and_up_replaces_it_with_the_trigger(mig):
             assert not await _constraint_exists(conn, _UNIQUE)
             assert await _trigger_exists(conn, _ONE_BIOSAMPLE)
             await _set_experiment(conn, mig["lane_2"], accession)
+            # The up step claimed the accession lane_1 already held for its
+            # biosample, so the rule binds rows written before the migration too.
+            assert await _claimed_biosample(conn, accession) == mig["lanes_biosample_idx"]
+            with pytest.raises(asyncpg.UniqueViolationError) as excinfo:
+                await _set_experiment(conn, mig["other_biosample"], accession)
         finally:
             await tr.rollback()
+    assert excinfo.value.constraint_name == _ONE_BIOSAMPLE
+
+
+async def test_the_last_holder_clearing_an_accession_frees_it_for_another_biosample(mig):
+    """The rule is about the sequenced_samples holding an accession now: once none
+    does, a corrected or retracted accession may go to another biosample."""
+    accession = unique_accession("SRX")
+    async with mig["pool"].acquire() as conn:
+        tr = conn.transaction()
+        await tr.start()
+        try:
+            await _set_experiment(conn, mig["lane_1"], accession)
+            await _set_experiment(conn, mig["lane_2"], accession)
+            await _set_experiment(conn, mig["lane_1"], None)
+            # lane_2 still holds it, so the claim stays with the lanes' biosample.
+            assert await _claimed_biosample(conn, accession) == mig["lanes_biosample_idx"]
+            await conn.execute("DELETE FROM qiita.sequenced_sample WHERE idx = $1", mig["lane_2"])
+            assert await _claimed_biosample(conn, accession) is None
+            await _set_experiment(conn, mig["other_biosample"], accession)
+            assert await _claimed_biosample(conn, accession) == mig["other_biosample_idx"]
+        finally:
+            await tr.rollback()
+
+
+async def test_lock_table_use_does_not_grow_with_the_accessions_a_transaction_sets(mig):
+    """An ENA import registers a whole study in one transaction. Postgres's lock
+    table is fixed in size and shared by every session, so a lock held per
+    accession until commit would run it out on a large study, failing that import's
+    later runs and other sessions' ordinary locks. Setting more accessions in one
+    transaction must not hold more locks."""
+    own_locks = "SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid()"
+    own_advisory_locks = own_locks + " AND locktype = 'advisory'"
+    async with mig["pool"].acquire() as conn:
+        tr = conn.transaction()
+        await tr.start()
+        try:
+            await _set_experiment(conn, mig["lane_1"], unique_accession("SRX"))
+            after_one = await conn.fetchval(own_locks)
+            await _set_experiment(conn, mig["lane_2"], unique_accession("SRX"))
+            await _set_experiment(conn, mig["other_biosample"], unique_accession("SRX"))
+            after_three = await conn.fetchval(own_locks)
+            advisory = await conn.fetchval(own_advisory_locks)
+        finally:
+            await tr.rollback()
+    assert after_three == after_one
+    assert advisory == 0
