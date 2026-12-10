@@ -26,3 +26,9 @@
   `PATCH /sequenced-sample/{idx}` answer `422` to an experiment, sample or study accession,
   or text of no accession form, instead of storing it for a later download to expand to
   every run under it.
+- **`scripts/lake-gc.sh` attaches the catalog `READ_ONLY` for a report (#TBD).** Only
+  `--reclaim` and `--reclaim-orphans` attach it writable, so a report cannot change the
+  catalog even if a `dry_run` argument were wrong. A new integration test runs the report
+  with the real `duckdb` 2.0.0 CLI against a catalog whose data path the account cannot
+  write; CI's `setup-libduckdb` action installs that CLI (`cli: "true"`) from the same
+  release as libduckdb.
