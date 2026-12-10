@@ -14,7 +14,9 @@ test_landing.py).
 
 from pathlib import Path
 
+import pytest
 from httpx import ASGITransport, AsyncClient
+from qiita_common.api_paths import URL_BIOSAMPLE_LOOKUP, URL_STUDY_LOOKUP
 
 # Substrings that betray a leak back to an external CDN / font host. The
 # whole point of vendoring is that none of these appear in the rendered
@@ -51,6 +53,16 @@ async def test_openapi_schema_served():
     assert body["info"]["title"] == "qiita-control-plane"
     # Generated from the router tree, so it carries the real surface.
     assert len(body["paths"]) > 0
+
+
+@pytest.mark.parametrize("url", [URL_STUDY_LOOKUP, URL_BIOSAMPLE_LOOKUP])
+async def test_openapi_schema_served_lookups_not_deprecated(url):
+    """Tests the case where a lookup route is current: the spec leaves its POST
+    operation unmarked."""
+    async with _client() as ac:
+        r = await ac.get("/openapi.json")
+    assert r.status_code == 200
+    assert r.json()["paths"][url]["post"].get("deprecated", False) is False
 
 
 async def test_swagger_ui_served_from_local_assets():
