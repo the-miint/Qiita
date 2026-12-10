@@ -39,10 +39,11 @@ from ._sql_anomaly import anomaly
 
 YAML_STEP_NAME = "reference_derive_chunks"
 
-# Off-SLURM fallbacks; under SLURM the limit tracks the cgroup. Unmeasured starting
-# points: DuckDB only filters a stream to disk, so they are small.
+# Under SLURM the limit tracks the allocation, uncapped: with DuckDB held to 8 GB, the
+# copy of HPRCr2-hg38-T2TCHM13v2.0-gencode49 v1.0 (555,777 contigs, 1.40 Tbp) ran out
+# of memory at 7.4 GiB about 45 minutes in, on each of three attempts (2026-12-10).
+# Where the memory goes is not measured. Off SLURM, these are unmeasured fallbacks.
 _DUCKDB_MEMORY_GB = 4
-_DUCKDB_MEMORY_CAP_GB = 8
 _DUCKDB_THREADS = 4
 
 CHUNKS_FILE = "reference_sequence_chunks.parquet"
@@ -75,9 +76,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             apply_duckdb_settings(
                 conn,
                 duckdb_tmp,
-                memory_gb=resolve_duckdb_memory_gb(
-                    _DUCKDB_MEMORY_GB, threads=_DUCKDB_THREADS, cap_gb=_DUCKDB_MEMORY_CAP_GB
-                ),
+                memory_gb=resolve_duckdb_memory_gb(_DUCKDB_MEMORY_GB, threads=_DUCKDB_THREADS),
                 threads=_DUCKDB_THREADS,
             )
             load_derivation_roster(conn, inputs.derivation_roster)

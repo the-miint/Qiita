@@ -622,9 +622,11 @@ def test_load_actions_loads_on_disk_host_reference_derive_yaml():
         assert (step.inputs, step.outputs) == (inputs, outputs)
         assert step.params == {"source_reference_idx": "source_reference_idx"}
 
+    # Compared without `baseline_resources`: host-reference-derive 1.1.0 sizes these
+    # steps for a pangenome source, and its comments say where the sizes come from.
     def tail(action):
         return [
-            s.model_dump()
+            s.model_dump(exclude={"baseline_resources"})
             for s in action.steps
             if s.name in {"build_rype_index", "build_minimap2_index", "register-index"}
         ]
