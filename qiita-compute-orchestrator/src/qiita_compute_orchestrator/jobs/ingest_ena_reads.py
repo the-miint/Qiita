@@ -578,10 +578,10 @@ def _merge_unpaired(
     duckdb_tmp: Path,
     memory_gb: int,
     threads: int,
-) -> int:
+) -> None:
     """Write the pairs staged at `pairs_path` and the unpaired spots in the `unpaired`
     FASTQs (with `sequence2` NULL) to `intermediate_path` in one COPY, numbering
-    `sequence_index` in spot order. Returns the row count. The unpaired FASTQs are the
+    `sequence_index` in spot order. The unpaired FASTQs are the
     ones `read_ena_sequences` skips (duckdb-miint#529).
 
     `read_ncbi_sra_sequences` returns spots in order
@@ -622,7 +622,7 @@ def _merge_unpaired(
                 + " and ".join(problems)
             )
         index = "spot" if from_one_to_n else "row_number() OVER (ORDER BY spot)"
-        (count,) = conn.execute(
+        conn.execute(
             "COPY ( WITH reads AS ("
             f" SELECT read_id, sequence1, qual1, sequence2, qual2 FROM read_parquet('{pairs}')"
             " UNION ALL"
@@ -631,8 +631,7 @@ def _merge_unpaired(
             f"SELECT {index} AS sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
             f"FROM spotted ) TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
             params,
-        ).fetchone()
-    return int(count)
+        )
 
 
 def _is_unavailable(exc: BaseException) -> bool:

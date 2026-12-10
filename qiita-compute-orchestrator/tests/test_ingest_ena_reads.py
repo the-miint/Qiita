@@ -2181,14 +2181,13 @@ def test_unpaired_spots_numbered_one_to_n_keep_their_spot_as_sequence_index(tmp_
     _write_fastq_gz(unpaired, [("R.5", "GT"), ("R.2", "AC")])
     out = tmp_path / "merged.parquet"
 
-    count = ingest_module._merge_unpaired("R", pairs, [unpaired], out, tmp_path / "tmp", 1, 1)
+    ingest_module._merge_unpaired("R", pairs, [unpaired], out, tmp_path / "tmp", 1, 1)
 
     with duckdb.connect(":memory:") as conn:
         rows = conn.execute(
             "SELECT sequence_index, read_id, sequence2 IS NULL "
             f"FROM read_parquet('{out}') ORDER BY sequence_index"
         ).fetchall()
-    assert count == 5
     assert rows == [
         (1, "R.1", False),
         (2, "R.2", True),
