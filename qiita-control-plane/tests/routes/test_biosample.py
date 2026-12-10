@@ -3768,6 +3768,91 @@ async def test_presubmit_preflight_route_tube_taken_after_lookup_409(
     assert (resp.status_code, resp.json(), linked_count) == expected
 
 
+async def test_presubmit_preflight_route_concurrent_same_file_one_control(
+    ctx, build_amplicon_preflight
+):
+    """Tests the case where two presubmits of the same bytes, whose control has no
+    identifier, run at once: the later one either reuses the earlier one's
+    biosample or answers 409, and the project's study ends up with one biosample
+    for the control."""
+    preflight_bytes, _, bioproject = _amplicon_preflight_with_one_usable_sample(
+        build_amplicon_preflight,
+        AMPLICON_CONTROL_SAMPLE,
+        ("biosample_accession", "matrix_tube_id"),
+    )
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+    body = _presubmit_body(preflight_bytes)
+
+    responses = await asyncio.gather(
+        ctx["wet"].post(URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=body),
+        ctx["wet"].post(URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=body),
+    )
+
+    # Hand the sweep whatever biosample the routes linked to the study, before asserting
+    rows = await ctx["pool"].fetch(
+        "SELECT biosample_idx FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    created_idxs = [row["biosample_idx"] for row in rows]
+    ctx["created"]["biosample"].extend(created_idxs)
+    statuses = sorted(resp.status_code for resp in responses)
+    statuses_allowed = statuses in ([200, 200], [200, 409])
+    assert (statuses_allowed, len(created_idxs)) == (True, 1), statuses
+
+
+async def test_presubmit_preflight_route_control_created_after_lookup_409(
+    ctx, build_amplicon_preflight, monkeypatch
+):
+    """Tests the case where another presubmit of the same bytes has created the
+    control's biosample but this one's lookup did not see it: creating the
+    biosample again conflicts, so the route answers 409 saying to send the file
+    again, with nothing written."""
+    preflight_bytes, _, bioproject = _amplicon_preflight_with_one_usable_sample(
+        build_amplicon_preflight,
+        AMPLICON_CONTROL_SAMPLE,
+        ("biosample_accession", "matrix_tube_id"),
+    )
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+    body = _presubmit_body(preflight_bytes)
+    first = await ctx["wet"].post(URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=body)
+    assert first.status_code == 200, first.text
+
+    # Hide the earlier presubmit's biosample from this one's lookup
+    original_fetch = preflight_presubmit.fetch_presubmit_facts
+
+    async def _fetch_missing_earlier_control(*args, **kwargs):
+        facts = await original_fetch(*args, **kwargs)
+        hidden = replace(facts, previously_created_controls={})
+        return hidden
+
+    monkeypatch.setattr(
+        preflight_presubmit, "fetch_presubmit_facts", _fetch_missing_earlier_control
+    )
+    resp = await ctx["wet"].post(URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=body)
+
+    # Hand the sweep the earlier presubmit's biosample, before asserting
+    rows = await ctx["pool"].fetch(
+        "SELECT biosample_idx FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    created_idxs = [row["biosample_idx"] for row in rows]
+    ctx["created"]["biosample"].extend(created_idxs)
+    expected_detail = (
+        "another presubmit of this file created one of its controls first;"
+        " nothing was written, so send the file again"
+    )
+    expected = (409, {"detail": expected_detail}, 1)
+    assert (resp.status_code, resp.json(), len(created_idxs)) == expected
+
+
 async def test_presubmit_preflight_route_owner_field_not_unique_409(ctx, build_amplicon_preflight):
     """Tests the case where the project's study already has a field named like the
     one presubmit stores a created control's owner biosample id in, and that field

@@ -635,9 +635,13 @@ into the output, so the file needs no hand-editing before you submit it. This
 lookup is for preflights built from legacy samplesheets, and will be retired once
 preflights are built natively.
 
-If you need to run the command again before submitting, run it on the file it
-wrote, never on the original: the original's blanks with no identifier would each
-get a second biosample. Submit the file from the last run. Do not run the command
+If you need to run the command again before submitting, you can run it on the
+file it wrote or on the original, unchanged: a blank with no identifier gets the
+biosample that the first run created for it, not a second one. Do not edit or
+rebuild the original and run the command on that, because each blank with no
+identifier in a changed file gets a new biosample. If the command answers that
+another presubmit of the file created one of its controls first, nothing was
+written; run it again. Submit the file from the last run. Do not run the command
 on a file you have already submitted, because submitting its output would give the
 run a second pool.
 

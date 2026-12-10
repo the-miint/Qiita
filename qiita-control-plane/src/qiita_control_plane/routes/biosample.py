@@ -376,7 +376,8 @@ async def _with_import_error_mapping[T](
     The single place a biosample import's failures are translated, so every
     route that imports biosamples answers identically. `body` supplies the owner
     biosample id and field name that a 409 for a repeated owner biosample id
-    names; with None, that violation gets the generic unique-violation message.
+    names; with None, the id was derived from an uploaded file, so that 409 says
+    another presubmit of the file created the control first and to send it again.
     With a `body`, a refusal about the owner-biosample-id field names the request
     field that chose it and says what to change; with None, the caller never named
     the field, so the refusal names it in plain words with no remediation.
@@ -452,17 +453,27 @@ async def _with_import_error_mapping[T](
         # is the field, not the study: a study may record owner biosample ids through
         # more than one local field, and the same value through a different
         # one is not a repeat.
-        if (
-            body is not None
-            and classify_unique_in_study_violation(exc, spec=BIOSAMPLE_METADATA_SPEC)
+        duplicate_value = (
+            classify_unique_in_study_violation(exc, spec=BIOSAMPLE_METADATA_SPEC)
             is UniqueInStudyViolation.DUPLICATE_VALUE
-        ):
+        )
+        if duplicate_value and body is not None:
             raise HTTPException(
                 status_code=409,
                 detail=(
                     f"owner_biosample_id_value {body.owner_biosample_id_value!r} is"
                     " already used by another biosample through"
                     f" {body.owner_biosample_id_field_name!r}"
+                ),
+            )
+        # With no body, the owner biosample id was derived from the uploaded file,
+        # so the biosample holding it came from another presubmit of that file
+        if duplicate_value:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "another presubmit of this file created one of its controls first;"
+                    " nothing was written, so send the file again"
                 ),
             )
         raise_for_unique_violation(

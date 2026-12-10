@@ -6,6 +6,7 @@ each runs in a transaction that is rolled back.
 """
 
 import hashlib
+from uuid import uuid5
 
 import asyncpg
 import pytest
@@ -31,6 +32,7 @@ from run_preflight.db import ProjectIdentifiers, create_db
 
 from qiita_control_plane.preflight_presubmit import (
     CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD,
+    CONSTRUCTED_OWNER_BIOSAMPLE_ID_NAMESPACE,
     LEGACY_SAMPLE_NAME_DISPLAY_NAME,
     ControlBiosampleToCreate,
     LegacySampleNameFieldError,
@@ -79,6 +81,7 @@ from qiita_control_plane.testing.unique_names import (
 )
 
 TUBE = "0363157924"
+FAKE_PREFLIGHT_SHA256 = "ab" * 32
 OVERLONG_ACCESSION = "P" * (MAX_ACCESSION_LENGTH + 1)
 OVERLONG_TUBE = "1" * (MAX_ROSTER_TUBE_TEXT_LENGTH + 1)
 BLANK_TEMPLATE = PreflightControlTemplate(
@@ -111,7 +114,8 @@ PROJECT_IDENTITIES = {
 
 # Biosample 29 is retired and linked to study 101 only, and biosample 28 is
 # retired with no links; biosample 27 is live, with a retired link to study 102;
-# study 101 holds a biosample 25 whose sample_name is "S5"
+# input sample 5's sample_name matches biosample 25; an earlier presubmit of the
+# file created biosample 22 for input sample 30 and biosample 29 for 31
 FACTS = PreflightPresubmitFacts(
     biosample_by_key={
         "biosample_accession": {"SAMN1": 21, "SAMN7": 27, "SAMN8": 28, "SAMN9": 29},
@@ -124,9 +128,10 @@ FACTS = PreflightPresubmitFacts(
         "ena_study_accession": {},
         "export_entity_id": {"QS2": 102, "QS101": 101},
     },
-    legacy_sample_name_matches={101: {"S5": 25}},
+    legacy_sample_name_matches={5: 25},
     links_of_retired_biosamples={28: frozenset(), 29: frozenset({101})},
     retired_links_of_live_biosamples={27: frozenset({102})},
+    previously_created_controls={30: 22, 31: 29},
 )
 
 
@@ -304,6 +309,30 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
                 ],
             ),
             id="control-resolves-live-with-retired-link",
+        ),
+        pytest.param(
+            [_sample(30, sample_type="extraction_blank", secondaries=(2,))],
+            False,
+            PreflightPresubmitPlan(
+                study_links_to_add=[(22, 101), (22, 102)], export_ids_to_write_back={30: 22}
+            ),
+            id="control-previously-created-live",
+        ),
+        pytest.param(
+            [_sample(31, sample_type="extraction_blank", secondaries=(2,))],
+            False,
+            PreflightPresubmitPlan(
+                export_ids_to_write_back={31: 29},
+                warnings=[
+                    _item(
+                        RequestItemWarning,
+                        31,
+                        "the biosample an earlier presubmit of this file created is retired,"
+                        " so it is not linked to the study with export_entity_id 'QS2'",
+                    )
+                ],
+            ),
+            id="control-previously-created-retired",
         ),
         pytest.param(
             [_sample(10, sample_type="extraction_blank", tube="404", secondaries=(2,))],
@@ -654,6 +683,7 @@ async def test_fetch_presubmit_facts(postgres_pool):
             conn,
             input_sample_identities,
             project_identities,
+            preflight_sha256=FAKE_PREFLIGHT_SHA256,
             check_legacy_sample_name=False,
             tiers=ADMIN_EVERYWHERE,
         )
@@ -668,6 +698,49 @@ async def test_fetch_presubmit_facts(postgres_pool):
         legacy_sample_name_matches={},
         links_of_retired_biosamples={retired_idx: frozenset({study_idx, other_study_idx})},
         retired_links_of_live_biosamples={live_idx: frozenset({other_study_idx})},
+    )
+    assert facts == expected
+
+
+@pytest.mark.db
+async def test_fetch_presubmit_facts_previously_created_control(postgres_pool):
+    """Tests the case where a biosample in a nameless control's primary study holds
+    the owner biosample id derived from the file's hash and that control's
+    locator: that biosample is found for the control, with its links read, and a
+    nameless control whose derived id no biosample holds finds nothing."""
+    found_control = _sample(1, sample_type="extraction_blank")
+    unmatched_control = _sample(2, sample_type="extraction_blank")
+    control_source = f"preflight_sha256={FAKE_PREFLIGHT_SHA256};{found_control.locator}"
+    owner_biosample_id = str(uuid5(CONSTRUCTED_OWNER_BIOSAMPLE_ID_NAMESPACE, control_source))
+
+    async with rolled_back(postgres_pool) as conn:
+        # The biosample an earlier presubmit of this file created for the first control
+        caller_idx, study_idx, bioproject = await _seed_caller_and_study(conn)
+        biosample_idx = await _seed_biosample(
+            conn,
+            caller_idx=caller_idx,
+            primary_study_idx=study_idx,
+            owner_biosample_id_field_name=CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD,
+            owner_biosample_id_value=owner_biosample_id,
+        )
+
+        project_identities = {
+            1: ProjectIdentity(1, "P1", ProjectIdentifiers(bioproject, None, None))
+        }
+        facts = await fetch_presubmit_facts(
+            conn,
+            [found_control, unmatched_control],
+            project_identities,
+            preflight_sha256=FAKE_PREFLIGHT_SHA256,
+            check_legacy_sample_name=False,
+            tiers=ADMIN_EVERYWHERE,
+        )
+
+    expected = PreflightPresubmitFacts(
+        biosample_by_key=NO_BIOSAMPLES,
+        study_by_key={**NO_STUDIES, "bioproject_accession": {bioproject: study_idx}},
+        retired_links_of_live_biosamples={biosample_idx: frozenset()},
+        previously_created_controls={1: biosample_idx},
     )
     assert facts == expected
 
@@ -708,6 +781,7 @@ async def test_fetch_presubmit_facts_legacy_sample_name(postgres_pool):
             conn,
             input_sample_identities,
             project_identities,
+            preflight_sha256=FAKE_PREFLIGHT_SHA256,
             check_legacy_sample_name=True,
             tiers=ADMIN_EVERYWHERE,
         )
@@ -715,7 +789,7 @@ async def test_fetch_presubmit_facts_legacy_sample_name(postgres_pool):
     expected = PreflightPresubmitFacts(
         biosample_by_key=NO_BIOSAMPLES,
         study_by_key={**NO_STUDIES, "bioproject_accession": {bioproject: study_idx}},
-        legacy_sample_name_matches={study_idx: {"S1": named_idx}},
+        legacy_sample_name_matches={1: named_idx},
         links_of_retired_biosamples={},
     )
     assert facts == expected
@@ -735,6 +809,7 @@ async def test_fetch_presubmit_facts_legacy_sample_name_off(postgres_pool):
             conn,
             [_sample(1, name="S1")],
             project_identities,
+            preflight_sha256=FAKE_PREFLIGHT_SHA256,
             check_legacy_sample_name=False,
             tiers=ADMIN_EVERYWHERE,
         )
@@ -791,6 +866,7 @@ async def test_fetch_presubmit_facts_legacy_sample_name_field_unusable_raises(
                 conn,
                 [_sample(1, name="S1")],
                 project_identities,
+                preflight_sha256=FAKE_PREFLIGHT_SHA256,
                 check_legacy_sample_name=True,
                 tiers=ADMIN_EVERYWHERE,
             )
@@ -815,6 +891,7 @@ async def test_fetch_presubmit_facts_legacy_sample_name_absent_raises(postgres_p
                 conn,
                 [_sample(1)],
                 project_identities,
+                preflight_sha256=FAKE_PREFLIGHT_SHA256,
                 check_legacy_sample_name=True,
                 tiers=ADMIN_EVERYWHERE,
             )
@@ -837,6 +914,7 @@ async def test_fetch_presubmit_facts_legacy_sample_name_project_missing(postgres
             conn,
             [_sample(1, name="S1", primary=99)],
             project_identities,
+            preflight_sha256=FAKE_PREFLIGHT_SHA256,
             check_legacy_sample_name=True,
             tiers=ADMIN_EVERYWHERE,
         )
@@ -940,7 +1018,6 @@ def _metadata_text(value: object) -> str:
 
 
 def _expected_created_control(
-    created: dict[str, object],
     *,
     matrix_tube_id: str | None,
     owner_idx: int,
@@ -950,10 +1027,8 @@ def _expected_created_control(
     """Return the dict expected for an extraction_blank control biosample: the
     given tube, owner, study links and control_source; the ERC000011 checklist;
     the template's metadata in text form; and a constructed_sample_name owner
-    biosample id, whose generated value is copied from `created`."""
-    generated_owner_biosample_id = created["local_metadata"].get(
-        CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD
-    )
+    biosample id derived from the control_source."""
+    owner_biosample_id = str(uuid5(CONSTRUCTED_OWNER_BIOSAMPLE_ID_NAMESPACE, control_source))
     expected = {
         "matrix_tube_id": matrix_tube_id,
         "metadata_checklist_name": "ERC000011",
@@ -966,7 +1041,7 @@ def _expected_created_control(
             BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE: "control_blank",
             BIOSAMPLE_FIELD_CONTROL_SOURCE: control_source,
         },
-        "local_metadata": {CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD: generated_owner_biosample_id},
+        "local_metadata": {CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD: owner_biosample_id},
     }
     return expected
 
@@ -1218,7 +1293,6 @@ async def test_presubmit_preflight_creates_control(
         _expected_success(result, input_sample_identities, project_identities),
         uploaded_control.biosample._replace(biosample_export_entity_id=export_id),
         _expected_created_control(
-            created,
             matrix_tube_id=expected_tube,
             owner_idx=caller_idx,
             linked_study_idxs=[study_idx],
@@ -1226,6 +1300,49 @@ async def test_presubmit_preflight_creates_control(
         ),
     )
     assert (result, returned_control.biosample, created) == expected
+
+
+@pytest.mark.db
+async def test_presubmit_preflight_rerun_reuses_created_control(
+    postgres_pool, build_amplicon_preflight
+):
+    """Tests the case where the same preflight bytes, whose control has no
+    identifier, are presubmitted twice: the second presubmit creates no
+    biosample, and writes into its returned preflight the export id of the
+    biosample the first one created."""
+    original = build_amplicon_preflight().read_bytes()
+    original_identities, _ = read_preflight(original)
+    control = by_sample_name(original_identities, AMPLICON_CONTROL_SAMPLE)
+    preflight_bytes = edit_preflight(
+        original,
+        keep={control.input_sample_idx},
+        clear={control.input_sample_idx: ("biosample_accession", "matrix_tube_id")},
+    )
+    input_sample_identities, project_identities = read_preflight(preflight_bytes)
+    (project_identity,) = project_identities.values()
+
+    async with rolled_back(postgres_pool) as conn:
+        caller_idx, study_idx, _ = await _seed_caller_and_study(
+            conn, project_identity.identifiers.bioproject_accession
+        )
+
+        first_result = await _presubmit(conn, preflight_bytes, caller_idx)
+        second_result = await _presubmit(conn, preflight_bytes, caller_idx)
+        linked_biosample_count = await conn.fetchval(
+            "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+        )
+
+    # Each run names the control by the export id it wrote back
+    first_identities, _ = read_preflight(first_result.presubmitted_preflight)
+    second_identities, _ = read_preflight(second_result.presubmitted_preflight)
+    first_control = by_sample_name(first_identities, AMPLICON_CONTROL_SAMPLE)
+    second_control = by_sample_name(second_identities, AMPLICON_CONTROL_SAMPLE)
+    expected = (
+        _expected_success(second_result, input_sample_identities, project_identities),
+        first_control.biosample,
+        1,
+    )
+    assert (second_result, second_control.biosample, linked_biosample_count) == expected
 
 
 @pytest.mark.db
@@ -1259,7 +1376,6 @@ async def test__create_control_biosample_secondary_studies(postgres_pool):
         created = await _fetch_created_control(conn, biosample_idx, primary_study_idx)
 
     expected = _expected_created_control(
-        created,
         matrix_tube_id="0000012345",
         owner_idx=caller_idx,
         linked_study_idxs=sorted([primary_study_idx, secondary_study_idx]),

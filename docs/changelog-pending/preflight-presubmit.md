@@ -9,10 +9,14 @@
   each control named by nothing, or only by a tube id that no biosample has,
   gets a new biosample built from its sample_type's template, carrying a
   `control_source` that records the uploaded file's SHA-256 and the control's
-  locator (its input_sample_idx, run and plate), and a generated UUID as its
-  owner biosample id, in a study field `constructed_sample_name` that is added
-  to the primary study on first use; and each standard input sample is checked
-  to name an existing biosample. The response returns the preflight with the new
+  locator (its input_sample_idx, run and plate), and, as its owner biosample
+  id, a UUID derived from that `control_source`, in a study field
+  `constructed_sample_name` that is added to the primary study on first use;
+  and each standard input sample is checked to name an existing biosample.
+  Presubmitting the same bytes again reuses the biosample created for each
+  control named by nothing, and writes its export id back, instead of creating
+  another; of two presubmits of the same bytes at once, the one that would
+  create such a control second answers 409, having written nothing. The response returns the preflight with the new
   biosamples' export ids written in, plus warnings for input samples flagged
   do-not-use, for studies a retired control biosample was not linked to, and for
   studies whose link to a control biosample is retired and was left so. When
