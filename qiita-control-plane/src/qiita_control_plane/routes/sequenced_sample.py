@@ -159,14 +159,16 @@ _MSG_OWNER_NOT_ELIGIBLE = "owner is not eligible to own prep samples"
 # means updating both sites in lockstep.
 _BIOSAMPLE_LINK_TRIGGER_NAME = "prep_sample_to_study_reject_without_biosample_link"
 
-# The two ENA-accession unique indexes, named because both the create and the
-# PATCH constraint maps below key on them.
-_ENA_EXPERIMENT_ACCESSION_UNIQUE = "sequenced_sample_ena_experiment_accession_unique"
+# The two ENA-accession rules, named because both the create and the PATCH
+# constraint maps below key on them. The experiment rule is the trigger of
+# this name, which raises a unique_violation naming it as the constraint
+# (db/migrations/20261215000000_sequenced_sample_ena_experiment_shared_by_runs.sql).
+_ENA_EXPERIMENT_ACCESSION_ONE_BIOSAMPLE = "sequenced_sample_ena_experiment_accession_one_biosample"
 _ENA_RUN_ACCESSION_UNIQUE = "sequenced_sample_ena_run_accession_unique"
 
 _SEQUENCED_SAMPLE_UNIQUE_MESSAGES: dict[str, str] = {
     "sequenced_sample_pool_item_id_unique": ("sequenced_pool_item_id already in use for this pool"),
-    _ENA_EXPERIMENT_ACCESSION_UNIQUE: "ena_experiment_accession already in use",
+    _ENA_EXPERIMENT_ACCESSION_ONE_BIOSAMPLE: "ena_experiment_accession already in use",
     _ENA_RUN_ACCESSION_UNIQUE: "ena_run_accession already in use",
     "prep_sample_metadata_unique_per_field": (
         "duplicate metadata entry for the same prep_sample_study_field"
@@ -188,12 +190,12 @@ _SEQUENCED_SAMPLE_FK_MESSAGES: dict[str, str] = {
 _GENERIC_SEQ_UNIQUE_VIOLATION = "conflicts with an existing prep_sample / sequenced_sample"
 
 # Constraint names update_sequenced_sample can trip. Only the two ENA-accession
-# unique indexes appear because the subtype-only PATCH writes no FK column;
+# rules appear because the subtype-only PATCH writes no FK column;
 # their wording is selected from the create map so the two cannot drift.
 # Unknown names fall back to the generic string on the matching exception path.
 _SEQUENCED_SAMPLE_PATCH_UNIQUE_MESSAGES: dict[str, str] = {
     name: _SEQUENCED_SAMPLE_UNIQUE_MESSAGES[name]
-    for name in (_ENA_EXPERIMENT_ACCESSION_UNIQUE, _ENA_RUN_ACCESSION_UNIQUE)
+    for name in (_ENA_EXPERIMENT_ACCESSION_ONE_BIOSAMPLE, _ENA_RUN_ACCESSION_UNIQUE)
 }
 _SEQUENCED_SAMPLE_GENERIC_UNIQUE_VIOLATION = "conflicts with an existing sequenced_sample"
 

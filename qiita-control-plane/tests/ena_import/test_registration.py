@@ -13,6 +13,7 @@ import json
 from decimal import Decimal
 from pathlib import Path
 
+import asyncpg
 import pytest
 import pytest_asyncio
 from qiita_common.models import (
@@ -1340,6 +1341,70 @@ async def test_paired_and_single_layout_runs_each_get_one_sequenced_sample(reg):
     ]
     assert len(prep_sample_idxs) == 2
     assert all(idx >= LEGACY_IDX_RESERVED_CEILING for idx in prep_sample_idxs)
+
+
+def _multi_lane_experiment(*, study_accession: str, lanes: int) -> list[EnaRunRecord]:
+    """One ENA experiment (one library of one sample) sequenced on `lanes` lanes:
+    ENA records each lane as its own run under the shared experiment."""
+    experiment_accession = unique_accession("SRX")
+    sample_accession = unique_accession("SAMN")
+    return [
+        _run(
+            run_accession=unique_accession("SRR"),
+            experiment_accession=experiment_accession,
+            sample_accession=sample_accession,
+            study_accession=study_accession,
+        )
+        for _ in range(lanes)
+    ]
+
+
+async def test_every_run_of_a_multi_lane_experiment_registers(reg):
+    """ENA models one library as one experiment with one run per lane, and the
+    import registers one sequenced_sample per run. Every lane must register, each
+    on its own sequenced_sample carrying the shared experiment accession; a lane
+    dropped here never reaches download or QC."""
+    study_accession = unique_ena_accession("PRJNA")
+    header = _study_header(study_accession=study_accession)
+    lanes = _multi_lane_experiment(study_accession=study_accession, lanes=3)
+
+    result = await _register(reg, study_header=header, ena_runs=lanes)
+
+    outcomes = {o.run_accession: o for o in result.ena_runs}
+    assert {a: o.status for a, o in outcomes.items()} == {
+        run.run_accession: EnaRunRegistrationStatus.REGISTERED for run in lanes
+    }, [o.failure_reason for o in result.ena_runs]
+    assert len({o.sequenced_sample_idx for o in outcomes.values()}) == len(lanes)
+
+    rows = await reg["pool"].fetch(
+        "SELECT ss.ena_experiment_accession, ss.ena_run_accession, ps.biosample_idx"
+        " FROM qiita.sequenced_sample ss JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
+        " WHERE ss.ena_run_accession = ANY($1::text[])",
+        [run.run_accession for run in lanes],
+    )
+    assert {r["ena_run_accession"] for r in rows} == {run.run_accession for run in lanes}
+    assert {r["ena_experiment_accession"] for r in rows} == {lanes[0].experiment_accession}
+    # The lanes are one library of one sample, so they share one biosample.
+    assert len({r["biosample_idx"] for r in rows}) == 1
+
+
+async def test_a_run_accession_still_names_one_sequenced_sample(reg):
+    """Runs may share an experiment, but the run accession stays the per-row
+    identity: the import's skip-if-present, the download roster and the re-import
+    diff each look a sequenced_sample up by it."""
+    study_accession = unique_ena_accession("PRJNA")
+    header = _study_header(study_accession=study_accession)
+    first, second = _multi_lane_experiment(study_accession=study_accession, lanes=2)
+    result = await _register(reg, study_header=header, ena_runs=[first, second])
+    assert {o.status for o in result.ena_runs} == {EnaRunRegistrationStatus.REGISTERED}
+
+    with pytest.raises(asyncpg.UniqueViolationError) as excinfo:
+        await reg["pool"].execute(
+            "UPDATE qiita.sequenced_sample SET ena_run_accession = $1 WHERE ena_run_accession = $2",
+            first.run_accession,
+            second.run_accession,
+        )
+    assert excinfo.value.constraint_name == "sequenced_sample_ena_run_accession_unique"
 
 
 async def test_library_fields_land_as_study_local_prep_sample_metadata(reg):
