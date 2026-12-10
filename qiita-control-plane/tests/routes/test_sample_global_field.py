@@ -384,34 +384,13 @@ def test_list_global_field_terms_declares_its_errors():
 
 
 @pytest.mark.parametrize("surface", SURFACES)
-async def test_list_global_field_terms_anonymous_401(ctx, surface):
-    """Tests the case where an unauthenticated caller lists a field's terms:
-    the require_human gate rejects with 401."""
-    app.state.pool = ctx["pool"]
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
-        resp = await anon.get(_term_url(surface, "any_field"))
-    assert resp.status_code == 401
-
-
-@pytest.mark.parametrize("surface", SURFACES)
-async def test_list_global_field_terms_scope_is_the_whole_gate(ctx, surface, make_pat_client):
-    """Tests the case where the caller holds exactly one entity read scope and
-    no study grants: the entity's own scope admits it with no study check, and
-    neither the sibling entity's scope nor no scope does."""
+async def test_list_global_field_terms_anonymous(ctx, surface):
+    """Tests the case where an unauthenticated caller lists a field's terms: 200."""
     internal_name = await _seed_terminology_field(
         ctx, surface=surface, terms=[("x", "x label", False)]
     )
-    url = _term_url(surface, internal_name)
-    own_scope_client = await make_pat_client(label="gft-own-scope", scopes=[surface.read_scope])
-    other_scope_client = await make_pat_client(
-        label="gft-other-scope", scopes=[sibling_field_surface(surface).read_scope]
-    )
-    no_scope_client = await make_pat_client(label="gft-no-scope", scopes=[Scope.SELF_PROFILE])
-
-    own = await own_scope_client.get(url)
-    other = await other_scope_client.get(url)
-    none = await no_scope_client.get(url)
-
-    assert (own.status_code, other.status_code, none.status_code) == (200, 403, 403), (
-        f"own={own.text} other={other.text} none={none.text}"
-    )
+    app.state.pool = ctx["pool"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
+        resp = await anon.get(_term_url(surface, internal_name))
+    assert resp.status_code == 200, resp.text
+    assert [t["term_id"] for t in resp.json()] == ["x"]

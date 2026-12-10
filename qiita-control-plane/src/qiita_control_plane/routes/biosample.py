@@ -121,7 +121,7 @@ from ..auth.guards import (
     resource_not_found_detail,
     resource_retired_detail,
 )
-from ..auth.principal import HumanUser, Principal
+from ..auth.principal import HumanUser, Principal, get_current_principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
 from ..natural_key_resolution import classify_roster, fetch_roster_facts
 from ..preflight_presubmit import (
@@ -1041,18 +1041,16 @@ async def list_biosample_global_fields(
 
 
 # same-pattern-ok: cross-entity twin of list_prep_sample_global_field_terms; the
-# gate and the spec are the declaration, over the shared read_global_field_terms.
+# spec is the declaration, over the shared read_global_field_terms.
 @global_field_router.get(PATH_BIOSAMPLE_GLOBAL_FIELD_TERM, responses=GLOBAL_FIELD_TERMS_RESPONSES)
 async def list_biosample_global_field_terms(
     internal_name: str,
     snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
-    _user: HumanUser = Depends(require_human),
-    _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
+    _principal: Principal = Depends(get_current_principal),
 ) -> list[TerminologyTermResponse]:
-    """List the terms that a terminology-typed global biosample field accepts.
+    """List the terms a global biosample field accepts.
 
-    Gated as list_biosample_global_fields is, for the same reason: the terms
-    are part of a global field's definition, not any study's data.
+    Anonymous-OK: terms are vocabulary, not study data.
     """
     return await read_global_field_terms(
         snapshot, spec=BIOSAMPLE_METADATA_SPEC, internal_name=internal_name
