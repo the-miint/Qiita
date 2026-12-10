@@ -243,9 +243,10 @@ operator can add one. On a site with only the seeded set, `qiita biosample list-
 --field host_taxon_id` lists its ids; on a site that has loaded a full NCBI release, the
 command refuses with `too_many_terms`. `qiita sample type` takes one of a fixed list of
 terms, such as `feces`, `plasma`, `sea_water` or `control_blank`; `qiita biosample
-list-terms --field qiita_sample_type` prints every one. A blank or other control is
-marked by a `control_*` term in it, which makes the biosample a control whatever its
-`host taxon id`.
+list-terms` prints every one. A blank or other control is marked by a `control_*` term
+in it, which makes the biosample a control whatever its `host taxon id`. A global field
+also takes a missing-value reason, such as `not provided`, in place of a value; `qiita
+missing-value-reason list` prints them.
 
 Extraction blanks need no biosample from this step if you prepare the preflight with
 `qiita run-preflight presubmit` in step 4 and the file has no other control type,
