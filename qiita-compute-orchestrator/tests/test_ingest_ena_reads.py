@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import json
 import os
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -2122,11 +2124,18 @@ def test_a_skipped_fastq_http_error_classifies_as_an_ena_fetch(tmp_path, status,
 
 
 def _write_fastq_gz(path, records):
-    import gzip
-
-    with gzip.open(path, "wt") as fh:
-        for read_id, seq in records:
-            fh.write(f"@{read_id}\n{seq}\n+\n{'I' * len(seq)}\n")
+    """Write `(read_id, sequence)` records, in order and at phred 40, as a gzipped FASTQ
+    through miint's writer."""
+    with ingest_module.open_miint_conn() as conn:
+        conn.execute("CREATE TABLE r (ord INTEGER, read_id VARCHAR, sequence1 VARCHAR)")
+        conn.executemany(
+            "INSERT INTO r VALUES (?, ?, ?)", [(i, *rec) for i, rec in enumerate(records)]
+        )
+        conn.execute(
+            "COPY (SELECT read_id, sequence1, "
+            "repeat([40::UTINYINT], length(sequence1)) AS qual1 "
+            f"FROM r ORDER BY ord) TO '{path}' (FORMAT FASTQ, COMPRESSION 'gzip')"
+        )
 
 
 def test_unpaired_spots_join_the_pairs_in_spot_order(tmp_path):
@@ -2366,17 +2375,20 @@ def _portal_stand_in(layout: str, files: dict[str, bytes], md5s: list[str]):
     return serve_on_loopback(_Handler)
 
 
+@functools.cache
 def _fastq_gz(run: str, spots: int) -> bytes:
-    import gzip
+    """A gzipped FASTQ of `spots` reads named `<run>.<spot>`. Cached, so a file and the
+    md5 a test lists for it are the same bytes."""
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "x.fastq.gz"
+        _write_fastq_gz(path, [(f"{run}.{i}", "ACGT") for i in range(1, spots + 1)])
+        return path.read_bytes()
 
-    return gzip.compress(
-        "".join(f"@{run}.{i}\nACGT\n+\nIIII\n" for i in range(1, spots + 1)).encode(),
-        mtime=0,
-    )
 
-
-_SINGLE = {"ERR1.fastq.gz": _fastq_gz("ERR1", 3)}
-_MATES = {"ERR1_1.fastq.gz": _fastq_gz("ERR1", 3), "ERR1_2.fastq.gz": _fastq_gz("ERR1", 3)}
+def _run_files(layout: str) -> dict[str, bytes]:
+    if layout == "SINGLE":
+        return {"ERR1.fastq.gz": _fastq_gz("ERR1", 3)}
+    return {"ERR1_1.fastq.gz": _fastq_gz("ERR1", 3), "ERR1_2.fastq.gz": _fastq_gz("ERR1", 3)}
 
 
 def _md5(body: bytes) -> str:
@@ -2386,13 +2398,13 @@ def _md5(body: bytes) -> str:
 
 
 @pytest.mark.parametrize(
-    ("layout", "files", "md5s", "skipped"),
+    ("layout", "md5s", "skipped"),
     [
-        ("SINGLE", _SINGLE, [_md5(b) for b in _SINGLE.values()], False),
-        ("SINGLE", _SINGLE, [""], True),
-        ("PAIRED", _MATES, [_md5(b) for b in _MATES.values()], False),
-        ("PAIRED", _MATES, [_md5(_MATES["ERR1_1.fastq.gz"]), ""], True),
-        ("PAIRED", _MATES, [_md5(_MATES["ERR1_1.fastq.gz"])], True),
+        ("SINGLE", lambda files: [_md5(b) for b in files.values()], False),
+        ("SINGLE", lambda files: [""], True),
+        ("PAIRED", lambda files: [_md5(b) for b in files.values()], False),
+        ("PAIRED", lambda files: [_md5(files["ERR1_1.fastq.gz"]), ""], True),
+        ("PAIRED", lambda files: [_md5(files["ERR1_1.fastq.gz"])], True),
     ],
     ids=[
         "single-checked",
@@ -2403,14 +2415,15 @@ def _md5(body: bytes) -> str:
     ],
 )
 def test_a_file_miint_read_without_its_md5_is_reported(
-    monkeypatch, tmp_path, layout, files, md5s, skipped
+    monkeypatch, tmp_path, layout, md5s, skipped
 ):
     """miint reads a file ENA lists no md5 for, or every file of a run whose `fastq_md5`
     does not list one per file, and reports each in `miint_warnings()`; the run's
     reads are staged either way, and `_stage_run_reads` says whether any went
     unchecked."""
     intermediate = tmp_path / "ERR1.parquet"
-    with _portal_stand_in(layout, files, md5s) as port:
+    files = _run_files(layout)
+    with _portal_stand_in(layout, files, md5s(files)) as port:
         monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://127.0.0.1:{port}/portal/api")
         md5_skipped = ingest_module._stage_run_reads(
             "ERR1", "http", intermediate, tmp_path / "tmp", 1, 1
@@ -2421,15 +2434,17 @@ def test_a_file_miint_read_without_its_md5_is_reported(
 
 
 def test_another_runs_md5_skip_does_not_count(monkeypatch):
-    """ERR1 also pins the closing quote: a bare prefix match would take ERR10's warning."""
-    with _portal_stand_in("SINGLE", _SINGLE, [""]) as port:
+    """ERR99 also pins the closing quote: a bare prefix match would take ERR990's
+    warning. No other test reads ERR99, so this holds whether `miint_warnings()` is
+    scoped to the database or the process."""
+    with _portal_stand_in("SINGLE", _run_files("SINGLE"), [""]) as port:
         monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://127.0.0.1:{port}/portal/api")
         with ingest_module.open_miint_conn() as conn:
             conn.execute(
-                "SELECT count(*) FROM read_ena_sequences('ERR10', download_method => 'http')"
+                "SELECT count(*) FROM read_ena_sequences('ERR990', download_method => 'http')"
             ).fetchall()
-            assert ingest_module._md5_skipped(conn, "ERR10") is True
-            assert ingest_module._md5_skipped(conn, "ERR1") is False
+            assert ingest_module._md5_skipped(conn, "ERR990") is True
+            assert ingest_module._md5_skipped(conn, "ERR99") is False
 
 
 # ---------------------------------------------------------------------------
