@@ -376,9 +376,8 @@ def test_probe_script_checks_the_sra_reader_function():
 
 
 def test_probe_script_checks_the_ena_md5_skip_warning_build():
-    """The probe asserts the staged miint has duckdb-miint#536, whose warning
-    `ingest_ena_reads` reads to record `fastq_md5_skipped`, by `insdc_accession_kind`,
-    which came in the same change."""
+    """The probe checks that `insdc_accession_kind` is registered in the staged miint
+    and prints both outcomes of its row."""
     script = cr.build_probe_script(path_scratch="/scratch/qiita")
     assert "'insdc_accession_kind'" in script
     assert "miint-ena-md5-skip-warning=ok" in script

@@ -560,8 +560,8 @@ rm -f "$MIINT_BOUNDARY_PROBE"
 {sra_probe}
 
 # `ingest_ena_reads` records an ENA run whose FASTQ miint read without an md5 check
-# from a `miint_warnings()` row that duckdb-miint#536 added; a build without it records
-# such a run `fastq_md5`, with no error. A warning can't be checked by registration, so
+# from a `miint_warnings()` row that duckdb-miint#536 added (what an older build records
+# instead is on `IntegrityCheck`). A warning can't be checked by registration, so
 # this checks `insdc_accession_kind`, which came in the same change.
 {ena_md5_probe}
 
