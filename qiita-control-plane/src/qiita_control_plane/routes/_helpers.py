@@ -1738,8 +1738,6 @@ def map_global_field_row[T: SampleGlobalFieldResponse](
     return validated
 
 
-# The errors a GET /<entity>-global-field/{internal_name}/term route answers,
-# declared on both routes so the spec lists them.
 GLOBAL_FIELD_TERMS_RESPONSES: dict[int | str, dict[str, Any]] = {
     404: {"description": "No global field has this internal_name"},
     409: {
@@ -1754,10 +1752,8 @@ GLOBAL_FIELD_TERMS_RESPONSES: dict[int | str, dict[str, Any]] = {
 async def read_global_field_terms(
     snapshot: TxConnFactory, *, spec: EntityMetadataSpec, internal_name: str
 ) -> list[TerminologyTermResponse]:
-    """Read a global field's terms for a GET /<entity>-global-field/{internal_name}/term
-    route, every query in one snapshot. A terminology over
-    MAX_GLOBAL_FIELD_TERMS is refused rather than truncated.
-    """
+    """Read a global field's terms in one snapshot; map not-found to 404 and a
+    refusal to 409 `{detail, reason}`."""
     try:
         async with snapshot() as conn:
             rows = await fetch_global_field_terms(conn, spec=spec, internal_name=internal_name)

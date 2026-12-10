@@ -357,7 +357,7 @@ def _add_field_list_subcommands(
     global_field_term_path: str,
     default_term_field: str | None,
 ) -> None:
-    """Declare one entity's field-listing subcommands.
+    """Declare one entity's list-fields, list-global-fields and list-terms subcommands.
 
     `entity_noun` names the entity in help text. `default_term_field` is the
     internal_name `list-terms` reads when --field is omitted; None makes --field
@@ -388,13 +388,9 @@ def _add_field_list_subcommands(
 
     p_list_terms = entity_sub.add_parser(
         "list-terms",
-        help=(
-            f"List the terms that a terminology-typed global {hyphenated} field accepts;"
-            " a missing value is written as one of the reasons"
-            " `qiita missing-value-reason list` prints"
-        ),
+        help=f"List the values a global {hyphenated} field accepts, for a field with a fixed list",
     )
-    field_help = "the global field's internal_name, as list-global-fields prints it"
+    field_help = "the global field's internal name, as list-global-fields prints it"
     if default_term_field is not None:
         field_help += f" (default: {default_term_field})"
     p_list_terms.add_argument(

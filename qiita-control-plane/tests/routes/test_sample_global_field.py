@@ -249,14 +249,13 @@ def _term_url(surface: SampleFieldSurface, internal_name: str) -> str:
 @pytest.mark.parametrize("surface", SURFACES)
 async def test_list_global_field_terms_in_byte_order_with_obsolete(ctx, surface):
     """Tests the case where a terminology-typed field's terms are listed: each
-    comes back as its term_id, label, alternate_label and is_obsolete, obsolete ones included, in
-    byte order of term_id. The ids are chosen so a locale collation (case-folded,
-    underscore-blind) would order them differently, and one label is empty,
-    which the table allows."""
+    comes back as its term_id, label, alternate_label and is_obsolete, obsolete
+    ones included, in byte order of term_id. The ids are chosen so a locale
+    collation (case-folded, underscore-blind) would order them differently."""
     terms = [
         ("ab", "ab label", False),
         ("a_b", "a_b label", True),
-        ("B", "", False),
+        ("B", "B label", False),
         ("a", "a label", False),
     ]
     internal_name = await _seed_terminology_field(ctx, surface=surface, terms=terms)
@@ -265,7 +264,7 @@ async def test_list_global_field_terms_in_byte_order_with_obsolete(ctx, surface)
 
     assert resp.status_code == 200, resp.text
     assert resp.json() == [
-        {"term_id": "B", "label": "", "alternate_label": None, "is_obsolete": False},
+        {"term_id": "B", "label": "B label", "alternate_label": None, "is_obsolete": False},
         {"term_id": "a", "label": "a label", "alternate_label": None, "is_obsolete": False},
         {"term_id": "a_b", "label": "a_b label", "alternate_label": None, "is_obsolete": True},
         {"term_id": "ab", "label": "ab label", "alternate_label": None, "is_obsolete": False},

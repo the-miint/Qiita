@@ -1,12 +1,5 @@
-"""Missing-value reason discovery route.
-
-GET /missing-value-reason lists the reasons a biosample or prep_sample metadata
-file may hold in place of a value, such as `not provided`. A metadata write
-recognizes a reason before it parses the value against the field's type, so
-every field takes one except a purely-local `unique_in_study` field; the list
-belongs to no one field and is served once here. Read-only catalog, so it is
-anonymous-OK, the same posture as GET /prep-protocol.
-"""
+"""GET /missing-value-reason: the missing-value reason catalog, anonymous-OK
+like GET /prep-protocol."""
 
 import asyncpg
 from fastapi import APIRouter, Depends

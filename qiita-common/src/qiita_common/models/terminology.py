@@ -1,5 +1,4 @@
-"""Terminology models: the contract a staged release describes itself by, and
-the closed value sets a terminology row and its terms are constrained to."""
+"""Terminology models."""
 
 from enum import StrEnum
 from pathlib import PurePosixPath
@@ -118,14 +117,7 @@ class TerminologyResponse(BaseModel):
 
 
 class TerminologyTermResponse(BaseModel):
-    """One term in the terminology bound to a terminology-typed global field.
-
-    `term_id` is the value as written in a metadata file. It is the same string
-    that `TerminologyTermRef.term_id` holds when a stored value is read.
-    `label` is the term's display name. Neither is constrained beyond what
-    qiita.terminology_term holds (NOT NULL, possibly empty), so a stored row
-    never fails the response. `is_obsolete` marks a term that its source has retired.
-    """
+    """One qiita.terminology_term row as a term listing returns it."""
 
     term_id: str
     label: str

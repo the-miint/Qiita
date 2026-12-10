@@ -2872,18 +2872,15 @@ async def fetch_global_fields(
     return rows
 
 
-# The most terms that one response lists; a terminology holding more is refused.
-# The seeded vocabularies hold 9 to 17 terms and an OBO release such as ENVO
-# thousands of classes, while a full NCBI Taxonomy load holds millions. Measured
-# on Python 3.14 on an Apple-silicon laptop, all of it on the event loop: 50,000
-# ENVO-sized terms take 45 to 60 ms to build and serialize and come to 4.2 MB;
-# at this cap a whole request through FastAPI takes 15 to 20 ms for 2.1 MB.
+# The most terms one response lists; a terminology holding more (a full NCBI
+# Taxonomy load holds millions) is refused. At this cap a request takes 15 to
+# 20 ms on the event loop for 2.1 MB, measured on an Apple-silicon laptop.
 MAX_GLOBAL_FIELD_TERMS = 20_000
 
 
 class GlobalFieldNotFoundError(Exception):
-    """No *_global_field row has the requested internal_name. The message
-    follows `resource_not_found_detail`'s form, with the name in place of an idx."""
+    """No *_global_field row has this internal_name; message: <entity> global
+    field '<name>' not found."""
 
     def __init__(self, entity_kind: SampleEntityKind, internal_name: str) -> None:
         self.internal_name = internal_name
@@ -2906,13 +2903,11 @@ async def fetch_global_field_terms(
     internal_name: str,
 ) -> list[asyncpg.Record]:
     """Return (term_id, label, alternate_label, is_obsolete) for every term in
-    the terminology bound to the global field `internal_name` of
-    spec.global_field_table, in byte order of term_id, so the order does not move
-    with the server's locale.
-    Obsolete terms are included.
+    the terminology bound to the global field `internal_name`.
 
-    Takes a connection so the caller can hold every read to one snapshot.
-    Raises GlobalFieldNotFoundError or GlobalFieldTermsRefused.
+    Raises GlobalFieldNotFoundError when no row has the name, and
+    GlobalFieldTermsRefused when the field has no terminology or more than
+    MAX_GLOBAL_FIELD_TERMS terms.
     """
     field = await conn.fetchrow(
         f"SELECT data_type, terminology_idx FROM {spec.global_field_table}"
@@ -2934,6 +2929,7 @@ async def fetch_global_field_terms(
         "WITH capped AS ("
         " SELECT term_id, label, alternate_label, is_obsolete FROM qiita.terminology_term"
         " WHERE terminology_idx = $1 LIMIT $2)"
+        # Byte order, not the server's locale: the changelog promises it and a test pins it.
         ' SELECT * FROM capped ORDER BY term_id COLLATE "C"',
         field["terminology_idx"],
         MAX_GLOBAL_FIELD_TERMS + 1,

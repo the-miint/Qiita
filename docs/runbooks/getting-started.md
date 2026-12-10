@@ -198,7 +198,8 @@ is that biosample's value for it.
 
 A blank cell records nothing for that biosample. To record *why* a value is missing,
 write a missing-value term such as `not applicable`, `not collected` or `not provided`
-in the cell instead. Spaces around a header or a cell are ignored.
+in the cell instead; `qiita missing-value-reason list` prints them all. Spaces around a
+header or a cell are ignored.
 
 ### How a metadata column finds its field
 
@@ -244,9 +245,7 @@ operator can add one. On a site with only the seeded set, `qiita biosample list-
 command refuses with `too_many_terms`. `qiita sample type` takes one of a fixed list of
 terms, such as `feces`, `plasma`, `sea_water` or `control_blank`; `qiita biosample
 list-terms` prints every one. A blank or other control is marked by a `control_*` term
-in it, which makes the biosample a control whatever its `host taxon id`. A global field
-also takes a missing-value reason, such as `not provided`, in place of a value; `qiita
-missing-value-reason list` prints them.
+in it, which makes the biosample a control whatever its `host taxon id`.
 
 Extraction blanks need no biosample from this step if you prepare the preflight with
 `qiita run-preflight presubmit` in step 4 and the file has no other control type,

@@ -2,8 +2,7 @@
 verbs and `qiita missing-value-reason list`.
 
 Each verb is one GET with no body and no filters, so what these lock in is the
-wiring rather than any request shaping. Both entities are driven off one
-surface, since the two differ only in their bindings.
+wiring rather than any request shaping.
 """
 
 import json
