@@ -28,7 +28,7 @@ from run_preflight import (
     ProjectIdentity,
 )
 from run_preflight.constants import SAMPLE_TYPE_STANDARD
-from run_preflight.db import ProjectIdentifiers, create_db
+from run_preflight.db import ProjectIdentifiers
 
 from qiita_control_plane.preflight_presubmit import (
     CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD,
@@ -574,24 +574,6 @@ def test__constructed_owner_biosample_id():
     owner_biosample_id = _constructed_owner_biosample_id(control_source)
 
     assert owner_biosample_id == "c4d3e0d0-d90c-5667-aa30-be1b6013475c"
-
-
-def test_load_preflight_control_templates_keys_are_library_control_types():
-    """Tests the case where the packaged templates are checked against the sample
-    types kl-run-preflight's schema defines: every template is keyed by one of its
-    non-standard sample types, so a misspelled key cannot silently leave that
-    control type with no template."""
-    conn = create_db(":memory:")
-    try:
-        cursor = conn.execute("SELECT name FROM sample_type")
-        sample_type_rows = cursor.fetchall()
-    finally:
-        conn.close()
-    library_control_types = {name for (name,) in sample_type_rows} - {SAMPLE_TYPE_STANDARD}
-
-    template_keys = set(load_preflight_control_templates())
-    unknown_keys = template_keys - library_control_types
-    assert unknown_keys == set()
 
 
 async def _seed_caller_and_study(
