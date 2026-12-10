@@ -121,6 +121,7 @@ from ..deps import (
     get_snapshot_conn_factory,
     get_tx_conn_factory,
 )
+from ..error_responses import error_responses
 from ..repositories.block import MASK_SAMPLE_COMPLETED, fetch_mask_sample_state
 from ..repositories.exported_processing import mint_exported_mask_processing
 from ..repositories.host_filter_profile import lock_host_filter_profile, profiles_naming_builds
@@ -202,7 +203,9 @@ def _mask_record_to_response(row: asyncpg.Record) -> MaskDefinition:
     return MaskDefinition(**_mask_record_fields(row))
 
 
-@mask_definition_router.post(PATH_MASK_DEFINITION_ROOT, status_code=201)
+@mask_definition_router.post(
+    PATH_MASK_DEFINITION_ROOT, status_code=201, responses=error_responses(400, 409)
+)
 async def mint_mask_definition_route(
     body: MaskDefinitionMintRequest,
     tx: TxConnFactory = Depends(get_tx_conn_factory),
@@ -310,7 +313,7 @@ async def list_mask_definitions_route(
     )
 
 
-@mask_definition_router.get(PATH_MASK_DEFINITION_BY_IDX)
+@mask_definition_router.get(PATH_MASK_DEFINITION_BY_IDX, responses=error_responses(404))
 async def get_mask_definition_route(
     mask_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -334,7 +337,7 @@ async def get_mask_definition_route(
     return _mask_record_to_response(row)
 
 
-@mask_definition_router.get(PATH_MASK_DEFINITION_PREP_SAMPLE)
+@mask_definition_router.get(PATH_MASK_DEFINITION_PREP_SAMPLE, responses=error_responses(404))
 async def list_mask_prep_samples_route(
     mask_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -385,7 +388,9 @@ async def list_mask_prep_samples_route(
 
 
 @mask_definition_router.get(
-    PATH_MASK_DEFINITION_SYNDNA_READ_COUNT, response_model=SyndnaReadCountResponse
+    PATH_MASK_DEFINITION_SYNDNA_READ_COUNT,
+    response_model=SyndnaReadCountResponse,
+    responses=error_responses(404, 409, 413, 422),
 )
 async def get_syndna_read_count_route(
     mask_idx: Annotated[int, Field(gt=0)],
@@ -687,7 +692,7 @@ def _describe_left_out(left_out: list[SampleResolution]) -> str:
     )
 
 
-@mask_definition_router.patch(PATH_MASK_DEFINITION_STATUS)
+@mask_definition_router.patch(PATH_MASK_DEFINITION_STATUS, responses=error_responses(404, 409, 422))
 async def update_mask_definition_status_route(
     mask_idx: Annotated[int, Field(gt=0)],
     body: MaskDefinitionStatusUpdate,
@@ -818,7 +823,9 @@ async def _refuse_unrelated_builds(
             )
 
 
-@mask_definition_router.post(PATH_MASK_DEFINITION_SUCCESSOR, status_code=201)
+@mask_definition_router.post(
+    PATH_MASK_DEFINITION_SUCCESSOR, status_code=201, responses=error_responses(404, 409, 422)
+)
 async def mint_mask_successor_route(
     mask_idx: Annotated[int, Field(gt=0)],
     body: MaskDefinitionSuccessorRequest,
@@ -906,7 +913,7 @@ async def mint_mask_successor_route(
     return _mask_record_to_response(row)
 
 
-@mask_definition_router.patch(PATH_MASK_DEFINITION_SAMPLE_STATUS)
+@mask_definition_router.patch(PATH_MASK_DEFINITION_SAMPLE_STATUS, responses=error_responses(404))
 async def update_mask_sample_status_route(
     mask_idx: Annotated[int, Field(gt=0)],
     body: MaskSampleStatusUpdate,
@@ -945,7 +952,9 @@ async def update_mask_sample_status_route(
     return MaskSampleStatusUpdateResponse(mask_idx=mask_idx, state=body.state, **outcome)
 
 
-@read_masked_router.post(PATH_READ_MASKED_DOGET, status_code=201)
+@read_masked_router.post(
+    PATH_READ_MASKED_DOGET, status_code=201, responses=error_responses(409, 422)
+)
 async def create_read_masked_doget_ticket(
     body: ReadMaskedDoGetTicketRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),

@@ -36,6 +36,7 @@ from ..auth.guards import require_scope
 from ..auth.principal import Principal
 from ..auth.tickets import sign_doput
 from ..deps import get_db_pool, get_flight_signing_key
+from ..error_responses import error_responses
 
 router = APIRouter(prefix=PATH_UPLOAD_PREFIX, tags=["upload"])
 
@@ -103,7 +104,7 @@ async def create_upload(
     )
 
 
-@router.post(PATH_UPLOAD_DONE)
+@router.post(PATH_UPLOAD_DONE, responses=error_responses(404, 409))
 async def complete_upload(
     upload_idx: Annotated[int, Field(gt=0)],
     body: UploadDoneRequest,
@@ -184,7 +185,7 @@ async def complete_upload(
     )
 
 
-@router.get(PATH_UPLOAD_BY_IDX)
+@router.get(PATH_UPLOAD_BY_IDX, responses=error_responses(404))
 async def get_upload(
     upload_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),

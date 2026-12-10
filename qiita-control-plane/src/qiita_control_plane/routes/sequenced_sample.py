@@ -88,6 +88,7 @@ from ..ena_import.registration import (
     download_ticket_read_roster,
     fetch_pool_download_ticket,
 )
+from ..error_responses import error_responses
 from ..host_filter_resolver import resolve_host_filter_many
 from ..preflight import (
     PacbioProtocol,
@@ -260,6 +261,7 @@ async def _refuse_run_accession_change_once_staged(
 @router.post(
     PATH_SEQUENCED_SAMPLE_FROM_RUN,
     status_code=201,
+    responses=error_responses(409, 503),
 )
 async def import_sequenced_sample_from_run(
     sequencing_run_idx: Annotated[int, Field(gt=0)],
@@ -850,7 +852,9 @@ async def get_sequenced_sample_in_study(
     )
 
 
-@study_scoped_router.patch(PATH_SEQUENCED_SAMPLE_METADATA_BY_STUDY)
+@study_scoped_router.patch(
+    PATH_SEQUENCED_SAMPLE_METADATA_BY_STUDY, responses=error_responses(409, 503)
+)
 async def patch_sequenced_sample_metadata(
     study_idx: Annotated[int, Field(gt=0)],
     sequenced_sample_idx: Annotated[int, Field(gt=0)],
@@ -920,7 +924,7 @@ async def patch_sequenced_sample_metadata(
 # same-pattern-ok: cross-entity twins of the biosample field-exception routes.
 # The decorators, path, scopes, spec and entity binding are the whole per-entity
 # declaration; the contract lives in the shared helpers they call.
-@study_scoped_router.get(PATH_SEQUENCED_SAMPLE_FIELD_EXCEPTION)
+@study_scoped_router.get(PATH_SEQUENCED_SAMPLE_FIELD_EXCEPTION, responses=error_responses(409))
 async def get_sequenced_sample_field_exception(
     study_idx: Annotated[int, Field(gt=0)],
     sequenced_sample_idx: Annotated[int, Field(gt=0)],
@@ -957,7 +961,9 @@ async def get_sequenced_sample_field_exception(
     return exception
 
 
-@study_scoped_router.put(PATH_SEQUENCED_SAMPLE_FIELD_EXCEPTION)
+@study_scoped_router.put(
+    PATH_SEQUENCED_SAMPLE_FIELD_EXCEPTION, responses=error_responses(409, 412, 428)
+)
 async def put_sequenced_sample_field_exception(
     study_idx: Annotated[int, Field(gt=0)],
     sequenced_sample_idx: Annotated[int, Field(gt=0)],
@@ -1001,7 +1007,9 @@ async def put_sequenced_sample_field_exception(
     return exception
 
 
-@study_scoped_router.delete(PATH_SEQUENCED_SAMPLE_FIELD_EXCEPTION, status_code=204)
+@study_scoped_router.delete(
+    PATH_SEQUENCED_SAMPLE_FIELD_EXCEPTION, status_code=204, responses=error_responses(409, 412, 428)
+)
 async def delete_sequenced_sample_field_exception(
     study_idx: Annotated[int, Field(gt=0)],
     sequenced_sample_idx: Annotated[int, Field(gt=0)],
@@ -1036,7 +1044,7 @@ async def delete_sequenced_sample_field_exception(
         )
 
 
-@sequenced_sample_router.get(PATH_SEQUENCED_SAMPLE_BY_IDX)
+@sequenced_sample_router.get(PATH_SEQUENCED_SAMPLE_BY_IDX, responses=error_responses(404))
 async def get_sequenced_sample(
     sequenced_sample_idx: Annotated[int, Field(gt=0)],
     response: Response,
@@ -1110,7 +1118,9 @@ async def get_sequenced_sample(
     )
 
 
-@sequenced_sample_router.patch(PATH_SEQUENCED_SAMPLE_BY_IDX)
+@sequenced_sample_router.patch(
+    PATH_SEQUENCED_SAMPLE_BY_IDX, responses=error_responses(404, 409, 412, 428, 503)
+)
 async def patch_sequenced_sample(
     sequenced_sample_idx: Annotated[int, Field(gt=0)],
     body: SequencedSamplePatchRequest,

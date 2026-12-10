@@ -48,6 +48,7 @@ from .auth.guards import require_caller_has_admin_on_all_studies, resource_not_f
 from .auth.principal import HumanUser, Principal, ServiceAccount
 from .config import Settings
 from .dispatch import schedule_dispatch
+from .error_responses import raises
 from .ingest_path import IngestPathError, named_host_paths, resolve_ingest_path
 from .repositories._sample_helpers import SampleEntityKind
 from .repositories.prep_sample import fetch_active_study_idxs_for_prep_sample
@@ -598,6 +599,7 @@ def require_compute_backend_client(app: FastAPI) -> None:
         )
 
 
+@raises(503)
 def require_compute_backend_client_dependency(request: Request) -> None:
     """`require_compute_backend_client` as a route dependency."""
     require_compute_backend_client(request.app)
@@ -837,6 +839,7 @@ async def _gate_submission(
     return scope_target
 
 
+@raises(401, 403, 404, 410, 422)
 async def _gate_follow_on(
     *,
     pool: asyncpg.Pool,

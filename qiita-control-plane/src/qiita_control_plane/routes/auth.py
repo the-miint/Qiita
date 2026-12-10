@@ -87,6 +87,7 @@ from ..auth.scopes import (
 )
 from ..auth.token import mint_api_token
 from ..deps import TxConnFactory, get_db_pool, get_settings, get_tx_conn_factory
+from ..error_responses import error_responses
 
 router = APIRouter(prefix=PATH_AUTH_PREFIX, tags=["auth"])
 
@@ -130,7 +131,12 @@ async def whoami(p: Principal = Depends(get_current_principal)) -> WhoAmIRespons
 # ---------------------------------------------------------------------------
 
 
-@router.post(PATH_AUTH_PAT, status_code=201, response_model=ApiTokenMintResponse)
+@router.post(
+    PATH_AUTH_PAT,
+    status_code=201,
+    response_model=ApiTokenMintResponse,
+    responses=error_responses(401, 503),
+)
 async def mint_pat(
     body: ApiTokenMintRequest,
     request: Request,
@@ -315,7 +321,7 @@ async def list_own_tokens(
 # ---------------------------------------------------------------------------
 
 
-@router.delete(PATH_AUTH_TOKEN_BY_IDX, status_code=204)
+@router.delete(PATH_AUTH_TOKEN_BY_IDX, status_code=204, responses=error_responses(404))
 async def revoke_own_token(
     token_idx: int,
     p: Principal = Depends(require_scope(Scope.SELF_TOKEN)),
@@ -377,7 +383,7 @@ _LOGIN_COOKIE_TRANSPORT = {
 }
 
 
-@router.get(PATH_AUTH_LOGIN)
+@router.get(PATH_AUTH_LOGIN, responses=error_responses(400, 503))
 async def begin_login(
     request: Request,
     cli: int = 0,
@@ -485,7 +491,7 @@ _VIA_CLI = "cli_login"
 _VIA_BROWSER = "browser_login"
 
 
-@router.get(PATH_AUTH_HANDOFF)
+@router.get(PATH_AUTH_HANDOFF, responses=error_responses(400, 401, 409, 503))
 async def handoff(
     request: Request,
     token: str | None = None,
@@ -689,7 +695,9 @@ def _scrub_login_cookie(response: Response) -> None:
 # ---------------------------------------------------------------------------
 
 
-@router.post(PATH_AUTH_CLI_EXCHANGE, response_model=ApiTokenMintResponse)
+@router.post(
+    PATH_AUTH_CLI_EXCHANGE, response_model=ApiTokenMintResponse, responses=error_responses(404)
+)
 async def cli_exchange(
     body: CliLoginExchangeRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),

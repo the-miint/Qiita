@@ -45,6 +45,7 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_tx_conn_factory
+from ..error_responses import error_responses
 from ..repositories.host_filter_profile import (
     list_host_filter_profile_changes,
     list_host_filter_profiles,
@@ -84,7 +85,7 @@ async def list_host_filter_profile(
     return await list_host_filter_profiles(pool, platform=platform)
 
 
-@router.patch(PATH_HOST_FILTER_PROFILE_BY_IDX)
+@router.patch(PATH_HOST_FILTER_PROFILE_BY_IDX, responses=error_responses(404, 409))
 async def repoint_host_filter_profile_route(
     host_filter_profile_idx: Annotated[int, Field(gt=0)],
     body: HostFilterProfileRepointRequest,

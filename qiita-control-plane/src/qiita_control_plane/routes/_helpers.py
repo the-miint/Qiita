@@ -66,6 +66,7 @@ from ..definition_similarity import (
     deprecated_upstreams,
     load_groups,
 )
+from ..error_responses import raises
 from ..repositories._sample_helpers import (
     ConflictingValueDifferentStudyError,
     ConflictingValueSameStudyError,
@@ -690,6 +691,7 @@ def detail_for_retired_unique_field_entity(
     return f"the {clause} is retired"
 
 
+@raises(404, 409)
 async def resolve_linked_study_entity(
     conn: asyncpg.Connection,
     *,
@@ -728,6 +730,7 @@ async def resolve_linked_study_entity(
     return row, metadata_entity_idx
 
 
+@raises(404)
 async def read_study_scoped_entity(
     conn: asyncpg.Connection,
     *,

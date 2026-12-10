@@ -21,6 +21,16 @@ router shows up in `/docs` the moment the service restarts — no regeneration
 step, no YAML to maintain. Routes marked `include_in_schema=False` (the
 landing page, the docs routes themselves) are deliberately excluded.
 
+## Error statuses in the spec
+
+Each route lists the error statuses it can answer. A route declares what its own
+body raises with `responses=error_responses(...)`, and a dependency declares its
+statuses with `@raises(...)`, which reach every route that depends on it. Both live
+in `qiita-control-plane/src/qiita_control_plane/error_responses.py`, which says what
+each status means and which statuses are left out.
+`tests/test_openapi_error_responses.py` reads the code and fails when a route can
+answer a status it does not declare, or declares one nothing it runs raises.
+
 ## Why the assets are vendored (no CDN)
 
 FastAPI's *default* `/docs` and `/redoc` load the Swagger UI / ReDoc

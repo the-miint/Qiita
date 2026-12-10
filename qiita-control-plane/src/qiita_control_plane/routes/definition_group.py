@@ -26,6 +26,7 @@ from ..auth.guards import COHORT_MIN_TIER, require_human, require_scope, resourc
 from ..auth.principal import HumanUser, Principal
 from ..definition_resolver import DefinitionNotObservable, require_observable, resolve_group
 from ..deps import TxConnFactory, get_snapshot_conn_factory
+from ..error_responses import error_responses
 from ._helpers import (
     authorize_prep_sample_cohort,
     load_groups_as_of,
@@ -36,7 +37,11 @@ from ._helpers import (
 router = APIRouter(prefix=PATH_DEFINITION_GROUP_PREFIX, tags=["definition-group"])
 
 
-@router.post(PATH_DEFINITION_GROUP_RESOLVE, response_model=DefinitionGroupResolveResponse)
+@router.post(
+    PATH_DEFINITION_GROUP_RESOLVE,
+    response_model=DefinitionGroupResolveResponse,
+    responses=error_responses(404, 422),
+)
 async def resolve_definition_group_route(
     body: DefinitionGroupResolveRequest,
     snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),

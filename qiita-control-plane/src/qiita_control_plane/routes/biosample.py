@@ -121,6 +121,7 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
+from ..error_responses import error_responses, raises
 from ..natural_key_resolution import classify_roster, fetch_roster_facts
 from ..preflight_presubmit import (
     LegacySampleNameFieldError,
@@ -297,7 +298,7 @@ _PRESUBMIT_OWNER_FIELD_WORDING = _OwnerFieldWording(
 )
 
 
-@router.post(PATH_BIOSAMPLE_BY_STUDY, status_code=201)
+@router.post(PATH_BIOSAMPLE_BY_STUDY, status_code=201, responses=error_responses(409, 503))
 async def import_biosample(
     study_idx: Annotated[int, Field(gt=0)],
     body: BiosampleImportRequest,
@@ -528,6 +529,7 @@ async def _with_import_error_mapping[T](
 
 
 @contextlib.asynccontextmanager
+@raises(503)
 async def _named_row_errors(i: int, row: BiosampleImportRequest, study_idx: int):
     """Name the bulk row a failure came from. A transient 503 (a deadlock, or a
     lock wait that timed out) is the batch's, not the row's: it keeps its
@@ -757,7 +759,7 @@ async def _create_new_column_fields(
         )
 
 
-@router.post(PATH_BIOSAMPLE_BULK_BY_STUDY, status_code=201)
+@router.post(PATH_BIOSAMPLE_BULK_BY_STUDY, status_code=201, responses=error_responses(409, 503))
 async def import_biosamples_bulk(
     study_idx: Annotated[int, Field(gt=0)],
     body: BiosampleBulkImportRequest,
@@ -881,7 +883,9 @@ async def import_biosamples_bulk(
     return BiosampleBulkImportResponse(results=results)
 
 
-@router.post(PATH_BIOSAMPLE_STUDY_FIELD_BY_STUDY, status_code=201)
+@router.post(
+    PATH_BIOSAMPLE_STUDY_FIELD_BY_STUDY, status_code=201, responses=error_responses(409, 503)
+)
 async def create_biosample_field(
     study_idx: Annotated[int, Field(gt=0)],
     body: BiosampleStudyFieldCreateRequest,
@@ -1127,7 +1131,7 @@ async def _read_study_scoped_biosample(
     )
 
 
-@router.post(PATH_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD)
+@router.post(PATH_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD, responses=error_responses(422))
 async def lookup_biosample_in_study_by_unique_field(
     study_idx: Annotated[int, Field(gt=0)],
     body: SampleUniqueFieldRef,
@@ -1353,7 +1357,7 @@ async def get_biosample_in_study(
         )
 
 
-@router.post(PATH_BIOSAMPLE_STUDY_LINK, status_code=201)
+@router.post(PATH_BIOSAMPLE_STUDY_LINK, status_code=201, responses=error_responses(409))
 async def create_biosample_study_link(
     study_idx: Annotated[int, Field(gt=0)],
     biosample_idx: Annotated[int, Field(gt=0)],
@@ -1446,9 +1450,8 @@ def _biosample_named_by(key: str, value: str) -> str:
 @router.post(
     PATH_BIOSAMPLE_BULK_LINK_BY_STUDY,
     status_code=201,
-    responses={
-        422: {"description": "Values that could not be linked; detail is an AllOrNothingFailure"}
-    },
+    responses=error_responses(503)
+    | {422: {"description": "Values that could not be linked; detail is an AllOrNothingFailure"}},
 )
 async def link_biosamples_bulk(
     study_idx: Annotated[int, Field(gt=0)],
@@ -1577,7 +1580,7 @@ async def link_biosamples_bulk(
 # Keep this ahead of the {biosample_idx} form below: both are PATCH on the same
 # path shape, and the literal segment is unreachable once the parameterized one
 # is registered first.
-@router.patch(PATH_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD)
+@router.patch(PATH_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD, responses=error_responses(409, 503))
 async def patch_biosample_metadata_by_unique_field(
     study_idx: Annotated[int, Field(gt=0)],
     body: SampleMetadataWriteByUniqueFieldRequest,
@@ -1662,7 +1665,7 @@ async def patch_biosample_metadata_by_unique_field(
     )
 
 
-@router.patch(PATH_BIOSAMPLE_METADATA_BY_STUDY)
+@router.patch(PATH_BIOSAMPLE_METADATA_BY_STUDY, responses=error_responses(409, 503))
 async def patch_biosample_metadata(
     study_idx: Annotated[int, Field(gt=0)],
     biosample_idx: Annotated[int, Field(gt=0)],
@@ -1729,7 +1732,7 @@ async def patch_biosample_metadata(
 # same-pattern-ok: cross-entity twins of the sequenced_sample field-exception routes.
 # The decorators, path, scopes, spec and entity binding are the whole per-entity
 # declaration; the contract lives in the shared helpers they call.
-@router.get(PATH_BIOSAMPLE_FIELD_EXCEPTION)
+@router.get(PATH_BIOSAMPLE_FIELD_EXCEPTION, responses=error_responses(409))
 async def get_biosample_field_exception(
     study_idx: Annotated[int, Field(gt=0)],
     biosample_idx: Annotated[int, Field(gt=0)],
@@ -1766,7 +1769,7 @@ async def get_biosample_field_exception(
     return exception
 
 
-@router.put(PATH_BIOSAMPLE_FIELD_EXCEPTION)
+@router.put(PATH_BIOSAMPLE_FIELD_EXCEPTION, responses=error_responses(409, 412, 428))
 async def put_biosample_field_exception(
     study_idx: Annotated[int, Field(gt=0)],
     biosample_idx: Annotated[int, Field(gt=0)],
@@ -1810,7 +1813,9 @@ async def put_biosample_field_exception(
     return exception
 
 
-@router.delete(PATH_BIOSAMPLE_FIELD_EXCEPTION, status_code=204)
+@router.delete(
+    PATH_BIOSAMPLE_FIELD_EXCEPTION, status_code=204, responses=error_responses(409, 412, 428)
+)
 async def delete_biosample_field_exception(
     study_idx: Annotated[int, Field(gt=0)],
     biosample_idx: Annotated[int, Field(gt=0)],
@@ -1947,7 +1952,7 @@ async def list_studies_for_biosample(
     return study_list
 
 
-@biosample_router.get(PATH_BIOSAMPLE_BY_IDX)
+@biosample_router.get(PATH_BIOSAMPLE_BY_IDX, responses=error_responses(404))
 async def get_biosample(
     biosample_idx: Annotated[int, Field(gt=0)],
     response: Response,
@@ -2247,7 +2252,7 @@ async def presubmit_preflight_route(
 _OWNER_TRIGGER_RAISE_MARKER = "user-kind principal"
 
 
-@biosample_router.patch(PATH_BIOSAMPLE_BY_IDX)
+@biosample_router.patch(PATH_BIOSAMPLE_BY_IDX, responses=error_responses(404, 409, 412, 422, 428))
 async def patch_biosample(
     biosample_idx: Annotated[int, Field(gt=0)],
     body: BiosamplePatchRequest,
@@ -2419,7 +2424,7 @@ async def patch_biosample(
 # same-pattern-ok: cross-entity twin of patch_prep_sample_field. The decorator, path
 # constant, scope, spec, and response model are the whole per-entity
 # declaration, over a shared helper that carries the contract.
-@router.patch(PATH_BIOSAMPLE_STUDY_FIELD_BY_IDX)
+@router.patch(PATH_BIOSAMPLE_STUDY_FIELD_BY_IDX, responses=error_responses(409, 412, 428, 503))
 async def patch_biosample_field(
     study_idx: Annotated[int, Field(gt=0)],
     study_field_idx: Annotated[int, Field(gt=0)],

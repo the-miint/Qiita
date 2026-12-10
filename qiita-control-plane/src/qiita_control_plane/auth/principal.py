@@ -37,6 +37,7 @@ from qiita_common.auth_constants import (
 )
 
 from ..deps import get_db_pool
+from ..error_responses import raises
 from . import TOKEN_PREFIX
 from .audit import record_event, sha256_hex
 from .db import insert_principal
@@ -155,6 +156,7 @@ def _looks_like_jwt(s: str) -> bool:
     return s.count(".") == 2
 
 
+@raises(401)
 async def get_current_principal(request: Request) -> Principal:
     """FastAPI dependency: resolve the current principal from the request.
 
