@@ -56,6 +56,7 @@ _None yet._
   default 1 MiB request limit on REST locations applies (the largest of the 51
   preflights stored on 2026-12-04 was 520,192 bytes, about 694 KB once
   encoded). (#N)
+- (#TBD) `DELETE /reference/{reference_idx}` answers `409`, even with `force`, for a reference that a processing run's or read mask's settings name (an amplicon run's SortMeRNA reference, a mask's host or SynDNA reference). Such a reference was deletable before.
 
 ## Deployed history
 

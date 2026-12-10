@@ -1214,3 +1214,147 @@ async def test_a_repoint_during_the_data_removal_waits_and_is_refused(
         await cancel_unfinished(repoint)
         await delete_host_filter_profile(postgres_pool, profile_idx)
         await delete_host_reference_graph(postgres_pool, [kept, doomed])
+
+
+async def _mint_run_naming(pool, ref_idx):
+    """An amplicon run whose settings name `ref_idx` as its SortMeRNA reference."""
+    from qiita_control_plane.repositories.processing import mint_processing
+
+    version = f"v-{uuid.uuid4()}"
+    params = {"workflow": "amplicon", "version": version, "sortmerna_reference_idx": ref_idx}
+    async with pool.acquire() as conn:
+        return await mint_processing(conn, workflow="amplicon", version=version, params=params)
+
+
+async def test_delete_reference_blocked_by_a_run_naming_it_even_with_force(client, postgres_pool):
+    """A run's settings name its reference only as JSON, with no foreign key, so the
+    gate reads them: deleted, the reference would leave the run naming nothing and a
+    re-run of the same settings refused. A run naming another reference does not block."""
+    ref_idx = await _create_ref(client, f"del-run-{uuid.uuid4()}")
+    unrelated = await _create_ref(client, f"del-run-unrelated-{uuid.uuid4()}")
+    run = await _mint_run_naming(postgres_pool, ref_idx)
+    try:
+        resp = await client.delete(
+            URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params={"force": "true"}
+        )
+        assert resp.status_code == 409, resp.text
+        assert "1 processing run(s) and 0 read mask(s)" in resp.json()["detail"]
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=unrelated))
+        assert resp.status_code == 200, resp.text
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
+        )
+
+
+@pytest.mark.parametrize(
+    "names_reference",
+    [
+        lambda idx: {"host_rype_reference_idx": idx},
+        lambda idx: {"host_minimap2_reference_idx": idx},
+        lambda idx: {"resolved_syndna": {"reference_idx": idx}},
+    ],
+    ids=["host-rype", "host-minimap2", "syndna"],
+)
+async def test_delete_reference_blocked_by_a_read_mask_naming_it(
+    client, postgres_pool, human_admin_session, names_reference
+):
+    """A read mask naming the reference blocks its delete, even with force; one naming
+    another reference does not."""
+    from qiita_control_plane.repositories.mask_definition import mint_mask_definition
+
+    ref_idx = await _create_ref(client, f"del-mask-{uuid.uuid4()}")
+    unrelated = await _create_ref(client, f"del-mask-unrelated-{uuid.uuid4()}")
+    version = f"v-{uuid.uuid4()}"
+    async with postgres_pool.acquire() as conn:
+        mask = await mint_mask_definition(
+            conn,
+            filter_workflow="ref-delete-test",
+            filter_version=version,
+            params={"filter_version": version, **names_reference(ref_idx)},
+            principal_idx=human_admin_session["principal_idx"],
+        )
+    try:
+        resp = await client.delete(
+            URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params={"force": "true"}
+        )
+        assert resp.status_code == 409, resp.text
+        assert "0 processing run(s) and 1 read mask(s)" in resp.json()["detail"]
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=unrelated))
+        assert resp.status_code == 200, resp.text
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask["mask_idx"]
+        )
+
+
+async def test_delete_reference_waits_for_a_run_being_minted_and_refuses(client, postgres_pool):
+    """A run not yet committed when the delete starts is invisible to the count; the
+    mint's hold makes the delete wait for it and then refuse. A mint that starts after
+    the delete finds the reference gone."""
+    from qiita_control_plane.actions.reference import (
+        NamedReferenceMissing,
+        hold_named_references,
+    )
+    from qiita_control_plane.repositories.processing import mint_processing
+
+    ref_idx = await _create_ref(client, f"del-racing-run-{uuid.uuid4()}")
+    version = f"v-{uuid.uuid4()}"
+    params = {"workflow": "amplicon", "version": version, "sortmerna_reference_idx": ref_idx}
+    delete = None
+    try:
+        async with postgres_pool.acquire() as writer:
+            pending = writer.transaction()
+            await pending.start()
+            try:
+                await hold_named_references(writer, params)
+                await mint_processing(writer, workflow="amplicon", version=version, params=params)
+                delete = asyncio.create_task(
+                    client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+                )
+                await asyncio.wait_for(until_blocked_by(postgres_pool, writer, delete), 10)
+                assert not delete.done(), "the delete must wait for the run being minted"
+            except BaseException:
+                await cancel_unfinished(delete)
+                await pending.rollback()
+                raise
+            await pending.commit()
+        resp = await delete
+        assert resp.status_code == 409, resp.text
+        assert "1 processing run(s)" in resp.json()["detail"]
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE params->>'version' = $1", version
+        )
+
+    resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+    assert resp.status_code == 200, resp.text
+    async with postgres_pool.acquire() as conn, conn.transaction():
+        with pytest.raises(NamedReferenceMissing):
+            await hold_named_references(conn, params)
+
+
+async def test_minting_a_run_refuses_a_reference_that_does_not_exist(postgres_pool):
+    """The run mint holds the references that its params name, so one deleted since the
+    ticket named it is bad input, not a run naming nothing."""
+    from qiita_common.backend_failure import BackendFailure, FailureKind
+    from qiita_common.models import WorkTicketFailureStage
+
+    from qiita_control_plane.runner._processing import _mint_processing_row
+
+    missing = await postgres_pool.fetchval(
+        "SELECT coalesce(max(reference_idx), 0) + 1000 FROM qiita.reference"
+    )
+    version = f"v-{uuid.uuid4()}"
+    params = {"workflow": "amplicon", "version": version, "sortmerna_reference_idx": missing}
+    with pytest.raises(
+        BackendFailure, match=rf"references \[{missing}\], which do not exist"
+    ) as ei:
+        await _mint_processing_row(
+            postgres_pool, workflow="amplicon", version=version, params=params
+        )
+    assert ei.value.kind is FailureKind.BAD_INPUT
+    assert ei.value.stage is WorkTicketFailureStage.SUBMISSION
+    assert not await postgres_pool.fetchval(
+        "SELECT count(*) FROM qiita.processing WHERE params->>'version' = $1", version
+    )

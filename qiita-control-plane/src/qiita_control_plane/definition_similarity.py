@@ -555,7 +555,7 @@ def _refuse_transition(
         )
 
 
-def _syndna_reference(params: Mapping[str, Any]) -> int | None:
+def mask_syndna_reference(params: Mapping[str, Any]) -> int | None:
     """A mask's SynDNA reference_idx, or None when it ran without SynDNA. Raises on a
     stored value of another shape."""
     resolved = params.get(RESOLVED_SYNDNA_KEY)
@@ -591,7 +591,7 @@ def _refuse_joining(groups: Groups, equivalence: EquivalenceState) -> None:
         )
     if equivalence.kind is DefinitionKind.MASK:
         references = [
-            _syndna_reference(groups.params_of(DefinitionKind.MASK, idx))
+            mask_syndna_reference(groups.params_of(DefinitionKind.MASK, idx))
             for idx in (equivalence.low, equivalence.high)
         ]
         if references[0] != references[1]:

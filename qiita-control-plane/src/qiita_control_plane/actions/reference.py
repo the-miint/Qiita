@@ -7,6 +7,9 @@ have one home.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 import asyncpg
 from qiita_common.api_paths import URL_ALIGNMENT_DEFINITION_STATUS
 from qiita_common.models import (
@@ -19,7 +22,9 @@ from qiita_common.models import (
     ReferenceStatus,
 )
 
-from ..repositories import row_lock_clause
+from ..definition_similarity import mask_syndna_reference
+from ..repositories import require_transaction, row_lock_clause
+from ..repositories.syndna_read_count import SYNDNA_REFERENCE_SQL
 
 # Column projection backing every ReferenceResponse. Imported by
 # routes/reference.py too, so the two callers can't drift (they previously
@@ -31,6 +36,45 @@ REFERENCE_RETURNING = (
 
 class ReferenceNotFound(Exception):
     """Raised when the reference_idx doesn't exist."""
+
+
+# A run's or a read mask's settings (`qiita.processing.params`,
+# `qiita.mask_definition.params`) name a reference by a top-level key ending here
+# (`sortmerna_reference_idx`, `host_rype_reference_idx`), or, for a mask, under
+# `resolved_syndna`. A suffix rather than a list of keys, so a reference setting a
+# workflow adds is gated without a change here.
+_REFERENCE_SETTING_SUFFIX = "reference_idx"
+_SETTING_NAMES_REFERENCE_SQL = (
+    "EXISTS (SELECT 1 FROM jsonb_each(params) s"
+    " WHERE right(s.key, length($2)) = $2 AND s.value = to_jsonb($1::bigint))"
+)
+
+
+class NamedReferenceMissing(ValueError):
+    """Settings being minted name references that do not exist."""
+
+    def __init__(self, reference_idxs: list[int]) -> None:
+        self.reference_idxs = reference_idxs
+        super().__init__(f"the settings name references {reference_idxs}, which do not exist")
+
+
+async def hold_named_references(conn: asyncpg.Connection, params: Mapping[str, Any]) -> None:
+    """Key-share lock each reference that `params` names, for the caller's transaction, so a
+    reference delete waits for the mint and then counts it (`assert_reference_deletable`).
+    Raises `NamedReferenceMissing` for one already deleted."""
+    require_transaction(conn)
+    named = {v for k, v in params.items() if k.endswith(_REFERENCE_SETTING_SUFFIX)}
+    named.add(mask_syndna_reference(params))
+    named.discard(None)
+    if not named:
+        return
+    held = await conn.fetch(
+        "SELECT reference_idx FROM qiita.reference WHERE reference_idx = ANY($1::bigint[])"
+        " ORDER BY reference_idx FOR KEY SHARE",
+        sorted(named),
+    )
+    if missing := sorted(named - {r["reference_idx"] for r in held}):
+        raise NamedReferenceMissing(missing)
 
 
 # Work-ticket states that block a reference delete. In-flight states block
@@ -47,9 +91,9 @@ _WORK_TICKET_TERMINAL_STATES = TERMINAL_WORK_TICKET_STATES
 
 class ReferenceDeleteBlocked(Exception):
     """Raised when a reference cannot be deleted. `alignment_definitions`,
-    `genome_derivations`, `derived_references`, `host_filter_profiles` and
-    `krepp_builds` (krepp builds not yet removed) block
-    unconditionally (even with force); `in_flight` work tickets always block;
+    `genome_derivations`, `derived_references`, `host_filter_profiles`,
+    `krepp_builds` (krepp builds not yet removed), `processing_runs` and `read_masks`
+    block unconditionally (even with force); `in_flight` work tickets always block;
     `terminal` work tickets block only when the caller did not pass force=True."""
 
     def __init__(
@@ -63,6 +107,8 @@ class ReferenceDeleteBlocked(Exception):
         derived_references: int = 0,
         host_filter_profiles: int = 0,
         krepp_builds: int = 0,
+        processing_runs: int = 0,
+        read_masks: int = 0,
     ) -> None:
         self.reference_idx = reference_idx
         self.in_flight = in_flight
@@ -72,6 +118,8 @@ class ReferenceDeleteBlocked(Exception):
         self.derived_references = derived_references
         self.host_filter_profiles = host_filter_profiles
         self.krepp_builds = krepp_builds
+        self.processing_runs = processing_runs
+        self.read_masks = read_masks
         # Alignment definitions are the blocker the operator most needs to act on, so
         # they are reported first when present. The DuckLake `alignment` rows are keyed
         # on `feature_idx`, whose sequences this delete purges, and no route deletes a
@@ -112,6 +160,12 @@ class ReferenceDeleteBlocked(Exception):
                 "a krepp index. Force does not override this; remove each build first "
                 "(`qiita-admin krepp-index remove`)"
             )
+        elif processing_runs or read_masks:
+            reason = (
+                f"{processing_runs} processing run(s) and {read_masks} read mask(s) name it"
+                " in their settings; a re-run of those settings would be refused, so it"
+                " cannot be deleted, with or without force"
+            )
         elif in_flight:
             reason = (
                 f"{in_flight} in-flight work ticket(s) "
@@ -150,19 +204,22 @@ async def assert_reference_deletable(
     ReferenceNotFound if it doesn't exist, or ReferenceDeleteBlocked if work
     tickets reference it (in-flight always; terminal unless force), if any
     alignment definition aligns against it, if it asserts any genome derivation, if
-    any reference was derived from it, or if a host-filter profile or profile change
-    names it (all always, even with force). Run this
-    *before* any destructive step so a blocked delete touches nothing.
+    any reference was derived from it, if a host-filter profile or profile change
+    names it, or if a processing run's or read mask's settings name it (all always,
+    even with force). Run this *before* any destructive step so a blocked delete
+    touches nothing.
 
     `hold=True` locks the reference row until the caller's transaction ends, which must
     be a READ COMMITTED one (under REPEATABLE READ the counts after the wait would not
     see what the wait was for). An INSERT of a row whose foreign key names the reference
-    (a work ticket, a genome derivation) takes a key-share lock on it: one that has not
-    committed yet makes this wait and then count its row, and one that starts later
-    waits for the delete. So does a write that reads the reference through
+    (a work ticket, a genome derivation) takes a key-share lock on it, as a run or mask
+    mint does on each reference that its settings name (`hold_named_references`): one that
+    has not committed yet makes this wait and then count its row, and one that starts
+    later waits for the delete. So does a write that reads the reference through
     `routes._helpers.share_reference_row` first (a contig flag or unflag, a derive, a
     profile repoint). A write that leaves no such lock is not held out: a change to an
-    existing ticket's state, or an alignment definition, whose reference is JSON."""
+    existing ticket's state, an alignment definition, whose reference is JSON, or a mask
+    minted through `POST /mask-definition`."""
     lock = row_lock_clause(conn, "update" if hold else None)
     status = await conn.fetchval(
         f"SELECT status FROM qiita.reference WHERE reference_idx = $1{lock}", reference_idx
@@ -223,12 +280,25 @@ async def assert_reference_deletable(
         INDEX_TYPE_KREPP,
         ReferenceIndexState.REMOVED.value,
     )
+    processing_runs = await conn.fetchval(
+        f"SELECT count(*) FROM qiita.processing WHERE {_SETTING_NAMES_REFERENCE_SQL}",
+        reference_idx,
+        _REFERENCE_SETTING_SUFFIX,
+    )
+    read_masks = await conn.fetchval(
+        "SELECT count(*) FROM qiita.mask_definition"
+        f" WHERE {_SETTING_NAMES_REFERENCE_SQL} OR {SYNDNA_REFERENCE_SQL} = $1",
+        reference_idx,
+        _REFERENCE_SETTING_SUFFIX,
+    )
     if (
         alignment_definitions
         or genome_derivations
         or derived_references
         or host_filter_profiles
         or krepp_builds
+        or processing_runs
+        or read_masks
         or in_flight
         or (terminal and not force)
     ):
@@ -241,6 +311,8 @@ async def assert_reference_deletable(
             derived_references=derived_references,
             host_filter_profiles=host_filter_profiles,
             krepp_builds=krepp_builds,
+            processing_runs=processing_runs,
+            read_masks=read_masks,
         )
     return status
 
