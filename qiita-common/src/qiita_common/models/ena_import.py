@@ -93,11 +93,10 @@ class IntegrityCheck(StrEnum):
       existed, or under a miint build before duckdb-miint#536 (which added the warning
       that value is read from), has `fastq_md5` even if a FASTQ went unchecked.
     - `fastq_md5_skipped`: from ENA, as `fastq_md5`, except that miint read at least one
-      of the run's FASTQs without checking its md5, as `miint_warnings()` reported (when
-      it skips is under `verify_md5` at
-      https://the-miint.github.io/duckdb-miint/insdc_ena/; most often ENA lists no
-      `fastq_md5` for the file). The run's other files may have been checked; the run
-      counts as unchecked.
+      of the run's FASTQs without checking its md5, as `miint_warnings()` reported. Most
+      often ENA lists no `fastq_md5` for the file; miint's docs list the other cases
+      under `verify_md5` at https://the-miint.github.io/duckdb-miint/insdc_ena/. The
+      run's other files may have been checked; the run counts as unchecked.
     - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
       Portal's `read_count` / `base_count`, on top of the checksums miint's SRA reader
       verifies;

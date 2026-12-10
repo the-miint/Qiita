@@ -304,6 +304,9 @@ def build_probe_script(*, path_scratch: str) -> str:
     sra_probe = _registration_probe(
         "MIINT_SRA_PROBE", "miint-sra-reader-fn", ["read_ncbi_sra_sequences"]
     )
+    ena_md5_probe = _registration_probe(
+        "MIINT_ENA_MD5_PROBE", "miint-ena-md5-skip-warning", ["insdc_accession_kind"]
+    )
     egress_probes = "".join(
         f"""if run_module_probe qiita_compute_orchestrator.egress_reachability_check {row}; then
     echo "{_PROBE_LINE_PREFIX} {row}=ok"
@@ -555,6 +558,12 @@ rm -f "$MIINT_BOUNDARY_PROBE"
 # not treat as SRA being unable to supply the run, so the step fails rather than
 # falling back to ENA. Registration only: invoking it fetches a run from NCBI.
 {sra_probe}
+
+# `ingest_ena_reads` records an ENA run whose FASTQ miint read without an md5 check
+# from a `miint_warnings()` row that duckdb-miint#536 added; a build without it records
+# such a run `fastq_md5`, with no error. A warning can't be checked by registration, so
+# this checks `insdc_accession_kind`, which came in the same change.
+{ena_md5_probe}
 
 # The per-ticket workspace that SLURM jobs run in (qiita_common.workspace).
 SF="${{PATH_SCRATCH:-{sf_default}}}/{WORK_TICKET_SUBDIR}"
