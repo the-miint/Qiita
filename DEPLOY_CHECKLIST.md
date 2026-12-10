@@ -58,7 +58,7 @@ _None yet._
   default 1 MiB request limit on REST locations applies (the largest of the 51
   preflights stored on 2026-12-04 was 520,192 bytes, about 694 KB once
   encoded). (#N)
-- (#TBD) `POST` sequenced-sample create and `PATCH /sequenced-sample/{idx}` answer `422` to an `ena_run_accession` that is not a run accession (`SRR`/`ERR`/`DRR` followed by digits). Rows already stored are not touched.
+- (#TBD) `POST /sequencing-run/{R}/sequenced-pool/{P}/sequenced-sample` and `PATCH /sequenced-sample/{idx}` answer `422` to an `ena_run_accession` that is not a run accession (`SRR`/`ERR`/`DRR` followed by digits). Rows already stored are not touched.
 
 ## Deployed history
 

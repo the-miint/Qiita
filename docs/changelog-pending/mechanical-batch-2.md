@@ -21,7 +21,8 @@
   alias, moved there from `models/biosample.py`. Imports through
   `qiita_common.models` are unchanged, and so is the OpenAPI schema; code importing them
   from `qiita_common.models.biosample` directly has to import from `models.study`.
-- **A sequenced sample's `ena_run_accession` must be a run accession (#TBD).** Create and
+- **A sequenced sample's `ena_run_accession` must be a run accession (#TBD).** Create
+  (`POST /sequencing-run/{R}/sequenced-pool/{P}/sequenced-sample`) and
   `PATCH /sequenced-sample/{idx}` answer `422` to an experiment, sample or study accession,
   or text of no accession form, instead of storing it for a later download to expand to
   every run under it.
