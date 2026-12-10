@@ -20,6 +20,9 @@ from qiita_common.models.reference import FieldDataType, Tier
 STUDY_FIELD_IDX_ATTR = "study_field_idx"
 GLOBAL_FIELD_IDX_ATTR = "global_field_idx"
 
+# The *_global_field.internal_name CHECK.
+GLOBAL_FIELD_INTERNAL_NAME_PATTERN = r"^[a-z][a-z0-9_]*$"
+
 # The value kinds a unique-in-study field may carry through the wire
 # (not necessarily the same as what the database may store)
 UNIQUE_IN_STUDY_DATA_TYPES = frozenset({FieldDataType.TEXT})

@@ -346,6 +346,7 @@ from qiita_common.models.run_folder import (
 )
 from qiita_common.models.sample_field import (
     GLOBAL_FIELD_IDX_ATTR,
+    GLOBAL_FIELD_INTERNAL_NAME_PATTERN,
     NOT_SETTABLE_ON_LINKED_FIELD,
     STUDY_FIELD_IDX_ATTR,
     FieldKeyColumn,
@@ -602,6 +603,7 @@ __all__ = [
     "BIOSAMPLE_STUDY_FIELD_IDX_WIRE",
     "EXPORT_ENTITY_ID",
     "GLOBAL_FIELD_IDX_ATTR",
+    "GLOBAL_FIELD_INTERNAL_NAME_PATTERN",
     "HOST_FILTER_INDEX_TYPE_MINIMAP2",
     "HOST_FILTER_INDEX_TYPE_RYPE",
     "MINIMAP2_HOST_PRESETS",

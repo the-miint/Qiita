@@ -86,6 +86,15 @@ def test_prep_sample_list_terms_requires_field():
     assert exc_info.value.code == 2
 
 
+@pytest.mark.parametrize("field", ["a?b", "a/b", "..", "a#b", "Upper"])
+def test_list_terms_rejects_a_field_that_is_not_an_internal_name(field):
+    """Tests the case where --field could rewrite the request path: argparse
+    rejects it with exit 2, before any request."""
+    with pytest.raises(SystemExit) as exc_info:
+        main(["biosample", "list-terms", "--field", field])
+    assert exc_info.value.code == 2
+
+
 def test_missing_value_reason_list_gets_the_catalog(monkeypatch, capsys):
     """Tests the case where `qiita missing-value-reason list` runs: it GETs the
     catalog with no parameters and prints the body as it came."""

@@ -93,6 +93,7 @@ from ._helpers import (
     _UNSET,
     GLOBAL_FIELD_INTERNAL_NAME_DEST,
     _cap_fraction_arg,
+    _global_field_name_arg,
     _handle_patch,
     _handle_read,
     _handle_study_scoped_call,
@@ -399,6 +400,7 @@ def _add_field_list_subcommands(
     p_list_terms.add_argument(
         "--field",
         dest="internal_name",
+        type=_global_field_name_arg,
         required=default_term_field is None,
         default=default_term_field,
         help=field_help,
