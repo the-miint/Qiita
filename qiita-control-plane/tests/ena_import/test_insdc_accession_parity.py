@@ -6,13 +6,17 @@ test.
 import itertools
 
 import pytest
-from qiita_common.insdc_accession import InvalidInsdcAccessionError, detect_accession_kind
+from qiita_common.insdc_accession import (
+    _ACCESSION_PREFIXES,
+    InvalidInsdcAccessionError,
+    detect_accession_kind,
+)
 
 from qiita_control_plane.miint import connect_with_miint_staged
 
 # miint's documented prefixes
-# (https://the-miint.github.io/duckdb-miint/insdc_ena/#insdc-accession-kind), spelled out here
-# rather than read from the Python table, so a prefix only one side knows fails.
+# (https://the-miint.github.io/duckdb-miint/insdc_ena/#insdc-accession-kind); cases come from
+# these and the Python table's, so a prefix either side lacks fails.
 _PREFIXES = {
     "study": ("PRJEB", "PRJNA", "PRJDB", "ERP", "SRP", "DRP"),
     "sample": ("SAME", "SAMN", "SAMD"),
@@ -20,17 +24,24 @@ _PREFIXES = {
     "experiment": ("ERX", "SRX", "DRX"),
 }
 
+_ALL_PREFIXES = sorted(
+    {
+        *itertools.chain.from_iterable(_PREFIXES.values()),
+        *itertools.chain.from_iterable(_ACCESSION_PREFIXES.values()),
+    }
+)
+
 _PER_PREFIX = [
     f"{prefix}{body}"
     for prefix, body in itertools.product(
-        itertools.chain.from_iterable(_PREFIXES.values()),
+        _ALL_PREFIXES,
         ("123", "", "12a", "A123", "AB123", "x", "123.1", "١٢٣"),
     )
 ]
 
 _CASES = [
     *_PER_PREFIX,
-    *(prefix.lower() + "123" for prefix in itertools.chain.from_iterable(_PREFIXES.values())),
+    *(prefix.lower() + "123" for prefix in _ALL_PREFIXES),
     "SAMEA3610311",
     "SAMEG330234",
     "SAMN12329471",
@@ -52,6 +63,9 @@ _CASES = [
     " PRJEB11419",
     "ERR1074767\n",
     "\tSAMEA3610311 ",
+    "PRJEB11419\xa0",
+    "\u3000SRR1",
+    "\x0cSRR1",
 ]
 
 
@@ -64,11 +78,10 @@ def _python_kind(accession: str) -> str | None:
 
 @pytest.fixture(scope="module")
 def miint_kinds() -> dict[str, str | None]:
-    # The Python check matches the stripped string, so the scalar is given the same.
     with connect_with_miint_staged() as conn:
         rows = conn.execute(
-            "SELECT a, insdc_accession_kind(trim(a, ' \t\n\r')) FROM unnest($cases) t(a)",
-            {"cases": _CASES},
+            "SELECT a, insdc_accession_kind(s) FROM (SELECT unnest($cases) a, unnest($stripped) s)",
+            {"cases": _CASES, "stripped": [a.strip() for a in _CASES]},
         ).fetchall()
     return dict(rows)
 
