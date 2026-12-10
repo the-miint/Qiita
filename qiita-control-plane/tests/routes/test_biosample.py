@@ -2252,7 +2252,7 @@ async def test_get_biosample_returns_only_global_metadata(ctx):
 @pytest.mark.parametrize("case", SAMPLE_STUDY_LIST_CASES)
 async def test_list_studies_for_biosample(ctx, case, no_biosample_read_client):
     """Tests the case where a caller reads a biosample's studies, for each
-    shared study-roster case: active links sorted with their handles, titles and
+    shared study-roster case: active links sorted with their public IDs, titles and
     accessions, retired links left out, the retired-biosample and missing-sample
     404s, and the no-read-path, anonymous, and scope refusals.
     """
