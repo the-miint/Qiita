@@ -2578,7 +2578,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_missing_value_reason_list = p_missing_value_reason_sub.add_parser(
         "list",
-        help="List the reasons a metadata file may write in place of a global field's value",
+        help="List the reasons a metadata file may write in place of a field's value",
     )
     p_missing_value_reason_list.set_defaults(
         handler=_handle_read,
