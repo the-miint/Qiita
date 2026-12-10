@@ -263,6 +263,27 @@ def test_copies_the_kept_chunks_from_the_whole_source(copy_chunks):
     assert captured["chunks"] == {"reference_idx": SOURCE, "feature_idx": None}
 
 
+def test_chunk_copy_duckdb_takes_the_whole_allocation(copy_chunks, monkeypatch):
+    """Under SLURM the chunk copy's DuckDB limit is the allocation less the pool's
+    headroom, however large the allocation: no cap holds it below what an OOM retry
+    grants."""
+    from qiita_compute_orchestrator import miint
+    from qiita_compute_orchestrator.jobs import reference_derive_chunks
+
+    applied = {}
+    real = reference_derive_chunks.apply_duckdb_settings
+
+    def _capture(conn, tmp, *, memory_gb, threads, **kwargs):
+        applied["memory_gb"] = memory_gb
+        return real(conn, tmp, memory_gb=min(memory_gb, 2), threads=threads, **kwargs)
+
+    monkeypatch.setattr(miint, "slurm_alloc_gb", lambda: 128)
+    monkeypatch.setattr(reference_derive_chunks, "apply_duckdb_settings", _capture)
+    copy_chunks()
+    threads = reference_derive_chunks._DUCKDB_THREADS
+    assert applied["memory_gb"] == 128 - miint.duckdb_headroom_gb(threads)
+
+
 _BAD_ROSTERS = [
     pytest.param([], "empty", id="empty"),
     pytest.param([(1, False), (2, False)], "excludes nothing", id="nothing-excluded"),
