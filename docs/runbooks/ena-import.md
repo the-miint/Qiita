@@ -11,8 +11,8 @@ specific to importing from ENA.
 
 ## What an import does
 
-A single admin-facing call kicks off a **batch**: a list of INSDC study accessions
-(`PRJNA…`, `PRJEB…`, `PRJDB…`, `ERP…`, `SRP…`, `DRP…`), or run accessions (see
+A single admin-facing call kicks off a **batch**: a list of INSDC study accessions,
+or run accessions (see
 [Importing chosen runs](#importing-chosen-runs)). Each study in the batch is
 processed independently, with bounded concurrency, in three phases. That bound is shared
 by every batch running in the control plane at once, first come first served: a later
