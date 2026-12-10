@@ -114,7 +114,11 @@ class AlignRerunRefused(Exception):
     `status` the HTTP status the route answers with. Raised before anything
     changed: the transaction rolls back."""
 
+    STATUSES = frozenset({404, 409, 503})
+
     def __init__(self, reason: str, detail: str, *, status: int = 409, **extra: object):
+        if status not in self.STATUSES:
+            raise ValueError(f"AlignRerunRefused status {status} not in {sorted(self.STATUSES)}")
         self.reason = reason
         self.detail = detail
         self.status = status

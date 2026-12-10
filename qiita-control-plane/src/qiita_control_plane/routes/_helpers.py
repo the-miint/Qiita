@@ -7,7 +7,7 @@ endpoints — same input shape, same on-the-wire output.
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import NoReturn
+from typing import Literal, NoReturn
 
 import asyncpg
 from fastapi import HTTPException
@@ -691,7 +691,10 @@ def detail_for_retired_unique_field_entity(
     return f"the {clause} is retired"
 
 
-@raises(404, 409)
+RETIRED_STATUSES = (404, 409)
+
+
+@raises(*RETIRED_STATUSES)
 async def resolve_linked_study_entity(
     conn: asyncpg.Connection,
     *,
@@ -701,7 +704,7 @@ async def resolve_linked_study_entity(
     metadata_idx_column: str,
     study_idx: int,
     noun: str,
-    retired_status: int,
+    retired_status: Literal[404, 409],
     retired_detail: str,
     unlinked_detail: str,
 ) -> tuple[asyncpg.Record, int]:
@@ -718,6 +721,8 @@ async def resolve_linked_study_entity(
     resolved the entity from something else must not report an idx its caller
     never sent. Returns the (non-None) row plus its metadata/link idx.
     """
+    if retired_status not in RETIRED_STATUSES:
+        raise ValueError(f"retired_status {retired_status} not in {RETIRED_STATUSES}")
     row = await fetch_row(conn, entity_idx)
     metadata_entity_idx = None if row is None else row[metadata_idx_column]
     linked = metadata_entity_idx is not None and await fetch_entity_is_linked_to_study(

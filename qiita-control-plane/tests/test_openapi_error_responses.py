@@ -26,8 +26,10 @@ from fastapi.dependencies.utils import get_flat_params
 from fastapi.routing import APIRoute
 from starlette import status as starlette_status
 
+from qiita_control_plane.actions.align_rerun import AlignRerunRefused
 from qiita_control_plane.error_responses import RAISES_ATTR, dependency_statuses
 from qiita_control_plane.main import app
+from qiita_control_plane.stored_feature_table import CohortError
 
 _PACKAGE = "qiita_control_plane"
 _UNDECLARED = frozenset({500})
@@ -268,3 +270,17 @@ def test_reader_follows_a_helper_to_a_known_status() -> None:
     """Guard the reader itself: it reads a status a route body raises through a helper."""
     roster = next(r for r in _routes() if r.name == "resolve_biosample_roster")
     assert 422 in _scan(roster.endpoint).statuses
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: CohortError(410, "x"),
+        lambda: AlignRerunRefused("x", "x", status=410),
+    ],
+    ids=["CohortError", "AlignRerunRefused"],
+)
+def test_exception_refuses_a_status_its_mark_does_not_declare(build: Callable[[], Any]) -> None:
+    """Their routes' `raises` marks are built from STATUSES, so a status outside it fails."""
+    with pytest.raises(ValueError, match="not in"):
+        build()

@@ -307,7 +307,7 @@ async def abandon_alignment_plan_route(
     return AlignmentPlanAbandonResponse(**outcome)
 
 
-@raises(404, 409, 503)
+@raises(*AlignRerunRefused.STATUSES)
 def _rerun_refused(exc: AlignRerunRefused) -> HTTPException:
     return HTTPException(
         status_code=exc.status, detail={"reason": exc.reason, "detail": exc.detail, **exc.extra}

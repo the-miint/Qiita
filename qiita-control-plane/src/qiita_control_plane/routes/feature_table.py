@@ -61,7 +61,7 @@ router = APIRouter(prefix=PATH_FEATURE_TABLE_PREFIX, tags=["feature-table"])
 _log = logging.getLogger(__name__)
 
 
-@raises(401, 403, 404, 409, 413, 422)
+@raises(401, 403, *CohortError.STATUSES)
 async def _authorized_cohort(
     pool: asyncpg.Pool, caller: HumanUser, request: FeatureTableRequest
 ) -> Cohort:
