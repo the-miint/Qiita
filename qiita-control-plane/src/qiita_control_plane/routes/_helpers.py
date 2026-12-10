@@ -42,6 +42,7 @@ from qiita_common.models import (
     StudyListItem,
     StudyListPublicItem,
     StudyListResponse,
+    StudyRecordView,
     TerminologyTermRef,
     Tier,
     admitted_deprecated_upstream_kinds,
@@ -2268,20 +2269,23 @@ def build_study_list_response(
     rows: list[asyncpg.Record],
     *,
     caller_system_role: SystemRole,
-    public_view: frozenset[int],
+    record_views: Mapping[int, StudyRecordView] | None,
 ) -> StudyListResponse:
     """Build a sample's capped StudyListResponse from
     `fetch_active_studies_for_entity` rows, fetched with
-    `limit=SAMPLE_STUDIES_HARD_CAP + 1`. A study in `public_view` is a
-    `StudyListPublicItem`, without its study_idx."""
+    `limit=SAMPLE_STUDIES_HARD_CAP + 1`. `record_views` gives each study's
+    `study_record_view`, or is None when the caller reads every study in full.
+    A study at the public view is a `StudyListPublicItem`, without its study_idx."""
     kept, truncated = cap_rows(rows, SAMPLE_STUDIES_HARD_CAP)
     studies: list[StudyListItem | StudyListPublicItem] = []
     for row in kept:
+        view = StudyRecordView.FULL if record_views is None else record_views[row["idx"]]
         fields = {
             **dict(row),
             "export_entity_id": require_export_entity_id(row, kind=EntityKind.STUDY),
+            "record_view": view,
         }
-        if row["idx"] in public_view:
+        if view is StudyRecordView.PUBLIC:
             studies.append(StudyListPublicItem.model_validate(fields))
         else:
             studies.append(StudyListItem.model_validate({**fields, "study_idx": row["idx"]}))

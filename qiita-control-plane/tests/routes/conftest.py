@@ -34,7 +34,7 @@ from qiita_common.api_paths import (
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
-from qiita_common.models import FieldDataType
+from qiita_common.models import FieldDataType, StudyRecordView
 from qiita_common.models.reference import Tier
 
 from qiita_control_plane.auth.guards import no_read_path_detail, resource_not_found_detail
@@ -1152,20 +1152,24 @@ async def seed_sample_linked_to_studies(
     return sample_idx
 
 
-async def study_list_item(pool, study_idx: int) -> dict:
-    """The StudyListItem dict that a study roster carries for one linked study,
-    read from the tables."""
+async def study_list_item(
+    pool, study_idx: int, record_view: StudyRecordView = StudyRecordView.FULL
+) -> dict:
+    """The study-list row that a study roster carries for one linked study at
+    `record_view`, read from the tables. A public-view row has no study_idx."""
     row = await pool.fetchrow(
         "SELECT title, bioproject_accession, ena_study_accession FROM qiita.study WHERE idx = $1",
         study_idx,
     )
     item = {
-        "study_idx": study_idx,
         "export_entity_id": await fetch_export_entity_id(
             pool, kind=EntityKind.STUDY, entity_idx=study_idx
         ),
         **dict(row),
+        "record_view": record_view,
     }
+    if record_view is not StudyRecordView.PUBLIC:
+        item = {"study_idx": study_idx, **item}
     return item
 
 

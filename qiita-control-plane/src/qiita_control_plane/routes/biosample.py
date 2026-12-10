@@ -1935,19 +1935,17 @@ async def list_studies_for_biosample(
     hard cap.
     """
     # One snapshot, so the biosample row, the read filter and the study rows agree.
-    public_view: frozenset[int] = frozenset()
+    record_views: dict[int, StudyRecordView] | None = None
     async with snapshot() as conn:
         _, readable = await _admit_biosample_reader(conn, user, biosample_idx)
         if readable is not None:
             access = await fetch_caller_study_access_batch(
                 conn, principal_idx=user.principal_idx, study_idxs=list(readable)
             )
-            public_view = frozenset(
-                idx
+            record_views = {
+                idx: study_record_view(row, caller=user, bypass_role=METADATA_BYPASS_ROLE)
                 for idx, row in access.items()
-                if study_record_view(row, caller=user, bypass_role=METADATA_BYPASS_ROLE)
-                is StudyRecordView.PUBLIC
-            )
+            }
         # Over-fetch by one so the cap can tell a full page from a cut one.
         rows = await fetch_active_studies_for_entity(
             conn,
@@ -1957,7 +1955,7 @@ async def list_studies_for_biosample(
             among_study_idxs=None if readable is None else list(readable),
         )
     return build_study_list_response(
-        rows, caller_system_role=user.system_role, public_view=public_view
+        rows, caller_system_role=user.system_role, record_views=record_views
     )
 
 

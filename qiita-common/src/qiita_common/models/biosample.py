@@ -47,6 +47,7 @@ from qiita_common.models.sample_field import (
     SampleStudyFieldResponse,
     derive_metadata_field_scope,
 )
+from qiita_common.models.study import StudyRecordView
 
 # matrix_tube_id values are digit-only (per local convention) and may carry
 # leading zeros; the width fixes the length at exactly ten digits and rejects
@@ -1285,6 +1286,7 @@ class StudyListItem(BaseModel):
     title: str
     bioproject_accession: str | None
     ena_study_accession: str | None
+    record_view: Literal[StudyRecordView.FULL, StudyRecordView.SUMMARY]
 
 
 class StudyListPublicItem(BaseModel):
@@ -1299,6 +1301,7 @@ class StudyListPublicItem(BaseModel):
     title: str
     bioproject_accession: str | None
     ena_study_accession: str | None
+    record_view: Literal[StudyRecordView.PUBLIC] = StudyRecordView.PUBLIC
 
 
 class StudyListResponse(BaseModel):
@@ -1311,7 +1314,9 @@ class StudyListResponse(BaseModel):
     route's hard cap.
     """
 
-    studies: list[StudyListItem | StudyListPublicItem]
+    studies: list[
+        Annotated[StudyListItem | StudyListPublicItem, Field(discriminator="record_view")]
+    ]
     count: Annotated[int, Field(ge=0)]
     truncated: bool
     caller_system_role: SystemRole

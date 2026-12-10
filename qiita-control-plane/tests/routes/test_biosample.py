@@ -51,6 +51,7 @@ from qiita_common.models import (
     BiosampleStudyLookupKey,
     FieldDataType,
     LookupReturnKey,
+    StudyRecordView,
     Tier,
     normalize_matrix_tube_id,
 )
@@ -2302,11 +2303,9 @@ async def test_list_studies_for_biosample_lists_only_readable_studies(ctx, read_
 
     resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
 
-    item = await study_list_item(ctx["pool"], readable_idx)
-    if read_path == PUBLIC_DEFAULT_CASE:
-        del item["study_idx"]
+    view = StudyRecordView.PUBLIC if read_path == PUBLIC_DEFAULT_CASE else StudyRecordView.SUMMARY
     expected = {
-        "studies": [item],
+        "studies": [await study_list_item(ctx["pool"], readable_idx, view)],
         "count": 1,
         "truncated": False,
         "caller_system_role": SystemRole.USER,
@@ -2337,12 +2336,8 @@ async def test_list_studies_for_biosample_grant_and_public_default(ctx):
 
     expected = {
         "studies": [
-            await study_list_item(ctx["pool"], granted_idx),
-            {
-                k: v
-                for k, v in (await study_list_item(ctx["pool"], public_idx)).items()
-                if k != "study_idx"
-            },
+            await study_list_item(ctx["pool"], granted_idx, StudyRecordView.SUMMARY),
+            await study_list_item(ctx["pool"], public_idx, StudyRecordView.PUBLIC),
         ],
         "count": 2,
         "truncated": False,
