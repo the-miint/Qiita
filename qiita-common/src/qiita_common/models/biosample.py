@@ -1275,13 +1275,26 @@ class SequencedSampleListResponse(BaseModel):
 class StudyListItem(BaseModel):
     """One study a biosample or prep_sample is actively linked to: its public
     handle, its title, and its BioProject and ENA study accessions. Both
-    accession columns are nullable until their submissions succeed.
-
-    `study_idx` is None when the caller can read the study only through its
-    public default (the public view, docs/architecture/data-model.md).
+    accession columns are nullable until their submissions succeed. A study the
+    caller can read only through its public default is a `StudyListPublicItem`
+    instead.
     """
 
-    study_idx: Annotated[int, Field(gt=0)] | None
+    study_idx: Annotated[int, Field(gt=0)]
+    export_entity_id: str
+    title: str
+    bioproject_accession: str | None
+    ena_study_accession: str | None
+
+
+class StudyListPublicItem(BaseModel):
+    """A `StudyListItem` for a study the caller can read only through its public
+    default (the public view, docs/architecture/data-model.md): no `study_idx`.
+
+    Its fields are listed here rather than shared with `StudyListItem` through a
+    base class, so that a field added for other readers cannot reach it.
+    """
+
     export_entity_id: str
     title: str
     bioproject_accession: str | None
@@ -1298,7 +1311,7 @@ class StudyListResponse(BaseModel):
     route's hard cap.
     """
 
-    studies: list[StudyListItem]
+    studies: list[StudyListItem | StudyListPublicItem]
     count: Annotated[int, Field(ge=0)]
     truncated: bool
     caller_system_role: SystemRole

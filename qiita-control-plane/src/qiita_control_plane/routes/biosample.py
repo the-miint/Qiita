@@ -1930,7 +1930,7 @@ async def list_studies_for_biosample(
     they may read (docs/architecture/data-model.md, "Who reads a study's data"),
     so the biosample's owner, admitted by ownership, can get an empty list.
     A study that the caller can read only through its public default is
-    listed without its study_idx. Retired biosample_to_study links are
+    listed without its study_idx (`StudyListPublicItem`). Retired biosample_to_study links are
     excluded. The `truncated` flag indicates the underlying set exceeded the
     hard cap.
     """

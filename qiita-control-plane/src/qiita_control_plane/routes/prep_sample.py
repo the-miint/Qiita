@@ -102,7 +102,10 @@ async def list_studies_for_prep_sample(
             entity_idx=prep_sample_idx,
             limit=SAMPLE_STUDIES_HARD_CAP + 1,
         )
-    return build_study_list_response(rows, caller_system_role=user.system_role)
+    # wet_lab_admin and above read every study in full, so none is in the public view.
+    return build_study_list_response(
+        rows, caller_system_role=user.system_role, public_view=frozenset()
+    )
 
 
 @router.patch(PATH_PREP_SAMPLE_RETIRED, status_code=204)

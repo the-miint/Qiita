@@ -2280,7 +2280,7 @@ async def test_list_studies_for_biosample_lists_only_readable_studies(ctx, read_
     """Tests the case where a regular user may read one of a biosample's two linked
     studies, through a grant or a public default: 200 listing that study alone,
     with its handle and title, and nothing of the other. Through the public
-    default its study_idx is null.
+    default it carries no study_idx key.
     """
     wet_idx = ctx["wet_session"]["principal_idx"]
     readable_idx = await _seed_study(
@@ -2304,7 +2304,7 @@ async def test_list_studies_for_biosample_lists_only_readable_studies(ctx, read_
 
     item = await study_list_item(ctx["pool"], readable_idx)
     if read_path == PUBLIC_DEFAULT_CASE:
-        item["study_idx"] = None
+        del item["study_idx"]
     expected = {
         "studies": [item],
         "count": 1,
@@ -2317,7 +2317,7 @@ async def test_list_studies_for_biosample_lists_only_readable_studies(ctx, read_
 async def test_list_studies_for_biosample_grant_and_public_default(ctx):
     """Tests the case where a regular user reads one linked study through a
     grant and another only through its public default: 200 listing both, the
-    granted one with its study_idx and the public one with study_idx null.
+    granted one with its study_idx and the public one with no study_idx key.
     """
     wet_idx = ctx["wet_session"]["principal_idx"]
     granted_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="roster-granted")
@@ -2338,7 +2338,11 @@ async def test_list_studies_for_biosample_grant_and_public_default(ctx):
     expected = {
         "studies": [
             await study_list_item(ctx["pool"], granted_idx),
-            {**await study_list_item(ctx["pool"], public_idx), "study_idx": None},
+            {
+                k: v
+                for k, v in (await study_list_item(ctx["pool"], public_idx)).items()
+                if k != "study_idx"
+            },
         ],
         "count": 2,
         "truncated": False,
