@@ -16,7 +16,7 @@
 - **`qiita missing-value-reason list` prints the missing-value reasons (#1043).** A
   metadata file may write one, such as `not provided`, in place of a field's value.
   It reads `GET /missing-value-reason`, which returns each reason's `name`,
-  `description` and `is_obsolete`.
+  `description` and `is_obsolete`, in byte order of `name`.
 
 ### Changed
 
