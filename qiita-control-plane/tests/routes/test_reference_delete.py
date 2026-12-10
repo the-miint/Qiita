@@ -13,6 +13,7 @@ import uuid
 import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
+    URL_ADMIN_DEFINITION_SETTINGS,
     URL_HOST_FILTER_PROFILE_BY_IDX,
     URL_MASK_DEFINITION_STATUS,
     URL_PROCESSING_STATUS,
@@ -22,9 +23,12 @@ from qiita_common.api_paths import (
 from qiita_common.models import (
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
+    DefinitionKind,
+    DefinitionSettingsRefusal,
     MaskDefinitionStatus,
     Platform,
     ProcessingStatus,
+    WorkTicketState,
 )
 from qiita_common.models.reference import GenomeSource, ReferenceStatus
 
@@ -1251,17 +1255,21 @@ async def test_delete_reference_blocked_by_a_run_naming_it_even_with_force(clien
         )
 
 
+_MASK_BLOCK = "0 processing run(s) and 1 read mask(s) name it"
+_SYNDNA_BLOCK = "1 read mask(s) name it as their SynDNA reference"
+
+
 @pytest.mark.parametrize(
-    "names_reference",
+    ("names_reference", "block"),
     [
-        lambda idx: {"host_rype_reference_idx": idx},
-        lambda idx: {"host_minimap2_reference_idx": idx},
-        lambda idx: {"resolved_syndna": {"reference_idx": idx}},
+        (lambda idx: {"host_rype_reference_idx": idx}, _MASK_BLOCK),
+        (lambda idx: {"host_minimap2_reference_idx": idx}, _MASK_BLOCK),
+        (lambda idx: {"resolved_syndna": {"reference_idx": idx}}, _SYNDNA_BLOCK),
     ],
     ids=["host-rype", "host-minimap2", "syndna"],
 )
 async def test_delete_reference_blocked_by_a_read_mask_naming_it(
-    client, postgres_pool, human_admin_session, names_reference
+    client, postgres_pool, human_admin_session, names_reference, block
 ):
     """A read mask naming the reference blocks its delete, even with force; one naming
     another reference does not."""
@@ -1283,7 +1291,12 @@ async def test_delete_reference_blocked_by_a_read_mask_naming_it(
             URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params={"force": "true"}
         )
         assert resp.status_code == 409, resp.text
-        assert "0 processing run(s) and 1 read mask(s)" in resp.json()["detail"]
+        detail = resp.json()["detail"]
+        assert block in detail
+        assert (_MASK_BLOCK in detail, _SYNDNA_BLOCK in detail) == (
+            block == _MASK_BLOCK,
+            block == _SYNDNA_BLOCK,
+        )
         resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=unrelated))
         assert resp.status_code == 200, resp.text
     finally:
@@ -1300,8 +1313,17 @@ async def _set_status(client, url, status, reason=None):
 
 
 async def test_a_deprecated_run_does_not_block_and_cannot_return_to_active(client, postgres_pool):
+    """The run's one ticket has finished, so it does not hold the reference either; the
+    ticket is scoped to another reference, as an amplicon ticket names none."""
     ref_idx = await _create_ref(client, f"del-deprecated-run-{uuid.uuid4()}")
+    carrier = await _create_ref(client, f"del-deprecated-run-carrier-{uuid.uuid4()}")
     run = await _mint_run_naming(postgres_pool, ref_idx)
+    wt_idx, _, _ = await _seed_work_ticket(postgres_pool, carrier, WorkTicketState.COMPLETED)
+    await postgres_pool.execute(
+        "UPDATE qiita.work_ticket SET processing_idx = $2 WHERE work_ticket_idx = $1",
+        wt_idx,
+        run["processing_idx"],
+    )
     status_url = URL_PROCESSING_STATUS.format(processing_idx=run["processing_idx"])
     try:
         assert (
@@ -1322,6 +1344,9 @@ async def test_a_deprecated_run_does_not_block_and_cannot_return_to_active(clien
         )
     finally:
         await postgres_pool.execute(
+            "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", wt_idx
+        )
+        await postgres_pool.execute(
             "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
         )
 
@@ -1331,7 +1356,7 @@ async def test_a_deprecated_run_with_an_unfinished_ticket_blocks(client, postgre
     ref_idx = await _create_ref(client, f"del-deprecated-running-{uuid.uuid4()}")
     carrier = await _create_ref(client, f"del-deprecated-carrier-{uuid.uuid4()}")
     run = await _mint_run_naming(postgres_pool, ref_idx)
-    wt_idx, _, _ = await _seed_work_ticket(postgres_pool, carrier, "processing")
+    wt_idx, _, _ = await _seed_work_ticket(postgres_pool, carrier, WorkTicketState.PROCESSING)
     await postgres_pool.execute(
         "UPDATE qiita.work_ticket SET processing_idx = $2 WHERE work_ticket_idx = $1",
         wt_idx,
@@ -1428,7 +1453,8 @@ async def test_a_deprecated_read_mask_blocks_only_by_its_syndna_reference(
         )
         if not deletable:
             assert resp.status_code == 409, resp.text
-            assert "0 processing run(s) and 1 read mask(s)" in resp.json()["detail"]
+            detail = resp.json()["detail"]
+            assert (_SYNDNA_BLOCK in detail, "stops blocking once" in detail) == (True, False)
             return
         assert resp.status_code == 200, resp.text
         resp = await _set_status(client, status_url, MaskDefinitionStatus.ACTIVE)
@@ -1510,3 +1536,99 @@ async def test_minting_a_run_refuses_a_reference_that_does_not_exist(postgres_po
     assert not await postgres_pool.fetchval(
         "SELECT count(*) FROM qiita.processing WHERE params->>'version' = $1", version
     )
+
+
+def _settings_url(kind: DefinitionKind, idx: int) -> str:
+    return URL_ADMIN_DEFINITION_SETTINGS.format(definition_kind=kind.value, definition_idx=idx)
+
+
+async def _mint_mask_naming(pool, principal_idx, ref_idx):
+    """A read mask whose settings name `ref_idx` as its host rype reference."""
+    from qiita_control_plane.repositories.mask_definition import mint_mask_definition
+
+    version = f"v-{uuid.uuid4()}"
+    async with pool.acquire() as conn:
+        return await mint_mask_definition(
+            conn,
+            filter_workflow="ref-delete-test",
+            filter_version=version,
+            params={"filter_version": version, "host_rype_reference_idx": ref_idx},
+            principal_idx=principal_idx,
+        )
+
+
+@pytest.mark.parametrize("kind", [DefinitionKind.PROCESSING, DefinitionKind.MASK])
+async def test_a_settings_edit_cannot_name_a_deleted_reference(
+    client, postgres_pool, human_admin_session, kind
+):
+    kept = await _create_ref(client, f"del-edit-kept-{uuid.uuid4()}")
+    doomed = await _create_ref(client, f"del-edit-doomed-{uuid.uuid4()}")
+    if kind is DefinitionKind.PROCESSING:
+        row = await _mint_run_naming(postgres_pool, kept)
+        idx, key, table, col = (
+            row["processing_idx"],
+            "sortmerna_reference_idx",
+            "qiita.processing",
+            "processing_idx",
+        )
+    else:
+        row = await _mint_mask_naming(postgres_pool, human_admin_session["principal_idx"], kept)
+        idx, key, table, col = (
+            row["mask_idx"],
+            "host_rype_reference_idx",
+            "qiita.mask_definition",
+            "mask_idx",
+        )
+    params = json.loads(
+        await postgres_pool.fetchval(f"SELECT params FROM {table} WHERE {col} = $1", idx)
+    )
+    try:
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=doomed))
+        assert resp.status_code == 200, resp.text
+
+        resp = await client.patch(
+            _settings_url(kind, idx), json={"params": {**params, key: doomed}, "reason": "test"}
+        )
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"]["reason"] == DefinitionSettingsRefusal.REFERENCE_MISSING
+        stored = await postgres_pool.fetchval(f"SELECT params FROM {table} WHERE {col} = $1", idx)
+        assert json.loads(stored)[key] == kept
+    finally:
+        await postgres_pool.execute(f"DELETE FROM {table} WHERE {col} = $1", idx)
+
+
+async def test_a_settings_edit_waits_for_a_delete_and_is_refused(client, postgres_pool):
+    """The edit holds the references the new settings name, so one made during a delete
+    waits for it and then finds the reference gone."""
+    kept = await _create_ref(client, f"del-racing-edit-kept-{uuid.uuid4()}")
+    doomed = await _create_ref(client, f"del-racing-edit-doomed-{uuid.uuid4()}")
+    run = await _mint_run_naming(postgres_pool, kept)
+    url = _settings_url(DefinitionKind.PROCESSING, run["processing_idx"])
+    params = {**json.loads(run["params"]), "sortmerna_reference_idx": doomed}
+    patch = None
+    try:
+        async with postgres_pool.acquire() as deleter:
+            pending = deleter.transaction()
+            await pending.start()
+            try:
+                await assert_reference_deletable(deleter, doomed, force=False, hold=True)
+                await deleter.execute(
+                    "DELETE FROM qiita.reference WHERE reference_idx = $1", doomed
+                )
+                patch = asyncio.create_task(
+                    client.patch(url, json={"params": params, "reason": "test"})
+                )
+                await asyncio.wait_for(until_blocked_by(postgres_pool, deleter, patch), 10)
+                assert not patch.done(), "the edit must wait for the delete"
+            except BaseException:
+                await cancel_unfinished(patch)
+                await pending.rollback()
+                raise
+            await pending.commit()
+        resp = await patch
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"]["reason"] == DefinitionSettingsRefusal.REFERENCE_MISSING
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
+        )
