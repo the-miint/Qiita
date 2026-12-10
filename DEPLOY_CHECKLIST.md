@@ -57,11 +57,11 @@ _None yet._
   preflights stored on 2026-12-04 was 520,192 bytes, about 694 KB once
   encoded). (#N)
 - (#TBD) `POST /api/v1/study/lookup-by-accession`, `POST /api/v1/biosample/lookup-by-accession`
-  and `POST /api/v1/biosample/lookup-by-matrix-tube-id` are removed (405): a client still on them
-  moves to `POST /api/v1/study/lookup` / `POST /api/v1/biosample/lookup`: `accessions` /
-  `matrix_tube_ids` become `values`, `key` names the column (`accession_field` before, or the
-  route for tubes), and `"return_key": "idx"` keeps idxs (the default is `export_entity_id`).
-
+  and `POST /api/v1/biosample/lookup-by-matrix-tube-id` are removed, and a POST to them answers
+  405. A client still on them moves to `POST /api/v1/study/lookup` / `POST /api/v1/biosample/lookup`
+  with the values in `values` (was `accessions` / `matrix_tube_ids`), the column in `key` (was
+  `accession_field`, or `matrix_tube_id` for the tube route), and `"return_key": "idx"` to keep
+  idxs, since the default is `export_entity_id`.
 
 ## Deployed history
 
