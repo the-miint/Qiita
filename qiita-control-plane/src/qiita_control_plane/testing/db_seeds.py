@@ -293,11 +293,10 @@ async def respond_during_reference_delete[T](
 
 
 async def delete_host_reference_graph(pool: asyncpg.Pool, reference_idxs: list[int]) -> None:
-    """Delete host references with their derivations, flags, members and the features
-    that no other reference holds, through the delete route's cascade: each derived
-    reference before the reference it was derived from, which the cascade's caller
-    must order. References already gone are skipped. Ungated: a test's teardown
-    removes what the route would refuse to."""
+    """Delete host references with their derivations, flags and members, through the
+    delete route's cascade: each derived reference before the reference it was
+    derived from, which the cascade's caller must order. References already gone are
+    skipped. Ungated: a test's teardown removes what the route would refuse to."""
     from ..actions.reference import delete_reference_cascade
 
     remaining = set(reference_idxs)

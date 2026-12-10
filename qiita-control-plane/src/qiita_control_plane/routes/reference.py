@@ -976,8 +976,8 @@ async def delete_reference(
     indexes. system_admin only (`reference:delete`).
 
     Gating (409): `assert_reference_deletable` says what blocks the delete, and which
-    blockers `force=true` overrides. Shared features (claimed by another reference) are
-    never deleted.
+    blockers `force=true` overrides. `qiita.feature` rows are never deleted
+    (`delete_reference_cascade` says why).
 
     Ordering is data-plane → orchestrator → Postgres, chosen so the operation
     is *retriable*: every step is idempotent and the `qiita.reference` row — the
@@ -988,7 +988,7 @@ async def delete_reference(
     re-issuing the DELETE re-runs every idempotent step. The one residual
     degraded state is a Postgres teardown that fails *after* the data is gone:
     the reference is then empty-but-listed until a retry completes the teardown
-    (Postgres membership is still intact, so its orphan GC stays correct).
+    (Postgres membership is still intact, so its orphan computation stays correct).
     Reclaiming DuckLake/disk bytes in that window is not yet automated.
     """
     # One transaction from the gate to the teardown, holding the reference row

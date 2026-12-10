@@ -3,7 +3,7 @@
 Exercises the Postgres-teardown + gating half of the delete flow against a
 real Postgres. The data-plane DoAction (DuckLake cleanup) is stubbed — this
 tier has no data plane — so these tests focus on what the control plane owns:
-authorization, work-ticket gating, and orphan-vs-shared feature GC.
+authorization, work-ticket gating, and orphan-vs-shared genome and term GC.
 """
 
 import asyncio
@@ -36,6 +36,7 @@ from qiita_control_plane.testing.db_seeds import (
     delete_host_filter_profile,
     delete_host_reference_graph,
     flag_contigs_committed,
+    seed_genome,
     seed_host_filter_profile,
     seed_host_reference_with_members,
     seed_ready_host_reference,
@@ -217,8 +218,8 @@ async def test_delete_reference_requires_delete_scope(postgres_pool, wet_lab_adm
 
 
 async def test_delete_reference_orphan_vs_shared_features(client, postgres_pool):
-    """A feature claimed by another reference survives; a feature claimed only
-    by the deleted reference is GC'd from qiita.feature."""
+    """Only a feature no other reference claims counts as an orphan, and neither
+    feature's qiita.feature row is deleted."""
     ref_a = await _create_ref(client, f"del-orphan-a-{uuid.uuid4()}")
     ref_b = await _create_ref(client, f"del-orphan-b-{uuid.uuid4()}")
 
@@ -239,18 +240,12 @@ async def test_delete_reference_orphan_vs_shared_features(client, postgres_pool)
         assert resp.json()["orphan_feature_count"] == 1
         assert resp.json()["membership_deleted"] == 2
 
-        # Orphan feature GC'd; shared feature retained.
         assert (
             await postgres_pool.fetchval(
-                "SELECT 1 FROM qiita.feature WHERE feature_idx = $1", orphan
+                "SELECT count(*) FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])",
+                [shared, orphan],
             )
-            is None
-        )
-        assert (
-            await postgres_pool.fetchval(
-                "SELECT 1 FROM qiita.feature WHERE feature_idx = $1", shared
-            )
-            == 1
+            == 2
         )
         # ref_b still claims the shared feature.
         assert (
@@ -271,17 +266,57 @@ async def test_delete_reference_orphan_vs_shared_features(client, postgres_pool)
         )
 
 
+async def test_delete_reference_keeps_an_asv_feature_and_its_handle(
+    client, postgres_pool, human_admin_session
+):
+    """An amplicon ASV byte-identical to a reference sequence shares its feature_idx
+    (one canonical hash), and only the lake records the ASV's use. Deleting the
+    reference leaves the feature and the ASV's published QF handle live."""
+    from qiita_control_plane.repositories.exported_feature import mint_observed_features
+
+    ref_idx = await _create_ref(client, f"del-asv-{uuid.uuid4()}")
+    feature = await postgres_pool.fetchval(
+        "INSERT INTO qiita.feature (sequence_hash) VALUES (gen_random_uuid()) RETURNING feature_idx"
+    )
+    handle = (
+        await mint_observed_features(
+            postgres_pool,
+            feature_idx=[feature],
+            created_by_idx=human_admin_session["principal_idx"],
+        )
+    )[feature]
+    await postgres_pool.execute(
+        "INSERT INTO qiita.reference_membership (reference_idx, feature_idx) VALUES ($1, $2)",
+        ref_idx,
+        feature,
+    )
+
+    try:
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["orphan_feature_count"] == 1
+        row = await postgres_pool.fetchrow(
+            "SELECT feature_idx, retired FROM qiita.exported_feature WHERE export_feature_id = $1",
+            handle,
+        )
+        assert (row["feature_idx"], row["retired"]) == (feature, False)
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.exported_feature WHERE export_feature_id = $1", handle
+        )
+        await postgres_pool.execute(
+            "DELETE FROM qiita.reference_membership WHERE feature_idx = $1", feature
+        )
+        await postgres_pool.execute("DELETE FROM qiita.feature WHERE feature_idx = $1", feature)
+
+
 async def test_delete_reference_keeps_a_feature_an_assembly_claims(
     client, postgres_pool, human_admin_session
 ):
-    """A feature an assembly also claims survives the delete; one only this
-    reference claimed is still GC'd.
-
-    Assembled contigs and reference sequences are minted through the same
-    `mint_features` path on the same canonical hash, so a contig whose bytes match a
-    reference sequence collapses to one `feature_idx`. `assembly_membership`'s FK on
-    `qiita.feature` is NO ACTION: a cascade that counted such a feature as an orphan
-    raises ForeignKeyViolationError and takes the whole delete down with it.
+    """A feature an assembly also claims is no orphan, so its link to the bin's
+    genome, which the assembly row also names, survives the delete. A cascade that
+    released it would delete that genome and hit `assembly_membership.genome_idx`'s
+    FK, taking the whole delete down with it (`delete_reference_cascade` says why).
     """
     from qiita_control_plane.repositories.processing import mint_processing
     from qiita_control_plane.testing.db_seeds import seed_biosample_with_sequenced_prep_sample
@@ -311,15 +346,24 @@ async def test_delete_reference_keeps_a_feature_an_assembly_claims(
             version=version,
             params={"workflow": "long-read-assembly", "version": version, "assembler": "flye"},
         )
+    genome, _ = await seed_genome(
+        postgres_pool, source=GenomeSource.QIITA, prep_sample_idx=prep_sample
+    )
+    await postgres_pool.execute(
+        "INSERT INTO qiita.feature_genome (feature_idx, genome_idx) VALUES ($1, $2)",
+        contig,
+        genome,
+    )
     await postgres_pool.execute(
         # kind/bin_id as assembly_hash emits them for a refined bin: the bin_id is
         # the bin FASTA's filename stem. (An LCG's bin_id is its contig read_id.)
         "INSERT INTO qiita.assembly_membership"
-        " (prep_sample_idx, processing_idx, kind, bin_id, feature_idx)"
-        " VALUES ($1, $2, 'MAG', 'bin.1', $3)",
+        " (prep_sample_idx, processing_idx, kind, bin_id, feature_idx, genome_idx)"
+        " VALUES ($1, $2, 'MAG', 'bin.1', $3, $4)",
         prep_sample,
         processing["processing_idx"],
         contig,
+        genome,
     )
 
     try:
@@ -328,25 +372,18 @@ async def test_delete_reference_keeps_a_feature_an_assembly_claims(
         assert resp.json()["orphan_feature_count"] == 1
         assert resp.json()["membership_deleted"] == 2
 
-        # The contig's feature and the assembly row naming it are untouched.
+        # The contig's genome link and the assembly row naming it are untouched.
         assert (
             await postgres_pool.fetchval(
-                "SELECT 1 FROM qiita.feature WHERE feature_idx = $1", contig
+                "SELECT genome_idx FROM qiita.feature_genome WHERE feature_idx = $1", contig
             )
-            == 1
+            == genome
         )
         assert (
             await postgres_pool.fetchval(
                 "SELECT count(*) FROM qiita.assembly_membership WHERE feature_idx = $1", contig
             )
             == 1
-        )
-        # The feature only this reference claimed is GC'd, as before.
-        assert (
-            await postgres_pool.fetchval(
-                "SELECT 1 FROM qiita.feature WHERE feature_idx = $1", orphan
-            )
-            is None
         )
     finally:
         await teardown_entity_graph(
@@ -368,21 +405,17 @@ async def test_delete_reference_keeps_a_feature_an_assembly_claims(
         )
 
 
-async def test_delete_reference_gcs_annotated_features(client, postgres_pool):
-    """An ANNOTATED interval's feature is GC'd on delete, exactly like a member's.
+async def test_delete_reference_counts_annotated_features(client, postgres_pool):
+    """An ANNOTATED interval's feature is an orphan on delete, exactly like a member's.
 
     Annotated features are deliberately kept OUT of `reference_membership` (membership
-    is what gets indexed, and an insert is quantified rather than aligned against). If
-    the orphan computation read only membership — which it did before
-    `qiita.reference_annotation` existed — every annotated `feature_idx` would survive
-    `DELETE /reference/{idx}` forever, referenced by nothing, while the data plane
-    happily deleted its lake rows. The two stores would then disagree about which
-    features exist, which is precisely the desync the cascade is built to avoid.
+    is what gets indexed, and an insert is quantified rather than aligned against), so
+    an orphan computation that read only membership would disagree with the data
+    plane's, which purges the lake rows of annotated features too.
 
-    Both directions are asserted, because only one of them is the interesting one:
-    the annotated feature of the deleted reference must GO, and a feature another
-    reference still ANNOTATES must STAY — the latter is what a naive "just delete all
-    annotation features" fix would get wrong.
+    Both directions are counted: the annotated feature of the deleted reference is an
+    orphan, and a feature another reference still ANNOTATES is not — the latter is what
+    a naive "every annotation feature is an orphan" rule would get wrong.
     """
     ref_a = await _create_ref(client, f"del-annot-a-{uuid.uuid4()}")
     ref_b = await _create_ref(client, f"del-annot-b-{uuid.uuid4()}")
@@ -428,7 +461,7 @@ async def test_delete_reference_gcs_annotated_features(client, postgres_pool):
 
     # Terms: a SHARED one (both references cite it — must survive ref_a's delete) and one
     # only ref_a cites (must be GC'd). A term is global, so this is the same orphan rule
-    # qiita.feature gets, and the same both-directions trap.
+    # the features get, and the same both-directions trap.
     shared_term = await postgres_pool.fetchval(
         "INSERT INTO qiita.annotation_term (system, system_id, definition)"
         " VALUES ('RFAM', $1, '16S ribosomal RNA') RETURNING annotation_term_idx",
@@ -466,31 +499,6 @@ async def test_delete_reference_gcs_annotated_features(client, postgres_pool):
         # (it is in no membership row at all — which is exactly the case a
         # membership-only orphan query gets wrong, in both directions).
         assert body["orphan_feature_count"] == 2
-
-        assert (
-            await postgres_pool.fetchval(
-                "SELECT 1 FROM qiita.feature WHERE feature_idx = $1", insert_a
-            )
-            is None
-        ), "an annotated feature claimed only by the deleted reference must be GC'd"
-        assert (
-            await postgres_pool.fetchval(
-                "SELECT 1 FROM qiita.feature WHERE feature_idx = $1", plasmid_a
-            )
-            is None
-        )
-        assert (
-            await postgres_pool.fetchval(
-                "SELECT 1 FROM qiita.feature WHERE feature_idx = $1", insert_shared
-            )
-            == 1
-        ), "a feature another reference still ANNOTATES must survive — it is in no membership row"
-        assert (
-            await postgres_pool.fetchval(
-                "SELECT 1 FROM qiita.feature WHERE feature_idx = $1", plasmid_shared
-            )
-            == 1
-        )
         assert (
             await postgres_pool.fetchval(
                 "SELECT count(*) FROM qiita.reference_annotation WHERE reference_idx = $1", ref_b
@@ -831,6 +839,7 @@ async def test_delete_reference_gcs_orphan_genome_keeps_shared(client, postgres_
             == 1
         )
     finally:
+        features = [orphan_feat, orphan_feat2, survivor_feat]
         await postgres_pool.execute(
             "DELETE FROM qiita.feature_genome WHERE feature_idx = $1", survivor_feat
         )
@@ -838,7 +847,7 @@ async def test_delete_reference_gcs_orphan_genome_keeps_shared(client, postgres_
             "DELETE FROM qiita.reference_membership WHERE feature_idx = $1", survivor_feat
         )
         await postgres_pool.execute(
-            "DELETE FROM qiita.feature WHERE feature_idx = $1", survivor_feat
+            "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])", features
         )
         await postgres_pool.execute("DELETE FROM qiita.genome WHERE genome_idx = $1", genome_shared)
 

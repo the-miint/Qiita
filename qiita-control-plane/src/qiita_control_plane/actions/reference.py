@@ -74,7 +74,7 @@ class ReferenceDeleteBlocked(Exception):
         self.krepp_builds = krepp_builds
         # Alignment definitions are the blocker the operator most needs to act on, so
         # they are reported first when present. The DuckLake `alignment` rows are keyed
-        # on `feature_idx`, which this delete would orphan-GC, and no route deletes a
+        # on `feature_idx`, whose sequences this delete purges, and no route deletes a
         # completed alignment's rows, so a reference that has been aligned against is
         # kept.
         if alignment_definitions:
@@ -258,12 +258,19 @@ async def delete_reference_cascade(
     explicit: work_ticket (→ work_ticket_step CASCADEs) → reference_index →
     derivation snapshot → reference_derivation → host_contig_flag_mask_interval →
     host_contig_flag → reference_membership → annotation_to_term →
-    reference_annotation → orphan annotation_term → orphan feature_genome/feature →
+    reference_annotation → orphan annotation_term → orphan feature_genome →
     orphan genome → reference.
-    Features, genomes and terms are deleted only when *orphaned* — claimed by
-    nothing that outlives this delete — so a shared one survives. A feature has one
-    claim from outside the reference graph: `qiita.assembly_membership`, which keeps
-    an assembled contig's feature whatever happens to the reference.
+
+    `qiita.feature` rows are never deleted. The table is the global sequence-hash
+    registry, and Postgres does not see every claim on a feature: an amplicon ASV
+    byte-identical to a reference sequence shares its `feature_idx`, and its use is
+    recorded only in the lake's `amplicon_membership`. Deleting the row would retire
+    the ASV's published handle (`exported_feature` is ON DELETE SET NULL) and let a
+    re-mint of the hash disagree with the lake.
+
+    Genome links and terms are deleted only when *orphaned* — claimed by nothing
+    that outlives this delete — so a shared one survives. A feature has one claim
+    Postgres sees from outside the reference graph: `qiita.assembly_membership`.
 
     Returns the per-table delete counts for the caller's response."""
     # Orphan features: this reference's features that nothing else claims.
@@ -272,35 +279,33 @@ async def delete_reference_cascade(
     # (reference_membership — a whole sequence, indexed and aligned against) or as
     # an annotated interval (reference_annotation — a SynDNA insert on its plasmid,
     # minted its own feature_idx but deliberately kept OUT of membership). Reading
-    # only membership here would leave every annotated feature_idx behind forever,
-    # referenced by nothing; reading only membership on the *right* side of the
-    # EXCEPT would delete a feature another reference still annotates.
+    # only membership on either side would make this set disagree with the lake purge,
+    # which reads both, and release the genome links of the wrong features.
     #
-    # reference_annotation.parent_feature_idx is a third FK on qiita.feature and is on
-    # neither side, resting on an ingest invariant rather than a constraint: the parent
-    # is resolved from the same reference's own feature map (mint_annotation_features),
-    # so a parent always carries that reference's membership row and the right side
-    # covers it there.
+    # reference_annotation.parent_feature_idx is on neither side, resting on an ingest
+    # invariant rather than a constraint: the parent is resolved from the same
+    # reference's own feature map (mint_annotation_features), so a parent always
+    # carries that reference's membership row and the membership terms cover it.
     #
     # assembly_membership is a claim from OUTSIDE the reference graph, and appears on
     # the RIGHT side only. An assembled contig is minted through the same mint-features
     # path and the same canonical hash as a reference sequence, so a contig whose bytes
-    # match a reference sequence collapses to one feature_idx. The FK declares no
-    # ON DELETE action, so deleting a feature an assembly still claims raises
-    # ForeignKeyViolationError and aborts the whole cascade. It is absent from the LEFT
-    # side because an assembly claim carries no reference_idx — this reference does not
-    # own it and deleting this reference does not release it.
+    # match a reference sequence collapses to one feature_idx. A reference built from
+    # an assembly's bins links that contig to the bin's qiita-origin genome, which
+    # assembly_membership.genome_idx names too (FK, no ON DELETE action): releasing
+    # the link would let the genome GC below delete that genome and abort the whole
+    # cascade. It is absent from the LEFT side because an assembly claim carries no
+    # reference_idx — this reference does not own it and deleting this reference does
+    # not release it.
     #
     # Computed before the DELETEs below (the EXCEPT needs this reference's rows
     # present). The two reference-claim terms MUST match the data-plane orphan
-    # computation in qiita-data-plane's crate::flight_service::lake_edit::delete_reference —
-    # the two stores GC the same features independently, so a change to either query must
-    # change the other or sequences/features desync across stores. The assembly term is
-    # deliberately Postgres-only: an assembly's contig bytes land in
-    # qiita_lake.assembled_sequence(_chunks) once its assembly_load step has run, so
-    # dropping the qiita_lake.reference_sequences copy of a feature no reference claims
-    # leaves the assembly's own copy resolvable, keyed by the qiita.feature row this
-    # query retains.
+    # computation in qiita-data-plane's crate::flight_service::lake_edit::delete_reference,
+    # which purges these features' reference sequences from the lake: a change to either
+    # query must change the other. The assembly term is deliberately Postgres-only: an
+    # assembly's contig bytes land in qiita_lake.assembled_sequence(_chunks) once its
+    # assembly_load step has run, so dropping the qiita_lake.reference_sequences copy of a
+    # feature no reference claims leaves the assembly's own copy resolvable.
     #
     # The assembly term is scoped to `claimed` rather than reading the table whole:
     # unlike the other two it has no reference_idx to filter on, and assembly_membership
@@ -386,9 +391,6 @@ async def delete_reference_cascade(
             reference_idx,
         )
     )
-    # Must precede the qiita.feature delete below: reference_annotation FKs BOTH
-    # feature_idx and parent_feature_idx with ON DELETE RESTRICT, so an orphan
-    # feature that is still claimed by one of these rows cannot be removed.
     annotation_deleted = _rowcount(
         await conn.execute(
             "DELETE FROM qiita.reference_annotation WHERE reference_idx = $1", reference_idx
@@ -396,7 +398,7 @@ async def delete_reference_cascade(
     )
     # Orphan terms: a term is GLOBAL (deduplicated on (system, system_id) across every
     # reference), so it goes only once NO annotation anywhere still cites it — the same
-    # orphan rule qiita.feature and qiita.genome get.
+    # orphan rule qiita.genome gets.
     #
     # Scoped to the terms THIS reference cited (captured before the junction delete
     # above), not a whole-table sweep: an unscoped DELETE would make the returned count
@@ -426,10 +428,6 @@ async def delete_reference_cascade(
         ]
         await conn.execute(
             "DELETE FROM qiita.feature_genome WHERE feature_idx = ANY($1::bigint[])",
-            orphan_features,
-        )
-        await conn.execute(
-            "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])",
             orphan_features,
         )
         if candidate_genomes:

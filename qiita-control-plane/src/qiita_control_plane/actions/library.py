@@ -894,9 +894,9 @@ async def mint_annotation_features(
     **Why the claim rows must exist at all.** Annotated intervals are deliberately NOT in
     reference_membership (membership is what gets INDEXED, and reads align to the parent,
     never to the bare insert), so without a claim row `delete_reference_cascade` cannot
-    see them and every annotated feature would survive `DELETE /reference/{idx}` forever
-    while the data plane deleted its lake rows. Full rationale in the
-    `20260713020000_reference_annotation.sql` migration header.
+    see them, and its orphan set would disagree with the data plane's, which reads the
+    lake's annotation rows. Background in the `20260713020000_reference_annotation.sql`
+    migration header.
 
     `feature_map_path` is the SEQUENCE side's map, read only to resolve each interval's
     `parent_feature_idx` — the manifest carries the parent's `sequence_hash`, so this is
