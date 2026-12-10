@@ -330,8 +330,8 @@ def _add_list_studies_subcommand(entity_sub, *, entity_noun: str, read_path: str
     p_list_studies = entity_sub.add_parser(
         "list-studies",
         help=(
-            f"List the studies a {hyphenated} is linked to that you may read, with"
-            " their handles, titles and accessions"
+            f"List the studies linked to a {hyphenated}, keeping those you may read,"
+            " with their public IDs, titles and accessions"
             f" (GET /{hyphenated}/{{idx}}/study/list)"
         ),
     )
