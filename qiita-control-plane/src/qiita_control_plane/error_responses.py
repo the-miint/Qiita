@@ -96,9 +96,18 @@ def error_responses(*statuses: int) -> dict[int | str, dict[str, Any]]:
 
     A route whose body answers a status with its own documented shape (an
     `AllOrNothingFailure`, a `{detail, reason}` refusal) merges its entry over
-    this one: `error_responses(404) | {422: ...}`.
+    this one: `error_responses(404) | {422: unprocessable_or(...)}`.
     """
     return {status: error_response(status) for status in sorted(set(statuses))}
+
+
+def unprocessable_or(reason: str) -> dict[str, Any]:
+    """A 422 entry for a route that also answers 422 for `reason`. It keeps the
+    request-validation body beside the route's own, which a description-only
+    entry would drop."""
+    return error_response(422) | {
+        "description": f"The request failed validation (an HTTPValidationError), or {reason}."
+    }
 
 
 def raises[F: Callable[..., Any]](*statuses: int) -> Callable[[F], F]:

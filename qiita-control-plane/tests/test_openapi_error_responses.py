@@ -251,6 +251,19 @@ def test_every_declared_422_can_find_the_validation_schema() -> None:
     assert "HTTPValidationError" in app.openapi()["components"]["schemas"]
 
 
+def test_every_declared_422_keeps_the_validation_body() -> None:
+    """Tests the case where a route declares its own 422: the entry still carries
+    the HTTPValidationError body, which a description-only entry would drop."""
+    missing = [
+        f"{method.upper()} {path}"
+        for path, item in app.openapi()["paths"].items()
+        for method, operation in item.items()
+        if "422" in operation.get("responses", {})
+        and "HTTPValidationError" not in str(operation["responses"]["422"].get("content"))
+    ]
+    assert missing == []
+
+
 def test_reader_follows_a_helper_to_a_known_status() -> None:
     """Guard the reader itself: it reads a status a route body raises through a helper."""
     roster = next(r for r in _routes() if r.name == "resolve_biosample_roster")

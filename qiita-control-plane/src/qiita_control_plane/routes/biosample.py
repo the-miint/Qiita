@@ -121,7 +121,7 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
-from ..error_responses import error_responses
+from ..error_responses import error_responses, unprocessable_or
 from ..natural_key_resolution import classify_roster, fetch_roster_facts
 from ..preflight_presubmit import (
     LegacySampleNameFieldError,
@@ -1450,7 +1450,7 @@ def _biosample_named_by(key: str, value: str) -> str:
     PATH_BIOSAMPLE_BULK_LINK_BY_STUDY,
     status_code=201,
     responses=error_responses(503)
-    | {422: {"description": "Values that could not be linked; detail is an AllOrNothingFailure"}},
+    | {422: unprocessable_or("values could not be linked; detail is an AllOrNothingFailure")},
 )
 async def link_biosamples_bulk(
     study_idx: Annotated[int, Field(gt=0)],
@@ -2125,7 +2125,7 @@ async def lookup_biosample_by_matrix_tube_id(
 
 @biosample_router.post(
     PATH_BIOSAMPLE_RESOLVE_ROSTER,
-    responses={422: {"description": "Rows that did not resolve; detail is an AllOrNothingFailure"}},
+    responses={422: unprocessable_or("rows did not resolve; detail is an AllOrNothingFailure")},
 )
 async def resolve_biosample_roster(
     body: RosterResolveRequest,
@@ -2162,7 +2162,11 @@ async def resolve_biosample_roster(
 @biosample_router.post(
     PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
     responses=error_responses(409, 503)
-    | {422: {"description": "The preflight cannot be presubmitted"}},
+    | {
+        422: unprocessable_or(
+            "the preflight cannot be presubmitted; detail is an AllOrNothingFailure or a message"
+        )
+    },
 )
 async def presubmit_preflight_route(
     body: PreflightPresubmitRequest,
