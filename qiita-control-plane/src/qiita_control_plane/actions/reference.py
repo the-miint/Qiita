@@ -57,7 +57,7 @@ _SETTING_NAMES_REFERENCE_SQL = (
 
 
 class NamedReferenceMissing(ValueError):
-    """Settings being minted or returned to active name references that do not exist."""
+    """Settings being minted, returned to active or edited name references that do not exist."""
 
     def __init__(self, reference_idxs: list[int]) -> None:
         self.reference_idxs = reference_idxs
@@ -98,8 +98,8 @@ _WORK_TICKET_TERMINAL_STATES = TERMINAL_WORK_TICKET_STATES
 class ReferenceDeleteBlocked(Exception):
     """Raised when a reference cannot be deleted. `alignment_definitions`,
     `genome_derivations`, `derived_references`, `host_filter_profiles`,
-    `krepp_builds` (krepp builds not yet removed), `processing_runs` and `read_masks`
-    block unconditionally (even with force); `in_flight` work tickets always block;
+    `krepp_builds` (krepp builds not yet removed), `processing_runs`, `read_masks` and
+    `syndna_masks` block unconditionally (even with force); `in_flight` work tickets always block;
     `terminal` work tickets block only when the caller did not pass force=True."""
 
     def __init__(
@@ -115,6 +115,7 @@ class ReferenceDeleteBlocked(Exception):
         krepp_builds: int = 0,
         processing_runs: int = 0,
         read_masks: int = 0,
+        syndna_masks: int = 0,
     ) -> None:
         self.reference_idx = reference_idx
         self.in_flight = in_flight
@@ -126,6 +127,7 @@ class ReferenceDeleteBlocked(Exception):
         self.krepp_builds = krepp_builds
         self.processing_runs = processing_runs
         self.read_masks = read_masks
+        self.syndna_masks = syndna_masks
         # Alignment definitions are the blocker the operator most needs to act on, so
         # they are reported first when present. The DuckLake `alignment` rows are keyed
         # on `feature_idx`, whose sequences this delete purges, and no route deletes a
@@ -166,14 +168,22 @@ class ReferenceDeleteBlocked(Exception):
                 "a krepp index. Force does not override this; remove each build first "
                 "(`qiita-admin krepp-index remove`)"
             )
-        elif processing_runs or read_masks:
-            reason = (
-                f"{processing_runs} processing run(s) and {read_masks} read mask(s) name it"
-                " in their settings. An active run or mask stops blocking once deprecated"
-                f" (PATCH {URL_PROCESSING_STATUS} / {URL_MASK_DEFINITION_STATUS}). A"
-                " deprecated run stops blocking once its tickets finish. A mask's SynDNA"
-                " reference blocks whatever the mask's status. Force does not override this"
-            )
+        elif processing_runs or read_masks or syndna_masks:
+            parts = []
+            if processing_runs or read_masks:
+                parts.append(
+                    f"{processing_runs} processing run(s) and {read_masks} read mask(s) name"
+                    " it in their settings. An active run or mask stops blocking once"
+                    f" deprecated (PATCH {URL_PROCESSING_STATUS} /"
+                    f" {URL_MASK_DEFINITION_STATUS}), and a deprecated run once its tickets"
+                    " finish"
+                )
+            if syndna_masks:
+                parts.append(
+                    f"{syndna_masks} read mask(s) name it as their SynDNA reference, which"
+                    " blocks whatever the mask's status"
+                )
+            reason = ". ".join(parts) + ". Force does not override this"
         elif in_flight:
             reason = (
                 f"{in_flight} in-flight work ticket(s) "
@@ -221,8 +231,8 @@ async def assert_reference_deletable(
     `hold=True` locks the reference row until the caller's transaction ends, which must be a
     READ COMMITTED one (under REPEATABLE READ the counts after the wait would not see what
     the wait was for). An INSERT of a row whose foreign key names the reference (a work
-    ticket, a genome derivation) takes a key-share lock on it, as a run or mask mint or
-    return to active does on each reference that its settings name
+    ticket, a genome derivation) takes a key-share lock on it, as a run or mask mint, return
+    to active or settings edit does on each reference that its settings name
     (`hold_named_references`): one that has not committed yet makes this wait and then count
     its row, and one that starts later waits for the delete. So does a write that reads the
     reference through `routes._helpers.share_reference_row` first (a contig flag or unflag,
@@ -302,14 +312,19 @@ async def assert_reference_deletable(
         list(_WORK_TICKET_IN_FLIGHT_STATES),
     )
     # A mask's SynDNA reference counts whatever the mask's status: the syndna export
-    # reads a deprecated mask's inserts from it.
-    read_masks = await conn.fetchval(
-        "SELECT count(*) FROM qiita.mask_definition"
-        f" WHERE ({_SETTING_NAMES_REFERENCE_SQL} AND status = $3) OR {SYNDNA_REFERENCE_SQL} = $1",
+    # reads a deprecated mask's inserts from it. A mask naming it both ways counts once,
+    # as a SynDNA mask.
+    mask_counts = await conn.fetchrow(
+        "SELECT"
+        f"  count(*) FILTER (WHERE {SYNDNA_REFERENCE_SQL} = $1) AS syndna,"
+        f"  count(*) FILTER (WHERE {SYNDNA_REFERENCE_SQL} IS DISTINCT FROM $1"
+        f"                     AND {_SETTING_NAMES_REFERENCE_SQL} AND status = $3) AS other"
+        " FROM qiita.mask_definition",
         reference_idx,
         _REFERENCE_SETTING_SUFFIX,
         MaskDefinitionStatus.ACTIVE.value,
     )
+    read_masks, syndna_masks = mask_counts["other"], mask_counts["syndna"]
     if (
         alignment_definitions
         or genome_derivations
@@ -318,6 +333,7 @@ async def assert_reference_deletable(
         or krepp_builds
         or processing_runs
         or read_masks
+        or syndna_masks
         or in_flight
         or (terminal and not force)
     ):
@@ -332,6 +348,7 @@ async def assert_reference_deletable(
             krepp_builds=krepp_builds,
             processing_runs=processing_runs,
             read_masks=read_masks,
+            syndna_masks=syndna_masks,
         )
     return status
 

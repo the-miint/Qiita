@@ -26,6 +26,8 @@ groups are computed from):
      A published manifest cites the settings it was built under. Masks and alignments
      are cited by both; a processing (amplicon) is cited by `exported_identifier`
      alone — it has no `exported_processing` row;
+  2c. for a mask or a processing, every reference the new params name exists
+     (`reference_missing`), held as a mint holds it (`hold_named_references`);
   3. the edit changes something, and no other definition of the kind has the new
      params (`SettingsEditRefused`, `no_change` / `params_taken`; a concurrent mint
      of the same params that the check misses hits the `params_hash` UNIQUE
@@ -40,7 +42,7 @@ groups are computed from):
      reason) and makes it.
 
 The database itself enforces only that a locked change is audited and that no live
-joining output equivalence names the row (the lock trigger); steps 2a, 2b, 3 and 4 are
+joining output equivalence names the row (the lock trigger); steps 2a, 2b, 2c, 3 and 4 are
 checks of this path, as deprecation's live-work check is of its route.
 
 Before any of these, the request itself is checked (`SettingsEditInvalid`): an
@@ -67,6 +69,7 @@ from qiita_common.models import (
 )
 from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
 
+from .actions.reference import NamedReferenceMissing, hold_named_references
 from .definition_similarity import (
     DefinitionNotFound,
     EquivalenceRefused,
@@ -171,6 +174,13 @@ async def edit_definition_settings(
         )
     await _refuse_live_work(conn, t, kind, idx)
     await _refuse_published(conn, t, kind, idx)
+    if kind in (DefinitionKind.PROCESSING, DefinitionKind.MASK):
+        try:
+            await hold_named_references(conn, params)
+        except NamedReferenceMissing as exc:
+            raise SettingsEditRefused(
+                DefinitionSettingsRefusal.REFERENCE_MISSING, f"{kind.value} {idx}: {exc}"
+            ) from exc
 
     params_hash = canonical_params_hash(params)
     await assert_params_survive_storage(conn, params, params_hash)

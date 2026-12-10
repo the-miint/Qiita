@@ -6,7 +6,9 @@
   mask's (`host_rype_reference_idx`, `host_minimap2_reference_idx`) name it. Deprecating
   the run or mask lifts the block, except for a deprecated run with an unfinished ticket
   and for a mask's `resolved_syndna.reference_idx`, which blocks whatever the mask's
-  status because the SynDNA export still reads it. Returning a run or mask to active is
+  status because the SynDNA export still reads it; the `409` counts those masks apart.
+  Returning a run or mask to active, or editing its settings
+  (`PATCH /admin/definition-settings/{kind}/{idx}`, reason `reference_missing`), is
   refused (`409`) if a reference it names is gone. Before, the delete went through,
   leaving the run naming nothing. A run or mask being minted holds the references it
   names, so a delete waits for it and then refuses, and a mint naming a reference
