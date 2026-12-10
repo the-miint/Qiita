@@ -170,9 +170,9 @@ class ReferenceDeleteBlocked(Exception):
             reason = (
                 f"{processing_runs} processing run(s) and {read_masks} read mask(s) name it"
                 " in their settings. An active run or mask stops blocking once deprecated"
-                f" (PATCH {URL_PROCESSING_STATUS} / {URL_MASK_DEFINITION_STATUS}), a"
-                " deprecated run once its tickets finish; a mask's SynDNA reference blocks"
-                " whatever the mask's status. Force does not override this"
+                f" (PATCH {URL_PROCESSING_STATUS} / {URL_MASK_DEFINITION_STATUS}). A"
+                " deprecated run stops blocking once its tickets finish. A mask's SynDNA"
+                " reference blocks whatever the mask's status. Force does not override this"
             )
         elif in_flight:
             reason = (
@@ -213,10 +213,10 @@ async def assert_reference_deletable(
     tickets reference it (in-flight always; terminal unless force), if any
     alignment definition aligns against it, if it asserts any genome derivation, if
     any reference was derived from it, if a host-filter profile or profile change
-    names it, or if an active processing run or read mask, a deprecated run with an
-    unfinished ticket, or any mask as its SynDNA reference names it in its settings (all
-    always, even with force). Run this *before* any destructive
-    step so a blocked delete touches nothing.
+    names it, or if an active processing run or read mask or a deprecated run with an
+    unfinished ticket names it in its settings, or any mask names it as its SynDNA
+    reference (all always, even with force). Run this *before* any destructive step so a
+    blocked delete touches nothing.
 
     `hold=True` locks the reference row until the caller's transaction ends, which must be a
     READ COMMITTED one (under REPEATABLE READ the counts after the wait would not see what
