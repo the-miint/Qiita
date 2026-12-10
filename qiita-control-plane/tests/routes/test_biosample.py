@@ -2074,8 +2074,8 @@ async def test_get_biosample_no_access_403(ctx):
     ctx["created"]["biosample"].append(bs_idx)
 
     resp = await ctx["user"].get(URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx))
-    assert resp.status_code == 403
-    assert "no read path" in resp.json()["detail"]
+    expected_detail = no_read_path_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, bs_idx)
+    assert (resp.status_code, resp.json()) == (403, {"detail": expected_detail})
 
 
 @pytest.mark.parametrize(
