@@ -857,28 +857,48 @@ async def test_values_and_sequences_read_at_different_times_502_to_retry(
     assert "retry" in resp.json()["detail"]
 
 
-async def test_a_refused_table_mints_nothing(role_keyed_clients, amplicon_run, monkeypatch):
+def _repeated(sequences: pa.Table) -> pa.Table:
+    return pa.concat_tables([sequences, sequences])
+
+
+def _no_sequence(value):
+    def _strip(sequences: pa.Table) -> pa.Table:
+        return sequences.set_column(
+            2, "sequence", pa.array([value] * sequences.num_rows, pa.string())
+        )
+
+    return _strip
+
+
+@pytest.mark.parametrize(
+    ("fault", "detail"),
+    [
+        (_repeated, "more than one sequence row"),
+        (_no_sequence(None), "with no sequence"),
+        (_no_sequence(""), "with no sequence"),
+    ],
+    ids=["repeated row", "NULL sequence", "empty sequence"],
+)
+async def test_a_refused_table_mints_nothing(
+    role_keyed_clients, amplicon_run, monkeypatch, fault, detail
+):
     """A stored-data fault is refused before the mint, so no permanent handle is left for
-    a table that was never published: a repeated sequence row is a 500 saying so."""
+    a table that was never published: a 500 saying which fault."""
     fetch, minted = amplicon_run["fetch"], []
 
-    def _repeated(**kwargs):
+    def _faulty(**kwargs):
         table = fetch(**kwargs)
-        return (
-            pa.concat_tables([table, table])
-            if kwargs["table"] == AMPLICON_SEQUENCE_TABLE
-            else table
-        )
+        return fault(table) if kwargs["table"] == AMPLICON_SEQUENCE_TABLE else table
 
     async def _mint(*_, **kwargs):
         minted.append(kwargs["feature_idx"])
 
-    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_repeated))
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_faulty))
     monkeypatch.setattr("qiita_control_plane.routes.feature_table.mint_feature_labels", _mint)
     run = amplicon_run
     resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
     assert resp.status_code == 500, resp.text
-    assert "more than one sequence row" in resp.json()["detail"]
+    assert detail in resp.json()["detail"]
     assert minted == []
 
 

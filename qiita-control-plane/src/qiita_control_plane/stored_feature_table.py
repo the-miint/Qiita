@@ -532,9 +532,10 @@ def stage_cohort_values(con, *, source: Source, names: str, values: str) -> list
 
 def check_cohort_sequences(con, *, sequences: str) -> None:
     """Refuse the staged values unless each of their features has exactly one sequence
-    row, before anything is minted, through the sequences sidecar's own check on
-    internal keys. A missing row means the two reads saw different lake states
-    (`ReadSkewError`); a repeated one is a stored-data fault (`StoredDataError`)."""
+    row, holding a sequence, before anything is minted, through the sequences sidecar's
+    own check on internal keys. A missing row means the two reads saw different lake
+    states (`ReadSkewError`); a repeated row, or one with no sequence, is a stored-data
+    fault (`StoredDataError`)."""
     cur = con.execute(
         ft.sequences_diagnostics_sql(
             ft.FEATURE_OUTPUT_TABLE, "feature_idx", sequences, "feature_idx"
