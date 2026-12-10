@@ -70,6 +70,7 @@ from ..config import (
     Settings,
     node_local_job_env,
 )
+from ..egress_reachability_check import HOSTS_BY_ROW
 from ..native_import_check import MAX_DETAIL
 from ..node_cache import PROBE_OK, PROBE_SKIP
 from ..slurm.client import (
@@ -302,6 +303,16 @@ def build_probe_script(*, path_scratch: str) -> str:
     )
     sra_probe = _registration_probe(
         "MIINT_SRA_PROBE", "miint-sra-reader-fn", ["read_ncbi_sra_sequences"]
+    )
+    egress_probes = "".join(
+        f"""if run_module_probe qiita_compute_orchestrator.egress_reachability_check {row}; then
+    echo "{_PROBE_LINE_PREFIX} {row}=ok"
+else
+    echo "{_PROBE_LINE_PREFIX} {row}=fail err=$MODULE_PROBE_ERR"
+fi
+
+"""
+        for row in HOSTS_BY_ROW
     )
     return f"""#!/bin/bash
 # Stay forgiving: a missing env var should produce a `*=fail` line,
@@ -585,18 +596,7 @@ esac
 # Outbound HTTPS from this compute node, one row per host set: why the deploy checks
 # it, why ENA and SRA are separate rows, and what a green row does and does not
 # prove, are on `egress_reachability_check` itself.
-if run_module_probe qiita_compute_orchestrator.egress_reachability_check ena-from-compute; then
-    echo "{_PROBE_LINE_PREFIX} ena-from-compute=ok"
-else
-    echo "{_PROBE_LINE_PREFIX} ena-from-compute=fail err=$MODULE_PROBE_ERR"
-fi
-
-if run_module_probe qiita_compute_orchestrator.egress_reachability_check sra-from-compute; then
-    echo "{_PROBE_LINE_PREFIX} sra-from-compute=ok"
-else
-    echo "{_PROBE_LINE_PREFIX} sra-from-compute=fail err=$MODULE_PROBE_ERR"
-fi
-exit 0
+{egress_probes}exit 0
 """
 
 
