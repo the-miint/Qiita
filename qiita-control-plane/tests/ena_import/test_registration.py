@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 from qiita_common.models import (
+    BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+    BIOSAMPLE_DISPLAY_TAXON_ID,
     LEGACY_IDX_RESERVED_CEILING,
     MISSING_REASON_NOT_PROVIDED,
     FieldDataType,
@@ -35,6 +37,7 @@ from qiita_control_plane.ena_import.registration import (
     EnaRunRegistrationStatus,
     register_ena_study,
 )
+from qiita_control_plane.repositories import INT4_MASK
 from qiita_control_plane.repositories._sample_helpers import (
     StudyFieldDataTypeNotTextError,
     StudyFieldUniqueInStudyError,
@@ -47,6 +50,7 @@ from qiita_control_plane.testing.db_teardown import (
     delete_principal,
     teardown_ena_study_graph,
 )
+from qiita_control_plane.testing.postgres import until_advisory_lock_awaited
 from qiita_control_plane.testing.tiers import ADMIN_EVERYWHERE
 from qiita_control_plane.testing.unique_names import unique_accession, unique_ena_accession
 
@@ -133,8 +137,9 @@ async def _taxon_fields(pool, sample_accession: str) -> dict[str, str]:
         " JOIN qiita.biosample_global_field gf ON gf.idx = bm.global_field_idx"
         " LEFT JOIN qiita.terminology_term tt ON tt.idx = bm.value_terminology_term_idx"
         " LEFT JOIN qiita.missing_value_reason mvr ON mvr.idx = bm.value_missing_reason_idx"
-        " WHERE b.ena_sample_accession = $1 AND gf.display_name IN ('host taxon id', 'taxon id')",
+        " WHERE b.ena_sample_accession = $1 AND gf.display_name = ANY($2::text[])",
         sample_accession,
+        [BIOSAMPLE_DISPLAY_HOST_TAXON_ID, BIOSAMPLE_DISPLAY_TAXON_ID],
     )
     return {r["display_name"]: r["term_id"] or r["reason"] for r in rows}
 
@@ -321,11 +326,11 @@ async def test_harmonized_attributes_land_on_global_fields_and_checklist(reg):
         "geographic location (latitude)",
         "geographic location (longitude)",
         "depth",
-        "host taxon id",
-        "taxon id",
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+        BIOSAMPLE_DISPLAY_TAXON_ID,
     }
-    assert by_display_name["host taxon id"]["value_text"] is None
-    assert by_display_name["host taxon id"]["value_missing_reason_idx"] is not None
+    assert by_display_name[BIOSAMPLE_DISPLAY_HOST_TAXON_ID]["value_text"] is None
+    assert by_display_name[BIOSAMPLE_DISPLAY_HOST_TAXON_ID]["value_missing_reason_idx"] is not None
     # collection_date is TEXT (rebound from DATE) -- verbatim ISO8601 text.
     assert by_display_name["collection date"]["value_text"] == "2019-06-01"
     assert (
@@ -581,10 +586,10 @@ async def test_underscore_mixs_tags_harmonize_to_correct_global_fields(reg):
         "geographic location (latitude)",
         "geographic location (longitude)",
         "depth",
-        "host taxon id",
-        "taxon id",
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+        BIOSAMPLE_DISPLAY_TAXON_ID,
     }
-    assert by_display_name["host taxon id"]["value_text"] is None
+    assert by_display_name[BIOSAMPLE_DISPLAY_HOST_TAXON_ID]["value_text"] is None
     assert by_display_name["collection date"]["value_text"] == "2021-11-15"
     assert by_display_name["geographic location (country and/or sea)"]["value_text"] == "Japan"
     assert by_display_name["geographic location (latitude)"]["value_numeric"] == Decimal("35.6895")
@@ -640,8 +645,8 @@ async def test_repeated_handled_tags_register_as_study_local_json_arrays(reg):
     )
     assert {r["display_name"] for r in global_names} == {
         "geographic location (country and/or sea)",
-        "host taxon id",
-        "taxon id",
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+        BIOSAMPLE_DISPLAY_TAXON_ID,
     }
     local_rows = await reg["pool"].fetch(
         "SELECT bsf.display_name, bm.value_text FROM qiita.biosample_metadata bm"
@@ -743,8 +748,8 @@ async def test_human_gut_run_stores_host_and_taxon_as_term_references(reg):
     assert result.ena_runs[0].status == EnaRunRegistrationStatus.REGISTERED
     assert result.ena_runs[0].harmonization.warnings == []
     assert await _taxon_fields(reg["pool"], run.sample_accession) == {
-        "host taxon id": "9606",
-        "taxon id": "408170",
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "9606",
+        BIOSAMPLE_DISPLAY_TAXON_ID: "408170",
     }
 
 
@@ -758,7 +763,9 @@ async def test_hostless_environment_stores_no_host(reg):
 
     assert result.ena_runs[0].status == EnaRunRegistrationStatus.REGISTERED
     assert result.ena_runs[0].harmonization.warnings == []
-    assert await _taxon_fields(reg["pool"], run.sample_accession) == {"taxon id": "1561972"}
+    assert await _taxon_fields(reg["pool"], run.sample_accession) == {
+        BIOSAMPLE_DISPLAY_TAXON_ID: "1561972"
+    }
 
 
 async def test_host_tax_id_outside_the_seeded_terminology_registers_as_not_provided(reg):
@@ -773,8 +780,8 @@ async def test_host_tax_id_outside_the_seeded_terminology_registers_as_not_provi
     assert result.ena_runs[0].status == EnaRunRegistrationStatus.REGISTERED
     assert len(result.ena_runs[0].harmonization.warnings) == 2
     assert await _taxon_fields(reg["pool"], run.sample_accession) == {
-        "host taxon id": "not provided",
-        "taxon id": "not provided",
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "not provided",
+        BIOSAMPLE_DISPLAY_TAXON_ID: "not provided",
     }
 
 
@@ -798,12 +805,12 @@ async def test_every_fixture_study_registers_with_only_seeded_terms_or_missing_r
     assert [o.status for o in result.ena_runs] == [EnaRunRegistrationStatus.REGISTERED] * 5
     for run in runs:
         stored = await _taxon_fields(reg["pool"], run.sample_accession)
-        assert set(stored) <= {"host taxon id", "taxon id"}
-        assert "taxon id" in stored
+        assert set(stored) <= {BIOSAMPLE_DISPLAY_HOST_TAXON_ID, BIOSAMPLE_DISPLAY_TAXON_ID}
+        assert BIOSAMPLE_DISPLAY_TAXON_ID in stored
         assert all(v.isdigit() or v == "not provided" for v in stored.values())
 
 
-@pytest.mark.parametrize("tag", ["taxon id", "host taxon id"])
+@pytest.mark.parametrize("tag", [BIOSAMPLE_DISPLAY_TAXON_ID, BIOSAMPLE_DISPLAY_HOST_TAXON_ID])
 async def test_attribute_tag_naming_a_written_taxon_field_is_skipped_with_a_warning(reg, tag):
     study_accession = unique_ena_accession("PRJNA")
     run = _fixture_run("ena_runs_human_gut.json", study_accession=study_accession)
@@ -823,8 +830,8 @@ async def test_attribute_tag_naming_a_written_taxon_field_is_skipped_with_a_warn
     assert any(repr(tag) in w for w in outcome.harmonization.warnings)
     assert outcome.harmonization.retained_unmapped == ["site"]
     assert await _taxon_fields(reg["pool"], run.sample_accession) == {
-        "host taxon id": "9606",
-        "taxon id": "408170",
+        BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "9606",
+        BIOSAMPLE_DISPLAY_TAXON_ID: "408170",
     }
 
 
@@ -1042,7 +1049,6 @@ async def test_concurrent_registration_same_study_platform_mints_one_pool(reg):
 
     insert_runs: list[int] = []
     a_reached_insert = asyncio.Event()  # A read "no pool", paused before INSERT
-    b_reached_insert = asyncio.Event()  # B reached its own INSERT
     release_a = asyncio.Event()  # release A to INSERT + commit
 
     orig_insert = registration.insert_sequenced_pool
@@ -1053,8 +1059,6 @@ async def test_concurrent_registration_same_study_platform_mints_one_pool(reg):
         if first:
             a_reached_insert.set()
             await release_a.wait()
-        else:
-            b_reached_insert.set()
         return await orig_insert(
             conn,
             sequencing_run_idx=sequencing_run_idx,
@@ -1062,25 +1066,22 @@ async def test_concurrent_registration_same_study_platform_mints_one_pool(reg):
             **kwargs,
         )
 
-    async def b_blocked_or_inserting():
-        while not b_reached_insert.is_set():
-            if await reg["pool"].fetchval(
-                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity a"
-                " JOIN pg_locks l ON l.pid = a.pid"
-                " WHERE a.wait_event_type = 'Lock' AND l.locktype = 'advisory'"
-                "   AND NOT l.granted AND l.classid = $1 AND l.objid = $2)",
-                POOL_RESOLVE_LOCK_CLASS,
-                run_idx,
-            ):
-                return
-            await asyncio.sleep(0.01)
-
     with patch.object(registration, "insert_sequenced_pool", gated_insert):
         task_a = asyncio.create_task(_register(reg, study_header=header, ena_runs=[run_1]))
         try:
             await asyncio.wait_for(a_reached_insert.wait(), timeout=10)
             task_b = asyncio.create_task(_register(reg, study_header=header, ena_runs=[run_2]))
-            await asyncio.wait_for(b_blocked_or_inserting(), timeout=10)
+            # B either queues on the run lock or, were the lock missing, inserts and
+            # ends; the single-pool assertions below tell the two apart.
+            await asyncio.wait_for(
+                until_advisory_lock_awaited(
+                    reg["pool"],
+                    lock_class=POOL_RESOLVE_LOCK_CLASS,
+                    key=run_idx & INT4_MASK,
+                    task=task_b,
+                ),
+                timeout=10,
+            )
         finally:
             release_a.set()
         results = await asyncio.wait_for(asyncio.gather(task_a, task_b), timeout=10)
@@ -1128,10 +1129,10 @@ async def test_roster_staging_waits_out_inflight_registration(reg, tmp_path):
     holds one registered run, so without the lock B would stage a
     plausible-but-short roster (the pre-existing run, missing A's) — the
     silent loss shape the race actually had — rather than an obviously empty
-    one. The test polls pg_stat_activity/pg_locks until B is observed WAITING
-    on A's advisory lock, then releases A and asserts B's staged roster carries
-    both runs. Without the resolve-through-insert lock the staging read never
-    waits and the poll times out."""
+    one. The test waits until B is queued on A's advisory lock, then releases A
+    and asserts B's staged roster carries both runs. Without the
+    resolve-through-insert lock the staging read never waits, B ends first, and
+    the assertion that B is still waiting fails."""
     import asyncio
     from unittest.mock import patch
 
@@ -1187,17 +1188,6 @@ async def test_roster_staging_waits_out_inflight_registration(reg, tmp_path):
         await release_a.wait()
         return await orig_register_one(conn, **kwargs)
 
-    async def staging_blocked_on_lock():
-        while await reg["pool"].fetchval(
-            "SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity a"
-            " JOIN pg_locks l ON l.pid = a.pid"
-            " WHERE a.wait_event_type = 'Lock' AND l.locktype = 'advisory'"
-            "   AND NOT l.granted AND l.classid = $1 AND l.objid = $2)",
-            POOL_RESOLVE_LOCK_CLASS,
-            seq_run_idx,
-        ):
-            await asyncio.sleep(0.01)
-
     results: list = []
     with patch.object(registration, "_register_one_ena_run", gated_register_one):
         task_a = asyncio.create_task(_register(reg, study_header=header, ena_runs=[run_1]))
@@ -1212,7 +1202,16 @@ async def test_roster_staging_waits_out_inflight_registration(reg, tmp_path):
                     workspace=tmp_path / "ws",
                 )
             )
-            await asyncio.wait_for(staging_blocked_on_lock(), timeout=10)
+            await asyncio.wait_for(
+                until_advisory_lock_awaited(
+                    reg["pool"],
+                    lock_class=POOL_RESOLVE_LOCK_CLASS,
+                    key=seq_run_idx & INT4_MASK,
+                    task=task_b,
+                ),
+                timeout=10,
+            )
+            assert not task_b.done(), "staging ended without waiting on the run lock"
         finally:
             release_a.set()
             tasks = [task_a] + ([task_b] if task_b is not None else [])

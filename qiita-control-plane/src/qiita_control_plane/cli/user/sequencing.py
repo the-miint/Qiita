@@ -1,5 +1,12 @@
 """qiita user CLI — sequencing-run / sequenced-pool / sequenced-sample / prep and
-run-preflight subcommands."""
+run-preflight subcommands.
+
+Creates and looks up sequencing runs, lists and creates sequenced pools,
+reassigns the lane on a pool's run-preflight, creates sequenced samples, lists
+prep protocols, retires or un-retires a prep_sample, presubmits a run-preflight,
+and converts a legacy samplesheet into a run-preflight. Each goes through its
+REST route except the conversion, which runs on this machine.
+"""
 
 import argparse
 import base64
@@ -29,7 +36,13 @@ from qiita_common.models import (
 )
 
 from .. import _common
-from ._helpers import _OUTPUT_FLAG, _build_body, _require_local_file, _require_new_output
+from ._helpers import (
+    _OUTPUT_FLAG,
+    _build_body,
+    _read_preflight_blob,
+    _require_local_file,
+    _require_new_output,
+)
 
 _PROJECT_STUDY_EXPORT_ID_FLAG = "--project-study-export-id"
 _PREFLIGHT_ARG = "preflight"
@@ -170,11 +183,7 @@ def _handle_sequenced_pool_create(args: argparse.Namespace, parser: argparse.Arg
     """
     if args.run_preflight_blob is not None:
         blob_path: Path = args.run_preflight_blob
-        if not blob_path.is_file():
-            parser.error(f"--run-preflight-blob {blob_path} is not a regular file")
-        blob_bytes = blob_path.read_bytes()
-        if not blob_bytes:
-            parser.error(f"--run-preflight-blob {blob_path} is empty")
+        blob_bytes = _read_preflight_blob(blob_path, parser, flag="--run-preflight-blob")
         # Pydantic's Base64Bytes interprets input as an *already* base64-
         # encoded string and decodes it. We base64-encode here so the model
         # round-trips back to the same raw bytes; mode="json" then re-encodes

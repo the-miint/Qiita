@@ -38,6 +38,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
     seed_prep_sample_to_study_link,
     seed_sequenced_sample_subtype,
+    seed_study_access,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 
@@ -74,13 +75,12 @@ async def two_study_pool(postgres_pool, human_admin_session, regular_user_sessio
         for tag in ("readable", "hidden")
     ]
     study_readable, study_hidden = studies
-    await db.execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, $3::qiita.tier, $4)",
-        study_readable,
-        reader,
-        Tier.VIEWER,
-        owner,
+    await seed_study_access(
+        db,
+        study_idx=study_readable,
+        principal_idx=reader,
+        access_tier=Tier.VIEWER,
+        granted_by_idx=owner,
     )
 
     samples = []

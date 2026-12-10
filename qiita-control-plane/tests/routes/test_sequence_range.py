@@ -6,7 +6,6 @@ cascade error paths, and concurrent-mint behavior through the HTTP surface.
 """
 
 import asyncio
-import contextlib
 import secrets
 
 import pytest
@@ -32,7 +31,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
-from qiita_control_plane.testing.postgres import until_advisory_lock_awaited
+from qiita_control_plane.testing.postgres import cancel_unfinished, until_advisory_lock_awaited
 
 from .conftest import _grant_study_access, _seed_study, swap_grant_for_public_default
 
@@ -127,7 +126,7 @@ async def ctx(
         seed_ctx,
         study_idx=study_idx,
         principal_idx=regular_user_session["principal_idx"],
-        tier=Tier.VIEWER,
+        access_tier=Tier.VIEWER,
         granted_by_idx=principal_idx,
     )
 
@@ -477,10 +476,7 @@ async def test_post_takes_the_prep_samples_lock_before_allocating(ctx, foreign_p
         first = await asyncio.wait_for(waiting, timeout=10)
     finally:
         # A failure above leaves the mint running; reap it before teardown.
-        if waiting is not None and not waiting.done():
-            waiting.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await waiting
+        await cancel_unfinished(waiting)
     assert first["sequence_idx_start"] > other["sequence_idx_stop"]
 
 

@@ -33,6 +33,8 @@ from qiita_common.api_paths import (
     PATH_SEQUENCED_SAMPLE_PREFIX,
     PATH_SEQUENCING_RUN_BY_IDX,
     PATH_SEQUENCING_RUN_PREFIX,
+    PATH_STUDY_ACCESS,
+    PATH_STUDY_ACCESS_BY_PRINCIPAL,
     PATH_STUDY_BY_IDX,
     PATH_STUDY_PREFIX,
 )
@@ -59,6 +61,8 @@ from qiita_common.models import (
     SampleMetadataWriteByUniqueFieldRequest,
     SampleUniqueFieldRef,
     SequencedSamplePatchRequest,
+    StudyAccessGrant,
+    StudyAccessTierUpdate,
     StudyPatchRequest,
     Tier,
     WorkTicketState,
@@ -171,10 +175,6 @@ from .stored_feature_table import (
     _handle_feature_table_select,
 )
 from .study import (
-    _handle_study_access_grant,
-    _handle_study_access_list,
-    _handle_study_access_revoke,
-    _handle_study_access_set_tier,
     _handle_study_create,
     _handle_study_list,
 )
@@ -572,9 +572,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_study_get = p_study_sub.add_parser(
         "get",
-        help="Fetch a study by idx (GET /study/{study_idx})",
+        help="Fetch a study (GET /study/{study_idx})",
     )
-    p_study_get.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_study_get)
     p_study_get.set_defaults(
         handler=_handle_read,
         read_path=study_by_idx_path,
@@ -585,7 +585,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "patch",
         help="Update editable study fields (PATCH /study/{study_idx})",
     )
-    p_study_patch.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_study_patch)
     p_study_patch.add_argument("--title")
     p_study_patch.add_argument("--principal-investigator-idx", type=int)
     p_study_patch.add_argument("--alias")
@@ -605,6 +605,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     grantable_tiers = tuple(t.value for t in Tier if t in STORABLE_ACCESS_TIERS)
+    access_path = f"{PATH_STUDY_PREFIX}{PATH_STUDY_ACCESS}"
+    access_by_principal_path = f"{PATH_STUDY_PREFIX}{PATH_STUDY_ACCESS_BY_PRINCIPAL}"
     p_study_access = p_study_sub.add_parser(
         "access",
         help="List, grant, change, and revoke who can access a study",
@@ -615,14 +617,20 @@ def _build_parser() -> argparse.ArgumentParser:
         "list",
         help="List everyone with access to a study and their tier (GET /study/{S}/access)",
     )
-    p_access_list.add_argument("--study-idx", type=int, required=True)
-    p_access_list.set_defaults(handler=_handle_study_access_list)
+    _add_study_arg(p_access_list)
+    p_access_list.set_defaults(
+        handler=_handle_study_scoped_call,
+        study_call_method="GET",
+        study_call_path=access_path,
+        study_call_model=None,
+        study_call_kv_flags=(),
+    )
 
     p_access_grant = p_study_access_sub.add_parser(
         "grant",
         help="Give someone access to a study (POST /study/{S}/access)",
     )
-    p_access_grant.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_access_grant)
     p_access_grant.add_argument(
         "--email",
         required=True,
@@ -631,13 +639,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_access_grant.add_argument(
         "--tier", dest="access_tier", required=True, choices=grantable_tiers
     )
-    p_access_grant.set_defaults(handler=_handle_study_access_grant)
+    p_access_grant.set_defaults(
+        handler=_handle_study_scoped_call,
+        study_call_method="POST",
+        study_call_path=access_path,
+        study_call_model=StudyAccessGrant,
+        study_call_kv_flags=(),
+    )
 
     p_access_set_tier = p_study_access_sub.add_parser(
         "set-tier",
         help="Change someone's tier on a study (PATCH /study/{S}/access/{P})",
     )
-    p_access_set_tier.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_access_set_tier)
     p_access_set_tier.add_argument(
         "--principal-idx",
         type=int,
@@ -647,20 +661,32 @@ def _build_parser() -> argparse.ArgumentParser:
     p_access_set_tier.add_argument(
         "--tier", dest="access_tier", required=True, choices=grantable_tiers
     )
-    p_access_set_tier.set_defaults(handler=_handle_study_access_set_tier)
+    p_access_set_tier.set_defaults(
+        handler=_handle_study_scoped_call,
+        study_call_method="PATCH",
+        study_call_path=access_by_principal_path,
+        study_call_model=StudyAccessTierUpdate,
+        study_call_kv_flags=(),
+    )
 
     p_access_revoke = p_study_access_sub.add_parser(
         "revoke",
         help="Remove someone's access to a study (DELETE /study/{S}/access/{P})",
     )
-    p_access_revoke.add_argument("--study-idx", type=int, required=True)
+    _add_study_arg(p_access_revoke)
     p_access_revoke.add_argument(
         "--principal-idx",
         type=int,
         required=True,
         help="the person's principal_idx, as `qiita study access list` shows it",
     )
-    p_access_revoke.set_defaults(handler=_handle_study_access_revoke)
+    p_access_revoke.set_defaults(
+        handler=_handle_study_scoped_call,
+        study_call_method="DELETE",
+        study_call_path=access_by_principal_path,
+        study_call_model=None,
+        study_call_kv_flags=(),
+    )
 
     p_biosample = sub.add_parser("biosample", help="Biosample operations")
     p_biosample_sub = p_biosample.add_subparsers(dest="biosample_cmd", required=True)

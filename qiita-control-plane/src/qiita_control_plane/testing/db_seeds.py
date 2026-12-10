@@ -662,6 +662,28 @@ async def set_study_default_tier(pool: asyncpg.Pool, *, study_idx: int, tier: Ti
         raise AssertionError(f"no study {study_idx} to set default_tier on")
 
 
+async def seed_study_access(
+    db: asyncpg.Pool | asyncpg.Connection,
+    *,
+    study_idx: int,
+    principal_idx: int,
+    access_tier: Tier,
+    granted_by_idx: int | None = None,
+) -> None:
+    """Grant `principal_idx` `access_tier` on `study_idx`: one qiita.study_access
+    row, with `granted_by_idx` NULL unless given. The repository's
+    `insert_study_access` takes a connection and requires a grantor; tests seed
+    through a pool, often with no grantor."""
+    await db.execute(
+        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
+        " VALUES ($1, $2, $3::qiita.tier, $4)",
+        study_idx,
+        principal_idx,
+        access_tier,
+        granted_by_idx,
+    )
+
+
 async def seed_exported_entity_probe(
     pool: asyncpg.Pool,
     *,
@@ -950,6 +972,7 @@ async def seed_global_field_for_spec(
     display_name: str,
     data_type: FieldDataType,
     created_by_idx: int,
+    terminology_idx: int | None = None,
     default_tier: Tier | None = None,
 ) -> int:
     """`seed_biosample_global_field` or `seed_prep_sample_global_field`, as
@@ -965,6 +988,7 @@ async def seed_global_field_for_spec(
         display_name=display_name,
         data_type=data_type,
         created_by_idx=created_by_idx,
+        terminology_idx=terminology_idx,
         default_tier=default_tier,
     )
 
@@ -1416,3 +1440,12 @@ async def cleanup_reference_graph(
             "DELETE FROM qiita.genome WHERE genome_idx = ANY($1::bigint[])", list(genome_idxs)
         )
     await pool.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", reference_idx)
+
+
+async def flag_contigs_committed(pool: asyncpg.Pool, **kwargs) -> list[asyncpg.Record]:
+    """`repositories.host_contig_flag.flag_contigs` in a transaction of its own, for a
+    test that seeds flags rather than tests a route."""
+    from ..repositories.host_contig_flag import flag_contigs
+
+    async with pool.acquire() as conn, conn.transaction():
+        return await flag_contigs(conn, **kwargs)

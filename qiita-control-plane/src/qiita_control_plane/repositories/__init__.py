@@ -4,6 +4,7 @@ Helpers that are not specific to one resource live in this package init.
 """
 
 import json
+from collections.abc import Mapping, Sequence
 from typing import Literal, get_args
 
 import asyncpg
@@ -243,3 +244,31 @@ def gate_state_literal(value: str, declared: object) -> str:
     if value not in members:
         raise ValueError(f"{value!r} is not a member of {declared}; have {members}")
     return value
+
+
+class IncompleteMintError(RuntimeError):
+    """A mint of exported identifiers came back short of what it was asked for.
+
+    `missing` maps each idx column the mint tracks to the requested values that have
+    no live identifier, ascending (`missing_by_column`).
+    """
+
+    def __init__(self, missing: Mapping[str, list[int]]) -> None:
+        self.missing = dict(missing)
+        total = sum(len(idxs) for idxs in self.missing.values())
+        named = ", ".join(f"{column}={idxs}" for column, idxs in self.missing.items() if idxs)
+        super().__init__(f"{total} requested idx(s) have no live identifier after minting: {named}")
+
+
+def missing_by_column(
+    rows: Sequence[Mapping[str, object]], requested: Mapping[str, Sequence[int]]
+) -> dict[str, list[int]]:
+    """For each column, the requested idxs that no row in `rows` carries, ascending.
+
+    A NULL in a row's column is not a value it carries.
+    """
+    gaps: dict[str, list[int]] = {}
+    for column, wanted in requested.items():
+        seen = {row[column] for row in rows if row[column] is not None}
+        gaps[column] = sorted(idx for idx in set(wanted) if idx not in seen)
+    return gaps

@@ -7,6 +7,7 @@ function-scoped `jwks_harness` fixture that lifecycle-manages it.
 Counts JWKS fetches so callers can assert caching/refresh behavior.
 """
 
+import contextlib
 import json
 import secrets
 import threading
@@ -17,7 +18,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 from qiita_common.api_paths import LOOPBACK_HOST
-from qiita_common.loopback_http import LoopbackHTTPServer
+from qiita_common.testing.loopback import serve_on_loopback
 
 # Prefix for generated JWK key ids; the suffix is random hex per harness
 # instance and per rotation, so kid values collide across runs only if the
@@ -38,17 +39,8 @@ class JwksHarness:
         self._private_key = self._gen_key()
         self._kid = f"{_KID_PREFIX}{secrets.token_hex(4)}"
         self._jwks = self._build_jwks(self._private_key, self._kid)
-        self._server = LoopbackHTTPServer((LOOPBACK_HOST, 0), self._make_handler())
-        self.port = self._server.server_address[1]
-        # poll_interval bounds how long shutdown() blocks waiting for the
-        # serve_forever loop to observe the stop flag. The 0.5s default added
-        # ~0.5s of pure wall-clock wait to every teardown that takes this
-        # fixture — wait that neither faster CPUs nor more xdist workers shrink.
-        # 10ms is plenty.
-        self._thread = threading.Thread(
-            target=self._server.serve_forever, args=(0.01,), daemon=True
-        )
-        self._thread.start()
+        self._server_scope = contextlib.ExitStack()
+        self.port = self._server_scope.enter_context(serve_on_loopback(self._make_handler()))
 
     @property
     def issuer(self) -> str:
@@ -86,9 +78,7 @@ class JwksHarness:
         return self._kid
 
     def shutdown(self) -> None:
-        self._server.shutdown()
-        self._server.server_close()
-        self._thread.join(timeout=2)
+        self._server_scope.close()
 
     @staticmethod
     def _gen_key():

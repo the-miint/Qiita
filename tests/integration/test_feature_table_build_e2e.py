@@ -59,6 +59,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
     seed_prep_sample_to_study_link,
     seed_sequenced_sample_subtype,
+    seed_study_access,
 )
 from qiita_control_plane.testing.db_teardown import (
     delete_output_equivalences,
@@ -185,13 +186,12 @@ async def publishable_cohort(postgres_pool, human_admin_session, regular_user_se
         owner,
         f"ft-build-e2e-{tag}",
     )
-    await db.execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, $3::qiita.tier, $4)",
-        study_idx,
-        reader,
-        Tier.VIEWER,
-        owner,
+    await seed_study_access(
+        db,
+        study_idx=study_idx,
+        principal_idx=reader,
+        access_tier=Tier.VIEWER,
+        granted_by_idx=owner,
     )
 
     # `active`, not the default `pending`: the reference DoGet ticket route refuses to
@@ -657,13 +657,12 @@ async def cross_pool_cohort(postgres_pool, human_admin_session, regular_user_ses
         owner,
         f"ft-cross-pool-{tag}",
     )
-    await db.execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, $3::qiita.tier, $4)",
-        study_idx,
-        reader,
-        Tier.VIEWER,
-        owner,
+    await seed_study_access(
+        db,
+        study_idx=study_idx,
+        principal_idx=reader,
+        access_tier=Tier.VIEWER,
+        granted_by_idx=owner,
     )
     reference_idx = await db.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, is_host, status, created_by_idx)"

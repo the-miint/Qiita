@@ -14,11 +14,14 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlparse, urlunparse
 
 import asyncpg
 import pytest
 import pytest_asyncio
+
+from qiita_control_plane.deps import TxConnFactory, get_snapshot_conn_factory
 
 # Pin sslmode=disable on every connection: the test postgres container has
 # SSL off, and on environments that inherit `PGSSLMODE=require` from the
@@ -244,6 +247,11 @@ async def _until(pool: asyncpg.Pool, task: asyncio.Task, query: str, *args) -> N
         await asyncio.sleep(0.01)
 
 
+# How long cancel_unfinished waits for a cancelled task to end, so a task slow to
+# end on cancel cannot hold up the failed test's teardown.
+_REAP_TIMEOUT_S = 15
+
+
 async def cancel_unfinished(*tasks: asyncio.Task | None) -> None:
     """Cancel and reap each task that a failed test left running, so it cannot write
     during teardown and hide the failure. A task that already ended is only reaped;
@@ -254,7 +262,7 @@ async def cancel_unfinished(*tasks: asyncio.Task | None) -> None:
         if not task.done():
             task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
-            await task
+            await asyncio.wait_for(task, _REAP_TIMEOUT_S)
 
 
 @contextlib.asynccontextmanager
@@ -269,3 +277,11 @@ async def rolled_back(pool: asyncpg.Pool):
     finally:
         await tr.rollback()
         await pool.release(conn)
+
+
+def snapshot_factory(pool: asyncpg.Pool) -> TxConnFactory:
+    """The `get_snapshot_conn_factory` dependency over `pool`, for a test that calls
+    a route function directly rather than through the app."""
+    return get_snapshot_conn_factory(
+        SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(pool=pool)))
+    )

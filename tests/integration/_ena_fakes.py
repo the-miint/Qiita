@@ -57,7 +57,7 @@ def no_sra_object(run_accession, *args):
     """A `_stage_run_reads_sra` fake for a run SRA has no object for, so each run falls
     back to the faked ENA seam, as an ERR run absent from NCBI's bucket would."""
     raise duckdb.IOException(
-        f"IO Error: read_sra: {run_accession}: HTTP HEAD error (HTTP 404 Not Found)"
+        f"IO Error: read_ncbi_sra_sequences: {run_accession}: HTTP HEAD error (HTTP 404 Not Found)"
     )
 
 

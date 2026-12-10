@@ -96,7 +96,7 @@ from qiita_common.models import (
     WorkTicketSummary,
 )
 
-from ..auth.guards import require_scope
+from ..auth.guards import require_scope, resource_not_found_detail
 from ..auth.principal import Anonymous, Principal, get_current_principal
 from ..deps import get_db_pool
 from ..dispatch import (
@@ -638,7 +638,7 @@ async def _fetch_visible_work_ticket(
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"work_ticket {work_ticket_idx} not found",
+            detail=resource_not_found_detail("work_ticket", work_ticket_idx),
         )
     return fetched
 

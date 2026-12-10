@@ -1,8 +1,8 @@
-"""The per-sample narrowing every gate-roster read applies.
+"""The per-prep_sample narrowing every gate-roster read applies.
 
 Every gate-roster read answers the same shape of question — which prep_samples
 hold a gate row under one identity (a `mask_idx`, a `processing_idx`) — and all of
-them have to narrow the sample set identically: exclude entity-retired prep_samples
+them have to narrow the prep_sample set identically: exclude entity-retired prep_samples
 and ENA-flagged sequenced_samples, optional
 `sequenced_pool_idx` / `study_idx` / `prep_sample_idx` filters, and the per-study visibility
 policy for a caller below the bypass role. This module owns that one copy;
@@ -96,7 +96,7 @@ def sample_scope_sql(
     link, `prep_sample_idx` matches directly, and `visible_to_principal_idx` applies
     the per-study predicate. Pass None for `visible_to_principal_idx` only for a
     caller holding the bypass role, or for one that applies its own read gate to the
-    rows returned — it means "see every sample".
+    rows returned — it means "see every prep_sample".
     """
     # `alias` is interpolated into SQL, not bound. Every caller passes a module
     # constant, so nothing reaches this from a request today; the check is what

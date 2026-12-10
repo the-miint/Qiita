@@ -11,7 +11,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope
-from qiita_common.models import FieldDataType
+from qiita_common.models import BIOSAMPLE_FIELD_HOST_TAXON_ID, FieldDataType
 
 from qiita_control_plane.main import app
 from qiita_control_plane.testing.db_seeds import seed_terminology
@@ -109,7 +109,7 @@ async def test_list_global_fields_biosample_host_taxon_id_is_not_required(ctx):
     resp = await ctx["user"].get(BIOSAMPLE_FIELD_SURFACE.global_field_url)
 
     assert resp.status_code == 200, resp.text
-    host = next(row for row in resp.json() if row["internal_name"] == "host_taxon_id")
+    host = next(row for row in resp.json() if row["internal_name"] == BIOSAMPLE_FIELD_HOST_TAXON_ID)
     assert host["required"] is False
 
 
@@ -148,7 +148,7 @@ async def test_list_global_fields_carries_description_and_terminology(ctx, surfa
         "internal_name": f"term_{suffix}",
         "display_name": f"Term {suffix}",
         "description": description,
-        "data_type": "terminology",
+        "data_type": FieldDataType.TERMINOLOGY,
         "default_tier": "public",
         "required": False,
         "terminology_idx": terminology_idx,

@@ -144,7 +144,7 @@ class MiintEnaResolver:
                 f"no public ENA study found for {accession!r}"
                 " (nonexistent, or not yet/no longer public)"
             )
-        return EnaStudyHeader(**dict(zip(columns, rows[0], strict=True)))
+        return EnaStudyHeader.model_validate(dict(zip(columns, rows[0], strict=True)))
 
     def resolve_ena_runs(self, accession: str) -> list[EnaRunRecord]:
         accession = validate_study_accession(accession)
@@ -154,7 +154,7 @@ class MiintEnaResolver:
                 f"no public ENA runs found for study {accession!r}"
                 " (nonexistent, or not yet/no longer public)"
             )
-        return [EnaRunRecord(**dict(zip(columns, row, strict=True))) for row in rows]
+        return [EnaRunRecord.model_validate(dict(zip(columns, row, strict=True))) for row in rows]
 
     def resolve_sample_attributes(self, accession: str) -> list[EnaSampleAttributes]:
         accession = validate_study_accession(accession)

@@ -533,19 +533,18 @@ not a hand-rolled ENA client:
 - `read_ena_attributes` — per-sample attributes, one map per sample. A tag with one value is
   stored as is. A tag ENA repeats with several values is stored study-local as a JSON array of
   its sorted distinct values (`["10", "5"]`), never on a typed global field.
-- `read_sra` and `read_ena_sequences` — the actual read download, called by the
+- `read_ncbi_sra_sequences` and `read_ena_sequences` — the actual read download, called by the
   `ingest_ena_reads` compute job once a pool's runs are registered.
 
 **Where the reads come from.** Each run's reads are fetched from the first source that
 has them, in the ticket's `download_source` order: `sra,ena` by default, `sra`, `ena` or
 `ena,sra` in a manually submitted ticket's `action_context`. From SRA, miint's
-`read_sra` reads the run's public object in NCBI's AWS Open Data bucket
-(`https://sra-pub-run-odp.s3.amazonaws.com/sra/<run>/<run>`, the location NCBI's SRA
-Data Locator gives), with no lookup call; from ENA, `read_ena_sequences` reads its
+`read_ncbi_sra_sequences` reads the run by accession from NCBI's AWS Open Data bucket
+(`https://sra-pub-run-odp.s3.amazonaws.com`), with no lookup call; from ENA, `read_ena_sequences` reads its
 FASTQs from `ftp.sra.ebi.ac.uk`. SRA comes first because ENA's file server is slow from
 the compute nodes and lacks some NCBI-submitted runs (in PRJNA1222153, SRR32306058 and
 SRR32306112 have no reads at ENA). Metadata still comes from the ENA Portal either way.
-A run comes from ENA instead when SRA has no object for it, `read_sra` refuses it (cSRA,
+A run comes from ENA instead when SRA has no object for it, miint refuses it (cSRA,
 SRA Lite, PacBio or Nanopore consensus databases, unknown encodings), the object is
 damaged, it holds no reads, its counts disagree with the Portal's (below), or a dropped
 connection or 5xx outlasts DuckDB's retries. A run the Portal has no record of is read
@@ -563,7 +562,7 @@ the batch status and, as a count per source, on the download ticket's digest row
 (`stored runs: 3 from SRA, 1 from ENA`).
 
 **Integrity.** A run read from SRA must match the Portal's `read_count` and `base_count`
-(`portal_counts`), on top of the checksums `read_sra` verifies; a run the Portal reports
+(`portal_counts`), on top of the checksums miint's SRA reader verifies; a run the Portal reports
 no reads for has only those checksums (`sra_checksums`), and one it reports a
 `read_count` but no `base_count` for (0 or none) is compared by its read count alone; a
 run read from ENA is checked against `fastq_md5` (below) and, when the Portal reports
@@ -591,7 +590,7 @@ removed and imported again.
 
 **Every spot is stored, from either source.** ENA lists three FASTQs for a paired run
 with unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and
-`<run>.fastq.gz` with the spots that have one read. From SRA, `read_sra` returns every
+`<run>.fastq.gz` with the spots that have one read. From SRA, miint returns every
 spot, an unpaired one with `sequence2` NULL, as `fasterq-dump --split-3` writes them and
 as the Portal's `read_count` and `base_count` count them. From ENA, `read_ena_sequences`
 reads only the `_1`/`_2` files and skips the third (an open upstream gap,

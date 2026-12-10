@@ -132,6 +132,115 @@ async def test_flagged_member_cannot_be_dropped_from_membership(postgres_pool):
 
 
 # ---------------------------------------------------------------------------
+# host_contig_flag by sequence + its mask intervals
+# ---------------------------------------------------------------------------
+
+
+async def _flag_by_sequence(conn, reference_idx: int, feature_idx: int, length: int) -> int:
+    """A flag that recorded the curator's header, orientation and length."""
+    return await conn.fetchval(
+        "INSERT INTO qiita.host_contig_flag (reference_idx, feature_idx, reason, flagged_by_idx,"
+        " contig_name, oriented_sequence_hash, sequence_length_bp)"
+        " VALUES ($1, $2, 'EBV', $3, 'chrX', $4, $5) RETURNING host_contig_flag_idx",
+        reference_idx,
+        feature_idx,
+        await _principal(conn),
+        uuid.uuid4(),
+        length,
+    )
+
+
+async def _mask(conn, flag_idx: int, length: int, start: int, stop: int) -> None:
+    await conn.execute(
+        "INSERT INTO qiita.host_contig_flag_mask_interval"
+        " (host_contig_flag_idx, sequence_length_bp, start_bp, stop_bp) VALUES ($1, $2, $3, $4)",
+        flag_idx,
+        length,
+        start,
+        stop,
+    )
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("sequence_length_bp", 100),
+        ("contig_name", "chrEBV"),
+        ("oriented_sequence_hash", uuid.UUID(int=1)),
+    ],
+)
+async def test_flag_by_sequence_records_name_orientation_and_length_together(
+    postgres_pool, column, value
+):
+    async with rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        with pytest.raises(asyncpg.CheckViolationError):
+            await conn.execute(
+                "INSERT INTO qiita.host_contig_flag"
+                f" (reference_idx, feature_idx, reason, flagged_by_idx, {column})"
+                " VALUES ($1, $2, 'EBV', $3, $4)",
+                reference_idx,
+                feature_idx,
+                await _principal(conn),
+                value,
+            )
+
+
+async def test_mask_interval_needs_a_flag_that_recorded_its_length(postgres_pool):
+    """A flag made by accession has no orientation, so its intervals could be counted on
+    either strand of the stored bytes; the composite foreign key refuses them."""
+    async with rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        flag_idx = await _flag(conn, reference_idx, feature_idx)
+        with pytest.raises(asyncpg.ForeignKeyViolationError):
+            await _mask(conn, flag_idx, 100, 10, 20)
+
+
+async def test_mask_interval_must_carry_its_flags_length(postgres_pool):
+    async with rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        flag_idx = await _flag_by_sequence(conn, reference_idx, feature_idx, 100)
+        with pytest.raises(asyncpg.ForeignKeyViolationError):
+            await _mask(conn, flag_idx, 1000, 10, 500)
+
+
+@pytest.mark.parametrize(
+    ("start", "stop"),
+    [(-1, 10), (20, 20), (30, 20), (90, 101)],
+    ids=["negative", "empty", "reversed", "past-the-end"],
+)
+async def test_mask_interval_lies_inside_its_contig(postgres_pool, start, stop):
+    async with rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        flag_idx = await _flag_by_sequence(conn, reference_idx, feature_idx, 100)
+        with pytest.raises(asyncpg.CheckViolationError):
+            await _mask(conn, flag_idx, 100, start, stop)
+
+
+async def test_a_flags_mask_intervals_do_not_overlap(postgres_pool):
+    """Touching intervals are two stretches; overlapping ones are refused, since the
+    masking builds the contig from the stretches between them."""
+    async with rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        flag_idx = await _flag_by_sequence(conn, reference_idx, feature_idx, 100)
+        await _mask(conn, flag_idx, 100, 10, 20)
+        await _mask(conn, flag_idx, 100, 20, 30)
+        with pytest.raises(asyncpg.ExclusionViolationError):
+            await _mask(conn, flag_idx, 100, 25, 40)
+
+
+async def test_masked_flag_cannot_be_deleted_from_under_its_intervals(postgres_pool):
+    async with rolled_back(postgres_pool) as conn:
+        reference_idx, (feature_idx,) = await _host_reference_with_members(conn, 1)
+        flag_idx = await _flag_by_sequence(conn, reference_idx, feature_idx, 100)
+        await _mask(conn, flag_idx, 100, 0, 100)
+        with pytest.raises(asyncpg.ForeignKeyViolationError):
+            await conn.execute(
+                "DELETE FROM qiita.host_contig_flag WHERE host_contig_flag_idx = $1", flag_idx
+            )
+
+
+# ---------------------------------------------------------------------------
 # reference_derivation + its flag snapshot
 # ---------------------------------------------------------------------------
 

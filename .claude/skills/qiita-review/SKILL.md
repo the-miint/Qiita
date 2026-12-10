@@ -54,8 +54,8 @@ Give every finding exactly one disposition, and write it into the ledger:
 | Disposition | Means | Next |
 |---|---|---|
 | `fixed` | You changed the code | Name the commit or `path:line`. An `[outside-subject]` fix (the reviewer's Scope discipline) is a commit of its own, whose message says why it is outside the subject; one that would warrant a changelog entry on its own (`CHANGELOG.md`, "Adding an entry") also gets a bullet in the PR's changelog file. The PR-body block lists each |
-| `declined` | Correct rule, wrong here | Record the **rule** it sets aside (its id, the bullet's short name, and `[strong]` or `[soft]`, as the reviewer reported it) and the **reason** — both go into the next prompt |
-| `deferred` | Real, but wider than this PR (the reviewer's Scope discipline), or an `[outside-subject]` fix you did not take | Record the issue's number, or its draft title and body until it is opened (see the PR-body block), then drop it from the loop |
+| `declined` | Correct rule, wrong here. "Not this PR's subject" is not a reason to decline an `[outside-subject]` fix | Record the **rule** it sets aside (its id, the bullet's short name, and `[strong]` or `[soft]`, as the reviewer reported it) and the **reason** — both go into the next prompt |
+| `deferred` | Real, but wider than this PR (the reviewer's Scope discipline). An `[outside-subject]` fix is taken, not deferred, unless taking it needs a design choice, a probe, or a change too large to review alongside the PR's subject; the ledger names which of the three. "Not this PR's subject" is not one of them | Record the issue's number, or its draft title and body until it is opened (see the PR-body block), then drop it from the loop |
 | `probed` | Was `[needs-probe]`; you ran it | Record the result — confirmed or refuted |
 
 Then apply the fixes and run the tests the change actually touches: always the

@@ -67,7 +67,13 @@ from qiita_common.actions import ALIGN_ACTION_ID, BLOCK_MASK_ACTION_ID
 
 # The cohort vocabulary and the override ceiling are wire contract (they name a
 # cohort in the fan-out routes), so they live with the models rather than here.
-from qiita_common.models import MAX_FANOUT_OVERRIDE, FanoutCohortKind, FanoutCohortStatus
+from qiita_common.models import (
+    MAX_FANOUT_OVERRIDE,
+    NON_TERMINAL_WORK_TICKET_STATES,
+    FanoutCohortKind,
+    FanoutCohortStatus,
+    WorkTicketState,
+)
 
 from qiita_control_plane.repositories import INT4_MASK
 from qiita_control_plane.repositories.block import BLOCK_ABANDONED
@@ -93,7 +99,11 @@ _LOCK_CLASS_ALIGN_BLOCK = 0x0FA0_0003
 # literals at the call sites, so the "module-internal SQL only" constraint is checkable
 # by identity where the fragment is built — see the assert in `_cohorts_matching`.
 _PRED_HELD = "dispatch_held"
-_PRED_ACTIVE = "(dispatch_held OR state IN ('pending', 'queued', 'processing'))"
+# Ticket states as SQL literals, rendered from the shared constants rather than
+# typed here, so a new non-terminal state is counted as in flight.
+_NON_TERMINAL_STATES_SQL = ", ".join(f"'{state}'" for state in NON_TERMINAL_WORK_TICKET_STATES)
+_FAILED_STATE_SQL = f"'{WorkTicketState.FAILED.value}'"
+_PRED_ACTIVE = f"(dispatch_held OR state IN ({_NON_TERMINAL_STATES_SQL}))"
 
 # Operator-set per-cohort caps, keyed (kind, key). Deliberately in-memory and
 # process-local; a table buys durability we do not want for an incident-time knob.
@@ -363,7 +373,8 @@ async def top_up_dispatch(
 
         # Fail-stop circuit breaker: one failed child halts the fan-out.
         has_failed = await conn.fetchval(
-            f"SELECT EXISTS (SELECT 1 FROM qiita.work_ticket WHERE {where} AND state = 'failed')",
+            f"SELECT EXISTS (SELECT 1 FROM qiita.work_ticket"
+            f" WHERE {where} AND state = {_FAILED_STATE_SQL})",
             *cohort.args,
         )
         if has_failed:
@@ -384,7 +395,7 @@ async def top_up_dispatch(
         running = await conn.fetchval(
             f"SELECT count(*) FROM qiita.work_ticket"
             f" WHERE {where} AND NOT dispatch_held"
-            f"   AND state IN ('pending', 'queued', 'processing')",
+            f"   AND state IN ({_NON_TERMINAL_STATES_SQL})",
             *cohort.args,
         )
         slots = max_inflight - int(running)
@@ -457,8 +468,8 @@ async def cohort_status(
         f"   count(*) AS total,"
         f"   count(*) FILTER (WHERE dispatch_held) AS held,"
         f"   count(*) FILTER (WHERE NOT dispatch_held"
-        f"                      AND state IN ('pending', 'queued', 'processing')) AS running,"
-        f"   count(*) FILTER (WHERE state = 'failed') AS failed"
+        f"                      AND state IN ({_NON_TERMINAL_STATES_SQL})) AS running,"
+        f"   count(*) FILTER (WHERE state = {_FAILED_STATE_SQL}) AS failed"
         f" FROM qiita.work_ticket WHERE {where}",
         *cohort.args,
     )

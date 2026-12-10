@@ -7,6 +7,7 @@ a step would not fail, it would publish a table with unfiltered genomes in it.
 
 from __future__ import annotations
 
+import duckdb
 import pytest
 
 from qiita_common import analytic as ft
@@ -94,13 +95,12 @@ def test_empty_result_casts_every_column_to_its_declared_type():
     real path would surface as a physical type mismatch between an empty-cohort
     export and a populated one — the empty path being the one exercised least.
     """
-    sql = ft.empty_ogu_select_sql()
-    for name, sql_type in ft.OUTPUT_SCHEMA.items():
-        assert f"CAST(NULL AS {sql_type}) AS {name}" in sql
-
-
-def test_empty_result_selects_no_rows():
-    assert "WHERE false" in ft.empty_ogu_select_sql()
+    with duckdb.connect() as con:
+        relation = con.sql(ft.empty_ogu_select_sql())
+        columns = list(zip(relation.columns, (str(t) for t in relation.types), strict=True))
+        rows = relation.fetchall()
+    assert columns == list(ft.OUTPUT_SCHEMA.items())
+    assert rows == []
 
 
 def test_both_populated_and_empty_counts_land_in_one_relation():

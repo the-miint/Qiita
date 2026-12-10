@@ -256,9 +256,10 @@ async def delete_reference_cascade(
 
     The schema uses ON DELETE RESTRICT throughout (no cascades), so order is
     explicit: work_ticket (→ work_ticket_step CASCADEs) → reference_index →
-    derivation snapshot → reference_derivation → host_contig_flag →
-    reference_membership → annotation_to_term → reference_annotation → orphan
-    annotation_term → orphan feature_genome/feature → orphan genome → reference.
+    derivation snapshot → reference_derivation → host_contig_flag_mask_interval →
+    host_contig_flag → reference_membership → annotation_to_term →
+    reference_annotation → orphan annotation_term → orphan feature_genome/feature →
+    orphan genome → reference.
     Features, genomes and terms are deleted only when *orphaned* — claimed by
     nothing that outlives this delete — so a shared one survives. A feature has one
     claim from outside the reference graph: `qiita.assembly_membership`, which keeps
@@ -345,7 +346,13 @@ async def delete_reference_cascade(
         "DELETE FROM qiita.reference_derivation WHERE reference_idx = $1", reference_idx
     )
     # Must precede the membership delete: a flag's composite FK names a member. A
-    # flag that a derivation snapshotted is held by that derivation, which the gate refuses.
+    # flag that a derivation snapshotted is held by that derivation, which the gate
+    # refuses. A flag's mask intervals name the flag, so they go first.
+    await conn.execute(
+        "DELETE FROM qiita.host_contig_flag_mask_interval i USING qiita.host_contig_flag f"
+        " WHERE i.host_contig_flag_idx = f.host_contig_flag_idx AND f.reference_idx = $1",
+        reference_idx,
+    )
     host_contig_flag_deleted = _rowcount(
         await conn.execute(
             "DELETE FROM qiita.host_contig_flag WHERE reference_idx = $1", reference_idx

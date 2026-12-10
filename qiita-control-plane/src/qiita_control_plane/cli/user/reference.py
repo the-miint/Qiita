@@ -1,6 +1,10 @@
-"""qiita user CLI — reference list / load subcommands.
+"""qiita user CLI — reference list / load / export subcommands.
 
-Split out of the former single-file ``cli.user`` module; behavior unchanged.
+`reference list` lists references with their built index types. `reference
+load` submits a reference-add workflow (uploading its inputs, or naming them by
+path under `--local`) and, unless `--no-watch`, waits for its ticket to finish.
+`reference export` writes one FASTA.gz or Parquet file per genome, streaming
+its sequence chunks from the data plane.
 """
 
 import argparse

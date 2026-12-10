@@ -42,6 +42,7 @@ from qiita_common.models import (
 
 from qiita_control_plane.dispatch import DATA_PLANE_GATE_REASON, build_dispatch_semaphore
 from qiita_control_plane.repositories.mask_definition import transition_mask_definition_status
+from qiita_control_plane.testing.db_seeds import seed_study_access
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 from qiita_control_plane.testing.dispatch import (
     closed_data_plane_gate,
@@ -825,7 +826,7 @@ async def test_submit_resource_override_requires_admin_403(
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 403, resp.text
-    assert "wet_lab_admin" in resp.text
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.text
 
 
 async def test_submit_prep_sample_scope_persists_idx(
@@ -1075,12 +1076,12 @@ async def test_submit_prep_sample_user_with_admin_tier_passes(
     action_id, version = user_audience_prep_sample_action
     prep_sample_idx, study_idx, granted_by_idx = prep_sample_with_study_link
 
-    await postgres_pool.execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, 'admin'::qiita.tier, $3)",
-        study_idx,
-        user_idx,
-        granted_by_idx,
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=granted_by_idx,
     )
 
     resp = await wt_client.post(
@@ -1434,7 +1435,7 @@ async def test_submit_force_requires_admin_403(
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 403, resp.text
-    assert "wet_lab_admin" in resp.text
+    assert str(SystemRole.WET_LAB_ADMIN) in resp.text
 
 
 async def test_submit_force_noop_on_non_pool_scope(
@@ -1722,12 +1723,12 @@ async def test_submit_host_path_by_user_returns_403(
     token, user_idx = regular_token
     action_id, version = user_audience_prep_sample_action
     prep_sample_idx, study_idx, granted_by_idx = prep_sample_with_study_link
-    await postgres_pool.execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, 'admin'::qiita.tier, $3)",
-        study_idx,
-        user_idx,
-        granted_by_idx,
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=granted_by_idx,
     )
 
     resp = await wt_client.post(
@@ -1742,7 +1743,7 @@ async def test_submit_host_path_by_user_returns_403(
     )
     assert resp.status_code == 403, resp.text
     detail = resp.json()["detail"]
-    assert "wet_lab_admin" in detail["reason"]
+    assert str(SystemRole.WET_LAB_ADMIN) in detail["reason"]
     assert detail["context_keys"] == ["fastq_path"]
     assert detail["upload_instead"] == ["fastq_upload_idx"]
 
@@ -1759,12 +1760,12 @@ async def test_submit_upload_handle_by_user_passes(
     token, user_idx = regular_token
     action_id, version = user_audience_prep_sample_action
     prep_sample_idx, study_idx, granted_by_idx = prep_sample_with_study_link
-    await postgres_pool.execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, 'admin'::qiita.tier, $3)",
-        study_idx,
-        user_idx,
-        granted_by_idx,
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=granted_by_idx,
     )
 
     resp = await wt_client.post(
@@ -3459,13 +3460,12 @@ async def host_path_ticket(
     with admin access on its study."""
     _, user_idx = regular_token
     prep_sample_idx, study_idx, granted_by_idx = prep_sample_with_study_link
-    await postgres_pool.execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, $3::qiita.tier, $4)",
-        study_idx,
-        user_idx,
-        Tier.ADMIN.value,
-        granted_by_idx,
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=granted_by_idx,
     )
     return await _seed_scoped_ticket(
         wt_client,
@@ -3520,13 +3520,12 @@ async def test_run_applies_the_study_access_gate(
     assert resp.status_code == 403, resp.text
     assert dispatched == []
 
-    await postgres_pool.execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, $3::qiita.tier, $4)",
-        study_idx,
-        user_idx,
-        Tier.ADMIN.value,
-        granted_by_idx,
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=granted_by_idx,
     )
     resp = await _run(wt_client, token, idx)
     assert resp.status_code == 202, resp.text

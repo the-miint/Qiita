@@ -1,5 +1,5 @@
 action_id: host-reference-derive
-version: 1.0.0
+version: 1.1.0
 target_kind: reference
 
 description: >
@@ -8,13 +8,16 @@ description: >
   the way to drop a contaminated contig (an Epstein-Barr virus genome in a human
   assembly) from the host filter without re-reading a FASTA. The derived reference is
   created, and its flags snapshotted, by POST /reference/{source}/derive (`qiita
-  reference derive-host`); this workflow fills it in. Nothing is hashed or minted: its
-  features are the source's own, so its membership and taxonomy are copied from the
-  source and its indexes built from the source's sequence chunks.
+  reference derive-host`); this workflow fills it in. A flagged contig is left out,
+  or, when its flag masks regions of it, replaced by a copy with those regions as Ns.
+  The kept contigs are the source's own features, so their membership and taxonomy
+  are copied from the source; each masked copy is new sequence, minted and stored
+  like a loaded one, and takes the taxonomy of the contig it was made from.
 
   Index selection and build params are host-reference-add's; `qiita reference
-  derive-host` defaults them to the source's own indexes. The lifecycle is `pending → loading → indexing → active`. Host filtering
-  moves to the derived reference only when a host-filter profile is pointed at it.
+  derive-host` defaults them to the source's own indexes. The lifecycle is
+  `pending → loading → indexing → active`. Host filtering moves to the derived
+  reference only when a host-filter profile is pointed at it.
 
 scopes:
   - reference:write
@@ -49,19 +52,45 @@ success_status: active
 failure_status: failed
 
 steps:
-  # Postgres membership (the source's, minus the snapshot) and the roster the two
-  # jobs below read. See qiita_control_plane.actions.library.derive_host_membership.
+  # Postgres membership (the source's, minus the snapshot) and the roster the
+  # three jobs below read. See qiita_control_plane.actions.library.derive_host_membership.
   - action: derive-host-membership
     target_status: loading
     inputs: []
     outputs: [derivation_roster]
 
-  # The derived reference's lake membership and taxonomy, staged for register-files.
-  # It stages no sequences or chunks; the job's module docstring says why.
+  # The masked copies of the contigs whose flags mask regions of them, in
+  # hash_sequences' shape (none when nothing is masked). See the module docstring for
+  # how a flag's intervals are placed on the stored strand.
+  - step: reference_mask
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.reference_mask
+    inputs: [derivation_roster]
+    params: {source_reference_idx: source_reference_idx}
+    outputs: [manifest, masked_sequence_chunks]
+    baseline_resources:
+      cpu: 2
+      mem_gb: 16
+      walltime: PT1H
+
+  # A masked copy is new sequence: mint it, and add it to the derived reference's
+  # Postgres membership under its contig's accession (the header it was flagged by,
+  # for a contig with none).
+  - action: mint-features
+    inputs: [manifest]
+    outputs: [feature_map]
+
+  - action: write-membership
+    inputs: [manifest, feature_map]
+    outputs: []
+
+  # The derived reference's lake membership and taxonomy, and the masked copies'
+  # sequences, staged for register-files. It stages none of the kept contigs'
+  # sequences; the job's module docstring says why.
   - step: reference_derive
     step_type: singleton
     module: qiita_compute_orchestrator.jobs.reference_derive
-    inputs: [derivation_roster]
+    inputs: [derivation_roster, manifest, feature_map, masked_sequence_chunks]
     params: {source_reference_idx: source_reference_idx}
     outputs: [staging_dir]
     baseline_resources:
@@ -69,13 +98,13 @@ steps:
       mem_gb: 8
       walltime: PT1H
 
-  # The kept contigs' sequence chunks, for the two builders. Memory is the job's
-  # DuckDB cap plus headroom; the walltime and the scratch its output takes grow
-  # with the source, one pass over its chunks.
+  # The kept contigs' and masked copies' sequence chunks, for the two builders.
+  # Memory is the job's DuckDB cap plus headroom; the walltime and the scratch its
+  # output takes grow with the source, one pass over its chunks.
   - step: reference_derive_chunks
     step_type: singleton
     module: qiita_compute_orchestrator.jobs.reference_derive_chunks
-    inputs: [derivation_roster]
+    inputs: [derivation_roster, manifest, feature_map, masked_sequence_chunks]
     params: {source_reference_idx: source_reference_idx}
     outputs: [reference_sequence_chunks]
     baseline_resources:
@@ -125,9 +154,11 @@ steps:
     when: build_minimap2
     outputs: []
 
-  # No sync-reference-exclusion step, unlike host-reference-add: that step re-syncs the
-  # lake's exclusion mirror so a newly minted feature an exclusion already covers is
-  # hidden, and this workflow mints none.
+  # No sync-reference-exclusion step, unlike host-reference-add: that step re-syncs
+  # the lake's exclusion mirror so a newly minted feature an exclusion already covers
+  # is hidden. The only features this workflow mints are masked copies. They carry no
+  # genome link, so no genome exclusion covers one, and a feature exclusion can name
+  # one only once it exists, when the exclusion's own write syncs the mirror.
 
 action_ceiling:
   cpu: 16

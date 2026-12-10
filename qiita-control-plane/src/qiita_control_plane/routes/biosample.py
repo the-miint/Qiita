@@ -115,6 +115,7 @@ from ..auth.guards import (
     require_scope,
     require_study_access,
     require_study_exists,
+    resource_not_found_detail,
     resource_retired_detail,
 )
 from ..auth.principal import HumanUser, Principal
@@ -127,6 +128,7 @@ from ..preflight_presubmit import (
 from ..repositories._sample_helpers import (
     LocalWriteOnGloballyLinkedFieldError,
     ResolvedFieldValue,
+    SampleEntityKind,
     StudyFieldDataTypeNotTextError,
     StudyFieldNotUniqueInStudyError,
     UniqueInStudyViolation,
@@ -1806,36 +1808,25 @@ async def delete_biosample_field_exception(
 def _biosample_core_row_dict(
     row: asyncpg.Record, *, metadata_last_change: datetime | None
 ) -> dict[str, object]:
-    """Map a qiita.biosample row's columns to BiosampleResponse field names.
+    """A qiita.biosample row as BiosampleResponse's core fields.
 
-    Centralizes the column -> field mapping (the idx -> biosample_idx rename
-    aside, every key matches its column; export_entity_id is read from
-    qiita.exported_entity). last_metadata_change_at is
-    `metadata_last_change`, when the response's own metadata values last
-    changed (`fetch_visible_metadata_last_change`); the row omits
-    biosample.last_metadata_change_at. Excludes the metadata dicts and caller_system_role.
-    Runs no DB queries.
+    The row's columns pass through under their own names, with four adjustments:
+    idx is renamed biosample_idx; export_entity_id goes through
+    `require_export_entity_id`, so a NULL raises rather than validating as missing;
+    metadata_checklist is built from its two columns; and last_metadata_change_at is
+    `metadata_last_change`, when the response's own metadata values last changed
+    (`fetch_visible_metadata_last_change`). Columns the response does not declare are
+    dropped when the model validates. Excludes the metadata dicts and
+    caller_system_role. Runs no DB queries.
     """
     return {
+        **dict(row),
         "biosample_idx": row["idx"],
         "export_entity_id": require_export_entity_id(row, kind=EntityKind.BIOSAMPLE),
-        "owner_idx": row["owner_idx"],
         "metadata_checklist": MetadataChecklistRef.from_row(
             row["metadata_checklist_idx"], row["metadata_checklist_name"]
         ),
-        "biosample_accession": row["biosample_accession"],
-        "ena_sample_accession": row["ena_sample_accession"],
-        "matrix_tube_id": row["matrix_tube_id"],
-        "last_submission_at": row["last_submission_at"],
-        "submission_error": row["submission_error"],
         "last_metadata_change_at": metadata_last_change,
-        "created_by_idx": row["created_by_idx"],
-        "created_at": row["created_at"],
-        "updated_at": row["updated_at"],
-        "retired": row["retired"],
-        "retired_by_idx": row["retired_by_idx"],
-        "retired_at": row["retired_at"],
-        "retire_reason": row["retire_reason"],
     }
 
 
@@ -1956,13 +1947,19 @@ async def get_biosample(
         # avoids a confusing "no access" 403 on a row that does not exist.
         row = await fetch_biosample(conn, biosample_idx)
         if row is None:
-            raise HTTPException(status_code=404, detail=f"biosample {biosample_idx} not found")
+            raise HTTPException(
+                status_code=404,
+                detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
+            )
 
         # Retired-row carve-out (see docstring): treat as not found until the
         # planned wet-lab+ retired-retrieval surface lands. Applied uniformly
         # across roles so the 404 contract is unconditional in the meantime.
         if row["retired"]:
-            raise HTTPException(status_code=404, detail=f"biosample {biosample_idx} not found")
+            raise HTTPException(
+                status_code=404,
+                detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
+            )
 
         # METADATA_BYPASS_ROLE and above are admitted, as is the biosample's
         # owner; anyone else needs one active link to a study whose data the
@@ -2088,7 +2085,7 @@ async def lookup_biosample_by_matrix_tube_id(
 )
 async def resolve_biosample_roster(
     body: RosterResolveRequest,
-    pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     user: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
     _study_scope: Principal = Depends(require_scope(Scope.STUDY_READ)),
@@ -2108,7 +2105,7 @@ async def resolve_biosample_roster(
     read-only snapshot, so a concurrent retire cannot mix two states.
     """
     _ = user
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    async with snapshot() as conn:
         facts = await fetch_roster_facts(conn, body.rows)
     resolved, problems = classify_roster(body.rows, facts)
     if problems:
@@ -2320,7 +2317,10 @@ async def patch_biosample(
             # loudly rather than indexing into None.
             updated_row = await update_biosample(conn, biosample_idx, fields=fields)
             if updated_row is None:
-                raise HTTPException(status_code=404, detail=f"biosample {biosample_idx} not found")
+                raise HTTPException(
+                    status_code=404,
+                    detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
+                )
 
             # Re-read global metadata under the row lock; a metadata write
             # waits on it (qiita.biosample_metadata_touch_biosample), so none

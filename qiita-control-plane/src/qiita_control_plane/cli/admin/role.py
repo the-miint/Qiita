@@ -4,10 +4,8 @@ and `principal set-role` (HTTP, audited).
 
 import argparse
 import asyncio
-import os
 import sys
 
-import asyncpg
 from qiita_common.api_paths import (
     PATH_ADMIN_PREFIX,
     PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE,
@@ -15,7 +13,7 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, SystemRole
 
 from .. import _common
-from ._helpers import _DB_CONNECT_TIMEOUT_SECONDS
+from ._helpers import open_admin_connection, requires_database_url
 
 # Derived from SystemRole so the role list isn't repeated anywhere in this
 # file — adding `SystemRole.X` widens validation, error message, and `--help`
@@ -37,12 +35,7 @@ async def _set_system_role(database_url: str, email: str, role: str) -> int:
     """
     if role not in _VALID_ROLE_VALUES:
         raise ValueError(f"role must be one of {' / '.join(_VALID_ROLE_VALUES)} (got {role!r})")
-    try:
-        conn = await asyncpg.connect(database_url, timeout=_DB_CONNECT_TIMEOUT_SECONDS)
-    except Exception as exc:  # noqa: BLE001 — show full reason, including OS errors
-        raise RuntimeError(
-            f"could not connect to DATABASE_URL: {type(exc).__name__}: {exc}"
-        ) from exc
+    conn = await open_admin_connection(database_url)
     try:
         idx = await conn.fetchval(
             "SELECT u.principal_idx FROM qiita.user u WHERE u.email = $1",
@@ -110,11 +103,10 @@ def _principal_set_role(base_url: str, token: str, email: str, role: str, reason
 # ---------------------------------------------------------------------------
 
 
-def _handle_set_system_role(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    database_url = os.environ.get("DATABASE_URL")
-    if not database_url:
-        print("error: DATABASE_URL not set", file=sys.stderr)
-        return 2
+@requires_database_url
+def _handle_set_system_role(
+    args: argparse.Namespace, parser: argparse.ArgumentParser, database_url: str
+) -> int:
     try:
         idx = asyncio.run(_set_system_role(database_url, args.email, args.role))
     except (RuntimeError, ValueError) as exc:

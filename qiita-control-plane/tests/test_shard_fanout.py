@@ -2,10 +2,10 @@
 
 `plan_and_submit_shards` (qiita_control_plane.shard_orchestration) turns a
 `plan_shards` assignment into N build tickets: it transitions the reference
-`loading -> indexing`, INSERTs one PENDING work_ticket per shard (each carrying
-its `shard_id`), and dispatches each via an injected `dispatch_cb`. N = 0 is a
-no-op (nothing to shard). It is idempotent on redrive (ON CONFLICT DO NOTHING
-against work_ticket_one_in_flight_per_shard).
+`loading -> indexing`, INSERTs one held, PENDING work_ticket per shard (each
+carrying its `shard_id`), and the fan-out pump releases them through an injected
+`dispatch_cb`. N = 0 is a no-op (nothing to shard). It is idempotent on redrive
+(ON CONFLICT DO NOTHING against work_ticket_one_in_flight_per_shard).
 
 `finalize_shard` (qiita_control_plane.actions.library) is the terminal step of
 each build ticket: it counts registered shards per expected `index_type`

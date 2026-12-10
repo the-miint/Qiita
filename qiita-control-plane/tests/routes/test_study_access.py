@@ -22,14 +22,13 @@ from qiita_common.models import Tier
 from qiita_control_plane.routes.study_access import _MSG_ACCOUNT_INACTIVE, _MSG_CONCURRENT
 from qiita_control_plane.testing.db_seeds import seed_user_principal
 from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
 from .conftest import (
     _REQUEST_TIMEOUT_S,
-    _cancel,
     _finish,
     _grant_study_access,
     _seed_study,
-    _wait_until_blocked_by,
 )
 
 pytestmark = pytest.mark.db
@@ -86,7 +85,7 @@ async def _study_with_caller_at(ctx, tier: str | None) -> int:
             ctx,
             study_idx=study_idx,
             principal_idx=ctx["user_session"]["principal_idx"],
-            tier=tier,
+            access_tier=tier,
             granted_by_idx=owner,
         )
     return study_idx
@@ -94,7 +93,7 @@ async def _study_with_caller_at(ctx, tier: str | None) -> int:
 
 async def _insert_row(ctx, study_idx: int, principal_idx: int, tier: str) -> None:
     await _grant_study_access(
-        ctx, study_idx=study_idx, principal_idx=principal_idx, tier=tier, granted_by_idx=None
+        ctx, study_idx=study_idx, principal_idx=principal_idx, access_tier=tier, granted_by_idx=None
     )
 
 
@@ -482,12 +481,13 @@ async def test_change_waits_for_a_concurrent_change_and_checks_the_committed_tie
             task = asyncio.create_task(
                 ctx["user"].patch(_url(study_idx, grantee), json={"access_tier": Tier.MEMBER})
             )
-            await _wait_until_blocked_by(ctx["pool"], other, task)
+            await asyncio.wait_for(until_blocked_by(ctx["pool"], other, task), _REQUEST_TIMEOUT_S)
+            assert not task.done()
             await tr.commit()
             committed = True
             resp = await _finish(task)
         finally:
-            await _cancel(task)
+            await cancel_unfinished(task)
             if not committed:
                 await tr.rollback()
 
@@ -515,12 +515,13 @@ async def test_grant_waits_for_a_concurrent_revoke_of_the_caller(ctx):
             task = asyncio.create_task(
                 ctx["user"].post(_url(study_idx), json={"email": email, "access_tier": Tier.VIEWER})
             )
-            await _wait_until_blocked_by(ctx["pool"], other, task)
+            await asyncio.wait_for(until_blocked_by(ctx["pool"], other, task), _REQUEST_TIMEOUT_S)
+            assert not task.done()
             await tr.commit()
             committed = True
             resp = await _finish(task)
         finally:
-            await _cancel(task)
+            await cancel_unfinished(task)
             if not committed:
                 await tr.rollback()
 
@@ -555,7 +556,8 @@ async def test_crossed_changes_deadlock_and_the_request_gets_409(ctx):
             )
             task = asyncio.create_task(ctx["user"].delete(_url(study_idx, b)))
             # Waiting on B's row means the request already share-locked the caller's.
-            await _wait_until_blocked_by(ctx["pool"], other, task)
+            await asyncio.wait_for(until_blocked_by(ctx["pool"], other, task), _REQUEST_TIMEOUT_S)
+            assert not task.done()
             crossing = asyncio.create_task(
                 other.execute(
                     "UPDATE qiita.study_access SET access_tier = 'viewer'"
@@ -567,8 +569,8 @@ async def test_crossed_changes_deadlock_and_the_request_gets_409(ctx):
             resp = await _finish(task)
             await asyncio.wait_for(crossing, _REQUEST_TIMEOUT_S)
         finally:
-            await _cancel(task)
-            await _cancel(crossing)
+            await cancel_unfinished(task)
+            await cancel_unfinished(crossing)
             await tr.rollback()
 
     assert resp.status_code == 409, resp.text

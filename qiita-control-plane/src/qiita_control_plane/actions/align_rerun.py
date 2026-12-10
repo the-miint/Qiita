@@ -52,6 +52,7 @@ from qiita_common.models import (
     WorkTicketState,
 )
 
+from ..auth.guards import resource_not_found_detail
 from ..repositories.alignment_definition import (
     ALIGNMENT_SAMPLE_COMPLETED,
     ALIGNMENT_SAMPLE_INVALIDATED,
@@ -263,7 +264,9 @@ async def fetch_align_ticket(
         work_ticket_idx,
     )
     if wt is None:
-        raise AlignRerunRefused("not_found", f"work_ticket {work_ticket_idx} not found", status=404)
+        raise AlignRerunRefused(
+            "not_found", resource_not_found_detail("work_ticket", work_ticket_idx), status=404
+        )
     if wt["action_id"] != ALIGN_ACTION_ID:
         raise _refuse(
             "wrong_action",
@@ -311,7 +314,7 @@ async def _rearm(
             mask = await lock_mask(conn, wt["mask_idx"])
         except MaskDefinitionNotFound:
             raise AlignRerunRefused(
-                "not_found", f"mask {wt['mask_idx']} not found", status=404
+                "not_found", resource_not_found_detail("mask", wt["mask_idx"]), status=404
             ) from None
         mask_deprecated = mask["status"] == MaskDefinitionStatus.DEPRECATED.value
     if mask_deprecated and not allow_deprecated_mask:
@@ -336,7 +339,7 @@ async def _rearm(
         await lock_active_alignment(conn, alignment_idx)
     except AlignmentDefinitionNotFound:
         raise AlignRerunRefused(
-            "not_found", f"alignment {alignment_idx} not found", status=404
+            "not_found", resource_not_found_detail("alignment", alignment_idx), status=404
         ) from None
     except AlignmentDefinitionDeprecated as exc:
         raise _refuse("alignment_deprecated", exc.detail) from exc

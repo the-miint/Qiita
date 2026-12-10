@@ -12,7 +12,6 @@ Each prep_sample's `work_ticket_idx` is returned to a system_admin only
 (`sees_resolution_tickets` says why).
 """
 
-import asyncpg
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from qiita_common.api_paths import PATH_DEFINITION_GROUP_PREFIX, PATH_DEFINITION_GROUP_RESOLVE
@@ -23,10 +22,10 @@ from qiita_common.models import (
     admitted_deprecated_upstream_kinds,
 )
 
-from ..auth.guards import COHORT_MIN_TIER, require_human, require_scope
+from ..auth.guards import COHORT_MIN_TIER, require_human, require_scope, resource_not_found_detail
 from ..auth.principal import HumanUser, Principal
 from ..definition_resolver import DefinitionNotObservable, require_observable, resolve_group
-from ..deps import get_db_pool
+from ..deps import TxConnFactory, get_snapshot_conn_factory
 from ._helpers import (
     authorize_prep_sample_cohort,
     load_groups_as_of,
@@ -40,7 +39,7 @@ router = APIRouter(prefix=PATH_DEFINITION_GROUP_PREFIX, tags=["definition-group"
 @router.post(PATH_DEFINITION_GROUP_RESOLVE, response_model=DefinitionGroupResolveResponse)
 async def resolve_definition_group_route(
     body: DefinitionGroupResolveRequest,
-    pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     caller: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
 ) -> DefinitionGroupResolveResponse | JSONResponse:
@@ -58,12 +57,12 @@ async def resolve_definition_group_route(
     resolve past deprecated upstreams of the kinds they admit
     (`admitted_deprecated_upstream_kinds`; `definition_resolver`, "Deprecated
     upstreams")."""
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    async with snapshot() as conn:
         groups = await load_groups_as_of(conn, body.as_of_event)
         if (body.definition_kind, body.definition_idx) not in groups.definitions:
             raise HTTPException(
                 status_code=404,
-                detail=f"{body.definition_kind.value} {body.definition_idx} not found",
+                detail=resource_not_found_detail(body.definition_kind.value, body.definition_idx),
             )
         try:
             require_observable(groups, body.definition_kind, body.definition_idx)

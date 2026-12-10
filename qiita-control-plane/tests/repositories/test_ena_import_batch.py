@@ -47,6 +47,7 @@ from qiita_control_plane.testing.db_seeds import (
 from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
     delete_principal,
+    teardown_ena_import_batch,
     teardown_entity_graph,
 )
 from qiita_control_plane.testing.unique_names import unique_ena_accession
@@ -73,9 +74,7 @@ async def eib(postgres_pool):
         "created_studies": created_studies,
     }
 
-    # Batches go first so their items CASCADE away with them; the sweep would
-    # otherwise reach those items by study_idx and leave the batch behind.
-    await delete_idxs(postgres_pool, "ena_import_batch", created_batches)
+    await teardown_ena_import_batch(postgres_pool, created_batches)
     await teardown_entity_graph(
         postgres_pool, study_idxs=created_studies, biosample_idxs=[], prep_sample_idxs=[]
     )
@@ -861,7 +860,7 @@ async def test_fetch_ena_import_batches_filters_by_principal(eib):
         everyone = await fetch_ena_import_batches(
             eib["pool"], submitted_by_principal_idx=None, since=None, limit=100
         )
-        await delete_idxs(eib["pool"], "ena_import_batch", [theirs])
+        await teardown_ena_import_batch(eib["pool"], theirs)
         eib["created_batches"].remove(theirs)
     finally:
         await delete_principal(eib["pool"], [other])

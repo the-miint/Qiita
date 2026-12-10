@@ -10,7 +10,6 @@ through the ordered sweep.
 """
 
 import asyncio
-import contextlib
 import itertools
 import json
 import secrets
@@ -33,6 +32,7 @@ from qiita_common.api_paths import (
     URL_PREP_SAMPLE_STUDY_LIST,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import FieldDataType
 from qiita_common.models.reference import Tier
 
@@ -62,6 +62,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_sequenced_sample_subtype,
     seed_service_principal,
     seed_study,
+    seed_study_access,
     seed_user_principal,
     set_study_default_tier,
 )
@@ -69,11 +70,10 @@ from qiita_control_plane.testing.db_teardown import (
     delete_output_equivalences,
     teardown_entity_graph,
 )
-from qiita_control_plane.testing.locks import wait_until_blocked_by
 from qiita_control_plane.testing.unique_names import unique_field_name
 
-# Bounds every wait on a request task, so a request that never returns fails
-# the test instead of hanging the suite.
+# Bounds each wait a test makes on a request task, so a request that never
+# returns fails the test instead of hanging the suite.
 _REQUEST_TIMEOUT_S = 15
 
 
@@ -342,15 +342,14 @@ async def make_caller_own_run(ctx, run_idx: int, *, principal_idx: int) -> None:
     )
 
 
-async def _grant_study_access(ctx, *, study_idx, principal_idx, tier, granted_by_idx):
+async def _grant_study_access(ctx, *, study_idx, principal_idx, access_tier, granted_by_idx):
     """Insert a study_access row at the named tier."""
-    await ctx["pool"].execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, $3::qiita.tier, $4)",
-        study_idx,
-        principal_idx,
-        tier,
-        granted_by_idx,
+    await seed_study_access(
+        ctx["pool"],
+        study_idx=study_idx,
+        principal_idx=principal_idx,
+        access_tier=access_tier,
+        granted_by_idx=granted_by_idx,
     )
 
 
@@ -399,17 +398,6 @@ async def swap_grant_for_public_default(pool, *, study_idx: int, principal_idx: 
 
 async def _finish(task: asyncio.Task):
     return await asyncio.wait_for(task, _REQUEST_TIMEOUT_S)
-
-
-async def _wait_until_blocked_by(pool, blocker, task: asyncio.Task) -> None:
-    await wait_until_blocked_by(pool, blocker, task, timeout_s=_REQUEST_TIMEOUT_S)
-
-
-async def _cancel(task: asyncio.Task | None) -> None:
-    if task is not None and not task.done():
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await asyncio.wait_for(task, _REQUEST_TIMEOUT_S)
 
 
 # ---------------------------------------------------------------------------
@@ -622,7 +610,7 @@ async def patch_study_field(
 
     if_match None omits the header, which is how the 428 case is driven.
     """
-    headers = {} if if_match is None else {"If-Match": if_match}
+    headers = {} if if_match is None else {IF_MATCH_HEADER: if_match}
     return await client.patch(
         surface.by_idx_url_template.format(study_idx=study_idx, study_field_idx=study_field_idx),
         json=body,
@@ -668,14 +656,14 @@ PUBLIC_DEFAULT_CASE = "public_default"
 # The rows sit at the MEMBER floor, so a member grant is admitted and a viewer
 # grant is the case below it. What a member may then create or edit is bounded
 # by the field's tier, which the field-rule tests pin, not this table.
-_STUDY_FIELD_MEMBER_FLOOR_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
+_STUDY_FIELD_MEMBER_FLOOR_AUTHZ: dict[str, tuple[str | None, Tier | None, str, int | None]] = {
     "owner": ("user", None, "user", None),
-    "admin_grant": ("wet", "admin", "user", None),
-    "member_grant": ("wet", "member", "user", None),
+    "admin_grant": ("wet", Tier.ADMIN, "user", None),
+    "member_grant": ("wet", Tier.MEMBER, "user", None),
     "wet_lab_admin_bypass": ("user", None, "wet", None),
     "no_access": ("wet", None, "user", 403),
     PUBLIC_DEFAULT_CASE: ("wet", None, "user", 403),
-    "below_member_viewer": ("wet", "viewer", "user", 403),
+    "below_member_viewer": ("wet", Tier.VIEWER, "user", 403),
     "missing_scope": ("user", None, "no_scope", 403),
     "nonexistent_study": (None, None, "wet", 404),
 }
@@ -709,7 +697,7 @@ async def _seed_authz_case_study(ctx, *, owner_key: str | None, grant_tier, case
             ctx,
             study_idx=study_idx,
             principal_idx=ctx["user_session"]["principal_idx"],
-            tier=grant_tier,
+            access_tier=grant_tier,
             granted_by_idx=ctx["wet_session"]["principal_idx"],
         )
     return study_idx
@@ -719,7 +707,7 @@ async def assert_study_field_authz(
     ctx,
     *,
     case: str,
-    cases: dict[str, tuple[str | None, str | None, str, int | None]],
+    cases: dict[str, tuple[str | None, Tier | None, str, int | None]],
     surface: SampleFieldSurface,
     no_scope_client,
     send,
@@ -754,7 +742,7 @@ async def _send_study_field_create(ctx, surface, client, study_idx):
         client=client,
         study_idx=study_idx,
         display_name=unique_field_name("Authz"),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
 
 
@@ -781,11 +769,11 @@ async def assert_study_field_create_authz(
 # expected status) for the list route. Mirrors the create matrix but at the
 # VIEWER floor, so a member grant must succeed here; that pair is what
 # pins the two routes to different tiers.
-_STUDY_FIELD_LIST_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
+_STUDY_FIELD_LIST_AUTHZ: dict[str, tuple[str | None, Tier | None, str, int | None]] = {
     "owner": ("user", None, "user", None),
-    "viewer_grant": ("wet", "viewer", "user", None),
-    "member_grant": ("wet", "member", "user", None),
-    "admin_grant": ("wet", "admin", "user", None),
+    "viewer_grant": ("wet", Tier.VIEWER, "user", None),
+    "member_grant": ("wet", Tier.MEMBER, "user", None),
+    "admin_grant": ("wet", Tier.ADMIN, "user", None),
     "wet_lab_admin_bypass": ("user", None, "wet", None),
     "no_access": ("wet", None, "user", 403),
     PUBLIC_DEFAULT_CASE: ("wet", None, "user", None),
@@ -861,7 +849,7 @@ async def _send_study_field_get(ctx, surface, client, study_idx):
         client=ctx["wet"],
         study_idx=study_idx,
         display_name=unique_field_name("Authz"),
-        data_type="text",
+        data_type=FieldDataType.TEXT,
     )
     study_field_idx = seeded.json()[surface.idx_key] if seeded.status_code == 201 else 1
     return await get_study_field(
@@ -927,10 +915,10 @@ async def assert_study_field_create_conflict(
             client=ctx["user"],
             study_idx=study_idx,
             display_name=display_name,
-            data_type="text",
+            data_type=FieldDataType.TEXT,
         )
         assert first.status_code == 201, first.text
-        body = {"display_name": display_name, "data_type": "text"}
+        body = {"display_name": display_name, "data_type": FieldDataType.TEXT}
 
     resp = await post_study_field(surface=surface, client=ctx["user"], study_idx=study_idx, **body)
     assert resp.status_code == expected_status, resp.text
@@ -949,11 +937,11 @@ async def assert_study_field_create_conflict(
 # unauthenticated client the driver builds rather than one the caller supplies.
 # What each tier then sees of the biosample's or sequenced_sample's values is
 # not this table's subject; the metadata visibility route tests pin that.
-_STUDY_SCOPED_SAMPLE_READ_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
+_STUDY_SCOPED_SAMPLE_READ_AUTHZ: dict[str, tuple[str | None, Tier | None, str, int | None]] = {
     "owner": ("user", None, "user", None),
-    "viewer_grant": ("wet", "viewer", "user", None),
-    "member_grant": ("wet", "member", "user", None),
-    "admin_grant": ("wet", "admin", "user", None),
+    "viewer_grant": ("wet", Tier.VIEWER, "user", None),
+    "member_grant": ("wet", Tier.MEMBER, "user", None),
+    "admin_grant": ("wet", Tier.ADMIN, "user", None),
     "wet_lab_admin_bypass": ("user", None, "wet", None),
     "no_access": ("wet", None, "user", 403),
     PUBLIC_DEFAULT_CASE: ("wet", None, "user", None),
@@ -967,14 +955,14 @@ STUDY_SCOPED_SAMPLE_READ_AUTHZ_CASES = tuple(_STUDY_SCOPED_SAMPLE_READ_AUTHZ)
 # member and viewer grants pin the floor from either side. Which fields and
 # values a member may then write is not this table's subject; the metadata
 # visibility route tests pin that.
-_STUDY_SCOPED_SAMPLE_WRITE_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
+_STUDY_SCOPED_SAMPLE_WRITE_AUTHZ: dict[str, tuple[str | None, Tier | None, str, int | None]] = {
     "owner": ("user", None, "user", None),
-    "admin_grant": ("wet", "admin", "user", None),
-    "member_grant": ("wet", "member", "user", None),
+    "admin_grant": ("wet", Tier.ADMIN, "user", None),
+    "member_grant": ("wet", Tier.MEMBER, "user", None),
     "wet_lab_admin_bypass": ("user", None, "wet", None),
     "no_access": ("wet", None, "user", 403),
     PUBLIC_DEFAULT_CASE: ("wet", None, "user", 403),
-    "below_member_viewer": ("wet", "viewer", "user", 403),
+    "below_member_viewer": ("wet", Tier.VIEWER, "user", 403),
     "missing_scope": ("user", None, "no_scope", 403),
     "anonymous": ("user", None, "anon", 401),
     "nonexistent_study": (None, None, "wet", 404),
@@ -982,9 +970,9 @@ _STUDY_SCOPED_SAMPLE_WRITE_AUTHZ: dict[str, tuple[str | None, str | None, str, i
 STUDY_SCOPED_SAMPLE_WRITE_AUTHZ_CASES = tuple(_STUDY_SCOPED_SAMPLE_WRITE_AUTHZ)
 
 # The write rows at the ADMIN floor instead: a member grant is the case below it.
-_STUDY_SCOPED_SAMPLE_ADMIN_AUTHZ: dict[str, tuple[str | None, str | None, str, int | None]] = {
+_STUDY_SCOPED_SAMPLE_ADMIN_AUTHZ: dict[str, tuple[str | None, Tier | None, str, int | None]] = {
     **{k: v for k, v in _STUDY_SCOPED_SAMPLE_WRITE_AUTHZ.items() if k != "member_grant"},
-    "below_admin_member": ("wet", "member", "user", 403),
+    "below_admin_member": ("wet", Tier.MEMBER, "user", 403),
 }
 STUDY_SCOPED_SAMPLE_ADMIN_AUTHZ_CASES = tuple(_STUDY_SCOPED_SAMPLE_ADMIN_AUTHZ)
 
@@ -996,7 +984,7 @@ _UNUSED_SAMPLE_IDX = 1
 async def _assert_study_scoped_sample_authz(
     ctx,
     *,
-    cases: dict[str, tuple[str | None, str | None, str, int | None]],
+    cases: dict[str, tuple[str | None, Tier | None, str, int | None]],
     case: str,
     no_scope_client,
     seed_sample,
@@ -1311,7 +1299,7 @@ async def assert_submission_error_cleared_on_new_attempt(
     entity-specific assertions on top.
     """
     seed = await client.patch(
-        url, json={"submission_error": "ENA timed out"}, headers={"If-Match": initial_etag}
+        url, json={"submission_error": "ENA timed out"}, headers={IF_MATCH_HEADER: initial_etag}
     )
     assert seed.status_code == 200, seed.text
     assert seed.json()["submission_error"] == "ENA timed out"
@@ -1319,7 +1307,7 @@ async def assert_submission_error_cleared_on_new_attempt(
     bump = await client.patch(
         url,
         json={"last_submission_at": "2026-02-01T08:30:00+00:00"},
-        headers={"If-Match": seed.headers["ETag"]},
+        headers={IF_MATCH_HEADER: seed.headers[ETAG_HEADER]},
     )
     assert bump.status_code == 200, bump.text
     body = bump.json()
@@ -1555,7 +1543,11 @@ async def pool_alignment_seed(role_keyed_clients):
     study_2 = await _seed_study(tracked, owner_idx=owner, suffix="align-disc-2")
     # The reader can see study_1 and NOT study_2 — the whole point of the shape.
     await _grant_study_access(
-        tracked, study_idx=study_1, principal_idx=reader, tier=Tier.VIEWER, granted_by_idx=owner
+        tracked,
+        study_idx=study_1,
+        principal_idx=reader,
+        access_tier=Tier.VIEWER,
+        granted_by_idx=owner,
     )
 
     samples: list[tuple[int, int, int]] = []  # (biosample, prep_sample, sequenced_sample)

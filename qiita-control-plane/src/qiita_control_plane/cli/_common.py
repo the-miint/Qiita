@@ -334,10 +334,18 @@ def require_new_output_file(path: Path, *, flag: str) -> None:
 
 def require_local_file(path: Path, *, flag: str) -> None:
     """Raise ValueError, naming `flag`, unless `path` is a regular file on this
-    machine that is not empty."""
-    if not path.is_file():
+    machine that is not empty. A path that does not exist, and one that cannot be
+    looked at (the OS error is quoted, so a permission problem says so), each get
+    their own message."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        raise ValueError(f"{flag} {path} does not exist") from None
+    except OSError as exc:
+        raise ValueError(f"{flag} {path}: cannot read: {exc.strerror}") from exc
+    if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"{flag} {path} is not a regular file")
-    if path.stat().st_size == 0:
+    if info.st_size == 0:
         raise ValueError(f"{flag} {path} is empty")
 
 

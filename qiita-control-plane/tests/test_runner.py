@@ -24,6 +24,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import asyncpg
+import duckdb
 import pytest
 from qiita_common.actions import (
     FASTQ_TO_PARQUET_ACTION_ID,
@@ -3720,9 +3721,9 @@ async def synced_host_reference_derive(postgres_pool, tmp_path):
     version = f"runner-test-{uuid.uuid4()}"
     dest = tmp_path / "workflows" / "host-reference-derive"
     dest.mkdir(parents=True)
-    text = (src / "1.0.0.yaml").read_text()
-    assert text.count("version: 1.0.0") == 1
-    (dest / "1.0.0.yaml").write_text(text.replace("version: 1.0.0", f"version: {version}"))
+    text = (src / "1.1.0.yaml").read_text()
+    assert text.count("version: 1.1.0") == 1
+    (dest / "1.1.0.yaml").write_text(text.replace("version: 1.1.0", f"version: {version}"))
     async with postgres_pool.acquire() as conn:
         await sync_actions(conn, load_actions(tmp_path / "workflows"))
     yield "host-reference-derive", version
@@ -3739,7 +3740,9 @@ async def synced_host_reference_derive(postgres_pool, tmp_path):
 
 class _DeriveBackend(FakeBackendClient):
     """Records the reference's status as each native step starts, and stages what
-    the real jobs would: two lake files from reference_derive, a chunk file from
+    the real jobs would: reference_mask's outputs for a derivation that masks nothing
+    (a real, empty manifest, which the real mint-features and write-membership then
+    read), two lake files from reference_derive, a chunk file from
     reference_derive_chunks, an index meta JSON from each builder."""
 
     def __init__(self, pool, reference_idx: int, root: Path) -> None:
@@ -3756,6 +3759,15 @@ class _DeriveBackend(FakeBackendClient):
         self.calls.append((step_name, dict(inputs), workspace, scope_target))
         out = self._root / step_name
         out.mkdir(parents=True)
+        if step_name == "reference_mask":
+            manifest = out / "manifest.parquet"
+            duckdb.sql(
+                "COPY (SELECT NULL::VARCHAR AS read_id, NULL::UUID AS sequence_hash,"
+                " NULL::BIGINT AS sequence_length_bp, NULL::BIGINT AS source_feature_idx"
+                f" WHERE false) TO '{manifest}' (FORMAT PARQUET)"
+            )
+            (out / "masked_sequence_chunks").mkdir()
+            return {"manifest": manifest, "masked_sequence_chunks": out / "masked_sequence_chunks"}
         if step_name == "reference_derive":
             staging = out / "staging"
             staging.mkdir()
@@ -3803,8 +3815,8 @@ async def test_host_reference_derive_walks_the_reference_to_active(
 ):
     """The real YAML, with the primitives and native steps stubbed: the reference
     goes pending -> loading -> indexing -> active, the source reaches the action
-    and both derive jobs from the context, and register-files is handed the
-    derive job's staging (two lake tables, no chunks)."""
+    and the three derive jobs from the context, and register-files is handed the
+    derive job's staging (two lake tables, no chunks when nothing is masked)."""
     from qiita_control_plane.actions import library as _lib
 
     reference_idx, source_reference_idx = derived_reference_idx
@@ -3846,21 +3858,31 @@ async def test_host_reference_derive_walks_the_reference_to_active(
 
     assert seen["derive"] == (reference_idx, source_reference_idx, ReferenceStatus.LOADING)
     assert [name for name, *_ in backend.calls] == [
+        "reference_mask",
         "reference_derive",
         "reference_derive_chunks",
         "build_rype_index",
         "build_minimap2_index",
     ]
     assert backend.status_at == {
+        "reference_mask": ReferenceStatus.LOADING,
         "reference_derive": ReferenceStatus.LOADING,
         "reference_derive_chunks": ReferenceStatus.LOADING,
         "build_rype_index": ReferenceStatus.INDEXING,
         "build_minimap2_index": ReferenceStatus.INDEXING,
     }
     inputs = {name: i for name, i, *_ in backend.calls}
-    for job in ("reference_derive", "reference_derive_chunks"):
+    for job in ("reference_mask", "reference_derive", "reference_derive_chunks"):
         assert inputs[job]["source_reference_idx"] == str(source_reference_idx)
         assert inputs[job]["derivation_roster"].name == "derivation_roster.parquet"
+    # The real mint-features read reference_mask's manifest and handed both staging
+    # jobs its feature map.
+    masked = tmp_path / "steps" / "reference_mask"
+    for job in ("reference_derive", "reference_derive_chunks"):
+        assert inputs[job]["manifest"] == masked / "manifest.parquet"
+        assert inputs[job]["masked_sequence_chunks"] == masked / "masked_sequence_chunks"
+        assert inputs[job]["feature_map"].name == "feature_map.parquet"
+        assert inputs[job]["feature_map"].exists()
     chunks = tmp_path / "steps" / "reference_derive_chunks" / "reference_sequence_chunks.parquet"
     assert inputs["build_rype_index"]["reference_sequence_chunks"] == chunks
 

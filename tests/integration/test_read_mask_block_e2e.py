@@ -42,14 +42,24 @@ import pytest
 from fastapi import HTTPException
 from qiita_common.actions import BLOCK_MASK_ACTION_ID
 from qiita_common.api_paths import LOOPBACK_HOST
-from qiita_common.models import MaskedReadExportTicketRequest, ReadMaskReason, WorkTicketState
+from qiita_common.models import (
+    MaskedReadExportTicketRequest,
+    ReadMaskReason,
+    ScopeTargetKind,
+    WorkTicketState,
+)
 from qiita_control_plane.block_planner import BLOCK_MASK_ACTION_VERSION
-from qiita_control_plane.repositories.block import MASK_SAMPLE_COMPLETED, MASK_SAMPLE_PENDING
+from qiita_control_plane.repositories.block import (
+    BLOCK_PROCESSING,
+    MASK_SAMPLE_COMPLETED,
+    MASK_SAMPLE_PENDING,
+)
 from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
     seed_action_if_absent,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.postgres import snapshot_factory
 
 from conftest import ducklake_connect
 
@@ -170,7 +180,7 @@ async def _run_block_action(
     await _run_action_primitive(
         run_context(
             pool=postgres_pool,
-            scope_target={"kind": "block", "block_idx": block_idx},
+            scope_target={"kind": ScopeTargetKind.BLOCK, "block_idx": block_idx},
             work_ticket_idx=work_ticket_idx,
             signing_key=data_plane["secret"],
             data_plane_url=_data_plane_url(data_plane),
@@ -263,7 +273,7 @@ async def block_pool(postgres_pool, human_admin_session):
 
     created_blocks: list[int] = []
 
-    async def make_block(*, members, state="processing") -> int:
+    async def make_block(*, members, state=BLOCK_PROCESSING) -> int:
         async with postgres_pool.acquire() as conn, conn.transaction():
             block_idx = await create_block(conn)
             await add_block_members(conn, block_idx=block_idx, members=members)
@@ -271,12 +281,13 @@ async def block_pool(postgres_pool, human_admin_session):
             "INSERT INTO qiita.work_ticket"
             " (action_id, action_version, originator_principal_idx, scope_target_kind,"
             "  block_idx, mask_idx)"
-            " VALUES ($1, $2, $3, 'block', $4, $5) RETURNING work_ticket_idx",
+            " VALUES ($1, $2, $3, $6::qiita.scope_target_kind, $4, $5) RETURNING work_ticket_idx",
             action_id,
             version,
             owner,
             block_idx,
             mask_idx,
+            ScopeTargetKind.BLOCK.value,
         )
         async with postgres_pool.acquire() as conn, conn.transaction():
             await set_block_work_ticket(conn, block_idx=block_idx, work_ticket_idx=wt_idx)
@@ -357,7 +368,7 @@ async def _export_ticket_or_status(pool, data_plane, *, prep_sample_idx, mask_id
     try:
         await create_masked_read_export_ticket(
             body=MaskedReadExportTicketRequest(prep_sample_idx=prep_sample_idx, mask_idx=mask_idx),
-            pool=pool,
+            snapshot=snapshot_factory(pool),
             signing_key=data_plane["secret"],
             _role=None,
             _scope=None,

@@ -147,6 +147,7 @@ from ..auth.guards import (
     require_sequenced_pool_in_run,
     require_sequencing_run_exists,
     require_service_with_scope,
+    resource_not_found_detail,
 )
 from ..auth.principal import HumanUser, Principal, ServiceAccount
 from ..definition_resolver import (
@@ -162,6 +163,7 @@ from ..deps import (
     get_db_pool,
     get_flight_signing_key,
     get_scratch_staging,
+    get_snapshot_conn_factory,
     get_tx_conn_factory,
 )
 from ..preflight import open_blob
@@ -308,7 +310,7 @@ async def get_sequencing_run(
     row = await fetch_sequencing_run(pool, sequencing_run_idx)
     if row is None:
         raise HTTPException(
-            status_code=404, detail=f"sequencing_run {sequencing_run_idx} not found"
+            status_code=404, detail=resource_not_found_detail("sequencing_run", sequencing_run_idx)
         )
     data = dict(row)
     data["sequencing_run_idx"] = data.pop("idx")
@@ -561,7 +563,8 @@ async def update_sequenced_pool_preflight_lane(
             await assert_pool_preflight_editable(conn, sequenced_pool_idx)
         except SequencedPoolNotFound:
             raise HTTPException(
-                status_code=404, detail=f"sequenced_pool {sequenced_pool_idx} not found"
+                status_code=404,
+                detail=resource_not_found_detail("sequenced_pool", sequenced_pool_idx),
             )
         except PreflightNotEditable as exc:
             raise HTTPException(status_code=409, detail=str(exc))
@@ -655,7 +658,7 @@ async def get_sequenced_pool(
     # concurrent delete between the dependency and this read.
     if row is None:
         raise HTTPException(
-            status_code=404, detail=f"sequenced_pool {sequenced_pool_idx} not found"
+            status_code=404, detail=resource_not_found_detail("sequenced_pool", sequenced_pool_idx)
         )
     # Shape via model_validate(dict(row)), like get_sequencing_run: rename idx and
     # pop the aggregate columns into the nested read_metrics, leaving exactly the
@@ -712,7 +715,7 @@ async def get_sequenced_pool_qc_report(
     # belt-and-suspenders against a concurrent delete.
     if rollup is None:
         raise HTTPException(
-            status_code=404, detail=f"sequenced_pool {sequenced_pool_idx} not found"
+            status_code=404, detail=resource_not_found_detail("sequenced_pool", sequenced_pool_idx)
         )
     rows = await fetch_sequenced_pool_sample_qc_reports(pool, sequenced_pool_idx)
 
@@ -817,6 +820,7 @@ async def get_sequenced_pool_alignment_cohort(
     sequenced_pool_idx: Annotated[int, Field(gt=0)],
     alignment_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     caller: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
     _pool_in_run: None = Depends(require_sequenced_pool_in_run),
@@ -889,10 +893,10 @@ async def get_sequenced_pool_alignment_cohort(
                 include_deprecated_upstream=include_deprecated_upstream,
             )
         if exact and prep_sample_idxs:
-            cohort, left_out = await _exact_cohort(pool, alignment_idx, prep_sample_idxs)
+            cohort, left_out = await _exact_cohort(snapshot, alignment_idx, prep_sample_idxs)
         elif admitted:
             cohort, left_out = await _upstream_read_cohort(
-                pool, alignment_idx, cohort, admitted, as_of_event
+                snapshot, alignment_idx, cohort, admitted, as_of_event
             )
     return PoolAlignmentCohort(
         sequencing_run_idx=sequencing_run_idx,
@@ -904,7 +908,7 @@ async def get_sequenced_pool_alignment_cohort(
 
 
 async def _upstream_read_cohort(
-    pool: asyncpg.Pool,
+    snapshot: TxConnFactory,
     alignment_idx: int,
     cohort: list[int],
     admitted: frozenset[DefinitionKind],
@@ -914,7 +918,7 @@ async def _upstream_read_cohort(
     upstream kinds, under `as_of_event`'s decision set when given: the prep_samples it
     keeps, and those it leaves out (`definition_resolver.upstream_read_left_out`) with
     their biosample handles; both ascending."""
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    async with snapshot() as conn:
         resolution = await resolve_group(
             conn,
             kind=DefinitionKind.ALIGNMENT,
@@ -947,12 +951,12 @@ async def _with_handles(
 
 
 async def _exact_cohort(
-    pool: asyncpg.Pool, alignment_idx: int, prep_sample_idxs: list[int]
+    snapshot: TxConnFactory, alignment_idx: int, prep_sample_idxs: list[int]
 ) -> tuple[list[int], list[PoolAlignmentCohortLeftOut]]:
     """`prep_sample_idxs` read under `alignment_idx` alone (`resolve_exact`): those it
     resolves `processed`, and those it leaves out (`definition_resolver.NO_RUN_TO_READ`
     states the rule), each with its biosample's accession and `QB<n>` handle; both ascending."""
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    async with snapshot() as conn:
         resolution = await resolve_exact(
             conn,
             kind=DefinitionKind.ALIGNMENT,
@@ -1159,14 +1163,14 @@ async def submit_block_mask_plan(
     staging_root: Path | None = Depends(get_scratch_staging),
 ) -> BlockMaskPlanResponse:
     """Plan + submit the pool's bulk-block read masking in ONE call — the
-    block-compute analog of the per-sample submit-host-filter-pool fan-out.
+    block-compute analog of the per-prep_sample submit-host-filter-pool fan-out.
 
-    Resolves each sample's `mask_idx` (shared identity with per-sample read-mask),
+    Resolves each prep_sample's `mask_idx` (shared identity with per-prep_sample read-mask),
     partitions by mask, tiles each partition into fixed ~10M-read blocks, persists
-    the `block`/`block_member` cover-map + a PENDING `mask_sample` gate per sample,
-    creates one block work_ticket per block, and dispatches each. Returns the plan
-    (blocks + tickets + partition/sample counts) with HTTP 202; a pool with
-    nothing to do returns 202 with zero counts.
+    the `block`/`block_member` cover-map + a PENDING `mask_sample` gate per prep_sample,
+    creates one block work_ticket per block, held for the fan-out pump to release.
+    Returns the plan (blocks + tickets + partition/prep_sample counts) with HTTP 202; a
+    pool with nothing to do returns 202 with zero counts.
 
     Same gate as the pool read/QC endpoints — a HumanUser with
     `Scope.PREP_SAMPLE_WRITE` at system_role ≥ wet_lab_admin (host filtering / QC
@@ -1291,21 +1295,21 @@ async def submit_align_plan(
     """Plan + submit the pool's bulk-block sharded alignment in ONE call — the
     align analog of block-mask-plan.
 
-    Selects the pool's samples masked-complete under the caller-supplied `mask_idx`
+    Selects the pool's prep_samples masked-complete under the caller-supplied `mask_idx`
     (alignment does NOT re-derive the mask config — the caller names the mask its
     reads were produced under), mints one `alignment_idx` over the sharded reference
     + aligner + shard-set + mask, tiles them into fixed ~10M-read blocks, persists
     the `block`/`block_member` cover-map + a PENDING `alignment_sample` gate per
-    sample, creates one block work_ticket per block, and dispatches each. Returns the
-    plan (blocks + tickets + partition/sample counts) with HTTP 202; a pool with
-    nothing to align (all samples still masking, or none masked under this mask)
-    returns 202 with zero counts.
+    prep_sample, creates one block work_ticket per block, held for the fan-out pump to
+    release. Returns the plan (blocks + tickets + partition/prep_sample counts) with
+    HTTP 202; a pool with nothing to align (all prep_samples still masking, or none
+    masked under this mask) returns 202 with zero counts.
 
     Same gate as block-mask-plan — a HumanUser with `Scope.PREP_SAMPLE_WRITE` at
     system_role ≥ wet_lab_admin (alignment re-materializes host-depleted,
     human-derived reads, a privileged lab operation).
     `require_sequenced_pool_in_run` fronts 404 (no such pool) / 422 (pool not under
-    this run). A nonexistent `mask_idx` is 404; a mask under which no pool sample is
+    this run). A nonexistent `mask_idx` is 404; a mask under which no pool prep_sample is
     masked-complete is 422.
     """
     # Dispatch is fire-and-forget in-process; refuse if the orchestrator hop is
@@ -1481,7 +1485,7 @@ async def delete_sequenced_pool(
         )
     except SequencedPoolNotFound:
         raise HTTPException(
-            status_code=404, detail=f"sequenced_pool {sequenced_pool_idx} not found"
+            status_code=404, detail=resource_not_found_detail("sequenced_pool", sequenced_pool_idx)
         )
     except SequencedPoolDeleteBlocked as exc:
         raise HTTPException(status_code=409, detail=str(exc))
@@ -1513,7 +1517,8 @@ async def delete_sequenced_pool(
             await assert_sequenced_pool_deletable(conn, sequenced_pool_idx, force=True)
         except SequencedPoolNotFound:
             raise HTTPException(
-                status_code=404, detail=f"sequenced_pool {sequenced_pool_idx} not found"
+                status_code=404,
+                detail=resource_not_found_detail("sequenced_pool", sequenced_pool_idx),
             )
         except SequencedPoolDeleteBlocked as exc:
             raise HTTPException(status_code=409, detail=str(exc))

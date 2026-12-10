@@ -11,7 +11,8 @@ A caller that owns parents above that graph — pools, runs, principals — eith
 deletes them with delete_idxs once the sweep has returned, or calls one of the
 composed teardowns here, which take a whole shape at once: delete_principal for
 a principal and its user row, teardown_ena_study_graph for an ENA import's
-studies together with the runs and pools they registered.
+studies together with the runs and pools they registered, and
+teardown_ena_import_batch for ENA import batches and their items.
 """
 
 from collections.abc import Iterable
@@ -332,6 +333,22 @@ async def delete_principal(pool: asyncpg.Pool, principal_idxs: int | Iterable[in
 
 _EQUIVALENCE_EVENT = "qiita.output_equivalence_event"
 _EQUIVALENCE_EVENT_NO_DELETE = "output_equivalence_event_no_delete"
+
+
+async def teardown_ena_import_batch(pool: _Executor, batch_idxs: int | Iterable[int]) -> None:
+    """Delete these ENA import batches and every item in them.
+
+    The items go by the CASCADE on their batch_idx, so an item that failed before
+    registration (a run-list accession that never expanded) goes too, though it has
+    no study_idx for the sweep to reach it by. An item that did register references
+    its study under RESTRICT: call this before tearing that study down, or after a
+    sweep that already took the item. Runs before delete_principal for the
+    submitting principal, which each batch references under RESTRICT.
+    """
+    named = _as_idx_list(batch_idxs)
+    if not named:
+        return
+    await delete_idxs(pool, "ena_import_batch", named)
 
 
 async def delete_output_equivalences(

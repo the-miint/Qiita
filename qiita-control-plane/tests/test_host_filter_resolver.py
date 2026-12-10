@@ -20,7 +20,11 @@ import pytest
 import pytest_asyncio
 from qiita_common.control_types import ControlKind, load_control_types
 from qiita_common.models import (
+    BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+    BIOSAMPLE_DISPLAY_TAXON_ID,
+    BIOSAMPLE_FIELD_HOST_TAXON_ID,
     BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
+    BIOSAMPLE_FIELD_TAXON_ID,
     MISSING_REASON_CONTROL_SAMPLE,
     NCBI_TAXONOMY_METAGENOME_TERM_ID,
     Platform,
@@ -51,8 +55,6 @@ from qiita_control_plane.testing.db_teardown import delete_principal, teardown_e
 
 pytestmark = pytest.mark.db
 
-_HOST_TAXON_FIELD = "host_taxon_id"
-
 
 @pytest_asyncio.fixture
 async def ctx(postgres_pool):
@@ -76,9 +78,9 @@ async def ctx(postgres_pool):
 
     host_gf_idx = await pool.fetchval(
         "SELECT idx FROM qiita.biosample_global_field WHERE internal_name = $1",
-        _HOST_TAXON_FIELD,
+        BIOSAMPLE_FIELD_HOST_TAXON_ID,
     )
-    assert host_gf_idx is not None, f"{_HOST_TAXON_FIELD} global field should be seeded"
+    assert host_gf_idx is not None, f"{BIOSAMPLE_FIELD_HOST_TAXON_ID} global field should be seeded"
 
     async with pool.acquire() as conn, conn.transaction():
         field_idx, _ = await _get_or_create_globally_linked_study_field(
@@ -86,7 +88,7 @@ async def ctx(postgres_pool):
             spec=BIOSAMPLE_METADATA_SPEC,
             study_idx=study_idx,
             global_field_idx=host_gf_idx,
-            display_name="host taxon id",
+            display_name=BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
             created_by_idx=principal_idx,
         )
 
@@ -98,7 +100,8 @@ async def ctx(postgres_pool):
     )
 
     taxon_gf_idx = await pool.fetchval(
-        "SELECT idx FROM qiita.biosample_global_field WHERE internal_name = 'taxon_id'"
+        "SELECT idx FROM qiita.biosample_global_field WHERE internal_name = $1",
+        BIOSAMPLE_FIELD_TAXON_ID,
     )
     async with pool.acquire() as conn, conn.transaction():
         taxon_field_idx, _ = await _get_or_create_globally_linked_study_field(
@@ -106,7 +109,7 @@ async def ctx(postgres_pool):
             spec=BIOSAMPLE_METADATA_SPEC,
             study_idx=study_idx,
             global_field_idx=taxon_gf_idx,
-            display_name="taxon id",
+            display_name=BIOSAMPLE_DISPLAY_TAXON_ID,
             created_by_idx=principal_idx,
         )
 
@@ -396,7 +399,7 @@ async def test_absent_host_with_a_host_implying_taxon_is_unresolved(ctx):
 
     assert res.outcome is HostFilterOutcome.UNRESOLVED
     assert _HUMAN_GUT_METAGENOME in res.reason
-    assert "host_taxon_id" in res.reason
+    assert BIOSAMPLE_FIELD_HOST_TAXON_ID in res.reason
 
 
 @pytest.mark.parametrize("taxon", [_SEAWATER_METAGENOME, NCBI_TAXONOMY_METAGENOME_TERM_ID, None])
@@ -742,7 +745,7 @@ async def test_a_biosample_cannot_carry_two_host_taxon_id_values(ctx):
             spec=BIOSAMPLE_METADATA_SPEC,
             study_idx=other_study_idx,
             global_field_idx=ctx["host_gf_idx"],
-            display_name="host taxon id",
+            display_name=BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
             created_by_idx=ctx["principal_idx"],
         )
         await insert_entity_to_study(

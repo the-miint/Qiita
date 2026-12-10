@@ -35,7 +35,7 @@ from qiita_common.models.ena_import import (
     ENA_IMPORT_BATCH_LIST_MAX_LIMIT,
 )
 
-from ..auth.guards import METADATA_BYPASS_ROLE, require_human_with_role
+from ..auth.guards import METADATA_BYPASS_ROLE, require_human_with_role, resource_not_found_detail
 from ..auth.principal import HumanUser
 from ..deps import get_db_pool
 from ..ena_import.batch import (
@@ -118,7 +118,7 @@ async def get_ena_import_batch(
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"ena_import_batch {ena_import_batch_idx} not found",
+            detail=resource_not_found_detail("ena_import_batch", ena_import_batch_idx),
         )
     return result
 

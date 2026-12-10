@@ -18,7 +18,12 @@ from decimal import Decimal
 import asyncpg
 import pytest
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, SystemRole
-from qiita_common.models import EXPORT_ENTITY_ID, IDX_KEY, FieldDataType
+from qiita_common.models import (
+    BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+    EXPORT_ENTITY_ID,
+    IDX_KEY,
+    FieldDataType,
+)
 
 from qiita_control_plane.repositories._sample_helpers import (
     DuplicateGlobalFieldTargetError,
@@ -282,7 +287,7 @@ async def test_resolve_or_import_biosample_by_ena_accession_reuses_on_hit(ctx):
 
 
 # A missing-value marker needs no seeded NCBI term, so it is the cheapest host value.
-_BASE_METADATA = {"host taxon id": "not applicable"}
+_BASE_METADATA = {BIOSAMPLE_DISPLAY_HOST_TAXON_ID: "not applicable"}
 
 
 async def test_import_biosample_from_owner_biosample_id_creates_full_chain(ctx):

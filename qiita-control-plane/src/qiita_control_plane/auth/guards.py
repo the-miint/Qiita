@@ -682,9 +682,10 @@ async def filter_prep_samples_caller_can_read(
     mint, where two copies would be exactly the drift that ends with discovery
     advertising a cohort the mint then 403s. It is not the only such predicate in
     the repo: `repositories/_sample_scope.py`'s `_CALLER_MAY_SEE_SAMPLE` answers
-    a similar-sounding question for the admin mask surface, at a different tier,
-    and reaches the OPPOSITE verdict on an orphan. Do not assume a prep_sample's
-    readability has one answer everywhere; assume it has one answer here.
+    a similar-sounding question for the gate-roster reads, at `admin` rather than
+    at the tier the calling route passes, and reaches the OPPOSITE verdict on an
+    orphan. Do not assume a prep_sample's readability has one answer everywhere;
+    assume it has one answer here.
     """
     prep_sample_idxs = list(dict.fromkeys(prep_sample_idxs))
     if not prep_sample_idxs or caller.has_role_at_least(bypass_role):
@@ -738,14 +739,14 @@ async def require_caller_has_tier_on_all_studies(
     422. Iteration is deduped because secondary_study_idxs may repeat
     the primary on misuse paths the composer rejects later.
 
-    This policy has a second implementation: the mask-definition reads
+    This policy has a second implementation: the gate-roster reads
     restate it as a SQL predicate
     (`repositories._sample_scope._CALLER_MAY_SEE_SAMPLE`), because
     narrowing a list one prep_sample at a time in Python would be a query per
     row. A change to any arm above — the bypass role, the required tier,
     the treatment of a missing study, the orphan case — has to land there
-    in the same PR, or mask discovery and ticket submission disagree about
-    the same prep_sample. That copy has no public-default arm; `_sample_scope`
+    in the same PR, or a gate-roster read and ticket submission disagree
+    about the same prep_sample. That copy has no public-default arm; `_sample_scope`
     says why.
 
     ONE query for the whole set, then the decision per study in input order.
@@ -981,7 +982,7 @@ async def require_sequenced_pool_in_run(
     if pool_row is None:
         raise HTTPException(
             status_code=404,
-            detail=f"sequenced_pool {sequenced_pool_idx} not found",
+            detail=resource_not_found_detail("sequenced_pool", sequenced_pool_idx),
         )
     if pool_row["sequencing_run_idx"] != sequencing_run_idx:
         raise HTTPException(
@@ -1037,7 +1038,7 @@ def require_study_access(
         if row is None:
             raise HTTPException(
                 status_code=404,
-                detail=f"study {study_idx} not found",
+                detail=resource_not_found_detail("study", study_idx),
             )
 
         # The owner, the tier ladder and a public default all go through the

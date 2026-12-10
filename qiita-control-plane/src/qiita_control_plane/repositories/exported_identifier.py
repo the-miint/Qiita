@@ -2,10 +2,9 @@
 handle a published artifact carries in place of our minted identifiers.
 """
 
-from collections.abc import Sequence
-
 import asyncpg
 
+from . import IncompleteMintError, missing_by_column
 from .block import MASK_SAMPLE_COMPLETED
 from .mask_definition import lock_active_mask, lock_mask
 
@@ -40,31 +39,6 @@ _SELECT_LIVE_TEMPLATE = (
 _KIND_COLUMNS = frozenset({"alignment_idx", "mask_idx", "processing_idx"})
 
 
-class IncompleteMintError(RuntimeError):
-    """The mint came back short of the cohort it was asked for.
-
-    Carries the missing `prep_sample_idx` values so the route can say which.
-    """
-
-    def __init__(self, missing: list[int]) -> None:
-        self.missing = missing
-        super().__init__(
-            f"{len(missing)} prep_sample(s) have no live exported identifier after"
-            f" minting: {missing}"
-        )
-
-
-def _missing_from(rows: Sequence[asyncpg.Record], prep_sample_idxs: Sequence[int]) -> list[int]:
-    """Cohort members with no row in `rows`, ascending.
-
-    A separate function because it is the only part of the mint that can be
-    exercised without racing two transactions against each other, and the thing it
-    guards is the response's headline promise.
-    """
-    returned = {row["prep_sample_idx"] for row in rows}
-    return sorted(idx for idx in set(prep_sample_idxs) if idx not in returned)
-
-
 async def _mint_live(
     conn: asyncpg.Connection,
     *,
@@ -91,8 +65,8 @@ async def _mint_live(
         created_by_idx,
     )
     rows = await conn.fetch(_SELECT_LIVE_TEMPLATE.format(kind_column=column), idx, prep_sample_idxs)
-    missing = _missing_from(rows, prep_sample_idxs)
-    if missing:
+    missing = missing_by_column(rows, {"prep_sample_idx": prep_sample_idxs})
+    if any(missing.values()):
         raise IncompleteMintError(missing)
     return rows
 
@@ -184,7 +158,7 @@ async def mint_exported_mask_identifiers(
             cohort,
             MASK_SAMPLE_COMPLETED,
         )
-        not_complete = _missing_from(completed, cohort)
+        not_complete = missing_by_column(completed, {"prep_sample_idx": cohort})["prep_sample_idx"]
         if not_complete:
             raise MaskSampleNotCompleteError(mask_idx, not_complete)
         return await _mint_live(

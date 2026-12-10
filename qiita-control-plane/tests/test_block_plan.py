@@ -22,6 +22,8 @@ import pytest_asyncio
 from qiita_common.actions import BCL_CONVERT_ACTION_ID, BCL_CONVERT_SAMPLE_MAP_KEY
 from qiita_common.host_filter_plan import PoolPlanRefusal
 from qiita_common.models import (
+    BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+    BIOSAMPLE_FIELD_HOST_TAXON_ID,
     HOST_FILTER_INDEX_TYPE_RYPE,
     MISSING_REASON_CONTROL_SAMPLE,
     MISSING_REASON_NOT_PROVIDED,
@@ -227,7 +229,8 @@ async def hf(pooled):
         f"blkhf-{suffix}",
     )
     host_gf_idx = await pool.fetchval(
-        "SELECT idx FROM qiita.biosample_global_field WHERE internal_name = 'host_taxon_id'"
+        "SELECT idx FROM qiita.biosample_global_field WHERE internal_name = $1",
+        BIOSAMPLE_FIELD_HOST_TAXON_ID,
     )
     assert host_gf_idx is not None, "host_taxon_id global field should be seeded"
     async with pool.acquire() as conn, conn.transaction():
@@ -236,7 +239,7 @@ async def hf(pooled):
             spec=BIOSAMPLE_METADATA_SPEC,
             study_idx=study_idx,
             global_field_idx=host_gf_idx,
-            display_name="host taxon id",
+            display_name=BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
             created_by_idx=principal_idx,
         )
 

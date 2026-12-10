@@ -49,7 +49,7 @@ from ..definition_similarity import (
     open_equivalence,
     revoke_equivalence,
 )
-from ..deps import TxConnFactory, get_db_pool, get_tx_conn_factory
+from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
 from ..repositories.output_equivalence import (
     equivalence_record_fields,
     fetch_equivalence,
@@ -165,13 +165,13 @@ async def open_output_equivalence_route(
 @router.get(PATH_ADMIN_OUTPUT_EQUIVALENCE_BY_IDX)
 async def get_output_equivalence_route(
     output_equivalence_idx: Annotated[int, Field(gt=0)],
-    pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     caller: HumanUser = Depends(require_human),
     _scope: Principal = Depends(_require_any_lifecycle),
 ) -> OutputEquivalenceDetail:
     """One equivalence and its history, oldest event first, read from one snapshot so the
     verdict agrees with the last event."""
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    async with snapshot() as conn:
         row = await _fetch_equivalence_for_caller(conn, output_equivalence_idx, caller)
         events = [
             OutputEquivalenceEvent.model_validate(dict(e))

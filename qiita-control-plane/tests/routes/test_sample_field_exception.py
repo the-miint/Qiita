@@ -44,19 +44,19 @@ from qiita_control_plane.testing.db_seeds import (
     seed_sequenced_sample_subtype,
 )
 from qiita_control_plane.testing.db_teardown import delete_idxs, teardown_entity_graph
+from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 from qiita_control_plane.testing.unique_names import unique_field_name
 
 from .conftest import (
+    _REQUEST_TIMEOUT_S,
     BIOSAMPLE_FIELD_SURFACE,
     PREP_SAMPLE_FIELD_SURFACE,
     STUDY_SCOPED_SAMPLE_ADMIN_AUTHZ_CASES,
     SampleFieldSurface,
-    _cancel,
     _finish,
     _grant_study_access,
     _seed_authz_case_study,
     _seed_study,
-    _wait_until_blocked_by,
     assert_study_scoped_sample_admin_authz,
     get_study_field,
     patch_study_field,
@@ -567,12 +567,13 @@ async def test_put_racing_a_concurrent_create_is_428(ctx, surface, shape):
                 **key,
             )
             task = asyncio.create_task(_put(ctx["wet"], url, Tier.ADMIN))
-            await _wait_until_blocked_by(pool, setter, task)
+            await asyncio.wait_for(until_blocked_by(pool, setter, task), _REQUEST_TIMEOUT_S)
+            assert not task.done()
             await tx.commit()
             committed = True
             resp = await _finish(task)
         finally:
-            await _cancel(task)
+            await cancel_unfinished(task)
             if not committed:
                 await tx.rollback()
 
@@ -726,7 +727,7 @@ async def test_value_another_study_wrote_needs_admin_there(ctx, surface):
         ctx,
         study_idx=other_study_idx,
         principal_idx=_user_idx(ctx),
-        tier=Tier.ADMIN,
+        access_tier=Tier.ADMIN,
         granted_by_idx=_wet_idx(ctx),
     )
     resp = await _put(ctx["user"], url, Tier.ADMIN, if_match=etag)
@@ -946,12 +947,13 @@ async def test_put_racing_a_unique_declaration_is_409(ctx, surface):
                 field_idx,
             )
             task = asyncio.create_task(_put(ctx["wet"], url, Tier.ADMIN))
-            await _wait_until_blocked_by(pool, declarer, task)
+            await asyncio.wait_for(until_blocked_by(pool, declarer, task), _REQUEST_TIMEOUT_S)
+            assert not task.done()
             await tx.commit()
             committed = True
             resp = await _finish(task)
         finally:
-            await _cancel(task)
+            await cancel_unfinished(task)
             if not committed:
                 await tx.rollback()
 
@@ -999,12 +1001,13 @@ async def test_unique_declaration_racing_an_exception_is_409(ctx, surface):
                     unique_in_study=True,
                 )
             )
-            await _wait_until_blocked_by(pool, setter, task)
+            await asyncio.wait_for(until_blocked_by(pool, setter, task), _REQUEST_TIMEOUT_S)
+            assert not task.done()
             await tx.commit()
             committed = True
             resp = await _finish(task)
         finally:
-            await _cancel(task)
+            await cancel_unfinished(task)
             if not committed:
                 await tx.rollback()
 

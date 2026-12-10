@@ -26,6 +26,7 @@ real sheet semantics: `pacbio_absquant` + a filled `twist_adaptor_id` +
 from __future__ import annotations
 
 import argparse
+import os
 import sqlite3
 
 import pytest
@@ -205,7 +206,7 @@ def test_cli_and_server_amplicon_readers_agree(build_amplicon_preflight, barcode
     validator and agree sample for sample, in both orientations."""
     db = build_amplicon_preflight(barcodes_are_rc=barcodes_are_rc)
     roster = amplicon_barcode_from_blob(db.read_bytes())
-    rows = _read_amplicon_preflight_rows(db, argparse.ArgumentParser())
+    rows = _read_amplicon_preflight_rows(db.read_bytes(), db, argparse.ArgumentParser())
     assert {
         str(r.prepped_sample_idx): AmpliconBarcode(r.barcode, r.barcodes_are_rc) for r in rows
     } == roster
@@ -233,7 +234,7 @@ def test_amplicon_samples_refuse_what_the_cli_refuses(build_amplicon_preflight, 
     with pytest.raises(AmpliconPreflightError, match=message):
         amplicon_barcode_from_blob(db.read_bytes())
     with pytest.raises(RaisingParser.Error, match=message):
-        _read_amplicon_preflight_rows(db, RaisingParser())
+        _read_amplicon_preflight_rows(db.read_bytes(), db, RaisingParser())
 
 
 def test_amplicon_samples_overlong_identifier(
@@ -246,7 +247,7 @@ def test_amplicon_samples_overlong_identifier(
     with pytest.raises(AmpliconPreflightError, match=overlong_tube_message):
         amplicon_barcode_from_blob(db.read_bytes())
     with pytest.raises(RaisingParser.Error, match=overlong_tube_message):
-        _read_amplicon_preflight_rows(db, RaisingParser())
+        _read_amplicon_preflight_rows(db.read_bytes(), db, RaisingParser())
 
 
 def test_amplicon_samples_refuse_a_non_amplicon_preflight(build_case5_preflight):
@@ -301,7 +302,7 @@ def test_cli_and_route_readers_agree_on_case5(build_case5_preflight):
     fixture — including the KEY, which the rekey turned from the barcode into
     pacbio_sample_idx."""
     db = build_case5_preflight()
-    rows = _read_pacbio_preflight_rows(db, argparse.ArgumentParser())
+    rows = _read_pacbio_preflight_rows(db.read_bytes(), db, argparse.ArgumentParser())
     protocol = pacbio_protocol_from_blob(db.read_bytes())
 
     assert rows, "case-5 fixture produced no CLI rows"
@@ -442,3 +443,47 @@ def test_control_samples_counts_a_control_with_no_accession_rather_than_dropping
 
     assert found.accessions == set()
     assert found.unusable > 0
+
+
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    [
+        ("missing", "does not exist"),
+        ("directory", "is not a regular file"),
+        ("empty-file", "is empty"),
+    ],
+)
+def test_read_preflight_blob_refuses_an_unusable_path(tmp_path, kind, message):
+    """Tests the cases where --preflight-blob names a missing path, a directory or
+    an empty file: the read exits through the parser with a message naming the path."""
+    from qiita_control_plane.cli.user._helpers import _read_preflight_blob
+
+    path = tmp_path
+    if kind == "missing":
+        path = tmp_path / "absent.db"
+    elif kind == "empty-file":
+        path = tmp_path / "empty.db"
+        path.write_bytes(b"")
+    with pytest.raises(RaisingParser.Error, match=f"--preflight-blob {path} {message}"):
+        _read_preflight_blob(path, RaisingParser(), flag="--preflight-blob")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any permission bits")
+@pytest.mark.parametrize("locked", ["file", "parent"])
+def test_read_preflight_blob_names_a_permission_failure(tmp_path, locked):
+    """Tests the cases where the pre-flight file, or the directory holding it, cannot
+    be read: the message says permission was denied, not that the path is not a
+    regular file."""
+    from qiita_control_plane.cli.user._helpers import _read_preflight_blob
+
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    path = parent / "preflight.db"
+    path.write_bytes(b"SQLite format 3\x00")
+    target = path if locked == "file" else parent
+    target.chmod(0)
+    try:
+        with pytest.raises(RaisingParser.Error, match="cannot read: Permission denied"):
+            _read_preflight_blob(path, RaisingParser(), flag="--preflight-blob")
+    finally:
+        target.chmod(0o700)

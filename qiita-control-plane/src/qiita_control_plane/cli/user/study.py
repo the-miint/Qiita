@@ -1,17 +1,9 @@
-"""qiita user CLI — study subcommands: create, list, and access list/grant/set-tier/revoke."""
+"""qiita user CLI — study subcommands: create and list."""
 
 import argparse
 
-from qiita_common.api_paths import (
-    PATH_STUDY_ACCESS,
-    PATH_STUDY_ACCESS_BY_PRINCIPAL,
-    PATH_STUDY_PREFIX,
-)
-from qiita_common.models import (
-    StudyAccessGrant,
-    StudyAccessTierUpdate,
-    StudyCreate,
-)
+from qiita_common.api_paths import PATH_STUDY_PREFIX
+from qiita_common.models import StudyCreate
 
 from .. import _common
 from ._helpers import _build_body
@@ -41,10 +33,6 @@ def _handle_study_create(args: argparse.Namespace, parser: argparse.ArgumentPars
     )
 
 
-_ACCESS_PATH = f"{PATH_STUDY_PREFIX}{PATH_STUDY_ACCESS}"
-_ACCESS_BY_PRINCIPAL_PATH = f"{PATH_STUDY_PREFIX}{PATH_STUDY_ACCESS_BY_PRINCIPAL}"
-
-
 def _list_studies(base_url: str, token: str, args: argparse.Namespace) -> dict:
     """GET /study, following `next_after_study_idx` across pages with --all.
     One page otherwise, cursor included so a caller can ask for the next.
@@ -69,37 +57,3 @@ def _list_studies(base_url: str, token: str, args: argparse.Namespace) -> dict:
 
 def _handle_study_list(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     return _common.run_http_subcommand(lambda t: _list_studies(args.base_url, t, args))
-
-
-def _handle_study_access_list(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """GET /study/{S}/access — every access row on the study."""
-    path = _ACCESS_PATH.format(study_idx=args.study_idx)
-    return _common.run_http_subcommand(lambda t: _common.call("GET", args.base_url, t, path))
-
-
-def _handle_study_access_grant(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """POST /study/{S}/access — grant a tier to the account using --email."""
-    body = _build_body(StudyAccessGrant, args, parser)
-    path = _ACCESS_PATH.format(study_idx=args.study_idx)
-    return _common.run_http_subcommand(
-        lambda t: _common.call("POST", args.base_url, t, path, json=body)
-    )
-
-
-def _handle_study_access_set_tier(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """PATCH /study/{S}/access/{P} — change one grantee's tier."""
-    body = _build_body(StudyAccessTierUpdate, args, parser)
-    path = _ACCESS_BY_PRINCIPAL_PATH.format(
-        study_idx=args.study_idx, principal_idx=args.principal_idx
-    )
-    return _common.run_http_subcommand(
-        lambda t: _common.call("PATCH", args.base_url, t, path, json=body)
-    )
-
-
-def _handle_study_access_revoke(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """DELETE /study/{S}/access/{P} — remove one grantee's row; prints it."""
-    path = _ACCESS_BY_PRINCIPAL_PATH.format(
-        study_idx=args.study_idx, principal_idx=args.principal_idx
-    )
-    return _common.run_http_subcommand(lambda t: _common.call("DELETE", args.base_url, t, path))

@@ -7,8 +7,11 @@ services:
       POSTGRES_DB: qiita_test
     ports:
       - "5433:5432"
+    # Over TCP: the image applies initdb/ through a temporary server that
+    # listens on the Unix socket only, then restarts. A socket check passes
+    # against that temporary server, and the next psql meets the restart.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U qiita"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U qiita"]
       interval: 1s
       timeout: 5s
       retries: 30

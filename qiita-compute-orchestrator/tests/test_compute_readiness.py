@@ -345,9 +345,8 @@ def test_probe_script_checks_miint_sequence_split():
 def test_probe_script_checks_miint_host_filter_functions():
     """The probe asserts the host-filter functions `save_minimap2_index`
     (build_minimap2_index step) and `align_minimap2` (host_filter step) are
-    registered in the staged miint build. They are the newest additions and had no
-    probe before, so a v1.5.3 mirror build missing either was only caught at the
-    first host-reference build; this surfaces it at deploy."""
+    registered in the staged miint build, so a build missing either fails at
+    deploy, not at the first host-reference build."""
     script = cr.build_probe_script(path_scratch="/scratch/qiita")
     assert "save_minimap2_index" in script
     assert "align_minimap2" in script
@@ -359,8 +358,8 @@ def test_probe_script_checks_miint_host_filter_functions():
 def test_probe_script_checks_amplicon_functions():
     """The probe asserts the amplicon deblur functions (align_sortmerna_rrna,
     detect_chimera_uchime_denovo, align_mafft, deblur, sequence_dna_as_regexp) are
-    registered in the staged miint build — the newest deploy dependency, so a stale
-    build missing one surfaces at deploy, not at the first amplicon submit."""
+    registered in the staged miint build, so a build missing one fails at deploy,
+    not at the first amplicon submit."""
     script = cr.build_probe_script(path_scratch="/scratch/qiita")
     for fn in (
         "align_sortmerna_rrna",
@@ -372,6 +371,15 @@ def test_probe_script_checks_amplicon_functions():
         assert fn in script
     assert "miint-amplicon-fns=ok" in script
     assert "miint-amplicon-fns=fail" in script
+
+
+def test_probe_script_checks_the_sra_reader_function():
+    """The probe asserts `read_ncbi_sra_sequences`, which `download-ena-study`
+    reads SRA runs with, is registered in the staged miint build."""
+    script = cr.build_probe_script(path_scratch="/scratch/qiita")
+    assert "read_ncbi_sra_sequences" in script
+    assert "miint-sra-reader-fn=ok" in script
+    assert "miint-sra-reader-fn=fail" in script
 
 
 def test_probe_script_checks_gpl_boundary():
@@ -435,9 +443,12 @@ def _write_duckdb_miint_stubs(tmp_path: Path) -> None:
 # exits 1 with one line, and only the message tells the two apart.
 _EXPECTED_STUB_FAILURE = {
     "MIINT_SPLIT_PROBE": "RuntimeError: sequence_split contract drift: []",
-    "MIINT_HOSTFILTER_PROBE": (
-        "RuntimeError: missing miint host-filter functions: save_minimap2_index, align_minimap2"
+    "MIINT_HOSTFILTER_PROBE": "missing miint functions: save_minimap2_index, align_minimap2",
+    "MIINT_AMPLICON_PROBE": (
+        "missing miint functions: align_sortmerna_rrna, detect_chimera_uchime_denovo, "
+        "align_mafft, deblur, sequence_dna_as_regexp"
     ),
+    "MIINT_SRA_PROBE": "missing miint functions: read_ncbi_sra_sequences",
     "MIINT_INFERTRIM_PROBE": "RuntimeError: infer_trim contract drift: []",
     "MIINT_BOUNDARY_PROBE": "RuntimeError: save_bowtie2_index did not report success",
 }

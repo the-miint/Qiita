@@ -4,7 +4,6 @@ found empty as masked under a mask with the rows a finished mask leaves behind, 
 when the two run at once."""
 
 import asyncio
-import contextlib
 import json
 import uuid
 
@@ -39,7 +38,7 @@ from qiita_control_plane.testing.db_teardown import (
     delete_principal,
     teardown_entity_graph,
 )
-from qiita_control_plane.testing.postgres import until_advisory_lock_awaited
+from qiita_control_plane.testing.postgres import cancel_unfinished, until_advisory_lock_awaited
 
 pytestmark = pytest.mark.db
 
@@ -329,16 +328,6 @@ async def _until_range_lock_awaited(pool, prep_sample_idx, task):
     )
 
 
-async def _cancel_unfinished(tasks):
-    """Cancel and reap what a failed test left running, so it cannot write during
-    teardown and hide the failure."""
-    for task in tasks:
-        if not task.done():
-            task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await task
-
-
 async def test_a_writer_that_starts_during_a_mint_waits_and_writes_nothing(
     postgres_pool, seeded, mint_range, monkeypatch
 ):
@@ -369,7 +358,7 @@ async def test_a_writer_that_starts_during_a_mint_waits_and_writes_nothing(
         assert resp.status_code == 201, resp.text
         assert await asyncio.wait_for(writer, timeout=10) is None
     finally:
-        await _cancel_unfinished(tasks)
+        await cancel_unfinished(*tasks)
     assert await _gate(postgres_pool, mask_idx, ps) is None
     assert await _counts(postgres_pool, ps) == (None, None, None, None)
     assert await _syndna(postgres_pool, mask_idx, ps) == {}
@@ -398,7 +387,7 @@ async def test_a_mint_during_an_uncommitted_completion_waits_and_removes_it(
         resp = await asyncio.wait_for(mint, timeout=10)
         assert resp.status_code == 201, resp.text
     finally:
-        await _cancel_unfinished(tasks)
+        await cancel_unfinished(*tasks)
     assert await _gate(postgres_pool, mask_idx, ps) is None
     assert await _counts(postgres_pool, ps) == (None, None, None, None)
     assert await _syndna(postgres_pool, mask_idx, ps) == {}

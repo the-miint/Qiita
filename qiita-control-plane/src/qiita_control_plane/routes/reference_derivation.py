@@ -20,15 +20,12 @@ from qiita_common.api_paths import (
     PATH_REFERENCE_PREFIX,
 )
 from qiita_common.auth_constants import Scope
-from qiita_common.models import (
-    HostContigFlag,
-    ReferenceDerivation,
-    ReferenceDeriveRequest,
-)
+from qiita_common.models import ReferenceDerivation, ReferenceDeriveRequest
 
 from ..auth.guards import require_complete_profile, require_scope
 from ..auth.principal import HumanUser, Principal
-from ..deps import get_db_pool
+from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory
+from ..repositories.host_contig_flag import flag_model
 from ..repositories.reference_derivation import (
     DerivationKeepsNothing,
     NoActiveHostContigFlag,
@@ -52,7 +49,7 @@ async def _derivation(conn: asyncpg.Connection, reference_idx: int):
     return ReferenceDerivation.model_validate(
         {
             **dict(derivation),
-            "excluded": [HostContigFlag.model_validate(dict(r)) for r in excluded],
+            "excluded": [flag_model(r) for r in excluded],
         }
     )
 
@@ -87,12 +84,12 @@ async def derive_reference(
 @router.get(PATH_REFERENCE_DERIVATION)
 async def get_reference_derivation(
     reference_idx: Annotated[int, Field(gt=0)],
-    pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     _scope: Principal = Depends(require_scope(Scope.REFERENCE_READ)),
 ) -> ReferenceDerivation:
     """Where `reference_idx` was derived from and the flags it excluded. 404s a
     reference that was not derived, as well as an unknown one."""
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read"):
+    async with snapshot() as conn:
         derivation = await _derivation(conn, reference_idx)
     if derivation is None:
         raise HTTPException(status_code=404, detail=f"reference {reference_idx} has no derivation")

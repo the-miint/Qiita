@@ -13,11 +13,13 @@ inflated on the way out), and the local pre-flight refusals.
 from __future__ import annotations
 
 import gzip
+import os
 
 import httpx
 import pytest
 from qiita_common.api_paths import URL_UPLOAD_PREFIX, URL_WORK_TICKET_PREFIX
 
+from qiita_control_plane.cli._common import require_local_file
 from qiita_control_plane.cli._watch import (
     DEFAULT_POLL_INTERVAL_SECONDS,
     DEFAULT_POLL_TIMEOUT_SECONDS,
@@ -348,7 +350,28 @@ def test_handler_refuses_a_missing_local_file(capsys):
     )
     with pytest.raises(SystemExit):
         ns.handler(ns, parser)
-    assert "not a regular file" in capsys.readouterr().err
+    assert "/nonexistent/ABC_R1.fastq does not exist" in capsys.readouterr().err
+
+
+def test_require_local_file_refuses_a_directory(tmp_path):
+    with pytest.raises(ValueError, match="--fastq .* is not a regular file"):
+        require_local_file(tmp_path, flag="--fastq")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any permission bits")
+def test_require_local_file_names_a_permission_failure(tmp_path):
+    """Tests the case where the directory holding the file cannot be searched: the
+    message says permission was denied, not that the path is not a regular file."""
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    fastq = parent / "ABC_R1.fastq"
+    fastq.write_bytes(b"@r\nA\n+\nI\n")
+    parent.chmod(0)
+    try:
+        with pytest.raises(ValueError, match="cannot read: Permission denied"):
+            require_local_file(fastq, flag="--fastq")
+    finally:
+        parent.chmod(0o700)
 
 
 def test_handler_reports_an_unreachable_control_plane_on_one_line(monkeypatch, tmp_path, capsys):

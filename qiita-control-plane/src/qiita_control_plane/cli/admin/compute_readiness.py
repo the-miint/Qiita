@@ -1,6 +1,7 @@
 """qiita-admin CLI — compute-readiness subcommand.
 
-Split out of the former single-file ``cli.admin`` module; behavior unchanged.
+Runs the orchestrator's compute-readiness diagnostic as a subprocess in the
+orchestrator's venv, which owns the checks, and exits with its exit code.
 """
 
 import argparse

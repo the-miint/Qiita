@@ -3,6 +3,7 @@
 import argparse
 import math
 import sqlite3
+import stat
 import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -93,25 +94,48 @@ def _resolve_run_folder(
     )
 
 
+def _read_preflight_blob(path: Path, parser: argparse.ArgumentParser, *, flag: str) -> bytes:
+    """Read a pre-flight file once; the bytes returned are the ones to validate and
+    to upload, so what is validated is what is uploaded. `flag` names the option in
+    messages.
+
+    A missing path, a path that cannot be read (the OS error is quoted, so a
+    permission problem says so), a path that is not a regular file, and an empty
+    file each exit 2 via `parser.error` before any network call. `stat` is called
+    rather than `Path.is_file`, which answers False for a path it cannot look at."""
+    try:
+        mode = path.stat().st_mode
+        if not stat.S_ISREG(mode):
+            parser.error(f"{flag} {path} is not a regular file")
+        blob = path.read_bytes()
+    except FileNotFoundError:
+        parser.error(f"{flag} {path} does not exist")
+    except OSError as exc:
+        parser.error(f"{flag} {path}: cannot read: {exc.strerror}")
+    if not blob:
+        parser.error(f"{flag} {path} is empty")
+    return blob
+
+
 def _load_preflight_conn(
-    preflight_blob: Path, parser: argparse.ArgumentParser, *, flag: str
+    blob: bytes, preflight_blob: Path, parser: argparse.ArgumentParser, *, flag: str
 ) -> sqlite3.Connection:
-    """Load an operator-supplied preflight SQLite into a detached connection.
+    """Load an operator-supplied preflight SQLite, already read into `blob`, into a
+    detached connection.
 
-    `load_db_file` reads the file into an in-memory copy, so the operator's
-    preflight is never written to — schema patches land in memory and are
-    discarded. Caller owns the returned connection and must close it.
+    `load_db_bytes` works on an in-memory copy, so schema patches land in memory and
+    are discarded. Caller owns the returned connection and must close it.
 
-    Requires a path that opens for reading; an OS-level open failure propagates.
-    A file that carries no SQLite header, is truncated, or was written against a
-    newer preflight schema than this client ships raises via `parser.error`, so the
-    CLI surfaces one stderr line and exits 2 before any network call. `flag` names
-    the option the path came from, so the message points at what the operator typed.
+    Bytes that carry no SQLite header, are truncated, or were written against a newer
+    preflight schema than this client ships raise via `parser.error`, so the CLI
+    surfaces one stderr line and exits 2 before any network call. `flag` and
+    `preflight_blob` name the option and the path the bytes came from, so the message
+    points at what the operator typed.
     """
-    from run_preflight import load_db_file  # noqa: PLC0415
+    from run_preflight import load_db_bytes  # noqa: PLC0415
 
     try:
-        conn = load_db_file(preflight_blob)
+        conn = load_db_bytes(blob)
     except (sqlite3.DatabaseError, ValueError) as exc:
         parser.error(f"{flag} {preflight_blob}: cannot load preflight SQLite: {exc}")
     return conn
@@ -377,12 +401,16 @@ def _handle_patch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
     template), `patch_idx_arg` (the namespace attr that fills it), and
     `patch_json_fields` (flags parsed from JSON before validation). An
     empty update (no field flags) fails the model's at-least-one-field
-    rule and exits 2.
+    rule and exits 2. A study named by its export id is resolved to its idx
+    before the path is filled; an id that names no study exits 2 there.
     """
     _fold_flag_values(args, parser, args.patch_json_fields, _common.parse_json_arg)
     body = _build_body(args.patch_model, args, parser)
     idx_arg = args.patch_idx_arg
-    path = args.patch_path.format(**{idx_arg: getattr(args, idx_arg)})
-    return _common.run_http_subcommand(
-        lambda t: _common.patch_with_if_match(args.base_url, t, path, body)
-    )
+
+    def _run(token: str) -> dict:
+        _common.resolve_study_idx(args, parser, args.base_url, token)
+        path = args.patch_path.format(**{idx_arg: getattr(args, idx_arg)})
+        return _common.patch_with_if_match(args.base_url, token, path, body)
+
+    return _common.run_http_subcommand(_run)

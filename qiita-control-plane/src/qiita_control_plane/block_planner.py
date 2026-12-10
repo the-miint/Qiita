@@ -1,20 +1,20 @@
 """Block planner / tiler for bulk-block read masking.
 
 Decouples the COMPUTE unit (a fixed ~10M-read block) from the ACCOUNTING unit
-(per-sample completion). Given a pool's samples + filtering criteria, the
+(per-prep_sample completion). Given a pool's prep_samples + filtering criteria, the
 planner:
 
-  1. resolves each sample's `mask_idx` AT SUBMIT TIME (so it can be the partition
-     key), reusing the same `_build_mask_params` shape the per-sample runner mints
-     under — with `filter_workflow="read-mask"` so a block-masked sample and a
-     per-sample `read-mask` of the identical config collapse to ONE mask_idx;
-  2. partitions the samples by resolved `mask_idx` (a pool can span several —
+  1. resolves each prep_sample's `mask_idx` AT SUBMIT TIME (so it can be the partition
+     key), reusing the same `_build_mask_params` shape the per-prep_sample runner mints
+     under — with `filter_workflow="read-mask"` so a block-masked prep_sample and a
+     per-prep_sample `read-mask` of the identical config collapse to ONE mask_idx;
+  2. partitions the prep_samples by resolved `mask_idx` (a pool can span several —
      mixed prep_protocol / instrument);
   3. tiles each partition into ≤`_BLOCK_TARGET_READS`-read blocks (pure metadata
      arithmetic over `qiita.sequence_range` bounds — no read data touched);
   4. persists the `block` / `block_member` cover-map + a `mask_sample` PENDING
-     gate per sample, creates one block `work_ticket` per block, back-fills
-     `block.work_ticket_idx`, and dispatches each;
+     gate per prep_sample, creates one block `work_ticket` per block, back-fills
+     `block.work_ticket_idx`, and hands the held tickets to the fan-out pump;
   5. records each prep_sample that ingest found empty as masked under the mask its
      own host-filter decision resolves to — there is nothing to tile, and nothing
      left to mask.
@@ -577,35 +577,36 @@ async def plan_and_submit_blocks(
 ) -> dict[str, Any]:
     """Plan + submit a pool's bulk-block read-masking work.
 
-    Resolves each sample's `mask_idx` at submit time (partitioning key), tiles
+    Resolves each prep_sample's `mask_idx` at submit time (partitioning key), tiles
     each mask-partition into ≤`target_reads`-read blocks, then in ONE transaction
     persists the `block` / `block_member` cover-map, a PENDING `mask_sample` gate
-    per sample, and one block `work_ticket` per block (scope `block`, carrying the
+    per prep_sample, and one block `work_ticket` per block (scope `block`, carrying the
     partition's `mask_idx` and the host/instrument `action_context`), back-filling
-    `block.work_ticket_idx`. After commit each ticket is dispatched.
+    `block.work_ticket_idx`. After commit the held tickets go to the fan-out pump,
+    which releases up to the cohort's cap.
 
     `adapter_set_hashes` is resolved by the caller over the canonical adapter set
-    and threaded into the mask identity so it matches what a per-sample read-mask
+    and threaded into the mask identity so it matches what a per-prep_sample read-mask
     would mint — `current` is what the mask mints on, `legacy` the fallback lookup
     key that finds a mask minted under the byte derivation. `only_missing` drops
-    samples already carrying a `mask_sample` row for their resolved mask (an
+    prep_samples already carrying a `mask_sample` row for their resolved mask (an
     interrupted plan is re-runnable without duplicating work).
 
-    Host filtering is resolved PER SAMPLE from each sample's `host_taxon_id`
+    Host filtering is resolved PER PREP_SAMPLE from its biosample's `host_taxon_id`
     metadata + the run's platform (`resolve_pool_sample_decisions`), not chosen
-    pool-wide: samples that resolve differently get different `mask_idx`, fall into
+    pool-wide: prep_samples that resolve differently get different `mask_idx`, fall into
     different partitions, and each block's `action_context` carries ITS partition's
     host refs. `force_decision` (the `--force` override) bypasses resolution and
-    applies one decision to every sample. A pool that cannot resolve (an
-    UNRESOLVED sample, or >1 host) raises `PoolHostFilterRefusal`; a resolved
+    applies one decision to every prep_sample. A pool that cannot resolve (an
+    UNRESOLVED prep_sample, or >1 host) raises `PoolHostFilterRefusal`; a resolved
     reference that is not built raises `HostReferenceNotReady` — both before any
     mask is minted.
 
-    A sample without a sequence_range has nothing to tile. When ingest found it empty
-    it still resolves a mask like any other sample, and the same transaction records
+    A prep_sample without a sequence_range has nothing to tile. When ingest found it empty
+    it still resolves a mask like any other prep_sample, and the same transaction records
     it as masked under that mask (`complete_empty_mask_sample_in_tx`), counted in
     `samples_completed_empty`; one whose gate was withdrawn is left so and counted in
-    `samples_skipped_invalidated`. Any other range-less sample, whose newest ingest
+    `samples_skipped_invalidated`. Any other range-less prep_sample, whose newest ingest
     does not show it empty or which has none, is counted in `samples_skipped_no_reads`.
     One that gains a range or a newer ingest mid-plan raises
     `BlockPlanSampleGainedReads`.

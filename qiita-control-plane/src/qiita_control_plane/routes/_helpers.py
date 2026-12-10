@@ -750,7 +750,9 @@ async def read_study_scoped_entity(
     MetadataEntry dicts.
     """
     retired_detail = (
-        f"{noun} {entity_idx} not found" if not_found_detail is None else not_found_detail
+        resource_not_found_detail(noun, entity_idx)
+        if not_found_detail is None
+        else not_found_detail
     )
     unlinked_detail = (
         detail_for_unlinked_entity(noun=noun, entity_idx=entity_idx, study_idx=study_idx)
@@ -1354,7 +1356,8 @@ async def read_and_map_study_field(
     )
     if row is None:
         raise HTTPException(
-            status_code=404, detail=f"{spec.entity_kind} field {study_field_idx} not found"
+            status_code=404,
+            detail=resource_not_found_detail(f"{spec.entity_kind} field", study_field_idx),
         )
     mapped = map_study_field_row(row, spec=spec, response_model=response_model)
     return mapped, row["updated_at"]
@@ -1818,7 +1821,7 @@ def require_etag_match(
     which is None when the GET returns no metadata.
     """
     if row is None:
-        raise HTTPException(status_code=404, detail=f"{label} {row_idx} not found")
+        raise HTTPException(status_code=404, detail=resource_not_found_detail(label, row_idx))
     if if_match != representation_etag(row["updated_at"], metadata_last_change):
         raise HTTPException(status_code=412, detail="If-Match did not match")
 
