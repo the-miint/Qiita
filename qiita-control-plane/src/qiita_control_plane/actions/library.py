@@ -2147,6 +2147,33 @@ async def export_subject_genome_map(
     return out
 
 
+# One batch of `derive_host_membership`'s copy. It selects the next $4 members of
+# source $2 with a feature_idx greater than $3, and inserts into derived reference
+# $1's membership the ones that its snapshot does not exclude. It returns the largest
+# feature_idx in the batch, excluded members included, so the next batch starts after
+# it; NULL when no member is left.
+#
+# Measured on the live DB on 2026-12-10 for the first
+# derive of `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0 (555,777 members): selecting a
+# batch with its snapshot check took 3 ms, and the foreign-key lookups of 10,000 of
+# its members in qiita.feature took 126 ms. The insert's own writes are not measured;
+# the whole copy in one statement ran past the 10 s `command_timeout`.
+_DERIVE_MEMBERSHIP_BATCH_SIZE = _CHUNK_SIZE
+_DERIVE_MEMBERSHIP_BATCH_SQL = (
+    "WITH batch AS ("
+    "  SELECT m.feature_idx, m.accession,"
+    f"        {SNAPSHOT_EXCLUDES_MEMBER_SQL} AS excluded"
+    "  FROM qiita.reference_membership m"
+    "  WHERE m.reference_idx = $2 AND m.feature_idx > $3"
+    "  ORDER BY m.feature_idx LIMIT $4),"
+    " copied AS ("
+    "  INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
+    "  SELECT $1, feature_idx, accession FROM batch WHERE NOT excluded"
+    "  ON CONFLICT DO NOTHING)"
+    " SELECT max(feature_idx) FROM batch"
+)
+
+
 async def derive_host_membership(
     pool: asyncpg.Pool, reference_idx: int, source_reference_idx: int, output_dir: Path
 ) -> Path:
@@ -2194,15 +2221,22 @@ async def derive_host_membership(
                 f"{scope}: source reference {source_reference_idx} is not an active host"
                 f" reference (is_host={source['is_host']}, status={source['status']!r})"
             )
-        await conn.execute(
-            "INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
-            " SELECT $1, m.feature_idx, m.accession FROM qiita.reference_membership m"
-            " WHERE m.reference_idx = $2"
-            f"   AND NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL}"
-            " ON CONFLICT DO NOTHING",
-            reference_idx,
-            source_reference_idx,
-        )
+        # In batches of the source's members, each its own statement under the pool's
+        # `command_timeout` (`_DERIVE_MEMBERSHIP_BATCH_SQL` carries the measurements).
+        after = 0
+        while (
+            last := await conn.fetchval(
+                _DERIVE_MEMBERSHIP_BATCH_SQL,
+                reference_idx,
+                source_reference_idx,
+                after,
+                _DERIVE_MEMBERSHIP_BATCH_SIZE,
+            )
+        ) is not None:
+            after = last
+        # The check runs as one statement: over two sides of 555,777 members each it
+        # took 1.25 s on the live DB on 2026-12-10, under the pool's 10 s
+        # `command_timeout`.
         missing, unexpected = await conn.fetchrow(
             "WITH expected AS ("
             "  SELECT m.feature_idx, m.accession FROM qiita.reference_membership m"

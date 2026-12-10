@@ -11,6 +11,7 @@ import pytest
 import pytest_asyncio
 from qiita_common.models import HostContigSequence, ReferenceStatus
 
+from qiita_control_plane.actions import library
 from qiita_control_plane.actions.library import (
     DERIVATION_ROSTER_OUTPUT_BASENAME,
     derive_host_membership,
@@ -42,7 +43,9 @@ async def ctx(postgres_pool):
         postgres_pool,
         name=f"dhm-src-{suffix}",
         created_by_idx=principal_idx,
-        accessions=["chr1", "chr2", _EBV, _HG],
+        # Seeded in this order, so feature_idx order puts the excluded members between
+        # kept ones: the batched copy has to step past them.
+        accessions=["chr1", _EBV, _HG, "chr2"],
         status=ReferenceStatus.ACTIVE,
     )
     await flag_contigs_committed(
@@ -96,6 +99,24 @@ async def test_copies_membership_minus_the_snapshot(ctx, tmp_path):
     }
     assert roster == tmp_path / DERIVATION_ROSTER_OUTPUT_BASENAME
     assert _roster(roster) == {f["chr1"]: False, f["chr2"]: False, f[_EBV]: True, f[_HG]: True}
+
+
+@pytest.mark.parametrize("batch_size", [1, 2, 3])
+async def test_copies_membership_in_batches(ctx, tmp_path, monkeypatch, batch_size):
+    """The copy runs in batches of the source's members, in feature_idx order: chr1,
+    the two excluded members, chr2. With one member per batch, the batches holding
+    only an excluded member must still advance the copy to chr2; with two or three, a
+    batch mixes kept and excluded members. It checks the membership each batch size
+    leaves, not that the copy is split into statements."""
+    f = ctx["features"]
+    assert f["chr1"] < f[_EBV] < f[_HG] < f["chr2"]
+    monkeypatch.setattr(library, "_DERIVE_MEMBERSHIP_BATCH_SIZE", batch_size)
+    await derive_host_membership(ctx["pool"], ctx["derived_idx"], ctx["source_idx"], tmp_path)
+
+    assert await _membership(ctx["pool"], ctx["derived_idx"]) == {
+        f["chr1"]: "chr1",
+        f["chr2"]: "chr2",
+    }
 
 
 async def test_replay_uses_the_snapshot_not_the_current_flags(ctx, tmp_path):
