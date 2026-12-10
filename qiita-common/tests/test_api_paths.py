@@ -418,6 +418,11 @@ _TRIPLES: list[tuple[str, str, str]] = [
         "PATH_BIOSAMPLE_PREFIX",
         "PATH_BIOSAMPLE_RESOLVE_ROSTER",
     ),
+    (
+        "URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT",
+        "PATH_BIOSAMPLE_PREFIX",
+        "PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT",
+    ),
     # /sequenced-sample — re-anchored on /sequencing-run, /study, /sequenced-sample
     (
         "URL_SEQUENCED_SAMPLE_FROM_RUN",

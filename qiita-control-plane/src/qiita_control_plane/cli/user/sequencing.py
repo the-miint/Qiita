@@ -1,17 +1,24 @@
-"""qiita user CLI — sequencing-run / sequenced-pool / sequenced-sample / prep subcommands.
+"""qiita user CLI — sequencing-run / sequenced-pool / sequenced-sample / prep and
+run-preflight subcommands.
 
 Creates and looks up sequencing runs, lists and creates sequenced pools,
 reassigns the lane on a pool's run-preflight, creates sequenced samples, lists
-prep protocols, and retires or un-retires a prep_sample, each through its REST
-route.
+prep protocols, retires or un-retires a prep_sample, presubmits a run-preflight,
+and converts a legacy samplesheet into a run-preflight. Each goes through its
+REST route except the conversion, which runs on this machine.
 """
 
 import argparse
 import base64
+import json
+import sqlite3
+import sys
 from pathlib import Path
 
 from pydantic import ValidationError
 from qiita_common.api_paths import (
+    PATH_BIOSAMPLE_PREFIX,
+    PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
     PATH_PREP_PROTOCOL_PREFIX,
     PATH_PREP_SAMPLE_PREFIX,
     PATH_PREP_SAMPLE_RETIRED,
@@ -20,6 +27,8 @@ from qiita_common.api_paths import (
     PATH_SEQUENCING_RUN_SEQUENCED_POOL,
 )
 from qiita_common.models import (
+    PreflightPresubmitRequest,
+    PreflightPresubmitResponse,
     SequencedPoolCreateRequest,
     SequencedPoolPreflightUpdateLaneRequest,
     SequencedSampleCreateRequest,
@@ -27,7 +36,17 @@ from qiita_common.models import (
 )
 
 from .. import _common
-from ._helpers import _build_body, _read_preflight_blob
+from ._helpers import (
+    _OUTPUT_FLAG,
+    _build_body,
+    _read_preflight_blob,
+    _require_local_file,
+    _require_new_output,
+)
+
+_PROJECT_STUDY_EXPORT_ID_FLAG = "--project-study-export-id"
+_PREFLIGHT_ARG = "preflight"
+_LEGACY_CSV_ARG = "legacy_csv"
 
 
 def _post_sequencing_run(base_url: str, token: str, body: dict) -> dict:
@@ -78,6 +97,30 @@ def _post_preflight_update_lane(
         f"/sequencing-run/{run_idx}/sequenced-pool/{pool_idx}/preflight/update-lane",
         json=body,
     )
+
+
+def _post_preflight_presubmit(base_url: str, token: str, body: dict) -> dict:
+    """Send `body` to the presubmit-preflight route and return the response
+    body. A 422 that lists problems prints each one, labeled by its item_id, and
+    exits 1; a 413 prints that the preflight is larger than the server accepts
+    and exits 1."""
+    try:
+        response_body = _common.call_all_or_nothing(
+            "POST",
+            base_url,
+            token,
+            f"{PATH_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT}",
+            json=body,
+            label_for=str,
+            advice="nothing was written; fix these problems and re-run.",
+        )
+    except _common.httpx.HTTPStatusError as exc:
+        # The route sets no size cap, so a 413 is the proxy refusing the upload
+        if exc.response.status_code != 413:
+            raise
+        print("error: the preflight is larger than the server accepts (HTTP 413)", file=sys.stderr)
+        sys.exit(1)
+    return response_body
 
 
 def _post_sequenced_sample(
@@ -192,6 +235,149 @@ def _handle_run_preflight_update_lane(
             args.base_url, t, args.sequencing_run_idx, args.sequenced_pool_idx, body
         )
     )
+
+
+def _handle_run_preflight_presubmit(
+    args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> int:
+    """Send a preflight file to the presubmit-preflight route, write the
+    returned preflight to --output, and print the output path and the route's
+    warnings as JSON.
+
+    When the preflight file cannot be read, or --output is the input file,
+    already exists, or is in a directory that cannot be written into, the
+    command exits with an error naming the path and sends nothing. The body is
+    validated locally with the shared request model. When writing --output fails
+    after the route has made its changes, the returned preflight is printed to
+    stderr, base64-encoded, and the command exits 1.
+    """
+    # Stop, before sending anything, when --output or the input file is unusable
+    _require_new_output(args.output, parser, input_path=args.preflight)
+    _require_local_file(args.preflight, parser, flag="preflight file")
+
+    # Build and check the request body from the input file
+    try:
+        preflight_bytes = args.preflight.read_bytes()
+    except OSError as exc:
+        parser.error(f"{args.preflight}: {exc}")
+    encoded_preflight = base64.b64encode(preflight_bytes)
+    try:
+        request = PreflightPresubmitRequest(
+            preflight=encoded_preflight,
+            check_legacy_sample_name=args.check_legacy_sample_name,
+        )
+    except ValidationError as exc:
+        parser.error(
+            f"invalid {PreflightPresubmitRequest.__name__}: {_common.validation_messages(exc)}"
+        )
+    body = request.model_dump(mode="json")
+
+    def _run(token: str) -> dict:
+        # Send the preflight, then write the returned preflight to --output
+        response_body = _post_preflight_presubmit(args.base_url, token, body)
+        response = PreflightPresubmitResponse.model_validate(response_body)
+        try:
+            _common.write_bytes_output(args.output, response.presubmitted_preflight)
+        except OSError as exc:
+            # The server's changes are committed, so the returned preflight must not be lost
+            print(f"error: writing {_OUTPUT_FLAG} {args.output} failed: {exc}", file=sys.stderr)
+            print(
+                "The server's changes are already made: any control biosamples it linked or"
+                " created stay, and sending the same input again would create another"
+                " biosample for each control named by nothing. The returned preflight"
+                " follows, base64-encoded; save it with base64 -d:",
+                file=sys.stderr,
+            )
+            print(response_body["presubmitted_preflight"], file=sys.stderr)
+            sys.exit(1)
+        summary = {
+            "output": str(args.output),
+            "warnings": [warning.model_dump(mode="json") for warning in response.warnings],
+        }
+        return summary
+
+    exit_code = _common.run_http_subcommand(_run)
+    return exit_code
+
+
+def _handle_run_preflight_convert_legacy(
+    args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> int:
+    """Convert a legacy run samplesheet CSV into a preflight file at --output,
+    with each project's study_export_entity_id set from --project-study-export-id,
+    and print the output path as JSON. Nothing is sent to the server.
+
+    When the CSV is not a non-empty regular file, --output is the same CSV, already
+    exists, or is in a directory that does not exist or cannot be written into, a
+    --project-study-export-id entry has no '=', an empty project name or a project
+    name given before, the CSV cannot be converted, a project in the file is given
+    no export id, a flag names a project that is not in the file, or an export id
+    cannot be set, the command exits 2 listing the problem and writes nothing. When
+    writing --output fails, it exits 1.
+    """
+    from run_preflight import (  # noqa: PLC0415
+        dump_db_bytes,
+        get_project_identities,
+        load_legacy_csv,
+        set_project_identifier,
+    )
+
+    # Stop, before converting anything, when an input or flag is unusable
+    _require_new_output(args.output, parser, input_path=args.legacy_csv)
+    _require_local_file(args.legacy_csv, parser, flag="legacy CSV")
+    export_ids = (
+        _common.parse_kv_pairs(
+            args.project_study_export_id, parser, flag=_PROJECT_STUDY_EXPORT_ID_FLAG
+        )
+        or {}
+    )
+
+    # Convert the CSV in memory, so nothing reaches disk unless every step succeeds
+    try:
+        conn = load_legacy_csv(str(args.legacy_csv))
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        parser.error(f"{args.legacy_csv}: cannot convert: {exc}")
+    try:
+        # Every project in the file must be named exactly once, and no flag may name another
+        project_identities = get_project_identities(conn)
+        project_names = {identity.project_name for identity in project_identities.values()}
+        unnamed = sorted(project_names - export_ids.keys())
+        unknown = sorted(export_ids.keys() - project_names)
+        problems = []
+        if unnamed:
+            problems.append(
+                f"no export id given for project(s) {', '.join(repr(n) for n in unnamed)}"
+            )
+        if unknown:
+            problems.append(
+                f"no project named {', '.join(repr(n) for n in unknown)} in {args.legacy_csv}"
+            )
+        if problems:
+            parser.error(
+                f"{_PROJECT_STUDY_EXPORT_ID_FLAG}: {'; '.join(problems)}; nothing was written"
+            )
+
+        # Set each project's export id, then take the finished file's bytes
+        try:
+            for project_name, export_id in export_ids.items():
+                set_project_identifier(
+                    conn, "study_export_entity_id", export_id, project_name=project_name
+                )
+        except (ValueError, TypeError, sqlite3.IntegrityError) as exc:
+            parser.error(f"{_PROJECT_STUDY_EXPORT_ID_FLAG}: {exc}; nothing was written")
+        preflight_bytes = dump_db_bytes(conn)
+    finally:
+        conn.close()
+
+    # Write the preflight file, then report where it went
+    try:
+        _common.write_bytes_output(args.output, preflight_bytes)
+    except OSError as exc:
+        print(f"error: writing {_OUTPUT_FLAG} {args.output} failed: {exc}", file=sys.stderr)
+        sys.exit(1)
+    summary = {"output": str(args.output)}
+    print(json.dumps(summary, indent=2))
+    return 0
 
 
 def _handle_sequenced_sample_create(

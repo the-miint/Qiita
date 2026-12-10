@@ -3,7 +3,6 @@
 import argparse
 import math
 import sqlite3
-import stat
 import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -19,9 +18,33 @@ from qiita_common.models import (
 
 from .. import _common
 
+_OUTPUT_FLAG = "--output"
 # The namespace attribute that holds the internal_name given to create-field's
 # global-field link flag.
 GLOBAL_FIELD_INTERNAL_NAME_DEST = "global_field_internal_name"
+
+
+def _require_new_output(
+    output: Path, parser: argparse.ArgumentParser, *, input_path: Path | None = None
+) -> None:
+    """Exit through `parser.error` unless a new file can be written at `output`.
+    When `input_path` is given and `output` names the same file, the message says
+    so, rather than advising that the file be removed."""
+    if input_path is not None and output.resolve() == input_path.resolve():
+        parser.error(f"{_OUTPUT_FLAG} {output} is the input file; choose a new path")
+    try:
+        _common.require_new_output_file(output, flag=_OUTPUT_FLAG)
+    except (FileNotFoundError, PermissionError, FileExistsError) as exc:
+        parser.error(str(exc))
+
+
+def _require_local_file(path: Path, parser: argparse.ArgumentParser, *, flag: str) -> None:
+    """Exit through `parser.error`, naming `flag`, unless `path` is a regular
+    file on this machine that is not empty."""
+    try:
+        _common.require_local_file(path, flag=flag)
+    except ValueError as exc:
+        parser.error(str(exc))
 
 
 def _inspect_run_folder(
@@ -75,21 +98,16 @@ def _read_preflight_blob(path: Path, parser: argparse.ArgumentParser, *, flag: s
     to upload, so what is validated is what is uploaded. `flag` names the option in
     messages.
 
-    A missing path, a path that cannot be read (the OS error is quoted, so a
-    permission problem says so), a path that is not a regular file, and an empty
-    file each exit 2 via `parser.error` before any network call. `stat` is called
-    rather than `Path.is_file`, which answers False for a path it cannot look at."""
+    A missing path, a path that cannot be looked at or read (the OS error is
+    quoted, so a permission problem says so), a path that is not a regular file,
+    and an empty file each exit 2 via `parser.error` before any network call."""
+    _require_local_file(path, parser, flag=flag)
+
+    # The file can pass the checks and still refuse to be read
     try:
-        mode = path.stat().st_mode
-        if not stat.S_ISREG(mode):
-            parser.error(f"{flag} {path} is not a regular file")
         blob = path.read_bytes()
-    except FileNotFoundError:
-        parser.error(f"{flag} {path} does not exist")
     except OSError as exc:
         parser.error(f"{flag} {path}: cannot read: {exc.strerror}")
-    if not blob:
-        parser.error(f"{flag} {path} is empty")
     return blob
 
 

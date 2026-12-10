@@ -265,7 +265,7 @@ The hierarchical claim is enforced by a unit test (`test_role_ceilings_are_hiera
 | `require_role_at_least(role)` | factory; 401 on Anonymous, 403 on insufficient role (always 403 for ServiceAccount because they don't fit the hierarchy) |
 | `require_scope(scope)` | factory; 401 on Anonymous, 403 if `scope` not in the principal's scope set. Works for both kinds. |
 | `check_scope(p, scope)` | the check that `require_scope` makes, called in a handler that learns the scope from the body or from the row that it acts on (the output-equivalence routes). |
-| `require_complete_profile` | depends on `require_human`; 422 with `{reason: "profile_incomplete", missing_fields: [...]}` if `profile_complete=False` |
+| `require_complete_profile` | depends on `require_human`; 422 with body `{detail: {detail: "profile incomplete", reason: "profile_incomplete"}}` if `profile_complete=False` |
 
 Guards compose: a route can `Depends(require_role_at_least("system_admin"))` AND `Depends(require_scope("admin:user"))` AND `Depends(require_human)` simultaneously. FastAPI dedupes the underlying `get_current_principal` call across deps in one request.
 
@@ -308,6 +308,7 @@ That function also decides the **orphan** case, and decides it differently from 
 - **sequencing-run POST** — no resource gate at all (only scope + complete-profile). A run is an instrument-level container with no parent resource to inherit access from; any user who can write prep-samples may stand one up.
 - **sequenced-pool / sequenced-sample POST** — `require_caller_owns_run` / `require_caller_owns_pool` (caller-creator), because a run/pool has a creator but no tier surface; the sample composer additionally runs `require_caller_has_admin_on_all_studies` over the body's primary + secondary studies.
 - **biosample-to-study link POST** (`/study/{idx}/biosample/{biosample_idx}/link`, and the bulk `/study/{idx}/biosample/bulk-link`) — `require_study_access(min_tier=ADMIN)` plus ownership of the biosample, since linking adds an existing biosample, which the caller must own, to a study they administer. The wet_lab_admin bypass covers both checks, so a wet-lab admin can link any biosample, including one another wet-lab admin created (plate controls).
+- **biosample presubmit-preflight POST** (`/biosample/presubmit-preflight`) — `require_role_at_least(WET_LAB_ADMIN)` plus the `biosample:write`, `study:read` and `study:write` scopes and a complete profile; no per-study tier check. It links existing control biosamples to the studies of their plates' projects and creates biosamples for controls that name none, across every study the preflight's projects name.
 
 prep_sample-scoped **work-ticket** submission reuses the same per-study ADMIN check (`_check_prep_sample_study_access` walks the prep_sample's non-retired study links). Every one of these paths bypasses at `wet_lab_admin`, so the operator experience is uniform even though the user-facing predicate differs per route.
 

@@ -7,9 +7,9 @@ between states, and look up the reference data every test DB carries. The study
 db_teardown, a caller's own parents by its own teardown, and integration tests
 may rely on a session-scoped truncate; the graphs that sweep does not reach —
 reference, terminology, action — are torn down by the helpers here, beside the
-seeders that build them. Helpers are pool-based and commit their writes — for
-repository-layer trigger tests that roll back, build the SQL inline against the
-open connection instead.
+seeders that build them. Most helpers take a pool and commit their writes; a
+helper that also takes a connection joins that connection's transaction, so a
+test that rolls back leaves none of its rows behind.
 """
 
 import asyncio
@@ -476,7 +476,7 @@ async def seed_host_filter_profile(
 
 
 async def seed_user_principal(
-    pool: asyncpg.Pool,
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
     prefix: str,
     suffix: str,
@@ -493,32 +493,44 @@ async def seed_user_principal(
     the flag stays false. `system_role` defaults to USER; pass an elevated
     role for tests that need a wet_lab_admin / system_admin caller (the
     qiita.user row makes this a user-kind, not service-account, principal
-    regardless of role).
+    regardless of role). On a connection inside a transaction, the rows roll
+    back with that transaction.
     """
     name = f"{prefix}-{suffix}-{secrets.token_hex(4)}"
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            pidx = await conn.fetchval(
-                "INSERT INTO qiita.principal (display_name, system_role, created_by_idx)"
-                " VALUES ($1, $2, $3) RETURNING idx",
-                name,
-                system_role,
-                SYSTEM_PRINCIPAL_IDX,
+    if isinstance(pool_or_conn, asyncpg.Pool):
+        async with pool_or_conn.acquire() as conn:
+            pidx = await _insert_user_principal(conn, name, profile_complete, system_role)
+    else:
+        pidx = await _insert_user_principal(pool_or_conn, name, profile_complete, system_role)
+    return pidx
+
+
+async def _insert_user_principal(
+    conn: asyncpg.Connection, name: str, profile_complete: bool, system_role: SystemRole
+) -> int:
+    """Insert the principal + qiita.user rows atomically; a savepoint inside an open transaction."""
+    async with conn.transaction():
+        pidx = await conn.fetchval(
+            "INSERT INTO qiita.principal (display_name, system_role, created_by_idx)"
+            " VALUES ($1, $2, $3) RETURNING idx",
+            name,
+            system_role,
+            SYSTEM_PRINCIPAL_IDX,
+        )
+        if profile_complete:
+            await conn.execute(
+                "INSERT INTO qiita.user"
+                "  (principal_idx, email, affiliation, address, phone)"
+                " VALUES ($1, $2, 'UCSD', 'X', 'Y')",
+                pidx,
+                f"{name}@test.local",
             )
-            if profile_complete:
-                await conn.execute(
-                    "INSERT INTO qiita.user"
-                    "  (principal_idx, email, affiliation, address, phone)"
-                    " VALUES ($1, $2, 'UCSD', 'X', 'Y')",
-                    pidx,
-                    f"{name}@test.local",
-                )
-            else:
-                await conn.execute(
-                    "INSERT INTO qiita.user (principal_idx, email) VALUES ($1, $2)",
-                    pidx,
-                    f"{name}@test.local",
-                )
+        else:
+            await conn.execute(
+                "INSERT INTO qiita.user (principal_idx, email) VALUES ($1, $2)",
+                pidx,
+                f"{name}@test.local",
+            )
     return pidx
 
 
@@ -597,7 +609,7 @@ async def seed_biosample(
 
 
 async def _insert_returning_idx(
-    pool: asyncpg.Pool,
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     table: str,
     columns: dict[str, object],
     *,
@@ -609,31 +621,33 @@ async def _insert_returning_idx(
     be literals, never input."""
     values = columns | {name: value for name, value in optional.items() if value is not None}
     placeholders = ", ".join(f"${i}" for i in range(1, len(values) + 1))
-    return await pool.fetchval(
+    return await pool_or_conn.fetchval(
         f"INSERT INTO {table} ({', '.join(values)}) VALUES ({placeholders}) RETURNING idx",
         *values.values(),
     )
 
 
 async def seed_study(
-    pool: asyncpg.Pool,
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
     owner_idx: int,
     title: str,
     created_by_idx: int | None = None,
     default_tier: Tier | None = None,
+    bioproject_accession: str | None = None,
 ) -> int:
     """Insert a minimal qiita.study row; return its idx.
 
-    `created_by_idx` defaults to `owner_idx`. `default_tier` is written only
-    when given; otherwise it and every other column carry their schema default.
+    `created_by_idx` defaults to `owner_idx`. `default_tier` and
+    `bioproject_accession` are written only when given; otherwise they and every
+    other column carry their schema default.
     """
     author_idx = owner_idx if created_by_idx is None else created_by_idx
     return await _insert_returning_idx(
-        pool,
+        pool_or_conn,
         "qiita.study",
         {"owner_idx": owner_idx, "title": title, "created_by_idx": author_idx},
-        optional={"default_tier": default_tier},
+        optional={"default_tier": default_tier, "bioproject_accession": bioproject_accession},
     )
 
 
@@ -1159,7 +1173,7 @@ async def seed_biosample_to_study_link(
 
 
 async def retire_biosample_to_study_link(
-    pool: asyncpg.Pool,
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
     biosample_idx: int,
     study_idx: int,
@@ -1171,9 +1185,10 @@ async def retire_biosample_to_study_link(
     biosample_to_study_retirement_consistent CHECK passes; retire_reason
     is left NULL (the CHECK allows it). Caller supplies retired_by_idx
     explicitly so the helper does not need to know which test fixture
-    owns the action.
+    owns the action. On a connection inside a transaction, the change rolls
+    back with that transaction.
     """
-    await pool.execute(
+    await pool_or_conn.execute(
         "UPDATE qiita.biosample_to_study"
         " SET retired = true, retired_at = now(), retired_by_idx = $3"
         " WHERE biosample_idx = $1 AND study_idx = $2",
@@ -1233,7 +1248,7 @@ async def retire_prep_sample_to_study_link(
 
 
 async def retire_biosample(
-    pool: asyncpg.Pool,
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
     biosample_idx: int,
     retired_by_idx: int,
@@ -1243,9 +1258,11 @@ async def retire_biosample(
     Populates retired, retired_at, and retired_by_idx together so the
     biosample_retirement_consistent CHECK passes; retire_reason is left
     NULL (the CHECK allows it). Distinct from retiring a single
-    biosample_to_study link — this withdraws the sample everywhere.
+    biosample_to_study link — this withdraws the sample everywhere. On a
+    connection inside a transaction, the change rolls back with that
+    transaction.
     """
-    await pool.execute(
+    await pool_or_conn.execute(
         "UPDATE qiita.biosample"
         " SET retired = true, retired_at = now(), retired_by_idx = $2"
         " WHERE idx = $1",

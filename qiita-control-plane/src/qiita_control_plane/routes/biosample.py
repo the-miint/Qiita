@@ -4,10 +4,12 @@ Writes apply their mutation inside one connection-scoped transaction,
 delegating multi-table work to the biosample composer.
 """
 
+import base64
 import contextlib
 import hashlib
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from typing import Annotated
@@ -33,6 +35,7 @@ from qiita_common.api_paths import (
     PATH_BIOSAMPLE_METADATA_BY_STUDY,
     PATH_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
     PATH_BIOSAMPLE_PREFIX,
+    PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
     PATH_BIOSAMPLE_RESOLVE_ROSTER,
     PATH_BIOSAMPLE_STUDY_FIELD_BY_IDX,
     PATH_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
@@ -75,6 +78,8 @@ from qiita_common.models import (
     MetadataChecklistRef,
     MetadataEntry,
     NaturalKeyLookupResponse,
+    PreflightPresubmitRequest,
+    PreflightPresubmitResponse,
     RequestItemProblem,
     RosterResolveRequest,
     RosterResolveResponse,
@@ -116,6 +121,12 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
+from ..natural_key_resolution import classify_roster, fetch_roster_facts
+from ..preflight_presubmit import (
+    LegacySampleNameFieldError,
+    MalformedPreflightError,
+    presubmit_preflight,
+)
 from ..repositories._sample_helpers import (
     LocalWriteOnGloballyLinkedFieldError,
     ResolvedFieldValue,
@@ -137,6 +148,7 @@ from ..repositories._sample_helpers import (
     global_field_key_column,
     insert_entity_to_study,
     insert_new_entities_metadata_batch,
+    resolve_unique_field_values,
     write_resolved_metadata_entries,
 )
 from ..repositories.biosample import (
@@ -161,7 +173,6 @@ from ..repositories.exported_entity import (
     require_export_entity_id,
 )
 from ..repositories.study_access import CallerMetadataTiers
-from ..roster_resolution import classify_roster, fetch_roster_facts
 from ._field_exception import (
     delete_field_exception_or_raise,
     put_and_map_field_exception,
@@ -172,6 +183,7 @@ from ._helpers import (
     GENERIC_FK_VIOLATION,
     SAMPLE_METADATA_WRITE_ERRORS,
     SAMPLE_STUDIES_HARD_CAP,
+    UNIQUE_FIELD_LOOKUP_ERRORS,
     build_idxs_list_response,
     cap_rows,
     create_and_map_study_field,
@@ -186,6 +198,7 @@ from ._helpers import (
     raise_all_or_nothing_failure,
     raise_for_unique_violation,
     raise_http_for_sample_metadata_write_error,
+    raise_http_for_unique_field_lookup_error,
     raise_transient_retry,
     read_and_map_study_field,
     read_study_scoped_entity,
@@ -196,7 +209,6 @@ from ._helpers import (
     resolve_metadata_checklist_idx,
     resolve_natural_keys,
     resolve_study_entity_by_unique_field,
-    resolve_unique_field_values,
 )
 
 router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["biosample"])
@@ -218,8 +230,8 @@ _BULK_LINK_REFUSAL_MESSAGES: dict[OwnedResourceRefusal, str] = {
 }
 
 # Map of biosample-level constraint names import_biosample_from_owner_biosample_id
-# can trip. The owner-id field's own uniqueness index is the same exception class
-# and is answered by an earlier arm; everything else is pre-flight-checked,
+# can trip. The owner-biosample-id field's own uniqueness index is the same
+# exception class and is answered by an earlier arm; everything else is pre-flight-checked,
 # swallowed by ON CONFLICT, or surfaces as a different exception class. Unknown
 # names fall back to the generic strings on the matching exception path.
 _UNIQUE_VIOLATION_MESSAGES: dict[str, str] = {
@@ -249,6 +261,40 @@ _MSG_BULK_IMPORT_OWNER_FIELD_NAMES_GLOBAL = "owner_biosample_id_field_name {name
 _MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
 _MSG_BULK_IMPORT_APPROVAL_STALE = f"nothing was created. {BIOSAMPLE_BULK_IMPORT_STALE_CODE}"
 _MSG_BULK_IMPORT_APPROVAL_STEPS = "If every column in {report} is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
+
+
+@dataclass(frozen=True)
+class _OwnerFieldWording:
+    """How an import's refusals about its owner-biosample-id field word it. When
+    `duplicate_value_detail` is None, the 409 for a repeated owner biosample id is
+    built from the request body."""
+
+    field_label: str
+    collides_with: str
+    not_unique_remedy: str
+    not_text_remedy: str
+    duplicate_value_detail: str | None
+
+
+_REQUEST_OWNER_FIELD_WORDING = _OwnerFieldWording(
+    field_label="owner_biosample_id_field_name",
+    collides_with="owner_biosample_id_field_name",
+    not_unique_remedy="; make it unique or name a different field",
+    not_text_remedy="; name a different field",
+    duplicate_value_detail=None,
+)
+# For presubmit, which chooses the field and derives each owner biosample id from
+# the uploaded file, so a repeated id was created by another presubmit of the file
+_PRESUBMIT_OWNER_FIELD_WORDING = _OwnerFieldWording(
+    field_label="owner biosample id field name",
+    collides_with="the owner biosample id field name",
+    not_unique_remedy="",
+    not_text_remedy="",
+    duplicate_value_detail=(
+        "another presubmit of this file created one of its controls first;"
+        " nothing was written, so send the file again"
+    ),
+)
 
 
 @router.post(PATH_BIOSAMPLE_BY_STUDY, status_code=201)
@@ -356,30 +402,37 @@ async def _import_one_biosample(
 
 async def _with_import_error_mapping[T](
     conn: asyncpg.Connection,
-    body: BiosampleImportRequest,
+    body: BiosampleImportRequest | None,
     tiers: CallerMetadataTiers,
     operation: Callable[[], Awaitable[T]],
+    *,
+    owner_field_wording: _OwnerFieldWording = _REQUEST_OWNER_FIELD_WORDING,
 ) -> T:
     """Run one import step, mapping composer and DB errors to HTTPException.
 
-    The single place a biosample import's failures are translated, so the per-row
-    import and the bulk route's metadata fallback answer identically. Known
-    composer-side validation errors and DB-level violations become 422 / 409
-    responses; composer-specific exceptions are caught first so their detail wins
-    over the generic asyncpg fallbacks.
+    The single place a biosample import's failures are translated, so every
+    route that imports biosamples maps the same errors to the same statuses.
+    `owner_field_wording` sets how refusals about the owner-biosample-id field
+    name it and what they say to change. `body`, when given, supplies the owner
+    biosample id and field name for a 409 whose wording is built from the
+    request. Known composer-side validation errors and DB-level violations become
+    422 / 409 responses; composer-specific exceptions are caught first so their
+    detail wins over the generic asyncpg fallbacks.
     """
+    owner_field_label = owner_field_wording.field_label
     try:
         return await operation()
     except BiosampleOwnerIdFieldCollisionError as exc:
         raise HTTPException(
             status_code=422,
             detail=(
-                f"metadata key {exc.display_name!r} collides with owner_biosample_id_field_name"
+                f"metadata key {exc.display_name!r} collides with"
+                f" {owner_field_wording.collides_with}"
             ),
         )
     except BiosampleOwnerIdMissingValueError as exc:
         # owner_biosample_id_value matches a missing_value_reason name.
-        # The owner-id row carries an identifier; a missing-value
+        # The owner-biosample-id row carries an identifier; a missing-value
         # marker is incompatible with that contract.
         raise HTTPException(
             status_code=422,
@@ -391,64 +444,59 @@ async def _with_import_error_mapping[T](
     except SAMPLE_METADATA_WRITE_ERRORS as exc:
         await raise_http_for_sample_metadata_write_error(conn, exc, spec=BIOSAMPLE_METADATA_SPEC)
     except LocalWriteOnGloballyLinkedFieldError as exc:
-        # The requested owner-biosample-id field name resolves to a
-        # field already globally linked on this study. The owner-id
-        # row is purely-local identifier and must not be written through a
-        # cross-study global slot; the caller must pick a different
-        # owner_biosample_id_field_name. Its own exception family,
-        # independent of the asyncpg.UniqueViolationError catch below.
+        # The owner-biosample-id field name resolves to a field already
+        # globally linked on this study. The owner-biosample-id row is a
+        # purely-local identifier and must not be written through a
+        # cross-study global slot. Its own exception family, independent of
+        # the asyncpg.UniqueViolationError catch below.
         raise HTTPException(
             status_code=409,
             detail=(
-                f"owner_biosample_id_field_name {exc.display_name!r} is"
+                f"{owner_field_label} {exc.display_name!r} is"
                 " already bound to a global field on this study"
             ),
         )
     except StudyFieldNotUniqueInStudyError as exc:
         # The named field exists on this study but does not declare that
         # its values are unique within it, so it cannot serve as the
-        # owner's identifier. Resolving it is the study's call — make that
-        # field unique, or name a different one — so the refusal says which
-        # field rather than choosing for them.
+        # owner's identifier.
         raise HTTPException(
             status_code=409,
             detail=(
-                f"owner_biosample_id_field_name {exc.display_name!r} does not"
-                " declare its values unique within this study; make it unique or"
-                " name a different field"
+                f"{owner_field_label} {exc.display_name!r} does not declare its values"
+                f" unique within this study{owner_field_wording.not_unique_remedy}"
             ),
         )
     except StudyFieldDataTypeNotTextError as exc:
         # The named field exists on this study but stores something other
-        # than text, so it cannot hold the identifier as submitted. Naming
-        # a different field is the study's call, so the refusal says which
-        # field and what it stores rather than choosing for them.
+        # than text, so it cannot hold the identifier as submitted.
         raise HTTPException(
             status_code=409,
             detail=(
-                f"owner_biosample_id_field_name {exc.display_name!r} does not store"
-                f" text (data_type is {exc.data_type!r}); name a different field"
+                f"{owner_field_label} {exc.display_name!r} does not store"
+                f" text (data_type is {exc.data_type!r}){owner_field_wording.not_text_remedy}"
             ),
         )
     except asyncpg.UniqueViolationError as exc:
-        # A repeated owner id through one field trips that field's own
+        # A repeated owner biosample id through one field trips that field's own
         # uniqueness index rather than any of the biosample-level
         # constraints, and the generic message would not say so. The scope
-        # is the field, not the study: a study may record owner ids through
+        # is the field, not the study: a study may record owner biosample ids through
         # more than one local field, and the same value through a different
         # one is not a repeat.
-        if (
+        duplicate_value = (
             classify_unique_in_study_violation(exc, spec=BIOSAMPLE_METADATA_SPEC)
             is UniqueInStudyViolation.DUPLICATE_VALUE
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"owner_biosample_id_value {body.owner_biosample_id_value!r} is"
-                    " already used by another biosample through"
-                    f" {body.owner_biosample_id_field_name!r}"
-                ),
+        )
+        duplicate_value_detail = owner_field_wording.duplicate_value_detail
+        if duplicate_value and duplicate_value_detail is None and body is not None:
+            duplicate_value_detail = (
+                f"owner_biosample_id_value {body.owner_biosample_id_value!r} is"
+                " already used by another biosample through"
+                f" {body.owner_biosample_id_field_name!r}"
             )
+        if duplicate_value and duplicate_value_detail is not None:
+            raise HTTPException(status_code=409, detail=duplicate_value_detail)
         raise_for_unique_violation(
             exc,
             constraint_messages=_UNIQUE_VIOLATION_MESSAGES,
@@ -737,7 +785,7 @@ async def import_biosamples_bulk(
     nothing is created. An approved run first creates a study-local text field
     for each column that the report lists as new, in the same transaction.
     """
-    # Two rows naming the same owner id would collide on the id field's unique
+    # Two rows naming the same owner biosample id would collide on the id field's unique
     # index mid-write, and the error would blame "another biosample" that is in
     # fact this request. Refuse before writing, naming both rows.
     first_row_for: dict[str, int] = {}
@@ -768,7 +816,7 @@ async def import_biosamples_bulk(
         checklist_idx_for: dict[str | None, int | None] = {}
         results: list[BiosampleImportResponse] = []
         deferred: list[tuple[int, Sequence[ResolvedFieldValue]]] = []
-        # Phase 1, per row: create, link, write the owner id, and validate the
+        # Phase 1, per row: create, link, write the owner biosample id, and validate the
         # metadata -- but defer writing it, so the batch can write all of it at once.
         for i, row in enumerate(body.rows):
             async with _named_row_errors(i, row, study_idx):
@@ -1159,15 +1207,19 @@ async def resolve_biosample_idxs_by_kind(
     if key == UNIQUE_FIELD_KEY:
         if unique_field_display_name is None:
             raise ValueError("key unique_field needs unique_field_display_name")
-        resolved = await resolve_unique_field_values(
-            conn,
-            spec=BIOSAMPLE_METADATA_SPEC,
-            study_idx=study_idx,
-            display_name=unique_field_display_name,
-            values=values,
-            noun=BIOSAMPLE_METADATA_SPEC.entity_kind,
-            tiers=tiers,
-        )
+        try:
+            resolved = await resolve_unique_field_values(
+                conn,
+                spec=BIOSAMPLE_METADATA_SPEC,
+                study_idx=study_idx,
+                display_name=unique_field_display_name,
+                values=values,
+                tiers=tiers,
+            )
+        except UNIQUE_FIELD_LOOKUP_ERRORS as exc:
+            raise_http_for_unique_field_lookup_error(
+                exc, noun=BIOSAMPLE_METADATA_SPEC.entity_kind, study_idx=study_idx
+            )
     else:
         resolved = await fetch_biosample_idxs_by_identifier(
             conn, key=key, values=values, include_retired=True
@@ -2081,7 +2133,7 @@ async def resolve_biosample_roster(
     """Resolve a pool roster to biosample_idx + study links, by any external
     identifier of each entity, in one round trip.
 
-    The rules live in `roster_resolution`; this route gathers the facts and
+    The rules live in `natural_key_resolution`; this route gathers the facts and
     maps the outcome. Any unresolved row refuses the whole roster with a 422
     whose `detail` is an `AllOrNothingFailure` naming every problem, so a
     submitter fixes the sheet once rather than one miss per attempt.
@@ -2101,6 +2153,88 @@ async def resolve_biosample_roster(
             problems, item_count=len(body.rows), outcome="roster rows did not resolve"
         )
     return RosterResolveResponse(rows=resolved)
+
+
+@biosample_router.post(
+    PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
+    responses={422: {"description": "The preflight cannot be presubmitted"}},
+)
+async def presubmit_preflight_route(
+    body: PreflightPresubmitRequest,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    user: HumanUser = Depends(require_complete_profile),
+    _biosample_scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_WRITE)),
+    _study_read_scope: Principal = Depends(require_scope(Scope.STUDY_READ)),
+    _study_write_scope: Principal = Depends(require_scope(Scope.STUDY_WRITE)),
+    _role: Principal = Depends(require_role_at_least(SystemRole.WET_LAB_ADMIN)),
+) -> PreflightPresubmitResponse:
+    """Presubmit a preflight, skipping every input sample flagged do-not-use.
+
+    Controls are the only input samples for which biosamples are created. A
+    control whose identifiers name an existing biosample has that biosample
+    linked to each study of the control's projects that it has no link row with;
+    where the biosample is retired, or its link to a study is retired, a warning
+    names that study instead. A control named by nothing, for which an earlier
+    presubmit of the same file created a biosample, gets that biosample, treated
+    the same way. Any other control named by nothing, or only by a tube id that
+    no biosample has, gets a new biosample built from its sample_type's template
+    and linked to those studies. Standard input samples are only checked: each
+    must name an existing biosample, or, with `check_legacy_sample_name`, be
+    found by its sample_name in its primary project's study. The response
+    carries presubmit's warnings and the preflight, with an export id written
+    into each input sample that names no biosample: each control's new or
+    earlier-created biosample, and each legacy sample_name match.
+
+    Auth: a human with a complete profile, at wet_lab_admin or above, with
+    `biosample:write`, `study:read` and `study:write`. A wet_lab_admin reads
+    metadata at the admin tier on every study, which creating a control
+    biosample requires.
+    The caller becomes the owner of each control biosample created.
+
+    All writes run in one transaction. When presubmit finds problems, nothing
+    is written and the route answers 422 with an `AllOrNothingFailure` naming
+    every problem. It also answers 422, with a message and nothing written,
+    when the uploaded file is not a readable preflight, or when the legacy
+    sample_name lookup cannot run on a study. When creating a control biosample
+    fails, nothing is written: a uniqueness conflict, such as a tube id that
+    another biosample took meanwhile, or a control that another presubmit of the
+    same file created meanwhile, answers 409, and a deadlock or a lock
+    wait that timed out answers 503.
+    """
+    async with tx() as conn:
+        tiers = await caller_metadata_tiers(conn, user)
+        try:
+            result = await _with_import_error_mapping(
+                conn,
+                None,
+                tiers,
+                partial(
+                    presubmit_preflight,
+                    conn,
+                    body.preflight,
+                    caller_idx=user.principal_idx,
+                    tiers=tiers,
+                    check_legacy_sample_name=body.check_legacy_sample_name,
+                ),
+                owner_field_wording=_PRESUBMIT_OWNER_FIELD_WORDING,
+            )
+        except MalformedPreflightError as exc:
+            raise HTTPException(
+                status_code=422, detail=f"the uploaded file is not a readable preflight: {exc}"
+            ) from exc
+        except LegacySampleNameFieldError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if result.problems:
+        raise_all_or_nothing_failure(
+            result.problems, item_count=result.item_count, outcome="items have problems"
+        )
+
+    # Base64Bytes decodes on construction, so the response is built from the encoded bytes
+    encoded_preflight = base64.b64encode(result.presubmitted_preflight)
+    response = PreflightPresubmitResponse(
+        presubmitted_preflight=encoded_preflight, warnings=result.warnings
+    )
+    return response
 
 
 # Substring of the asyncpg.RaiseError message thrown by the role-typed FK

@@ -354,13 +354,22 @@ async def fetch_biosample_idxs_by_identifier(
     include_retired: bool = False,
 ) -> dict[str, int]:
     """`fetch_biosample_idxs_by_natural_key`, also taking a biosample's idx as the key.
-    Under `idx`, each value maps to itself as a number, whether or not a biosample has
-    it."""
+    Under `idx` as under every other key, a value that names no biosample, or a retired
+    one without `include_retired`, is absent."""
     if key == IDX_KEY:
-        return {value: int(value) for value in values}
-    return await fetch_biosample_idxs_by_natural_key(
+        # Keep the idxs that have a biosample row, dropping retired ones unless asked
+        rows_by_idx = await fetch_biosamples_by_idxs(pool_or_conn, [int(v) for v in values])
+        resolved = {
+            value: int(value)
+            for value in values
+            if (row := rows_by_idx.get(int(value))) is not None
+            and (include_retired or not row["retired"])
+        }
+        return resolved
+    resolved = await fetch_biosample_idxs_by_natural_key(
         pool_or_conn, key=key, values=values, include_retired=include_retired
     )
+    return resolved
 
 
 async def fetch_active_study_idxs_by_biosample_idx(

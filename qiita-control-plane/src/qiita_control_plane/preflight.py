@@ -33,6 +33,14 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from pydantic import ValidationError
 from qiita_common.models import BiosampleRef, StudyRef
+from run_preflight import load_db_bytes
+from run_preflight.db import (
+    SHEET_TYPE_AMPLICON,
+    get_amplicon_sample_info,
+    get_pacbio_sample_info,
+    get_run_legacy_format,
+    get_single_run_idx,
+)
 
 if TYPE_CHECKING:
     from run_preflight.db import PlatformSampleInfo
@@ -82,13 +90,13 @@ class SampleRefs(NamedTuple):
     secondary_projects: tuple[StudyRef, ...]
 
 
-def _ref_from_record[RefT: (BiosampleRef, StudyRef)](
-    record: NamedTuple, ref_model: type[RefT], *, sample_idx: int, entity: str
+def ref_from_record[RefT: (BiosampleRef, StudyRef)](
+    record: NamedTuple, ref_model: type[RefT], *, entity: str
 ) -> RefT:
     """Build `ref_model` from a kl-run-preflight identifier record.
 
-    RAISES `ValueError` naming the sample, the entity and each refused field
-    when the record holds a value that the ref refuses.
+    RAISES `ValueError` naming the entity and each refused field when the record
+    holds a value that the ref refuses.
     """
     fields = {_RECORD_FIELD_RENAMES.get(k, k): v for k, v in record._asdict().items()}
     try:
@@ -97,7 +105,7 @@ def _ref_from_record[RefT: (BiosampleRef, StudyRef)](
         problems = "; ".join(
             f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in exc.errors()
         )
-        raise ValueError(f"sample_idx {sample_idx}: {entity} {problems}") from exc
+        raise ValueError(f"{entity} {problems}") from exc
     return ref
 
 
@@ -106,15 +114,16 @@ def sample_refs(info: PlatformSampleInfo) -> SampleRefs:
 
     RAISES `ValueError` when an identifier holds a value that its ref refuses.
     """
-    idx = info.sample_idx
-    biosample = _ref_from_record(info.biosample, BiosampleRef, sample_idx=idx, entity="biosample")
-    primary_project = _ref_from_record(
-        info.primary_project, StudyRef, sample_idx=idx, entity="primary_project"
-    )
-    secondary_projects = tuple(
-        _ref_from_record(p, StudyRef, sample_idx=idx, entity="secondary_projects")
-        for p in info.secondary_projects
-    )
+    # Prefix any refusal with the sample's idx
+    try:
+        biosample = ref_from_record(info.biosample, BiosampleRef, entity="biosample")
+        primary_project = ref_from_record(info.primary_project, StudyRef, entity="primary_project")
+        secondary_projects = tuple(
+            ref_from_record(p, StudyRef, entity="secondary_projects")
+            for p in info.secondary_projects
+        )
+    except ValueError as exc:
+        raise ValueError(f"sample_idx {info.sample_idx}: {exc}") from exc
     refs = SampleRefs(biosample, primary_project, secondary_projects)
     return refs
 
@@ -125,18 +134,15 @@ def is_pacbio_sheet_type(sheet_type: str | None) -> bool:
 
 @contextmanager
 def open_blob(blob: bytes) -> Iterator[sqlite3.Connection]:
-    """Open a stored pre-flight blob as a run_preflight sqlite3 connection.
+    """Open preflight bytes as a run_preflight sqlite3 connection.
 
     `load_db_bytes` deserializes into a detached in-memory database and applies any
-    pending schema patches there. The run_preflight import is lazy and local so the
-    git-pinned dependency loads only on this path.
+    pending schema patches there.
 
     RAISES `ValueError` when `blob` is not a SQLite database at all or was written
     against a newer pre-flight schema than this deployment ships, and
     `sqlite3.DatabaseError` when it carries the header but is unreadable.
     """
-    from run_preflight import load_db_bytes  # noqa: PLC0415
-
     conn = load_db_bytes(blob)
     try:
         yield conn
@@ -168,8 +174,6 @@ def run_sheet_type(conn: sqlite3.Connection) -> str | None:
     dependency bump — a broken contract, not a missing sheet type — so they are
     re-raised as ValueError rather than mistaken for "no sheet type".
     """
-    from run_preflight.db import get_run_legacy_format, get_single_run_idx  # noqa: PLC0415
-
     try:
         run_idx = get_single_run_idx(conn)
         row = get_run_legacy_format(conn.cursor(), run_idx)
@@ -196,8 +200,6 @@ def pacbio_protocol_by_sample_idx(conn: sqlite3.Connection) -> dict[str, PacbioP
     inconsistent blob — the roster route degrades that to "unknown", the CLI fails
     fast.
     """
-    from run_preflight.db import get_pacbio_sample_info  # noqa: PLC0415
-
     sheet_type = run_sheet_type(conn)
     if not is_pacbio_sheet_type(sheet_type):
         return {}
@@ -260,8 +262,6 @@ def amplicon_samples(conn: sqlite3.Connection) -> list[AmpliconSample]:
     cannot be READ (an unreadable blob, or `run_sheet_type`'s dependency-drift
     `ValueError`) — a different failure the caller maps differently.
     """
-    from run_preflight.db import SHEET_TYPE_AMPLICON, get_amplicon_sample_info  # noqa: PLC0415
-
     sheet_type = run_sheet_type(conn)
     if sheet_type != SHEET_TYPE_AMPLICON:
         raise AmpliconPreflightError(f"not an amplicon pre-flight (sheet_type {sheet_type!r})")

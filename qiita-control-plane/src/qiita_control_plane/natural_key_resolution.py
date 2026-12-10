@@ -1,8 +1,9 @@
-"""Resolve a pool roster to biosamples and studies by their external identifiers.
+"""Resolve biosample and study references, and pool rosters made of them, to
+records by their external identifiers.
 
-Every problem across the roster is collected before anything is refused, so
-one response names them all. `classify_roster` holds the rules and is pure;
-`fetch_roster_facts` gathers what it needs in a fixed number of queries.
+Every identifier on a reference must name the same record. Each miss,
+unnormalizable value or disagreement becomes a collected problem rather than an
+exception, so one pass reports them all.
 """
 
 from collections.abc import Awaitable, Callable, Mapping
@@ -10,6 +11,7 @@ from dataclasses import dataclass, field
 
 import asyncpg
 from qiita_common.models import (
+    MATRIX_TUBE_ID_KEY,
     BiosampleLookupKey,
     BiosampleRef,
     RequestItemProblem,
@@ -29,7 +31,7 @@ from qiita_control_plane.repositories.study import fetch_study_idxs_by_natural_k
 
 
 @dataclass(frozen=True)
-class _RefSpec:
+class RefSpec:
     """How one kind of entity is resolved from a ref whose fields are lookup keys."""
 
     noun: EntityKind
@@ -39,14 +41,14 @@ class _RefSpec:
     miss_messages: Mapping[str, str] = field(default_factory=dict)
 
 
-_BIOSAMPLE_SPEC = _RefSpec(
+BIOSAMPLE_REF_SPEC = RefSpec(
     noun=EntityKind.BIOSAMPLE,
     ref_model=BiosampleRef,
     fetch=fetch_biosample_idxs_by_natural_key,
-    normalizers={"matrix_tube_id": normalize_matrix_tube_id},
-    miss_messages={"matrix_tube_id": "no {noun} has {label}; register it before submitting"},
+    normalizers={MATRIX_TUBE_ID_KEY: normalize_matrix_tube_id},
+    miss_messages={MATRIX_TUBE_ID_KEY: "no {noun} has {label}; register it before submitting"},
 )
-_STUDY_SPEC = _RefSpec(
+STUDY_REF_SPEC = RefSpec(
     noun=EntityKind.STUDY, ref_model=StudyRef, fetch=fetch_study_idxs_by_natural_key
 )
 
@@ -66,49 +68,97 @@ class RosterFacts:
 
 
 @dataclass(frozen=True)
-class _Resolved:
+class ResolvedRef:
     idx: int
     description: str
 
 
-def _normalize(spec: _RefSpec, key: str, raw: str) -> str:
-    normalizer = spec.normalizers.get(key)
-    return raw if normalizer is None else normalizer(raw)
+@dataclass(frozen=True)
+class RefLookup:
+    """What looking up every identifier on one ref found, unjudged.
+
+    `hits` maps each identifier's label ("<key> '<value>'") to the idx it names;
+    `misses` holds (key, label) for each identifier that names nothing; `errors`
+    holds (key, message) for each identifier whose value could not be normalized.
+    """
+
+    hits: dict[str, int]
+    misses: list[tuple[str, str]]
+    errors: list[tuple[str, str]]
 
 
-def _resolve_ref(
-    ref: BiosampleRef | StudyRef,
-    spec: _RefSpec,
-    by_key: Mapping[str, dict[str, int]],
-    problems: list[str],
-) -> _Resolved | None:
-    """The entity every identifier on `ref` names, or None after appending why
-    to `problems`."""
-    problem_count = len(problems)
+def lookup_ref(
+    ref: BiosampleRef | StudyRef, spec: RefSpec, by_key: Mapping[str, dict[str, int]]
+) -> RefLookup:
+    """Look up every identifier on `ref` in `by_key`, without judging the result."""
     hits: dict[str, int] = {}
+    misses: list[tuple[str, str]] = []
+    errors: list[tuple[str, str]] = []
+
+    # Visit each identifier kind in field order, skipping those that the ref leaves unset
     for key in spec.ref_model.model_fields:
         raw = getattr(ref, key)
         if raw is None:
             continue
+
+        # Normalize the value to its stored form; record a malformed one as an error
         try:
             value = _normalize(spec, key, raw)
         except ValueError as exc:
-            problems.append(str(exc))
+            errors.append((key, str(exc)))
             continue
+
+        # Look the value up among this kind's known values, recording a hit or a miss
         label = f"{key} {value!r}"
         idx = by_key.get(key, {}).get(value)
-        if idx is not None:
-            hits[label] = idx
-        elif key in spec.miss_messages:
-            problems.append(spec.miss_messages[key].format(noun=spec.noun, label=label))
+        if idx is None:
+            misses.append((key, label))
         else:
-            problems.append(f"no {spec.noun} has {label}")
-    if len(set(hits.values())) > 1:
-        problems.append(f"the identifiers name more than one {spec.noun}: {', '.join(hits)}")
-    if len(problems) > problem_count:
+            hits[label] = idx
+    lookup = RefLookup(hits=hits, misses=misses, errors=errors)
+    return lookup
+
+
+def _normalize(spec: RefSpec, key: str, raw: str) -> str:
+    normalizer = spec.normalizers.get(key)
+    return raw if normalizer is None else normalizer(raw)
+
+
+def miss_message(spec: RefSpec, key: str, label: str) -> str:
+    """The problem message for an identifier `label`, of kind `key`, that names nothing."""
+    template = spec.miss_messages.get(key, "no {noun} has {label}")
+    message = template.format(noun=spec.noun, label=label)
+    return message
+
+
+def resolve_ref(
+    ref: BiosampleRef | StudyRef,
+    spec: RefSpec,
+    by_key: Mapping[str, dict[str, int]],
+    problems: list[str],
+) -> ResolvedRef | None:
+    """Resolve `ref` to the entity that every one of its identifiers names. When
+    an identifier cannot be normalized or names nothing, or the identifiers name
+    different entities, append why to `problems` and return None."""
+    lookup = lookup_ref(ref, spec, by_key)
+
+    # Report each failed identifier in field order, as the ref lists them
+    error_by_key = dict(lookup.errors)
+    label_by_missed_key = dict(lookup.misses)
+    found: list[str] = []
+    for key in spec.ref_model.model_fields:
+        if key in error_by_key:
+            found.append(error_by_key[key])
+        elif key in label_by_missed_key:
+            found.append(miss_message(spec, key, label_by_missed_key[key]))
+    if len(set(lookup.hits.values())) > 1:
+        found.append(f"the identifiers name more than one {spec.noun}: {', '.join(lookup.hits)}")
+    problems.extend(found)
+    if found:
         return None
-    (idx,) = set(hits.values())
-    return _Resolved(idx=idx, description=f"the {spec.noun} with {' and '.join(hits)}")
+    (idx,) = set(lookup.hits.values())
+    resolved = ResolvedRef(idx=idx, description=f"the {spec.noun} with {' and '.join(lookup.hits)}")
+    return resolved
 
 
 def classify_roster(
@@ -124,11 +174,11 @@ def classify_roster(
     problems: list[RequestItemProblem] = []
     for row in rows:
         row_problems: list[str] = []
-        biosample = _resolve_ref(
-            row.biosample, _BIOSAMPLE_SPEC, facts.biosample_by_key, row_problems
+        biosample = resolve_ref(
+            row.biosample, BIOSAMPLE_REF_SPEC, facts.biosample_by_key, row_problems
         )
         studies = [
-            _resolve_ref(project, _STUDY_SPEC, facts.study_by_key, row_problems)
+            resolve_ref(project, STUDY_REF_SPEC, facts.study_by_key, row_problems)
             for project in (row.primary_project, *row.secondary_projects)
         ]
         if biosample is not None:
@@ -162,12 +212,19 @@ def classify_roster(
     return resolved, problems
 
 
-async def _fetch_by_key(
+async def fetch_by_key(
     conn: asyncpg.Pool | asyncpg.Connection,
-    spec: _RefSpec,
+    spec: RefSpec,
     refs: list[BiosampleRef] | list[StudyRef],
 ) -> dict[str, dict[str, int]]:
-    """{lookup key: {normalized value: idx}} over every identifier on `refs`."""
+    """Look up every identifier on `refs`, one query per identifier kind, and
+    return {identifier kind: {stored value: idx}}.
+
+    Every identifier kind of `spec`'s ref model is a key, and a value that names
+    nothing is absent. A value is first normalized by its kind's normalizer in
+    `spec`, if it has one; a value that its normalizer raises on, such as a tube
+    id that is not in the valid digit range, is left out of the query.
+    """
     by_key: dict[str, dict[str, int]] = {}
     for key in spec.ref_model.model_fields:
         values: set[str] = set()
@@ -178,7 +235,7 @@ async def _fetch_by_key(
             try:
                 values.add(_normalize(spec, key, raw))
             except ValueError:
-                continue  # classify_roster reports it
+                continue
         by_key[key] = await spec.fetch(conn, key=key, values=sorted(values))
     return by_key
 
@@ -188,9 +245,9 @@ async def fetch_roster_facts(
 ) -> RosterFacts:
     """Gather every fact `classify_roster` needs: one query per lookup key
     present, then one for the study links of every biosample found."""
-    biosample_by_key = await _fetch_by_key(conn, _BIOSAMPLE_SPEC, [r.biosample for r in rows])
+    biosample_by_key = await fetch_by_key(conn, BIOSAMPLE_REF_SPEC, [r.biosample for r in rows])
     study_refs = [p for r in rows for p in (r.primary_project, *r.secondary_projects)]
-    study_by_key = await _fetch_by_key(conn, _STUDY_SPEC, study_refs)
+    study_by_key = await fetch_by_key(conn, STUDY_REF_SPEC, study_refs)
     biosample_idxs = sorted({idx for hits in biosample_by_key.values() for idx in hits.values()})
     study_links = await fetch_active_study_idxs_by_biosample_idx(conn, biosample_idxs)
     facts = RosterFacts(

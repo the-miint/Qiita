@@ -518,14 +518,22 @@ class NaturalKeyLookupResponse(BaseModel):
     missing: list[str]
 
 
-class RequestItemProblem(BaseModel):
-    """One problem with one item of a request, as a message for the caller.
-    `item_id` is the caller's own identifier for the item."""
+class RequestItemMessage(BaseModel):
+    """One message about one item of a request, for the caller. `item_id` is
+    the caller's own identifier for the item."""
 
     model_config = ConfigDict(extra="forbid")
 
     item_id: str
     message: str
+
+
+class RequestItemProblem(RequestItemMessage):
+    """One problem with one item of a request."""
+
+
+class RequestItemWarning(RequestItemMessage):
+    """One warning about one item of a request."""
 
 
 class AllOrNothingFailure(BaseModel):

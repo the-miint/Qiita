@@ -36,9 +36,11 @@ from qiita_control_plane.repositories._sample_helpers import (
     ConflictingValueSameStudyError,
     DuplicateValueDifferentStudyError,
     DuplicateValueSameStudyError,
+    MetadataUnknownFieldsError,
     SampleEntityKind,
     SlotOccupiedByMissingReasonError,
     SlotOccupiedByTypedValueError,
+    StudyFieldNotUniqueInStudyError,
     TransientWriteRaceError,
 )
 from qiita_control_plane.routes._helpers import (
@@ -50,6 +52,7 @@ from qiita_control_plane.routes._helpers import (
     raise_all_or_nothing_failure,
     raise_for_transient_write_race,
     raise_http_for_sample_metadata_write_error,
+    raise_http_for_unique_field_lookup_error,
     resolve_natural_keys,
 )
 from qiita_control_plane.testing.db_seeds import fetch_seeded_metagenome_term
@@ -558,6 +561,40 @@ def test_raise_all_or_nothing_failure():
         },
     )
     assert (raised.status_code, raised.detail) == expected
+
+
+# ---------------------------------------------------------------------------
+# raise_http_for_unique_field_lookup_error -> 422 naming the field
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("exc", "detail"),
+    [
+        (
+            MetadataUnknownFieldsError(SampleEntityKind.BIOSAMPLE, ["sample_name"]),
+            "biosample field 'sample_name' does not exist on study 7",
+        ),
+        (
+            StudyFieldNotUniqueInStudyError(
+                entity_kind=SampleEntityKind.BIOSAMPLE,
+                study_idx=7,
+                display_name="sample_name",
+                study_field_idx=11,
+            ),
+            "biosample field 'sample_name' is not unique within the study,"
+            " so its values cannot identify a single biosample",
+        ),
+    ],
+)
+def test_raise_http_for_unique_field_lookup_error(exc, detail):
+    """Tests the case where a unique-field lookup names a field the study lacks,
+    or one that is not unique within it: each maps to 422 naming the field."""
+    with pytest.raises(HTTPException) as excinfo:
+        raise_http_for_unique_field_lookup_error(exc, noun="biosample", study_idx=7)
+
+    raised = excinfo.value
+    assert (raised.status_code, raised.detail) == (422, detail)
 
 
 # ---------------------------------------------------------------------------

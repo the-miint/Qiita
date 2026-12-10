@@ -1,9 +1,11 @@
 """Integration tests for the biosample routes."""
 
 import asyncio
+import base64
 import re
 import secrets
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from functools import partial
@@ -12,7 +14,6 @@ from typing import get_args
 import asyncpg
 import pytest
 import pytest_asyncio
-from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_BIOSAMPLE_BULK_BY_STUDY,
@@ -28,6 +29,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_LOOKUP_BY_STUDY,
     URL_BIOSAMPLE_METADATA_BY_STUDY,
     URL_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
+    URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
     URL_BIOSAMPLE_RESOLVE_ROSTER,
     URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
     URL_BIOSAMPLE_STUDY_LINK,
@@ -40,6 +42,7 @@ from qiita_common.models import (
     BIOSAMPLE_FIELD_HOST_TAXON_ID,
     EXPORT_ENTITY_ID,
     IDX_KEY,
+    MATRIX_TUBE_ID_KEY,
     UNIQUE_FIELD_KEY,
     BiosampleAccessionField,
     BiosampleBulkImportReport,
@@ -48,9 +51,12 @@ from qiita_common.models import (
     FieldDataType,
     LookupReturnKey,
     Tier,
+    normalize_matrix_tube_id,
 )
 from qiita_common.models.biosample import BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH
+from run_preflight import InputSampleIdentifiers, InputSampleIdentity, load_db_bytes
 
+from qiita_control_plane import preflight_presubmit
 from qiita_control_plane.auth.guards import resource_not_owned_detail
 from qiita_control_plane.repositories import _sample_helpers as sample_helpers
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
@@ -75,6 +81,14 @@ from qiita_control_plane.testing.db_teardown import (
     teardown_entity_graph,
 )
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
+from qiita_control_plane.testing.preflight import (
+    AMPLICON_CONTROL_SAMPLE,
+    AMPLICON_STANDARD_SAMPLE,
+    by_sample_name,
+    do_not_use_warnings,
+    edit_preflight,
+    read_preflight,
+)
 from qiita_control_plane.testing.tiers import ADMIN_EVERYWHERE
 from qiita_control_plane.testing.unique_names import (
     unique_accession,
@@ -3581,6 +3595,420 @@ async def test_resolve_roster_anonymous_401(ctx):
     assert resp.status_code == 401
 
 
+# ---------------------------------------------------------------------------
+# POST /api/v1/biosample/presubmit-preflight
+# ---------------------------------------------------------------------------
+# The route: the 200 shape, each 422 it maps, and its role and scopes.
+
+
+def _presubmit_body(preflight_bytes: bytes, **fields) -> dict:
+    """Return a presubmit request body carrying `preflight_bytes` base64-encoded."""
+    body = {"preflight": base64.b64encode(preflight_bytes).decode(), **fields}
+    return body
+
+
+def _amplicon_preflight_with_one_usable_sample(
+    build_amplicon_preflight, sample_name: str, cleared: tuple[str, ...]
+) -> tuple[bytes, list[InputSampleIdentity], str]:
+    """Return the amplicon fixture with every input sample except `sample_name`
+    flagged do-not-use and that sample's `cleared` identifiers cleared, together
+    with its input sample identities and its one project's bioproject
+    accession."""
+    original = build_amplicon_preflight().read_bytes()
+    original_identities, _ = read_preflight(original)
+    usable = by_sample_name(original_identities, sample_name)
+    preflight_bytes = edit_preflight(
+        original, keep={usable.input_sample_idx}, clear={usable.input_sample_idx: cleared}
+    )
+    input_sample_identities, project_identities = read_preflight(preflight_bytes)
+    (project_identity,) = project_identities.values()
+    bioproject = project_identity.identifiers.bioproject_accession
+    return preflight_bytes, input_sample_identities, bioproject
+
+
+async def test_presubmit_preflight_route_creates_control(ctx, build_amplicon_preflight):
+    """Tests the case where the only usable input sample is a control with no
+    identifier: the route answers 200 with the preflight carrying the new
+    biosample's export id, and a warning for each do-not-use input sample."""
+    preflight_bytes, input_sample_identities, bioproject = (
+        _amplicon_preflight_with_one_usable_sample(
+            build_amplicon_preflight,
+            AMPLICON_CONTROL_SAMPLE,
+            ("biosample_accession", "matrix_tube_id"),
+        )
+    )
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(preflight_bytes)
+    )
+
+    # Hand the sweep whatever biosample the route linked to the study, before asserting
+    rows = await ctx["pool"].fetch(
+        "SELECT biosample_idx FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    created_idxs = [row["biosample_idx"] for row in rows]
+    ctx["created"]["biosample"].extend(created_idxs)
+    assert resp.status_code == 200, resp.text
+    (biosample_idx,) = created_idxs
+    export_id = await ctx["pool"].fetchval(
+        "SELECT export_entity_id FROM qiita.exported_entity WHERE biosample_idx = $1",
+        biosample_idx,
+    )
+
+    # The control comes back named only by the new biosample's export id
+    body = resp.json()
+    returned_identities, _ = read_preflight(base64.b64decode(body["presubmitted_preflight"]))
+    returned_control = by_sample_name(returned_identities, AMPLICON_CONTROL_SAMPLE)
+    expected = (
+        {
+            "presubmitted_preflight": body["presubmitted_preflight"],
+            "warnings": [
+                warning.model_dump(mode="json")
+                for warning in do_not_use_warnings(input_sample_identities)
+            ],
+        },
+        InputSampleIdentifiers(None, None, export_id, None),
+    )
+    assert (body, returned_control.biosample) == expected
+
+
+async def test_presubmit_preflight_route_problems_422(ctx, build_amplicon_preflight):
+    """Tests the case where a standard input sample's accession names nothing:
+    the route answers 422 with an AllOrNothingFailure naming the problem."""
+    preflight_bytes, input_sample_identities, bioproject = (
+        _amplicon_preflight_with_one_usable_sample(
+            build_amplicon_preflight, AMPLICON_STANDARD_SAMPLE, ("matrix_tube_id",)
+        )
+    )
+    await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+    standard = by_sample_name(input_sample_identities, AMPLICON_STANDARD_SAMPLE)
+
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(preflight_bytes)
+    )
+
+    accession = standard.biosample.biosample_accession
+    expected = (
+        422,
+        {
+            "detail": {
+                "message": f"1 of {len(input_sample_identities) + 1} items have problems",
+                "problems": [
+                    {
+                        "item_id": standard.locator,
+                        "message": f"sample_name {standard.sample_name!r}: no biosample has"
+                        f" biosample_accession {accession!r}",
+                    }
+                ],
+            }
+        },
+    )
+    assert (resp.status_code, resp.json()) == expected
+
+
+async def test_presubmit_preflight_route_tube_taken_after_lookup_409(
+    ctx, build_amplicon_preflight, monkeypatch
+):
+    """Tests the case where another biosample takes a control's tube id after
+    presubmit looked the tube up and found nothing: the route answers 409
+    naming the tube conflict, with nothing written."""
+    preflight_bytes, input_sample_identities, bioproject = (
+        _amplicon_preflight_with_one_usable_sample(
+            build_amplicon_preflight, AMPLICON_CONTROL_SAMPLE, ("biosample_accession",)
+        )
+    )
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+    control = by_sample_name(input_sample_identities, AMPLICON_CONTROL_SAMPLE)
+    tube = normalize_matrix_tube_id(control.biosample.matrix_tube_id)
+
+    # Hide the tube from presubmit's lookup, then give it to another biosample
+    original_fetch = preflight_presubmit.fetch_presubmit_facts
+
+    async def _fetch_missing_tube(*args, **kwargs):
+        facts = await original_fetch(*args, **kwargs)
+        hidden = replace(facts, biosample_by_key={**facts.biosample_by_key, MATRIX_TUBE_ID_KEY: {}})
+        return hidden
+
+    monkeypatch.setattr(preflight_presubmit, "fetch_presubmit_facts", _fetch_missing_tube)
+    seed_resp = await _post_biosample(
+        ctx["wet"],
+        ctx,
+        study_idx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        owner_biosample_id_field_name=unique_field_name(),
+        owner_biosample_id_value="TUBE-TAKEN",
+        matrix_tube_id=tube,
+    )
+    assert seed_resp.status_code == 201, seed_resp.text
+
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(preflight_bytes)
+    )
+
+    linked_count = await ctx["pool"].fetchval(
+        "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    expected = (409, {"detail": "matrix_tube_id already in use"}, 1)
+    assert (resp.status_code, resp.json(), linked_count) == expected
+
+
+async def test_presubmit_preflight_route_concurrent_same_file_one_control(
+    ctx, build_amplicon_preflight
+):
+    """Tests the case where two presubmits of the same bytes, whose control has no
+    identifier, run at once: the later one either reuses the earlier one's
+    biosample or answers 409, and the project's study ends up with one biosample
+    for the control."""
+    preflight_bytes, _, bioproject = _amplicon_preflight_with_one_usable_sample(
+        build_amplicon_preflight,
+        AMPLICON_CONTROL_SAMPLE,
+        ("biosample_accession", "matrix_tube_id"),
+    )
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+    body = _presubmit_body(preflight_bytes)
+
+    responses = await asyncio.gather(
+        ctx["wet"].post(URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=body),
+        ctx["wet"].post(URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=body),
+    )
+
+    # Hand the sweep whatever biosample the routes linked to the study, before asserting
+    rows = await ctx["pool"].fetch(
+        "SELECT biosample_idx FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    created_idxs = [row["biosample_idx"] for row in rows]
+    ctx["created"]["biosample"].extend(created_idxs)
+    statuses = sorted(resp.status_code for resp in responses)
+    statuses_allowed = statuses in ([200, 200], [200, 409])
+    assert (statuses_allowed, len(created_idxs)) == (True, 1), statuses
+
+
+async def test_presubmit_preflight_route_control_created_after_lookup_409(
+    ctx, build_amplicon_preflight, monkeypatch
+):
+    """Tests the case where another presubmit of the same bytes has created the
+    control's biosample but this one's lookup did not see it: creating the
+    biosample again conflicts, so the route answers 409 saying to send the file
+    again, with nothing written."""
+    preflight_bytes, _, bioproject = _amplicon_preflight_with_one_usable_sample(
+        build_amplicon_preflight,
+        AMPLICON_CONTROL_SAMPLE,
+        ("biosample_accession", "matrix_tube_id"),
+    )
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+    body = _presubmit_body(preflight_bytes)
+    first = await ctx["wet"].post(URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=body)
+    assert first.status_code == 200, first.text
+
+    # Hide the earlier presubmit's biosample from this one's lookup
+    original_fetch = preflight_presubmit.fetch_presubmit_facts
+
+    async def _fetch_missing_earlier_control(*args, **kwargs):
+        facts = await original_fetch(*args, **kwargs)
+        hidden = replace(facts, previously_created_controls={})
+        return hidden
+
+    monkeypatch.setattr(
+        preflight_presubmit, "fetch_presubmit_facts", _fetch_missing_earlier_control
+    )
+    resp = await ctx["wet"].post(URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=body)
+
+    # Hand the sweep the earlier presubmit's biosample, before asserting
+    rows = await ctx["pool"].fetch(
+        "SELECT biosample_idx FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    created_idxs = [row["biosample_idx"] for row in rows]
+    ctx["created"]["biosample"].extend(created_idxs)
+    expected_detail = (
+        "another presubmit of this file created one of its controls first;"
+        " nothing was written, so send the file again"
+    )
+    expected = (409, {"detail": expected_detail}, 1)
+    assert (resp.status_code, resp.json(), len(created_idxs)) == expected
+
+
+async def test_presubmit_preflight_route_owner_field_not_unique_409(ctx, build_amplicon_preflight):
+    """Tests the case where the project's study already has a field named like the
+    one presubmit stores a created control's owner biosample id in, and that field
+    is not unique in the study: the route answers 409 naming the field without the
+    request-field wording, since the caller never named it, and creates nothing."""
+    preflight_bytes, _, bioproject = _amplicon_preflight_with_one_usable_sample(
+        build_amplicon_preflight,
+        AMPLICON_CONTROL_SAMPLE,
+        ("biosample_accession", "matrix_tube_id"),
+    )
+    study_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+    await seed_local_study_field(
+        ctx["pool"],
+        spec=BIOSAMPLE_METADATA_SPEC,
+        study_idx=study_idx,
+        display_name=preflight_presubmit.CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD,
+        created_by_idx=ctx["wet_session"]["principal_idx"],
+    )
+
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(preflight_bytes)
+    )
+
+    linked_count = await ctx["pool"].fetchval(
+        "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    owner_field = preflight_presubmit.CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD
+    expected_detail = (
+        f"owner biosample id field name {owner_field!r} does not declare its values"
+        " unique within this study"
+    )
+    expected = (409, {"detail": expected_detail}, 0)
+    assert (resp.status_code, resp.json(), linked_count) == expected
+
+
+async def test_presubmit_preflight_route_malformed_422(ctx):
+    """Tests the case where the uploaded bytes are not a SQLite database: the
+    route answers 422 saying the file is not a readable preflight."""
+    with pytest.raises(ValueError) as reading_error:
+        load_db_bytes(b"not a preflight")
+
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(b"not a preflight")
+    )
+
+    expected = (
+        422,
+        {"detail": f"the uploaded file is not a readable preflight: {reading_error.value}"},
+    )
+    assert (resp.status_code, resp.json()) == expected
+
+
+async def test_presubmit_preflight_route_legacy_field_missing_422(ctx, build_amplicon_preflight):
+    """Tests the case where the legacy sample_name lookup is on and the study has
+    no sample_name field: the route answers 422 naming the study by its
+    bioproject accession."""
+    preflight_bytes, _, bioproject = _amplicon_preflight_with_one_usable_sample(
+        build_amplicon_preflight,
+        AMPLICON_STANDARD_SAMPLE,
+        ("biosample_accession", "matrix_tube_id"),
+    )
+    await _seed_study(
+        ctx,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        suffix="presubmit",
+        bioproject_accession=bioproject,
+    )
+
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
+        json=_presubmit_body(preflight_bytes, check_legacy_sample_name=True),
+    )
+
+    expected = (
+        422,
+        {
+            "detail": f"the study with bioproject_accession {bioproject!r} has no biosample"
+            " field 'sample_name', so the legacy sample_name lookup cannot run there"
+        },
+    )
+    assert (resp.status_code, resp.json()) == expected
+
+
+async def test_presubmit_preflight_route_regular_user_403(ctx):
+    """Tests the case where the caller is below wet_lab_admin: the route
+    answers 403."""
+    resp = await ctx["user"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(b"not a preflight")
+    )
+    assert resp.status_code == 403, resp.text
+
+
+async def test_presubmit_preflight_route_incomplete_profile_422(ctx):
+    """Tests the case where the caller is a wet_lab_admin whose profile is
+    incomplete: the route answers 422 profile_incomplete before reading the
+    preflight, since it would make the caller the owner of every control it
+    creates."""
+    # The app is built at import time, so it is imported after the test setup
+    from qiita_control_plane.auth.token import mint_api_token  # noqa: PLC0415
+    from qiita_control_plane.main import app  # noqa: PLC0415
+
+    # Seed a wet_lab_admin with an incomplete profile and a token holding every scope
+    suffix = secrets.token_hex(4)
+    caller_idx = await seed_user_principal(
+        ctx["pool"],
+        prefix=_SEED_PREFIX,
+        suffix=f"presubmit-incomplete-{suffix}",
+        profile_complete=False,
+        system_role=SystemRole.WET_LAB_ADMIN,
+    )
+    ctx["created"]["user_principals"].append(caller_idx)
+    plaintext, _ = await mint_api_token(
+        ctx["pool"],
+        principal_idx=caller_idx,
+        label=f"presubmit-incomplete-{suffix}",
+        scopes=[Scope.BIOSAMPLE_WRITE, Scope.STUDY_READ, Scope.STUDY_WRITE],
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {plaintext}"},
+    ) as caller:
+        resp = await caller.post(
+            URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(b"not a preflight")
+        )
+
+    expected = (422, {"detail": {"detail": "profile incomplete", "reason": "profile_incomplete"}})
+    assert (resp.status_code, resp.json()) == expected
+
+
+@pytest.mark.parametrize(
+    "missing_scope", [Scope.BIOSAMPLE_WRITE, Scope.STUDY_READ, Scope.STUDY_WRITE]
+)
+async def test_presubmit_preflight_route_needs_each_scope(make_pat_client, missing_scope):
+    """Tests the case where the caller's token lacks one of the route's scopes:
+    the route answers 403 naming it."""
+    scopes = [
+        scope
+        for scope in (Scope.BIOSAMPLE_WRITE, Scope.STUDY_READ, Scope.STUDY_WRITE)
+        if scope != missing_scope
+    ]
+    client = await make_pat_client(label="presubmit-scope", scopes=scopes)
+
+    resp = await client.post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(b"not a preflight")
+    )
+
+    assert (resp.status_code, str(missing_scope) in resp.json()["detail"]) == (403, True)
+
+
 # ===========================================================================
 # POST /api/v1/study/{study_idx}/biosample-field — create study-local field
 # ===========================================================================
@@ -5627,7 +6055,12 @@ async def test_patch_biosample_metadata_unique_field_resend_200(ctx):
 
 
 # ---------------------------------------------------------------------------
-# resolve_unique_field_values (route helper) / resolve_biosample_idxs_by_kind
+# resolve_unique_field_values / resolve_biosample_idxs_by_kind
+#
+# resolve_unique_field_values is a repository function, but its tests stay here
+# because they seed the study's unique field and its values through this
+# module's API-backed helpers (_seed_study_with_unique_field and the metadata
+# PATCH).
 # ---------------------------------------------------------------------------
 
 
@@ -5645,42 +6078,54 @@ async def test_resolve_unique_field_values(ctx):
         )
         assert written.status_code == 200, written.text
 
-    async with ctx["pool"].acquire() as conn:
-        resolved = await route_helpers.resolve_unique_field_values(
-            conn,
-            spec=BIOSAMPLE_METADATA_SPEC,
-            study_idx=study_idx,
-            display_name=display_name,
-            values=["S-1", "S-2", "S-3"],
-            noun=EntityKind.BIOSAMPLE,
-            tiers=ADMIN_EVERYWHERE,
-        )
+    resolved = await sample_helpers.resolve_unique_field_values(
+        ctx["pool"],
+        spec=BIOSAMPLE_METADATA_SPEC,
+        study_idx=study_idx,
+        display_name=display_name,
+        values=["S-1", "S-2", "S-3"],
+        tiers=ADMIN_EVERYWHERE,
+    )
 
     assert resolved == {"S-1": first_idx, "S-2": second_idx}
 
 
 @pytest.mark.parametrize("field_state", ["absent", "not-unique"])
-async def test_resolve_unique_field_values_bad_field_422(ctx, field_state):
+async def test_resolve_unique_field_values_bad_field_raises(ctx, field_state):
     """Tests the case where the named field does not exist on the study, or
-    exists without declaring unique_in_study: either is refused with 422."""
-    study_idx, display_name, _ = await _seed_study_with_unique_field(
+    exists without declaring unique_in_study: each raises the exception that
+    names its condition."""
+    study_idx, display_name, field_idx = await _seed_study_with_unique_field(
         ctx, suffix=f"ufv-{field_state}", unique_in_study=field_state != "not-unique"
     )
     named = unique_field_name("Missing") if field_state == "absent" else display_name
 
-    async with ctx["pool"].acquire() as conn:
-        with pytest.raises(HTTPException) as caught:
-            await route_helpers.resolve_unique_field_values(
-                conn,
-                spec=BIOSAMPLE_METADATA_SPEC,
-                study_idx=study_idx,
-                display_name=named,
-                values=["S-1"],
-                noun=EntityKind.BIOSAMPLE,
-                tiers=ADMIN_EVERYWHERE,
-            )
+    with pytest.raises(
+        (sample_helpers.MetadataUnknownFieldsError, sample_helpers.StudyFieldNotUniqueInStudyError)
+    ) as caught:
+        await sample_helpers.resolve_unique_field_values(
+            ctx["pool"],
+            spec=BIOSAMPLE_METADATA_SPEC,
+            study_idx=study_idx,
+            display_name=named,
+            values=["S-1"],
+            tiers=ADMIN_EVERYWHERE,
+        )
 
-    assert caught.value.status_code == 422
+    # Compare the exception's type and every attribute it carries
+    if field_state == "absent":
+        expected = (sample_helpers.MetadataUnknownFieldsError, {"field_keys": [named]})
+    else:
+        expected = (
+            sample_helpers.StudyFieldNotUniqueInStudyError,
+            {
+                "entity_kind": sample_helpers.SampleEntityKind.BIOSAMPLE,
+                "study_idx": study_idx,
+                "display_name": display_name,
+                "study_field_idx": field_idx,
+            },
+        )
+    assert (type(caught.value), vars(caught.value)) == expected
 
 
 async def _seed_biosample_named_by_kind(ctx, *, key, study_idx, display_name):
@@ -5729,7 +6174,7 @@ async def test_resolve_biosample_idxs_by_kind(ctx, key):
     """Tests the case where the one biosample that a value names is retired and,
     except under unique_field, outside the study: it still resolves, since the
     caller decides which biosamples count. A value naming nothing is absent,
-    except under idx, where every value maps to itself as a number."""
+    under every key."""
     study_idx, display_name, _ = await _seed_study_with_unique_field(ctx, suffix=f"rbk-{key}")
     value, unknown, biosample_idx = await _seed_biosample_named_by_kind(
         ctx, key=key, study_idx=study_idx, display_name=display_name
@@ -5750,8 +6195,6 @@ async def test_resolve_biosample_idxs_by_kind(ctx, key):
         )
 
     expected = {value: biosample_idx}
-    if key == IDX_KEY:
-        expected[unknown] = int(unknown)
     assert resolved == expected
 
 

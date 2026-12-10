@@ -37,11 +37,10 @@ from qiita_common.models.biosample import BIOSAMPLE_BULK_IMPORT_STALE_CODE
 
 from ...delimited_text import count_data_lines, read_headed_tsv
 from .. import _common
-from ._helpers import _build_body
+from ._helpers import _build_body, _require_new_output
 
 # The flag the TSV file arrives under, which every error about the file names.
 _TSV_FILE_FLAG = "--tsv-file"
-_OUTPUT_FLAG = "--output"
 _OWNER_BIOSAMPLE_ID_FIELD_NAME_FLAG = "--owner-biosample-id-field-name"
 _KEY_FLAG = "--key"
 _UNIQUE_FIELD_NAME_FLAG = "--unique-field-name"
@@ -204,14 +203,6 @@ def _build_values_request[RequestT: BaseModel](
     return values_request
 
 
-def _require_new_output(output: Path, parser: argparse.ArgumentParser) -> None:
-    """Exit through `parser.error` unless a new file can be written at `output`."""
-    try:
-        _common.require_new_output_file(output, flag=_OUTPUT_FLAG)
-    except (FileNotFoundError, PermissionError, FileExistsError) as exc:
-        parser.error(str(exc))
-
-
 def _bulk_create_rows(
     tsv_rows: list[dict[str, str]], owner_biosample_id_column: str, args: argparse.Namespace
 ) -> list[dict]:
@@ -342,7 +333,7 @@ def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.Arg
 
     # Check the output path and read the input file first, so an unusable output path
     # or an unreadable input file stops the command before any biosample is created.
-    _require_new_output(args.output, parser)
+    _require_new_output(args.output, parser, input_path=args.tsv_file)
     tsv_rows = _read_tsv_with_column(
         args.tsv_file,
         owner_biosample_id_column,
@@ -434,7 +425,7 @@ def _lookup_column_to_tsv(
         )
 
     # Check the output, read the file, and build the request before any request is sent.
-    _require_new_output(args.output, parser)
+    _require_new_output(args.output, parser, input_path=args.tsv_file)
     tsv_rows = _read_tsv_with_column(args.tsv_file, column, parser, column_flag=column_flag)
     _refuse_blank_cells(tsv_rows, column, args.tsv_file, parser)
     lookup_request = _build_values_request(build_request, tsv_rows, column, args.tsv_file, parser)

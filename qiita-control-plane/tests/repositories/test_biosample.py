@@ -18,7 +18,12 @@ from decimal import Decimal
 import asyncpg
 import pytest
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, SystemRole
-from qiita_common.models import BIOSAMPLE_DISPLAY_HOST_TAXON_ID, EXPORT_ENTITY_ID, FieldDataType
+from qiita_common.models import (
+    BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
+    EXPORT_ENTITY_ID,
+    IDX_KEY,
+    FieldDataType,
+)
 
 from qiita_control_plane.repositories._sample_helpers import (
     DuplicateGlobalFieldTargetError,
@@ -32,6 +37,7 @@ from qiita_control_plane.repositories.biosample import (
     BiosampleImportResult,
     fetch_active_study_idxs_by_biosample_idx,
     fetch_biosample,
+    fetch_biosample_idxs_by_identifier,
     fetch_biosample_idxs_by_natural_key,
     fetch_biosample_idxs_for_study,
     fetch_biosamples_by_idxs,
@@ -2091,6 +2097,39 @@ async def test_fetch_biosample_idxs_by_natural_key_include_retired(ctx):
     )
 
     assert (included, default) == ({bs_handle: bs_idx}, {})
+
+
+async def test_fetch_biosample_idxs_by_identifier_idx(ctx):
+    """Tests the case where the key is idx: an idx that names no biosample is
+    absent, and a retired biosample's idx resolves only with include_retired,
+    as under every other key."""
+    live_idx = await _seed_full_biosample(
+        ctx,
+        owner_idx=ctx["biosample_owner_idx"],
+        bs_acc=unique_accession("LK-IDX-LIVE"),
+        ena_acc=unique_accession("LK-IDX-LIVE-ENA"),
+    )
+    retired_idx = await _seed_full_biosample(
+        ctx,
+        owner_idx=ctx["biosample_owner_idx"],
+        bs_acc=unique_accession("LK-IDX-RET"),
+        ena_acc=unique_accession("LK-IDX-RET-ENA"),
+    )
+    await retire_biosample(
+        ctx["pool"], biosample_idx=retired_idx, retired_by_idx=ctx["principal_idx"]
+    )
+    values = [str(live_idx), str(retired_idx), "999999999999"]
+
+    included = await fetch_biosample_idxs_by_identifier(
+        ctx["pool"], key=IDX_KEY, values=values, include_retired=True
+    )
+    default = await fetch_biosample_idxs_by_identifier(ctx["pool"], key=IDX_KEY, values=values)
+
+    expected = (
+        {str(live_idx): live_idx, str(retired_idx): retired_idx},
+        {str(live_idx): live_idx},
+    )
+    assert (included, default) == expected
 
 
 async def test_fetch_biosample_idxs_by_natural_key_empty_values_short_circuits(ctx):

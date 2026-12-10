@@ -1101,6 +1101,9 @@ PATH_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID = "/lookup-by-matrix-tube-id"
 # their identifiers) to biosample_idx + study links in one round trip; 422 lists
 # every row's problem.
 PATH_BIOSAMPLE_RESOLVE_ROSTER = "/resolve-roster"
+# Presubmit a preflight (POST action); presubmit_preflight_route's docstring says
+# what happens to each input sample.
+PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT = "/presubmit-preflight"
 
 URL_BIOSAMPLE_BY_STUDY = f"{URL_STUDY_PREFIX}{PATH_BIOSAMPLE_BY_STUDY}"
 URL_BIOSAMPLE_BULK_BY_STUDY = f"{URL_STUDY_PREFIX}{PATH_BIOSAMPLE_BULK_BY_STUDY}"
@@ -1126,6 +1129,7 @@ URL_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID = (
     f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID}"
 )
 URL_BIOSAMPLE_RESOLVE_ROSTER = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_RESOLVE_ROSTER}"
+URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT}"
 
 
 # =============================================================================

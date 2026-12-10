@@ -419,8 +419,9 @@ class ValueRewriteOnUniqueFieldError(Exception):
 
 
 class StudyFieldNotUniqueInStudyError(Exception):
-    """Raised when a write that only makes sense against a study-locally
-    unique field resolves an existing field that does not declare the policy.
+    """Raised when a write or a lookup that only makes sense against a
+    study-locally unique field resolves an existing field that does not declare
+    the policy.
 
     Carries the field so a caller can name it: the fix is to make that field
     unique within its study, or to name a different field, and neither is a
@@ -1069,6 +1070,71 @@ async def fetch_entity_idxs_by_unique_field_values(
     )
     matched = {r["matched_value"]: r[spec.entity_key_column] for r in rows}
     return matched
+
+
+async def resolve_unique_field_values(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
+    *,
+    spec: EntityMetadataSpec,
+    study_idx: int,
+    display_name: str,
+    values: list[str],
+    tiers: CallerMetadataTiers,
+) -> dict[str, int]:
+    """Resolve values of one of the study's fields to the entities that carry
+    them, keyed by each value as sent.
+
+    display_name names one of the study's fields, which must declare
+    unique_in_study: a name the study does not use raises
+    MetadataUnknownFieldsError, and a field without the flag raises
+    StudyFieldNotUniqueInStudyError. A value that no entity carries, and one
+    whose match is hidden from `tiers`, are both absent from the result.
+    Retirement is not consulted; the caller decides what it means for its
+    operation.
+    """
+    field_rows = await fetch_study_fields_by_display_names(
+        pool_or_conn, spec=spec, study_idx=study_idx, display_names=[display_name]
+    )
+    field_row = field_rows.get(display_name)
+    if field_row is None:
+        raise MetadataUnknownFieldsError(spec.entity_kind, [display_name])
+
+    # Without the flag the value may repeat, and picking one of the matches
+    # would silently act on a sample the caller did not mean.
+    if not field_row.unique_in_study:
+        raise StudyFieldNotUniqueInStudyError(
+            entity_kind=spec.entity_kind,
+            study_idx=study_idx,
+            display_name=display_name,
+            study_field_idx=field_row.idx,
+        )
+
+    # Parse against the field's type so each value handed to the query below is
+    # in the form the column stores. The API lets only a text field declare
+    # unique_in_study, and text parses to itself; a wider type, which the
+    # schema allows, would let one unparseable value fail the whole request.
+    # Two values sent may parse alike.
+    sent_by_parsed: dict[str | Decimal | date | bool, list[str]] = {}
+    for value in values:
+        parsed = parse_text_for_data_type(display_name, field_row.data_type, value)
+        sent_by_parsed[parsed] = [*sent_by_parsed.get(parsed, []), value]
+
+    entity_idxs = await fetch_entity_idxs_by_unique_field_values(
+        pool_or_conn,
+        spec=spec,
+        study_field_idx=field_row.idx,
+        data_type=field_row.data_type,
+        values=list(sent_by_parsed),
+        tiers=tiers,
+    )
+
+    # Key each match by the value or values as sent
+    resolved = {
+        sent: entity_idx
+        for parsed, entity_idx in entity_idxs.items()
+        for sent in sent_by_parsed[parsed]
+    }
+    return resolved
 
 
 async def fetch_missing_value_reason_idxs_by_names(

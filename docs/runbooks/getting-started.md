@@ -5,19 +5,24 @@ with the run's reads stored in Qiita and a job you can watch — one for the who
 run on Illumina, one per prep_sample on PacBio. Read masking (host-filtering and
 the rest), alignment and feature tables come after this and are covered elsewhere.
 
-Steps 0 through 4 need nothing but your own account. Step 5 needs a
-`wet_lab_admin` account whichever platform you are on — it names a folder on the
-sequencer's filesystem, and naming one is reserved — so if you do not have that
-account, hand the last step to someone who does.
+Steps 0 through 4 need nothing but your own account, except preparing the
+preflight for submission at the end of step 4, which needs a `wet_lab_admin`
+account, as step 5 does — step 5 names a folder on the sequencer's filesystem, and
+naming one is reserved. If you do not have that account, hand both of those to
+someone who does.
 
-**Do the steps in order.** The submit reads a **pre-flight file** — the sheet
-describing your run — and for every row in it looks up a biosample and a study that
-must already be in Qiita. It matches them on their identifiers — accessions or
-the export IDs Qiita assigns — and if it cannot find one it tells you which and
-stops without creating anything. So the study comes first, then its biosamples,
-then a pre-flight file naming both by those identifiers, then the submit.
+**Do the steps in order.** The submit reads a **preflight file** — a SQLite file
+describing your run's input samples, plates, and projects — and for every row
+in it looks up the row's biosample and the study of each project the row belongs
+to, which must already be in Qiita. It matches them on their identifiers —
+accessions or the export IDs Qiita assigns — and if it cannot find one it tells
+you which and stops without creating anything. So the study is created first,
+then its biosamples, then a preflight file, and then the submit is run.
 
-You build the pre-flight file yourself, outside Qiita (step 4).
+The preflight file comes from whoever prepped the run; for a legacy run, you
+build it from the legacy samplesheet with `qiita run-preflight convert-legacy`.
+Either way, Qiita can then automatically create and link the biosamples for its
+extraction blanks (step 4).
 
 Examples use `https://qiita-miint.ucsd.edu/` — substitute your own site, its
 paths, and its protocol numbers. You need an account: sign-up is by invitation,
@@ -182,7 +187,7 @@ personally identifying information out of it.
 **Attributes.** A column headed with one of the reserved names `biosample_accession`,
 `ena_sample_accession`, `matrix_tube_id` or `metadata_checklist_name` sets that value
 on the biosample itself. `biosample_accession` and `matrix_tube_id` are identifiers
-that a pre-flight row can name a biosample by (step 4 lists all of those);
+that a preflight row can name a biosample by (step 4 lists all of those);
 `ena_sample_accession` holds the biosample's ENA sample accession, and
 `metadata_checklist_name` names the ENA checklist the biosample follows.
 `biosample_accession` comes from registering with NCBI BioSample, so follow the same
@@ -239,6 +244,13 @@ of a fixed list of terms, such as `feces`, `plasma`, `sea_water` or `control_bla
 ask your operator for the full list. A blank or other control is marked by a
 `control_*` term in it, which makes the biosample a control whatever its
 `host taxon id`.
+
+Extraction blanks need no biosample from this step if you prepare the preflight with
+`qiita run-preflight presubmit` in step 4 and the file has no other control type,
+because the command creates one for each blank that has none. Every other control
+type, and every row of the standard sample type, still needs a biosample: one
+created here, or an existing one linked to this study (step 4).
+
 
 ### The report and the approval code
 
@@ -407,21 +419,36 @@ attribute. Each of these can be done one biosample at a time
 The examples name the study by the `STUDY_EXPORT_ID` kept in step 2; `--study-idx` and
 the `STUDY_IDX` work in their place.
 
-## 4. Build the pre-flight file
+## 4. Build the preflight file
 
-The pre-flight file is a [kl-run-preflight](https://github.com/the-miint/kl-run-preflight)
+The preflight file is a [kl-run-preflight](https://github.com/the-miint/kl-run-preflight)
 SQLite file describing one sequencing run — its plates and their rows, its projects
-and the barcodes or indices for the platform. It is normally produced by whoever
-prepped the run. Qiita only reads it, and it has no command-line tool, so the
-snippets below are short Python.
+and the barcodes or indices for the platform.
+
+How you get the preflight file depends on the run:
+
+- **A run prepped with a preflight file.** Whoever prepped the run produces the
+  file, and sets its project and biosample identifiers (see "What Qiita takes
+  from it" below) while building it. You use that file as it is.
+- **A legacy run.** A legacy run has no preflight file; it has a legacy
+  samplesheet CSV instead. You build the preflight file yourself by running
+  `qiita run-preflight convert-legacy` on that CSV (see "Building a preflight for
+  a legacy run" below).
+
+Either way, a `wet_lab_admin` then usually runs `qiita run-preflight presubmit` on
+the preflight file before the run is submitted. That command checks the file
+against Qiita, links or creates the biosamples for its extraction blanks, and
+writes the identifiers it finds or creates into a copy of the file, which is the
+copy you submit (see "Prepare the preflight for submission" below, which also
+says when the command cannot be used).
 
 ### What Qiita takes from it
 
-| From the pre-flight file | Has to match |
+| From the preflight file | Has to match |
 |---|---|
-| each row's `biosample_accession`, `biosample_export_entity_id` and `matrix_tube_id` | a biosample you created in step 3 |
+| each row's `biosample_accession`, `biosample_export_entity_id` and `matrix_tube_id` | a biosample you created in step 3, or one that `qiita run-preflight presubmit` created for an extraction blank |
 | each row's project `bioproject_accession` and `study_export_entity_id` | a study you created in step 2 |
-| any extra projects on the plate (controls only) | further studies that row's biosample is already linked to |
+| any extra projects on the plate (controls only) | further studies that row's biosample is already linked to, or that `qiita run-preflight presubmit` links it to |
 
 The export IDs are assigned by Qiita: `export_entity_id` in the output of
 `qiita study create`, `qiita biosample bulk-create` and `qiita biosample create`.
@@ -440,8 +467,11 @@ qiita biosample lookup \
 ```
 
 Every project a row names must already be among its biosample's studies. A
-biosample starts out linked only to the study it was created in, so a control that
-names several projects needs a link to each of the others first:
+biosample starts out linked only to the study it was created in, so a biosample
+created for one project but named by a row under another, or a control that names
+several projects, needs a link to each of the others first. `qiita run-preflight
+presubmit` (below) makes the links an extraction blank needs to its plate's
+projects; you make every other link by hand:
 
 ```bash
 qiita biosample link --study-export-id "$OTHER_STUDY_EXPORT_ID" --biosample-idx "$BIOSAMPLE_IDX"
@@ -483,58 +513,144 @@ Qiita refuses the file outright — before creating anything — if:
 - The file does not describe exactly one run — zero runs is refused as well as
   two. This is checked first.
 - A row of the standard sample type has no project, or a control row has one.
-  The pre-flight file's two control types — an extraction blank and a
+  The preflight file's two control types — an extraction blank and a
   KatharoSeq positive control — both take their project from the plate, which is
   why neither may carry one of its own. Every other control, including any that
   belongs to one project, is a standard row with that project set. This is
   checked before the identifiers, so it is the only error you see until it is
   fixed.
 - A row's biosample, or a project it needs, has none of its identifiers set.
-  The pre-flight format allows them to be empty, so a file that is perfectly
+  The preflight format allows them to be empty, so a file that is perfectly
   valid otherwise can still be unusable here. This is the common one.
 - There are no usable rows left — rows marked `do_not_use` do not count.
 
 Those are the checks on the file's *contents*. A file Qiita cannot read at all
-— not a regular file, empty, or not a pre-flight database — is refused before
+— not a regular file, empty, or not a preflight database — is refused before
 any of them.
 
-### Filling in the identifiers
+### Building a preflight for a legacy run
 
-Build the file from the run's samplesheet CSV — the one describing the whole
-run, with its plates, projects and per-row detail, which is what
-`migrate_legacy_csv_to_db_file` reads. It is not `SampleSheet.csv`, the narrow
-file bcl-convert consumes; run_preflight *emits* that one. Then set identifiers
-that match what you created in steps 2 and 3 — here, the export IDs:
+Only a legacy run needs this step. A legacy run has no preflight file of its own;
+instead, it has a legacy samplesheet CSV, which describes the whole run, with its
+plates, projects and per-row detail. (That CSV is not `SampleSheet.csv`, the
+narrow file that bcl-convert consumes; run_preflight *emits* that one.) To get a
+preflight file for a legacy run, you run `qiita run-preflight convert-legacy` on
+its legacy samplesheet CSV.
 
-```python
-from run_preflight import (
-    load_db_file,
-    migrate_legacy_csv_to_db_file,
-    save_db_file,
-    set_input_sample_identifier,
-    set_project_identifier,
-)
+The command needs to know which Qiita study each project in the CSV belongs to,
+because Qiita finds each project's study through an identifier in the preflight
+file (see "What Qiita takes from it" above), and the legacy CSV carries none of
+those identifiers. You give it that with one `--project-study-export-id` flag
+per project. Each flag pairs the project's name, written exactly as it appears in
+the CSV, with the `export_entity_id` of the study you created for that project in
+step 2. For a run with two projects, `KnightLab_Run1` and `KnightLab_Run2`, whose
+studies have the export IDs `QS1` and `QS7`, the command is:
 
-migrate_legacy_csv_to_db_file("run.csv", "preflight.db")
-conn = load_db_file("preflight.db")
-set_project_identifier(conn, "study_export_entity_id", "QS1", project_name="KnightLab_Run1")
-set_input_sample_identifier(conn, "biosample_export_entity_id", "QB1", sample_name="SAMPLE-1")
-save_db_file(conn, "preflight.db")
-conn.close()
+```bash
+qiita run-preflight convert-legacy ./run.csv --output ./preflight.db \
+    --project-study-export-id KnightLab_Run1=QS1 \
+    --project-study-export-id KnightLab_Run2=QS7
 ```
 
-The first argument after the connection names the identifier to set:
-`study_export_entity_id` or `bioproject_accession` for a project, and
-`biosample_export_entity_id`, `biosample_accession` or `matrix_tube_id` for a
-biosample. Both calls find their target by **the pre-flight file's own names** —
-the project name in the sheet, and the sheet's sample name. Each call refuses
-rather than guessing if the name matches nothing or matches more than one row,
-and refuses an empty value. `load_db_file` works on a copy in memory, so nothing
-reaches the file until `save_db_file`.
+The command runs entirely on your machine and sends nothing to Qiita. It converts
+the CSV into a preflight file, sets each project's `study_export_entity_id` in it
+to the export ID you gave, writes the file to the path `--output` names, and
+prints that path as JSON. `--output` must name a file that does not exist yet;
+the command does not overwrite anything.
+
+Every project in the CSV must be given an export ID. If you leave a project out,
+or a `--project-study-export-id` names a project that is not in the CSV (for
+example, because of a typo in the name), the command lists every such project
+and writes no file. Correct the flags and run it again.
+
+The command does not set any biosample identifiers. If the file's only controls
+are extraction blanks, you do not need to set them yourself: running `qiita
+run-preflight presubmit` with `--check-legacy-sample-name` on the file fills them
+in for you, as long as the biosamples for its standard rows have been added to
+the Qiita database first (step 3), and each row's study has a field named
+`sample_name` whose values are unique within the study (see "Prepare the
+preflight for submission" below). A legacy run whose file has any other control
+type, such as a KatharoSeq positive control, is not yet supported for Qiita CLI
+users.
+
+### Prepare the preflight for submission
+
+Once the preflight file has its identifiers set, a `wet_lab_admin` (or above) can
+have Qiita check the file and fill in its extraction blanks, as shown below.
+Note that for a file built from a legacy run with `qiita run-preflight
+convert-legacy`, only the project identifiers are set, so add
+`--check-legacy-sample-name` to the command below; it fills in the rows'
+biosample identifiers, as described further down this section.
+
+```bash
+qiita run-preflight presubmit ./preflight.db --output ./preflight-with-export-ids.db
+```
+
+The command sends the file to Qiita, which, in one all-or-nothing step:
+
+- links each extraction blank whose identifiers name an existing, unretired
+  biosample to the studies of all the projects on its plate, where that link is
+  missing;
+- creates a biosample for each extraction blank that has no identifier, or only a
+  `matrix_tube_id` that no biosample has, linked to those studies and marked as a
+  blank, with the tube id if it had one;
+- checks that each row of the standard sample type names an existing biosample, and
+  changes nothing in Qiita for it.
+
+The command writes the file back, with the `biosample_export_entity_id` of each
+biosample it created, found by sample name, or found from an earlier run on the
+same file filled in, to the path `--output` names, and prints that path and any
+warnings as JSON:
+
+```text
+{
+  "output": "preflight-with-export-ids.db",
+  "warnings": [
+    {
+      "item_id": "input_sample_idx=12;run=…;plate=…",
+      "message": "sample_name 'SAMPLE-9': is flagged do-not-use, so presubmit leaves it out"
+    }
+  ]
+}
+```
+
+A warning names a row marked `do_not_use`, which is skipped; a study that a
+control's biosample was not linked to because that biosample is retired; or a
+study whose link to a control's biosample is retired, which presubmit leaves
+retired. None of these stops the command. `--output` must name a new file; the
+command does not overwrite anything, including the file you sent.
+
+If anything cannot be resolved — a project or biosample identifier that names
+nothing, a control type Qiita has no template for, two blanks to be created that
+share a `matrix_tube_id` — the command lists every problem and Qiita changes
+nothing. Only extraction blanks can be created this way. A file with any other
+control type, such as a KatharoSeq positive control, lists that control as a
+problem. A legacy run with such a file is not yet
+supported for Qiita CLI users (see "Building a preflight for a legacy run").
+
+A preflight built from a legacy samplesheet usually has no biosample identifier on
+its rows. With `--check-legacy-sample-name`, the command finds each such row's
+biosample by its sample name, in a field named `sample_name` that is unique within
+its project's study. It then writes that biosample's `biosample_export_entity_id`
+into the output, so the file needs no hand-editing before you submit it. This
+lookup is for preflights built from legacy samplesheets, and will be retired once
+preflights are built natively.
+
+If you need to run the command again before submitting, you can run it on the
+file it wrote or on the original, unchanged: a blank with no identifier gets the
+biosample that the first run created for it, not a second one. Do not edit or
+rebuild the original and run the command on that, because each blank with no
+identifier in a changed file gets a new biosample. If the command answers that
+another presubmit of the file created one of its controls first, nothing was
+written; run it again. Submit the file from the last run. Do not run the command
+on a file you have already submitted, because submitting its output would give the
+run a second pool.
 
 ### Submit the same file every time
 
-Qiita recognizes a pool by the exact contents of the pre-flight file you submit.
+Qiita recognizes a pool by the exact contents of the preflight file you submit. If
+you prepared the preflight with `qiita run-preflight presubmit`, that is the file
+its `--output` wrote.
 Submitting only reads the file — it never changes it, so a copy you cannot write
 to is fine — and a retry that sends the same file lands on the same pool.
 
@@ -558,7 +674,7 @@ it* — it is stored as given and re-opened on a compute node later.
 Your site allows run folders only under certain directories. A path outside them
 is refused at your terminal, listing the ones that are allowed, instead of being
 accepted and failing inside a job hours later. Ask your operator which they are.
-The pre-flight file is the exception: `--preflight-blob` is read off the machine
+The preflight file is the exception: `--preflight-blob` is read off the machine
 you are typing on and sent with the request, so that one does have to be local
 (step 4).
 
@@ -575,16 +691,16 @@ qiita prep-protocol list
 ```bash
 qiita submit-bcl-convert \
     --bcl-input-dir /sequencing/250520_M05314_0001_000000000-ABCDE \
-    --preflight-blob ./preflight.db \
+    --preflight-blob ./preflight-with-export-ids.db \
     --prep-protocol-idx 1
 ```
 
 The run's name and instrument model are read out of the run folder, so there are
 no flags for them. One command creates the run, the pool and one prep_sample per
-pre-flight row, then queues the demultiplexing job. Re-running is safe: it reuses
+preflight row, then queues the demultiplexing job. Re-running is safe: it reuses
 what it already made and adds only what is missing.
 
-Each prep_sample is labeled with the identifier the pre-flight file gives its
+Each prep_sample is labeled with the identifier the preflight file gives its
 row, which is also the prefix `bcl-convert` puts on that prep_sample's FASTQ
 files — so you can tell from a filename which one it belongs to. It is not the
 row's position in the sheet, so read it off the file rather than counting.
