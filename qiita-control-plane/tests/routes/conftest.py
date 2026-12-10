@@ -1281,7 +1281,7 @@ async def assert_sample_study_list(
         "studies": expected_studies,
         "count": len(expected_studies),
         "truncated": False,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert (resp.status_code, resp.json()) == (200, expected)
 

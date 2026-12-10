@@ -1540,7 +1540,7 @@ async def test_list_biosample_idxs_public_default_returns_payload(ctx):
         "idxs": [bs_idx],
         "count": 1,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
 
 
@@ -1565,7 +1565,7 @@ async def test_list_biosample_idxs_owner_returns_payload(ctx):
         "idxs": list(reversed(bs_idxs)),
         "count": 2,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert resp.json() == expected
 
@@ -1591,7 +1591,7 @@ async def test_list_biosample_idxs_viewer_access_returns_payload(ctx):
         "idxs": [],
         "count": 0,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert resp.json() == expected
 
@@ -1615,7 +1615,7 @@ async def test_list_biosample_idxs_wet_lab_admin_bypasses_access(ctx):
         "idxs": [bs_idx],
         "count": 1,
         "truncated": False,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert resp.json() == expected
 
@@ -1633,7 +1633,7 @@ async def test_list_biosample_idxs_system_admin_bypasses_access(ctx):
         "idxs": [],
         "count": 0,
         "truncated": False,
-        "caller_system_role": "system_admin",
+        "caller_system_role": SystemRole.SYSTEM_ADMIN,
     }
     assert resp.json() == expected
 
@@ -1667,7 +1667,7 @@ async def test_list_biosample_idxs_excludes_retired_link_and_retired_biosample(c
         "idxs": [active_idx],
         "count": 1,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert resp.json() == expected
 
@@ -1734,7 +1734,7 @@ async def test_get_biosample_owner_returns_response(ctx):
         "retired_at": None,
         "retire_reason": None,
         "global_metadata": {},
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert rj == expected
 
@@ -1785,7 +1785,7 @@ async def test_get_biosample_via_study_access_returns_response(ctx):
         "retired_at": None,
         "retire_reason": None,
         "global_metadata": {},
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert rj == expected
 
@@ -1826,7 +1826,7 @@ async def test_get_biosample_wet_lab_admin_bypasses_access(ctx):
         "retired_at": None,
         "retire_reason": None,
         "global_metadata": {},
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert rj == expected
 
@@ -1865,7 +1865,7 @@ async def test_get_biosample_system_admin_bypasses_access(ctx):
         "retired_at": None,
         "retire_reason": None,
         "global_metadata": {},
-        "caller_system_role": "system_admin",
+        "caller_system_role": SystemRole.SYSTEM_ADMIN,
     }
     assert rj == expected
 
@@ -1945,7 +1945,7 @@ async def test_get_biosample_carries_missing_reason_marker(ctx):
                 "value": {"kind": "missing_reason", "idx": reason_idx, "name": reason_name},
             },
         },
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     # _post_biosample injects the enforced-required host_taxon_id; it is not what
     # this test is about, so drop it before the whole-response comparison.
@@ -2031,7 +2031,7 @@ async def test_get_biosample_carries_terminology_term(ctx):
                 },
             },
         },
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     rj["global_metadata"].pop(BIOSAMPLE_FIELD_HOST_TAXON_ID, None)
     assert rj == expected
@@ -2492,7 +2492,7 @@ async def test_get_biosample_in_study_returns_global_and_local_metadata(ctx, own
                 "value": "OWNER-ID-1",
             }
         },
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert rj == expected
 
@@ -2543,7 +2543,7 @@ async def test_get_biosample_in_study_admin_tier_returns_response(ctx):
         "retire_reason": None,
         "global_metadata": {},
         "local_metadata": {},
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert rj == expected
 
@@ -2702,7 +2702,7 @@ async def test_patch_biosample_wet_lab_admin_happy_path(ctx):
         "retired_at": None,
         "retire_reason": None,
         "global_metadata": {},
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert rj == expected
 
