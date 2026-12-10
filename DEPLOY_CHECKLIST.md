@@ -25,7 +25,7 @@ _None yet._
 
 - `[operator]` (#1012) Run `make migrate` — adds `20261209000000_host_contig_flag_mask`: columns on `host_contig_flag` for a flag made by sequence, and a new, empty `host_contig_flag_mask_interval` table. No out-of-band setup.
 - `[operator]` (#1021) The same `make migrate` adds `20261210000000_metadata_field_tier_comment`: a new COMMENT on `qiita.metadata_field_tier`, no schema change.
-- `[operator]` (#N) The same `make migrate` adds `20261211000000_control_source_field`: inserts the `control_source` global biosample field (text, admin tier, not required); it fails if a `control_source` field already exists. No out-of-band setup.
+- `[operator]` (#1013) The same `make migrate` adds `20261211000000_control_source_field`: inserts the `control_source` global biosample field (text, admin tier, not required); it fails if a `control_source` field already exists. No out-of-band setup.
 
 ### 4. Deploy
 
@@ -55,7 +55,7 @@ _None yet._
   ids written in. The JSON body carries the preflight base64-encoded, so nginx's
   default 1 MiB request limit on REST locations applies (the largest of the 51
   preflights stored on 2026-12-04 was 520,192 bytes, about 694 KB once
-  encoded). (#N)
+  encoded). (#1013)
 - (#TBD) `DELETE /reference/{reference_idx}` answers `409`, even with `force`, for a reference that a processing run's or read mask's settings name (an amplicon run's SortMeRNA reference, a mask's host or SynDNA reference). Such a reference was deletable before.
 - (#TBD) `POST /feature-table` refuses (`409`) amplicon runs over different SortMeRNA references, which it used to merge; a client names one with the `sortmerna_reference` parameter (`{"name", "version"}`). The answer's `parameters` gains a `sortmerna_reference` key (a `{name, version}` object, or `null`), so a client that reads it as flat scalars needs updating.
 
