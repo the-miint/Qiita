@@ -1277,8 +1277,8 @@ class StudyListItem(BaseModel):
     handle, its title, and its BioProject and ENA study accessions. Both
     accession columns are nullable until their submissions succeed.
 
-    `study_idx` is None when only the study's public default admits the caller:
-    the public view (docs/architecture/data-model.md).
+    `study_idx` is None when the caller can read the study only through its
+    public default (the public view, docs/architecture/data-model.md).
     """
 
     study_idx: Annotated[int, Field(gt=0)] | None

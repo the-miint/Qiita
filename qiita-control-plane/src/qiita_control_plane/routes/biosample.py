@@ -1929,8 +1929,8 @@ async def list_studies_for_biosample(
     and above see every linked study; anyone else sees only the linked studies
     they may read (docs/architecture/data-model.md, "Who reads a study's data"),
     so the biosample's owner, admitted by ownership, can get an empty list.
-    A study only its public default admits the caller to is listed in the
-    public view, without its study_idx. Retired biosample_to_study links are
+    A study that the caller can read only through its public default is
+    listed without its study_idx. Retired biosample_to_study links are
     excluded. The `truncated` flag indicates the underlying set exceeded the
     hard cap.
     """
