@@ -2906,9 +2906,10 @@ async def fetch_global_field_terms(
     spec: EntityMetadataSpec,
     internal_name: str,
 ) -> list[asyncpg.Record]:
-    """Return (term_id, label, is_obsolete) for every term in the terminology
-    bound to the global field `internal_name` of spec.global_field_table, in byte
-    order of term_id, so the order does not move with the server's locale.
+    """Return (term_id, label, alternate_label, is_obsolete) for every term in
+    the terminology bound to the global field `internal_name` of
+    spec.global_field_table, in byte order of term_id, so the order does not move
+    with the server's locale.
     Obsolete terms are included.
 
     Takes a connection so the caller can hold every read to one snapshot.
@@ -2925,32 +2926,25 @@ async def fetch_global_field_terms(
         raise GlobalFieldTermsRefused(
             GlobalFieldTermsRefusal.NO_TERMINOLOGY,
             f"global field {internal_name!r} has data type"
-            f" {str(field['data_type'])!r}, not a terminology",
+            f" {field['data_type']!r}, not a terminology",
         )
 
-    # Count no further than one past the cap before sorting: no index serves
-    # the byte-order sort, so sorting or counting a terminology of millions
-    # would read all of it on every request.
-    probed = await conn.fetchval(
-        "SELECT count(*) FROM (SELECT 1 FROM qiita.terminology_term"
-        " WHERE terminology_idx = $1 LIMIT $2) AS capped",
+    # No is_obsolete filter: an import accepts an obsolete term, so the list a
+    # user writes a file from has to hold it too.
+    rows = await conn.fetch(
+        "WITH capped AS ("
+        " SELECT term_id, label, alternate_label, is_obsolete FROM qiita.terminology_term"
+        " WHERE terminology_idx = $1 LIMIT $2)"
+        ' SELECT * FROM capped ORDER BY term_id COLLATE "C"',
         field["terminology_idx"],
         MAX_GLOBAL_FIELD_TERMS + 1,
     )
-    if probed > MAX_GLOBAL_FIELD_TERMS:
+    if len(rows) > MAX_GLOBAL_FIELD_TERMS:
         raise GlobalFieldTermsRefused(
             GlobalFieldTermsRefusal.TOO_MANY_TERMS,
             f"global field {internal_name!r} has more than {MAX_GLOBAL_FIELD_TERMS}"
             " terms, the most a response lists",
         )
-    # No is_obsolete filter: an import accepts an obsolete term, so the list a
-    # user writes a file from has to hold it too.
-    rows = await conn.fetch(
-        "SELECT term_id, label, is_obsolete FROM qiita.terminology_term"
-        " WHERE terminology_idx = $1"
-        ' ORDER BY term_id COLLATE "C"',
-        field["terminology_idx"],
-    )
     return rows
 
 

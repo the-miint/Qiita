@@ -34,8 +34,13 @@ def test_list_global_fields_gets_the_registry_with_no_parameters(monkeypatch, su
 
 
 _TERMS_BODY = [
-    {"term_id": "control_blank", "label": "control blank", "is_obsolete": False},
-    {"term_id": "feces", "label": "feces", "is_obsolete": False},
+    {
+        "term_id": "control_blank",
+        "label": "control blank",
+        "alternate_label": None,
+        "is_obsolete": False,
+    },
+    {"term_id": "feces", "label": "feces", "alternate_label": None, "is_obsolete": False},
 ]
 
 

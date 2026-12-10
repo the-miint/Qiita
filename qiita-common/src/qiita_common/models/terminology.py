@@ -129,6 +129,7 @@ class TerminologyTermResponse(BaseModel):
 
     term_id: str
     label: str
+    alternate_label: str | None
     is_obsolete: bool
 
 

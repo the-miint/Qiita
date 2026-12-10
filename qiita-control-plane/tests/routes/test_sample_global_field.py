@@ -249,7 +249,7 @@ def _term_url(surface: SampleFieldSurface, internal_name: str) -> str:
 @pytest.mark.parametrize("surface", SURFACES)
 async def test_list_global_field_terms_in_byte_order_with_obsolete(ctx, surface):
     """Tests the case where a terminology-typed field's terms are listed: each
-    comes back as its term_id, label and is_obsolete, obsolete ones included, in
+    comes back as its term_id, label, alternate_label and is_obsolete, obsolete ones included, in
     byte order of term_id. The ids are chosen so a locale collation (case-folded,
     underscore-blind) would order them differently, and one label is empty,
     which the table allows."""
@@ -265,28 +265,28 @@ async def test_list_global_field_terms_in_byte_order_with_obsolete(ctx, surface)
 
     assert resp.status_code == 200, resp.text
     assert resp.json() == [
-        {"term_id": "B", "label": "", "is_obsolete": False},
-        {"term_id": "a", "label": "a label", "is_obsolete": False},
-        {"term_id": "a_b", "label": "a_b label", "is_obsolete": True},
-        {"term_id": "ab", "label": "ab label", "is_obsolete": False},
+        {"term_id": "B", "label": "", "alternate_label": None, "is_obsolete": False},
+        {"term_id": "a", "label": "a label", "alternate_label": None, "is_obsolete": False},
+        {"term_id": "a_b", "label": "a_b label", "alternate_label": None, "is_obsolete": True},
+        {"term_id": "ab", "label": "ab label", "alternate_label": None, "is_obsolete": False},
     ]
 
 
 # The terms the seed migration binds to `qiita sample type`, in byte order of
 # term_id. A migration that adds a term adds it here.
 _SEEDED_QIITA_SAMPLE_TYPE_TERMS = [
-    ("aquarium_water", "aquarium water"),
-    ("artificial_sea_water", "artificial sea water"),
-    ("cerebrospinal_fluid", "cerebrospinal fluid"),
-    ("control_blank", "control blank"),
-    ("control_sea_water", "control sea water"),
-    ("control_spike_in", "control spike in"),
-    ("control_sterile_water", "control sterile water"),
-    ("estuarine_water_filter", "estuarine water filter"),
-    ("feces", "feces"),
-    ("plasma", "plasma"),
-    ("sea_water", "sea water"),
-    ("sea_water_filter", "sea water filter"),
+    ("aquarium_water", "aquarium water", None),
+    ("artificial_sea_water", "artificial sea water", None),
+    ("cerebrospinal_fluid", "cerebrospinal fluid", "CSF"),
+    ("control_blank", "control blank", None),
+    ("control_sea_water", "control sea water", None),
+    ("control_spike_in", "control spike in", None),
+    ("control_sterile_water", "control sterile water", None),
+    ("estuarine_water_filter", "estuarine water filter", None),
+    ("feces", "feces", None),
+    ("plasma", "plasma", None),
+    ("sea_water", "sea water", None),
+    ("sea_water_filter", "sea water filter", None),
 ]
 
 
@@ -299,8 +299,8 @@ async def test_list_global_field_terms_qiita_sample_type(ctx):
 
     assert resp.status_code == 200, resp.text
     assert resp.json() == [
-        {"term_id": term_id, "label": label, "is_obsolete": False}
-        for term_id, label in _SEEDED_QIITA_SAMPLE_TYPE_TERMS
+        {"term_id": term_id, "label": label, "alternate_label": alt, "is_obsolete": False}
+        for term_id, label, alt in _SEEDED_QIITA_SAMPLE_TYPE_TERMS
     ]
 
 
