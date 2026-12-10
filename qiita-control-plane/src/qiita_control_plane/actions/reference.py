@@ -345,7 +345,7 @@ async def delete_reference_cascade(
     Postgres sees from outside the reference graph: `qiita.assembly_membership`.
 
     Returns the per-table delete counts for the caller's response."""
-    # Orphan features: this reference's features that nothing else claims.
+    # Orphan features: this reference's features that no other reference or assembly claims.
     #
     # A reference claims a feature in TWO ways, and both count: as a member
     # (reference_membership — a whole sequence, indexed and aligned against) or as
