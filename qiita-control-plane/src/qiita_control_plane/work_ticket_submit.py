@@ -839,7 +839,6 @@ async def _gate_submission(
     return scope_target
 
 
-@raises(401, 403, 404, 410, 422)
 async def _gate_follow_on(
     *,
     pool: asyncpg.Pool,

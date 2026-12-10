@@ -121,7 +121,7 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
-from ..error_responses import error_responses, raises
+from ..error_responses import error_responses
 from ..natural_key_resolution import classify_roster, fetch_roster_facts
 from ..preflight_presubmit import (
     LegacySampleNameFieldError,
@@ -529,7 +529,6 @@ async def _with_import_error_mapping[T](
 
 
 @contextlib.asynccontextmanager
-@raises(503)
 async def _named_row_errors(i: int, row: BiosampleImportRequest, study_idx: int):
     """Name the bulk row a failure came from. A transient 503 (a deadlock, or a
     lock wait that timed out) is the batch's, not the row's: it keeps its
@@ -1732,7 +1731,7 @@ async def patch_biosample_metadata(
 # same-pattern-ok: cross-entity twins of the sequenced_sample field-exception routes.
 # The decorators, path, scopes, spec and entity binding are the whole per-entity
 # declaration; the contract lives in the shared helpers they call.
-@router.get(PATH_BIOSAMPLE_FIELD_EXCEPTION, responses=error_responses(409))
+@router.get(PATH_BIOSAMPLE_FIELD_EXCEPTION)
 async def get_biosample_field_exception(
     study_idx: Annotated[int, Field(gt=0)],
     biosample_idx: Annotated[int, Field(gt=0)],

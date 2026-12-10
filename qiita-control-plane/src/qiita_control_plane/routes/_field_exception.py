@@ -20,6 +20,7 @@ from qiita_common.models import (
 )
 
 from ..auth.guards import resource_not_found_detail, resource_retired_detail, tier_at_least
+from ..error_responses import raises
 from ..repositories._sample_helpers import (
     EntityMetadataSpec,
     FieldExceptionSlot,
@@ -192,6 +193,7 @@ def _map(
     return response, etag_for_updated_at(row["updated_at"])
 
 
+@raises(403, 404)  # a read answers a retired entity 404
 async def read_and_map_field_exception(
     conn: asyncpg.Connection,
     *,

@@ -27,7 +27,7 @@ Each route lists the error statuses it can answer. A route declares what its own
 body raises with `responses=error_responses(...)`, and a dependency declares its
 statuses with `@raises(...)`, which reach every route that depends on it. Both live
 in `qiita-control-plane/src/qiita_control_plane/error_responses.py`, which says what
-each status means and which statuses are left out.
+each status means.
 `tests/test_openapi_error_responses.py` reads the code and fails when a route can
 answer a status it does not declare, or declares one nothing it runs raises.
 

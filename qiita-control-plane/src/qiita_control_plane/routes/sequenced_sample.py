@@ -924,7 +924,7 @@ async def patch_sequenced_sample_metadata(
 # same-pattern-ok: cross-entity twins of the biosample field-exception routes.
 # The decorators, path, scopes, spec and entity binding are the whole per-entity
 # declaration; the contract lives in the shared helpers they call.
-@study_scoped_router.get(PATH_SEQUENCED_SAMPLE_FIELD_EXCEPTION, responses=error_responses(409))
+@study_scoped_router.get(PATH_SEQUENCED_SAMPLE_FIELD_EXCEPTION)
 async def get_sequenced_sample_field_exception(
     study_idx: Annotated[int, Field(gt=0)],
     sequenced_sample_idx: Annotated[int, Field(gt=0)],

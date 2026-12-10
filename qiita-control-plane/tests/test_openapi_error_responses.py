@@ -1,219 +1,177 @@
 """The OpenAPI spec declares every error status each route can answer.
 
 The statuses are read from the code, not listed here: a route answers what its
-own body raises, directly or through the package functions it calls, and what
-its dependencies declare with `raises`. A status the reader cannot see (one
-chosen at runtime) must be declared with `raises` on the function that chooses
-it. A 500 is an unplanned failure any route can answer, so it is not declared,
-nor are the answers `BEARER_RESOLUTION_STATUSES` names.
+own body raises, directly or through the package functions it calls by name,
+and what its dependencies declare with `raises`. A status chosen at runtime must
+be declared with `raises` on the function that chooses it. A 500 is an unplanned
+failure any route can answer, so it is not declared.
+
+The reader follows a call only by name or `module.name`; it does not follow a
+method call or a callable passed as an argument, nor read an error `Response`
+a route returns.
 
 Pure unit: the app is imported, not started, and the source is parsed.
 """
 
 import ast
-import importlib
 import inspect
+import textwrap
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cache
-from pathlib import Path
+from typing import Any
 
 import pytest
+from fastapi.dependencies.utils import get_flat_params
 from fastapi.routing import APIRoute
 from starlette import status as starlette_status
 
-from qiita_control_plane.error_responses import (
-    BEARER_RESOLUTION_STATUSES,
-    RAISES_ATTR,
-    dependency_statuses,
-)
+from qiita_control_plane.error_responses import RAISES_ATTR, dependency_statuses
 from qiita_control_plane.main import app
 
 _PACKAGE = "qiita_control_plane"
-_PACKAGE_DIR = Path(importlib.import_module(_PACKAGE).__file__).parent
 _UNDECLARED = frozenset({500})
 _STATUS_NAMES = {
     name: int(name.split("_")[1]) for name in dir(starlette_status) if name.startswith("HTTP_")
 }
-_ROUTE_VERBS = frozenset({"get", "post", "put", "patch", "delete"})
+# What resolving a JWT bearer answers beyond the 401 that `get_current_principal`
+# declares; that mark says why they are left off the dependency.
+_BEARER_RESOLUTION_STATUSES = {
+    "qiita_control_plane.auth.principal._create_human_from_oidc": frozenset({409}),
+    "qiita_control_plane.auth.principal.get_oidc_verifier": frozenset({503}),
+}
+# An HTTPException whose status the reader cannot read.
+_UNREADABLE = -1
 
-type FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
+type Fn = Callable[..., Any]
 
 
 @dataclass
-class _Module:
-    name: str
-    tree: ast.Module
-    imports: dict[str, tuple[str, str | None]] = field(default_factory=dict)
-    top_level: dict[str, FunctionNode] = field(default_factory=dict)
-    by_line: dict[int, FunctionNode] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
 class _Scan:
-    statuses: frozenset[int]
+    statuses: set[int] = field(default_factory=set)
     # Functions that raise an HTTPException whose status is not a literal.
-    unreadable: frozenset[str]
+    unreadable: set[str] = field(default_factory=set)
+    # Functions whose `raises` mark the scan took in place of their body.
+    marked: set[Fn] = field(default_factory=set)
 
 
-def _module_name(path: Path) -> str:
-    parts = (_PACKAGE, *path.relative_to(_PACKAGE_DIR).with_suffix("").parts)
-    return ".".join(parts).removesuffix(".__init__")
+def _name(fn: Fn) -> str:
+    return f"{fn.__module__}.{fn.__qualname__}"
 
 
-def _absolute(module: str, is_package: bool, level: int, target: str | None) -> str:
-    base = module.split(".") if is_package else module.split(".")[:-1]
-    if level > 1:
-        base = base[: len(base) - (level - 1)]
-    return ".".join([*base, *([target] if target else [])])
+def _in_package(fn: object) -> bool:
+    return inspect.isfunction(fn) and fn.__module__.startswith(_PACKAGE)
 
 
 @cache
-def _modules() -> dict[str, _Module]:
-    modules: dict[str, _Module] = {}
-    for path in _PACKAGE_DIR.rglob("*.py"):
-        name = _module_name(path)
-        module = _Module(name=name, tree=ast.parse(path.read_text(), filename=str(path)))
-        for node in ast.walk(module.tree):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                # A function's code starts at its first decorator, if it has one.
-                start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
-                module.by_line[start] = node
-        for node in module.tree.body:
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                module.top_level[node.name] = node
-            elif isinstance(node, ast.ImportFrom):
-                source = (
-                    _absolute(name, path.name == "__init__.py", node.level, node.module)
-                    if node.level
-                    else node.module or ""
-                )
-                for alias in node.names:
-                    local = alias.asname or alias.name
-                    submodule = f"{source}.{alias.name}"
-                    if (_PACKAGE_DIR.parent / Path(*submodule.split("."))).with_suffix(
-                        ".py"
-                    ).exists() or (
-                        _PACKAGE_DIR.parent / Path(*submodule.split(".")) / "__init__.py"
-                    ).exists():
-                        module.imports[local] = (submodule, None)
-                    else:
-                        module.imports[local] = (source, alias.name)
-        modules[name] = module
-    return modules
+def _body(fn: Fn) -> ast.Module:
+    """`fn`'s body: not its decorators, nor its default values (a route's Depends)."""
+    node = ast.parse(textwrap.dedent(inspect.getsource(fn))).body[0]
+    assert isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef), _name(fn)
+    return ast.Module(body=node.body, type_ignores=[])
 
 
-def _resolve(module: str, name: str, depth: int = 0) -> tuple[str, FunctionNode] | None:
-    """The definition `name` refers to in `module`, through re-exports."""
-    found = _modules().get(module)
-    if found is None or depth > 5:
-        return None
-    if name in found.top_level:
-        return module, found.top_level[name]
-    target = found.imports.get(name)
-    if target is None or target[1] is None:
-        return None
-    return _resolve(target[0], target[1], depth + 1)
+def _namespace(fn: Fn) -> dict[str, Any]:
+    closure = zip(fn.__code__.co_freevars, fn.__closure__ or (), strict=True)
+    return {**fn.__globals__, **{name: cell.cell_contents for name, cell in closure}}
 
 
-def _status_of(node: ast.expr) -> int | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, int):
-        return node.value
-    if isinstance(node, ast.Attribute) and node.attr in _STATUS_NAMES:
-        return _STATUS_NAMES[node.attr]
-    return None
-
-
-def _declared_raises(node: FunctionNode) -> frozenset[int] | None:
-    """The statuses a `@raises(...)` decorator on `node` declares, if it has one."""
-    for decorator in node.decorator_list:
-        if (
-            isinstance(decorator, ast.Call)
-            and isinstance(decorator.func, ast.Name)
-            and decorator.func.id == "raises"
+def _http_exception_statuses(fn: Fn) -> list[int]:
+    """The status of each `HTTPException(...)` in `fn`'s body, `_UNREADABLE` for
+    one that is not a literal. A status copied from the HTTPException an
+    `except` clause caught re-raises a status the body already counted."""
+    node = _body(fn)
+    caught = {
+        h.name
+        for h in ast.walk(node)
+        if isinstance(h, ast.ExceptHandler)
+        and isinstance(h.type, ast.Name)
+        and h.type.id == "HTTPException"
+    }
+    found: list[int] = []
+    for call in ast.walk(node):
+        if not (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "HTTPException"
         ):
-            statuses = [_status_of(arg) for arg in decorator.args]
-            assert None not in statuses, f"@raises on {node.name} takes literal statuses"
-            return frozenset(s for s in statuses if s is not None)
-    return None
+            continue
+        value = {k.arg: k.value for k in call.keywords}.get(
+            "status_code", call.args[0] if call.args else None
+        )
+        match value:
+            case ast.Constant(value=int(status)):
+                found.append(status)
+            case ast.Attribute(attr=attr) if attr in _STATUS_NAMES:
+                found.append(_STATUS_NAMES[attr])
+            case ast.Attribute(value=ast.Name(id=name), attr="status_code") if name in caught:
+                pass
+            case _:
+                found.append(_UNREADABLE)
+    return found
 
 
-def _callee(module: str, call: ast.Call) -> tuple[str, FunctionNode] | None:
-    func = call.func
-    if isinstance(func, ast.Name):
-        return _resolve(module, func.id)
-    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-        target = _modules()[module].imports.get(func.value.id)
-        if target is not None and target[1] is None:
-            return _resolve(target[0], func.attr)
-    return None
+def _callees(fn: Fn) -> list[Fn]:
+    """The package functions `fn`'s body calls by name or `module.name`."""
+    namespace = _namespace(fn)
+    found: list[Fn] = []
+    for call in ast.walk(_body(fn)):
+        if not isinstance(call, ast.Call):
+            continue
+        match call.func:
+            case ast.Name(id=name):
+                target = namespace.get(name)
+            case ast.Attribute(value=ast.Name(id=name), attr=attr) if inspect.ismodule(
+                namespace.get(name)
+            ):
+                target = getattr(namespace[name], attr, None)
+            case _:
+                continue
+        if target is not None and _in_package(inspect.unwrap(target)):
+            found.append(target)
+    return found
 
 
-def _body_scan(
-    module: str,
-    node: FunctionNode,
-    stack: frozenset[int] = frozenset(),
-    *,
-    bearer_exempt: bool = False,
-) -> _Scan:
-    """What `node`'s body raises: its own HTTPExceptions, and what each package
+def _scan(fn: Fn, *, bearer_exempt: bool = False) -> _Scan:
+    """What `fn`'s body raises: its own HTTPExceptions, and what each package
     function it calls raises, taking a callee's `raises` mark over its body.
-    Default argument values (a route's Depends) are not the body. With
-    `bearer_exempt`, the answers BEARER_RESOLUTION_STATUSES names are left out,
-    for a dependency that resolves the caller's bearer on every route."""
-    statuses: set[int] = set()
-    unreadable: set[str] = set()
-    for statement in node.body:
-        for call in ast.walk(statement):
-            if not isinstance(call, ast.Call):
-                continue
-            if isinstance(call.func, ast.Name) and call.func.id == "HTTPException":
-                keywords = {k.arg: k.value for k in call.keywords}
-                value = keywords.get("status_code", call.args[0] if call.args else None)
-                status = _status_of(value) if value is not None else None
-                if status is None:
-                    unreadable.add(f"{module}.{node.name}")
-                else:
-                    statuses.add(status)
-                continue
-            callee = _callee(module, call)
-            if callee is None or id(callee[1]) in stack:
-                continue
-            declared = _declared_raises(callee[1])
-            if declared is not None:
-                statuses |= declared
-                continue
-            inner = _body_scan(*callee, stack | {id(node)}, bearer_exempt=bearer_exempt)
-            exempt = (
-                BEARER_RESOLUTION_STATUSES.get(f"{callee[0]}.{callee[1].name}", frozenset())
-                if bearer_exempt
-                else frozenset()
-            )
-            statuses |= inner.statuses - exempt
-            unreadable |= inner.unreadable
-    return _Scan(frozenset(statuses - _UNDECLARED), frozenset(unreadable))
-
-
-def _node_of(fn: object) -> tuple[str, FunctionNode] | None:
-    fn = inspect.unwrap(fn)  # type: ignore[arg-type]
-    code = getattr(fn, "__code__", None)
-    module = getattr(fn, "__module__", "")
-    if code is None or not module.startswith(_PACKAGE):
-        return None
-    node = _modules()[module].by_line.get(code.co_firstlineno)
-    return (module, node) if node is not None else None
+    With `bearer_exempt`, `_BEARER_RESOLUTION_STATUSES` are left out."""
+    scan = _Scan()
+    seen: set[Fn] = set()
+    stack: list[Fn] = [fn]
+    while stack:
+        callee = stack.pop()
+        body = inspect.unwrap(callee)
+        if body in seen:
+            continue
+        seen.add(body)
+        marked = getattr(callee, RAISES_ATTR, None)
+        if marked is not None and callee is not fn:
+            scan.statuses |= marked
+            scan.marked.add(callee)
+            continue
+        exempt = _BEARER_RESOLUTION_STATUSES.get(_name(body), ()) if bearer_exempt else ()
+        for status in _http_exception_statuses(body):
+            if status == _UNREADABLE:
+                scan.unreadable.add(_name(body))
+            elif status not in exempt:
+                scan.statuses.add(status)
+        stack.extend(_callees(body))
+    scan.statuses -= _UNDECLARED
+    return scan
 
 
 def _routes() -> list[APIRoute]:
     return [r for r in app.routes if isinstance(r, APIRoute) and r.include_in_schema]
 
 
-def _dependencies() -> dict[str, object]:
-    found: dict[str, object] = {}
+def _dependencies() -> dict[str, Fn]:
+    found: dict[str, Fn] = {}
 
     def walk(dependant) -> None:
         for dep in dependant.dependencies:
-            if dep.call is not None and _node_of(dep.call) is not None:
-                found[f"{dep.call.__module__}.{dep.call.__qualname__}"] = dep.call
+            if dep.call is not None and _in_package(inspect.unwrap(dep.call)):
+                found[_name(dep.call)] = dep.call
             walk(dep)
 
     for route in _routes():
@@ -230,15 +188,18 @@ def _declared(route: APIRoute) -> set[int]:
     return statuses
 
 
+def _validates_request(route: APIRoute) -> bool:
+    """Whether FastAPI answers 422 on this route for a request that fails validation."""
+    return bool(get_flat_params(route.dependant) or route.body_field)
+
+
 def _label(route: APIRoute) -> str:
     return f"{'/'.join(sorted(route.methods))} {route.path_format}"
 
 
 @pytest.mark.parametrize("route", _routes(), ids=_label)
 def test_route_declares_every_status_it_can_answer(route: APIRoute) -> None:
-    located = _node_of(route.endpoint)
-    assert located is not None, f"cannot locate the source of {_label(route)}"
-    scan = _body_scan(*located)
+    scan = _scan(route.endpoint)
     assert not scan.unreadable, (
         f"{_label(route)}: these raise a status chosen at runtime; mark each with"
         f" @raises(...) from qiita_control_plane.error_responses: {sorted(scan.unreadable)}"
@@ -249,9 +210,9 @@ def test_route_declares_every_status_it_can_answer(route: APIRoute) -> None:
 
 @pytest.mark.parametrize("route", _routes(), ids=_label)
 def test_route_declares_no_status_it_cannot_answer(route: APIRoute) -> None:
-    located = _node_of(route.endpoint)
-    assert located is not None
-    answerable = _body_scan(*located).statuses | dependency_statuses(route) | {422}
+    answerable = _scan(route.endpoint).statuses | dependency_statuses(route)
+    if _validates_request(route):
+        answerable.add(422)
     extra = _declared(route) - answerable
     assert not extra, f"{_label(route)} declares {sorted(extra)}, which nothing it runs raises"
 
@@ -259,40 +220,27 @@ def test_route_declares_no_status_it_cannot_answer(route: APIRoute) -> None:
 @pytest.mark.parametrize("name", sorted(_dependencies()))
 def test_dependency_declares_what_its_body_raises(name: str) -> None:
     fn = _dependencies()[name]
-    scan = _body_scan(*_node_of(fn), bearer_exempt=True)  # type: ignore[misc]
-    declared = getattr(fn, RAISES_ATTR, frozenset())
+    scan = _scan(fn, bearer_exempt=True)
     assert not scan.unreadable, f"{name}: a status chosen at runtime in {sorted(scan.unreadable)}"
-    missing = scan.statuses - declared
+    missing = scan.statuses - getattr(fn, RAISES_ATTR, frozenset())
     assert not missing, f"{name} raises {sorted(missing)}; declare them with @raises(...)"
 
 
-def _marked_functions() -> list[tuple[str, FunctionNode]]:
-    return [
-        (module.name, node)
-        for module in _modules().values()
-        for node in module.by_line.values()
-        if _declared_raises(node) is not None
-    ]
-
-
-@pytest.mark.parametrize("marked", _marked_functions(), ids=lambda m: f"{m[0]}.{m[1].name}")
-def test_raises_mark_covers_the_literal_statuses(marked: tuple[str, FunctionNode]) -> None:
+def test_raises_mark_covers_the_literal_statuses() -> None:
     """A mark may narrow what a callee declares (it knows the arguments it passes),
     but not leave out a status its own body raises."""
-    module, node = marked
-    declared = _declared_raises(node)
-    own = {
-        _status_of(keyword.value)
-        for call in ast.walk(node)
-        if isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Name)
-        and call.func.id == "HTTPException"
-        for keyword in call.keywords
-        if keyword.arg == "status_code"
-    } - {None, *_UNDECLARED}
-    assert own <= declared, (
-        f"{module}.{node.name} raises {sorted(own - declared)} beyond its @raises"
-    )
+    marked = {fn for route in _routes() for fn in _scan(route.endpoint).marked}
+    marked |= {fn for fn in _dependencies().values() if hasattr(fn, RAISES_ATTR)}
+    uncovered = {
+        _name(fn): sorted(own)
+        for fn in marked
+        if (
+            own := set(_http_exception_statuses(inspect.unwrap(fn)))
+            - {_UNREADABLE, *_UNDECLARED}
+            - getattr(fn, RAISES_ATTR)
+        )
+    }
+    assert not uncovered, f"these raise statuses beyond their @raises: {uncovered}"
 
 
 def test_every_declared_422_can_find_the_validation_schema() -> None:
@@ -301,9 +249,7 @@ def test_every_declared_422_can_find_the_validation_schema() -> None:
     assert "HTTPValidationError" in app.openapi()["components"]["schemas"]
 
 
-def test_reader_finds_every_route_and_a_known_status() -> None:
-    """Guard the reader itself: it locates every route, and it reads a status
-    that a route body is known to raise through a helper."""
-    assert all(_node_of(route.endpoint) is not None for route in _routes())
+def test_reader_follows_a_helper_to_a_known_status() -> None:
+    """Guard the reader itself: it reads a status a route body raises through a helper."""
     roster = next(r for r in _routes() if r.name == "resolve_biosample_roster")
-    assert 422 in _body_scan(*_node_of(roster.endpoint)).statuses  # type: ignore[misc]
+    assert 422 in _scan(roster.endpoint).statuses

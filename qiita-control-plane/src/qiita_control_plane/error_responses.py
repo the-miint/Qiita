@@ -4,12 +4,7 @@ Each status's meaning is written once, here. A route declares the statuses its
 own body can answer by number, `responses=error_responses(404, 409)`, and a
 FastAPI dependency declares its own with `raises`, so a status a guard answers
 reaches every route that depends on the guard (`declare_dependency_errors`).
-
-A test holds both to the code: it reads each route's body and each
-dependency's body for the statuses they raise, and fails when one is not
-declared. Where a status is not a literal the test can read
-(one chosen at runtime), the function that raises it declares the set with
-`raises`, and the test reads that instead of the body.
+A helper whose status is chosen at runtime declares the set with `raises` too.
 """
 
 from collections.abc import Callable, Iterator
@@ -21,17 +16,6 @@ from fastapi.routing import APIRoute
 
 # The attribute `raises` sets on a function.
 RAISES_ATTR = "qiita_raises"
-
-# Answers that resolving a JWT bearer can give on any route a human calls: a 409
-# when a first sign-in's email belongs to another identity, and a 503 when the
-# deployment cannot verify JWTs at all. The dependency that resolves the bearer
-# for every route does not declare them, since on every route they would bury
-# the 409s and 503s that say something about the route; a route that resolves a
-# bearer in its own body (signing in) declares them. Keyed by the raising function.
-BEARER_RESOLUTION_STATUSES: dict[str, frozenset[int]] = {
-    "qiita_control_plane.auth.principal._create_human_from_oidc": frozenset({409}),
-    "qiita_control_plane.auth.principal.get_oidc_verifier": frozenset({503}),
-}
 
 # An error body: FastAPI's HTTPException answer, `{"detail": ...}`. `detail` is a
 # string unless the status's description says otherwise.
@@ -78,8 +62,7 @@ _DESCRIPTIONS: dict[int, str] = {
     502: "A service this route calls answered with an error.",
     503: (
         "The service cannot answer now. With a Retry-After header, the identical"
-        " request can be retried after it; without one, a part of the service is"
-        " not configured and an operator must act."
+        " request can be retried after it; without one, detail says why."
     ),
 }
 
