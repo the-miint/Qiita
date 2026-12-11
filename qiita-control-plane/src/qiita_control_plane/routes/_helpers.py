@@ -7,7 +7,7 @@ endpoints — same input shape, same on-the-wire output.
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, NoReturn, get_args
+from typing import Literal, NoReturn, get_args
 
 import asyncpg
 from fastapi import HTTPException
@@ -69,7 +69,7 @@ from ..definition_similarity import (
     load_groups,
 )
 from ..deps import TxConnFactory
-from ..error_responses import raises
+from ..error_responses import error_response, error_responses, raises
 from ..repositories._sample_helpers import (
     ConflictingValueDifferentStudyError,
     ConflictingValueSameStudyError,
@@ -1747,14 +1747,14 @@ def map_global_field_row[T: SampleGlobalFieldResponse](
     return validated
 
 
-GLOBAL_FIELD_TERMS_RESPONSES: dict[int | str, dict[str, Any]] = {
-    404: {"description": "No terminology-typed global field has this internal_name"},
-    409: {
+GLOBAL_FIELD_TERMS_RESPONSES = error_responses(404, 409) | {
+    409: error_response(409)
+    | {
         "description": (
             "The field's terms cannot be listed; detail is {detail, reason}, reason"
             f" one of {', '.join(r.value for r in GlobalFieldTermsRefusal)}"
         )
-    },
+    }
 }
 
 
