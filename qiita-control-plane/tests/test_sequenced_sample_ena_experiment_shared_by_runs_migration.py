@@ -13,6 +13,7 @@ applied; each test runs the halves in a transaction that it rolls back.
 """
 
 import asyncio
+import contextlib
 import secrets
 
 import asyncpg
@@ -300,6 +301,88 @@ async def test_releasing_the_last_holder_waits_for_a_new_holder_and_keeps_the_cl
             if not committed:
                 await adder_tr.rollback()
             await _clear_experiments(mig["pool"], mig["lane_1"], mig["lane_2"])
+    assert excinfo.value.constraint_name == _ONE_BIOSAMPLE
+
+
+async def _until_waiting(pool: asyncpg.Pool, conn: asyncpg.Connection) -> asyncpg.Record:
+    """Return the lock `conn` waits for, once it waits for one."""
+    while True:
+        waited = await pool.fetchrow(
+            "SELECT locktype, relation = 'qiita.ena_experiment'::regclass AS on_claims"
+            " FROM pg_locks WHERE pid = $1 AND NOT granted",
+            conn.get_server_pid(),
+        )
+        if waited is not None:
+            return waited
+        await asyncio.sleep(0.01)
+
+
+async def test_a_claim_released_after_the_writers_insert_lost_is_taken_by_the_writer(mig):
+    """A writer finds no claim, then loses its INSERT to another biosample's claim,
+    which is released before the writer reads it back. The writer must claim the
+    accession itself; if it stopped at the empty read, it would commit holding the
+    accession with no claim, and the first biosample could take it again.
+
+    Four sessions force that order. The claimer's uncommitted claim hides it from
+    the writer's first read. A SHARE lock on qiita.ena_experiment, queued behind
+    the claimer, holds the writer's INSERT until the claim has committed and the
+    releaser has locked it. The writer's read back then waits on the releaser, and
+    finds the claim gone."""
+    accession = unique_accession("SRX")
+    pool = mig["pool"]
+    async with (
+        pool.acquire() as claimer,
+        pool.acquire() as gate,
+        pool.acquire() as writer,
+        pool.acquire() as releaser,
+    ):
+        gate_task = write = None
+        claimer_tr, gate_tr, releaser_tr = (
+            claimer.transaction(),
+            gate.transaction(),
+            releaser.transaction(),
+        )
+        try:
+            await claimer_tr.start()
+            await _set_experiment(claimer, mig["lane_1"], accession)
+
+            await gate_tr.start()
+            gate_task = asyncio.create_task(
+                gate.execute("LOCK TABLE qiita.ena_experiment IN SHARE MODE")
+            )
+            await asyncio.wait_for(until_blocked_by(pool, claimer, gate_task), timeout=10)
+
+            write = asyncio.create_task(_set_experiment(writer, mig["other_biosample"], accession))
+            waited = await asyncio.wait_for(_until_waiting(pool, writer), timeout=10)
+            assert (waited["locktype"], waited["on_claims"]) == ("relation", True)
+
+            await claimer_tr.commit()
+            await asyncio.wait_for(gate_task, timeout=10)
+            assert not write.done()
+
+            await releaser_tr.start()
+            await releaser.execute(
+                "SELECT 1 FROM qiita.ena_experiment WHERE ena_experiment_accession = $1 FOR UPDATE",
+                accession,
+            )
+            await gate_tr.rollback()
+            await asyncio.wait_for(until_blocked_by(pool, releaser, write), timeout=10)
+            assert not write.done()
+
+            await _set_experiment(releaser, mig["lane_1"], None)
+            await releaser_tr.commit()
+            await asyncio.wait_for(write, timeout=10)
+
+            assert await _claimed_biosample(pool, accession) == mig["other_biosample_idx"]
+            with pytest.raises(asyncpg.UniqueViolationError) as excinfo:
+                await _set_experiment(pool, mig["lane_2"], accession)
+        finally:
+            await cancel_unfinished(gate_task, write)
+            for tr in (claimer_tr, gate_tr, releaser_tr):
+                # Raises on a transaction already ended or never started.
+                with contextlib.suppress(asyncpg.InterfaceError):
+                    await tr.rollback()
+            await _clear_experiments(pool, mig["lane_1"], mig["lane_2"], mig["other_biosample"])
     assert excinfo.value.constraint_name == _ONE_BIOSAMPLE
 
 
