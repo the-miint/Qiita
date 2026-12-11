@@ -26,7 +26,8 @@ groups are computed from):
      A published manifest cites the settings it was built under. Masks and alignments
      are cited by both; a processing (amplicon) is cited by `exported_identifier`
      alone — it has no `exported_processing` row;
-  2c. every reference the edit adds to the params exists (`reference_missing`). Each
+  2c. every reference the edit adds to the params exists (`reference_missing`); one
+     already under the same key in the stored params is not added. Each
      one the new params name is held as a mint holds it (`hold_named_references`),
      before the group lock, so an edit waiting out a reference delete does not hold
      the group lock meanwhile;
@@ -71,7 +72,12 @@ from qiita_common.models import (
 )
 from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
 
-from .actions.reference import NamedReferenceMissing, hold_named_references, named_references
+from .actions.reference import (
+    MalformedReferenceSetting,
+    NamedReferenceMissing,
+    hold_named_references,
+    named_reference_settings,
+)
 from .definition_similarity import (
     DefinitionNotFound,
     EquivalenceRefused,
@@ -99,8 +105,9 @@ __all__ = [
 
 class SettingsEditInvalid(Exception):
     """A request that cannot describe the definition: a workflow or version for an
-    alignment, a workflow / version column that disagrees with `params`, or an edit
-    that would set a processing's workflow to `PLACEMENT_PROCESSING_WORKFLOW`."""
+    alignment, a workflow / version column that disagrees with `params`, a reference
+    named by a value that is not a reference_idx, or an edit that would set a
+    processing's workflow to `PLACEMENT_PROCESSING_WORKFLOW`."""
 
 
 class SettingsEditRefused(Exception):
@@ -182,7 +189,7 @@ async def edit_definition_settings(
         )
     await _refuse_live_work(conn, t, kind, idx)
     await _refuse_published(conn, t, kind, idx)
-    if named_references(current.params) != named_references(held_against):
+    if named_reference_settings(current.params) != named_reference_settings(held_against):
         # Another edit changed them between the hold and the group lock.
         await _hold_added_references(conn, kind, idx, params, current.params)
 
@@ -242,6 +249,8 @@ async def _hold_added_references(
 ) -> None:
     try:
         await hold_named_references(conn, params, already_named=current)
+    except MalformedReferenceSetting as exc:
+        raise SettingsEditInvalid(f"{kind.value} {idx}: {exc}") from exc
     except NamedReferenceMissing as exc:
         raise SettingsEditRefused(
             DefinitionSettingsRefusal.REFERENCE_MISSING, f"{kind.value} {idx}: {exc}"

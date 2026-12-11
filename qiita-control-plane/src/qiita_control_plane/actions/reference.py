@@ -28,8 +28,9 @@ from qiita_common.models import (
     ReferenceStatus,
 )
 
-from ..definition_similarity import mask_syndna_reference
+from ..definition_similarity import is_definition_ref
 from ..repositories import require_transaction, row_lock_clause
+from ..repositories.mask_definition import RESOLVED_SYNDNA_KEY, SYNDNA_REFERENCE_IDX_KEY
 from ..repositories.syndna_read_count import SYNDNA_REFERENCE_SQL
 
 # Column projection backing every ReferenceResponse. Imported by
@@ -64,11 +65,32 @@ class NamedReferenceMissing(ValueError):
         super().__init__(f"the settings name references {reference_idxs}, which do not exist")
 
 
-def named_references(params: Mapping[str, Any]) -> set[int]:
-    """The reference_idxs that a run's, mask's or alignment's settings name."""
-    named = {v for k, v in params.items() if k.endswith(_REFERENCE_SETTING_SUFFIX)}
-    named.add(mask_syndna_reference(params))
-    named.discard(None)
+class MalformedReferenceSetting(ValueError):
+    """Settings name a reference by something other than a reference_idx."""
+
+    def __init__(self, malformed: Mapping[str, Any]) -> None:
+        self.malformed = dict(malformed)
+        super().__init__(
+            "the settings name references by values that are not reference_idxs: "
+            + ", ".join(f"{k}={v!r}" for k, v in sorted(self.malformed.items()))
+        )
+
+
+# The key of a mask's SynDNA reference in `named_reference_settings`.
+_SYNDNA_REFERENCE_SETTING = f"{RESOLVED_SYNDNA_KEY}.{SYNDNA_REFERENCE_IDX_KEY}"
+
+
+def named_reference_settings(params: Mapping[str, Any]) -> dict[str, Any]:
+    """Each setting of a run's, mask's or alignment's settings that names a reference, by
+    key, with its value as stored, whatever its shape. A top-level None names none."""
+    named = {
+        k: v for k, v in params.items() if k.endswith(_REFERENCE_SETTING_SUFFIX) and v is not None
+    }
+    resolved = params.get(RESOLVED_SYNDNA_KEY)
+    if resolved is not None:
+        named[_SYNDNA_REFERENCE_SETTING] = (
+            resolved.get(SYNDNA_REFERENCE_IDX_KEY) if isinstance(resolved, dict) else resolved
+        )
     return named
 
 
@@ -80,20 +102,25 @@ async def hold_named_references(
 ) -> None:
     """Key-share lock each reference that `params` names, for the caller's transaction, so a
     reference delete waits for the write and then counts it (`assert_reference_deletable`).
-    Raises `NamedReferenceMissing` for one already deleted, unless `already_named` (the
-    settings being replaced) names it too: an edit is refused only for what it adds."""
+    Raises `MalformedReferenceSetting` for a value that is not a reference_idx, and
+    `NamedReferenceMissing` for a reference already deleted, unless `already_named` (the
+    settings being replaced) names it under the same key: an edit is refused only for what
+    it adds. `already_named` is read as stored, so a malformed value there is ignored."""
     require_transaction(conn)
-    named = named_references(params)
+    named = named_reference_settings(params)
+    malformed = {k: v for k, v in named.items() if not is_definition_ref(v)}
+    if malformed:
+        raise MalformedReferenceSetting(malformed)
     if not named:
         return
     held = await conn.fetch(
         "SELECT reference_idx FROM qiita.reference WHERE reference_idx = ANY($1::bigint[])"
         " ORDER BY reference_idx FOR KEY SHARE",
-        sorted(named),
+        sorted(set(named.values())),
     )
-    missing = named - {r["reference_idx"] for r in held}
-    if already_named is not None:
-        missing -= named_references(already_named)
+    found = {r["reference_idx"] for r in held}
+    before = named_reference_settings(already_named) if already_named is not None else {}
+    missing = {v for k, v in named.items() if v not in found and before.get(k) != v}
     if missing:
         raise NamedReferenceMissing(sorted(missing))
 
