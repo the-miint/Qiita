@@ -212,6 +212,25 @@ async def until_advisory_lock_awaited(
     )
 
 
+async def until_table_lock_awaited(
+    pool: asyncpg.Pool, waiter: asyncpg.Connection, *, table: str, mode: str, task: asyncio.Task
+) -> None:
+    """Return once `waiter` is waiting to lock `table` in `mode`, spelled as
+    `pg_locks` spells it (`RowExclusiveLock`), or once `task` has ended without that
+    happening; the caller then asserts on what the task did. Wrap it in `asyncio.wait_for`: a task that neither
+    waits nor ends hangs here."""
+    await _until(
+        pool,
+        task,
+        "SELECT EXISTS (SELECT 1 FROM pg_locks"
+        " WHERE pid = $1 AND NOT granted AND locktype = 'relation'"
+        "   AND relation = $2::regclass AND mode = $3)",
+        waiter.get_server_pid(),
+        table,
+        mode,
+    )
+
+
 async def until_blocked_by(
     pool: asyncpg.Pool, blocker: asyncpg.Connection, task: asyncio.Task
 ) -> None:
