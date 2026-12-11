@@ -90,12 +90,25 @@ def test_the_stream_is_probed_while_held(tmp_path, query, held):
     assert (_ARROW_SCAN in sides) is not held
 
 
-def test_the_optimizer_is_restored_on_exit():
+def test_the_optimizer_is_restored_on_a_normal_exit_only():
     with duckdb.connect() as conn:
         before = _setting(conn)
         with stream_on_probe_side(conn):
             assert _setting(conn) == "build_side_probe_side"
         assert _setting(conn) == before
-        with pytest.raises(RuntimeError), stream_on_probe_side(conn):
-            raise RuntimeError
-        assert _setting(conn) == before
+        with pytest.raises(RuntimeError, match="the job's own"), stream_on_probe_side(conn):
+            raise RuntimeError("the job's own")
+        assert _setting(conn) == "build_side_probe_side"
+
+
+def test_a_stream_written_as_the_right_input_is_still_hashed():
+    """The hold keeps each join's written right input as its build side; it does not
+    move a stream written there."""
+    with duckdb.connect() as conn:
+        conn.execute("CREATE TABLE kept AS SELECT range AS feature_idx FROM range(100000)")
+        stream = pa.table({"feature_idx": pa.array([1, 2], pa.int64())})
+        with registered(conn, _STREAM, stream.to_reader()), stream_on_probe_side(conn):
+            sides = _build_sides(
+                conn, f"SELECT * FROM kept SEMI JOIN {_STREAM} USING (feature_idx)", []
+            )
+    assert sides == [_ARROW_SCAN]

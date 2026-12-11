@@ -285,8 +285,7 @@ def test_chunk_copy_duckdb_takes_the_whole_allocation(copy_chunks, monkeypatch):
 
 
 def test_chunk_copy_reads_the_stream_while_it_is_held_on_the_probe_side(copy_chunks, monkeypatch):
-    """The copy's SELECT is built inside `stream_on_probe_side`, and nothing else is:
-    test_miint_stream_join says what the setting does to its plan."""
+    """The copy's SELECT is built inside `stream_on_probe_side`, and nothing else is."""
     from qiita_compute_orchestrator.jobs import reference_derive_chunks
 
     events: list[str] = []

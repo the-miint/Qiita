@@ -219,8 +219,7 @@ def test_execute_streams_scopes_writes_and_schema(tmp_path, monkeypatch):
 
 
 def test_lengths_join_reads_the_stream_while_it_is_held_on_the_probe_side(tmp_path, monkeypatch):
-    """The genome-lengths join is built inside `stream_on_probe_side`, and nothing else
-    is: test_miint_stream_join says what the setting does to its plan."""
+    """The genome-lengths join is built inside `stream_on_probe_side`, and nothing else is."""
     from qiita_compute_orchestrator.jobs import estimate_feature_table as m
 
     events: list[str] = []
