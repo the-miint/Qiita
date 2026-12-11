@@ -76,7 +76,8 @@ class FeatureTableRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     method: NonBlankText
-    parameters: dict[str, FeatureTableParameter] = Field(default_factory=dict)
+    # A reference-valued parameter names the reference by its public handle.
+    parameters: dict[str, FeatureTableParameter | ReferenceHandle] = Field(default_factory=dict)
     study: FeatureTableStudy | None = None
     biosample: FeatureTableBiosamples | None = None
     # The reference to classify the table's features against, when the caller wants
@@ -111,7 +112,7 @@ class FeatureTableSamples(BaseModel):
     value_kind: FeatureTableValueKind
     # The settings the runs share, one per parameter the method takes, whether or not
     # the request named it; None where the runs store none.
-    parameters: dict[str, FeatureTableParameter | None]
+    parameters: dict[str, FeatureTableParameter | ReferenceHandle | None]
     # The reference that classified the features, when the request named one.
     taxonomy: ReferenceHandle | None = None
     samples: list[FeatureTableSample]

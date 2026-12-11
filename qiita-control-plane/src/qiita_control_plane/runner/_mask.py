@@ -14,6 +14,7 @@ from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.hashing import canonical_params_hash
 
 from ..actions.library import complete_empty_mask_sample
+from ..actions.reference import NamedReferenceMissing, hold_named_references
 from ..repositories.block import MaskSampleInvalidated
 from ..repositories.definition_hold import MintHoldExhausted, mint_and_hold
 from ..repositories.mask_definition import (
@@ -539,6 +540,7 @@ async def _mint_read_mask(
 
     try:
         async with pool.acquire() as conn, conn.transaction():
+            await hold_named_references(conn, params)
             mask_row = await mint_and_hold(
                 conn,
                 mint=lambda: mint_mask_definition(
@@ -569,6 +571,8 @@ async def _mint_read_mask(
         # unhandled it reaches run_workflow's catch-all and is recorded as
         # UNKNOWN_PERMANENT, which tells the operator nothing.
         raise _submission_bad_input(exc.detail) from exc
+    except NamedReferenceMissing as exc:
+        raise _submission_bad_input(str(exc)) from exc
     except asyncpg.ForeignKeyViolationError as exc:
         raise _submission_bad_input(
             f"could not mint read mask: originator principal "

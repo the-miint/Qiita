@@ -427,6 +427,19 @@ def test_check_counts_the_features_with_repeated_sequences_not_the_extra_rows():
             _sequences_check(con)
 
 
+@pytest.mark.parametrize("sequence", [None, ""])
+def test_check_refuses_a_published_feature_whose_row_holds_no_sequence(sequence):
+    import duckdb
+
+    with duckdb.connect() as con:
+        _sequences_setup(con, published=["QF1", "QF2"], sequenced=[("QF1", "ACGT")])
+        con.execute(
+            f"INSERT INTO {ft.FEATURE_SEQUENCE_TABLE} VALUES ('QF2', ?, 0, NULL)", [sequence]
+        )
+        with pytest.raises(ValueError, match="1 of the table's 2 features have a sequence row"):
+            _sequences_check(con)
+
+
 def test_a_repeated_sequence_of_an_unpublished_feature_is_not_the_tables_concern():
     """The copy writes only published features, so a repeat outside them is not one."""
     import duckdb

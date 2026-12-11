@@ -23,10 +23,15 @@ from qiita_common.actions import (
     PROCESSING_IDX_BINDING,
     action_threads_processing_idx,
 )
-from qiita_common.amplicon_constants import ORIENT_PRIMER_BINDING, TRIM_BINDING
+from qiita_common.amplicon_constants import (
+    ORIENT_PRIMER_BINDING,
+    SORTMERNA_REFERENCE_IDX_BINDING,
+    TRIM_BINDING,
+)
 from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.hashing import canonical_params_hash
 
+from ..actions.reference import NamedReferenceMissing, hold_named_references
 from ..repositories.alignment_definition import list_pool_prep_sample_idxs
 from ..repositories.amplicon import (
     close_amplicon_samples,
@@ -117,7 +122,7 @@ def _build_processing_params(
     if bound.get(TRIM_BINDING) is not None:
         orient = bool(bound.get(ORIENT_PRIMER_BINDING))
         candidates[TRIM_BINDING] = bound.get(TRIM_BINDING)
-        candidates["sortmerna_reference_idx"] = bound.get("sortmerna_reference_idx")
+        candidates[SORTMERNA_REFERENCE_IDX_BINDING] = bound.get(SORTMERNA_REFERENCE_IDX_BINDING)
         candidates[ORIENT_PRIMER_BINDING] = orient
         if orient:
             candidates["primer"] = bound.get("primer")
@@ -183,9 +188,11 @@ async def _mint_processing_row(
 ) -> asyncpg.Record:
     """Mint (or resolve) the qiita.processing row for `params` (`_mint_and_hold`), and
     with `work_ticket_idx` record it on the ticket in the same transaction, as
-    `_mint_processing_idx` says. A deprecated row is refused as bad submission input."""
+    `_mint_processing_idx` says. A deprecated row, or a reference that the params name and
+    that no longer exists, is refused as bad submission input."""
     try:
         async with pool.acquire() as conn, conn.transaction():
+            await hold_named_references(conn, params)
             row = await _mint_and_hold(conn, workflow=workflow, version=version, params=params)
             if work_ticket_idx is not None:
                 await record_minted(
@@ -202,6 +209,8 @@ async def _mint_processing_row(
         # run_workflow's catch-all and is recorded as UNKNOWN_PERMANENT, which tells
         # the operator nothing. Same shape as the mask twin in `_mask.py`.
         raise _submission_bad_input(exc.detail) from exc
+    except NamedReferenceMissing as exc:
+        raise _submission_bad_input(str(exc)) from exc
     return row
 
 

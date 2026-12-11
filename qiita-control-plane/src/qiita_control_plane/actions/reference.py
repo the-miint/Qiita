@@ -7,19 +7,33 @@ have one home.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 import asyncpg
-from qiita_common.api_paths import URL_ALIGNMENT_DEFINITION_STATUS
+from qiita_common.api_paths import (
+    URL_ALIGNMENT_DEFINITION_STATUS,
+    URL_MASK_DEFINITION_STATUS,
+    URL_PROCESSING_STATUS,
+)
 from qiita_common.models import (
     INDEX_TYPE_KREPP,
     NON_TERMINAL_WORK_TICKET_STATES,
     TERMINAL_WORK_TICKET_STATES,
     VALID_STATUS_TRANSITIONS,
+    MaskDefinitionStatus,
+    ProcessingStatus,
     ReferenceIndexState,
     ReferenceResponse,
     ReferenceStatus,
 )
 
-from ..repositories import row_lock_clause
+from ..definition_similarity import (
+    is_definition_ref,
+    mask_syndna_setting,
+)
+from ..repositories import require_transaction, row_lock_clause
+from ..repositories.mask_definition import RESOLVED_SYNDNA_KEY, SYNDNA_REFERENCE_IDX_KEY
 
 # Column projection backing every ReferenceResponse. Imported by
 # routes/reference.py too, so the two callers can't drift (they previously
@@ -31,6 +45,100 @@ REFERENCE_RETURNING = (
 
 class ReferenceNotFound(Exception):
     """Raised when the reference_idx doesn't exist."""
+
+
+# A run's or a read mask's settings (`qiita.processing.params`,
+# `qiita.mask_definition.params`) name a reference by a top-level key ending here
+# (`sortmerna_reference_idx`, `host_rype_reference_idx`), or, for a mask, under
+# `resolved_syndna`. A suffix rather than a list of keys, so a reference setting a
+# workflow adds is gated without a change here.
+_REFERENCE_SETTING_SUFFIX = "reference_idx"
+# Both compare the stored value as text: a reference_idx stored as a numeric string
+# ("17") is still counted, as the SynDNA reader (`SYNDNA_REFERENCE_SQL`) resolves it,
+# and a value of any other shape is not a cast error for every delete.
+_SETTING_NAMES_REFERENCE_SQL = (
+    "EXISTS (SELECT 1 FROM jsonb_each(params) s"
+    " WHERE right(s.key, length($2)) = $2 AND s.value #>> '{}' = $1::bigint::text)"
+)
+_NAMES_SYNDNA_REFERENCE_SQL = (
+    f"params->'{RESOLVED_SYNDNA_KEY}'->>'{SYNDNA_REFERENCE_IDX_KEY}' = $1::bigint::text"
+)
+
+
+class NamedReferenceMissing(ValueError):
+    """Settings being minted, returned to active or edited name references that do not exist."""
+
+    def __init__(self, reference_idxs: list[int]) -> None:
+        self.reference_idxs = reference_idxs
+        super().__init__(f"the settings name references {reference_idxs}, which do not exist")
+
+
+class MalformedReferenceSetting(ValueError):
+    """Settings name a reference by something other than a reference_idx."""
+
+    def __init__(self, malformed: Mapping[str | tuple[str, str], Any]) -> None:
+        self.malformed = {_setting_name(k): v for k, v in malformed.items()}
+        super().__init__(
+            "the settings name references by values that are not reference_idxs: "
+            + ", ".join(f"{k}={v!r}" for k, v in sorted(self.malformed.items()))
+        )
+
+
+def _setting_name(key: str | tuple[str, str]) -> str:
+    """A `named_reference_settings` key as text. A path reads `resolved_syndna["reference_idx"]`,
+    which no top-level key's name can equal."""
+    if isinstance(key, tuple):
+        head, leaf = key
+        return f'{head}["{leaf}"]'
+    return key
+
+
+def named_reference_settings(params: Mapping[str, Any]) -> dict[str | tuple[str, str], Any]:
+    """Each setting of a run's, mask's or alignment's settings that names a reference, by
+    key, with its value as stored, whatever its shape. A top-level key set to None names
+    no reference and is left out. A mask's SynDNA reference is keyed as
+    `mask_syndna_setting` gives it."""
+    named: dict[str | tuple[str, str], Any] = {
+        k: v for k, v in params.items() if k.endswith(_REFERENCE_SETTING_SUFFIX) and v is not None
+    }
+    syndna = mask_syndna_setting(params)
+    if syndna is not None:
+        key, value = syndna
+        named[key] = value
+    return named
+
+
+async def hold_named_references(
+    conn: asyncpg.Connection,
+    params: Mapping[str, Any],
+    *,
+    already_named: Mapping[str, Any] | None = None,
+) -> None:
+    """Key-share lock each reference that `params` names, for the caller's transaction, so a
+    reference delete waits for the write and then counts it (`assert_reference_deletable`).
+    Raises `MalformedReferenceSetting` for a value that is not a reference_idx, and
+    `NamedReferenceMissing` for a reference already deleted, unless `already_named` (the
+    settings being replaced) names it under the same key: an edit is refused only for what
+    it adds. `already_named` is read as stored, so a malformed value there is ignored."""
+    require_transaction(conn)
+    named = named_reference_settings(params)
+    malformed = {
+        k: v for k, v in named.items() if not is_definition_ref(v) or k == RESOLVED_SYNDNA_KEY
+    }
+    if malformed:
+        raise MalformedReferenceSetting(malformed)
+    if not named:
+        return
+    held = await conn.fetch(
+        "SELECT reference_idx FROM qiita.reference WHERE reference_idx = ANY($1::bigint[])"
+        " ORDER BY reference_idx FOR KEY SHARE",
+        sorted(set(named.values())),
+    )
+    found = {r["reference_idx"] for r in held}
+    before = named_reference_settings(already_named) if already_named is not None else {}
+    missing = {v for k, v in named.items() if v not in found and before.get(k) != v}
+    if missing:
+        raise NamedReferenceMissing(sorted(missing))
 
 
 # Work-ticket states that block a reference delete. In-flight states block
@@ -47,9 +155,9 @@ _WORK_TICKET_TERMINAL_STATES = TERMINAL_WORK_TICKET_STATES
 
 class ReferenceDeleteBlocked(Exception):
     """Raised when a reference cannot be deleted. `alignment_definitions`,
-    `genome_derivations`, `derived_references`, `host_filter_profiles` and
-    `krepp_builds` (krepp builds not yet removed) block
-    unconditionally (even with force); `in_flight` work tickets always block;
+    `genome_derivations`, `derived_references`, `host_filter_profiles`,
+    `krepp_builds` (krepp builds not yet removed), `processing_runs`, `read_masks` and
+    `syndna_masks` block unconditionally (even with force); `in_flight` work tickets always block;
     `terminal` work tickets block only when the caller did not pass force=True."""
 
     def __init__(
@@ -63,6 +171,9 @@ class ReferenceDeleteBlocked(Exception):
         derived_references: int = 0,
         host_filter_profiles: int = 0,
         krepp_builds: int = 0,
+        processing_runs: int = 0,
+        read_masks: int = 0,
+        syndna_masks: int = 0,
     ) -> None:
         self.reference_idx = reference_idx
         self.in_flight = in_flight
@@ -72,9 +183,12 @@ class ReferenceDeleteBlocked(Exception):
         self.derived_references = derived_references
         self.host_filter_profiles = host_filter_profiles
         self.krepp_builds = krepp_builds
+        self.processing_runs = processing_runs
+        self.read_masks = read_masks
+        self.syndna_masks = syndna_masks
         # Alignment definitions are the blocker the operator most needs to act on, so
         # they are reported first when present. The DuckLake `alignment` rows are keyed
-        # on `feature_idx`, which this delete would orphan-GC, and no route deletes a
+        # on `feature_idx`, whose sequences this delete purges, and no route deletes a
         # completed alignment's rows, so a reference that has been aligned against is
         # kept.
         if alignment_definitions:
@@ -112,6 +226,22 @@ class ReferenceDeleteBlocked(Exception):
                 "a krepp index. Force does not override this; remove each build first "
                 "(`qiita-admin krepp-index remove`)"
             )
+        elif processing_runs or read_masks or syndna_masks:
+            parts = []
+            if processing_runs or read_masks:
+                parts.append(
+                    f"{processing_runs} processing run(s) and {read_masks} read mask(s) name"
+                    " it in their settings. An active run or mask stops blocking once"
+                    f" deprecated (PATCH {URL_PROCESSING_STATUS} /"
+                    f" {URL_MASK_DEFINITION_STATUS}), and a deprecated run once its tickets"
+                    " finish"
+                )
+            if syndna_masks:
+                parts.append(
+                    f"{syndna_masks} read mask(s) name it as their SynDNA reference, which"
+                    " blocks whatever the mask's status"
+                )
+            reason = ". ".join(parts) + ". Force does not override this"
         elif in_flight:
             reason = (
                 f"{in_flight} in-flight work ticket(s) "
@@ -150,19 +280,23 @@ async def assert_reference_deletable(
     ReferenceNotFound if it doesn't exist, or ReferenceDeleteBlocked if work
     tickets reference it (in-flight always; terminal unless force), if any
     alignment definition aligns against it, if it asserts any genome derivation, if
-    any reference was derived from it, or if a host-filter profile or profile change
-    names it (all always, even with force). Run this
-    *before* any destructive step so a blocked delete touches nothing.
+    any reference was derived from it, if a host-filter profile or profile change
+    names it, or if an active processing run or read mask or a deprecated run with an
+    unfinished ticket names it in its settings, or any mask names it as its SynDNA
+    reference (all always, even with force). Run this *before* any destructive step so a
+    blocked delete touches nothing.
 
-    `hold=True` locks the reference row until the caller's transaction ends, which must
-    be a READ COMMITTED one (under REPEATABLE READ the counts after the wait would not
-    see what the wait was for). An INSERT of a row whose foreign key names the reference
-    (a work ticket, a genome derivation) takes a key-share lock on it: one that has not
-    committed yet makes this wait and then count its row, and one that starts later
-    waits for the delete. So does a write that reads the reference through
-    `routes._helpers.share_reference_row` first (a contig flag or unflag, a derive, a
-    profile repoint). A write that leaves no such lock is not held out: a change to an
-    existing ticket's state, or an alignment definition, whose reference is JSON."""
+    `hold=True` locks the reference row until the caller's transaction ends, which must be a
+    READ COMMITTED one (under REPEATABLE READ the counts after the wait would not see what
+    the wait was for). An INSERT of a row whose foreign key names the reference (a work
+    ticket, a genome derivation) takes a key-share lock on it, as a run or mask mint, a return
+    to active or a settings edit of any definition does on each reference that its settings name
+    (`hold_named_references`): one that has not committed yet makes this wait and then count
+    its row, and one that starts later waits for the delete. So does a write that reads the
+    reference through `routes._helpers.share_reference_row` first (a contig flag or unflag,
+    a derive, a profile repoint). A write that leaves no such lock is not held out: a change
+    to an existing ticket's state, an alignment definition's mint, whose reference is JSON,
+    or a mask minted through `POST /mask-definition`."""
     lock = row_lock_clause(conn, "update" if hold else None)
     status = await conn.fetchval(
         f"SELECT status FROM qiita.reference WHERE reference_idx = $1{lock}", reference_idx
@@ -223,12 +357,41 @@ async def assert_reference_deletable(
         INDEX_TYPE_KREPP,
         ReferenceIndexState.REMOVED.value,
     )
+    # A deprecated run counts while a ticket of it is unfinished: an amplicon ticket
+    # leaves work_ticket.reference_idx NULL, so the ticket gate above cannot see it.
+    processing_runs = await conn.fetchval(
+        "SELECT count(*) FROM qiita.processing p"
+        f" WHERE {_SETTING_NAMES_REFERENCE_SQL}"
+        "   AND (p.status = $3 OR EXISTS (SELECT 1 FROM qiita.work_ticket wt"
+        "        WHERE wt.processing_idx = p.processing_idx AND wt.state::text = ANY($4::text[])))",
+        reference_idx,
+        _REFERENCE_SETTING_SUFFIX,
+        ProcessingStatus.ACTIVE.value,
+        list(_WORK_TICKET_IN_FLIGHT_STATES),
+    )
+    # A mask's SynDNA reference counts whatever the mask's status: the syndna export
+    # reads a deprecated mask's inserts from it. A mask naming it both ways counts once,
+    # as a SynDNA mask.
+    mask_counts = await conn.fetchrow(
+        "SELECT"
+        f"  count(*) FILTER (WHERE {_NAMES_SYNDNA_REFERENCE_SQL}) AS syndna,"
+        f"  count(*) FILTER (WHERE ({_NAMES_SYNDNA_REFERENCE_SQL}) IS NOT TRUE"
+        f"                     AND {_SETTING_NAMES_REFERENCE_SQL} AND status = $3) AS other"
+        " FROM qiita.mask_definition",
+        reference_idx,
+        _REFERENCE_SETTING_SUFFIX,
+        MaskDefinitionStatus.ACTIVE.value,
+    )
+    read_masks, syndna_masks = mask_counts["other"], mask_counts["syndna"]
     if (
         alignment_definitions
         or genome_derivations
         or derived_references
         or host_filter_profiles
         or krepp_builds
+        or processing_runs
+        or read_masks
+        or syndna_masks
         or in_flight
         or (terminal and not force)
     ):
@@ -241,6 +404,9 @@ async def assert_reference_deletable(
             derived_references=derived_references,
             host_filter_profiles=host_filter_profiles,
             krepp_builds=krepp_builds,
+            processing_runs=processing_runs,
+            read_masks=read_masks,
+            syndna_masks=syndna_masks,
         )
     return status
 
@@ -258,49 +424,54 @@ async def delete_reference_cascade(
     explicit: work_ticket (→ work_ticket_step CASCADEs) → reference_index →
     derivation snapshot → reference_derivation → host_contig_flag_mask_interval →
     host_contig_flag → reference_membership → annotation_to_term →
-    reference_annotation → orphan annotation_term → orphan feature_genome/feature →
+    reference_annotation → orphan annotation_term → orphan feature_genome →
     orphan genome → reference.
-    Features, genomes and terms are deleted only when *orphaned* — claimed by
-    nothing that outlives this delete — so a shared one survives. A feature has one
-    claim from outside the reference graph: `qiita.assembly_membership`, which keeps
-    an assembled contig's feature whatever happens to the reference.
+
+    `qiita.feature` rows are never deleted. The table is the global sequence-hash
+    registry, and Postgres does not see every claim on a feature: an amplicon ASV
+    byte-identical to a reference sequence shares its `feature_idx`, and its use is
+    recorded only in the lake's `amplicon_membership`. Deleting the row would retire
+    the ASV's published handle (`exported_feature` is ON DELETE SET NULL) and let a
+    re-mint of the hash disagree with the lake.
+
+    Genome links and terms are deleted only when *orphaned* — claimed by nothing
+    that outlives this delete — so a shared one survives. A feature has one claim
+    Postgres sees from outside the reference graph: `qiita.assembly_membership`.
 
     Returns the per-table delete counts for the caller's response."""
-    # Orphan features: this reference's features that nothing else claims.
+    # Orphan features: this reference's features that no other reference or assembly claims.
     #
     # A reference claims a feature in TWO ways, and both count: as a member
     # (reference_membership — a whole sequence, indexed and aligned against) or as
     # an annotated interval (reference_annotation — a SynDNA insert on its plasmid,
     # minted its own feature_idx but deliberately kept OUT of membership). Reading
-    # only membership here would leave every annotated feature_idx behind forever,
-    # referenced by nothing; reading only membership on the *right* side of the
-    # EXCEPT would delete a feature another reference still annotates.
+    # only membership on either side would make this set disagree with the lake purge,
+    # which reads both, and release the genome links of the wrong features.
     #
-    # reference_annotation.parent_feature_idx is a third FK on qiita.feature and is on
-    # neither side, resting on an ingest invariant rather than a constraint: the parent
-    # is resolved from the same reference's own feature map (mint_annotation_features),
-    # so a parent always carries that reference's membership row and the right side
-    # covers it there.
+    # reference_annotation.parent_feature_idx is on neither side, resting on an ingest
+    # invariant rather than a constraint: the parent is resolved from the same
+    # reference's own feature map (mint_annotation_features), so a parent always
+    # carries that reference's membership row and the membership terms cover it.
     #
     # assembly_membership is a claim from OUTSIDE the reference graph, and appears on
     # the RIGHT side only. An assembled contig is minted through the same mint-features
     # path and the same canonical hash as a reference sequence, so a contig whose bytes
-    # match a reference sequence collapses to one feature_idx. The FK declares no
-    # ON DELETE action, so deleting a feature an assembly still claims raises
-    # ForeignKeyViolationError and aborts the whole cascade. It is absent from the LEFT
-    # side because an assembly claim carries no reference_idx — this reference does not
-    # own it and deleting this reference does not release it.
+    # match a reference sequence collapses to one feature_idx. A reference built from
+    # an assembly's bins links that contig to the bin's qiita-origin genome, which
+    # assembly_membership.genome_idx names too (FK, no ON DELETE action): releasing
+    # the link would let the genome GC below delete that genome and abort the whole
+    # cascade. It is absent from the LEFT side because an assembly claim carries no
+    # reference_idx — this reference does not own it and deleting this reference does
+    # not release it.
     #
     # Computed before the DELETEs below (the EXCEPT needs this reference's rows
     # present). The two reference-claim terms MUST match the data-plane orphan
-    # computation in qiita-data-plane's crate::flight_service::lake_edit::delete_reference —
-    # the two stores GC the same features independently, so a change to either query must
-    # change the other or sequences/features desync across stores. The assembly term is
-    # deliberately Postgres-only: an assembly's contig bytes land in
-    # qiita_lake.assembled_sequence(_chunks) once its assembly_load step has run, so
-    # dropping the qiita_lake.reference_sequences copy of a feature no reference claims
-    # leaves the assembly's own copy resolvable, keyed by the qiita.feature row this
-    # query retains.
+    # computation in qiita-data-plane's crate::flight_service::lake_edit::delete_reference,
+    # which purges these features' reference sequences from the lake: a change to either
+    # query must change the other. The assembly term is deliberately Postgres-only: an
+    # assembly's contig bytes land in qiita_lake.assembled_sequence(_chunks) once its
+    # assembly_load step has run, so dropping the qiita_lake.reference_sequences copy of a
+    # feature no reference claims leaves the assembly's own copy resolvable.
     #
     # The assembly term is scoped to `claimed` rather than reading the table whole:
     # unlike the other two it has no reference_idx to filter on, and assembly_membership
@@ -386,9 +557,6 @@ async def delete_reference_cascade(
             reference_idx,
         )
     )
-    # Must precede the qiita.feature delete below: reference_annotation FKs BOTH
-    # feature_idx and parent_feature_idx with ON DELETE RESTRICT, so an orphan
-    # feature that is still claimed by one of these rows cannot be removed.
     annotation_deleted = _rowcount(
         await conn.execute(
             "DELETE FROM qiita.reference_annotation WHERE reference_idx = $1", reference_idx
@@ -396,7 +564,7 @@ async def delete_reference_cascade(
     )
     # Orphan terms: a term is GLOBAL (deduplicated on (system, system_id) across every
     # reference), so it goes only once NO annotation anywhere still cites it — the same
-    # orphan rule qiita.feature and qiita.genome get.
+    # orphan rule qiita.genome gets.
     #
     # Scoped to the terms THIS reference cited (captured before the junction delete
     # above), not a whole-table sweep: an unscoped DELETE would make the returned count
@@ -426,10 +594,6 @@ async def delete_reference_cascade(
         ]
         await conn.execute(
             "DELETE FROM qiita.feature_genome WHERE feature_idx = ANY($1::bigint[])",
-            orphan_features,
-        )
-        await conn.execute(
-            "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])",
             orphan_features,
         )
         if candidate_genomes:

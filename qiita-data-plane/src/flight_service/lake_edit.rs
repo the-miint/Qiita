@@ -304,9 +304,9 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
     // still annotates.
     //
     // These two claim sets MUST match the Postgres-side orphan computation in
-    // qiita_control_plane.actions.reference.delete_reference_cascade — the two
-    // stores GC the same features independently, so a change to one query must
-    // change the other or sequences/features desync across stores. That query
+    // qiita_control_plane.actions.reference.delete_reference_cascade, which
+    // releases the same features' genome links (and keeps their `qiita.feature`
+    // rows), so a change to one query must change the other. That query
     // carries one further term this filter omits (`qiita.assembly_membership`);
     // its comment holds the rationale for the asymmetry.
     let orphan_filter = "feature_idx IN (
@@ -355,8 +355,8 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
             // Annotation ROWS delete by reference_idx (they carry it directly), not by
             // the orphan filter — but they must go AFTER the sequence/chunk deletes
             // above, which read this table as one of the two claim sets in
-            // `orphan_filter`. The annotated FEATURES themselves are GC'd through that
-            // filter, like any other orphan.
+            // `orphan_filter`. The annotated features' sequence rows are purged through
+            // that filter, like any other orphan's.
             let annotations_deleted = exec(
                 "DELETE FROM qiita_lake.reference_annotation WHERE reference_idx = ?",
                 &[reference_idx],

@@ -238,6 +238,8 @@ class DefinitionSettingsRefusal(StrEnum):
     # A public handle not retired cites it: an exported_processing (`QP<n>`) row
     # naming it, or an exported_identifier (`QM<n>`) minted under it.
     PUBLISHED = "published"
+    # The edited params name a reference that does not exist.
+    REFERENCE_MISSING = "reference_missing"
 
 
 class DefinitionSettingsEditRequest(BaseModel):

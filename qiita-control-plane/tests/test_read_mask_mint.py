@@ -175,9 +175,11 @@ async def test_mint_read_mask_host_ref_drives_identity(seeded):
         resolved_lima=None,
         resolved_syndna=None,
     )
-    a = await runner._mint_read_mask(pool, host_rype_reference_idx=7, **common)
-    a_again = await runner._mint_read_mask(pool, host_rype_reference_idx=7, **common)
-    b = await runner._mint_read_mask(pool, host_rype_reference_idx=9, **common)
+    host_a = await seeded["adapter_reference"]([])
+    host_b = await seeded["adapter_reference"]([])
+    a = await runner._mint_read_mask(pool, host_rype_reference_idx=host_a, **common)
+    a_again = await runner._mint_read_mask(pool, host_rype_reference_idx=host_a, **common)
+    b = await runner._mint_read_mask(pool, host_rype_reference_idx=host_b, **common)
 
     assert a["mask_idx"] == a_again["mask_idx"]  # identical config -> same mask
     assert b["mask_idx"] != a["mask_idx"]  # different applied host ref -> diff mask
@@ -185,6 +187,38 @@ async def test_mint_read_mask_host_ref_drives_identity(seeded):
         "DELETE FROM qiita.mask_definition WHERE mask_idx = ANY($1::bigint[])",
         [a["mask_idx"], b["mask_idx"]],
     )
+
+
+@pytest.mark.db
+async def test_mint_read_mask_refuses_a_host_ref_that_does_not_exist(seeded):
+    """The mint holds the references that its params name (`hold_named_references`), so one
+    deleted since the ticket named it is bad input, not a mask naming nothing."""
+    from qiita_common.backend_failure import BackendFailure, FailureKind
+    from qiita_common.models import WorkTicketFailureStage
+
+    pool = seeded["pool"]
+    missing = await pool.fetchval(
+        "SELECT coalesce(max(reference_idx), 0) + 1000 FROM qiita.reference"
+    )
+    with pytest.raises(
+        BackendFailure, match=rf"references \[{missing}\], which do not exist"
+    ) as ei:
+        await runner._mint_read_mask(
+            pool,
+            action_id="fastq-to-parquet",
+            action_version="1.3.0",
+            prep_sample_idx=seeded["prep_sample_idx"],
+            originator_principal_idx=seeded["principal_idx"],
+            instrument_model="NextSeq 550",
+            adapter_parquet=None,
+            default_adapter_reference_idx=None,
+            host_rype_reference_idx=missing,
+            host_minimap2_reference_idx=None,
+            resolved_lima=None,
+            resolved_syndna=None,
+        )
+    assert ei.value.kind is FailureKind.BAD_INPUT
+    assert ei.value.stage is WorkTicketFailureStage.SUBMISSION
 
 
 @pytest.mark.db
