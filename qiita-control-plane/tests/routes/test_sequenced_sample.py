@@ -2999,9 +2999,10 @@ async def test_patch_sequenced_sample_retired_prep_sample_409(ctx):
 
 
 async def test_patch_sequenced_sample_ena_experiment_accession_collision_409(ctx):
-    # Two sequenced_samples; first claims an ENA experiment accession;
-    # second PATCH that targets the same accession trips the unique
-    # constraint and the route maps to 409 with the user-friendly detail.
+    # Two sequenced_samples of different biosamples; first claims an ENA
+    # experiment accession; second PATCH that targets the same accession trips
+    # the one-biosample rule (an ENA experiment is of one sample) and the route
+    # maps to 409 with the user-friendly detail.
     a = await _seed_one_sequenced_sample(ctx, "patch-exp-a")
     b = await _seed_one_sequenced_sample(ctx, "patch-exp-b")
 
@@ -3020,7 +3021,70 @@ async def test_patch_sequenced_sample_ena_experiment_accession_collision_409(ctx
         headers={IF_MATCH_HEADER: etag_b},
     )
     assert r2.status_code == 409
-    assert r2.json()["detail"] == "ena_experiment_accession already in use"
+    assert r2.json()["detail"] == (
+        "ena_experiment_accession is held by a sequenced_sample of another biosample"
+    )
+
+
+async def test_ena_experiment_accession_is_shared_only_within_one_biosample(ctx):
+    # An ENA experiment is one library of one sample, sequenced on one or more
+    # lanes, and each lane's run is its own sequenced_sample: a second
+    # sequenced_sample of the same biosample takes the experiment accession,
+    # while one of another biosample is refused.
+    accession = unique_accession("ERX")
+    first = await _seed_one_sequenced_sample(ctx, "exp-share")
+    etag = await _get_etag(ctx["wet"], first["sequenced_sample_idx"])
+    resp = await ctx["wet"].patch(
+        URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=first["sequenced_sample_idx"]),
+        json={"ena_experiment_accession": accession},
+        headers={IF_MATCH_HEADER: etag},
+    )
+    assert resp.status_code == 200, resp.text
+
+    owner_idx = ctx["wet_session"]["principal_idx"]
+    body = {
+        "prep_protocol_idx": first["protocol_idx"],
+        "owner_idx": owner_idx,
+        "primary_study_idx": first["study_idx"],
+        "metadata": {},
+        "ena_experiment_accession": accession,
+    }
+    same_biosample = await _post_sequenced_sample(
+        ctx["wet"],
+        ctx,
+        first["run_idx"],
+        first["pool_idx"],
+        biosample_idx=first["biosample_idx"],
+        sequenced_pool_item_id=_unique_item_id("EXP-SHARE-LANE2"),
+        **body,
+    )
+    assert same_biosample.status_code == 201, same_biosample.text
+
+    other_biosample_idx = await _seed_biosample_linked_to_study(
+        ctx, owner_idx=owner_idx, study_idx=first["study_idx"]
+    )
+    other_biosample = await _post_sequenced_sample(
+        ctx["wet"],
+        ctx,
+        first["run_idx"],
+        first["pool_idx"],
+        biosample_idx=other_biosample_idx,
+        sequenced_pool_item_id=_unique_item_id("EXP-SHARE-OTHER"),
+        **body,
+    )
+    assert other_biosample.status_code == 409, other_biosample.text
+    assert other_biosample.json()["detail"] == (
+        "ena_experiment_accession is held by a sequenced_sample of another biosample"
+    )
+
+    held_by = await ctx["pool"].fetch(
+        "SELECT idx FROM qiita.sequenced_sample WHERE ena_experiment_accession = $1",
+        accession,
+    )
+    assert {r["idx"] for r in held_by} == {
+        first["sequenced_sample_idx"],
+        same_biosample.json()["sequenced_sample_idx"],
+    }
 
 
 async def test_patch_sequenced_sample_ena_run_accession_collision_409(ctx):

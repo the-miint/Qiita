@@ -56,6 +56,7 @@ SWEEP_TIERS = (
         ("biosample_metadata", (("biosample_idx", BIOSAMPLE),)),
         ("biosample_to_study", (("biosample_idx", BIOSAMPLE), ("study_idx", STUDY))),
         ("block_member", (("prep_sample_idx", PREP_SAMPLE),)),
+        ("ena_experiment", (("biosample_idx", BIOSAMPLE),)),
         ("ena_import_batch_item", (("study_idx", STUDY),)),
         ("exported_entity", (("biosample_idx", BIOSAMPLE), ("study_idx", STUDY))),
         ("exported_feature", (("genome_idx", GENOME_OF_PREP_SAMPLE),)),

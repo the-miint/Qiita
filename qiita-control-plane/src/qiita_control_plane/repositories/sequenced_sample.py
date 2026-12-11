@@ -236,7 +236,8 @@ async def insert_sequenced_sample(
     row and are not parameters here.
 
     Raises asyncpg.UniqueViolationError on a collision against the unique
-    indexes (per-pool item id, ENA experiment, ENA run); raises
+    indexes (per-pool item id, ENA run) or on an ENA experiment accession
+    already held by another biosample's sequenced_sample; raises
     asyncpg.ForeignKeyViolationError on a bad sequenced_pool_idx.
     """
     # Single INSERT; processing_kind is pinned by the subtype GENERATED
