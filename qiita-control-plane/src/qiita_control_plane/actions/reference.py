@@ -28,10 +28,12 @@ from qiita_common.models import (
     ReferenceStatus,
 )
 
-from ..definition_similarity import is_definition_ref
+from ..definition_similarity import (
+    is_definition_ref,
+    mask_syndna_setting,
+)
 from ..repositories import require_transaction, row_lock_clause
 from ..repositories.mask_definition import RESOLVED_SYNDNA_KEY, SYNDNA_REFERENCE_IDX_KEY
-from ..repositories.syndna_read_count import SYNDNA_REFERENCE_SQL
 
 # Column projection backing every ReferenceResponse. Imported by
 # routes/reference.py too, so the two callers can't drift (they previously
@@ -55,6 +57,11 @@ _SETTING_NAMES_REFERENCE_SQL = (
     "EXISTS (SELECT 1 FROM jsonb_each(params) s"
     " WHERE right(s.key, length($2)) = $2 AND s.value = to_jsonb($1::bigint))"
 )
+# Compared as jsonb rather than cast, so a mask storing another shape there is not a
+# cast error for every delete.
+_NAMES_SYNDNA_REFERENCE_SQL = (
+    f"params->'{RESOLVED_SYNDNA_KEY}'->'{SYNDNA_REFERENCE_IDX_KEY}' = to_jsonb($1::bigint)"
+)
 
 
 class NamedReferenceMissing(ValueError):
@@ -76,21 +83,18 @@ class MalformedReferenceSetting(ValueError):
         )
 
 
-# The key of a mask's SynDNA reference in `named_reference_settings`.
-_SYNDNA_REFERENCE_SETTING = f"{RESOLVED_SYNDNA_KEY}.{SYNDNA_REFERENCE_IDX_KEY}"
-
-
 def named_reference_settings(params: Mapping[str, Any]) -> dict[str, Any]:
     """Each setting of a run's, mask's or alignment's settings that names a reference, by
-    key, with its value as stored, whatever its shape. A top-level None names none."""
+    key, with its value as stored, whatever its shape. A top-level key set to None names
+    no reference and is left out. A mask's SynDNA reference is keyed as
+    `mask_syndna_setting` gives it."""
     named = {
         k: v for k, v in params.items() if k.endswith(_REFERENCE_SETTING_SUFFIX) and v is not None
     }
-    resolved = params.get(RESOLVED_SYNDNA_KEY)
-    if resolved is not None:
-        named[_SYNDNA_REFERENCE_SETTING] = (
-            resolved.get(SYNDNA_REFERENCE_IDX_KEY) if isinstance(resolved, dict) else resolved
-        )
+    syndna = mask_syndna_setting(params)
+    if syndna is not None:
+        key, value = syndna
+        named[key] = value
     return named
 
 
@@ -108,7 +112,9 @@ async def hold_named_references(
     it adds. `already_named` is read as stored, so a malformed value there is ignored."""
     require_transaction(conn)
     named = named_reference_settings(params)
-    malformed = {k: v for k, v in named.items() if not is_definition_ref(v)}
+    malformed = {
+        k: v for k, v in named.items() if not is_definition_ref(v) or k == RESOLVED_SYNDNA_KEY
+    }
     if malformed:
         raise MalformedReferenceSetting(malformed)
     if not named:
@@ -358,8 +364,8 @@ async def assert_reference_deletable(
     # as a SynDNA mask.
     mask_counts = await conn.fetchrow(
         "SELECT"
-        f"  count(*) FILTER (WHERE {SYNDNA_REFERENCE_SQL} = $1) AS syndna,"
-        f"  count(*) FILTER (WHERE {SYNDNA_REFERENCE_SQL} IS DISTINCT FROM $1"
+        f"  count(*) FILTER (WHERE {_NAMES_SYNDNA_REFERENCE_SQL}) AS syndna,"
+        f"  count(*) FILTER (WHERE ({_NAMES_SYNDNA_REFERENCE_SQL}) IS NOT TRUE"
         f"                     AND {_SETTING_NAMES_REFERENCE_SQL} AND status = $3) AS other"
         " FROM qiita.mask_definition",
         reference_idx,

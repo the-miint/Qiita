@@ -98,7 +98,11 @@ from qiita_common.models import (
     SyndnaReadCountSample,
 )
 
-from ..actions.reference import NamedReferenceMissing, hold_named_references
+from ..actions.reference import (
+    MalformedReferenceSetting,
+    NamedReferenceMissing,
+    hold_named_references,
+)
 from ..auth.guards import (
     COHORT_MIN_TIER,
     require_caller_has_tier_on_all_studies,
@@ -736,6 +740,8 @@ async def update_mask_definition_status_route(
     except MaskDefinitionNotFound:
         raise HTTPException(status_code=404, detail=_MSG_MASK_NOT_FOUND)
     except NamedReferenceMissing as exc:
+        raise HTTPException(status_code=409, detail=f"{exc}; it cannot be set active") from exc
+    except MalformedReferenceSetting as exc:
         raise HTTPException(status_code=409, detail=f"{exc}; it cannot be set active") from exc
     except MaskHasLiveWork as exc:
         raise live_work_http(exc) from exc

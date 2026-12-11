@@ -382,7 +382,7 @@ async def test_block_mask_plan_minimap2_requires_rype_422(ctx, planned):
 
 
 async def test_block_mask_plan_whose_mask_was_edited_before_its_hold_409(ctx, planned, monkeypatch):
-    """The real plan path: an admin edit of a mask the plan just minted commits before
+    """The real plan path: an admin edit of a mask the plan resolved commits before
     the plan's transaction holds it, so the plan refuses (409) and writes no ticket.
     The mask's settings are edited back afterwards, since block-mask masks are shared
     by every plan of the same protocol and instrument in this database."""
@@ -394,7 +394,7 @@ async def test_block_mask_plan_whose_mask_was_edited_before_its_hold_409(ctx, pl
 
     await _seed_block_action(planned["db"])
     db = planned["db"]
-    real_mint = block_planner.mint_mask_definition
+    real_lock = block_planner.lock_active_mask
     edited: dict[int, dict] = {}
 
     async def edit(mask_idx, params):
@@ -410,20 +410,18 @@ async def test_block_mask_plan_whose_mask_was_edited_before_its_hold_409(ctx, pl
                 principal_idx=ctx["admin_session"]["principal_idx"],
             )
 
-    async def mint_then_edit(conn, **kwargs):
-        row = await real_mint(conn, **kwargs)
+    async def edit_then_lock(conn, mask_idx):
         if not edited:
             stored = json.loads(
                 await db.fetchval(
-                    "SELECT params FROM qiita.mask_definition WHERE mask_idx = $1",
-                    row["mask_idx"],
+                    "SELECT params FROM qiita.mask_definition WHERE mask_idx = $1", mask_idx
                 )
             )
-            await edit(row["mask_idx"], {**stored, "edited": True})
-            edited[row["mask_idx"]] = stored
-        return row
+            await edit(mask_idx, {**stored, "edited": True})
+            edited[mask_idx] = stored
+        return await real_lock(conn, mask_idx)
 
-    monkeypatch.setattr(block_planner, "mint_mask_definition", mint_then_edit)
+    monkeypatch.setattr(block_planner, "lock_active_mask", edit_then_lock)
     try:
         resp = await ctx["wet"].post(_url(planned), json={})
         assert resp.status_code == 409, resp.text

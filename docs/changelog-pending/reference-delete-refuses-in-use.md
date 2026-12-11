@@ -9,7 +9,8 @@
   status because the SynDNA export still reads it; the `409` counts those masks apart.
   Returning a run or mask to active is refused (`409`) if a reference it names is gone,
   and so is a settings edit (`PATCH /admin/definition-settings/{kind}/{idx}`, reason
-  `reference_missing`) of a run, mask or alignment that adds one. Before, the delete went through,
+  `reference_missing`) of a run, mask or alignment that adds one; an edit naming a
+  reference by anything but a reference_idx is refused `422`. Before, the delete went through,
   leaving the run naming nothing. A run or mask being minted holds the references it
   names, so a delete waits for it and then refuses, and a mint naming a reference
   already deleted fails as bad input.
