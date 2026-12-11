@@ -226,6 +226,81 @@ async def test_an_edit_keeps_a_deleted_reference_the_settings_already_name(
     assert (await _params(postgres_pool, kind, idx))[_REFERENCE_KEY[kind]] == deleted
 
 
+@pytest.mark.parametrize(
+    ("kind", "change"),
+    [
+        (DefinitionKind.PROCESSING, {"sortmerna_reference_idx": "abc"}),
+        (DefinitionKind.PROCESSING, {"sortmerna_reference_idx": [5]}),
+        (DefinitionKind.PROCESSING, {"sortmerna_reference_idx": 1.5}),
+        (DefinitionKind.ALIGNMENT, {"reference_idx": "abc"}),
+        (DefinitionKind.MASK, {"resolved_syndna": {"reference_idx": "abc"}}),
+        (DefinitionKind.MASK, {"resolved_syndna": "x"}),
+    ],
+)
+async def test_an_edit_naming_a_reference_by_another_shape_is_invalid(
+    postgres_pool, clients, defs, kind, change
+):
+    idx = await defs["make"](kind)
+    params = await _params(postgres_pool, kind, idx)
+
+    resp = await clients["admin"].patch(
+        _url(kind, idx), json={"params": {**params, **change}, "reason": _REASON}
+    )
+
+    assert resp.status_code == 422, resp.text
+    assert await _params(postgres_pool, kind, idx) == params
+
+
+async def test_an_edit_repairs_a_stored_malformed_syndna_reference(postgres_pool, clients, defs):
+    """A mask stored with a malformed `resolved_syndna` stays editable: an edit that drops
+    it and names another reference is held against the stored settings without reading
+    that value as a reference."""
+    kept = await seed_bare_reference(postgres_pool, label="settings-edit-repair")
+    try:
+        idx = await defs["make"](DefinitionKind.MASK, resolved_syndna="x")
+        params = await _params(postgres_pool, DefinitionKind.MASK, idx)
+        del params["resolved_syndna"]
+
+        resp = await clients["admin"].patch(
+            _url(DefinitionKind.MASK, idx),
+            json={"params": {**params, "host_rype_reference_idx": kept}, "reason": _REASON},
+        )
+
+        assert resp.status_code == 200, resp.text
+        stored = await _params(postgres_pool, DefinitionKind.MASK, idx)
+        assert "resolved_syndna" not in stored
+        assert stored["host_rype_reference_idx"] == kept
+    finally:
+        await postgres_pool.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", kept)
+
+
+async def test_an_edit_moving_a_deleted_reference_to_another_key_adds_it(
+    postgres_pool, clients, defs
+):
+    """The settings already naming a deleted reference exempt it only under the same key:
+    moving it to the SynDNA reference, which blocks a delete at any status, is adding it."""
+    deleted = await _deleted_reference(postgres_pool)
+    idx = await defs["make"](DefinitionKind.MASK, host_rype_reference_idx=deleted)
+    status_url, deprecated = _DEPRECATE[DefinitionKind.MASK]
+    resp = await clients["admin"].patch(
+        status_url(idx), json={"status": deprecated.value, "reason": _REASON}
+    )
+    assert resp.status_code == 200, resp.text
+    params = await _params(postgres_pool, DefinitionKind.MASK, idx)
+
+    resp = await clients["admin"].patch(
+        _url(DefinitionKind.MASK, idx),
+        json={
+            "params": {**params, "resolved_syndna": {"reference_idx": deleted}},
+            "reason": _REASON,
+        },
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["reason"] == DefinitionSettingsRefusal.REFERENCE_MISSING
+    assert await _params(postgres_pool, DefinitionKind.MASK, idx) == params
+
+
 async def test_an_edit_rechecks_references_another_edit_changed_meanwhile(
     postgres_pool, clients, defs, monkeypatch
 ):
