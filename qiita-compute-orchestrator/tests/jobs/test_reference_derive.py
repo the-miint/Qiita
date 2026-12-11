@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 import duckdb
@@ -261,6 +261,54 @@ def test_copies_the_kept_chunks_from_the_whole_source(copy_chunks):
         (2, 0, "TTTT"),
     ]
     assert captured["chunks"] == {"reference_idx": SOURCE, "feature_idx": None}
+
+
+def test_chunk_copy_duckdb_takes_the_whole_allocation(copy_chunks, monkeypatch):
+    """Under SLURM the chunk copy's DuckDB limit is the allocation less the pool's
+    headroom, however large the allocation: no cap holds it below what an OOM retry
+    grants."""
+    from qiita_compute_orchestrator import miint
+    from qiita_compute_orchestrator.jobs import reference_derive_chunks
+
+    applied = {}
+    real = reference_derive_chunks.apply_duckdb_settings
+
+    def _capture(conn, tmp, *, memory_gb, threads, **kwargs):
+        applied["memory_gb"] = memory_gb
+        return real(conn, tmp, memory_gb=min(memory_gb, 2), threads=threads, **kwargs)
+
+    monkeypatch.setattr(miint, "slurm_alloc_gb", lambda: 128)
+    monkeypatch.setattr(reference_derive_chunks, "apply_duckdb_settings", _capture)
+    copy_chunks()
+    threads = reference_derive_chunks._DUCKDB_THREADS
+    assert applied["memory_gb"] == 128 - miint.duckdb_headroom_gb(threads)
+
+
+def test_chunk_copy_reads_the_stream_while_it_is_held_on_the_probe_side(copy_chunks, monkeypatch):
+    """The copy's SELECT is built inside `stream_on_probe_side`, and nothing else is."""
+    from qiita_compute_orchestrator.jobs import reference_derive_chunks
+
+    events: list[str] = []
+    real_hold, real_select = (
+        reference_derive_chunks.stream_on_probe_side,
+        reference_derive_chunks.chunks_select,
+    )
+
+    @contextmanager
+    def _hold(conn):
+        events.append("hold")
+        with real_hold(conn):
+            yield
+        events.append("release")
+
+    def _select(stream):
+        events.append("select")
+        return real_select(stream)
+
+    monkeypatch.setattr(reference_derive_chunks, "stream_on_probe_side", _hold)
+    monkeypatch.setattr(reference_derive_chunks, "chunks_select", _select)
+    copy_chunks()
+    assert events == ["hold", "select", "release"]
 
 
 _BAD_ROSTERS = [

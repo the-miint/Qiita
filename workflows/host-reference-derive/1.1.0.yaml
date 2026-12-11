@@ -99,8 +99,11 @@ steps:
       walltime: PT1H
 
   # The kept contigs' and masked copies' sequence chunks, for the two builders.
-  # Memory is the job's DuckDB cap plus headroom; the walltime and the scratch its
-  # output takes grow with the source, one pass over its chunks.
+  # The job's DuckDB takes the allocation (reference_derive_chunks.py says why it is
+  # not capped). The walltime and the scratch its output takes grow with the source,
+  # one pass over its chunks. 64 GB and 24 h are what local-host-reference-add gave
+  # stage_local_fasta when it loaded HPRCr2-hg38-T2TCHM13v2.0-gencode49 v1.0
+  # (1.40 Tbp); they are not measured for this step.
   - step: reference_derive_chunks
     step_type: singleton
     module: qiita_compute_orchestrator.jobs.reference_derive_chunks
@@ -109,11 +112,13 @@ steps:
     outputs: [reference_sequence_chunks]
     baseline_resources:
       cpu: 4
-      mem_gb: 12
-      walltime: PT2H
+      mem_gb: 64
+      walltime: PT24H
 
-  # host-reference-add's builders, unchanged; their comments there say what each
-  # carries and why.
+  # The same builder modules and bindings as host-reference-add; its comments say
+  # what each carries and why. build_rype_index's cpu and walltime are what
+  # local-host-reference-add gave it to build HPRCr2-hg38-T2TCHM13v2.0-gencode49
+  # v1.0's rype index (1.40 Tbp); they are not measured for a derive.
   - step: build_rype_index
     step_type: singleton
     module: qiita_compute_orchestrator.jobs.build_rype_index
@@ -123,9 +128,9 @@ steps:
     when: build_rype
     outputs: [rype_index_meta]
     baseline_resources:
-      cpu: 4
+      cpu: 8
       mem_gb: 64
-      walltime: PT2H
+      walltime: PT24H
 
   - step: build_minimap2_index
     step_type: singleton
@@ -160,7 +165,9 @@ steps:
   # genome link, so no genome exclusion covers one, and a feature exclusion can name
   # one only once it exists, when the exclusion's own write syncs the mirror.
 
+# Above every step's baseline, so an escalated retry can still grow. The 48 h
+# walltime is the one local-host-reference-add's ceiling allows.
 action_ceiling:
   cpu: 16
   mem_gb: 128
-  walltime: PT4H
+  walltime: PT48H

@@ -2588,6 +2588,29 @@ def test_lake_gc_reclaim_orphans_is_the_only_way_to_delete_orphans(tmp_path) -> 
     assert "dry_run := true" not in sql, "--reclaim-orphans acts on all three steps"
 
 
+@pytest.mark.parametrize(
+    ("flags", "read_only"),
+    [([], True), (["--reclaim"], False), (["--reclaim-orphans"], False)],
+    ids=["report", "reclaim", "reclaim-orphans"],
+)
+def test_lake_gc_attaches_read_only_only_for_a_report(tmp_path, flags, read_only) -> None:
+    """A report attaches the catalog READ_ONLY, so a wrong dry_run argument cannot
+    change it; both reclaim modes attach it writable, since they expire and unlink."""
+    result = subprocess.run(
+        ["bash", str(_LAKE_GC), *flags],
+        capture_output=True,
+        text=True,
+        env={**_lake_gc_env(tmp_path), "ASSUME_YES": "1"},
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    (attach,) = [
+        line
+        for line in (tmp_path / "captured.sql").read_text().splitlines()
+        if line.startswith("ATTACH ")
+    ]
+    assert attach.endswith(", READ_ONLY);") is read_only, attach
+
+
 def test_lake_gc_reclaim_requires_typed_confirmation(tmp_path) -> None:
     """--reclaim expires snapshot history irreversibly, so it must not proceed on
     the flag alone. Anything other than the typed word aborts before the first

@@ -20,6 +20,12 @@ inputs:
     description: Also cache ~/.duckdb/extensions across runs (test-only).
     required: false
     default: "false"
+  cli:
+    description: |
+      Also install the duckdb CLI of the same version and point QIITA_DUCKDB_BIN at
+      it, for tests that run the lake scripts against a real catalog.
+    required: false
+    default: "false"
 
 runs:
   using: composite
@@ -46,6 +52,28 @@ runs:
           -o /tmp/libduckdb.tar.gz
         tar -xzf /tmp/libduckdb.tar.gz -C ~/.duckdb/lib
 
+    - name: Cache duckdb CLI
+      if: inputs.cli == 'true'
+      id: cache-duckdb-cli
+      uses: actions/cache@v5
+      with:
+        path: ~/.duckdb/cli
+        key: duckdb-cli-${{ runner.os }}-v${{ inputs.version }}
+
+    - name: Download duckdb CLI
+      if: inputs.cli == 'true' && steps.cache-duckdb-cli.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        mkdir -p ~/.duckdb/cli
+        if [ "$RUNNER_OS" = "macOS" ]; then
+          asset="duckdb-cli-osx-universal.tar.gz"
+        else
+          asset="duckdb-cli-linux-amd64.tar.gz"
+        fi
+        curl -fsSL "https://github.com/duckdb/duckdb/releases/download/v${{ inputs.version }}/$asset" \
+          -o /tmp/duckdb-cli.tar.gz
+        tar -xzf /tmp/duckdb-cli.tar.gz -C ~/.duckdb/cli
+
     - name: Cache duckdb extensions
       if: inputs.cache-extensions == 'true'
       uses: actions/cache@v5
@@ -57,6 +85,9 @@ runs:
       shell: bash
       run: |
         echo "DUCKDB_LIB_DIR=$HOME/.duckdb/lib" >> "$GITHUB_ENV"
+        if [ "${{ inputs.cli }}" = "true" ]; then
+          echo "QIITA_DUCKDB_BIN=$HOME/.duckdb/cli/duckdb" >> "$GITHUB_ENV"
+        fi
         if [ "${{ inputs.runtime-libpath }}" = "true" ]; then
           if [ "$RUNNER_OS" = "macOS" ]; then
             echo "DYLD_LIBRARY_PATH=$HOME/.duckdb/lib" >> "$GITHUB_ENV"

@@ -66,6 +66,7 @@ from ..auth.guards import require_human, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..definition_similarity import EquivalenceRefused, refuse_deprecating_with_joining_equivalences
 from ..deps import TxConnFactory, get_db_pool, get_tx_conn_factory
+from ..error_responses import error_responses
 from ..repositories.processing import (
     ProcessingNotFound,
     fetch_processing_by_idx,
@@ -192,7 +193,7 @@ async def list_processing_route(
     )
 
 
-@processing_router.get(PATH_PROCESSING_BY_IDX)
+@processing_router.get(PATH_PROCESSING_BY_IDX, responses=error_responses(404))
 async def get_processing_route(
     processing_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -217,7 +218,7 @@ async def get_processing_route(
     return Processing(**_processing_record_fields(row))
 
 
-@processing_router.get(PATH_PROCESSING_PREP_SAMPLE)
+@processing_router.get(PATH_PROCESSING_PREP_SAMPLE, responses=error_responses(404, 422))
 async def list_processing_prep_samples_route(
     processing_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -267,7 +268,7 @@ async def list_processing_prep_samples_route(
     )
 
 
-@processing_router.patch(PATH_PROCESSING_STATUS)
+@processing_router.patch(PATH_PROCESSING_STATUS, responses=error_responses(404, 409, 422))
 async def update_processing_status_route(
     processing_idx: Annotated[int, Field(gt=0)],
     body: ProcessingStatusUpdate,
@@ -325,7 +326,7 @@ async def update_processing_status_route(
     return Processing(**_processing_record_fields(row))
 
 
-@processing_router.patch(PATH_PROCESSING_SAMPLE_STATUS)
+@processing_router.patch(PATH_PROCESSING_SAMPLE_STATUS, responses=error_responses(404, 422))
 async def update_assembly_sample_status_route(
     processing_idx: Annotated[int, Field(gt=0)],
     body: AssemblySampleStatusUpdate,

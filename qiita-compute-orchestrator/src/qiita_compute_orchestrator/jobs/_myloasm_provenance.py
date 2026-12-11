@@ -6,11 +6,12 @@ reader, verbatim, under `genomes_dir/<MYLOASM_RAW_DIR>/<table>.parquet`
 (`workflows/long-read-assembly/myloasm_provenance.py`). The tables, the lake shape
 and why `contig_num` is a per-run key are `qiita_common.myloasm_constants`.
 
-Two lookups the caller supplies, as TEMP TABLEs:
+The assembler's input names each read by its `sequence_idx`, so every read name in
+the dump is that integer's text; `write_myloasm_staging` resolves the names itself
+and refuses one that is not.
 
-- `READ_NAME_TABLE (read_id VARCHAR, sequence_idx BIGINT)`: every read name the
-  dump uses -> its `sequence_idx`. The assembler input names each read by its
-  `sequence_idx`, so the caller builds it with `read_names_from_sequence_idx`.
+One lookup the caller supplies, as a TEMP TABLE:
+
 - `CONTIG_FEATURE_TABLE (contig_id VARCHAR, feature_idx BIGINT)`: each primary
   contig's minted `feature_idx`, keyed on myloasm's `u<N>ctg` name. A repeated
   identical pair is allowed (the transform deduplicates); two different
@@ -18,7 +19,7 @@ Two lookups the caller supplies, as TEMP TABLEs:
 
 Everything that could make a row wrong is checked before anything is written, and
 fails the step with the offending names: a dump with no `myloasm_run` row, a read
-the lookup does not resolve, a contig name that is not myloasm's, a repeated
+name that is not a `sequence_idx`, a contig name that is not myloasm's, a repeated
 `contig_num`, a contig referenced but not in the run, a primary contig with no
 feature or a feature on anything else.
 """
@@ -33,7 +34,7 @@ from qiita_common.parquet import validate_parquet_path
 
 from ..miint import PARQUET_OPTS_AT_REST
 
-READ_NAME_TABLE = "myloasm_read_name"
+_READ_NAME_TABLE = "myloasm_read_name"
 CONTIG_FEATURE_TABLE = "myloasm_contig_feature"
 
 # Every read name the dump uses, from every column that holds one. A NULL link end
@@ -98,16 +99,16 @@ def register_raw_tables(conn: duckdb.DuckDBPyConnection, raw_dir: Path) -> None:
     )
 
 
-def read_names_from_sequence_idx(conn: duckdb.DuckDBPyConnection) -> None:
-    """Build `READ_NAME_TABLE` for a run whose reads were named by `sequence_idx`:
-    each name is its own `sequence_idx`. A name that is not exactly an integer's
-    text is refused, which is what a tree named by `read_id` looks like here."""
+def _read_names_from_sequence_idx(conn: duckdb.DuckDBPyConnection) -> None:
+    """Build `_READ_NAME_TABLE`: each read name is its own `sequence_idx`. A name
+    that is not exactly an integer's text is refused, which is what an assembly whose
+    input reads were named by `read_id` looks like here."""
     conn.execute(
-        f"CREATE TEMP TABLE {READ_NAME_TABLE} AS "
+        f"CREATE TEMP TABLE {_READ_NAME_TABLE} AS "
         f"SELECT read_id, TRY_CAST(read_id AS BIGINT) AS sequence_idx FROM {_RAW_READ_NAMES}"
     )
     bad = conn.execute(
-        f"SELECT read_id FROM {READ_NAME_TABLE} "
+        f"SELECT read_id FROM {_READ_NAME_TABLE} "
         "WHERE sequence_idx IS NULL OR CAST(sequence_idx AS VARCHAR) <> read_id "
         f"ORDER BY read_id LIMIT {_SHOWN}"
     ).fetchall()
@@ -164,19 +165,6 @@ def _validate(conn: duckdb.DuckDBPyConnection) -> None:
 
     _require_none(
         conn,
-        f"SELECT read_id FROM {READ_NAME_TABLE} GROUP BY read_id HAVING count(*) > 1 "
-        "ORDER BY read_id",
-        "read name(s) with more than one sequence_idx",
-    )
-    _require_none(
-        conn,
-        f"SELECT r.read_id FROM {_RAW_READ_NAMES} r ANTI JOIN {READ_NAME_TABLE} n "
-        "USING (read_id) ORDER BY r.read_id",
-        "read name(s) with no sequence_idx",
-    )
-
-    _require_none(
-        conn,
         f"SELECT contig_id FROM {CONTIG_FEATURE_TABLE} GROUP BY contig_id "
         "HAVING count(DISTINCT feature_idx) > 1 ORDER BY contig_id",
         "contig(s) with more than one feature_idx",
@@ -204,7 +192,7 @@ def _sources(table: str, prep_sample_idx: int, processing_idx: int) -> tuple[dic
     spec = MYLOASM_TABLES[table]
     sources = {**run, **{c: f"r.{c}" for c in spec.column_names if c not in run}}
     src = f"{_raw(table)} r"
-    names = READ_NAME_TABLE
+    names = _READ_NAME_TABLE
     if table == "myloasm_contig":
         sources["contig_num"] = _contig_num("r.contig_id")
         sources["secondary_to_contig_num"] = _contig_num("r.secondary_to_contig_id")
@@ -236,9 +224,11 @@ def write_myloasm_staging(
     prep_sample_idx: int,
     processing_idx: int,
 ) -> dict[str, Path]:
-    """Validate the registered dump against the two caller-built lookups, then write
-    one staging Parquet per lake table. Expects `register_raw_tables` and both TEMP
-    TABLEs. Returns `staging_paths(staging_dir)`."""
+    """Resolve the dump's read names to `sequence_idx`, validate it against the
+    caller's `CONTIG_FEATURE_TABLE`, then write one staging Parquet per lake table.
+    Expects `register_raw_tables` and that TEMP TABLE. Returns
+    `staging_paths(staging_dir)`."""
+    _read_names_from_sequence_idx(conn)
     _validate(conn)
     written = staging_paths(staging_dir)
     for table, path in written.items():

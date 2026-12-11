@@ -30,6 +30,7 @@ from ..definition_settings import (
 )
 from ..definition_similarity import DefinitionNotFound, EquivalenceRefused, GroupLockBusy
 from ..deps import TxConnFactory, get_tx_conn_factory
+from ..error_responses import error_responses
 from ..repositories.output_equivalence import decode_jsonb
 from ..repositories.params_storage import ParamsDoNotSurviveStorageError
 from ._helpers import (
@@ -41,7 +42,7 @@ from ._helpers import (
 router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["definition-settings"])
 
 
-@router.patch(PATH_ADMIN_DEFINITION_SETTINGS)
+@router.patch(PATH_ADMIN_DEFINITION_SETTINGS, responses=error_responses(404, 409, 422, 503))
 async def edit_definition_settings_route(
     definition_kind: DefinitionKind,
     definition_idx: Annotated[int, Field(gt=0)],

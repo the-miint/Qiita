@@ -42,7 +42,7 @@ from qiita_common.models import (
     SampleResolutionState,
 )
 from qiita_common.models._base import MAX_COHORT_PREP_SAMPLE_IDX
-from qiita_common.parquet import PARQUET_COMPRESSION, ROW_GROUP_SIZE_BYTES
+from qiita_common.parquet import PARQUET_COMPRESSION, RowGroupBuffer
 from qiita_common.sql import sql_string_literal
 
 from qiita_control_plane.miint import connect_with_miint
@@ -208,39 +208,17 @@ def _write_masked_sample(
             verify()
 
     if fmt == "parquet":
-        import pyarrow as pa  # noqa: PLC0415
         import pyarrow.parquet as pq  # noqa: PLC0415
 
         partial = output_dir / f"{stem}.parquet.partial"
 
         def _write_parquet() -> None:
-            # The data plane streams ~2048-row DuckDB DataChunks, so writing each
-            # incoming batch as its own row group would fragment the file into
-            # hundreds of tiny row groups (worse compression + pruning). Buffer
-            # batches up to one row group's worth and write them as a single row
-            # group — reproducing the layout (and bounded peak memory) of the
-            # DuckDB `COPY` this path replaced. Size the group by encoded bytes
-            # (ROW_GROUP_SIZE_BYTES, the qiita-wide cap every Parquet option set carries) rather
-            # than a fixed row count, so wide rows don't produce oversized groups;
-            # batch.nbytes is the in-memory size DuckDB's byte cap also measures.
             writer = pq.ParquetWriter(partial, reader.schema, compression=PARQUET_COMPRESSION)
             try:
-                buffer: list = []
-                buffered_bytes = 0
-
-                def flush() -> None:
-                    nonlocal buffer, buffered_bytes
-                    if buffer:
-                        writer.write_table(pa.Table.from_batches(buffer, reader.schema))
-                        buffer = []
-                        buffered_bytes = 0
-
+                buffer = RowGroupBuffer(writer)
                 for batch in reader:
-                    buffer.append(batch)
-                    buffered_bytes += batch.nbytes
-                    if buffered_bytes >= ROW_GROUP_SIZE_BYTES:
-                        flush()
-                flush()
+                    buffer.add(batch)
+                buffer.flush()
             finally:
                 writer.close()
 
