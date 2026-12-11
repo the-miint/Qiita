@@ -494,8 +494,7 @@ def study_record_view(
     """How much of this study's own record `caller` may read: FULL, SUMMARY,
     PUBLIC, or None (nothing). The implementation of the rule defined in
     docs/architecture/data-model.md ("What a tier reads of a study's own
-    record"); every route that reports a study's record view decides through
-    it, so a study is listed exactly when it can be opened. The listing's query
+    record"). The listing's query
     (`repositories.study.fetch_study_list_candidates`) repeats this ladder in
     SQL to search each study in the view its caller reads, and the listing
     raises on a row where the two disagree: a change here is made there too.

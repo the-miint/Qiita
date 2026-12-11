@@ -325,9 +325,8 @@ caller may read.
 This is the definition, and it supersedes, for the study's own record, the
 comment on `qiita.study` in the applied migration `20260501000006_study.sql`
 (an applied migration cannot be edited in place). It is enforced by
-`auth.guards.study_record_view`, which every route that reports a study's
-record view decides through; the `GET /api/v1/study` listing's query repeats it
-for search (see `study_record_view`).
+`auth.guards.study_record_view`; the `GET /api/v1/study` listing's query
+repeats it for search (see `study_record_view`).
 
 A caller's tier on a study is their `qiita.study_access` row (`admin` for the
 study's owner, with or without a row), or `public` when they hold none. The

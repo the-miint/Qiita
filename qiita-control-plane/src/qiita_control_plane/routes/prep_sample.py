@@ -75,14 +75,14 @@ async def list_studies_for_prep_sample(
     snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     user: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
-    _role: Principal = Depends(require_role_at_least(SystemRole.WET_LAB_ADMIN)),
+    _role: Principal = Depends(require_role_at_least(METADATA_BYPASS_ROLE)),
 ) -> StudyListResponse:
     """List the studies this prep_sample is actively linked to, ascending by
     study_idx, each with its export_entity_id, title, BioProject and ENA study
     accessions, and record_view.
 
     Caller must be a HumanUser with Scope.PREP_SAMPLE_READ and system_role at
-    least wet_lab_admin; 404 on a missing prep_sample. Retired
+    least METADATA_BYPASS_ROLE; 404 on a missing prep_sample. Retired
     prep_sample_to_study links are excluded. The accessions let an
     ENA-submission caller read the BioProject accession (the experiment
     study_ref) without a per-study GET. The `truncated` flag indicates the
@@ -102,7 +102,7 @@ async def list_studies_for_prep_sample(
             entity_idx=prep_sample_idx,
             limit=SAMPLE_STUDIES_HARD_CAP + 1,
         )
-    # The role gate admits only METADATA_BYPASS_ROLE and above, who read every study in full.
+    # The role gate admits only callers who read every study in full.
     return build_study_list_response(rows, caller_system_role=user.system_role, record_views=None)
 
 
