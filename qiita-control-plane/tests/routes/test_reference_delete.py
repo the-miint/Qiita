@@ -1331,6 +1331,39 @@ async def test_a_mask_storing_another_syndna_shape_does_not_break_a_delete(
         )
 
 
+@pytest.mark.parametrize(
+    "names_reference",
+    [
+        lambda idx: {"resolved_syndna": {"reference_idx": str(idx)}},
+        lambda idx: {"host_rype_reference_idx": str(idx)},
+    ],
+    ids=["syndna", "host-rype"],
+)
+async def test_a_reference_stored_as_a_numeric_string_still_blocks_a_delete(
+    client, postgres_pool, human_admin_session, names_reference
+):
+    """The gate counts a reference_idx stored as a string, as the SynDNA reader resolves it."""
+    from qiita_control_plane.repositories.mask_definition import mint_mask_definition
+
+    ref_idx = await _create_ref(client, f"del-string-ref-{uuid.uuid4()}")
+    version = f"v-{uuid.uuid4()}"
+    async with postgres_pool.acquire() as conn:
+        mask = await mint_mask_definition(
+            conn,
+            filter_workflow="ref-delete-test",
+            filter_version=version,
+            params={"filter_version": version, **names_reference(ref_idx)},
+            principal_idx=human_admin_session["principal_idx"],
+        )
+    try:
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+        assert resp.status_code == 409, resp.text
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask["mask_idx"]
+        )
+
+
 async def _set_status(client, url, status, reason=None):
     body = (
         {"status": status.value} if reason is None else {"status": status.value, "reason": reason}

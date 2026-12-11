@@ -53,14 +53,15 @@ class ReferenceNotFound(Exception):
 # `resolved_syndna`. A suffix rather than a list of keys, so a reference setting a
 # workflow adds is gated without a change here.
 _REFERENCE_SETTING_SUFFIX = "reference_idx"
+# Both compare the stored value as text: a reference_idx stored as a numeric string
+# ("17") is still counted, as the SynDNA reader (`SYNDNA_REFERENCE_SQL`) resolves it,
+# and a value of any other shape is not a cast error for every delete.
 _SETTING_NAMES_REFERENCE_SQL = (
     "EXISTS (SELECT 1 FROM jsonb_each(params) s"
-    " WHERE right(s.key, length($2)) = $2 AND s.value = to_jsonb($1::bigint))"
+    " WHERE right(s.key, length($2)) = $2 AND s.value #>> '{}' = $1::bigint::text)"
 )
-# Compared as jsonb rather than cast, so a mask storing another shape there is not a
-# cast error for every delete.
 _NAMES_SYNDNA_REFERENCE_SQL = (
-    f"params->'{RESOLVED_SYNDNA_KEY}'->'{SYNDNA_REFERENCE_IDX_KEY}' = to_jsonb($1::bigint)"
+    f"params->'{RESOLVED_SYNDNA_KEY}'->>'{SYNDNA_REFERENCE_IDX_KEY}' = $1::bigint::text"
 )
 
 
@@ -75,20 +76,25 @@ class NamedReferenceMissing(ValueError):
 class MalformedReferenceSetting(ValueError):
     """Settings name a reference by something other than a reference_idx."""
 
-    def __init__(self, malformed: Mapping[str, Any]) -> None:
-        self.malformed = dict(malformed)
+    def __init__(self, malformed: Mapping[str | tuple[str, str], Any]) -> None:
+        self.malformed = {setting_name(k): v for k, v in malformed.items()}
         super().__init__(
             "the settings name references by values that are not reference_idxs: "
             + ", ".join(f"{k}={v!r}" for k, v in sorted(self.malformed.items()))
         )
 
 
-def named_reference_settings(params: Mapping[str, Any]) -> dict[str, Any]:
+def setting_name(key: str | tuple[str, ...]) -> str:
+    """A `named_reference_settings` key as text: a path's parts joined by dots."""
+    return ".".join(key) if isinstance(key, tuple) else key
+
+
+def named_reference_settings(params: Mapping[str, Any]) -> dict[str | tuple[str, str], Any]:
     """Each setting of a run's, mask's or alignment's settings that names a reference, by
     key, with its value as stored, whatever its shape. A top-level key set to None names
     no reference and is left out. A mask's SynDNA reference is keyed as
     `mask_syndna_setting` gives it."""
-    named = {
+    named: dict[str | tuple[str, str], Any] = {
         k: v for k, v in params.items() if k.endswith(_REFERENCE_SETTING_SUFFIX) and v is not None
     }
     syndna = mask_syndna_setting(params)
