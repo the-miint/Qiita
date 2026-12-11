@@ -217,8 +217,8 @@ async def until_table_lock_awaited(
 ) -> None:
     """Return once `waiter` is waiting to lock `table` in `mode`, spelled as
     `pg_locks` spells it (`RowExclusiveLock`), or once `task` has ended without that
-    happening; the caller then asserts on what the task did. Wrap it in `asyncio.wait_for`: a task that neither
-    waits nor ends hangs here."""
+    happening; the caller then asserts on what the task did. Wrap it in
+    `asyncio.wait_for`: a task that neither waits nor ends hangs here."""
     await _until(
         pool,
         task,
