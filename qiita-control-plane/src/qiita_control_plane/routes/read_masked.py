@@ -222,9 +222,9 @@ async def mint_mask_definition_route(
     same mask_idx, so a 201 may carry a pre-existing row. Caller must be a
     ServiceAccount holding `read_masked:doget`.
 
-    The references the params name are held as every mint holds them
-    (`hold_named_references`): one named by a value that is not a reference_idx is a
-    400, and one that does not exist a 409.
+    Holds the references the params name (`hold_named_references`): one named by a
+    value that is not a reference_idx is a 400, as this route's other bad parameters
+    are, and one that does not exist a 409.
 
     Maps repository-layer exceptions to HTTP status:
       - asyncpg.ForeignKeyViolationError → 400 (unknown principal_idx; defense

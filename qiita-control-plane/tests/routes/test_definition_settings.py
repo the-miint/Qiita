@@ -237,12 +237,12 @@ async def test_an_edit_keeps_a_deleted_reference_the_settings_already_name(
         (
             DefinitionKind.MASK,
             {"resolved_syndna": {"reference_idx": "abc"}},
-            "resolved_syndna.reference_idx",
+            'resolved_syndna["reference_idx"]',
         ),
         (
             DefinitionKind.MASK,
             {"resolved_syndna": {"reference_idx": None}},
-            "resolved_syndna.reference_idx",
+            'resolved_syndna["reference_idx"]',
         ),
         (DefinitionKind.MASK, {"resolved_syndna": "x"}, "resolved_syndna"),
         (DefinitionKind.MASK, {"resolved_syndna": 7}, "resolved_syndna"),

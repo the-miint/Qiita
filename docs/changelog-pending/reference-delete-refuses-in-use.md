@@ -13,4 +13,5 @@
   reference by anything but a reference_idx is refused `422`. Before, the delete went through,
   leaving the run naming nothing. A run or mask being minted holds the references it
   names, so a delete waits for it and then refuses, and a mint naming a reference
-  already deleted fails as bad input.
+  already deleted fails as bad input; `POST /mask-definition` answers `409` for one and
+  `400` for a reference named by anything but a reference_idx.
