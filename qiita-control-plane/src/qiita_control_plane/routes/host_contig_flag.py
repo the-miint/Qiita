@@ -29,6 +29,7 @@ from qiita_common.models import (
 from ..auth.guards import require_complete_profile, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..deps import get_db_pool
+from ..error_responses import error_responses
 from ..repositories.host_contig_flag import (
     AmbiguousAccession,
     MaskConflict,
@@ -92,7 +93,7 @@ def _response(
     )
 
 
-@router.post(PATH_REFERENCE_HOST_CONTIG_FLAG, status_code=201)
+@router.post(PATH_REFERENCE_HOST_CONTIG_FLAG, status_code=201, responses=error_responses(404, 409))
 async def flag_host_contig(
     reference_idx: Annotated[int, Field(gt=0)],
     body: HostContigFlagCreateRequest,
@@ -165,7 +166,7 @@ async def _resolve_sequences(
         ) from exc
 
 
-@router.post(PATH_REFERENCE_HOST_CONTIG_FLAG_UNFLAG)
+@router.post(PATH_REFERENCE_HOST_CONTIG_FLAG_UNFLAG, responses=error_responses(404, 409))
 async def unflag_host_contig(
     reference_idx: Annotated[int, Field(gt=0)],
     body: HostContigTargets,
@@ -189,7 +190,7 @@ async def unflag_host_contig(
     return _response(reference_idx, targets, unflagged)
 
 
-@router.get(PATH_REFERENCE_HOST_CONTIG_FLAG)
+@router.get(PATH_REFERENCE_HOST_CONTIG_FLAG, responses=error_responses(404))
 async def list_host_contig_flag(
     reference_idx: Annotated[int, Field(gt=0)],
     include_unflagged: bool = False,

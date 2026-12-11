@@ -101,7 +101,7 @@ from qiita_control_plane.testing.db_teardown import (
     teardown_entity_graph,
 )
 from qiita_control_plane.testing.postgres import until_advisory_lock_awaited
-from qiita_control_plane.testing.unique_names import unique_accession
+from qiita_control_plane.testing.unique_names import unique_accession, unique_ena_accession
 from qiita_control_plane.workspace import (
     STEP_MANIFEST_FILENAME,
     step_attempt_dir,
@@ -3032,7 +3032,7 @@ async def test_patch_sequenced_sample_ena_run_accession_collision_409(ctx):
     etag_a = await _get_etag(ctx["wet"], a["sequenced_sample_idx"])
     r1 = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=a["sequenced_sample_idx"]),
-        json={"ena_run_accession": "ERR_DUP"},
+        json={"ena_run_accession": "ERR9000099"},
         headers={IF_MATCH_HEADER: etag_a},
     )
     assert r1.status_code == 200, r1.text
@@ -3040,7 +3040,7 @@ async def test_patch_sequenced_sample_ena_run_accession_collision_409(ctx):
     etag_b = await _get_etag(ctx["wet"], b["sequenced_sample_idx"])
     r2 = await ctx["wet"].patch(
         URL_SEQUENCED_SAMPLE_BY_IDX.format(sequenced_sample_idx=b["sequenced_sample_idx"]),
-        json={"ena_run_accession": "ERR_DUP"},
+        json={"ena_run_accession": "ERR9000099"},
         headers={IF_MATCH_HEADER: etag_b},
     )
     assert r2.status_code == 409
@@ -4461,7 +4461,7 @@ async def test_import_rejects_when_pool_roster_already_staged(ctx, state):
             bs_idx=bs_idx,
             protocol_idx=protocol_idx,
             suffix="ROSTER-REJ",
-            accession=unique_accession("ERR"),
+            accession=unique_ena_accession("ERR"),
         ),
     )
 
@@ -4518,7 +4518,7 @@ async def test_import_allowed_states(ctx, state):
             bs_idx=bs_idx,
             protocol_idx=protocol_idx,
             suffix="ROSTER-ALLOW",
-            accession=unique_accession("ERR"),
+            accession=unique_ena_accession("ERR"),
         ),
     )
     assert resp.status_code == 201, resp.text
@@ -4553,7 +4553,7 @@ async def test_import_latest_download_ticket_wins(ctx, older, newer, expected):
             bs_idx=bs_idx,
             protocol_idx=protocol_idx,
             suffix="ROSTER-LATEST",
-            accession=unique_accession("ERR"),
+            accession=unique_ena_accession("ERR"),
         ),
     )
     assert resp.status_code == expected, resp.text
@@ -4573,7 +4573,7 @@ async def test_import_waits_out_held_sequencing_run_lock(ctx):
         bs_idx=bs_idx,
         protocol_idx=protocol_idx,
         suffix="ROSTER-LOCK",
-        accession=unique_accession("ERR"),
+        accession=unique_ena_accession("ERR"),
     )
     conn = await ctx["pool"].acquire()
     post_task = None
@@ -4611,7 +4611,7 @@ async def test_import_staged_check_reads_under_the_run_lock(ctx):
         bs_idx=bs_idx,
         protocol_idx=protocol_idx,
         suffix="ROSTER-UNDER",
-        accession=unique_accession("ERR"),
+        accession=unique_ena_accession("ERR"),
     )
     conn = await ctx["pool"].acquire()
     post_task = None
@@ -4648,7 +4648,7 @@ async def test_native_insert_lands_in_staged_roster(ctx, monkeypatch, tmp_path):
     carries the new sample's ena_run_accession next to the
     pre-existing one."""
     run_idx, pool_idx, study_idx, bs_idx, protocol_idx = await _seed_roster_case(ctx, "roster-race")
-    pre_accession = unique_accession("ERR")
+    pre_accession = unique_ena_accession("ERR")
     pre_resp = await _post_sequenced_sample(
         ctx["wet"],
         ctx,
@@ -4676,7 +4676,7 @@ async def test_native_insert_lands_in_staged_roster(ctx, monkeypatch, tmp_path):
 
     monkeypatch.setattr(sequenced_sample_routes, "import_sequenced_prep_sample", gated_import)
 
-    new_accession = unique_accession("ERR")
+    new_accession = unique_ena_accession("ERR")
     post_task = asyncio.create_task(
         _post_sequenced_sample(
             ctx["wet"],
@@ -4741,7 +4741,7 @@ async def test_import_lock_timeout_maps_to_503(ctx, monkeypatch):
         bs_idx=bs_idx,
         protocol_idx=protocol_idx,
         suffix="ROSTER-BUSY",
-        accession=unique_accession("ERR"),
+        accession=unique_ena_accession("ERR"),
     )
     conn = await ctx["pool"].acquire()
     try:
@@ -5251,7 +5251,7 @@ async def test_redrive_of_failed_download_ticket_downloads_a_natively_added_run(
     ctx = redrive_ctx
     pool = ctx["pool"]
     run_idx, pool_idx, study_idx, bs_idx, protocol_idx = await _seed_roster_case(ctx, "redrive")
-    accessions = [unique_accession("ERR"), unique_accession("ERR")]
+    accessions = [unique_ena_accession("ERR"), unique_ena_accession("ERR")]
     resp = await _post_sequenced_sample(
         ctx["wet"],
         ctx,
@@ -5387,7 +5387,7 @@ async def test_run_on_superseded_download_ticket_returns_409(redrive_ctx, state)
 async def _seed_accessioned_sample(ctx, suffix: str) -> dict:
     """One ENA-style sequenced_sample (with a run accession) in a fresh pool."""
     run_idx, pool_idx, study_idx, bs_idx, protocol_idx = await _seed_roster_case(ctx, suffix)
-    accession = unique_accession("ERR")
+    accession = unique_ena_accession("ERR")
     resp = await _post_sequenced_sample(
         ctx["wet"],
         ctx,
@@ -5428,6 +5428,37 @@ async def _stored_accession(ctx, sample: dict) -> str | None:
     )
 
 
+async def test_create_and_patch_refuse_a_non_run_accession_422(ctx):
+    """Create and PATCH answer 422 to an ena_run_accession of another kind, or of
+    no accession form, and PATCH leaves the stored run accession as it was."""
+    not_runs = ["ERX9000001", "ERS9000001", "PRJEB9000001", "ERR_DUP"]
+    run_idx, pool_idx, study_idx, bs_idx, protocol_idx = await _seed_roster_case(ctx, "nonrun")
+    for value in not_runs:
+        resp = await _post_sequenced_sample(
+            ctx["wet"],
+            ctx,
+            run_idx,
+            pool_idx,
+            **_roster_case_body(
+                ctx,
+                study_idx=study_idx,
+                bs_idx=bs_idx,
+                protocol_idx=protocol_idx,
+                suffix="NONRUN",
+                accession=value,
+            ),
+        )
+        assert resp.status_code == 422, (value, resp.text)
+        assert "is not a run accession" in resp.text, value
+
+    sample = await _seed_accessioned_sample(ctx, "nonrun-patch")
+    for value in not_runs:
+        resp = await _patch_sample(ctx, sample, {"ena_run_accession": value})
+        assert resp.status_code == 422, (value, resp.text)
+        assert "is not a run accession" in resp.text, value
+    assert await _stored_accession(ctx, sample) == sample["accession"]
+
+
 async def _seed_stored_reads(ctx, sample: dict, ticket_idx: int | None) -> None:
     """Mint the sequence_range `ingest_ena_reads` writes before it stores a
     sequenced_sample's reads; the control plane cannot see the read file itself."""
@@ -5457,7 +5488,7 @@ async def test_patch_run_accession_rejects_when_roster_staged(ctx, state):
     ticket_idx = await _seed_download_ticket(ctx, pool_idx=sample["pool_idx"], state=state)
     etag = await _get_etag(ctx["wet"], sample["sequenced_sample_idx"])
 
-    resp = await _patch_sample(ctx, sample, {"ena_run_accession": unique_accession("ERR")})
+    resp = await _patch_sample(ctx, sample, {"ena_run_accession": unique_ena_accession("ERR")})
 
     assert resp.status_code == 409, resp.text
     detail = resp.json()["detail"]
@@ -5487,7 +5518,7 @@ async def test_patch_null_run_accession_rejects_when_roster_staged(ctx):
         ctx, pool_idx=sample["pool_idx"], state=WorkTicketState.COMPLETED.value
     )
 
-    resp = await _patch_sample(ctx, sample, {"ena_run_accession": unique_accession("ERR")})
+    resp = await _patch_sample(ctx, sample, {"ena_run_accession": unique_ena_accession("ERR")})
 
     assert resp.status_code == 409, resp.text
     assert "keep run (none)" in resp.json()["detail"]
@@ -5510,7 +5541,7 @@ async def test_patch_run_accession_allowed_states(ctx, state):
     sample = await _seed_accessioned_sample(ctx, "pra-allowed")
     if state is not None:
         await _seed_download_ticket(ctx, pool_idx=sample["pool_idx"], state=state)
-    new = unique_accession("ERR")
+    new = unique_ena_accession("ERR")
 
     resp = await _patch_sample(ctx, sample, {"ena_run_accession": new})
 
@@ -5552,7 +5583,7 @@ async def test_patch_run_accession_failed_ticket_live_job(ctx, step, expected):
                 "completed": StepProgressState.COMPLETED,
             }[step],
         )
-    new = unique_accession("ERR")
+    new = unique_ena_accession("ERR")
 
     resp = await _patch_sample(ctx, sample, {"ena_run_accession": new})
 
@@ -5576,7 +5607,7 @@ async def test_patch_run_accession_rejects_stored_reads_on_reread_ticket(ctx, st
     ticket_idx = await _seed_download_ticket(ctx, pool_idx=sample["pool_idx"], state=state)
     await _seed_stored_reads(ctx, sample, ticket_idx)
 
-    resp = await _patch_sample(ctx, sample, {"ena_run_accession": unique_accession("ERR")})
+    resp = await _patch_sample(ctx, sample, {"ena_run_accession": unique_ena_accession("ERR")})
 
     assert resp.status_code == 409, resp.text
     detail = resp.json()["detail"]
@@ -5598,7 +5629,7 @@ async def test_patch_run_accession_stored_reads_without_download_ticket_allowed(
     write-back for ENA submission even though its reads are stored."""
     sample = await _seed_accessioned_sample(ctx, "pra-native")
     await _seed_stored_reads(ctx, sample, None)
-    new = unique_accession("ERR")
+    new = unique_ena_accession("ERR")
 
     resp = await _patch_sample(ctx, sample, {"ena_run_accession": new})
 
@@ -5666,7 +5697,7 @@ async def test_patch_run_accession_staged_check_reads_under_the_run_lock(ctx):
             )
             patch_task = asyncio.create_task(
                 _patch_sample(
-                    ctx, sample, {"ena_run_accession": unique_accession("ERR")}, etag=etag
+                    ctx, sample, {"ena_run_accession": unique_ena_accession("ERR")}, etag=etag
                 )
             )
             await _observed_waiter_on_run_lock(ctx["pool"], sample["run_idx"], patch_task)
@@ -5700,7 +5731,7 @@ async def test_patch_run_accession_takes_run_lock_before_row_lock(ctx):
             )
             patch_task = asyncio.create_task(
                 _patch_sample(
-                    ctx, sample, {"ena_run_accession": unique_accession("ERR")}, etag=etag
+                    ctx, sample, {"ena_run_accession": unique_ena_accession("ERR")}, etag=etag
                 )
             )
             await _observed_waiter_on_run_lock(ctx["pool"], sample["run_idx"], patch_task)
@@ -5724,7 +5755,7 @@ async def test_patch_run_accession_lock_timeout_maps_to_503(ctx, monkeypatch, sa
     waits too, since its compare happens under the lock."""
     monkeypatch.setattr(sequenced_sample_routes, "_ROSTER_LOCK_WAIT_TIMEOUT_S", 0.3)
     sample = await _seed_accessioned_sample(ctx, "pra-busy")
-    new = sample["accession"] if same_value else unique_accession("ERR")
+    new = sample["accession"] if same_value else unique_ena_accession("ERR")
     etag = await _get_etag(ctx["wet"], sample["sequenced_sample_idx"])
     conn = await ctx["pool"].acquire()
     try:

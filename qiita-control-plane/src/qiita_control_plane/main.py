@@ -36,6 +36,7 @@ from .dispatch import (
     reconcile_inflight_tickets,
 )
 from .ena_import.batch import build_ena_import_study_semaphore, reconcile_inflight_batches
+from .error_responses import declare_dependency_errors
 from .follow_on import reconcile_follow_ons
 from .follow_on_sweeper import run_follow_on_sweeper
 from .health import aggregate_health
@@ -236,6 +237,7 @@ app = FastAPI(
     redoc_url=None,
 )
 app.include_router(api_router)
+declare_dependency_errors(app)
 
 # A 422 echoes each offending value back as `input`, which helps for a bad
 # field and is wrong for an oversized list: a bulk request over its row cap

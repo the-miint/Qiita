@@ -50,6 +50,7 @@ from ..definition_similarity import (
     revoke_equivalence,
 )
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
+from ..error_responses import error_responses
 from ..repositories.output_equivalence import (
     equivalence_record_fields,
     fetch_equivalence,
@@ -131,7 +132,9 @@ async def list_output_equivalence_route(
     )
 
 
-@router.post(PATH_ADMIN_OUTPUT_EQUIVALENCE, status_code=201)
+@router.post(
+    PATH_ADMIN_OUTPUT_EQUIVALENCE, status_code=201, responses=error_responses(404, 409, 422)
+)
 async def open_output_equivalence_route(
     body: OutputEquivalenceOpenRequest,
     response: Response,
@@ -162,7 +165,7 @@ async def open_output_equivalence_route(
     return _equivalence_response(row)
 
 
-@router.get(PATH_ADMIN_OUTPUT_EQUIVALENCE_BY_IDX)
+@router.get(PATH_ADMIN_OUTPUT_EQUIVALENCE_BY_IDX, responses=error_responses(404))
 async def get_output_equivalence_route(
     output_equivalence_idx: Annotated[int, Field(gt=0)],
     snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
@@ -182,7 +185,7 @@ async def get_output_equivalence_route(
     )
 
 
-@router.post(PATH_ADMIN_OUTPUT_EQUIVALENCE_DECISION)
+@router.post(PATH_ADMIN_OUTPUT_EQUIVALENCE_DECISION, responses=error_responses(404, 409, 422, 503))
 async def decide_output_equivalence_route(
     output_equivalence_idx: Annotated[int, Field(gt=0)],
     body: OutputEquivalenceDecisionRequest,
@@ -219,7 +222,7 @@ async def decide_output_equivalence_route(
     return _equivalence_response(row)
 
 
-@router.post(PATH_ADMIN_OUTPUT_EQUIVALENCE_REVOKE)
+@router.post(PATH_ADMIN_OUTPUT_EQUIVALENCE_REVOKE, responses=error_responses(404, 409, 503))
 async def revoke_output_equivalence_route(
     output_equivalence_idx: Annotated[int, Field(gt=0)],
     body: OutputEquivalenceRevokeRequest,

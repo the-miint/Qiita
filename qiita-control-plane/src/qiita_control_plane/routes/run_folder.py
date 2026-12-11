@@ -43,6 +43,7 @@ from ..auth.guards import require_role_at_least
 from ..auth.principal import Principal
 from ..config import Settings
 from ..deps import get_settings
+from ..error_responses import error_responses
 from ..ingest_path import IngestPathError, resolve_ingest_path, resolve_run_folder
 
 router = APIRouter(prefix=PATH_RUN_FOLDER_PREFIX, tags=["run-folder"])
@@ -246,7 +247,7 @@ def _inspect_pacbio(run_folder: Path) -> PacbioRunIndex:
     )
 
 
-@router.post(PATH_RUN_FOLDER_INSPECT)
+@router.post(PATH_RUN_FOLDER_INSPECT, responses=error_responses(422))
 async def inspect_run_folder(
     body: RunFolderInspectRequest,
     settings: Settings = Depends(get_settings),

@@ -668,7 +668,8 @@ them takes a code change and a release, and the limit itself has no setting.
 
 A pool with a sequenced_sample whose `ena_run_accession` is not exactly one run accession
 (an experiment, sample, study or malformed accession, or one with surrounding whitespace)
-fails before any download: the ticket is FAILED `permanent` at once and emailed with a
+fails before any download. Only a row stored before create and PATCH began refusing such
+values (`422`) can reach this. The ticket is FAILED `permanent` at once and emailed with a
 reason naming each such prep_sample; past a fixed length the list ends with `…`. To
 correct them, find the sequencing run in the ticket's `scope_target`, map each prep_sample
 to the `sequenced_sample_idx` the PATCH takes (the list gives both beside each
