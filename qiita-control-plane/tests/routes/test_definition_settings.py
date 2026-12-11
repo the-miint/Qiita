@@ -227,18 +227,29 @@ async def test_an_edit_keeps_a_deleted_reference_the_settings_already_name(
 
 
 @pytest.mark.parametrize(
-    ("kind", "change"),
+    ("kind", "change", "key"),
     [
-        (DefinitionKind.PROCESSING, {"sortmerna_reference_idx": "abc"}),
-        (DefinitionKind.PROCESSING, {"sortmerna_reference_idx": [5]}),
-        (DefinitionKind.PROCESSING, {"sortmerna_reference_idx": 1.5}),
-        (DefinitionKind.ALIGNMENT, {"reference_idx": "abc"}),
-        (DefinitionKind.MASK, {"resolved_syndna": {"reference_idx": "abc"}}),
-        (DefinitionKind.MASK, {"resolved_syndna": "x"}),
+        (DefinitionKind.PROCESSING, {"sortmerna_reference_idx": "abc"}, "sortmerna_reference_idx"),
+        (DefinitionKind.PROCESSING, {"sortmerna_reference_idx": [5]}, "sortmerna_reference_idx"),
+        (DefinitionKind.PROCESSING, {"sortmerna_reference_idx": 1.5}, "sortmerna_reference_idx"),
+        (DefinitionKind.PROCESSING, {"sortmerna_reference_idx": True}, "sortmerna_reference_idx"),
+        (DefinitionKind.ALIGNMENT, {"reference_idx": "abc"}, "reference_idx"),
+        (
+            DefinitionKind.MASK,
+            {"resolved_syndna": {"reference_idx": "abc"}},
+            "resolved_syndna.reference_idx",
+        ),
+        (
+            DefinitionKind.MASK,
+            {"resolved_syndna": {"reference_idx": None}},
+            "resolved_syndna.reference_idx",
+        ),
+        (DefinitionKind.MASK, {"resolved_syndna": "x"}, "resolved_syndna"),
+        (DefinitionKind.MASK, {"resolved_syndna": 7}, "resolved_syndna"),
     ],
 )
 async def test_an_edit_naming_a_reference_by_another_shape_is_invalid(
-    postgres_pool, clients, defs, kind, change
+    postgres_pool, clients, defs, kind, change, key
 ):
     idx = await defs["make"](kind)
     params = await _params(postgres_pool, kind, idx)
@@ -248,7 +259,31 @@ async def test_an_edit_naming_a_reference_by_another_shape_is_invalid(
     )
 
     assert resp.status_code == 422, resp.text
+    assert f"{key}=" in resp.json()["detail"]
     assert await _params(postgres_pool, kind, idx) == params
+
+
+@pytest.mark.parametrize(
+    ("kind", "stored"),
+    [
+        (DefinitionKind.PROCESSING, {"sortmerna_reference_idx": "abc"}),
+        (DefinitionKind.MASK, {"resolved_syndna": "x"}),
+    ],
+)
+async def test_returning_settings_with_another_reference_shape_to_active_is_refused(
+    clients, defs, kind, stored
+):
+    idx = await defs["make"](kind, **stored)
+    status_url, deprecated = _DEPRECATE[kind]
+    resp = await clients["admin"].patch(
+        status_url(idx), json={"status": deprecated.value, "reason": _REASON}
+    )
+    assert resp.status_code == 200, resp.text
+
+    resp = await clients["admin"].patch(status_url(idx), json={"status": "active"})
+
+    assert resp.status_code == 409, resp.text
+    assert "not reference_idxs" in resp.json()["detail"]
 
 
 async def test_an_edit_repairs_a_stored_malformed_syndna_reference(postgres_pool, clients, defs):

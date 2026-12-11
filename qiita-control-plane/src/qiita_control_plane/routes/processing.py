@@ -62,7 +62,11 @@ from qiita_common.models import (
     ProcessingSummary,
 )
 
-from ..actions.reference import NamedReferenceMissing, hold_named_references
+from ..actions.reference import (
+    MalformedReferenceSetting,
+    NamedReferenceMissing,
+    hold_named_references,
+)
 from ..auth.guards import require_human, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..definition_similarity import EquivalenceRefused, refuse_deprecating_with_joining_equivalences
@@ -313,6 +317,8 @@ async def update_processing_status_route(
     except ProcessingNotFound:
         raise HTTPException(status_code=404, detail=_MSG_PROCESSING_NOT_FOUND)
     except NamedReferenceMissing as exc:
+        raise HTTPException(status_code=409, detail=f"{exc}; it cannot be set active") from exc
+    except MalformedReferenceSetting as exc:
         raise HTTPException(status_code=409, detail=f"{exc}; it cannot be set active") from exc
     except EquivalenceRefused as exc:
         raise equivalence_refused_http(exc) from exc
