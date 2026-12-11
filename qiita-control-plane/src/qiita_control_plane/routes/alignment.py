@@ -87,6 +87,7 @@ from ..deps import (
     get_tx_conn_factory,
 )
 from ..dispatch import schedule_dispatch
+from ..error_responses import error_responses, raises
 from ..feature_table import (
     denovo_alignment_processing_idx,
     denovo_assembly_deprecation_error,
@@ -146,7 +147,9 @@ def _alignment_record_to_response(row: asyncpg.Record) -> AlignmentDefinition:
     return AlignmentDefinition.model_validate({**dict(row), "params": _params(row)})
 
 
-@alignment_definition_router.patch(PATH_ALIGNMENT_DEFINITION_STATUS)
+@alignment_definition_router.patch(
+    PATH_ALIGNMENT_DEFINITION_STATUS, responses=error_responses(404, 409, 422)
+)
 async def update_alignment_definition_status_route(
     alignment_idx: Annotated[int, Field(gt=0)],
     body: AlignmentDefinitionStatusUpdate,
@@ -202,7 +205,9 @@ async def update_alignment_definition_status_route(
     return _alignment_record_to_response(row)
 
 
-@alignment_definition_router.patch(PATH_ALIGNMENT_DEFINITION_SAMPLE_STATUS)
+@alignment_definition_router.patch(
+    PATH_ALIGNMENT_DEFINITION_SAMPLE_STATUS, responses=error_responses(404)
+)
 async def update_alignment_sample_status_route(
     alignment_idx: Annotated[int, Field(gt=0)],
     body: AlignmentSampleStatusUpdate,
@@ -237,7 +242,9 @@ async def update_alignment_sample_status_route(
     )
 
 
-@alignment_definition_router.post(PATH_ALIGNMENT_DEFINITION_ABANDON_PLAN)
+@alignment_definition_router.post(
+    PATH_ALIGNMENT_DEFINITION_ABANDON_PLAN, responses=error_responses(404, 409, 502)
+)
 async def abandon_alignment_plan_route(
     alignment_idx: Annotated[int, Field(gt=0)],
     body: AlignmentPlanAbandonRequest | None = None,
@@ -300,13 +307,16 @@ async def abandon_alignment_plan_route(
     return AlignmentPlanAbandonResponse(**outcome)
 
 
+@raises(*AlignRerunRefused.STATUSES)
 def _rerun_refused(exc: AlignRerunRefused) -> HTTPException:
     return HTTPException(
         status_code=exc.status, detail={"reason": exc.reason, "detail": exc.detail, **exc.extra}
     )
 
 
-@alignment_definition_router.post(PATH_ALIGNMENT_DEFINITION_RERUN_BLOCK)
+@alignment_definition_router.post(
+    PATH_ALIGNMENT_DEFINITION_RERUN_BLOCK, responses=error_responses(404, 409, 410, 422)
+)
 async def rerun_alignment_block_route(
     alignment_idx: Annotated[int, Field(gt=0)],
     body: AlignmentRerunBlockRequest,
@@ -398,7 +408,9 @@ async def rerun_alignment_block_route(
     return AlignmentRerunBlockResponse(**outcome)
 
 
-@alignment_definition_router.post(PATH_ALIGNMENT_DEFINITION_PURGE_SAMPLE_ROWS)
+@alignment_definition_router.post(
+    PATH_ALIGNMENT_DEFINITION_PURGE_SAMPLE_ROWS, responses=error_responses(404, 409, 502)
+)
 async def purge_alignment_sample_rows_route(
     alignment_idx: Annotated[int, Field(gt=0)],
     body: AlignmentPurgeSampleRowsRequest,
@@ -449,7 +461,9 @@ async def purge_alignment_sample_rows_route(
     )
 
 
-@alignment_router.post(PATH_ALIGNMENT_DOGET, status_code=201)
+@alignment_router.post(
+    PATH_ALIGNMENT_DOGET, status_code=201, responses=error_responses(404, 409, 422)
+)
 async def create_alignment_doget_ticket(
     body: AlignmentDoGetTicketRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -546,7 +560,9 @@ async def create_alignment_doget_ticket(
     )
 
 
-@alignment_router.post(PATH_ALIGNMENT_COHORT_DOGET, status_code=201)
+@alignment_router.post(
+    PATH_ALIGNMENT_COHORT_DOGET, status_code=201, responses=error_responses(404, 409)
+)
 async def create_alignment_cohort_doget_ticket(
     alignment_idx: Annotated[int, Field(gt=0)],
     body: AlignmentCohortDoGetTicketRequest,

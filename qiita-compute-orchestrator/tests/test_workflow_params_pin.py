@@ -346,8 +346,9 @@ def test_build_rype_index_cpu_stays_within_duckdb_threads():
     every workflow that declares the step.
 
     A BOUND, not the equality the pins above assert, because the workflows
-    declaring this step disagree: `local-host-reference-add` runs it at cpu 8, the
-    others at cpu 4, against a pool of 8.
+    declaring this step disagree: `local-host-reference-add` and
+    `host-reference-derive` run it at cpu 8, `host-reference-add` at cpu 4, against a
+    pool of 8.
 
     Which of the two is right turns on whether `rype_index_create`'s build
     parallelism comes from the DuckDB thread pool. miint's rendered docs and its
@@ -380,7 +381,17 @@ def test_build_rype_index_cpu_stays_within_duckdb_threads():
         )
 
 
-@pytest.mark.parametrize("step", ["reference_mask", "reference_derive", "reference_derive_chunks"])
+def test_reference_derive_chunks_duckdb_takes_the_allocation():
+    """reference_derive_chunks' baseline `cpu:` is its DuckDB pool, and its `mem_gb:`
+    leaves DuckDB memory past that pool's headroom. That its DuckDB takes the whole
+    allocation is pinned in tests/jobs/test_reference_derive.py."""
+    mod = importlib.import_module("qiita_compute_orchestrator.jobs.reference_derive_chunks")
+    for where, flat in _baselines_every_version("host-reference-derive", "reference_derive_chunks"):
+        assert flat.cpu == mod._DUCKDB_THREADS, f"{where}: cpu {flat.cpu}"
+        assert flat.mem_gb > duckdb_headroom_gb(mod._DUCKDB_THREADS), f"{where}: mem_gb"
+
+
+@pytest.mark.parametrize("step", ["reference_mask", "reference_derive"])
 def test_host_reference_derive_jobs_are_sized_to_their_duckdb_settings(step):
     """Each derive job's baseline `cpu:` is its DuckDB pool, and its `mem_gb:` holds
     its DuckDB cap plus that pool's headroom: the cap bounds DuckDB however large the

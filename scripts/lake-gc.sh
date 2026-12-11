@@ -35,8 +35,10 @@
 # time-travel queries read. --older-than sets how much history is kept (default
 # 7 days) and is the same cutoff the two file-deleting steps filter on.
 #
-# The attach is writable even for a report, and `dry_run` is what makes the
-# default run inert.
+# A report attaches the catalog READ_ONLY, so a wrong `dry_run` argument cannot
+# change it; only --reclaim and --reclaim-orphans attach it writable. All three
+# maintenance calls run at `dry_run := true` on a READ_ONLY attach, over a data path
+# the account cannot write (measured on 2.0.0).
 #
 # Step 3 is the only one that can touch a live file, so it has its own flag.
 # register_files moves a Parquet to its lake path BEFORE opening the catalog
@@ -149,8 +151,9 @@ PERSISTENT="$(read_env_var "${DP_ENV}" PATH_PERSISTENT)"
 
 DATA_PATH="$(qiita_lake_data_path "${PERSISTENT}")"
 qiita_require_lake_data_path "${DATA_PATH}"
-# Only a reclaim writes here; a report only reads it. All three dry runs work over a
-# data path the account cannot write (measured on 2.0.0).
+ATTACH_MODE=", READ_ONLY"
+[[ "${DRY_RUN}" == true ]] || ATTACH_MODE=""
+# Only a reclaim writes here; a report only reads it.
 if [[ "${DRY_RUN}" != true && ! -w "${DATA_PATH}" ]]; then
     echo "ERROR: ${DATA_PATH} is not writable by $(id -un), and a reclaim removes files there." >&2
     echo "  It is 0750 qiita-data. A report (without --reclaim or --reclaim-orphans)" >&2
@@ -226,7 +229,7 @@ run_maintenance() {
         echo "SET threads = ${LAKE_THREADS};"
         echo "SET memory_limit = '${LAKE_MEMORY_LIMIT}';"
         echo "SET temp_directory='${SESSION_TMPDIR}';"
-        echo "ATTACH 'ducklake:postgres:${CONN_SANITIZED}' AS qiita_lake (DATA_PATH '${DATA_PATH}', DUCKLAKE_VERSION '${QIITA_DUCKLAKE_VERSION}');"
+        echo "ATTACH 'ducklake:postgres:${CONN_SANITIZED}' AS qiita_lake (DATA_PATH '${DATA_PATH}', DUCKLAKE_VERSION '${QIITA_DUCKLAKE_VERSION}'${ATTACH_MODE});"
         # Steps 1-2 share a transaction: cleanup sees the expiry from inside it
         # (measured on 2.0.0), and the two are one catalog outcome.
         echo "BEGIN TRANSACTION;"

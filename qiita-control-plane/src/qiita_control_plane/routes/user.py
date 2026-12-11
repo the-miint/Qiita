@@ -25,6 +25,7 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_tx_conn_factory
+from ..error_responses import error_responses
 
 router = APIRouter(prefix=PATH_USER_PREFIX, tags=["user"])
 
@@ -37,7 +38,7 @@ _USER_RETURNING_COLS = (
 _MSG_NO_USER_PROFILE = "Authenticated principal has no user profile"
 
 
-@router.post(PATH_USER_ROOT, status_code=201)
+@router.post(PATH_USER_ROOT, status_code=201, responses=error_responses(409))
 async def create_user(
     body: UserCreate,
     tx: TxConnFactory = Depends(get_tx_conn_factory),
@@ -80,7 +81,7 @@ async def create_user(
     )
 
 
-@router.get(PATH_USER_ME)
+@router.get(PATH_USER_ME, responses=error_responses(404))
 async def get_me(
     pool: asyncpg.Pool = Depends(get_db_pool),
     user: HumanUser = Depends(require_human),
@@ -104,7 +105,7 @@ async def get_me(
     return UserResponse.model_validate(dict(row))
 
 
-@router.patch(PATH_USER_ME)
+@router.patch(PATH_USER_ME, responses=error_responses(404))
 async def patch_me(
     body: UserUpdate,
     pool: asyncpg.Pool = Depends(get_db_pool),
