@@ -36,6 +36,7 @@ from ..auth.audit import record_event
 from ..auth.guards import require_scope, resource_not_found_detail
 from ..auth.principal import Principal
 from ..deps import TxConnFactory, get_db_pool, get_tx_conn_factory
+from ..error_responses import error_responses
 from ..repositories.study_access import (
     delete_study_access,
     fetch_caller_study_access,
@@ -114,7 +115,7 @@ async def _locked_row(conn: asyncpg.Connection, *, study_idx: int, principal_idx
     return row
 
 
-@router.get(PATH_STUDY_ACCESS)
+@router.get(PATH_STUDY_ACCESS, responses=error_responses(404))
 async def list_study_access_route(
     study_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -128,7 +129,7 @@ async def list_study_access_route(
     return [_response(r) for r in await list_study_access(pool, study_idx=study_idx)]
 
 
-@router.post(PATH_STUDY_ACCESS, status_code=201)
+@router.post(PATH_STUDY_ACCESS, status_code=201, responses=error_responses(404, 409, 422))
 async def grant_study_access(
     study_idx: Annotated[int, Field(gt=0)],
     body: StudyAccessGrant,
@@ -188,7 +189,7 @@ async def grant_study_access(
     return _response(row)
 
 
-@router.patch(PATH_STUDY_ACCESS_BY_PRINCIPAL)
+@router.patch(PATH_STUDY_ACCESS_BY_PRINCIPAL, responses=error_responses(404, 409))
 async def change_study_access_tier(
     study_idx: Annotated[int, Field(gt=0)],
     principal_idx: Annotated[int, Field(gt=0)],
@@ -233,7 +234,7 @@ async def change_study_access_tier(
     return _response(updated)
 
 
-@router.delete(PATH_STUDY_ACCESS_BY_PRINCIPAL)
+@router.delete(PATH_STUDY_ACCESS_BY_PRINCIPAL, responses=error_responses(404, 409))
 async def revoke_study_access(
     study_idx: Annotated[int, Field(gt=0)],
     principal_idx: Annotated[int, Field(gt=0)],
