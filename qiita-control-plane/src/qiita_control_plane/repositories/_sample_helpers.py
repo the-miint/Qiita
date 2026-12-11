@@ -18,6 +18,7 @@ from qiita_common.models import (
     FieldKeyColumn,
     FieldNearMatch,
     FieldWriteOutcome,
+    GlobalFieldTermsRefusal,
     MetadataFieldScope,
     MissingReasonRef,
     SampleMetadataValue,
@@ -1170,6 +1171,17 @@ async def fetch_missing_value_reason_names(
     no-is_obsolete-filter stance as `fetch_missing_value_reason_idxs_by_names`."""
     rows = await pool_or_conn.fetch("SELECT name FROM qiita.missing_value_reason")
     return frozenset(r["name"] for r in rows)
+
+
+async def fetch_missing_value_reasons(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
+) -> list[asyncpg.Record]:
+    """Return (name, description, is_obsolete) for every qiita.missing_value_reason
+    row, in byte order of name."""
+    return await pool_or_conn.fetch(
+        "SELECT name, description, is_obsolete FROM qiita.missing_value_reason"
+        ' ORDER BY name COLLATE "C"'
+    )
 
 
 async def fetch_terminology_term_idxs_by_term_ids(
@@ -2859,6 +2871,70 @@ async def fetch_global_fields(
         f" FROM {spec.global_field_table}"
         " ORDER BY internal_name"
     )
+    return rows
+
+
+# The most terms one response lists; a terminology holding more (a full NCBI
+# Taxonomy load holds millions) is refused. At this cap a request takes 15 to
+# 20 ms on the event loop for 2.1 MB, measured on an Apple-silicon laptop.
+MAX_GLOBAL_FIELD_TERMS = 20_000
+
+
+class TerminologyGlobalFieldNotFoundError(Exception):
+    """No terminology-typed *_global_field row has this internal_name."""
+
+    def __init__(self, entity_kind: SampleEntityKind, internal_name: str) -> None:
+        self.internal_name = internal_name
+        super().__init__(f"no terminology-typed {entity_kind} global field {internal_name!r}")
+
+
+class GlobalFieldTermsRefused(Exception):
+    """The global field exists, but its terms cannot be listed; `reason` is the
+    wire code saying why."""
+
+    def __init__(self, reason: GlobalFieldTermsRefusal, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+async def fetch_global_field_terms(
+    conn: asyncpg.Connection,
+    *,
+    spec: EntityMetadataSpec,
+    internal_name: str,
+) -> list[asyncpg.Record]:
+    """Return (term_id, label, alternate_label, is_obsolete) for every term in
+    the terminology bound to the global field `internal_name`.
+
+    Raises TerminologyGlobalFieldNotFoundError when no row has the name or the
+    field is not terminology-typed (one error for both), and
+    GlobalFieldTermsRefused when the terminology holds more than
+    MAX_GLOBAL_FIELD_TERMS terms.
+    """
+    terminology_idx = await conn.fetchval(
+        f"SELECT terminology_idx FROM {spec.global_field_table} WHERE internal_name = $1",
+        internal_name,
+    )
+    if terminology_idx is None:
+        raise TerminologyGlobalFieldNotFoundError(spec.entity_kind, internal_name)
+
+    # No is_obsolete filter: an import accepts an obsolete term, so the list a
+    # user writes a file from has to hold it too.
+    rows = await conn.fetch(
+        "WITH capped AS ("
+        " SELECT term_id, label, alternate_label, is_obsolete FROM qiita.terminology_term"
+        " WHERE terminology_idx = $1 LIMIT $2)"
+        # Byte order, not the server's locale: the changelog promises it and a test pins it.
+        ' SELECT * FROM capped ORDER BY term_id COLLATE "C"',
+        terminology_idx,
+        MAX_GLOBAL_FIELD_TERMS + 1,
+    )
+    if len(rows) > MAX_GLOBAL_FIELD_TERMS:
+        raise GlobalFieldTermsRefused(
+            GlobalFieldTermsRefusal.TOO_MANY_TERMS,
+            f"global field {internal_name!r} has more than {MAX_GLOBAL_FIELD_TERMS}"
+            " terms, the most a response lists",
+        )
     return rows
 
 

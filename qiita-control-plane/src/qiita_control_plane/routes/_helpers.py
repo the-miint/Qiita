@@ -24,6 +24,7 @@ from qiita_common.models import (
     DefinitionKind,
     DeprecatedUpstream,
     DeprecationRefusal,
+    GlobalFieldTermsRefusal,
     IdxsListResponse,
     LookupReturnKey,
     MaskDefinitionStatus,
@@ -40,6 +41,7 @@ from qiita_common.models import (
     SampleStudyFieldPatchRequest,
     SampleStudyFieldResponse,
     TerminologyTermRef,
+    TerminologyTermResponse,
     Tier,
     admitted_deprecated_upstream_kinds,
     deprecated_read_refusal,
@@ -66,7 +68,8 @@ from ..definition_similarity import (
     deprecated_upstreams,
     load_groups,
 )
-from ..error_responses import raises
+from ..deps import TxConnFactory
+from ..error_responses import error_response, error_responses, raises
 from ..repositories._sample_helpers import (
     ConflictingValueDifferentStudyError,
     ConflictingValueSameStudyError,
@@ -74,6 +77,7 @@ from ..repositories._sample_helpers import (
     DuplicateValueDifferentStudyError,
     DuplicateValueSameStudyError,
     EntityMetadataSpec,
+    GlobalFieldTermsRefused,
     MetadataChecklistUnknownError,
     MetadataFieldTierError,
     MetadataParseError,
@@ -90,12 +94,14 @@ from ..repositories._sample_helpers import (
     StudyFieldConflictError,
     StudyFieldNotUniqueInStudyError,
     StudyUniqueValueConflictError,
+    TerminologyGlobalFieldNotFoundError,
     TransientWriteRaceError,
     UniqueInStudyViolation,
     ValueRewriteOnUniqueFieldError,
     classify_unique_in_study_violation,
     create_study_field_and_read_back,
     fetch_entity_is_linked_to_study,
+    fetch_global_field_terms,
     fetch_global_metadata,
     fetch_local_metadata,
     fetch_metadata_checklist_idx_by_name,
@@ -1739,6 +1745,36 @@ def map_global_field_row[T: SampleGlobalFieldResponse](
     payload[field_wire_name(response_model, GLOBAL_FIELD_IDX_ATTR)] = payload.pop("idx")
     validated = response_model.model_validate(payload)
     return validated
+
+
+GLOBAL_FIELD_TERMS_RESPONSES = error_responses(404, 409) | {
+    409: error_response(409)
+    | {
+        "description": (
+            "The field's terms cannot be listed; detail is {detail, reason}, reason"
+            f" one of {', '.join(r.value for r in GlobalFieldTermsRefusal)}"
+        )
+    }
+}
+
+
+async def read_global_field_terms(
+    snapshot: TxConnFactory, *, spec: EntityMetadataSpec, internal_name: str
+) -> list[TerminologyTermResponse]:
+    """Read a global field's terms in one snapshot; map not-found to 404 and a
+    refusal to 409 `{detail, reason}`. A field that is not terminology-typed gets
+    the unknown-field 404, so the 404 does not tell an anonymous caller whether a
+    field exists with another data type."""
+    try:
+        async with snapshot() as conn:
+            rows = await fetch_global_field_terms(conn, spec=spec, internal_name=internal_name)
+    except TerminologyGlobalFieldNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except GlobalFieldTermsRefused as exc:
+        raise HTTPException(
+            status_code=409, detail={"detail": str(exc), "reason": exc.reason.value}
+        ) from exc
+    return [TerminologyTermResponse.model_validate(dict(r)) for r in rows]
 
 
 def raise_for_unique_violation(

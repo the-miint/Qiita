@@ -149,6 +149,7 @@ from qiita_common.models.biosample import (
     MetadataEntry,
     MetadataFieldWriteResult,
     MissingReasonRef,
+    MissingValueReasonResponse,
     OwnerBiosampleIdExportResponse,
     OwnerBiosampleIdRow,
     PreflightPresubmitRequest,
@@ -341,10 +342,12 @@ from qiita_common.models.run_folder import (
 )
 from qiita_common.models.sample_field import (
     GLOBAL_FIELD_IDX_ATTR,
+    GLOBAL_FIELD_INTERNAL_NAME_PATTERN,
     NOT_SETTABLE_ON_LINKED_FIELD,
     STUDY_FIELD_IDX_ATTR,
     FieldKeyColumn,
     FieldNearMatch,
+    GlobalFieldTermsRefusal,
     MetadataFieldScope,
     SampleFieldExceptionPutRequest,
     SampleFieldExceptionResponse,
@@ -496,6 +499,7 @@ from qiita_common.models.terminology import (
     TerminologyResponse,
     TerminologyStatus,
     TerminologyTermObsoletionKind,
+    TerminologyTermResponse,
     TerminologyVersion,
 )
 from qiita_common.models.upload import (
@@ -599,6 +603,7 @@ __all__ = [
     "BIOSAMPLE_STUDY_FIELD_IDX_WIRE",
     "EXPORT_ENTITY_ID",
     "GLOBAL_FIELD_IDX_ATTR",
+    "GLOBAL_FIELD_INTERNAL_NAME_PATTERN",
     "HOST_FILTER_INDEX_TYPE_MINIMAP2",
     "HOST_FILTER_INDEX_TYPE_RYPE",
     "MINIMAP2_HOST_PRESETS",
@@ -729,6 +734,7 @@ __all__ = [
     "TerminologyResponse",
     "TerminologyStatus",
     "TerminologyTermObsoletionKind",
+    "TerminologyTermResponse",
     "TerminologyVersion",
     # Output equivalences.
     "DefinitionKind",
@@ -856,9 +862,11 @@ __all__ = [
     "MetadataEntry",
     "FieldKeyColumn",
     "FieldNearMatch",
+    "GlobalFieldTermsRefusal",
     "MetadataFieldScope",
     "MetadataFieldWriteResult",
     "MissingReasonRef",
+    "MissingValueReasonResponse",
     "OwnerBiosampleIdExportResponse",
     "OwnerBiosampleIdRow",
     "SampleFieldExceptionPutRequest",

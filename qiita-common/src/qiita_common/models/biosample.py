@@ -541,6 +541,14 @@ class MissingReasonRef(BaseModel):
         return MISSING_REASON_VALUE_COLUMN
 
 
+class MissingValueReasonResponse(BaseModel):
+    """One qiita.missing_value_reason row as the reason listing returns it."""
+
+    name: Annotated[str, Field(min_length=1)]
+    description: str | None
+    is_obsolete: bool
+
+
 class TerminologyTermRef(BaseModel):
     """Resolved-once shape for a metadata text value matched against a
     qiita.terminology_term row scoped to the field's terminology_idx.

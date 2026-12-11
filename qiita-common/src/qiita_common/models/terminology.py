@@ -1,5 +1,4 @@
-"""Terminology models: the contract a staged release describes itself by, and
-the closed value sets a terminology row and its terms are constrained to."""
+"""Terminology models."""
 
 from enum import StrEnum
 from pathlib import PurePosixPath
@@ -115,6 +114,15 @@ class TerminologyResponse(BaseModel):
     version: str
     status: TerminologyStatus
     loaded_at: AwareDatetime
+
+
+class TerminologyTermResponse(BaseModel):
+    """One qiita.terminology_term row as a term listing returns it."""
+
+    term_id: str
+    label: str
+    alternate_label: str | None
+    is_obsolete: bool
 
 
 # A terminology's `active` state is not terminal: reloading the same

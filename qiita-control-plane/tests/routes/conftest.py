@@ -23,10 +23,12 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_BIOSAMPLE_GLOBAL_FIELD_LIST,
+    URL_BIOSAMPLE_GLOBAL_FIELD_TERM,
     URL_BIOSAMPLE_STUDY_FIELD_BY_IDX,
     URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
     URL_BIOSAMPLE_STUDY_LIST,
     URL_PREP_SAMPLE_GLOBAL_FIELD_LIST,
+    URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     URL_PREP_SAMPLE_STUDY_FIELD_BY_IDX,
     URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
     URL_PREP_SAMPLE_STUDY_LIST,
@@ -422,6 +424,7 @@ class SampleFieldSurface(NamedTuple):
     global_created_key: str  # ctx cleanup bucket for created global rows
     global_field_table: str
     global_field_url: str  # the registry read; no path parameter
+    global_field_term_url: str  # one global field's terms, by {internal_name}
     read_scope: Scope  # what the registry read requires
     # Fixture name for a PAT client that lacks this entity's write scope. A
     # test requests both entities' fixtures and selects on this name, an async
@@ -451,6 +454,7 @@ BIOSAMPLE_FIELD_SURFACE = SampleFieldSurface(
     global_created_key="biosample_global_field",
     global_field_table="qiita.biosample_global_field",
     global_field_url=URL_BIOSAMPLE_GLOBAL_FIELD_LIST,
+    global_field_term_url=URL_BIOSAMPLE_GLOBAL_FIELD_TERM,
     read_scope=Scope.BIOSAMPLE_READ,
     no_write_scope_fixture="no_biosample_write_client",
     metadata_spec=BIOSAMPLE_METADATA_SPEC,
@@ -464,6 +468,7 @@ PREP_SAMPLE_FIELD_SURFACE = SampleFieldSurface(
     global_created_key="prep_sample_global_field",
     global_field_table="qiita.prep_sample_global_field",
     global_field_url=URL_PREP_SAMPLE_GLOBAL_FIELD_LIST,
+    global_field_term_url=URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     read_scope=Scope.PREP_SAMPLE_READ,
     no_write_scope_fixture="no_prep_sample_write_client",
     metadata_spec=PREP_SAMPLE_METADATA_SPEC,

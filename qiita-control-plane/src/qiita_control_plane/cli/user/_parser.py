@@ -16,14 +16,18 @@ from qiita_common.api_paths import (
     PATH_BIOSAMPLE_FIELD_EXCEPTION,
     PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX,
     PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT,
+    PATH_BIOSAMPLE_GLOBAL_FIELD_TERM,
     PATH_BIOSAMPLE_LIST_BY_STUDY,
     PATH_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
     PATH_BIOSAMPLE_PREFIX,
     PATH_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
     PATH_BIOSAMPLE_STUDY_LINK,
     PATH_BIOSAMPLE_STUDY_LIST,
+    PATH_MISSING_VALUE_REASON_PREFIX,
+    PATH_MISSING_VALUE_REASON_ROOT,
     PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX,
     PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT,
+    PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     PATH_PREP_SAMPLE_PREFIX,
     PATH_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
     PATH_PREP_SAMPLE_STUDY_LIST,
@@ -41,6 +45,7 @@ from qiita_common.api_paths import (
 from qiita_common.ena_accession import RUN_ACCESSION_FORM
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
+    BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
     BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
     EXPORT_ENTITY_ID,
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
@@ -89,6 +94,7 @@ from ._helpers import (
     _UNSET,
     GLOBAL_FIELD_INTERNAL_NAME_DEST,
     _cap_fraction_arg,
+    _global_field_name_arg,
     _handle_patch,
     _handle_read,
     _handle_study_scoped_call,
@@ -349,10 +355,14 @@ def _add_field_list_subcommands(
     entity_noun: str,
     study_field_path: str,
     global_field_path: str,
+    global_field_term_path: str,
+    default_term_field: str | None,
 ) -> None:
-    """Declare one entity's two field-listing subcommands.
+    """Declare one entity's list-fields, list-global-fields and list-terms subcommands.
 
-    `entity_noun` names the entity in help text.
+    `entity_noun` names the entity in help text. `default_term_field` is the
+    internal_name `list-terms` reads when --field is omitted; None makes --field
+    required.
     """
     hyphenated = entity_noun.replace("_", "-")
 
@@ -375,6 +385,27 @@ def _add_field_list_subcommands(
         handler=_handle_read,
         read_path=global_field_path,
         read_idx_arg=None,
+    )
+
+    p_list_terms = entity_sub.add_parser(
+        "list-terms",
+        help=f"List the values a global {hyphenated} field accepts, for a field with a fixed list",
+    )
+    field_help = "the global field's internal name, as list-global-fields prints it"
+    if default_term_field is not None:
+        field_help += f" (default: {default_term_field})"
+    p_list_terms.add_argument(
+        "--field",
+        dest="internal_name",
+        type=_global_field_name_arg,
+        required=default_term_field is None,
+        default=default_term_field,
+        help=field_help,
+    )
+    p_list_terms.set_defaults(
+        handler=_handle_read,
+        read_path=global_field_term_path,
+        read_idx_arg="internal_name",
     )
 
 
@@ -874,6 +905,10 @@ def _build_parser() -> argparse.ArgumentParser:
         entity_noun="biosample",
         study_field_path=biosample_study_field_path,
         global_field_path=biosample_global_field_path,
+        global_field_term_path=(
+            f"{PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_TERM}"
+        ),
+        default_term_field=BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
     )
 
     p_biosample_link = p_biosample_sub.add_parser(
@@ -1368,6 +1403,10 @@ def _build_parser() -> argparse.ArgumentParser:
         entity_noun="prep_sample",
         study_field_path=prep_sample_study_field_path,
         global_field_path=prep_sample_global_field_path,
+        global_field_term_path=(
+            f"{PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM}"
+        ),
+        default_term_field=None,
     )
 
     p_prepsample_retire = p_prepsample_sub.add_parser(
@@ -2531,6 +2570,22 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Include retired protocols (default: only non-retired)",
     )
     p_prep_protocol_list.set_defaults(handler=_handle_prep_protocol_list)
+
+    p_missing_value_reason = sub.add_parser(
+        "missing-value-reason", help="Missing-value reason discovery (read-only)"
+    )
+    p_missing_value_reason_sub = p_missing_value_reason.add_subparsers(
+        dest="missing_value_reason_cmd", required=True
+    )
+    p_missing_value_reason_list = p_missing_value_reason_sub.add_parser(
+        "list",
+        help="List the reasons a metadata file may write in place of a field's value",
+    )
+    p_missing_value_reason_list.set_defaults(
+        handler=_handle_read,
+        read_path=f"{PATH_MISSING_VALUE_REASON_PREFIX}{PATH_MISSING_VALUE_REASON_ROOT}",
+        read_idx_arg=None,
+    )
 
     p_submit_bcl = sub.add_parser(
         "submit-bcl-convert",
