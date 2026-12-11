@@ -167,7 +167,9 @@ _ENA_RUN_ACCESSION_UNIQUE = "sequenced_sample_ena_run_accession_unique"
 
 _SEQUENCED_SAMPLE_UNIQUE_MESSAGES: dict[str, str] = {
     "sequenced_sample_pool_item_id_unique": ("sequenced_pool_item_id already in use for this pool"),
-    _ENA_EXPERIMENT_ACCESSION_ONE_BIOSAMPLE: "ena_experiment_accession already in use",
+    _ENA_EXPERIMENT_ACCESSION_ONE_BIOSAMPLE: (
+        "ena_experiment_accession is held by a sequenced_sample of another biosample"
+    ),
     _ENA_RUN_ACCESSION_UNIQUE: "ena_run_accession already in use",
     "prep_sample_metadata_unique_per_field": (
         "duplicate metadata entry for the same prep_sample_study_field"

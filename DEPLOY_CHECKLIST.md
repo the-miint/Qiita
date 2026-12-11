@@ -51,7 +51,7 @@ _None yet._
 
 - (#1012) Host contig flags can name a contig by its sequence (`host-contig-flag add --sequence-file F (--contig … | --all-records) [--mask-bed B]`) and mask regions of it with Ns instead of leaving it out; `host-reference-derive` 1.1.0 builds the masked copy as a new feature. POST `/reference/{idx}/host-contig-flag` takes `sequences`, and answers `409` to a re-flag that asks for other masking than the active flag's.
 - (#1016) `download-ena-study` 1.0.0 reads SRA runs by accession (`read_ncbi_sra_sequences`) instead of `read_sra` over a built URL; its YAML changed only in the description, and `actions sync` picks that up.
-- (#1045) POST and PATCH of a sequenced_sample accept an `ena_experiment_accession` that another sequenced_sample of the same biosample holds (was `409 ena_experiment_accession already in use`); one held under another biosample still answers that `409`.
+- (#1045) POST and PATCH of a sequenced_sample accept an `ena_experiment_accession` that another sequenced_sample of the same biosample holds (was `409 ena_experiment_accession already in use`); one held under another biosample still answers `409`, with the detail `ena_experiment_accession is held by a sequenced_sample of another biosample`.
 - (#1020) `GET /qc-check/{prep_sample_idx}`'s 404 detail for a missing prep_sample reads `prep_sample N not found` (was `prep_sample_idx N not found`), matching `PATCH /prep-sample/{prep_sample_idx}/retired`.
 - New route `POST /api/v1/biosample/presubmit-preflight` (wet_lab_admin, with
   `biosample:write`, `study:read` and `study:write`) and its CLI command
