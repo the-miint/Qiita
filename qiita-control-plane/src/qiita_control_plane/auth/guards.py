@@ -431,7 +431,6 @@ def _existence_guard(entity: ExistsEntity) -> Callable[..., Awaitable[None]]:
 
 require_study_exists = _existence_guard("study")
 require_sequencing_run_exists = _existence_guard("sequencing_run")
-require_prep_sample_exists = _existence_guard("prep_sample")
 require_biosample_exists = _existence_guard("biosample")
 require_host_filter_profile_exists = _existence_guard("host_filter_profile")
 
@@ -505,8 +504,7 @@ def study_record_view(
     """How much of this study's own record `caller` may read: FULL, SUMMARY,
     PUBLIC, or None (nothing). The implementation of the rule defined in
     docs/architecture/data-model.md ("What a tier reads of a study's own
-    record"); GET /study/{idx} and the GET /study listing both decide through
-    it, so a study is listed exactly when it can be opened. The listing's query
+    record"). The listing's query
     (`repositories.study.fetch_study_list_candidates`) repeats this ladder in
     SQL to search each study in the view its caller reads, and the listing
     raises on a row where the two disagree: a change here is made there too.
@@ -815,6 +813,11 @@ def resource_not_found_detail(resource_label: str, resource_idx: int) -> str:
 def resource_retired_detail(resource_label: str, resource_idx: int) -> str:
     """The 409 detail for a write refused because the resource is retired."""
     return f"{resource_label} {resource_idx} is retired"
+
+
+def no_read_path_detail(resource_label: str, resource_idx: int) -> str:
+    """The 403 detail for a read refused because no read path admits the caller."""
+    return f"caller has no read path to {resource_label} {resource_idx}"
 
 
 def resource_not_owned_detail(resource_label: str, resource_idx: int) -> str:

@@ -39,6 +39,10 @@ from qiita_common.models import (
     SampleStudyFieldCreateRequest,
     SampleStudyFieldPatchRequest,
     SampleStudyFieldResponse,
+    StudyListItem,
+    StudyListPublicItem,
+    StudyListResponse,
+    StudyRecordView,
     TerminologyTermRef,
     Tier,
     admitted_deprecated_upstream_kinds,
@@ -113,7 +117,11 @@ from ..repositories.alignment_definition import (
     fetch_alignment_definition_by_idx,
 )
 from ..repositories.block import list_incomplete_alignment_samples
-from ..repositories.exported_entity import EntityKind, fetch_export_entity_ids_by_idx
+from ..repositories.exported_entity import (
+    EntityKind,
+    fetch_export_entity_ids_by_idx,
+    require_export_entity_id,
+)
 from ..repositories.mask_definition import MaskHasLiveWork, fetch_mask_definition_by_idx
 from ..repositories.processing import fetch_processing_by_idx
 from ..repositories.study_access import CallerMetadataTiers
@@ -2261,6 +2269,38 @@ def build_idxs_list_response(
     return IdxsListResponse(
         idxs=kept,
         count=len(kept),
+        truncated=truncated,
+        caller_system_role=caller_system_role,
+    )
+
+
+def build_study_list_response(
+    rows: list[asyncpg.Record],
+    *,
+    caller_system_role: SystemRole,
+    record_views: Mapping[int, StudyRecordView] | None,
+) -> StudyListResponse:
+    """Build a sample's capped StudyListResponse from
+    `fetch_active_studies_for_entity` rows, fetched with
+    `limit=SAMPLE_STUDIES_HARD_CAP + 1`. `record_views` gives each study's
+    `study_record_view`, or is None when the caller reads every study in full.
+    A study at the public view is a `StudyListPublicItem`, without its study_idx."""
+    kept, truncated = cap_rows(rows, SAMPLE_STUDIES_HARD_CAP)
+    studies: list[StudyListItem | StudyListPublicItem] = []
+    for row in kept:
+        view = StudyRecordView.FULL if record_views is None else record_views[row["idx"]]
+        fields = {
+            **dict(row),
+            "export_entity_id": require_export_entity_id(row, kind=EntityKind.STUDY),
+            "record_view": view,
+        }
+        if view is StudyRecordView.PUBLIC:
+            studies.append(StudyListPublicItem.model_validate(fields))
+        else:
+            studies.append(StudyListItem.model_validate({**fields, "study_idx": row["idx"]}))
+    return StudyListResponse(
+        studies=studies,
+        count=len(studies),
         truncated=truncated,
         caller_system_role=caller_system_role,
     )

@@ -322,16 +322,19 @@ def _add_study_field_create_args(
     )
 
 
-def _add_list_studies_subcommand(entity_sub, *, entity_noun: str, read_path: str) -> None:
+def _add_list_studies_subcommand(
+    entity_sub, *, entity_noun: str, read_path: str, readers: str = ""
+) -> None:
     """Declare one entity's `list-studies` subcommand, which reads the studies
     that a single sample is linked to. `entity_noun` names the entity and its idx
-    flag.
+    flag; `readers`, if given, is a clause saying which studies a caller sees.
     """
     hyphenated = entity_noun.replace("_", "-")
     p_list_studies = entity_sub.add_parser(
         "list-studies",
         help=(
-            f"List the studies a {hyphenated} is linked to, with their accessions"
+            f"List the studies linked to a {hyphenated}, with their public IDs,"
+            f" titles and accessions{readers}"
             f" (GET /{hyphenated}/{{idx}}/study/list)"
         ),
     )
@@ -983,6 +986,7 @@ def _build_parser() -> argparse.ArgumentParser:
         p_biosample_sub,
         entity_noun="biosample",
         read_path=f"{PATH_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_STUDY_LIST}",
+        readers="; below wet_lab_admin, only the linked studies you may read",
     )
     _add_field_exception_subcommands(
         p_biosample_sub,

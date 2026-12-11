@@ -1381,7 +1381,7 @@ def _expected_read_response(
     rj: dict,
     owner_idx: int,
     created_by_idx: int,
-    caller_system_role: str,
+    caller_system_role: SystemRole,
     global_metadata: dict,
     has_metadata: bool,
 ) -> dict:
@@ -1452,7 +1452,7 @@ async def test_list_sequenced_sample_idxs_wet_lab_admin_empty(ctx):
         "idxs": [],
         "count": 0,
         "truncated": False,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert resp.json() == expected
 
@@ -1495,7 +1495,7 @@ async def test_list_sequenced_sample_idxs_wet_lab_admin_returns_newest_first(ctx
         "idxs": list(reversed(ss_ids)),
         "count": 2,
         "truncated": False,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert resp.json() == expected
 
@@ -1545,7 +1545,7 @@ async def test_list_sequenced_sample_idxs_truncated(ctx, monkeypatch):
         "idxs": [ss_ids[1]],
         "count": 1,
         "truncated": True,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert resp.json() == expected
 
@@ -1594,7 +1594,7 @@ async def test_list_sequenced_sample_idxs_excludes_retired_prep_sample(ctx):
         "idxs": [landed[1]["sequenced_sample_idx"]],
         "count": 1,
         "truncated": False,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert resp.json() == expected
 
@@ -1612,7 +1612,7 @@ async def test_list_sequenced_sample_idxs_system_admin_happy_path(ctx):
         "idxs": [seeded["sequenced_sample_idx"]],
         "count": 1,
         "truncated": False,
-        "caller_system_role": "system_admin",
+        "caller_system_role": SystemRole.SYSTEM_ADMIN,
     }
     assert resp.json() == expected
 
@@ -1771,7 +1771,7 @@ async def test_list_pool_samples_happy_path(ctx):
         "samples": _with_host_filter(sorted(landed, key=lambda s: s["sequenced_pool_item_id"])),
         "count": 2,
         "truncated": False,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert resp.json() == expected
 
@@ -1872,7 +1872,7 @@ async def test_list_pool_samples_empty(ctx):
         "samples": [],
         "count": 0,
         "truncated": False,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
 
 
@@ -1952,7 +1952,7 @@ async def test_list_pool_samples_truncated(ctx, monkeypatch):
         "samples": _with_host_filter([first]),
         "count": 1,
         "truncated": True,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
 
 
@@ -2075,7 +2075,7 @@ async def test_list_sequenced_sample_idxs_in_study_owner_returns_payload(ctx):
         "idxs": list(reversed(ss_ids)),
         "count": 2,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert resp.json() == expected
 
@@ -2097,7 +2097,7 @@ async def test_list_sequenced_sample_idxs_in_study_public_default_returns_payloa
         "idxs": [seeded["sequenced_sample_idx"]],
         "count": 1,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
 
 
@@ -2122,7 +2122,7 @@ async def test_list_sequenced_sample_idxs_in_study_viewer_access_returns_payload
         "idxs": [],
         "count": 0,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert resp.json() == expected
 
@@ -2164,7 +2164,7 @@ async def test_list_sequenced_sample_idxs_in_study_excludes_retired_link_and_ret
         "idxs": [active["sequenced_sample_idx"]],
         "count": 1,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert resp.json() == expected
 
@@ -2240,7 +2240,7 @@ async def test_list_sequenced_sample_idxs_in_study_wet_lab_admin_bypasses_access
         "idxs": [seeded["sequenced_sample_idx"]],
         "count": 1,
         "truncated": False,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert resp.json() == expected
 
@@ -2258,7 +2258,7 @@ async def test_list_sequenced_sample_idxs_in_study_system_admin_bypasses_access(
         "idxs": [],
         "count": 0,
         "truncated": False,
-        "caller_system_role": "system_admin",
+        "caller_system_role": SystemRole.SYSTEM_ADMIN,
     }
     assert resp.json() == expected
 
@@ -2289,7 +2289,7 @@ async def test_list_sequenced_sample_idxs_in_study_truncated(ctx, monkeypatch):
         "idxs": [ss_ids[1]],
         "count": 1,
         "truncated": True,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert resp.json() == expected
 
@@ -2341,7 +2341,7 @@ async def test_list_sequenced_sample_idxs_in_study_surfaces_secondary_link(ctx):
         "idxs": [ss_idx],
         "count": 1,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
 
     # Secondary side: the sample must appear in the roster for B even
@@ -2381,7 +2381,7 @@ async def test_get_sequenced_sample_wet_lab_admin_no_metadata(ctx):
         rj=rj,
         owner_idx=ctx["wet_session"]["principal_idx"],
         created_by_idx=ctx["wet_session"]["principal_idx"],
-        caller_system_role="wet_lab_admin",
+        caller_system_role=SystemRole.WET_LAB_ADMIN,
         global_metadata={},
         has_metadata=False,
     )
@@ -2451,7 +2451,7 @@ async def test_get_sequenced_sample_carries_global_metadata(ctx):
         rj=rj,
         owner_idx=ctx["wet_session"]["principal_idx"],
         created_by_idx=ctx["wet_session"]["principal_idx"],
-        caller_system_role="wet_lab_admin",
+        caller_system_role=SystemRole.WET_LAB_ADMIN,
         global_metadata=expected_metadata,
         has_metadata=True,
     )
@@ -2509,7 +2509,7 @@ async def test_get_sequenced_sample_carries_missing_reason_marker(ctx):
         rj=rj,
         owner_idx=ctx["wet_session"]["principal_idx"],
         created_by_idx=ctx["wet_session"]["principal_idx"],
-        caller_system_role="wet_lab_admin",
+        caller_system_role=SystemRole.WET_LAB_ADMIN,
         global_metadata=expected_metadata,
         has_metadata=True,
     )
@@ -2571,7 +2571,7 @@ async def test_get_sequenced_sample_carries_terminology_term(ctx):
         rj=rj,
         owner_idx=ctx["wet_session"]["principal_idx"],
         created_by_idx=ctx["wet_session"]["principal_idx"],
-        caller_system_role="wet_lab_admin",
+        caller_system_role=SystemRole.WET_LAB_ADMIN,
         global_metadata=expected_metadata,
         has_metadata=True,
     )
@@ -2592,7 +2592,7 @@ async def test_get_sequenced_sample_system_admin_happy_path(ctx):
         rj=rj,
         owner_idx=ctx["wet_session"]["principal_idx"],
         created_by_idx=ctx["wet_session"]["principal_idx"],
-        caller_system_role="system_admin",
+        caller_system_role=SystemRole.SYSTEM_ADMIN,
         global_metadata={},
         has_metadata=False,
     )
@@ -2704,7 +2704,7 @@ async def test_patch_sequenced_sample_single_field_writes_and_bumps_etag(ctx):
         rj=rj,
         owner_idx=ctx["wet_session"]["principal_idx"],
         created_by_idx=ctx["wet_session"]["principal_idx"],
-        caller_system_role="wet_lab_admin",
+        caller_system_role=SystemRole.WET_LAB_ADMIN,
         global_metadata={},
         has_metadata=False,
     )
@@ -2743,7 +2743,7 @@ async def test_patch_sequenced_sample_all_subtype_fields(ctx):
         rj=rj,
         owner_idx=ctx["wet_session"]["principal_idx"],
         created_by_idx=ctx["wet_session"]["principal_idx"],
-        caller_system_role="wet_lab_admin",
+        caller_system_role=SystemRole.WET_LAB_ADMIN,
         global_metadata={},
         has_metadata=False,
     )
@@ -2771,7 +2771,7 @@ async def test_patch_sequenced_sample_system_admin_happy_path(ctx):
         rj=rj,
         owner_idx=ctx["wet_session"]["principal_idx"],
         created_by_idx=ctx["wet_session"]["principal_idx"],
-        caller_system_role="system_admin",
+        caller_system_role=SystemRole.SYSTEM_ADMIN,
         global_metadata={},
         has_metadata=False,
     )
@@ -2797,7 +2797,7 @@ async def test_patch_sequenced_sample_submission_error_clearing_trigger(ctx):
         rj=rj,
         owner_idx=ctx["wet_session"]["principal_idx"],
         created_by_idx=ctx["wet_session"]["principal_idx"],
-        caller_system_role="wet_lab_admin",
+        caller_system_role=SystemRole.WET_LAB_ADMIN,
         global_metadata={},
         has_metadata=False,
     )
@@ -3148,7 +3148,7 @@ async def test_list_run_samples_returns_items_across_pools(ctx):
         "samples": sorted([s_a, s_b], key=lambda s: s["sequenced_sample_idx"]),
         "count": 2,
         "truncated": False,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert resp.json() == expected
 
@@ -3253,7 +3253,7 @@ async def test_list_run_samples_empty(ctx):
         "samples": [],
         "count": 0,
         "truncated": False,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
 
 
@@ -3590,7 +3590,7 @@ async def test_get_sequenced_sample_in_study_returns_global_and_local_metadata(c
         rj=rj,
         owner_idx=ctx["wet_session"]["principal_idx"],
         created_by_idx=ctx["wet_session"]["principal_idx"],
-        caller_system_role="wet_lab_admin",
+        caller_system_role=SystemRole.WET_LAB_ADMIN,
         global_metadata={
             "design_description": {
                 "display_name": "Design description",
@@ -3649,7 +3649,7 @@ async def test_get_sequenced_sample_in_study_admin_tier_returns_response(ctx):
         rj=rj,
         owner_idx=ctx["wet_session"]["principal_idx"],
         created_by_idx=ctx["wet_session"]["principal_idx"],
-        caller_system_role="user",
+        caller_system_role=SystemRole.USER,
         global_metadata={},
         has_metadata=False,
     )
