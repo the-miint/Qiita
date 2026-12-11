@@ -32,6 +32,7 @@ from ..miint import (
     apply_duckdb_settings,
     duckdb_tmp_dir,
     resolve_duckdb_memory_gb,
+    stream_on_probe_side,
 )
 from ._derivation_roster import load_derivation_roster, load_derived_features
 from ._inputs import require_inputs
@@ -39,13 +40,28 @@ from ._sql_anomaly import anomaly
 
 YAML_STEP_NAME = "reference_derive_chunks"
 
-# Off-SLURM fallbacks; under SLURM the limit tracks the cgroup. Unmeasured starting
-# points: DuckDB only filters a stream to disk, so they are small.
+# Under SLURM the limit tracks the allocation, uncapped: with DuckDB held to 8 GB, the
+# copy of HPRCr2-hg38-T2TCHM13v2.0-gencode49 v1.0 (555,777 contigs, 1.40 Tbp) ran out
+# of memory at 7.4 GiB about 45 minutes in, on each of three attempts (2026-12-10).
+# Those runs hashed the whole source (`stream_on_probe_side` says why); what the copy
+# needs without that is not measured. Off SLURM, these are unmeasured fallbacks.
 _DUCKDB_MEMORY_GB = 4
-_DUCKDB_MEMORY_CAP_GB = 8
 _DUCKDB_THREADS = 4
 
 CHUNKS_FILE = "reference_sequence_chunks.parquet"
+
+
+def chunks_select(stream: str) -> str:
+    """The rows of the chunks file: the kept features' chunks from `stream`, then the
+    masked copies' from the Parquet bound to the statement's one parameter. Run it
+    inside `stream_on_probe_side`, so the SEMI JOIN hashes `kept`, not the stream."""
+    return (
+        "SELECT c.feature_idx, c.chunk_index, c.chunk_data"
+        f" FROM {stream} c SEMI JOIN kept k ON c.feature_idx = k.feature_idx"
+        " UNION ALL"
+        " SELECT i.feature_idx, mc.chunk_index, mc.chunk_data"
+        " FROM read_parquet(?) mc JOIN id_map i USING (sequence_hash)"
+    )
 
 
 class Inputs(BaseModel):
@@ -75,9 +91,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             apply_duckdb_settings(
                 conn,
                 duckdb_tmp,
-                memory_gb=resolve_duckdb_memory_gb(
-                    _DUCKDB_MEMORY_GB, threads=_DUCKDB_THREADS, cap_gb=_DUCKDB_MEMORY_CAP_GB
-                ),
+                memory_gb=resolve_duckdb_memory_gb(_DUCKDB_MEMORY_GB, threads=_DUCKDB_THREADS),
                 threads=_DUCKDB_THREADS,
             )
             load_derivation_roster(conn, inputs.derivation_roster)
@@ -85,16 +99,11 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             async with open_reference_chunk_stream(
                 conn, reference_idx=inputs.source_reference_idx, feature_idx=None
             ) as rel:
-                conn.execute(
-                    "COPY ("
-                    "  SELECT c.feature_idx, c.chunk_index, c.chunk_data"
-                    f"  FROM {rel} c SEMI JOIN kept k ON c.feature_idx = k.feature_idx"
-                    "  UNION ALL"
-                    "  SELECT i.feature_idx, mc.chunk_index, mc.chunk_data"
-                    "  FROM read_parquet(?) mc JOIN id_map i USING (sequence_hash)"
-                    f") TO '{out}' ({PARQUET_OPTS_CHUNKED_TRANSFER})",
-                    [masked_parts],
-                )
+                with stream_on_probe_side(conn):
+                    conn.execute(
+                        f"COPY ({chunks_select(rel)}) TO '{out}' ({PARQUET_OPTS_CHUNKED_TRANSFER})",
+                        [masked_parts],
+                    )
             # A derived feature with no chunks would be silently missing from its index.
             n, first = anomaly(
                 conn,

@@ -919,23 +919,6 @@ class BiosampleBulkLinkResponse(BaseModel):
     already_linked: list[str]
 
 
-# The two qiita.study accession columns a lookup may key on; each value is the
-# literal Postgres column name it selects.
-StudyAccessionField = Literal["ena_study_accession", "bioproject_accession"]
-
-# The natural keys a study lookup may key on: the accession columns plus
-# export_entity_id.
-StudyLookupKey = Literal[*get_args(StudyAccessionField), "export_entity_id"]
-
-
-class StudyLookupRequest(NaturalKeyLookupRequest):
-    """Resolves a list of values of the study natural key named by `key`, each
-    to the study identifier that `return_key` names.
-    """
-
-    key: StudyLookupKey
-
-
 def normalize_matrix_tube_id(raw: str) -> str:
     """The stored form of a matrix tube id: digits only, left-padded to the
     width MATRIX_TUBE_ID_PATTERN fixes.

@@ -1079,7 +1079,12 @@ def test_accession_fields_accept_widest_storable(
     accepted rather than turned away with the values one character longer.
     """
     model_cls = getattr(models_module, model_name)
-    widest = "E" * MAX_ACCESSION_LENGTH
+    # A run accession must also have a run accession's form: a prefix, then digits.
+    widest = (
+        "ERR".ljust(MAX_ACCESSION_LENGTH, "1")
+        if field_name == "ena_run_accession"
+        else "E" * MAX_ACCESSION_LENGTH
+    )
 
     built = model_cls(**{**other_kwargs, field_name: widest})
 
@@ -2272,3 +2277,34 @@ def test_biosample_attribute_fields_are_import_request_fields():
     }
     attribute_fields = set(models_module.BiosampleImportRequest.model_fields) - non_attribute_fields
     assert set(models_module.BIOSAMPLE_ATTRIBUTE_FIELDS) == attribute_fields
+
+
+@pytest.mark.parametrize(
+    ("model_name", "other_kwargs"),
+    [
+        ("SequencedSampleCreateRequest", _SEQUENCED_SAMPLE_CREATE_KWARGS),
+        ("SequencedSamplePatchRequest", {}),
+    ],
+)
+@pytest.mark.parametrize("value", ["SRX123", "SAMEA1", "PRJEB11419", "ERP001", "ERR-A", "run1"])
+def test_ena_run_accession_refuses_other_kinds(model_name, other_kwargs, value):
+    """Tests the case where `ena_run_accession` is given an experiment, sample or
+    study accession, or text of no accession form: the request is refused, naming
+    the value, rather than stored for a later download to expand."""
+    model_cls = getattr(models_module, model_name)
+    with pytest.raises(ValidationError, match=f"'{value}' is not a run accession"):
+        model_cls(**{**other_kwargs, "ena_run_accession": value})
+
+
+@pytest.mark.parametrize(
+    ("model_name", "other_kwargs"),
+    [
+        ("SequencedSampleCreateRequest", _SEQUENCED_SAMPLE_CREATE_KWARGS),
+        ("SequencedSamplePatchRequest", {}),
+    ],
+)
+@pytest.mark.parametrize("value", ["ERR1234567", "SRR001", "DRR42", " ERR7 "])
+def test_ena_run_accession_accepts_run_accessions(model_name, other_kwargs, value):
+    model_cls = getattr(models_module, model_name)
+    built = model_cls(**{**other_kwargs, "ena_run_accession": value})
+    assert built.ena_run_accession == value.strip()

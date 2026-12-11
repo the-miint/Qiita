@@ -33,6 +33,7 @@ from qiita_common.models import (
 from ..auth.guards import require_human, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..deps import get_db_pool
+from ..error_responses import error_responses
 from ..repositories import IncompleteMintError
 from ..repositories.exported_feature import mint_exported_features
 from ._helpers import first_few, require_reference_exists
@@ -47,7 +48,7 @@ router = APIRouter(prefix=PATH_EXPORTED_FEATURE_PREFIX, tags=["exported-feature"
 # read this reference".
 
 
-@router.post(PATH_EXPORTED_FEATURE_ROOT, status_code=201)
+@router.post(PATH_EXPORTED_FEATURE_ROOT, status_code=201, responses=error_responses(404, 422))
 async def mint_exported_feature_map(
     body: ExportedFeatureRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),

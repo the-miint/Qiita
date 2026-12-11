@@ -11,6 +11,7 @@ from enum import StrEnum
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -27,6 +28,7 @@ from qiita_common.auth_constants import (
     MAX_VERSION_LENGTH,
     SystemRole,
 )
+from qiita_common.ena_accession import validate_run_accession
 from qiita_common.models._base import (
     MAX_NATURAL_KEY_LOOKUP_VALUES,
     AccessionText,
@@ -52,6 +54,12 @@ from qiita_common.models.output_equivalence import DefinitionKind
 from qiita_common.models.reference import Platform
 from qiita_common.models.step import ProjectionColumns
 from qiita_common.models.work_ticket import WorkTicketState
+
+# A sequenced sample's ENA run accession. ENA import writes ENA's own; one written
+# through create or PATCH must be a run accession too, since a download reads whatever
+# accession it is given (study, sample, experiment or run:
+# https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences).
+EnaRunAccessionText = Annotated[AccessionText, AfterValidator(validate_run_accession)]
 
 
 class SequencingRunCreateRequest(BaseModel):
@@ -791,7 +799,7 @@ class SequencedSampleCreateRequest(MetadataRequestModel):
     global_internal_names: bool = False
     metadata_checklist_name: NonBlankText | None = None
     ena_experiment_accession: AccessionText | None = None
-    ena_run_accession: AccessionText | None = None
+    ena_run_accession: EnaRunAccessionText | None = None
 
     @model_validator(mode="after")
     def dedupe_secondary_study_idxs(self):
@@ -898,7 +906,7 @@ class SequencedSamplePatchRequest(PatchRequestModel):
     """
 
     ena_experiment_accession: AccessionText | None = None
-    ena_run_accession: AccessionText | None = None
+    ena_run_accession: EnaRunAccessionText | None = None
     last_submission_at: AwareDatetime | None = None
     submission_error: str | None = None
 

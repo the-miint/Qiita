@@ -122,6 +122,7 @@ from ..deps import (
     get_scratch_staging,
     get_tx_conn_factory,
 )
+from ..error_responses import error_responses
 from ..miint import linked_krepp_version
 from ..repositories.processing import processing_idxs_containing
 from ..repositories.reference_exclusion import (
@@ -167,7 +168,7 @@ _DEFAULT_LIST_LIMIT = 1000
 _MAX_LIST_LIMIT = 5000
 
 
-@router.post(PATH_REFERENCE_ROOT, status_code=201)
+@router.post(PATH_REFERENCE_ROOT, status_code=201, responses=error_responses(409))
 async def create_reference(
     body: ReferenceCreateRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -233,7 +234,7 @@ async def list_references(
     return [ReferenceResponse(**dict(r)) for r in rows]
 
 
-@router.post(PATH_REFERENCE_INDEX_REMOVE, status_code=200)
+@router.post(PATH_REFERENCE_INDEX_REMOVE, status_code=200, responses=error_responses(404, 409))
 async def remove_reference_krepp_build(
     reference_idx: Annotated[int, Field(gt=0)],
     reference_index_idx: Annotated[int, Field(gt=0)],
@@ -270,7 +271,7 @@ async def remove_reference_krepp_build(
     return ReferenceIndex(**row)
 
 
-@router.get(PATH_REFERENCE_PLACEMENT_RUN_CURRENT)
+@router.get(PATH_REFERENCE_PLACEMENT_RUN_CURRENT, responses=error_responses(404, 502))
 async def get_current_placement_runs(
     reference_idx: Annotated[int, Field(gt=0)],
     # The range `qiita_common.placement_constants.require_cap_fraction` checks.
@@ -322,7 +323,7 @@ async def get_current_placement_runs(
     )
 
 
-@router.get(PATH_REFERENCE_INDEX)
+@router.get(PATH_REFERENCE_INDEX, responses=error_responses(404))
 async def get_reference_index(
     reference_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -362,7 +363,7 @@ async def get_reference_index(
     return out
 
 
-@router.get(PATH_REFERENCE_SHARD_INDEX_STATUS)
+@router.get(PATH_REFERENCE_SHARD_INDEX_STATUS, responses=error_responses(404))
 async def get_reference_shard_index_status(
     reference_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -435,7 +436,7 @@ async def get_reference_shard_index_status(
     )
 
 
-@router.get(PATH_REFERENCE_GENOME_MEMBER)
+@router.get(PATH_REFERENCE_GENOME_MEMBER, responses=error_responses(404))
 async def get_reference_genome_members(
     reference_idx: Annotated[int, Field(gt=0)],
     genome_idx: Annotated[int, Field(gt=0)],
@@ -474,7 +475,7 @@ async def get_reference_genome_members(
     return [ReferenceGenomeMember.model_validate(dict(r)) for r in rows]
 
 
-@router.get(PATH_REFERENCE_GENOME_MAP)
+@router.get(PATH_REFERENCE_GENOME_MAP, responses=error_responses(404, 413))
 async def get_reference_genome_map(
     reference_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -531,7 +532,7 @@ async def get_reference_genome_map(
 REFERENCE_GENOME_MAP_TABLE = "reference_genome_map"
 
 
-@router.post(PATH_REFERENCE_GENOME_MAP_DOGET, status_code=201)
+@router.post(PATH_REFERENCE_GENOME_MAP_DOGET, status_code=201, responses=error_responses(404))
 async def create_reference_genome_map_ticket(
     reference_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -566,7 +567,7 @@ async def create_reference_genome_map_ticket(
     )
 
 
-@router.get(PATH_REFERENCE_BY_IDX)
+@router.get(PATH_REFERENCE_BY_IDX, responses=error_responses(404))
 async def get_reference(
     reference_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -584,7 +585,7 @@ async def get_reference(
     return ReferenceResponse(**dict(row))
 
 
-@router.patch(PATH_REFERENCE_STATUS)
+@router.patch(PATH_REFERENCE_STATUS, responses=error_responses(404, 409))
 async def update_reference_status(
     reference_idx: Annotated[int, Field(gt=0)],
     body: ReferenceStatusUpdate,
@@ -673,7 +674,7 @@ async def _mirror_sync_or_http_error(sync: Awaitable[int], *, mirror: str, done:
         ) from exc
 
 
-@router.post(PATH_REFERENCE_EXCLUSION, status_code=201)
+@router.post(PATH_REFERENCE_EXCLUSION, status_code=201, responses=error_responses(404, 502, 503))
 async def add_reference_exclusion(
     body: ReferenceExclusionCreateRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -731,7 +732,7 @@ async def add_reference_exclusion(
     )
 
 
-@router.delete(PATH_REFERENCE_EXCLUSION)
+@router.delete(PATH_REFERENCE_EXCLUSION, responses=error_responses(502, 503))
 async def remove_reference_exclusion(
     genome_idx: Annotated[int | None, Query(gt=0)] = None,
     feature_idx: Annotated[int | None, Query(gt=0)] = None,
@@ -775,7 +776,7 @@ async def remove_reference_exclusion(
     )
 
 
-@router.post(PATH_REFERENCE_EXCLUSION_SYNC, status_code=200)
+@router.post(PATH_REFERENCE_EXCLUSION_SYNC, status_code=200, responses=error_responses(502, 503))
 async def sync_reference_exclusion_mirror(
     pool: asyncpg.Pool = Depends(get_db_pool),
     signing_key: bytes = Depends(get_flight_signing_key),
@@ -800,7 +801,9 @@ async def sync_reference_exclusion_mirror(
     return ReferenceExclusionSyncResponse(synced_feature_count=synced)
 
 
-@router.post(PATH_REFERENCE_FEATURE_GENOME_SYNC, status_code=200)
+@router.post(
+    PATH_REFERENCE_FEATURE_GENOME_SYNC, status_code=200, responses=error_responses(502, 503)
+)
 async def sync_feature_genome_mirror(
     pool: asyncpg.Pool = Depends(get_db_pool),
     signing_key: bytes = Depends(get_flight_signing_key),
@@ -834,7 +837,9 @@ async def sync_feature_genome_mirror(
     return ReferenceFeatureGenomeSyncResponse(synced_row_count=synced)
 
 
-@router.post(PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID, status_code=200)
+@router.post(
+    PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID, status_code=200, responses=error_responses(404, 409, 502)
+)
 async def mint_reference_phylogeny_edge_id(
     reference_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -942,7 +947,7 @@ async def mint_reference_phylogeny_edge_id(
     return result
 
 
-@router.get(PATH_REFERENCE_EXCLUSION_BY_IDX)
+@router.get(PATH_REFERENCE_EXCLUSION_BY_IDX, responses=error_responses(404))
 async def list_reference_exclusions(
     reference_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -962,7 +967,7 @@ async def list_reference_exclusions(
     return [ReferenceExclusionListItem.model_validate(dict(r)) for r in rows]
 
 
-@router.delete(PATH_REFERENCE_BY_IDX)
+@router.delete(PATH_REFERENCE_BY_IDX, responses=error_responses(404, 409, 502))
 async def delete_reference(
     reference_idx: Annotated[int, Field(gt=0)],
     request: Request,
@@ -1166,7 +1171,7 @@ _REFERENCE_DOGET_TABLES = _DOGET_ALLOWED_TABLES - frozenset(
 )
 
 
-@router.post(PATH_REFERENCE_DOGET, status_code=201)
+@router.post(PATH_REFERENCE_DOGET, status_code=201, responses=error_responses(404, 409, 422))
 async def create_doget_ticket(
     reference_idx: Annotated[int, Field(gt=0)],
     body: DoGetTicketRequest,

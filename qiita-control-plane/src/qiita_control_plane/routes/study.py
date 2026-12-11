@@ -55,6 +55,7 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
+from ..error_responses import error_responses
 from ..repositories.exported_entity import EntityKind, require_export_entity_id
 from ..repositories.study import (
     create_study,
@@ -159,7 +160,7 @@ async def _bound_accession_wait(conn: asyncpg.Connection) -> None:
     await conn.execute(f"SET LOCAL lock_timeout = '{_ACCESSION_WRITE_LOCK_TIMEOUT_MS}ms'")
 
 
-@router.post(PATH_STUDY_ROOT, status_code=201)
+@router.post(PATH_STUDY_ROOT, status_code=201, responses=error_responses(409, 503))
 async def create_study_route(
     body: StudyCreate,
     tx: TxConnFactory = Depends(get_tx_conn_factory),
@@ -416,7 +417,7 @@ async def get_study(
     raise RuntimeError(f"no response for study record view {view!r}")
 
 
-@router.patch(PATH_STUDY_BY_IDX)
+@router.patch(PATH_STUDY_BY_IDX, responses=error_responses(409, 412, 422, 428, 503))
 async def patch_study(
     study_idx: Annotated[int, Field(gt=0)],
     body: StudyPatchRequest,

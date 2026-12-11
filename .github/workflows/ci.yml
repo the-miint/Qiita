@@ -189,6 +189,7 @@ jobs:
         with:
           runtime-libpath: "true"   # the spawned data plane dlopens libduckdb
           cache-extensions: "true"
+          cli: "true"   # test_lake_gc_report.py runs lake-gc.sh with the real CLI
       - uses: ./.github/actions/setup-host-postgres
         if: runner.os == 'macOS'
         with:

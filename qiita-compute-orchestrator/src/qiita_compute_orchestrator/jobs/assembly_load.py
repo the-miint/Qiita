@@ -99,9 +99,9 @@ from ._feature_load import (
     write_feature_sequence_chunks,
     write_feature_sequences,
 )
+from ._inputs import require_inputs
 from ._myloasm_provenance import (
     CONTIG_FEATURE_TABLE,
-    read_names_from_sequence_idx,
     register_raw_tables,
     staging_paths,
     write_myloasm_staging,
@@ -176,13 +176,8 @@ class Inputs(BaseModel):
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
+    require_inputs(inputs)
     for label, path in [
-        ("manifest", inputs.manifest),
-        ("feature_map", inputs.feature_map),
-        ("assembly_chunks", inputs.assembly_chunks),
-        ("bin_map", inputs.bin_map),
-        ("gene_feature_map", inputs.gene_feature_map),
-        ("subject_genome_map", inputs.subject_genome_map),
         ("gene_calls gene file", inputs.gene_calls / GENE_CALL_GENE_FILE),
         ("gene_calls contig file", inputs.gene_calls / GENE_CALL_CONTIG_FILE),
     ]:
@@ -375,11 +370,10 @@ def _write_myloasm_provenance(
     """The six `myloasm_*` staging Parquets from the assemble step's dump.
 
     The reads were named by `sequence_idx` when the runner wrote the assembler's
-    input, so each name is its own `sequence_idx`. A primary contig's `feature_idx`
+    input; `write_myloasm_staging` resolves them. A primary contig's `feature_idx`
     is this run's: `bin_map` names every contig assembly_hash hashed by the
     assembler's own id, and `id_map` carries the minted feature_idx for each."""
     register_raw_tables(conn, raw_dir)
-    read_names_from_sequence_idx(conn)
     conn.execute(
         f"CREATE TEMP TABLE {CONTIG_FEATURE_TABLE} AS "
         "SELECT bm.contig_id, im.feature_idx "
