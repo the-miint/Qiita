@@ -23,10 +23,10 @@ from qiita_common.models._base import (
 )
 from qiita_common.models.biosample import (
     BiosampleIdentifierKey,
-    StudyLookupKey,
     check_lookup_value_pattern,
 )
 from qiita_common.models.reference import ReferenceHandle
+from qiita_common.models.study import StudyLookupKey
 
 # What a table's values are.
 FeatureTableValueKind = Literal["count"]

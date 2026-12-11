@@ -9,6 +9,7 @@ from qiita_common.models import PrepSampleQcCheck, PrepSampleQcCheckResponse, Qc
 from ..auth.guards import COHORT_MIN_TIER, require_scope, resource_not_found_detail
 from ..auth.principal import Principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory
+from ..error_responses import error_responses
 from ..repositories import fetch_entity_exists
 from ..repositories._sample_helpers import SampleEntityKind
 from ..repositories.prep_sample_qc_check import (
@@ -20,7 +21,7 @@ from ._helpers import authorize_prep_sample_cohort
 router = APIRouter(prefix=PATH_QC_CHECK_PREFIX, tags=["qc-check"])
 
 
-@router.get(PATH_QC_CHECK_BY_PREP_SAMPLE)
+@router.get(PATH_QC_CHECK_BY_PREP_SAMPLE, responses=error_responses(404))
 async def get_prep_sample_qc_check_route(
     prep_sample_idx: int,
     pool: asyncpg.Pool = Depends(get_db_pool),

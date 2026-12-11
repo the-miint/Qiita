@@ -283,37 +283,24 @@ def _write_genome_parquet(reader, target: Path, verify=None) -> int:
     """Stream the DoGet chunk reader straight to a zstd Parquet (the raw
     `reference_sequence_chunks` rows: feature_idx, chunk_index, chunk_data). No
     DuckDB hop, so the bulk sequence bytes are never materialized into DuckDB
-    vectors. Batches are buffered up to one row group's worth of bytes so a
-    genome-scale export doesn't fragment into tiny row groups (mirrors the
-    masked-read export's parquet writer). Returns the number of DISTINCT
+    vectors. Row groups are sized by `RowGroupBuffer`. Returns the number of DISTINCT
     feature_idx written (reduced per batch, so the set stays feature-scale, not
     chunk-scale) so the caller can detect a short export — fewer features than
     were requested, e.g. an indexing reference whose chunks are not in DuckLake
     yet."""
-    import pyarrow as pa  # noqa: PLC0415
     import pyarrow.compute as pc  # noqa: PLC0415
     import pyarrow.parquet as pq  # noqa: PLC0415
-    from qiita_common.parquet import (  # noqa: PLC0415
-        PARQUET_COMPRESSION,
-        ROW_GROUP_SIZE_BYTES,
-    )
+    from qiita_common.parquet import PARQUET_COMPRESSION, RowGroupBuffer  # noqa: PLC0415
 
     def _write(partial: Path) -> int:
         writer = pq.ParquetWriter(partial, reader.schema, compression=PARQUET_COMPRESSION)
         seen: set[int] = set()
         try:
-            buffer: list = []
-            buffered_bytes = 0
+            buffer = RowGroupBuffer(writer)
             for batch in reader:
                 seen.update(pc.unique(batch.column("feature_idx")).to_pylist())
-                buffer.append(batch)
-                buffered_bytes += batch.nbytes
-                if buffered_bytes >= ROW_GROUP_SIZE_BYTES:
-                    writer.write_table(pa.Table.from_batches(buffer, reader.schema))
-                    buffer = []
-                    buffered_bytes = 0
-            if buffer:
-                writer.write_table(pa.Table.from_batches(buffer, reader.schema))
+                buffer.add(batch)
+            buffer.flush()
         finally:
             writer.close()
         return len(seen)

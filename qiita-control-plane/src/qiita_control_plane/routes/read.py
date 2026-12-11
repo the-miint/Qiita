@@ -51,13 +51,14 @@ from ..auth.principal import ServiceAccount
 from ..auth.tickets import sign_ticket
 from ..block_read import resolve_block_read_scope
 from ..deps import get_db_pool, get_flight_signing_key
+from ..error_responses import error_responses
 from ..repositories.block import fetch_block_members
 from ..repositories.sequenced_sample import fetch_pool_members
 
 read_router = APIRouter(prefix=PATH_READ_PREFIX, tags=["read"])
 
 
-@read_router.post(PATH_READ_DOGET, status_code=201)
+@read_router.post(PATH_READ_DOGET, status_code=201, responses=error_responses(404, 422))
 async def create_read_doget_ticket(
     body: ReadDoGetTicketRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),
