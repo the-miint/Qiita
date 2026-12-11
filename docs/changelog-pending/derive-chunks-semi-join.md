@@ -1,6 +1,6 @@
 ### Fixed
 
-- **A join against a streamed relation no longer hashes the stream (#TBD).** DuckDB
+- **A join against a streamed relation no longer hashes the stream (#1061).** DuckDB
   estimates a registered Arrow stream at about one row, so its build-side optimizer
   built a join's hash table on the stream. `reference_derive_chunks` did that with the
   whole source reference: copying a 1.40 Tbp source, it wrote no output, spilled
