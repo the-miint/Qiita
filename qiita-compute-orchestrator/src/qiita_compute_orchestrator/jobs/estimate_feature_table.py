@@ -67,6 +67,7 @@ from ..miint import (
     duckdb_tmp_dir,
     open_miint_conn,
     resolve_duckdb_memory_gb,
+    stream_on_probe_side,
 )
 
 if TYPE_CHECKING:
@@ -273,7 +274,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 async with open_reference_sequences_stream(
                     conn, reference_idx=inputs.reference_idx
                 ) as lengths_rel:
-                    conn.execute(analytic.genome_lengths_table_sql(lengths_rel))
+                    with stream_on_probe_side(conn):
+                        conn.execute(analytic.genome_lengths_table_sql(lengths_rel))
                 if combined:
                     await _stage_denovo_lengths(conn, processing_idx=denovo_processing_idx)
 

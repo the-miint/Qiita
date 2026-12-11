@@ -137,6 +137,25 @@ def duckdb_tmp_dir(workspace: Path) -> Iterator[Path]:
 
 
 @contextmanager
+def stream_on_probe_side(conn: duckdb.DuckDBPyConnection) -> Iterator[None]:
+    """Keep a registered Arrow stream on the probe side of the hash joins run in the
+    body; on exit the optimizer is restored for the connection's later statements.
+
+    DuckDB 2.0.0 estimates a registered Arrow stream at about one row, so its
+    build_side_probe_side optimizer builds a join's hash table on the stream, and the
+    whole stream is hashed before a row comes out. Copying the chunks of
+    HPRCr2-hg38-T2TCHM13v2.0-gencode49 v1.0 (1.40 Tbp) that way wrote no output,
+    spilled 909 GB in its first hour, and ran out of memory at 85.6 GiB after 169
+    minutes (2026-12-10). Outside the body the optimizer stays on: a join of two
+    sized inputs, such as a table and a Parquet file, is planned better with it."""
+    conn.execute("SET disabled_optimizers = 'build_side_probe_side'")
+    try:
+        yield
+    finally:
+        conn.execute("RESET disabled_optimizers")
+
+
+@contextmanager
 def mafft_scratch_cwd(base: Path) -> Iterator[Path]:
     """run with CWD in `<base>/.mafft` so MAFFT's scratch (order/pre/trace) lands
     there. MAFFT's create_tmpdir honors $TMPDIR but is skipped on the FFTNS2 and

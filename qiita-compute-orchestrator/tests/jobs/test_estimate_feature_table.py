@@ -26,7 +26,7 @@ fail loudly (a mirror without the fix) rather than being papered over.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 import duckdb
@@ -216,6 +216,39 @@ def test_execute_streams_scopes_writes_and_schema(tmp_path, monkeypatch):
     assert _columns(out_path) == ["prep_sample_idx", "genome_idx", "value"]
     # Two reads, both to genome 200 -> value 2.0 for one sample.
     assert _read_ogu(out_path) == [(1, 200, 2.0)]
+
+
+def test_lengths_join_reads_the_stream_while_it_is_held_on_the_probe_side(tmp_path, monkeypatch):
+    """The genome-lengths join is built inside `stream_on_probe_side`, and nothing else
+    is: test_miint_stream_join says what the setting does to its plan."""
+    from qiita_compute_orchestrator.jobs import estimate_feature_table as m
+
+    events: list[str] = []
+    real_hold, real_lengths = m.stream_on_probe_side, analytic.genome_lengths_table_sql
+
+    @contextmanager
+    def _hold(conn):
+        events.append("hold")
+        with real_hold(conn):
+            yield
+        events.append("release")
+
+    def _lengths(source):
+        events.append("lengths")
+        return real_lengths(source)
+
+    monkeypatch.setattr(m, "stream_on_probe_side", _hold)
+    monkeypatch.setattr(analytic, "genome_lengths_table_sql", _lengths)
+    _run(
+        m,
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        alignment=[(1, 1, 20, 0, 0, 50)],
+        lengths=[(20, 100)],
+        mapping=[(20, 200)],
+        threshold=0.01,
+    )
+    assert events == ["hold", "lengths", "release"]
 
 
 def test_output_is_parquet_v2_zstd(tmp_path, monkeypatch):
