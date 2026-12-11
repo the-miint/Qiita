@@ -20,6 +20,7 @@ from qiita_common.models import (
 )
 
 from ..auth.guards import resource_not_found_detail, resource_retired_detail, tier_at_least
+from ..error_responses import raises
 from ..repositories._sample_helpers import (
     EntityMetadataSpec,
     FieldExceptionSlot,
@@ -32,6 +33,7 @@ from ..repositories._sample_helpers import (
 )
 from ..repositories.study_access import CallerMetadataTiers
 from ._helpers import (
+    RetiredStatus,
     detail_for_unlinked_entity,
     etag_for_updated_at,
     fetch_study_field_in_study,
@@ -64,14 +66,14 @@ async def _resolve_target(
     study_field_idx: int,
     noun: str,
     tiers: CallerMetadataTiers,
-    write: bool,
+    retired_status: RetiredStatus,
 ) -> _Target:
     """Resolve the (entity, field) slot that a field-exception route
     addresses, and refuse a caller who may not act on it.
 
     The field must be one of the study's (else 404, as a field read answers)
-    and the entity linked to the study (404; a retired entity is 404 to a read
-    and 409 to a write). A linked field's exception keys on the global field
+    and the entity linked to the study (404; a retired one answers
+    retired_status). A linked field's exception keys on the global field
     and follows the value into every study that links it, so when another study
     wrote that value, the caller also needs admin there: the exception decides
     who reads that study's value, and its reason may describe the value. That
@@ -95,10 +97,10 @@ async def _resolve_target(
         metadata_idx_column=metadata_idx_column,
         study_idx=study_idx,
         noun=noun,
-        retired_status=409 if write else 404,
+        retired_status=retired_status,
         retired_detail=(
             resource_retired_detail(noun, entity_idx)
-            if write
+            if retired_status == 409
             else resource_not_found_detail(noun, entity_idx)
         ),
         unlinked_detail=detail_for_unlinked_entity(
@@ -192,6 +194,11 @@ def _map(
     return response, etag_for_updated_at(row["updated_at"])
 
 
+# A read answers a retired entity as it does a missing one.
+_READ_RETIRED_STATUS: RetiredStatus = 404
+
+
+@raises(403, 404, _READ_RETIRED_STATUS)
 async def read_and_map_field_exception(
     conn: asyncpg.Connection,
     *,
@@ -218,7 +225,7 @@ async def read_and_map_field_exception(
         study_field_idx=study_field_idx,
         noun=noun,
         tiers=tiers,
-        write=False,
+        retired_status=_READ_RETIRED_STATUS,
     )
     row = await fetch_field_exception(conn, spec=spec, slot=target.slot)
     if row is None:
@@ -265,7 +272,7 @@ async def put_and_map_field_exception(
         study_field_idx=study_field_idx,
         noun=noun,
         tiers=tiers,
-        write=True,
+        retired_status=409,
     )
     field = target.field
     if target.linked_slot_empty:
@@ -356,7 +363,7 @@ async def delete_field_exception_or_raise(
         study_field_idx=study_field_idx,
         noun=noun,
         tiers=tiers,
-        write=True,
+        retired_status=409,
     )
     await _lock_matching(
         conn, spec=spec, target=target, if_match=if_match, noun=noun, entity_idx=entity_idx

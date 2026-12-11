@@ -24,6 +24,7 @@ from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER, SystemRole
 from qiita_common.models import StudyAccessVia, StudyRecordView, Tier
 
 from ..deps import get_db_pool
+from ..error_responses import raises
 from ..repositories import ExistsEntity, fetch_entity_exists
 from ..repositories.prep_sample import fetch_active_study_idxs_by_prep_sample_idx
 from ..repositories.sequencing_run import (
@@ -75,6 +76,7 @@ def _kind_guard_failure(p: Principal, allowed_kind_label: str) -> HTTPException:
 # automatically without any change to these guards.
 
 
+@raises(401, 403)
 def require_human(
     p: Principal = Depends(get_current_principal),
 ) -> HumanUser:
@@ -85,6 +87,7 @@ def require_human(
     raise _kind_guard_failure(p, "human users")
 
 
+@raises(401, 403)
 def require_service(
     p: Principal = Depends(get_current_principal),
 ) -> ServiceAccount:
@@ -116,6 +119,7 @@ def require_role_at_least(role: str) -> Callable[..., Principal]:
     """
     role_str = str(role)
 
+    @raises(401, 403)
     def _dep(p: Principal = Depends(get_current_principal)) -> Principal:
         if isinstance(p, Anonymous):
             raise HTTPException(status_code=401, detail=_MSG_AUTH_REQUIRED)
@@ -141,6 +145,7 @@ def require_human_with_role(role: str) -> Callable[..., HumanUser]:
     """
     role_str = str(role)
 
+    @raises(403)
     def _dep(user: HumanUser = Depends(require_human)) -> HumanUser:
         if not user.has_role_at_least(role_str):
             raise HTTPException(
@@ -213,6 +218,7 @@ def require_scope(scope: str) -> Callable[..., Principal]:
     """
     scope_str = str(scope)
 
+    @raises(401, 403)
     def _dep(p: Principal = Depends(get_current_principal)) -> Principal:
         check_scope(p, scope_str)
         return p
@@ -247,6 +253,7 @@ def require_any_scope(*scopes: str) -> Callable[..., Principal]:
     """
     scope_strs = tuple(str(s) for s in scopes)
 
+    @raises(401, 403)
     def _dep(p: Principal = Depends(get_current_principal)) -> Principal:
         if isinstance(p, Anonymous):
             raise HTTPException(status_code=401, detail=_MSG_AUTH_REQUIRED)
@@ -280,6 +287,7 @@ def require_service_with_scope(scope: str) -> Callable[..., ServiceAccount]:
     """
     scope_str = str(scope)
 
+    @raises(403)
     def _dep(sa: ServiceAccount = Depends(require_service)) -> ServiceAccount:
         if not sa.has_scope(scope_str):
             raise HTTPException(
@@ -296,6 +304,7 @@ def require_service_with_scope(scope: str) -> Callable[..., ServiceAccount]:
 # ---------------------------------------------------------------------------
 
 
+@raises(422)
 def require_complete_profile(
     user: HumanUser = Depends(require_human),
 ) -> HumanUser:
@@ -397,6 +406,7 @@ def _existence_guard(entity: ExistsEntity) -> Callable[..., Awaitable[None]]:
     """
     param_name = f"{entity}_idx"
 
+    @raises(404)
     async def guard(**kwargs: object) -> None:
         entity_idx = kwargs[param_name]
         exists = await fetch_entity_exists(kwargs["pool"], entity, entity_idx)
@@ -839,6 +849,7 @@ def classify_owned_resource_refusal(
     return None
 
 
+@raises(403, 404, 409)
 def raise_for_owned_resource_refusal(
     refusal: OwnedResourceRefusal | None, *, resource_label: str, resource_idx: int
 ) -> None:
@@ -866,6 +877,7 @@ def caller_bypasses_ownership(principal: Principal, bypass_role: SystemRole) -> 
     return bypasses
 
 
+@raises(403, 404)
 def require_caller_owns(
     owner_idx: int | None,
     *,
@@ -919,6 +931,7 @@ def require_caller_owns_run(
     creator (mirrors `require_study_access(bypass_role=WET_LAB_ADMIN)`).
     """
 
+    @raises(401, 403, 404)
     async def _dep(
         sequencing_run_idx: int,
         p: Principal = Depends(get_current_principal),
@@ -947,6 +960,7 @@ def require_caller_owns_pool(
     pool itself.
     """
 
+    @raises(401, 403, 404)
     async def _dep(
         sequenced_pool_idx: int,
         p: Principal = Depends(get_current_principal),
@@ -964,6 +978,7 @@ def require_caller_owns_pool(
     return _dep
 
 
+@raises(404, 422)
 async def require_sequenced_pool_in_run(
     sequencing_run_idx: int,
     sequenced_pool_idx: int,
@@ -1018,6 +1033,7 @@ def require_study_access(
 
     """
 
+    @raises(401, 403, 404)
     async def _dep(
         study_idx: int,
         p: Principal = Depends(get_current_principal),

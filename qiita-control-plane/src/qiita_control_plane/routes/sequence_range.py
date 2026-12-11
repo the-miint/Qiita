@@ -32,6 +32,7 @@ from ..actions.library import clear_empty_mask_completions
 from ..auth.guards import COHORT_MIN_TIER, require_any_scope, require_service_with_scope
 from ..auth.principal import Principal, ServiceAccount
 from ..deps import TxConnFactory, get_db_pool, get_settings, get_tx_conn_factory
+from ..error_responses import error_responses
 from ..repositories.sequence_range import (
     fetch_sequence_range_by_prep_sample_idx,
     lock_prep_sample_range,
@@ -62,7 +63,7 @@ def _record_to_response(
     )
 
 
-@router.post(PATH_SEQUENCE_RANGE_ROOT, status_code=201)
+@router.post(PATH_SEQUENCE_RANGE_ROOT, status_code=201, responses=error_responses(400, 404, 409))
 async def mint_sequence_range_route(
     body: SequenceRangeMintRequest,
     request: Request,
@@ -135,7 +136,7 @@ async def mint_sequence_range_route(
     return _record_to_response(row)
 
 
-@router.get(PATH_SEQUENCE_RANGE_BY_PREP_SAMPLE)
+@router.get(PATH_SEQUENCE_RANGE_BY_PREP_SAMPLE, responses=error_responses(404))
 async def get_sequence_range_route(
     prep_sample_idx: int,
     pool: asyncpg.Pool = Depends(get_db_pool),

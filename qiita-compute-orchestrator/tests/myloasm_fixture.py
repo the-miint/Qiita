@@ -76,8 +76,7 @@ def myloasm_raw_dir(dest: Path, version: str, *, sequence_idx_names: bool) -> Pa
 
     With `sequence_idx_names`, every read name is then replaced by an integer, the
     way a run whose assembler input was named by `sequence_idx` reports them: names
-    sorted, numbered from `MYLOASM_FIRST_SEQUENCE_IDX`. `myloasm_read_name_map`
-    returns the same numbering for the original names."""
+    sorted, numbered from `MYLOASM_FIRST_SEQUENCE_IDX`."""
     asm_dir = myloasm_output_dir(dest / "assembler", version)
     raw = dest / "raw"
     result = run_provenance_dump(asm_dir, raw)
@@ -104,13 +103,6 @@ def myloasm_raw_dir(dest: Path, version: str, *, sequence_idx_names: bool) -> Pa
             )
             Path(f"{path}.tmp").replace(path)
     return raw
-
-
-def myloasm_read_name_map(raw: Path) -> list[tuple[str, int]]:
-    """(original read name, sequence_idx) for every read the fixture's raw dump at
-    `raw` names, numbered as `myloasm_raw_dir(..., sequence_idx_names=True)` does."""
-    with duckdb.connect() as conn:
-        return conn.execute(_read_name_map_sql(raw) + " ORDER BY read_id").fetchall()
 
 
 def _read_name_map_sql(raw: Path) -> str:

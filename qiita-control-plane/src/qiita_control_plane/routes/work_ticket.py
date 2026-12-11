@@ -105,6 +105,7 @@ from ..dispatch import (
 )
 from ..ena_import.registration import download_ticket_has_live_job, fetch_pool_download_ticket
 from ..ena_import.submit import DOWNLOAD_ENA_STUDY_ACTION_ID
+from ..error_responses import error_responses
 from ..fanout_dispatch import (
     COHORT_BUILDERS,
     FanoutCohort,
@@ -222,6 +223,7 @@ async def _resolve_cancel_filter(pool: asyncpg.Pool, body: WorkTicketCancelReque
     PATH_WORK_TICKET_ROOT,
     response_model=WorkTicketResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    responses=error_responses(400, 403, 404, 409, 410, 422, 503),
 )
 async def submit_work_ticket(
     body: WorkTicketCreateRequest,
@@ -511,7 +513,11 @@ async def list_fanout_cohorts(
     )
 
 
-@router.patch(PATH_WORK_TICKET_FANOUT_COHORT, response_model=FanoutPumpResponse)
+@router.patch(
+    PATH_WORK_TICKET_FANOUT_COHORT,
+    response_model=FanoutPumpResponse,
+    responses=error_responses(404),
+)
 async def set_fanout_cohort_override(
     kind: FanoutCohortKind,
     key: int,
@@ -557,7 +563,11 @@ async def set_fanout_cohort_override(
     return await _pump_and_report(request, cohort)
 
 
-@router.post(PATH_WORK_TICKET_FANOUT_COHORT_PUMP, response_model=FanoutPumpResponse)
+@router.post(
+    PATH_WORK_TICKET_FANOUT_COHORT_PUMP,
+    response_model=FanoutPumpResponse,
+    responses=error_responses(404),
+)
 async def pump_fanout_cohort(
     kind: FanoutCohortKind,
     key: int,
@@ -599,7 +609,9 @@ async def get_dispatch_cap(
     return _dispatch_cap_status(request)
 
 
-@router.patch(PATH_WORK_TICKET_DISPATCH_CAP, response_model=DispatchCapStatus)
+@router.patch(
+    PATH_WORK_TICKET_DISPATCH_CAP, response_model=DispatchCapStatus, responses=error_responses(422)
+)
 async def set_dispatch_cap(
     body: DispatchCapOverrideRequest,
     request: Request,
@@ -646,6 +658,7 @@ async def _fetch_visible_work_ticket(
 @router.get(
     PATH_WORK_TICKET_BY_IDX,
     response_model=WorkTicket,
+    responses=error_responses(404),
 )
 async def get_work_ticket(
     work_ticket_idx: int,
@@ -671,6 +684,7 @@ async def get_work_ticket(
 @router.get(
     PATH_WORK_TICKET_ROOT,
     response_model=WorkTicketListResponse,
+    responses=error_responses(403),
 )
 async def list_work_tickets(
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -821,6 +835,7 @@ async def list_work_tickets(
 @router.get(
     PATH_WORK_TICKET_STEP_LOGS,
     response_model=WorkTicketStepLogs,
+    responses=error_responses(404),
 )
 async def get_work_ticket_step_logs(
     work_ticket_idx: int,
@@ -965,6 +980,7 @@ async def _refuse_unsafe_download_redrive(
     PATH_WORK_TICKET_RUN,
     response_model=WorkTicketResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    responses=error_responses(403, 404, 409, 410, 422),
 )
 async def run_work_ticket(
     work_ticket_idx: int,

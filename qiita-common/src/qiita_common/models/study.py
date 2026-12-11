@@ -1,11 +1,15 @@
 """Study create / patch / response models."""
 
 from enum import StrEnum
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, ClassVar, Literal, get_args
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-from qiita_common.models._base import LookupEmail, PatchRequestModel
+from qiita_common.models._base import (
+    LookupEmail,
+    NaturalKeyLookupRequest,
+    PatchRequestModel,
+)
 from qiita_common.models.reference import STORABLE_ACCESS_TIERS, Tier
 
 # Column-length budgets mirror the qiita.study schema; keeping the limits
@@ -296,3 +300,20 @@ class StudyAccessResponse(BaseModel):
     access_tier: Tier
     granted_by_idx: int | None
     granted_at: AwareDatetime
+
+
+# The two qiita.study accession columns a lookup may key on; each value is the
+# literal Postgres column name it selects.
+StudyAccessionField = Literal["ena_study_accession", "bioproject_accession"]
+
+# The natural keys a study lookup may key on: the accession columns plus
+# export_entity_id.
+StudyLookupKey = Literal[*get_args(StudyAccessionField), "export_entity_id"]
+
+
+class StudyLookupRequest(NaturalKeyLookupRequest):
+    """Resolves a list of values of the study natural key named by `key`, each
+    to the study identifier that `return_key` names.
+    """
+
+    key: StudyLookupKey

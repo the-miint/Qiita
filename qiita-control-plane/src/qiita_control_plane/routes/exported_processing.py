@@ -35,6 +35,7 @@ from qiita_common.models import (
 from ..auth.guards import require_human, require_human_with_role, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..deps import get_db_pool
+from ..error_responses import error_responses
 from ..repositories.exported_processing import (
     ProcessingVanishedError,
     mint_exported_mask_processing,
@@ -51,7 +52,9 @@ router = APIRouter(prefix=PATH_EXPORTED_PROCESSING_PREFIX, tags=["exported-proce
 # idempotent and creates nothing the caller could not already see.
 
 
-@router.post(PATH_EXPORTED_PROCESSING_ROOT, status_code=201)
+@router.post(
+    PATH_EXPORTED_PROCESSING_ROOT, status_code=201, responses=error_responses(404, 409, 422)
+)
 async def mint_exported_processing_handle(
     body: ExportedProcessingRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -106,7 +109,7 @@ async def mint_exported_processing_handle(
     return ExportedProcessingResponse.model_validate(dict(row))
 
 
-@router.post(PATH_EXPORTED_PROCESSING_MASK, status_code=201)
+@router.post(PATH_EXPORTED_PROCESSING_MASK, status_code=201, responses=error_responses(404, 409))
 async def mint_exported_mask_processing_handle(
     body: ExportedMaskProcessingRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),

@@ -557,6 +557,15 @@ def test_missing_manifest_raises_file_not_found(tmp_path, staging_inputs):
         _run(_inputs(tmp_path, si), tmp_path / "ws")
 
 
+def test_missing_checkm_dir_raises_file_not_found(tmp_path, staging_inputs):
+    """Tests the case where an `Inputs` path the job's own list never named is
+    absent: every path field is checked before any work, so the error names it."""
+    inputs = _inputs(tmp_path, staging_inputs)
+    inputs.checkm_dir.rmdir()
+    with pytest.raises(FileNotFoundError, match=f"checkm_dir not found: {inputs.checkm_dir}"):
+        _run(inputs, tmp_path / "ws")
+
+
 def test_bin_quality_carries_lcg_rows_beside_mag_rows(tmp_path, staging_inputs):
     """Both CheckM runs land, each row tagged by the pair it came from.
 
