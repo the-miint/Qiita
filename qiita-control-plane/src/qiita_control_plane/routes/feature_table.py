@@ -131,6 +131,7 @@ def _stage(
     return features
 
 
+@raises(*CohortError.STATUSES)
 async def _classifying_reference(pool: asyncpg.Pool, handle: ReferenceHandle) -> int:
     """The `reference_idx` of the reference that `handle` names, refused unless its data
     is servable (`require_servable_reference`) and it carries a taxonomy: its kind is in
