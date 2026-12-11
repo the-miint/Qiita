@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -282,6 +283,51 @@ def test_chunk_copy_duckdb_takes_the_whole_allocation(copy_chunks, monkeypatch):
     copy_chunks()
     threads = reference_derive_chunks._DUCKDB_THREADS
     assert applied["memory_gb"] == 128 - miint.duckdb_headroom_gb(threads)
+
+
+@pytest.mark.parametrize(
+    ("held", "join_type"),
+    [pytest.param(True, "SEMI", id="held"), pytest.param(False, "RIGHT_SEMI", id="control")],
+)
+def test_chunk_copy_builds_its_hash_table_on_the_roster(tmp_path, held, join_type):
+    """The copy's SEMI JOIN hashes `kept` and streams the source past it. A registered
+    Arrow stream is estimated at about a row, so without the setting DuckDB builds on
+    the stream (RIGHT_SEMI), which the control pins."""
+    from qiita_compute_orchestrator.jobs import reference_derive_chunks
+
+    masked = tmp_path / "masked.parquet"
+    with duckdb.connect() as conn:
+        conn.execute(
+            "CREATE TABLE kept AS SELECT range AS feature_idx FROM range(100000);"
+            "CREATE TABLE id_map AS SELECT 'h' AS sequence_hash, 1::BIGINT AS feature_idx"
+        )
+        _copy(conn, "SELECT 'h' AS sequence_hash, 0 AS chunk_index, 'ACGT' AS chunk_data", masked)
+        if held:
+            reference_derive_chunks.keep_stream_on_probe_side(conn)
+        stream = pq.read_table(str(_chunks(tmp_path / "chunks.parquet", _CHUNKS))).to_reader()
+        with registered(conn, "reference_chunks", stream):
+            plan = conn.execute(
+                f"EXPLAIN {reference_derive_chunks.chunks_select('reference_chunks')}",
+                [str(masked)],
+            ).fetchall()[0][1]
+    assert [t for t in re.findall(r"Join Type: (\w+)", plan) if "SEMI" in t] == [join_type]
+
+
+def test_chunk_copy_holds_the_stream_on_the_probe_side(copy_chunks, monkeypatch):
+    from qiita_compute_orchestrator.jobs import reference_derive_chunks
+
+    settings: list[str] = []
+    real = reference_derive_chunks.keep_stream_on_probe_side
+
+    def _spy(conn):
+        real(conn)
+        settings.append(
+            conn.execute("SELECT current_setting('disabled_optimizers')").fetchall()[0][0]
+        )
+
+    monkeypatch.setattr(reference_derive_chunks, "keep_stream_on_probe_side", _spy)
+    copy_chunks()
+    assert settings == ["build_side_probe_side"]
 
 
 _BAD_ROSTERS = [
