@@ -6,11 +6,8 @@ from typing import Annotated, ClassVar, Literal, get_args
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from qiita_common.models._base import (
-    MAX_NATURAL_KEY_LOOKUP_VALUES,
     LookupEmail,
     NaturalKeyLookupRequest,
-    NaturalKeyLookupResponse,
-    NonBlankText,
     PatchRequestModel,
 )
 from qiita_common.models.reference import STORABLE_ACCESS_TIERS, Tier
@@ -320,20 +317,3 @@ class StudyLookupRequest(NaturalKeyLookupRequest):
     """
 
     key: StudyLookupKey
-
-
-# same-pattern-ok: per-key wire shape; parallels BiosampleLookupByAccessionRequest
-class StudyLookupByAccessionRequest(BaseModel):
-    """Body for the deprecated POST /api/v1/study/lookup-by-accession, which
-    StudyLookupRequest supersedes: resolves study accession values keyed on
-    the column named by `accession_field` (default bioproject_accession).
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    accessions: list[NonBlankText] = Field(min_length=1, max_length=MAX_NATURAL_KEY_LOOKUP_VALUES)
-    accession_field: StudyAccessionField = "bioproject_accession"
-
-
-# The deprecated lookup's former response name.
-StudyLookupByAccessionResponse = NaturalKeyLookupResponse

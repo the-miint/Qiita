@@ -33,7 +33,6 @@ from qiita_common.models._base import (
     MAX_NATURAL_KEY_LOOKUP_VALUES,
     AccessionText,
     MetadataRequestModel,
-    NaturalKeyLookupResponse,
     NonBlankText,
     PatchRequestModel,
     PrepSampleCohort,
@@ -121,7 +120,6 @@ class SequencingRunResponse(BaseModel):
     read_metrics: "PoolReadMetrics"  # noqa: UP037
 
 
-# same-pattern-ok: per-key wire shape; parallels StudyLookupByAccessionRequest
 class SequencingRunLookupByInstrumentRunIdRequest(BaseModel):
     """Resolves a list of instrument_run_id values to sequencing_run idxs in
     one round trip.
@@ -132,9 +130,6 @@ class SequencingRunLookupByInstrumentRunIdRequest(BaseModel):
     instrument_run_ids: list[Annotated[str, Field(min_length=1)]] = Field(
         min_length=1, max_length=MAX_NATURAL_KEY_LOOKUP_VALUES
     )
-
-
-SequencingRunLookupByInstrumentRunIdResponse = NaturalKeyLookupResponse
 
 
 class SequencedPoolCreateRequest(BaseModel):

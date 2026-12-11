@@ -29,8 +29,6 @@ from qiita_common.api_paths import (
     PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT,
     PATH_BIOSAMPLE_LIST_BY_STUDY,
     PATH_BIOSAMPLE_LOOKUP,
-    PATH_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-    PATH_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID,
     PATH_BIOSAMPLE_LOOKUP_BY_STUDY,
     PATH_BIOSAMPLE_METADATA_BY_STUDY,
     PATH_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
@@ -47,7 +45,6 @@ from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.hashing import canonical_json
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
-    IDX_KEY,
     UNIQUE_FIELD_KEY,
     BiosampleBulkImportBlankCells,
     BiosampleBulkImportGlobalFieldColumn,
@@ -62,8 +59,6 @@ from qiita_common.models import (
     BiosampleGlobalFieldResponse,
     BiosampleImportRequest,
     BiosampleImportResponse,
-    BiosampleLookupByAccessionRequest,
-    BiosampleLookupByMatrixTubeIdRequest,
     BiosampleLookupRequest,
     BiosampleMetadataWriteByUniqueFieldResponse,
     BiosamplePatchRequest,
@@ -2087,42 +2082,6 @@ async def lookup_biosample(
     return lookup_response
 
 
-@biosample_router.post(PATH_BIOSAMPLE_LOOKUP_BY_ACCESSION, deprecated=True)
-async def lookup_biosample_by_accession(
-    body: BiosampleLookupByAccessionRequest,
-    pool: asyncpg.Pool = Depends(get_db_pool),
-    user: HumanUser = Depends(require_human),
-    _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
-) -> NaturalKeyLookupResponse:
-    """Deprecated in favor of POST /biosample/lookup: the same resolution,
-    keyed on the accession column named by `body.accession_field` (default
-    biosample_accession)."""
-    _ = user
-    lookup_response = await resolve_natural_keys(
-        values=body.accessions,
-        fetcher=partial(fetch_biosample_idxs_by_natural_key, pool, key=body.accession_field),
-        return_key=IDX_KEY,
-    )
-    return lookup_response
-
-
-@biosample_router.post(PATH_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID, deprecated=True)
-async def lookup_biosample_by_matrix_tube_id(
-    body: BiosampleLookupByMatrixTubeIdRequest,
-    pool: asyncpg.Pool = Depends(get_db_pool),
-    user: HumanUser = Depends(require_human),
-    _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
-) -> NaturalKeyLookupResponse:
-    """Deprecated in favor of POST /biosample/lookup with key matrix_tube_id."""
-    _ = user
-    lookup_response = await resolve_natural_keys(
-        values=body.matrix_tube_ids,
-        fetcher=partial(fetch_biosample_idxs_by_natural_key, pool, key="matrix_tube_id"),
-        return_key=IDX_KEY,
-    )
-    return lookup_response
-
-
 @biosample_router.post(
     PATH_BIOSAMPLE_RESOLVE_ROSTER,
     responses={422: unprocessable_or("rows did not resolve; detail is an AllOrNothingFailure")},
@@ -2143,7 +2102,7 @@ async def resolve_biosample_roster(
     submitter fixes the sheet once rather than one miss per attempt.
 
     Auth: `biosample:read` and `study:read`, since the answer names both. No
-    per-row access predicate runs, as in lookup_biosample_by_accession: the
+    per-row access predicate runs, as in lookup_biosample: the
     response carries only idxs, and creating a prep_sample on a resolved study
     still passes that route's own study-access check. The facts are read in one
     read-only snapshot, so a concurrent retire cannot mix two states.
