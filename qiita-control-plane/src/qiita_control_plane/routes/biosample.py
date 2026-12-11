@@ -1917,7 +1917,7 @@ def _study_scoped_response_from_row(
     return StudyScopedBiosampleResponse.model_validate(payload)
 
 
-@biosample_router.get(PATH_BIOSAMPLE_STUDY_LIST)
+@biosample_router.get(PATH_BIOSAMPLE_STUDY_LIST, responses=error_responses(404))
 async def list_studies_for_biosample(
     biosample_idx: Annotated[int, Field(gt=0)],
     snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),

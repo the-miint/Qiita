@@ -70,7 +70,7 @@ study_scoped_router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["prep-sample"])
 global_field_router = APIRouter(prefix=PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX, tags=["prep-sample"])
 
 
-@router.get(PATH_PREP_SAMPLE_STUDY_LIST)
+@router.get(PATH_PREP_SAMPLE_STUDY_LIST, responses=error_responses(404))
 async def list_studies_for_prep_sample(
     prep_sample_idx: Annotated[int, Field(gt=0)],
     snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
