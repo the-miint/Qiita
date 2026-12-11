@@ -215,3 +215,48 @@ def test_the_byte_cap_int_is_what_duckdb_reads_the_literal_as(tmp_path: Path):
     assert ROW_GROUP_SIZE_BYTES == 64 * 1000 * 1000
     for opts in (PARQUET_OPTS_AT_REST, PARQUET_OPTS_TRANSFER, PARQUET_OPTS_INTERMEDIATE):
         assert "ROW_GROUP_SIZE_BYTES '64MB'" in opts
+
+
+def test_row_group_buffer_writes_one_row_group_per_threshold(tmp_path):
+    """Tests the case where batches arrive smaller than the threshold: they are
+    written together, one row group each time the buffer reaches it, and the rest on
+    flush, with every row in order."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    schema = pa.schema([("n", pa.int64())])
+    batches = [
+        pa.record_batch([pa.array(range(i * 10, i * 10 + 10))], schema=schema) for i in range(5)
+    ]
+    path = tmp_path / "out.parquet"
+    writer = pq.ParquetWriter(path, schema)
+    buffer = parquet.RowGroupBuffer(writer, threshold=2 * batches[0].nbytes)
+    for batch in batches:
+        buffer.add(batch)
+    buffer.flush()
+    writer.close()
+
+    written = pq.ParquetFile(path)
+    assert [written.metadata.row_group(i).num_rows for i in range(written.num_row_groups)] == [
+        20,
+        20,
+        10,
+    ]
+    assert written.read().column("n").to_pylist() == list(range(50))
+
+
+def test_row_group_buffer_on_empty_input_leaves_a_typed_file(tmp_path):
+    """Tests the case where nothing is added: the writer the caller created still
+    yields a Parquet with the schema and no rows."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    schema = pa.schema([("n", pa.int64()), ("s", pa.string())])
+    path = tmp_path / "empty.parquet"
+    writer = pq.ParquetWriter(path, schema)
+    parquet.RowGroupBuffer(writer).flush()
+    writer.close()
+
+    with duckdb.connect() as con:
+        assert con.execute(f"DESCRIBE FROM '{path}'").fetchall()[0][:2] == ("n", "BIGINT")
+        assert con.execute(f"SELECT count(*) FROM '{path}'").fetchone() == (0,)

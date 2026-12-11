@@ -65,7 +65,7 @@ from qiita_common.models.ena_import import FailedRunOutcome, RunOutcome, StoredR
 from qiita_common.parquet import (
     PARQUET_COMPRESSION_INTERMEDIATE,
     PARQUET_OPTS_TRANSFER,
-    ROW_GROUP_SIZE_BYTES,
+    RowGroupBuffer,
     validate_parquet_path,
 )
 from qiita_common.placement_constants import MEMBERSHIP_FINGERPRINT_SQL
@@ -1624,11 +1624,9 @@ async def _export_query_to_parquet_on(
     typed Parquet rather than a zero-byte file `read_parquet` chokes on; every caller
     below depends on that.
 
-    Cursor batches are buffered to `ROW_GROUP_SIZE_BYTES` before a row group is
-    written, rather than one row group per fetch. The admin masked-read export
-    buffers for the same reason and says so at length. **It is a trade, not a free
-    win**, measured through this function on two genome maps (buffered vs one row
-    group per fetch):
+    Cursor batches go through `RowGroupBuffer` rather than one row group per fetch.
+    **It is a trade, not a free win**, measured through this function on two genome
+    maps (buffered vs one row group per fetch):
 
     * 392,122 pairs — 3.48 MB body / ~100 MB peak, against 4.87 MB / ~40 MB.
       60 MB of Arrow to save 1.4 MB of wire.
@@ -1662,26 +1660,12 @@ async def _export_query_to_parquet_on(
         str(sink) if isinstance(sink, Path) else sink, schema, compression=compression
     )
     try:
-        buffered: list[pa.Table] = []
-        buffered_bytes = 0
-
-        def flush() -> None:
-            nonlocal buffered, buffered_bytes
-            if buffered:
-                writer.write_table(pa.concat_tables(buffered))
-                buffered = []
-                buffered_bytes = 0
+        buffer = RowGroupBuffer(writer)
 
         def add(batch: list[asyncpg.Record]) -> None:
-            nonlocal buffered_bytes
-            table = pa.table(
-                {name: [r[name] for r in batch] for name in schema.names},
-                schema=schema,
+            buffer.add(
+                pa.table({name: [r[name] for r in batch] for name in schema.names}, schema=schema)
             )
-            buffered.append(table)
-            buffered_bytes += table.nbytes
-            if buffered_bytes >= ROW_GROUP_SIZE_BYTES:
-                flush()
 
         async with conn.transaction():
             await conn.execute(_export_cursor_statement(sql), *params)
@@ -1692,7 +1676,7 @@ async def _export_query_to_parquet_on(
             fetch = await conn.prepare(_EXPORT_FETCH_SQL)
             while batch := await fetch.fetch():
                 await loop.run_in_executor(worker, add, batch)
-        await loop.run_in_executor(worker, flush)
+        await loop.run_in_executor(worker, buffer.flush)
     finally:
         try:
             await loop.run_in_executor(worker, writer.close)

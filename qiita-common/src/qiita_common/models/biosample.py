@@ -948,40 +948,9 @@ class BiosampleLookupByMatrixTubeIdRequest(BaseModel):
     )
 
 
-# The two qiita.study accession columns a lookup may key on; each value is the
-# literal Postgres column name it selects.
-StudyAccessionField = Literal["ena_study_accession", "bioproject_accession"]
-
-# The natural keys a study lookup may key on: the accession columns plus
-# export_entity_id.
-StudyLookupKey = Literal[*get_args(StudyAccessionField), "export_entity_id"]
-
-
-class StudyLookupRequest(NaturalKeyLookupRequest):
-    """Resolves a list of values of the study natural key named by `key`, each
-    to the study identifier that `return_key` names.
-    """
-
-    key: StudyLookupKey
-
-
-# same-pattern-ok: per-key wire shape; parallels BiosampleLookupByAccessionRequest
-class StudyLookupByAccessionRequest(BaseModel):
-    """Body for the deprecated POST /api/v1/study/lookup-by-accession, which
-    StudyLookupRequest supersedes: resolves study accession values keyed on
-    the column named by `accession_field` (default bioproject_accession).
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    accessions: list[NonBlankText] = Field(min_length=1, max_length=MAX_NATURAL_KEY_LOOKUP_VALUES)
-    accession_field: StudyAccessionField = "bioproject_accession"
-
-
 # The deprecated lookups' former response names; each is NaturalKeyLookupResponse.
 BiosampleLookupByAccessionResponse = NaturalKeyLookupResponse
 BiosampleLookupByMatrixTubeIdResponse = NaturalKeyLookupResponse
-StudyLookupByAccessionResponse = NaturalKeyLookupResponse
 
 
 def normalize_matrix_tube_id(raw: str) -> str:

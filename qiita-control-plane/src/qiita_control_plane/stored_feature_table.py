@@ -128,7 +128,11 @@ STREAM_BATCH_ROWS = 65_536
 class CohortError(Exception):
     """A request the cohort cannot answer; `status` is the HTTP status it maps to."""
 
+    STATUSES = frozenset({404, 409, 413, 422})
+
     def __init__(self, status: int, detail: str) -> None:
+        if status not in self.STATUSES:
+            raise ValueError(f"CohortError status {status} not in {sorted(self.STATUSES)}")
         super().__init__(detail)
         self.status = status
         self.detail = detail

@@ -25,9 +25,9 @@ from qiita_common.api_paths import PATH_FEATURE_TABLE_PREFIX, PATH_FEATURE_TABLE
 from qiita_common.duckdb_relation import registered
 from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_feature_table
 from qiita_common.models import EXPORT_ENTITY_ID
-from qiita_common.models.biosample import StudyLookupKey
 from qiita_common.models.feature_table import FeatureTableRequest
 from qiita_common.models.reference import ReferenceHandle
+from qiita_common.models.study import StudyLookupKey
 from qiita_common.taxonomy import QUOTED_RANK_COLUMNS, rank_columns_sql
 
 from ...stored_feature_table import SOURCES

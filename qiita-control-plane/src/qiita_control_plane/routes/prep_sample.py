@@ -46,6 +46,7 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_tx_conn_factory
+from ..error_responses import error_responses
 from ..repositories._sample_helpers import (
     SampleEntityKind,
     fetch_active_studies_for_entity,
@@ -105,7 +106,7 @@ async def list_studies_for_prep_sample(
     )
 
 
-@router.patch(PATH_PREP_SAMPLE_RETIRED, status_code=204)
+@router.patch(PATH_PREP_SAMPLE_RETIRED, status_code=204, responses=error_responses(404, 409))
 async def set_prep_sample_retired_route(
     prep_sample_idx: Annotated[int, Field(gt=0)],
     body: PrepSampleRetiredUpdate,
@@ -154,7 +155,9 @@ async def set_prep_sample_retired_route(
 # same-pattern-ok: FastAPI registers each route explicitly, so the decorator,
 # path constant, scope, tier, spec, and model pair are the per-entity
 # declaration; the shared body lives in create_and_map_study_field.
-@study_scoped_router.post(PATH_PREP_SAMPLE_STUDY_FIELD_BY_STUDY, status_code=201)
+@study_scoped_router.post(
+    PATH_PREP_SAMPLE_STUDY_FIELD_BY_STUDY, status_code=201, responses=error_responses(409, 503)
+)
 async def create_prep_sample_field(
     study_idx: Annotated[int, Field(gt=0)],
     body: PrepSampleStudyFieldCreateRequest,
@@ -312,7 +315,9 @@ async def list_prep_sample_global_fields(
 # same-pattern-ok: cross-entity twin of patch_biosample_field. The decorator, path
 # constant, scope, spec, and response model are the whole per-entity
 # declaration, over a shared helper that carries the contract.
-@study_scoped_router.patch(PATH_PREP_SAMPLE_STUDY_FIELD_BY_IDX)
+@study_scoped_router.patch(
+    PATH_PREP_SAMPLE_STUDY_FIELD_BY_IDX, responses=error_responses(409, 412, 428, 503)
+)
 async def patch_prep_sample_field(
     study_idx: Annotated[int, Field(gt=0)],
     study_field_idx: Annotated[int, Field(gt=0)],

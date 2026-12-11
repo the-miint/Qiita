@@ -38,6 +38,7 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
+from ..error_responses import error_responses, raises
 from ..miint import run_on_connection
 from ..repositories import IncompleteMintError
 from ..stored_feature_table import (
@@ -61,6 +62,7 @@ router = APIRouter(prefix=PATH_FEATURE_TABLE_PREFIX, tags=["feature-table"])
 _log = logging.getLogger(__name__)
 
 
+@raises(401, 403, *CohortError.STATUSES)
 async def _authorized_cohort(
     pool: asyncpg.Pool, caller: HumanUser, request: FeatureTableRequest
 ) -> Cohort:
@@ -152,7 +154,8 @@ async def _classifying_reference(pool: asyncpg.Pool, handle: ReferenceHandle) ->
 @router.post(
     PATH_FEATURE_TABLE_ROOT,
     response_class=StreamingResponse,
-    responses={200: {"content": {FEATURE_TABLE_MEDIA_TYPE: {}}}},
+    responses={200: {"content": {FEATURE_TABLE_MEDIA_TYPE: {}}}}
+    | error_responses(404, 409, 413, 502),
 )
 async def feature_table(
     request: FeatureTableRequest,

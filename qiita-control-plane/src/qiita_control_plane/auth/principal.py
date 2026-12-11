@@ -37,6 +37,7 @@ from qiita_common.auth_constants import (
 )
 
 from ..deps import get_db_pool
+from ..error_responses import raises
 from . import TOKEN_PREFIX
 from .audit import record_event, sha256_hex
 from .db import insert_principal
@@ -155,6 +156,11 @@ def _looks_like_jwt(s: str) -> bool:
     return s.count(".") == 2
 
 
+# Resolving a JWT bearer can also answer 409 (a first sign-in's email belongs to
+# another identity) and 503 (the deployment cannot verify JWTs). Declared on
+# every route, they would bury the 409s and 503s that say something about the
+# route; the sign-in routes, which resolve a bearer in their own body, declare them.
+@raises(401)
 async def get_current_principal(request: Request) -> Principal:
     """FastAPI dependency: resolve the current principal from the request.
 

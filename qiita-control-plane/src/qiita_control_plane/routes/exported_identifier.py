@@ -32,6 +32,7 @@ from qiita_common.models import (
 from ..auth.guards import require_human, require_human_with_role, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..deps import get_db_pool
+from ..error_responses import error_responses
 from ..repositories import IncompleteMintError
 from ..repositories.exported_identifier import (
     MaskSampleNotCompleteError,
@@ -55,7 +56,9 @@ router = APIRouter(prefix=PATH_EXPORTED_IDENTIFIER_PREFIX, tags=["exported-ident
 # read a sample, which is the same set.
 
 
-@router.post(PATH_EXPORTED_IDENTIFIER_ROOT, status_code=201)
+@router.post(
+    PATH_EXPORTED_IDENTIFIER_ROOT, status_code=201, responses=error_responses(404, 409, 422)
+)
 async def mint_exported_identifier_map(
     body: ExportedIdentifierRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -129,7 +132,7 @@ async def mint_exported_identifier_map(
     )
 
 
-@router.post(PATH_EXPORTED_IDENTIFIER_MASK, status_code=201)
+@router.post(PATH_EXPORTED_IDENTIFIER_MASK, status_code=201, responses=error_responses(404, 409))
 async def mint_exported_mask_identifier_map(
     body: ExportedMaskIdentifierRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),
