@@ -222,6 +222,10 @@ async def mint_mask_definition_route(
     same mask_idx, so a 201 may carry a pre-existing row. Caller must be a
     ServiceAccount holding `read_masked:doget`.
 
+    The references the params name are held as every mint holds them
+    (`hold_named_references`): one named by a value that is not a reference_idx is a
+    400, and one that does not exist a 409.
+
     Maps repository-layer exceptions to HTTP status:
       - asyncpg.ForeignKeyViolationError → 400 (unknown principal_idx; defense
         in depth — the principal is the authenticated service account).
@@ -231,6 +235,7 @@ async def mint_mask_definition_route(
     """
     async with tx() as conn:
         try:
+            await hold_named_references(conn, body.params)
             row = await mint_mask_definition(
                 conn,
                 filter_workflow=body.filter_workflow,
@@ -238,6 +243,10 @@ async def mint_mask_definition_route(
                 params=body.params,
                 principal_idx=sa.principal_idx,
             )
+        except MalformedReferenceSetting as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except NamedReferenceMissing as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except MaskDefinitionDeprecated as exc:
             # The config is void: minting would put new data behind a filter we no
             # longer stand behind. 409 rather than 400 — the request is well-formed

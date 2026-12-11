@@ -30,6 +30,7 @@ from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.repositories.block import MASK_SAMPLE_COMPLETED, MASK_SAMPLE_PENDING
 from qiita_control_plane.repositories.mask_definition import mint_mask_definition
 from qiita_control_plane.testing.db_seeds import (
+    seed_bare_reference,
     seed_biosample_with_sequenced_prep_sample,
     seed_user_principal,
 )
@@ -234,6 +235,26 @@ async def test_mint_different_params_different_idx(ctx):
         },
     )
     assert a.json()["mask_idx"] != b.json()["mask_idx"]
+
+
+async def test_mint_refuses_a_reference_named_by_another_shape_400(ctx):
+    resp = await ctx["sa"].post(
+        URL_MASK_DEFINITION_PREFIX,
+        json={**_MASK_BODY, "params": {"resolved_syndna": {"reference_idx": "4"}}},
+    )
+    assert resp.status_code == 400, resp.text
+    assert "resolved_syndna.reference_idx='4'" in resp.json()["detail"]
+
+
+async def test_mint_refuses_a_deleted_reference_409(ctx, postgres_pool):
+    deleted = await seed_bare_reference(postgres_pool, label="mask-mint-deleted")
+    await postgres_pool.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", deleted)
+    resp = await ctx["sa"].post(
+        URL_MASK_DEFINITION_PREFIX,
+        json={**_MASK_BODY, "params": {"host_rype_reference_idx": deleted}},
+    )
+    assert resp.status_code == 409, resp.text
+    assert str(deleted) in resp.json()["detail"]
 
 
 async def test_mint_rejects_extra_fields_422(ctx):

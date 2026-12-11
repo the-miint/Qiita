@@ -555,11 +555,12 @@ def _refuse_transition(
         )
 
 
-# The key `mask_syndna_setting` names a well-formed SynDNA reference by.
-SYNDNA_REFERENCE_SETTING = f"{RESOLVED_SYNDNA_KEY}.{SYNDNA_REFERENCE_IDX_KEY}"
+# The key `mask_syndna_setting` names a well-formed SynDNA reference by: a path, which no
+# top-level params key (a string) can equal.
+SYNDNA_REFERENCE_SETTING = (RESOLVED_SYNDNA_KEY, SYNDNA_REFERENCE_IDX_KEY)
 
 
-def mask_syndna_setting(params: Mapping[str, Any]) -> tuple[str, Any] | None:
+def mask_syndna_setting(params: Mapping[str, Any]) -> tuple[str | tuple[str, str], Any] | None:
     """The setting a mask's params name its SynDNA reference by, as (key, value), unchecked:
     `SYNDNA_REFERENCE_SETTING` and its value when `resolved_syndna` is a mapping,
     `resolved_syndna` and its whole value when it is anything else, or None when the mask
