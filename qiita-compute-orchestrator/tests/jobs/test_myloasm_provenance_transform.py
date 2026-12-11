@@ -3,8 +3,8 @@
 The input is the raw dump the assemble step writes (one Parquet per miint reader,
 myloasm's own names), built here from the committed myloasm 0.6.0 and 0.7.0 fixture.
 The output is the six staging Parquets register-files loads into the `myloasm_*`
-lake tables. Both read-name resolutions are covered: names that already are
-`sequence_idx`, and names looked up through a `(read_id, sequence_idx)` table.
+lake tables. The reads are named by their `sequence_idx`, as the assembler's input
+names them.
 """
 
 from __future__ import annotations
@@ -18,14 +18,11 @@ from myloasm_fixture import (
     MYLOASM_FIXTURE_ROWS,
     MYLOASM_FIXTURE_VERSIONS,
     myloasm_raw_dir,
-    myloasm_read_name_map,
 )
 from qiita_common.myloasm_constants import MYLOASM_TABLES
 
 from qiita_compute_orchestrator.jobs._myloasm_provenance import (
     CONTIG_FEATURE_TABLE,
-    READ_NAME_TABLE,
-    read_names_from_sequence_idx,
     register_raw_tables,
     write_myloasm_staging,
 )
@@ -51,20 +48,12 @@ def _stage(
     tmp_path: Path,
     raw: Path,
     *,
-    lookup: list[tuple[str, int]] | None = None,
     features: dict[str, int] = _PRIMARY_FEATURES,
 ) -> dict[str, Path]:
     staging = tmp_path / "staging"
     staging.mkdir(parents=True, exist_ok=True)
     with duckdb.connect() as conn:
         register_raw_tables(conn, raw)
-        if lookup is None:
-            read_names_from_sequence_idx(conn)
-        else:
-            conn.execute(
-                f"CREATE TEMP TABLE {READ_NAME_TABLE} (read_id VARCHAR, sequence_idx BIGINT)"
-            )
-            conn.executemany(f"INSERT INTO {READ_NAME_TABLE} VALUES (?, ?)", lookup)
         _contig_feature(conn, features)
         return write_myloasm_staging(
             conn, staging_dir=staging, prep_sample_idx=_PREP_SAMPLE, processing_idx=_RUN
@@ -126,18 +115,6 @@ def test_reads_become_sequence_idx_everywhere_they_appear(tmp_path: Path) -> Non
         assert nulls == 0, (table, column)
 
 
-def test_a_looked_up_name_lands_on_the_same_sequence_idx(tmp_path: Path) -> None:
-    """A run whose reads are named by read_id, resolved through a lookup, stages
-    exactly what the same run named by sequence_idx stages."""
-    named = myloasm_raw_dir(tmp_path / "a", "0.7.0", sequence_idx_names=True)
-    by_id = myloasm_raw_dir(tmp_path / "b", "0.7.0", sequence_idx_names=False)
-    expected = _stage(tmp_path / "x", named)
-    looked_up = _stage(tmp_path / "y", by_id, lookup=myloasm_read_name_map(by_id))
-    for table in MYLOASM_TABLES:
-        assert _q(f"FROM '{expected[table]}' EXCEPT FROM '{looked_up[table]}'") == [], table
-        assert _q(f"FROM '{looked_up[table]}' EXCEPT FROM '{expected[table]}'") == [], table
-
-
 def test_0_6_0_links_keep_null_evidence(tmp_path: Path) -> None:
     raw = myloasm_raw_dir(tmp_path / "in", "0.6.0", sequence_idx_names=True)
     link = _stage(tmp_path, raw)["myloasm_link"]
@@ -164,12 +141,6 @@ def test_a_read_name_that_is_not_a_sequence_idx_fails(tmp_path: Path) -> None:
         _stage(tmp_path, raw)
 
 
-def test_a_read_the_lookup_does_not_cover_fails(tmp_path: Path) -> None:
-    raw = myloasm_raw_dir(tmp_path / "in", "0.7.0", sequence_idx_names=False)
-    with pytest.raises(ValueError, match="no sequence_idx"):
-        _stage(tmp_path, raw, lookup=myloasm_read_name_map(raw)[1:])
-
-
 def test_a_primary_contig_without_a_feature_fails(tmp_path: Path) -> None:
     raw = myloasm_raw_dir(tmp_path / "in", "0.7.0", sequence_idx_names=True)
     features = {k: v for k, v in _PRIMARY_FEATURES.items() if k != "u912ctg"}
@@ -192,7 +163,6 @@ def test_a_contig_with_two_features_fails(tmp_path: Path) -> None:
     staging.mkdir()
     with duckdb.connect() as conn:
         register_raw_tables(conn, raw)
-        read_names_from_sequence_idx(conn)
         _contig_feature(conn, _PRIMARY_FEATURES)
         conn.execute(f"INSERT INTO {CONTIG_FEATURE_TABLE} VALUES ('u491ctg', 2001)")
         with pytest.raises(ValueError, match="u491ctg"):

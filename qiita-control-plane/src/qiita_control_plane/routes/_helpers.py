@@ -7,7 +7,7 @@ endpoints — same input shape, same on-the-wire output.
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import NoReturn
+from typing import Literal, NoReturn, get_args
 
 import asyncpg
 from fastapi import HTTPException
@@ -70,6 +70,7 @@ from ..definition_similarity import (
     deprecated_upstreams,
     load_groups,
 )
+from ..error_responses import raises
 from ..repositories._sample_helpers import (
     ConflictingValueDifferentStudyError,
     ConflictingValueSameStudyError,
@@ -698,6 +699,11 @@ def detail_for_retired_unique_field_entity(
     return f"the {clause} is retired"
 
 
+RetiredStatus = Literal[404, 409]
+RETIRED_STATUSES = get_args(RetiredStatus)
+
+
+@raises(*RETIRED_STATUSES)
 async def resolve_linked_study_entity(
     conn: asyncpg.Connection,
     *,
@@ -707,7 +713,7 @@ async def resolve_linked_study_entity(
     metadata_idx_column: str,
     study_idx: int,
     noun: str,
-    retired_status: int,
+    retired_status: RetiredStatus,
     retired_detail: str,
     unlinked_detail: str,
 ) -> tuple[asyncpg.Record, int]:
@@ -724,6 +730,8 @@ async def resolve_linked_study_entity(
     resolved the entity from something else must not report an idx its caller
     never sent. Returns the (non-None) row plus its metadata/link idx.
     """
+    if retired_status not in RETIRED_STATUSES:
+        raise ValueError(f"retired_status {retired_status} not in {RETIRED_STATUSES}")
     row = await fetch_row(conn, entity_idx)
     metadata_entity_idx = None if row is None else row[metadata_idx_column]
     linked = metadata_entity_idx is not None and await fetch_entity_is_linked_to_study(
@@ -736,6 +744,7 @@ async def resolve_linked_study_entity(
     return row, metadata_entity_idx
 
 
+@raises(404)
 async def read_study_scoped_entity(
     conn: asyncpg.Connection,
     *,

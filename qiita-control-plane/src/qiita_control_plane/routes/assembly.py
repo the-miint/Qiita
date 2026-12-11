@@ -91,6 +91,7 @@ from ..auth.principal import HumanUser, Principal, ServiceAccount
 from ..auth.tickets import sign_ticket
 from ..denovo_placement import placement_ticket
 from ..deps import get_db_pool, get_flight_signing_key
+from ..error_responses import error_responses
 from ..repositories.assembly import (
     ASSEMBLY_SAMPLE_COMPLETED,
     ASSEMBLY_SAMPLE_NO_DATA,
@@ -127,7 +128,7 @@ ASSEMBLY_MEMBERSHIP_HARD_CAP = 120_000
 assembly_router = APIRouter(prefix=PATH_ASSEMBLY_PREFIX, tags=["assembly"])
 
 
-@assembly_router.post(PATH_ASSEMBLY_DOGET, status_code=201)
+@assembly_router.post(PATH_ASSEMBLY_DOGET, status_code=201, responses=error_responses(404, 422))
 async def create_assembly_doget_ticket(
     body: AssemblyDoGetTicketRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -228,7 +229,7 @@ async def _sign_assembly_ticket(
     return DoGetTicketResponse(ticket=base64.b64encode(ticket_bytes).decode())
 
 
-@assembly_router.post(PATH_ASSEMBLY_RUN_DOGET, status_code=201)
+@assembly_router.post(PATH_ASSEMBLY_RUN_DOGET, status_code=201, responses=error_responses(404, 409))
 async def create_assembly_run_doget_ticket(
     prep_sample_idx: Annotated[int, Field(gt=0)],
     processing_idx: Annotated[int, Field(gt=0)],
@@ -327,7 +328,9 @@ async def _authorize_assembly_genome_map(
         )
 
 
-@assembly_router.post(PATH_ASSEMBLY_GENOME_MAP_DOGET, status_code=201)
+@assembly_router.post(
+    PATH_ASSEMBLY_GENOME_MAP_DOGET, status_code=201, responses=error_responses(404, 409)
+)
 async def create_assembly_genome_map_doget_ticket(
     prep_sample_idx: Annotated[int, Field(gt=0)],
     processing_idx: Annotated[int, Field(gt=0)],
@@ -360,7 +363,9 @@ async def create_assembly_genome_map_doget_ticket(
     )
 
 
-@assembly_router.post(PATH_ASSEMBLY_PLACEMENT_DOGET, status_code=201)
+@assembly_router.post(
+    PATH_ASSEMBLY_PLACEMENT_DOGET, status_code=201, responses=error_responses(404, 409)
+)
 async def create_assembly_placement_doget_ticket(
     processing_idx: Annotated[int, Field(gt=0)],
     body: AssemblyPlacementRequest,
@@ -403,7 +408,7 @@ async def create_assembly_placement_doget_ticket(
     )
 
 
-@assembly_router.get(PATH_ASSEMBLY_GENOME_MAP)
+@assembly_router.get(PATH_ASSEMBLY_GENOME_MAP, responses=error_responses(404, 409, 413))
 async def get_assembly_genome_map(
     prep_sample_idx: Annotated[int, Field(gt=0)],
     processing_idx: Annotated[int, Field(gt=0)],
@@ -466,7 +471,7 @@ async def get_assembly_genome_map(
     )
 
 
-@assembly_router.get(PATH_ASSEMBLY_MEMBERSHIP)
+@assembly_router.get(PATH_ASSEMBLY_MEMBERSHIP, responses=error_responses(404, 409, 413))
 async def get_assembly_membership(
     prep_sample_idx: Annotated[int, Field(gt=0)],
     processing_idx: Annotated[int, Field(gt=0)],
@@ -511,7 +516,7 @@ async def get_assembly_membership(
     )
 
 
-@assembly_router.get(PATH_ASSEMBLY_PREP_SAMPLE)
+@assembly_router.get(PATH_ASSEMBLY_PREP_SAMPLE, responses=error_responses(404, 413))
 async def list_assembly_export_roster(
     processing_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
