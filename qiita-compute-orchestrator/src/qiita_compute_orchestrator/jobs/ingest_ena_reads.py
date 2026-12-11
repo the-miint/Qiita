@@ -111,6 +111,7 @@ from ..miint import (
     open_conn,
     open_miint_conn,
 )
+from ..publish import published
 from ..read_staging import hardlink, per_slot_caps, read_roster_parquet, write_sorted_reads
 from ..sequence_range_retry import (
     mint_or_reuse_sequence_range,
@@ -226,12 +227,8 @@ def _read_read_source(source_file: Path, prep_sample_idx: int) -> _ReadSource:
 def _write_read_source(source_file: Path, record: _ReadSource) -> None:
     """Write the record through a temporary file and a rename, so a kill mid-write
     leaves no partial record for a retry to read."""
-    partial = source_file.with_name(source_file.name + ".partial")
-    try:
+    with published(source_file) as (partial,):
         partial.write_text(record.model_dump_json())
-        os.replace(partial, source_file)
-    finally:
-        partial.unlink(missing_ok=True)
 
 
 async def _pinned_source(
@@ -508,8 +505,7 @@ def _download_verified(url: str, md5: str, dest: Path) -> None:
     httpfs and miint's ENA client do, so `_classify_ena_fetch_error` classifies it like
     any ENA fetch; and `duckdb.IOException` naming the md5 mismatch, as miint raises
     for one."""
-    partial = dest.with_name(dest.name + ".partial")
-    try:
+    with published(dest) as (partial,):
         for attempt in range(1, _DOWNLOAD_RETRIES + 2):
             digest = hashlib.md5(usedforsecurity=False)
             status = 200
@@ -534,15 +530,12 @@ def _download_verified(url: str, md5: str, dest: Path) -> None:
                         f"{url}: md5 mismatch: ENA's fastq_md5 is {md5}, the downloaded "
                         f"bytes' is {digest.hexdigest()}"
                     )
-                os.replace(partial, dest)
                 return
             error = duckdb.HTTPException(f"GET {url} failed: {reason}")
             error.status_code = status
             if attempt > _DOWNLOAD_RETRIES or not (status == 0 or is_transient_http_status(status)):
                 raise error
             time.sleep(_download_wait_s(attempt))
-    finally:
-        partial.unlink(missing_ok=True)
 
 
 def _merge_unpaired(

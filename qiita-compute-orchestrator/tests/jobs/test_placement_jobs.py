@@ -3,14 +3,16 @@ contigs staged in place of the lake stream and the build in place of the node ca
 
 from __future__ import annotations
 
+import errno
 import json
 import re
 import shutil
+from pathlib import Path
 
 import duckdb
 import pyarrow as pa
 import pytest
-from helpers import krepp_genomes
+from helpers import krepp_genomes, write_jest_nulls
 from qiita_common.assembly_constants import KIND_LCG, KIND_MAG, KIND_UNBINNED
 from qiita_common.duckdb_relation import registered
 from qiita_common.krepp import linked_krepp_version
@@ -25,7 +27,13 @@ from qiita_common.placement_constants import (
 
 from qiita_compute_orchestrator.jobs import _placement, contig_place, njoin_place, placement_load
 from qiita_compute_orchestrator.jobs._assembly_subjects import MIN_RESIDUE_LENGTH_BP
+from qiita_compute_orchestrator.krepp_build import (
+    JEST_FILES,
+    MANIFEST_JEST_NULL_TRIALS_KEY,
+    MANIFEST_JEST_VERSION_KEY,
+)
 from qiita_compute_orchestrator.miint import open_miint_conn
+from qiita_compute_orchestrator.node_cache import MANIFEST
 
 # feature_idx -> (kind, genome_idx, sequence). 1-3 are pieces of g0 in one MAG, 4 a
 # piece of g3 in the same MAG, 5 an LCG made of g2, 6 a short unbinned contig (not a
@@ -55,8 +63,15 @@ def build(krepp_built_index, tmp_path, monkeypatch):
     shutil.copytree(krepp_built_index, folder / "index")
     (folder / "jest").mkdir()
     (folder / "jest" / "labelled.nwk").write_text("((g0:1{0},g1:1{1})E0:1{2});\n")
-    (folder / "jest" / "null.txt").write_text("1.0\n")
-    b = _placement.Build(reference_index_idx=77, folder=folder)
+    write_jest_nulls(folder)
+    (folder / MANIFEST).write_text(
+        json.dumps({MANIFEST_JEST_NULL_TRIALS_KEY: 3, MANIFEST_JEST_VERSION_KEY: JEST_VERSION})
+    )
+    # The master is another folder with the same files, as a node's copy is, so a test
+    # can tell which one a step read.
+    master = tmp_path / "master"
+    shutil.copytree(folder, master)
+    b = _placement.Build(reference_index_idx=77, folder=folder, master=master)
     for module in (contig_place, njoin_place):
         monkeypatch.setattr(module, "open_build", lambda *_a: b)
 
@@ -143,7 +158,7 @@ async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_pat
     assert info["placer_version"] == placer_version
     assert {k: info[k] for k in _JEST} == _JEST
     settings = json.loads((out["jest_inputs"] / "settings.json").read_text())
-    assert settings == {"pre_alpha": JEST_PRE_ALPHA, "post_alpha": JEST_POST_ALPHA}
+    assert settings == {"pre_alpha": JEST_PRE_ALPHA, "post_alpha": JEST_POST_ALPHA, "trials": 3}
     with duckdb.connect() as con:
         # Shuffled rows and other genomes give the same fingerprint; another kind does not.
         con.execute("CREATE TABLE m (feature_idx BIGINT, kind VARCHAR, bin_id VARCHAR)")
@@ -155,9 +170,54 @@ async def test_contig_place_gives_every_subject_contig_an_outcome(build, tmp_pat
     assert info["membership_fingerprint"] == same != other
     assert sorted(p.name for p in out["jest_inputs"].iterdir()) == [
         "labelled.nwk",
-        "null.txt",
+        "post_null.json",
+        "pre_null.json",
         "settings.json",
     ]
+    for rel in JEST_FILES:
+        linked = out["jest_inputs"] / Path(rel).name
+        assert linked.samefile(build.master / rel), f"{rel} is a link to the master copy"
+
+
+@pytest.mark.parametrize(
+    ("recorded", "named"),
+    [
+        ({}, "records no JEST version"),
+        ({MANIFEST_JEST_VERSION_KEY: "0.4.12"}, "made by JEST 0.4.12"),
+    ],
+)
+async def test_contig_place_refuses_a_build_whose_nulls_another_jest_made(
+    build, tmp_path, placer_version, recorded, named
+):
+    """A build whose manifest records no JEST version, or another one: the jest_filter
+    image may refuse its nulls, or read them otherwise, after the placement ran."""
+    (build.folder / MANIFEST).write_text(json.dumps({MANIFEST_JEST_NULL_TRIALS_KEY: 3, **recorded}))
+    with pytest.raises(RuntimeError, match=f"{named}.*run JEST {JEST_VERSION}"):
+        await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws")
+
+
+async def test_contig_place_names_the_filesystem_rule_when_a_link_crosses_filesystems(
+    build, tmp_path, placer_version, monkeypatch
+):
+    def _cross(src, dst):
+        raise OSError(errno.EXDEV, "Invalid cross-device link", str(src))
+
+    monkeypatch.setattr(contig_place.os, "link", _cross)
+    with pytest.raises(RuntimeError, match="PATH_DERIVED and PATH_SCRATCH must be one filesystem"):
+        await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws")
+
+
+async def test_contig_place_passes_on_a_link_error_that_is_not_a_cross_filesystem_one(
+    build, tmp_path, placer_version, monkeypatch
+):
+    def _refused(src, dst):
+        raise OSError(errno.EPERM, "Operation not permitted", str(src))
+
+    monkeypatch.setattr(contig_place.os, "link", _refused)
+    with pytest.raises(OSError) as exc:
+        await contig_place.execute(_inputs(tmp_path, placer_version), tmp_path / "ws")
+    assert exc.value.errno == errno.EPERM
+    assert "one filesystem" not in str(exc.value)
 
 
 async def test_contig_place_refuses_another_placer_version(build, tmp_path):

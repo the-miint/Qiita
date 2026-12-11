@@ -1,6 +1,8 @@
 """Shared test constants and builders for qiita-compute-orchestrator."""
 
 import gzip
+import json
+import shutil
 from pathlib import Path
 
 import duckdb
@@ -91,3 +93,35 @@ def krepp_genomes() -> dict[str, str]:
 
     rng = random.Random(1)
     return {f"g{i}": "".join(rng.choice("ACGT") for _ in range(20000)) for i in range(4)}
+
+
+def write_jest_nulls(folder: Path, trials: int = 3, *, flat: bool = False) -> None:
+    """JEST's two filter nulls, as far as registration reads them: each file's
+    `format`, its `trials` and one score per trial. In a build folder's `jest/`, or with
+    `flat` directly in `folder` with the version file, as the jest_nulls step writes
+    them (JEST_VERSION, as `JEST --version` prints it)."""
+    from qiita_common.placement_constants import JEST_VERSION
+
+    from qiita_compute_orchestrator.krepp_build import JEST_NULL_FORMATS, JEST_VERSION_FILE
+
+    for rel, fmt in JEST_NULL_FORMATS.items():
+        path = folder / Path(rel).name if flat else folder / rel
+        path.write_text(json.dumps({"format": fmt, "trials": trials, "scores": [0.1] * trials}))
+    if flat:
+        (folder / JEST_VERSION_FILE).write_text(f"JEST {JEST_VERSION}\n")
+
+
+# JEST's labeled tree for the krepp index the conftest builds: KREPP_TREE_NEWICK with the
+# edge numbers krepp writes.
+KREPP_JEST_LABELLED = "((g0:1{0},g1:1{1}):1{2},(g2:1{3},g3:1{4}):1{5}){6};\n"
+
+
+def place_krepp_build(index: Path, folder: Path) -> Path:
+    """A krepp build folder as an operator places it: `index` copied to `index/`, and
+    `jest/labelled.nwk`."""
+    from qiita_compute_orchestrator.krepp_build import JEST_LABELLED_TREE
+
+    shutil.copytree(index, folder / "index")
+    (folder / "jest").mkdir()
+    (folder / JEST_LABELLED_TREE).write_text(KREPP_JEST_LABELLED)
+    return folder

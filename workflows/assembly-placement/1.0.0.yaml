@@ -74,7 +74,7 @@ steps:
   # assembly run of 142 MAGs on w43_r0-25: 17 min, 2.0 GB max RSS.
   - step: jest_filter
     step_type: singleton
-    container: assembly-placement-jest-0.3.3.sif
+    container: assembly-placement-jest-0.4.13.sif
     entrypoint: /opt/qiita/jest_filter.sh
     inputs: [placements, contig_status, jest_inputs]
     outputs: [jest_result]

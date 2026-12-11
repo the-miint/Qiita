@@ -27,7 +27,7 @@ from qiita_common.placement_constants import (
 
 from ..data_plane_client import open_assembly_chunk_stream
 from ..derived_store import KREPP_INDEX_SUBDIR
-from ..node_cache import materialize
+from ..node_cache import master_path, materialize
 from ..subject import stage_subject
 
 # Which placement step records the minted settings and which refuses a record that
@@ -68,10 +68,12 @@ DUCKDB_CAP_GB = 16
 
 @dataclass(frozen=True)
 class Build:
-    """A krepp build as a job reads it: where its folder is on this node."""
+    """A krepp build as a job reads it: where its folder is on this node, and its
+    master copy under PATH_DERIVED (the same folder when PATH_NODE_LOCAL is unset)."""
 
     reference_index_idx: int
     folder: Path
+    master: Path
 
     @property
     def index_dir(self) -> Path:
@@ -85,6 +87,7 @@ def open_build(reference_index_idx: str, relpath: str, sums_sha256: str) -> Buil
     return Build(
         reference_index_idx=int(reference_index_idx),
         folder=folder,
+        master=master_path(relpath),
     )
 
 

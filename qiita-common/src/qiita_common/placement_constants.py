@@ -24,9 +24,13 @@ Six tables, each keyed by `PLACEMENT_RUN_KEY`:
   placer's batching arguments).
 - `placement_contig_status`: one row per subject contig, placed or not.
 - `placement_contig`: every candidate edge the placer returned for a contig.
-- `placement_genome_filter`: JEST's p-values for each placed MAG contig, and whether
-  it passed. `post_p` is NULL for a contig the pre-consensus filter dropped: JEST
-  computes the post-consensus p-value only for the contigs that pass the first.
+- `placement_genome_filter`: for each placed MAG contig, where JEST put it in each
+  filter's null (`pre_p`, `post_p`: the null percentile JEST reports, the fraction of
+  the null's scores below the contig's; JEST flags a contig whose percentile is above
+  the filter's alpha), and whether it passed both. `post_p` is NULL for a contig the
+  pre-consensus filter dropped: JEST scores only the contigs that pass the first
+  against the second. A run placed with JEST 0.3 holds 0.3's p-values in the same
+  columns; the placement's `jest_version` says which.
 - `placement_genome_status`: one row per subject, placed or not.
 - `placement_genome`: every candidate edge of each subject's genome-level placement.
 
@@ -43,7 +47,7 @@ What a row does not carry is read from the run's own rows or the assembly run
   contigs' lengths, the N not counted.
 
 `edge_num` is the build's edge number. Registration checked that the build numbers
-its edges as the reference tree's `edge_id` does (`jobs/krepp_index_register.py`).
+its edges as the reference tree's `edge_id` does (`jobs/krepp_index_check.py`).
 
 Neither component can import the other, so a test pins each column list here against
 `qiita-data-plane/src/ducklake.rs`.
@@ -130,14 +134,15 @@ PLACEMENT_SETTING_BINDINGS = (
 
 # The JEST the `jest_filter` image holds (`workflows/assembly-placement/jest.def`, whose
 # `version` label a test pins to this).
-JEST_VERSION = "0.3.3"
+JEST_VERSION = "0.4.13"
 
 # JEST's two filters (pre-consensus and post-consensus) and the cap, as agreed with
-# the JEST developers: a contig is dropped when either p-value is above its alpha, unless
+# the JEST developers: a contig is dropped when either filter flags it (its null
+# percentile is above that filter's alpha), unless
 # the contigs dropped from a MAG would hold more than the cap fraction of the MAG's
 # bases, its unplaced contigs included, in which case none is dropped. The fraction is
 # a ticket input (`CAP_FRACTION_BINDING`; the workflow YAMLs carry its default).
-JEST_PRE_ALPHA = 0.001
+JEST_PRE_ALPHA = 0.01
 JEST_POST_ALPHA = 1e-5
 CAP_COMPARISON = ">"
 

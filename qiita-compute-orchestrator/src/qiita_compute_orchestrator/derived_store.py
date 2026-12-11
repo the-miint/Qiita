@@ -16,8 +16,10 @@ Every touch point of derived storage is an orchestrator concern:
   * ``jobs/build_rype_index`` writes the rype ``.ryxdi``;
   * ``jobs/build_minimap2_index`` writes the minimap2 ``.mmi``;
   * ``jobs/host_filter`` reads them (via the DB-recorded ``reference_index.fs_path``);
-  * ``jobs/krepp_index_register`` registers a krepp build placed by hand under it
-    (``krepp_build_relpath``);
+  * ``jobs/krepp_index_check`` checks a krepp build placed by hand under it
+    (``krepp_build_relpath``), or makes one there from another build
+    (``krepp_build.link_build``), and ``jobs/krepp_index_register`` puts JEST's nulls in
+    it and registers it;
   * the ``DELETE /reference-artifact/{idx}`` endpoint (``reference_artifact``)
     purges the whole per-reference subtree.
 

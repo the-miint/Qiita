@@ -826,9 +826,10 @@ async def test_a_redrive_after_a_jest_setting_changed_mints_and_binds_the_new_on
         PLACER_VERSION_BINDING: "v0.12.3",
         CAP_FRACTION_BINDING: 0.33,
     }
+    changed = JEST_PRE_ALPHA / 10
     first = await _mint_placement_processing(world["pool"], dict(bound))
-    monkeypatch.setattr("qiita_control_plane.runner._placement.JEST_PRE_ALPHA", 0.01)
+    monkeypatch.setattr("qiita_control_plane.runner._placement.JEST_PRE_ALPHA", changed)
     second = await _mint_placement_processing(world["pool"], dict(bound))
     assert second[PLACEMENT_PROCESSING_IDX_BINDING] != first[PLACEMENT_PROCESSING_IDX_BINDING]
     assert first[JEST_PRE_ALPHA_BINDING] == JEST_PRE_ALPHA
-    assert second[JEST_PRE_ALPHA_BINDING] == 0.01
+    assert second[JEST_PRE_ALPHA_BINDING] == changed

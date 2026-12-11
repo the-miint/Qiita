@@ -51,6 +51,8 @@ _EXPECTED_ENTRYPOINTS = {
     # script lives in workflows/assembly-placement/.
     ("long-read-assembly", "jest_filter"),
     ("assembly-placement", "jest_filter"),
+    # reference-index-register makes JEST's nulls in assembly-placement's JEST image.
+    ("reference-index-register", "jest_nulls"),
     ("read-mask", "lima"),
     ("verify-data-type", "marker_scan"),
 }
