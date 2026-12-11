@@ -37,7 +37,7 @@ from typing import Any
 import asyncpg
 from fastapi import FastAPI, HTTPException, status
 from pydantic import TypeAdapter
-from qiita_common.ena_accession import EnaAccessionKind, validate_import_accession
+from qiita_common.insdc_accession import InsdcAccessionKind, validate_import_accession
 from qiita_common.models import Tier, WorkTicketState
 from qiita_common.models.ena import EnaStatus
 from qiita_common.models.ena_import import (
@@ -102,13 +102,13 @@ _log = logging.getLogger(__name__)
 # Process-wide bound on concurrent resolve+register, shared by every in-flight
 # batch. Each permit holds at most one pool connection, so this must stay well
 # below db.get_pool's max_size or the batch driver alone can starve every other
-# caller of a connection. It also bounds the ENA request rate: miint's docs
-# (https://the-miint.github.io/duckdb-miint/insdc_ena/) say only "rate-limited
-# to ~3 requests/second", with no stated scope -- duckdb-miint#276 asks miint to
-# document whether that cap is per ENAClient instance (today's per-query client
-# construction would then let N concurrent studies reach ~3N req/s) or global.
-# The dispatch each item's submit fires runs outside this permit, under
-# dispatch's own process-wide cap — see dispatch.dispatch_cap_fits_pool.
+# caller of a connection. It is also the cap on this driver's ENA Portal request
+# rate: miint paces each call to about 3 requests a second, per call and not per
+# process (https://the-miint.github.io/duckdb-miint/insdc_ena/#reading), and a
+# permit makes one miint call at a time, so the driver sends at most about
+# 3 * _STUDY_CONCURRENCY a second. The dispatch each item's submit fires runs
+# outside this permit, under dispatch's own process-wide cap — see
+# dispatch.dispatch_cap_fits_pool.
 _STUDY_CONCURRENCY = 4
 
 # Failed runs a `completed_partial` item's failure_reason lists before "and N more".
@@ -169,8 +169,8 @@ async def create_ena_import_batch(
     # De-duplicate, order-preserving: a repeated accession in one request would
     # otherwise fan out concurrent items registering the same study.
     validated = [validate_import_accession(a) for a in accessions]
-    studies = list(dict.fromkeys(a for kind, a in validated if kind is EnaAccessionKind.STUDY))
-    runs = list(dict.fromkeys(a for kind, a in validated if kind is EnaAccessionKind.RUN))
+    studies = list(dict.fromkeys(a for kind, a in validated if kind is InsdcAccessionKind.STUDY))
+    runs = list(dict.fromkeys(a for kind, a in validated if kind is InsdcAccessionKind.RUN))
 
     async with pool.acquire() as conn, conn.transaction():
         batch_idx = await insert_ena_import_batch(
@@ -835,7 +835,9 @@ async def _expand_run_list_item(
         ], []
     except Exception as exc:  # noqa: BLE001 -- item isolation.
         _log.warning("ena_import_batch run-list item %d failed: %s", item.idx, exc)
-        await _set_item_state(pool, item.idx, BatchItemState.FAILED, failure_reason=str(exc))
+        await _set_item_state(
+            pool, item.idx, BatchItemState.FAILED, failure_reason=exception_reason(exc)
+        )
         return [], []
 
 
@@ -869,7 +871,9 @@ async def _follow_absorbing_items(
         await _mark_item_downloading(pool, item.idx)
     except Exception as exc:  # noqa: BLE001 -- item isolation.
         _log.warning("ena_import_batch absorbed run-list item %d failed: %s", item.idx, exc)
-        await _set_item_state(pool, item.idx, BatchItemState.FAILED, failure_reason=str(exc))
+        await _set_item_state(
+            pool, item.idx, BatchItemState.FAILED, failure_reason=exception_reason(exc)
+        )
 
 
 _LIVE_DOWNLOAD_STATES = frozenset(

@@ -11,8 +11,8 @@ specific to importing from ENA.
 
 ## What an import does
 
-A single admin-facing call kicks off a **batch**: a list of INSDC study accessions
-(`PRJNA…`, `PRJEB…`, `PRJDB…`, `ERP…`, `SRP…`, `DRP…`), or run accessions (see
+A single admin-facing call kicks off a **batch**: a list of INSDC study accessions,
+or run accessions (see
 [Importing chosen runs](#importing-chosen-runs)). Each study in the batch is
 processed independently, with bounded concurrency, in three phases. That bound is shared
 by every batch running in the control plane at once, first come first served: a later
@@ -96,10 +96,10 @@ the download against the current roster; runs already stored are not fetched aga
 
 ### Importing chosen runs
 
-Run accessions (`SRR…`, `ERR…`, `DRR…`) may be mixed with study accessions in one
-submit. The runs become a single ungrouped item that the control plane resolves in the
-background and splits into one item per study they belong to; each item then registers
-only its own listed runs. The study is created or reused exactly as for a
+Run accessions may be mixed with study accessions in one submit. The runs become a
+single ungrouped item that the control plane resolves in the background and splits
+into one item per study they belong to; each item then registers only its own listed
+runs. The study is created or reused exactly as for a
 whole-study import, so the same import-created-study guard applies.
 
 - **Biosamples ENA has no record of.** A run whose biosample ENA never mirrored (some NCBI
@@ -337,7 +337,7 @@ did.
   its `failure_reason` lists the failed runs, and each shows in `ena_runs` as
   `download_failed` with its `failure_reason` and `failure_type`. Each run whose
   reads are stored shows its `reads_source` (`sra` or `ena`) and the
-  `download_integrity_check` its reads passed; both are null for a run stored before sources
+  `download_integrity_check` its reads passed or skipped; both are null for a run stored before sources
   were recorded. Also admin-only.
 
 A control-plane restart re-drives every item still `pending`, `resolving` or
@@ -567,7 +567,8 @@ no reads for has only those checksums (`sra_checksums`), and one it reports a
 `read_count` but no `base_count` for (0 or none) is compared by its read count alone; a
 run read from ENA is checked against `fastq_md5` (below) and, when the Portal reports
 counts, against them too. The
-check applied is recorded beside the source (`download_integrity_check`). What each
+check applied is recorded beside the source (`download_integrity_check`), or
+`fastq_md5_skipped` when miint read one of the run's FASTQs without checking its md5. What each
 check covers and misses, including the read count ENA reports for some paired runs, is
 on `IntegrityCheck` and `_check_portal_counts`.
 
@@ -626,7 +627,10 @@ object holds all 12,924 reads as unpaired spots, while ENA's FASTQs pair 3,652 o
 
 `download_integrity_check` records the strongest check a run's source has, not every
 check that ran: `fastq_md5` for a run from ENA whether or not the Portal reported counts
-to compare, and also when miint skipped a FASTQ's md5 because ENA lists none (below).
+to compare. A run from ENA with any FASTQ that miint read without checking its md5 (below) is
+`fastq_md5_skipped` instead; the job reads that from the warning that miint writes to
+`miint_warnings()`. The cases where a run reads `fastq_md5` though a file went unchecked
+are listed on `IntegrityCheck` (`qiita_common/models/ena_import.py`).
 
 **md5 verification.** `read_ena_sequences` verifies each FASTQ it downloads against
 ENA's published `fastq_md5` by default (`verify_md5`, duckdb-miint#172; see miint's
@@ -644,10 +648,9 @@ status) are retried the same way, as are ENA's "Not all results may have been
 written" answer and a gzip that ends before its end marker. A run whose file returns a
 404 fails at once.
 
-Where verification does not apply (an SFF run, a file that is not gzip-compressed, no
-`fastq_md5` from ENA) the run still registers, except for a paired run's unpaired FASTQ,
-which the job reads only when it can verify it (above). A run that comes back empty fails
-permanently.
+Where verification does not apply (miint lists the cases under `verify_md5`) the run
+still registers, recorded `fastq_md5_skipped`, except for a paired run's unpaired FASTQ, which the job reads only when it can verify it (above). A run
+that comes back empty fails permanently.
 
 **Dropped connections are retried by DuckDB.** A FASTQ download retries a dropped HTTP
 request up to 8 times, at random waits that add up to about 35 s on average and 70 s at
@@ -719,14 +722,9 @@ HEAD those hosts so a blocked one fails at deploy rather than at the first impor
 does *not* prove, and which hatch skips which are in
 [`redeploy.md` §7](redeploy.md#7-verify).
 
-An accession must be one of these prefixes followed by digits, e.g. `PRJEB11419`:
-
-| Kind | Prefixes |
-|---|---|
-| study | `PRJNA`, `PRJEB`, `PRJDB`, `ERP`, `SRP`, `DRP` |
-| sample | `SAMN`, `SAME`, `SAMD`, optionally followed by one letter (`SAMEA`, `SAMEG`) |
-| run | `SRR`, `ERR`, `DRR` |
-| experiment | `SRX`, `ERX`, `DRX` |
+An accession is checked against miint's
+[`insdc_accession_kind`](https://the-miint.github.io/duckdb-miint/insdc_ena/#insdc-accession-kind)
+forms.
 
 Submit takes study and run accessions; anything else, including a well-formed sample or
 experiment, is refused at submit (CLI exit 2, HTTP 422) and no batch is created. An accession

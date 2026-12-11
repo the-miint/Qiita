@@ -93,7 +93,7 @@ async def fetch_study_idx_by_either_ena_accession(
 
     For a caller that only has one accession of unknown kind -- e.g. a batch
     item's `ena_study_accession`, which validates as either a BioProject or a
-    secondary study accession (`qiita_common.ena_accession`) -- and does not
+    secondary study accession (`qiita_common.insdc_accession`) -- and does not
     yet know which column it would have landed in. Unlike
     `get_or_create_study_by_ena_accessions`, this never creates a row and does
     not require both accessions.

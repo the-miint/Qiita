@@ -70,6 +70,7 @@ from ..config import (
     Settings,
     node_local_job_env,
 )
+from ..egress_reachability_check import HOSTS_BY_ROW
 from ..native_import_check import MAX_DETAIL
 from ..node_cache import PROBE_OK, PROBE_SKIP
 from ..slurm.client import (
@@ -303,6 +304,19 @@ def build_probe_script(*, path_scratch: str) -> str:
     sra_probe = _registration_probe(
         "MIINT_SRA_PROBE", "miint-sra-reader-fn", ["read_ncbi_sra_sequences"]
     )
+    ena_md5_probe = _registration_probe(
+        "MIINT_ENA_MD5_PROBE", "miint-ena-md5-skip-warning", ["insdc_accession_kind"]
+    )
+    egress_probes = "".join(
+        f"""if run_module_probe qiita_compute_orchestrator.egress_reachability_check {row}; then
+    echo "{_PROBE_LINE_PREFIX} {row}=ok"
+else
+    echo "{_PROBE_LINE_PREFIX} {row}=fail err=$MODULE_PROBE_ERR"
+fi
+
+"""
+        for row in HOSTS_BY_ROW
+    )
     return f"""#!/bin/bash
 # Stay forgiving: a missing env var should produce a `*=fail` line,
 # not abort the probe and lose all subsequent diagnostics.
@@ -334,13 +348,13 @@ fi
 # rather than in a pipeline, because a pipeline's status is the LAST command's —
 # `if VAR="$(python ... | tr ...)"` reads tr's 0 and reports ok on every failure.
 #
-# The row name stays a literal at each call site: the script-vs-parser parity
-# test reads `<key>=<value>` out of this script's text.
+# Each row name appears literally in the generated script: the script-vs-parser
+# parity test reads `<key>=<value>` out of its text.
 #
 # MODULE_PROBE_RC keeps the module's exit code for a probe whose codes mean more than
 # ok/fail (node-cache), and MODULE_PROBE_ERR keeps its output on success too.
 run_module_probe() {{
-    MODULE_PROBE_ERR="$("$PYTHON" -P -m "$1" 2>&1)"
+    MODULE_PROBE_ERR="$("$PYTHON" -P -m "$@" 2>&1)"
     MODULE_PROBE_RC=$?
     MODULE_PROBE_ERR="$(printf '%s' "$MODULE_PROBE_ERR" | tr -s '[:space:]' ' ')"
     [ "$MODULE_PROBE_RC" -eq 0 ]
@@ -545,6 +559,12 @@ rm -f "$MIINT_BOUNDARY_PROBE"
 # falling back to ENA. Registration only: invoking it fetches a run from NCBI.
 {sra_probe}
 
+# `ingest_ena_reads` records an ENA run whose FASTQ miint read without an md5 check
+# from a `miint_warnings()` row that duckdb-miint#536 added (what an older build records
+# instead is on `IntegrityCheck`). A warning can't be checked by registration, so
+# this checks `insdc_accession_kind`, which came in the same change.
+{ena_md5_probe}
+
 # The per-ticket workspace that SLURM jobs run in (qiita_common.workspace).
 SF="${{PATH_SCRATCH:-{sf_default}}}/{WORK_TICKET_SUBDIR}"
 if [ -d "$SF" ]; then
@@ -582,23 +602,10 @@ case "$MODULE_PROBE_RC" in
     *) echo "{_PROBE_LINE_PREFIX} node-cache=fail err=$MODULE_PROBE_ERR" ;;
 esac
 
-# Outbound HTTPS from this compute node to the ENA archives — why the deploy
-# checks it at all, and what a green row does and does not prove, is on
-# `ena_reachability_check` itself.
-if run_module_probe qiita_compute_orchestrator.ena_reachability_check; then
-    echo "{_PROBE_LINE_PREFIX} ena-from-compute=ok"
-else
-    echo "{_PROBE_LINE_PREFIX} ena-from-compute=fail err=$MODULE_PROBE_ERR"
-fi
-
-# Outbound HTTPS to NCBI's SRA bucket, where downloads go first; what a red row means
-# is on `sra_reachability_check`.
-if run_module_probe qiita_compute_orchestrator.sra_reachability_check; then
-    echo "{_PROBE_LINE_PREFIX} sra-from-compute=ok"
-else
-    echo "{_PROBE_LINE_PREFIX} sra-from-compute=fail err=$MODULE_PROBE_ERR"
-fi
-exit 0
+# Outbound HTTPS from this compute node, one row per host set: why the deploy checks
+# it, why ENA and SRA are separate rows, and what a green row does and does not
+# prove, are on `egress_reachability_check` itself.
+{egress_probes}exit 0
 """
 
 

@@ -169,7 +169,7 @@ def test_both_deploy_call_sites_invoke_the_same_module() -> None:
 
     probe = build_probe_script(path_scratch="/scratch")
     assert f"run_module_probe {module}" in probe
-    assert '-P -m "$1"' in probe
+    assert '-P -m "$@"' in probe
 
 
 def test_the_compute_probe_reports_the_reason_not_a_bare_fail() -> None:

@@ -83,14 +83,22 @@ SRA_BUCKET_URL = "https://sra-pub-run-odp.s3.amazonaws.com"
 
 
 class IntegrityCheck(StrEnum):
-    """The check a stored run's reads passed. The values are the CHECK on
-    `qiita.sequenced_sample.download_integrity_check`.
+    """The check a stored run's reads passed, or that one was skipped. The values are
+    the CHECK on `qiita.sequenced_sample.download_integrity_check`.
 
     - `fastq_md5`: from ENA, each FASTQ checked against ENA's `fastq_md5` (by miint, and
       by the job for a paired run's unpaired FASTQ), and the run's spot and base counts
       against the Portal's `read_count` / `base_count` when it reports them. It does not
-      record whether counts were compared, nor a FASTQ miint read unchecked because ENA
-      lists no `fastq_md5` for it.
+      record whether counts were compared. A run stored before `fastq_md5_skipped`
+      existed, or under a miint build before duckdb-miint#536 (which added the warning
+      that value is read from), has `fastq_md5` even if a FASTQ went unchecked. So does
+      a `PAIRED` run whose second FASTQ is empty, under a build before duckdb-miint#556
+      (duckdb-miint#551).
+    - `fastq_md5_skipped`: from ENA, as `fastq_md5`, except that miint read at least one
+      of the run's FASTQs without checking its md5, as `miint_warnings()` reported. Most
+      often ENA lists no `fastq_md5` for the file; miint's docs list the other cases
+      under `verify_md5` at https://the-miint.github.io/duckdb-miint/insdc_ena/. The
+      run's other files may have been checked; the run counts as unchecked.
     - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
       Portal's `read_count` / `base_count`, on top of the checksums miint's SRA reader
       verifies;
@@ -98,8 +106,9 @@ class IntegrityCheck(StrEnum):
     - `sra_checksums`: from SRA, only the checksums miint's SRA reader verifies, because the
       Portal reports no reads for the run.
 
-    `fastq_md5` goes only with ENA as the source, the other two only with SRA; the
-    `sequenced_sample_reads_source_pair` CHECK refuses any other pairing.
+    `fastq_md5` and `fastq_md5_skipped` go only with ENA as the source, the other two
+    only with SRA; the `sequenced_sample_reads_source_pair` CHECK refuses any other
+    pairing.
 
     miint's SRA reader (`read_ncbi_sra_sequences`) verifies
     every checksum the object stores, but not every column stores one, so some damage
@@ -109,6 +118,7 @@ class IntegrityCheck(StrEnum):
     """
 
     FASTQ_MD5 = "fastq_md5"
+    FASTQ_MD5_SKIPPED = "fastq_md5_skipped"
     PORTAL_COUNTS = "portal_counts"
     SRA_CHECKSUMS = "sra_checksums"
 
@@ -129,7 +139,7 @@ class EnaRunImportOutcome(BaseModel):
     failure_reason: str | None = None
     failure_type: FailureType | None = None
     metadata_warnings: list[str] = Field(default_factory=list)
-    # Where a stored run's reads came from, and the check they passed; null until
+    # Where a stored run's reads came from, and the check they passed or skipped; null until
     # the run's reads are stored, and for runs stored before sources were recorded.
     reads_source: DownloadSource | None = None
     download_integrity_check: IntegrityCheck | None = None
@@ -149,7 +159,7 @@ class FailedRunOutcome(BaseModel):
 
 class StoredRunOutcome(BaseModel):
     """One run `ingest_ena_reads` stored, as listed in its `run_outcomes` output: the
-    source its reads came from and the check they passed."""
+    source its reads came from and the check they passed or skipped."""
 
     model_config = ConfigDict(extra="forbid")
 

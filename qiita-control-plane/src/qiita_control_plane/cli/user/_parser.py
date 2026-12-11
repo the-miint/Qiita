@@ -38,7 +38,7 @@ from qiita_common.api_paths import (
     PATH_STUDY_BY_IDX,
     PATH_STUDY_PREFIX,
 )
-from qiita_common.ena_accession import RUN_ACCESSION_FORM
+from qiita_common.insdc_accession import RUN_ACCESSION_FORM
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
     BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
