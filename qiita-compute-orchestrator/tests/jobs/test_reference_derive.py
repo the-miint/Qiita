@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 import duckdb
@@ -282,6 +282,33 @@ def test_chunk_copy_duckdb_takes_the_whole_allocation(copy_chunks, monkeypatch):
     copy_chunks()
     threads = reference_derive_chunks._DUCKDB_THREADS
     assert applied["memory_gb"] == 128 - miint.duckdb_headroom_gb(threads)
+
+
+def test_chunk_copy_reads_the_stream_while_it_is_held_on_the_probe_side(copy_chunks, monkeypatch):
+    """The copy's SELECT is built inside `stream_on_probe_side`, and nothing else is."""
+    from qiita_compute_orchestrator.jobs import reference_derive_chunks
+
+    events: list[str] = []
+    real_hold, real_select = (
+        reference_derive_chunks.stream_on_probe_side,
+        reference_derive_chunks.chunks_select,
+    )
+
+    @contextmanager
+    def _hold(conn):
+        events.append("hold")
+        with real_hold(conn):
+            yield
+        events.append("release")
+
+    def _select(stream):
+        events.append("select")
+        return real_select(stream)
+
+    monkeypatch.setattr(reference_derive_chunks, "stream_on_probe_side", _hold)
+    monkeypatch.setattr(reference_derive_chunks, "chunks_select", _select)
+    copy_chunks()
+    assert events == ["hold", "select", "release"]
 
 
 _BAD_ROSTERS = [
