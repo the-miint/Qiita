@@ -77,16 +77,20 @@ class MalformedReferenceSetting(ValueError):
     """Settings name a reference by something other than a reference_idx."""
 
     def __init__(self, malformed: Mapping[str | tuple[str, str], Any]) -> None:
-        self.malformed = {setting_name(k): v for k, v in malformed.items()}
+        self.malformed = {_setting_name(k): v for k, v in malformed.items()}
         super().__init__(
             "the settings name references by values that are not reference_idxs: "
             + ", ".join(f"{k}={v!r}" for k, v in sorted(self.malformed.items()))
         )
 
 
-def setting_name(key: str | tuple[str, ...]) -> str:
-    """A `named_reference_settings` key as text: a path's parts joined by dots."""
-    return ".".join(key) if isinstance(key, tuple) else key
+def _setting_name(key: str | tuple[str, str]) -> str:
+    """A `named_reference_settings` key as text. A path reads `resolved_syndna["reference_idx"]`,
+    which no top-level key's name can equal."""
+    if isinstance(key, tuple):
+        head, leaf = key
+        return f'{head}["{leaf}"]'
+    return key
 
 
 def named_reference_settings(params: Mapping[str, Any]) -> dict[str | tuple[str, str], Any]:

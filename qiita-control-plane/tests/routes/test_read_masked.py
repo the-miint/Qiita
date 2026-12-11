@@ -243,7 +243,7 @@ async def test_mint_refuses_a_reference_named_by_another_shape_400(ctx):
         json={**_MASK_BODY, "params": {"resolved_syndna": {"reference_idx": "4"}}},
     )
     assert resp.status_code == 400, resp.text
-    assert "resolved_syndna.reference_idx='4'" in resp.json()["detail"]
+    assert """resolved_syndna["reference_idx"]='4'""" in resp.json()["detail"]
 
 
 async def test_mint_refuses_a_deleted_reference_409(ctx, postgres_pool):

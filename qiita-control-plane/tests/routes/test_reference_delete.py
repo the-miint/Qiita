@@ -1308,8 +1308,8 @@ async def test_delete_reference_blocked_by_a_read_mask_naming_it(
 async def test_a_mask_storing_another_syndna_shape_does_not_break_a_delete(
     client, postgres_pool, human_admin_session
 ):
-    """The delete counts SynDNA masks by comparing jsonb, so a mask storing a string
-    there is not a cast error for the delete of any reference."""
+    """The delete counts SynDNA masks by comparing the stored value as text, so a mask
+    storing a string there is not a cast error for the delete of any reference."""
     from qiita_control_plane.repositories.mask_definition import mint_mask_definition
 
     ref_idx = await _create_ref(client, f"del-malformed-syndna-{uuid.uuid4()}")
