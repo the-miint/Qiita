@@ -43,6 +43,7 @@ from ..ena_import.batch import (
     fetch_batch_status,
     schedule_ena_import_batch,
 )
+from ..error_responses import error_responses
 from ..repositories.ena_import_batch import fetch_ena_import_batches
 from ..work_ticket_submit import require_compute_backend_client_dependency
 from ._helpers import cap_rows
@@ -54,6 +55,7 @@ router = APIRouter(prefix=PATH_ENA_IMPORT_BATCH_PREFIX, tags=["ena-import-batch"
     PATH_ENA_IMPORT_BATCH_ROOT,
     response_model=BatchImportResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    responses=error_responses(422),
 )
 async def submit_ena_import_batch(
     body: BatchImportRequest,
@@ -106,6 +108,7 @@ async def submit_ena_import_batch(
 @router.get(
     PATH_ENA_IMPORT_BATCH_BY_IDX,
     response_model=BatchImportStatus,
+    responses=error_responses(404),
 )
 async def get_ena_import_batch(
     ena_import_batch_idx: int,

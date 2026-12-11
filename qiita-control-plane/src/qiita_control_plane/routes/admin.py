@@ -73,6 +73,7 @@ from ..deps import (
     get_snapshot_conn_factory,
     get_tx_conn_factory,
 )
+from ..error_responses import error_responses, unprocessable_or
 from ..repositories.block import MASK_SAMPLE_COMPLETED
 from ..repositories.mask_definition import fetch_mask_definition_by_idx
 from ..repositories.study_access import fetch_grantee_by_email
@@ -100,6 +101,12 @@ def _decode_detail(raw) -> dict:
     PATH_ADMIN_SERVICE_ACCOUNT,
     status_code=201,
     response_model=ServiceAccountCreateResponse,
+    responses=error_responses(409)
+    | {
+        422: unprocessable_or(
+            "a requested scope is unknown or not granted to service accounts (rejected_scopes)"
+        )
+    },
 )
 async def create_service_account(
     body: ServiceAccountCreate,
@@ -191,7 +198,7 @@ async def create_service_account(
 # ---------------------------------------------------------------------------
 
 
-@router.post(PATH_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL)
+@router.post(PATH_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL, responses=error_responses(404))
 async def lookup_principal_by_email(
     body: PrincipalLookupRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -212,7 +219,9 @@ async def lookup_principal_by_email(
 # ---------------------------------------------------------------------------
 
 
-@router.patch(PATH_ADMIN_PRINCIPAL_DISABLED, status_code=204)
+@router.patch(
+    PATH_ADMIN_PRINCIPAL_DISABLED, status_code=204, responses=error_responses(404, 409, 422)
+)
 async def set_principal_disabled(
     principal_idx: int,
     body: PrincipalDisabledUpdate,
@@ -290,7 +299,7 @@ async def set_principal_disabled(
 # ---------------------------------------------------------------------------
 
 
-@router.patch(PATH_ADMIN_PRINCIPAL_RETIRED, status_code=204)
+@router.patch(PATH_ADMIN_PRINCIPAL_RETIRED, status_code=204, responses=error_responses(404, 409))
 async def retire_principal(
     principal_idx: int,
     body: PrincipalRetiredUpdate,
@@ -351,7 +360,7 @@ async def retire_principal(
 # ---------------------------------------------------------------------------
 
 
-@router.patch(PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE, status_code=204)
+@router.patch(PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE, status_code=204, responses=error_responses(404))
 async def set_principal_system_role(
     principal_idx: int,
     body: PrincipalSystemRoleUpdate,
@@ -438,7 +447,7 @@ async def get_audit_log(
 # ---------------------------------------------------------------------------
 
 
-@router.post(PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS)
+@router.post(PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS, responses=error_responses(404))
 async def revoke_all_principal_tokens(
     principal_idx: int,
     tx: TxConnFactory = Depends(get_tx_conn_factory),
@@ -573,7 +582,7 @@ _OWNER_ID_POOL_SQL = (
 )
 
 
-@router.get(PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID)
+@router.get(PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID, responses=error_responses(404))
 async def export_owner_biosample_id(
     study_idx: int,
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -688,7 +697,7 @@ _MASKED_EXPORT_ROSTER_SQL = (
 )
 
 
-@router.get(PATH_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT)
+@router.get(PATH_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT, responses=error_responses(404, 409, 422))
 async def export_masked_read_manifest(
     sequenced_pool_idx: int,
     snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
@@ -770,7 +779,9 @@ async def export_masked_read_manifest(
     )
 
 
-@router.post(PATH_ADMIN_MASKED_READ_EXPORT_TICKET, status_code=201)
+@router.post(
+    PATH_ADMIN_MASKED_READ_EXPORT_TICKET, status_code=201, responses=error_responses(409, 422)
+)
 async def create_masked_read_export_ticket(
     body: MaskedReadExportTicketRequest,
     snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),

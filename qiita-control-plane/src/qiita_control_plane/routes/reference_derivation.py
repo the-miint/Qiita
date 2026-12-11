@@ -25,6 +25,7 @@ from qiita_common.models import ReferenceDerivation, ReferenceDeriveRequest
 from ..auth.guards import require_complete_profile, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory
+from ..error_responses import error_responses
 from ..repositories.host_contig_flag import flag_model
 from ..repositories.reference_derivation import (
     DerivationKeepsNothing,
@@ -54,7 +55,7 @@ async def _derivation(conn: asyncpg.Connection, reference_idx: int):
     )
 
 
-@router.post(PATH_REFERENCE_DERIVE, status_code=201)
+@router.post(PATH_REFERENCE_DERIVE, status_code=201, responses=error_responses(404, 409))
 async def derive_reference(
     reference_idx: Annotated[int, Field(gt=0)],
     body: ReferenceDeriveRequest,
@@ -81,7 +82,7 @@ async def derive_reference(
     return derivation
 
 
-@router.get(PATH_REFERENCE_DERIVATION)
+@router.get(PATH_REFERENCE_DERIVATION, responses=error_responses(404))
 async def get_reference_derivation(
     reference_idx: Annotated[int, Field(gt=0)],
     snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
