@@ -138,8 +138,8 @@ _DUCKDB_THREADS = 2
 # preserve_insertion_order=false): at 2 threads, stopped after 180 s, 2648 range GETs
 # over 223 distinct ranges, one range fetched 331 times; at 4, the whole run in 73 s with
 # 1067 GETs. Slots reading SRA at once can then run more threads than the step's `cpu:`
-# (16 on 8 at the defaults), but that phase mostly waits on range GETs; the sort, which
-# is CPU-bound, stays within it. Each slot's
+# (16 on 8 at the defaults); the read's CPU use at 4 threads is not measured, and the
+# sort, which is CPU-bound, stays within it. Each slot's
 # memory is sized with headroom for these threads (`per_slot_caps`), so it is smaller
 # than at 2 by their per-thread headroom. Removal once a miint with the fix is staged:
 # see docs/duckdb-miint.md, "Open upstream gaps".
