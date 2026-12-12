@@ -38,6 +38,7 @@ import duckdb
 from pydantic import BaseModel
 from qiita_common.models import INDEX_TYPE_SYLPH
 from qiita_common.parquet import validate_parquet_path
+from qiita_common.sylph_constants import SYLPH_PROFILE_C
 
 from ..config import get_settings
 from ..data_plane_client import open_reference_chunk_stream
@@ -64,9 +65,10 @@ _SYLPH_RESERVE_GB = 16
 
 # Passed explicitly, at sylph's defaults, so the `params` recorded on the
 # reference_index row are the ones the database was built with
-# (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create).
+# (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create). `C` is
+# also the rate `sylph-profile` needs a database built at (`SYLPH_PROFILE_C`).
 K = 31
-C = 200
+C = SYLPH_PROFILE_C
 SCREEN_C = 3000
 MIN_SPARSE_KMERS = 50
 

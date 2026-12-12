@@ -1,0 +1,185 @@
+"""Runner pre-loop resolution for the sylph-profile workflow, and the two
+qiita.sylph_sample gate writes the runner owns (the third is the terminal
+`finalize-sylph-sample` action).
+
+A sylph-profile ticket profiles one prep_sample's masked reads against a reference's
+sylph database. Before the step loop the runner checks the mask, fixes the database,
+and the processing mint (`runner._processing`) then hashes both into the run's
+identity, so a rebuilt database is a new run rather than an overwrite of the old
+one's rows.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import asyncpg
+from qiita_common.api_paths import LibraryPrimitive
+from qiita_common.models import INDEX_TYPE_SYLPH
+from qiita_common.sylph_constants import (
+    SYLPH_INDEX_PATH_BINDING,
+    SYLPH_MASK_IDX_BINDING,
+    SYLPH_PROFILE_C,
+    SYLPH_REFERENCE_IDX_BINDING,
+    SYLPH_REFERENCE_INDEX_IDX_BINDING,
+)
+
+from ..repositories.mask_definition import fetch_mask_definition_by_idx
+from ..repositories.sylph import close_sylph_sample_no_data, create_sylph_sample_pending
+from ._alignment import _require_masked_query
+from ._base import _log, _workflow_declares_action
+from ._mask import _persist_mask_idx
+from ._reference import _coerce_reference_idx, _require_active_reference_for_submission
+from ._upload import _submission_bad_input
+
+
+def _workflow_profiles_sylph(steps: list[Any]) -> bool:
+    """True iff some entry is the `finalize-sylph-sample` action: the signal for the
+    pre-loop resolver and both of the runner's qiita.sylph_sample writes, so a workflow
+    gets them exactly when it declares the closing one."""
+    return _workflow_declares_action(steps, LibraryPrimitive.FINALIZE_SYLPH_SAMPLE)
+
+
+async def _fixed_reference_index_idx(pool: asyncpg.Pool, work_ticket_idx: int) -> int | None:
+    """The sylph database a previous dispatch of this ticket fixed it to: the
+    `sylph_reference_index_idx` of the processing the ticket recorded, or None before
+    the first mint."""
+    params = await pool.fetchval(
+        "SELECT p.params FROM qiita.work_ticket wt"
+        " JOIN qiita.processing p ON p.processing_idx = wt.processing_idx"
+        " WHERE wt.work_ticket_idx = $1",
+        work_ticket_idx,
+    )
+    if params is None:
+        return None
+    params = json.loads(params) if isinstance(params, str) else params
+    return params.get(SYLPH_REFERENCE_INDEX_IDX_BINDING)
+
+
+async def _resolve_sylph_database(
+    pool: asyncpg.Pool, *, reference_idx: int, fixed_reference_index_idx: int | None
+) -> asyncpg.Record:
+    """The sylph database row to profile against: the one the ticket is fixed to, or on
+    its first dispatch the reference's newest. Refused as bad input when the reference
+    is not active, has no sylph database, or the database was built at a `c` below
+    `SYLPH_PROFILE_C`."""
+    await _require_active_reference_for_submission(
+        pool, reference_idx, purpose="to profile against its sylph database"
+    )
+    if fixed_reference_index_idx is None:
+        row = await pool.fetchrow(
+            "SELECT reference_index_idx, reference_idx, fs_path, params"
+            " FROM qiita.reference_index"
+            " WHERE reference_idx = $1 AND index_type = $2 AND shard_id IS NULL"
+            " ORDER BY created_at DESC, reference_index_idx DESC LIMIT 1",
+            reference_idx,
+            INDEX_TYPE_SYLPH,
+        )
+        if row is None:
+            raise _submission_bad_input(
+                f"reference {reference_idx} has no sylph database; build one with the"
+                " build-sylph-index workflow"
+            )
+    else:
+        row = await pool.fetchrow(
+            "SELECT reference_index_idx, reference_idx, fs_path, params"
+            " FROM qiita.reference_index WHERE reference_index_idx = $1 AND index_type = $2",
+            fixed_reference_index_idx,
+            INDEX_TYPE_SYLPH,
+        )
+        if row is None:
+            raise _submission_bad_input(
+                f"the sylph database this ticket was fixed to (reference_index_idx"
+                f" {fixed_reference_index_idx}) no longer exists"
+            )
+        if row["reference_idx"] != reference_idx:
+            raise _submission_bad_input(
+                f"the ticket is fixed to sylph database {fixed_reference_index_idx} of"
+                f" reference {row['reference_idx']}, but its context names reference"
+                f" {reference_idx}"
+            )
+    params = row["params"]
+    params = json.loads(params) if isinstance(params, str) else params
+    c = params.get("c")
+    if type(c) is not int or c < SYLPH_PROFILE_C:
+        raise _submission_bad_input(
+            f"sylph database {row['reference_index_idx']} was built at c={c!r};"
+            f" sylph_profile sketches reads at c={SYLPH_PROFILE_C} and needs a database built"
+            " at that rate or above"
+        )
+    return row
+
+
+async def _resolve_sylph_profile(
+    pool: asyncpg.Pool,
+    *,
+    work_ticket_idx: int,
+    prep_sample_idx: int,
+    bound: dict[str, Any],
+) -> dict[str, Any]:
+    """Check the ticket's mask and fix its sylph database; return the database's path
+    and row, bound for the job and the processing mint.
+
+    The mask must exist and have completed for the sample (`_require_masked_query`),
+    and is recorded on the ticket as a consumed mask (`_persist_mask_idx`). The
+    database is the reference's newest on the first dispatch, and on every later one
+    the one the ticket's processing recorded, so a database built between a ticket's
+    dispatches does not change the run it belongs to."""
+    if bound.get(SYLPH_MASK_IDX_BINDING) is None:
+        raise _submission_bad_input(
+            f"a sylph profile requires {SYLPH_MASK_IDX_BINDING!r} in action_context: it"
+            " selects which of the sample's reads are profiled"
+        )
+    mask_idx = _coerce_reference_idx(bound[SYLPH_MASK_IDX_BINDING], SYLPH_MASK_IDX_BINDING)
+    reference_idx = _coerce_reference_idx(
+        bound.get(SYLPH_REFERENCE_IDX_BINDING), SYLPH_REFERENCE_IDX_BINDING
+    )
+    if await fetch_mask_definition_by_idx(pool, mask_idx) is None:
+        raise _submission_bad_input(
+            f"action_context names {SYLPH_MASK_IDX_BINDING} {mask_idx}, which does not exist"
+        )
+    await _require_masked_query(
+        pool, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx, binding=SYLPH_MASK_IDX_BINDING
+    )
+    await _persist_mask_idx(pool, work_ticket_idx, mask_idx)
+    row = await _resolve_sylph_database(
+        pool,
+        reference_idx=reference_idx,
+        fixed_reference_index_idx=await _fixed_reference_index_idx(pool, work_ticket_idx),
+    )
+    return {
+        SYLPH_INDEX_PATH_BINDING: row["fs_path"],
+        SYLPH_REFERENCE_INDEX_IDX_BINDING: row["reference_index_idx"],
+    }
+
+
+async def _create_sylph_gate_pending(
+    pool: asyncpg.Pool, *, processing_idx: int, prep_sample_idx: int
+) -> None:
+    """Materialize this run's sylph_sample row at 'pending', right after the
+    processing mint gives it its key."""
+    async with pool.acquire() as conn, conn.transaction():
+        await create_sylph_sample_pending(
+            conn, processing_idx=processing_idx, prep_sample_idx=prep_sample_idx
+        )
+
+
+async def _record_sylph_gate_no_data(
+    pool: asyncpg.Pool, *, processing_idx: int, prep_sample_idx: int
+) -> None:
+    """Close this run's sylph_sample row at 'no_data', from the StepNoData handler:
+    the job raised it, so `finalize-sylph-sample` will not run and nothing else moves
+    the 'pending' row. A 'completed' row stays (`close_sylph_sample_no_data`)."""
+    async with pool.acquire() as conn, conn.transaction():
+        standing = await close_sylph_sample_no_data(
+            conn, processing_idx=processing_idx, prep_sample_idx=prep_sample_idx
+        )
+    if standing is not None:
+        _log.warning(
+            "sylph_sample gate (processing %d, prep_sample %d) stays %r, so this"
+            " run's 'no_data' is not written",
+            processing_idx,
+            prep_sample_idx,
+            standing,
+        )

@@ -4499,3 +4499,89 @@ fn a_lock_session_outlasts_an_idle_in_transaction_timeout() {
         .expect_err("the idle-in-transaction timeout ended the holder's session");
     drop(session);
 }
+
+/// A sylph profile staged for registration: one row per genome in `genomes`, for
+/// one `(prep_sample_idx, processing_idx)` run.
+#[cfg(feature = "integration")]
+fn sylph_profile_payload(
+    prep_sample_idx: i64,
+    processing_idx: i64,
+    genomes: &[i64],
+    ticket: i64,
+) -> (tempfile::TempDir, auth::ActionPayload) {
+    let staging = tempfile::tempdir().unwrap();
+    let values = genomes
+        .iter()
+        .map(|g| format!("({g}::BIGINT)"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Connection::open_in_memory()
+        .unwrap()
+        .execute_batch(&format!(
+            "COPY (SELECT {prep_sample_idx}::BIGINT AS prep_sample_idx, \
+                    {processing_idx}::BIGINT AS processing_idx, g AS genome_idx, \
+                    50.0::DOUBLE AS sequence_abundance, 50.0::DOUBLE AS taxonomic_abundance, \
+                    0.99::DOUBLE AS adjusted_ani, 0.98::DOUBLE AS naive_ani, \
+                    3.0::DOUBLE AS eff_cov, NULL::BIGINT AS kmers_reassigned \
+                    FROM (VALUES {values}) t(g)) \
+             TO '{}' (FORMAT PARQUET)",
+            staging.path().join("sylph_profile.parquet").display()
+        ))
+        .unwrap();
+    let payload = auth::ActionPayload {
+        action: "register_files".to_string(),
+        staging_dir: staging.path().to_str().unwrap().to_string(),
+        files: [(
+            "sylph_profile.parquet".to_string(),
+            "sylph_profile".to_string(),
+        )]
+        .into_iter()
+        .collect(),
+        work_ticket_idx: ticket,
+    };
+    (staging, payload)
+}
+
+/// A sylph run registered again replaces its own rows, keyed on
+/// `(prep_sample_idx, processing_idx)`: the second registration's genomes stand
+/// in for the first's, and another run of the same sample keeps its rows.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn a_sylph_profile_re_registration_replaces_its_run() {
+    let data_path = crate::test_catalog::data_path();
+    let conn = attached_writer(&crate::test_catalog::connstr(), &data_path);
+    ducklake::ensure_sylph_tables(&conn).unwrap();
+    ducklake::ensure_registered_file_table(&conn).unwrap();
+    let prep = 979_000_000 + (std::process::id() as i64 % 1000) * 10;
+    let register = |payload: &auth::ActionPayload| {
+        register_files(
+            &|| Ok(&conn),
+            &test_locks(),
+            &data_path,
+            std::path::Path::new("/"),
+            payload,
+        )
+        .unwrap()
+    };
+    let (_a, first) = sylph_profile_payload(prep, 1, &[10, 20, 30], prep);
+    let (_b, other_run) = sylph_profile_payload(prep, 2, &[10], prep + 1);
+    let (_c, again) = sylph_profile_payload(prep, 1, &[20, 40], prep + 2);
+    register(&first);
+    register(&other_run);
+    register(&again);
+    let genomes = |processing_idx: i64| -> Vec<i64> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT genome_idx FROM qiita_lake.sylph_profile \
+                 WHERE prep_sample_idx = ? AND processing_idx = ? ORDER BY genome_idx",
+            )
+            .unwrap();
+        stmt.query_map(duckdb::params![prep, processing_idx], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(genomes(1), vec![20, 40]);
+    assert_eq!(genomes(2), vec![10]);
+}

@@ -274,6 +274,7 @@ from qiita_common.models.processing import (
     ProcessingStatus,
     ProcessingStatusUpdate,
     ProcessingSummary,
+    SylphSampleState,
 )
 from qiita_common.models.reference import (
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
@@ -1032,6 +1033,7 @@ __all__ = [
     "AssemblySampleState",
     "AssemblySampleStatusUpdate",
     "AssemblySampleStatusUpdateResponse",
+    "SylphSampleState",
     "Processing",
     "ProcessingListResponse",
     "ProcessingPrepSample",

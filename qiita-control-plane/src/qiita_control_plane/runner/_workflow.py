@@ -158,6 +158,12 @@ from ._reference import (
     _workflow_needs_adapters,
     _workflow_needs_sharded_align_indexes,
 )
+from ._sylph import (
+    _create_sylph_gate_pending,
+    _record_sylph_gate_no_data,
+    _resolve_sylph_profile,
+    _workflow_profiles_sylph,
+)
 from ._upload import (
     _consume_upload_handles,
     _resolve_upload_handles,
@@ -666,6 +672,25 @@ async def run_workflow(
                 await _stage_sylph_build_inputs(pool, scope_target["reference_idx"], workspace)
             )
 
+        # sylph profile (sylph-profile workflow): check the ticket's mask and fix its
+        # sylph database before the processing mint, which hashes both
+        # (`runner._sylph`).
+        if _workflow_profiles_sylph(action.steps):
+            if scope_target["kind"] != ScopeTargetKind.PREP_SAMPLE.value:
+                raise _submission_bad_input(
+                    "a workflow that gates sylph profiling (declares "
+                    f"{LibraryPrimitive.FINALIZE_SYLPH_SAMPLE}) must be "
+                    f"prep_sample-scoped; got {scope_target['kind']!r}"
+                )
+            bound.update(
+                await _resolve_sylph_profile(
+                    pool,
+                    work_ticket_idx=work_ticket_idx,
+                    prep_sample_idx=scope_target["prep_sample_idx"],
+                    bound=bound,
+                )
+            )
+
         # Placement build: a workflow whose steps thread the krepp build's path is
         # fixed to its reference's active build on the first dispatch and reads that
         # build back on every later one (`_placement`). Resolved before the
@@ -780,6 +805,21 @@ async def run_workflow(
                 pool,
                 processing_idx=minted_processing_idx,
                 sequenced_pool_idx=scope_target["sequenced_pool_idx"],
+            )
+
+        # sylph completion gate, keyed like the assembly gate above.
+        if _workflow_profiles_sylph(action.steps):
+            if minted_processing_idx is None:
+                raise _submission_bad_input(
+                    "a workflow that gates sylph profiling (declares "
+                    f"{LibraryPrimitive.FINALIZE_SYLPH_SAMPLE}) must thread "
+                    f"{PROCESSING_IDX_BINDING} through a step's params so the run "
+                    "identity the gate row is keyed on is minted"
+                )
+            await _create_sylph_gate_pending(
+                pool,
+                processing_idx=minted_processing_idx,
+                prep_sample_idx=scope_target["prep_sample_idx"],
             )
 
         # De novo alignment identity + completion gate: a workflow declaring the
@@ -1082,6 +1122,19 @@ async def run_workflow(
                 pool,
                 processing_idx=minted_processing_idx,
                 sequenced_pool_idx=scope_target["sequenced_pool_idx"],
+            )
+        # The sylph_sample gate when the job found no read or no genome, before the
+        # transition for the same reason; a re-drive re-raises StepNoData from the same
+        # reads and database.
+        if (
+            action is not None
+            and _workflow_profiles_sylph(action.steps)
+            and minted_processing_idx is not None
+        ):
+            await _record_sylph_gate_no_data(
+                pool,
+                processing_idx=minted_processing_idx,
+                prep_sample_idx=scope_target["prep_sample_idx"],
             )
         await _transition_to_no_data(pool, work_ticket_idx)
         return True

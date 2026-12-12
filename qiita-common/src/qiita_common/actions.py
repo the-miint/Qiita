@@ -676,17 +676,20 @@ class ActionDefinition(BaseModel):
         # over `workflows/` fails on a YAML mistake, and `_fetch_action`'s
         # model_validate applies the same refusal to a qiita.action row. The
         # runner repeats the check per ticket; this site owns the argument.
-        declares_gate = any(
-            isinstance(e, WorkflowAction) and e.name == LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE
-            for e in self.steps
-        )
-        if declares_gate and not action_threads_processing_idx(self.steps):
-            raise ValueError(
-                f"an action declaring the {LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE} "
-                f"entry must thread {PROCESSING_IDX_BINDING!r} through some step's "
-                "`params:` — the gate row is keyed on the processing_idx that "
-                "threading mints"
+        # The qiita.sylph_sample gate is keyed the same way.
+        for gate in (
+            LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE,
+            LibraryPrimitive.FINALIZE_SYLPH_SAMPLE,
+        ):
+            declares_gate = any(
+                isinstance(e, WorkflowAction) and e.name == gate for e in self.steps
             )
+            if declares_gate and not action_threads_processing_idx(self.steps):
+                raise ValueError(
+                    f"an action declaring the {gate} entry must thread"
+                    f" {PROCESSING_IDX_BINDING!r} through some step's `params:` — the"
+                    " gate row is keyed on the processing_idx that threading mints"
+                )
         return self
 
     @model_validator(mode="after")

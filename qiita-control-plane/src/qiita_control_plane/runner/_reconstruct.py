@@ -961,6 +961,18 @@ async def _run_action_primitive(
             ) from exc
         return {}
 
+    if entry.name == LibraryPrimitive.FINALIZE_SYLPH_SAMPLE:
+        # Terminal step of the sylph-profile workflow. No file inputs: prep_sample_idx
+        # from the scope target, processing_idx from `bound`, for the reason the
+        # assembly gate's arm above reads it there.
+        _require_scope(entry.name, ctx.scope_target, ScopeTargetKind.PREP_SAMPLE)
+        await LIBRARY[LibraryPrimitive.FINALIZE_SYLPH_SAMPLE](
+            ctx.pool,
+            processing_idx=bound[PROCESSING_IDX_BINDING],
+            prep_sample_idx=ctx.scope_target["prep_sample_idx"],
+        )
+        return {}
+
     if entry.name == LibraryPrimitive.FINALIZE_ALIGNMENT_SAMPLE:
         # Terminal step of a prep_sample-scoped alignment workflow (align-denovo):
         # flip this sample's alignment_sample gate to 'completed'. No file inputs:

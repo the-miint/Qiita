@@ -129,6 +129,7 @@ from ..repositories.sequenced_sample import (
     set_sequenced_sample_download_failure,
     set_sequenced_sample_reads_source,
 )
+from ..repositories.sylph import complete_sylph_sample
 from ..repositories.syndna_read_count import (
     fetch_mask_syndna_reference,
     fetch_syndna_inserts,
@@ -4420,6 +4421,20 @@ async def finalize_amplicon_sample(
         )
 
 
+async def finalize_sylph_sample_gate(
+    pool: asyncpg.Pool, *, processing_idx: int, prep_sample_idx: int
+) -> dict[str, int]:
+    """Terminal step of the sylph-profile workflow: record this sample's profile as
+    completed in the qiita.sylph_sample gate. Runs after register-files, so the gate
+    never reads 'completed' before the rows are in the lake. The row is 'pending' from
+    the runner's mint; a missing row raises (`complete_sylph_sample`)."""
+    async with pool.acquire() as conn, conn.transaction():
+        await complete_sylph_sample(
+            conn, processing_idx=processing_idx, prep_sample_idx=prep_sample_idx
+        )
+    return {"processing_idx": processing_idx, "prep_sample_idx": prep_sample_idx}
+
+
 LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.MINT_FEATURES: mint_features,
     LibraryPrimitive.MINT_ANNOTATION_FEATURES: mint_annotation_features,
@@ -4451,4 +4466,5 @@ LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.SYNC_FEATURE_GENOME: sync_feature_genome,
     LibraryPrimitive.MINT_AMPLICON_IDENTIFIERS: mint_amplicon_identifiers,
     LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE: finalize_amplicon_sample,
+    LibraryPrimitive.FINALIZE_SYLPH_SAMPLE: finalize_sylph_sample_gate,
 }

@@ -7,7 +7,8 @@ A processing_idx is minted before the step loop (like mask_idx) from the run's
 canonical params — the workflow + version + the inputs and knobs that change the
 RESULT: for assembly the mask_idx that selects WHICH reads are assembled and the
 assembler; for amplicon the trim, sortmerna_reference_idx, and orient_primer (plus
-the primer only when orienting). Same params -> same processing_idx (idempotent
+the primer only when orienting); for a sylph profile the mask, the reference, its
+database row and the profile settings. Same params -> same processing_idx (idempotent
 re-run); different params -> a
 distinct id, so a re-run's bins never collide with a prior run's, and assembling a
 DIFFERENT mask's pass-set is a distinct identity rather than a false duplicate that
@@ -26,6 +27,12 @@ from qiita_common.actions import (
 from qiita_common.amplicon_constants import ORIENT_PRIMER_BINDING, TRIM_BINDING
 from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.hashing import canonical_params_hash
+from qiita_common.sylph_constants import (
+    SYLPH_MASK_IDX_BINDING,
+    SYLPH_PROFILE_SETTINGS,
+    SYLPH_REFERENCE_IDX_BINDING,
+    SYLPH_REFERENCE_INDEX_IDX_BINDING,
+)
 
 from ..repositories.alignment_definition import list_pool_prep_sample_idxs
 from ..repositories.amplicon import (
@@ -121,6 +128,15 @@ def _build_processing_params(
         candidates[ORIENT_PRIMER_BINDING] = orient
         if orient:
             candidates["primer"] = bound.get("primer")
+    # sylph knobs, gated on the database the sylph resolver bound (`runner._sylph`),
+    # which only a sylph-profile ticket carries: the mask whose pass-set is profiled,
+    # the reference and the database row (so a rebuilt database is a new run), and the
+    # profile settings the job passes (`SYLPH_PROFILE_SETTINGS`).
+    if bound.get(SYLPH_REFERENCE_INDEX_IDX_BINDING) is not None:
+        candidates[SYLPH_MASK_IDX_BINDING] = bound.get(SYLPH_MASK_IDX_BINDING)
+        candidates[SYLPH_REFERENCE_IDX_BINDING] = bound.get(SYLPH_REFERENCE_IDX_BINDING)
+        candidates[SYLPH_REFERENCE_INDEX_IDX_BINDING] = bound[SYLPH_REFERENCE_INDEX_IDX_BINDING]
+        candidates.update(SYLPH_PROFILE_SETTINGS)
     params: dict[str, Any] = {"workflow": action_id, "version": action_version}
     params.update({k: v for k, v in candidates.items() if v is not None})
     return params

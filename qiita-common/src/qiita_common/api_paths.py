@@ -310,6 +310,12 @@ class LibraryPrimitive(StrEnum):
     # materializes the 'pending' rows for any workflow that declares it. See
     # qiita_control_plane.actions.library.finalize_amplicon_sample.
     FINALIZE_AMPLICON_SAMPLE = "finalize-amplicon-sample"
+    # Per-sample sylph profile completion: the terminal step of the sylph-profile
+    # workflow. Writes 'completed' into the qiita.sylph_sample gate for this ticket's
+    # (processing_idx, prep_sample). The runner materializes the 'pending' row for any
+    # workflow that declares it. See
+    # qiita_control_plane.actions.library.finalize_sylph_sample_gate.
+    FINALIZE_SYLPH_SAMPLE = "finalize-sylph-sample"
 
 
 # =============================================================================
