@@ -161,13 +161,13 @@ async def test_inputs_are_taken_once_and_reused(postgres_pool, reference, tmp_pa
 
     ref, features, _, principal_idx = reference
     writer_threads = []
-    real_write = _reference._write_exclusion_parquet
+    real_write = _reference.write_exclusion_parquet
 
     def recording_write(feature_idxs, dest):
         writer_threads.append(threading.get_ident())
         real_write(feature_idxs, dest)
 
-    monkeypatch.setattr(_reference, "_write_exclusion_parquet", recording_write)
+    monkeypatch.setattr(_reference, "write_exclusion_parquet", recording_write)
     first = await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
     before = _rows(first[SYLPH_EXCLUDED_FEATURE_BINDING], "feature_idx")
     await postgres_pool.execute(
@@ -224,7 +224,7 @@ async def test_register_index_records_a_sylph_row(postgres_pool, reference):
     from qiita_control_plane.runner._reference import _resolve_reference_index_path
 
     ref, *_ = reference
-    params = {"k": 31, "c": 200, "genome_count": 2}
+    params = {"k": 31, "c": 200}
     try:
         first = await register_index(postgres_pool, ref, INDEX_TYPE_SYLPH, "/d/1.syldb", params)
         again = await register_index(postgres_pool, ref, INDEX_TYPE_SYLPH, "/d/1.syldb", params)

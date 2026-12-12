@@ -8,5 +8,5 @@
   `PATH_DERIVED/references/{reference_idx}/sylph/{work_ticket_idx}.syldb`. An exclusion
   added later is in no database until the workflow runs again. This is the reference half of
   assembly-free taxonomic profiling with miint's `sylph_profile`; nothing reads the
-  database yet. The compute-readiness check has a new row, `miint-sylph-fns`, which fails
+  database yet. The compute-readiness check has a new row, `miint-sylph-build-fn`, which fails
   the deploy when the staged miint lacks `sylph_index_create`.

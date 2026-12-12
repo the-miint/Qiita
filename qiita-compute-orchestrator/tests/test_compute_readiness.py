@@ -387,8 +387,8 @@ def test_probe_script_checks_the_sylph_build_function():
     database with, is registered in the staged miint build."""
     script = cr.build_probe_script(path_scratch="/scratch/qiita")
     assert "sylph_index_create" in script
-    assert "miint-sylph-fns=ok" in script
-    assert "miint-sylph-fns=fail" in script
+    assert "miint-sylph-build-fn=ok" in script
+    assert "miint-sylph-build-fn=fail" in script
 
 
 def test_probe_script_checks_gpl_boundary():

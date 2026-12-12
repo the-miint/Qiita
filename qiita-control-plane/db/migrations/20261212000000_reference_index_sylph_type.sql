@@ -8,8 +8,6 @@
 -- `build_sylph_index` native job.
 -- Its fs_path is a host path, so state stays 'active' like every type but krepp
 -- (reference_index_lifecycle_is_krepp).
---
--- The CHECK was last redefined by 20261123000000_krepp_index_lifecycle.
 ALTER TABLE qiita.reference_index
     DROP CONSTRAINT IF EXISTS reference_index_index_type_check;
 ALTER TABLE qiita.reference_index

@@ -60,9 +60,9 @@ _DUCKDB_MEMORY_GB = 16
 _DUCKDB_THREADS = 16
 _SYLPH_RESERVE_GB = 16
 
-# sylph's own defaults, passed explicitly so the `params` recorded on the
-# reference_index row are the ones the database was built with. `c` must be at least
-# the `c` of any read set profiled against the database.
+# Passed explicitly, at sylph's defaults, so the `params` recorded on the
+# reference_index row are the ones the database was built with
+# (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create).
 K = 31
 C = 200
 
@@ -87,8 +87,7 @@ class Inputs(BaseModel):
 
 
 def _run_sylph_index_create(conn: duckdb.DuckDBPyConnection, source: str, output_path: str) -> None:
-    """Seam around miint's `sylph_index_create`, so unit tests can stub the build.
-    `threads` is left at 0, which is DuckDB's `threads` setting."""
+    """Seam around miint's `sylph_index_create`, so unit tests can stub the build."""
     conn.execute(
         "SELECT * FROM sylph_index_create(?, ?, genome_id := 'genome_idx',"
         f" order_by := 'chunk_index', k := {K}, c := {C})",

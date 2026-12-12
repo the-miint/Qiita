@@ -304,7 +304,7 @@ def build_probe_script(*, path_scratch: str) -> str:
         "MIINT_SRA_PROBE", "miint-sra-reader-fn", ["read_ncbi_sra_sequences"]
     )
     sylph_probe = _registration_probe(
-        "MIINT_SYLPH_PROBE", "miint-sylph-fns", ["sylph_index_create"]
+        "MIINT_SYLPH_PROBE", "miint-sylph-build-fn", ["sylph_index_create"]
     )
     return f"""#!/bin/bash
 # Stay forgiving: a missing env var should produce a `*=fail` line,

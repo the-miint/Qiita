@@ -3127,7 +3127,7 @@ async def sync_reference_exclusion_data(
 
     async def write_rows(conn: asyncpg.Connection, dest: Path) -> None:
         feature_idxs = await resolve_excluded_features(conn)
-        await asyncio.to_thread(_write_exclusion_parquet, feature_idxs, dest)
+        await asyncio.to_thread(write_exclusion_parquet, feature_idxs, dest)
 
     return await _sync_lake_mirror(
         pool,
@@ -3139,7 +3139,7 @@ async def sync_reference_exclusion_data(
     )
 
 
-def _write_exclusion_parquet(feature_idxs: list[int], dest: Path) -> None:
+def write_exclusion_parquet(feature_idxs: list[int], dest: Path) -> None:
     """The resolved blocklist as a one-column Parquet at `dest`, written in
     `_CHUNK_SIZE` batches. The writer is created up front so an empty blocklist still
     writes a valid, typed Parquet (mirrors export_member_genome)."""

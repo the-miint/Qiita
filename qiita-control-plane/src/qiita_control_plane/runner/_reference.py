@@ -22,7 +22,7 @@ from qiita_common.models import (
 
 import qiita_control_plane.runner as _runner_pkg
 
-from ..actions.library import _write_exclusion_parquet, export_member_genome
+from ..actions.library import export_member_genome, write_exclusion_parquet
 from ..actions.reference import (
     ReferenceNotFound,
 )
@@ -30,7 +30,7 @@ from ..auth.tickets import run_signed_flight_call, sign_ticket
 from ..miint import connect_with_miint_staged
 from ..problem_list import MAX_REPORTED_IDS
 from ..repositories.reference_exclusion import resolve_excluded_features
-from ..repositories.reference_membership import count_genome_map
+from ..repositories.reference_membership import GENOME_MAP_PAIRS_SQL
 from ._read_ingest import _workflow_declares_input
 from ._upload import _submission_bad_input, _submission_dp_fetch_failure
 
@@ -830,7 +830,9 @@ async def _stage_sylph_build_inputs(
     }
     if all(path.exists() for path in bindings.values()):
         return bindings
-    if not await count_genome_map(pool, reference_idx):
+    if not await pool.fetchval(
+        "SELECT EXISTS (SELECT 1" + GENOME_MAP_PAIRS_SQL + ")", reference_idx
+    ):
         raise _submission_bad_input(
             f"reference {reference_idx} has no (feature, genome) pair; a sylph database"
             " is built from genomes"
@@ -842,8 +844,6 @@ async def _stage_sylph_build_inputs(
     staging.replace(genome_map)
     excluded = bindings[SYLPH_EXCLUDED_FEATURE_BINDING]
     staging = excluded.with_name(excluded.name + ".partial")
-    await asyncio.to_thread(
-        _write_exclusion_parquet, await resolve_excluded_features(pool), staging
-    )
+    await asyncio.to_thread(write_exclusion_parquet, await resolve_excluded_features(pool), staging)
     staging.replace(excluded)
     return bindings

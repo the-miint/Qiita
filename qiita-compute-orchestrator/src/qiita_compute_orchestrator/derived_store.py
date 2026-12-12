@@ -109,9 +109,9 @@ def sylph_index_path(derived_root: Path | str, reference_idx: int, work_ticket_i
 
     One file per build ticket, not one per reference. A rebuild is a new ticket, so it
     writes beside the previous database instead of over it, and registers a newer
-    ``reference_index`` row, the one ``_resolve_reference_index_path`` returns. A retry
-    of the same ticket rewrites its own file, and ``register_index`` dedups on the
-    path.
+    ``reference_index`` row; the newest row of the type is the one read. A retry of the
+    same ticket rewrites its own file and registers the same path again, which records
+    no second row.
     """
     return reference_derived_dir(derived_root, reference_idx) / "sylph" / f"{work_ticket_idx}.syldb"
 
