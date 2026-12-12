@@ -204,15 +204,16 @@ def test_every_pair_excluded_refuses(stubbed, tmp_path):
 
 def test_real_build_from_chunks_matches_a_whole_contig_build(tmp_path, monkeypatch):
     """The real `sylph_index_create`, on the chunk rows the job hands it. A database
-    built from whole contigs is the oracle: sylph rejoins a contig's pieces in
-    `order_by` order, so the two files must be byte-identical. The chunk rows come from
-    `sequence_split_expr`, as the lake's do, and are written in random order; each
-    contig spans several chunks, so a misordered rejoin changes the k-mers across a
-    boundary, and with them the file. With more than one thread sylph may write the
-    genomes in another order, so both builds run on one. The oracle's contigs share one
-    `order_by` value, so it names each genome by the documented tie rule, as the job's
-    `chunk_index` 0 does. A profile of reads from two of the genomes names them by
-    `genome_idx`."""
+    built from whole contigs, with the job's parameters, is the oracle: sylph rejoins a
+    contig's pieces in `order_by` order, so the two files must be byte-identical. The
+    chunk rows come from `sequence_split_expr`, as the lake's do, and are written in
+    random order; each contig spans several chunks, so a misordered rejoin changes the
+    k-mers across a boundary, and with them the file. Both builds run on one thread,
+    and the oracle's contigs share one `order_by` value so it names each genome as the
+    job's `chunk_index` 0 does; the docs' "Grouping" paragraph and `order_by` parameter
+    say why each is needed
+    (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create). A profile
+    of reads from two of the genomes names them by `genome_idx`."""
     from qiita_compute_orchestrator.jobs import build_sylph_index
     from qiita_compute_orchestrator.miint import open_miint_conn
 
@@ -242,7 +243,9 @@ def test_real_build_from_chunks_matches_a_whole_contig_build(tmp_path, monkeypat
         conn.execute("CREATE VIEW whole_v AS SELECT *, 0::BIGINT AS ord FROM whole")
         conn.execute(
             "SELECT * FROM sylph_index_create('whole_v', ?, genome_id := 'genome_idx',"
-            " order_by := 'ord', two_stage := true, threads := 1)",
+            f" order_by := 'ord', k := {build_sylph_index.K}, c := {build_sylph_index.C},"
+            f" two_stage := true, screen_c := {build_sylph_index.SCREEN_C},"
+            f" min_sparse_kmers := {build_sylph_index.MIN_SPARSE_KMERS}, threads := 1)",
             [str(oracle)],
         ).fetchall()
 

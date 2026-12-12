@@ -1,6 +1,7 @@
 """Native job: build a sylph two-stage `.syl2db` database for a reference, one genome
-per `genome_idx`, with miint's `sylph_index_create`. Two-stage is the format miint's
-docs recommend for a large reference of typical-size microbial genomes.
+per `genome_idx`, with miint's `sylph_index_create`: the format its `two_stage`
+parameter recommends for a large reference of typical-size microbial genomes
+(https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create).
 
 Inputs are the reference's genome map (`(feature_idx, genome_idx)` pairs) and the
 exclusion set, both staged by the control plane before the step runs; which moment the
