@@ -130,6 +130,18 @@ RUN_OUTCOMES_FILENAME = "run_outcomes.json"
 _CONCURRENCY = 4
 _DUCKDB_MEMORY_GB = 7
 _DUCKDB_THREADS = 2
+# DuckDB threads for the SRA read alone; the ENA read and the sort keep _DUCKDB_THREADS.
+# miint's SRA reader sizes its block cache from `threads`, and below 4 the cache is
+# smaller than a large run's working set, so it fetches the same 2 MiB blocks again and
+# again (duckdb-miint#567). Measured on DRR658782 (2.13 GB .sra) from a compute node: at
+# 2 threads, 34.3 GB pulled in 1392 s and only halfway through the object; at 4, the
+# whole run read in 73 s, each block fetched at most twice. Slots reading SRA at once
+# can then run more threads than the step's `cpu:` (16 on 8 at the defaults), but that
+# phase waits on the network; the sort, which is CPU-bound, stays within it. Each slot's
+# memory is sized with headroom for these threads (`per_slot_caps`), so it is smaller
+# than at 2 by their per-thread headroom. Removal once a miint with the fix is staged:
+# see docs/duckdb-miint.md, "Open upstream gaps".
+_SRA_DUCKDB_THREADS = 4
 
 # Caps on a failure reason, which lands in a DB column and an email; the step row keeps
 # only a prefix of it (the control plane's `runner/_dispatch.py` cuts it).
@@ -855,12 +867,15 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     register_dir = workspace / "read"
     register_dir.mkdir(parents=True, exist_ok=True)
 
-    memory_gb, threads = per_slot_caps(
-        inputs.run_concurrency, threads=_DUCKDB_THREADS, fallback_memory_gb=_DUCKDB_MEMORY_GB
+    # Memory is sized for the widest phase, the SRA read.
+    memory_gb, sra_threads = per_slot_caps(
+        inputs.run_concurrency, threads=_SRA_DUCKDB_THREADS, fallback_memory_gb=_DUCKDB_MEMORY_GB
     )
+    threads = _DUCKDB_THREADS
     print(
         f"{YAML_STEP_NAME}: {len(roster)} runs, run_concurrency={inputs.run_concurrency} "
-        f"({memory_gb} GB, {threads} threads per slot), sources {','.join(sources)}",
+        f"({memory_gb} GB, {threads} threads per slot, {sra_threads} for an SRA read), "
+        f"sources {','.join(sources)}",
         file=sys.stderr,
     )
     sem = asyncio.Semaphore(inputs.run_concurrency)
@@ -893,7 +908,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         intermediate,
                         run_tmp,
                         memory_gb,
-                        threads,
+                        sra_threads,
                     )
                 else:
                     await asyncio.to_thread(

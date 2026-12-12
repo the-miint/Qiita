@@ -37,6 +37,7 @@ from qiita_common.models.ena_import import (
 import qiita_compute_orchestrator.jobs.ingest_ena_reads as ingest_module
 import qiita_compute_orchestrator.sequence_range_retry as retry_module
 from qiita_compute_orchestrator.jobs.ingest_ena_reads import Inputs, execute
+from qiita_compute_orchestrator.miint import duckdb_headroom_gb
 from qiita_compute_orchestrator.sequence_range import (
     MintedSequenceRange,
     SequenceRangeAlreadyExists,
@@ -289,9 +290,9 @@ def test_per_slot_caps_follow_run_concurrency(fake_mint, monkeypatch, tmp_path, 
 
     _run(inputs, tmp_path / "ws")
 
-    assert seen == [(5, 2)]
+    assert seen == [(4, 2)]
     assert (
-        "ingest_ena_reads: 1 runs, run_concurrency=8 (5 GB, 2 threads per slot)"
+        "ingest_ena_reads: 1 runs, run_concurrency=8 (4 GB, 2 threads per slot, 4 for an SRA read)"
         in capsys.readouterr().err
     )
 
@@ -312,7 +313,7 @@ def test_pre_sort_line_names_the_run_and_slot(fake_mint, monkeypatch, tmp_path, 
     _run(inputs, tmp_path / "ws")
 
     assert (
-        "ingest_ena_reads: sorting ERR007 (prep_sample 7): 3 reads from ENA (5 GB, 2 threads)"
+        "ingest_ena_reads: sorting ERR007 (prep_sample 7): 3 reads from ENA (4 GB, 2 threads)"
         in capsys.readouterr().err
     )
 
@@ -1330,6 +1331,45 @@ def test_a_run_on_sra_is_stored_from_sra_and_ena_is_not_asked(fake_mint, monkeyp
         "reads_source": "sra",
         "download_integrity_check": "portal_counts",
     }
+
+
+def test_an_sra_read_gets_four_threads_and_the_sort_fits_the_step_cpu(
+    fake_mint, monkeypatch, tmp_path
+):
+    """Below 4 DuckDB threads miint's SRA reader fetches the same blocks again and again
+    (duckdb-miint#567; the measurement is on `_SRA_DUCKDB_THREADS`). The sort is
+    CPU-bound, so every slot sorting at once must still fit the step's `cpu:`, and the
+    slot's memory must leave headroom for every slot reading SRA at once."""
+    monkeypatch.setenv("SLURM_MEM_PER_NODE", str(56 * 1024))
+    fakes = _Sources(sra={"SRR001": _SRA_ROWS}).install(monkeypatch)
+    sra_caps, sort_threads = [], []
+
+    def _stage_sra(run_accession, intermediate_path, duckdb_tmp, memory_gb, threads):
+        sra_caps.append((memory_gb, threads))
+        return fakes.stage_sra(run_accession, intermediate_path, duckdb_tmp, memory_gb, threads)
+
+    def _sort(*args):
+        sort_threads.append(args[-1])
+        return real_sort(*args)
+
+    real_sort = ingest_module.write_sorted_reads
+    monkeypatch.setattr(ingest_module, "_stage_run_reads_sra", _stage_sra)
+    monkeypatch.setattr(ingest_module, "write_sorted_reads", _sort)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
+    spec_path = Path(__file__).resolve().parents[2] / "workflows/download-ena-study/1.0.0.yaml"
+    step_cpu = yaml.safe_load(spec_path.read_text())["steps"][0]["baseline_resources"]["cpu"]
+
+    _run(inputs, tmp_path / "ws")
+
+    [(memory_gb, sra_threads)] = sra_caps
+    assert sra_threads >= 4, "below 4 threads miint's SRA reader re-fetches blocks"
+    [sort] = sort_threads
+    assert inputs.run_concurrency * sort <= step_cpu
+    assert (
+        inputs.run_concurrency * memory_gb
+        + duckdb_headroom_gb(inputs.run_concurrency * sra_threads)
+        <= 56
+    )
 
 
 @pytest.mark.parametrize(
