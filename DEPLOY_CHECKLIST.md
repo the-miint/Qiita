@@ -26,6 +26,7 @@ _None yet._
 - `[operator]` (#1012) Run `make migrate` — adds `20261209000000_host_contig_flag_mask`: columns on `host_contig_flag` for a flag made by sequence, and a new, empty `host_contig_flag_mask_interval` table. No out-of-band setup.
 - `[operator]` (#1021) The same `make migrate` adds `20261210000000_metadata_field_tier_comment`: a new COMMENT on `qiita.metadata_field_tier`, no schema change.
 - `[operator]` (#N) The same `make migrate` adds `20261211000000_control_source_field`: inserts the `control_source` global biosample field (text, admin tier, not required); it fails if a `control_source` field already exists. No out-of-band setup.
+- `[operator]` (#TBD) The same `make migrate` adds `20261212000000_reference_index_sylph_type`: admits `sylph` in the `reference_index.index_type` CHECK. No out-of-band setup.
 
 ### 4. Deploy
 
@@ -35,6 +36,7 @@ _None yet._
 
 - `[operator]` (#1012) `make verify-deploy`'s action list shows `host-reference-derive` 1.1.0. Its sync disables 1.0.0, whose YAML this PR deletes (no ticket ran it).
 - `[admin]` (#1016) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sra-reader-fn=ok`: the staged miint has `read_ncbi_sra_sequences` (mirror build `6f8c746c48` or later), which `download-ena-study` reads SRA runs with.
+- `[operator]` (#TBD) `make verify-deploy`'s action list shows `build-sylph-index` 1.0.0.
 
 ### 6. After the deploy verifies green
 
@@ -44,6 +46,7 @@ _None yet._
   - (#1046) That redrive, after the #1027 deploy, got past `reference_derive` and failed in `reference_derive_chunks`: DuckDB, capped at 8 GB, ran out of memory three times. This deploy's `actions sync` updates `host-reference-derive` 1.1.0 in place (that step 64 GB and 24 h, `build_rype_index` 8 CPUs and 24 h, the ceiling 48 h). Then redrive it again, `qiita ticket run 18126`; it resumes at `reference_derive_chunks`. The step writes a copy of the kept chunks, 1.40 Tbp of sequence (about 1.4 TB before compression), under the ticket's workspace on `/qmounts/qiita_data/working_dir`, which had 585 TB free on 2026-12-10 (`df -h`).
   - (#1061) That redrive, after the #1046 deploy, failed the same way at 96 GB after 169 minutes, and its 128 GB retry had written no output and spilled 909 GB when it was cancelled: DuckDB was hashing the whole source stream. This deploy needs no step of its own. After it, redrive again, `qiita ticket run 18126` (the ticket is `cancelled`; `run` restarts it). It resumes at `reference_derive_chunks`. Watch its `attempt-<N>/output/` under the path below: a `reference_sequence_chunks.parquet` that stays at 0 bytes while `.duckdb_tmp` grows means the source is being hashed again. The failed and cancelled attempts left their spill under `/qmounts/qiita_data/working_dir/qiita-miint-scratch/ticket/18126/reference_derive_chunks/` (`du -sh`, 2026-12-10: `attempt-0` 211 GB, `attempt-5` 941 GB); remove those two directories once the step completes.
 - `[operator]` (#985) Once the derived reference is `active`: repoint the human illumina profile at it (step 5); for each active mask naming the old builds, `qiita-admin host-filter-profile mask-successor` (step 6); then `qiita-admin output-equivalence open mask <old> <successor>` and `decide … --verdict similar`, citing the data check that found no stored reads affected (step 7). No re-mask and no deprecation.
+- `[admin]` (#TBD) Build WoL3's sylph database: `qiita ticket submit --action-id build-sylph-index --action-version 1.0.0 --scope-target-json '{"kind": "reference", "reference_idx": <WoL3>}'` (system_admin). It writes `PATH_DERIVED/references/<WoL3>/sylph/<work_ticket_idx>.syldb` and a `reference_index` row of type `sylph`. Its memory and runtime on WoL3 are not measured; the step asks for 64 GB and 24 h, ceiling 256 GB and 48 h.
 
 ### Notes (no host action)
 

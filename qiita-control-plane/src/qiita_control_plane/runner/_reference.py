@@ -22,12 +22,14 @@ from qiita_common.models import (
 
 import qiita_control_plane.runner as _runner_pkg
 
+from ..actions.library import export_member_genome
 from ..actions.reference import (
     ReferenceNotFound,
 )
 from ..auth.tickets import run_signed_flight_call, sign_ticket
 from ..miint import connect_with_miint_staged
 from ..problem_list import MAX_REPORTED_IDS
+from ..repositories.reference_exclusion import resolve_excluded_features
 from ._read_ingest import _workflow_declares_input
 from ._upload import _submission_bad_input, _submission_dp_fetch_failure
 
@@ -775,3 +777,61 @@ async def _resolve_sortmerna_ref(
     except ValueError as exc:
         raise _submission_bad_input(f"SortMeRNA reference {reference_idx}: {exc}") from exc
     return {SORTMERNA_REF_BINDING: fasta}
+
+
+# =============================================================================
+# sylph database build inputs
+# =============================================================================
+
+# The reference's `(feature_idx, genome_idx)` pairs (`export_member_genome`), which
+# `build_sylph_index` groups contigs into genomes by. A name of its own, not
+# `GENOME_MAP_PATH_BINDING`: declaring that one routes a reference ticket into the
+# feature-table resolver.
+SYLPH_GENOME_MAP_BINDING = "sylph_genome_map_path"
+# The resolved exclusion set at submit (`resolve_excluded_features`), one
+# `feature_idx` per row. The build leaves these features out of the database.
+SYLPH_EXCLUDED_FEATURE_BINDING = "sylph_excluded_feature_path"
+
+
+def _write_feature_idx_parquet(feature_idx: list[int], out_path: Path) -> None:
+    """One `feature_idx BIGINT` column, one row per value."""
+    import pyarrow as pa  # noqa: PLC0415
+    import pyarrow.parquet as pq  # noqa: PLC0415
+
+    pq.write_table(pa.table({"feature_idx": pa.array(feature_idx, type=pa.int64())}), str(out_path))
+
+
+async def _stage_sylph_build_inputs(
+    pool: asyncpg.Pool, reference_idx: int, workspace: Path
+) -> dict[str, Path]:
+    """Stage what `build_sylph_index` builds from: the reference's genome map and the
+    exclusion set as it stands now.
+
+    The exclusion set is applied at build time, so the database carries no excluded
+    feature: a genome-level block drops the genome, and a feature-level block drops that
+    contig from its genome. An exclusion added after the build reaches profiles only
+    through a rebuild (a new `build-sylph-index` ticket).
+
+    Refuses a reference that is not `active` (the build reads its sequences from the
+    lake) and one with no genome map (sylph profiles genomes, so a reference whose
+    features have no `feature_genome` row has nothing to build).
+    """
+    status = await pool.fetchval(
+        "SELECT status FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    )
+    if status is None:
+        raise _submission_bad_input(f"reference {reference_idx} does not exist")
+    if status != ReferenceStatus.ACTIVE.value:
+        raise _submission_bad_input(
+            f"reference {reference_idx} status is {status!r}; a sylph database is built"
+            f" from an {ReferenceStatus.ACTIVE.value!r} reference"
+        )
+    workspace.mkdir(parents=True, exist_ok=True)
+    genome_map_path = workspace / "sylph_genome_map.parquet"
+    await export_member_genome(pool, reference_idx, genome_map_path)
+    excluded_path = workspace / "sylph_excluded_feature.parquet"
+    _write_feature_idx_parquet(await resolve_excluded_features(pool), excluded_path)
+    return {
+        SYLPH_GENOME_MAP_BINDING: genome_map_path,
+        SYLPH_EXCLUDED_FEATURE_BINDING: excluded_path,
+    }

@@ -61,6 +61,7 @@ __all__ = [
     "shard_bowtie2_index_prefix",
     "shard_minimap2_dir",
     "shard_minimap2_index_path",
+    "sylph_index_path",
 ]
 
 
@@ -100,6 +101,19 @@ def minimap2_index_path(derived_root: Path | str, reference_idx: int) -> Path:
     """The minimap2 ``.mmi`` index file for a reference (a single FILE),
     written by ``build_minimap2_index`` in host/whole-reference mode."""
     return reference_derived_dir(derived_root, reference_idx) / "minimap2" / "index.mmi"
+
+
+def sylph_index_path(derived_root: Path | str, reference_idx: int, work_ticket_idx: int) -> Path:
+    """The sylph ``.syldb`` database file a build ticket writes:
+    ``{PATH_DERIVED}/references/{reference_idx}/sylph/{work_ticket_idx}.syldb``.
+
+    One file per build ticket, not one per reference. A rebuild (after a change to the
+    reference's exclusions) is a new ticket, so it writes beside the database a running
+    profile job may be reading instead of over it, and registers a newer
+    ``reference_index`` row, which is the one the resolver picks. A retry of the same
+    ticket rewrites its own file, and ``register_index`` dedups on the path.
+    """
+    return reference_derived_dir(derived_root, reference_idx) / "sylph" / f"{work_ticket_idx}.syldb"
 
 
 def shard_minimap2_dir(derived_root: Path | str, reference_idx: int) -> Path:
