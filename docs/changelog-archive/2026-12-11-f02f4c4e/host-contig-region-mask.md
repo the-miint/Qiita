@@ -25,7 +25,7 @@
   derive-host` submits 1.1.0. 1.0.0 is removed: its staging steps now take the masked
   copies as inputs, which it does not pass, and syncing 1.1.0 disables it.
 - **The host index rebuild runbook flags by sequence (#1012).**
-  [`docs/runbooks/host-index-rebuild.md`](../runbooks/host-index-rebuild.md) now leaves
+  [`docs/runbooks/host-index-rebuild.md`](../../runbooks/host-index-rebuild.md) now leaves
   `GRCh38#0#chrEBV` out and masks the 26 kb EBV stretch at the start of
   `HG02738#2#JBJXQK010000057.1`, flagging both from the source FASTA with a BED,
   because `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0's members have no accession.
