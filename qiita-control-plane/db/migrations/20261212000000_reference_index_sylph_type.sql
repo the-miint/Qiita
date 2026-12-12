@@ -1,6 +1,6 @@
 -- migrate:up
 
--- Admit a sylph `.syldb` (`sylph`) in the reference_index.index_type allow-list.
+-- Admit a sylph database (`sylph`, a two-stage `.syl2db`) in the reference_index.index_type allow-list.
 -- index_type is plain TEXT + CHECK, so a new type is a CHECK migration only; its
 -- Python twin is INDEX_TYPE_SYLPH in qiita_common.models.
 --

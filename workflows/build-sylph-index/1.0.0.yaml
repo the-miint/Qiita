@@ -3,12 +3,12 @@ version: 1.0.0
 target_kind: reference
 
 description: >
-  Build a sylph database (`.syldb`) for an existing active reference, one genome per
+  Build a sylph two-stage database (`.syl2db`) for an existing active reference, one genome per
   `genome_idx`, with miint's `sylph_index_create`. Before the step runs, the control
   plane stages the reference's genome map and the exclusion set; the step streams the
   reference's sequence chunks from the data plane, leaves out excluded features and
   features with no genome, and writes the database under
-  `PATH_DERIVED/references/{reference_idx}/sylph/{work_ticket_idx}.syldb`.
+  `PATH_DERIVED/references/{reference_idx}/sylph/{work_ticket_idx}.syl2db`.
   `register-index` records it in qiita.reference_index as index_type `sylph`.
 
   The reference stays active throughout, so the action carries no success_status or

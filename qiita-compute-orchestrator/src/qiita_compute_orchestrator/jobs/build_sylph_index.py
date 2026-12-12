@@ -1,5 +1,6 @@
-"""Native job: build a sylph `.syldb` database for a reference, one genome per
-`genome_idx`, with miint's `sylph_index_create`.
+"""Native job: build a sylph two-stage `.syl2db` database for a reference, one genome
+per `genome_idx`, with miint's `sylph_index_create`. Two-stage is the format miint's
+docs recommend for a large reference of typical-size microbial genomes.
 
 Inputs are the reference's genome map (`(feature_idx, genome_idx)` pairs) and the
 exclusion set, both staged by the control plane before the step runs; which moment the
@@ -65,6 +66,8 @@ _SYLPH_RESERVE_GB = 16
 # (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create).
 K = 31
 C = 200
+SCREEN_C = 3000
+MIN_SPARSE_KMERS = 50
 
 _MAP_TABLE = "sylph_genome_map"
 _SOURCE_VIEW = "sylph_source"
@@ -90,7 +93,8 @@ def _run_sylph_index_create(conn: duckdb.DuckDBPyConnection, source: str, output
     """Seam around miint's `sylph_index_create`, so unit tests can stub the build."""
     conn.execute(
         "SELECT * FROM sylph_index_create(?, ?, genome_id := 'genome_idx',"
-        f" order_by := 'chunk_index', k := {K}, c := {C})",
+        f" order_by := 'chunk_index', k := {K}, c := {C}, two_stage := true,"
+        f" screen_c := {SCREEN_C}, min_sparse_kmers := {MIN_SPARSE_KMERS})",
         [source, output_path],
     ).fetchall()
 
@@ -160,7 +164,17 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         # A whole-reference copy, read only by the build above.
         source_path.unlink(missing_ok=True)
 
-    meta = {"index_type": INDEX_TYPE_SYLPH, "fs_path": str(out_path), "params": {"k": K, "c": C}}
+    meta = {
+        "index_type": INDEX_TYPE_SYLPH,
+        "fs_path": str(out_path),
+        "params": {
+            "k": K,
+            "c": C,
+            "two_stage": True,
+            "screen_c": SCREEN_C,
+            "min_sparse_kmers": MIN_SPARSE_KMERS,
+        },
+    }
     meta_path = workspace / "sylph_index_meta.json"
     meta_path.write_text(json.dumps(meta))
     return {"sylph_index_meta": meta_path}

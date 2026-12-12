@@ -332,7 +332,7 @@ INDEX_TYPE_RYPE_ROUTER = "rype_router"
 # the reference_index_lifecycle_is_krepp CHECK keeps every other type `active`.
 INDEX_TYPE_KREPP = "krepp"
 
-# A sylph `.syldb` database for assembly-free taxonomic profiling (miint's
+# A sylph two-stage `.syl2db` database for assembly-free taxonomic profiling (miint's
 # `sylph_profile`), one genome per `genome_idx`. Whole-reference (shard_id NULL), not a
 # host-filter index; mirrors the index_type CHECK allow-list. Written by the
 # `build_sylph_index` native job.

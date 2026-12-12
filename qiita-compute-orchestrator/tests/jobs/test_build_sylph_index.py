@@ -138,13 +138,19 @@ def test_source_is_the_mapped_unexcluded_chunks_sorted_by_genome(stubbed, tmp_pa
         (30, 300, 0, "CCCC"),
     ]
 
-    expected = tmp_path / "derived" / "references" / "7" / "sylph" / "42.syldb"
+    expected = tmp_path / "derived" / "references" / "7" / "sylph" / "42.syl2db"
     assert build["output_path"] == str(expected)
     meta = json.loads(Path(out["sylph_index_meta"]).read_text())
     assert meta == {
         "index_type": INDEX_TYPE_SYLPH,
         "fs_path": str(expected),
-        "params": {"k": build_sylph_index.K, "c": build_sylph_index.C},
+        "params": {
+            "k": build_sylph_index.K,
+            "c": build_sylph_index.C,
+            "two_stage": True,
+            "screen_c": build_sylph_index.SCREEN_C,
+            "min_sparse_kmers": build_sylph_index.MIN_SPARSE_KMERS,
+        },
     }
     assert not (tmp_path / "ws" / build_sylph_index.SOURCE_FILE).exists()
 
@@ -196,31 +202,31 @@ def test_every_pair_excluded_refuses(stubbed, tmp_path):
         )
 
 
-def test_real_build_from_chunks_profiles_like_a_whole_contig_build(tmp_path, monkeypatch):
+def test_real_build_from_chunks_matches_a_whole_contig_build(tmp_path, monkeypatch):
     """The real `sylph_index_create`, on the chunk rows the job hands it. A database
     built from whole contigs is the oracle: sylph rejoins a contig's pieces in
-    `order_by` order, so the two must profile a read set identically. The chunk rows
-    come from `sequence_split_expr`, as the lake's do, and are written in random
-    order; each contig spans several chunks and the reads cross chunk boundaries, so a
-    misordered rejoin changes the sketches. Each `genome_name` is the `genome_idx`."""
+    `order_by` order, so the two files must be byte-identical. The chunk rows come from
+    `sequence_split_expr`, as the lake's do, and are written in random order; each
+    contig spans several chunks, so a misordered rejoin changes the k-mers across a
+    boundary, and with them the file. With more than one thread sylph may write the
+    genomes in another order, so both builds run on one. The oracle's contigs share one
+    `order_by` value, so it names each genome by the documented tie rule, as the job's
+    `chunk_index` 0 does. A profile of reads from two of the genomes names them by
+    `genome_idx`."""
     from qiita_compute_orchestrator.jobs import build_sylph_index
     from qiita_compute_orchestrator.miint import open_miint_conn
 
     monkeypatch.setenv("PATH_DERIVED", str(tmp_path / "derived"))
+    monkeypatch.setattr(build_sylph_index, "_DUCKDB_THREADS", 1)
     rng = random.Random(7)
     contigs = {}  # feature_idx -> (genome_idx, sequence)
     for genome_idx, features in ((10, (100, 101)), (20, (200,)), (30, (300, 301))):
         for f in features:
             contigs[f] = (genome_idx, "".join(rng.choice("ACGT") for _ in range(160_000)))
     assert all(len(s) > 2 * CHUNK_SIZE for _, s in contigs.values())
-    reads = []
-    for read_id in range(20_000):
-        _, s = contigs[rng.choice((100, 101, 200))]
-        p = rng.randrange(0, len(s) - 300)
-        reads.append((read_id, s[p : p + 150], s[p + 150 : p + 300]))
 
     stream = tmp_path / "stream.parquet"
-    oracle = str(tmp_path / "whole.syldb")
+    oracle = tmp_path / "whole.syl2db"
     with open_miint_conn() as conn:
         conn.execute(
             "CREATE TABLE whole AS SELECT * FROM (VALUES "
@@ -236,8 +242,8 @@ def test_real_build_from_chunks_profiles_like_a_whole_contig_build(tmp_path, mon
         conn.execute("CREATE VIEW whole_v AS SELECT *, 0::BIGINT AS ord FROM whole")
         conn.execute(
             "SELECT * FROM sylph_index_create('whole_v', ?, genome_id := 'genome_idx',"
-            " order_by := 'ord')",
-            [oracle],
+            " order_by := 'ord', two_stage := true, threads := 1)",
+            [str(oracle)],
         ).fetchall()
 
     monkeypatch.setattr(build_sylph_index, "open_reference_chunk_stream", _fake_stream(stream, {}))
@@ -249,18 +255,18 @@ def test_real_build_from_chunks_profiles_like_a_whole_contig_build(tmp_path, mon
             tmp_path / "ws",
         )
     )
-    built = json.loads(Path(out["sylph_index_meta"]).read_text())["fs_path"]
+    built = Path(json.loads(Path(out["sylph_index_meta"]).read_text())["fs_path"])
+    assert built.read_bytes() == oracle.read_bytes()
 
+    reads = []
+    for read_id in range(20_000):
+        _, s = contigs[rng.choice((100, 101, 200))]
+        p = rng.randrange(0, len(s) - 300)
+        reads.append((read_id, s[p : p + 150], s[p + 150 : p + 300]))
     with open_miint_conn() as conn:
         conn.execute("CREATE TABLE r (read_id BIGINT, sequence1 VARCHAR, sequence2 VARCHAR)")
         conn.executemany("INSERT INTO r VALUES (?, ?, ?)", reads)
-        profile = (
-            "SELECT genome_name, sequence_abundance, taxonomic_abundance, adjusted_ani,"
-            " naive_ani, eff_cov, kmers_reassigned FROM sylph_profile('r', ?)"
-            " ORDER BY genome_name"
-        )
-        from_chunks = conn.execute(profile, [built]).fetchall()
-        from_whole = conn.execute(profile, [oracle]).fetchall()
-
-    assert [r[0] for r in from_chunks] == ["10", "20"]
-    assert from_chunks == from_whole
+        names = conn.execute(
+            "SELECT genome_name FROM sylph_profile('r', ?) ORDER BY 1", [str(built)]
+        ).fetchall()
+    assert names == [("10",), ("20",)]

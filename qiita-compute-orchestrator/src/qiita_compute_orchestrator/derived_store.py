@@ -104,8 +104,8 @@ def minimap2_index_path(derived_root: Path | str, reference_idx: int) -> Path:
 
 
 def sylph_index_path(derived_root: Path | str, reference_idx: int, work_ticket_idx: int) -> Path:
-    """The sylph ``.syldb`` database file a build ticket writes:
-    ``{PATH_DERIVED}/references/{reference_idx}/sylph/{work_ticket_idx}.syldb``.
+    """The sylph ``.syl2db`` database file a build ticket writes:
+    ``{PATH_DERIVED}/references/{reference_idx}/sylph/{work_ticket_idx}.syl2db``.
 
     One file per build ticket, not one per reference. A rebuild is a new ticket, so it
     writes beside the previous database instead of over it, and registers a newer
@@ -113,7 +113,9 @@ def sylph_index_path(derived_root: Path | str, reference_idx: int, work_ticket_i
     same ticket rewrites its own file and registers the same path again, which records
     no second row.
     """
-    return reference_derived_dir(derived_root, reference_idx) / "sylph" / f"{work_ticket_idx}.syldb"
+    return (
+        reference_derived_dir(derived_root, reference_idx) / "sylph" / f"{work_ticket_idx}.syl2db"
+    )
 
 
 def shard_minimap2_dir(derived_root: Path | str, reference_idx: int) -> Path:

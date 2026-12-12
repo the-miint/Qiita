@@ -226,12 +226,12 @@ async def test_register_index_records_a_sylph_row(postgres_pool, reference):
     ref, *_ = reference
     params = {"k": 31, "c": 200}
     try:
-        first = await register_index(postgres_pool, ref, INDEX_TYPE_SYLPH, "/d/1.syldb", params)
-        again = await register_index(postgres_pool, ref, INDEX_TYPE_SYLPH, "/d/1.syldb", params)
-        await register_index(postgres_pool, ref, INDEX_TYPE_SYLPH, "/d/2.syldb", params)
+        first = await register_index(postgres_pool, ref, INDEX_TYPE_SYLPH, "/d/1.syl2db", params)
+        again = await register_index(postgres_pool, ref, INDEX_TYPE_SYLPH, "/d/1.syl2db", params)
+        await register_index(postgres_pool, ref, INDEX_TYPE_SYLPH, "/d/2.syl2db", params)
         assert first == again
         assert await _resolve_reference_index_path(postgres_pool, ref, INDEX_TYPE_SYLPH) == (
-            "/d/2.syldb"
+            "/d/2.syl2db"
         )
     finally:
         await postgres_pool.execute(
