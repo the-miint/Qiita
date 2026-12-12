@@ -18,6 +18,7 @@ import asyncpg
 from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.models import INDEX_TYPE_SYLPH
 from qiita_common.sylph_constants import (
+    SYLPH_BUILD_TICKET_PARAM,
     SYLPH_INDEX_PATH_BINDING,
     SYLPH_MASK_IDX_BINDING,
     SYLPH_PARAM_C,
@@ -29,11 +30,11 @@ from qiita_common.sylph_constants import (
 )
 
 from ..repositories.sylph import close_sylph_sample_no_data, create_sylph_sample_pending
+from ..repositories.sylph_index import current_sylph_database
 from ._base import _log, _workflow_declares_action
 from ._mask import _consume_mask
 from ._reference import (
     _coerce_positive_idx,
-    _newest_reference_index,
     _require_active_reference_for_submission,
     _schema_integer,
 )
@@ -45,6 +46,11 @@ def _workflow_profiles_sylph(steps: list[Any]) -> bool:
     pre-loop resolver and both of the runner's qiita.sylph_sample writes, so a workflow
     gets them exactly when it declares the closing one."""
     return _workflow_declares_action(steps, LibraryPrimitive.FINALIZE_SYLPH_SAMPLE)
+
+
+def _params(row: asyncpg.Record) -> dict[str, Any]:
+    params = row["params"]
+    return json.loads(params) if isinstance(params, str) else params
 
 
 async def _fixed_reference_index_idx(pool: asyncpg.Pool, work_ticket_idx: int) -> int | None:
@@ -75,18 +81,25 @@ async def _resolve_sylph_database(
     pool: asyncpg.Pool, *, reference_idx: int, fixed_reference_index_idx: int | None
 ) -> asyncpg.Record:
     """The sylph database row to profile against: the one the ticket is fixed to, or on
-    its first dispatch the reference's newest. Refused as bad input when the reference
-    is not active, has no sylph database, or the database was built at a `k` other than
-    `SYLPH_PROFILE_K` or a `c` below `SYLPH_PROFILE_C`."""
+    its first dispatch the reference's current one (`current_sylph_database`). Refused
+    as bad input when the reference is not active, has no sylph database, or the
+    database was built at a `k` other than `SYLPH_PROFILE_K` or a `c` below
+    `SYLPH_PROFILE_C`."""
     await _require_active_reference_for_submission(
         pool, reference_idx, purpose="to profile against its sylph database"
     )
     if fixed_reference_index_idx is None:
-        row = await _newest_reference_index(pool, reference_idx, INDEX_TYPE_SYLPH)
+        row = await current_sylph_database(pool, reference_idx)
         if row is None:
             raise _submission_bad_input(
                 f"reference {reference_idx} has no sylph database; build one with the"
                 " build-sylph-index workflow"
+            )
+        if SYLPH_BUILD_TICKET_PARAM not in _params(row):
+            raise RuntimeError(
+                f"sylph database {row['reference_index_idx']} records no"
+                f" {SYLPH_BUILD_TICKET_PARAM}, so which of the reference's databases is"
+                " current cannot be told"
             )
     else:
         row = await pool.fetchrow(
@@ -106,8 +119,7 @@ async def _resolve_sylph_database(
                 f" reference {row['reference_idx']}, but its context names reference"
                 f" {reference_idx}"
             )
-    params = row["params"]
-    params = json.loads(params) if isinstance(params, str) else params
+    params = _params(row)
     k, c = params.get(SYLPH_PARAM_K), params.get(SYLPH_PARAM_C)
     if k != SYLPH_PROFILE_K or type(c) is not int or c < SYLPH_PROFILE_C:
         raise _submission_bad_input(

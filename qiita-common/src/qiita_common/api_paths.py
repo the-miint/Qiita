@@ -366,9 +366,12 @@ URL_STEP_CANCEL = f"{URL_STEP_PREFIX}{PATH_STEP_CANCEL}"
 
 PATH_REFERENCE_ARTIFACT_PREFIX = "/reference-artifact"
 PATH_REFERENCE_ARTIFACT_BY_IDX = "/{reference_idx}"
+# One sylph database file, named by the ticket that built it.
+PATH_REFERENCE_ARTIFACT_SYLPH = "/{reference_idx}/sylph/{build_ticket_idx}"
 
 URL_REFERENCE_ARTIFACT_PREFIX = f"{API_PREFIX}{PATH_REFERENCE_ARTIFACT_PREFIX}"
 URL_REFERENCE_ARTIFACT_BY_IDX = f"{URL_REFERENCE_ARTIFACT_PREFIX}{PATH_REFERENCE_ARTIFACT_BY_IDX}"
+URL_REFERENCE_ARTIFACT_SYLPH = f"{URL_REFERENCE_ARTIFACT_PREFIX}{PATH_REFERENCE_ARTIFACT_SYLPH}"
 
 
 # =============================================================================

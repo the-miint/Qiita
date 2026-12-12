@@ -17,3 +17,18 @@
   Nothing serves the table yet. The compute-readiness check has a new row,
   `miint-sylph-profile-fn`, which fails the deploy when the staged miint lacks
   `sylph_profile`.
+
+### Changed
+
+- **Fixes to the sylph database build, before it is first deployed (#TBD).**
+  `build-sylph-index` streams the reference's genome map from the data plane and checks it
+  against the pair count and checksum Postgres holds, instead of reading a map the control
+  plane staged; the exclusion set stays staged. The database is written under a `.partial`
+  name and renamed once whole, so a killed build leaves nothing at the database's path. Each
+  database records the ticket that built it, and a profile reads the one the newest build
+  ticket made, so a redriven older build that registers later does not become the one read.
+  `qiita-admin sylph-index remove` deletes a database that is not current, and its file, and
+  is refused while an unfinished ticket reads it. `POST /reference/{idx}/genome-map/doget`
+  also accepts `ticket:doget`, which the build job streams with. A genome-level exclusion
+  also leaves out a contig the genome shares with another genome; `reference-data.md` and the
+  staging docstring say so.

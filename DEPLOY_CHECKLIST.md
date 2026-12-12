@@ -32,7 +32,7 @@ _None yet._
 
 ### 5. Verify
 
-- `[admin]` (#1063) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sylph-build-fn=ok`: the staged miint has `sylph_index_create`, which `build-sylph-index` builds with. A `fail` there means restaging a miint build that has it; which mirror build first carries it has not been checked (a local `445de8fa0e` build has it).
+- `[admin]` (#1063) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sylph-build-fn=ok`: the staged miint has `sylph_index_create`, which `build-sylph-index` builds with. A `fail` there means restaging a miint build that has it: the mirror's linux build `aea6d05da4` has both `sylph_index_create` and `sylph_profile`; whether an earlier one does has not been checked.
 - `[operator]` (#1063) `make verify-deploy`'s action list shows `build-sylph-index` 1.0.0.
 - `[admin]` (#TBD) The same compute-readiness rows include `miint-sylph-profile-fn=ok`: the staged miint has `sylph_profile`, which `sylph-profile` profiles with. A `fail` there means restaging a miint build that has it.
 - `[operator]` (#TBD) `make verify-deploy`'s action list shows `sylph-profile` 1.0.0.
@@ -44,6 +44,8 @@ _None yet._
 
 ### Notes (no host action)
 
+- (#TBD) `POST /api/v1/reference/{idx}/genome-map/doget` also accepts the service-only `ticket:doget`, as `POST …/ticket/doget` does, so the compute service account (provisioned with `ticket:doget`, not `reference:read`) can stream a genome map. `build-sylph-index` 1.0.0, not yet deployed, now streams the map itself and is changed in place.
+- (#TBD) `qiita-admin sylph-index remove --reference-idx N --reference-index-idx M` deletes a sylph database that is no longer the reference's current one, and its file.
 - (#1062) `POST /sequencing-run/{R}/sequenced-pool/{P}/sequenced-sample` and `PATCH /sequenced-sample/{idx}` answer `422` to an `ena_run_accession` that is not a run accession (`SRR`/`ERR`/`DRR` followed by digits). Rows already stored are not touched.
 
 ## Deployed history

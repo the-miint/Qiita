@@ -108,10 +108,11 @@ def sylph_index_path(derived_root: Path | str, reference_idx: int, work_ticket_i
     ``{PATH_DERIVED}/references/{reference_idx}/sylph/{work_ticket_idx}.syl2db``.
 
     One file per build ticket, not one per reference. A rebuild is a new ticket, so it
-    writes beside the previous database instead of over it, and registers a newer
-    ``reference_index`` row; the newest row of the type is the one read. A retry of the
-    same ticket rewrites its own file and registers the same path again, which records
-    no second row.
+    writes beside the previous database instead of over it, and registers another
+    ``reference_index`` row; which one a profile reads is decided in the control plane
+    (``repositories.sylph_index.current_sylph_database``). A retry of the same ticket
+    rewrites its own file and registers the same path again, which records no second
+    row. ``qiita-admin sylph-index remove`` deletes a database that is no longer read.
     """
     return (
         reference_derived_dir(derived_root, reference_idx) / "sylph" / f"{work_ticket_idx}.syl2db"

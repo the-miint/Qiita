@@ -148,7 +148,7 @@ from ._reconstruct import (
 from ._reference import (
     QC_ADAPTER_BINDING,
     SORTMERNA_REF_BINDING,
-    SYLPH_GENOME_MAP_BINDING,
+    SYLPH_EXCLUDED_FEATURE_BINDING,
     _resolve_host_filter_indexes,
     _resolve_qc_adapters,
     _resolve_sharded_align_index_bindings,
@@ -666,7 +666,7 @@ async def run_workflow(
         # sylph database build (build-sylph-index workflow): stage the reference's
         # genome map and the exclusion set the build leaves out, before the loop.
         if scope_target["kind"] == ScopeTargetKind.REFERENCE.value and _workflow_declares_input(
-            action.steps, SYLPH_GENOME_MAP_BINDING
+            action.steps, SYLPH_EXCLUDED_FEATURE_BINDING
         ):
             bound.update(
                 await _stage_sylph_build_inputs(pool, scope_target["reference_idx"], workspace)

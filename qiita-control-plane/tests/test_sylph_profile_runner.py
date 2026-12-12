@@ -9,6 +9,7 @@ three writes.
 
 from __future__ import annotations
 
+import itertools
 import json
 import secrets
 import uuid
@@ -18,6 +19,7 @@ import pytest_asyncio
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.models import INDEX_TYPE_SYLPH
 from qiita_common.sylph_constants import (
+    SYLPH_BUILD_TICKET_PARAM,
     SYLPH_INDEX_PATH_BINDING,
     SYLPH_MASK_IDX_BINDING,
     SYLPH_PARAM_C,
@@ -102,16 +104,30 @@ async def _seed_reference(pool, principal_idx: int, *, status: str = "active") -
     )
 
 
+_BUILD_TICKETS = itertools.count(1_000_000)
+
+
 async def _seed_database(
-    pool, reference_idx: int, *, k: int = SYLPH_PROFILE_K, c: int = SYLPH_PROFILE_C
+    pool,
+    reference_idx: int,
+    *,
+    k: int = SYLPH_PROFILE_K,
+    c: int = SYLPH_PROFILE_C,
+    build_ticket: int | None = None,
 ) -> int:
+    """A sylph database row; each is built by a later ticket than the last unless
+    `build_ticket` says otherwise."""
+    params = {SYLPH_PARAM_K: k, SYLPH_PARAM_C: c, "two_stage": True}
+    params[SYLPH_BUILD_TICKET_PARAM] = (
+        next(_BUILD_TICKETS) if build_ticket is None else build_ticket
+    )
     return await pool.fetchval(
         "INSERT INTO qiita.reference_index (reference_idx, index_type, fs_path, params)"
         " VALUES ($1, $2, $3, $4::jsonb) RETURNING reference_index_idx",
         reference_idx,
         INDEX_TYPE_SYLPH,
         f"/derived/references/{reference_idx}/sylph/{uuid.uuid4().hex}.syl2db",
-        json.dumps({SYLPH_PARAM_K: k, SYLPH_PARAM_C: c, "two_stage": True}),
+        json.dumps(params),
     )
 
 
@@ -402,3 +418,26 @@ async def test_consume_mask_reads_an_integral_float_as_its_int(seeded):
         )
     )
     assert "must be a positive integer" in reason
+
+
+async def test_the_newest_build_ticket_wins_over_a_later_registration(seeded):
+    """A redrive of an older build ticket registers its database after a newer build's;
+    the newer build ticket's database is still the one a new profile takes."""
+    pool, ref = seeded["pool"], seeded["reference_idx"]
+    newer = await _seed_database(pool, ref, build_ticket=9_000_000_002)
+    await _seed_database(pool, ref, build_ticket=9_000_000_001)
+    bindings = await _resolve(seeded, await _seed_ticket(seeded))
+    assert bindings[SYLPH_REFERENCE_INDEX_IDX_BINDING] == newer
+
+
+async def test_a_database_without_its_build_ticket_fails_loud(seeded):
+    pool, ref = seeded["pool"], seeded["reference_idx"]
+    await pool.execute(
+        "INSERT INTO qiita.reference_index (reference_idx, index_type, fs_path, params)"
+        " VALUES ($1, $2, '/x.syl2db', $3::jsonb)",
+        ref,
+        INDEX_TYPE_SYLPH,
+        json.dumps({SYLPH_PARAM_K: SYLPH_PROFILE_K, SYLPH_PARAM_C: SYLPH_PROFILE_C}),
+    )
+    with pytest.raises(RuntimeError, match="records no work_ticket_idx"):
+        await _resolve(seeded, await _seed_ticket(seeded))

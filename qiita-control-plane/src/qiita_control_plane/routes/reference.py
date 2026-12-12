@@ -56,7 +56,10 @@ from qiita_common.assembly_constants import (
     BIN_QUALITY_TABLE,
 )
 from qiita_common.auth_constants import Scope
+from qiita_common.genome_map import REFERENCE_GENOME_MAP_TABLE
 from qiita_common.models import (
+    INDEX_TYPE_KREPP,
+    INDEX_TYPE_SYLPH,
     CurrentPlacementRuns,
     DoGetTicketRequest,
     DoGetTicketResponse,
@@ -72,6 +75,7 @@ from qiita_common.models import (
     ReferenceGenomeMapTicketResponse,
     ReferenceGenomeMember,
     ReferenceIndex,
+    ReferenceIndexState,
     ReferenceKind,
     ReferencePhylogenyEdgeIdMintResponse,
     ReferenceResponse,
@@ -81,6 +85,7 @@ from qiita_common.models import (
     WorkTicketState,
 )
 from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
+from qiita_common.sylph_constants import SYLPH_BUILD_TICKET_PARAM
 
 from ..actions.library import (
     MIRROR_SYNC_FAILURES,
@@ -141,6 +146,11 @@ from ..repositories.reference_membership import (
     count_reference_shards,
     fetch_genome_map,
     genome_map_fingerprint,
+)
+from ..repositories.sylph_index import (
+    SylphDatabaseNotFound,
+    SylphDatabaseRemovalRefused,
+    delete_sylph_database,
 )
 from ..runner import placement_settings_params
 from ..shard_orchestration import (
@@ -234,41 +244,84 @@ async def list_references(
     return [ReferenceResponse(**dict(r)) for r in rows]
 
 
-@router.post(PATH_REFERENCE_INDEX_REMOVE, status_code=200, responses=error_responses(404, 409))
-async def remove_reference_krepp_build(
+@router.post(PATH_REFERENCE_INDEX_REMOVE, status_code=200, responses=error_responses(404, 409, 502))
+async def remove_reference_index_build(
+    request: Request,
     reference_idx: Annotated[int, Field(gt=0)],
     reference_index_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
     _scope: Principal = Depends(require_scope(Scope.REFERENCE_DELETE)),
 ) -> ReferenceIndex:
-    """Mark a registered or retired krepp build `removed` (`reference:delete`,
-    system_admin). 404 when the row is not a krepp build of this reference; 409 when
-    it is the active build or a ticket may still read it
-    (`repositories.reference_index.remove_krepp_build`). The master is deleted by the
-    operator afterwards; tickets fixed to the build keep it, and `/run` refuses them."""
+    """Remove a krepp build or a sylph database of the reference (`reference:delete`,
+    system_admin). 404 when the row is neither of this reference.
+
+    A krepp build is marked `removed`: 409 when it is the active build or a ticket may
+    still read it (`repositories.reference_index.remove_krepp_build`). The master is
+    deleted by the operator afterwards; tickets fixed to the build keep it, and `/run`
+    refuses them.
+
+    A sylph database's row is deleted and the orchestrator deletes its file, in one
+    transaction: 409 when it is the reference's current database or an unfinished ticket
+    reads it (`repositories.sylph_index.delete_sylph_database`), 502 when the
+    orchestrator could not delete the file, in which case the row stays. The answer is
+    the row as it was, marked `removed`."""
     try:
         async with pool.acquire() as conn, conn.transaction():
-            owner = await conn.fetchval(
-                "SELECT reference_idx FROM qiita.reference_index WHERE reference_index_idx = $1",
+            index_type = await conn.fetchval(
+                "SELECT index_type FROM qiita.reference_index"
+                " WHERE reference_index_idx = $1 AND reference_idx = $2",
+                reference_index_idx,
+                reference_idx,
+            )
+            if index_type == INDEX_TYPE_SYLPH:
+                removed = dict(
+                    await delete_sylph_database(
+                        conn, reference_idx=reference_idx, reference_index_idx=reference_index_idx
+                    )
+                )
+                await _purge_sylph_database_file(request, removed)
+            else:
+                if index_type != INDEX_TYPE_KREPP:
+                    raise KreppBuildNotFound(reference_index_idx)
+                await remove_krepp_build(conn, reference_index_idx)
+                removed = None
+    except (KreppBuildNotFound, SylphDatabaseNotFound) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (KreppBuildTransitionRefused, SylphDatabaseRemovalRefused) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if removed is None:
+        removed = dict(
+            await pool.fetchrow(
+                "SELECT reference_index_idx, reference_idx, index_type, fs_path, params,"
+                " created_at, shard_id, state FROM qiita.reference_index"
+                " WHERE reference_index_idx = $1",
                 reference_index_idx,
             )
-            if owner != reference_idx:
-                raise KreppBuildNotFound(reference_index_idx)
-            await remove_krepp_build(conn, reference_index_idx)
-    except KreppBuildNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except KreppBuildTransitionRefused as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    row = dict(
-        await pool.fetchrow(
-            "SELECT reference_index_idx, reference_idx, index_type, fs_path, params, created_at,"
-            " shard_id, state FROM qiita.reference_index"
-            " WHERE reference_index_idx = $1",
-            reference_index_idx,
         )
-    )
-    row["params"] = json.loads(row["params"])
-    return ReferenceIndex(**row)
+    else:
+        removed["state"] = ReferenceIndexState.REMOVED.value
+    removed["params"] = json.loads(removed["params"])
+    return ReferenceIndex(**removed)
+
+
+async def _purge_sylph_database_file(request: Request, row: dict) -> None:
+    """Have the orchestrator delete the database file the removed row names, raising a
+    502 (which rolls the caller's transaction back) when it cannot. Skipped when no
+    orchestrator is configured, as the reference delete skips its own purge."""
+    client = getattr(request.app.state, "compute_backend_client", None)
+    if client is None:
+        return
+    params = json.loads(row["params"]) if isinstance(row["params"], str) else row["params"]
+    try:
+        await client.purge_sylph_database(row["reference_idx"], params[SYLPH_BUILD_TICKET_PARAM])
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"the orchestrator could not delete sylph database {row['fs_path']}; nothing"
+                f" was removed, retry: {exc}"
+            ),
+        ) from exc
 
 
 @router.get(PATH_REFERENCE_PLACEMENT_RUN_CURRENT, responses=error_responses(404, 502))
@@ -527,17 +580,12 @@ async def get_reference_genome_map(
     )
 
 
-# The data plane's surface over one reference's genome map (`reference_membership`
-# joined to the `feature_genome` mirror); the Rust allowlist names it too.
-REFERENCE_GENOME_MAP_TABLE = "reference_genome_map"
-
-
 @router.post(PATH_REFERENCE_GENOME_MAP_DOGET, status_code=201, responses=error_responses(404))
 async def create_reference_genome_map_ticket(
     reference_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
     signing_key: bytes = Depends(get_flight_signing_key),
-    _scope: Principal = Depends(require_scope(Scope.REFERENCE_READ)),
+    _scope: Principal = Depends(require_any_scope(Scope.REFERENCE_READ, Scope.TICKET_DOGET)),
 ) -> ReferenceGenomeMapTicketResponse:
     """The same pairs as the JSON route above, with no cap: a DoGet ticket for the
     data plane's `reference_genome_map` surface, and the pair count and checksum
@@ -552,7 +600,9 @@ async def create_reference_genome_map_ticket(
     ticket for an empty stream, a count of 0 and a checksum of 0. Its own route rather
     than a table of `POST /{reference_idx}/ticket/doget`: that route's answer has no
     place for the count, and it refuses a reference that is not `active` or
-    `indexing`, which this map, as the JSON route, does not."""
+    `indexing`, which this map, as the JSON route, does not. Its scopes are that
+    route's, so a compute job (`ticket:doget`) can stream the map as a person
+    (`reference:read`) can: `build_sylph_index` does."""
     await require_reference_exists(pool, reference_idx)
     pair_count, pair_checksum = await genome_map_fingerprint(pool, reference_idx)
     ticket_bytes = sign_ticket(

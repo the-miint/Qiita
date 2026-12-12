@@ -22,7 +22,7 @@ from qiita_common.models import (
 
 import qiita_control_plane.runner as _runner_pkg
 
-from ..actions.library import export_member_genome, write_exclusion_parquet
+from ..actions.library import write_exclusion_parquet
 from ..actions.reference import (
     ReferenceNotFound,
 )
@@ -812,11 +812,6 @@ async def _resolve_sortmerna_ref(
 # sylph database build inputs
 # =============================================================================
 
-# The reference's `(feature_idx, genome_idx)` pairs (`export_member_genome`), which
-# `build_sylph_index` groups contigs into genomes by. A name of its own, not
-# `GENOME_MAP_PATH_BINDING`: declaring that one routes a reference ticket into the
-# feature-table resolver.
-SYLPH_GENOME_MAP_BINDING = "sylph_genome_map_path"
 # The resolved exclusion set, one `feature_idx` per row; `_stage_sylph_build_inputs`
 # says which moment it is taken at.
 SYLPH_EXCLUDED_FEATURE_BINDING = "sylph_excluded_feature_path"
@@ -825,19 +820,20 @@ SYLPH_EXCLUDED_FEATURE_BINDING = "sylph_excluded_feature_path"
 async def _stage_sylph_build_inputs(
     pool: asyncpg.Pool, reference_idx: int, workspace: Path
 ) -> dict[str, Path]:
-    """Stage what `build_sylph_index` builds from: the reference's genome map and the
-    exclusion set.
+    """Stage the exclusion set `build_sylph_index` leaves out of the database (the job
+    streams the genome map itself).
 
-    The build leaves every excluded feature out of the database: a genome-level block
-    drops the genome, and a feature-level block drops that contig from its genome. An
-    exclusion added after a build is in no database until `build-sylph-index` runs
-    again.
+    The set is resolved to features, so a genome-level block leaves out every feature
+    of the genome, and with them each such feature's pair with any other genome that
+    holds it: a contig two genomes share leaves both when one of them is blocked. A
+    feature-level block leaves out that contig from every genome. An exclusion added
+    after a build is in no database until `build-sylph-index` runs again.
 
-    Both files are taken at the ticket's first dispatch and reused as they are on every
+    The file is taken at the ticket's first dispatch and reused as it is on every
     later one. The pre-loop resolvers run again on a startup resume and a `/run`
     redrive, and a resumed ticket can re-attach to a SLURM attempt that is reading
-    these files. Each is written under a temporary name and renamed into place, so a
-    file that exists is a whole one.
+    it. It is written under a temporary name and renamed into place, so a file that
+    exists is a whole one.
 
     Refuses a reference that is not `active` (the build reads its sequences from the
     lake) and one with no (feature, genome) pair, since sylph profiles genomes.
@@ -845,11 +841,9 @@ async def _stage_sylph_build_inputs(
     await _require_active_reference_for_submission(
         pool, reference_idx, purpose="to build a sylph database from"
     )
-    bindings = {
-        SYLPH_GENOME_MAP_BINDING: workspace / "sylph_genome_map.parquet",
-        SYLPH_EXCLUDED_FEATURE_BINDING: workspace / "sylph_excluded_feature.parquet",
-    }
-    if all(path.exists() for path in bindings.values()):
+    excluded = workspace / "sylph_excluded_feature.parquet"
+    bindings = {SYLPH_EXCLUDED_FEATURE_BINDING: excluded}
+    if excluded.exists():
         return bindings
     if not await pool.fetchval(
         "SELECT EXISTS (SELECT 1" + GENOME_MAP_PAIRS_SQL + ")", reference_idx
@@ -859,11 +853,6 @@ async def _stage_sylph_build_inputs(
             " is built from genomes"
         )
     workspace.mkdir(parents=True, exist_ok=True)
-    genome_map = bindings[SYLPH_GENOME_MAP_BINDING]
-    staging = genome_map.with_name(genome_map.name + ".partial")
-    await export_member_genome(pool, reference_idx, staging)
-    staging.replace(genome_map)
-    excluded = bindings[SYLPH_EXCLUDED_FEATURE_BINDING]
     staging = excluded.with_name(excluded.name + ".partial")
     await asyncio.to_thread(write_exclusion_parquet, await resolve_excluded_features(pool), staging)
     staging.replace(excluded)

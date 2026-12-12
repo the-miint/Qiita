@@ -22,6 +22,7 @@ import httpx
 
 from .api_paths import (
     URL_REFERENCE_ARTIFACT_BY_IDX,
+    URL_REFERENCE_ARTIFACT_SYLPH,
     URL_STEP_CANCEL,
     URL_STEP_FIND_BY_NAME,
     URL_STEP_PLAN,
@@ -267,6 +268,19 @@ class ComputeBackendClient:
         propagates raw; the CP delete route maps it to a 502 and rolls back its
         transaction, so the reference's Postgres rows stay for a retry."""
         url = URL_REFERENCE_ARTIFACT_BY_IDX.format(reference_idx=reference_idx)
+        resp = await self._http.request("DELETE", url)
+        resp.raise_for_status()
+        return ReferenceArtifactPurgeResponse.model_validate(resp.json())
+
+    async def purge_sylph_database(
+        self, reference_idx: int, build_ticket_idx: int
+    ) -> ReferenceArtifactPurgeResponse:
+        """Ask the orchestrator to remove the sylph database file `build_ticket_idx`
+        built for the reference. Idempotent, and errors propagate raw, as
+        `purge_reference_artifacts` says."""
+        url = URL_REFERENCE_ARTIFACT_SYLPH.format(
+            reference_idx=reference_idx, build_ticket_idx=build_ticket_idx
+        )
         resp = await self._http.request("DELETE", url)
         resp.raise_for_status()
         return ReferenceArtifactPurgeResponse.model_validate(resp.json())

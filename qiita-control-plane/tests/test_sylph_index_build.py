@@ -1,6 +1,5 @@
 """`runner._reference._stage_sylph_build_inputs`: what the `build-sylph-index` ticket
-stages before its step loop — the reference's genome map and the exclusion set — and
-the references it refuses."""
+stages before its step loop — the exclusion set — and the references it refuses."""
 
 from __future__ import annotations
 
@@ -13,7 +12,6 @@ from qiita_common.models import INDEX_TYPE_SYLPH, ReferenceStatus
 
 from qiita_control_plane.runner._reference import (
     SYLPH_EXCLUDED_FEATURE_BINDING,
-    SYLPH_GENOME_MAP_BINDING,
     _stage_sylph_build_inputs,
 )
 
@@ -103,7 +101,7 @@ def _rows(path, columns: str) -> list[tuple]:
         return con.execute(f"SELECT {columns} FROM read_parquet('{path}') ORDER BY ALL").fetchall()
 
 
-async def test_stages_the_genome_map_and_the_exclusion_set(postgres_pool, reference, tmp_path):
+async def test_stages_the_exclusion_set(postgres_pool, reference, tmp_path):
     ref, features, genomes, principal_idx = reference
     # A feature block in this reference, and a genome block in the other one.
     await postgres_pool.execute(
@@ -121,10 +119,7 @@ async def test_stages_the_genome_map_and_the_exclusion_set(postgres_pool, refere
 
     bound = await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
 
-    # This reference's pairs only; the genome-less feature 3 has none.
-    assert _rows(bound[SYLPH_GENOME_MAP_BINDING], "feature_idx, genome_idx") == sorted(
-        [(features[0], genomes[0]), (features[1], genomes[0]), (features[2], genomes[1])]
-    )
+    assert list(bound) == [SYLPH_EXCLUDED_FEATURE_BINDING]
     excluded = {r[0] for r in _rows(bound[SYLPH_EXCLUDED_FEATURE_BINDING], "feature_idx")}
     assert {features[1], features[4]} <= excluded
     assert not {features[0], features[2], features[3]} & excluded
