@@ -77,7 +77,9 @@ async def _require_active_reference_for_submission(
     try:
         return await _require_active_reference(pool, reference_idx, purpose=purpose)
     except ReferenceNotFound:
-        raise _submission_bad_input(f"reference {reference_idx} does not exist") from None
+        raise _submission_bad_input(
+            f"reference {reference_idx} does not exist; it is needed {purpose}"
+        ) from None
     except ValueError as exc:
         raise _submission_bad_input(str(exc)) from None
 
