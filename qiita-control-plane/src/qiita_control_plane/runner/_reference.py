@@ -94,17 +94,7 @@ async def _resolve_reference_index_path(
     injected with (the rype `.ryxdi` or minimap2 `.mmi` for a host reference;
     see `_resolve_host_filter_indexes`).
 
-    `qiita.reference_index` has no UNIQUE(reference_idx, index_type) by design
-    (growing a reference appends a newer generation), so "newest wins":
-    ordered by created_at then reference_index_idx, both descending, so a
-    same-timestamp tie still resolves deterministically to the latest row.
-
-    This is the *whole-reference* (unsharded) lookup: it filters to
-    `shard_id IS NULL` so a per-shard analysis-index row can never be served
-    here. `actions.library.register_index` writes rows carrying a `shard_id`,
-    so the filter selects rather than merely being forward-safe. Shard-aware
-    resolution (routing a read to its shard) is `_resolve_sharded_align_indexes`
-    below.
+    The row is `_newest_reference_index`'s, which says which row that is.
 
     Raises:
       * ReferenceNotFound — the reference row doesn't exist.
@@ -135,8 +125,19 @@ async def _newest_reference_index(
     pool: asyncpg.Pool | asyncpg.Connection, reference_idx: int, index_type: str
 ) -> asyncpg.Record | None:
     """The newest whole-reference `index_type` row of the reference
-    (`reference_index_idx, reference_idx, fs_path, params`), or None. Newest and
-    unsharded as `_resolve_reference_index_path` says; the caller checks the reference."""
+    (`reference_index_idx, reference_idx, fs_path, params`), or None; the caller checks
+    the reference.
+
+    `qiita.reference_index` has no UNIQUE(reference_idx, index_type) by design
+    (growing a reference appends a newer generation), so "newest wins":
+    ordered by created_at then reference_index_idx, both descending, so a
+    same-timestamp tie still resolves deterministically to the latest row.
+
+    This is the *whole-reference* (unsharded) lookup: it filters to
+    `shard_id IS NULL` so a per-shard analysis-index row can never be served
+    here. `actions.library.register_index` writes rows carrying a `shard_id`,
+    so the filter selects rather than merely being forward-safe. Shard-aware
+    resolution (routing a read to its shard) is `_resolve_sharded_align_indexes`."""
     return await pool.fetchrow(
         "SELECT reference_index_idx, reference_idx, fs_path, params"
         " FROM qiita.reference_index"
@@ -146,6 +147,15 @@ async def _newest_reference_index(
         reference_idx,
         index_type,
     )
+
+
+def _schema_integer(value: Any) -> Any:
+    """`value` as an int when it is a float with no fractional part, else unchanged.
+    A JSON-schema `type: integer` admits `42.0`, so an action_context idx can arrive as
+    one; why that matters to an identity hash is on `_build_denovo_alignment_params`."""
+    if type(value) is float and value.is_integer():
+        return int(value)
+    return value
 
 
 def _coerce_positive_idx(value: Any, field: str) -> int:

@@ -117,10 +117,10 @@ class ReferenceDeleteBlocked(Exception):
             )
         elif sylph_profiles:
             reason = (
-                f"{sylph_profiles} sylph profile run(s) profiled against its database;"
-                " their DuckLake `sylph_profile` rows are keyed on its genomes, which"
-                " this delete would remove, so a reference that has been profiled"
-                " against cannot be deleted, with or without force"
+                f"{sylph_profiles} sylph profile run(s) name it; their DuckLake"
+                " `sylph_profile` rows are keyed on its genomes, which this delete removes"
+                " when no other reference holds them, so a reference a sylph run names"
+                " cannot be deleted, with or without force"
             )
         elif in_flight:
             reason = (
@@ -160,8 +160,9 @@ async def assert_reference_deletable(
     ReferenceNotFound if it doesn't exist, or ReferenceDeleteBlocked if work
     tickets reference it (in-flight always; terminal unless force), if any
     alignment definition aligns against it, if it asserts any genome derivation, if
-    any reference was derived from it, or if a host-filter profile or profile change
-    names it (all always, even with force). Run this
+    any reference was derived from it, if a host-filter profile or profile change
+    names it, if a krepp build of it is not removed, or if a sylph profile run's params
+    name it (all always, even with force). Run this
     *before* any destructive step so a blocked delete touches nothing.
 
     `hold=True` locks the reference row until the caller's transaction ends, which must
@@ -172,7 +173,8 @@ async def assert_reference_deletable(
     waits for the delete. So does a write that reads the reference through
     `routes._helpers.share_reference_row` first (a contig flag or unflag, a derive, a
     profile repoint). A write that leaves no such lock is not held out: a change to an
-    existing ticket's state, or an alignment definition, whose reference is JSON."""
+    existing ticket's state, or an alignment definition or a sylph profile's processing,
+    whose reference is JSON."""
     lock = row_lock_clause(conn, "update" if hold else None)
     status = await conn.fetchval(
         f"SELECT status FROM qiita.reference WHERE reference_idx = $1{lock}", reference_idx

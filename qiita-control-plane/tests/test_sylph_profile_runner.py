@@ -44,6 +44,7 @@ from qiita_control_plane.repositories.sylph import (
     SYLPH_SAMPLE_PENDING,
     fetch_sylph_sample_state,
 )
+from qiita_control_plane.runner._mask import _consume_mask
 from qiita_control_plane.runner._processing import _mint_processing_idx
 from qiita_control_plane.runner._sylph import (
     _create_sylph_gate_pending,
@@ -155,11 +156,11 @@ async def _resolve(seeded, work_ticket_idx: int, **overrides) -> dict:
     )
 
 
-async def _dispatch(seeded, work_ticket_idx: int) -> dict:
+async def _dispatch(seeded, work_ticket_idx: int, **overrides) -> dict:
     """The runner's pre-loop sequence for one dispatch: resolve, then mint and record
     the processing on the ticket."""
-    bound = _bound(seeded)
-    bound.update(await _resolve(seeded, work_ticket_idx))
+    bound = _bound(seeded, **overrides)
+    bound.update(await _resolve(seeded, work_ticket_idx, **overrides))
     bound.update(
         await _mint_processing_idx(
             seeded["pool"],
@@ -359,3 +360,45 @@ async def test_a_profiled_reference_cannot_be_deleted(seeded):
     with pytest.raises(ReferenceDeleteBlocked, match="sylph profile run") as exc:
         await assert_reference_deletable(seeded["pool"], seeded["reference_idx"], force=True)
     assert exc.value.sylph_profiles == 1
+
+
+async def test_float_rendered_ids_are_the_same_run(seeded):
+    """`type: integer` admits `42.0`; a mask and reference sent that way resolve, and
+    hash to the same processing as the ints."""
+    ints = await _dispatch(seeded, await _seed_ticket(seeded))
+    floats = await _dispatch(
+        seeded,
+        await _seed_ticket(seeded),
+        **{
+            SYLPH_MASK_IDX_BINDING: float(seeded["mask_idx"]),
+            SYLPH_REFERENCE_IDX_BINDING: float(seeded["reference_idx"]),
+        },
+    )
+    assert floats["processing_idx"] == ints["processing_idx"]
+    assert floats[SYLPH_MASK_IDX_BINDING] == seeded["mask_idx"]
+
+
+async def test_consume_mask_reads_an_integral_float_as_its_int(seeded):
+    """The shared consumed-mask helper, as align-denovo calls it: `99.0` is the mask
+    `99`, and a fractional value is refused."""
+    ticket = await _seed_ticket(seeded)
+    got = await _consume_mask(
+        seeded["pool"],
+        work_ticket_idx=ticket,
+        prep_sample_idx=seeded["prep_sample_idx"],
+        bound={"align_mask_idx": float(seeded["mask_idx"])},
+        binding="align_mask_idx",
+        purpose="which of the prep_sample's reads are aligned",
+    )
+    assert got == seeded["mask_idx"] and type(got) is int
+    reason = await _bad_input(
+        _consume_mask(
+            seeded["pool"],
+            work_ticket_idx=ticket,
+            prep_sample_idx=seeded["prep_sample_idx"],
+            bound={"align_mask_idx": seeded["mask_idx"] + 0.5},
+            binding="align_mask_idx",
+            purpose="which of the prep_sample's reads are aligned",
+        )
+    )
+    assert "must be a positive integer" in reason

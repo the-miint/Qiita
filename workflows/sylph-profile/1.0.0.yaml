@@ -11,10 +11,10 @@ description: >
   taxonomic profile, for prep_samples that do not assemble.
 
   Before the step runs, the control plane refuses the ticket unless the mask has
-  completed for the prep_sample, fixes the ticket to the reference's newest sylph database,
-  refuses a database built below the `c` sylph_profile reads at, and mints the run's
-  processing_idx from the mask, the reference, the database and the profile settings.
-  The step streams the reads from the data plane itself.
+  completed for the prep_sample, fixes the ticket to the reference's newest sylph
+  database, refuses one built at a `k` other than 31 or a `c` below 200 (what
+  sylph_profile sketches reads at), and mints the run's processing_idx from the mask,
+  the reference, the database and the profile settings. The step streams the reads from the data plane itself.
 
   A prep_sample whose mask passed no read, or in which sylph reported no genome, ends the
   ticket at NO_DATA and closes the qiita.sylph_sample gate at 'no_data'.

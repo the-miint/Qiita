@@ -34,7 +34,12 @@ from ..repositories.mask_definition import (
 from ..repositories.reference_membership import reference_sequence_set_hash
 from ._base import _log, _workflow_declares_action
 from ._record import fail_exhausted_hold, record_minted
-from ._reference import QC_ADAPTER_BINDING, _coerce_positive_idx, _resolve_qc_adapters
+from ._reference import (
+    QC_ADAPTER_BINDING,
+    _coerce_positive_idx,
+    _resolve_qc_adapters,
+    _schema_integer,
+)
 from ._upload import _submission_bad_input
 
 # =============================================================================
@@ -740,17 +745,17 @@ async def _consume_mask(
     """The mask a per-prep_sample workflow reads the pass-set of, named by `binding` in
     action_context, once it is known to exist and to have completed for the prep_sample;
     recorded on the ticket as a consumed mask (`_persist_mask_idx`) and returned.
-    `purpose` says what the mask selects, for the refusal of a missing one.
+    `purpose` says what the mask selects, for the refusal of a missing one. An
+    integral float (`99.0`, which `type: integer` admits) is read as its int.
 
-    Both refusals come before the ticket column is written, since neither has a
-    terminal exit that is not a failure to preserve the column for. A caller whose next
-    check has such an exit (a NO_DATA) runs it after this, so the column is written
-    first."""
+    Every refusal comes before the ticket column is written: none of them is a
+    terminal exit that is not a failure, which is what the column is written early
+    for."""
     if bound.get(binding) is None:
         raise _submission_bad_input(
             f"this workflow requires {binding!r} in action_context: it selects {purpose}"
         )
-    mask_idx = _coerce_positive_idx(bound[binding], binding)
+    mask_idx = _coerce_positive_idx(_schema_integer(bound[binding]), binding)
     if await fetch_mask_definition_by_idx(pool, mask_idx) is None:
         raise _submission_bad_input(
             f"action_context names {binding} {mask_idx}, which does not exist"

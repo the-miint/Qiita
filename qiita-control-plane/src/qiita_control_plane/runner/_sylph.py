@@ -35,6 +35,7 @@ from ._reference import (
     _coerce_positive_idx,
     _newest_reference_index,
     _require_active_reference_for_submission,
+    _schema_integer,
 )
 from ._upload import _submission_bad_input
 
@@ -125,16 +126,17 @@ async def _resolve_sylph_profile(
     bound: dict[str, Any],
 ) -> dict[str, Any]:
     """Check the ticket's mask and fix its sylph database; return the database's path
-    and row, bound for the job and the processing mint.
+    and row, and the mask and reference as ints (an integral float read as its int, so
+    the processing hash sees one value), bound for the job and the processing mint.
 
     The mask is checked and recorded on the ticket by `_consume_mask`. The
     database is the reference's newest on the first dispatch, and on every later one
     the one the ticket's processing recorded, so a database built between a ticket's
     dispatches does not change the run it belongs to."""
     reference_idx = _coerce_positive_idx(
-        bound.get(SYLPH_REFERENCE_IDX_BINDING), SYLPH_REFERENCE_IDX_BINDING
+        _schema_integer(bound.get(SYLPH_REFERENCE_IDX_BINDING)), SYLPH_REFERENCE_IDX_BINDING
     )
-    await _consume_mask(
+    mask_idx = await _consume_mask(
         pool,
         work_ticket_idx=work_ticket_idx,
         prep_sample_idx=prep_sample_idx,
@@ -148,6 +150,8 @@ async def _resolve_sylph_profile(
         fixed_reference_index_idx=await _fixed_reference_index_idx(pool, work_ticket_idx),
     )
     return {
+        SYLPH_MASK_IDX_BINDING: mask_idx,
+        SYLPH_REFERENCE_IDX_BINDING: reference_idx,
         SYLPH_INDEX_PATH_BINDING: row["fs_path"],
         SYLPH_REFERENCE_INDEX_IDX_BINDING: row["reference_index_idx"],
     }
