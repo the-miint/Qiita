@@ -1690,9 +1690,6 @@ async def export_member_genome(pool: asyncpg.Pool, reference_idx: int, out_path:
     genome, which is deliberate: no-genome features (16S / deferred) never enter a
     shard and keep shard_id NULL.
 
-    Public (used by both the reference-load plan-shards step here and the
-    feature-table runner resolver, runner/_feature_table.py).
-
     The row set is `GENOME_MAP_PAIRS_SQL`, shared verbatim with the REST genome
     map: the compute side consumes this Parquet and a client consumes that map,
     so which features have genomes cannot be allowed to differ between them.
@@ -3127,7 +3124,7 @@ async def sync_reference_exclusion_data(
 
     async def write_rows(conn: asyncpg.Connection, dest: Path) -> None:
         feature_idxs = await resolve_excluded_features(conn)
-        await asyncio.to_thread(_write_exclusion_parquet, feature_idxs, dest)
+        await asyncio.to_thread(write_exclusion_parquet, feature_idxs, dest)
 
     return await _sync_lake_mirror(
         pool,
@@ -3139,7 +3136,7 @@ async def sync_reference_exclusion_data(
     )
 
 
-def _write_exclusion_parquet(feature_idxs: list[int], dest: Path) -> None:
+def write_exclusion_parquet(feature_idxs: list[int], dest: Path) -> None:
     """The resolved blocklist as a one-column Parquet at `dest`, written in
     `_CHUNK_SIZE` batches. The writer is created up front so an empty blocklist still
     writes a valid, typed Parquet (mirrors export_member_genome)."""
