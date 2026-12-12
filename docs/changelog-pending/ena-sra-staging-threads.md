@@ -1,6 +1,6 @@
 ### Fixed
 
-- **An ENA import reads a large run from SRA in minutes, not hours (#N).** The
+- **An ENA import reads a large run from SRA in minutes, not hours (#1065).** The
   `download-ena-study` step now reads each run from NCBI's SRA with 4 DuckDB threads
   instead of 2. At 2, miint's SRA reader fetched the same blocks of a large WGS run over
   and over ([duckdb-miint#567](https://github.com/the-miint/duckdb-miint/issues/567)), and
