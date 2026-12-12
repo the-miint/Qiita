@@ -5,7 +5,7 @@
 -- Python twin is INDEX_TYPE_SYLPH in qiita_common.models.
 --
 -- A sylph database is a whole-reference index (shard_id NULL) built by the
--- `build_sylph_index` native job and read by assembly-free taxonomic profiling.
+-- `build_sylph_index` native job.
 -- Its fs_path is a host path, so state stays 'active' like every type but krepp
 -- (reference_index_lifecycle_is_krepp).
 --

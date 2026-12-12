@@ -107,11 +107,11 @@ def sylph_index_path(derived_root: Path | str, reference_idx: int, work_ticket_i
     """The sylph ``.syldb`` database file a build ticket writes:
     ``{PATH_DERIVED}/references/{reference_idx}/sylph/{work_ticket_idx}.syldb``.
 
-    One file per build ticket, not one per reference. A rebuild (after a change to the
-    reference's exclusions) is a new ticket, so it writes beside the database a running
-    profile job may be reading instead of over it, and registers a newer
-    ``reference_index`` row, which is the one the resolver picks. A retry of the same
-    ticket rewrites its own file, and ``register_index`` dedups on the path.
+    One file per build ticket, not one per reference. A rebuild is a new ticket, so it
+    writes beside the previous database instead of over it, and registers a newer
+    ``reference_index`` row, the one ``_resolve_reference_index_path`` returns. A retry
+    of the same ticket rewrites its own file, and ``register_index`` dedups on the
+    path.
     """
     return reference_derived_dir(derived_root, reference_idx) / "sylph" / f"{work_ticket_idx}.syldb"
 

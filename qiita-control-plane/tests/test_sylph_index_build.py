@@ -9,6 +9,7 @@ import uuid
 import duckdb
 import pytest
 from qiita_common.backend_failure import BackendFailure, FailureKind
+from qiita_common.models import INDEX_TYPE_SYLPH, ReferenceStatus
 
 from qiita_control_plane.runner._reference import (
     SYLPH_EXCLUDED_FEATURE_BINDING,
@@ -138,12 +139,65 @@ async def test_an_unblocked_exclusion_is_not_staged(postgres_pool, reference, tm
         features[0],
         principal_idx,
     )
+    await postgres_pool.execute(
+        "INSERT INTO qiita.reference_exclusion (feature_idx, reason, excluded_by_idx)"
+        " VALUES ($1, 'test', $2)",
+        features[2],
+        principal_idx,
+    )
     bound = await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
     excluded = {r[0] for r in _rows(bound[SYLPH_EXCLUDED_FEATURE_BINDING], "feature_idx")}
     assert features[0] not in excluded
+    assert features[2] in excluded
 
 
-@pytest.mark.parametrize("status", ["pending", "loading", "indexing", "failed"])
+async def test_inputs_are_taken_once_and_reused(postgres_pool, reference, tmp_path, monkeypatch):
+    """A second staging (a resume or a redrive) returns the files the first wrote,
+    unchanged, though an exclusion was added in between. The exclusion set is written
+    off the event loop."""
+    import threading
+
+    from qiita_control_plane.runner import _reference
+
+    ref, features, _, principal_idx = reference
+    writer_threads = []
+    real_write = _reference._write_exclusion_parquet
+
+    def recording_write(feature_idxs, dest):
+        writer_threads.append(threading.get_ident())
+        real_write(feature_idxs, dest)
+
+    monkeypatch.setattr(_reference, "_write_exclusion_parquet", recording_write)
+    first = await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
+    before = _rows(first[SYLPH_EXCLUDED_FEATURE_BINDING], "feature_idx")
+    await postgres_pool.execute(
+        "INSERT INTO qiita.reference_exclusion (feature_idx, reason, excluded_by_idx)"
+        " VALUES ($1, 'test', $2)",
+        features[0],
+        principal_idx,
+    )
+    second = await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
+
+    assert second == first
+    assert _rows(second[SYLPH_EXCLUDED_FEATURE_BINDING], "feature_idx") == before
+    assert writer_threads and writer_threads != [threading.get_ident()]
+    assert len(writer_threads) == 1
+    assert not list((tmp_path / "ws").glob("*.partial"))
+
+
+async def test_a_reference_with_no_genome_map_is_refused(postgres_pool, reference, tmp_path):
+    ref, features, *_ = reference
+    await postgres_pool.execute(
+        "DELETE FROM qiita.feature_genome WHERE feature_idx = ANY($1::bigint[])", features[:4]
+    )
+    with pytest.raises(BackendFailure, match="no \\(feature, genome\\) pair") as ei:
+        await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
+    assert ei.value.kind == FailureKind.BAD_INPUT
+
+
+@pytest.mark.parametrize(
+    "status", [s.value for s in ReferenceStatus if s is not ReferenceStatus.ACTIVE]
+)
 async def test_a_reference_that_is_not_active_is_refused(
     postgres_pool, reference, tmp_path, status
 ):
@@ -166,8 +220,6 @@ async def test_an_unknown_reference_is_refused(postgres_pool, tmp_path):
 async def test_register_index_records_a_sylph_row(postgres_pool, reference):
     """The `reference_index.index_type` CHECK admits `sylph`, and
     `_resolve_reference_index_path` reads the newest row back."""
-    from qiita_common.models import INDEX_TYPE_SYLPH
-
     from qiita_control_plane.actions.library import register_index
     from qiita_control_plane.runner._reference import _resolve_reference_index_path
 

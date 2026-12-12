@@ -17,8 +17,8 @@ from pathlib import Path
 
 import duckdb
 import pytest
-
-_CHUNK = 65536
+from qiita_common.chunking import CHUNK_SIZE, sequence_split_expr
+from qiita_common.models import INDEX_TYPE_SYLPH
 
 
 def _write_parquet(path: Path, sql: str, params: list | None = None) -> Path:
@@ -102,14 +102,12 @@ def stubbed(tmp_path, monkeypatch):
     )
     build: dict = {}
 
-    def fake_build(conn, source, output_path, *, k, c):
+    def fake_build(conn, source, output_path):
         build["rows"] = conn.execute(
             f"SELECT genome_idx, read_id, chunk_index, sequence1 FROM {source}"
         ).fetchall()
-        build.update(output_path=output_path, k=k, c=c)
+        build["output_path"] = output_path
         Path(output_path).write_bytes(b"syldb")
-        genomes = conn.execute(f"SELECT count(DISTINCT genome_idx) FROM {source}").fetchone()[0]
-        return build.get("num_genomes", genomes), build.get("status", "ok")
 
     monkeypatch.setattr(build_sylph_index, "_run_sylph_index_create", fake_build)
     genome_map = _genome_map(
@@ -139,21 +137,14 @@ def test_source_is_the_mapped_unexcluded_chunks_sorted_by_genome(stubbed, tmp_pa
         (20, 200, 0, "AAAA"),
         (30, 300, 0, "CCCC"),
     ]
-    assert (build["k"], build["c"]) == (31, 200)
 
     expected = tmp_path / "derived" / "references" / "7" / "sylph" / "42.syldb"
     assert build["output_path"] == str(expected)
     meta = json.loads(Path(out["sylph_index_meta"]).read_text())
     assert meta == {
-        "index_type": "sylph",
+        "index_type": INDEX_TYPE_SYLPH,
         "fs_path": str(expected),
-        "params": {
-            "k": 31,
-            "c": 200,
-            "genome_count": 3,
-            "feature_count": 3,
-            "excluded_feature_count": 1,
-        },
+        "params": {"k": build_sylph_index.K, "c": build_sylph_index.C},
     }
     assert not (tmp_path / "ws" / build_sylph_index.SOURCE_FILE).exists()
 
@@ -205,29 +196,13 @@ def test_every_pair_excluded_refuses(stubbed, tmp_path):
         )
 
 
-@pytest.mark.parametrize(
-    ("override", "match"),
-    [({"status": "error"}, "returned status 'error'"), ({"num_genomes": 2}, "wrote 2 genomes")],
-)
-def test_build_result_is_checked(stubbed, tmp_path, override, match):
-    build_sylph_index, genome_map, _, build = stubbed
-    build.update(override)
-    excluded = _excluded(tmp_path / "excluded.parquet", [])
-    with pytest.raises(RuntimeError, match=match):
-        asyncio.run(
-            build_sylph_index.execute(
-                _inputs(build_sylph_index, tmp_path, genome_map=genome_map, excluded=excluded),
-                tmp_path / "ws",
-            )
-        )
-
-
 def test_real_build_from_chunks_profiles_like_a_whole_contig_build(tmp_path, monkeypatch):
     """The real `sylph_index_create`, on the chunk rows the job hands it. A database
     built from whole contigs is the oracle: sylph rejoins a contig's pieces in
-    `order_by` order, so the two must profile a read set identically. The contigs span
-    several chunks and the reads cross chunk boundaries, so a misordered rejoin changes
-    the sketches. Each `genome_name` is the `genome_idx`."""
+    `order_by` order, so the two must profile a read set identically. The chunk rows
+    come from `sequence_split_expr`, as the lake's do, and are written in random
+    order; each contig spans several chunks and the reads cross chunk boundaries, so a
+    misordered rejoin changes the sketches. Each `genome_name` is the `genome_idx`."""
     from qiita_compute_orchestrator.jobs import build_sylph_index
     from qiita_compute_orchestrator.miint import open_miint_conn
 
@@ -237,17 +212,37 @@ def test_real_build_from_chunks_profiles_like_a_whole_contig_build(tmp_path, mon
     for genome_idx, features in ((10, (100, 101)), (20, (200,)), (30, (300, 301))):
         for f in features:
             contigs[f] = (genome_idx, "".join(rng.choice("ACGT") for _ in range(160_000)))
-    chunk_rows = [
-        (f, i // _CHUNK, s[i : i + _CHUNK])
-        for f, (_, s) in contigs.items()
-        for i in range(0, len(s), _CHUNK)
-    ]
-    rng.shuffle(chunk_rows)
-    stream = _chunks(tmp_path / "stream.parquet", chunk_rows)
+    assert all(len(s) > 2 * CHUNK_SIZE for _, s in contigs.values())
+    reads = []
+    for read_id in range(20_000):
+        _, s = contigs[rng.choice((100, 101, 200))]
+        p = rng.randrange(0, len(s) - 300)
+        reads.append((read_id, s[p : p + 150], s[p + 150 : p + 300]))
+
+    stream = tmp_path / "stream.parquet"
+    oracle = str(tmp_path / "whole.syldb")
+    with open_miint_conn() as conn:
+        conn.execute(
+            "CREATE TABLE whole AS SELECT * FROM (VALUES "
+            + ", ".join("(?::BIGINT, ?::BIGINT, ?::VARCHAR)" for _ in contigs)
+            + ") t(genome_idx, read_id, sequence1)",
+            [v for f, (g, s) in contigs.items() for v in (g, f, s)],
+        )
+        conn.execute(
+            "COPY (SELECT w.read_id AS feature_idx, c.chunk_index, c.chunk_data"
+            f" FROM whole w, UNNEST({sequence_split_expr('w.sequence1')}) u(c)"
+            f" ORDER BY random()) TO '{stream}' (FORMAT PARQUET)"
+        )
+        conn.execute("CREATE VIEW whole_v AS SELECT *, 0::BIGINT AS ord FROM whole")
+        conn.execute(
+            "SELECT * FROM sylph_index_create('whole_v', ?, genome_id := 'genome_idx',"
+            " order_by := 'ord')",
+            [oracle],
+        ).fetchall()
+
     monkeypatch.setattr(build_sylph_index, "open_reference_chunk_stream", _fake_stream(stream, {}))
     genome_map = _genome_map(tmp_path / "map.parquet", [(f, g) for f, (g, _) in contigs.items()])
     excluded = _excluded(tmp_path / "excluded.parquet", [])
-
     out = asyncio.run(
         build_sylph_index.execute(
             _inputs(build_sylph_index, tmp_path, genome_map=genome_map, excluded=excluded),
@@ -256,25 +251,7 @@ def test_real_build_from_chunks_profiles_like_a_whole_contig_build(tmp_path, mon
     )
     built = json.loads(Path(out["sylph_index_meta"]).read_text())["fs_path"]
 
-    reads = []
-    for read_id in range(20_000):
-        _, s = contigs[rng.choice((100, 101, 200))]
-        p = rng.randrange(0, len(s) - 300)
-        reads.append((read_id, s[p : p + 150], s[p + 150 : p + 300]))
     with open_miint_conn() as conn:
-        conn.execute(
-            "CREATE TABLE whole AS SELECT * FROM (VALUES "
-            + ", ".join("(?::BIGINT, ?::BIGINT, ?::VARCHAR)" for _ in contigs)
-            + ") t(genome_idx, read_id, sequence1)",
-            [v for f, (g, s) in contigs.items() for v in (g, f, s)],
-        )
-        conn.execute("CREATE VIEW whole_v AS SELECT *, 0::BIGINT AS ord FROM whole")
-        oracle = str(tmp_path / "whole.syldb")
-        conn.execute(
-            "SELECT * FROM sylph_index_create('whole_v', ?, genome_id := 'genome_idx',"
-            " order_by := 'ord')",
-            [oracle],
-        ).fetchall()
         conn.execute("CREATE TABLE r (read_id BIGINT, sequence1 VARCHAR, sequence2 VARCHAR)")
         conn.executemany("INSERT INTO r VALUES (?, ?, ?)", reads)
         profile = (

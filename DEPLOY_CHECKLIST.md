@@ -36,7 +36,7 @@ _None yet._
 
 - `[operator]` (#1012) `make verify-deploy`'s action list shows `host-reference-derive` 1.1.0. Its sync disables 1.0.0, whose YAML this PR deletes (no ticket ran it).
 - `[admin]` (#1016) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sra-reader-fn=ok`: the staged miint has `read_ncbi_sra_sequences` (mirror build `6f8c746c48` or later), which `download-ena-study` reads SRA runs with.
-- `[operator]` (#TBD) `make verify-deploy`'s action list shows `build-sylph-index` 1.0.0.
+- `[operator]` (#TBD) `make verify-deploy`'s action list shows `build-sylph-index` 1.0.0, and its compute-readiness rows include `miint-sylph-fns=ok` (the staged miint has `sylph_index_create`).
 
 ### 6. After the deploy verifies green
 

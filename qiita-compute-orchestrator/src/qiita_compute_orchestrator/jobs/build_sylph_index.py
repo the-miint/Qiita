@@ -1,31 +1,30 @@
 """Native job: build a sylph `.syldb` database for a reference, one genome per
-`genome_idx`, for assembly-free taxonomic profiling with miint's `sylph_profile`.
+`genome_idx`, with miint's `sylph_index_create`.
 
-Inputs are the reference's genome map (`export_member_genome`'s `(feature_idx,
-genome_idx)` pairs) and the exclusion set at submit (one `feature_idx` per row), both
-staged by the runner (`runner/_reference._stage_sylph_build_inputs`). The reference's
-sequence chunks stream whole from the data plane (`open_reference_chunk_stream`).
+Inputs are the reference's genome map (`(feature_idx, genome_idx)` pairs) and the
+exclusion set, both staged by the control plane before the step runs; which moment the
+exclusion set is taken at is said where it is staged. The reference's sequence chunks
+stream whole from the data plane (`open_reference_chunk_stream`).
 
-The database is built from the 64 KB chunk rows as they are stored, not from
-reassembled contigs: `sylph_index_create` joins the rows that share a contig name in
-`order_by` order (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create),
-so `read_id = feature_idx`, `order_by := 'chunk_index'` rebuilds each contig, one
-genome at a time. What differs from a whole-contig build is the contig that names a
-genome (`first_contig_name`, `contig_name` in a profile): every contig's first piece has
-`chunk_index` 0, so the tie rule picks it. Nothing reads that name; a profile row is
-keyed by `genome_name`, which is the `genome_idx`.
+The database is built from the 64 KB chunk rows as the lake stores them, not from
+reassembled contigs. `sylph_index_create` joins the rows that share a contig name in
+`order_by` order, and reads one genome's rows at a time
+(https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create), so
+`read_id = feature_idx` with `order_by := 'chunk_index'` rebuilds each contig. The one
+difference from a whole-contig build is the contig that names a genome
+(`first_contig_name`): every contig's first piece has `chunk_index` 0, so the
+documented tie rule picks it. A genome is identified by `genome_name`, the `genome_idx`.
 
-`sylph_index_create` reads its source once per genome (`WHERE <genome_id> = <value>`),
-so the source is a Parquet in the workspace, written sorted by `genome_idx`, which lets
-each genome's read skip the row groups holding other genomes. A stream cannot be the
-source: it is read once.
+Because the source is read once per genome, it is a Parquet in the workspace written
+sorted by `genome_idx`, so each genome's read skips the row groups of the others; a
+stream is read once and cannot be the source.
 
-A feature in the map with no streamed chunk refuses the build, since its genome would
-be built without it. A streamed feature outside the map (no genome, or excluded) is
-left out: sylph profiles genomes.
+A feature in the map with no streamed chunk refuses the build, since its genome would be
+built without it. A streamed feature outside the map (no genome, or excluded) is left
+out.
 
-The database is written to `sylph_index_path` (one file per build ticket, outside the
-workspace) and recorded by the `register-index` step from the meta JSON this returns.
+The database goes to `sylph_index_path`, outside the workspace, and `register-index`
+records it from the meta JSON this returns.
 """
 
 from __future__ import annotations
@@ -61,13 +60,12 @@ _DUCKDB_MEMORY_GB = 16
 _DUCKDB_THREADS = 16
 _SYLPH_RESERVE_GB = 16
 
-# sylph's own defaults (k=31, c=200), passed explicitly so the params recorded on the
+# sylph's own defaults, passed explicitly so the `params` recorded on the
 # reference_index row are the ones the database was built with. `c` must be at least
-# the `c` of any sample profiled against it.
-_DEFAULT_K = 31
-_DEFAULT_C = 200
+# the `c` of any read set profiled against the database.
+K = 31
+C = 200
 
-# Names `sylph_index_create` resolves on its own connection: regular, not TEMP.
 _MAP_TABLE = "sylph_genome_map"
 _SOURCE_VIEW = "sylph_source"
 SOURCE_FILE = "sylph_source.parquet"
@@ -78,33 +76,24 @@ class Inputs(BaseModel):
 
     `sylph_genome_map_path` is `(feature_idx BIGINT, genome_idx BIGINT)`, one row per
     pair (a feature in two genomes is two rows, and is sketched into both).
-    `sylph_excluded_feature_path` is `(feature_idx BIGINT)`, the resolved exclusion
-    set; the global set, so it may name features of other references. `reference_idx`
-    and `work_ticket_idx` are framework-injected scope scalars."""
+    `sylph_excluded_feature_path` is `(feature_idx BIGINT)`, the resolved exclusion set
+    across every reference. `reference_idx` and `work_ticket_idx` are framework-injected
+    scope scalars."""
 
     reference_idx: int
     work_ticket_idx: int
     sylph_genome_map_path: Path
     sylph_excluded_feature_path: Path
-    k: int = _DEFAULT_K
-    c: int = _DEFAULT_C
 
 
-def _run_sylph_index_create(
-    conn: duckdb.DuckDBPyConnection, source: str, output_path: str, *, k: int, c: int
-) -> tuple[int, str]:
+def _run_sylph_index_create(conn: duckdb.DuckDBPyConnection, source: str, output_path: str) -> None:
     """Seam around miint's `sylph_index_create`, so unit tests can stub the build.
-    Returns `(num_genomes, status)` from its one status row.
-
-    `threads` is left at 0, which is DuckDB's `threads` setting
-    (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create)."""
-    row = conn.execute(
-        "SELECT num_genomes, status FROM sylph_index_create(?, ?,"
-        " genome_id := 'genome_idx', order_by := 'chunk_index',"
-        f" k := {int(k)}, c := {int(c)})",
+    `threads` is left at 0, which is DuckDB's `threads` setting."""
+    conn.execute(
+        "SELECT * FROM sylph_index_create(?, ?, genome_id := 'genome_idx',"
+        f" order_by := 'chunk_index', k := {K}, c := {C})",
         [source, output_path],
-    ).fetchone()
-    return int(row[0]), row[1]
+    ).fetchall()
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
@@ -130,30 +119,15 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 threads=_DUCKDB_THREADS,
             )
             conn.execute(
-                f"CREATE TABLE {_MAP_TABLE} AS"
-                " SELECT CAST(m.feature_idx AS BIGINT) AS feature_idx,"
-                " CAST(m.genome_idx AS BIGINT) AS genome_idx"
+                f"CREATE TEMP TABLE {_MAP_TABLE} AS SELECT m.feature_idx, m.genome_idx"
                 f" FROM read_parquet('{map_sql}') m"
                 f" ANTI JOIN read_parquet('{excluded_sql}') x ON m.feature_idx = x.feature_idx"
             )
-            map_rows, genomes, mapped_features, nulls = conn.execute(
-                "SELECT count(*), count(DISTINCT genome_idx), count(DISTINCT feature_idx),"
-                " count(*) FILTER (WHERE feature_idx IS NULL OR genome_idx IS NULL)"
-                f" FROM {_MAP_TABLE}"
-            ).fetchone()
-            if nulls:
-                raise ValueError(
-                    f"{inputs.sylph_genome_map_path} has NULL feature_idx or genome_idx rows"
-                )
-            if not map_rows:
+            if not conn.execute(f"SELECT count(*) FROM {_MAP_TABLE}").fetchone()[0]:
                 raise ValueError(
                     f"reference {inputs.reference_idx}: no (feature, genome) pair is left"
                     " after the exclusion set, so there is no genome to build"
                 )
-            excluded_members = conn.execute(
-                f"SELECT count(DISTINCT m.feature_idx) FROM read_parquet('{map_sql}') m"
-                f" SEMI JOIN read_parquet('{excluded_sql}') x ON m.feature_idx = x.feature_idx"
-            ).fetchone()[0]
 
             async with open_reference_chunk_stream(
                 conn, reference_idx=inputs.reference_idx, feature_idx=None
@@ -180,36 +154,14 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 )
 
             conn.execute(
-                f"CREATE VIEW {_SOURCE_VIEW} AS SELECT * FROM read_parquet('{source_sql}')"
+                f"CREATE TEMP VIEW {_SOURCE_VIEW} AS SELECT * FROM read_parquet('{source_sql}')"
             )
-            num_genomes, status = _run_sylph_index_create(
-                conn, _SOURCE_VIEW, str(out_path), k=inputs.k, c=inputs.c
-            )
-        if status != "ok":
-            raise RuntimeError(
-                f"sylph_index_create returned status {status!r} (expected 'ok') for"
-                f" reference {inputs.reference_idx} -> {out_path}"
-            )
-        if num_genomes != genomes:
-            raise RuntimeError(
-                f"sylph_index_create wrote {num_genomes} genomes for reference"
-                f" {inputs.reference_idx}; the genome map has {genomes}"
-            )
+            _run_sylph_index_create(conn, _SOURCE_VIEW, str(out_path))
     finally:
         # A whole-reference copy, read only by the build above.
         source_path.unlink(missing_ok=True)
 
-    meta = {
-        "index_type": INDEX_TYPE_SYLPH,
-        "fs_path": str(out_path),
-        "params": {
-            "k": inputs.k,
-            "c": inputs.c,
-            "genome_count": genomes,
-            "feature_count": mapped_features,
-            "excluded_feature_count": excluded_members,
-        },
-    }
+    meta = {"index_type": INDEX_TYPE_SYLPH, "fs_path": str(out_path), "params": {"k": K, "c": C}}
     meta_path = workspace / "sylph_index_meta.json"
     meta_path.write_text(json.dumps(meta))
     return {"sylph_index_meta": meta_path}

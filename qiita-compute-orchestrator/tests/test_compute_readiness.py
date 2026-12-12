@@ -382,6 +382,15 @@ def test_probe_script_checks_the_sra_reader_function():
     assert "miint-sra-reader-fn=fail" in script
 
 
+def test_probe_script_checks_the_sylph_build_function():
+    """The probe asserts `sylph_index_create`, which `build-sylph-index` builds its
+    database with, is registered in the staged miint build."""
+    script = cr.build_probe_script(path_scratch="/scratch/qiita")
+    assert "sylph_index_create" in script
+    assert "miint-sylph-fns=ok" in script
+    assert "miint-sylph-fns=fail" in script
+
+
 def test_probe_script_checks_gpl_boundary():
     """The probe INVOKES `save_bowtie2_index`, which shells to the GPL-boundary
     host — the one miint surface no other probe exercised, and the exact thing
@@ -449,6 +458,7 @@ _EXPECTED_STUB_FAILURE = {
         "align_mafft, deblur, sequence_dna_as_regexp"
     ),
     "MIINT_SRA_PROBE": "missing miint functions: read_ncbi_sra_sequences",
+    "MIINT_SYLPH_PROBE": "missing miint functions: sylph_index_create",
     "MIINT_INFERTRIM_PROBE": "RuntimeError: infer_trim contract drift: []",
     "MIINT_BOUNDARY_PROBE": "RuntimeError: save_bowtie2_index did not report success",
 }

@@ -4,18 +4,15 @@ target_kind: reference
 
 description: >
   Build a sylph database (`.syldb`) for an existing active reference, one genome per
-  `genome_idx`, for assembly-free taxonomic profiling with miint's `sylph_profile`. The
-  runner stages the reference's genome map and the current exclusion set before the
-  step loop (`runner/_reference._stage_sylph_build_inputs`); the step streams the
+  `genome_idx`, with miint's `sylph_index_create`. Before the step runs, the control
+  plane stages the reference's genome map and the exclusion set; the step streams the
   reference's sequence chunks from the data plane, leaves out excluded features and
   features with no genome, and writes the database under
   `PATH_DERIVED/references/{reference_idx}/sylph/{work_ticket_idx}.syldb`.
-  `register-index` records it in qiita.reference_index as index_type `sylph`; the
-  newest row is the one a profile reads.
+  `register-index` records it in qiita.reference_index as index_type `sylph`.
 
-  An exclusion added later reaches profiles only through a rebuild: submit this
-  workflow again. The reference stays active throughout, so the action carries no
-  success_status or failure_status.
+  The reference stays active throughout, so the action carries no success_status or
+  failure_status.
 
 scopes:
   - reference:write
