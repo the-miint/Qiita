@@ -6,7 +6,10 @@ parameter recommends for a large reference of typical-size microbial genomes
 The reference's genome map (`(feature_idx, genome_idx)` pairs) streams from the data
 plane (`open_reference_genome_map_stream`) and is checked against the pair count and
 checksum Postgres holds (`qiita_common.genome_map`). The exclusion set is staged by the
-control plane before the step runs, which says which moment it is taken at. The
+control plane before the step runs, which says which moment it is taken at; the map is
+streamed at each attempt, so a redrive builds from the map as it is then (it changes
+only when the reference's genome links are repaired) and the set its first dispatch
+took. The
 reference's sequence chunks stream whole from the data plane
 (`open_reference_chunk_stream`).
 
@@ -122,7 +125,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         get_settings().path_derived, inputs.reference_idx, inputs.work_ticket_idx
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    # Same directory, so the rename is atomic; sylph does not read the suffix.
+    # Same directory, so the rename is atomic. `two_stage := true` sets the format
+    # whatever the suffix
+    # (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create).
     partial_path = out_path.parent / f"{out_path.name}.partial"
     source_path = workspace / SOURCE_FILE
     source_sql = validate_parquet_path(source_path)

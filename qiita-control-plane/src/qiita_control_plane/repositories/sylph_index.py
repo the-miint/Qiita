@@ -13,6 +13,7 @@ import asyncpg
 from qiita_common.models import INDEX_TYPE_SYLPH, NON_TERMINAL_WORK_TICKET_STATES
 from qiita_common.sylph_constants import (
     SYLPH_BUILD_TICKET_PARAM,
+    SYLPH_REFERENCE_IDX_BINDING,
     SYLPH_REFERENCE_INDEX_IDX_BINDING,
 )
 
@@ -63,7 +64,7 @@ async def delete_sylph_database(
     can remove its file in the same transaction.
 
     Refused for the current database (a new profile would find none, or an older one)
-    and while an unfinished ticket's processing names it. The row is held `FOR UPDATE`
+    and while a ticket may still read it (the query below says which). The row is held `FOR UPDATE`
     for the checks and the delete. A failed ticket that names it and is redriven after
     the delete is refused at its next dispatch, which no longer finds the row
     (`runner._sylph._resolve_sylph_database`). Finished profiles keep the
@@ -85,23 +86,33 @@ async def delete_sylph_database(
             reference_index_idx,
             "is the reference's current database, which new profiles read; build another first",
         )
+    # A ticket may still read the database while it is unfinished, or cancelled with
+    # the reap of its SLURM job pending (the rule `tickets_running_on_build` applies to
+    # a krepp build). Counted too: an unfinished ticket profiling against this reference
+    # whose processing is not minted yet, which may have resolved this database while it
+    # was still current and names it only once it mints.
     unfinished = [
         r["work_ticket_idx"]
         for r in await conn.fetch(
             "SELECT wt.work_ticket_idx FROM qiita.work_ticket wt"
-            " JOIN qiita.processing p ON p.processing_idx = wt.processing_idx"
-            " WHERE (p.params->>$2)::bigint = $1"
-            "   AND wt.state = ANY($3::qiita.work_ticket_state[])"
+            " LEFT JOIN qiita.processing p ON p.processing_idx = wt.processing_idx"
+            " WHERE (wt.state = ANY($4::qiita.work_ticket_state[])"
+            "        OR wt.reap_pending_since IS NOT NULL)"
+            "   AND ((p.params->>$2)::bigint = $1"
+            "        OR (wt.processing_idx IS NULL AND (wt.action_context->>$5)::bigint = $3))"
             " ORDER BY wt.work_ticket_idx",
             reference_index_idx,
             SYLPH_REFERENCE_INDEX_IDX_BINDING,
+            reference_idx,
             list(NON_TERMINAL_WORK_TICKET_STATES),
+            SYLPH_REFERENCE_IDX_BINDING,
         )
     ]
     if unfinished:
         raise SylphDatabaseRemovalRefused(
             reference_index_idx,
-            f"is read by unfinished work ticket(s) {unfinished}; wait for them to finish",
+            f"may still be read by work ticket(s) {unfinished} (unfinished, or cancelled with"
+            " their SLURM jobs still being reaped); wait for them to finish",
         )
     await conn.execute(
         "DELETE FROM qiita.reference_index WHERE reference_index_idx = $1", reference_index_idx

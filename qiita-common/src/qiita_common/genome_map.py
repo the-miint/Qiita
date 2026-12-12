@@ -12,7 +12,8 @@ from __future__ import annotations
 
 from qiita_common.models.reference import ReferenceGenomeMapTicketResponse
 
-# The DuckLake surface the genome-map ticket route signs.
+# The DuckLake surface the genome-map ticket route signs; the data plane's
+# `ALLOWED_TABLES` names it too.
 REFERENCE_GENOME_MAP_TABLE = "reference_genome_map"
 
 

@@ -732,11 +732,9 @@ def _stage_genome_map(
     accession is unique in the published namespace.
 
     **The pair count and checksum detect a `feature_genome` mirror out of step with
-    Postgres for this reference.** The surface reads the lake mirror, and a map short by
-    a pair would roll that feature up to no genome. The count alone passes a relink of a
-    feature to another genome (the WoL genome repair makes them); the checksum,
-    `sum(feature_idx * genome_idx)`, moves with it. Every writer of the links replaces
-    the mirror after it writes: each reference load's last step, the WoL genome repair.
+    Postgres for this reference** (`qiita_common.genome_map` says how). A relink comes
+    from the WoL genome repair. Every writer of the links replaces the mirror after it
+    writes: each reference load's last step, the WoL genome repair.
     A reference delete leaves its links in the mirror until the next sync; they are
     never served, because the surface joins the reference's own membership.
     """

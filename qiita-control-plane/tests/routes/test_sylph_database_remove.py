@@ -19,6 +19,7 @@ from qiita_common.sylph_constants import (
     SYLPH_PARAM_K,
     SYLPH_PROFILE_C,
     SYLPH_PROFILE_K,
+    SYLPH_REFERENCE_IDX_BINDING,
     SYLPH_REFERENCE_INDEX_IDX_BINDING,
 )
 
@@ -131,8 +132,10 @@ async def test_the_current_database_is_refused(world):
     assert w["orchestrator"].purged == []
 
 
-async def test_a_database_an_unfinished_ticket_reads_is_refused(world):
-    w = world
+async def _ticket(w, *, state: str, names_database: bool, reap_pending: bool = False) -> int:
+    """A ticket under an action of its own: with a processing naming `older` when
+    `names_database`, else unminted with a context naming the reference, as a
+    sylph-profile ticket is before its first mint."""
     pool = w["pool"]
     action_id = f"sylph-remove-act-{secrets.token_hex(4)}"
     await pool.execute(
@@ -144,29 +147,60 @@ async def test_a_database_an_unfinished_ticket_reads_is_refused(world):
         action_id,
         '{"service": false, "human_roles": ["system_admin"]}',
     )
-    async with pool.acquire() as conn:
-        run = await mint_processing(
-            conn,
-            workflow="sylph-profile",
-            version="1.0.0",
-            params={SYLPH_REFERENCE_INDEX_IDX_BINDING: w["older"], "s": secrets.token_hex(4)},
-        )
-    ticket = await pool.fetchval(
+    processing_idx = None
+    if names_database:
+        async with pool.acquire() as conn:
+            run = await mint_processing(
+                conn,
+                workflow="sylph-profile",
+                version="1.0.0",
+                params={SYLPH_REFERENCE_INDEX_IDX_BINDING: w["older"], "s": secrets.token_hex(4)},
+            )
+        processing_idx = run["processing_idx"]
+    return await pool.fetchval(
         "INSERT INTO qiita.work_ticket (action_id, action_version, originator_principal_idx,"
-        " scope_target_kind, reference_idx, processing_idx, state)"
-        " VALUES ($1, '1.0.0', $2, 'reference', $3, $4, 'processing') RETURNING work_ticket_idx",
+        " scope_target_kind, reference_idx, processing_idx, state, action_context,"
+        " reap_pending_since, reap_note)"
+        " VALUES ($1, '1.0.0', $2, 'reference', $3, $4, $5, $6::jsonb,"
+        "         CASE WHEN $7 THEN now() END, CASE WHEN $7 THEN 'test reap' END)"
+        " RETURNING work_ticket_idx",
         action_id,
         w["principal_idx"],
         w["reference_idx"],
-        run["processing_idx"],
+        processing_idx,
+        state,
+        json.dumps({SYLPH_REFERENCE_IDX_BINDING: w["reference_idx"]}),
+        reap_pending,
     )
+
+
+@pytest.mark.parametrize(
+    ("state", "names_database", "reap_pending", "refused"),
+    [
+        ("processing", True, False, True),
+        ("cancelled", True, True, True),
+        ("pending", False, False, True),
+        ("completed", True, False, False),
+        ("cancelled", True, False, False),
+    ],
+    ids=["running", "cancelled-reaping", "not-yet-minted", "completed", "cancelled-reaped"],
+)
+async def test_a_database_a_ticket_may_still_read_is_refused(
+    world, state, names_database, reap_pending, refused
+):
+    w = world
+    ticket = await _ticket(w, state=state, names_database=names_database, reap_pending=reap_pending)
     try:
         resp = await w["client"].post(_url(w, w["older"]))
-        assert resp.status_code == 409, resp.text
-        assert str(ticket) in resp.json()["detail"]
-        assert await _row(w, w["older"]) == 1
+        if refused:
+            assert resp.status_code == 409, resp.text
+            assert str(ticket) in resp.json()["detail"]
+            assert await _row(w, w["older"]) == 1
+        else:
+            assert resp.status_code == 200, resp.text
+            assert await _row(w, w["older"]) is None
     finally:
-        await pool.execute("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", ticket)
+        await w["pool"].execute("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", ticket)
 
 
 async def test_an_orchestrator_failure_keeps_the_row(world):

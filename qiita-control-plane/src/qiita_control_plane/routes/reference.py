@@ -260,11 +260,11 @@ async def remove_reference_index_build(
     deleted by the operator afterwards; tickets fixed to the build keep it, and `/run`
     refuses them.
 
-    A sylph database's row is deleted and the orchestrator deletes its file, in one
-    transaction: 409 when it is the reference's current database or an unfinished ticket
-    reads it (`repositories.sylph_index.delete_sylph_database`), 502 when the
-    orchestrator could not delete the file, in which case the row stays. The answer is
-    the row as it was, marked `removed`."""
+    A sylph database: the orchestrator deletes its file, then the row's delete takes
+    effect at commit; a 502 (the file could not be deleted) rolls it back. 409 when it
+    is the reference's current database or a ticket may still read it
+    (`repositories.sylph_index.delete_sylph_database`). The answer is the row as it
+    was, marked `removed`."""
     try:
         async with pool.acquire() as conn, conn.transaction():
             index_type = await conn.fetchval(
@@ -282,7 +282,13 @@ async def remove_reference_index_build(
                 await _purge_sylph_database_file(request, removed)
             else:
                 if index_type != INDEX_TYPE_KREPP:
-                    raise KreppBuildNotFound(reference_index_idx)
+                    raise HTTPException(
+                        status_code=404,
+                        detail=(
+                            f"reference {reference_idx} has no krepp build or sylph database"
+                            f" {reference_index_idx}"
+                        ),
+                    )
                 await remove_krepp_build(conn, reference_index_idx)
                 removed = None
     except (KreppBuildNotFound, SylphDatabaseNotFound) as exc:
@@ -311,7 +317,7 @@ async def _purge_sylph_database_file(request: Request, row: dict) -> None:
     client = getattr(request.app.state, "compute_backend_client", None)
     if client is None:
         return
-    params = json.loads(row["params"]) if isinstance(row["params"], str) else row["params"]
+    params = json.loads(row["params"])
     try:
         await client.purge_sylph_database(row["reference_idx"], params[SYLPH_BUILD_TICKET_PARAM])
     except httpx.HTTPError as exc:

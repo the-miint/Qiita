@@ -142,7 +142,7 @@ async def _resolve_sylph_profile(
     the processing hash sees one value), bound for the job and the processing mint.
 
     The mask is checked and recorded on the ticket by `_consume_mask`. The
-    database is the reference's newest on the first dispatch, and on every later one
+    database is the reference's current one on the first dispatch, and on every later one
     the one the ticket's processing recorded, so a database built between a ticket's
     dispatches does not change the run it belongs to."""
     reference_idx = _coerce_positive_idx(

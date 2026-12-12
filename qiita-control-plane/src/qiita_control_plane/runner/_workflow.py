@@ -663,8 +663,8 @@ async def run_workflow(
                 )
             )
 
-        # sylph database build (build-sylph-index workflow): stage the reference's
-        # genome map and the exclusion set the build leaves out, before the loop.
+        # sylph database build (build-sylph-index workflow): stage the exclusion set the
+        # build leaves out, before the loop.
         if scope_target["kind"] == ScopeTargetKind.REFERENCE.value and _workflow_declares_input(
             action.steps, SYLPH_EXCLUDED_FEATURE_BINDING
         ):
