@@ -1,6 +1,6 @@
 ### Added
 
-- **A prep_sample's masked reads can be profiled with sylph (#TBD).** The `sylph-profile`
+- **A prep_sample's masked reads can be profiled with sylph (#1067).** The `sylph-profile`
   workflow (users and admins, like `long-read-assembly`) profiles one prep_sample's
   QC'd, host-filtered reads under a completed mask (`sylph_mask_idx`) against the newest
   sylph database of a reference (`sylph_reference_idx`, built by `build-sylph-index`), with
@@ -20,7 +20,7 @@
 
 ### Changed
 
-- **Fixes to the sylph database build, before it is first deployed (#TBD).**
+- **Fixes to the sylph database build, before it is first deployed (#1067).**
   `build-sylph-index` streams the reference's genome map from the data plane and checks it
   against the pair count and checksum Postgres holds, instead of reading a map the control
   plane staged; the exclusion set stays staged. The database is written under a `.partial`
