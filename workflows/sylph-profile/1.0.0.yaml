@@ -12,8 +12,8 @@ description: >
 
   Before the step runs, the control plane refuses the ticket unless the mask has
   completed for the prep_sample, fixes the ticket to the reference's newest sylph
-  database, refuses one built at a `k` other than 31 or a `c` below 200 (what
-  sylph_profile sketches reads at), and mints the run's processing_idx from the mask,
+  database, refuses one built at another `k` or a lower `c` than sylph_profile
+  sketches reads at (`qiita_common.sylph_constants`), and mints the run's processing_idx from the mask,
   the reference, the database and the profile settings. The step streams the reads from the data plane itself.
 
   A prep_sample whose mask passed no read, or in which sylph reported no genome, ends the
