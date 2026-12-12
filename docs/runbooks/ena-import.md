@@ -75,7 +75,7 @@ reusing a pool's existing ticket keep the value the ticket was built with (4 if 
 step's memory is a fixed allocation divided across the slots, so more concurrency means
 less memory per run, and scratch disk grows with it:
 
-| `run_concurrency` | GB per run at 56 GB | DuckDB threads sorting (total) | DuckDB threads reading SRA (total) |
+| `run_concurrency` | GB per run at 56 GB | DuckDB threads reading ENA or sorting (total) | DuckDB threads reading SRA (total) |
 |---|---|---|---|
 | 1 | 52 | 2 | 4 |
 | 4 (default) | 11 | 8 | 16 |

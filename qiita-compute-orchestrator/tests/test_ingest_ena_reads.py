@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import math
 import os
 import threading
 import time
@@ -37,7 +38,6 @@ from qiita_common.models.ena_import import (
 import qiita_compute_orchestrator.jobs.ingest_ena_reads as ingest_module
 import qiita_compute_orchestrator.sequence_range_retry as retry_module
 from qiita_compute_orchestrator.jobs.ingest_ena_reads import Inputs, execute
-from qiita_compute_orchestrator.miint import duckdb_headroom_gb
 from qiita_compute_orchestrator.sequence_range import (
     MintedSequenceRange,
     SequenceRangeAlreadyExists,
@@ -1336,10 +1336,10 @@ def test_a_run_on_sra_is_stored_from_sra_and_ena_is_not_asked(fake_mint, monkeyp
 def test_an_sra_read_gets_four_threads_and_the_sort_fits_the_step_cpu(
     fake_mint, monkeypatch, tmp_path
 ):
-    """Below 4 DuckDB threads miint's SRA reader fetches the same blocks again and again
-    (duckdb-miint#567; the measurement is on `_SRA_DUCKDB_THREADS`). The sort is
-    CPU-bound, so every slot sorting at once must still fit the step's `cpu:`, and the
-    slot's memory must leave headroom for every slot reading SRA at once."""
+    """The SRA read gets the thread count `_SRA_DUCKDB_THREADS` says miint's SRA reader
+    needs (duckdb-miint#567). The sort is CPU-bound, so every slot sorting at once must
+    still fit the step's `cpu:`, and the slot's memory must leave headroom for every slot
+    reading SRA at once."""
     monkeypatch.setenv("SLURM_MEM_PER_NODE", str(56 * 1024))
     fakes = _Sources(sra={"SRR001": _SRA_ROWS}).install(monkeypatch)
     sra_caps, sort_threads = [], []
@@ -1362,14 +1362,13 @@ def test_an_sra_read_gets_four_threads_and_the_sort_fits_the_step_cpu(
     _run(inputs, tmp_path / "ws")
 
     [(memory_gb, sra_threads)] = sra_caps
-    assert sra_threads >= 4, "below 4 threads miint's SRA reader re-fetches blocks"
+    assert sra_threads >= 4, "at 2 threads miint's SRA reader re-fetches blocks"
     [sort] = sort_threads
     assert inputs.run_concurrency * sort <= step_cpu
-    assert (
-        inputs.run_concurrency * memory_gb
-        + duckdb_headroom_gb(inputs.run_concurrency * sra_threads)
-        <= 56
-    )
+    # Headroom written out (2 GB base, 0.5 GB per thread), not read from the helper
+    # `per_slot_caps` calls, so a change to either shows here.
+    headroom = 2 + math.ceil(0.5 * inputs.run_concurrency * sra_threads)
+    assert inputs.run_concurrency * memory_gb + headroom <= 56
 
 
 @pytest.mark.parametrize(
