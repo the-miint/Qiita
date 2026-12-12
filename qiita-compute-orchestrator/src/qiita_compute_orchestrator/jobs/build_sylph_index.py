@@ -38,7 +38,12 @@ import duckdb
 from pydantic import BaseModel
 from qiita_common.models import INDEX_TYPE_SYLPH
 from qiita_common.parquet import validate_parquet_path
-from qiita_common.sylph_constants import SYLPH_PROFILE_C
+from qiita_common.sylph_constants import (
+    SYLPH_PARAM_C,
+    SYLPH_PARAM_K,
+    SYLPH_PROFILE_C,
+    SYLPH_PROFILE_K,
+)
 
 from ..config import get_settings
 from ..data_plane_client import open_reference_chunk_stream
@@ -65,9 +70,9 @@ _SYLPH_RESERVE_GB = 16
 
 # Passed explicitly, at sylph's defaults, so the `params` recorded on the
 # reference_index row are the ones the database was built with
-# (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create). `C` is
-# also the rate `sylph-profile` needs a database built at (`SYLPH_PROFILE_C`).
-K = 31
+# (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create). `K` and
+# `C` are also what `sylph-profile` needs a database built at (`SYLPH_PROFILE_K`).
+K = SYLPH_PROFILE_K
 C = SYLPH_PROFILE_C
 SCREEN_C = 3000
 MIN_SPARSE_KMERS = 50
@@ -171,8 +176,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         "index_type": INDEX_TYPE_SYLPH,
         "fs_path": str(out_path),
         "params": {
-            "k": K,
-            "c": C,
+            SYLPH_PARAM_K: K,
+            SYLPH_PARAM_C: C,
             "two_stage": True,
             "screen_c": SCREEN_C,
             "min_sparse_kmers": MIN_SPARSE_KMERS,

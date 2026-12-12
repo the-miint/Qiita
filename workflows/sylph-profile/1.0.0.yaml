@@ -8,15 +8,15 @@ description: >
   Profile one prep_sample's masked (QC'd, host-filtered) reads against a reference's
   sylph database (`build-sylph-index`), with miint's `sylph_profile`, and land one row
   per genome sylph reported in the DuckLake `sylph_profile` table. An assembly-free
-  taxonomic profile, for samples that do not assemble.
+  taxonomic profile, for prep_samples that do not assemble.
 
   Before the step runs, the control plane refuses the ticket unless the mask has
-  completed for the sample, fixes the ticket to the reference's newest sylph database,
+  completed for the prep_sample, fixes the ticket to the reference's newest sylph database,
   refuses a database built below the `c` sylph_profile reads at, and mints the run's
   processing_idx from the mask, the reference, the database and the profile settings.
   The step streams the reads from the data plane itself.
 
-  A sample whose mask passed no read, or in which sylph reported no genome, ends the
+  A prep_sample whose mask passed no read, or in which sylph reported no genome, ends the
   ticket at NO_DATA and closes the qiita.sylph_sample gate at 'no_data'.
 
 scopes: []
@@ -31,8 +31,8 @@ context_schema:
   type: object
   required: [sylph_mask_idx, sylph_reference_idx]
   properties:
-    # The completed mask whose pass-set is profiled. Prefixed, as align-denovo's
-    # `align_mask_idx` is: a step param naming `mask_idx` makes the runner mint a mask.
+    # The completed mask whose pass-set is profiled. Why it is prefixed is at
+    # `qiita_common.sylph_constants.SYLPH_MASK_IDX_BINDING`.
     sylph_mask_idx:
       type: integer
       minimum: 1
@@ -54,22 +54,22 @@ steps:
       sylph_mask_idx: sylph_mask_idx
     outputs: [sylph_profile, sylph_profile_staging_dir]
     # Not measured against WoL3: the database's resident size and the sketch of a
-    # large sample are both unknown. cpu equals the job's `_DUCKDB_THREADS`; the
-    # memory split is in jobs/sylph_profile.py. A sample that does not fit escalates
+    # large prep_sample are both unknown. cpu equals the job's `_DUCKDB_THREADS`; the
+    # memory split is in jobs/sylph_profile.py. A prep_sample that does not fit escalates
     # toward the ceiling, and the first real ticket's MaxRSS settles the number.
     baseline_resources:
       cpu: 8
       mem_gb: 40
       walltime: PT4H
 
-  # Load sylph_profile.parquet into the lake table of its stem. The table is
-  # replace-keyed on (prep_sample_idx, processing_idx), so a re-run replaces this
-  # run's rows. Before the gate flip, so 'completed' never precedes the rows.
+  # Load sylph_profile.parquet into the lake table of its stem, replacing this run's
+  # rows (`REPLACE_KEY_TABLES`). Before the gate flip, so 'completed' never precedes
+  # the rows.
   - action: register-files
     inputs: [sylph_profile_staging_dir]
     outputs: []
 
-  # Terminal: flip this sample's sylph_sample gate to 'completed'.
+  # Terminal: flip this prep_sample's sylph_sample gate to 'completed'.
   - action: finalize-sylph-sample
     inputs: []
     outputs: []

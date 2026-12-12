@@ -18,6 +18,7 @@ from qiita_common.models import (
     ReferenceResponse,
     ReferenceStatus,
 )
+from qiita_common.sylph_constants import SYLPH_REFERENCE_IDX_BINDING
 
 from ..repositories import row_lock_clause
 
@@ -47,8 +48,8 @@ _WORK_TICKET_TERMINAL_STATES = TERMINAL_WORK_TICKET_STATES
 
 class ReferenceDeleteBlocked(Exception):
     """Raised when a reference cannot be deleted. `alignment_definitions`,
-    `genome_derivations`, `derived_references`, `host_filter_profiles` and
-    `krepp_builds` (krepp builds not yet removed) block
+    `genome_derivations`, `derived_references`, `host_filter_profiles`,
+    `krepp_builds` (krepp builds not yet removed) and `sylph_profiles` block
     unconditionally (even with force); `in_flight` work tickets always block;
     `terminal` work tickets block only when the caller did not pass force=True."""
 
@@ -63,6 +64,7 @@ class ReferenceDeleteBlocked(Exception):
         derived_references: int = 0,
         host_filter_profiles: int = 0,
         krepp_builds: int = 0,
+        sylph_profiles: int = 0,
     ) -> None:
         self.reference_idx = reference_idx
         self.in_flight = in_flight
@@ -72,6 +74,7 @@ class ReferenceDeleteBlocked(Exception):
         self.derived_references = derived_references
         self.host_filter_profiles = host_filter_profiles
         self.krepp_builds = krepp_builds
+        self.sylph_profiles = sylph_profiles
         # Alignment definitions are the blocker the operator most needs to act on, so
         # they are reported first when present. The DuckLake `alignment` rows are keyed
         # on `feature_idx`, which this delete would orphan-GC, and no route deletes a
@@ -111,6 +114,13 @@ class ReferenceDeleteBlocked(Exception):
                 "take the master copy under PATH_DERIVED with it, and Qiita cannot rebuild "
                 "a krepp index. Force does not override this; remove each build first "
                 "(`qiita-admin krepp-index remove`)"
+            )
+        elif sylph_profiles:
+            reason = (
+                f"{sylph_profiles} sylph profile run(s) profiled against its database;"
+                " their DuckLake `sylph_profile` rows are keyed on its genomes, which"
+                " this delete would remove, so a reference that has been profiled"
+                " against cannot be deleted, with or without force"
             )
         elif in_flight:
             reason = (
@@ -223,8 +233,17 @@ async def assert_reference_deletable(
         INDEX_TYPE_KREPP,
         ReferenceIndexState.REMOVED.value,
     )
+    # A sylph-profile ticket is prep_sample-scoped, so the reference_idx gate above
+    # cannot see it; the processing params name the reference, as an alignment
+    # definition's do. Blocks even with force, for the same reason.
+    sylph_profiles = await conn.fetchval(
+        "SELECT count(*) FROM qiita.processing WHERE (params->>$2)::bigint = $1",
+        reference_idx,
+        SYLPH_REFERENCE_IDX_BINDING,
+    )
     if (
         alignment_definitions
+        or sylph_profiles
         or genome_derivations
         or derived_references
         or host_filter_profiles
@@ -241,6 +260,7 @@ async def assert_reference_deletable(
             derived_references=derived_references,
             host_filter_profiles=host_filter_profiles,
             krepp_builds=krepp_builds,
+            sylph_profiles=sylph_profiles,
         )
     return status
 

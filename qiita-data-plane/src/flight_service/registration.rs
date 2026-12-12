@@ -154,11 +154,10 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
     // keyed on feature_idx, replaced (not appended) so a re-load of the same ASV
     // converges.
     ReplaceKey::own("amplicon_sequence", &["feature_idx"]),
-    // A sylph profile's rows, keyed like amplicon_membership and for the same
-    // reason: `sylph_profile` derives the run's rows for its one prep_sample from
-    // its own workspace, and a re-run resolves to the same processing_idx. A
-    // profile with no rows registers nothing (the job raises StepNoData), so the
-    // table is never empty where it is registered.
+    // A sylph profile's rows: `sylph_profile` derives the run's rows for its one
+    // prep_sample from its own workspace, and a re-run resolves to the same
+    // processing_idx. A profile with no rows registers nothing (the job raises
+    // StepNoData), so the table is never empty where it is registered.
     ReplaceKey::own("sylph_profile", &["prep_sample_idx", "processing_idx"]),
 ];
 

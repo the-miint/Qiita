@@ -164,25 +164,23 @@ def test_profile_rows_carry_the_run_and_genome_idx_in_the_lake_columns(
     )
 
 
-def test_two_genomes_are_two_rows_ordered_by_genome(monkeypatch, tmp_path, genomes, database):
-    """Reads from both genomes at 3:1, so each row's abundance differs; the rows come
-    back ordered by genome_idx whatever order sylph returns them in."""
+def test_two_genomes_are_two_rows(monkeypatch, tmp_path, genomes, database):
+    """Reads from both genomes at 3:1, so each row's abundance differs."""
     rng = random.Random(3)
     rows = _reads(rng, genomes[_GENOME_B], 30_000, start=1) + _reads(
         rng, genomes[_GENOME_A], 10_000, start=100_000
     )
     parquet, _ = _run(monkeypatch, tmp_path, database, rows)
     got = _rows(parquet)
-    assert [r["genome_idx"] for r in got] == [_GENOME_A, _GENOME_B]
+    assert sorted(r["genome_idx"] for r in got) == [_GENOME_A, _GENOME_B]
     by_genome = {r["genome_idx"]: r for r in got}
     assert by_genome[_GENOME_B]["sequence_abundance"] > by_genome[_GENOME_A]["sequence_abundance"]
 
 
 def test_scales_are_percent_abundance_and_fractional_ani(monkeypatch, tmp_path, genomes, database):
     """The scales stored, as miint returns them: abundances in percent, summing to 100,
-    and ANI as a fraction. miint's docs say the reverse (duckdb-miint#565); this pins
-    what the lake holds, so a change upstream fails here rather than mixing scales in
-    the table."""
+    and ANI as a fraction (duckdb-miint#565, under Open upstream gaps in
+    docs/duckdb-miint.md)."""
     rng = random.Random(4)
     rows = _reads(rng, genomes[_GENOME_A], 20_000, start=1) + _reads(
         rng, genomes[_GENOME_B], 20_000, start=100_000

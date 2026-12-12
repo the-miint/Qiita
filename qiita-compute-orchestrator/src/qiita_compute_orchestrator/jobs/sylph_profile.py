@@ -1,8 +1,8 @@
 """Native job: profile one prep_sample's masked reads against a sylph database.
 
-The reads are the sample's pass-set under `sylph_mask_idx`, streamed from the data
+The reads are the prep_sample's pass-set under `sylph_mask_idx`, streamed from the data
 plane (`open_read_masked_stream`) into miint's `sylph_profile`, which reads its
-source once in its single-sample form, so the stream is handed over through a view
+source once in its form without `sample_id`, so the stream is handed over through a view
 without being materialized. `sequence_idx` rides as the read id; `sequence2` puts a
 paired read in paired-end mode and is NULL for a single-end one
 (https://the-miint.github.io/duckdb-miint/profiling/#sylph_profile).
@@ -10,12 +10,11 @@ paired read in paired-end mode and is NULL for a single-end one
 The database is a `build-sylph-index` build, which names each genome by its
 `genome_idx`, so a profile row's `genome_name` is that genome's `genome_idx`. The
 output is one Parquet in the lake `sylph_profile` table's columns, which
-register-files loads by its stem. Abundances and ANI are stored as miint returns
-them: the abundances in percent and the ANI values as fractions, which is the
-reverse of what miint's docs say (duckdb-miint#565).
+register-files loads by its stem. Values are stored as miint returns them; their
+scales are under duckdb-miint#565 in docs/duckdb-miint.md's Open upstream gaps.
 
 A profile with no rows raises StepNoData: either the mask passed no read for the
-sample or sylph reported no genome, and either way there is nothing to load.
+prep_sample or sylph reported no genome, and either way there is nothing to load.
 """
 
 from __future__ import annotations
@@ -41,8 +40,9 @@ from ._inputs import require_inputs
 YAML_STEP_NAME = "sylph_profile"
 
 # Not measured. DuckDB only passes the read stream through and holds the output, so
-# its share is capped small; sylph's database and the sample's sketch live outside
-# `memory_limit`, so `_SYLPH_RESERVE_GB` is held back for them. The workflow's
+# its share is capped small; sylph's database and the prep_sample's sketch live outside
+# `memory_limit`, so `_SYLPH_RESERVE_GB` is held back for them. No issue tracks
+# measuring them; the first WoL3 ticket's MaxRSS is the measurement. The workflow's
 # `mem_gb` covers both plus `duckdb_headroom_gb(_DUCKDB_THREADS)`.
 _DUCKDB_MEMORY_GB = 4
 _DUCKDB_THREADS = 8  # keep equal to the workflow's `cpu:`
@@ -93,14 +93,14 @@ def _run_sylph_profile(
     prep_sample_idx: int,
     output: str,
 ) -> int:
-    """Profile `source` against `database` and COPY the rows to `output`, ordered by
-    genome; return the row count. Both identifiers are validated ints, safe to inline."""
+    """Profile `source` against `database` and COPY the rows to `output`; return the
+    row count. `output` is a `validate_parquet_path` result."""
     [(rows,)] = conn.execute(
-        f"COPY (SELECT CAST({prep_sample_idx} AS BIGINT) AS prep_sample_idx,"
-        f" CAST({processing_idx} AS BIGINT) AS processing_idx, {_PROFILE_COLUMNS}"
-        f" FROM sylph_profile(?, ?, {_settings_sql()})"
-        f" ORDER BY genome_idx) TO '{output}' ({PARQUET_OPTS_AT_REST})",
-        [source, database],
+        "COPY (SELECT CAST(? AS BIGINT) AS prep_sample_idx,"
+        f" CAST(? AS BIGINT) AS processing_idx, {_PROFILE_COLUMNS}"
+        f" FROM sylph_profile(?, ?, {_settings_sql()}))"
+        f" TO '{output}' ({PARQUET_OPTS_AT_REST})",
+        [prep_sample_idx, processing_idx, source, database],
     ).fetchall()
     return rows
 

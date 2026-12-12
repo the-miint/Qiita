@@ -4544,7 +4544,7 @@ fn sylph_profile_payload(
 
 /// A sylph run registered again replaces its own rows, keyed on
 /// `(prep_sample_idx, processing_idx)`: the second registration's genomes stand
-/// in for the first's, and another run of the same sample keeps its rows.
+/// in for the first's, and another run of the same prep_sample keeps its rows.
 #[test]
 #[serial_test::serial]
 #[cfg(feature = "integration")]

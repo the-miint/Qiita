@@ -4424,7 +4424,7 @@ async def finalize_amplicon_sample(
 async def finalize_sylph_sample_gate(
     pool: asyncpg.Pool, *, processing_idx: int, prep_sample_idx: int
 ) -> dict[str, int]:
-    """Terminal step of the sylph-profile workflow: record this sample's profile as
+    """Terminal step of the sylph-profile workflow: record this prep_sample's profile as
     completed in the qiita.sylph_sample gate. Runs after register-files, so the gate
     never reads 'completed' before the rows are in the lake. The row is 'pending' from
     the runner's mint; a missing row raises (`complete_sylph_sample`)."""

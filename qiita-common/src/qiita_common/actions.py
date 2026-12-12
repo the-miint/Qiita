@@ -514,7 +514,7 @@ def action_threads_processing_idx(steps: Iterable[WorkflowEntry]) -> bool:
     """True iff some entry threads PROCESSING_IDX_BINDING through its `params:`.
 
     The single statement of the rule, for the two sites that have to agree on
-    it: `ActionDefinition._assembly_gate_declares_a_processing_identity` below
+    it: `ActionDefinition._processing_keyed_gate_declares_a_processing_identity` below
     refuses an action declaring the terminal `finalize-assembly-sample` entry
     without it, and the control-plane runner mints the run identity before its
     step loop when it holds (`runner._processing._workflow_needs_processing`).
@@ -665,18 +665,17 @@ class ActionDefinition(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _assembly_gate_declares_a_processing_identity(self) -> ActionDefinition:
-        # The qiita.assembly_sample gate row is keyed on (processing_idx,
-        # prep_sample), and the runner mints that processing_idx only when some
-        # entry threads PROCESSING_IDX_BINDING through its `params:`. An action
-        # that declares the terminal gate action without that thread has no key
-        # to write the row under, so every ticket it accepts assembles behind a
+    def _processing_keyed_gate_declares_a_processing_identity(self) -> ActionDefinition:
+        # The qiita.assembly_sample and qiita.sylph_sample gate rows are keyed on
+        # (processing_idx, prep_sample), and the runner mints that processing_idx only
+        # when some entry threads PROCESSING_IDX_BINDING through its `params:`. An
+        # action that declares one of their terminal gate actions without that thread
+        # has no key to write the row under, so every ticket it accepts runs behind a
         # gate no write ever materializes. Both halves are static properties of
-        # `steps`, so reject the pair here: the load sweep the test suite runs
-        # over `workflows/` fails on a YAML mistake, and `_fetch_action`'s
-        # model_validate applies the same refusal to a qiita.action row. The
-        # runner repeats the check per ticket; this site owns the argument.
-        # The qiita.sylph_sample gate is keyed the same way.
+        # `steps`, so reject the pair here: the load sweep the test suite runs over
+        # `workflows/` fails on a YAML mistake, and `_fetch_action`'s model_validate
+        # applies the same refusal to a qiita.action row. The runner repeats the
+        # check per ticket; this site owns the argument.
         for gate in (
             LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE,
             LibraryPrimitive.FINALIZE_SYLPH_SAMPLE,
@@ -700,7 +699,7 @@ class ActionDefinition(BaseModel):
         # identity whose rows carry a different one. The runner mints it off the
         # terminal gate action itself, so what needs asserting here is the other half:
         # that some step is handed it. Same shape, and the same reason, as
-        # `_assembly_gate_declares_a_processing_identity` above.
+        # `_processing_keyed_gate_declares_a_processing_identity` above.
         declares_gate = any(
             isinstance(e, WorkflowAction) and e.name == LibraryPrimitive.FINALIZE_ALIGNMENT_SAMPLE
             for e in self.steps

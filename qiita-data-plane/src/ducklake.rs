@@ -1396,20 +1396,20 @@ pub fn ensure_amplicon_tables(conn: &Connection) -> Result<(), Box<dyn std::erro
 
 /// sylph profiles: one row per genome sylph reported for one prep_sample, keyed by
 /// `processing_idx` (the run) and `genome_idx` (the genome, which a
-/// `build-sylph-index` database names it by). The abundances are in percent and the
-/// ANI values fractions, as miint returns them (duckdb-miint#565). Replace-keyed on
-/// `(prep_sample_idx, processing_idx)` in
-/// `flight_service::registration::REPLACE_KEY_TABLES`, so a re-run replaces its own
-/// rows. Written by the `sylph_profile` job
-/// (`qiita_common.sylph_constants.SYLPH_PROFILE_TABLE`).
+/// `build-sylph-index` database names it by). Values are as miint returns them
+/// (their scales: duckdb-miint#565 under Open upstream gaps in docs/duckdb-miint.md).
+/// Replace-keyed in `flight_service::registration::REPLACE_KEY_TABLES`. Written by
+/// the `sylph_profile` job (`qiita_common.sylph_constants.SYLPH_PROFILE_TABLE`).
+/// `kmers_reassigned` is NULL when sylph ran no winner-take-all pass; the abundances
+/// are NULL only in sylph's query mode, which `sylph_profile` does not run.
 pub fn ensure_sylph_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS qiita_lake.sylph_profile (
             prep_sample_idx BIGINT NOT NULL,
             processing_idx BIGINT NOT NULL,
             genome_idx BIGINT NOT NULL,
-            sequence_abundance DOUBLE,
-            taxonomic_abundance DOUBLE,
+            sequence_abundance DOUBLE NOT NULL,
+            taxonomic_abundance DOUBLE NOT NULL,
             adjusted_ani DOUBLE NOT NULL,
             naive_ani DOUBLE NOT NULL,
             eff_cov DOUBLE NOT NULL,

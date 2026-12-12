@@ -23,11 +23,15 @@ SYLPH_REFERENCE_IDX_BINDING = "sylph_reference_idx"
 SYLPH_INDEX_PATH_BINDING = "sylph_index_path"
 SYLPH_REFERENCE_INDEX_IDX_BINDING = "sylph_reference_index_idx"
 
-# The FracMinHash rate `sylph_profile` sketches reads at: it takes no `c` argument,
-# and a database built below the reads' c ends the process instead of raising
-# (duckdb-miint#566), so the control plane refuses a database built below this rate
-# before dispatch, and `build-sylph-index` builds at it.
+# The k-mer size and FracMinHash rate `sylph_profile` sketches reads at: it takes
+# neither as an argument. A database built at another k, or below the reads' c, ends
+# the process instead of raising (duckdb-miint#566), so the control plane refuses
+# such a database before dispatch, and `build-sylph-index` builds at these. The keys
+# are the ones `build-sylph-index` records them under in `reference_index.params`.
+SYLPH_PROFILE_K = 31
 SYLPH_PROFILE_C = 200
+SYLPH_PARAM_K = "k"
+SYLPH_PARAM_C = "c"
 
 # `sylph_profile`'s settings, passed explicitly at miint's documented defaults
 # (https://the-miint.github.io/duckdb-miint/profiling/#sylph_profile) so that the

@@ -20,17 +20,22 @@ from qiita_common.models import INDEX_TYPE_SYLPH
 from qiita_common.sylph_constants import (
     SYLPH_INDEX_PATH_BINDING,
     SYLPH_MASK_IDX_BINDING,
+    SYLPH_PARAM_C,
+    SYLPH_PARAM_K,
     SYLPH_PROFILE_C,
+    SYLPH_PROFILE_K,
     SYLPH_REFERENCE_IDX_BINDING,
     SYLPH_REFERENCE_INDEX_IDX_BINDING,
 )
 
-from ..repositories.mask_definition import fetch_mask_definition_by_idx
 from ..repositories.sylph import close_sylph_sample_no_data, create_sylph_sample_pending
-from ._alignment import _require_masked_query
 from ._base import _log, _workflow_declares_action
-from ._mask import _persist_mask_idx
-from ._reference import _coerce_reference_idx, _require_active_reference_for_submission
+from ._mask import _consume_mask
+from ._reference import (
+    _coerce_positive_idx,
+    _newest_reference_index,
+    _require_active_reference_for_submission,
+)
 from ._upload import _submission_bad_input
 
 
@@ -44,7 +49,9 @@ def _workflow_profiles_sylph(steps: list[Any]) -> bool:
 async def _fixed_reference_index_idx(pool: asyncpg.Pool, work_ticket_idx: int) -> int | None:
     """The sylph database a previous dispatch of this ticket fixed it to: the
     `sylph_reference_index_idx` of the processing the ticket recorded, or None before
-    the first mint."""
+    the first mint. Not `work_ticket.reference_index_idx`: that column holds a krepp
+    build for its lifecycle (`repositories.reference_index`), and a non-NULL value
+    there reads as a placement in progress for the prep_sample."""
     params = await pool.fetchval(
         "SELECT p.params FROM qiita.work_ticket wt"
         " JOIN qiita.processing p ON p.processing_idx = wt.processing_idx"
@@ -54,7 +61,13 @@ async def _fixed_reference_index_idx(pool: asyncpg.Pool, work_ticket_idx: int) -
     if params is None:
         return None
     params = json.loads(params) if isinstance(params, str) else params
-    return params.get(SYLPH_REFERENCE_INDEX_IDX_BINDING)
+    if SYLPH_REFERENCE_INDEX_IDX_BINDING not in params:
+        raise RuntimeError(
+            f"work ticket {work_ticket_idx} records a processing whose params name no"
+            f" {SYLPH_REFERENCE_INDEX_IDX_BINDING}, so the database it was fixed to is"
+            " unknown"
+        )
+    return params[SYLPH_REFERENCE_INDEX_IDX_BINDING]
 
 
 async def _resolve_sylph_database(
@@ -62,20 +75,13 @@ async def _resolve_sylph_database(
 ) -> asyncpg.Record:
     """The sylph database row to profile against: the one the ticket is fixed to, or on
     its first dispatch the reference's newest. Refused as bad input when the reference
-    is not active, has no sylph database, or the database was built at a `c` below
-    `SYLPH_PROFILE_C`."""
+    is not active, has no sylph database, or the database was built at a `k` other than
+    `SYLPH_PROFILE_K` or a `c` below `SYLPH_PROFILE_C`."""
     await _require_active_reference_for_submission(
         pool, reference_idx, purpose="to profile against its sylph database"
     )
     if fixed_reference_index_idx is None:
-        row = await pool.fetchrow(
-            "SELECT reference_index_idx, reference_idx, fs_path, params"
-            " FROM qiita.reference_index"
-            " WHERE reference_idx = $1 AND index_type = $2 AND shard_id IS NULL"
-            " ORDER BY created_at DESC, reference_index_idx DESC LIMIT 1",
-            reference_idx,
-            INDEX_TYPE_SYLPH,
-        )
+        row = await _newest_reference_index(pool, reference_idx, INDEX_TYPE_SYLPH)
         if row is None:
             raise _submission_bad_input(
                 f"reference {reference_idx} has no sylph database; build one with the"
@@ -101,12 +107,12 @@ async def _resolve_sylph_database(
             )
     params = row["params"]
     params = json.loads(params) if isinstance(params, str) else params
-    c = params.get("c")
-    if type(c) is not int or c < SYLPH_PROFILE_C:
+    k, c = params.get(SYLPH_PARAM_K), params.get(SYLPH_PARAM_C)
+    if k != SYLPH_PROFILE_K or type(c) is not int or c < SYLPH_PROFILE_C:
         raise _submission_bad_input(
-            f"sylph database {row['reference_index_idx']} was built at c={c!r};"
-            f" sylph_profile sketches reads at c={SYLPH_PROFILE_C} and needs a database built"
-            " at that rate or above"
+            f"sylph database {row['reference_index_idx']} was built at k={k!r}, c={c!r};"
+            f" sylph_profile sketches reads at k={SYLPH_PROFILE_K}, c={SYLPH_PROFILE_C} and"
+            " needs a database built at that k and at that c or above"
         )
     return row
 
@@ -121,28 +127,21 @@ async def _resolve_sylph_profile(
     """Check the ticket's mask and fix its sylph database; return the database's path
     and row, bound for the job and the processing mint.
 
-    The mask must exist and have completed for the sample (`_require_masked_query`),
-    and is recorded on the ticket as a consumed mask (`_persist_mask_idx`). The
+    The mask is checked and recorded on the ticket by `_consume_mask`. The
     database is the reference's newest on the first dispatch, and on every later one
     the one the ticket's processing recorded, so a database built between a ticket's
     dispatches does not change the run it belongs to."""
-    if bound.get(SYLPH_MASK_IDX_BINDING) is None:
-        raise _submission_bad_input(
-            f"a sylph profile requires {SYLPH_MASK_IDX_BINDING!r} in action_context: it"
-            " selects which of the sample's reads are profiled"
-        )
-    mask_idx = _coerce_reference_idx(bound[SYLPH_MASK_IDX_BINDING], SYLPH_MASK_IDX_BINDING)
-    reference_idx = _coerce_reference_idx(
+    reference_idx = _coerce_positive_idx(
         bound.get(SYLPH_REFERENCE_IDX_BINDING), SYLPH_REFERENCE_IDX_BINDING
     )
-    if await fetch_mask_definition_by_idx(pool, mask_idx) is None:
-        raise _submission_bad_input(
-            f"action_context names {SYLPH_MASK_IDX_BINDING} {mask_idx}, which does not exist"
-        )
-    await _require_masked_query(
-        pool, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx, binding=SYLPH_MASK_IDX_BINDING
+    await _consume_mask(
+        pool,
+        work_ticket_idx=work_ticket_idx,
+        prep_sample_idx=prep_sample_idx,
+        bound=bound,
+        binding=SYLPH_MASK_IDX_BINDING,
+        purpose="which of the prep_sample's reads are profiled",
     )
-    await _persist_mask_idx(pool, work_ticket_idx, mask_idx)
     row = await _resolve_sylph_database(
         pool,
         reference_idx=reference_idx,

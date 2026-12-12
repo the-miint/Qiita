@@ -42,7 +42,6 @@ from ._alignment import (
     ASSEMBLY_PROCESSING_IDX_BINDING,
     _create_alignment_gate_pending,
     _require_assembly_subject,
-    _require_masked_query,
     _resolve_denovo_alignment_idx,
     _workflow_writes_alignment_gate,
 )
@@ -93,6 +92,7 @@ from ._feature_table import (
 from ._mask import (
     LIMA_ARGS_BINDING,
     MASK_IDX_BINDING,
+    _consume_mask,
     _mint_read_mask,
     _persist_mask_idx,
     _record_mask_gate_empty,
@@ -760,7 +760,7 @@ async def run_workflow(
                 )
             if minted_processing_idx is None:
                 # Per-ticket backstop for the load-time refusal on ActionDefinition
-                # (`_assembly_gate_declares_a_processing_identity`), which owns the
+                # (`_processing_keyed_gate_declares_a_processing_identity`), which owns the
                 # argument and which `_fetch_action` applies to the qiita.action row
                 # as well. `_workflow_writes_assembly_gate` and
                 # `_workflow_needs_processing` are independent reads of
@@ -836,36 +836,25 @@ async def run_workflow(
                     f"prep_sample-scoped; got {scope_target['kind']!r}"
                 )
             prep_sample_idx = scope_target["prep_sample_idx"]
-            if bound.get(ALIGN_MASK_IDX_BINDING) is None:
-                raise _submission_bad_input(
-                    f"a de novo alignment workflow requires {ALIGN_MASK_IDX_BINDING!r} "
-                    "in action_context: it selects which of the sample's reads are "
-                    "aligned"
-                )
             if bound.get(ASSEMBLY_PROCESSING_IDX_BINDING) is None:
                 raise _submission_bad_input(
                     "a de novo alignment workflow requires "
                     f"{ASSEMBLY_PROCESSING_IDX_BINDING!r} in action_context: it selects "
                     "which assembly run's contigs are the subject"
                 )
-            denovo_mask_idx = int(bound[ALIGN_MASK_IDX_BINDING])
-            if await fetch_mask_definition_by_idx(pool, denovo_mask_idx) is None:
-                raise _submission_bad_input(
-                    f"action_context names {ALIGN_MASK_IDX_BINDING} {denovo_mask_idx}, "
-                    "which does not exist"
-                )
-            # The mask CONFIG existing is not the mask having RUN on this sample. Both
-            # refusals come before the writes below, and before the mask column, since
-            # neither has a terminal-but-not-a-failure exit to preserve a column for.
-            await _require_masked_query(
-                pool, mask_idx=denovo_mask_idx, prep_sample_idx=prep_sample_idx
-            )
-            # Persist the CONSUMED mask onto the ticket BEFORE the assembly-gate check,
+            # The consumed mask is recorded on the ticket BEFORE the assembly-gate check,
             # for the reason the staged-masked-reads branch above persists before its
             # resolver: the check has a terminal exit that is not a failure (a run that
             # assembled nothing lands the ticket in NO_DATA), and persisting afterwards
             # would leave that ticket's mask column NULL forever.
-            await _persist_mask_idx(pool, work_ticket_idx, denovo_mask_idx)
+            await _consume_mask(
+                pool,
+                work_ticket_idx=work_ticket_idx,
+                prep_sample_idx=prep_sample_idx,
+                bound=bound,
+                binding=ALIGN_MASK_IDX_BINDING,
+                purpose="which of the prep_sample's reads are aligned",
+            )
             # Terminal-but-not-a-failure and bad-input both live in this one call, and
             # it runs BEFORE the mint so no alignment_sample row is left at 'pending'
             # for a run that will never move it.

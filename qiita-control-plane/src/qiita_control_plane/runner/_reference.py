@@ -123,23 +123,33 @@ async def _resolve_reference_index_path(
     await _require_active_reference(
         pool, reference_idx, purpose=f"to resolve its {index_type!r} index"
     )
-    fs_path = await pool.fetchval(
-        "SELECT fs_path FROM qiita.reference_index"
+    row = await _newest_reference_index(pool, reference_idx, index_type)
+    if row is None:
+        raise ReferenceIndexNotBuilt(
+            f"reference {reference_idx} has no {index_type!r} index built yet"
+        )
+    return row["fs_path"]
+
+
+async def _newest_reference_index(
+    pool: asyncpg.Pool | asyncpg.Connection, reference_idx: int, index_type: str
+) -> asyncpg.Record | None:
+    """The newest whole-reference `index_type` row of the reference
+    (`reference_index_idx, reference_idx, fs_path, params`), or None. Newest and
+    unsharded as `_resolve_reference_index_path` says; the caller checks the reference."""
+    return await pool.fetchrow(
+        "SELECT reference_index_idx, reference_idx, fs_path, params"
+        " FROM qiita.reference_index"
         " WHERE reference_idx = $1 AND index_type = $2 AND shard_id IS NULL"
         " ORDER BY created_at DESC, reference_index_idx DESC"
         " LIMIT 1",
         reference_idx,
         index_type,
     )
-    if fs_path is None:
-        raise ReferenceIndexNotBuilt(
-            f"reference {reference_idx} has no {index_type!r} index built yet"
-        )
-    return fs_path
 
 
-def _coerce_reference_idx(value: Any, field: str) -> int:
-    """Validate a host-filter reference idx pulled from `action_context`. `type(...)
+def _coerce_positive_idx(value: Any, field: str) -> int:
+    """Validate an idx pulled from `action_context` (a reference's, a mask's). `type(...)
     is int` (not isinstance) rejects a JSON bool — an int subclass — rather than
     silently treating it as 0/1. Raises a SUBMISSION BAD_INPUT on a missing /
     non-positive / wrong-typed value."""
@@ -246,7 +256,7 @@ async def _resolve_host_filter_two_reference(
     bound: dict[str, Path] = {
         "host_rype_path": await _resolve_required_host_index(
             pool,
-            _coerce_reference_idx(rype_idx, "host_rype_reference_idx"),
+            _coerce_positive_idx(rype_idx, "host_rype_reference_idx"),
             HOST_FILTER_INDEX_TYPE_RYPE,
             "host_rype_reference_idx",
         )
@@ -254,7 +264,7 @@ async def _resolve_host_filter_two_reference(
     if minimap2_idx is not None:
         bound["host_minimap2_path"] = await _resolve_required_host_index(
             pool,
-            _coerce_reference_idx(minimap2_idx, "host_minimap2_reference_idx"),
+            _coerce_positive_idx(minimap2_idx, "host_minimap2_reference_idx"),
             HOST_FILTER_INDEX_TYPE_MINIMAP2,
             "host_minimap2_reference_idx",
         )
@@ -291,7 +301,7 @@ async def _resolve_syndna_index(
     return {
         SYNDNA_MINIMAP2_BINDING: await _resolve_required_host_index(
             pool,
-            _coerce_reference_idx(syndna_idx, "syndna_reference_idx"),
+            _coerce_positive_idx(syndna_idx, "syndna_reference_idx"),
             HOST_FILTER_INDEX_TYPE_MINIMAP2,
             "syndna_reference_idx",
         )
@@ -306,7 +316,7 @@ async def _resolve_host_filter_legacy(
     `host_reference_idx` names ONE active reference; bind whichever of its
     rype/minimap2 indexes exist (>=1 required; a missing one skips that stage).
     Preserved for 1.1.0 back-compat. See `_resolve_host_filter_indexes`."""
-    host_reference_idx = _coerce_reference_idx(host_reference_idx, "host_reference_idx")
+    host_reference_idx = _coerce_positive_idx(host_reference_idx, "host_reference_idx")
 
     # Resolve each index type independently: a host reference may carry only one
     # (rype-only / minimap2-only). A missing index type (ReferenceIndexNotBuilt)
@@ -480,7 +490,7 @@ async def _resolve_sharded_align_index_bindings(
         )
     try:
         router_paths, shard_directory = await _resolve_sharded_align_indexes(
-            pool, _coerce_reference_idx(reference_idx, "align_reference_idx"), str(aligner)
+            pool, _coerce_positive_idx(reference_idx, "align_reference_idx"), str(aligner)
         )
     except ReferenceNotFound as exc:
         raise _submission_bad_input(

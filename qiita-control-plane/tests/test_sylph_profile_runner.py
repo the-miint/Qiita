@@ -2,7 +2,7 @@
 qiita.sylph_sample gate.
 
 What a sylph ticket must have settled before its first step runs: the mask completed
-for the sample, a database built at the rate `sylph_profile` reads, and a run identity
+for the prep_sample, a database built at the rate `sylph_profile` reads, and a run identity
 that names that database, fixed for the ticket's later dispatches. Then the gate's
 three writes.
 """
@@ -20,13 +20,20 @@ from qiita_common.models import INDEX_TYPE_SYLPH
 from qiita_common.sylph_constants import (
     SYLPH_INDEX_PATH_BINDING,
     SYLPH_MASK_IDX_BINDING,
+    SYLPH_PARAM_C,
+    SYLPH_PARAM_K,
     SYLPH_PROFILE_C,
+    SYLPH_PROFILE_K,
     SYLPH_PROFILE_SETTINGS,
     SYLPH_REFERENCE_IDX_BINDING,
     SYLPH_REFERENCE_INDEX_IDX_BINDING,
 )
 
 from qiita_control_plane.actions.library import finalize_sylph_sample_gate
+from qiita_control_plane.actions.reference import (
+    ReferenceDeleteBlocked,
+    assert_reference_deletable,
+)
 from qiita_control_plane.repositories.block import (
     create_mask_sample_pending,
     upsert_mask_sample_completed,
@@ -56,7 +63,7 @@ _ACTION_VERSION = "1.0.0"
 
 
 @pytest_asyncio.fixture
-async def sample(postgres_pool):
+async def seeded(postgres_pool):
     """A principal, a sequenced prep_sample, a mask completed for it, and an active
     reference with one sylph database built at `SYLPH_PROFILE_C`."""
     pool = postgres_pool
@@ -94,22 +101,24 @@ async def _seed_reference(pool, principal_idx: int, *, status: str = "active") -
     )
 
 
-async def _seed_database(pool, reference_idx: int, *, c: int = SYLPH_PROFILE_C) -> int:
+async def _seed_database(
+    pool, reference_idx: int, *, k: int = SYLPH_PROFILE_K, c: int = SYLPH_PROFILE_C
+) -> int:
     return await pool.fetchval(
         "INSERT INTO qiita.reference_index (reference_idx, index_type, fs_path, params)"
         " VALUES ($1, $2, $3, $4::jsonb) RETURNING reference_index_idx",
         reference_idx,
         INDEX_TYPE_SYLPH,
         f"/derived/references/{reference_idx}/sylph/{uuid.uuid4().hex}.syl2db",
-        json.dumps({"k": 31, "c": c, "two_stage": True}),
+        json.dumps({SYLPH_PARAM_K: k, SYLPH_PARAM_C: c, "two_stage": True}),
     )
 
 
-async def _seed_ticket(sample) -> int:
+async def _seed_ticket(seeded) -> int:
     """A prep_sample-scoped ticket under an action of its own: one non-terminal ticket
     per (scope target, action) is admitted, and tests here need several."""
     action_id = f"sylph-act-{secrets.token_hex(4)}"
-    await sample["pool"].execute(
+    await seeded["pool"].execute(
         "INSERT INTO qiita.action"
         " (action_id, version, target_kind, scopes, audience, context_schema, steps,"
         "  cpu_ceiling, mem_ceiling_gb, walltime_ceiling, success_status, failure_status)"
@@ -118,42 +127,42 @@ async def _seed_ticket(sample) -> int:
         action_id,
         '{"service": false, "human_roles": ["system_admin"]}',
     )
-    return await sample["pool"].fetchval(
+    return await seeded["pool"].fetchval(
         "INSERT INTO qiita.work_ticket"
         " (action_id, action_version, originator_principal_idx, scope_target_kind,"
         "  prep_sample_idx)"
         " VALUES ($1, '1.0.0', $2, 'prep_sample', $3) RETURNING work_ticket_idx",
         action_id,
-        sample["principal_idx"],
-        sample["prep_sample_idx"],
+        seeded["principal_idx"],
+        seeded["prep_sample_idx"],
     )
 
 
-def _bound(sample, **overrides) -> dict:
+def _bound(seeded, **overrides) -> dict:
     return {
-        SYLPH_MASK_IDX_BINDING: sample["mask_idx"],
-        SYLPH_REFERENCE_IDX_BINDING: sample["reference_idx"],
+        SYLPH_MASK_IDX_BINDING: seeded["mask_idx"],
+        SYLPH_REFERENCE_IDX_BINDING: seeded["reference_idx"],
         **overrides,
     }
 
 
-async def _resolve(sample, work_ticket_idx: int, **overrides) -> dict:
+async def _resolve(seeded, work_ticket_idx: int, **overrides) -> dict:
     return await _resolve_sylph_profile(
-        sample["pool"],
+        seeded["pool"],
         work_ticket_idx=work_ticket_idx,
-        prep_sample_idx=sample["prep_sample_idx"],
-        bound=_bound(sample, **overrides),
+        prep_sample_idx=seeded["prep_sample_idx"],
+        bound=_bound(seeded, **overrides),
     )
 
 
-async def _dispatch(sample, work_ticket_idx: int) -> dict:
+async def _dispatch(seeded, work_ticket_idx: int) -> dict:
     """The runner's pre-loop sequence for one dispatch: resolve, then mint and record
     the processing on the ticket."""
-    bound = _bound(sample)
-    bound.update(await _resolve(sample, work_ticket_idx))
+    bound = _bound(seeded)
+    bound.update(await _resolve(seeded, work_ticket_idx))
     bound.update(
         await _mint_processing_idx(
-            sample["pool"],
+            seeded["pool"],
             action_id=_ACTION_ID,
             action_version=_ACTION_VERSION,
             bound=bound,
@@ -170,76 +179,76 @@ async def _bad_input(coro) -> str:
     return exc.value.reason
 
 
-async def test_resolve_binds_the_newest_database(sample):
-    newer = await _seed_database(sample["pool"], sample["reference_idx"])
-    bindings = await _resolve(sample, await _seed_ticket(sample))
+async def test_resolve_binds_the_newest_database(seeded):
+    newer = await _seed_database(seeded["pool"], seeded["reference_idx"])
+    bindings = await _resolve(seeded, await _seed_ticket(seeded))
     assert bindings[SYLPH_REFERENCE_INDEX_IDX_BINDING] == newer
-    path = await sample["pool"].fetchval(
+    path = await seeded["pool"].fetchval(
         "SELECT fs_path FROM qiita.reference_index WHERE reference_index_idx = $1", newer
     )
     assert bindings[SYLPH_INDEX_PATH_BINDING] == path
 
 
-async def test_resolve_records_the_consumed_mask_on_the_ticket(sample):
-    ticket = await _seed_ticket(sample)
-    await _resolve(sample, ticket)
-    recorded = await sample["pool"].fetchval(
+async def test_resolve_records_the_consumed_mask_on_the_ticket(seeded):
+    ticket = await _seed_ticket(seeded)
+    await _resolve(seeded, ticket)
+    recorded = await seeded["pool"].fetchval(
         "SELECT mask_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1", ticket
     )
-    assert recorded == sample["mask_idx"]
+    assert recorded == seeded["mask_idx"]
 
 
-async def test_processing_params_name_the_mask_reference_database_and_settings(sample):
-    bound = await _dispatch(sample, await _seed_ticket(sample))
-    params = await sample["pool"].fetchval(
+async def test_processing_params_name_the_mask_reference_database_and_settings(seeded):
+    bound = await _dispatch(seeded, await _seed_ticket(seeded))
+    params = await seeded["pool"].fetchval(
         "SELECT params FROM qiita.processing WHERE processing_idx = $1", bound["processing_idx"]
     )
     params = json.loads(params) if isinstance(params, str) else params
     assert params == {
         "workflow": _ACTION_ID,
         "version": _ACTION_VERSION,
-        SYLPH_MASK_IDX_BINDING: sample["mask_idx"],
-        SYLPH_REFERENCE_IDX_BINDING: sample["reference_idx"],
-        SYLPH_REFERENCE_INDEX_IDX_BINDING: sample["database"],
+        SYLPH_MASK_IDX_BINDING: seeded["mask_idx"],
+        SYLPH_REFERENCE_IDX_BINDING: seeded["reference_idx"],
+        SYLPH_REFERENCE_INDEX_IDX_BINDING: seeded["database"],
         **SYLPH_PROFILE_SETTINGS,
     }
 
 
-async def test_a_ticket_keeps_its_database_across_dispatches(sample):
+async def test_a_ticket_keeps_its_database_across_dispatches(seeded):
     """A database built after a ticket's first dispatch does not move it: the redrive
     resolves the database its processing names and re-mints the same processing. A new
     ticket takes the newer database, and is a different run."""
-    ticket = await _seed_ticket(sample)
-    first = await _dispatch(sample, ticket)
-    newer = await _seed_database(sample["pool"], sample["reference_idx"])
-    again = await _dispatch(sample, ticket)
-    assert again[SYLPH_REFERENCE_INDEX_IDX_BINDING] == sample["database"]
+    ticket = await _seed_ticket(seeded)
+    first = await _dispatch(seeded, ticket)
+    newer = await _seed_database(seeded["pool"], seeded["reference_idx"])
+    again = await _dispatch(seeded, ticket)
+    assert again[SYLPH_REFERENCE_INDEX_IDX_BINDING] == seeded["database"]
     assert again["processing_idx"] == first["processing_idx"]
-    other = await _dispatch(sample, await _seed_ticket(sample))
+    other = await _dispatch(seeded, await _seed_ticket(seeded))
     assert other[SYLPH_REFERENCE_INDEX_IDX_BINDING] == newer
     assert other["processing_idx"] != first["processing_idx"]
 
 
-async def test_same_inputs_on_another_ticket_are_the_same_run(sample):
-    first = await _dispatch(sample, await _seed_ticket(sample))
-    second = await _dispatch(sample, await _seed_ticket(sample))
+async def test_same_inputs_on_another_ticket_are_the_same_run(seeded):
+    first = await _dispatch(seeded, await _seed_ticket(seeded))
+    second = await _dispatch(seeded, await _seed_ticket(seeded))
     assert second["processing_idx"] == first["processing_idx"]
 
 
-async def test_refuses_without_a_mask(sample):
+async def test_refuses_without_a_mask(seeded):
     reason = await _bad_input(
         _resolve_sylph_profile(
-            sample["pool"],
-            work_ticket_idx=await _seed_ticket(sample),
-            prep_sample_idx=sample["prep_sample_idx"],
-            bound={SYLPH_REFERENCE_IDX_BINDING: sample["reference_idx"]},
+            seeded["pool"],
+            work_ticket_idx=await _seed_ticket(seeded),
+            prep_sample_idx=seeded["prep_sample_idx"],
+            bound={SYLPH_REFERENCE_IDX_BINDING: seeded["reference_idx"]},
         )
     )
     assert SYLPH_MASK_IDX_BINDING in reason
 
 
-async def test_refuses_a_mask_not_completed_for_the_sample(sample):
-    pool = sample["pool"]
+async def test_refuses_a_mask_not_completed_for_the_sample(seeded):
+    pool = seeded["pool"]
     pending = await seed_legacy_mask_definition(
         pool,
         params={
@@ -247,47 +256,54 @@ async def test_refuses_a_mask_not_completed_for_the_sample(sample):
             "filter_version": "1.0.0",
             "s": secrets.token_hex(4),
         },
-        created_by_idx=sample["principal_idx"],
+        created_by_idx=seeded["principal_idx"],
     )
     async with pool.acquire() as conn, conn.transaction():
         await create_mask_sample_pending(
-            conn, mask_idx=pending, prep_sample_idxs=[sample["prep_sample_idx"]]
+            conn, mask_idx=pending, prep_sample_idxs=[seeded["prep_sample_idx"]]
         )
     reason = await _bad_input(
-        _resolve(sample, await _seed_ticket(sample), **{SYLPH_MASK_IDX_BINDING: pending})
+        _resolve(seeded, await _seed_ticket(seeded), **{SYLPH_MASK_IDX_BINDING: pending})
     )
     assert f"{SYLPH_MASK_IDX_BINDING} {pending} is not masked-complete" in reason
 
 
-async def test_refuses_a_reference_with_no_database(sample):
-    bare = await _seed_reference(sample["pool"], sample["principal_idx"])
+async def test_refuses_a_reference_with_no_database(seeded):
+    bare = await _seed_reference(seeded["pool"], seeded["principal_idx"])
     reason = await _bad_input(
-        _resolve(sample, await _seed_ticket(sample), **{SYLPH_REFERENCE_IDX_BINDING: bare})
+        _resolve(seeded, await _seed_ticket(seeded), **{SYLPH_REFERENCE_IDX_BINDING: bare})
     )
     assert "has no sylph database" in reason
 
 
-async def test_refuses_a_reference_that_is_not_active(sample):
-    indexing = await _seed_reference(sample["pool"], sample["principal_idx"], status="indexing")
-    await _seed_database(sample["pool"], indexing)
+async def test_refuses_a_reference_that_is_not_active(seeded):
+    indexing = await _seed_reference(seeded["pool"], seeded["principal_idx"], status="indexing")
+    await _seed_database(seeded["pool"], indexing)
     reason = await _bad_input(
-        _resolve(sample, await _seed_ticket(sample), **{SYLPH_REFERENCE_IDX_BINDING: indexing})
+        _resolve(seeded, await _seed_ticket(seeded), **{SYLPH_REFERENCE_IDX_BINDING: indexing})
     )
     assert "must be 'active'" in reason
 
 
-async def test_refuses_a_database_built_below_the_profile_rate(sample):
+async def test_refuses_a_database_built_below_the_profile_rate(seeded):
     """A database below the reads' c ends the process inside sylph (duckdb-miint#566),
     so it is refused here."""
-    low = await _seed_database(sample["pool"], sample["reference_idx"], c=10)
-    reason = await _bad_input(_resolve(sample, await _seed_ticket(sample)))
-    assert f"sylph database {low} was built at c=10" in reason
+    low = await _seed_database(seeded["pool"], seeded["reference_idx"], c=10)
+    reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
+    assert f"sylph database {low} was built at k={SYLPH_PROFILE_K}, c=10" in reason
 
 
-async def test_gate_pending_then_completed(sample):
-    pool = sample["pool"]
-    bound = await _dispatch(sample, await _seed_ticket(sample))
-    key = {"processing_idx": bound["processing_idx"], "prep_sample_idx": sample["prep_sample_idx"]}
+async def test_refuses_a_database_built_at_another_k(seeded):
+    """sylph ends the process on a k mismatch too (its `get_stats` exits on either)."""
+    other_k = await _seed_database(seeded["pool"], seeded["reference_idx"], k=21)
+    reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
+    assert f"sylph database {other_k} was built at k=21" in reason
+
+
+async def test_gate_pending_then_completed(seeded):
+    pool = seeded["pool"]
+    bound = await _dispatch(seeded, await _seed_ticket(seeded))
+    key = {"processing_idx": bound["processing_idx"], "prep_sample_idx": seeded["prep_sample_idx"]}
     await _create_sylph_gate_pending(pool, **key)
     assert await fetch_sylph_sample_state(pool, **key) == SYLPH_SAMPLE_PENDING
     await finalize_sylph_sample_gate(pool, **key)
@@ -297,10 +313,10 @@ async def test_gate_pending_then_completed(sample):
     assert await fetch_sylph_sample_state(pool, **key) == SYLPH_SAMPLE_COMPLETED
 
 
-async def test_no_data_closes_a_pending_row_and_reopens_on_the_next_run(sample):
-    pool = sample["pool"]
-    bound = await _dispatch(sample, await _seed_ticket(sample))
-    key = {"processing_idx": bound["processing_idx"], "prep_sample_idx": sample["prep_sample_idx"]}
+async def test_no_data_closes_a_pending_row_and_reopens_on_the_next_run(seeded):
+    pool = seeded["pool"]
+    bound = await _dispatch(seeded, await _seed_ticket(seeded))
+    key = {"processing_idx": bound["processing_idx"], "prep_sample_idx": seeded["prep_sample_idx"]}
     await _create_sylph_gate_pending(pool, **key)
     await _record_sylph_gate_no_data(pool, **key)
     assert await fetch_sylph_sample_state(pool, **key) == SYLPH_SAMPLE_NO_DATA
@@ -308,28 +324,38 @@ async def test_no_data_closes_a_pending_row_and_reopens_on_the_next_run(sample):
     assert await fetch_sylph_sample_state(pool, **key) == SYLPH_SAMPLE_PENDING
 
 
-async def test_no_data_leaves_a_completed_row(sample):
-    pool = sample["pool"]
-    bound = await _dispatch(sample, await _seed_ticket(sample))
-    key = {"processing_idx": bound["processing_idx"], "prep_sample_idx": sample["prep_sample_idx"]}
+async def test_no_data_leaves_a_completed_row(seeded):
+    pool = seeded["pool"]
+    bound = await _dispatch(seeded, await _seed_ticket(seeded))
+    key = {"processing_idx": bound["processing_idx"], "prep_sample_idx": seeded["prep_sample_idx"]}
     await _create_sylph_gate_pending(pool, **key)
     await finalize_sylph_sample_gate(pool, **key)
     await _record_sylph_gate_no_data(pool, **key)
     assert await fetch_sylph_sample_state(pool, **key) == SYLPH_SAMPLE_COMPLETED
 
 
-async def test_finalize_refuses_a_missing_gate_row(sample):
-    bound = await _dispatch(sample, await _seed_ticket(sample))
+async def test_finalize_refuses_a_missing_gate_row(seeded):
+    bound = await _dispatch(seeded, await _seed_ticket(seeded))
     with pytest.raises(RuntimeError, match="sylph_sample gate row missing"):
         await finalize_sylph_sample_gate(
-            sample["pool"],
+            seeded["pool"],
             processing_idx=bound["processing_idx"],
-            prep_sample_idx=sample["prep_sample_idx"],
+            prep_sample_idx=seeded["prep_sample_idx"],
         )
 
 
-async def test_accepts_a_database_built_above_the_profile_rate(sample):
-    """sylph refuses only a database below the reads' c; a coarser one profiles."""
-    coarse = await _seed_database(sample["pool"], sample["reference_idx"], c=2 * SYLPH_PROFILE_C)
-    bindings = await _resolve(sample, await _seed_ticket(sample))
+async def test_accepts_a_database_built_above_the_profile_rate(seeded):
+    """The refusal is of a database below the reads' c; a coarser one profiles."""
+    coarse = await _seed_database(seeded["pool"], seeded["reference_idx"], c=2 * SYLPH_PROFILE_C)
+    bindings = await _resolve(seeded, await _seed_ticket(seeded))
     assert bindings[SYLPH_REFERENCE_INDEX_IDX_BINDING] == coarse
+
+
+async def test_a_profiled_reference_cannot_be_deleted(seeded):
+    """A sylph run names its reference only in its processing params (the ticket is
+    prep_sample-scoped), and its lake rows are keyed on the reference's genomes."""
+    await assert_reference_deletable(seeded["pool"], seeded["reference_idx"], force=True)
+    await _dispatch(seeded, await _seed_ticket(seeded))
+    with pytest.raises(ReferenceDeleteBlocked, match="sylph profile run") as exc:
+        await assert_reference_deletable(seeded["pool"], seeded["reference_idx"], force=True)
+    assert exc.value.sylph_profiles == 1

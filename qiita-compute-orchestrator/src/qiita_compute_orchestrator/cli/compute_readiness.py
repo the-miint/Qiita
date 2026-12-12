@@ -555,7 +555,7 @@ rm -f "$MIINT_BOUNDARY_PROBE"
 # invoking it writes a database file.
 {sylph_probe}
 
-# `sylph-profile` profiles a sample's reads with `sylph_profile`. Registration only:
+# `sylph-profile` profiles a prep_sample's reads with `sylph_profile`. Registration only:
 # invoking it needs a database.
 {sylph_profile_probe}
 

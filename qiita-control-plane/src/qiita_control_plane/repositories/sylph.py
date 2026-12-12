@@ -3,7 +3,7 @@
 One row per (processing_idx, prep_sample): 'pending' when the runner mints the run
 identity, 'completed' when the run's terminal `finalize-sylph-sample` action closes
 it after register-files, 'no_data' when the runner closes it on the job's StepNoData.
-What sylph reported for the sample is in the lake's `sylph_profile`, not here.
+What sylph reported for the prep_sample is in the lake's `sylph_profile`, not here.
 """
 
 from __future__ import annotations
@@ -64,9 +64,12 @@ async def complete_sylph_sample(
 async def close_sylph_sample_no_data(
     conn: asyncpg.Connection, *, processing_idx: int, prep_sample_idx: int
 ) -> str | None:
-    """Write 'no_data' over a 'pending' row, returning None; return the standing state
-    instead when the row is 'completed', which a later run that found nothing must not
-    overwrite, since the earlier run's rows are still in the lake."""
+    """Write 'no_data' over a 'pending' row, or insert the row at 'no_data' when it is
+    missing, returning None; return the standing state instead when the row is
+    'completed', which a later run that found nothing must not overwrite, since the
+    earlier run's rows are still in the lake. Unlike `complete_sylph_sample` a missing
+    row is written, not refused: this runs from the runner's StepNoData handler, where
+    a raise leaves the ticket in PROCESSING."""
     require_transaction(conn)
     standing = await conn.fetchval(
         "SELECT state FROM qiita.sylph_sample"
