@@ -1,6 +1,6 @@
 ### Added
 
-- **A sylph database can be built for a reference (#TBD).** The `build-sylph-index`
+- **A sylph database can be built for a reference (#1063).** The `build-sylph-index`
   workflow (system_admin, `reference:write`) builds a two-stage `.syl2db` for an active reference,
   one genome per `genome_idx`, from the reference's sequences in the lake, leaving out
   features with no genome and every feature excluded when the ticket first runs. It is
