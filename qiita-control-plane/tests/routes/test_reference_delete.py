@@ -1353,8 +1353,8 @@ async def _delete_with_mask_storing(client, postgres_pool, human_admin_session, 
 async def test_a_value_that_is_not_the_reference_as_a_decimal_does_not_block_a_delete(
     client, postgres_pool, human_admin_session, names_reference, block, spell
 ):
-    """The delete compares a stored value as a number only when it reads as a decimal one,
-    so another string there is skipped, not a cast error for the delete of any reference."""
+    """A value that does not read as a decimal is skipped rather than a cast error, and a
+    decimal that is not the reference_idx does not match; neither blocks the delete."""
     resp = await _delete_with_mask_storing(
         client, postgres_pool, human_admin_session, lambda idx: names_reference(spell(idx))
     )
