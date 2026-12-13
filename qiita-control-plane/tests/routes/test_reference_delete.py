@@ -1305,30 +1305,60 @@ async def test_delete_reference_blocked_by_a_read_mask_naming_it(
         )
 
 
-async def test_a_mask_storing_another_syndna_shape_does_not_break_a_delete(
-    client, postgres_pool, human_admin_session
-):
-    """The delete compares a stored value as a number only when it reads as one, so a mask
-    storing another string there is not a cast error for the delete of any reference."""
+_NAMES_REFERENCE_AS = pytest.mark.parametrize(
+    ("names_reference", "block"),
+    [
+        (lambda value: {"resolved_syndna": {"reference_idx": value}}, _SYNDNA_BLOCK),
+        (lambda value: {"host_rype_reference_idx": value}, _MASK_BLOCK),
+    ],
+    ids=["syndna", "host-rype"],
+)
+
+
+async def _delete_with_mask_storing(client, postgres_pool, human_admin_session, params_for):
+    """Mint a mask whose settings `params_for(ref_idx)` builds, DELETE the reference, and
+    return the response."""
     from qiita_control_plane.repositories.mask_definition import mint_mask_definition
 
-    ref_idx = await _create_ref(client, f"del-malformed-syndna-{uuid.uuid4()}")
+    ref_idx = await _create_ref(client, f"del-stored-ref-{uuid.uuid4()}")
     version = f"v-{uuid.uuid4()}"
     async with postgres_pool.acquire() as conn:
         mask = await mint_mask_definition(
             conn,
             filter_workflow="ref-delete-test",
             filter_version=version,
-            params={"filter_version": version, "resolved_syndna": {"reference_idx": "abc"}},
+            params={"filter_version": version, **params_for(ref_idx)},
             principal_idx=human_admin_session["principal_idx"],
         )
     try:
-        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
-        assert resp.status_code == 200, resp.text
+        return await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
     finally:
         await postgres_pool.execute(
             "DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask["mask_idx"]
         )
+
+
+@pytest.mark.parametrize(
+    "spell",
+    [
+        lambda idx: "abc",
+        lambda idx: "1e3",
+        lambda idx: "NaN",
+        lambda idx: f"\u2003{idx}",
+        lambda idx: f"{idx}.5",
+    ],
+    ids=["word", "exponent", "nan", "non-ascii-space", "other-number"],
+)
+@_NAMES_REFERENCE_AS
+async def test_a_value_that_is_not_the_reference_as_a_decimal_does_not_block_a_delete(
+    client, postgres_pool, human_admin_session, names_reference, block, spell
+):
+    """The delete compares a stored value as a number only when it reads as a decimal one,
+    so another string there is skipped, not a cast error for the delete of any reference."""
+    resp = await _delete_with_mask_storing(
+        client, postgres_pool, human_admin_session, lambda idx: names_reference(spell(idx))
+    )
+    assert resp.status_code == 200, resp.text
 
 
 @pytest.mark.parametrize(
@@ -1343,38 +1373,17 @@ async def test_a_mask_storing_another_syndna_shape_does_not_break_a_delete(
     ],
     ids=["string", "leading-zero", "leading-space", "plus", "trailing-space", "float"],
 )
-@pytest.mark.parametrize(
-    "names_reference",
-    [
-        lambda value: {"resolved_syndna": {"reference_idx": value}},
-        lambda value: {"host_rype_reference_idx": value},
-    ],
-    ids=["syndna", "host-rype"],
-)
-async def test_a_reference_stored_in_another_spelling_still_blocks_a_delete(
-    client, postgres_pool, human_admin_session, names_reference, spell
+@_NAMES_REFERENCE_AS
+async def test_a_reference_stored_as_another_decimal_spelling_still_blocks_a_delete(
+    client, postgres_pool, human_admin_session, names_reference, block, spell
 ):
-    """The gate counts a reference_idx stored in any spelling of its number, as a string the
-    SynDNA reader resolves or as a JSON number with a fraction part."""
-    from qiita_control_plane.repositories.mask_definition import mint_mask_definition
-
-    ref_idx = await _create_ref(client, f"del-string-ref-{uuid.uuid4()}")
-    version = f"v-{uuid.uuid4()}"
-    async with postgres_pool.acquire() as conn:
-        mask = await mint_mask_definition(
-            conn,
-            filter_workflow="ref-delete-test",
-            filter_version=version,
-            params={"filter_version": version, **names_reference(spell(ref_idx))},
-            principal_idx=human_admin_session["principal_idx"],
-        )
-    try:
-        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
-        assert resp.status_code == 409, resp.text
-    finally:
-        await postgres_pool.execute(
-            "DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask["mask_idx"]
-        )
+    """The gate counts a reference_idx stored as a decimal string the SynDNA reader
+    resolves or as a JSON number with a fraction part."""
+    resp = await _delete_with_mask_storing(
+        client, postgres_pool, human_admin_session, lambda idx: names_reference(spell(idx))
+    )
+    assert resp.status_code == 409, resp.text
+    assert block in resp.json()["detail"]
 
 
 async def _set_status(client, url, status, reason=None):
