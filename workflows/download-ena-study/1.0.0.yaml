@@ -105,9 +105,9 @@ steps:
     outputs: [read_staging_dir, run_outcomes]
     baseline_resources:
       # Bounded-concurrent per-run loop (`run_concurrency` runs fetched at
-      # once, default 4, 2 DuckDB threads each; mem_gb is split across the
-      # slots from the cgroup — see per_slot_caps in
-      # qiita_compute_orchestrator/read_staging.py).
+      # once, default 4; DuckDB threads per slot are the job's `_DUCKDB_THREADS`
+      # and `_SRA_DUCKDB_THREADS`; mem_gb is split across the slots from the
+      # cgroup — see per_slot_caps in qiita_compute_orchestrator/read_staging.py).
       # Network-bound, so walltime is sized well above ingest_reads' local-parse
       # PT8H baseline to cover a pool of real-world-sized public runs over the network.
       # mem_gb tracks ingest_reads' baseline (bcl-convert/1.0.0.yaml) -- the two

@@ -75,15 +75,18 @@ reusing a pool's existing ticket keep the value the ticket was built with (4 if 
 step's memory is a fixed allocation divided across the slots, so more concurrency means
 less memory per run, and scratch disk grows with it:
 
-| `run_concurrency` | GB per run at 56 GB | DuckDB threads (total) |
-|---|---|---|
-| 1 | 53 | 2 |
-| 4 (default) | 12 | 8 |
-| 8 (max) | 5 | 16 |
+| `run_concurrency` | GB per run at 56 GB | DuckDB threads reading ENA or sorting (total) | DuckDB threads reading SRA (total) |
+|---|---|---|---|
+| 1 | 52 | 2 | 4 |
+| 4 (default) | 11 | 8 | 16 |
+| 8 (max) | 4 | 16 | 32 |
 
+A run read from SRA gets more DuckDB threads than one read from ENA or sorted; why, and
+what it costs, is on `_SRA_DUCKDB_THREADS` in
+`qiita-compute-orchestrator/src/qiita_compute_orchestrator/jobs/ingest_ena_reads.py`.
 Worst-case connections to ENA are 8 dispatch slots times this value, so raise it by
 measuring. Above 4 the step oversubscribes its 8 CPUs during sorts. Keep production at
-4: 8 concurrent sorts at 5 GB per run is untested.
+4: 8 concurrent sorts at 4 GB per run is untested.
 On the local backend all tickets share one executor, so the effective total is lower.
 
 A download ticket's roster read also waits at most 90 s
