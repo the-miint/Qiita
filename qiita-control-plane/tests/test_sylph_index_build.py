@@ -233,7 +233,7 @@ async def test_register_index_records_a_sylph_row(postgres_pool, reference):
             INDEX_TYPE_SYLPH,
         )
         assert [r["fs_path"] for r in paths] == ["/d/1.syl2db", "/d/2.syl2db"]
-        with pytest.raises(ValueError, match="sylph"):
+        with pytest.raises(RuntimeError, match="sylph"):
             await _resolve_reference_index_path(postgres_pool, ref, INDEX_TYPE_SYLPH)
     finally:
         await postgres_pool.execute(

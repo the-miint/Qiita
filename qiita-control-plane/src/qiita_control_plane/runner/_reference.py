@@ -113,13 +113,16 @@ async def _resolve_reference_index_path(
       * ReferenceIndexNotBuilt (a ValueError subclass) — the reference is active
         but no `index_type` index exists yet. Narrower than the not-active case
         so `_resolve_host_filter_indexes` can treat a single missing index type
-        as "skip that stage" while still hard-failing a non-active reference."""
+        as "skip that stage" while still hard-failing a non-active reference.
+      * RuntimeError — `index_type` is neither rype nor minimap2."""
     if index_type not in (HOST_FILTER_INDEX_TYPE_RYPE, HOST_FILTER_INDEX_TYPE_MINIMAP2):
         # Newest-row is the rule for the host-filter indexes only. A krepp build has a
         # lifecycle and a path relative to the orchestrator's PATH_DERIVED; a sylph
         # database's current one is its newest build ticket's
-        # (`repositories.sylph_index.current_sylph_database`), not its newest row.
-        raise ValueError(
+        # (`repositories.sylph_index.current_sylph_database`), not its newest row. Not a
+        # ValueError: callers turn one into a user-facing refusal, and this is a caller
+        # passing a type no caller passes, so it fails as an internal error.
+        raise RuntimeError(
             f"_resolve_reference_index_path resolves only {HOST_FILTER_INDEX_TYPE_RYPE!r}"
             f" and {HOST_FILTER_INDEX_TYPE_MINIMAP2!r} indexes, not {index_type!r}"
         )
@@ -280,9 +283,9 @@ async def _resolve_syndna_index(
 ) -> dict[str, Path]:
     """Resolve the syndna spike-in minimap2 index when syndna is enabled, else {}.
 
-    A syndna reference is just another **minimap2** reference —
-    `_resolve_reference_index_path` is generic on `index_type`, so no new index type,
-    builder, or `derived_store` path is needed. Binds `syndna_minimap2_path` for the
+    A syndna reference is a **minimap2** reference, one of the types
+    `_resolve_reference_index_path` resolves, so no new index type, builder, or
+    `derived_store` path is needed. Binds `syndna_minimap2_path` for the
     syndna step's input. (The spike-in inserts are the subject sequences; a read
     aligning to one at high identity is a spike-in — see `jobs/syndna.py`.)
 

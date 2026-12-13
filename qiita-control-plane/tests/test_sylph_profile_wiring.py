@@ -40,8 +40,7 @@ def _sylph_profile_action():
 
 
 def test_context_refuses_an_undeclared_key():
-    """A key another workflow hashes (`trim`, `mask_idx`) would otherwise reach this
-    run's processing identity through the bound context."""
+    """The context schema refuses a key it does not declare."""
     schema = _sylph_profile_action().context_schema
     base = {"sylph_mask_idx": 3, "sylph_reference_idx": 7}
     assert validate_context(schema, base) == []
