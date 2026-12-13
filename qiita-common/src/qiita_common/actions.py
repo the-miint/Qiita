@@ -227,10 +227,9 @@ ALIGN_DENOVO_ACTION_ID = "align-denovo"
 # The sylph profile action's bare id (workflows/sylph-profile/<version>.yaml). Its
 # action_context names the reference whose sylph database it reads
 # (`sylph_reference_idx`), so a reader asking "which unfinished tickets may read this
-# database" keys on it (`repositories.sylph_index.delete_sylph_database`). The runner
-# recognizes the workflow by its `finalize-sylph-sample` step instead
-# (`runner._sylph._workflow_profiles_sylph`); a second workflow declaring that step
-# would be one this id does not name, and such a reader would need it too.
+# database" keys on it. The runner recognizes the workflow by its
+# `finalize-sylph-sample` step instead; a second workflow declaring that step would be
+# one this id does not name, and such a reader would need it too.
 SYLPH_PROFILE_ACTION_ID = "sylph-profile"
 
 

@@ -213,8 +213,9 @@ async def test_an_unknown_reference_is_refused(postgres_pool, tmp_path):
 
 
 async def test_register_index_records_a_sylph_row(postgres_pool, reference):
-    """The `reference_index.index_type` CHECK admits `sylph`, and
-    `_resolve_reference_index_path` reads the newest row back."""
+    """The `reference_index.index_type` CHECK admits `sylph`; a repeat registration
+    is the same row and another path a new one. The newest-row resolver refuses the
+    type: a sylph database's current one is its newest build ticket's."""
     from qiita_control_plane.actions.library import register_index
     from qiita_control_plane.runner._reference import _resolve_reference_index_path
 
@@ -225,9 +226,15 @@ async def test_register_index_records_a_sylph_row(postgres_pool, reference):
         again = await register_index(postgres_pool, ref, INDEX_TYPE_SYLPH, "/d/1.syl2db", params)
         await register_index(postgres_pool, ref, INDEX_TYPE_SYLPH, "/d/2.syl2db", params)
         assert first == again
-        assert await _resolve_reference_index_path(postgres_pool, ref, INDEX_TYPE_SYLPH) == (
-            "/d/2.syl2db"
+        paths = await postgres_pool.fetch(
+            "SELECT fs_path FROM qiita.reference_index"
+            " WHERE reference_idx = $1 AND index_type = $2 ORDER BY reference_index_idx",
+            ref,
+            INDEX_TYPE_SYLPH,
         )
+        assert [r["fs_path"] for r in paths] == ["/d/1.syl2db", "/d/2.syl2db"]
+        with pytest.raises(ValueError, match="sylph"):
+            await _resolve_reference_index_path(postgres_pool, ref, INDEX_TYPE_SYLPH)
     finally:
         await postgres_pool.execute(
             "DELETE FROM qiita.reference_index WHERE reference_idx = $1", ref

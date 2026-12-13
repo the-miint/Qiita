@@ -11,8 +11,8 @@ description: >
   taxonomic profile, for prep_samples that do not assemble.
 
   Before the step runs, the control plane refuses the ticket unless the mask has
-  completed for the prep_sample, fixes the ticket to the reference's newest sylph
-  database, refuses one built at another `k` or a lower `c` than sylph_profile
+  completed for the prep_sample, fixes the ticket to the reference's current sylph
+  database (the one its newest build ticket made), refuses one built at another `k` or a lower `c` than sylph_profile
   sketches reads at (`qiita_common.sylph_constants`), and mints the run's processing_idx from the mask,
   the reference, the database and the profile settings. The step streams the reads from the data plane itself.
 
@@ -30,13 +30,17 @@ audience:
 context_schema:
   type: object
   required: [sylph_mask_idx, sylph_reference_idx]
+  # A context naming an undeclared key is refused: the runner binds every context
+  # key, and one another workflow hashes (a `mask_idx`, a `trim`) would enter this
+  # run's processing identity.
+  additionalProperties: false
   properties:
     # The completed mask whose pass-set is profiled. Why it is prefixed is at
     # `qiita_common.sylph_constants.SYLPH_MASK_IDX_BINDING`.
     sylph_mask_idx:
       type: integer
       minimum: 1
-    # The reference whose newest sylph database the ticket is fixed to.
+    # The reference whose current sylph database the ticket is fixed to.
     sylph_reference_idx:
       type: integer
       minimum: 1

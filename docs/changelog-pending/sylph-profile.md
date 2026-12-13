@@ -2,8 +2,9 @@
 
 - **A prep_sample's masked reads can be profiled with sylph (#1067).** The `sylph-profile`
   workflow (users and admins, like `long-read-assembly`) profiles one prep_sample's
-  QC'd, host-filtered reads under a completed mask (`sylph_mask_idx`) against the newest
-  sylph database of a reference (`sylph_reference_idx`, built by `build-sylph-index`), with
+  QC'd, host-filtered reads under a completed mask (`sylph_mask_idx`) against the current
+  sylph database of a reference (`sylph_reference_idx`; the database its newest
+  `build-sylph-index` ticket made), with
   miint's `sylph_profile` at its documented default settings. It writes one row per genome
   sylph reports to the new lake table `sylph_profile`, keyed by the run's `processing_idx`,
   the prep_sample and the `genome_idx`. The run's processing identity names the mask, the

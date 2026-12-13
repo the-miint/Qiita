@@ -24,6 +24,7 @@ from qiita_common.sylph_constants import (
 )
 
 from qiita_control_plane.actions import library
+from qiita_control_plane.actions.context_validator import validate_context
 from qiita_control_plane.actions.loader import load_actions
 from qiita_control_plane.runner import _run_action_primitive
 from qiita_control_plane.runner._processing import _build_processing_params
@@ -36,6 +37,16 @@ _WORKFLOWS = Path(__file__).resolve().parents[2] / "workflows"
 def _sylph_profile_action():
     [action] = [a for a in load_actions(_WORKFLOWS) if a.action_id == SYLPH_PROFILE_ACTION_ID]
     return action
+
+
+def test_context_refuses_an_undeclared_key():
+    """A key another workflow hashes (`trim`, `mask_idx`) would otherwise reach this
+    run's processing identity through the bound context."""
+    schema = _sylph_profile_action().context_schema
+    base = {"sylph_mask_idx": 3, "sylph_reference_idx": 7}
+    assert validate_context(schema, base) == []
+    for extra in ({"trim": 150}, {"mask_idx": 3}):
+        assert validate_context(schema, {**base, **extra}), extra
 
 
 def test_workflow_is_prep_sample_scoped_and_gated():

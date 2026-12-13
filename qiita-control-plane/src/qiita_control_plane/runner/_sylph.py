@@ -42,9 +42,9 @@ from ._upload import _submission_bad_input
 
 
 def _workflow_profiles_sylph(steps: list[Any]) -> bool:
-    """True iff some entry is the `finalize-sylph-sample` action: the signal for the
-    pre-loop resolver and both of the runner's qiita.sylph_sample writes, so a workflow
-    gets them exactly when it declares the closing one."""
+    """True iff some entry is the `finalize-sylph-sample` action: the runner's signal
+    that the workflow profiles with sylph, so a workflow gets the sylph handling
+    exactly when it declares the closing gate write."""
     return _workflow_declares_action(steps, LibraryPrimitive.FINALIZE_SYLPH_SAMPLE)
 
 

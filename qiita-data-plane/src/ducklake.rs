@@ -1401,9 +1401,10 @@ pub fn ensure_amplicon_tables(conn: &Connection) -> Result<(), Box<dyn std::erro
 /// Replace-keyed in `flight_service::registration::REPLACE_KEY_TABLES`. Written by
 /// the `sylph_profile` job (`qiita_common.sylph_constants.SYLPH_PROFILE_TABLE`).
 /// The columns are miint's
-/// (<https://the-miint.github.io/duckdb-miint/profiling/#sylph_profile>); which can be
-/// NULL is not documented there (duckdb-miint#575); the `NOT NULL`s are the columns
-/// every row of the job's tests carries (`tests/jobs/test_sylph_profile.py`).
+/// (<https://the-miint.github.io/duckdb-miint/profiling/#sylph_profile>). Which of
+/// them can be NULL is not documented there (duckdb-miint#575). The abundances, the
+/// ANIs and the effective coverage are declared `NOT NULL` because every profile row
+/// seen so far has carried them; `kmers_reassigned` stays nullable.
 pub fn ensure_sylph_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS qiita_lake.sylph_profile (
