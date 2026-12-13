@@ -54,7 +54,7 @@ finished. The canonical statement of the gate contract lives on
 """
 
 SylphSampleState = Literal["pending", "completed", "no_data"]
-"""A sample's per-`(processing_idx, prep_sample)` sylph-profile state.
+"""A prep_sample's per-`(processing_idx, prep_sample)` sylph-profile state.
 
 Mirrors the `qiita.sylph_sample.state` TEXT/CHECK column (NOT a Postgres ENUM).
 `'completed'` means the run profiled the prep_sample and its rows are in the lake;

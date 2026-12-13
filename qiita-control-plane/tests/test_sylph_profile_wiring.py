@@ -74,6 +74,7 @@ def test_processing_params_carry_sylph_inputs_only_for_a_sylph_ticket():
             SYLPH_REFERENCE_INDEX_IDX_BINDING: 11,
             SYLPH_INDEX_PATH_BINDING: "/derived/x.syl2db",
         },
+        profiles_sylph=True,
     )
     assert sylph == {
         "workflow": "sylph-profile",
@@ -85,9 +86,13 @@ def test_processing_params_carry_sylph_inputs_only_for_a_sylph_ticket():
     }
     # The path is not identity: the database row names it.
     assert SYLPH_INDEX_PATH_BINDING not in sylph
-    # An assembly ticket's params gain none of the sylph keys.
+    # An assembly ticket's params gain none of the sylph keys, even when its
+    # action_context carries them.
     assembly = _build_processing_params(
-        "long-read-assembly", "1.0.3", {"mask_idx": 3}, assembler_default="hifiasm_meta"
+        "long-read-assembly",
+        "1.0.3",
+        {"mask_idx": 3, SYLPH_REFERENCE_IDX_BINDING: 7, SYLPH_REFERENCE_INDEX_IDX_BINDING: 11},
+        assembler_default="hifiasm_meta",
     )
     assert assembly == {
         "workflow": "long-read-assembly",

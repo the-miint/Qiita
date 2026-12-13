@@ -94,7 +94,17 @@ async def _resolve_reference_index_path(
     injected with (the rype `.ryxdi` or minimap2 `.mmi` for a host reference;
     see `_resolve_host_filter_indexes`).
 
-    The row is `_newest_reference_index`'s, which says which row that is.
+    `qiita.reference_index` has no UNIQUE(reference_idx, index_type) by design
+    (growing a reference appends a newer generation), so "newest wins":
+    ordered by created_at then reference_index_idx, both descending, so a
+    same-timestamp tie still resolves deterministically to the latest row.
+
+    This is the *whole-reference* (unsharded) lookup: it filters to
+    `shard_id IS NULL` so a per-shard analysis-index row can never be served
+    here. `actions.library.register_index` writes rows carrying a `shard_id`,
+    so the filter selects rather than merely being forward-safe. Shard-aware
+    resolution (routing a read to its shard) is `_resolve_sharded_align_indexes`
+    below.
 
     Raises:
       * ReferenceNotFound — the reference row doesn't exist.
@@ -113,40 +123,19 @@ async def _resolve_reference_index_path(
     await _require_active_reference(
         pool, reference_idx, purpose=f"to resolve its {index_type!r} index"
     )
-    row = await _newest_reference_index(pool, reference_idx, index_type)
-    if row is None:
-        raise ReferenceIndexNotBuilt(
-            f"reference {reference_idx} has no {index_type!r} index built yet"
-        )
-    return row["fs_path"]
-
-
-async def _newest_reference_index(
-    pool: asyncpg.Pool | asyncpg.Connection, reference_idx: int, index_type: str
-) -> asyncpg.Record | None:
-    """The newest whole-reference `index_type` row of the reference
-    (`reference_index_idx, reference_idx, fs_path, params`), or None; the caller checks
-    the reference.
-
-    `qiita.reference_index` has no UNIQUE(reference_idx, index_type) by design
-    (growing a reference appends a newer generation), so "newest wins":
-    ordered by created_at then reference_index_idx, both descending, so a
-    same-timestamp tie still resolves deterministically to the latest row.
-
-    This is the *whole-reference* (unsharded) lookup: it filters to
-    `shard_id IS NULL` so a per-shard analysis-index row can never be served
-    here. `actions.library.register_index` writes rows carrying a `shard_id`,
-    so the filter selects rather than merely being forward-safe. Shard-aware
-    resolution (routing a read to its shard) is `_resolve_sharded_align_indexes`."""
-    return await pool.fetchrow(
-        "SELECT reference_index_idx, reference_idx, fs_path, params"
-        " FROM qiita.reference_index"
+    fs_path = await pool.fetchval(
+        "SELECT fs_path FROM qiita.reference_index"
         " WHERE reference_idx = $1 AND index_type = $2 AND shard_id IS NULL"
         " ORDER BY created_at DESC, reference_index_idx DESC"
         " LIMIT 1",
         reference_idx,
         index_type,
     )
+    if fs_path is None:
+        raise ReferenceIndexNotBuilt(
+            f"reference {reference_idx} has no {index_type!r} index built yet"
+        )
+    return fs_path
 
 
 def _schema_integer(value: Any) -> Any:

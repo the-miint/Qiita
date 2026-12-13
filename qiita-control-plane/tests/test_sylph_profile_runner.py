@@ -9,6 +9,7 @@ three writes.
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 import secrets
@@ -51,6 +52,7 @@ from qiita_control_plane.runner._processing import _mint_processing_idx
 from qiita_control_plane.runner._sylph import (
     _create_sylph_gate_pending,
     _record_sylph_gate_no_data,
+    _resolve_sylph_database,
     _resolve_sylph_profile,
 )
 from qiita_control_plane.testing.db_seeds import (
@@ -183,6 +185,7 @@ async def _dispatch(seeded, work_ticket_idx: int, **overrides) -> dict:
             action_id=_ACTION_ID,
             action_version=_ACTION_VERSION,
             bound=bound,
+            profiles_sylph=True,
             work_ticket_idx=work_ticket_idx,
         )
     )
@@ -441,3 +444,36 @@ async def test_a_database_without_its_build_ticket_fails_loud(seeded):
     )
     with pytest.raises(RuntimeError, match="records no work_ticket_idx"):
         await _resolve(seeded, await _seed_ticket(seeded))
+
+
+async def test_a_redispatch_waits_out_a_removal_of_its_database(seeded):
+    """A removal holds the database row `FOR UPDATE` while the orchestrator deletes the
+    file (`delete_sylph_database`); a dispatch fixed to that database waits for it, and
+    once the delete commits finds no row instead of the path of a deleted file."""
+    pool = seeded["pool"]
+    older = seeded["database"]
+    await _seed_database(pool, seeded["reference_idx"])
+    async with pool.acquire() as remover:
+        tx = remover.transaction()
+        await tx.start()
+        try:
+            await remover.execute(
+                "SELECT 1 FROM qiita.reference_index WHERE reference_index_idx = $1 FOR UPDATE",
+                older,
+            )
+            lookup = asyncio.create_task(
+                _resolve_sylph_database(
+                    pool,
+                    reference_idx=seeded["reference_idx"],
+                    fixed_reference_index_idx=older,
+                )
+            )
+            await asyncio.sleep(0.5)
+            assert not lookup.done()
+            await remover.execute(
+                "DELETE FROM qiita.reference_index WHERE reference_index_idx = $1", older
+            )
+        finally:
+            await tx.commit()
+    message = await _bad_input(lookup)
+    assert "no longer exists" in message

@@ -105,6 +105,9 @@ PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID = "/{reference_idx}/phylogeny/mint-edge-id
 # Operator: mark a registered or retired krepp build removed. A verb segment on one
 # index row. Param path, 4 segments, no literal shadow.
 PATH_REFERENCE_INDEX_REMOVE = "/{reference_idx}/index/{reference_index_idx}/remove"
+# Operator: delete one sylph database of the reference, row and file. Param path, 3
+# segments, no literal shadow.
+PATH_REFERENCE_SYLPH_DATABASE_BY_IDX = "/{reference_idx}/sylph-database/{reference_index_idx}"
 # Operator: the assembly runs whose placement on the reference's active krepp build is
 # current for the krepp that the control plane links. Param path, 3 segments, no
 # literal shadow.
@@ -133,6 +136,9 @@ URL_REFERENCE_PHYLOGENY_MINT_EDGE_ID = (
     f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID}"
 )
 URL_REFERENCE_INDEX_REMOVE = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_INDEX_REMOVE}"
+URL_REFERENCE_SYLPH_DATABASE_BY_IDX = (
+    f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_SYLPH_DATABASE_BY_IDX}"
+)
 URL_REFERENCE_PLACEMENT_RUN_CURRENT = (
     f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_PLACEMENT_RUN_CURRENT}"
 )

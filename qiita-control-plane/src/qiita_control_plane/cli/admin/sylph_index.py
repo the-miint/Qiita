@@ -1,6 +1,6 @@
 """`qiita-admin sylph-index remove`: delete a sylph database that is no longer current.
 
-Goes through `POST /reference/{reference_idx}/index/{reference_index_idx}/remove`
+Goes through `DELETE /reference/{reference_idx}/sylph-database/{reference_index_idx}`
 (`reference:delete`, system_admin), which deletes the row and has the orchestrator
 delete the file, and refuses the reference's current database and one an unfinished
 ticket reads (`repositories.sylph_index.delete_sylph_database`). A new database is
@@ -9,17 +9,17 @@ built with the `build-sylph-index` workflow.
 
 import argparse
 
-from qiita_common.api_paths import PATH_REFERENCE_INDEX_REMOVE, PATH_REFERENCE_PREFIX
+from qiita_common.api_paths import PATH_REFERENCE_PREFIX, PATH_REFERENCE_SYLPH_DATABASE_BY_IDX
 
 from .. import _common
 
 
 def _handle_remove(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    path = PATH_REFERENCE_PREFIX + PATH_REFERENCE_INDEX_REMOVE.format(
+    path = PATH_REFERENCE_PREFIX + PATH_REFERENCE_SYLPH_DATABASE_BY_IDX.format(
         reference_idx=args.reference_idx, reference_index_idx=args.reference_index_idx
     )
     return _common.run_http_subcommand(
-        lambda token: _common.call("POST", args.base_url, token, path)
+        lambda token: _common.call("DELETE", args.base_url, token, path)
     )
 
 

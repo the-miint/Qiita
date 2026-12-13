@@ -102,12 +102,18 @@ async def _resolve_sylph_database(
                 " current cannot be told"
             )
     else:
-        row = await pool.fetchrow(
-            "SELECT reference_index_idx, reference_idx, fs_path, params"
-            " FROM qiita.reference_index WHERE reference_index_idx = $1 AND index_type = $2",
-            fixed_reference_index_idx,
-            INDEX_TYPE_SYLPH,
-        )
+        # `FOR SHARE` waits out a removal of the row that has begun
+        # (`repositories.sylph_index.delete_sylph_database` holds it `FOR UPDATE` while
+        # the orchestrator deletes the file), so the path is not read from a row whose
+        # file is being deleted: once that removal commits there is no row to find.
+        async with pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                "SELECT reference_index_idx, reference_idx, fs_path, params"
+                " FROM qiita.reference_index WHERE reference_index_idx = $1 AND index_type = $2"
+                " FOR SHARE",
+                fixed_reference_index_idx,
+                INDEX_TYPE_SYLPH,
+            )
         if row is None:
             raise _submission_bad_input(
                 f"the sylph database this ticket was fixed to (reference_index_idx"

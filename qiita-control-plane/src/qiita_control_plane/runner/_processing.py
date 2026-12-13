@@ -75,6 +75,7 @@ def _build_processing_params(
     bound: dict[str, Any],
     *,
     assembler_default: str | None = None,
+    profiles_sylph: bool = False,
 ) -> dict[str, Any]:
     """The canonical params a processing_idx hashes — the SINGLE source of truth
     for the run's identity shape. RESULT-AFFECTING inputs only (non-result params
@@ -128,11 +129,13 @@ def _build_processing_params(
         candidates[ORIENT_PRIMER_BINDING] = orient
         if orient:
             candidates["primer"] = bound.get("primer")
-    # sylph knobs, gated on the database the sylph resolver bound (`runner._sylph`),
-    # which only a sylph-profile ticket carries: the mask whose pass-set is profiled,
-    # the reference and the database row (so a rebuilt database is a new run), and the
-    # profile settings the job passes (`SYLPH_PROFILE_SETTINGS`).
-    if bound.get(SYLPH_REFERENCE_INDEX_IDX_BINDING) is not None:
+    # sylph knobs, for a workflow that profiles with sylph (`profiles_sylph`, from
+    # `runner._sylph._workflow_profiles_sylph`) rather than whenever the keys are bound,
+    # since another workflow's action_context may carry them: the mask whose pass-set is
+    # profiled, the reference and the database row the sylph resolver bound (so a
+    # rebuilt database is a new run), and the profile settings the job passes
+    # (`SYLPH_PROFILE_SETTINGS`).
+    if profiles_sylph:
         candidates[SYLPH_MASK_IDX_BINDING] = bound.get(SYLPH_MASK_IDX_BINDING)
         candidates[SYLPH_REFERENCE_IDX_BINDING] = bound.get(SYLPH_REFERENCE_IDX_BINDING)
         candidates[SYLPH_REFERENCE_INDEX_IDX_BINDING] = bound[SYLPH_REFERENCE_INDEX_IDX_BINDING]
@@ -149,6 +152,7 @@ async def _mint_processing_idx(
     action_version: str,
     bound: dict[str, Any],
     assembler_default: str | None = None,
+    profiles_sylph: bool = False,
     work_ticket_idx: int | None = None,
 ) -> dict[str, Any]:
     """Mint (or resolve) the processing_idx for this run's params and bind it.
@@ -173,7 +177,11 @@ async def _mint_processing_idx(
     mint through that write (the hold: `repositories.definition_hold`), and refuses a
     ticket that already records another processing (the refusal: `runner._record`)."""
     params = _build_processing_params(
-        action_id, action_version, bound, assembler_default=assembler_default
+        action_id,
+        action_version,
+        bound,
+        assembler_default=assembler_default,
+        profiles_sylph=profiles_sylph,
     )
     row = await _mint_processing_row(
         pool,

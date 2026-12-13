@@ -47,6 +47,7 @@ from qiita_common.api_paths import (
     PATH_REFERENCE_ROOT,
     PATH_REFERENCE_SHARD_INDEX_STATUS,
     PATH_REFERENCE_STATUS,
+    PATH_REFERENCE_SYLPH_DATABASE_BY_IDX,
 )
 from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
@@ -58,8 +59,6 @@ from qiita_common.assembly_constants import (
 from qiita_common.auth_constants import Scope
 from qiita_common.genome_map import REFERENCE_GENOME_MAP_TABLE
 from qiita_common.models import (
-    INDEX_TYPE_KREPP,
-    INDEX_TYPE_SYLPH,
     CurrentPlacementRuns,
     DoGetTicketRequest,
     DoGetTicketResponse,
@@ -75,13 +74,13 @@ from qiita_common.models import (
     ReferenceGenomeMapTicketResponse,
     ReferenceGenomeMember,
     ReferenceIndex,
-    ReferenceIndexState,
     ReferenceKind,
     ReferencePhylogenyEdgeIdMintResponse,
     ReferenceResponse,
     ReferenceShardIndexStatus,
     ReferenceStatus,
     ReferenceStatusUpdate,
+    SylphDatabaseDeleteResponse,
     WorkTicketState,
 )
 from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
@@ -244,90 +243,94 @@ async def list_references(
     return [ReferenceResponse(**dict(r)) for r in rows]
 
 
-@router.post(PATH_REFERENCE_INDEX_REMOVE, status_code=200, responses=error_responses(404, 409, 502))
-async def remove_reference_index_build(
-    request: Request,
+@router.post(PATH_REFERENCE_INDEX_REMOVE, status_code=200, responses=error_responses(404, 409))
+async def remove_reference_krepp_build(
     reference_idx: Annotated[int, Field(gt=0)],
     reference_index_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
     _scope: Principal = Depends(require_scope(Scope.REFERENCE_DELETE)),
 ) -> ReferenceIndex:
-    """Remove a krepp build or a sylph database of the reference (`reference:delete`,
-    system_admin). 404 when the row is neither of this reference.
-
-    A krepp build is marked `removed`: 409 when it is the active build or a ticket may
-    still read it (`repositories.reference_index.remove_krepp_build`). The master is
-    deleted by the operator afterwards; tickets fixed to the build keep it, and `/run`
-    refuses them.
-
-    A sylph database: the orchestrator deletes its file, then the row's delete takes
-    effect at commit; a 502 (the file could not be deleted) rolls it back. 409 when it
-    is the reference's current database or a ticket may still read it
-    (`repositories.sylph_index.delete_sylph_database`). The answer is the row as it
-    was, marked `removed`."""
+    """Mark a registered or retired krepp build `removed` (`reference:delete`,
+    system_admin). 404 when the row is not a krepp build of this reference; 409 when
+    it is the active build or a ticket may still read it
+    (`repositories.reference_index.remove_krepp_build`). The master is deleted by the
+    operator afterwards; tickets fixed to the build keep it, and `/run` refuses them."""
     try:
         async with pool.acquire() as conn, conn.transaction():
-            index_type = await conn.fetchval(
-                "SELECT index_type FROM qiita.reference_index"
-                " WHERE reference_index_idx = $1 AND reference_idx = $2",
+            owner = await conn.fetchval(
+                "SELECT reference_idx FROM qiita.reference_index WHERE reference_index_idx = $1",
                 reference_index_idx,
-                reference_idx,
             )
-            if index_type == INDEX_TYPE_SYLPH:
-                removed = dict(
-                    await delete_sylph_database(
-                        conn, reference_idx=reference_idx, reference_index_idx=reference_index_idx
-                    )
-                )
-                await _purge_sylph_database_file(request, removed)
-            else:
-                if index_type != INDEX_TYPE_KREPP:
-                    raise HTTPException(
-                        status_code=404,
-                        detail=(
-                            f"reference {reference_idx} has no krepp build or sylph database"
-                            f" {reference_index_idx}"
-                        ),
-                    )
-                await remove_krepp_build(conn, reference_index_idx)
-                removed = None
-    except (KreppBuildNotFound, SylphDatabaseNotFound) as exc:
+            if owner != reference_idx:
+                raise KreppBuildNotFound(reference_index_idx)
+            await remove_krepp_build(conn, reference_index_idx)
+    except KreppBuildNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (KreppBuildTransitionRefused, SylphDatabaseRemovalRefused) as exc:
+    except KreppBuildTransitionRefused as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if removed is None:
-        removed = dict(
-            await pool.fetchrow(
-                "SELECT reference_index_idx, reference_idx, index_type, fs_path, params,"
-                " created_at, shard_id, state FROM qiita.reference_index"
-                " WHERE reference_index_idx = $1",
-                reference_index_idx,
-            )
+    row = dict(
+        await pool.fetchrow(
+            "SELECT reference_index_idx, reference_idx, index_type, fs_path, params, created_at,"
+            " shard_id, state FROM qiita.reference_index"
+            " WHERE reference_index_idx = $1",
+            reference_index_idx,
         )
-    else:
-        removed["state"] = ReferenceIndexState.REMOVED.value
-    removed["params"] = json.loads(removed["params"])
-    return ReferenceIndex(**removed)
+    )
+    row["params"] = json.loads(row["params"])
+    return ReferenceIndex(**row)
 
 
-async def _purge_sylph_database_file(request: Request, row: dict) -> None:
-    """Have the orchestrator delete the database file the removed row names, raising a
-    502 (which rolls the caller's transaction back) when it cannot. Skipped when no
-    orchestrator is configured, as the reference delete skips its own purge."""
+@router.delete(PATH_REFERENCE_SYLPH_DATABASE_BY_IDX, responses=error_responses(404, 409, 502, 503))
+async def delete_reference_sylph_database(
+    request: Request,
+    reference_idx: Annotated[int, Field(gt=0)],
+    reference_index_idx: Annotated[int, Field(gt=0)],
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    _scope: Principal = Depends(require_scope(Scope.REFERENCE_DELETE)),
+) -> SylphDatabaseDeleteResponse:
+    """Delete a sylph database of the reference, row and file (`reference:delete`,
+    system_admin). 404 when the reference has no sylph database of that
+    reference_index_idx; 409 when it is the reference's current database or a ticket
+    may still read it (`repositories.sylph_index.delete_sylph_database`).
+
+    The orchestrator deletes the file while the row is held, and the row's delete takes
+    effect at commit: a 502 (the file could not be deleted) rolls it back. 503, before
+    anything is read, when no orchestrator is configured, since the file would be left
+    behind with nothing naming it."""
     client = getattr(request.app.state, "compute_backend_client", None)
     if client is None:
-        return
-    params = json.loads(row["params"])
-    try:
-        await client.purge_sylph_database(row["reference_idx"], params[SYLPH_BUILD_TICKET_PARAM])
-    except httpx.HTTPError as exc:
         raise HTTPException(
-            status_code=502,
+            status_code=503,
             detail=(
-                f"the orchestrator could not delete sylph database {row['fs_path']}; nothing"
-                f" was removed, retry: {exc}"
+                "no compute orchestrator is configured, and only it can delete the"
+                " database file; nothing was removed"
             ),
-        ) from exc
+        )
+    try:
+        async with pool.acquire() as conn, conn.transaction():
+            removed = await delete_sylph_database(
+                conn, reference_idx=reference_idx, reference_index_idx=reference_index_idx
+            )
+            build_ticket_idx = json.loads(removed["params"])[SYLPH_BUILD_TICKET_PARAM]
+            try:
+                await client.purge_sylph_database(reference_idx, build_ticket_idx)
+            except httpx.HTTPError as exc:
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        f"the orchestrator could not delete sylph database"
+                        f" {removed['fs_path']}; nothing was removed, retry: {exc}"
+                    ),
+                ) from exc
+    except SylphDatabaseNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except SylphDatabaseRemovalRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return SylphDatabaseDeleteResponse(
+        reference_idx=reference_idx,
+        reference_index_idx=reference_index_idx,
+        fs_path=removed["fs_path"],
+    )
 
 
 @router.get(PATH_REFERENCE_PLACEMENT_RUN_CURRENT, responses=error_responses(404, 502))
@@ -598,9 +601,8 @@ async def create_reference_genome_map_ticket(
     Postgres holds for the reference (`genome_map_fingerprint`).
 
     The surface reads the lake's `feature_genome` mirror, which the control plane
-    replaces from Postgres after each reference load (`sync_feature_genome`); the
-    client's check of the stream against them is `_stage_genome_map` in
-    `cli/user/feature_table.py`.
+    replaces from Postgres after each reference load (`sync_feature_genome`); a
+    reader's check of the stream against them is `qiita_common.genome_map`.
 
     404s an unknown reference; a reference with no genome-bearing features signs a
     ticket for an empty stream, a count of 0 and a checksum of 0. Its own route rather

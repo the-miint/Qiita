@@ -201,6 +201,23 @@ def test_paired_reads_profile(monkeypatch, tmp_path, genomes, database):
     assert [r["genome_idx"] for r in _rows(parquet)] == [_GENOME_B]
 
 
+def test_long_single_end_reads_profile(monkeypatch, tmp_path, genomes, database):
+    """PacBio HiFi-shaped input: 10 kb single-end reads (`sequence2` NULL) at about
+    10x of one genome, with one substitution per 1,000 bp."""
+    rng = random.Random(8)
+    seq = genomes[_GENOME_A]
+    read_bp = 10_000
+    rows = []
+    for i in range(200):
+        p = rng.randrange(0, len(seq) - read_bp)
+        read = list(seq[p : p + read_bp])
+        for j in rng.sample(range(read_bp), read_bp // 1_000):
+            read[j] = rng.choice([b for b in "ACGT" if b != read[j]])
+        rows.append((1 + i, "".join(read), None))
+    parquet, _ = _run(monkeypatch, tmp_path, database, rows)
+    assert [r["genome_idx"] for r in _rows(parquet)] == [_GENOME_A]
+
+
 def test_no_genome_reported_raises_no_data_and_leaves_no_parquet(monkeypatch, tmp_path, database):
     rng = random.Random(6)
     unrelated = "".join(rng.choice("ACGT") for _ in range(_GENOME_BP))

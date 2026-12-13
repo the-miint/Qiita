@@ -27,8 +27,9 @@
   name and renamed once whole, so a killed build leaves nothing at the database's path. Each
   database records the ticket that built it, and a profile reads the one the newest build
   ticket made, so a redriven older build that registers later does not become the one read.
-  `qiita-admin sylph-index remove` deletes a database that is not current, and its file, and
-  is refused while an unfinished ticket reads it. `POST /reference/{idx}/genome-map/doget`
+  `qiita-admin sylph-index remove` (`DELETE /reference/{idx}/sylph-database/{reference_index_idx}`)
+  deletes a database that is not current, and its file, and is refused while an unfinished
+  ticket reads it, or with a 503 when no orchestrator is configured. `POST /reference/{idx}/genome-map/doget`
   also accepts `ticket:doget`, which the build job streams with. A genome-level exclusion
   also leaves out a contig the genome shares with another genome; `reference-data.md` and the
   staging docstring say so.

@@ -736,6 +736,7 @@ async def run_workflow(
                 action_version=action.version,
                 bound=bound,
                 assembler_default=assembler_default,
+                profiles_sylph=_workflow_profiles_sylph(action.steps),
                 work_ticket_idx=work_ticket_idx,
             )
             bound.update(processing_bindings)

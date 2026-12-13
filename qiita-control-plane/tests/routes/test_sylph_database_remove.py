@@ -1,7 +1,8 @@
-"""`POST /reference/{idx}/index/{idx}/remove` for a sylph database: an older one is
-removed with its file, the current one and one an unfinished ticket reads are refused,
-and an orchestrator that cannot delete the file leaves the row in place
-(`repositories.sylph_index.delete_sylph_database`)."""
+"""`DELETE /reference/{idx}/sylph-database/{idx}`: an older database is removed with
+its file, the current one and one an unfinished ticket reads are refused, and an
+orchestrator that cannot delete the file, or none at all, leaves the row in place
+(`repositories.sylph_index.delete_sylph_database`). The krepp remove route does not
+touch a sylph database."""
 
 import json
 import secrets
@@ -11,12 +12,13 @@ import httpx
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from qiita_common.api_paths import URL_REFERENCE_INDEX_REMOVE
-from qiita_common.models import INDEX_TYPE_SYLPH, ReferenceIndexState
+from qiita_common.api_paths import URL_REFERENCE_INDEX_REMOVE, URL_REFERENCE_SYLPH_DATABASE_BY_IDX
+from qiita_common.models import INDEX_TYPE_SYLPH
 from qiita_common.sylph_constants import (
     SYLPH_BUILD_TICKET_PARAM,
     SYLPH_PARAM_C,
     SYLPH_PARAM_K,
+    SYLPH_PROFILE_ACTION_ID,
     SYLPH_PROFILE_C,
     SYLPH_PROFILE_K,
     SYLPH_REFERENCE_IDX_BINDING,
@@ -101,7 +103,7 @@ async def world(postgres_pool, human_admin_session):
 
 
 def _url(w, build: int, reference_idx: int | None = None) -> str:
-    return URL_REFERENCE_INDEX_REMOVE.format(
+    return URL_REFERENCE_SYLPH_DATABASE_BY_IDX.format(
         reference_idx=reference_idx or w["reference_idx"], reference_index_idx=build
     )
 
@@ -114,38 +116,50 @@ async def _row(w, build: int):
 
 async def test_an_older_database_is_removed_with_its_file(world):
     w = world
-    resp = await w["client"].post(_url(w, w["older"]))
+    resp = await w["client"].delete(_url(w, w["older"]))
     assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert body["state"] == ReferenceIndexState.REMOVED
-    assert body["index_type"] == INDEX_TYPE_SYLPH
+    assert resp.json() == {
+        "reference_idx": w["reference_idx"],
+        "reference_index_idx": w["older"],
+        "fs_path": f"/derived/references/{w['reference_idx']}/sylph/10.syl2db",
+    }
     assert await _row(w, w["older"]) is None
     assert w["orchestrator"].purged == [(w["reference_idx"], 10)]
 
 
 async def test_the_current_database_is_refused(world):
     w = world
-    resp = await w["client"].post(_url(w, w["current"]))
+    resp = await w["client"].delete(_url(w, w["current"]))
     assert resp.status_code == 409, resp.text
     assert "current database" in resp.json()["detail"]
     assert await _row(w, w["current"]) == 1
     assert w["orchestrator"].purged == []
 
 
-async def _ticket(w, *, state: str, names_database: bool, reap_pending: bool = False) -> int:
-    """A ticket under an action of its own: with a processing naming `older` when
-    `names_database`, else unminted with a context naming the reference, as a
-    sylph-profile ticket is before its first mint."""
+async def _ticket(
+    w,
+    *,
+    state: str,
+    names_database: bool,
+    reap_pending: bool = False,
+    action_id: str = SYLPH_PROFILE_ACTION_ID,
+    reference_value: object = None,
+) -> int:
+    """A ticket of `action_id` under a version of its own: with a processing naming
+    `older` when `names_database`, else unminted with a context naming the reference
+    (`reference_value`, default the reference's idx), as a sylph-profile ticket is
+    before its first mint."""
     pool = w["pool"]
-    action_id = f"sylph-remove-act-{secrets.token_hex(4)}"
+    version = f"0.0.{secrets.randbelow(10**9)}"
     await pool.execute(
         "INSERT INTO qiita.action"
         " (action_id, version, target_kind, scopes, audience, context_schema, steps,"
         "  cpu_ceiling, mem_ceiling_gb, walltime_ceiling, success_status, failure_status)"
-        " VALUES ($1, '1.0.0', 'reference', '{}'::text[], $2::jsonb, '{}'::jsonb,"
+        " VALUES ($1, $3, 'reference', '{}'::text[], $2::jsonb, '{}'::jsonb,"
         "         '[]'::jsonb, 1, 1, '1 minute', NULL, NULL)",
         action_id,
         '{"service": false, "human_roles": ["system_admin"]}',
+        version,
     )
     processing_idx = None
     if names_database:
@@ -161,7 +175,7 @@ async def _ticket(w, *, state: str, names_database: bool, reap_pending: bool = F
         "INSERT INTO qiita.work_ticket (action_id, action_version, originator_principal_idx,"
         " scope_target_kind, reference_idx, processing_idx, state, action_context,"
         " reap_pending_since, reap_note)"
-        " VALUES ($1, '1.0.0', $2, 'reference', $3, $4, $5, $6::jsonb,"
+        " VALUES ($1, $8, $2, 'reference', $3, $4, $5, $6::jsonb,"
         "         CASE WHEN $7 THEN now() END, CASE WHEN $7 THEN 'test reap' END)"
         " RETURNING work_ticket_idx",
         action_id,
@@ -169,8 +183,29 @@ async def _ticket(w, *, state: str, names_database: bool, reap_pending: bool = F
         w["reference_idx"],
         processing_idx,
         state,
-        json.dumps({SYLPH_REFERENCE_IDX_BINDING: w["reference_idx"]}),
+        json.dumps(
+            {
+                SYLPH_REFERENCE_IDX_BINDING: (
+                    w["reference_idx"] if reference_value is None else reference_value
+                )
+            }
+        ),
         reap_pending,
+        version,
+    )
+
+
+async def _drop_ticket(w, ticket: int) -> None:
+    pool = w["pool"]
+    action = await pool.fetchrow(
+        "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1"
+        " RETURNING action_id, action_version",
+        ticket,
+    )
+    await pool.execute(
+        "DELETE FROM qiita.action WHERE action_id = $1 AND version = $2",
+        action["action_id"],
+        action["action_version"],
     )
 
 
@@ -191,7 +226,7 @@ async def test_a_database_a_ticket_may_still_read_is_refused(
     w = world
     ticket = await _ticket(w, state=state, names_database=names_database, reap_pending=reap_pending)
     try:
-        resp = await w["client"].post(_url(w, w["older"]))
+        resp = await w["client"].delete(_url(w, w["older"]))
         if refused:
             assert resp.status_code == 409, resp.text
             assert str(ticket) in resp.json()["detail"]
@@ -200,25 +235,84 @@ async def test_a_database_a_ticket_may_still_read_is_refused(
             assert resp.status_code == 200, resp.text
             assert await _row(w, w["older"]) is None
     finally:
-        await w["pool"].execute("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", ticket)
+        await _drop_ticket(w, ticket)
+
+
+async def test_an_integral_float_reference_in_a_ticket_context_is_counted(world):
+    """`type: integer` admits `1.0`; the check compares it by value, not by a cast."""
+    w = world
+    ticket = await _ticket(
+        w, state="pending", names_database=False, reference_value=float(w["reference_idx"])
+    )
+    try:
+        resp = await w["client"].delete(_url(w, w["older"]))
+        assert resp.status_code == 409, resp.text
+        assert str(ticket) in resp.json()["detail"]
+    finally:
+        await _drop_ticket(w, ticket)
+
+
+async def test_another_actions_ticket_naming_the_key_is_not_counted(world):
+    """Only sylph-profile tickets are read: another action's context may hold the key,
+    with any value, and neither refuses the removal nor fails it."""
+    w = world
+    tickets = [
+        await _ticket(
+            w,
+            state="pending",
+            names_database=False,
+            action_id=f"sylph-remove-act-{secrets.token_hex(4)}",
+            reference_value=value,
+        )
+        for value in ("not-a-number", w["reference_idx"])
+    ]
+    try:
+        resp = await w["client"].delete(_url(w, w["older"]))
+        assert resp.status_code == 200, resp.text
+        assert await _row(w, w["older"]) is None
+    finally:
+        for ticket in tickets:
+            await _drop_ticket(w, ticket)
 
 
 async def test_an_orchestrator_failure_keeps_the_row(world):
     w = world
     w["orchestrator"].fail = True
-    resp = await w["client"].post(_url(w, w["older"]))
+    resp = await w["client"].delete(_url(w, w["older"]))
     assert resp.status_code == 502, resp.text
     assert await _row(w, w["older"]) == 1
+
+
+async def test_no_orchestrator_is_503_and_keeps_the_row(world):
+    from qiita_control_plane.main import app
+
+    w = world
+    app.state.compute_backend_client = None
+    resp = await w["client"].delete(_url(w, w["older"]))
+    assert resp.status_code == 503, resp.text
+    assert await _row(w, w["older"]) == 1
+
+
+async def test_the_krepp_remove_route_refuses_a_sylph_database(world):
+    w = world
+    resp = await w["client"].post(
+        URL_REFERENCE_INDEX_REMOVE.format(
+            reference_idx=w["reference_idx"], reference_index_idx=w["older"]
+        )
+    )
+    assert resp.status_code == 404, resp.text
+    assert await _row(w, w["older"]) == 1
+    assert w["orchestrator"].purged == []
 
 
 async def test_another_references_database_or_another_index_type_is_404(world):
     w = world
     assert (
-        await w["client"].post(_url(w, w["older"], reference_idx=w["reference_idx"] + 100000))
+        await w["client"].delete(_url(w, w["older"], reference_idx=w["reference_idx"] + 100000))
     ).status_code == 404
     rype = await w["pool"].fetchval(
         "INSERT INTO qiita.reference_index (reference_idx, index_type, fs_path, params)"
         " VALUES ($1, 'rype', '/srv/x.ryxdi', '{}'::jsonb) RETURNING reference_index_idx",
         w["reference_idx"],
     )
-    assert (await w["client"].post(_url(w, rype))).status_code == 404
+    assert (await w["client"].delete(_url(w, rype))).status_code == 404

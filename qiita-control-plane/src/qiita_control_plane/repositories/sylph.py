@@ -12,6 +12,7 @@ import asyncpg
 from qiita_common.models import SylphSampleState
 
 from . import gate_state_literal, require_transaction
+from ._sample_gate import open_gate_rows_pending
 
 SYLPH_SAMPLE_PENDING = gate_state_literal("pending", SylphSampleState)
 SYLPH_SAMPLE_COMPLETED = gate_state_literal("completed", SylphSampleState)
@@ -21,22 +22,15 @@ SYLPH_SAMPLE_NO_DATA = gate_state_literal("no_data", SylphSampleState)
 async def create_sylph_sample_pending(
     conn: asyncpg.Connection, *, processing_idx: int, prep_sample_idx: int
 ) -> None:
-    """Materialize the run's gate row at 'pending'.
-
-    Idempotent, and asymmetric on re-entry: a row a previous run of the same identity
-    left 'no_data' reopens to 'pending' (this run has not finished), while one it left
-    'completed' stays, since that run's rows are in the lake. Same rule as
-    `repositories.amplicon.create_amplicon_samples_pending`."""
-    require_transaction(conn)
-    await conn.execute(
-        "INSERT INTO qiita.sylph_sample (processing_idx, prep_sample_idx, state)"
-        " VALUES ($1, $2, $3)"
-        " ON CONFLICT (processing_idx, prep_sample_idx) DO UPDATE SET state = $3"
-        "   WHERE qiita.sylph_sample.state = $4",
-        processing_idx,
-        prep_sample_idx,
-        SYLPH_SAMPLE_PENDING,
-        SYLPH_SAMPLE_NO_DATA,
+    """Materialize the run's gate row at 'pending'
+    (`_sample_gate.open_gate_rows_pending` says what re-entry does)."""
+    await open_gate_rows_pending(
+        conn,
+        table="qiita.sylph_sample",
+        processing_idx=processing_idx,
+        prep_sample_idxs=[prep_sample_idx],
+        pending=SYLPH_SAMPLE_PENDING,
+        no_data=SYLPH_SAMPLE_NO_DATA,
     )
 
 

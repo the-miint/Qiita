@@ -3,7 +3,7 @@
 The reads are the prep_sample's pass-set under `sylph_mask_idx`, streamed from the data
 plane (`open_read_masked_stream`) into miint's `sylph_profile`, which reads its
 source once in its form without `sample_id`, so the stream is handed over through a view
-without being materialized. `sequence_idx` rides as the read id; `sequence2` puts a
+without being materialized. `sequence_idx`, as VARCHAR, rides as the read id; `sequence2` puts a
 paired read in paired-end mode and is NULL for a single-end one
 (https://the-miint.github.io/duckdb-miint/profiling/#sylph_profile).
 
@@ -133,7 +133,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             ) as reads:
                 conn.execute(
                     f"CREATE TEMP VIEW {_READS_VIEW} AS"
-                    f" SELECT sequence_idx AS read_id, sequence1, sequence2 FROM {reads}"
+                    f" SELECT CAST(sequence_idx AS VARCHAR) AS read_id, sequence1, sequence2"
+                    f" FROM {reads}"
                 )
                 rows = _run_sylph_profile(
                     conn,

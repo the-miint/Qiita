@@ -327,6 +327,7 @@ from qiita_common.models.reference import (
     ReferenceShardIndexStatus,
     ReferenceStatus,
     ReferenceStatusUpdate,
+    SylphDatabaseDeleteResponse,
     Tier,
     read_mask_reason_sql_list,
 )
@@ -703,6 +704,7 @@ __all__ = [
     "ReferenceArtifactPurgeResponse",
     "ReferenceCreateRequest",
     "ReferenceDeleteResponse",
+    "SylphDatabaseDeleteResponse",
     "ReferenceExclusionCreateRequest",
     "ReferenceExclusionListItem",
     "ReferenceExclusionMutationResponse",

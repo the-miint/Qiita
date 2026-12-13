@@ -13,6 +13,7 @@ import asyncpg
 from qiita_common.models import INDEX_TYPE_SYLPH, NON_TERMINAL_WORK_TICKET_STATES
 from qiita_common.sylph_constants import (
     SYLPH_BUILD_TICKET_PARAM,
+    SYLPH_PROFILE_ACTION_ID,
     SYLPH_REFERENCE_IDX_BINDING,
     SYLPH_REFERENCE_INDEX_IDX_BINDING,
 )
@@ -86,26 +87,31 @@ async def delete_sylph_database(
             reference_index_idx,
             "is the reference's current database, which new profiles read; build another first",
         )
-    # A ticket may still read the database while it is unfinished, or cancelled with
-    # the reap of its SLURM job pending (the rule `tickets_running_on_build` applies to
-    # a krepp build). Counted too: an unfinished ticket profiling against this reference
-    # whose processing is not minted yet, which may have resolved this database while it
-    # was still current and names it only once it mints.
+    # A sylph-profile ticket may still read the database while it is unfinished, or
+    # cancelled with the reap of its SLURM job pending (the rule
+    # `tickets_running_on_build` applies to a krepp build). Counted too: one whose
+    # processing is not minted yet, which may have resolved this database while it was
+    # still current and names it only once it mints. The ids are compared as jsonb, not
+    # cast: `type: integer` admits an integral float (`1.0`), and jsonb compares
+    # numbers by value.
     unfinished = [
         r["work_ticket_idx"]
         for r in await conn.fetch(
             "SELECT wt.work_ticket_idx FROM qiita.work_ticket wt"
             " LEFT JOIN qiita.processing p ON p.processing_idx = wt.processing_idx"
-            " WHERE (wt.state = ANY($4::qiita.work_ticket_state[])"
+            " WHERE wt.action_id = $6"
+            "   AND (wt.state = ANY($4::qiita.work_ticket_state[])"
             "        OR wt.reap_pending_since IS NOT NULL)"
-            "   AND ((p.params->>$2)::bigint = $1"
-            "        OR (wt.processing_idx IS NULL AND (wt.action_context->>$5)::bigint = $3))"
+            "   AND (p.params->$2 = to_jsonb($1::bigint)"
+            "        OR (wt.processing_idx IS NULL"
+            "            AND wt.action_context->$5 = to_jsonb($3::bigint)))"
             " ORDER BY wt.work_ticket_idx",
             reference_index_idx,
             SYLPH_REFERENCE_INDEX_IDX_BINDING,
             reference_idx,
             list(NON_TERMINAL_WORK_TICKET_STATES),
             SYLPH_REFERENCE_IDX_BINDING,
+            SYLPH_PROFILE_ACTION_ID,
         )
     ]
     if unfinished:
