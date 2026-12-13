@@ -23,12 +23,15 @@ from qiita_common.models import (
 
 import qiita_control_plane.runner as _runner_pkg
 
+from ..actions.library import export_member_genome, write_exclusion_parquet
 from ..actions.reference import (
     ReferenceNotFound,
 )
 from ..auth.tickets import run_signed_flight_call, sign_ticket
 from ..miint import connect_with_miint_staged
 from ..problem_list import MAX_REPORTED_IDS
+from ..repositories.reference_exclusion import resolve_excluded_features
+from ..repositories.reference_membership import GENOME_MAP_PAIRS_SQL
 from ._read_ingest import _workflow_declares_input
 from ._upload import _submission_bad_input, _submission_dp_fetch_failure
 
@@ -44,6 +47,42 @@ class ReferenceIndexNotBuilt(ValueError):
     still match, while `_resolve_host_filter_indexes` can catch THIS narrowly to
     treat a missing index type as "skip that host-filter stage" — distinct from a
     non-active reference (a plain `ValueError`), which stays a hard error."""
+
+
+async def _require_active_reference(
+    pool: asyncpg.Pool | asyncpg.Connection, reference_idx: int, *, purpose: str
+) -> str:
+    """The reference's `kind`, once it is known to exist and be `active`.
+
+    Raises `ReferenceNotFound` when there is no such reference and `ValueError` when it
+    is not `active`; the message names `purpose`, what the caller needs the reference
+    for. A pre-loop resolver turns either into a SUBMISSION BAD_INPUT
+    (`_require_active_reference_for_submission`)."""
+    row = await pool.fetchrow(
+        "SELECT kind, status FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    )
+    if row is None:
+        raise ReferenceNotFound(reference_idx)
+    if row["status"] != ReferenceStatus.ACTIVE.value:
+        raise ValueError(
+            f"reference {reference_idx} status is {row['status']!r}, must be "
+            f"{ReferenceStatus.ACTIVE.value!r} {purpose}"
+        )
+    return row["kind"]
+
+
+async def _require_active_reference_for_submission(
+    pool: asyncpg.Pool | asyncpg.Connection, reference_idx: int, *, purpose: str
+) -> str:
+    """`_require_active_reference`, with its refusals as a SUBMISSION BAD_INPUT."""
+    try:
+        return await _require_active_reference(pool, reference_idx, purpose=purpose)
+    except ReferenceNotFound:
+        raise _submission_bad_input(
+            f"reference {reference_idx} does not exist; it is needed {purpose}"
+        ) from None
+    except ValueError as exc:
+        raise _submission_bad_input(str(exc)) from None
 
 
 async def _resolve_reference_index_path(
@@ -82,16 +121,9 @@ async def _resolve_reference_index_path(
         # newest-row lookup would serve a registered or retired build, and its path is
         # relative to the orchestrator's PATH_DERIVED, not a host path.
         raise ValueError("a krepp build is not resolved by _resolve_reference_index_path")
-    status = await pool.fetchval(
-        "SELECT status FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    await _require_active_reference(
+        pool, reference_idx, purpose=f"to resolve its {index_type!r} index"
     )
-    if status is None:
-        raise ReferenceNotFound(reference_idx)
-    if status != ReferenceStatus.ACTIVE.value:
-        raise ValueError(
-            f"reference {reference_idx} status is {status!r}, must be "
-            f"{ReferenceStatus.ACTIVE.value!r} to resolve its {index_type!r} index"
-        )
     fs_path = await pool.fetchval(
         "SELECT fs_path FROM qiita.reference_index"
         " WHERE reference_idx = $1 AND index_type = $2 AND shard_id IS NULL"
@@ -367,16 +399,9 @@ async def _resolve_sharded_align_indexes(
         )
     index_type, root_parent_depth = _SHARD_ALIGNER[aligner]
 
-    status = await pool.fetchval(
-        "SELECT status FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    await _require_active_reference(
+        pool, reference_idx, purpose=f"to resolve its sharded {aligner} indexes"
     )
-    if status is None:
-        raise ReferenceNotFound(reference_idx)
-    if status != ReferenceStatus.ACTIVE.value:
-        raise ValueError(
-            f"reference {reference_idx} status is {status!r}, must be "
-            f"{ReferenceStatus.ACTIVE.value!r} to resolve its sharded {aligner} indexes"
-        )
 
     # The router(s): whole-reference rype_router rows (shard_id NULL), newest
     # first. `active` already guarantees >= 1 (finalize_shard gates on it), but
@@ -618,23 +643,13 @@ async def _resolve_qc_adapters(
     # shape as _resolve_reference_index_path. Safe for a canonical, static
     # adapter set that nothing transitions out of `active` mid-run; revisit if
     # the adapter reference ever gains a rotation lifecycle.
-    row = await pool.fetchrow(
-        "SELECT kind, status FROM qiita.reference WHERE reference_idx = $1",
-        default_adapter_reference_idx,
+    kind = await _require_active_reference_for_submission(
+        pool, default_adapter_reference_idx, purpose="to serve as the default adapter set"
     )
-    if row is None:
-        raise _submission_bad_input(
-            f"default adapter reference {default_adapter_reference_idx} does not exist"
-        )
-    if row["kind"] != "artifact_sequence_set":
+    if kind != "artifact_sequence_set":
         raise _submission_bad_input(
             f"default adapter reference {default_adapter_reference_idx} has kind "
-            f"{row['kind']!r}, expected 'artifact_sequence_set'"
-        )
-    if row["status"] != ReferenceStatus.ACTIVE.value:
-        raise _submission_bad_input(
-            f"default adapter reference {default_adapter_reference_idx} status is "
-            f"{row['status']!r}, must be {ReferenceStatus.ACTIVE.value!r}"
+            f"{kind!r}, expected 'artifact_sequence_set'"
         )
 
     # A Flight failure (data plane unreachable / errored) raises
@@ -741,15 +756,11 @@ async def _resolve_sortmerna_ref(
     reference_idx = action_context.get(SORTMERNA_REFERENCE_IDX_BINDING)
     if reference_idx is None:
         raise _submission_bad_input("amplicon requires sortmerna_reference_idx")
-    row = await pool.fetchrow(
-        "SELECT kind, status FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    kind = await _require_active_reference_for_submission(
+        pool, reference_idx, purpose="to serve as the SortMeRNA reference"
     )
-    if row is None:
-        raise _submission_bad_input(f"SortMeRNA reference {reference_idx} does not exist")
-    if row["kind"] != "sequence_reference":
+    if kind != "sequence_reference":
         raise _submission_bad_input(f"reference {reference_idx} is not a sequence_reference")
-    if row["status"] != ReferenceStatus.ACTIVE.value:
-        raise _submission_bad_input(f"SortMeRNA reference {reference_idx} is not active")
 
     ticket = sign_ticket(
         table=_REFERENCE_CHUNKS_TABLE,
@@ -774,3 +785,65 @@ async def _resolve_sortmerna_ref(
     except ValueError as exc:
         raise _submission_bad_input(f"SortMeRNA reference {reference_idx}: {exc}") from exc
     return {SORTMERNA_REF_BINDING: fasta}
+
+
+# =============================================================================
+# sylph database build inputs
+# =============================================================================
+
+# The reference's `(feature_idx, genome_idx)` pairs (`export_member_genome`), which
+# `build_sylph_index` groups contigs into genomes by. A name of its own, not
+# `GENOME_MAP_PATH_BINDING`: declaring that one routes a reference ticket into the
+# feature-table resolver.
+SYLPH_GENOME_MAP_BINDING = "sylph_genome_map_path"
+# The resolved exclusion set, one `feature_idx` per row; `_stage_sylph_build_inputs`
+# says which moment it is taken at.
+SYLPH_EXCLUDED_FEATURE_BINDING = "sylph_excluded_feature_path"
+
+
+async def _stage_sylph_build_inputs(
+    pool: asyncpg.Pool, reference_idx: int, workspace: Path
+) -> dict[str, Path]:
+    """Stage what `build_sylph_index` builds from: the reference's genome map and the
+    exclusion set.
+
+    The build leaves every excluded feature out of the database: a genome-level block
+    drops the genome, and a feature-level block drops that contig from its genome. An
+    exclusion added after a build is in no database until `build-sylph-index` runs
+    again.
+
+    Both files are taken at the ticket's first dispatch and reused as they are on every
+    later one. The pre-loop resolvers run again on a startup resume and a `/run`
+    redrive, and a resumed ticket can re-attach to a SLURM attempt that is reading
+    these files. Each is written under a temporary name and renamed into place, so a
+    file that exists is a whole one.
+
+    Refuses a reference that is not `active` (the build reads its sequences from the
+    lake) and one with no (feature, genome) pair, since sylph profiles genomes.
+    """
+    await _require_active_reference_for_submission(
+        pool, reference_idx, purpose="to build a sylph database from"
+    )
+    bindings = {
+        SYLPH_GENOME_MAP_BINDING: workspace / "sylph_genome_map.parquet",
+        SYLPH_EXCLUDED_FEATURE_BINDING: workspace / "sylph_excluded_feature.parquet",
+    }
+    if all(path.exists() for path in bindings.values()):
+        return bindings
+    if not await pool.fetchval(
+        "SELECT EXISTS (SELECT 1" + GENOME_MAP_PAIRS_SQL + ")", reference_idx
+    ):
+        raise _submission_bad_input(
+            f"reference {reference_idx} has no (feature, genome) pair; a sylph database"
+            " is built from genomes"
+        )
+    workspace.mkdir(parents=True, exist_ok=True)
+    genome_map = bindings[SYLPH_GENOME_MAP_BINDING]
+    staging = genome_map.with_name(genome_map.name + ".partial")
+    await export_member_genome(pool, reference_idx, staging)
+    staging.replace(genome_map)
+    excluded = bindings[SYLPH_EXCLUDED_FEATURE_BINDING]
+    staging = excluded.with_name(excluded.name + ".partial")
+    await asyncio.to_thread(write_exclusion_parquet, await resolve_excluded_features(pool), staging)
+    staging.replace(excluded)
+    return bindings
