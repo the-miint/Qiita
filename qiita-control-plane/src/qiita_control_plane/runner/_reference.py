@@ -120,8 +120,8 @@ async def _resolve_reference_index_path(
         # lifecycle and a path relative to the orchestrator's PATH_DERIVED; a sylph
         # database's current one is its newest build ticket's
         # (`repositories.sylph_index.current_sylph_database`), not its newest row. Not a
-        # ValueError: callers turn one into a user-facing refusal, and this is a caller
-        # passing a type no caller passes, so it fails as an internal error.
+        # ValueError: callers turn one into a user-facing refusal, and every caller
+        # passes rype or minimap2, so another type is a programming error.
         raise RuntimeError(
             f"_resolve_reference_index_path resolves only {HOST_FILTER_INDEX_TYPE_RYPE!r}"
             f" and {HOST_FILTER_INDEX_TYPE_MINIMAP2!r} indexes, not {index_type!r}"

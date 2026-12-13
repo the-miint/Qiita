@@ -1402,10 +1402,8 @@ pub fn ensure_amplicon_tables(conn: &Connection) -> Result<(), Box<dyn std::erro
 /// the `sylph_profile` job (`qiita_common.sylph_constants.SYLPH_PROFILE_TABLE`).
 /// The columns are miint's
 /// (<https://the-miint.github.io/duckdb-miint/profiling/#sylph_profile>). Which of
-/// them can be NULL is not documented there (duckdb-miint#575), so the `NOT NULL`s
-/// follow the output schema comment in miint's sylph fork (`the-miint/sylph`,
-/// `src/c_api.rs`): the abundances are NULL only in query mode, which `sylph_profile`
-/// does not run. `kmers_reassigned` stays nullable.
+/// them can be NULL is not documented there; the `NOT NULL`s are this table's choice
+/// until duckdb-miint#575 documents it. `kmers_reassigned` stays nullable.
 pub fn ensure_sylph_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS qiita_lake.sylph_profile (
