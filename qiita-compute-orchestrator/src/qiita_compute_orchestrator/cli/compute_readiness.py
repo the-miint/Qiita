@@ -317,6 +317,9 @@ fi
 """
         for row in HOSTS_BY_ROW
     )
+    sylph_probe = _registration_probe(
+        "MIINT_SYLPH_PROBE", "miint-sylph-build-fn", ["sylph_index_create"]
+    )
     return f"""#!/bin/bash
 # Stay forgiving: a missing env var should produce a `*=fail` line,
 # not abort the probe and lose all subsequent diagnostics.
@@ -564,6 +567,10 @@ rm -f "$MIINT_BOUNDARY_PROBE"
 # instead is on `IntegrityCheck`). A warning can't be checked by registration, so
 # this checks `insdc_accession_kind`, which came in the same change.
 {ena_md5_probe}
+
+# `build-sylph-index` builds its database with `sylph_index_create`. Registration only:
+# invoking it writes a database file.
+{sylph_probe}
 
 # The per-ticket workspace that SLURM jobs run in (qiita_common.workspace).
 SF="${{PATH_SCRATCH:-{sf_default}}}/{WORK_TICKET_SUBDIR}"
