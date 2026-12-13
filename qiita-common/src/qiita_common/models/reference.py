@@ -332,6 +332,12 @@ INDEX_TYPE_RYPE_ROUTER = "rype_router"
 # the reference_index_lifecycle_is_krepp CHECK keeps every other type `active`.
 INDEX_TYPE_KREPP = "krepp"
 
+# A sylph two-stage `.syl2db` database for assembly-free taxonomic profiling (miint's
+# `sylph_profile`), one genome per `genome_idx`. Whole-reference (shard_id NULL), not a
+# host-filter index; mirrors the index_type CHECK allow-list. Written by the
+# `build_sylph_index` native job.
+INDEX_TYPE_SYLPH = "sylph"
+
 # Index types whose `fs_path` is relative to PATH_DERIVED and names a sealed folder
 # (SHA256SUMS + manifest.json) that jobs read through the orchestrator's node cache
 # (qiita_compute_orchestrator.node_cache). Every other type's `fs_path` is a host path.
