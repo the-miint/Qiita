@@ -7,9 +7,6 @@ plane hashes the settings below into the run's processing identity, so the job a
 the identity cannot disagree on what was run.
 """
 
-# The profiling workflow's action_id, for the queries that look for its tickets.
-SYLPH_PROFILE_ACTION_ID = "sylph-profile"
-
 # One row per (prep_sample_idx, processing_idx, genome_idx) sylph reported. The
 # register-files target, under its file stem.
 SYLPH_PROFILE_TABLE = "sylph_profile"

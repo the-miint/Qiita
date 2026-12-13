@@ -17,6 +17,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
+from qiita_common.actions import SYLPH_PROFILE_ACTION_ID
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.models import INDEX_TYPE_SYLPH
 from qiita_common.sylph_constants import (
@@ -63,7 +64,7 @@ from qiita_control_plane.testing.db_seeds import (
 
 pytestmark = pytest.mark.db
 
-_ACTION_ID = "sylph-profile"
+_ACTION_ID = SYLPH_PROFILE_ACTION_ID
 _ACTION_VERSION = "1.0.0"
 
 

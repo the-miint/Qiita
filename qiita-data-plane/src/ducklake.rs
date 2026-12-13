@@ -1400,9 +1400,10 @@ pub fn ensure_amplicon_tables(conn: &Connection) -> Result<(), Box<dyn std::erro
 /// (their scales: duckdb-miint#565 under Open upstream gaps in docs/duckdb-miint.md).
 /// Replace-keyed in `flight_service::registration::REPLACE_KEY_TABLES`. Written by
 /// the `sylph_profile` job (`qiita_common.sylph_constants.SYLPH_PROFILE_TABLE`).
-/// Nullability follows the output schema of miint's sylph fork (`the-miint/sylph`,
-/// `src/c_api.rs`, `sylph_profile`'s schema comment): the abundances are NULL only in
-/// query mode, which `sylph_profile` does not run.
+/// The columns are miint's
+/// (<https://the-miint.github.io/duckdb-miint/profiling/#sylph_profile>); which can be
+/// NULL is not documented there (duckdb-miint#575); the `NOT NULL`s are the columns
+/// every row of the job's tests carries (`tests/jobs/test_sylph_profile.py`).
 pub fn ensure_sylph_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS qiita_lake.sylph_profile (

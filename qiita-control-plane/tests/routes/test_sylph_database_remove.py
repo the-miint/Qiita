@@ -12,13 +12,13 @@ import httpx
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from qiita_common.actions import SYLPH_PROFILE_ACTION_ID
 from qiita_common.api_paths import URL_REFERENCE_INDEX_REMOVE, URL_REFERENCE_SYLPH_DATABASE_BY_IDX
 from qiita_common.models import INDEX_TYPE_SYLPH
 from qiita_common.sylph_constants import (
     SYLPH_BUILD_TICKET_PARAM,
     SYLPH_PARAM_C,
     SYLPH_PARAM_K,
-    SYLPH_PROFILE_ACTION_ID,
     SYLPH_PROFILE_C,
     SYLPH_PROFILE_K,
     SYLPH_REFERENCE_IDX_BINDING,
@@ -166,7 +166,7 @@ async def _ticket(
         async with pool.acquire() as conn:
             run = await mint_processing(
                 conn,
-                workflow="sylph-profile",
+                workflow=action_id,
                 version="1.0.0",
                 params={SYLPH_REFERENCE_INDEX_IDX_BINDING: w["older"], "s": secrets.token_hex(4)},
             )

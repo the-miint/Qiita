@@ -7,7 +7,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from qiita_common.actions import PROCESSING_IDX_BINDING, WorkflowAction, WorkflowStep
+from qiita_common.actions import (
+    PROCESSING_IDX_BINDING,
+    SYLPH_PROFILE_ACTION_ID,
+    WorkflowAction,
+    WorkflowStep,
+)
 from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.sylph_constants import (
     SYLPH_INDEX_PATH_BINDING,
@@ -29,7 +34,7 @@ _WORKFLOWS = Path(__file__).resolve().parents[2] / "workflows"
 
 
 def _sylph_profile_action():
-    [action] = [a for a in load_actions(_WORKFLOWS) if a.action_id == "sylph-profile"]
+    [action] = [a for a in load_actions(_WORKFLOWS) if a.action_id == SYLPH_PROFILE_ACTION_ID]
     return action
 
 
@@ -66,7 +71,7 @@ def test_workflow_profiles_then_registers_then_finalizes():
 
 def test_processing_params_carry_sylph_inputs_only_for_a_sylph_ticket():
     sylph = _build_processing_params(
-        "sylph-profile",
+        SYLPH_PROFILE_ACTION_ID,
         "1.0.0",
         {
             SYLPH_MASK_IDX_BINDING: 3,
@@ -77,7 +82,7 @@ def test_processing_params_carry_sylph_inputs_only_for_a_sylph_ticket():
         profiles_sylph=True,
     )
     assert sylph == {
-        "workflow": "sylph-profile",
+        "workflow": SYLPH_PROFILE_ACTION_ID,
         "version": "1.0.0",
         SYLPH_MASK_IDX_BINDING: 3,
         SYLPH_REFERENCE_IDX_BINDING: 7,

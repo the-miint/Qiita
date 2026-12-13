@@ -10,10 +10,10 @@ ticket names it.
 from __future__ import annotations
 
 import asyncpg
+from qiita_common.actions import SYLPH_PROFILE_ACTION_ID
 from qiita_common.models import INDEX_TYPE_SYLPH, NON_TERMINAL_WORK_TICKET_STATES
 from qiita_common.sylph_constants import (
     SYLPH_BUILD_TICKET_PARAM,
-    SYLPH_PROFILE_ACTION_ID,
     SYLPH_REFERENCE_IDX_BINDING,
     SYLPH_REFERENCE_INDEX_IDX_BINDING,
 )
@@ -91,9 +91,10 @@ async def delete_sylph_database(
     # cancelled with the reap of its SLURM job pending (the rule
     # `tickets_running_on_build` applies to a krepp build). Counted too: one whose
     # processing is not minted yet, which may have resolved this database while it was
-    # still current and names it only once it mints. The ids are compared as jsonb, not
-    # cast: `type: integer` admits an integral float (`1.0`), and jsonb compares
-    # numbers by value.
+    # still current and names it only once it mints. The ids are compared as jsonb, which
+    # compares numbers by value, because a context may hold an integral float
+    # (`runner._reference._schema_integer` says why) and a `::bigint` cast of `1.0`
+    # raises.
     unfinished = [
         r["work_ticket_idx"]
         for r in await conn.fetch(

@@ -704,7 +704,6 @@ __all__ = [
     "ReferenceArtifactPurgeResponse",
     "ReferenceCreateRequest",
     "ReferenceDeleteResponse",
-    "SylphDatabaseDeleteResponse",
     "ReferenceExclusionCreateRequest",
     "ReferenceExclusionListItem",
     "ReferenceExclusionMutationResponse",
@@ -723,6 +722,7 @@ __all__ = [
     "ReferenceStatus",
     "ReferenceStatusUpdate",
     "SERVABLE_REFERENCE_STATUSES",
+    "SylphDatabaseDeleteResponse",
     "Tier",
     "STORABLE_ACCESS_TIERS",
     # Terminology.
