@@ -53,15 +53,26 @@ class ReferenceNotFound(Exception):
 # `resolved_syndna`. A suffix rather than a list of keys, so a reference setting a
 # workflow adds is gated without a change here.
 _REFERENCE_SETTING_SUFFIX = "reference_idx"
-# Both compare the stored value as text: a reference_idx stored as a numeric string
-# ("17") is still counted, as the SynDNA reader (`SYNDNA_REFERENCE_SQL`) resolves it,
-# and a value of any other shape is not a cast error for every delete.
+# Both compare a stored value as a number when it reads as one, so a reference_idx stored
+# as a string the SynDNA reader (`SYNDNA_REFERENCE_SQL`) resolves ("17", " 17", "+17") or
+# as a JSON number in another spelling (17.0) is still counted, and a value of any other
+# shape is skipped rather than a cast error for every delete.
+_NUMERIC_TEXT_RE = r"^\s*[+-]?(\d+\.?\d*|\.\d+)\s*$"
+
+
+def _names_reference_sql(value_text: str) -> str:
+    return (
+        f"CASE WHEN {value_text} ~ '{_NUMERIC_TEXT_RE}'"
+        f" THEN ({value_text})::numeric = $1::bigint END"
+    )
+
+
 _SETTING_NAMES_REFERENCE_SQL = (
-    "EXISTS (SELECT 1 FROM jsonb_each(params) s"
-    " WHERE right(s.key, length($2)) = $2 AND s.value #>> '{}' = $1::bigint::text)"
+    "EXISTS (SELECT 1 FROM jsonb_each(params) s WHERE right(s.key, length($2)) = $2"
+    f" AND {_names_reference_sql("s.value #>> '{}'")})"
 )
-_NAMES_SYNDNA_REFERENCE_SQL = (
-    f"params->'{RESOLVED_SYNDNA_KEY}'->>'{SYNDNA_REFERENCE_IDX_KEY}' = $1::bigint::text"
+_NAMES_SYNDNA_REFERENCE_SQL = _names_reference_sql(
+    f"params->'{RESOLVED_SYNDNA_KEY}'->>'{SYNDNA_REFERENCE_IDX_KEY}'"
 )
 
 
@@ -295,8 +306,8 @@ async def assert_reference_deletable(
     its row, and one that starts later waits for the delete. So does a write that reads the
     reference through `routes._helpers.share_reference_row` first (a contig flag or unflag,
     a derive, a profile repoint). A write that leaves no such lock is not held out: a change
-    to an existing ticket's state, an alignment definition's mint, whose reference is JSON,
-    or a mask minted through `POST /mask-definition`."""
+    to an existing ticket's state, or an alignment definition's mint, whose reference is
+    JSON."""
     lock = row_lock_clause(conn, "update" if hold else None)
     status = await conn.fetchval(
         f"SELECT status FROM qiita.reference WHERE reference_idx = $1{lock}", reference_idx

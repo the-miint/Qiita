@@ -7,6 +7,7 @@
   the run or mask lifts the block, except for a deprecated run with an unfinished ticket
   and for a mask's `resolved_syndna.reference_idx`, which blocks whatever the mask's
   status because the SynDNA export still reads it; the `409` counts those masks apart.
+  A stored value counts in any spelling of the number (`"17"`, `" 17"`, `17.0`).
   Returning a run or mask to active is refused (`409`) if a reference it names is gone,
   and so is a settings edit (`PATCH /admin/definition-settings/{kind}/{idx}`, reason
   `reference_missing`) of a run, mask or alignment that adds one; an edit naming a

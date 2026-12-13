@@ -1308,8 +1308,8 @@ async def test_delete_reference_blocked_by_a_read_mask_naming_it(
 async def test_a_mask_storing_another_syndna_shape_does_not_break_a_delete(
     client, postgres_pool, human_admin_session
 ):
-    """The delete counts SynDNA masks by comparing the stored value as text, so a mask
-    storing a string there is not a cast error for the delete of any reference."""
+    """The delete compares a stored value as a number only when it reads as one, so a mask
+    storing another string there is not a cast error for the delete of any reference."""
     from qiita_control_plane.repositories.mask_definition import mint_mask_definition
 
     ref_idx = await _create_ref(client, f"del-malformed-syndna-{uuid.uuid4()}")
@@ -1332,17 +1332,30 @@ async def test_a_mask_storing_another_syndna_shape_does_not_break_a_delete(
 
 
 @pytest.mark.parametrize(
+    "spell",
+    [
+        str,
+        lambda idx: f"0{idx}",
+        lambda idx: f" {idx}",
+        lambda idx: f"+{idx}",
+        lambda idx: f"{idx} ",
+        float,
+    ],
+    ids=["string", "leading-zero", "leading-space", "plus", "trailing-space", "float"],
+)
+@pytest.mark.parametrize(
     "names_reference",
     [
-        lambda idx: {"resolved_syndna": {"reference_idx": str(idx)}},
-        lambda idx: {"host_rype_reference_idx": str(idx)},
+        lambda value: {"resolved_syndna": {"reference_idx": value}},
+        lambda value: {"host_rype_reference_idx": value},
     ],
     ids=["syndna", "host-rype"],
 )
-async def test_a_reference_stored_as_a_numeric_string_still_blocks_a_delete(
-    client, postgres_pool, human_admin_session, names_reference
+async def test_a_reference_stored_in_another_spelling_still_blocks_a_delete(
+    client, postgres_pool, human_admin_session, names_reference, spell
 ):
-    """The gate counts a reference_idx stored as a string, as the SynDNA reader resolves it."""
+    """The gate counts a reference_idx stored in any spelling of its number, as a string the
+    SynDNA reader resolves or as a JSON number with a fraction part."""
     from qiita_control_plane.repositories.mask_definition import mint_mask_definition
 
     ref_idx = await _create_ref(client, f"del-string-ref-{uuid.uuid4()}")
@@ -1352,7 +1365,7 @@ async def test_a_reference_stored_as_a_numeric_string_still_blocks_a_delete(
             conn,
             filter_workflow="ref-delete-test",
             filter_version=version,
-            params={"filter_version": version, **names_reference(ref_idx)},
+            params={"filter_version": version, **names_reference(spell(ref_idx))},
             principal_idx=human_admin_session["principal_idx"],
         )
     try:
