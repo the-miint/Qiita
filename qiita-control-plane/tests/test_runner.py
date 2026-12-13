@@ -4721,6 +4721,7 @@ async def test_resolve_qc_adapters_unknown_reference(postgres_pool, tmp_path):
             workspace=tmp_path,
         )
     assert ei.value.kind == FailureKind.BAD_INPUT
+    assert "default adapter set" in ei.value.reason
 
 
 async def test_resolve_qc_adapters_wrong_kind(postgres_pool, reference_idx, tmp_path):
@@ -4761,6 +4762,56 @@ async def test_resolve_qc_adapters_non_active(postgres_pool, reference_idx, tmp_
         )
     assert ei.value.kind == FailureKind.BAD_INPUT
     assert "active" in ei.value.reason
+
+
+async def _sortmerna_refusal(postgres_pool, tmp_path, action_context) -> BackendFailure:
+    from qiita_control_plane import runner
+
+    with pytest.raises(BackendFailure) as ei:
+        await runner._resolve_sortmerna_ref(
+            postgres_pool,
+            action_context,
+            data_plane_url="grpc://unused",
+            signing_key=b"x" * 32,
+            workspace=tmp_path,
+        )
+    assert ei.value.kind == FailureKind.BAD_INPUT
+    assert ei.value.stage == WorkTicketFailureStage.SUBMISSION
+    return ei.value
+
+
+async def test_resolve_sortmerna_ref_requires_the_reference_key(postgres_pool, tmp_path):
+    failure = await _sortmerna_refusal(postgres_pool, tmp_path, {})
+    assert "sortmerna_reference_idx" in failure.reason
+
+
+async def test_resolve_sortmerna_ref_unknown_reference(postgres_pool, tmp_path):
+    failure = await _sortmerna_refusal(
+        postgres_pool, tmp_path, {"sortmerna_reference_idx": 999_999_999}
+    )
+    assert "does not exist" in failure.reason
+    assert "SortMeRNA" in failure.reason
+
+
+async def test_resolve_sortmerna_ref_non_active(postgres_pool, reference_idx, tmp_path):
+    # The fixture's reference is a `pending` sequence_reference.
+    failure = await _sortmerna_refusal(
+        postgres_pool, tmp_path, {"sortmerna_reference_idx": reference_idx}
+    )
+    assert "'pending'" in failure.reason
+    assert "SortMeRNA" in failure.reason
+
+
+async def test_resolve_sortmerna_ref_wrong_kind(postgres_pool, reference_idx, tmp_path):
+    await postgres_pool.execute(
+        "UPDATE qiita.reference SET kind = 'artifact_sequence_set', status = 'active'"
+        " WHERE reference_idx = $1",
+        reference_idx,
+    )
+    failure = await _sortmerna_refusal(
+        postgres_pool, tmp_path, {"sortmerna_reference_idx": reference_idx}
+    )
+    assert "not a sequence_reference" in failure.reason
 
 
 async def test_resolve_qc_adapters_empty_set(postgres_pool, reference_idx, tmp_path, monkeypatch):
