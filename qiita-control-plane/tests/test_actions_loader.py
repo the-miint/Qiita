@@ -881,8 +881,14 @@ def test_load_actions_loads_on_disk_local_host_reference_add_yaml():
             {"bin_map", "manifest", "feature_map", "genomes_dir"},
         ),
         ("DERIVE_HOST_MEMBERSHIP", set()),
+        ("DERIVE_GENOME_SUBSET_MEMBERSHIP", set()),
     ],
-    ids=["write-membership", "write-assembly-membership", "derive-host-membership"],
+    ids=[
+        "write-membership",
+        "write-assembly-membership",
+        "derive-host-membership",
+        "derive-genome-subset-membership",
+    ],
 )
 def test_every_library_primitive_step_declares_the_runner_contract_inputs(primitive, required):
     """Every on-disk step for these primitives must declare `inputs:` exactly the
