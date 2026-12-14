@@ -580,9 +580,9 @@ impl Drop for PooledConnection {
 /// was gone by 90 s. `LOAD postgres` first, because the setting is the extension's.
 const KEEP_CATALOG_BACKEND: &str = "LOAD postgres; SET pg_pool_idle_timeout_millis=0;";
 
-/// What a lake write runs at, for the length of its borrow apart from a
-/// `LakeWriter::delete_at_pool_threads`; the reset on return puts back the pool's
-/// baseline.
+/// What a lake write runs at, for the length of its borrow except during the DELETE
+/// that `LakeWriter::delete_at_pool_threads` runs; the reset on return puts back the
+/// pool's baseline.
 ///
 /// One thread, because on DuckLake `d8a1881e` a multi-threaded `INSERT` into a
 /// lake table loses its rows' order whatever `preserve_insertion_order` or an
