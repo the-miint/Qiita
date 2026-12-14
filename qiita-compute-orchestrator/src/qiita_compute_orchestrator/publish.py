@@ -1,4 +1,4 @@
-"""Writing a file so that its path only ever holds a complete file.
+"""Writing a file or a directory so that its path only ever holds a complete copy.
 
 A file is written to a `.partial` sibling and renamed into place (``os.replace``, one
 step on one filesystem) once it is complete. A write cut short (a walltime kill, an
@@ -6,9 +6,10 @@ OOM kill, a lost node) leaves no truncated file at the path for a retry to take 
 done or to refuse. The partial is removed when the write fails, and a retry removes a
 partial that a killed run left.
 
-A path may also be a directory (a data set written as parts). A rename cannot replace
-a directory, or a file with one, so an earlier copy is first moved aside to an `.old`
-sibling and removed after: the path is missing only between two renames.
+A directory (a data set written as parts) is published the same way, but
+``os.replace`` will not move a directory onto a file or onto a non-empty directory, so
+an earlier copy is first moved aside to an `.old` sibling and removed after: the path
+is missing only between two renames.
 """
 
 from __future__ import annotations
@@ -29,14 +30,14 @@ def partial_path(path: Path) -> Path:
 
 
 def _remove(path: Path) -> None:
-    if path.is_dir() and not path.is_symlink():
+    if path.is_dir():
         shutil.rmtree(path)
     else:
         path.unlink(missing_ok=True)
 
 
 def _replace(partial: Path, path: Path) -> None:
-    if not (partial.is_dir() or path.is_dir()):
+    if not partial.is_dir():
         os.replace(partial, path)
         return
     old = path.with_name(path.name + OLD_SUFFIX)

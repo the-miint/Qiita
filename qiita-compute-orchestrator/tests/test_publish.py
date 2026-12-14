@@ -54,3 +54,20 @@ def test_a_partial_directory_that_a_killed_run_left_is_removed_first(tmp_path):
         pa.mkdir()
         raise RuntimeError("killed")
     assert not a.exists() and not partial_path(a).exists()
+
+
+@pytest.mark.parametrize("left", ["file", "directory"])
+def test_an_old_copy_that_a_killed_run_left_is_removed_first(tmp_path, left):
+    a = tmp_path / "read.parquet"
+    a.mkdir()
+    old = tmp_path / "read.parquet.old"
+    if left == "file":
+        old.write_text("left by a killed run")
+    else:
+        old.mkdir()
+        (old / "part_00000.parquet").write_text("left by a killed run")
+    with published(a) as (pa,):
+        pa.mkdir()
+        (pa / "part_00000.parquet").write_text("new")
+    assert (a / "part_00000.parquet").read_text() == "new"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["read.parquet"]
