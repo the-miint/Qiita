@@ -53,8 +53,9 @@ from .study_access import CallerMetadataTiers
 # via GENERATED ALWAYS AS so no caller passes it there.
 _PROCESSING_KIND_SEQUENCED = "sequenced"
 
-# Rows that a download roster read includes: active and not ENA-flagged (aliases `ss`, `ps`).
-ACTIVE_ROSTER_ROW = "ps.retired = false AND ss.ena_status IS NULL"
+# The sequenced_samples every pool read counts, a download roster's and each pool
+# rollup's: not retired and not ENA-flagged (aliases `ss`, `ps`).
+ACTIVE_POOL_SAMPLE = "ps.retired = false AND ss.ena_status IS NULL"
 
 # The SequencedSampleListItem projection, shared verbatim by the pool- and
 # run-scoped roster reads (they differ only in their join and WHERE). Every
@@ -448,8 +449,7 @@ async def fetch_sequenced_sample_idxs_for_run(
         " JOIN qiita.sequenced_pool sp ON sp.idx = ss.sequenced_pool_idx"
         " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         " WHERE sp.sequencing_run_idx = $1"
-        "   AND ps.retired = false"
-        "   AND ss.ena_status IS NULL"
+        f"   AND {ACTIVE_POOL_SAMPLE}"
         " ORDER BY ss.created_at DESC, ss.idx DESC"
         " LIMIT $2",
         sequencing_run_idx,
@@ -491,8 +491,7 @@ async def fetch_sequenced_pool_samples(
         " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         " JOIN qiita.biosample bs ON bs.idx = ps.biosample_idx"
         " WHERE ss.sequenced_pool_idx = $1"
-        "   AND ps.retired = false"
-        "   AND ss.ena_status IS NULL"
+        f"   AND {ACTIVE_POOL_SAMPLE}"
         " ORDER BY ss.sequenced_pool_item_id"
         " LIMIT $2",
         sequenced_pool_idx,
@@ -519,8 +518,7 @@ async def fetch_sequenced_pool_item_prep_sample_idxs(
         "  FROM qiita.sequenced_sample ss"
         "  JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         " WHERE ss.sequenced_pool_idx = $1"
-        "   AND ps.retired = false"
-        "   AND ss.ena_status IS NULL",
+        f"   AND {ACTIVE_POOL_SAMPLE}",
         sequenced_pool_idx,
     )
     return {r["sequenced_pool_item_id"]: r["prep_sample_idx"] for r in rows}
@@ -559,8 +557,7 @@ async def fetch_pool_members(
         "  JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         "  JOIN qiita.sequence_range sr ON sr.prep_sample_idx = ss.prep_sample_idx"
         " WHERE ss.sequenced_pool_idx = $1"
-        "   AND ps.retired = false"
-        "   AND ss.ena_status IS NULL"
+        f"   AND {ACTIVE_POOL_SAMPLE}"
         " ORDER BY ss.prep_sample_idx",
         sequenced_pool_idx,
     )
@@ -597,7 +594,7 @@ async def fetch_sequenced_pool_ena_run_roster(
         " FROM qiita.sequenced_sample ss"
         " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         " WHERE ss.sequenced_pool_idx = $1"
-        f"   AND {ACTIVE_ROSTER_ROW}"
+        f"   AND {ACTIVE_POOL_SAMPLE}"
         " ORDER BY ss.prep_sample_idx",
         sequenced_pool_idx,
     )
@@ -631,8 +628,7 @@ async def fetch_sequenced_samples_for_run(
         " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         " JOIN qiita.biosample bs ON bs.idx = ps.biosample_idx"
         " WHERE sp.sequencing_run_idx = $1"
-        "   AND ps.retired = false"
-        "   AND ss.ena_status IS NULL"
+        f"   AND {ACTIVE_POOL_SAMPLE}"
         " ORDER BY ss.idx"
         " LIMIT $2",
         sequencing_run_idx,
@@ -675,8 +671,7 @@ async def fetch_sequenced_sample_idxs_for_study(
         " JOIN qiita.prep_sample ps ON ps.idx = pts.prep_sample_idx"
         " WHERE pts.study_idx = $1"
         "   AND pts.retired = false"
-        "   AND ps.retired = false"
-        "   AND ss.ena_status IS NULL"
+        f"   AND {ACTIVE_POOL_SAMPLE}"
         " ORDER BY pts.created_at DESC, ss.idx DESC"
         " LIMIT $2",
         study_idx,
@@ -718,8 +713,7 @@ async def fetch_sequenced_pools_for_study(
         " JOIN qiita.sequencing_run sr ON sr.idx = sp.sequencing_run_idx"
         " WHERE pts.study_idx = $1"
         "   AND pts.retired = false"
-        "   AND ps.retired = false"
-        "   AND ss.ena_status IS NULL"
+        f"   AND {ACTIVE_POOL_SAMPLE}"
         " GROUP BY sp.idx, sp.sequencing_run_idx,"
         "          sr.instrument_model, sp.created_at"
         " ORDER BY sp.sequencing_run_idx DESC, sp.idx DESC"
