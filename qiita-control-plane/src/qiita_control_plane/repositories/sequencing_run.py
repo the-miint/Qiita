@@ -21,12 +21,11 @@ from typing import Any
 import asyncpg
 from qiita_common.actions import (
     BLOCK_MASK_ACTION_ID,
-    INGEST_ACTIONS,
     PER_SAMPLE_INGEST_ACTION_IDS,
     PER_SAMPLE_MASK_ACTION_IDS,
     POOL_DEMUX_ACTION_IDS,
+    POOL_MEMBERSHIP_INGEST_ACTION_IDS,
     READ_MASK_ACTION_ID,
-    IngestScope,
 )
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
@@ -45,14 +44,6 @@ INGEST_ONLY_PREP_PROTOCOLS = frozenset(
     name
     for name, kind in DATA_TYPE_THRESHOLD_KINDS.items()
     if kind is DataTypeThresholdKind.AMPLICON
-)
-
-# The pool-scoped ingests that are not a demux: a pool with one of these, or with a
-# per-sample ingest on a sample, and no demux ticket has no demux stage.
-_POOL_NON_DEMUX_INGEST_ACTION_IDS = tuple(
-    a.action_id
-    for a in INGEST_ACTIONS
-    if a.scope is IngestScope.POOL and a.action_id not in POOL_DEMUX_ACTION_IDS
 )
 
 
@@ -718,8 +709,25 @@ async def fetch_sequenced_pool_completion(
     THIS reference?" instead of the reference-agnostic "masked at all?": a sample
     masked only against a DIFFERENT reference reads `not_submitted` here. None
     keeps the reference-agnostic behavior."""
+    args = [
+        sequenced_pool_idx,
+        list(PER_SAMPLE_MASK_ACTION_IDS),
+        BLOCK_MASK_ACTION_ID,
+        reference_idx,
+        list(NON_TERMINAL_WORK_TICKET_STATES),
+        WorkTicketState.NO_DATA.value,
+        WorkTicketState.FAILED.value,
+        MASK_SAMPLE_COMPLETED,
+        MASK_SAMPLE_INVALIDATED,
+        WorkTicketState.COMPLETED.value,
+        WorkTicketState.CANCELLED.value,
+        MASK_SAMPLE_PENDING,
+        list(INGEST_ONLY_PREP_PROTOCOLS),
+    ]
     newest_ingest, newest_ingest_args = newest_ingest_record_sql(
-        "SELECT prep_sample_idx FROM pool_sample", first_param=14, current_work_ticket_idx=None
+        "SELECT prep_sample_idx FROM pool_sample",
+        first_param=len(args) + 1,
+        current_work_ticket_idx=None,
     )
     return await pool_or_conn.fetchrow(
         # The pool's active sample set, named once and reused to bound every CTE
@@ -870,19 +878,7 @@ async def fetch_sequenced_pool_completion(
         "     AND NOT has_failed)"
         "     AS samples_not_submitted"
         " FROM staged",
-        sequenced_pool_idx,
-        list(PER_SAMPLE_MASK_ACTION_IDS),
-        BLOCK_MASK_ACTION_ID,
-        reference_idx,
-        list(NON_TERMINAL_WORK_TICKET_STATES),
-        WorkTicketState.NO_DATA.value,
-        WorkTicketState.FAILED.value,
-        MASK_SAMPLE_COMPLETED,
-        MASK_SAMPLE_INVALIDATED,
-        WorkTicketState.COMPLETED.value,
-        WorkTicketState.CANCELLED.value,
-        MASK_SAMPLE_PENDING,
-        list(INGEST_ONLY_PREP_PROTOCOLS),
+        *args,
         *newest_ingest_args,
     )
 
@@ -899,8 +895,8 @@ async def fetch_sequenced_pool_demux_state(
     re-submit landed a second, so this folds every such ticket on the pool with
     bool_or aggregates and applies the same precedence the per-sample read-mask
     rollup uses (completed > in_flight > no_data > failed). A pool with none is
-    'not_applicable' when it has another ingest record (a pool ticket of another
-    ingest action, or a per-sample ingest on any of its samples) and
+    'not_applicable' when it has another ingest record (a live-membership pool
+    ingest, or a per-sample ingest on a sample the completion rollup counts) and
     'not_submitted' otherwise. The in-flight set is bound from
     NON_TERMINAL_WORK_TICKET_STATES; it appears only inside a bool_or in the target
     list, never in a WHERE, so no partial-index predicate depends on its spelling."""
@@ -914,8 +910,10 @@ async def fetch_sequenced_pool_demux_state(
         "  EXISTS (SELECT 1 FROM qiita.work_ticket o"
         "           WHERE o.sequenced_pool_idx = $1 AND o.action_id = ANY($7::text[]))"
         "  OR EXISTS (SELECT 1 FROM qiita.sequenced_sample ss"
+        "              JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         "              JOIN qiita.work_ticket o ON o.prep_sample_idx = ss.prep_sample_idx"
-        "             WHERE ss.sequenced_pool_idx = $1 AND o.action_id = ANY($8::text[]))"
+        "             WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
+        "               AND ss.ena_status IS NULL AND o.action_id = ANY($8::text[]))"
         "    AS has_other_ingest"
         " FROM qiita.work_ticket"
         " WHERE sequenced_pool_idx = $1 AND action_id = ANY($2::text[])",
@@ -925,7 +923,7 @@ async def fetch_sequenced_pool_demux_state(
         WorkTicketState.COMPLETED.value,
         WorkTicketState.NO_DATA.value,
         WorkTicketState.FAILED.value,
-        list(_POOL_NON_DEMUX_INGEST_ACTION_IDS),
+        list(POOL_MEMBERSHIP_INGEST_ACTION_IDS),
         list(PER_SAMPLE_INGEST_ACTION_IDS),
     )
     if row["has_completed"]:

@@ -222,8 +222,8 @@ class IngestAction:
 
 
 # Every ingest action, by bare id: "were this prep_sample's reads stored?" holds
-# whichever version stored them. A download-ena-study run that holds no reads fails
-# its download rather than ending empty, so it never proves a prep_sample empty.
+# whichever version stored them. download-ena-study reads live membership, and a
+# run that holds no reads fails its download rather than ending empty.
 INGEST_ACTIONS = (
     IngestAction(FASTQ_TO_PARQUET_ACTION_ID, IngestScope.PER_SAMPLE, None, proves_empty=True),
     IngestAction(BAM_TO_PARQUET_ACTION_ID, IngestScope.PER_SAMPLE, None, proves_empty=True),
@@ -241,8 +241,12 @@ PER_SAMPLE_INGEST_ACTION_IDS = tuple(
 )
 
 # The pool ingests that demultiplex a run against a submitted roster.
-POOL_DEMUX_ACTION_IDS = tuple(
-    a.action_id for a in INGEST_ACTIONS if a.scope is IngestScope.POOL and a.roster_key
+POOL_ROSTER_INGESTS = tuple(a for a in INGEST_ACTIONS if a.roster_key is not None)
+POOL_DEMUX_ACTION_IDS = tuple(a.action_id for a in POOL_ROSTER_INGESTS)
+
+# The pool ingests that read the pool's live membership.
+POOL_MEMBERSHIP_INGEST_ACTION_IDS = tuple(
+    a.action_id for a in INGEST_ACTIONS if a.scope is IngestScope.POOL and a.roster_key is None
 )
 
 # The two BLOCK-scoped actions' bare ids (their YAML lives at

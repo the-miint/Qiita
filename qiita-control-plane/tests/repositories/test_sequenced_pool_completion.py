@@ -1236,3 +1236,11 @@ async def test_demux_state_is_not_submitted_beside_a_cancelled_demux(pool_ctx):
     assert (await _status(pool_ctx)).demux_state == "not_applicable"
     await pool_ctx["add_demux_ticket"]("cancelled")
     assert (await _status(pool_ctx)).demux_state == "not_submitted"
+
+
+async def test_demux_state_ignores_a_retired_samples_ingest(pool_ctx):
+    """Only the sequenced_samples the rollup counts can make a pool's demux stage
+    not_applicable."""
+    ps = (await pool_ctx["add_sample"](retired=True)).prep_sample_idx
+    await pool_ctx["add_ingest"](BAM_TO_PARQUET_ACTION_ID, "completed", prep_sample_idx=ps)
+    assert (await _status(pool_ctx)).demux_state == "not_submitted"

@@ -29,6 +29,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.api_paths import (
     URL_SEQUENCED_POOL_BY_STUDY,
     URL_SEQUENCED_SAMPLE_BY_IDX,
@@ -62,10 +63,7 @@ from qiita_common.models import (
 
 from qiita_control_plane import step_progress
 from qiita_control_plane.cli._common import CLI_HTTP_TIMEOUT_SECONDS
-from qiita_control_plane.ena_import.submit import (
-    DOWNLOAD_ENA_STUDY_ACTION_ID,
-    DOWNLOAD_ENA_STUDY_ACTION_VERSION,
-)
+from qiita_control_plane.ena_import.submit import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 from qiita_control_plane.main import app
 from qiita_control_plane.repositories import INT4_MASK
 from qiita_control_plane.repositories._sample_helpers import (

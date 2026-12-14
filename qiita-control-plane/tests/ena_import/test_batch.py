@@ -17,6 +17,7 @@ import duckdb
 import httpx
 import pytest
 import pytest_asyncio
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.auth_constants import MSG_PRINCIPAL_DISABLED_OR_RETIRED, SystemRole
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
@@ -36,7 +37,6 @@ from qiita_control_plane.actions.library import persist_ena_run_outcomes
 from qiita_control_plane.auth.principal import HumanUser
 from qiita_control_plane.dispatch import build_dispatch_semaphore
 from qiita_control_plane.ena_import import (
-    DOWNLOAD_ENA_STUDY_ACTION_ID,
     DOWNLOAD_ENA_STUDY_ACTION_VERSION,
     miint_resolver,
 )

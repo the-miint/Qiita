@@ -497,18 +497,21 @@ class PoolCompletionStatus(BaseModel):
     sequenced_sample lands in exactly one bucket of each stage, by the precedence
     the buckets are listed in, so each stage's buckets sum to `sample_count`.
 
-    The INGEST stage (`ingest_*`), from the sample's newest ingest record (the ingest
-    actions are `qiita_common.actions.INGEST_ACTIONS`):
+    The INGEST stage (`ingest_*`), from its prep_sample's newest ingest record (the
+    ingest actions are `qiita_common.actions.INGEST_ACTIONS`):
 
       in_flight     — that record is still running.
       completed     — its reads are stored (it has a sequence range).
       no_data       — an ingest read it and found it empty.
       cancelled     — that record was cancelled.
-      failed        — that record failed, or the sample's ENA run failed to download.
-      not_submitted — the residual.
+      failed        — that record failed, or its ENA run failed to download.
+      not_submitted — the residual: no record, or a finished one that neither
+                      stored reads nor recorded a failure, which no current
+                      writer leaves (a per-sample ingest that stores nothing ends
+                      NO_DATA; a download records each run it does not store).
 
     `repositories.sequenced_sample.newest_ingest_record_sql` says which tickets are
-    a sample's records and when one shows it empty.
+    a prep_sample's records and when one shows it empty.
 
     The HOST-MASKING stage (`samples_*` other than `samples_processed`):
 
@@ -537,8 +540,8 @@ class PoolCompletionStatus(BaseModel):
     `repositories.sequencing_run.fetch_sequenced_pool_completion`. Both sources
     span the per-sample and the block masking paths.
 
-    `samples_processed` counts the samples whose last expected stage is closed
-    (completed or no_data). An amplicon sample (its prep_protocol's kind in
+    `samples_processed` counts the sequenced_samples whose last expected stage is
+    closed (completed or no_data). An amplicon one (its prep_protocol's kind in
     `qiita_common.qc_metrics.DATA_TYPE_THRESHOLD_KINDS`) is done once ingested;
     any other, including one whose protocol that map does not list, once masked.
 
@@ -550,7 +553,7 @@ class PoolCompletionStatus(BaseModel):
 
     `reference_idx`, when set, scopes the masking buckets and `samples_processed`
     to masks that used that host reference; the ingest stage is pool-wide.
-    Everything is compute-on-read, so it never drifts when a sample is
+    Everything is compute-on-read, so it never drifts when a sequenced_sample is
     re-processed, re-submitted, withdrawn, or deleted."""
 
     sequenced_pool_idx: Annotated[int, Field(gt=0)]
@@ -609,8 +612,8 @@ class PoolCompletionStatus(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def ingest_complete(self) -> bool:
-        """True when the pool has samples and every one's reads are stored or
-        were found empty."""
+        """True when the pool has sequenced_samples and every one's reads are
+        stored or were found empty."""
         return (
             self.sample_count > 0
             and (self.ingest_completed + self.ingest_no_data) == self.sample_count
@@ -619,8 +622,8 @@ class PoolCompletionStatus(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def complete(self) -> bool:
-        """True when the pool has samples and every one finished HOST-MASKING:
-        masked, or a NO_DATA (empty-well) outcome. A withdrawn sample is in
+        """True when the pool has sequenced_samples and every one finished
+        HOST-MASKING: masked, or a NO_DATA (empty-well) outcome. A withdrawn one is in
         neither bucket and so holds this False."""
         return (
             self.sample_count > 0
@@ -630,8 +633,8 @@ class PoolCompletionStatus(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def fully_processed(self) -> bool:
-        """The single "this pool is done and clean" signal: every sample is
-        ingested and has closed its last expected stage (`samples_processed`)."""
+        """The single "this pool is done and clean" signal: every sequenced_sample
+        is ingested and has closed its last expected stage (`samples_processed`)."""
         return self.ingest_complete and self.samples_processed == self.sample_count
 
 

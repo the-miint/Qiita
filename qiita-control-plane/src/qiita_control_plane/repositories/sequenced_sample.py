@@ -27,8 +27,9 @@ import asyncpg
 from qiita_common.actions import (
     INGEST_ACTIONS,
     PER_SAMPLE_INGEST_ACTION_IDS,
+    POOL_MEMBERSHIP_INGEST_ACTION_IDS,
+    POOL_ROSTER_INGESTS,
     READ_MASK_ACTION_ID,
-    IngestScope,
 )
 from qiita_common.models import NON_TERMINAL_WORK_TICKET_STATES, FailureType, WorkTicketState
 from qiita_common.models.ena_import import DownloadSource, IntegrityCheck
@@ -876,7 +877,6 @@ async def fetch_non_terminal_work_tickets_for_sequenced_sample(
 
 
 _POOL_INGEST_DONE_STATES = (WorkTicketState.COMPLETED.value, WorkTicketState.NO_DATA.value)
-_ROSTER_INGESTS = tuple(a for a in INGEST_ACTIONS if a.roster_key is not None)
 
 
 def newest_ingest_record_sql(
@@ -884,7 +884,8 @@ def newest_ingest_record_sql(
 ) -> tuple[str, list[object]]:
     """A SELECT of each prep_sample's newest ingest record, and its bind values.
 
-    `prep_sample_set` is a subquery yielding the prep_sample_idxs asked about; the
+    `prep_sample_set` is SQL text the caller writes, never data: a subquery yielding
+    the prep_sample_idxs asked about. The
     SELECT binds its own values from `$first_param` on. It yields one row per
     prep_sample that has a record: `prep_sample_idx`, the record's `work_ticket_idx`
     and `state`, and `shows_empty`. The records (`INGEST_ACTIONS`) are:
@@ -894,15 +895,14 @@ def newest_ingest_record_sql(
       as `current_work_ticket_idx`; it shows the prep_sample empty while still
       running only when it is such an ingest, which asks about its own input after
       finding it empty. Any other caller passes None.
-    - the roster-keyed pool ingests (bcl-convert, golay-demux) whose roster lists
+    - the roster-keyed pool ingests (`POOL_ROSTER_INGESTS`) whose roster lists
       it. One shows it empty when it ended COMPLETED or NO_DATA: each mints a range
       for every listed prep_sample that has reads, skipping an empty well or barcode,
       and bcl-convert fails the whole pool on a missing well, so a finished pool
       ingest with no range for a listed prep_sample means it was empty.
-    - the download-ena-study tickets for its pool, narrowed to their
-      `ena_run_accessions` when they carry one. They read live pool membership, so
-      a ticket cannot show which prep_samples it read, and a run with no reads fails
-      the download: one is a record that never shows the prep_sample empty.
+    - the live-membership pool ingests (`POOL_MEMBERSHIP_INGEST_ACTION_IDS`) for
+      its pool, narrowed to their `ena_run_accessions` when they carry one: records
+      that never show it empty (`IngestAction.proves_empty` says why).
 
     Only the newest record counts, whatever its state. A newer ingest that failed,
     was cancelled or has not finished may have been given reads the older one never
@@ -912,7 +912,18 @@ def newest_ingest_record_sql(
     `shows_empty` ignores the prep_sample's ranges; a caller asking for proof also
     requires it to have none, since a range means its reads exist.
     """
-    p = [f"${first_param + i}" for i in range(9)]
+    args: list[object] = [
+        list(PER_SAMPLE_INGEST_ACTION_IDS),
+        [a.action_id for a in INGEST_ACTIONS if a.proves_empty],
+        [a.action_id for a in POOL_ROSTER_INGESTS],
+        [a.roster_key for a in POOL_ROSTER_INGESTS],
+        list(POOL_MEMBERSHIP_INGEST_ACTION_IDS),
+        ENA_RUN_ACCESSIONS_KEY,
+        WorkTicketState.NO_DATA.value,
+        list(_POOL_INGEST_DONE_STATES),
+        current_work_ticket_idx,
+    ]
+    p = [f"${first_param + i}" for i in range(len(args))]
     sql = (
         "SELECT DISTINCT ON (record.prep_sample_idx)"
         "       record.prep_sample_idx, record.work_ticket_idx, record.state,"
@@ -948,21 +959,6 @@ def newest_ingest_record_sql(
         "  ) record"
         " ORDER BY record.prep_sample_idx, record.work_ticket_idx DESC"
     )
-    args: list[object] = [
-        list(PER_SAMPLE_INGEST_ACTION_IDS),
-        [a.action_id for a in INGEST_ACTIONS if a.proves_empty],
-        [a.action_id for a in _ROSTER_INGESTS],
-        [a.roster_key for a in _ROSTER_INGESTS],
-        [
-            a.action_id
-            for a in INGEST_ACTIONS
-            if a.scope is IngestScope.POOL and a.roster_key is None
-        ],
-        ENA_RUN_ACCESSIONS_KEY,
-        WorkTicketState.NO_DATA.value,
-        list(_POOL_INGEST_DONE_STATES),
-        current_work_ticket_idx,
-    ]
     return sql, args
 
 

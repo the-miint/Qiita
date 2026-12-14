@@ -2,9 +2,9 @@
 
 - **Pool completion reports the ingest stage, and `fully_processed` no longer needs a
   demux (#TBD).** `GET .../sequenced-pool/{P}/completion` and `qiita pool-completion`
-  add `ingest_*` counts from each sample's newest ingest ticket (fastq-to-parquet,
+  add `ingest_*` counts from each sequenced_sample's newest ingest ticket (fastq-to-parquet,
   bam-to-parquet, bcl-convert, golay-demux, download-ena-study), `ingest_complete`,
-  and `samples_processed`. `fully_processed` is now every sample ingested and done with
+  and `samples_processed`. `fully_processed` is now every sequenced_sample ingested and done with
   its last stage: ingest for an amplicon protocol, host-masking for any other. A
   PacBio, ENA or per-sample-loaded pool can now reach it; an ENA run whose download
   failed holds it back. `demux_state` reads `not_applicable` for a pool loaded without

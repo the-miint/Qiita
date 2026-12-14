@@ -992,10 +992,10 @@ async def get_sequenced_pool_completion(
     ),
 ) -> PoolCompletionStatus:
     """Read the pool's end-to-end processing rollup: per-stage counts of its
-    samples and the flags derived from them, as `PoolCompletionStatus` defines
+    sequenced_samples and the flags derived from them, as `PoolCompletionStatus` defines
     them; no per-sample rows. The run's creator or a wet_lab_admin+ may read it
     (`require_caller_owns_run`). `require_sequenced_pool_in_run` fronts 404 (no
-    such pool) / 422 (pool not under this run); a pool with no non-retired samples
+    such pool) / 422 (pool not under this run); a pool with no non-retired sequenced_samples
     reads as all-zero counts."""
     row = await fetch_sequenced_pool_completion(
         pool, sequenced_pool_idx, reference_idx=reference_idx

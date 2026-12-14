@@ -1435,10 +1435,9 @@ def test_load_actions_loads_on_disk_download_ena_study_yaml():
     # Pin the submit helper's hardcoded action_id/version against the YAML the
     # operator's deploy syncs into qiita.action — mirrors the bcl-convert pin
     # above. A drift here would submit tickets against a non-existent action.
-    from qiita_control_plane.ena_import import (
-        DOWNLOAD_ENA_STUDY_ACTION_ID,
-        DOWNLOAD_ENA_STUDY_ACTION_VERSION,
-    )
+    from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
+
+    from qiita_control_plane.ena_import import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 
     assert DOWNLOAD_ENA_STUDY_ACTION_ID == dl.action_id == "download-ena-study"
     assert DOWNLOAD_ENA_STUDY_ACTION_VERSION == dl.version == "1.0.0"
