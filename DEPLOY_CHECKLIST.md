@@ -19,7 +19,7 @@ _None yet._
 
 ### 2. One-time host setup
 
-_None yet._
+- [admin] (#1039) Confirm the control-plane database runs Postgres 16 or later: `SHOW server_version_num` must be ≥ `160000`. On an older server every `DELETE /reference/{reference_idx}` fails (`pg_input_is_valid` does not exist).
 
 ### 3. Migrations
 
@@ -39,7 +39,7 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#1039) `DELETE /reference/{reference_idx}` answers `409`, even with `force`, for a reference that an active processing run's or read mask's settings name (an amplicon run's SortMeRNA reference, a mask's host reference), that a deprecated run with an unfinished ticket names, or that a mask of any status names as its SynDNA reference. Deprecating an active run or mask lifts its block; returning one to active, or a settings edit adding a deleted reference, is then refused (`409`). Such a reference was deletable before. The check uses `pg_input_is_valid`, so the server must run Postgres 16 or later.
+- (#1039) `DELETE /reference/{reference_idx}` answers `409`, even with `force`, for a reference that an active processing run's or read mask's settings name (an amplicon run's SortMeRNA reference, a mask's host reference), that a deprecated run with an unfinished ticket names, or that a mask of any status names as its SynDNA reference. Deprecating an active run or mask lifts its block; returning one to active, or a settings edit adding a deleted reference, is then refused (`409`). Such a reference was deletable before.
 - (#1039) `POST /feature-table` refuses (`409`) amplicon runs over different SortMeRNA references, which it used to merge; a client names one with the `sortmerna_reference` parameter (`{"name", "version"}`). The answer's `parameters` gains a `sortmerna_reference` key (a `{name, version}` object, or `null`), so a client that reads it as flat scalars needs updating.
 
 ## Deployed history

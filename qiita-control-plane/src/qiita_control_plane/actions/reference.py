@@ -58,15 +58,15 @@ _REFERENCE_SETTING_SUFFIX = "reference_idx"
 
 def _names_reference_sql(value_text: str) -> str:
     """A SQL predicate: true when `value_text` reads as a number equal to `$1`, NULL when it
-    does not read as one. Every spelling the readers' `::bigint` accepts counts ("17",
-    " 17", "+17", "0x11", "1_7"), and so does any number equal to it (17.0, "1.7e1"), which
-    covers more than the readers resolve. A value of any other shape, or one too long for
-    `numeric`, is skipped rather than a cast error for every delete. `pg_input_is_valid`
-    needs Postgres 16 or later."""
+    does not read as one. Every spelling that `::bigint` accepts in the reads this mirrors
+    (`SYNDNA_REFERENCE_SQL` in `repositories/syndna_read_count.py` and the host-key reads
+    in `repositories/sequencing_run.py`) counts ("17", " 17", "+17", "0x11", "1_7"), since
+    `numeric` accepts them too, and so does any number equal to it (17.0, "1.7e1"), which
+    covers more than those reads resolve. A value of any other shape, or one too long for
+    `numeric`, is skipped rather than a cast error for every delete. `pg_input_is_valid`,
+    and `numeric`'s non-decimal spellings, need Postgres 16 or later."""
     return (
-        f"CASE WHEN pg_input_is_valid({value_text}, 'bigint')"
-        f" THEN ({value_text})::bigint = $1::bigint"
-        f" WHEN pg_input_is_valid({value_text}, 'numeric')"
+        f"CASE WHEN pg_input_is_valid({value_text}, 'numeric')"
         f" THEN ({value_text})::numeric = $1::bigint END"
     )
 
