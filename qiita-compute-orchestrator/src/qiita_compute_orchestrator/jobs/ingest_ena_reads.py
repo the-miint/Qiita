@@ -445,7 +445,7 @@ def _classify_ena_fetch_error(
     run_accession: str, exc: duckdb.Error, *, step_name: str
 ) -> BackendFailure:
     """Classify a raised `duckdb.Error` from ENA: `_stage_run_reads`, or the Portal
-    read `_portal_counts` makes. Retriable: a
+    read `_portal_run` makes. Retriable: a
     network-shaped error, a transient or zero HTTP status, ENA's incomplete answer,
     a mid-stream failure, an md5 mismatch, a truncated gzip. Anything else is BAD_INPUT, which
     `_is_permanent_fetch_error` then narrows to the recognized bad runs."""
@@ -496,8 +496,8 @@ def _classify_ena_fetch_error(
             stage=WorkTicketFailureStage.STEP_RUN,
             step_name=step_name,
             reason=(
-                f"ENA run {run_accession}: gzip ended before its end marker (download "
-                f"incomplete) ({type(exc).__name__}): {exc}"
+                f"ENA run {run_accession}: gzip ended before its end marker "
+                f"({type(exc).__name__}): {exc}"
             ),
         )
     return BackendFailure(
@@ -742,9 +742,11 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     continue
                 # Not ENA's copy of a paired run: `read_ena_sequences` reads only its
                 # `_1`/`_2` FASTQs, md5-checked, without the unpaired spots the Portal counts.
-                compared = (source is DownloadSource.SRA or not pairs_only) and (
-                    _check_portal_counts(source, run_accession, portal[:2], spots, paired, bases)
-                )
+                compared = False
+                if source is DownloadSource.SRA or not pairs_only:
+                    compared = _check_portal_counts(
+                        source, run_accession, portal[:2], spots, paired, bases
+                    )
             except (duckdb.Error, _SourceRefused) as exc:
                 if source is DownloadSource.SRA:
                     if not _is_sra_supply_error(run_accession, exc):

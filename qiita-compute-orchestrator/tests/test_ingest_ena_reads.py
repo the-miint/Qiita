@@ -487,7 +487,7 @@ def test_truncated_gzip_fetch_error_is_retriable(prefix, fake_mint, monkeypatch,
     assert exc.value.kind == FailureKind.EXTERNAL_FETCH_TRANSIENT
     assert exc.value.transient is True
     assert "ERR001" in exc.value.reason
-    assert "incomplete" in exc.value.reason
+    assert "end marker" in exc.value.reason
 
 
 def test_gzip_decompression_error_classifies_bad_input():
@@ -1948,9 +1948,9 @@ def test_ena_counts_that_agree_with_the_portal_store_the_run(fake_mint, monkeypa
 
 
 def test_ena_counts_that_disagree_with_the_portal_refuse_the_run(fake_mint, monkeypatch, tmp_path):
-    """Each FASTQ passing its md5 does not show every FASTQ was read: a skipped file
-    leaves a run that is not paired short, and only the Portal's counts show it. A
-    disagreement refuses ENA's copy as it refuses SRA's."""
+    """Each FASTQ passing its md5 does not show that ENA's copy is the whole run; for a
+    run that is not paired, only the Portal's counts show it. A disagreement refuses
+    ENA's copy as it refuses SRA's."""
     _Sources(ena={"SRR001": _ENA_ROWS}, portal={"SRR001": (2, 12, None)}).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena")
 

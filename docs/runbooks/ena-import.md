@@ -567,8 +567,8 @@ the batch status and, as a count per source, on the download ticket's digest row
 (`portal_counts`), on top of the checksums miint's SRA reader verifies; a run the Portal reports
 no reads for has only those checksums (`sra_checksums`), and one it reports a
 `read_count` but no `base_count` for (0 or none) is compared by its read count alone; a
-run read from ENA is checked against `fastq_md5` (below) and, unless it is paired and when
-the Portal reports counts, against them too. The
+run read from ENA is checked against `fastq_md5` (below), and also against the Portal's
+counts when it reports them and the run is not paired. The
 check applied is recorded beside the source (`download_integrity_check`). What each
 check covers and misses, including the read count ENA reports for some paired runs, is
 on `IntegrityCheck` and `_check_portal_counts`.
@@ -593,21 +593,18 @@ unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and
 `<run>.fastq.gz` with the spots that have one read. From SRA, miint returns every spot, an
 unpaired one with `sequence2` NULL; from ENA, `read_ena_sequences` reads only the `_1`/`_2`
 files. A run the Portal's `library_layout` calls `PAIRED` stores only its pairs from
-either source, numbered from 1 in spot order, since the rest of the system expects a
-prep_sample to be all single or all paired. SRA's copy is compared with the Portal's
-`read_count` and `base_count` on every spot before the unpaired ones are dropped; ENA's
-copy of a paired run is not compared, since it never holds the unpaired spots the Portal
-counts. A run whose stored reads number fewer than its Portal `read_count` is one with
-unpaired spots.
+either source, numbered from 1 in spot order (why: `_PAIRS_ONLY` in
+`jobs/ingest_ena_reads.py`). SRA's copy is compared with the Portal's `read_count` and
+`base_count` on every spot before the unpaired ones are dropped; ENA's copy of a paired
+run is not compared, since it never holds the unpaired spots the Portal counts.
 
-Probed 2026-12-13, through the step with each source alone
-(`test_sra_and_ena_store_the_same_reads_live`):
+| Run | Portal `read_count` | Pairs in SRA's copy (2026-12-13) | Pairs in ENA's `_1`/`_2` (2026-12-01) |
+|---|---|---|---|
+| DRR274142 | 42,008 | 41,775 | 41,775 |
+| SRR18979563 | 7,770 | 7,767 | 7,767 |
+| SRR14651869 | 47,970 | 14,521 | 14,521 |
 
-| Run | Portal `read_count` | Pairs stored | Unpaired spots dropped | Rows that differ, SRA vs ENA |
-|---|---|---|---|---|
-| DRR274142 | 42,008 | 41,775 | 233 | PROBE |
-| SRR18979563 | 7,770 | 7,767 | 3 | PROBE |
-| SRR14651869 | 47,970 | 14,521 | 33,449 | PROBE |
+`test_sra_and_ena_store_the_same_reads_live` compares the rows each source stores.
 
 A paired run stored by an earlier build can hold its unpaired spots too (all 42,008 rows of
 DRR274142, say); importing it again means removing its pool first.

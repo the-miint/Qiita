@@ -42,7 +42,7 @@ _None yet._
 
 - (#1042) `GET /biosample/{biosample_idx}/study/list` admits any caller who may read the biosample and lists only the studies they may read (no `study_idx` where only a public default admits them); a retired biosample answers 404 to admins too. Both sample study lists add `export_entity_id`, `title` and `record_view` to each row.
 - (#1062) `POST /sequencing-run/{R}/sequenced-pool/{P}/sequenced-sample` and `PATCH /sequenced-sample/{idx}` answer `422` to an `ena_run_accession` that is not a run accession (`SRR`/`ERR`/`DRR` followed by digits). Rows already stored are not touched.
-- (#TBD) The ENA import stores only a paired run's pairs: a run with unpaired spots stores fewer reads than its Portal `read_count`. Runs already stored keep their unpaired spots. A FASTQ URL serving something other than gzip fails the run `permanent` once the staged miint is at or after duckdb-miint `05a1ea24`.
+- (#TBD) The ENA import stores only a paired run's pairs: a run with unpaired spots stores fewer reads than its Portal `read_count`. Runs already stored keep their unpaired spots, and a download ticket that numbered such a run before the deploy fails on the numbering guard if re-driven after it; its pool has to be removed and imported again. A FASTQ URL serving something other than gzip fails the run `permanent` once the staged miint is at or after duckdb-miint `05a1ea24`.
 
 ## Deployed history
 

@@ -74,13 +74,10 @@ def write_sorted_reads(
     inclusive mint start; `sequence_index` is the staged intermediate's
     1-based per-run/per-file row index.
 
-    `local_index_sql` is the per-sample 1-based row index expression: ingest_reads
-    and ingest_ena_reads pass the default `sequence_index` (their intermediate is
-    already per-sample), while golay_demux passes
-    `ROW_NUMBER() OVER (ORDER BY sequence_index)` because its demux intermediate is
-    POOLED (numbered across all samples) and each sample's slice must be re-numbered
-    densely. `where_sql` restricts a pooled intermediate to one sample's slice
-    (golay: `prep_sample_idx = <int>`), None for an already-per-sample source. Both
+    `local_index_sql` is the per-sample 1-based row index expression: the default
+    `sequence_index` for an intermediate numbered per sample with every row kept, or
+    `ROW_NUMBER() OVER (ORDER BY sequence_index)` to renumber densely the rows that
+    `where_sql` keeps (one sample's slice of a pooled intermediate, say). Both
     are trusted, caller-built SQL fragments (not user input); a caller interpolating
     a value MUST cast it (golay uses an int).
 
