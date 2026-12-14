@@ -205,3 +205,29 @@ async def test_the_sylph_build_stages_a_subsets_genomes_and_none_for_its_source(
     )
     whole = await _stage_sylph_build_inputs(pool, ctx["source_idx"], tmp_path / "source")
     assert _staged_genomes(whole[SYLPH_GENOME_BINDING]) == []
+
+
+async def test_the_sylph_build_refuses_a_kept_genome_linked_since_to_a_feature_outside(
+    ctx, tmp_path
+):
+    pool, f, g = ctx["pool"], ctx["features"], ctx["genomes"]
+    derived = await ctx["derive"]("a")
+    await derive_genome_subset_membership(pool, derived, ctx["source_idx"], tmp_path / "copy")
+    await pool.execute(
+        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", derived
+    )
+    # b1 is a member of the source, not of the subset.
+    await pool.execute(
+        "INSERT INTO qiita.feature_genome (feature_idx, genome_idx) VALUES ($1, $2)",
+        f["b1"],
+        g["a"][0],
+    )
+    try:
+        with pytest.raises(RuntimeError, match="1 of its genomes are linked to a feature"):
+            await _stage_sylph_build_inputs(pool, derived, tmp_path / "subset")
+    finally:
+        await pool.execute(
+            "DELETE FROM qiita.feature_genome WHERE feature_idx = $1 AND genome_idx = $2",
+            f["b1"],
+            g["a"][0],
+        )

@@ -364,16 +364,22 @@ async def _links(
 
 
 async def _guards(
-    conn: asyncpg.Connection, x_idxs: list[int], stale: list[_Stale], problems: list[str]
+    conn: asyncpg.Connection,
+    x_idxs: list[int],
+    stale: list[_Stale],
+    linked: list[int],
+    problems: list[str],
 ) -> None:
-    """Rows outside the fold that name a genome it deletes or unlinks.
+    """Rows outside the fold that name a genome it deletes, unlinks or (`linked`) links
+    a feature to.
 
     An exclusion on a genome hides that genome's features, found through feature_genome,
     so once the fold moves a feature off the genome the exclusion silently stops hiding
     it; its genome_idx has no FK for Postgres to refuse on. An assembly claim's FK would
     refuse the genome's delete; checking it here names the claims before any write. So
-    would a genome-subset derivation's snapshot, whose members are read through the
-    genome's links, so an unlinked genome is refused there too."""
+    would a genome-subset derivation's snapshot. Its members were read through the
+    genome's links when it was derived, so a genome the fold unlinks, or links to a
+    feature the derived reference may not hold, is refused there too."""
     excluded = [
         f"exclusion {r['reference_exclusion_idx']} names {r['source_id']}"
         for r in await conn.fetch(
@@ -407,12 +413,13 @@ async def _guards(
             "  FROM qiita.reference_derivation_to_genome s JOIN qiita.genome g USING (genome_idx)"
             " WHERE s.genome_idx = ANY($1::bigint[])"
             " ORDER BY 1, 2",
-            x_idxs + [s.genome_idx for s in stale],
+            x_idxs + [s.genome_idx for s in stale] + linked,
         )
     ]
     if snapshotted:
         problems.append(
-            "genome-subset derivation(s) holding a genome the repair deletes or unlinks:"
+            "genome-subset derivation(s) holding a genome the repair deletes, unlinks or"
+            " links:"
             f" {_listed(snapshotted)}"
         )
 
@@ -554,7 +561,8 @@ async def _survey(
     problems: list[str] = []
     x_idxs, single, headers = await _gca_g_folds(conn, reference_idx, problems)
     folds, stale = await _links(conn, single, problems)
-    await _guards(conn, x_idxs, stale, problems)
+    linked = [f.w_idx for f in folds if f.w_idx is not None and not f.w_linked]
+    await _guards(conn, x_idxs, stale, linked, problems)
     _metadata_matches_reference(reference_idx, headers, parents, problems)
     # The fold's own link changes, so that the prediction is of what `_fold` does.
     drop = [(f.feature_idx, f.x_idx) for f in folds] + [

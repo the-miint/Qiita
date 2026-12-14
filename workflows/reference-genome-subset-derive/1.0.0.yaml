@@ -8,7 +8,7 @@ description: >
   reference is created, and the genomes it keeps snapshotted, by POST
   /reference/{source}/derive-genome-subset (`qiita reference derive-genome-subset`);
   this workflow fills it in. Its members are the source's members linked to a kept
-  genome, with the source's taxonomy of each; its sequences are the source's, which the
+  genome, with the source's taxonomy of each when it has one; its sequences are the source's, which the
   lake keys by feature alone. It builds no index: `build-sylph-index` (or any other
   builder) runs on it once it is active.
 

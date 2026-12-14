@@ -699,8 +699,9 @@ async def test_refuses_an_assembly_claim_on_a_gca_g_genome(world):
     await _assert_refused(w, f"GCA_{a['n']}")
 
 
-@pytest.mark.parametrize("held", ["x", "stale"])
-async def test_refuses_a_genome_subset_holding_a_genome_it_deletes_or_unlinks(world, held):
+@pytest.mark.parametrize("held", ["x", "stale", "g"])
+async def test_refuses_a_genome_subset_holding_a_genome_it_changes(world, held):
+    """x is deleted, stale unlinked, and g (`G<n>`) gains the feature."""
     w = world
     a = await w.rc4_genome("B")
     derived = await w.pool.fetchval(

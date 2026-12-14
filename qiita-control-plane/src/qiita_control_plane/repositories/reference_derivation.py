@@ -191,8 +191,9 @@ async def create_genome_subset_derived_reference(
 
     Refuses, listing them, ids that name no genome the source holds whole: one with no
     feature, or with a feature that is not a member of the source. Such a genome would
-    be built from part of its features; a genome a genome-subset source left out is one,
-    when it shares a feature with a genome the source kept. Refuses genomes that hold
+    be built from part of its features. When the source is itself a genome subset, it
+    holds whole the genomes it kept and any genome whose every feature it holds through
+    them (a duplicate assembly of a kept genome, for example). Refuses genomes that hold
     every member of the source. The membership copy
     (`derive_genome_subset_membership`) checks again that the subset keeps at least one
     member and leaves out at least one, as the links stand when it runs."""
