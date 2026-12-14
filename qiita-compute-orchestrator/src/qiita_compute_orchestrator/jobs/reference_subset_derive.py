@@ -8,7 +8,8 @@ excluded)` for every member of the source). This job stages, for register-files:
 
   - `reference_membership.parquet` — the kept features.
   - `reference_taxonomy.parquet`  — the source's lineage of each, re-keyed to the
-    derived reference (`_derived_taxonomy`).
+    derived reference (`_derived_taxonomy`); not staged when the source has no
+    taxonomy.
 
 No sequences are staged: the lake's `reference_sequences` and
 `reference_sequence_chunks` are keyed by `feature_idx` alone, so the source's rows
@@ -97,6 +98,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 source_reference_idx=inputs.source_reference_idx,
                 reference_idx=inputs.reference_idx,
                 out=taxonomy_out,
+                source_may_have_none=True,
             )
         success = True
     finally:

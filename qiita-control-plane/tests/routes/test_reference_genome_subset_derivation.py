@@ -124,6 +124,69 @@ async def test_unknown_genomes_are_refused_listing_them_and_nothing_is_created(c
     assert await _references_named(ctx) == 0
 
 
+async def test_a_genome_the_source_holds_only_part_of_is_refused(ctx):
+    """Genome z links a member of the source (a1) and a feature outside it (z1): a
+    database built from the subset would hold part of z."""
+    pool, f = ctx["pool"], ctx["features"]
+    other, _, other_genomes = await seed_reference_with_genomes(
+        pool,
+        label=f"subset-part-{ctx['suffix']}",
+        created_by_idx=ctx["admin_session"]["principal_idx"],
+        genomes={"z": ["z1"]},
+    )
+    ctx["refs"].insert(0, other)
+    z_idx, z_id = other_genomes["z"]
+    await pool.execute(
+        "INSERT INTO qiita.feature_genome (feature_idx, genome_idx) VALUES ($1, $2)", f["a1"], z_idx
+    )
+    try:
+        resp = await _derive(ctx, [*_ids(ctx, "c"), z_id])
+        assert resp.status_code == 422, resp.text
+        assert "1 of the 2 named genome(s)" in resp.json()["detail"]
+        assert z_id in resp.json()["detail"]
+        assert await _references_named(ctx) == 0
+    finally:
+        await pool.execute(
+            "DELETE FROM qiita.feature_genome WHERE feature_idx = $1 AND genome_idx = $2",
+            f["a1"],
+            z_idx,
+        )
+
+
+async def _active_subset(ctx, *labels) -> int:
+    resp = await _derive(ctx, _ids(ctx, *labels), version="first")
+    assert resp.status_code == 201, resp.text
+    derived = resp.json()["reference_idx"]
+    for f in ("a1", "a2", "shared"):
+        await ctx["pool"].execute(
+            "INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
+            " VALUES ($1, $2, $3)",
+            derived,
+            ctx["features"][f],
+            f,
+        )
+    await ctx["pool"].execute(
+        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", derived
+    )
+    return derived
+
+
+async def test_a_subset_of_a_subset_refuses_a_genome_the_first_left_out(ctx):
+    """The first subset keeps genome a (a1, a2, shared); genome b shares `shared` with
+    it, so b is linked to a member, but b1 is not one."""
+    first = await _active_subset(ctx, "a")
+    resp = await _derive(ctx, _ids(ctx, "b"), source_idx=first, version="second")
+    assert resp.status_code == 422, resp.text
+    assert _ids(ctx, "b")[0] in resp.json()["detail"]
+
+
+async def test_genomes_that_hold_every_member_are_refused(ctx):
+    first = await _active_subset(ctx, "a")
+    resp = await _derive(ctx, _ids(ctx, "a"), source_idx=first, version="second")
+    assert resp.status_code == 422, resp.text
+    assert "hold every member" in resp.json()["detail"]
+
+
 async def test_a_repeated_genome_is_refused(ctx):
     resp = await _derive(ctx, [*_ids(ctx, "a"), *_ids(ctx, "a")])
     assert resp.status_code == 422, resp.text

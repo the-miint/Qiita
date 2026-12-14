@@ -2133,8 +2133,8 @@ async def export_subject_genome_map(
     return out
 
 
-# One batch of a derived reference's membership copy (`_copy_derived_membership`),
-# for a predicate `keeps` over a source member `m`: it selects the next $4 members of
+# One batch of a derived reference's membership copy (`_copy_derived_membership`'s
+# `batch_sql`), for a predicate `keeps` over a source member `m`: it selects the next $4 members of
 # source $2 with a feature_idx greater than $3, and inserts into derived reference
 # $1's membership the ones it keeps. It returns the batch's largest feature_idx, left
 # out members included, so the next batch starts after it (NULL when no member is
@@ -2149,27 +2149,7 @@ async def export_subject_genome_map(
 _DERIVE_MEMBERSHIP_BATCH_SIZE = _CHUNK_SIZE
 
 
-def _derive_membership_batch_sql(keeps: str) -> str:
-    if keeps not in _KEEPS_MEMBER_SQL:
-        raise ValueError(f"not a membership predicate: {keeps!r}")
-    return (
-        "WITH batch AS ("
-        f"  SELECT m.feature_idx, m.accession, {keeps} AS kept"
-        "  FROM qiita.reference_membership m"
-        "  WHERE m.reference_idx = $2 AND m.feature_idx > $3"
-        "  ORDER BY m.feature_idx LIMIT $4),"
-        " copied AS ("
-        "  INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
-        "  SELECT $1, feature_idx, accession FROM batch WHERE kept"
-        "  ON CONFLICT DO NOTHING)"
-        " SELECT max(feature_idx), count(*), count(*) FILTER (WHERE kept) FROM batch"
-    )
-
-
 _HOST_KEEPS_MEMBER_SQL = f"NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL}"
-# The predicates `_copy_derived_membership` interpolates into its SQL text; it refuses
-# any other.
-_KEEPS_MEMBER_SQL = frozenset({_HOST_KEEPS_MEMBER_SQL, SUBSET_KEEPS_MEMBER_SQL})
 
 _HOST_ROSTER_SCHEMA = pa.schema(
     [
@@ -2212,6 +2192,21 @@ async def _copy_derived_membership(
     every member, and when the membership afterwards is not exactly the members `keeps`
     holds for, so a wrong membership fails this step before any index is built from
     it."""
+    # `keeps` is interpolated into the SQL text below, so only these two are taken.
+    if keeps not in (_HOST_KEEPS_MEMBER_SQL, SUBSET_KEEPS_MEMBER_SQL):
+        raise ValueError(f"not a membership predicate: {keeps!r}")
+    batch_sql = (
+        "WITH batch AS ("
+        f"  SELECT m.feature_idx, m.accession, {keeps} AS kept"
+        "  FROM qiita.reference_membership m"
+        "  WHERE m.reference_idx = $2 AND m.feature_idx > $3"
+        "  ORDER BY m.feature_idx LIMIT $4),"
+        " copied AS ("
+        "  INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
+        "  SELECT $1, feature_idx, accession FROM batch WHERE kept"
+        "  ON CONFLICT DO NOTHING)"
+        " SELECT max(feature_idx), count(*), count(*) FILTER (WHERE kept) FROM batch"
+    )
     async with pool.acquire() as conn, conn.transaction():
         derivation = await conn.fetchrow(
             "SELECT source_reference_idx, method FROM qiita.reference_derivation"
@@ -2247,7 +2242,6 @@ async def _copy_derived_membership(
             )
         # In batches of the source's members, each its own statement under the pool's
         # `command_timeout` (`_DERIVE_MEMBERSHIP_BATCH_SIZE` carries the measurements).
-        batch_sql = _derive_membership_batch_sql(keeps)
         after, members, kept = 0, 0, 0
         while True:
             last, batch_members, batch_kept = await conn.fetchrow(

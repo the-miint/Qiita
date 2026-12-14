@@ -20,11 +20,21 @@ _LOG = logging.getLogger(__name__)
 
 
 async def write_derived_taxonomy(
-    conn: duckdb.DuckDBPyConnection, *, source_reference_idx: int, reference_idx: int, out: str
-) -> None:
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    source_reference_idx: int,
+    reference_idx: int,
+    out: str,
+    source_may_have_none: bool,
+) -> bool:
     """One taxonomy row per derived feature (`derived`: `feature_idx,
     source_feature_idx`), carrying the source's lineage of the contig it is (or, in a
     host derivation, was masked from). Needs `roster`, every member of the source.
+    Returns whether it wrote `out`.
+
+    A source that streams no taxonomy (one loaded without any) is refused, unless
+    `source_may_have_none`: then no file is written, so the derived reference has no
+    taxonomy either, as a load without one has none.
 
     A kept feature the visible view hides (a global exclusion) is recorded
     unclassified, with a warning, as reference_load records a feature with no
@@ -46,6 +56,9 @@ async def write_derived_taxonomy(
     )
     conn.execute("CREATE TEMP TABLE source_taxonomy AS SELECT DISTINCT * FROM streamed_taxonomy")
     if not conn.execute("SELECT EXISTS (FROM source_taxonomy)").fetchone()[0]:
+        if source_may_have_none:
+            _LOG.info("%s has no taxonomy; the derived reference gets none", source)
+            return False
         raise ValueError(f"{source} streamed no taxonomy to copy")
     n, first = anomaly(
         conn,
@@ -78,3 +91,4 @@ async def write_derived_taxonomy(
         " FROM derived d LEFT JOIN source_taxonomy t ON t.feature_idx = d.source_feature_idx",
         out,
     )
+    return True

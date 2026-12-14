@@ -483,7 +483,7 @@ def add_user_reference_derivation_subparsers(reference_sub) -> None:
         "--genome-source",
         required=True,
         choices=[s.value for s in GenomeSource],
-        help="The source the genome ids belong to, as qiita.genome records it.",
+        help="The namespace the ids in --genome-list are accessions of.",
     )
     g.add_argument(
         "--genome-list",

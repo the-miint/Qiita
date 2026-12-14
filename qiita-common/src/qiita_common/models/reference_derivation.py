@@ -22,6 +22,8 @@ GENOME_SUBSET: DerivationMethod = "genome_subset"
 
 # The most genomes one genome-subset derivation names. Not measured: above the 95,255
 # representatives of web-of-life 3-rc4's 95% ANI set, the list this was written for.
+# The route's nginx body limit (`deploy/nginx/qiita.conf`) is sized from it; a change
+# here may need that limit changed.
 MAX_DERIVATION_GENOMES = 500_000
 
 

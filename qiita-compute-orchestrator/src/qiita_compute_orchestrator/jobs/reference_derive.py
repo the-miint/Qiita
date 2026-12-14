@@ -111,6 +111,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 source_reference_idx=inputs.source_reference_idx,
                 reference_idx=inputs.reference_idx,
                 out=taxonomy_out,
+                source_may_have_none=False,
             )
             if conn.execute("SELECT EXISTS (FROM id_map)").fetchone()[0]:
                 write_feature_sequences(conn, sequences_out)

@@ -91,6 +91,7 @@ _LOCKED_TABLES = (
     "qiita.reference_exclusion",
     "qiita.assembly_membership",
     "qiita.exported_feature",
+    "qiita.reference_derivation_to_genome",
 )
 
 
@@ -370,7 +371,9 @@ async def _guards(
     An exclusion on a genome hides that genome's features, found through feature_genome,
     so once the fold moves a feature off the genome the exclusion silently stops hiding
     it; its genome_idx has no FK for Postgres to refuse on. An assembly claim's FK would
-    refuse the genome's delete; checking it here names the claims before any write."""
+    refuse the genome's delete; checking it here names the claims before any write. So
+    would a genome-subset derivation's snapshot, whose members are read through the
+    genome's links, so an unlinked genome is refused there too."""
     excluded = [
         f"exclusion {r['reference_exclusion_idx']} names {r['source_id']}"
         for r in await conn.fetch(
@@ -397,6 +400,21 @@ async def _guards(
     ]
     if claimed:
         problems.append(f"assembly claim(s) on a GCA_G genome: {_listed(claimed)}")
+    snapshotted = [
+        f"{r['source_id']} (reference {r['reference_idx']})"
+        for r in await conn.fetch(
+            "SELECT DISTINCT g.source_id, s.reference_idx"
+            "  FROM qiita.reference_derivation_to_genome s JOIN qiita.genome g USING (genome_idx)"
+            " WHERE s.genome_idx = ANY($1::bigint[])"
+            " ORDER BY 1, 2",
+            x_idxs + [s.genome_idx for s in stale],
+        )
+    ]
+    if snapshotted:
+        problems.append(
+            "genome-subset derivation(s) holding a genome the repair deletes or unlinks:"
+            f" {_listed(snapshotted)}"
+        )
 
 
 def _metadata_matches_reference(

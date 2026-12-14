@@ -42,6 +42,7 @@ from ..repositories.reference_derivation import (
     DerivationKeepsNothing,
     NoActiveHostContigFlag,
     ReferenceNameTaken,
+    SubsetKeepsEverything,
     UnknownGenomes,
     count_derivation_genomes,
     create_derived_reference,
@@ -116,8 +117,9 @@ async def derive_genome_subset_reference(
 ) -> ReferenceDerivation:
     """Create a reference derived from active reference `reference_idx` that holds only
     the genomes the body names. Refuses (404) an unknown source, (422) a host reference,
-    whose derivation is `/derive`, (409) a source that is not active, and (422), listing
-    them, names that are not genomes of the source."""
+    whose derivation is `/derive`, (409) a source that is not active, (422), listing
+    them, names that are not genomes the source holds whole, and (422) genomes that hold
+    every member of the source."""
     try:
         async with pool.acquire() as conn, conn.transaction():
             ref = await share_reference_row(conn, reference_idx, "is_host, status")
@@ -151,7 +153,7 @@ async def derive_genome_subset_reference(
             derivation = await _derivation(conn, derived_idx)
     except ReferenceNameTaken as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownGenomes as exc:
+    except (UnknownGenomes, SubsetKeepsEverything) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return derivation
 

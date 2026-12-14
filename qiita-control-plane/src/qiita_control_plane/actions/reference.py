@@ -99,7 +99,7 @@ class ReferenceDeleteBlocked(Exception):
         elif derived_references:
             reason = (
                 f"{derived_references} reference(s) derived from it name it as their"
-                " source, and their snapshots hold its host contig flags; delete those"
+                " source, and their derivation snapshots refer to it; delete those"
                 " first. Force does not override this"
             )
         elif host_filter_profiles:

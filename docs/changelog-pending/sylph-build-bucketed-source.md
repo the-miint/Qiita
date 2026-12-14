@@ -3,7 +3,8 @@
 - **A reference can be derived from another holding only some of its genomes (#1074).**
   `POST /reference/{idx}/derive-genome-subset` (`qiita reference derive-genome-subset
   --genome-list FILE`) creates a reference from an active one (not a host reference) that
-  keeps the named genomes, each as `(genome_source, id)`, and the new
+  keeps the named genomes, each as `(genome_source, id)` and each held whole by the source
+  (every feature linked to it a member), and the new
   `reference-genome-subset-derive` 1.0.0 workflow fills it in from the source, with no FASTA
   read: the source's members linked to a kept genome, with their taxonomy. It builds no
   index. This is how a species-level sylph database is built: web-of-life 3-rc4's 95% ANI

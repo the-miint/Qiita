@@ -130,14 +130,15 @@ async def test_refuses_another_source(ctx, tmp_path):
 
 
 async def test_refuses_a_subset_that_keeps_every_member(ctx, tmp_path):
+    """The derive refuses genomes that hold every member; the copy refuses it again when
+    the source changed since: here its genome-less member went after the derive."""
     pool, f = ctx["pool"], ctx["features"]
-    # Without the genome-less member, genomes a, b and c hold every member.
+    derived = await ctx["derive"]("a", "b", "c")
     await pool.execute(
         "DELETE FROM qiita.reference_membership WHERE reference_idx = $1 AND feature_idx = $2",
         ctx["source_idx"],
         f["x"],
     )
-    derived = await ctx["derive"]("a", "b", "c")
     with pytest.raises(RuntimeError, match="keeps every member of the source"):
         await derive_genome_subset_membership(pool, derived, ctx["source_idx"], tmp_path)
     assert await _membership(pool, derived) == {}
@@ -169,6 +170,22 @@ async def test_a_replay_after_a_kept_link_is_removed_is_refused(ctx, tmp_path):
     # The first run's b1 is no longer a member the subset keeps.
     with pytest.raises(RuntimeError, match=r"0 expected row\(s\) missing, 1 unexpected"):
         await derive_genome_subset_membership(pool, derived, ctx["source_idx"], tmp_path / "2")
+
+
+async def test_a_member_held_under_another_accession_is_missing_and_unexpected(ctx, tmp_path):
+    """A row already in the derived membership under the kept feature but another
+    accession is not overwritten (`ON CONFLICT DO NOTHING`): the source's row is missing
+    and the held one unexpected, and the check counts both."""
+    pool, f = ctx["pool"], ctx["features"]
+    derived = await ctx["derive"]("a")
+    await pool.execute(
+        "INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
+        " VALUES ($1, $2, 'renamed')",
+        derived,
+        f["a1"],
+    )
+    with pytest.raises(RuntimeError, match=r"1 expected row\(s\) missing, 1 unexpected"):
+        await derive_genome_subset_membership(pool, derived, ctx["source_idx"], tmp_path)
 
 
 def _staged_genomes(path) -> list[int]:

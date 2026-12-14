@@ -681,6 +681,16 @@ def test_a_subset_stages_membership_and_taxonomy_of_the_kept_features(stage_subs
     assert captured["taxonomy"] == {"reference_idx": SOURCE}
 
 
+def test_a_subset_of_a_source_with_no_taxonomy_stages_none(stage_subset):
+    """A source loaded without taxonomy streams none; its subset gets none, where a
+    host derivation (`test_stage_refuses_taxonomy_that_disagrees_with_the_roster`)
+    refuses."""
+    out, _ = stage_subset(taxonomy={})
+    staging = out["staging_dir"]
+    assert sorted(p.name for p in staging.iterdir()) == ["reference_membership.parquet"]
+    assert _rows(staging / "reference_membership.parquet") == [(DERIVED, 1), (DERIVED, 2)]
+
+
 @pytest.mark.parametrize(
     ("roster", "message"),
     [

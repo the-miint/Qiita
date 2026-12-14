@@ -12,6 +12,7 @@ import duckdb
 from qiita_common.flight_stream import read_all_counted
 from qiita_common.models import (
     GENOME_SUBSET,
+    HOST_CONTIG_EXCLUSION,
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
     INDEX_TYPE_BOWTIE2,
@@ -883,9 +884,10 @@ async def _stage_sylph_build_inputs(
 
 
 async def _stage_sylph_genomes(pool: asyncpg.Pool, reference_idx: int, genomes: Path) -> None:
-    """Write `SYLPH_GENOME_BINDING`'s file for `reference_idx`. Raises when a
-    genome-subset derivation has no snapshotted genome, which would otherwise read as
-    every genome of the map."""
+    """Write `SYLPH_GENOME_BINDING`'s file for `reference_idx`: no rows for a reference
+    that was not derived or is a host derivation, whose database holds every genome of
+    its map. Raises for a genome-subset derivation with no snapshotted genome, and for
+    any other method, rather than reading either as every genome."""
     method = await pool.fetchval(
         "SELECT method FROM qiita.reference_derivation WHERE reference_idx = $1",
         reference_idx,
@@ -893,8 +895,7 @@ async def _stage_sylph_genomes(pool: asyncpg.Pool, reference_idx: int, genomes: 
     kept = []
     if method == GENOME_SUBSET:
         kept = await pool.fetch(
-            "SELECT genome_idx FROM qiita.reference_derivation_to_genome"
-            " WHERE reference_idx = $1 ORDER BY genome_idx",
+            "SELECT genome_idx FROM qiita.reference_derivation_to_genome WHERE reference_idx = $1",
             reference_idx,
         )
         if not kept:
@@ -902,6 +903,12 @@ async def _stage_sylph_genomes(pool: asyncpg.Pool, reference_idx: int, genomes: 
                 f"reference {reference_idx} is a genome-subset derivation with no"
                 " snapshotted genome"
             )
+    elif method not in (None, HOST_CONTIG_EXCLUSION):
+        # No rows means every genome of the map, which a new method may not.
+        raise RuntimeError(
+            f"reference {reference_idx} is derived by {method!r}; which of its map's"
+            " genomes a sylph database holds is not defined for that method"
+        )
     staging = genomes.with_name(genomes.name + ".partial")
     await asyncio.to_thread(_write_genome_parquet, kept, staging)
     staging.replace(genomes)

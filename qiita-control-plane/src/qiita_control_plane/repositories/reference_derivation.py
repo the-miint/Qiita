@@ -132,7 +132,12 @@ async def create_derived_reference(
 
 
 class UnknownGenomes(Exception):
-    """Some named genomes are not genomes of the source."""
+    """Some named genomes are not genomes the source holds whole."""
+
+
+class SubsetKeepsEverything(Exception):
+    """The named genomes hold every member of the source, so a derivation would copy it
+    unchanged."""
 
 
 async def _insert_derived_reference(
@@ -184,10 +189,13 @@ async def create_genome_subset_derived_reference(
     behind. Returns the new reference_idx. The caller checks the source under a lock;
     this does not.
 
-    Refuses, listing them, ids that name no genome linked to a member of the source.
-    Whether the subset keeps at least one member and leaves out at least one is checked
-    when the membership is copied (`derive_genome_subset_membership`), where it is read
-    anyway."""
+    Refuses, listing them, ids that name no genome the source holds whole: one with no
+    feature, or with a feature that is not a member of the source. Such a genome would
+    be built from part of its features; a genome a genome-subset source left out is one,
+    when it shares a feature with a genome the source kept. Refuses genomes that hold
+    every member of the source. The membership copy
+    (`derive_genome_subset_membership`) checks again that the subset keeps at least one
+    member and leaves out at least one, as the links stand when it runs."""
     reference_idx = await _insert_derived_reference(
         conn,
         source_reference_idx=source_reference_idx,
@@ -206,8 +214,11 @@ async def create_genome_subset_derived_reference(
         "  SELECT $1, $2, g.genome_idx FROM qiita.genome g"
         "  WHERE g.source = $3 AND g.source_id = ANY($4::text[])"
         "    AND EXISTS (SELECT 1 FROM qiita.feature_genome fg"
-        "      JOIN qiita.reference_membership m ON m.feature_idx = fg.feature_idx"
-        "      WHERE fg.genome_idx = g.genome_idx AND m.reference_idx = $2)"
+        "      WHERE fg.genome_idx = g.genome_idx)"
+        "    AND NOT EXISTS (SELECT 1 FROM qiita.feature_genome fg"
+        "      WHERE fg.genome_idx = g.genome_idx AND NOT EXISTS ("
+        "        SELECT 1 FROM qiita.reference_membership m"
+        "        WHERE m.reference_idx = $2 AND m.feature_idx = fg.feature_idx))"
         "  RETURNING genome_idx),"
         " kept AS (SELECT g.source_id FROM snapshot JOIN qiita.genome g USING (genome_idx))"
         " SELECT count(*), (array_agg(n.id ORDER BY n.ord))[1:10]"
@@ -221,8 +232,20 @@ async def create_genome_subset_derived_reference(
     if unknown:
         raise UnknownGenomes(
             f"{unknown} of the {len(genome_source_ids)} named genome(s) are not"
-            f" {genome_source.value} genomes of reference {source_reference_idx}:"
+            f" {genome_source.value} genomes that reference {source_reference_idx} holds"
+            " whole (every feature linked to the genome a member of it):"
             f" {', '.join(first_unknown)}{', …' if unknown > 10 else ''}"
+        )
+    keeps_every_member = await conn.fetchval(
+        "SELECT NOT EXISTS (SELECT 1 FROM qiita.reference_membership m"
+        f" WHERE m.reference_idx = $2 AND NOT {SUBSET_KEEPS_MEMBER_SQL})",
+        reference_idx,
+        source_reference_idx,
+    )
+    if keeps_every_member:
+        raise SubsetKeepsEverything(
+            f"the named genomes hold every member of reference {source_reference_idx};"
+            " a derivation would copy it unchanged"
         )
     return reference_idx
 

@@ -71,10 +71,16 @@ _None yet._
   qiita ticket submit --action-id build-sylph-index --action-version 1.0.0 \
     --scope-target-json '{"kind": "reference", "reference_idx": <derived>}'
   ```
-  `qiita reference derivation --reference-idx <derived>` reports 95255 kept genomes. Then
-  profile one masked prep_sample against it and against the public
-  `wol3_rc4_ani95.syl2db` (same directory as the list); the genomes reported should match,
-  named by `genome_idx` in Qiita's and by file name in the public one.
+  `qiita reference derivation --reference-idx <derived>` reports 95255 kept genomes. Once its
+  sylph database is registered, profile prep_sample 30438 under mask 11 against it:
+  ```bash
+  qiita ticket submit --action-id sylph-profile --action-version 1.0.0 --prep-sample-idx 30438 \
+    --context-json '{"sylph_mask_idx": 11, "sylph_reference_idx": <derived>}'
+  ```
+  The ticket ends `completed` with rows in the lake `sylph_profile` table, or `no_data` when
+  sylph reports no genome. Comparing that profile with one against the public
+  `wol3_rc4_ani95.syl2db` needs the sample's masked reads outside Qiita, which no CLI exports;
+  it is not a deploy check.
 
 ### 6. After the deploy verifies green
 
