@@ -489,8 +489,11 @@ fn build_query_chunks_reference_and_feature_idx_qualifies_columns() {
         "feature_idx must be qualified with the base alias under the JOIN, got: {sql}"
     );
     // No unqualified `feature_idx` clause (the ambiguous form).
+    let where_clause = sql.split(" WHERE ").nth(1).expect("a WHERE clause");
     assert!(
-        !sql.contains(" feature_idx BETWEEN"),
+        !where_clause
+            .replace("t.feature_idx", "")
+            .contains("feature_idx"),
         "unqualified feature_idx clause is ambiguous under the JOIN, got: {sql}"
     );
 }

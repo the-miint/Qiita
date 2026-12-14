@@ -708,3 +708,67 @@ fn a_parallel_insert_into_the_lake_loses_order_and_the_writer_keeps_it() {
         "a lake write must keep its source's order"
     );
 }
+
+/// What `delete_at_pool_threads` rests on, against the test catalog: a DELETE at
+/// several threads adds delete files, leaves the table's data files as they were, and
+/// the rows it keeps stay in their written order.
+#[test]
+#[cfg(feature = "integration")]
+#[serial_test::serial]
+fn a_lake_delete_at_several_threads_keeps_the_data_files_and_their_order() {
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+    let conn = Connection::open_in_memory().expect("open");
+    crate::ducklake::connect_ducklake(&conn, &connstr, &data_path).expect("attach DuckLake");
+    let mut writer = LakeWriter::for_tests(conn);
+    writer.pool_threads = 8;
+    writer
+        .execute_batch(
+            "DROP TABLE IF EXISTS qiita_lake.delete_probe;
+             CREATE TABLE qiita_lake.delete_probe (k BIGINT, pad VARCHAR);
+             INSERT INTO qiita_lake.delete_probe
+                 SELECT range, md5(range::VARCHAR) FROM range(1000000) ORDER BY range;",
+        )
+        .expect("insert a sorted table");
+    let data_files = |conn: &Connection| -> Vec<String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT data_file FROM ducklake_list_files('qiita_lake', 'delete_probe')
+                 ORDER BY data_file",
+            )
+            .expect("prepare the file list");
+        stmt.query_map([], |row| row.get(0))
+            .expect("list the data files")
+            .collect::<Result<_, _>>()
+            .expect("read the data files")
+    };
+    let before = data_files(&writer);
+
+    let deleted = writer
+        .delete_at_pool_threads(
+            "DELETE FROM qiita_lake.delete_probe WHERE hash(k) % 7 = 0",
+            &[],
+        )
+        .expect("a DELETE at the pool's threads");
+    assert!(deleted > 100_000, "the DELETE removed {deleted} rows");
+
+    assert_eq!(
+        data_files(&writer),
+        before,
+        "the DELETE rewrote a data file"
+    );
+    let (left, back): (i64, i64) = writer
+        .query_row(
+            "SELECT count(*), count(*) FILTER (WHERE k < lag_k) FROM (
+                 SELECT k, lag(k) OVER (ORDER BY rowid) AS lag_k
+                 FROM qiita_lake.delete_probe)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("count rows out of order");
+    assert_eq!(left as usize, 1_000_000 - deleted);
+    assert_eq!(back, 0, "a row the DELETE kept moved");
+    writer
+        .execute_batch("DROP TABLE qiita_lake.delete_probe;")
+        .expect("drop the probe table");
+}

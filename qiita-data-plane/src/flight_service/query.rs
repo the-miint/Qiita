@@ -760,8 +760,8 @@ pub(super) fn build_query(
 /// The predicate that `column` is one of `values` (non-empty, signature-verified).
 ///
 /// A gap-free run of values becomes a `BETWEEN`. Any other list of more than one value
-/// becomes `IN (SELECT unnest([...]))`, not a literal `IN` list, because DuckDB plans a
-/// literal list with gaps as a MARK join above the scan. Measured on DuckDB 2.0.0
+/// becomes `IN (SELECT unnest([...]))`, not a literal `IN` list, which DuckDB plans as a
+/// MARK join above the scan when it has gaps (`build_assembly_run_query` has the plans). Measured on DuckDB 2.0.0
 /// against a 200-file lake (the query alone): a 30,000-feature roster spread over the
 /// identity space read `reference_sequence_chunks` in 727 ms as a literal list and in
 /// 297 ms as an unnested array (10,000: 264 ms and 144 ms; at 100 or fewer the two
