@@ -1,4 +1,4 @@
-"""publish.published: a path holds a complete file or none."""
+"""publish.published: a path holds a complete file or directory, or none."""
 
 from __future__ import annotations
 
