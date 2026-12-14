@@ -762,7 +762,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 continue
             if source is DownloadSource.ENA:
                 # ENA's unpaired spots are never read (see above), so only the Portal shows
-                # them: a read_count above both forms `_check_portal_counts` accepts.
+                # them: a read_count above the pairs that isn't twice them, the read-count
+                # form `_check_portal_counts` accepts.
                 read_count = portal[0] or 0
                 if pairs_only and read_count > paired and read_count != 2 * paired:
                     print(
