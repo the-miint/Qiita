@@ -1988,10 +1988,10 @@ def _stored_reads(staging_root, prep_sample_idx) -> list[tuple]:
 
 
 @pytest.mark.parametrize("source", ["sra", "ena"])
-def test_a_paired_run_stores_only_its_pairs(fake_mint, monkeypatch, tmp_path, source):
+def test_a_paired_run_stores_only_its_pairs(fake_mint, monkeypatch, tmp_path, capsys, source):
     """SRA's copy of a paired run with an unpaired spot passes the Portal check on all
     three spots and stores its two pairs, numbered densely; ENA's copy, which has only
-    the pairs, stores the same rows."""
+    the pairs, stores the same rows. Either way the dropped spot is logged."""
     _Sources(
         sra={"SRR001": _SRA_SPOTS}, ena={"SRR001": _ENA_PAIRS}, portal={"SRR001": _PAIRED_PORTAL}
     ).install(monkeypatch)
@@ -2006,6 +2006,10 @@ def test_a_paired_run_stores_only_its_pairs(fake_mint, monkeypatch, tmp_path, so
     ]
     check = "portal_counts" if source == "sra" else "fastq_md5"
     assert _outcomes_by_run(outputs)["SRR001"]["download_integrity_check"] == check
+    assert (
+        f"SRR001: dropping 1 unpaired spots of 3; storing 2 pairs from {source.upper()}"
+        in capsys.readouterr().err
+    )
 
 
 def test_a_run_that_is_not_paired_keeps_every_read(fake_mint, monkeypatch, tmp_path):

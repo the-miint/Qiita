@@ -760,6 +760,15 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     failure = _ena_failure_or_raise(run_accession, exc)
                 failed.append((source, failure))
                 continue
+            if pairs_only:
+                # ENA's copy never holds the unpaired spots; the Portal's read_count does.
+                total = spots if source is DownloadSource.SRA else portal[0]
+                if total is not None and total > paired:
+                    print(
+                        f"{YAML_STEP_NAME}: {run_accession}: dropping {total - paired} unpaired "
+                        f"spots of {total}; storing {paired} pairs from {source.name}",
+                        file=sys.stderr,
+                    )
             if source is DownloadSource.ENA:
                 return count, source, IntegrityCheck.FASTQ_MD5, pairs_only
             check = IntegrityCheck.PORTAL_COUNTS if compared else IntegrityCheck.SRA_CHECKSUMS
