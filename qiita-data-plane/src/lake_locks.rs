@@ -1,4 +1,6 @@
-//! Postgres advisory locks that order writers of the lake's replace-keyed tables,
+//! Postgres advisory locks that order writers of the lake's replace-keyed tables
+//! (and of `amplicon_sequence`, which `flight_service::registration` copies in
+//! under the same lock),
 //! and the in-process gate that bounds how many lock sessions a process opens.
 //!
 //! DuckLake detects conflicts per table: a `DELETE` conflicts with any concurrent
@@ -20,7 +22,7 @@
 //! registrations take it. If the session's backend ends first (terminated, or
 //! ended by the keepalives below), the lock is released and the writer's COMMIT
 //! is no longer ordered: it falls back to DuckLake's conflict detection and
-//! `registration::transact_with_retry`.
+//! `registration::transact_with_retry`, which do not order an insert-only writer.
 //!
 //! The waits of one session, together, end after `LakeLocks::budget`, and none
 //! holds a pooled connection: a lock session is a connection of its own to the

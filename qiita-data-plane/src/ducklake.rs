@@ -1356,9 +1356,8 @@ pub fn ensure_placement_current_macros(
 /// 64 KB chunk at most), so its bytes are stored INLINE in `amplicon_sequence`
 /// rather than in a chunk table — unlike the assembly tables, whose genome
 /// contigs are chunked. the derived closed-reference feature table aggregates
-/// membership; it is never itself stored. membership is replace-keyed on
-/// `(prep_sample_idx, processing_idx)` and the sequence table on `feature_idx` in
-/// `flight_service::registration::REPLACE_KEY_TABLES`, so a re-run replaces its own rows.
+/// membership; it is never itself stored. How a re-load of either table converges is
+/// in `flight_service::registration` (`REPLACE_KEY_TABLES`, `KEEP_STORED_TABLE`).
 pub fn ensure_amplicon_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS qiita_lake.amplicon_membership (
@@ -1388,8 +1387,14 @@ pub fn ensure_amplicon_tables(conn: &Connection) -> Result<(), Box<dyn std::erro
     // -- the CREATE states NOT NULL for a fresh lake, but a widen cannot retro-fill
     // existing rows -- and the loader always provides it. Same evolve-at-boot pattern,
     // and reasons, as ensure_assembly_tables.
+    // `register_files` copies this table's new rows in with an INSERT, which DuckLake
+    // may inline (`REGISTERED_FILE_INLINING_ROW_LIMIT`), and inlined rows slow a
+    // filtered read (`flush_registered_file`). Nothing flushes this table, so it
+    // inlines nothing.
     conn.execute_batch(
-        "ALTER TABLE qiita_lake.amplicon_sequence ADD COLUMN IF NOT EXISTS sequence VARCHAR;",
+        "ALTER TABLE qiita_lake.amplicon_sequence ADD COLUMN IF NOT EXISTS sequence VARCHAR;
+         CALL qiita_lake.set_option('data_inlining_row_limit', 0, \
+          table_name => 'amplicon_sequence');",
     )?;
     Ok(())
 }
