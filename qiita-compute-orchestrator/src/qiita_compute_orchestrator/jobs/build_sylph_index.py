@@ -112,10 +112,9 @@ SORTED_SUBDIR = "sorted"
 # genome counts), and each bucket is sorted on its own. One `ORDER BY genome_idx` over
 # all of web-of-life 3-rc4's chunks ran out of memory in SLURM allocations of 64 GB and
 # 128 GB (DuckDB's `failed to pin block`, with 35.3 GiB and 94.9 GiB in use; 2026-12-14).
-# On a local 3000-genome
-# reference of 6.73 Gbp at `memory_limit` 2 GB and 10 threads, that sort ran out of
-# memory the same way, while the split and per-bucket sorts at 256 and 1024 buckets
-# finished in 62 and 70 s at 3.70 and 4.35 GB peak RSS.
+# On a local 3000-genome reference of 6.73 Gbp at `memory_limit` 2 GB and 10 threads,
+# that sort ran out of memory the same way, while the split and per-bucket sorts at 256
+# and 1024 buckets finished in 62 and 70 s at 3.70 and 4.35 GB peak RSS.
 _MAX_SOURCE_BUCKETS = 1024
 # Each bucket's pass-1 file stays open for the whole split.
 _OPEN_FILE_HEADROOM = 256
@@ -127,7 +126,8 @@ _SPLIT_BATCH_ROWS = 256
 # Arrow data buffered across all buckets before their row groups are written, shared
 # equally (`RowGroupBuffer` says why it buffers). Not measured: half of the reserve held
 # back from DuckDB, which the split runs inside.
-_SPLIT_BUFFER_BYTES = _SYLPH_RESERVE_GB * 1024**3 // 2
+# DuckDB's GB, which the reserve is counted in, is decimal (`qiita_common.parquet`).
+_SPLIT_BUFFER_BYTES = _SYLPH_RESERVE_GB * 1000**3 // 2
 # Rows per row group of the sorted files. On the same local reference, a build from one
 # file with 16,384-row groups took 160 s at 7.26 GB peak RSS; from 32 or 1024 files with
 # 256-row groups, 74 and 73 s at 3.47 and 3.91 GB, with the same profiles.
@@ -160,8 +160,9 @@ def _raise_open_file_limit(needed: int) -> None:
 def _write_source(
     conn: duckdb.DuckDBPyConnection, chunks: str, source_dir: Path, n_genomes: int
 ) -> None:
-    """Write `chunks` joined to the genome map into `source_dir/sorted/*.parquet`, one
-    file per bucket of consecutive `genome_idx`, each sorted by `genome_idx`.
+    """Write `chunks` joined to the genome map into Parquet files under
+    `source_dir / SORTED_SUBDIR`, one per bucket of consecutive `genome_idx`, each sorted
+    by `genome_idx`.
 
     Pass 1 reads the join one record batch at a time and appends each bucket's rows to
     that bucket's file. Pass 2 sorts each bucket's file and deletes it. A join with no
@@ -223,7 +224,11 @@ def _write_source(
             for _, writer, _ in writers.values():
                 writer.close()
         if not writers:
-            pq.write_table(schema.empty_table(), sorted_dir / "00000.parquet")
+            pq.write_table(
+                schema.empty_table(),
+                sorted_dir / "00000.parquet",
+                compression=PARQUET_COMPRESSION_INTERMEDIATE,
+            )
 
     for bucket in sorted(writers):
         split = writers[bucket][0]
