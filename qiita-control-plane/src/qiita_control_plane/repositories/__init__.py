@@ -19,6 +19,7 @@ UpdatableTable = Literal[
     "qiita.biosample",
     "qiita.biosample_study_field",
     "qiita.prep_sample_study_field",
+    "qiita.sequenced_sample",
     "qiita.study",
 ]
 
