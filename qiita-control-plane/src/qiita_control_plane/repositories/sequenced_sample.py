@@ -884,11 +884,11 @@ def newest_ingest_record_sql(
 ) -> tuple[str, list[object]]:
     """A SELECT of each prep_sample's newest ingest record, and its bind values.
 
-    `prep_sample_set` is SQL text the caller writes, never data: a subquery yielding
-    the prep_sample_idxs asked about. The
-    SELECT binds its own values from `$first_param` on. It yields one row per
-    prep_sample that has a record: `prep_sample_idx`, the record's `work_ticket_idx`
-    and `state`, and `shows_empty`. The records (`INGEST_ACTIONS`) are:
+    `prep_sample_set` is a subquery yielding the prep_sample_idxs asked about. It is
+    interpolated into the SQL text, so a caller passes a fixed subquery, never a
+    value from a request. The SELECT binds its own values from `$first_param` on.
+    It yields one row per prep_sample that has a record: `prep_sample_idx`, the
+    record's `work_ticket_idx` and `state`, and `shows_empty`. The records (`INGEST_ACTIONS`) are:
 
     - its per-sample ingests. One shows it empty when it ended NO_DATA, which it
       does only when its input held no reads. A ticket caller may pass its own idx

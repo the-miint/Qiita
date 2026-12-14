@@ -222,8 +222,8 @@ class IngestAction:
 
 
 # Every ingest action, by bare id: "were this prep_sample's reads stored?" holds
-# whichever version stored them. download-ena-study reads live membership, and a
-# run that holds no reads fails its download rather than ending empty.
+# whichever version stored them. A download-ena-study run that holds no reads fails
+# its download rather than ending empty.
 INGEST_ACTIONS = (
     IngestAction(FASTQ_TO_PARQUET_ACTION_ID, IngestScope.PER_SAMPLE, None, proves_empty=True),
     IngestAction(BAM_TO_PARQUET_ACTION_ID, IngestScope.PER_SAMPLE, None, proves_empty=True),

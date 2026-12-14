@@ -745,8 +745,7 @@ async def fetch_sequenced_pool_completion(
         "  FROM qiita.sequenced_sample ss"
         "  JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         "  JOIN qiita.prep_protocol pp ON pp.idx = ps.prep_protocol_idx"
-        "  WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
-        "    AND ss.ena_status IS NULL"
+        f"  WHERE ss.sequenced_pool_idx = $1 AND {_READ_METRIC_SCOPE}"
         "),"
         " ref_mask AS ("
         "  SELECT md.mask_idx FROM qiita.mask_definition md"
@@ -896,7 +895,8 @@ async def fetch_sequenced_pool_demux_state(
     bool_or aggregates and applies the same precedence the per-sample read-mask
     rollup uses (completed > in_flight > no_data > failed). A pool with none is
     'not_applicable' when it has another ingest record (a live-membership pool
-    ingest, or a per-sample ingest on a sample the completion rollup counts) and
+    ingest, or a per-sample ingest on a sequenced_sample that the completion rollup
+    counts) and
     'not_submitted' otherwise. The in-flight set is bound from
     NON_TERMINAL_WORK_TICKET_STATES; it appears only inside a bool_or in the target
     list, never in a WHERE, so no partial-index predicate depends on its spelling."""
@@ -912,8 +912,8 @@ async def fetch_sequenced_pool_demux_state(
         "  OR EXISTS (SELECT 1 FROM qiita.sequenced_sample ss"
         "              JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         "              JOIN qiita.work_ticket o ON o.prep_sample_idx = ss.prep_sample_idx"
-        "             WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
-        "               AND ss.ena_status IS NULL AND o.action_id = ANY($8::text[]))"
+        f"             WHERE ss.sequenced_pool_idx = $1 AND {_READ_METRIC_SCOPE}"
+        "               AND o.action_id = ANY($8::text[]))"
         "    AS has_other_ingest"
         " FROM qiita.work_ticket"
         " WHERE sequenced_pool_idx = $1 AND action_id = ANY($2::text[])",

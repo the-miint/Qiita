@@ -1244,3 +1244,9 @@ async def test_demux_state_ignores_a_retired_samples_ingest(pool_ctx):
     ps = (await pool_ctx["add_sample"](retired=True)).prep_sample_idx
     await pool_ctx["add_ingest"](BAM_TO_PARQUET_ACTION_ID, "completed", prep_sample_idx=ps)
     assert (await _status(pool_ctx)).demux_state == "not_submitted"
+
+
+async def test_demux_state_ignores_an_ena_flagged_samples_ingest(pool_ctx):
+    ps = (await pool_ctx["add_sample"](ena_status="suppressed")).prep_sample_idx
+    await pool_ctx["add_ingest"](BAM_TO_PARQUET_ACTION_ID, "completed", prep_sample_idx=ps)
+    assert (await _status(pool_ctx)).demux_state == "not_submitted"

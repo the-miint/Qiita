@@ -497,8 +497,8 @@ class PoolCompletionStatus(BaseModel):
     sequenced_sample lands in exactly one bucket of each stage, by the precedence
     the buckets are listed in, so each stage's buckets sum to `sample_count`.
 
-    The INGEST stage (`ingest_*`), from its prep_sample's newest ingest record (the
-    ingest actions are `qiita_common.actions.INGEST_ACTIONS`):
+    The INGEST stage (`ingest_*`), from the sequenced_sample's prep_sample's newest
+    ingest record (the ingest actions are `qiita_common.actions.INGEST_ACTIONS`):
 
       in_flight     — that record is still running.
       completed     — its reads are stored (it has a sequence range).
@@ -508,7 +508,8 @@ class PoolCompletionStatus(BaseModel):
       not_submitted — the residual: no record, or a finished one that neither
                       stored reads nor recorded a failure, which no current
                       writer leaves (a per-sample ingest that stores nothing ends
-                      NO_DATA; a download records each run it does not store).
+                      NO_DATA; `persist_ena_run_outcomes` records each run a
+                      download does not store).
 
     `repositories.sequenced_sample.newest_ingest_record_sql` says which tickets are
     a prep_sample's records and when one shows it empty.
