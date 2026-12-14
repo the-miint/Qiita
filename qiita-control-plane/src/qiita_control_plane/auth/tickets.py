@@ -171,8 +171,7 @@ async def run_signed_flight_call[T](sign: Callable[[], bytes], call: Callable[[b
 def check_projection(table: str, columns: list[str] | None) -> None:
     """Raise `ValueError` when `columns` is not a projection `table` takes: a list on
     a table that takes none, none on a table that requires one, or an empty,
-    unknown or repeated column. `sign_ticket` applies it to every ticket; a route
-    that accepts a caller's list calls it first, to answer a bad one with a 422."""
+    unknown or repeated column."""
     if columns is None and table in _PROJECTION_REQUIRED:
         # A projection-required table must carry its list, because the data plane
         # refuses a ticket for one that arrives without it. Signing anyway would mint a 201
@@ -181,30 +180,30 @@ def check_projection(table: str, columns: list[str] | None) -> None:
         # caller can see what it got wrong. Both halves of the mirrored rule
         # belong at the same boundary.
         raise ValueError(
-            f"sign_ticket: table {table!r} requires a projection column list "
+            f"table {table!r} requires a projection column list "
             f"(the data plane rejects a ticket for it without one)"
         )
     if columns is not None:
         allowed = _PROJECTION_COLUMNS.get(table)
         if allowed is None:
             raise ValueError(
-                f"sign_ticket: table {table!r} takes no projection column list "
+                f"table {table!r} takes no projection column list "
                 f"(only {sorted(_PROJECTION_COLUMNS)} are projectable)"
             )
         if not columns:
-            # Distinct from "no columns at all", and this is the ONLY layer that
+            # Distinct from "no columns at all", and this is the only layer that
             # can tell them apart: the data plane's `#[serde(default)]` renders
             # an omitted field as an empty list, so on the wire the two are one
             # value. A caller that computed a projection and got nothing has a
             # bug, and must not silently receive every column instead.
-            raise ValueError("sign_ticket rejects an empty projection column list")
+            raise ValueError("empty projection column list: name at least one column")
         unknown = sorted(set(columns) - allowed)
         if unknown:
-            raise ValueError(f"sign_ticket: unknown projection column(s) {unknown} for {table!r}")
+            raise ValueError(f"unknown projection column(s) {unknown} for {table!r}")
         if len(set(columns)) != len(columns):
             # Two identically-named Arrow fields, which consumers collapse or
             # reject inconsistently — refuse rather than pick for them.
-            raise ValueError(f"sign_ticket: duplicate projection column(s) in {columns}")
+            raise ValueError(f"duplicate projection column(s) in {columns}")
 
 
 def sign_ticket(

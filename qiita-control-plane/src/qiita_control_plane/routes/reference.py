@@ -1284,6 +1284,7 @@ async def create_doget_ticket(
     if body.feature_idx:
         filter["feature_idx"] = body.feature_idx
 
+    # Checked before signing so that only a caller's bad projection is a 422.
     try:
         check_projection(body.table, body.columns)
     except ValueError as exc:
