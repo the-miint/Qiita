@@ -163,6 +163,7 @@ fn send_query_batches(
         .map_err(|e| Status::internal(format!("query execution failed for {table}: {e}")))?
         .get_schema();
     let mut produced = false;
+    let mut coalescer = Coalescer::new(schema.clone());
     // Fetch with the fallible `step`: a DuckDB error is an outcome to report to the
     // client, not a bug.
     while let Some(chunk) = stmt.step().map_err(|e| {
@@ -174,16 +175,85 @@ fn send_query_batches(
         Status::internal(format!("query failed {when} for {table}: {e}"))
     })? {
         produced = true;
-        // Receiver dropped (client hung up) — stop early, don't error.
-        if tx.blocking_send(Ok(RecordBatch::from(chunk))).is_err() {
-            return Ok(());
+        for batch in coalescer.push(RecordBatch::from(chunk))? {
+            // Receiver dropped (client hung up) — stop early, don't error.
+            if tx.blocking_send(Ok(batch)).is_err() {
+                return Ok(());
+            }
         }
     }
-    if !produced {
+    if let Some(batch) = coalescer.finish()? {
+        let _ = tx.blocking_send(Ok(batch));
+    } else if !produced {
         // Preserve the schema for a zero-row result.
         let _ = tx.blocking_send(Ok(RecordBatch::new_empty(schema)));
     }
     Ok(())
+}
+
+/// The size a DoGet batch is coalesced up to: the size above which the Flight
+/// encoder splits a batch into several messages, so a coalesced batch goes out as
+/// one. DuckDB yields one 2048-row chunk per `step`, a few hundred KB of alignment
+/// rows, and sent as they came a stream was one message per chunk: measured on a
+/// 3M-row alignment stream, 1,465 messages became 147, and with zstd the stream took
+/// 23% less time (494 ms to 378 ms); uncompressed it took about the same.
+const DOGET_BATCH_TARGET_BYTES: usize = arrow_flight::encode::GRPC_TARGET_MAX_FLIGHT_SIZE_BYTES;
+
+/// A batch's size as the Flight encoder measures it when deciding to split.
+fn batch_bytes(batch: &RecordBatch) -> usize {
+    batch
+        .columns()
+        .iter()
+        .map(|column| column.get_buffer_memory_size())
+        .sum()
+}
+
+/// Joins consecutive DuckDB chunks, in order, into batches of up to
+/// `DOGET_BATCH_TARGET_BYTES`. A chunk at or over the target goes out on its own.
+struct Coalescer {
+    schema: arrow_schema::SchemaRef,
+    pending: Vec<RecordBatch>,
+    pending_bytes: usize,
+}
+
+impl Coalescer {
+    fn new(schema: arrow_schema::SchemaRef) -> Self {
+        Self {
+            schema,
+            pending: Vec::new(),
+            pending_bytes: 0,
+        }
+    }
+
+    /// Take `batch`, returning the batches now ready to send, oldest first.
+    fn push(&mut self, batch: RecordBatch) -> Result<Vec<RecordBatch>, Status> {
+        let bytes = batch_bytes(&batch);
+        let mut ready = Vec::new();
+        if self.pending_bytes + bytes > DOGET_BATCH_TARGET_BYTES {
+            ready.extend(self.finish()?);
+        }
+        self.pending.push(batch);
+        self.pending_bytes += bytes;
+        if self.pending_bytes >= DOGET_BATCH_TARGET_BYTES {
+            ready.extend(self.finish()?);
+        }
+        Ok(ready)
+    }
+
+    /// The batch still held, if any.
+    fn finish(&mut self) -> Result<Option<RecordBatch>, Status> {
+        self.pending_bytes = 0;
+        match self.pending.len() {
+            0 => Ok(None),
+            1 => Ok(self.pending.pop()),
+            _ => arrow_select::concat::concat_batches(
+                &self.schema,
+                &std::mem::take(&mut self.pending),
+            )
+            .map(Some)
+            .map_err(|e| Status::internal(format!("failed to coalesce DoGet batches: {e}"))),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -412,6 +412,61 @@ fn send_query_batches_emits_one_schema_batch_for_an_empty_result() {
     assert_eq!(names, ["a", "b"]);
 }
 
+// DuckDB's 2048-row chunks leave the producer joined into batches near the
+// encoder's split size, in row order, with no row lost or repeated.
+#[test]
+fn send_query_batches_coalesces_chunks_in_order() {
+    let (batches, result) =
+        drain_send_query_batches("SELECT i AS v, repeat('x', 100) AS pad FROM range(1000000) t(i)");
+    result.expect("the query succeeds");
+    let sizes: Vec<usize> = batches.iter().map(batch_bytes).collect();
+    assert!(
+        batches.len() < 1_000_000 / 2048 / 4,
+        "{} batches: the chunks were not coalesced",
+        batches.len()
+    );
+    assert!(
+        sizes.iter().all(|&s| s <= DOGET_BATCH_TARGET_BYTES),
+        "a coalesced batch went over the target, so the encoder splits it: {sizes:?}"
+    );
+    let values: Vec<i64> = batches
+        .iter()
+        .flat_map(|b| {
+            b.column(0)
+                .as_any()
+                .downcast_ref::<arrow_array::Int64Array>()
+                .unwrap()
+                .values()
+                .to_vec()
+        })
+        .collect();
+    assert_eq!(values, (0..1_000_000).collect::<Vec<i64>>());
+}
+
+// A chunk already over the target is sent as it is, not held or split.
+#[test]
+fn coalescer_passes_an_oversized_chunk_through_alone() {
+    let column = |n: usize, width: usize| {
+        RecordBatch::try_from_iter([(
+            "v",
+            Arc::new(arrow_array::StringArray::from(vec!["y".repeat(width); n]))
+                as arrow_array::ArrayRef,
+        )])
+        .unwrap()
+    };
+    let small = column(10, 10);
+    let big = column(2048, DOGET_BATCH_TARGET_BYTES / 1024);
+    let mut coalescer = Coalescer::new(small.schema());
+    assert!(coalescer.push(small).unwrap().is_empty());
+    let ready = coalescer.push(big).unwrap();
+    assert_eq!(
+        ready.iter().map(RecordBatch::num_rows).collect::<Vec<_>>(),
+        [10, 2048],
+        "the held rows go first, then the oversized chunk on its own"
+    );
+    assert!(coalescer.finish().unwrap().is_none());
+}
+
 // ------------------------------------------------------------------
 // DoGet IPC compression — the parser being right does not prove the encoder
 // honored it, so these drive the real `do_get` end to end and assert on
