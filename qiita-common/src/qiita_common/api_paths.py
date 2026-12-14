@@ -170,6 +170,16 @@ PATH_PREP_PROTOCOL_ROOT = ""  # list against the prefix itself
 
 URL_PREP_PROTOCOL_PREFIX = f"{API_PREFIX}{PATH_PREP_PROTOCOL_PREFIX}"
 
+# =============================================================================
+# /missing-value-reason/*
+# =============================================================================
+
+PATH_MISSING_VALUE_REASON_PREFIX = "/missing-value-reason"
+PATH_MISSING_VALUE_REASON_ROOT = ""  # list against the prefix itself
+
+URL_MISSING_VALUE_REASON_PREFIX = f"{API_PREFIX}{PATH_MISSING_VALUE_REASON_PREFIX}"
+URL_MISSING_VALUE_REASON_LIST = f"{URL_MISSING_VALUE_REASON_PREFIX}{PATH_MISSING_VALUE_REASON_ROOT}"
+
 
 # =============================================================================
 # Library primitive names
@@ -904,8 +914,6 @@ PATH_STUDY_BY_IDX = "/{study_idx}"
 # Bulk lookup by the natural key that the body names. POST (not GET) so the value
 # list rides in the body, which has no URL-line cap.
 PATH_STUDY_LOOKUP = "/lookup"
-# Deprecated in favor of PATH_STUDY_LOOKUP.
-PATH_STUDY_LOOKUP_BY_ACCESSION = "/lookup-by-accession"
 # Per-study access rows (qiita.study_access): list/grant against the study,
 # change-tier/revoke against one grantee's row.
 PATH_STUDY_ACCESS = "/{study_idx}/access"
@@ -914,7 +922,6 @@ PATH_STUDY_ACCESS_BY_PRINCIPAL = "/{study_idx}/access/{principal_idx}"
 URL_STUDY_PREFIX = f"{API_PREFIX}{PATH_STUDY_PREFIX}"
 URL_STUDY_BY_IDX = f"{URL_STUDY_PREFIX}{PATH_STUDY_BY_IDX}"
 URL_STUDY_LOOKUP = f"{URL_STUDY_PREFIX}{PATH_STUDY_LOOKUP}"
-URL_STUDY_LOOKUP_BY_ACCESSION = f"{URL_STUDY_PREFIX}{PATH_STUDY_LOOKUP_BY_ACCESSION}"
 URL_STUDY_ACCESS = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS}"
 URL_STUDY_ACCESS_BY_PRINCIPAL = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS_BY_PRINCIPAL}"
 
@@ -1108,10 +1115,6 @@ PATH_BIOSAMPLE_STUDY_LIST = "/{biosample_idx}/study/list"
 # Bulk lookup by the natural key that the body names; POST for the reason
 # PATH_STUDY_LOOKUP gives.
 PATH_BIOSAMPLE_LOOKUP = "/lookup"
-# Deprecated in favor of PATH_BIOSAMPLE_LOOKUP.
-PATH_BIOSAMPLE_LOOKUP_BY_ACCESSION = "/lookup-by-accession"
-# Deprecated in favor of PATH_BIOSAMPLE_LOOKUP.
-PATH_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID = "/lookup-by-matrix-tube-id"
 # Resolve a pool roster (one row per pool item, naming its biosample and projects by
 # their identifiers) to biosample_idx + study links in one round trip; 422 lists
 # every row's problem.
@@ -1139,10 +1142,6 @@ URL_BIOSAMPLE_PREFIX = f"{API_PREFIX}{PATH_BIOSAMPLE_PREFIX}"
 URL_BIOSAMPLE_BY_IDX = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_BY_IDX}"
 URL_BIOSAMPLE_STUDY_LIST = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_STUDY_LIST}"
 URL_BIOSAMPLE_LOOKUP = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_LOOKUP}"
-URL_BIOSAMPLE_LOOKUP_BY_ACCESSION = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_LOOKUP_BY_ACCESSION}"
-URL_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID = (
-    f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID}"
-)
 URL_BIOSAMPLE_RESOLVE_ROSTER = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_RESOLVE_ROSTER}"
 URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT}"
 
@@ -1301,16 +1300,24 @@ URL_PREP_SAMPLE_STUDY_FIELD_BY_IDX = f"{URL_STUDY_PREFIX}{PATH_PREP_SAMPLE_STUDY
 
 PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX = "/biosample-global-field"
 PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT = ""  # list against the prefix itself
+PATH_BIOSAMPLE_GLOBAL_FIELD_TERM = "/{internal_name}/term"
 PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX = "/prep-sample-global-field"
 PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT = ""  # list against the prefix itself
+PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM = "/{internal_name}/term"
 
 URL_BIOSAMPLE_GLOBAL_FIELD_PREFIX = f"{API_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX}"
 URL_BIOSAMPLE_GLOBAL_FIELD_LIST = (
     f"{URL_BIOSAMPLE_GLOBAL_FIELD_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT}"
 )
+URL_BIOSAMPLE_GLOBAL_FIELD_TERM = (
+    f"{URL_BIOSAMPLE_GLOBAL_FIELD_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_TERM}"
+)
 URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX = f"{API_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}"
 URL_PREP_SAMPLE_GLOBAL_FIELD_LIST = (
     f"{URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT}"
+)
+URL_PREP_SAMPLE_GLOBAL_FIELD_TERM = (
+    f"{URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM}"
 )
 
 # =============================================================================

@@ -10,8 +10,6 @@ from qiita_common.models import (
     PreflightPresubmitRequest,
     RequestItemProblem,
     RequestItemWarning,
-    RosterProblem,
-    RosterResolveFailure,
     RosterResolveRequest,
     RosterResolveRow,
     StudyRef,
@@ -122,12 +120,6 @@ def test_AllOrNothingFailure_rejects_warning() -> None:
     warning = RequestItemWarning(item_id="1", message="flagged do-not-use")
     with pytest.raises(ValidationError):
         AllOrNothingFailure(message="1 of 1 rows did not resolve", problems=[warning])
-
-
-def test_roster_failure_names_are_the_shared_models() -> None:
-    """Tests the case where the roster-specific names are compared with the shared
-    all-or-nothing models: each is the shared model itself."""
-    assert (RosterProblem, RosterResolveFailure) == (RequestItemProblem, AllOrNothingFailure)
 
 
 def test_PreflightPresubmitRequest_decodes_preflight() -> None:
