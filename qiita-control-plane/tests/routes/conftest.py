@@ -1294,7 +1294,12 @@ async def assert_sample_study_list(
 # ---------------------------------------------------------------------------
 
 
-UpdatedAtEtagTable = Literal["qiita.biosample", "qiita.study"]
+UpdatedAtEtagTable = Literal[
+    "qiita.biosample",
+    "qiita.biosample_study_field",
+    "qiita.prep_sample_study_field",
+    "qiita.study",
+]
 
 
 async def etag_for_row(pool, *, table: UpdatedAtEtagTable, row_idx: int) -> str:
