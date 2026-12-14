@@ -1,9 +1,9 @@
-"""Native job: ingest a bcl-convert pool's per-sample FASTQs into the
+"""Native job: ingest a bcl-convert pool's per-prep_sample FASTQs into the
 DuckLake `read` table, once.
 
 Runs as the read-storage tail of the bcl-convert workflow, after the
-`bcl_convert` demux step. For every sample in the pool it parses that
-sample's FASTQ(s) ONCE, mints a contiguous `sequence_idx` range from the
+`bcl_convert` demux step. For every prep_sample in the pool it parses that
+prep_sample's FASTQ(s) ONCE, mints a contiguous `sequence_idx` range from the
 control plane, and writes the FULL reads as `read.parquet` keyed by the
 minted `sequence_idx`. The read count needed to size the mint comes from
 the staged intermediate's row count, not a second FASTQ parse. The reads
@@ -13,8 +13,8 @@ read-storage half of what used to be the single `fastq-to-parquet`
 workflow — split out so a new host reference is a new mask over the same
 reads, never a re-parse of FASTQ.
 
-**Pool-level, not per-sample.** The bcl-convert work-ticket is
-sequenced_pool-scoped, so this one step fans over every sample. The
+**Pool-level, not per-prep_sample.** The bcl-convert work-ticket is
+sequenced_pool-scoped, so this one step fans over every prep_sample. The
 `{prep_sample_idx, pool_item_id}` roster arrives as a runner-staged
 `sample_map.parquet`: the orchestrator has no DB access, so the CP
 embeds the roster in the bcl-convert ticket's action_context and the
@@ -32,17 +32,17 @@ materializes the QC adapter set.
      (`read_staging.link_read_parts`), so a register-time unlink of a part
      can't drop the durable read.
 
-**Idempotent / re-runnable.** A sample whose durable `read.parquet`
+**Idempotent / re-runnable.** A prep_sample whose durable `read.parquet`
 already exists is skipped (its range was minted and reads written on a
 prior attempt), so a bcl-convert ticket retry never re-mints (which
 would 409) or re-parses. The hardlink into the register staging dir is
 re-created from the existing durable copy so the retry still registers
-every sample.
+every prep_sample.
 
 **Transparent retry of a mint-then-crash partial.** If a prior attempt
-minted a sample's range but crashed before publishing its durable
+minted a prep_sample's range but crashed before publishing its durable
 `read.parquet` (the classic case: OOM-killed mid-write on an oversized
-sample), the durable copy is absent, so the retry does NOT skip — it
+prep_sample), the durable copy is absent, so the retry does NOT skip — it
 re-mints, which 409s. Rather than fail and demand operator recovery,
 this step reads the existing range back (`get_sequence_range`), validates
 it still covers exactly the FASTQ's read count, and reuses its start.
@@ -52,11 +52,11 @@ mint contract. The only durable mutation a crashed attempt leaves is the
 `sequence_range` row, and reuse consumes it — no orphan, no manual
 DELETE.
 
-**Empty wells are first-class.** A sample whose FASTQ has zero records
+**Empty wells are first-class.** A prep_sample whose FASTQ has zero records
 is skipped — no range minted, no reads written. An empty / no-template /
 failed-yield well is expected and numerous on a real plate. A *missing*
 required R1 (no file at all) is a broken pool, not an empty well: all
-such samples are collected and the step fails BAD_INPUT so nothing is
+such prep_samples are collected and the step fails BAD_INPUT so nothing is
 silently dropped. A pool with no non-empty wells at all raises
 StepNoData (the whole ticket is no-data).
 """
