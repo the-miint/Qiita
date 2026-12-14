@@ -33,7 +33,10 @@ from .miint import (
 # Target uncompressed payload per read part (see `write_read_parts`). The per-part
 # ORDER BY sorts at most this much, so a part's sort is bounded by it rather than by
 # the prep_sample, while it stays far above `ROW_GROUP_SIZE_BYTES` so each part still
-# holds many row groups.
+# holds many row groups. Measured at the fastq step's settings (7 GB, 8 threads) on
+# 2.4 GB of short reads and 3.9 GB of HiFi reads: 2 GiB and 4 GiB parts, or one part
+# whenever the payload fits half the memory limit, were no faster, and the larger
+# sorts spilled up to 0.8 GB where 1 GiB parts spilled nothing.
 READ_PART_TARGET_BYTES = 1024**3
 
 
