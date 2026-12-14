@@ -10,5 +10,5 @@
 - **The pre-flight record renames and the biosample and study natural-key lookup tables
   name the identifier kind through `EXPORT_ENTITY_ID` (#1072),** as do the tests that pass it as
   a lookup key or column header.
-- **The CLI tests name the token variable through `QIITA_TOKEN_ENV` (#1072),** and
+- **The CLI and integration tests name the token variable through `QIITA_TOKEN_ENV` (#1072),** and
   `test_user_cli.py` names its base URL through `_BASE`.
