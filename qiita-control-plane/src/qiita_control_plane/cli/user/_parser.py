@@ -3193,7 +3193,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
         description=(
             "GET the pool's completion status. Reports the pool-scoped demux"
-            " `demux_state`, then classifies each non-retired"
+            " (bcl-convert or golay-demux) `demux_state`, then classifies each non-retired"
             " sequenced_sample into pool-level counts (completed / invalidated /"
             " in-flight / no-data / cancelled / failed / not-submitted), with a"
             " `complete` flag set when every sequenced_sample reached a usable or"

@@ -167,21 +167,16 @@ BAM_TO_PARQUET_ACTION_ID = "bam-to-parquet"
 # backfill migration for it.
 PER_SAMPLE_MASK_ACTION_IDS = (READ_MASK_ACTION_ID, FASTQ_TO_PARQUET_ACTION_ID)
 
-# The pool-scoped demux action's bare id (its YAML lives at
-# workflows/bcl-convert/<version>.yaml). One sequenced_pool-scoped work ticket
-# per pool demultiplexes the run and stores each sample's reads once. Defined
-# here so readers that key off it (e.g. the pool completion rollup's demux-state
-# query) import one canonical value instead of re-typing the literal. Bare id,
-# NOT a (id, version) pair: "did this pool's demux finish?" holds regardless of
-# which bcl-convert version produced it.
+# Illumina demux (workflows/bcl-convert/<version>.yaml): one sequenced_pool-scoped
+# ticket per pool demultiplexes the run and stores each sample's reads once.
 BCL_CONVERT_ACTION_ID = "bcl-convert"
 
 # The amplicon twin of bcl-convert (workflows/golay-demux/<version>.yaml): one
 # sequenced_pool-scoped ticket that demultiplexes an amplicon run by Golay barcode.
 GOLAY_DEMUX_ACTION_ID = "golay-demux"
 
-# Every action that loads a pool's reads by demultiplexing its run: what "did this
-# pool's demux finish?" folds over.
+# Every action that demultiplexes a pool's run. Bare ids, not (id, version) pairs:
+# "did this pool's demux finish?" holds whichever version produced it.
 POOL_DEMUX_ACTION_IDS = (BCL_CONVERT_ACTION_ID, GOLAY_DEMUX_ACTION_ID)
 
 # The bcl-convert action_context key that holds the pool roster: one

@@ -4561,8 +4561,8 @@ def test_pool_completion_requires_both_idxs(capsys):
 
 
 def test_pool_completion_help_uses_current_labels(capsys):
-    """The --help text describes the command in demux (bcl-convert) + host-masking
-    (read-mask) terms, not the retired fastq-to-parquet / prep-generation /
+    """The --help text describes the command in demux (bcl-convert or golay-demux)
+    + host-masking (read-mask) terms, not the retired fastq-to-parquet / prep-generation /
     GenPrepFileJob labels the read-storage/masking split obsoleted."""
     from qiita_control_plane.cli.user import main
 
@@ -4571,6 +4571,7 @@ def test_pool_completion_help_uses_current_labels(capsys):
     assert exc.value.code == 0
     out = capsys.readouterr().out
     assert "bcl-convert" in out
+    assert "golay-demux" in out
     assert "read-mask" in out
     for stale in ("fastq-to-parquet", "prep-generation", "GenPrepFileJob"):
         assert stale not in out

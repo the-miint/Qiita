@@ -379,17 +379,21 @@ def test_load_actions_loads_on_disk_golay_demux_yaml():
     bcl_convert_prep → bcl_convert → golay_demux → register-files."""
     from pathlib import Path
 
+    from qiita_common.actions import GOLAY_DEMUX_ACTION_ID
     from qiita_common.models import ScopeTargetKind
 
     from qiita_control_plane.actions import load_actions
+    from qiita_control_plane.cli.user.amplicon import _GOLAY_DEMUX_ACTION_VERSION
 
     actions = load_actions(Path(__file__).resolve().parents[2] / "workflows")
     by_id = {a.action_id: a for a in actions}
-    assert "golay-demux" in by_id, "workflows/golay-demux/1.0.0.yaml must load"
-    golay = by_id["golay-demux"]
+    assert GOLAY_DEMUX_ACTION_ID in by_id, "workflows/golay-demux/1.0.0.yaml must load"
+    golay = by_id[GOLAY_DEMUX_ACTION_ID]
 
     assert golay.target_kind == ScopeTargetKind.SEQUENCED_POOL
     assert golay.version == "1.0.0"
+    # `qiita submit-golay-demux` submits against this pinned version.
+    assert _GOLAY_DEMUX_ACTION_VERSION == golay.version
     assert golay.context_schema["required"] == [
         "bcl_input_dir",
         "amplicon",
