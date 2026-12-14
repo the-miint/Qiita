@@ -197,8 +197,9 @@ rule as for a study's accessions: do not invent one.
 is that biosample's value for it.
 
 A blank cell records nothing for that biosample. To record *why* a value is missing,
-write a missing-value term such as `not applicable`, `not collected` or `not provided`
-in the cell instead. Spaces around a header or a cell are ignored.
+write a missing-value reason such as `not applicable`, `not collected` or `not provided`
+in the cell instead; `qiita missing-value-reason list` prints them all. Spaces around a
+header or a cell are ignored.
 
 ### How a metadata column finds its field
 
@@ -238,12 +239,13 @@ environmental biosample). It takes an NCBI taxonomy id — the number, not the n
 matched against the NCBI Taxonomy your site has loaded. How much that covers is a
 per-site choice: a deploy starts with a small seeded set (`9606` human, `10090` mouse, a
 few metagenome taxa), and an operator can load a full NCBI release, after which the
-whole taxonomy is accepted. An id your site does not have is refused, and there is no
-self-service way to list or add one — ask your operator. `qiita sample type` takes one
-of a fixed list of terms, such as `feces`, `plasma`, `sea_water` or `control_blank`;
-ask your operator for the full list. A blank or other control is marked by a
-`control_*` term in it, which makes the biosample a control whatever its
-`host taxon id`.
+whole taxonomy is accepted. An id your site does not have is refused, and only your
+operator can add one. On a site with only the seeded set, `qiita biosample list-terms
+--field host_taxon_id` lists its ids; on a site that has loaded a full NCBI release, the
+command refuses with `too_many_terms`. `qiita sample type` takes one of a fixed list of
+terms, such as `feces`, `plasma`, `sea_water` or `control_blank`; `qiita biosample
+list-terms` prints every one. A blank or other control is marked by a `control_*` term
+in it, which makes the biosample a control whatever its `host taxon id`.
 
 Extraction blanks need no biosample from this step if you prepare the preflight with
 `qiita run-preflight presubmit` in step 4 and the file has no other control type,
@@ -305,7 +307,7 @@ Columns that would fill a global field:
   - host_taxon_id: global field 'host taxon id' (internal_name 'host_taxon_id'), matched on internal_name; data type terminology
 The owner's biosample name field that would be created (unique, text):
   - sample_id
-Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):
+Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value reason such as 'not collected' or 'not provided' in the cell):
   - host_taxon_id: 1 of 4 cells blank
 ```
 
@@ -367,7 +369,7 @@ Columns that would become new study-local text fields:
   - sample_position
 The owner's biosample name field that would be created (unique, text):
   - sample_code
-Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):
+Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value reason such as 'not collected' or 'not provided' in the cell):
   - host_taxon_id: 1 of 5 cells blank
   - sampling_timepoint: 1 of 5 cells blank
   - notes: 2 of 5 cells blank

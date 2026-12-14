@@ -71,6 +71,7 @@ SWEEP_TIERS = (
         ("sequenced_sample", (("prep_sample_idx", PREP_SAMPLE),)),
         ("study_access", (("study_idx", STUDY),)),
         ("study_tag_to_study", (("study_idx", STUDY),)),
+        ("sylph_sample", (("prep_sample_idx", PREP_SAMPLE),)),
         ("syndna_read_count", (("prep_sample_idx", PREP_SAMPLE),)),
     ),
     (

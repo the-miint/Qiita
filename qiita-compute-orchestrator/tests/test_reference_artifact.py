@@ -10,7 +10,7 @@ import dataclasses
 
 import pytest
 from fastapi.testclient import TestClient
-from qiita_common.api_paths import URL_REFERENCE_ARTIFACT_BY_IDX
+from qiita_common.api_paths import URL_REFERENCE_ARTIFACT_BY_IDX, URL_REFERENCE_ARTIFACT_SYLPH
 
 from qiita_compute_orchestrator.main import app
 
@@ -66,3 +66,32 @@ def test_purge_missing_directory_is_noop(client, cp_to_co_token):
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["removed"] is False
+
+
+def test_sylph_purge_removes_one_database_and_its_partial(client, cp_to_co_token):
+    """Only the named build's file (and a partial beside it) goes; the reference's
+    other sylph database and its other indexes stay. A second call is a no-op."""
+    c, root = client
+    ref_dir = _ref_dir(root, 42)
+    sylph = ref_dir / "sylph"
+    sylph.mkdir()
+    for name in ("7.syl2db", "7.syl2db.partial", "8.syl2db"):
+        (sylph / name).write_text("db")
+    url = URL_REFERENCE_ARTIFACT_SYLPH.format(reference_idx=42, build_ticket_idx=7)
+    headers = {"Authorization": f"Bearer {cp_to_co_token}"}
+
+    resp = c.request("DELETE", url, headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["removed"] is True
+    assert resp.json()["path"].endswith("references/42/sylph/7.syl2db")
+    assert sorted(p.name for p in sylph.iterdir()) == ["8.syl2db"]
+    assert (ref_dir / "minimap2" / "index.mmi").exists()
+
+    again = c.request("DELETE", url, headers=headers)
+    assert again.status_code == 200 and again.json()["removed"] is False
+
+
+def test_sylph_purge_requires_bearer_token(client):
+    c, _ = client
+    url = URL_REFERENCE_ARTIFACT_SYLPH.format(reference_idx=1, build_ticket_idx=1)
+    assert c.request("DELETE", url).status_code == 401

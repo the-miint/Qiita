@@ -17,8 +17,10 @@ from pathlib import Path
 
 import duckdb
 import pytest
+from qiita_common import genome_map as genome_map_check
 from qiita_common.chunking import CHUNK_SIZE, sequence_split_expr
 from qiita_common.models import INDEX_TYPE_SYLPH
+from qiita_common.models.reference import ReferenceGenomeMapTicketResponse
 
 
 def _write_parquet(path: Path, sql: str, params: list | None = None) -> Path:
@@ -68,11 +70,40 @@ def _fake_stream(parquet: Path, captured: dict):
     return fake
 
 
-def _inputs(build_sylph_index, tmp_path, *, genome_map, excluded, work_ticket_idx=42):
+def _fake_map_stream(parquet: Path, *, pair_count: int | None = None):
+    """The genome-map stream over a local `(feature_idx, genome_idx)` Parquet, answered
+    with that map's own count and checksum, or with `pair_count` in place of its count."""
+
+    @asynccontextmanager
+    async def fake(conn, *, reference_idx, relation="reference_genome_map"):
+        assert reference_idx == 7
+        conn.execute(f"CREATE VIEW {relation} AS SELECT * FROM read_parquet('{parquet}')")
+        [(rows, checksum)] = conn.execute(
+            genome_map_check.fingerprint_sql(relation, feature="feature_idx", genome="genome_idx")
+        ).fetchall()
+        minted = ReferenceGenomeMapTicketResponse(
+            ticket="",
+            pair_count=rows if pair_count is None else pair_count,
+            pair_checksum=str(checksum),
+        )
+        try:
+            yield relation, minted
+        finally:
+            conn.execute(f"DROP VIEW IF EXISTS {relation}")
+
+    return fake
+
+
+def _use_map(monkeypatch, build_sylph_index, parquet: Path, **kwargs) -> None:
+    monkeypatch.setattr(
+        build_sylph_index, "open_reference_genome_map_stream", _fake_map_stream(parquet, **kwargs)
+    )
+
+
+def _inputs(build_sylph_index, *, excluded, work_ticket_idx=42):
     return build_sylph_index.Inputs(
         reference_idx=7,
         work_ticket_idx=work_ticket_idx,
-        sylph_genome_map_path=genome_map,
         sylph_excluded_feature_path=excluded,
     )
 
@@ -113,6 +144,7 @@ def stubbed(tmp_path, monkeypatch):
     genome_map = _genome_map(
         tmp_path / "map.parquet", [(100, 10), (101, 10), (200, 10), (200, 20), (300, 30)]
     )
+    _use_map(monkeypatch, build_sylph_index, genome_map)
     return build_sylph_index, genome_map, stream_capture, build
 
 
@@ -122,7 +154,7 @@ def test_source_is_the_mapped_unexcluded_chunks_sorted_by_genome(stubbed, tmp_pa
     excluded = _excluded(tmp_path / "excluded.parquet", [101, 999])
     out = asyncio.run(
         build_sylph_index.execute(
-            _inputs(build_sylph_index, tmp_path, genome_map=genome_map, excluded=excluded),
+            _inputs(build_sylph_index, excluded=excluded),
             tmp_path / "ws",
         )
     )
@@ -139,7 +171,10 @@ def test_source_is_the_mapped_unexcluded_chunks_sorted_by_genome(stubbed, tmp_pa
     ]
 
     expected = tmp_path / "derived" / "references" / "7" / "sylph" / "42.syl2db"
-    assert build["output_path"] == str(expected)
+    # Built beside the final path, then renamed onto it.
+    assert build["output_path"] == f"{expected}.partial"
+    assert expected.read_bytes() == b"syldb"
+    assert not Path(build["output_path"]).exists()
     meta = json.loads(Path(out["sylph_index_meta"]).read_text())
     assert meta == {
         "index_type": INDEX_TYPE_SYLPH,
@@ -147,6 +182,7 @@ def test_source_is_the_mapped_unexcluded_chunks_sorted_by_genome(stubbed, tmp_pa
         "params": {
             "k": build_sylph_index.K,
             "c": build_sylph_index.C,
+            "work_ticket_idx": 42,
             "two_stage": True,
             "screen_c": build_sylph_index.SCREEN_C,
             "min_sparse_kmers": build_sylph_index.MIN_SPARSE_KMERS,
@@ -162,29 +198,27 @@ def test_each_build_ticket_writes_its_own_file(stubbed, tmp_path):
     for ticket in (1, 2):
         asyncio.run(
             build_sylph_index.execute(
-                _inputs(
-                    build_sylph_index,
-                    tmp_path,
-                    genome_map=genome_map,
-                    excluded=excluded,
-                    work_ticket_idx=ticket,
-                ),
+                _inputs(build_sylph_index, excluded=excluded, work_ticket_idx=ticket),
                 tmp_path / f"ws{ticket}",
             )
         )
-        paths.append(build["output_path"])
+        paths.append(build["output_path"].removesuffix(".partial"))
     assert paths[0] != paths[1]
     assert all(Path(p).exists() for p in paths)
 
 
-def test_mapped_feature_without_chunks_refuses(stubbed, tmp_path):
+def test_mapped_feature_without_chunks_refuses(stubbed, tmp_path, monkeypatch):
     build_sylph_index, _, _, _ = stubbed
-    genome_map = _genome_map(tmp_path / "map2.parquet", [(100, 10), (555, 10)])
+    _use_map(
+        monkeypatch,
+        build_sylph_index,
+        _genome_map(tmp_path / "map2.parquet", [(100, 10), (555, 10)]),
+    )
     excluded = _excluded(tmp_path / "excluded.parquet", [])
     with pytest.raises(ValueError, match=r"1 feature\(s\) of the genome map streamed no"):
         asyncio.run(
             build_sylph_index.execute(
-                _inputs(build_sylph_index, tmp_path, genome_map=genome_map, excluded=excluded),
+                _inputs(build_sylph_index, excluded=excluded),
                 tmp_path / "ws",
             )
         )
@@ -196,7 +230,7 @@ def test_every_pair_excluded_refuses(stubbed, tmp_path):
     with pytest.raises(ValueError, match="no \\(feature, genome\\) pair is left"):
         asyncio.run(
             build_sylph_index.execute(
-                _inputs(build_sylph_index, tmp_path, genome_map=genome_map, excluded=excluded),
+                _inputs(build_sylph_index, excluded=excluded),
                 tmp_path / "ws",
             )
         )
@@ -250,11 +284,15 @@ def test_real_build_from_chunks_matches_a_whole_contig_build(tmp_path, monkeypat
         ).fetchall()
 
     monkeypatch.setattr(build_sylph_index, "open_reference_chunk_stream", _fake_stream(stream, {}))
-    genome_map = _genome_map(tmp_path / "map.parquet", [(f, g) for f, (g, _) in contigs.items()])
+    _use_map(
+        monkeypatch,
+        build_sylph_index,
+        _genome_map(tmp_path / "map.parquet", [(f, g) for f, (g, _) in contigs.items()]),
+    )
     excluded = _excluded(tmp_path / "excluded.parquet", [])
     out = asyncio.run(
         build_sylph_index.execute(
-            _inputs(build_sylph_index, tmp_path, genome_map=genome_map, excluded=excluded),
+            _inputs(build_sylph_index, excluded=excluded),
             tmp_path / "ws",
         )
     )
@@ -273,3 +311,43 @@ def test_real_build_from_chunks_matches_a_whole_contig_build(tmp_path, monkeypat
             "SELECT genome_name FROM sylph_profile('r', ?) ORDER BY 1", [str(built)]
         ).fetchall()
     assert names == [("10",), ("20",)]
+
+
+def test_a_map_out_of_step_with_postgres_refuses(stubbed, tmp_path, monkeypatch):
+    """The lake's map is checked against the count Postgres answered with: a map short
+    of a pair would build that feature's genome without it."""
+    build_sylph_index, genome_map, _, build = stubbed
+    _use_map(monkeypatch, build_sylph_index, genome_map, pair_count=6)
+    excluded = _excluded(tmp_path / "excluded.parquet", [])
+    with pytest.raises(ValueError, match="listed 5 feature-to-genome link"):
+        asyncio.run(
+            build_sylph_index.execute(
+                _inputs(build_sylph_index, excluded=excluded), tmp_path / "ws"
+            )
+        )
+    assert "output_path" not in build
+
+
+def test_a_failed_build_leaves_no_file(stubbed, tmp_path, monkeypatch):
+    """A build that fails after sylph started writing leaves nothing at the final path
+    or beside it."""
+    build_sylph_index, _, _, _ = stubbed
+    written: dict = {}
+
+    def failing_build(conn, source, output_path):
+        Path(output_path).write_bytes(b"half")
+        written["path"] = output_path
+        raise RuntimeError("killed")
+
+    monkeypatch.setattr(build_sylph_index, "_run_sylph_index_create", failing_build)
+    excluded = _excluded(tmp_path / "excluded.parquet", [])
+    with pytest.raises(RuntimeError, match="killed"):
+        asyncio.run(
+            build_sylph_index.execute(
+                _inputs(build_sylph_index, excluded=excluded), tmp_path / "ws"
+            )
+        )
+    final = tmp_path / "derived" / "references" / "7" / "sylph" / "42.syl2db"
+    assert written["path"] == f"{final}.partial"
+    assert not final.exists()
+    assert not Path(written["path"]).exists()

@@ -2,6 +2,7 @@
 
 import argparse
 import math
+import re
 import sqlite3
 import sys
 from collections.abc import Callable, Iterable
@@ -10,6 +11,7 @@ from pathlib import Path
 from pydantic import BaseModel, ValidationError
 from qiita_common.api_paths import PATH_RUN_FOLDER_INSPECT, PATH_RUN_FOLDER_PREFIX
 from qiita_common.models import (
+    GLOBAL_FIELD_INTERNAL_NAME_PATTERN,
     Platform,
     RunFolderInspectRequest,
     RunFolderInspectResponse,
@@ -243,6 +245,15 @@ def _proportion_arg(raw: str) -> float:
     if not 0.0 <= value <= 1.0:
         raise argparse.ArgumentTypeError(f"must be a proportion in [0, 1], got {value}")
     return value
+
+
+def _global_field_name_arg(raw: str) -> str:
+    """argparse `type` for a global field's internal name; it fills a URL path."""
+    if re.fullmatch(GLOBAL_FIELD_INTERNAL_NAME_PATTERN, raw) is None:
+        raise argparse.ArgumentTypeError(
+            f"must match {GLOBAL_FIELD_INTERNAL_NAME_PATTERN}, got {raw!r}"
+        )
+    return raw
 
 
 def _cap_fraction_arg(raw: str) -> float:
