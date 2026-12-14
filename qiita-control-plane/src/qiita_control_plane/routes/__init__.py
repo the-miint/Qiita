@@ -19,6 +19,7 @@ from .exported_processing import router as exported_processing_router
 from .feature_table import router as feature_table_router
 from .host_contig_flag import router as host_contig_flag_router
 from .host_filter_profile import router as host_filter_profile_router
+from .missing_value_reason import router as missing_value_reason_router
 from .output_equivalence import router as output_equivalence_router
 from .prep_protocol import router as prep_protocol_router
 from .prep_sample import global_field_router as prep_sample_global_field_router
@@ -68,6 +69,7 @@ api_router.include_router(alignment_router)
 api_router.include_router(assembly_router)
 api_router.include_router(processing_router)
 api_router.include_router(prep_protocol_router)
+api_router.include_router(missing_value_reason_router)
 api_router.include_router(prep_sample_router)
 api_router.include_router(prep_sample_study_router)
 api_router.include_router(prep_sample_global_field_router)

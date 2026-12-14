@@ -5,9 +5,10 @@ The runner mints it before the step loop, so there is no POST here: at HTTP
 submit time there is nothing to key on. What this router carries is the surface
 around that identity — three reads and the two lifecycle PATCHes.
 
-`qiita.processing` holds three kinds of row: an assembly run's (`long-read-assembly`,
+`qiita.processing` holds four kinds of row: an assembly run's (`long-read-assembly`,
 gated per sample by `qiita.assembly_sample`), an amplicon run's (gated by
-`qiita.amplicon_sample`), and a placement's (`workflow`
+`qiita.amplicon_sample`), a sylph profile's (`sylph-profile`, gated by
+`qiita.sylph_sample`), and a placement's (`workflow`
 `qiita_common.placement_constants.PLACEMENT_PROCESSING_WORKFLOW`), which has no
 per-sample gate. The tallies, the roster and the sample-status PATCH read and write
 `qiita.assembly_sample`. The run list leaves placements out, and the roster and the

@@ -91,6 +91,7 @@ from qiita_common.models import (
     BlockMaskPlanResponse,
     DecisionSetToken,
     DefinitionKind,
+    NaturalKeyLookupResponse,
     PoolAlignmentCohort,
     PoolAlignmentCohortLeftOut,
     PoolAlignmentList,
@@ -117,7 +118,6 @@ from qiita_common.models import (
     SequencingRunCreateRequest,
     SequencingRunCreateResponse,
     SequencingRunLookupByInstrumentRunIdRequest,
-    SequencingRunLookupByInstrumentRunIdResponse,
     SequencingRunResponse,
     WorkTicketState,
     merge_qc_reports,
@@ -1553,7 +1553,7 @@ async def lookup_run_by_instrument_run_id(
     pool: asyncpg.Pool = Depends(get_db_pool),
     user: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
-) -> SequencingRunLookupByInstrumentRunIdResponse:
+) -> NaturalKeyLookupResponse:
     """Resolve a list of instrument_run_id values to sequencing_run_idx.
 
     Auth: HumanUser with Scope.PREP_SAMPLE_READ. The response is only the

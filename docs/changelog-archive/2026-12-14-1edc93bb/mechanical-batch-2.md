@@ -16,9 +16,8 @@
   that the masked-read export, the reference genome export and the control plane's cursor
   export each carried; the files they write are unchanged.
 - **The study lookup models live in `qiita_common.models.study` (#1062).**
-  `StudyAccessionField`, `StudyLookupKey`, `StudyLookupRequest` and
-  `StudyLookupByAccessionRequest`, with the deprecated `StudyLookupByAccessionResponse`
-  alias, moved there from `models/biosample.py`. Imports through
+  `StudyAccessionField`, `StudyLookupKey` and `StudyLookupRequest` moved there from
+  `models/biosample.py`. Imports through
   `qiita_common.models` are unchanged, and so is the OpenAPI schema; code importing them
   from `qiita_common.models.biosample` directly has to import from `models.study`.
 - **A sequenced sample's `ena_run_accession` must be a run accession (#1062).** Create

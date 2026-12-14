@@ -12,6 +12,7 @@ from pydantic import Field
 from qiita_common.api_paths import (
     PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX,
     PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT,
+    PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     PATH_PREP_SAMPLE_PREFIX,
     PATH_PREP_SAMPLE_RETIRED,
     PATH_PREP_SAMPLE_STUDY_FIELD_BY_IDX,
@@ -28,6 +29,7 @@ from qiita_common.models import (
     PrepSampleStudyFieldResponse,
     SampleStudyFieldPatchRequest,
     StudyListResponse,
+    TerminologyTermResponse,
     Tier,
 )
 
@@ -42,7 +44,7 @@ from ..auth.guards import (
     require_study_exists,
     resource_not_found_detail,
 )
-from ..auth.principal import HumanUser, Principal
+from ..auth.principal import HumanUser, Principal, get_current_principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
 from ..error_responses import error_responses
 from ..repositories import fetch_entity_exists
@@ -55,6 +57,7 @@ from ..repositories._sample_helpers import (
 from ..repositories.prep_sample import set_prep_sample_retired
 from ..repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 from ._helpers import (
+    GLOBAL_FIELD_TERMS_RESPONSES,
     SAMPLE_STUDIES_HARD_CAP,
     build_study_list_response,
     create_and_map_study_field,
@@ -63,6 +66,7 @@ from ._helpers import (
     map_study_field_row,
     patch_and_map_study_field,
     read_and_map_study_field,
+    read_global_field_terms,
 )
 
 router = APIRouter(prefix=PATH_PREP_SAMPLE_PREFIX, tags=["prep-sample"])
@@ -311,6 +315,23 @@ async def list_prep_sample_global_fields(
         map_global_field_row(row, response_model=PrepSampleGlobalFieldResponse) for row in rows
     ]
     return fields
+
+
+# same-pattern-ok: cross-entity twin of list_biosample_global_field_terms; the
+# spec is the declaration, over the shared read_global_field_terms.
+@global_field_router.get(PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM, responses=GLOBAL_FIELD_TERMS_RESPONSES)
+async def list_prep_sample_global_field_terms(
+    internal_name: str,
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
+    _principal: Principal = Depends(get_current_principal),
+) -> list[TerminologyTermResponse]:
+    """List the terms a global prep_sample field accepts.
+
+    Anonymous-OK: terms are vocabulary, not study data.
+    """
+    return await read_global_field_terms(
+        snapshot, spec=PREP_SAMPLE_METADATA_SPEC, internal_name=internal_name
+    )
 
 
 # same-pattern-ok: cross-entity twin of patch_biosample_field. The decorator, path

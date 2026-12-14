@@ -19,12 +19,9 @@ from qiita_common.models import (
     UNIQUE_FIELD_KEY,
     BiosampleBulkImportRequest,
     BiosampleImportRequest,
-    BiosampleLookupByAccessionRequest,
-    BiosampleLookupByMatrixTubeIdRequest,
     BiosampleLookupRequest,
     FieldDataType,
     SequencingRunLookupByInstrumentRunIdRequest,
-    StudyLookupByAccessionRequest,
     StudyLookupRequest,
     TerminologyManifestFile,
 )
@@ -69,19 +66,6 @@ _LOOKUP_REQUEST_CAP_CASES = [
         "values",
         lambda i: f"{i + 1}",
     ),
-    (
-        StudyLookupByAccessionRequest,
-        {"accession_field": "bioproject_accession"},
-        "accessions",
-        lambda i: f"PRJ{i}",
-    ),
-    (
-        BiosampleLookupByAccessionRequest,
-        {"accession_field": "biosample_accession"},
-        "accessions",
-        lambda i: f"SAMN{i}",
-    ),
-    (BiosampleLookupByMatrixTubeIdRequest, {}, "matrix_tube_ids", lambda i: f"{i:010d}"),
     (SequencingRunLookupByInstrumentRunIdRequest, {}, "instrument_run_ids", lambda i: f"RUN{i}"),
 ]
 
