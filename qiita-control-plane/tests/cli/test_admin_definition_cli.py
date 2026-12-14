@@ -7,6 +7,7 @@ import httpx
 from qiita_common.api_paths import URL_ADMIN_DEFINITION_SETTINGS
 
 from qiita_control_plane.cli import admin as cli
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 
 _EDIT = {
     "definition_settings_edit_idx": 3,
@@ -24,7 +25,7 @@ _EDIT = {
 def _capture(monkeypatch, status=200, body=_EDIT):
     from qiita_control_plane.cli import _common
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     captured: dict = {}
 
     def fake_request(method, url, headers=None, json=None, params=None, timeout=None):

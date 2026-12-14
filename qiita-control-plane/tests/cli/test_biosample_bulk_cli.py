@@ -514,12 +514,12 @@ def test__handle_biosample_bulk_create_reports_created_rows_when_output_fails(
         {
             _OWNER_BIOSAMPLE_ID_COLUMN: "SMK-001",
             "biosample_idx": "1041",
-            "export_entity_id": "QB1041",
+            EXPORT_ENTITY_ID: "QB1041",
         },
         {
             _OWNER_BIOSAMPLE_ID_COLUMN: "SMK-002",
             "biosample_idx": "1042",
-            "export_entity_id": "QB1042",
+            EXPORT_ENTITY_ID: "QB1042",
         },
     ]
     outcome = (
@@ -742,7 +742,7 @@ def test_resolve_study_idx_refuses_blank_export_id(monkeypatch, tmp_path, capsys
 
 @pytest.mark.parametrize(
     "owner_biosample_id_column",
-    ["biosample_idx", "export_entity_id", "Biosample_IDX", "matrix_tube_id", "Biosample_Accession"],
+    ["biosample_idx", EXPORT_ENTITY_ID, "Biosample_IDX", "matrix_tube_id", "Biosample_Accession"],
 )
 def test__handle_biosample_bulk_create_refuses_owner_biosample_id_column_name(
     monkeypatch, tmp_path, capsys, owner_biosample_id_column
