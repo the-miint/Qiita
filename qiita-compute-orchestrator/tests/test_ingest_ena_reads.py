@@ -2006,10 +2006,28 @@ def test_a_paired_run_stores_only_its_pairs(fake_mint, monkeypatch, tmp_path, ca
     ]
     check = "portal_counts" if source == "sra" else "fastq_md5"
     assert _outcomes_by_run(outputs)["SRR001"]["download_integrity_check"] == check
-    assert (
-        f"SRR001: dropping 1 unpaired spots of 3; storing 2 pairs from {source.upper()}"
-        in capsys.readouterr().err
+    logged = {
+        "sra": "SRR001: dropping 1 unpaired spots of 3; storing 2 pairs from SRA",
+        "ena": "SRR001: dropping ENA's unpaired spots (Portal read_count 3); storing 2 pairs",
+    }
+    assert logged[source] in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("read_count", [2, 4])
+def test_enas_paired_run_logs_no_drop_when_the_portal_counts_only_its_pairs(
+    fake_mint, monkeypatch, tmp_path, capsys, read_count
+):
+    """The Portal's read_count for a paired run is its spots or its reads (2 per pair);
+    either way, matching ENA's pairs means nothing was dropped."""
+    _Sources(ena={"SRR001": _ENA_PAIRS}, portal={"SRR001": (read_count, 16, "PAIRED")}).install(
+        monkeypatch
     )
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena")
+
+    _run(inputs, tmp_path / "ws")
+
+    assert fake_mint == [(10, 2)]
+    assert "dropping" not in capsys.readouterr().err
 
 
 def test_a_run_that_is_not_paired_keeps_every_read(fake_mint, monkeypatch, tmp_path):
