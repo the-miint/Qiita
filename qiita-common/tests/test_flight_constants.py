@@ -7,6 +7,7 @@ rather than failing, which is the worst outcome available.
 """
 
 from qiita_common.flight_constants import (
+    DOGET_ROW_COUNT_KEY,
     IPC_COMPRESSION_HEADER,
     IPC_COMPRESSION_NONE,
     IPC_COMPRESSION_ZSTD,
@@ -40,7 +41,7 @@ def test_headers_are_bytes_as_pyarrow_requires():
 
 
 def test_constants_match_the_rust_ones_exactly():
-    """These three are hand-copies of the data plane's constants
+    """These are hand-copies of the data plane's constants
     (`flight_service/doget.rs`). Rust cannot import the Python and vice versa, so the
     values are parsed out of the source — the same approach
     `test_cp_doget_allowlist_matches_the_rust_one_exactly` takes for the DoGet
@@ -70,3 +71,4 @@ def test_constants_match_the_rust_ones_exactly():
     assert rust_const("IPC_COMPRESSION_HEADER") == IPC_COMPRESSION_HEADER
     assert rust_const("IPC_COMPRESSION_ZSTD") == IPC_COMPRESSION_ZSTD
     assert rust_const("IPC_COMPRESSION_NONE") == IPC_COMPRESSION_NONE
+    assert rust_const("DOGET_ROW_COUNT_KEY") == DOGET_ROW_COUNT_KEY

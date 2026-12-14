@@ -33,6 +33,7 @@ from qiita_common.assembly_constants import (
 from qiita_common.backend_failure import FailureKind
 from qiita_common.flight_stream import StreamRowCountMismatch
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
+from qiita_common.testing.flight import DoGetServer
 
 import qiita_compute_orchestrator.data_plane_client as dpc
 from qiita_compute_orchestrator import cp_retry
@@ -678,53 +679,23 @@ async def test_open_read_masked_stream_mint_failure_never_opens_the_stream(monke
     assert opened == []
 
 
-class _CountingFlightServer:
-    """An in-process Flight server whose DoGet streams `rows` rows and whose
-    `count_doget` answers `counted`, so a test can give the two different answers."""
-
-    def __init__(self, *, rows: int, counted: int):
-        import pyarrow as pa  # noqa: PLC0415
-        import pyarrow.flight as flight  # noqa: PLC0415
-
-        table = pa.table({"sequence_idx": pa.array(range(rows), pa.int64())})
-        self.actions: list[tuple[str, bytes]] = []
-        outer = self
-
-        class _Server(flight.FlightServerBase):
-            def do_get(self, context, ticket):
-                return flight.RecordBatchStream(table)
-
-            def do_action(self, context, action):
-                outer.actions.append((action.type, action.body.to_pybytes()))
-                yield flight.Result(json.dumps({"count": counted}).encode())
-
-        self.server = _Server("grpc://127.0.0.1:0")
-        self.url = f"grpc://127.0.0.1:{self.server.port}"
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.server.shutdown()
-
-
-def test_open_doget_stream_counts_under_the_same_ticket_and_passes_a_whole_stream():
+def test_open_doget_stream_passes_a_whole_stream_without_a_second_query():
     import duckdb  # noqa: PLC0415
 
-    with _CountingFlightServer(rows=5000, counted=5000) as server, duckdb.connect() as conn:
+    with DoGetServer(rows=5000, sent=5000) as server, duckdb.connect() as conn:
         with dpc.open_doget_stream(
             conn, data_plane_url=server.url, ticket_bytes=b"signed", relation="r"
         ) as rel:
             assert conn.execute(f"SELECT count(*) FROM {rel}").fetchone() == (5000,)
-        assert server.actions == [("count_doget", b"signed")]
+        assert server.actions == []
 
 
-def test_open_doget_stream_refuses_a_stream_shorter_than_the_count():
+def test_open_doget_stream_refuses_a_stream_shorter_than_its_row_count():
     import duckdb  # noqa: PLC0415
 
-    with _CountingFlightServer(rows=4000, counted=5000) as server, duckdb.connect() as conn:
+    with DoGetServer(rows=4000, sent=5000) as server, duckdb.connect() as conn:
         with pytest.raises(
-            StreamRowCountMismatch, match="delivered 4000 rows, but the data plane counted 5000"
+            StreamRowCountMismatch, match="delivered 4000 rows, but the data plane sent 5000"
         ):
             with dpc.open_doget_stream(
                 conn, data_plane_url=server.url, ticket_bytes=b"signed", relation="r"

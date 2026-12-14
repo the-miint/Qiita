@@ -1,10 +1,18 @@
-//! DoGet streaming: the IPC body codec a client asks for, and the bounded
-//! producer that streams a DuckLake query's batches.
+//! DoGet streaming: the IPC body codec a client asks for, the bounded producer that
+//! streams a DuckLake query's batches coalesced to the Flight message size, and the
+//! row count a stream ends with.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 
 use arrow_array::RecordBatch;
+use arrow_flight::encode::FlightDataEncoderBuilder;
 use arrow_flight::error::FlightError;
+use arrow_flight::FlightData;
+use arrow_ipc::writer::IpcWriteOptions;
 use arrow_ipc::CompressionType;
 use duckdb::Connection;
+use futures::stream::{self, Stream, StreamExt};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 
@@ -66,6 +74,91 @@ pub(super) fn requested_ipc_codec(
              {IPC_COMPRESSION_ZSTD:?} and {IPC_COMPRESSION_NONE:?}"
         ))),
     }
+}
+
+/// The key of the row count in the `app_metadata` of a DoGet's last message.
+///
+/// **Python twin:** `qiita_common.flight_constants.DOGET_ROW_COUNT_KEY`; how a client
+/// checks a stream against it is `qiita_common.flight_stream`.
+const DOGET_ROW_COUNT_KEY: &str = "row_count";
+
+/// Encode a DoGet's batches as Flight messages, then end the stream with an empty
+/// batch whose `app_metadata` carries the number of rows the batches held
+/// (`DOGET_ROW_COUNT_KEY`). A stream that failed sends no such message: its error
+/// ends it.
+///
+/// The count rides on an empty batch, not on a message with no IPC header. pyarrow
+/// reads either, but arrow-rs's `FlightDataDecoder` refuses a message without a
+/// header. A client that predates the count reads the empty batch as zero more rows.
+pub(super) fn encode_with_row_count(
+    batches: ReceiverStream<Result<RecordBatch, FlightError>>,
+    write_options: IpcWriteOptions,
+) -> impl Stream<Item = Result<FlightData, Status>> + Send + 'static {
+    let rows = Arc::new(AtomicU64::new(0));
+    let failed = Arc::new(AtomicBool::new(false));
+    let schema = Arc::new(std::sync::Mutex::new(None));
+    let (counted_rows, batch_failed, encode_failed, seen_schema) =
+        (rows.clone(), failed.clone(), failed.clone(), schema.clone());
+    let counted = batches.inspect(move |item| match item {
+        Ok(batch) => {
+            counted_rows.fetch_add(batch.num_rows() as u64, Ordering::Relaxed);
+            seen_schema
+                .lock()
+                .expect("the schema slot is never poisoned")
+                .get_or_insert_with(|| batch.schema());
+        }
+        Err(_) => batch_failed.store(true, Ordering::Relaxed),
+    });
+    let trailer_options = write_options.clone();
+    let encoded = FlightDataEncoderBuilder::new()
+        .with_options(write_options)
+        .build(counted)
+        .map(move |result| {
+            result.map_err(|e| {
+                encode_failed.store(true, Ordering::Relaxed);
+                Status::internal(format!("data plane stream error: {e}"))
+            })
+        });
+    // Polled only once `encoded` has ended, so the count is final. A stream that
+    // succeeded sent at least one batch (an empty result sends its schema as one).
+    let trailer = stream::once(async move {
+        if failed.load(Ordering::Relaxed) {
+            return None;
+        }
+        let schema = schema
+            .lock()
+            .expect("the schema slot is never poisoned")
+            .clone()?;
+        let count = serde_json::json!({ DOGET_ROW_COUNT_KEY: rows.load(Ordering::Relaxed) });
+        Some(row_count_message(
+            &schema,
+            &trailer_options,
+            count.to_string(),
+        ))
+    })
+    .filter_map(std::future::ready);
+    encoded.chain(trailer)
+}
+
+/// An empty batch of `schema` as a Flight message, encoded as the stream's batches are
+/// (`write_options`, which carry its codec), and carrying `app_metadata`.
+fn row_count_message(
+    schema: &arrow_schema::SchemaRef,
+    write_options: &IpcWriteOptions,
+    app_metadata: String,
+) -> Result<FlightData, Status> {
+    let empty = RecordBatch::new_empty(schema.clone());
+    let (_, encoded) = arrow_ipc::writer::IpcDataGenerator::default()
+        .encode(
+            &empty,
+            &mut arrow_ipc::writer::DictionaryTracker::new(false),
+            write_options,
+            &mut arrow_ipc::writer::IpcWriteContext::default(),
+        )
+        .map_err(|e| Status::internal(format!("failed to encode the row count: {e}")))?;
+    let mut message = FlightData::from(encoded);
+    message.app_metadata = app_metadata.into();
+    Ok(message)
 }
 
 /// Bounded depth of the DoGet batch channel. Backpressure: the blocking producer

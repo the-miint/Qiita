@@ -31,6 +31,7 @@ from qiita_common.models import (
     SampleResolutionReason,
     SampleResolutionState,
 )
+from qiita_common.testing.flight import DoGetStream
 
 from qiita_control_plane.cli.admin._helpers import (
     EXIT_PRECONDITION_FAILED,
@@ -782,17 +783,6 @@ def test_owner_biosample_id_unreachable_control_plane_is_one_line(monkeypatch, t
 # ---------------------------------------------------------------------------
 
 
-class _FakeFlightStream:
-    """Stands in for a pyarrow FlightStreamReader: .to_reader() yields a
-    streaming RecordBatchReader, exactly what the CLI feeds into DuckDB."""
-
-    def __init__(self, table):
-        self._table = table
-
-    def to_reader(self):
-        return self._table.to_reader()
-
-
 class _FakeFlightResult:
     """Stands in for a pyarrow Flight DoAction result: `.body.to_pybytes()`
     yields the JSON bytes the CLI parses (here, `{"count": N}`)."""
@@ -814,11 +804,17 @@ def _fake_flight_client_class(tables_by_prep, counts_by_prep=None):
     monkeypatched ticket endpoint encodes {"prep_sample_idx": N} as the ticket
     bytes, so the fake maps a DoGet back to its sample without real signing.
 
-    do_action serves the `count_doget` probe: it returns `{"count": N}` for the
-    ticket's prep, taking N from `counts_by_prep` when given (to simulate a
-    data-plane count that differs from what's on disk) else the queued table's
-    row count (the consistent "nothing changed" case)."""
+    The stream ends with the row count, and do_action serves the `count_doget`
+    probe with `{"count": N}`, both for the ticket's prep: N is from
+    `counts_by_prep` when given (a data plane whose rows differ from what's on
+    disk, or from what reached the client) else the queued table's row count (the
+    consistent "nothing changed" case)."""
     import json as _json
+
+    def _count(prep):
+        if counts_by_prep is not None and prep in counts_by_prep:
+            return counts_by_prep[prep]
+        return tables_by_prep[prep].num_rows
 
     class _FakeFlightClient:
         # Every constructed instance is recorded so a test can read back the
@@ -837,17 +833,13 @@ def _fake_flight_client_class(tables_by_prep, counts_by_prep=None):
             prep = _json.loads(bytes(ticket.ticket))["prep_sample_idx"]
             self.do_get_calls.append(prep)
             self.do_get_options.append(options)
-            return _FakeFlightStream(tables_by_prep[prep])
+            return DoGetStream(tables_by_prep[prep], sent=_count(prep))
 
         def do_action(self, action, options=None):
             assert action.type == "count_doget"
             prep = _json.loads(action.body.to_pybytes())["prep_sample_idx"]
             self.do_action_calls.append(prep)
-            if counts_by_prep is not None and prep in counts_by_prep:
-                count = counts_by_prep[prep]
-            else:
-                count = tables_by_prep[prep].num_rows
-            return [_FakeFlightResult(_json.dumps({"count": count}).encode())]
+            return [_FakeFlightResult(_json.dumps({"count": _count(prep)}).encode())]
 
         def close(self):
             pass
@@ -1041,18 +1033,14 @@ def _failing_then_serving_client(tables, failures_by_prep, exc_factory):
     base = _fake_flight_client_class(tables)
     remaining = dict(failures_by_prep)
 
-    class _Stream:
-        def __init__(self, table):
-            self._table = table
+    def _failing(table):
+        batches = table.to_batches(max_chunksize=1)
 
-        def to_reader(self):
-            batches = self._table.to_batches(max_chunksize=1)
+        def gen():
+            yield batches[0]
+            raise exc_factory()
 
-            def gen():
-                yield batches[0]
-                raise exc_factory()
-
-            return pa.RecordBatchReader.from_batches(self._table.schema, gen())
+        return DoGetStream(pa.RecordBatchReader.from_batches(table.schema, gen()))
 
     class _Client(base):
         def do_get(self, ticket, options=None):
@@ -1060,7 +1048,7 @@ def _failing_then_serving_client(tables, failures_by_prep, exc_factory):
             prep = self.do_get_calls[-1]
             if remaining.get(prep, 0) > 0:
                 remaining[prep] -= 1
-                return _Stream(stream._table)
+                return _failing(tables[prep])
             return stream
 
     return _Client
@@ -2821,18 +2809,14 @@ def test_masked_read_export_data_plane_failure_is_an_error_not_a_traceback(
         }
     )
 
-    class _CutStream:
-        def to_reader(self):
-            def batches():
-                yield from table.to_batches()
-                raise OSError("data plane stream cut")
-
-            return pa.RecordBatchReader.from_batches(table.schema, batches())
+    def batches():
+        yield from table.to_batches()
+        raise OSError("data plane stream cut")
 
     def do_get(self, ticket, options=None):
         if failure == "refused":
             raise flight.FlightUnavailableError("data plane unavailable")
-        return _CutStream()
+        return DoGetStream(pa.RecordBatchReader.from_batches(table.schema, batches()))
 
     fake_cls = _fake_flight_client_class({42: table})
     monkeypatch.setattr(fake_cls, "do_get", do_get)
@@ -3574,5 +3558,5 @@ def test_masked_read_export_leaves_no_file_when_the_stream_is_short(
         ]
     )
     assert rc == 1
-    assert "delivered 2 rows, but the data plane counted 3" in capsys.readouterr().err
+    assert "delivered 2 rows, but the data plane sent 3" in capsys.readouterr().err
     assert [p.name for p in out_dir.iterdir() if "SAMN_A" in p.name] == []

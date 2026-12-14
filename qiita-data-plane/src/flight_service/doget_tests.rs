@@ -467,6 +467,95 @@ fn coalescer_passes_an_oversized_chunk_through_alone() {
     assert!(coalescer.finish().unwrap().is_none());
 }
 
+/// The row count a DoGet stream ends with, read the way a client reads it: the
+/// `app_metadata` of the last message, an empty batch.
+async fn trailing_row_count(
+    items: Vec<Result<RecordBatch, FlightError>>,
+) -> (Vec<FlightData>, Option<Status>) {
+    let (tx, rx) = tokio::sync::mpsc::channel(items.len().max(1));
+    for item in items {
+        tx.send(item).await.unwrap();
+    }
+    drop(tx);
+    let mut messages = Vec::new();
+    let mut error = None;
+    let mut stream = Box::pin(encode_with_row_count(
+        ReceiverStream::new(rx),
+        IpcWriteOptions::default(),
+    ));
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(message) => messages.push(message),
+            Err(status) => {
+                error = Some(status);
+                break;
+            }
+        }
+    }
+    (messages, error)
+}
+
+fn int_batch(values: Vec<i64>) -> RecordBatch {
+    RecordBatch::try_from_iter([(
+        "v",
+        Arc::new(arrow_array::Int64Array::from(values)) as arrow_array::ArrayRef,
+    )])
+    .unwrap()
+}
+
+// A whole stream ends with an empty batch carrying the rows sent, which arrow-rs's
+// own decoder reads as one more (zero-row) batch.
+#[tokio::test]
+async fn a_whole_stream_ends_with_its_row_count() {
+    let (messages, error) = trailing_row_count(vec![
+        Ok(int_batch(vec![1, 2, 3])),
+        Ok(int_batch(vec![4, 5])),
+    ])
+    .await;
+    assert!(error.is_none());
+    let count: serde_json::Value =
+        serde_json::from_slice(&messages.last().expect("messages").app_metadata).unwrap();
+    assert_eq!(count, serde_json::json!({ DOGET_ROW_COUNT_KEY: 5 }));
+    assert!(
+        messages[..messages.len() - 1]
+            .iter()
+            .all(|m| m.app_metadata.is_empty()),
+        "only the last message carries the count"
+    );
+    let decoded: Vec<_> = FlightDataDecoder::new(stream::iter(messages.into_iter().map(Ok)))
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .map(|m| m.expect("every message decodes"))
+        .collect();
+    let rows: Vec<usize> = decoded
+        .iter()
+        .filter_map(|m| match &m.payload {
+            DecodedPayload::RecordBatch(b) => Some(b.num_rows()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, [3, 2, 0], "the count rides on a zero-row batch");
+}
+
+// A stream that failed ends with its error and no row count, so a client that
+// lost the error still sees a stream cut short.
+#[tokio::test]
+async fn a_failed_stream_sends_no_row_count() {
+    let (messages, error) = trailing_row_count(vec![
+        Ok(int_batch(vec![1, 2, 3])),
+        Err(FlightError::ExternalError(Box::new(std::io::Error::other(
+            "mid-stream boom",
+        )))),
+    ])
+    .await;
+    assert!(error
+        .expect("the error")
+        .message()
+        .contains("mid-stream boom"));
+    assert!(messages.iter().all(|m| m.app_metadata.is_empty()));
+}
+
 // ------------------------------------------------------------------
 // DoGet IPC compression — the parser being right does not prove the encoder
 // honored it, so these drive the real `do_get` end to end and assert on

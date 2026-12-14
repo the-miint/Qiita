@@ -7,6 +7,9 @@ use arrow_array::{Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 
+use arrow_flight::encode::FlightDataEncoderBuilder;
+use futures::StreamExt;
+
 use super::*;
 
 // The pool owns attaching DuckLake, so the table-creation helpers these tests
