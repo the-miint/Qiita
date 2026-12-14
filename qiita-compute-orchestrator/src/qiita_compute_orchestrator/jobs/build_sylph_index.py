@@ -27,7 +27,8 @@ genome's contigs tie for the lowest value and miint's tie rule for `order_by` pi
 Each thread of the build reads one genome's rows at a time (same link), so the source
 is read once per genome: it is a set of Parquet files in the workspace clustered by
 `genome_idx` (`_SOURCE_ROW_GROUP_ROWS` has what clustering measured), and a stream, read
-once, cannot be the source. It is written in two passes (`_write_source`), because one
+once, cannot be the source (duckdb-miint#581 asks for a source read once, grouped by
+genome). It is written in two passes (`_write_source`), because one
 `ORDER BY genome_idx` over a whole reference's chunks ran out of memory (see
 `_MAX_SOURCE_BUCKETS`).
 
