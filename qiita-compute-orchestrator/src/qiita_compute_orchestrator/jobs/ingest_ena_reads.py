@@ -760,22 +760,23 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     failure = _ena_failure_or_raise(run_accession, exc)
                 failed.append((source, failure))
                 continue
-            if pairs_only and source is DownloadSource.SRA and spots > paired:
+            if source is DownloadSource.ENA:
+                # ENA's unpaired spots are never read (see above), so only the Portal shows
+                # them: a read_count above both forms `_check_portal_counts` accepts.
+                read_count = portal[0] or 0
+                if pairs_only and read_count > paired and read_count != 2 * paired:
+                    print(
+                        f"{YAML_STEP_NAME}: {run_accession}: dropping ENA's unpaired spots "
+                        f"(Portal read_count {read_count}); storing {paired} pairs from ENA",
+                        file=sys.stderr,
+                    )
+                return count, source, IntegrityCheck.FASTQ_MD5, pairs_only
+            if pairs_only and spots > paired:
                 print(
                     f"{YAML_STEP_NAME}: {run_accession}: dropping {spots - paired} unpaired "
                     f"spots of {spots}; storing {paired} pairs from SRA",
                     file=sys.stderr,
                 )
-            # ENA's unpaired spots are never read (see above), so only the Portal can show
-            # them: a read_count that is neither form `_check_portal_counts` accepts.
-            elif pairs_only and portal[0] is not None and portal[0] not in (paired, 2 * paired):
-                print(
-                    f"{YAML_STEP_NAME}: {run_accession}: dropping ENA's unpaired spots "
-                    f"(Portal read_count {portal[0]}); storing {paired} pairs from ENA",
-                    file=sys.stderr,
-                )
-            if source is DownloadSource.ENA:
-                return count, source, IntegrityCheck.FASTQ_MD5, pairs_only
             check = IntegrityCheck.PORTAL_COUNTS if compared else IntegrityCheck.SRA_CHECKSUMS
             return count, source, check, pairs_only
         raise _RunFetchFailure(_combine_sources(run_accession, failed))

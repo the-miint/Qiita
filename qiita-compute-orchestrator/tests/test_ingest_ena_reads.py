@@ -2013,16 +2013,22 @@ def test_a_paired_run_stores_only_its_pairs(fake_mint, monkeypatch, tmp_path, ca
     assert logged[source] in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("read_count", [2, 4])
-def test_enas_paired_run_logs_no_drop_when_the_portal_counts_only_its_pairs(
-    fake_mint, monkeypatch, tmp_path, capsys, read_count
+@pytest.mark.parametrize(
+    ("source", "read_count"), [("ena", 2), ("ena", 4), ("ena", 0), ("ena", 1), ("sra", 0)]
+)
+def test_a_paired_run_logs_no_drop_unless_one_is_shown(
+    fake_mint, monkeypatch, tmp_path, capsys, source, read_count
 ):
-    """The Portal's read_count for a paired run is its spots or its reads (2 per pair);
-    either way, matching ENA's pairs means nothing was dropped."""
-    _Sources(ena={"SRR001": _ENA_PAIRS}, portal={"SRR001": (read_count, 16, "PAIRED")}).install(
-        monkeypatch
-    )
-    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena")
+    """The Portal's read_count for a paired run is its spots or its reads (2 per pair), so
+    either one matching ENA's pairs means nothing was dropped, and a count at or below the
+    pairs (0 when the Portal has none) shows no drop either. SRA logs only the unpaired
+    spots it measured, of which these pairs have none."""
+    _Sources(
+        sra={"SRR001": _ENA_PAIRS},
+        ena={"SRR001": _ENA_PAIRS},
+        portal={"SRR001": (read_count, 16, "PAIRED")},
+    ).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources=source)
 
     _run(inputs, tmp_path / "ws")
 
