@@ -183,8 +183,7 @@ async def update_row(
     are bound with a `::jsonb` cast and their values pre-serialized
     with `json.dumps`; everything else binds as a plain positional
     parameter. `returning_cols` is the comma-separated column list
-    each per-repo wrapper already keeps as a constant so the post-
-    UPDATE shape stays identical to that wrapper's fetch_X shape.
+    the UPDATE returns.
     Returns None when no row matches `row_idx` (possible even after
     a passing preflight: READ COMMITTED snapshots are per-statement).
 
