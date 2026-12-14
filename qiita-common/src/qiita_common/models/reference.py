@@ -42,7 +42,7 @@ class ReferenceHandle(BaseModel):
     """A reference by its public `(name, version)` handle, as `GET /reference` lists it
     and as someone reproducing a result would cite it."""
 
-    # Frozen, so a handle compares and hashes by its value.
+    # Frozen, so a handle is hashable (a set member or dict key).
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: Annotated[str, Field(min_length=1, max_length=MAX_NAME_LENGTH)]

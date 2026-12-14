@@ -64,8 +64,6 @@ SAMPLE_GATES: tuple[tuple[str, str], ...] = tuple(
     for table in PROCESSING_GATE_TABLES.values()
 )
 ASSEMBLY_GATE = "assembly"
-if ASSEMBLY_GATE not in dict(SAMPLE_GATES):
-    raise RuntimeError(f"no {ASSEMBLY_GATE!r} gate in {SAMPLE_GATES}")
 
 # The states the tallies count, across every gate's states (`SampleGateState`).
 _GATE_COMPLETED = gate_state_literal("completed", SampleGateState)

@@ -8,8 +8,8 @@ async def fetch_reference_by_handle(
     db: asyncpg.Pool | asyncpg.Connection, handle: ReferenceHandle
 ) -> asyncpg.Record | None:
     """The reference that `handle` names, as `(reference_idx, status, kind, is_host)`,
-    or None when no reference has that `(name, version)`. Each caller decides what a
-    missing or unusable reference refuses with."""
+    or None when no reference has that `(name, version)`. Returns the row as stored,
+    without checking its status, kind or is_host."""
     return await db.fetchrow(
         "SELECT reference_idx, status, kind, is_host FROM qiita.reference"
         " WHERE name = $1 AND version = $2",

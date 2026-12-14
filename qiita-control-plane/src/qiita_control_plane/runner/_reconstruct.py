@@ -503,8 +503,8 @@ def _require_scope(entry_name: str, scope_target: dict[str, Any], kind: ScopeTar
 
 
 async def _ticket_originator_idx(ctx: RunContext) -> int:
-    """The principal who submitted the ticket, whom the identifier mints name as their
-    creator."""
+    """The principal who submitted the ticket. The identifiers minted for the ticket
+    record this principal as their creator."""
     originator_idx = await ctx.pool.fetchval(
         "SELECT originator_principal_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
         ctx.work_ticket_idx,
