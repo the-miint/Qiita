@@ -143,6 +143,34 @@ async def test_refuses_a_subset_that_keeps_every_member(ctx, tmp_path):
     assert await _membership(pool, derived) == {}
 
 
+async def test_refuses_a_subset_that_keeps_no_member(ctx, tmp_path):
+    pool, f, g = ctx["pool"], ctx["features"], ctx["genomes"]
+    derived = await ctx["derive"]("c")
+    # Genome c's only link goes after the snapshot is taken.
+    await pool.execute(
+        "DELETE FROM qiita.feature_genome WHERE feature_idx = $1 AND genome_idx = $2",
+        f["c1"],
+        g["c"][0],
+    )
+    with pytest.raises(RuntimeError, match="keeps none of the source's members"):
+        await derive_genome_subset_membership(pool, derived, ctx["source_idx"], tmp_path)
+    assert await _membership(pool, derived) == {}
+
+
+async def test_a_replay_after_a_kept_link_is_removed_is_refused(ctx, tmp_path):
+    pool, f, g = ctx["pool"], ctx["features"], ctx["genomes"]
+    derived = await ctx["derive"]("b")
+    await derive_genome_subset_membership(pool, derived, ctx["source_idx"], tmp_path / "1")
+    await pool.execute(
+        "DELETE FROM qiita.feature_genome WHERE feature_idx = $1 AND genome_idx = $2",
+        f["b1"],
+        g["b"][0],
+    )
+    # The first run's b1 is no longer a member the subset keeps.
+    with pytest.raises(RuntimeError, match=r"0 expected row\(s\) missing, 1 unexpected"):
+        await derive_genome_subset_membership(pool, derived, ctx["source_idx"], tmp_path / "2")
+
+
 def _staged_genomes(path) -> list[int]:
     return [g for (g,) in duckdb.sql(f"SELECT genome_idx FROM read_parquet('{path}')").fetchall()]
 

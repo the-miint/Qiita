@@ -2150,6 +2150,8 @@ _DERIVE_MEMBERSHIP_BATCH_SIZE = _CHUNK_SIZE
 
 
 def _derive_membership_batch_sql(keeps: str) -> str:
+    if keeps not in _KEEPS_MEMBER_SQL:
+        raise ValueError(f"not a membership predicate: {keeps!r}")
     return (
         "WITH batch AS ("
         f"  SELECT m.feature_idx, m.accession, {keeps} AS kept"
@@ -2165,6 +2167,9 @@ def _derive_membership_batch_sql(keeps: str) -> str:
 
 
 _HOST_KEEPS_MEMBER_SQL = f"NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL}"
+# The predicates `_copy_derived_membership` interpolates into its SQL text; it refuses
+# any other.
+_KEEPS_MEMBER_SQL = frozenset({_HOST_KEEPS_MEMBER_SQL, SUBSET_KEEPS_MEMBER_SQL})
 
 _HOST_ROSTER_SCHEMA = pa.schema(
     [
