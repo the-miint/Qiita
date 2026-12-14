@@ -301,9 +301,8 @@ fn replace_key_delete_sql(table: &str, keys: &[&str], n_files: usize) -> String 
 /// with a contiguous incoming key set: a whole registration transaction (lock
 /// UPDATE + replace-by-key DELETE + one `ducklake_add_data_files`, without the
 /// ledger INSERT) takes ~14 ms against a lake that already holds the incoming
-/// keys, ~7 ms when it does not. Those times were taken at the pool's threads, not
-/// at the one thread a lake write runs on (`pool::LakeWriter`); a 50M-row delete
-/// transaction measured 2.00 s at one thread against 1.32 s at six, locally.
+/// keys, ~7 ms when it does not, at the pool's threads, which the DELETE runs at
+/// (`pool::LakeWriter::delete_at_pool_threads`).
 /// Writers that delete from a replace-keyed table reach COMMIT one at a time
 /// (`crate::lake_locks`). This budget bounds a writer's retries after a lost
 /// COMMIT; it does not include time spent waiting for the lake locks.
@@ -797,19 +796,27 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
         payload.work_ticket_idx,
         |attempt| {
             let phase = std::time::Instant::now();
-
             // Replace-by-key runs as its OWN pass, ahead of every add: one statement
             // per target table over all the files headed for it, so no delete can
-            // touch a row this same registration already added.
+            // touch a row this same registration already added. The deletes run at
+            // the pool's threads: they hold the lake-wide lock, and a delete scans
+            // every file its keys do not prune. Measured on DuckDB 2.0.0, 200,000 keys
+            // spread over a 50M-row table took 423 ms to delete at one thread and
+            // 118 ms at six.
             let mut replaced: BTreeMap<&'static str, usize> = BTreeMap::new();
             for (entry, dests) in &incoming {
                 let sql = replace_key_delete_sql(entry.table, entry.key, dests.len());
                 let params: Vec<&dyn duckdb::ToSql> =
                     dests.iter().map(|d| d as &dyn duckdb::ToSql).collect();
-                let deleted = conn.execute(&sql, params.as_slice()).map_err(|e| {
-                    let table = entry.table;
-                    Status::internal(format!("replace-by-key delete failed for {table}: {e}"))
-                })?;
+                let deleted = conn
+                    .delete_at_pool_threads(&sql, params.as_slice())
+                    .map_err(|e| {
+                        let table = entry.table;
+                        Status::internal(format!(
+                            "replace-by-key delete failed for {table}: {}",
+                            e.message()
+                        ))
+                    })?;
                 // Zero is the ordinary case (a first load, or a run whose features
                 // are all new) and says nothing; only a real supersede earns an entry.
                 if deleted > 0 {
@@ -821,9 +828,11 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
                     .iter()
                     .map(|file| file as &dyn duckdb::ToSql)
                     .collect();
-                let deleted = conn.execute(sql, params.as_slice()).map_err(|e| {
-                    Status::internal(format!("replace delete failed for read: {e}"))
-                })?;
+                let deleted = conn
+                    .delete_at_pool_threads(sql, params.as_slice())
+                    .map_err(|e| {
+                        Status::internal(format!("replace delete failed for read: {}", e.message()))
+                    })?;
                 if deleted > 0 {
                     replaced.insert("read", deleted);
                 }

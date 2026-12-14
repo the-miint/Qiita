@@ -588,6 +588,63 @@ fn a_lake_write_runs_ordered_on_one_thread_and_the_baseline_comes_back() {
     assert!(!ordered(&conn), "and the pool's unordered baseline");
 }
 
+/// A DELETE runs at the pool's threads, and the borrow is back on one ordered thread
+/// for the INSERT that follows it, whether the DELETE succeeded or not. Anything
+/// else is refused before it runs.
+#[test]
+fn a_writer_runs_a_delete_at_the_pool_threads_and_inserts_on_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pool = pool_without_catalog(1, tmp.path().to_path_buf());
+    let settings = |conn: &Connection| -> (i64, bool) {
+        conn.query_row(
+            "SELECT current_setting('threads'), current_setting('preserve_insertion_order')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read the settings")
+    };
+    let writer = pool.checkout_for_write().expect("checkout for write");
+    writer
+        .execute_batch(
+            "CREATE TABLE t AS SELECT range AS k FROM range(10);
+             CREATE MACRO pool_threads() AS current_setting('threads');",
+        )
+        .unwrap();
+    let deleted = writer
+        .delete_at_pool_threads(
+            "DELETE FROM t WHERE k < 3 AND pool_threads() = ?",
+            &[&i64::from(PoolSettings::TEST_THREADS)],
+        )
+        .expect("a DELETE");
+    assert_eq!(deleted, 3, "the DELETE ran at the pool's threads");
+    assert_eq!(
+        settings(&writer),
+        (1, true),
+        "the INSERT after it runs on one thread"
+    );
+
+    let failed = writer.delete_at_pool_threads("DELETE FROM missing", &[]);
+    assert!(failed.is_err());
+    assert_eq!(
+        settings(&writer),
+        (1, true),
+        "a failed DELETE returns to one thread too"
+    );
+
+    let refused = writer
+        .delete_at_pool_threads("INSERT INTO t VALUES (99)", &[])
+        .unwrap_err();
+    assert!(
+        refused.message().contains("runs only a DELETE"),
+        "{}",
+        refused.message()
+    );
+    let rows: i64 = writer
+        .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 7, "the refused INSERT did not run");
+}
+
 /// What `LAKE_WRITE_SETTINGS` rests on, against the test catalog: a sorted
 /// source inserted into a lake table at several threads comes back out of order,
 /// and at the writer's settings it does not. When DuckLake keeps the order of a

@@ -87,11 +87,14 @@ impl PoolSettings {
 
 #[cfg(test)]
 impl PoolSettings {
+    /// The threads a test pool, and a test's own lake writer, run at.
+    pub(crate) const TEST_THREADS: u32 = 2;
+
     /// Settings for a test pool: small, and spilling somewhere harmless.
     pub(crate) fn for_tests(size: usize, temp_directory: PathBuf) -> Self {
         Self {
             size,
-            threads: 2,
+            threads: Self::TEST_THREADS,
             memory_limit: "512MiB".to_string(),
             temp_directory,
             max_temp_directory_size: "256MiB".to_string(),
@@ -208,6 +211,7 @@ impl LakePool {
             .map_err(|e| Status::internal(format!("failed to set up a lake write: {e}")))?;
         Ok(LakeWriter {
             conn: WriterConnection::Pooled(pooled),
+            pool_threads: self.settings.threads,
         })
     }
 
@@ -596,14 +600,12 @@ const LAKE_WRITE_SETTINGS: &str = "SET threads=1; SET preserve_insertion_order=t
 /// handed a read's connection; it does not stop SQL that writes being run on a
 /// `PooledConnection` directly.
 ///
-/// Deletes and registration are on it too, though neither writes rows — measured,
-/// a DuckLake `DELETE` adds delete files and leaves data files as they are, and
-/// `ducklake_add_data_files` leaves a registered file byte-identical and reads it
-/// back in order at eight threads — so that a
-/// row write added to either later is ordered without anyone choosing it. The
-/// cost is that they run on one thread as well.
+/// A DELETE can run at the pool's threads through `delete_at_pool_threads`;
+/// everything else on the borrow runs at one.
 pub struct LakeWriter {
     conn: WriterConnection,
+    /// The pool's thread count, which `delete_at_pool_threads` runs at.
+    pool_threads: u32,
 }
 
 enum WriterConnection {
@@ -621,6 +623,42 @@ impl LakeWriter {
             .expect("apply the lake write settings");
         Self {
             conn: WriterConnection::Owned(conn),
+            pool_threads: PoolSettings::TEST_THREADS,
+        }
+    }
+
+    /// Run the DELETE `sql` at the pool's thread count, then return the borrow to one
+    /// thread, and give the rows deleted. A DuckLake DELETE adds delete files and leaves
+    /// data files as they are (measured), so it cannot reorder rows at rest; anything
+    /// else is refused, since an INSERT at more than one thread would. The return to
+    /// one thread is checked, and its failure is reported even when the DELETE failed
+    /// too: a borrow left at the pool's threads would run its next INSERT at them.
+    pub(crate) fn delete_at_pool_threads(
+        &self,
+        sql: &str,
+        params: &[&dyn duckdb::ToSql],
+    ) -> Result<usize, Status> {
+        if !sql.trim_start().starts_with("DELETE FROM ") {
+            return Err(Status::internal(format!(
+                "delete_at_pool_threads runs only a DELETE, got: {sql}"
+            )));
+        }
+        self.execute_batch(&format!("SET threads={}", self.pool_threads))
+            .map_err(|e| {
+                Status::internal(format!("failed to raise a lake write's threads: {e}"))
+            })?;
+        let deleted = self.execute(sql, params);
+        let reset = self.execute_batch(LAKE_WRITE_SETTINGS);
+        match (deleted, reset) {
+            (Ok(n), Ok(())) => Ok(n),
+            (Err(e), Ok(())) => Err(Status::internal(format!("{e}"))),
+            (deleted, Err(reset)) => Err(Status::internal(format!(
+                "failed to return a lake write to one thread: {reset}{}",
+                deleted
+                    .err()
+                    .map(|e| format!(" (the DELETE also failed: {e})"))
+                    .unwrap_or_default()
+            ))),
         }
     }
 }
