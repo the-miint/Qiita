@@ -23,25 +23,60 @@ _None yet._
 
 ### 3. Migrations
 
-- `[operator]` (#1063) Run `make migrate` — adds `20261212000000_reference_index_sylph_type`: admits `sylph` in the `reference_index.index_type` CHECK. No out-of-band setup.
+_None yet._
 
 ### 4. Deploy
 
-_None yet._
+- `deploy/build-sifs.sh` in `activate.sh` builds `assembly-placement-jest-0.4.13.sif`, which
+  `assembly-placement` 1.0.0, `long-read-assembly` 1.0.3 and `reference-index-register` 1.0.0
+  now name. From the restart until bucket 5's build is active, `contig_place` refuses the
+  active `w43_r0-25` (registered without JEST 0.4's nulls), so a placement in that window
+  fails before it places. A ticket is fixed to its reference's active build before its first
+  step, and every redrive reads that build back
+  ([reference-data](docs/architecture/reference-data.md#krepp-placement-index-builds)), so a
+  long-read-assembly 1.0.3 ticket started before bucket 5's activation fails at
+  `contig_place` however long it runs: start the deploy with none running, and submit none
+  until the new build is active. (#1047)
 
 ### 5. Verify
 
-- `[admin]` (#1063) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-sylph-build-fn=ok`: the staged miint has `sylph_index_create`, which `build-sylph-index` builds with. A `fail` there means restaging a miint build that has it; which mirror build first carries it has not been checked (a local `445de8fa0e` build has it).
-- `[operator]` (#1063) `make verify-deploy`'s action list shows `build-sylph-index` 1.0.0.
+- `[operator]` (#1047) **Register the new build, then activate it**
+  (`docs/runbooks/krepp-index.md` §2–3). Registration now runs three steps: the checks, the
+  `jest_nulls` step in the JEST image (two nulls; `jest_nulls.sh` has the time measured for this tree),
+  and the sealing. `from_build_label` makes the new folder from `w43_r0-25` (index
+  hard-linked, `labelled.nwk` copied):
+  ```bash
+  qiita ticket submit --action-id reference-index-register --action-version 1.0.0 \
+    --scope-target-json '{"kind": "reference", "reference_idx": 18}' --context-json '{"build_label": "w43_r0-25-j0413", "from_build_label": "w43_r0-25"}'
+  # then reference-index-activate with the new row's reference_index_idx; w43_r0-25 becomes retired
+  ```
+  Its row's `params.jest_null_trials` is `10000000` and `params.jest_version` is `0.4.13`.
+  Sealing makes the new build's files `0440`; its index files are `w43_r0-25`'s (hard links),
+  so theirs become `0440` too. The image check:
+  `cd /tmp && sudo -u qiita-orch apptainer exec --no-home "$PATH_DERIVED/images/assembly-placement-jest-0.4.13.sif" cat /opt/qiita/jest.pins`
+  prints `Version: 0.4.13`.
 
 ### 6. After the deploy verifies green
 
-- `[admin]` (#1063) Build WoL3's sylph database: `qiita ticket submit --action-id build-sylph-index --action-version 1.0.0 --scope-target-json '{"kind": "reference", "reference_idx": <WoL3>}'` (system_admin). It writes `PATH_DERIVED/references/<WoL3>/sylph/<work_ticket_idx>.syl2db` and a `reference_index` row of type `sylph`. Its memory and runtime on WoL3 are not measured; the step asks for 64 GB and 24 h, ceiling 256 GB and 48 h.
+- `[operator]` (#1047) **Re-place every assembly run with JEST 0.4.13 on `w43_r0-25-j0413`**:
+  `qiita-admin backfill assembly-placement`, then `--execute`, re-run until nothing is writable
+  (`docs/runbooks/krepp-index.md` §4). Each node copies the new build (186 GB) on its first
+  placement, since it is another folder. Remove `w43_r0-25` (§5) once no ticket fixed to it
+  is running.
 
 ### Notes (no host action)
 
-- (#1042) `GET /biosample/{biosample_idx}/study/list` admits any caller who may read the biosample and lists only the studies they may read (no `study_idx` where only a public default admits them); a retired biosample answers 404 to admins too. Both sample study lists add `export_entity_id`, `title` and `record_view` to each row.
-- (#1062) `POST /sequencing-run/{R}/sequenced-pool/{P}/sequenced-sample` and `PATCH /sequenced-sample/{idx}` answer `422` to an `ena_run_accession` that is not a run accession (`SRR`/`ERR`/`DRR` followed by digits). Rows already stored are not touched.
+- (#1047) `contig_place` hard-links the active krepp build's JEST files from `PATH_DERIVED`
+  into its ticket workspace under `PATH_SCRATCH` instead of copying them, so the two must be
+  one filesystem (`os.link` fails otherwise). On the deploy host they are (both under
+  `/qmounts/qiita_data/working_dir`, one Lustre device).
+- (#1047) `reference-index-register` 1.0.0 gains two steps ahead of its sealing step
+  (`krepp_index_check`, `jest_nulls`), synced by the usual `qiita-admin actions sync`; a
+  registration ticket that ran before the deploy cannot be redriven (its step rows no longer
+  match) and is submitted again.
+- (#1047) Placements made with JEST 0.3.3 stop being current (`jest_version` and the pre alpha,
+  now 0.01, are part of the placement's processing); their rows stay. In those made with
+  0.4.13, `placement_genome_filter.pre_p`/`post_p` hold JEST's null percentiles, not p-values.
 - A prep_sample's durable staged reads (`<scratch>/reads/<prep_sample_idx>/read.parquet`) are now written as a directory of parts. A copy already there as one file still registers, and a pool purge removes either.
 
 ## Deployed history

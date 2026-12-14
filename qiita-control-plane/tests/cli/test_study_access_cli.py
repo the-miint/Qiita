@@ -7,6 +7,7 @@ from qiita_common.api_paths import URL_STUDY_ACCESS, URL_STUDY_ACCESS_BY_PRINCIP
 from qiita_common.models import EXPORT_ENTITY_ID, IDX_KEY
 
 from qiita_control_plane.cli import _common
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.cli.user import main
 
 _BASE = "https://q.example.test"
@@ -22,7 +23,7 @@ def captured(monkeypatch):
         return httpx.Response(200, json=body, request=httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
     return calls
 
 
@@ -107,7 +108,7 @@ def captured_with_lookup(monkeypatch):
         return httpx.Response(200, json=body, request=httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
     return calls
 
 

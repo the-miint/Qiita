@@ -11,6 +11,7 @@ from qiita_common.api_paths import (
 )
 
 from qiita_control_plane.cli import admin as cli
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 
 _EQUIVALENCE = {
     "output_equivalence_idx": 4,
@@ -26,7 +27,7 @@ _EQUIVALENCE = {
 def _capture(monkeypatch, response_body, status=200):
     from qiita_control_plane.cli import _common
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     captured: dict = {}
 
     def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
@@ -74,7 +75,7 @@ def test_list_follows_the_cursor_with_all(monkeypatch, capsys):
     page is printed and the cursor named."""
     from qiita_control_plane.cli import _common
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     pages = {
         None: {
             "output_equivalences": [{**_EQUIVALENCE, "output_equivalence_idx": 9}],

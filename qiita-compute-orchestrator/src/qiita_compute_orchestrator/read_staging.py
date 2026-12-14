@@ -18,7 +18,7 @@ import shutil
 from pathlib import Path
 
 import duckdb
-from qiita_common.parquet import remove_parquet_source, validate_parquet_path
+from qiita_common.parquet import validate_parquet_path
 
 from .miint import (
     PARQUET_OPTS_AT_REST,
@@ -29,6 +29,7 @@ from .miint import (
     parquet_bytes_per_row,
     slurm_alloc_gb,
 )
+from .publish import published
 
 # Target uncompressed payload per read part (see `write_read_parts`). The per-part
 # ORDER BY sorts at most this much, so a part's sort is bounded by it rather than by
@@ -102,17 +103,13 @@ def write_read_parts(
     holding, a slice would silently drop rows, so the parts' row count is checked
     against the source's before anything is published.
 
-    **Publish whole.** The parts land in a `.partial` sibling directory, which is
-    renamed onto `out_dir` once complete; an earlier copy is first moved aside to a
-    `.old` sibling and removed after. `out_dir` is also the caller's retry sentinel (a
-    prep_sample whose durable copy exists is skipped), so it must only ever appear
-    whole."""
+    **Publish whole** (``publish.published``). The parts land in a `.partial` sibling
+    directory, renamed onto `out_dir` once complete. `out_dir` is also the caller's
+    retry sentinel (a prep_sample whose durable copy exists is skipped), so it must
+    only ever appear whole."""
     where_clause = f" WHERE {where_sql}" if where_sql else ""
-    partial_dir = out_dir.parent / f"{out_dir.name}.partial"
-    old_dir = out_dir.parent / f"{out_dir.name}.old"
-    _remove(partial_dir)
     source = str(intermediate_path)
-    try:
+    with published(out_dir) as (partial_dir,):
         with open_conn() as conn:
             apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
             (count,) = conn.execute(
@@ -152,24 +149,7 @@ def write_read_parts(
                 f"wrote {written} reads across {parts} part(s) from a source of {count}: "
                 "the local-index slicing dropped rows (is the index still dense?)"
             )
-        # Moved aside rather than deleted first, so the durable path is missing only
-        # between two renames.
-        _remove(old_dir)
-        if out_dir.exists():
-            os.replace(out_dir, old_dir)
-        os.replace(partial_dir, out_dir)
-        _remove(old_dir)
-        return parts
-    finally:
-        _remove(partial_dir)
-
-
-def _remove(path: Path) -> None:
-    """Remove `path` (a directory of parts or a single file), if it exists."""
-    try:
-        remove_parquet_source(path)
-    except FileNotFoundError:
-        pass
+    return parts
 
 
 def hardlink(src: Path, dst: Path) -> None:

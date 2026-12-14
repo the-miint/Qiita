@@ -16,6 +16,7 @@ import uuid
 import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_common.models.reference import Tier
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.testing.db_seeds import (
     seed_biosample_to_study_link,
@@ -197,7 +198,7 @@ async def test_a_viewer_exports_each_runs_genomes_once(
 ):
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", regular_user_session["token"])
+    monkeypatch.setenv(QIITA_TOKEN_ENV, regular_user_session["token"])
     dp_url = f"grpc://{LOOPBACK_HOST}:{data_plane['port']}"
     acc, seqs, runs = seeded["accession"], seeded["sequences"], seeded["runs"]
 

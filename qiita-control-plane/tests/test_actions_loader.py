@@ -1302,7 +1302,7 @@ def test_load_actions_loads_on_disk_bcl_convert_yaml():
     # its action_id or version without the CLI following, the bundled flow
     # would 404 against a non-existent action at submit time. Fail here at
     # build time instead.
-    from qiita_control_plane.cli.user import (
+    from qiita_control_plane.cli.user.pool import (
         _BCL_CONVERT_ACTION_ID,
         _BCL_CONVERT_ACTION_VERSION,
     )

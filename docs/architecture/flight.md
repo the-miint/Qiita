@@ -258,8 +258,8 @@ reads the data plane's `reference_genome_map` surface, `reference_membership` jo
 the lake's `feature_genome` mirror ([reference data](reference-data.md#the-feature_genome-mirror)),
 and an assembly run's (`POST .../genome-map/doget`) reads its `assembly_genome_map`.
 A stream cut short is caught by its row count: the reference map's against the pair
-count the ticket route read from Postgres (`_stage_genome_map` in
-`cli/user/feature_table.py` says what else that count catches), and every stream's
+count the ticket route read from Postgres (`qiita_common.genome_map` says what else that
+count and its checksum catch), and every stream's
 against the data plane's `count_doget`. A GG2-scale reference is millions
 of rows, and `routes/_helpers.GENOME_MAP_HARD_CAP` records which of the deploy's
 references already exceed the JSON form's cap.

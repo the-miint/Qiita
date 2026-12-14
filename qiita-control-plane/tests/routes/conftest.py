@@ -17,17 +17,19 @@ import uuid
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 from functools import partial
-from typing import NamedTuple, get_args
+from typing import Literal, NamedTuple, get_args
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_BIOSAMPLE_GLOBAL_FIELD_LIST,
+    URL_BIOSAMPLE_GLOBAL_FIELD_TERM,
     URL_BIOSAMPLE_STUDY_FIELD_BY_IDX,
     URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
     URL_BIOSAMPLE_STUDY_LIST,
     URL_PREP_SAMPLE_GLOBAL_FIELD_LIST,
+    URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     URL_PREP_SAMPLE_STUDY_FIELD_BY_IDX,
     URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
     URL_PREP_SAMPLE_STUDY_LIST,
@@ -38,7 +40,6 @@ from qiita_common.models import FieldDataType, StudyRecordView
 from qiita_common.models.reference import Tier
 
 from qiita_control_plane.auth.guards import no_read_path_detail, resource_not_found_detail
-from qiita_control_plane.repositories import UpdatableTable
 from qiita_control_plane.repositories._sample_helpers import EntityMetadataSpec, SampleEntityKind
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
@@ -425,6 +426,7 @@ class SampleFieldSurface(NamedTuple):
     global_created_key: str  # ctx cleanup bucket for created global rows
     global_field_table: str
     global_field_url: str  # the registry read; no path parameter
+    global_field_term_url: str  # one global field's terms, by {internal_name}
     read_scope: Scope  # what the registry read requires
     # Fixture name for a PAT client that lacks this entity's write scope. A
     # test requests both entities' fixtures and selects on this name, an async
@@ -454,6 +456,7 @@ BIOSAMPLE_FIELD_SURFACE = SampleFieldSurface(
     global_created_key="biosample_global_field",
     global_field_table="qiita.biosample_global_field",
     global_field_url=URL_BIOSAMPLE_GLOBAL_FIELD_LIST,
+    global_field_term_url=URL_BIOSAMPLE_GLOBAL_FIELD_TERM,
     read_scope=Scope.BIOSAMPLE_READ,
     no_write_scope_fixture="no_biosample_write_client",
     metadata_spec=BIOSAMPLE_METADATA_SPEC,
@@ -467,6 +470,7 @@ PREP_SAMPLE_FIELD_SURFACE = SampleFieldSurface(
     global_created_key="prep_sample_global_field",
     global_field_table="qiita.prep_sample_global_field",
     global_field_url=URL_PREP_SAMPLE_GLOBAL_FIELD_LIST,
+    global_field_term_url=URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     read_scope=Scope.PREP_SAMPLE_READ,
     no_write_scope_fixture="no_prep_sample_write_client",
     metadata_spec=PREP_SAMPLE_METADATA_SPEC,
@@ -1295,7 +1299,15 @@ async def assert_sample_study_list(
 # ---------------------------------------------------------------------------
 
 
-async def etag_for_row(pool, *, table: UpdatableTable, row_idx: int) -> str:
+UpdatedAtEtagTable = Literal[
+    "qiita.biosample",
+    "qiita.biosample_study_field",
+    "qiita.prep_sample_study_field",
+    "qiita.study",
+]
+
+
+async def etag_for_row(pool, *, table: UpdatedAtEtagTable, row_idx: int) -> str:
     """Build the quoted ISO-8601 ETag a PATCH route emits for a row whose
     ETag is its own updated_at.
 
@@ -1305,8 +1317,8 @@ async def etag_for_row(pool, *, table: UpdatableTable, row_idx: int) -> str:
     behavior; the on-the-wire wording matches the routes'.
     """
     # Python does not enforce Literal at runtime; the f-string below is raw SQL.
-    if table not in get_args(UpdatableTable):
-        raise ValueError(f"etag_for_row rejects non-updatable table: {table!r}")
+    if table not in get_args(UpdatedAtEtagTable):
+        raise ValueError(f"etag_for_row rejects table: {table!r}")
     updated_at = await pool.fetchval(f"SELECT updated_at FROM {table} WHERE idx = $1", row_idx)
     return f'"{updated_at.isoformat()}"'
 
