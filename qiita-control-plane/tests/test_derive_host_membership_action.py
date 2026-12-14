@@ -154,7 +154,7 @@ async def test_refuses_a_source_other_than_the_recorded_one(ctx, tmp_path):
 
 
 async def test_refuses_a_reference_with_no_derivation(ctx, tmp_path):
-    with pytest.raises(RuntimeError, match="no derivation"):
+    with pytest.raises(RuntimeError, match="has no host_contig_exclusion derivation"):
         await derive_host_membership(ctx["pool"], ctx["source_idx"], ctx["derived_idx"], tmp_path)
 
 
