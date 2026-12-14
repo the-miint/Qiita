@@ -4499,3 +4499,133 @@ fn a_lock_session_outlasts_an_idle_in_transaction_timeout() {
         .expect_err("the idle-in-transaction timeout ended the holder's session");
     drop(session);
 }
+
+/// A staged `amplicon_sequence` file holding `rows` as `(feature_idx, sequence)`.
+/// The hash is a function of the feature, as the producer's canonical hash is.
+#[cfg(feature = "integration")]
+fn amplicon_sequence_payload(
+    rows: &[(i64, &str)],
+    ticket: i64,
+) -> (tempfile::TempDir, auth::ActionPayload) {
+    let staging = tempfile::tempdir().unwrap();
+    let values = rows
+        .iter()
+        .map(|(feature_idx, sequence)| format!("({feature_idx}, '{sequence}')"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Connection::open_in_memory()
+        .unwrap()
+        .execute_batch(&format!(
+            "COPY (SELECT f::BIGINT AS feature_idx, md5(f::VARCHAR)::UUID AS sequence_hash, \
+                    length(s)::BIGINT AS sequence_length_bp, s AS sequence \
+                   FROM (VALUES {values}) AS t(f, s)) \
+             TO '{}' (FORMAT PARQUET)",
+            staging.path().join("amplicon_sequence.parquet").display()
+        ))
+        .unwrap();
+    let payload = auth::ActionPayload {
+        action: "register_files".to_string(),
+        staging_dir: staging.path().to_str().unwrap().to_string(),
+        files: [(
+            "amplicon_sequence.parquet".to_string(),
+            "amplicon_sequence".to_string(),
+        )]
+        .into_iter()
+        .collect(),
+        work_ticket_idx: ticket,
+    };
+    (staging, payload)
+}
+
+/// `features`' `amplicon_sequence` rows, ordered.
+#[cfg(feature = "integration")]
+fn amplicon_sequences(conn: &Connection, features: &[i64]) -> Vec<(i64, Option<String>)> {
+    conn.prepare(&format!(
+        "SELECT feature_idx, sequence FROM qiita_lake.amplicon_sequence \
+         WHERE feature_idx IN ({}) ORDER BY ALL",
+        sql_i64_list(features)
+    ))
+    .unwrap()
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+/// A later load of a stored ASV, on the other strand, keeps the stored sequence
+/// and adds only the ASVs the lake does not hold; a replay of that registration
+/// writes nothing more. The copied file does not stay in the lake.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn a_later_load_of_a_stored_asv_keeps_the_stored_strand() {
+    prepare_amplicon_and_assembly_tables();
+    let (stored, added): (i64, i64) = (975_001, 975_002);
+    let ticket: i64 = 975_000_000 + std::process::id() as i64 * 10;
+    let data_path = crate::test_catalog::data_path();
+    let conn = attached_writer(&crate::test_catalog::connstr(), &data_path);
+    conn.execute_batch(&format!(
+        "DELETE FROM qiita_lake.amplicon_sequence WHERE feature_idx IN ({stored}, {added})"
+    ))
+    .unwrap();
+    let register = |payload: &auth::ActionPayload| {
+        register_files_with(&conn, &data_path, std::path::Path::new("/"), payload)
+            .expect("register_files failed")
+    };
+    let (_first, payload) = amplicon_sequence_payload(&[(stored, "AAAC")], ticket);
+    register(&payload);
+
+    let (_later, payload) =
+        amplicon_sequence_payload(&[(stored, "GTTT"), (added, "CCCC")], ticket + 1);
+    let later = register(&payload);
+    let replay = register(&payload);
+
+    assert!(later.replaced.is_empty(), "{:?}", later.replaced);
+    assert_eq!(replay.registered, later.registered);
+    assert!(!std::path::Path::new(&later.registered[0]).exists());
+    assert_eq!(
+        amplicon_sequences(&conn, &[stored, added]),
+        vec![
+            (stored, Some("AAAC".to_string())),
+            (added, Some("CCCC".to_string()))
+        ]
+    );
+}
+
+/// A stored ASV with no sequence, as an amplicon run from before sequences were
+/// stored inline left it, is replaced by a later load that carries it.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn a_later_load_replaces_a_stored_asv_without_a_sequence() {
+    prepare_amplicon_and_assembly_tables();
+    let (repaired, untouched): (i64, i64) = (976_001, 976_002);
+    let ticket: i64 = 976_000_000 + std::process::id() as i64 * 10;
+    let data_path = crate::test_catalog::data_path();
+    let conn = attached_writer(&crate::test_catalog::connstr(), &data_path);
+    // The table as an older lake holds it: created without `sequence`, which the
+    // data plane then adds at boot.
+    conn.execute_batch(&format!(
+        "DROP TABLE IF EXISTS qiita_lake.amplicon_sequence; \
+         CREATE TABLE qiita_lake.amplicon_sequence ( \
+             feature_idx BIGINT NOT NULL, sequence_hash UUID NOT NULL, \
+             sequence_length_bp BIGINT NOT NULL); \
+         INSERT INTO qiita_lake.amplicon_sequence \
+         SELECT f, md5(f::VARCHAR)::UUID, 4 FROM (VALUES ({repaired}), ({untouched})) AS t(f);"
+    ))
+    .unwrap();
+    ducklake::ensure_amplicon_tables(&conn).unwrap();
+    let (_staging, payload) = amplicon_sequence_payload(&[(repaired, "GTTT")], ticket);
+
+    let registration = register_files_with(&conn, &data_path, std::path::Path::new("/"), &payload)
+        .expect("register_files failed");
+
+    assert_eq!(
+        registration.replaced,
+        BTreeMap::from([("amplicon_sequence", 1)])
+    );
+    assert_eq!(
+        amplicon_sequences(&conn, &[repaired, untouched]),
+        vec![(repaired, Some("GTTT".to_string())), (untouched, None)]
+    );
+}

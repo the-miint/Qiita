@@ -11,7 +11,8 @@
 #   * delete_reference / delete_pool_reads / delete_alignment_block
 #     reclaim nothing from disk either;
 #   * a registration whose catalog transaction rolls back leaves the moved file
-#     with no catalog entry at all (see flight_service/registration.rs, register_files).
+#     with no catalog entry at all (see flight_service/registration.rs, register_files),
+#     as does a file it copied rather than attached and then could not remove.
 #
 # The first two become reclaimable only after their snapshots expire; the third
 # is an orphan the catalog never knew about. This drives DuckLake's own

@@ -78,7 +78,8 @@ impl QiitaFlightService {
 /// concatenated — neither strand, and a length that matches nothing. With it a
 /// reader gets one coherent sequence that `sequence_length_bp` describes.
 /// Nothing records which chunk arrived in which load, so keeping the older
-/// strand instead is not expressible.
+/// strand instead is not expressible for a chunked table. `amplicon_sequence` is
+/// not chunked, and keeps the older strand (`KEEP_STORED_TABLE`).
 ///
 /// The incoming file is taken whole: it is a single load, self-consistent by
 /// construction, so no chunk of one strand lands beside a chunk of another. A
@@ -150,10 +151,31 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
         "amplicon_membership",
         &["prep_sample_idx", "processing_idx"],
     ),
-    // amplicon's ASV sequences (bytes inline, no chunk table — an ASV is short):
-    // keyed on feature_idx, replaced (not appended) so a re-load of the same ASV
-    // converges.
-    ReplaceKey::own("amplicon_sequence", &["feature_idx"]),
+];
+
+/// The one lake table whose incoming rows are copied in rather than attached,
+/// keeping the row the lake already holds for a `feature_idx`.
+///
+/// A feature table publishes each ASV's sequence and md5 from this row, and an
+/// ASV and its reverse complement share a `feature_idx` (`REPLACE_KEY_TABLES`
+/// says why), so a later load must not swap in the other strand. Attaching the
+/// file would keep both rows, so `KEEP_STORED_SQL` inserts only the features the
+/// lake does not hold, under the lake lock, and the file is removed once that
+/// commits. The table is one short row per ASV, so the copy is cheap.
+///
+/// A stored row with no `sequence` is replaced: an amplicon run before ASVs were
+/// stored inline left its rows' bytes in a chunk table, and the column was added
+/// NULL to those rows (`ducklake::ensure_amplicon_tables`).
+const KEEP_STORED_TABLE: &str = "amplicon_sequence";
+
+/// The two statements `KEEP_STORED_TABLE` runs per file, each binding its path.
+/// `amplicon_load` writes one row per `feature_idx`.
+const KEEP_STORED_SQL: [&str; 2] = [
+    "DELETE FROM qiita_lake.amplicon_sequence AS s USING read_parquet(?) AS f \
+     WHERE s.feature_idx = f.feature_idx AND s.sequence IS NULL",
+    "INSERT INTO qiita_lake.amplicon_sequence BY NAME \
+     SELECT f.* FROM read_parquet(?) AS f \
+     ANTI JOIN qiita_lake.amplicon_sequence AS s USING (feature_idx)",
 ];
 
 /// One `REPLACE_KEY_TABLES` entry.
@@ -687,8 +709,8 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
     // `return_to_staging` moves the files back unless the ledger leaves that in
     // doubt, so the call can be made again with the same payload.
     //
-    // Registrations that touch a replace-keyed table are ordered by the lake locks
-    // taken below, and retry when they lose a COMMIT anyway.
+    // Registrations that touch a replace-keyed table or `KEEP_STORED_TABLE` are
+    // ordered by the lake locks taken below, and retry when they lose a COMMIT anyway.
     //
     // The loser's work is fully re-runnable — its files are already at the paths
     // `lake_dest_filename` minted and the delete+add is idempotent against whatever
@@ -725,13 +747,14 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
             Some((entry, dests))
         })
         .collect();
-    let takes_lock = !incoming.is_empty();
+    let takes_lock = !incoming.is_empty() || moved.iter().any(|(t, _)| t == KEEP_STORED_TABLE);
 
     // Every failure from here to the transaction leaves nothing committed, so the
     // moved files go back to staging and a redrive starts over.
     let unmove = |e: Status| return_to_staging(&placed, e, Ok(Ledgered::Nothing));
     let subject = format!("work_ticket_idx={}", payload.work_ticket_idx);
-    // Writers of a replace-keyed table hold the global lake lock exclusively
+    // Writers of a replace-keyed table, or of `KEEP_STORED_TABLE`, whose insert
+    // reads what the lake holds, hold the global lake lock exclusively
     // (`crate::lake_locks` says why, and what DuckLake counts as a conflict). The
     // writer that ran the checks and the moves is returned before the wait, so the
     // wait holds no pooled connection.
@@ -833,15 +856,28 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
             let phase = std::time::Instant::now();
             let mut registered = Vec::new();
             for (table, dest) in &moved {
-                conn.execute(
-                    "CALL ducklake_add_data_files('qiita_lake', ?, ?)",
-                    duckdb::params![table, dest],
-                )
-                .map_err(|e| {
-                    Status::internal(format!(
-                        "ducklake_add_data_files failed for {table}/{dest}: {e}"
-                    ))
-                })?;
+                if table == KEEP_STORED_TABLE {
+                    let [repair, insert] = KEEP_STORED_SQL;
+                    let repaired = conn
+                        .execute(repair, [dest])
+                        .and_then(|repaired| conn.execute(insert, [dest]).map(|_| repaired));
+                    let repaired = repaired.map_err(|e| {
+                        Status::internal(format!("copy failed for {table}/{dest}: {e}"))
+                    })?;
+                    if repaired > 0 {
+                        *replaced.entry(KEEP_STORED_TABLE).or_default() += repaired;
+                    }
+                } else {
+                    conn.execute(
+                        "CALL ducklake_add_data_files('qiita_lake', ?, ?)",
+                        duckdb::params![table, dest],
+                    )
+                    .map_err(|e| {
+                        Status::internal(format!(
+                            "ducklake_add_data_files failed for {table}/{dest}: {e}"
+                        ))
+                    })?;
+                }
                 registered.push(dest.clone());
             }
             let add_ms = phase.elapsed().as_millis();
@@ -888,6 +924,14 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
     });
     // The locks are released only after the outcome is settled.
     drop(session);
+    if settled.is_ok() {
+        // A file left behind is an orphan `scripts/lake-gc.sh` reclaims.
+        for (_, dest) in moved.iter().filter(|(t, _)| t == KEEP_STORED_TABLE) {
+            if let Err(e) = std::fs::remove_file(dest) {
+                eprintln!("warning: could not remove the copied {dest}: {e}");
+            }
+        }
+    }
     settled
 }
 

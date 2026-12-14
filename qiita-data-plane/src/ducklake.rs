@@ -1356,9 +1356,8 @@ pub fn ensure_placement_current_macros(
 /// 64 KB chunk at most), so its bytes are stored INLINE in `amplicon_sequence`
 /// rather than in a chunk table — unlike the assembly tables, whose genome
 /// contigs are chunked. the derived closed-reference feature table aggregates
-/// membership; it is never itself stored. membership is replace-keyed on
-/// `(prep_sample_idx, processing_idx)` and the sequence table on `feature_idx` in
-/// `flight_service::registration::REPLACE_KEY_TABLES`, so a re-run replaces its own rows.
+/// membership; it is never itself stored. How a re-load of either table converges is
+/// in `flight_service::registration` (`REPLACE_KEY_TABLES`, `KEEP_STORED_TABLE`).
 pub fn ensure_amplicon_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS qiita_lake.amplicon_membership (
