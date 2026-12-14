@@ -122,6 +122,7 @@ from .role import (
     _principal_set_role,
     _set_system_role,
 )
+from .sylph_index import add_sylph_index_subparsers
 from .terminology import (
     DEFAULT_ROBOT_COMMAND_LINE,
     DEFAULT_ROBOT_EXPORT_FILENAME,
@@ -393,6 +394,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_terminology_load.set_defaults(handler=_handle_terminology_load)
 
     add_krepp_index_subparsers(sub)
+    add_sylph_index_subparsers(sub)
 
     p_reference = sub.add_parser("reference", help="Reference maintenance operations")
     p_reference_sub = p_reference.add_subparsers(dest="reference_cmd", required=True)

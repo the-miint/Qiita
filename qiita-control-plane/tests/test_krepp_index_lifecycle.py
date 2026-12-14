@@ -302,7 +302,7 @@ async def test_register_non_krepp_ignores_params_on_replay(world):
 
 
 async def test_generic_resolver_refuses_krepp(world):
-    with pytest.raises(ValueError, match="krepp"):
+    with pytest.raises(RuntimeError, match="krepp"):
         await _resolve_reference_index_path(world["pool"], world["reference_idx"], INDEX_TYPE_KREPP)
 
 

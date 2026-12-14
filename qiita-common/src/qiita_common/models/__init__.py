@@ -270,6 +270,7 @@ from qiita_common.models.processing import (
     ProcessingStatus,
     ProcessingStatusUpdate,
     ProcessingSummary,
+    SylphSampleState,
 )
 from qiita_common.models.reference import (
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
@@ -322,6 +323,7 @@ from qiita_common.models.reference import (
     ReferenceShardIndexStatus,
     ReferenceStatus,
     ReferenceStatusUpdate,
+    SylphDatabaseDeleteResponse,
     Tier,
     read_mask_reason_sql_list,
 )
@@ -717,6 +719,7 @@ __all__ = [
     "ReferenceStatus",
     "ReferenceStatusUpdate",
     "SERVABLE_REFERENCE_STATUSES",
+    "SylphDatabaseDeleteResponse",
     "Tier",
     "STORABLE_ACCESS_TIERS",
     # Terminology.
@@ -1025,6 +1028,7 @@ __all__ = [
     "AssemblySampleState",
     "AssemblySampleStatusUpdate",
     "AssemblySampleStatusUpdateResponse",
+    "SylphSampleState",
     "Processing",
     "ProcessingListResponse",
     "ProcessingPrepSample",

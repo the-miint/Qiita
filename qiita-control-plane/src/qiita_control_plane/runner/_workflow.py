@@ -42,7 +42,6 @@ from ._alignment import (
     ASSEMBLY_PROCESSING_IDX_BINDING,
     _create_alignment_gate_pending,
     _require_assembly_subject,
-    _require_masked_query,
     _resolve_denovo_alignment_idx,
     _workflow_writes_alignment_gate,
 )
@@ -93,6 +92,7 @@ from ._feature_table import (
 from ._mask import (
     LIMA_ARGS_BINDING,
     MASK_IDX_BINDING,
+    _consume_mask,
     _mint_read_mask,
     _persist_mask_idx,
     _record_mask_gate_empty,
@@ -148,7 +148,7 @@ from ._reconstruct import (
 from ._reference import (
     QC_ADAPTER_BINDING,
     SORTMERNA_REF_BINDING,
-    SYLPH_GENOME_MAP_BINDING,
+    SYLPH_EXCLUDED_FEATURE_BINDING,
     _resolve_host_filter_indexes,
     _resolve_qc_adapters,
     _resolve_sharded_align_index_bindings,
@@ -157,6 +157,12 @@ from ._reference import (
     _stage_sylph_build_inputs,
     _workflow_needs_adapters,
     _workflow_needs_sharded_align_indexes,
+)
+from ._sylph import (
+    _create_sylph_gate_pending,
+    _record_sylph_gate_no_data,
+    _resolve_sylph_profile,
+    _workflow_profiles_sylph,
 )
 from ._upload import (
     _consume_upload_handles,
@@ -657,13 +663,32 @@ async def run_workflow(
                 )
             )
 
-        # sylph database build (build-sylph-index workflow): stage the reference's
-        # genome map and the exclusion set the build leaves out, before the loop.
+        # sylph database build (build-sylph-index workflow): stage the exclusion set the
+        # build leaves out, before the loop.
         if scope_target["kind"] == ScopeTargetKind.REFERENCE.value and _workflow_declares_input(
-            action.steps, SYLPH_GENOME_MAP_BINDING
+            action.steps, SYLPH_EXCLUDED_FEATURE_BINDING
         ):
             bound.update(
                 await _stage_sylph_build_inputs(pool, scope_target["reference_idx"], workspace)
+            )
+
+        # sylph profile (sylph-profile workflow): check the ticket's mask and fix its
+        # sylph database before the processing mint, which hashes both
+        # (`runner._sylph`).
+        if _workflow_profiles_sylph(action.steps):
+            if scope_target["kind"] != ScopeTargetKind.PREP_SAMPLE.value:
+                raise _submission_bad_input(
+                    "a workflow that gates sylph profiling (declares "
+                    f"{LibraryPrimitive.FINALIZE_SYLPH_SAMPLE}) must be "
+                    f"prep_sample-scoped; got {scope_target['kind']!r}"
+                )
+            bound.update(
+                await _resolve_sylph_profile(
+                    pool,
+                    work_ticket_idx=work_ticket_idx,
+                    prep_sample_idx=scope_target["prep_sample_idx"],
+                    bound=bound,
+                )
             )
 
         # Placement build: a workflow whose steps thread the krepp build's path is
@@ -711,6 +736,7 @@ async def run_workflow(
                 action_version=action.version,
                 bound=bound,
                 assembler_default=assembler_default,
+                profiles_sylph=_workflow_profiles_sylph(action.steps),
                 work_ticket_idx=work_ticket_idx,
             )
             bound.update(processing_bindings)
@@ -735,7 +761,7 @@ async def run_workflow(
                 )
             if minted_processing_idx is None:
                 # Per-ticket backstop for the load-time refusal on ActionDefinition
-                # (`_assembly_gate_declares_a_processing_identity`), which owns the
+                # (`_processing_keyed_gate_declares_a_processing_identity`), which owns the
                 # argument and which `_fetch_action` applies to the qiita.action row
                 # as well. `_workflow_writes_assembly_gate` and
                 # `_workflow_needs_processing` are independent reads of
@@ -782,6 +808,21 @@ async def run_workflow(
                 sequenced_pool_idx=scope_target["sequenced_pool_idx"],
             )
 
+        # sylph completion gate, keyed like the assembly gate above.
+        if _workflow_profiles_sylph(action.steps):
+            if minted_processing_idx is None:
+                raise _submission_bad_input(
+                    "a workflow that gates sylph profiling (declares "
+                    f"{LibraryPrimitive.FINALIZE_SYLPH_SAMPLE}) must thread "
+                    f"{PROCESSING_IDX_BINDING} through a step's params so the run "
+                    "identity the gate row is keyed on is minted"
+                )
+            await _create_sylph_gate_pending(
+                pool,
+                processing_idx=minted_processing_idx,
+                prep_sample_idx=scope_target["prep_sample_idx"],
+            )
+
         # De novo alignment identity + completion gate: a workflow declaring the
         # terminal `finalize-alignment-sample` action aligns ONE sample against its own
         # assembly, so there is no planner to have fixed the identity — mint it here,
@@ -796,36 +837,25 @@ async def run_workflow(
                     f"prep_sample-scoped; got {scope_target['kind']!r}"
                 )
             prep_sample_idx = scope_target["prep_sample_idx"]
-            if bound.get(ALIGN_MASK_IDX_BINDING) is None:
-                raise _submission_bad_input(
-                    f"a de novo alignment workflow requires {ALIGN_MASK_IDX_BINDING!r} "
-                    "in action_context: it selects which of the sample's reads are "
-                    "aligned"
-                )
             if bound.get(ASSEMBLY_PROCESSING_IDX_BINDING) is None:
                 raise _submission_bad_input(
                     "a de novo alignment workflow requires "
                     f"{ASSEMBLY_PROCESSING_IDX_BINDING!r} in action_context: it selects "
                     "which assembly run's contigs are the subject"
                 )
-            denovo_mask_idx = int(bound[ALIGN_MASK_IDX_BINDING])
-            if await fetch_mask_definition_by_idx(pool, denovo_mask_idx) is None:
-                raise _submission_bad_input(
-                    f"action_context names {ALIGN_MASK_IDX_BINDING} {denovo_mask_idx}, "
-                    "which does not exist"
-                )
-            # The mask CONFIG existing is not the mask having RUN on this sample. Both
-            # refusals come before the writes below, and before the mask column, since
-            # neither has a terminal-but-not-a-failure exit to preserve a column for.
-            await _require_masked_query(
-                pool, mask_idx=denovo_mask_idx, prep_sample_idx=prep_sample_idx
-            )
-            # Persist the CONSUMED mask onto the ticket BEFORE the assembly-gate check,
+            # The consumed mask is recorded on the ticket BEFORE the assembly-gate check,
             # for the reason the staged-masked-reads branch above persists before its
             # resolver: the check has a terminal exit that is not a failure (a run that
             # assembled nothing lands the ticket in NO_DATA), and persisting afterwards
             # would leave that ticket's mask column NULL forever.
-            await _persist_mask_idx(pool, work_ticket_idx, denovo_mask_idx)
+            await _consume_mask(
+                pool,
+                work_ticket_idx=work_ticket_idx,
+                prep_sample_idx=prep_sample_idx,
+                bound=bound,
+                binding=ALIGN_MASK_IDX_BINDING,
+                purpose="which of the prep_sample's reads are aligned",
+            )
             # Terminal-but-not-a-failure and bad-input both live in this one call, and
             # it runs BEFORE the mint so no alignment_sample row is left at 'pending'
             # for a run that will never move it.
@@ -1082,6 +1112,19 @@ async def run_workflow(
                 pool,
                 processing_idx=minted_processing_idx,
                 sequenced_pool_idx=scope_target["sequenced_pool_idx"],
+            )
+        # The sylph_sample gate when the job found no read or no genome, before the
+        # transition for the same reason; a re-drive re-raises StepNoData from the same
+        # reads and database.
+        if (
+            action is not None
+            and _workflow_profiles_sylph(action.steps)
+            and minted_processing_idx is not None
+        ):
+            await _record_sylph_gate_no_data(
+                pool,
+                processing_idx=minted_processing_idx,
+                prep_sample_idx=scope_target["prep_sample_idx"],
             )
         await _transition_to_no_data(pool, work_ticket_idx)
         return True
