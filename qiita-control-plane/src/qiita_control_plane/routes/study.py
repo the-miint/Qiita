@@ -20,17 +20,14 @@ from pydantic import Field
 from qiita_common.api_paths import (
     PATH_STUDY_BY_IDX,
     PATH_STUDY_LOOKUP,
-    PATH_STUDY_LOOKUP_BY_ACCESSION,
     PATH_STUDY_PREFIX,
     PATH_STUDY_ROOT,
 )
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
-    IDX_KEY,
     NaturalKeyLookupResponse,
     StudyCreate,
-    StudyLookupByAccessionRequest,
     StudyLookupRequest,
     StudyPatchRequest,
     StudyPublicSummary,
@@ -553,23 +550,4 @@ async def lookup_study(
             export_ids_from=(conn, EntityKind.STUDY),
             return_key=body.return_key,
         )
-    return lookup_response
-
-
-@router.post(PATH_STUDY_LOOKUP_BY_ACCESSION, deprecated=True)
-async def lookup_study_by_accession(
-    body: StudyLookupByAccessionRequest,
-    pool: asyncpg.Pool = Depends(get_db_pool),
-    user: HumanUser = Depends(require_human),
-    _scope: Principal = Depends(require_scope(Scope.STUDY_READ)),
-) -> NaturalKeyLookupResponse:
-    """Deprecated in favor of POST /study/lookup: the same resolution, keyed
-    on the accession column named by `body.accession_field` (default
-    bioproject_accession)."""
-    _ = user
-    lookup_response = await resolve_natural_keys(
-        values=body.accessions,
-        fetcher=partial(fetch_study_idxs_by_natural_key, pool, key=body.accession_field),
-        return_key=IDX_KEY,
-    )
     return lookup_response

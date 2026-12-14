@@ -320,6 +320,9 @@ fi
     sylph_probe = _registration_probe(
         "MIINT_SYLPH_PROBE", "miint-sylph-build-fn", ["sylph_index_create"]
     )
+    sylph_profile_probe = _registration_probe(
+        "MIINT_SYLPH_PROFILE_PROBE", "miint-sylph-profile-fn", ["sylph_profile"]
+    )
     return f"""#!/bin/bash
 # Stay forgiving: a missing env var should produce a `*=fail` line,
 # not abort the probe and lose all subsequent diagnostics.
@@ -571,6 +574,10 @@ rm -f "$MIINT_BOUNDARY_PROBE"
 # `build-sylph-index` builds its database with `sylph_index_create`. Registration only:
 # invoking it writes a database file.
 {sylph_probe}
+
+# `sylph-profile` profiles a prep_sample's reads with `sylph_profile`. Registration only:
+# invoking it needs a database.
+{sylph_profile_probe}
 
 # The per-ticket workspace that SLURM jobs run in (qiita_common.workspace).
 SF="${{PATH_SCRATCH:-{sf_default}}}/{WORK_TICKET_SUBDIR}"

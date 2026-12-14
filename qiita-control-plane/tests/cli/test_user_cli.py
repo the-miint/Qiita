@@ -24,6 +24,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_BY_STUDY,
     URL_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD,
     URL_BIOSAMPLE_GLOBAL_FIELD_LIST,
+    URL_BIOSAMPLE_GLOBAL_FIELD_TERM,
     URL_BIOSAMPLE_LIST_BY_STUDY,
     URL_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
     URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
@@ -32,6 +33,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_STUDY_LIST,
     URL_PREP_PROTOCOL_PREFIX,
     URL_PREP_SAMPLE_GLOBAL_FIELD_LIST,
+    URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
     URL_PREP_SAMPLE_STUDY_LIST,
     URL_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE,
@@ -5881,6 +5883,7 @@ class _FieldCliSurface(NamedTuple):
     model_name: str  # the request model argparse validates against, named in the exit-2 stderr line
     global_field_url: str  # the registry list; no path parameter
     global_field_idx_key: str  # the request's and the registry rows' key for the global field idx
+    global_field_term_url: str  # one global field's terms, by {internal_name}
 
 
 _FIELD_CLI_SURFACES = [
@@ -5893,6 +5896,7 @@ _FIELD_CLI_SURFACES = [
             "BiosampleStudyFieldCreateRequest",
             URL_BIOSAMPLE_GLOBAL_FIELD_LIST,
             BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
+            URL_BIOSAMPLE_GLOBAL_FIELD_TERM,
         ),
         id="biosample",
     ),
@@ -5905,6 +5909,7 @@ _FIELD_CLI_SURFACES = [
             "PrepSampleStudyFieldCreateRequest",
             URL_PREP_SAMPLE_GLOBAL_FIELD_LIST,
             PREP_SAMPLE_GLOBAL_FIELD_IDX_WIRE,
+            URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
         ),
         id="prep_sample",
     ),
