@@ -25,13 +25,14 @@ from dataclasses import dataclass
 
 import asyncpg
 from qiita_common.actions import (
-    BCL_CONVERT_ACTION_ID,
-    BCL_CONVERT_SAMPLE_MAP_KEY,
+    INGEST_ACTIONS,
     PER_SAMPLE_INGEST_ACTION_IDS,
     READ_MASK_ACTION_ID,
+    IngestScope,
 )
 from qiita_common.models import NON_TERMINAL_WORK_TICKET_STATES, FailureType, WorkTicketState
 from qiita_common.models.ena_import import DownloadSource, IntegrityCheck
+from qiita_common.work_ticket_constants import ENA_RUN_ACCESSIONS_KEY
 
 from . import RowLock, require_transaction, row_lock_clause, validate_patch_fields
 from ._sample_helpers import (
@@ -875,6 +876,94 @@ async def fetch_non_terminal_work_tickets_for_sequenced_sample(
 
 
 _POOL_INGEST_DONE_STATES = (WorkTicketState.COMPLETED.value, WorkTicketState.NO_DATA.value)
+_ROSTER_INGESTS = tuple(a for a in INGEST_ACTIONS if a.roster_key is not None)
+
+
+def newest_ingest_record_sql(
+    prep_sample_set: str, *, first_param: int, current_work_ticket_idx: int | None
+) -> tuple[str, list[object]]:
+    """A SELECT of each prep_sample's newest ingest record, and its bind values.
+
+    `prep_sample_set` is a subquery yielding the prep_sample_idxs asked about; the
+    SELECT binds its own values from `$first_param` on. It yields one row per
+    prep_sample that has a record: `prep_sample_idx`, the record's `work_ticket_idx`
+    and `state`, and `shows_empty`. The records (`INGEST_ACTIONS`) are:
+
+    - its per-sample ingests. One shows it empty when it ended NO_DATA, which it
+      does only when its input held no reads. A ticket caller may pass its own idx
+      as `current_work_ticket_idx`; it shows the prep_sample empty while still
+      running only when it is such an ingest, which asks about its own input after
+      finding it empty. Any other caller passes None.
+    - the roster-keyed pool ingests (bcl-convert, golay-demux) whose roster lists
+      it. One shows it empty when it ended COMPLETED or NO_DATA: each mints a range
+      for every listed prep_sample that has reads, skipping an empty well or barcode,
+      and bcl-convert fails the whole pool on a missing well, so a finished pool
+      ingest with no range for a listed prep_sample means it was empty.
+    - the download-ena-study tickets for its pool, narrowed to their
+      `ena_run_accessions` when they carry one. They read live pool membership, so
+      a ticket cannot show which prep_samples it read, and a run with no reads fails
+      the download: one is a record that never shows the prep_sample empty.
+
+    Only the newest record counts, whatever its state. A newer ingest that failed,
+    was cancelled or has not finished may have been given reads the older one never
+    saw, so it leaves the prep_sample unproven. Newest is submission order (the
+    highest work_ticket_idx): a redriven ticket keeps its place.
+
+    `shows_empty` ignores the prep_sample's ranges; a caller asking for proof also
+    requires it to have none, since a range means its reads exist.
+    """
+    p = [f"${first_param + i}" for i in range(9)]
+    sql = (
+        "SELECT DISTINCT ON (record.prep_sample_idx)"
+        "       record.prep_sample_idx, record.work_ticket_idx, record.state,"
+        "       record.shows_empty"
+        "  FROM ("
+        "    SELECT wt.prep_sample_idx, wt.work_ticket_idx, wt.state,"
+        f"          wt.action_id = ANY({p[1]}::text[])"
+        f"          AND (wt.state = {p[6]}::qiita.work_ticket_state"
+        f"               OR wt.work_ticket_idx IS NOT DISTINCT FROM {p[8]}::bigint)"
+        "            AS shows_empty"
+        "      FROM qiita.work_ticket wt"
+        f"     WHERE wt.prep_sample_idx IN ({prep_sample_set})"
+        f"       AND wt.action_id = ANY({p[0]}::text[])"
+        "    UNION ALL"
+        "    SELECT ss.prep_sample_idx, wt.work_ticket_idx, wt.state,"
+        f"          wt.action_id = ANY({p[1]}::text[])"
+        f"          AND wt.state = ANY({p[7]}::qiita.work_ticket_state[]) AS shows_empty"
+        "      FROM qiita.sequenced_sample ss"
+        "      JOIN qiita.work_ticket wt ON wt.sequenced_pool_idx = ss.sequenced_pool_idx"
+        f"     JOIN unnest({p[2]}::text[], {p[3]}::text[]) AS roster(action_id, roster_key)"
+        "        ON roster.action_id = wt.action_id"
+        f"     WHERE ss.prep_sample_idx IN ({prep_sample_set})"
+        "       AND wt.action_context -> roster.roster_key @> jsonb_build_array("
+        "             jsonb_build_object('prep_sample_idx', ss.prep_sample_idx))"
+        "    UNION ALL"
+        "    SELECT ss.prep_sample_idx, wt.work_ticket_idx, wt.state, false AS shows_empty"
+        "      FROM qiita.sequenced_sample ss"
+        "      JOIN qiita.work_ticket wt ON wt.sequenced_pool_idx = ss.sequenced_pool_idx"
+        f"     WHERE ss.prep_sample_idx IN ({prep_sample_set})"
+        f"       AND wt.action_id = ANY({p[4]}::text[])"
+        f"       AND (NOT wt.action_context ? {p[5]}::text"
+        f"            OR wt.action_context -> {p[5]}::text ? ss.ena_run_accession)"
+        "  ) record"
+        " ORDER BY record.prep_sample_idx, record.work_ticket_idx DESC"
+    )
+    args: list[object] = [
+        list(PER_SAMPLE_INGEST_ACTION_IDS),
+        [a.action_id for a in INGEST_ACTIONS if a.proves_empty],
+        [a.action_id for a in _ROSTER_INGESTS],
+        [a.roster_key for a in _ROSTER_INGESTS],
+        [
+            a.action_id
+            for a in INGEST_ACTIONS
+            if a.scope is IngestScope.POOL and a.roster_key is None
+        ],
+        ENA_RUN_ACCESSIONS_KEY,
+        WorkTicketState.NO_DATA.value,
+        list(_POOL_INGEST_DONE_STATES),
+        current_work_ticket_idx,
+    ]
+    return sql, args
 
 
 async def fetch_empty_ingest_tickets(
@@ -888,63 +977,24 @@ async def fetch_empty_ingest_tickets(
 
     A prep_sample with no `sequence_range` was ingested empty, was never ingested, or
     has an ingest that failed or has not finished, and only its ingest records tell
-    these apart. They are:
-
-    - its per-sample ingests (fastq-to-parquet, bam-to-parquet). One shows it empty
-      when it ended NO_DATA, which it does only when its input held no reads. A ticket
-      caller may pass its own idx as `current_work_ticket_idx`; it shows the
-      prep_sample empty while still running only when it is such an ingest, which
-      asks about its own input after finding it empty. A caller that is not a ticket
-      passes None.
-    - the bcl-convert tickets for its pool that list it in their `sample_map` roster.
-      One shows it empty when it ended COMPLETED or NO_DATA: `ingest_reads` skips an
-      empty well and fails the whole pool on a missing one, so a finished pool ingest
-      with no range for a listed prep_sample means that well was empty.
-
-    Only the newest record counts, whatever its state. A newer ingest that failed, was
-    cancelled or has not finished may have been given reads the older one never saw,
-    so it leaves the prep_sample unproven. Newest is submission order (the highest
-    work_ticket_idx): a redriven ticket keeps its place.
-
-    A prep_sample that has a range is absent whatever its tickets say: its reads
-    exist. A pool ingest counts only for the prep_samples its roster names; pool
-    membership alone does not show that the ingest read the prep_sample.
+    these apart: `newest_ingest_record_sql` says which records count and when one
+    shows the prep_sample empty. A prep_sample that has a range is absent whatever
+    its tickets say: its reads exist.
     """
+    newest, args = newest_ingest_record_sql(
+        "SELECT unnest($1::bigint[])",
+        first_param=2,
+        current_work_ticket_idx=current_work_ticket_idx,
+    )
     rows = await pool_or_conn.fetch(
         "SELECT newest.prep_sample_idx, newest.work_ticket_idx"
-        "  FROM ("
-        "    SELECT DISTINCT ON (record.prep_sample_idx)"
-        "           record.prep_sample_idx, record.work_ticket_idx, record.shows_empty"
-        "      FROM ("
-        "        SELECT wt.prep_sample_idx, wt.work_ticket_idx,"
-        "               (wt.state = $3::qiita.work_ticket_state"
-        "                OR wt.work_ticket_idx IS NOT DISTINCT FROM $4::bigint) AS shows_empty"
-        "          FROM qiita.work_ticket wt"
-        "         WHERE wt.prep_sample_idx = ANY($1::bigint[])"
-        "           AND wt.action_id = ANY($2::text[])"
-        "        UNION ALL"
-        "        SELECT ss.prep_sample_idx, wt.work_ticket_idx,"
-        "               wt.state = ANY($6::qiita.work_ticket_state[]) AS shows_empty"
-        "          FROM qiita.sequenced_sample ss"
-        "          JOIN qiita.work_ticket wt ON wt.sequenced_pool_idx = ss.sequenced_pool_idx"
-        "         WHERE ss.prep_sample_idx = ANY($1::bigint[])"
-        "           AND wt.action_id = $5"
-        "           AND wt.action_context -> $7::text @> jsonb_build_array("
-        "                 jsonb_build_object('prep_sample_idx', ss.prep_sample_idx))"
-        "      ) record"
-        "     ORDER BY record.prep_sample_idx, record.work_ticket_idx DESC"
-        "  ) newest"
+        f"  FROM ({newest}) newest"
         " WHERE newest.shows_empty"
         "   AND NOT EXISTS ("
         "     SELECT 1 FROM qiita.sequence_range sr"
         "      WHERE sr.prep_sample_idx = newest.prep_sample_idx"
         "   )",
         list(prep_sample_idxs),
-        list(PER_SAMPLE_INGEST_ACTION_IDS),
-        WorkTicketState.NO_DATA.value,
-        current_work_ticket_idx,
-        BCL_CONVERT_ACTION_ID,
-        list(_POOL_INGEST_DONE_STATES),
-        BCL_CONVERT_SAMPLE_MAP_KEY,
+        *args,
     )
     return {r["prep_sample_idx"]: r["work_ticket_idx"] for r in rows}
