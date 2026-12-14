@@ -8,6 +8,7 @@ from typing import get_args
 
 import pytest
 from qiita_common.models import (
+    EXPORT_ENTITY_ID,
     BiosampleLookupKey,
     BiosampleRef,
     RequestItemProblem,
@@ -40,13 +41,13 @@ def _facts() -> RosterFacts:
         biosample_by_key={
             "biosample_accession": {"SAMN1": 21, "SAMN2": 22},
             "ena_sample_accession": {"ERS1": 21},
-            "export_entity_id": {"QB21": 21},
+            EXPORT_ENTITY_ID: {"QB21": 21},
             "matrix_tube_id": {TUBE: 21},
         },
         study_by_key={
             "bioproject_accession": {"PRJNA1": 101, "PRJNA2": 102, "PRJNA3": 103},
             "ena_study_accession": {"PRJEB1": 101},
-            "export_entity_id": {"QS101": 101},
+            EXPORT_ENTITY_ID: {"QS101": 101},
         },
         study_links={21: [101, 102], 22: [101]},
     )
@@ -328,7 +329,7 @@ def test_classify_roster_request_order():
             BiosampleRef(biosample_accession="SAMN1", export_entity_id="QB99"),
             RefLookup(
                 hits={"biosample_accession 'SAMN1'": 21},
-                misses=[("export_entity_id", "export_entity_id 'QB99'")],
+                misses=[(EXPORT_ENTITY_ID, "export_entity_id 'QB99'")],
                 errors=[],
             ),
         ),
