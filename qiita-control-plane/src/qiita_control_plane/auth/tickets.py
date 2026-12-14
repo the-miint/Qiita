@@ -42,6 +42,7 @@ _MEMBERS_TABLES = frozenset({READ_BLOCK_TABLE, READ_MASKED_BLOCK_TABLE})
 # A table absent from this mapping takes no projection at all: the data plane
 # streams every column and rejects a list outright.
 _PROJECTION_COLUMNS: dict[str, frozenset[str]] = {
+    "reference_sequences": frozenset({"feature_idx", "sequence_hash", "sequence_length_bp"}),
     "alignment_visible": frozenset(
         {
             "alignment_idx",

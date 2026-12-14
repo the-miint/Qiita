@@ -98,6 +98,11 @@ def feature_lengths_table_sql(source: str) -> str:
     )
 
 
+# The columns that a consumer of a reference_sequences stream's lengths reads, and
+# that its ticket projects the stream to.
+LENGTH_COLUMNS: tuple[str, ...] = ("feature_idx", "sequence_length_bp")
+
+
 def genome_lengths_table_sql(source: str) -> str:
     """Roll per-feature lengths from `source` (the caller's reference_sequences
     stream, columns `(feature_idx, sequence_length_bp)`) up to per-genome

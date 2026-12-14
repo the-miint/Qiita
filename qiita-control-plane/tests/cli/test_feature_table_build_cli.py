@@ -500,10 +500,12 @@ def _patched(
         rec["ticket_cohort"] = list(prep_sample_idx)
         return _ALIGNMENT_TICKET
 
-    def _reference_ticket(base_url, token, *, reference_idx, table):
+    def _reference_ticket(base_url, token, *, reference_idx, table, columns=None):
         """One helper signs every reference table now, so the fake dispatches on the
-        table name the same way the route does."""
+        table name the same way the route does. Only the lengths stream is projected,
+        to the columns the lengths tables read."""
         rec["reference_idx"] = reference_idx
+        assert columns == (ft.LENGTH_COLUMNS if table == ftc._SEQUENCES_TABLE else None)
         if table == ftc._TAXONOMY_TABLE:
             rec["taxonomy_minted"] += 1
             return _TAXONOMY_TICKET

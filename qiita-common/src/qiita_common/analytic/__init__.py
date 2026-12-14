@@ -202,6 +202,7 @@ from .sidecar import (
 )
 from .stage import (
     ALIGNMENT_COLUMNS,
+    LENGTH_COLUMNS,
     alignment_table_sql,
     feature_lengths_table_sql,
     genome_lengths_table_sql,
@@ -218,6 +219,7 @@ from .write import (
 
 __all__ = [
     "ALIGNMENT_COLUMNS",
+    "LENGTH_COLUMNS",
     "ALIGNMENT_TABLE",
     "AlignmentGate",
     "BIOM_GENERATED_BY",

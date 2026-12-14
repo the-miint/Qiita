@@ -677,7 +677,7 @@ def _create_assembly_run_doget_ticket(
 
 
 def create_reference_doget_ticket(
-    base_url: str, token: str, *, reference_idx: int, table: str
+    base_url: str, token: str, *, reference_idx: int, table: str, columns=None
 ) -> bytes:
     """Mint a whole-reference DoGet ticket for one of the reference's lake tables.
 
@@ -689,9 +689,13 @@ def create_reference_doget_ticket(
 
     Parameterized by `table` rather than one helper per table: the route already signs
     every reference table this recipe reads, and the two calls differ in nothing else.
+    `columns` projects the stream, for a table that takes a projection.
     """
     path = f"{PATH_REFERENCE_PREFIX}{PATH_REFERENCE_DOGET.format(reference_idx=reference_idx)}"
-    resp = _common.call("POST", base_url, token, path, json={"table": table})
+    body: dict[str, Any] = {"table": table}
+    if columns is not None:
+        body["columns"] = list(columns)
+    resp = _common.call("POST", base_url, token, path, json=body)
     return base64.b64decode(resp["ticket"])
 
 
@@ -2512,12 +2516,12 @@ def _run_build(
         # whole-reference read that costs a ticket mint and a small aggregate, so a
         # failure in it should not come after a cohort's worth of alignment rows have
         # already crossed the wire. Same order as the server-side job.
-        def _reference_stream(*, table: str, relation: str, table_sql) -> None:
+        def _reference_stream(*, table: str, relation: str, table_sql, columns=None) -> None:
             _stage_from_stream(
                 con,
                 flight_client,
                 create_reference_doget_ticket(
-                    args.base_url, token, reference_idx=reference_idx, table=table
+                    args.base_url, token, reference_idx=reference_idx, table=table, columns=columns
                 ),
                 relation=relation,
                 table_sql=table_sql,
@@ -2533,6 +2537,7 @@ def _run_build(
             _reference_stream(
                 table=_SEQUENCES_TABLE,
                 relation=_LENGTHS_STREAM,
+                columns=ft.LENGTH_COLUMNS,
                 table_sql=(
                     ft.feature_lengths_table_sql if circular_gate else ft.genome_lengths_table_sql
                 ),

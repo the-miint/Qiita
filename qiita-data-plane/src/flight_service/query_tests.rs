@@ -1702,24 +1702,45 @@ fn projection_allowlist_matches_the_alignment_ddl() {
     );
 }
 
-/// The membership-JOIN arm of `build_query` hardcodes `SELECT t.*`, so a
-/// projection reaching it would be silently dropped and the stream would carry
-/// wider rows than the ticket signed.
-///
-/// Today nothing can: no joined table has an allowlist. That is an invariant,
-/// not a coincidence, and this is where it is enforced — adding an allowlist to
-/// a joined table fails here, at unit time, instead of at runtime behind a
-/// guard someone may have decided was dead code.
+/// A projection on a membership-JOIN table reaches the SELECT, qualified with the
+/// base alias under the JOIN, whichever arm the filter takes; with
+/// no list the joined arm still streams the base table's whole row and nothing of
+/// the membership table.
 #[test]
-fn no_membership_join_table_has_a_projection_allowlist() {
-    for table in MEMBERSHIP_JOIN_TABLES {
-        assert!(
-            projection_rule(table).is_none(),
-            "{table} takes the membership JOIN, whose SELECT t.* would silently \
-             drop a projection — teach build_query to qualify the columns with \
-             the base alias before giving it an allowlist"
-        );
-    }
+fn a_reference_sequences_projection_survives_the_membership_join() {
+    let lengths = columns(&["feature_idx", "sequence_length_bp"]);
+    let joined = filter_of(&[
+        ("reference_idx", vec![serde_json::json!(5)]),
+        (
+            "feature_idx",
+            vec![serde_json::json!(7), serde_json::json!(9)],
+        ),
+    ]);
+    let (sql, _) = build_query("reference_sequences", &joined, &[], &lengths).unwrap();
+    assert!(
+        sql.starts_with("SELECT t.feature_idx, t.sequence_length_bp FROM"),
+        "got: {sql}"
+    );
+    let (sql, _) = build_query("reference_sequences", &joined, &[], &[]).unwrap();
+    assert!(sql.starts_with("SELECT t.* FROM"), "got: {sql}");
+    let direct = filter_of(&[("feature_idx", vec![serde_json::json!(7)])]);
+    let (sql, _) = build_query("reference_sequences", &direct, &[], &lengths).unwrap();
+    assert!(
+        sql.starts_with("SELECT feature_idx, sequence_length_bp FROM"),
+        "got: {sql}"
+    );
+    let err = build_query(
+        "reference_sequences",
+        &joined,
+        &[],
+        &columns(&["chunk_data"]),
+    )
+    .expect_err("a column off the allowlist");
+    assert!(
+        err.message().contains("unknown projection column"),
+        "{}",
+        err.message()
+    );
 }
 
 #[test]

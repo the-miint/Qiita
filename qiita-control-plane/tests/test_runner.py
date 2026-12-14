@@ -4983,9 +4983,10 @@ async def test_stage_shard_roster_scopes_ticket_to_shard(
 
     captured: dict = {}
 
-    def fake_sign(*, table, filter, secret):
+    def fake_sign(*, table, filter, columns, secret):
         captured["table"] = table
         captured["filter"] = filter
+        captured["columns"] = columns
         return b"ticket-bytes"
 
     def fake_doget(_url, _ticket, out_path):
@@ -5015,6 +5016,7 @@ async def test_stage_shard_roster_scopes_ticket_to_shard(
         )
         assert captured["table"] == "reference_sequences"
         assert captured["filter"]["reference_idx"] == [reference_idx]
+        assert captured["columns"] == ["feature_idx", "sequence_length_bp"]
         # Exactly shard 0's features — not shard 1's, not the NULL-shard one.
         assert sorted(captured["filter"]["feature_idx"]) == sorted([fA, fB])
         assert out == {

@@ -41,6 +41,7 @@ _None yet._
 ### Notes (no host action)
 
 - A `qiita` or `qiita-admin` installed after this merges fails its exports and builds against a data plane that has not been deployed yet; one installed before keeps working after the deploy (the data plane keeps `count_doget`, and an old client reads the row-count batch as zero more rows).
+- `POST /reference/{reference_idx}/ticket/doget` takes an optional `columns` projection (`reference_sequences` takes one; any other table answers 422 to it); a request without it signs the same ticket as before.
 - (#1042) `GET /biosample/{biosample_idx}/study/list` admits any caller who may read the biosample and lists only the studies they may read (no `study_idx` where only a public default admits them); a retired biosample answers 404 to admins too. Both sample study lists add `export_entity_id`, `title` and `record_view` to each row.
 - (#1062) `POST /sequencing-run/{R}/sequenced-pool/{P}/sequenced-sample` and `PATCH /sequenced-sample/{idx}` answer `422` to an `ena_run_accession` that is not a run accession (`SRR`/`ERR`/`DRR` followed by digits). Rows already stored are not touched.
 

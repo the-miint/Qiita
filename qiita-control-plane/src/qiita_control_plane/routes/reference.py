@@ -1226,9 +1226,14 @@ async def create_doget_ticket(
     if body.feature_idx:
         filter["feature_idx"] = body.feature_idx
 
-    ticket_bytes = sign_ticket(
-        table=body.table,
-        filter=filter,
-        secret=signing_key,
-    )
+    try:
+        ticket_bytes = sign_ticket(
+            table=body.table,
+            filter=filter,
+            columns=body.columns,
+            secret=signing_key,
+        )
+    except ValueError as exc:
+        # A projection the table does not take, or a column it does not have.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return DoGetTicketResponse(ticket=base64.b64encode(ticket_bytes).decode())

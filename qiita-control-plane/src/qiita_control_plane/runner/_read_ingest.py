@@ -10,6 +10,7 @@ from typing import Any
 import asyncpg
 import duckdb
 from qiita_common.actions import BCL_CONVERT_SAMPLE_MAP_KEY
+from qiita_common.analytic import LENGTH_COLUMNS
 from qiita_common.api_paths import (
     compute_reads_staging_path,
 )
@@ -115,7 +116,7 @@ def _do_get_reference_sequences_roster(
     data_plane_url: str, ticket_bytes: bytes, out_path: Path
 ) -> int:
     """Synchronous Flight DoGet of a feature-scoped `reference_sequences` slice,
-    written to a `(feature_idx BIGINT, sequence_length_bp BIGINT)` roster Parquet
+    projected to and written as a `(feature_idx BIGINT, sequence_length_bp BIGINT)` roster Parquet
     at `out_path`. Runs in a thread executor (pyarrow.flight is sync); isolated
     so `_stage_shard_roster`'s unit test stubs the whole seam. Returns the row
     count (the shard's feature count that has a sequence)."""
@@ -123,11 +124,7 @@ def _do_get_reference_sequences_roster(
     import pyarrow.parquet as pq  # noqa: PLC0415
 
     with flight.FlightClient(data_plane_url) as client:
-        table = read_all_counted(client, ticket_bytes, name="reference_sequences")
-    # Project to exactly the roster columns the build jobs expect (drop
-    # sequence_hash) — the shard build reads `feature_idx` to scope its own chunk
-    # stream and `sequence_length_bp` for plan() sizing.
-    roster = table.select(["feature_idx", "sequence_length_bp"])
+        roster = read_all_counted(client, ticket_bytes, name="reference_sequences")
     pq.write_table(roster, str(out_path), compression=PARQUET_COMPRESSION_INTERMEDIATE)
     return roster.num_rows
 
@@ -174,6 +171,9 @@ async def _stage_shard_roster(
             lambda: sign_ticket(
                 table=_REFERENCE_SEQUENCES_TABLE,
                 filter={"reference_idx": [reference_idx], "feature_idx": feature_idxs},
+                # The shard build reads `feature_idx` to scope its own chunk stream
+                # and `sequence_length_bp` for plan() sizing.
+                columns=list(LENGTH_COLUMNS),
                 secret=signing_key,
             ),
             lambda ticket: _runner_pkg._do_get_reference_sequences_roster(

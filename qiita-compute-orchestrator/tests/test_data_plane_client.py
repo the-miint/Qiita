@@ -322,29 +322,37 @@ async def test_open_alignment_stream_composes_ticket_and_stream(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("opener", "table", "relation"),
+    ("opener", "table", "relation", "columns"),
     [
-        # Coverage needs every contig's length, including unaligned ones.
-        ("open_reference_sequences_stream", "reference_sequences", "reference_lengths"),
-        ("open_reference_taxonomy_stream", TAXONOMY_SOURCE_TABLE, "reference_taxonomy"),
+        # Coverage needs every contig's length, including unaligned ones; only the
+        # lengths are read, so the stream is projected to them.
+        (
+            "open_reference_sequences_stream",
+            "reference_sequences",
+            "reference_lengths",
+            ("feature_idx", "sequence_length_bp"),
+        ),
+        ("open_reference_taxonomy_stream", TAXONOMY_SOURCE_TABLE, "reference_taxonomy", None),
     ],
 )
 async def test_whole_reference_openers_mint_an_unscoped_ticket(
-    monkeypatch, opener, table, relation
+    monkeypatch, opener, table, relation, columns
 ):
     """Each whole-reference opener mints a ticket for its table with no feature_idx
-    scope and streams it under its relation name."""
+    scope, projected where it reads only some columns, and streams it under its
+    relation name."""
     captured: dict = {}
 
     @asynccontextmanager
     async def fake_make_cp_client():
         yield object()
 
-    async def fake_fetch(*, http, reference_idx, table, feature_idx):
+    async def fake_fetch(*, http, reference_idx, table, feature_idx, columns):
         captured["fetch"] = {
             "reference_idx": reference_idx,
             "table": table,
             "feature_idx": feature_idx,
+            "columns": columns,
         }
         return b"signed-ticket"
 
@@ -365,7 +373,12 @@ async def test_whole_reference_openers_mint_an_unscoped_ticket(
     async with getattr(dpc, opener)(object(), reference_idx=9) as rel:
         assert rel == relation
 
-    assert captured["fetch"] == {"reference_idx": 9, "table": table, "feature_idx": None}
+    assert captured["fetch"] == {
+        "reference_idx": 9,
+        "table": table,
+        "feature_idx": None,
+        "columns": columns,
+    }
     assert captured["ticket_bytes"] == b"signed-ticket"
 
 

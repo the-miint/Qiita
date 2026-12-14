@@ -274,6 +274,8 @@ class DoGetTicketRequest(BaseModel):
     feature_idx: list[Annotated[int, Field(gt=0)]] | None = Field(
         default=None, min_length=1, max_length=MAX_DOGET_FEATURE_IDX
     )
+    # Optional projection, for a table that takes one; omitted ⇒ every column.
+    columns: ProjectionColumns | None = None
     model_config = ConfigDict(extra="forbid")
 
 
