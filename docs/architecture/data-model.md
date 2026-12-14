@@ -316,16 +316,17 @@ to a study the caller cannot read.
 
 A biosample's global record (`GET /api/v1/biosample/{idx}`) is readable by its
 owner, and through any one active link to a study whose data the caller may
-read.
+read. Its study list (`GET /api/v1/biosample/{idx}/study/list`) admits the same
+callers, and below the bypass role lists only the linked studies whose data the
+caller may read.
 
 ### What a tier reads of a study's own record
 
 This is the definition, and it supersedes, for the study's own record, the
 comment on `qiita.study` in the applied migration `20260501000006_study.sql`
 (an applied migration cannot be edited in place). It is enforced by
-`auth.guards.study_record_view`, which `GET /api/v1/study/{idx}` and the
-`GET /api/v1/study` listing both decide through; the listing's query repeats it
-for search (see `study_record_view`).
+`auth.guards.study_record_view`; the `GET /api/v1/study` listing's query
+repeats it for search (see `study_record_view`).
 
 A caller's tier on a study is their `qiita.study_access` row (`admin` for the
 study's owner, with or without a row), or `public` when they hold none. The
@@ -343,7 +344,8 @@ reach. The public view is what a reader outside the study sees of a public
 study: what describes it, without its internal idxs, notes, extra metadata or
 submission state. It also leaves out `updated_at`, which moves when a field it
 leaves out changes. Its `GET /api/v1/study` row carries neither `study_idx` nor
-`updated_at`; `export_entity_id` is the handle. Two places still return a
+`updated_at`, and its biosample study-list row carries no `study_idx`;
+`export_entity_id` is the handle. Two places still return a
 `study_idx` to such a caller: the listing's cursor, `next_after_study_idx`, and
 `POST /api/v1/study/lookup`.
 
