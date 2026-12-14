@@ -700,7 +700,6 @@ pub(super) fn build_query(
                 "filter column {col:?} has empty values list"
             )));
         }
-        // Build IN clause with integer values only
         let int_values: Vec<i64> = values
             .iter()
             .map(|v| {
@@ -711,24 +710,18 @@ pub(super) fn build_query(
                 })
             })
             .collect::<Result<_, _>>()?;
-        let csv = int_values
-            .iter()
-            .map(|v| v.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-
         if needs_membership_join && col == "reference_idx" {
             // Applied as a WHERE on the joined membership table alias.
-            where_clauses.push(format!("m.reference_idx IN ({csv})"));
+            where_clauses.push(member_of("m.reference_idx", &int_values));
         } else if needs_membership_join {
             // Under the membership JOIN, feature_idx exists on BOTH the base
             // table (t) and the membership table (m), so an unqualified
             // reference is ambiguous — a combined {reference_idx, feature_idx}
             // filter (what the CP's feature_idx-scoped DoGet ticket mints)
             // would otherwise fail to bind. Qualify with the base alias.
-            where_clauses.push(format!("t.{col} IN ({csv})"));
+            where_clauses.push(member_of(&format!("t.{col}"), &int_values));
         } else {
-            where_clauses.push(format!("{col} IN ({csv})"));
+            where_clauses.push(member_of(col, &int_values));
         }
     }
 
@@ -762,6 +755,36 @@ pub(super) fn build_query(
         format!("SELECT {select_list} FROM {full_table} WHERE {where_str}")
     };
     Ok((sql, full_table))
+}
+
+/// The predicate that `column` is one of `values` (non-empty, signature-verified).
+///
+/// A gap-free run of values becomes a `BETWEEN`. Any other list of more than one value
+/// becomes `IN (SELECT unnest([...]))`, not a literal `IN` list, because DuckDB plans a
+/// literal list with gaps as a MARK join above the scan. Measured on DuckDB 2.0.0
+/// against a 200-file lake (the query alone): a 30,000-feature roster spread over the
+/// identity space read `reference_sequence_chunks` in 727 ms as a literal list and in
+/// 297 ms as an unnested array (10,000: 264 ms and 144 ms; at 100 or fewer the two
+/// tie). DuckDB already plans a gap-free literal list as a range, and the unnested
+/// array would make that 1.7 times slower. It stays an `IN` predicate rather than a
+/// SEMI JOIN because it is one conjunct of the ticket's shared WHERE clause.
+fn member_of(column: &str, values: &[i64]) -> String {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let (first, last) = (sorted[0], sorted[sorted.len() - 1]);
+    if sorted.len() == 1 {
+        format!("{column} IN ({first})")
+    } else if i128::from(last) - i128::from(first) + 1 == sorted.len() as i128 {
+        format!("{column} BETWEEN {first} AND {last}")
+    } else {
+        let csv = sorted
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("{column} IN (SELECT unnest([{csv}]::BIGINT[]))")
+    }
 }
 
 /// Build the `read_masked` DoGet: a call to the table macro, not a filtered SELECT.

@@ -411,7 +411,7 @@ fn build_query_with_filter() {
         ],
     );
     let (sql, _) = build_query("reference_sequences", &filter, &[], &[]).unwrap();
-    assert!(sql.contains("feature_idx IN (1,2,3)"));
+    assert!(sql.contains("feature_idx BETWEEN 1 AND 3"), "got: {sql}");
 }
 
 #[test]
@@ -485,12 +485,12 @@ fn build_query_chunks_reference_and_feature_idx_qualifies_columns() {
     );
     assert!(sql.contains("m.reference_idx IN (5)"), "got: {sql}");
     assert!(
-        sql.contains("t.feature_idx IN (800001,800002)"),
+        sql.contains("t.feature_idx BETWEEN 800001 AND 800002"),
         "feature_idx must be qualified with the base alias under the JOIN, got: {sql}"
     );
-    // No unqualified `feature_idx IN` clause (the ambiguous form).
+    // No unqualified `feature_idx` clause (the ambiguous form).
     assert!(
-        !sql.contains(" feature_idx IN ("),
+        !sql.contains(" feature_idx BETWEEN"),
         "unqualified feature_idx clause is ambiguous under the JOIN, got: {sql}"
     );
 }
@@ -887,7 +887,10 @@ fn build_query_alignment_visible_gets_projection_and_scope() {
         "the view must get the ticket's signed columns, got: {sql}"
     );
     assert!(sql.contains("alignment_idx IN (7)"), "got: {sql}");
-    assert!(sql.contains("prep_sample_idx IN (3,4)"), "got: {sql}");
+    assert!(
+        sql.contains("prep_sample_idx BETWEEN 3 AND 4"),
+        "got: {sql}"
+    );
     assert!(
         !sql.contains("JOIN"),
         "no membership JOIN for the view, got: {sql}"
@@ -2726,4 +2729,57 @@ fn build_query_reference_genome_map_serves_one_references_pairs() {
             "{why} must be refused"
         );
     }
+}
+
+// A ticket's value list becomes the predicate DuckDB plans best for its shape: one
+// value stays a literal, a gap-free run a range, and anything else an unnested
+// array, sorted and deduplicated, never a literal list with gaps.
+#[test]
+fn member_of_picks_the_predicate_for_the_list_shape() {
+    assert_eq!(member_of("feature_idx", &[42]), "feature_idx IN (42)");
+    assert_eq!(member_of("feature_idx", &[42, 42]), "feature_idx IN (42)");
+    assert_eq!(
+        member_of("t.feature_idx", &[5, 3, 4]),
+        "t.feature_idx BETWEEN 3 AND 5"
+    );
+    assert_eq!(
+        member_of("feature_idx", &[9, 1, 5, 1]),
+        "feature_idx IN (SELECT unnest([1,5,9]::BIGINT[]))"
+    );
+    assert_eq!(
+        member_of("feature_idx", &[i64::MIN, i64::MAX]),
+        format!(
+            "feature_idx IN (SELECT unnest([{},{}]::BIGINT[]))",
+            i64::MIN,
+            i64::MAX
+        )
+    );
+}
+
+// The unnested array selects exactly the rows the literal list does.
+#[test]
+fn member_of_selects_what_a_literal_list_selects() {
+    let conn = duckdb::Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE t AS SELECT range AS feature_idx FROM range(100)")
+        .unwrap();
+    let values = [97, 3, 50, 3, 11, 12, 200];
+    let rows = |predicate: &str| -> Vec<i64> {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT feature_idx FROM t WHERE {predicate} ORDER BY 1"
+            ))
+            .unwrap();
+        stmt.query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows(&member_of("feature_idx", &values)),
+        rows("feature_idx IN (97, 3, 50, 3, 11, 12, 200)")
+    );
+    assert_eq!(
+        rows(&member_of("feature_idx", &[11, 12, 13])),
+        vec![11, 12, 13]
+    );
 }
