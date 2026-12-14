@@ -301,8 +301,8 @@ fn replace_key_delete_sql(table: &str, keys: &[&str], n_files: usize) -> String 
 /// with a contiguous incoming key set: a whole registration transaction (lock
 /// UPDATE + replace-by-key DELETE + one `ducklake_add_data_files`, without the
 /// ledger INSERT) takes ~14 ms against a lake that already holds the incoming
-/// keys, ~7 ms when it does not, the whole transaction measured at the pool's threads
-/// (it now runs only the DELETE at them: `pool::LakeWriter::delete_at_pool_threads`).
+/// keys, ~7 ms when it does not, measured with the whole transaction at the pool's
+/// threads; only the DELETE runs at them (`pool::LakeWriter::delete_at_pool_threads`).
 /// Writers that delete from a replace-keyed table reach COMMIT one at a time
 /// (`crate::lake_locks`). This budget bounds a writer's retries after a lost
 /// COMMIT; it does not include time spent waiting for the lake locks.

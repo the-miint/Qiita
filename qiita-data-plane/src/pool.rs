@@ -629,8 +629,7 @@ impl LakeWriter {
 
     /// Run the DELETE `sql` at the pool's thread count, then return the borrow to one
     /// thread, and give the rows deleted. A DuckLake DELETE adds delete files and leaves
-    /// data files as they are (pinned against the test catalog in `pool_tests`), so it
-    /// cannot reorder rows at rest; anything
+    /// data files as they are (measured), so it cannot reorder rows at rest; anything
     /// else is refused, since an INSERT at more than one thread would. The return to
     /// one thread is checked, and its failure is reported even when the DELETE failed
     /// too: a borrow left at the pool's threads would run its next INSERT at them.
