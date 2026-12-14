@@ -481,6 +481,10 @@ async def list_sequenced_pools(
     )
 
 
+# The sequenced_samples every pool rollup counts (aliases `ss`, `ps`): a retired or
+# ENA-flagged one counts in none of them.
+_ACTIVE_POOL_SAMPLE = "ps.retired IS NOT TRUE AND ss.ena_status IS NULL"
+
 # The compute-on-read read-metric aggregate column list — the SAME expressions
 # for the pool rollup and the run-level rollup, factored here so the two report an
 # IDENTICAL PoolReadMetrics shape and can never drift. Every aggregate references
@@ -490,46 +494,43 @@ async def list_sequenced_pools(
 # non-aggregate metadata columns the pool caller also selects. No leading/trailing
 # comma so a caller splices it between its own SELECT list and FROM.
 #
-# Each aggregate carries `FILTER (WHERE ps.retired IS NOT TRUE AND ss.ena_status
-# IS NULL)` so a retired or ENA-flagged prep_sample contributes to no sum or
-# count. The SUMs cast `::bigint` (SUM of BIGINT is NUMERIC in Postgres) so
-# asyncpg hands back plain ints. The read-outcome breakdown partitions
-# sample_count — count(ss.idx) (not count(*)) so a zero-sample scope's
-# LEFT-JOIN'd all-NULL phantom row contributes 0 to every bucket; "processed"
-# = raw IS NOT NULL (the indicator samples_with_metrics counts), and among processed
-# the split keys on quality_filtered (COALESCE NULL->0 so a processed-but-null count
-# lands in zero_reads, keeping the three buckets summing to sample_count).
-_READ_METRIC_SCOPE = "ps.retired IS NOT TRUE AND ss.ena_status IS NULL"
-
+# Each aggregate carries `FILTER (WHERE _ACTIVE_POOL_SAMPLE)`. The SUMs cast
+# `::bigint` (SUM of BIGINT is NUMERIC in Postgres) so asyncpg hands back plain ints.
+# The read-outcome breakdown partitions sample_count — count(ss.idx) (not count(*))
+# so a zero-sample scope's LEFT-JOIN'd all-NULL phantom row contributes 0 to every
+# bucket; "processed" = raw IS NOT NULL (the indicator samples_with_metrics counts),
+# and among processed the split keys on quality_filtered (COALESCE NULL->0 so a
+# processed-but-null count lands in zero_reads, keeping the three buckets summing to
+# sample_count).
 _READ_METRIC_AGGREGATE_COLUMNS = (
-    f" SUM(ss.raw_read_count_r1r2) FILTER (WHERE {_READ_METRIC_SCOPE})::bigint"
+    f" SUM(ss.raw_read_count_r1r2) FILTER (WHERE {_ACTIVE_POOL_SAMPLE})::bigint"
     "   AS raw_read_count_r1r2,"
-    f" SUM(ss.biological_read_count_r1r2) FILTER (WHERE {_READ_METRIC_SCOPE})::bigint"
+    f" SUM(ss.biological_read_count_r1r2) FILTER (WHERE {_ACTIVE_POOL_SAMPLE})::bigint"
     "   AS biological_read_count_r1r2,"
-    f" SUM(ss.quality_filtered_read_count_r1r2) FILTER (WHERE {_READ_METRIC_SCOPE})::bigint"
+    f" SUM(ss.quality_filtered_read_count_r1r2) FILTER (WHERE {_ACTIVE_POOL_SAMPLE})::bigint"
     "   AS quality_filtered_read_count_r1r2,"
-    f" SUM(ss.spikein_read_count_r1r2) FILTER (WHERE {_READ_METRIC_SCOPE})::bigint"
+    f" SUM(ss.spikein_read_count_r1r2) FILTER (WHERE {_ACTIVE_POOL_SAMPLE})::bigint"
     "   AS spikein_read_count_r1r2,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}) AS sample_count,"
-    f" count(ss.raw_read_count_r1r2) FILTER (WHERE {_READ_METRIC_SCOPE})"
+    f" count(ss.idx) FILTER (WHERE {_ACTIVE_POOL_SAMPLE}) AS sample_count,"
+    f" count(ss.raw_read_count_r1r2) FILTER (WHERE {_ACTIVE_POOL_SAMPLE})"
     "   AS samples_with_metrics,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {_ACTIVE_POOL_SAMPLE}"
     "   AND ss.raw_read_count_r1r2 IS NULL) AS samples_unprocessed,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {_ACTIVE_POOL_SAMPLE}"
     "   AND ss.raw_read_count_r1r2 IS NOT NULL"
     "   AND COALESCE(ss.quality_filtered_read_count_r1r2, 0) = 0) AS samples_zero_reads,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {_ACTIVE_POOL_SAMPLE}"
     "   AND ss.raw_read_count_r1r2 IS NOT NULL"
     "   AND COALESCE(ss.quality_filtered_read_count_r1r2, 0) > 0) AS samples_with_reads,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {_ACTIVE_POOL_SAMPLE}"
     "   AND bs.biosample_accession IS NOT NULL) AS samples_with_biosample_accession,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {_ACTIVE_POOL_SAMPLE}"
     "   AND bs.ena_sample_accession IS NOT NULL) AS samples_with_ena_sample_accession,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {_ACTIVE_POOL_SAMPLE}"
     "   AND ss.ena_experiment_accession IS NOT NULL) AS samples_with_ena_experiment_accession,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {_ACTIVE_POOL_SAMPLE}"
     "   AND ss.ena_run_accession IS NOT NULL) AS samples_with_ena_run_accession,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {_ACTIVE_POOL_SAMPLE}"
     "   AND bs.biosample_accession IS NOT NULL AND bs.ena_sample_accession IS NOT NULL"
     "   AND ss.ena_experiment_accession IS NOT NULL AND ss.ena_run_accession IS NOT NULL)"
     "   AS samples_fully_submitted_to_ena"
@@ -603,10 +604,9 @@ async def fetch_sequenced_pool_sample_qc_reports(
     two persisted QC-report JSONBs (raw / filtered), the prep_sample_idx, and the
     per-pool item id — the per-sample detail the merged pool QC report aggregates.
 
-    Excludes retired samples (`ps.retired IS NOT TRUE`) and ENA-flagged ones
-    (`ss.ena_status IS NULL`) to match the read-metric rollup's sample set, so
-    `sample_count` there and the length of this list agree on a fully-processed
-    pool. Ordered by prep_sample_idx for a stable response. Returns `[]` for a
+    Counts the `_ACTIVE_POOL_SAMPLE` sequenced_samples, as the read-metric rollup
+    does, so `sample_count` there and the length of this list agree on a
+    fully-processed pool. Ordered by prep_sample_idx for a stable response. Returns `[]` for a
     pool with no (non-retired, non-flagged) samples; the caller still 404s a
     missing pool via require_sequenced_pool_in_run + the rollup fetch. asyncpg
     returns JSONB as text, so the caller decodes each blob."""
@@ -615,8 +615,7 @@ async def fetch_sequenced_pool_sample_qc_reports(
         " ss.raw_qc_report, ss.filtered_qc_report"
         " FROM qiita.sequenced_sample ss"
         " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
-        " WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
-        "   AND ss.ena_status IS NULL"
+        f" WHERE ss.sequenced_pool_idx = $1 AND {_ACTIVE_POOL_SAMPLE}"
         " ORDER BY ss.prep_sample_idx",
         sequenced_pool_idx,
     )
@@ -696,12 +695,11 @@ async def fetch_sequenced_pool_completion(
     same reason. A residual is used rather than a positive predicate so the
     buckets provably sum to `sample_count`.
 
-    Retired samples are excluded (`ps.retired IS NOT TRUE`), and ENA-flagged
-    ones (`ss.ena_status IS NULL`), to match the other pool rollups' sample
-    set. Action ids are matched bare, never pinned to a
-    version. The in-flight set is bound from NON_TERMINAL_WORK_TICKET_STATES; it
-    appears only inside a bool_or in the target list, never in a WHERE, so no
-    partial-index predicate depends on its spelling.
+    Counts the `_ACTIVE_POOL_SAMPLE` sequenced_samples. Action ids are matched
+    bare, never pinned to a version. The in-flight set is bound from
+    NON_TERMINAL_WORK_TICKET_STATES; it appears only inside a bool_or in the
+    target list, never in a WHERE, so no partial-index predicate depends on its
+    spelling.
 
     `reference_idx` optionally scopes both sources to masks that used that host
     reference — as its rype OR its minimap2 reference, read from the mask's
@@ -745,7 +743,7 @@ async def fetch_sequenced_pool_completion(
         "  FROM qiita.sequenced_sample ss"
         "  JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         "  JOIN qiita.prep_protocol pp ON pp.idx = ps.prep_protocol_idx"
-        f"  WHERE ss.sequenced_pool_idx = $1 AND {_READ_METRIC_SCOPE}"
+        f"  WHERE ss.sequenced_pool_idx = $1 AND {_ACTIVE_POOL_SAMPLE}"
         "),"
         " ref_mask AS ("
         "  SELECT md.mask_idx FROM qiita.mask_definition md"
@@ -912,7 +910,7 @@ async def fetch_sequenced_pool_demux_state(
         "  OR EXISTS (SELECT 1 FROM qiita.sequenced_sample ss"
         "              JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         "              JOIN qiita.work_ticket o ON o.prep_sample_idx = ss.prep_sample_idx"
-        f"             WHERE ss.sequenced_pool_idx = $1 AND {_READ_METRIC_SCOPE}"
+        f"             WHERE ss.sequenced_pool_idx = $1 AND {_ACTIVE_POOL_SAMPLE}"
         "               AND o.action_id = ANY($8::text[]))"
         "    AS has_other_ingest"
         " FROM qiita.work_ticket"
@@ -967,8 +965,7 @@ async def fetch_sequenced_pool_sample_exceptions(
         " FROM qiita.sequenced_sample ss"
         " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         " JOIN qiita.biosample bs ON bs.idx = ps.biosample_idx"
-        " WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
-        "   AND ss.ena_status IS NULL"
+        f" WHERE ss.sequenced_pool_idx = $1 AND {_ACTIVE_POOL_SAMPLE}"
         "   AND ("
         "     ss.raw_read_count_r1r2 IS NULL"
         "     OR COALESCE(ss.quality_filtered_read_count_r1r2, 0) = 0"
@@ -1010,8 +1007,7 @@ async def fetch_sequenced_pool_read_mask_ticket_state_counts(
         " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         " JOIN qiita.work_ticket wt ON wt.prep_sample_idx = ss.prep_sample_idx"
         "   AND wt.action_id = $2"
-        " WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
-        "   AND ss.ena_status IS NULL"
+        f" WHERE ss.sequenced_pool_idx = $1 AND {_ACTIVE_POOL_SAMPLE}"
         " GROUP BY wt.state",
         sequenced_pool_idx,
         READ_MASK_ACTION_ID,
@@ -1041,8 +1037,7 @@ async def fetch_sequenced_pool_read_mask_coverage(
         "  )) AS samples_with_ticket"
         " FROM qiita.sequenced_sample ss"
         " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
-        " WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
-        "   AND ss.ena_status IS NULL",
+        f" WHERE ss.sequenced_pool_idx = $1 AND {_ACTIVE_POOL_SAMPLE}",
         sequenced_pool_idx,
         READ_MASK_ACTION_ID,
     )
