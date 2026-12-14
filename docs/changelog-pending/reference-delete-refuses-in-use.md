@@ -8,7 +8,7 @@
   and for a mask's `resolved_syndna.reference_idx`, which blocks whatever the mask's
   status because the SynDNA export still reads it; the `409` counts those masks apart.
   A stored value counts when it reads as a number equal to the reference_idx (`"17"`,
-  `" 17"`, `"0x11"`, `17.0`).
+  `" 17"`, `"0x11"`, `17.0`); the check needs Postgres 16 or later.
   Returning a run or mask to active is refused (`409`) if a reference it names is gone,
   and so is a settings edit (`PATCH /admin/definition-settings/{kind}/{idx}`, reason
   `reference_missing`) of a run, mask or alignment that adds one; an edit naming a

@@ -58,12 +58,11 @@ _REFERENCE_SETTING_SUFFIX = "reference_idx"
 
 def _names_reference_sql(value_text: str) -> str:
     """A SQL predicate: true when `value_text` reads as a number equal to `$1`, NULL when it
-    does not read as one. Every spelling that `::bigint` accepts in the reads this mirrors
-    (`SYNDNA_REFERENCE_SQL` in `repositories/syndna_read_count.py` and the host-key reads
-    in `repositories/sequencing_run.py`) counts ("17", " 17", "+17", "0x11", "1_7"), since
-    `numeric` accepts them too, and so does any number equal to it (17.0, "1.7e1"), which
-    covers more than those reads resolve. A value of any other shape, or one too long for
-    `numeric`, is skipped rather than a cast error for every delete. `pg_input_is_valid`,
+    does not read as one. It counts every spelling `::bigint` accepts ("17", " 17", "+17",
+    "0x11", "1_7"), as the readers' casts do (`SYNDNA_REFERENCE_SQL`, the host-key reads in
+    `repositories/sequencing_run.py`, the sylph reads), and any equal number (17.0,
+    "1.7e1"), which is more than those resolve. A value of any other shape, or one too long
+    for `numeric`, is skipped rather than a cast error for every delete. `pg_input_is_valid`,
     and `numeric`'s non-decimal spellings, need Postgres 16 or later."""
     return (
         f"CASE WHEN pg_input_is_valid({value_text}, 'numeric')"
@@ -387,7 +386,7 @@ async def assert_reference_deletable(
     # cannot see it; the processing params name the reference, as an alignment
     # definition's do. Blocks even with force, for the same reason.
     sylph_profiles = await conn.fetchval(
-        "SELECT count(*) FROM qiita.processing WHERE (params->>$2)::bigint = $1",
+        f"SELECT count(*) FROM qiita.processing WHERE {_names_reference_sql('params->>$2')}",
         reference_idx,
         SYLPH_REFERENCE_IDX_BINDING,
     )
