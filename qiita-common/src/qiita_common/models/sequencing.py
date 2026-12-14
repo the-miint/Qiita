@@ -991,8 +991,8 @@ contract lives on
 `qiita_control_plane.repositories.block.fetch_mask_sample_state`.
 
 Consumers of masked reads act only on `'completed'`. Absence of a state is not
-`'pass'`: `MaskedReadExportSample.mask_state` is `None` when no gate row exists,
-and the DoGet ticket route 409s that case the same as `'pending'`.
+`'pass'`: the DoGet ticket routes refuse a prep_sample with no gate row (409) as
+they refuse `'pending'`.
 
 `'invalidated'` is per-RUN, and deliberately not the same judgment as
 `MaskDefinitionStatus.DEPRECATED`, which is per-CONFIG: a sound config can
