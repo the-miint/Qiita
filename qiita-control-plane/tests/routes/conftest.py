@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 from functools import partial
-from typing import NamedTuple, get_args
+from typing import Literal, NamedTuple, get_args
 
 import pytest
 import pytest_asyncio
@@ -38,7 +38,6 @@ from qiita_common.models import FieldDataType, StudyRecordView
 from qiita_common.models.reference import Tier
 
 from qiita_control_plane.auth.guards import no_read_path_detail, resource_not_found_detail
-from qiita_control_plane.repositories import UpdatableTable
 from qiita_control_plane.repositories._sample_helpers import EntityMetadataSpec, SampleEntityKind
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
@@ -1295,7 +1294,10 @@ async def assert_sample_study_list(
 # ---------------------------------------------------------------------------
 
 
-async def etag_for_row(pool, *, table: UpdatableTable, row_idx: int) -> str:
+UpdatedAtEtagTable = Literal["qiita.biosample", "qiita.study"]
+
+
+async def etag_for_row(pool, *, table: UpdatedAtEtagTable, row_idx: int) -> str:
     """Build the quoted ISO-8601 ETag a PATCH route emits for a row whose
     ETag is its own updated_at.
 
@@ -1305,8 +1307,8 @@ async def etag_for_row(pool, *, table: UpdatableTable, row_idx: int) -> str:
     behavior; the on-the-wire wording matches the routes'.
     """
     # Python does not enforce Literal at runtime; the f-string below is raw SQL.
-    if table not in get_args(UpdatableTable):
-        raise ValueError(f"etag_for_row rejects non-updatable table: {table!r}")
+    if table not in get_args(UpdatedAtEtagTable):
+        raise ValueError(f"etag_for_row rejects table: {table!r}")
     updated_at = await pool.fetchval(f"SELECT updated_at FROM {table} WHERE idx = $1", row_idx)
     return f'"{updated_at.isoformat()}"'
 
