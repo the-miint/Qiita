@@ -43,6 +43,7 @@ _None yet._
 ### Notes (no host action)
 
 - (#1037) `download_integrity_check` (per run in `GET /ena-import-batch/{idx}`) has a new value, `fastq_md5_skipped`: a run from ENA with a FASTQ miint read without checking its md5, most often because ENA lists no `fastq_md5` for it. Such runs used to read `fastq_md5`; a client that treats that value as "md5-checked" should treat the new one as not. The job reads it from the warning duckdb-miint#536 added, so a staged miint before that build keeps recording `fastq_md5` for them, and one before duckdb-miint#556 does so for a `PAIRED` run whose second FASTQ is empty.
+- (#1042) `GET /biosample/{biosample_idx}/study/list` admits any caller who may read the biosample and lists only the studies they may read (no `study_idx` where only a public default admits them); a retired biosample answers 404 to admins too. Both sample study lists add `export_entity_id`, `title` and `record_view` to each row.
 - (#1062) `POST /sequencing-run/{R}/sequenced-pool/{P}/sequenced-sample` and `PATCH /sequenced-sample/{idx}` answer `422` to an `ena_run_accession` that is not a run accession (`SRR`/`ERR`/`DRR` followed by digits). Rows already stored are not touched.
 
 ## Deployed history
