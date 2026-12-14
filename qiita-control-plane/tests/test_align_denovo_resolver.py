@@ -34,9 +34,9 @@ from qiita_control_plane.runner._alignment import (
     PRESET_BINDING,
     _create_alignment_gate_pending,
     _require_assembly_subject,
-    _require_masked_query,
     _resolve_denovo_alignment_idx,
 )
+from qiita_control_plane.runner._mask import _require_mask_completed
 from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
     seed_legacy_mask_definition,
@@ -187,18 +187,24 @@ async def test_only_a_completed_mask_admits_the_ticket(sample):
     )
 
     with pytest.raises(Exception, match="is not masked-complete"):
-        await _require_masked_query(pool, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx)
+        await _require_mask_completed(
+            pool, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx, binding=ALIGN_MASK_IDX_BINDING
+        )
 
     async with pool.acquire() as conn, conn.transaction():
         await create_mask_sample_pending(
             conn, mask_idx=mask_idx, prep_sample_idxs=[prep_sample_idx]
         )
     with pytest.raises(Exception, match="is not masked-complete"):
-        await _require_masked_query(pool, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx)
+        await _require_mask_completed(
+            pool, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx, binding=ALIGN_MASK_IDX_BINDING
+        )
 
     async with pool.acquire() as conn, conn.transaction():
         await upsert_mask_sample_completed(conn, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx)
-    await _require_masked_query(pool, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx)
+    await _require_mask_completed(
+        pool, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx, binding=ALIGN_MASK_IDX_BINDING
+    )
 
 
 async def test_the_same_params_resolve_to_the_same_alignment_idx(sample):

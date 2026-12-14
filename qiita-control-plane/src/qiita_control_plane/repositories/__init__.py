@@ -19,6 +19,7 @@ UpdatableTable = Literal[
     "qiita.biosample",
     "qiita.biosample_study_field",
     "qiita.prep_sample_study_field",
+    "qiita.sequenced_sample",
     "qiita.study",
 ]
 
@@ -182,8 +183,7 @@ async def update_row(
     are bound with a `::jsonb` cast and their values pre-serialized
     with `json.dumps`; everything else binds as a plain positional
     parameter. `returning_cols` is the comma-separated column list
-    each per-repo wrapper already keeps as a constant so the post-
-    UPDATE shape stays identical to that wrapper's fetch_X shape.
+    the UPDATE returns.
     Returns None when no row matches `row_idx` (possible even after
     a passing preflight: READ COMMITTED snapshots are per-statement).
 
@@ -218,8 +218,6 @@ async def update_row(
     set_clause = ", ".join(set_chunks)
     row_param = f"${len(columns) + 1}"
 
-    # Single round trip: UPDATE ... RETURNING with the same column list
-    # the per-repo fetch wrapper selects.
     return await conn.fetchrow(
         f"UPDATE {table} SET {set_clause} WHERE idx = {row_param} RETURNING {returning_cols}",
         *values,

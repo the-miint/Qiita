@@ -26,11 +26,13 @@ from pydantic import Field
 from qiita_common.api_paths import (
     PATH_REFERENCE_ARTIFACT_BY_IDX,
     PATH_REFERENCE_ARTIFACT_PREFIX,
+    PATH_REFERENCE_ARTIFACT_SYLPH,
 )
 from qiita_common.models import ReferenceArtifactPurgeResponse
 
 from .config import Settings
-from .derived_store import reference_derived_dir
+from .derived_store import reference_derived_dir, sylph_index_path
+from .publish import partial_path
 from .step import _require_cp_to_co_token
 
 router = APIRouter(prefix=PATH_REFERENCE_ARTIFACT_PREFIX, tags=["reference-artifact"])
@@ -62,4 +64,24 @@ async def purge_reference_artifacts(
         reference_idx=reference_idx,
         path=str(target),
         removed=removed,
+    )
+
+
+@router.delete(PATH_REFERENCE_ARTIFACT_SYLPH)
+async def purge_sylph_database(
+    reference_idx: Annotated[int, Field(gt=0)],
+    build_ticket_idx: Annotated[int, Field(gt=0)],
+    settings: Annotated[Settings, Depends(_get_settings)],
+    _: Annotated[None, Depends(_require_cp_to_co_token)],
+) -> ReferenceArtifactPurgeResponse:
+    """Remove one sylph database file, the one `build_ticket_idx` built
+    (`sylph_index_path`), and a `.partial` beside it that a killed build left. The
+    path is derived here from the two ids, so the caller cannot name any other file.
+    Idempotent: `removed` is False when no database file was there."""
+    target = sylph_index_path(settings.path_derived, reference_idx, build_ticket_idx)
+    removed = target.exists()
+    target.unlink(missing_ok=True)
+    partial_path(target).unlink(missing_ok=True)
+    return ReferenceArtifactPurgeResponse(
+        reference_idx=reference_idx, path=str(target), removed=removed
     )

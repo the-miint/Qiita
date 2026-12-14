@@ -12,6 +12,7 @@ from qiita_common.api_paths import (
 )
 
 from qiita_control_plane.cli import _common
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.cli.user import main
 
 _BASE = "https://q.example.test"
@@ -69,7 +70,7 @@ def _stub(monkeypatch, *, tickets, run_status=None, truncated=False, states=None
         raise AssertionError(f"unexpected request {method} {url}")
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test_user")
     return log
 
 

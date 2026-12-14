@@ -8,6 +8,7 @@ import pytest
 from qiita_common.api_paths import URL_STUDY_PREFIX
 
 from qiita_control_plane.cli import _common
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.cli.user import main
 
 _BASE = "https://q.example.test"
@@ -26,7 +27,7 @@ def pages(monkeypatch):
         return httpx.Response(200, json=body, request=httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
     return queued, calls
 
 

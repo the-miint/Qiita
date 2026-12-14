@@ -24,6 +24,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_BY_STUDY,
     URL_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD,
     URL_BIOSAMPLE_GLOBAL_FIELD_LIST,
+    URL_BIOSAMPLE_GLOBAL_FIELD_TERM,
     URL_BIOSAMPLE_LIST_BY_STUDY,
     URL_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
     URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
@@ -32,6 +33,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_STUDY_LIST,
     URL_PREP_PROTOCOL_PREFIX,
     URL_PREP_SAMPLE_GLOBAL_FIELD_LIST,
+    URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
     URL_PREP_SAMPLE_STUDY_LIST,
     URL_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE,
@@ -80,7 +82,9 @@ from run_preflight.db import (
 from run_preflight.file_io import load_db_file
 
 from qiita_control_plane.cli import _common as cli_common
-from qiita_control_plane.cli.user import _read_preflight_rows, main
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
+from qiita_control_plane.cli.user import main
+from qiita_control_plane.cli.user.pool import _read_preflight_rows
 from qiita_control_plane.preflight import SampleRefs
 
 from .conftest import _stub_post
@@ -153,7 +157,7 @@ def test_whoami_dispatches_with_base_url(monkeypatch):
         return {"kind": "human", "principal_idx": 7}
 
     monkeypatch.setattr(_common, "whoami", fake_whoami)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test_user")
 
     rc = main(["--base-url", "https://qiita.example.test", "whoami"])
     assert rc == 0
@@ -166,14 +170,14 @@ def test_whoami_without_token_errors(monkeypatch, tmp_path, capsys):
     a message naming QIITA_TOKEN. Mirrors the admin behavior."""
     from qiita_control_plane.cli.user import main
 
-    monkeypatch.delenv("QIITA_TOKEN", raising=False)
+    monkeypatch.delenv(QIITA_TOKEN_ENV, raising=False)
     monkeypatch.setattr(
         "qiita_control_plane.cli._common.TOKEN_FILE_DEFAULT",
         tmp_path / "absent",
     )
     rc = main(["whoami"])
     assert rc == 1
-    assert "QIITA_TOKEN" in capsys.readouterr().err
+    assert QIITA_TOKEN_ENV in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -199,14 +203,14 @@ def test_profile_set_sends_only_supplied_fields(monkeypatch):
         return _httpx.Response(200, json={"principal_idx": 7}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "profile",
             "set",
             "--affiliation",
@@ -217,7 +221,7 @@ def test_profile_set_sends_only_supplied_fields(monkeypatch):
     )
     assert rc == 0
     assert captured["method"] == "PATCH"
-    assert captured["url"] == f"https://q.example.test{URL_USER_ME}"
+    assert captured["url"] == f"{_BASE}{URL_USER_ME}"
     assert captured["auth"] == f"{BEARER_PREFIX}qk_test"
     assert captured["json"] == {"affiliation": "UCSD", "phone": "+1-555-0100"}
 
@@ -241,14 +245,14 @@ def test_ticket_submit_mem_gb_sets_resource_override(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "ticket",
             "submit",
             "--action-id",
@@ -285,14 +289,14 @@ def test_ticket_submit_without_mem_gb_omits_resource_override(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "ticket",
             "submit",
             "--action-id",
@@ -326,14 +330,14 @@ def test_ticket_submit_chains_a_follow_on(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "ticket",
             "submit",
             "--action-id",
@@ -377,11 +381,11 @@ def test_ticket_run_posts_to_run_endpoint_with_no_body(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
-    rc = main(["--base-url", "https://q.example.test", "ticket", "run", "7"])
+    rc = main(["--base-url", _BASE, "ticket", "run", "7"])
     assert rc == 0
     assert captured["method"] == "POST"
     assert captured["url"].endswith("/work-ticket/7/run")
@@ -402,7 +406,7 @@ def test_profile_set_boolean_optional_action_distinguishes_unset_false_true(monk
         return _httpx.Response(200, json={"principal_idx": 7}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -451,14 +455,14 @@ def test_study_create_minimal_sends_only_title(monkeypatch):
         return _httpx.Response(201, json={"study_idx": 42}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
-    rc = main(["--base-url", "https://q.example.test", "study", "create", "--title", "Smoke Study"])
+    rc = main(["--base-url", _BASE, "study", "create", "--title", "Smoke Study"])
     assert rc == 0
     assert captured["method"] == "POST"
-    assert captured["url"] == f"https://q.example.test{URL_STUDY_PREFIX}"
+    assert captured["url"] == f"{_BASE}{URL_STUDY_PREFIX}"
     assert captured["auth"] == f"{BEARER_PREFIX}qk_test"
     assert captured["json"] == {"title": "Smoke Study"}
 
@@ -478,7 +482,7 @@ def test_study_create_passes_through_optional_fields(monkeypatch):
         return _httpx.Response(201, json={"study_idx": 42}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -573,7 +577,7 @@ def test_study_create_passes_study_idx(monkeypatch):
         return _httpx.Response(201, json={"study_idx": 10317}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -617,14 +621,14 @@ def test_study_create_owner_email_resolves_owner_idx_before_post(monkeypatch):
         return _httpx.Response(201, json={}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "study",
             "create",
             "--title",
@@ -637,10 +641,10 @@ def test_study_create_owner_email_resolves_owner_idx_before_post(monkeypatch):
     assert calls == [
         (
             "POST",
-            f"https://q.example.test{URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL}",
+            f"{_BASE}{URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL}",
             {"email": "owner@example.org"},
         ),
-        ("POST", f"https://q.example.test{URL_STUDY_PREFIX}", {"title": "T", "owner_idx": 77}),
+        ("POST", f"{_BASE}{URL_STUDY_PREFIX}", {"title": "T", "owner_idx": 77}),
     ]
 
 
@@ -668,7 +672,7 @@ def test_study_create_passes_extra_metadata(monkeypatch):
         return _httpx.Response(201, json={"study_idx": 42}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -766,7 +770,7 @@ def test_biosample_create_defaults_owner_idx_to_caller(monkeypatch):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "biosample",
             "create",
             "--study-idx",
@@ -782,9 +786,7 @@ def test_biosample_create_defaults_owner_idx_to_caller(monkeypatch):
     assert [r["method"] for r in captured["requests"]] == ["GET", "POST"]
     whoami_req, post_req = captured["requests"]
     assert whoami_req["url"].endswith(URL_AUTH_WHOAMI)
-    assert post_req["url"] == (
-        f"https://q.example.test{URL_BIOSAMPLE_BY_STUDY.format(study_idx=7)}"
-    )
+    assert post_req["url"] == (f"{_BASE}{URL_BIOSAMPLE_BY_STUDY.format(study_idx=7)}")
     # Unset --metadata stays absent on the wire (default=None → not None
     # filter drops it); server's default_factory=dict fills the model.
     assert post_req["json"] == {
@@ -1023,7 +1025,7 @@ def test_biosample_link_posts_without_body(monkeypatch, capsys):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "biosample",
             "link",
             "--study-idx",
@@ -1034,9 +1036,7 @@ def test_biosample_link_posts_without_body(monkeypatch, capsys):
     )
 
     sent = [(r["method"], r["url"], r["json"], r["params"]) for r in captured["requests"]]
-    expected_url = (
-        f"https://q.example.test{URL_BIOSAMPLE_STUDY_LINK.format(study_idx=7, biosample_idx=9)}"
-    )
+    expected_url = f"{_BASE}{URL_BIOSAMPLE_STUDY_LINK.format(study_idx=7, biosample_idx=9)}"
     assert (rc, sent) == (0, [("POST", expected_url, None, None)])
     printed = capsys.readouterr()
     assert (json.loads(printed.out), printed.err) == (link_response, "")
@@ -1057,7 +1057,7 @@ def test_biosample_link_already_linked(monkeypatch, capsys):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "biosample",
             "link",
             "--study-idx",
@@ -1093,7 +1093,7 @@ def test_biosample_link_by_study_export_id(monkeypatch, capsys):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "biosample",
             "link",
             "--study-export-id",
@@ -1108,10 +1108,10 @@ def test_biosample_link_by_study_export_id(monkeypatch, capsys):
     expected_sent = [
         (
             "POST",
-            f"https://q.example.test{URL_STUDY_LOOKUP}",
+            f"{_BASE}{URL_STUDY_LOOKUP}",
             {"key": EXPORT_ENTITY_ID, "values": ["QS7"], "return_key": IDX_KEY},
         ),
-        ("POST", f"https://q.example.test{link_url}", None),
+        ("POST", f"{_BASE}{link_url}", None),
     ]
     assert (rc, sent, json.loads(capsys.readouterr().out)) == (0, expected_sent, link_response)
 
@@ -1132,7 +1132,7 @@ def test_sequencing_run_create_minimal(monkeypatch):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "sequencing-run",
             "create",
             "--instrument-run-id",
@@ -1143,7 +1143,7 @@ def test_sequencing_run_create_minimal(monkeypatch):
     )
     assert rc == 0
     assert captured["method"] == "POST"
-    assert captured["url"] == f"https://q.example.test{URL_SEQUENCING_RUN_PREFIX}"
+    assert captured["url"] == f"{_BASE}{URL_SEQUENCING_RUN_PREFIX}"
     assert captured["json"] == {
         "instrument_run_id": "240301_MN12345_0001_AAATEST",
         "platform": "illumina",
@@ -1276,7 +1276,7 @@ def test_sequencing_run_get_issues_get_against_the_idx(monkeypatch):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "sequencing-run",
             "get",
             "--sequencing-run-idx",
@@ -1285,9 +1285,7 @@ def test_sequencing_run_get_issues_get_against_the_idx(monkeypatch):
     )
     assert rc == 0
     assert captured["method"] == "GET"
-    assert captured["url"] == (
-        f"https://q.example.test{URL_SEQUENCING_RUN_BY_IDX.format(sequencing_run_idx=4)}"
-    )
+    assert captured["url"] == (f"{_BASE}{URL_SEQUENCING_RUN_BY_IDX.format(sequencing_run_idx=4)}")
     assert captured["json"] is None
 
 
@@ -1322,7 +1320,7 @@ def test_sequencing_run_lookup_posts_instrument_run_ids(monkeypatch):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "sequencing-run",
             "lookup",
             "--instrument-run-id",
@@ -1333,9 +1331,7 @@ def test_sequencing_run_lookup_posts_instrument_run_ids(monkeypatch):
     )
     assert rc == 0
     assert captured["method"] == "POST"
-    assert captured["url"] == (
-        f"https://q.example.test{URL_SEQUENCING_RUN_LOOKUP_BY_INSTRUMENT_RUN_ID}"
-    )
+    assert captured["url"] == (f"{_BASE}{URL_SEQUENCING_RUN_LOOKUP_BY_INSTRUMENT_RUN_ID}")
     assert captured["json"] == {"instrument_run_ids": ["A", "B"]}
 
 
@@ -1392,10 +1388,10 @@ def test_list_studies_issues_get_against_the_idx(
         status=200,
     )
 
-    rc = main(["--base-url", "https://q.example.test", group, "list-studies", idx_flag, "9"])
+    rc = main(["--base-url", _BASE, group, "list-studies", idx_flag, "9"])
 
     sent = [(r["method"], r["url"], r["json"]) for r in captured["requests"]]
-    expected_url = f"https://q.example.test{url_template.format(**{idx_param: 9})}"
+    expected_url = f"{_BASE}{url_template.format(**{idx_param: 9})}"
     assert (rc, sent) == (0, [("GET", expected_url, None)])
 
 
@@ -1439,7 +1435,7 @@ def test_sequenced_sample_list_issues_get_against_the_run(monkeypatch):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "sequenced-sample",
             "list",
             "--sequencing-run-idx",
@@ -1449,7 +1445,7 @@ def test_sequenced_sample_list_issues_get_against_the_run(monkeypatch):
     assert rc == 0
     assert captured["method"] == "GET"
     assert captured["url"] == (
-        f"https://q.example.test{URL_SEQUENCED_SAMPLE_LIST_BY_RUN_FULL.format(sequencing_run_idx=7)}"
+        f"{_BASE}{URL_SEQUENCED_SAMPLE_LIST_BY_RUN_FULL.format(sequencing_run_idx=7)}"
     )
     assert captured["json"] is None
 
@@ -1504,7 +1500,7 @@ def test_sequenced_pool_create_minimal_no_preflight(monkeypatch):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "sequenced-pool",
             "create",
             "--run-idx",
@@ -1514,7 +1510,7 @@ def test_sequenced_pool_create_minimal_no_preflight(monkeypatch):
     assert rc == 0
     assert captured["method"] == "POST"
     assert captured["url"] == (
-        f"https://q.example.test{URL_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=4)}"
+        f"{_BASE}{URL_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=4)}"
     )
     # extra_metadata=None gets stripped by exclude_unset; nothing else to send.
     assert captured["json"] == {}
@@ -1673,7 +1669,7 @@ def test_sequenced_sample_create_minimal_with_caller_owner(monkeypatch):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "sequenced-sample",
             "create",
             "--run-idx",
@@ -1694,8 +1690,7 @@ def test_sequenced_sample_create_minimal_with_caller_owner(monkeypatch):
     assert [r["method"] for r in captured["requests"]] == ["GET", "POST"]
     post = captured["requests"][1]
     assert post["url"] == (
-        f"https://q.example.test"
-        f"{URL_SEQUENCED_SAMPLE_FROM_RUN.format(sequencing_run_idx=4, sequenced_pool_idx=9)}"
+        f"{_BASE}{URL_SEQUENCED_SAMPLE_FROM_RUN.format(sequencing_run_idx=4, sequenced_pool_idx=9)}"
     )
     # --metadata stays absent (default=None → filtered, server fills {}).
     # secondary_study_idxs always lands on the wire because the model's
@@ -1937,7 +1932,7 @@ def test_ticket_submit_minimal_prep_sample_scope(monkeypatch):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "ticket",
             "submit",
             "--action-id",
@@ -1950,7 +1945,7 @@ def test_ticket_submit_minimal_prep_sample_scope(monkeypatch):
     )
     assert rc == 0
     assert captured["method"] == "POST"
-    assert captured["url"] == f"https://q.example.test{URL_WORK_TICKET_PREFIX}"
+    assert captured["url"] == f"{_BASE}{URL_WORK_TICKET_PREFIX}"
     assert captured["json"] == {
         "action_id": "fastq-to-parquet",
         "action_version": "1.0.0",
@@ -2127,7 +2122,7 @@ def test_ticket_status_issues_get_against_the_idx(monkeypatch):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "ticket",
             "status",
             "12",
@@ -2135,9 +2130,7 @@ def test_ticket_status_issues_get_against_the_idx(monkeypatch):
     )
     assert rc == 0
     assert captured["method"] == "GET"
-    assert captured["url"] == (
-        f"https://q.example.test{URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=12)}"
-    )
+    assert captured["url"] == (f"{_BASE}{URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=12)}")
     # A GET has no body — assert the stub captured no JSON payload.
     assert captured["json"] is None
 
@@ -2183,7 +2176,7 @@ def test_ticket_logs_issues_get_against_the_step_path(monkeypatch):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "ticket",
             "logs",
             "12",
@@ -2194,7 +2187,7 @@ def test_ticket_logs_issues_get_against_the_step_path(monkeypatch):
     assert rc == 0
     assert captured["method"] == "GET"
     expected_path = URL_WORK_TICKET_STEP_LOGS.format(work_ticket_idx=12, step_index=0)
-    assert captured["url"] == f"https://q.example.test{expected_path}"
+    assert captured["url"] == f"{_BASE}{expected_path}"
     assert captured["json"] is None
     assert captured["params"] == {}
 
@@ -2209,7 +2202,7 @@ def test_ticket_logs_forwards_attempt_and_tail_lines(monkeypatch):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "ticket",
             "logs",
             "12",
@@ -2233,7 +2226,7 @@ def test_ticket_logs_renders_streams_raw_not_json(monkeypatch, capsys):
     captured: dict = {}
     _stub_post(monkeypatch, captured, response_json=_TICKET_LOGS_RESPONSE, status=200)
 
-    rc = main(["--base-url", "https://q.example.test", "ticket", "logs", "12", "--step-index", "0"])
+    rc = main(["--base-url", _BASE, "ticket", "logs", "12", "--step-index", "0"])
     assert rc == 0
     out = capsys.readouterr().out
     # Raw newline rendering, not a JSON object with escaped \n.
@@ -2296,10 +2289,10 @@ def test_ticket_list_issues_get_with_no_filter_params(monkeypatch):
     captured: dict = {}
     _stub_post(monkeypatch, captured, response_json=_TICKET_LIST_RESPONSE, status=200)
 
-    rc = main(["--base-url", "https://q.example.test", "ticket", "list"])
+    rc = main(["--base-url", _BASE, "ticket", "list"])
     assert rc == 0
     assert captured["method"] == "GET"
-    assert captured["url"] == f"https://q.example.test{URL_WORK_TICKET_LIST}"
+    assert captured["url"] == f"{_BASE}{URL_WORK_TICKET_LIST}"
     assert captured["json"] is None
     assert captured["params"] == {}
 
@@ -2315,7 +2308,7 @@ def test_ticket_list_passes_filter_params(monkeypatch):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "ticket",
             "list",
             "--state",
@@ -2346,7 +2339,7 @@ def test_ticket_list_passes_scope_filter_params(monkeypatch):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "ticket",
             "list",
             "--sequenced-pool-idx",
@@ -2484,7 +2477,7 @@ def test_connection_error_prints_friendly_message_and_exits_1(monkeypatch, capsy
 
     from qiita_control_plane.cli.user import main
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     def boom(base_url, token):
         # Mirror how httpx raises a connect failure: the exception carries the
@@ -2519,7 +2512,7 @@ def test_response_failing_its_model_prints_one_line_and_exits_1(monkeypatch, cap
         return _httpx.Response(200, json={"principal_idx": 77}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["study", "create", "--title", "T", "--owner-email", "owner@example.org"])
     assert rc == 1
@@ -2559,7 +2552,7 @@ def test_http_to_non_localhost_allowed_with_insecure(monkeypatch, capsys):
         return {"kind": "human"}
 
     monkeypatch.setattr(_common, "whoami", fake_whoami)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["--base-url", "http://qiita.example.com", "--insecure", "whoami"])
     assert rc == 0
@@ -2575,7 +2568,7 @@ def test_http_to_localhost_allowed_without_insecure(monkeypatch):
     from qiita_control_plane.cli.user import main
 
     monkeypatch.setattr(_common, "whoami", lambda base_url, token: {})
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     # Default base-url is already http://localhost — verify a few hostnames.
     for url in (
@@ -2595,7 +2588,7 @@ def test_https_to_non_localhost_allowed(monkeypatch):
     from qiita_control_plane.cli.user import main
 
     monkeypatch.setattr(_common, "whoami", lambda base_url, token: {})
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["--base-url", "https://qiita.example.com", "whoami"])
     assert rc == 0
@@ -2692,7 +2685,7 @@ def _stub_multi_response(monkeypatch, captured: dict, *, responses):
         return _httpx.Response(status, json=body, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
 
 def _seed_bcl_folder(tmp_path: Path, name: str, *, with_runinfo: bool = True) -> Path:
@@ -2828,7 +2821,7 @@ def test_submit_bcl_convert_happy_path_chains_full_flow(
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "submit-bcl-convert",
             "--bcl-input-dir",
             str(folder),
@@ -2886,7 +2879,7 @@ def test_submit_bcl_convert_happy_path_chains_full_flow(
 
     # Leg 4: POST /sequencing-run.
     assert requests[3]["method"] == "POST"
-    assert requests[3]["url"] == f"https://q.example.test{URL_SEQUENCING_RUN_PREFIX}"
+    assert requests[3]["url"] == f"{_BASE}{URL_SEQUENCING_RUN_PREFIX}"
     assert requests[3]["json"] == {
         "instrument_run_id": "230101_A00123_0001_BHXYZ",
         "platform": "illumina",
@@ -2897,7 +2890,7 @@ def test_submit_bcl_convert_happy_path_chains_full_flow(
     # byte-equal through base64.
     assert requests[4]["method"] == "POST"
     assert requests[4]["url"] == (
-        f"https://q.example.test{URL_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=12)}"
+        f"{_BASE}{URL_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=12)}"
     )
     pool_body = requests[4]["json"]
     assert pool_body["run_preflight_filename"] == "preflight.db"
@@ -2933,7 +2926,7 @@ def test_submit_bcl_convert_happy_path_chains_full_flow(
 
     # Leg 10: POST /work-ticket.
     assert requests[9]["method"] == "POST"
-    assert requests[9]["url"] == f"https://q.example.test{URL_WORK_TICKET_PREFIX}"
+    assert requests[9]["url"] == f"{_BASE}{URL_WORK_TICKET_PREFIX}"
     ticket_body = requests[9]["json"]
     assert ticket_body["action_id"] == "bcl-convert"
     assert ticket_body["action_version"] == "1.0.0"
@@ -3461,7 +3454,7 @@ def test__read_preflight_rows_round_trips_library_records(preflight_stub):
     the reader carries each record over as a ref."""
     import argparse
 
-    from qiita_control_plane.cli.user import _PreflightRow, _read_preflight_rows
+    from qiita_control_plane.cli.user.pool import _PreflightRow, _read_preflight_rows
 
     blob = preflight_stub(rows=[(7, "SAMN001", "PRJ001", ["PRJ002", "PRJ003"])])
     rows = _read_preflight_rows(blob.read_bytes(), blob, argparse.ArgumentParser())
@@ -3526,7 +3519,7 @@ def test__read_preflight_rows_reads_a_real_preflight(
     or by export IDs alone: each row carries the identifiers the sheet gives."""
     import argparse
 
-    from qiita_control_plane.cli.user import _PreflightRow, _read_preflight_rows
+    from qiita_control_plane.cli.user.pool import _PreflightRow, _read_preflight_rows
 
     db = illumina_preflight(biosample_kind, project_kind)
     rows = _read_preflight_rows(db.read_bytes(), db, argparse.ArgumentParser())
@@ -3542,7 +3535,7 @@ def test__read_preflight_rows_refuses_a_missing_identifier(illumina_preflight, c
     it, and the operator sees the row, not a traceback."""
     import argparse
 
-    from qiita_control_plane.cli.user import _read_preflight_rows
+    from qiita_control_plane.cli.user.pool import _read_preflight_rows
 
     project_only = illumina_preflight(biosample_kind=None)
     with pytest.raises(SystemExit) as exc_info:
@@ -3598,7 +3591,7 @@ def test_submit_bcl_convert_records_no_host_refs(monkeypatch, tmp_path, capsys, 
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "submit-bcl-convert",
             "--bcl-input-dir",
             str(folder),
@@ -3636,7 +3629,7 @@ def test_submit_bcl_convert_rejects_host_ref_args(monkeypatch, tmp_path, capsys,
         main(
             [
                 "--base-url",
-                "https://q.example.test",
+                _BASE,
                 "submit-bcl-convert",
                 "--bcl-input-dir",
                 str(folder),
@@ -4533,7 +4526,7 @@ def test_pool_completion_issues_get_against_run_and_pool(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(
         [
@@ -4689,12 +4682,12 @@ def test_read_subcommand_issues_get(monkeypatch, argv, expected_url):
         return _httpx.Response(200, json={"ok": True}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
-    rc = main(["--base-url", "https://q.example.test", *argv])
+    rc = main(["--base-url", _BASE, *argv])
     assert rc == 0
     assert captured["method"] == "GET"
-    assert captured["url"] == f"https://q.example.test{expected_url}"
+    assert captured["url"] == f"{_BASE}{expected_url}"
     assert captured["auth"] == f"{BEARER_PREFIX}qk_test"
 
 
@@ -4731,9 +4724,9 @@ def test_read_subcommand_http_error_exits_1(monkeypatch, capsys):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
-    rc = main(["--base-url", "https://q.example.test", "study", "get", "--study-idx", "999"])
+    rc = main(["--base-url", _BASE, "study", "get", "--study-idx", "999"])
     assert rc == 1
     assert "404" in capsys.readouterr().err
 
@@ -4799,14 +4792,14 @@ def test_patch_subcommand_get_etag_then_patch_if_match(
         return _httpx.Response(200, json={"ok": True}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
-    rc = main(["--base-url", "https://q.example.test", *argv])
+    rc = main(["--base-url", _BASE, *argv])
     assert rc == 0
     assert [r["method"] for r in requests] == ["GET", "PATCH"]
     get_req, patch_req = requests
-    assert get_req["url"] == f"https://q.example.test{expected_url}"
-    assert patch_req["url"] == f"https://q.example.test{expected_url}"
+    assert get_req["url"] == f"{_BASE}{expected_url}"
+    assert patch_req["url"] == f"{_BASE}{expected_url}"
     assert patch_req["headers"][IF_MATCH_HEADER] == "etag-v1"
     assert patch_req["headers"]["Authorization"] == f"{BEARER_PREFIX}qk_test"
     assert patch_req["json"] == expected_body
@@ -4835,7 +4828,7 @@ def test_study_patch_names_the_study_by_export_id(monkeypatch):
         return _httpx.Response(200, json={"ok": True}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     argv = ["study", "patch", "--study-export-id", "QS7", "--ena-study-accession", "PRJEB1"]
     assert main(["--base-url", _BASE, *argv]) == 0
@@ -4863,7 +4856,7 @@ def test_patch_subcommand_empty_update_exits_2(argv):
     from qiita_control_plane.cli.user import main
 
     with pytest.raises(SystemExit) as exc_info:
-        main(["--base-url", "https://q.example.test", *argv])
+        main(["--base-url", _BASE, *argv])
     assert exc_info.value.code == 2
 
 
@@ -4888,12 +4881,12 @@ def test_patch_subcommand_conflict_exits_1(monkeypatch, capsys):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "study",
             "patch",
             "--study-idx",
@@ -4926,14 +4919,14 @@ def test_run_preflight_update_lane_posts_body(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "run-preflight",
             "update-lane",
             "--sequencing-run-idx",
@@ -4955,7 +4948,7 @@ def test_run_preflight_update_lane_posts_body(monkeypatch):
     expected_url = URL_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE.format(
         sequencing_run_idx=7, sequenced_pool_idx=5
     )
-    assert captured["url"] == f"https://q.example.test{expected_url}"
+    assert captured["url"] == f"{_BASE}{expected_url}"
     assert captured["json"] == {
         "platform": "illumina",
         "from_lane": 1,
@@ -4982,7 +4975,7 @@ def test_run_preflight_update_lane_sends_explicit_null(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -5018,7 +5011,7 @@ def test_run_preflight_update_lane_identical_lanes_errors(monkeypatch, capsys):
         raise AssertionError("no HTTP request should be made for an identical-lane no-op")
 
     monkeypatch.setattr(_common.httpx, "request", boom)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -5054,7 +5047,7 @@ def test_run_preflight_update_lane_blank_reason_errors(monkeypatch, capsys):
         raise AssertionError("no HTTP request should be made for a blank reason")
 
     monkeypatch.setattr(_common.httpx, "request", boom)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -5576,10 +5569,10 @@ def test_prep_protocol_list_default_excludes_retired(monkeypatch):
         ],
         status=200,
     )
-    rc = main(["--base-url", "https://q.example.test", "prep-protocol", "list"])
+    rc = main(["--base-url", _BASE, "prep-protocol", "list"])
     assert rc == 0
     assert captured["method"] == "GET"
-    assert captured["url"] == f"https://q.example.test{URL_PREP_PROTOCOL_PREFIX}"
+    assert captured["url"] == f"{_BASE}{URL_PREP_PROTOCOL_PREFIX}"
     assert captured["params"] is None
     assert captured["json"] is None
 
@@ -5590,7 +5583,7 @@ def test_prep_protocol_list_all_includes_retired(monkeypatch):
 
     captured: dict = {}
     _stub_post(monkeypatch, captured, response_json=[], status=200)
-    rc = main(["--base-url", "https://q.example.test", "prep-protocol", "list", "--all"])
+    rc = main(["--base-url", _BASE, "prep-protocol", "list", "--all"])
     assert rc == 0
     assert captured["method"] == "GET"
     assert captured["params"] == {"include_retired": "true"}
@@ -5615,7 +5608,7 @@ def _stub_reference_list(monkeypatch, *, references, indexes_by_idx):
         return _httpx.Response(200, json=body, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
     return requests
 
 
@@ -5651,7 +5644,7 @@ def test_reference_list_filters_by_index_type(monkeypatch, capsys):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "reference",
             "list",
             "--host",
@@ -5677,7 +5670,7 @@ def test_reference_list_no_filters_enriches_all(monkeypatch, capsys):
     requests = _stub_reference_list(
         monkeypatch, references=[_ref_row(5, is_host=False)], indexes_by_idx={}
     )
-    rc = main(["--base-url", "https://q.example.test", "reference", "list"])
+    rc = main(["--base-url", _BASE, "reference", "list"])
     assert rc == 0
     list_req = next(r for r in requests if r["url"].endswith("/reference"))
     assert list_req["params"] is None
@@ -5699,7 +5692,7 @@ def test_reference_list_index_type_no_match_returns_empty(monkeypatch, capsys):
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "reference",
             "list",
             "--index-type",
@@ -5881,6 +5874,7 @@ class _FieldCliSurface(NamedTuple):
     model_name: str  # the request model argparse validates against, named in the exit-2 stderr line
     global_field_url: str  # the registry list; no path parameter
     global_field_idx_key: str  # the request's and the registry rows' key for the global field idx
+    global_field_term_url: str  # one global field's terms, by {internal_name}
 
 
 _FIELD_CLI_SURFACES = [
@@ -5893,6 +5887,7 @@ _FIELD_CLI_SURFACES = [
             "BiosampleStudyFieldCreateRequest",
             URL_BIOSAMPLE_GLOBAL_FIELD_LIST,
             BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
+            URL_BIOSAMPLE_GLOBAL_FIELD_TERM,
         ),
         id="biosample",
     ),
@@ -5905,6 +5900,7 @@ _FIELD_CLI_SURFACES = [
             "PrepSampleStudyFieldCreateRequest",
             URL_PREP_SAMPLE_GLOBAL_FIELD_LIST,
             PREP_SAMPLE_GLOBAL_FIELD_IDX_WIRE,
+            URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
         ),
         id="prep_sample",
     ),
@@ -5928,14 +5924,14 @@ def test_create_field_local_sends_expected_body(surface, monkeypatch):
         return _httpx.Response(201, json={}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
     rc = main(
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             surface.subcommand,
             "create-field",
             "--study-idx",
@@ -5948,7 +5944,7 @@ def test_create_field_local_sends_expected_body(surface, monkeypatch):
     )
     assert rc == 0
     assert captured["method"] == "POST"
-    assert captured["url"] == (f"https://q.example.test{surface.url_template.format(study_idx=5)}")
+    assert captured["url"] == (f"{_BASE}{surface.url_template.format(study_idx=5)}")
     assert captured["json"] == {"display_name": "pH", "data_type": "numeric"}
 
 
@@ -5967,7 +5963,7 @@ def test_create_field_linked_omits_type_columns(surface, monkeypatch):
         return _httpx.Response(201, json={}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -5996,7 +5992,7 @@ def test_create_field_linked_with_data_type_exits_2(surface, capsys, monkeypatch
     model's mode-coupling validator and exits 2 without a POST."""
     from qiita_control_plane.cli.user import main
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     with pytest.raises(SystemExit) as exc_info:
         main(
@@ -6032,7 +6028,7 @@ def test_create_field_required_boolean_optional(monkeypatch):
         return _httpx.Response(201, json={}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -6462,16 +6458,11 @@ def test_biosample_get_by_unique_field(monkeypatch):
     captured: dict = {}
     _stub_post(monkeypatch, captured, response_json=_BIOSAMPLE_BY_UNIQUE_FIELD_RESPONSE, status=200)
 
-    rc = main(
-        ["--base-url", "https://q.example.test", "biosample", "get-by-unique-field"]
-        + _UNIQUE_FIELD_ARGS
-    )
+    rc = main(["--base-url", _BASE, "biosample", "get-by-unique-field"] + _UNIQUE_FIELD_ARGS)
 
     assert rc == 0
     assert captured["method"] == "POST"
-    assert captured["url"] == (
-        f"https://q.example.test{URL_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD.format(study_idx=7)}"
-    )
+    assert captured["url"] == (f"{_BASE}{URL_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD.format(study_idx=7)}")
     assert captured["json"] == {
         "unique_field_display_name": "host subject id",
         "unique_field_value": "HS-0042",
@@ -6487,7 +6478,7 @@ def test_biosample_patch_metadata_by_unique_field(monkeypatch):
     _stub_post(monkeypatch, captured, response_json=_BIOSAMPLE_METADATA_WRITE_RESPONSE, status=200)
 
     rc = main(
-        ["--base-url", "https://q.example.test", "biosample", "patch-metadata-by-unique-field"]
+        ["--base-url", _BASE, "biosample", "patch-metadata-by-unique-field"]
         + _UNIQUE_FIELD_ARGS
         + [
             "--metadata",
@@ -6500,7 +6491,7 @@ def test_biosample_patch_metadata_by_unique_field(monkeypatch):
     assert rc == 0
     assert captured["method"] == "PATCH"
     assert captured["url"] == (
-        f"https://q.example.test{URL_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD.format(study_idx=7)}"
+        f"{_BASE}{URL_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD.format(study_idx=7)}"
     )
     assert captured["json"] == {
         "unique_field_display_name": "host subject id",
@@ -6521,7 +6512,7 @@ def test_biosample_patch_metadata_by_unique_field_value_containing_equals(monkey
     _stub_post(monkeypatch, captured, response_json=_BIOSAMPLE_METADATA_WRITE_RESPONSE, status=200)
 
     rc = main(
-        ["--base-url", "https://q.example.test", "biosample", "patch-metadata-by-unique-field"]
+        ["--base-url", _BASE, "biosample", "patch-metadata-by-unique-field"]
         + _UNIQUE_FIELD_ARGS
         + ["--metadata", "note=a=b"]
     )
@@ -6540,7 +6531,7 @@ def test_biosample_patch_metadata_by_unique_field_duplicate_key_exits_2(monkeypa
 
     with pytest.raises(SystemExit) as exc:
         main(
-            ["--base-url", "https://q.example.test", "biosample", "patch-metadata-by-unique-field"]
+            ["--base-url", _BASE, "biosample", "patch-metadata-by-unique-field"]
             + _UNIQUE_FIELD_ARGS
             + ["--metadata", "depth=1", "--metadata", "depth=2"]
         )
@@ -6564,7 +6555,7 @@ def test_biosample_patch_metadata_by_unique_field_global_internal_names_opt_in(m
     base = (
         [
             "--base-url",
-            "https://q.example.test",
+            _BASE,
             "biosample",
             "patch-metadata-by-unique-field",
         ]
@@ -6589,7 +6580,7 @@ def test_biosample_patch_metadata_by_unique_field_requires_metadata(monkeypatch,
 
     with pytest.raises(SystemExit) as exc:
         main(
-            ["--base-url", "https://q.example.test", "biosample", "patch-metadata-by-unique-field"]
+            ["--base-url", _BASE, "biosample", "patch-metadata-by-unique-field"]
             + _UNIQUE_FIELD_ARGS
         )
 
@@ -6614,7 +6605,7 @@ def test_biosample_get_by_unique_field_requires_identifying_pair(monkeypatch, ca
     kept = _UNIQUE_FIELD_ARGS[:drop_at] + _UNIQUE_FIELD_ARGS[drop_at + 2 :]
 
     with pytest.raises(SystemExit) as exc:
-        main(["--base-url", "https://q.example.test", "biosample", "get-by-unique-field"] + kept)
+        main(["--base-url", _BASE, "biosample", "get-by-unique-field"] + kept)
 
     assert exc.value.code == 2
     assert captured["requests"] == []
@@ -6634,7 +6625,7 @@ def test_biosample_get_by_unique_field_requires_study_flag(monkeypatch, capsys):
         main(
             [
                 "--base-url",
-                "https://q.example.test",
+                _BASE,
                 "biosample",
                 "get-by-unique-field",
                 "--unique-field-display-name",
@@ -6663,7 +6654,7 @@ def test_biosample_get_by_unique_field_rejects_blank_value(monkeypatch, capsys):
         main(
             [
                 "--base-url",
-                "https://q.example.test",
+                _BASE,
                 "biosample",
                 "get-by-unique-field",
                 "--study-idx",

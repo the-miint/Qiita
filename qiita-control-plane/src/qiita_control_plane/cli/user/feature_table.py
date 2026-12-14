@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from qiita_common import analytic as ft
+from qiita_common import genome_map
 from qiita_common.api_paths import (
     PATH_ALIGNMENT_COHORT_DOGET,
     PATH_ALIGNMENT_PREFIX,
@@ -735,11 +736,9 @@ def _stage_genome_map(
     accession is unique in the published namespace.
 
     **The pair count and checksum detect a `feature_genome` mirror out of step with
-    Postgres for this reference.** The surface reads the lake mirror, and a map short by
-    a pair would roll that feature up to no genome. The count alone passes a relink of a
-    feature to another genome (the WoL genome repair makes them); the checksum,
-    `sum(feature_idx * genome_idx)`, moves with it. Every writer of the links replaces
-    the mirror after it writes: each reference load's last step, the WoL genome repair.
+    Postgres for this reference** (`qiita_common.genome_map` says how). A relink comes
+    from the WoL genome repair. Every writer of the links replaces the mirror after it
+    writes: each reference load's last step, the WoL genome repair.
     A reference delete leaves its links in the mirror until the next sync; they are
     never served, because the surface joins the reference's own membership.
     """
@@ -749,14 +748,10 @@ def _stage_genome_map(
         con.execute(ft.map_table_sql(source))
     # fetchall: an open fetchone result makes the next `register` on `con` refuse.
     [(rows, checksum)] = con.execute(
-        f"SELECT count(*), coalesce(sum(contig_id::HUGEINT * genome_id), 0) FROM {ft.MAP_TABLE}"
+        genome_map.fingerprint_sql(ft.MAP_TABLE, feature="contig_id", genome="genome_id")
     ).fetchall()
-    if rows != minted.pair_count or checksum != int(minted.pair_checksum):
-        differs = (
-            f"listed {rows} feature-to-genome link(s) where the reference has {minted.pair_count}"
-            if rows != minted.pair_count
-            else f"differs from the reference's {rows} feature-to-genome link(s)"
-        )
+    differs = genome_map.mismatch(minted, rows, checksum)
+    if differs is not None:
         raise RuntimeError(
             f"reference {reference_idx}'s stored genome map is out of date: it"
             f" {differs}. Ask an operator to run `qiita-admin reference"

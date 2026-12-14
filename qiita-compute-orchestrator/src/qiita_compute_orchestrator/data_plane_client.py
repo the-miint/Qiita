@@ -39,6 +39,7 @@ from qiita_common.api_paths import (
     URL_READ_DOGET,
     URL_READ_MASKED_DOGET,
     URL_REFERENCE_DOGET,
+    URL_REFERENCE_GENOME_MAP_DOGET,
 )
 from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
@@ -46,6 +47,7 @@ from qiita_common.assembly_constants import (
 )
 from qiita_common.duckdb_relation import registered
 from qiita_common.flight_stream import counted_doget
+from qiita_common.models.reference import ReferenceGenomeMapTicketResponse
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
 from .config import get_settings
@@ -233,6 +235,40 @@ async def open_reference_chunk_stream(
 
     async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
         yield rel
+
+
+async def fetch_reference_genome_map_ticket(
+    *, http: httpx.AsyncClient, reference_idx: int
+) -> ReferenceGenomeMapTicketResponse:
+    """POST /reference/{idx}/genome-map/doget: the ticket for the reference's
+    `reference_genome_map` surface, with the pair count and checksum a reader checks
+    the stream against (`qiita_common.genome_map`). Raises `httpx.HTTPStatusError` on
+    a non-2xx."""
+    resp = await http.post(URL_REFERENCE_GENOME_MAP_DOGET.format(reference_idx=reference_idx))
+    resp.raise_for_status()
+    return ReferenceGenomeMapTicketResponse.model_validate(resp.json())
+
+
+@asynccontextmanager
+async def open_reference_genome_map_stream(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    reference_idx: int,
+    relation: str = "reference_genome_map",
+) -> AsyncIterator[tuple[str, ReferenceGenomeMapTicketResponse]]:
+    """Stream the reference's `(feature_idx, genome_idx)` pairs into `conn` as
+    `relation`, yielding it with the route's answer, whose pair count and checksum the
+    caller checks what it read against (`qiita_common.genome_map.mismatch`)."""
+    minted: list[ReferenceGenomeMapTicketResponse] = []
+
+    async def _mint(http: httpx.AsyncClient) -> bytes:
+        minted.append(
+            await fetch_reference_genome_map_ticket(http=http, reference_idx=reference_idx)
+        )
+        return base64.b64decode(minted[-1].ticket)
+
+    async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
+        yield rel, minted[-1]
 
 
 @asynccontextmanager

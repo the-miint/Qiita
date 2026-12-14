@@ -16,10 +16,20 @@ Every touch point of derived storage is an orchestrator concern:
   * ``jobs/build_rype_index`` writes the rype ``.ryxdi``;
   * ``jobs/build_minimap2_index`` writes the minimap2 ``.mmi``;
   * ``jobs/host_filter`` reads them (via the DB-recorded ``reference_index.fs_path``);
-  * ``jobs/krepp_index_register`` registers a krepp build placed by hand under it
-    (``krepp_build_relpath``);
+  * ``jobs/build_bowtie2_index`` writes the bowtie2 ``.bt2`` set, whole-reference or
+    per shard, and ``jobs/build_routing_index`` the rype router ``.ryxdi``;
+    ``jobs/align_sharded`` reads them;
+  * ``jobs/krepp_index_check`` checks a krepp build placed by hand under it
+    (``krepp_build_relpath``), or makes one there from another build
+    (``krepp_build.link_build``), and ``jobs/krepp_index_register`` puts JEST's nulls in
+    it and registers it; the placement jobs (``jobs/_placement``) read the active build
+    through ``node_cache``;
+  * ``jobs/build_sylph_index`` writes a sylph database (``sylph_index_path``), and
+    ``jobs/sylph_profile`` reads it;
   * the ``DELETE /reference-artifact/{idx}`` endpoint (``reference_artifact``)
-    purges the whole per-reference subtree.
+    purges the whole per-reference subtree, and
+    ``DELETE /reference-artifact/{idx}/sylph/{build_ticket_idx}`` removes one sylph
+    database.
 
 A krepp build's row holds a path relative to ``PATH_DERIVED``; ``node_cache`` copies
 it to the same relative path under ``PATH_NODE_LOCAL`` (on each compute node's own
@@ -108,10 +118,11 @@ def sylph_index_path(derived_root: Path | str, reference_idx: int, work_ticket_i
     ``{PATH_DERIVED}/references/{reference_idx}/sylph/{work_ticket_idx}.syl2db``.
 
     One file per build ticket, not one per reference. A rebuild is a new ticket, so it
-    writes beside the previous database instead of over it, and registers a newer
-    ``reference_index`` row; the newest row of the type is the one read. A retry of the
-    same ticket rewrites its own file and registers the same path again, which records
-    no second row.
+    writes beside the previous database instead of over it, and registers another
+    ``reference_index`` row; which one a profile reads is decided in the control plane
+    (``repositories.sylph_index.current_sylph_database``). A retry of the same ticket
+    rewrites its own file and registers the same path again, which records no second
+    row. ``qiita-admin sylph-index remove`` deletes a database that is no longer read.
     """
     return (
         reference_derived_dir(derived_root, reference_idx) / "sylph" / f"{work_ticket_idx}.syl2db"
