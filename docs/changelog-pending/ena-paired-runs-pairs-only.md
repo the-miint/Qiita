@@ -1,0 +1,21 @@
+### Changed
+
+- **A paired run imported from ENA or SRA stores only its pairs (#TBD).** A run the ENA
+  Portal calls `PAIRED` used to store its unpaired spots too, with `sequence2` NULL,
+  which mixed single and paired reads in one prep_sample. Now both sources store only
+  the pairs, so they agree again for SRR and DRR runs, and the stored read count of a
+  run with unpaired spots is below its Portal `read_count`. SRA's copy is still
+  compared with the Portal's counts on every spot; ENA's copy of a paired run is not,
+  since it never holds the unpaired spots. A paired run whose SRA copy holds no pairs
+  (an ERR run NCBI renders unpaired, such as ERR10360961) is read from ENA.
+- **A FASTQ URL that serves something other than gzip fails the run at once (#TBD).**
+  miint now tells a page or an empty body apart from a cut transfer
+  ([duckdb-miint#460](https://github.com/the-miint/duckdb-miint/issues/460)), so such a
+  run is recorded `permanent` instead of being retried. This needs a staged miint at or
+  after duckdb-miint `05a1ea24`; an older one still reports it as a truncated gzip,
+  which is retried as before.
+
+### Removed
+
+- **The download of a paired run's third ENA FASTQ (`<run>.fastq.gz`) and its merge
+  into the run (#TBD)**, with the job's own httpx download, retry loop and md5 check.
