@@ -151,6 +151,11 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
         "amplicon_membership",
         &["prep_sample_idx", "processing_idx"],
     ),
+    // A sylph profile's rows: `sylph_profile` derives the run's rows for its one
+    // prep_sample from its own workspace, and a re-run resolves to the same
+    // processing_idx. A profile with no rows registers nothing (the job raises
+    // StepNoData), so the table is never empty where it is registered.
+    ReplaceKey::own("sylph_profile", &["prep_sample_idx", "processing_idx"]),
 ];
 
 /// The one lake table whose incoming rows are copied in rather than attached,

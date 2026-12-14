@@ -8410,14 +8410,15 @@ def test_qc_producer_follows_the_workflow_gates(steps, expected):
 
 def test_qc_producer_covers_every_per_sample_gate():
     """A new finalize-*-sample gate must be accounted for in `_workflow_qc_producer`
-    before it can fall through to an ungated `QcProducer.NONE`. Amplicon declares no QC
-    checks, so it intentionally takes the NONE fall-through."""
+    before it can fall through to an ungated `QcProducer.NONE`. Amplicon and sylph-profile
+    declare no QC checks, so they intentionally take the NONE fall-through."""
     gates = {p for p in LibraryPrimitive if p.startswith("finalize-") and p.endswith("-sample")}
     assert gates == {
         LibraryPrimitive.FINALIZE_ALIGNMENT_SAMPLE,
         LibraryPrimitive.FINALIZE_MASK_SAMPLE,
         LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE,
         LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE,
+        LibraryPrimitive.FINALIZE_SYLPH_SAMPLE,
     }
 
 
@@ -8823,3 +8824,102 @@ async def test_a_dispatch_reusing_work_from_before_a_settings_edit_fails_the_tic
             slurm_ticket,
         )
         await postgres_pool.execute(f"DELETE FROM {table} WHERE {column} = $1", definition_idx)
+
+
+# =============================================================================
+# workflows/build-sylph-index: the staged exclusion set reaches the build step
+# =============================================================================
+
+
+async def test_build_sylph_index_hands_its_step_the_staged_exclusion_set(
+    postgres_pool, reference_idx, register_index_spy, tmp_path
+):
+    """The real YAML through the runner: the exclusion set the control plane stages
+    before the loop is the file the native step is handed, and it holds the blocked
+    feature. The step itself is stubbed."""
+    from qiita_common.models import INDEX_TYPE_SYLPH
+
+    from qiita_control_plane.actions import load_actions, sync_actions
+    from qiita_control_plane.runner._reference import SYLPH_EXCLUDED_FEATURE_BINDING
+
+    src = Path(__file__).resolve().parents[2] / "workflows" / "build-sylph-index"
+    version = f"runner-test-{uuid.uuid4()}"
+    dest = tmp_path / "workflows" / "build-sylph-index"
+    dest.mkdir(parents=True)
+    text = (src / "1.0.0.yaml").read_text()
+    assert text.count("version: 1.0.0") == 1
+    (dest / "1.0.0.yaml").write_text(text.replace("version: 1.0.0", f"version: {version}"))
+    async with postgres_pool.acquire() as conn:
+        await sync_actions(conn, load_actions(tmp_path / "workflows"))
+
+    await postgres_pool.execute(
+        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+    )
+    feature = await postgres_pool.fetchval(
+        "INSERT INTO qiita.feature (sequence_hash) VALUES (gen_random_uuid()) RETURNING feature_idx"
+    )
+    blocked = await postgres_pool.fetchval(
+        "INSERT INTO qiita.feature (sequence_hash) VALUES (gen_random_uuid()) RETURNING feature_idx"
+    )
+    genome = await postgres_pool.fetchval(
+        "INSERT INTO qiita.genome (source, source_id) VALUES ('refseq', $1) RETURNING genome_idx",
+        f"GCF_{uuid.uuid4().hex[:12]}",
+    )
+    for f in (feature, blocked):
+        await postgres_pool.execute(
+            "INSERT INTO qiita.reference_membership (reference_idx, feature_idx) VALUES ($1, $2)",
+            reference_idx,
+            f,
+        )
+        await postgres_pool.execute(
+            "INSERT INTO qiita.feature_genome (feature_idx, genome_idx) VALUES ($1, $2)", f, genome
+        )
+    await postgres_pool.execute(
+        "INSERT INTO qiita.reference_exclusion (feature_idx, reason, excluded_by_idx)"
+        " VALUES ($1, 'test', 1)",
+        blocked,
+    )
+    backend = FakeBackendClient()
+    meta = tmp_path / "steps" / "sylph_index_meta.json"
+    meta.parent.mkdir(parents=True)
+    meta.write_text(
+        json.dumps({"index_type": INDEX_TYPE_SYLPH, "fs_path": "/srv/x.syl2db", "params": {}})
+    )
+    backend.outputs_for["build_sylph_index"] = {"sylph_index_meta": meta}
+    wt_idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.work_ticket (action_id, action_version, originator_principal_idx,"
+        " scope_target_kind, reference_idx, action_context)"
+        " VALUES ('build-sylph-index', $1, 1, $2, $3, '{}'::jsonb) RETURNING work_ticket_idx",
+        version,
+        ScopeTargetKind.REFERENCE.value,
+        reference_idx,
+    )
+    try:
+        await _run(wt_idx, postgres_pool, backend, tmp_path / "workspace")
+        [(step, inputs, *_)] = backend.calls
+        assert step == "build_sylph_index"
+        staged = inputs[SYLPH_EXCLUDED_FEATURE_BINDING]
+        excluded = {r[0] for r in duckdb.sql(f"SELECT feature_idx FROM '{staged}'").fetchall()}
+        assert blocked in excluded and feature not in excluded
+        assert [t for t, _ in register_index_spy] == [INDEX_TYPE_SYLPH]
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", wt_idx
+        )
+        await postgres_pool.execute(
+            "DELETE FROM qiita.action WHERE action_id = 'build-sylph-index' AND version = $1",
+            version,
+        )
+        await postgres_pool.execute(
+            "DELETE FROM qiita.reference_exclusion WHERE feature_idx = $1", blocked
+        )
+        await postgres_pool.execute(
+            "DELETE FROM qiita.reference_membership WHERE reference_idx = $1", reference_idx
+        )
+        await postgres_pool.execute(
+            "DELETE FROM qiita.feature_genome WHERE genome_idx = $1", genome
+        )
+        await postgres_pool.execute(
+            "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])", [feature, blocked]
+        )
+        await postgres_pool.execute("DELETE FROM qiita.genome WHERE genome_idx = $1", genome)

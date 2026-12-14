@@ -50,9 +50,7 @@ from ..repositories.assembly import (
     fetch_assembly_sample_state,
 )
 from ..repositories.block import (
-    MASK_SAMPLE_COMPLETED,
     create_alignment_sample_pending,
-    fetch_mask_sample_state,
 )
 from ..repositories.definition_hold import MintHoldExhausted, mint_and_hold
 from ..repositories.definition_settings_edit import fetch_settings_edit_since_ticket
@@ -287,33 +285,6 @@ async def _require_assembly_subject(
         "this workflow aligns against, so there is nothing to align to until the gate "
         "reads 'completed'"
     )
-
-
-async def _require_masked_query(pool: asyncpg.Pool, *, mask_idx: int, prep_sample_idx: int) -> None:
-    """Refuse to align unless this sample's pass-set under `mask_idx` is complete.
-
-    Reads the gate, whose contract `fetch_mask_sample_state` states; the invariant
-    there is that a consumer which must not read an absent, partial or withdrawn
-    pass-set proceeds on 'completed' alone. This is such a consumer: the pass-set is
-    the QUERY the job aligns, so a 'pending' row would align a fraction of the sample's
-    reads and record the result as the whole of it.
-
-    `routes/read_masked.py` applies the same gate when it mints the DoGet ticket, but
-    that runs when the job asks for it — from a compute node already holding an 8-cpu
-    allocation, and after the mint has written both ticket columns and an
-    alignment_sample row at 'pending' that no reconcile sweeps. Checking here refuses
-    the submission before any of that. `_read_ingest` checks the same gate before its
-    own read stream for the same reason.
-    """
-    state = await fetch_mask_sample_state(pool, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx)
-    if state != MASK_SAMPLE_COMPLETED:
-        raise _submission_bad_input(
-            f"{ALIGN_MASK_IDX_BINDING} {mask_idx} is not masked-complete for prep_sample "
-            f"{prep_sample_idx} (mask_sample.state={state!r}); its pass-set is the query "
-            "this workflow aligns, and an absent or partial one would align a fraction "
-            "of the sample's reads as though it were all of them. Resubmit once masking "
-            "is completed."
-        )
 
 
 async def _resolve_denovo_alignment_idx(
