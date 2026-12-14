@@ -86,8 +86,8 @@ YAML_STEP_NAME = "build_sylph_index"
 # Not measured. DuckDB sorts each bucket of the reference's chunks and serves sylph's
 # per-genome reads; `_SYLPH_RESERVE_GB` is held back from DuckDB for the sketches sylph
 # holds until its write (miint's memory note:
-# https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create), and before
-# the build for the split's buffers (`_SPLIT_BUFFER_BYTES`).
+# https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create) and, during
+# the split before the build, for the split's buffers (`_SPLIT_BUFFER_BYTES`).
 _DUCKDB_MEMORY_GB = 16
 _DUCKDB_THREADS = 16
 _SYLPH_RESERVE_GB = 16
@@ -105,25 +105,29 @@ _STREAMED_MAP = "sylph_streamed_genome_map"
 _MAP_TABLE = "sylph_genome_map"
 _SOURCE_VIEW = "sylph_source"
 SOURCE_DIR = "sylph_source"
+# The subdirectory of `SOURCE_DIR` that holds the sorted files the build reads.
+SORTED_SUBDIR = "sorted"
 
 # The source is split into at most this many buckets of consecutive `genome_idx` (equal
 # genome counts), and each bucket is sorted on its own. One `ORDER BY genome_idx` over
-# all of web-of-life 3-rc4's chunks ran out of memory at 35.3 GiB and at 94.9 GiB
-# (DuckDB's `failed to pin block`, ticket 18137, 2026-12-14). On a local 3000-genome
+# all of web-of-life 3-rc4's chunks ran out of memory in SLURM allocations of 64 GB and
+# 128 GB (DuckDB's `failed to pin block`, with 35.3 GiB and 94.9 GiB in use; 2026-12-14).
+# On a local 3000-genome
 # reference of 6.73 Gbp at `memory_limit` 2 GB and 10 threads, that sort ran out of
 # memory the same way, while the split and per-bucket sorts at 256 and 1024 buckets
 # finished in 62 and 70 s at 3.70 and 4.35 GB peak RSS.
 _MAX_SOURCE_BUCKETS = 1024
 # Each bucket's pass-1 file stays open for the whole split.
 _OPEN_FILE_HEADROOM = 256
-# Rows per record batch read from the join; a chunk row is up to 64 KB. On the same local
-# reference, read from a registered Arrow stream of 2048-row batches with a 256 MB split
-# buffer, the split and sorts peaked at 9.3 GB RSS with 256-row batches and 12.2 GB with
-# 1024-row ones.
+# Rows per record batch read from the join, each up to `qiita_common.chunking.CHUNK_SIZE`
+# bytes. On the same local reference, read from a registered Arrow stream of 2048-row
+# batches with a 256 MB split buffer, the split and sorts peaked at 9.3 GB RSS with
+# 256-row batches and 12.2 GB with 1024-row ones.
 _SPLIT_BATCH_ROWS = 256
 # Arrow data buffered across all buckets before their row groups are written, shared
-# equally. A row group per batch would put one footer entry per few rows in each file.
-_SPLIT_BUFFER_BYTES = 8 * 1024**3
+# equally (`RowGroupBuffer` says why it buffers). Not measured: half of the reserve held
+# back from DuckDB, which the split runs inside.
+_SPLIT_BUFFER_BYTES = _SYLPH_RESERVE_GB * 1024**3 // 2
 # Rows per row group of the sorted files. On the same local reference, a build from one
 # file with 16,384-row groups took 160 s at 7.26 GB peak RSS; from 32 or 1024 files with
 # 256-row groups, 74 and 73 s at 3.47 and 3.91 GB, with the same profiles.
@@ -160,15 +164,21 @@ def _write_source(
     file per bucket of consecutive `genome_idx`, each sorted by `genome_idx`.
 
     Pass 1 reads the join one record batch at a time and appends each bucket's rows to
-    that bucket's file. Pass 2 sorts each bucket's file and deletes it."""
+    that bucket's file. Pass 2 sorts each bucket's file and deletes it. A join with no
+    rows writes one empty file, so the build's check names the features with no chunks.
+
+    Pass 1 is not DuckDB's `COPY … (PARTITION_BY (bucket))`: on the local reference at
+    `memory_limit` 2 GB it ran out of memory at 10 threads and 32 buckets and at 4
+    threads and 256 buckets, and its default `partitioned_write_flush_threshold` of
+    524,288 rows is about 32 GB of chunks per open partition."""
     buckets = min(n_genomes, _MAX_SOURCE_BUCKETS)
     _raise_open_file_limit(buckets + _OPEN_FILE_HEADROOM)
     split_dir = source_dir / "split"
-    sorted_dir = source_dir / "sorted"
+    sorted_dir = source_dir / SORTED_SUBDIR
     split_dir.mkdir(parents=True)
     sorted_dir.mkdir()
 
-    writers: dict[int, tuple[pq.ParquetWriter, RowGroupBuffer]] = {}
+    writers: dict[int, tuple[Path, pq.ParquetWriter, RowGroupBuffer]] = {}
     # The reader is closed inside the chunk stream's block, however the split ends: one
     # left open makes the stream's unregister fail (`qiita_common.duckdb_relation`).
     with (
@@ -195,23 +205,28 @@ def _write_source(
                     runs.values.to_pylist(), runs.run_ends.to_pylist(), strict=True
                 ):
                     if bucket not in writers:
+                        split = split_dir / f"{bucket:05d}.parquet"
                         writer = pq.ParquetWriter(
-                            split_dir / f"{bucket:05d}.parquet",
-                            schema,
-                            compression=PARQUET_COMPRESSION_INTERMEDIATE,
+                            split, schema, compression=PARQUET_COMPRESSION_INTERMEDIATE
                         )
-                        writers[bucket] = (writer, RowGroupBuffer(writer, threshold=threshold))
+                        writers[bucket] = (
+                            split,
+                            writer,
+                            RowGroupBuffer(writer, threshold=threshold),
+                        )
                     # `take` copies, so a buffered bucket does not hold the whole batch.
-                    writers[bucket][1].add(rows.take(order.slice(start, end - start)))
+                    writers[bucket][2].add(rows.take(order.slice(start, end - start)))
                     start = end
-            for _, buffer in writers.values():
+            for _, _, buffer in writers.values():
                 buffer.flush()
         finally:
-            for writer, _ in writers.values():
+            for _, writer, _ in writers.values():
                 writer.close()
+        if not writers:
+            pq.write_table(schema.empty_table(), sorted_dir / "00000.parquet")
 
     for bucket in sorted(writers):
-        split = split_dir / f"{bucket:05d}.parquet"
+        split = writers[bucket][0]
         conn.execute(
             f"COPY (SELECT * FROM read_parquet('{validate_parquet_path(split)}')"
             " ORDER BY genome_idx)"
@@ -241,7 +256,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     # `two_stage := true` sets the format whatever the suffix of the partial it is
     # written to (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create).
     source_dir = workspace / SOURCE_DIR
-    source_sql = validate_parquet_path(source_dir / "sorted" / "*.parquet")
+    source_sql = validate_parquet_path(source_dir / SORTED_SUBDIR / "*.parquet")
     excluded_sql = validate_parquet_path(inputs.sylph_excluded_feature_path)
 
     try:
@@ -314,10 +329,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 f"CREATE TEMP VIEW {_SOURCE_VIEW} AS SELECT * FROM read_parquet('{source_sql}')"
             )
             _run_sylph_index_create(conn, _SOURCE_VIEW, str(partial_path))
-    finally:
-        # A whole-reference copy, read only by the build above.
-        if source_dir.exists():
-            shutil.rmtree(source_dir)
+    except BaseException:
+        # The job's own error is the one raised; a failed cleanup would replace it.
+        shutil.rmtree(source_dir, ignore_errors=True)
+        raise
+    # A whole-reference copy; nothing reads it after the build.
+    shutil.rmtree(source_dir)
 
     meta = {
         "index_type": INDEX_TYPE_SYLPH,

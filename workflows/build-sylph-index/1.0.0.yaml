@@ -31,9 +31,9 @@ steps:
     module: qiita_compute_orchestrator.jobs.build_sylph_index
     inputs: [sylph_excluded_feature_path]
     outputs: [sylph_index_meta]
-    # Not measured. The step copies every chunk of the reference into a sorted
-    # workspace Parquet, then sketches one genome per thread; the split between
-    # DuckDB and sylph is in jobs/build_sylph_index.py.
+    # Not measured. The step copies every chunk of the reference into workspace
+    # Parquet files, one sorted file per bucket of genomes, then sketches one genome
+    # per thread; the split between DuckDB and sylph is in jobs/build_sylph_index.py.
     baseline_resources:
       cpu: 16
       mem_gb: 64

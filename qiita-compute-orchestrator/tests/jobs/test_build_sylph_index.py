@@ -143,7 +143,9 @@ def stubbed(tmp_path, monkeypatch):
             f"SELECT genome_idx, read_id, chunk_index, sequence1 FROM {source}"
         ).fetchall()
         # Each source file's `genome_idx` column, in file and row order.
-        [sorted_dir] = tmp_path.glob(f"ws*/{build_sylph_index.SOURCE_DIR}/sorted")
+        [sorted_dir] = tmp_path.glob(
+            f"ws*/{build_sylph_index.SOURCE_DIR}/{build_sylph_index.SORTED_SUBDIR}"
+        )
         build["files"] = {
             f.name: [
                 g
@@ -302,6 +304,26 @@ def test_mapped_feature_without_chunks_refuses(stubbed, tmp_path, monkeypatch):
                 tmp_path / "ws",
             )
         )
+
+
+def test_no_mapped_feature_with_chunks_refuses(stubbed, tmp_path, monkeypatch):
+    """A stream with no chunk for any mapped feature splits into no bucket, and is refused
+    by name rather than by a read of an empty source."""
+    build_sylph_index, _, _, build = stubbed
+    _use_map(
+        monkeypatch,
+        build_sylph_index,
+        _genome_map(tmp_path / "map2.parquet", [(555, 10), (556, 20)]),
+    )
+    excluded = _excluded(tmp_path / "excluded.parquet", [])
+    with pytest.raises(ValueError, match=r"2 feature\(s\) of the genome map streamed no"):
+        asyncio.run(
+            build_sylph_index.execute(
+                _inputs(build_sylph_index, excluded=excluded),
+                tmp_path / "ws",
+            )
+        )
+    assert "output_path" not in build
 
 
 def test_every_pair_excluded_refuses(stubbed, tmp_path):
