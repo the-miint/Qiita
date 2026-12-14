@@ -1342,19 +1342,19 @@ async def _delete_with_mask_storing(client, postgres_pool, human_admin_session, 
     "spell",
     [
         lambda idx: "abc",
-        lambda idx: "1e3",
-        lambda idx: "NaN",
         lambda idx: f"\u2003{idx}",
+        lambda idx: "\u0661\u0667",
         lambda idx: f"{idx}.5",
+        lambda idx: "9" * 140000,
     ],
-    ids=["word", "exponent", "nan", "non-ascii-space", "other-number"],
+    ids=["word", "non-ascii-space", "non-ascii-digits", "other-number", "overflow"],
 )
 @_NAMES_REFERENCE_AS
-async def test_a_value_that_is_not_the_reference_as_a_decimal_does_not_block_a_delete(
+async def test_a_value_that_is_not_the_reference_as_a_number_does_not_block_a_delete(
     client, postgres_pool, human_admin_session, names_reference, block, spell
 ):
-    """A value that does not read as a decimal is skipped rather than a cast error, and a
-    decimal that is not the reference_idx does not match; neither blocks the delete."""
+    """A value that does not read as a number is skipped rather than a cast error, and a
+    number that is not the reference_idx does not match; neither blocks the delete."""
     resp = await _delete_with_mask_storing(
         client, postgres_pool, human_admin_session, lambda idx: names_reference(spell(idx))
     )
@@ -1366,19 +1366,38 @@ async def test_a_value_that_is_not_the_reference_as_a_decimal_does_not_block_a_d
     [
         str,
         lambda idx: f"0{idx}",
+        lambda idx: f"{'0' * 30}{idx}",
         lambda idx: f" {idx}",
         lambda idx: f"+{idx}",
         lambda idx: f"{idx} ",
+        hex,
+        oct,
+        bin,
+        lambda idx: f"0_{idx}",
+        lambda idx: f"{idx}e0",
         float,
     ],
-    ids=["string", "leading-zero", "leading-space", "plus", "trailing-space", "float"],
+    ids=[
+        "string",
+        "leading-zero",
+        "many-leading-zeros",
+        "leading-space",
+        "plus",
+        "trailing-space",
+        "hex",
+        "octal",
+        "binary",
+        "underscore",
+        "exponent",
+        "float",
+    ],
 )
 @_NAMES_REFERENCE_AS
-async def test_a_reference_stored_as_another_decimal_spelling_still_blocks_a_delete(
+async def test_a_reference_stored_as_another_spelling_still_blocks_a_delete(
     client, postgres_pool, human_admin_session, names_reference, block, spell
 ):
-    """The gate counts a reference_idx stored as a decimal string the SynDNA reader
-    resolves or as a JSON number with a fraction part."""
+    """The gate counts a reference_idx stored in any spelling the readers' `::bigint`
+    accepts, or as any other number equal to it."""
     resp = await _delete_with_mask_storing(
         client, postgres_pool, human_admin_session, lambda idx: names_reference(spell(idx))
     )

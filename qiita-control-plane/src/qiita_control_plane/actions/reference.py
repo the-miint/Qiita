@@ -53,19 +53,19 @@ class ReferenceNotFound(Exception):
 # `resolved_syndna`. A suffix rather than a list of keys, so a reference setting a
 # workflow adds is gated without a change here.
 _REFERENCE_SETTING_SUFFIX = "reference_idx"
-# ASCII classes: Postgres's \s and \d can match non-ASCII spaces and digits, which the
-# numeric cast rejects.
-_DECIMAL_TEXT_RE = r"^[ \t\n\r\f\v]*[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)[ \t\n\r\f\v]*$"
 
 
 def _names_reference_sql(value_text: str) -> str:
-    """A SQL predicate: true when `value_text` reads as a decimal number equal to `$1`, NULL
-    when it does not read as one. So a reference_idx stored as a decimal string the SynDNA
-    reader (`SYNDNA_REFERENCE_SQL`) resolves ("17", " 17", "+17") or as a JSON number with
-    a fraction part (17.0) is counted, and a value of any other shape is skipped rather
-    than a cast error for every delete."""
+    """A SQL predicate: true when `value_text` reads as a number equal to `$1`, NULL when it
+    does not read as one. Every spelling the readers' `::bigint` accepts counts ("17",
+    " 17", "+17", "0x11", "1_7"), and so does any number equal to it (17.0, "1.7e1"), which
+    covers more than the readers resolve. A value of any other shape, or one too long for
+    `numeric`, is skipped rather than a cast error for every delete. `pg_input_is_valid`
+    needs Postgres 16 or later."""
     return (
-        f"CASE WHEN {value_text} ~ '{_DECIMAL_TEXT_RE}'"
+        f"CASE WHEN pg_input_is_valid({value_text}, 'bigint')"
+        f" THEN ({value_text})::bigint = $1::bigint"
+        f" WHEN pg_input_is_valid({value_text}, 'numeric')"
         f" THEN ({value_text})::numeric = $1::bigint END"
     )
 
