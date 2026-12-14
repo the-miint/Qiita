@@ -39,16 +39,19 @@ SYLPH_PARAM_C = "c"
 # dispatch took, so registration order does not say which build is current.
 SYLPH_BUILD_TICKET_PARAM = "work_ticket_idx"
 
-# `sylph_profile`'s settings, passed explicitly at miint's documented defaults
-# (https://the-miint.github.io/duckdb-miint/profiling/#sylph_profile) so that the
-# processing params record what the run used. `min_ani` is left to sylph's own
-# default, as miint's docs leave it.
+# `sylph_profile`'s settings, passed explicitly so that the processing params record
+# what the run used: miint's documented defaults
+# (https://the-miint.github.io/duckdb-miint/profiling/#sylph_profile) except
+# `estimate_unknown`, which is on, so `sequence_abundance` is each genome's share of
+# all the reads and the share sylph could not explain is 100 minus their sum (what the
+# flag changes: duckdb-miint#574). `min_ani` is left to sylph's own default, as miint's
+# docs leave it.
 SYLPH_PROFILE_SETTINGS: dict[str, int | float | bool] = {
     "min_number_kmers": 10,
     "min_contain": 7,
     "min_count_correct": 3.0,
     "screen_ani": 0.85,
-    "estimate_unknown": False,
+    "estimate_unknown": True,
     "dedup_paired_reads": True,
     "dedup_fpr": 0.0001,
 }

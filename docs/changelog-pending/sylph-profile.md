@@ -5,7 +5,9 @@
   QC'd, host-filtered reads under a completed mask (`sylph_mask_idx`) against the current
   sylph database of a reference (`sylph_reference_idx`; the database its newest
   `build-sylph-index` ticket made), with
-  miint's `sylph_profile` at its documented default settings. It writes one row per genome
+  miint's `sylph_profile` at its documented default settings except `estimate_unknown`,
+  which is on: `sequence_abundance` is each genome's share of all the reads, so 100 minus
+  its sum is the share sylph could not explain. It writes one row per genome
   sylph reports to the new lake table `sylph_profile`, keyed by the run's `processing_idx`,
   the prep_sample and the `genome_idx`. The run's processing identity names the mask, the
   reference, the database and the settings, so profiling against a rebuilt database is a new

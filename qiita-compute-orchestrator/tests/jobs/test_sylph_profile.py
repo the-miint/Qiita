@@ -178,9 +178,10 @@ def test_two_genomes_are_two_rows(monkeypatch, tmp_path, genomes, database):
 
 
 def test_scales_are_percent_abundance_and_fractional_ani(monkeypatch, tmp_path, genomes, database):
-    """The scales stored, as miint returns them: abundances in percent, summing to 100,
-    and ANI as a fraction (duckdb-miint#565, under Open upstream gaps in
-    docs/duckdb-miint.md)."""
+    """The scales stored, as miint returns them: abundances in percent and ANI as a
+    fraction (duckdb-miint#565, under Open upstream gaps in docs/duckdb-miint.md).
+    Every read here is from a genome in the database, so `sequence_abundance` sums to
+    about 100 too."""
     rng = random.Random(4)
     rows = _reads(rng, genomes[_GENOME_A], 20_000, start=1) + _reads(
         rng, genomes[_GENOME_B], 20_000, start=100_000
@@ -188,10 +189,25 @@ def test_scales_are_percent_abundance_and_fractional_ani(monkeypatch, tmp_path, 
     parquet, _ = _run(monkeypatch, tmp_path, database, rows)
     got = _rows(parquet)
     assert sum(r["taxonomic_abundance"] for r in got) == pytest.approx(100.0)
-    assert sum(r["sequence_abundance"] for r in got) == pytest.approx(100.0)
+    assert 90.0 < sum(r["sequence_abundance"] for r in got) <= 100.0 + 1e-6
     for r in got:
         assert 0.9 < r["adjusted_ani"] <= 1.0
         assert 0.9 < r["naive_ani"] <= 1.0
+
+
+def test_unexplained_reads_lower_sequence_abundance_only(monkeypatch, tmp_path, genomes, database):
+    """`estimate_unknown` is on: with half the reads from sequence the database does not
+    hold, `sequence_abundance` sums to about the explained half while
+    `taxonomic_abundance` still sums to 100 (duckdb-miint#574)."""
+    rng = random.Random(9)
+    unrelated = "".join(rng.choice("ACGT") for _ in range(10 * _GENOME_BP))
+    rows = _reads(rng, genomes[_GENOME_A], 20_000, start=1) + _reads(
+        rng, unrelated, 20_000, start=100_000
+    )
+    parquet, _ = _run(monkeypatch, tmp_path, database, rows)
+    [row] = _rows(parquet)
+    assert row["taxonomic_abundance"] == pytest.approx(100.0)
+    assert 40.0 < row["sequence_abundance"] < 70.0
 
 
 def test_paired_reads_profile(monkeypatch, tmp_path, genomes, database):
