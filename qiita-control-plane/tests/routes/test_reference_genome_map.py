@@ -15,6 +15,7 @@ consumes must not disagree about which features have genomes.
 
 import base64
 import json
+import secrets
 import struct
 
 import pyarrow.parquet as pq
@@ -376,3 +377,36 @@ async def test_genome_map_ticket_requires_auth(postgres_pool):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         resp = await ac.post(URL_REFERENCE_GENOME_MAP_DOGET.format(reference_idx=1))
     assert resp.status_code == 401, resp.text
+
+
+async def test_genome_map_ticket_takes_a_compute_service_account(
+    postgres_pool, compute_worker_service_account
+):
+    """A service account holding `ticket:doget` and not `reference:read`, as the compute
+    service account is provisioned, mints the ticket: `build_sylph_index` streams the
+    map from a job."""
+    from qiita_common.auth_constants import Scope
+
+    from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.main import app
+
+    app.state.pool = postgres_pool
+    plaintext, _ = await mint_api_token(
+        postgres_pool,
+        principal_idx=compute_worker_service_account["principal_idx"],
+        label=f"sa-genome-map-{secrets.token_hex(4)}",
+        scopes=[Scope.TICKET_DOGET],
+    )
+    ref = await seed_bare_reference(postgres_pool, label="genome-map-sa")
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {plaintext}"},
+        ) as sa:
+            minted = await sa.post(URL_REFERENCE_GENOME_MAP_DOGET.format(reference_idx=ref))
+        assert minted.status_code == 201, minted.text
+    finally:
+        await cleanup_reference_graph(
+            postgres_pool, reference_idx=ref, feature_idxs=[], genome_idxs=[]
+        )

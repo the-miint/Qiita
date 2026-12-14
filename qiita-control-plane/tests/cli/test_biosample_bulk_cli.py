@@ -280,7 +280,7 @@ Columns that would become new study-local text fields:
   - notes
 The owner's biosample name field that would be created (unique, text):
   - sample_name (resembles 'sample_id' [study display_name])
-Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value term such as 'not collected' or 'not provided' in the cell):
+Columns with blank cells (a blank cell records nothing for that biosample; to record why a value is missing, write a missing-value reason such as 'not collected' or 'not provided' in the cell):
   - depth: 1 of 2 cells blank
 Attribute columns with blank cells (the attribute stays unset and can be set later with `qiita biosample patch`):
   - matrix_tube_id: 1 of 2 cells blank
@@ -514,12 +514,12 @@ def test__handle_biosample_bulk_create_reports_created_rows_when_output_fails(
         {
             _OWNER_BIOSAMPLE_ID_COLUMN: "SMK-001",
             "biosample_idx": "1041",
-            "export_entity_id": "QB1041",
+            EXPORT_ENTITY_ID: "QB1041",
         },
         {
             _OWNER_BIOSAMPLE_ID_COLUMN: "SMK-002",
             "biosample_idx": "1042",
-            "export_entity_id": "QB1042",
+            EXPORT_ENTITY_ID: "QB1042",
         },
     ]
     outcome = (
@@ -742,7 +742,7 @@ def test_resolve_study_idx_refuses_blank_export_id(monkeypatch, tmp_path, capsys
 
 @pytest.mark.parametrize(
     "owner_biosample_id_column",
-    ["biosample_idx", "export_entity_id", "Biosample_IDX", "matrix_tube_id", "Biosample_Accession"],
+    ["biosample_idx", EXPORT_ENTITY_ID, "Biosample_IDX", "matrix_tube_id", "Biosample_Accession"],
 )
 def test__handle_biosample_bulk_create_refuses_owner_biosample_id_column_name(
     monkeypatch, tmp_path, capsys, owner_biosample_id_column

@@ -1394,6 +1394,33 @@ pub fn ensure_amplicon_tables(conn: &Connection) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
+/// sylph profiles: one row per genome sylph reported for one prep_sample, keyed by
+/// `processing_idx` (the run) and `genome_idx` (the genome, which a
+/// `build-sylph-index` database names it by). Values are as miint returns them
+/// (their scales: duckdb-miint#565 under Open upstream gaps in docs/duckdb-miint.md).
+/// Replace-keyed in `flight_service::registration::REPLACE_KEY_TABLES`. Written by
+/// the `sylph_profile` job (`qiita_common.sylph_constants.SYLPH_PROFILE_TABLE`).
+/// The columns are miint's
+/// (<https://the-miint.github.io/duckdb-miint/profiling/#sylph_profile>). Which of
+/// them can be NULL is not documented there; the `NOT NULL`s are this table's choice
+/// until duckdb-miint#575 documents it. `kmers_reassigned` stays nullable.
+pub fn ensure_sylph_tables(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS qiita_lake.sylph_profile (
+            prep_sample_idx BIGINT NOT NULL,
+            processing_idx BIGINT NOT NULL,
+            genome_idx BIGINT NOT NULL,
+            sequence_abundance DOUBLE NOT NULL,
+            taxonomic_abundance DOUBLE NOT NULL,
+            adjusted_ani DOUBLE NOT NULL,
+            naive_ani DOUBLE NOT NULL,
+            eff_cov DOUBLE NOT NULL,
+            kmers_reassigned BIGINT
+        );",
+    )?;
+    Ok(())
+}
+
 /// The most rows one INSERT into `registered_file` keeps inline in the catalog
 /// rather than writing to a Parquet file of its own. DuckLake applies
 /// `data_inlining_row_limit` per statement, with a default of 10. An INSERT per
@@ -1467,6 +1494,7 @@ pub fn ensure_lake_tables(conn: &Connection) -> Result<(), Box<dyn std::error::E
     // After the assembly and placement tables, which the macros read.
     ensure_placement_current_macros(conn)?;
     ensure_amplicon_tables(conn)?;
+    ensure_sylph_tables(conn)?;
     ensure_registered_file_table(conn)?;
     // Must run after reference + alignment tables — the `_visible` views join them.
     ensure_exclusion_tables(conn)?;

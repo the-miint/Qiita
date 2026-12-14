@@ -831,6 +831,23 @@ fn ensure_amplicon_tables_is_idempotent() {
 #[test]
 #[serial]
 #[cfg(feature = "integration")]
+fn ensure_sylph_tables_is_idempotent() {
+    let conn = setup_conn();
+    ensure_sylph_tables(&conn).expect("first ensure_sylph_tables");
+    ensure_sylph_tables(&conn).expect("second ensure_sylph_tables (idempotent)");
+    let mut stmt = conn
+        .prepare(
+            "SELECT count(*) FROM information_schema.tables \
+             WHERE table_name = 'sylph_profile'",
+        )
+        .unwrap();
+    let n: i64 = stmt.query_row([], |row| row.get(0)).unwrap();
+    assert_eq!(n, 1, "sylph_profile table should exist exactly once");
+}
+
+#[test]
+#[serial]
+#[cfg(feature = "integration")]
 fn ensure_amplicon_tables_widens_a_preexisting_sequence_table() {
     let conn = setup_conn();
     conn.execute_batch("DROP TABLE IF EXISTS qiita_lake.amplicon_sequence;")

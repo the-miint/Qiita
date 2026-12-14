@@ -34,7 +34,7 @@ from qiita_common.actions import (
 from qiita_common.models import NON_TERMINAL_WORK_TICKET_STATES, FailureType, WorkTicketState
 from qiita_common.models.ena_import import DownloadSource, IntegrityCheck
 
-from . import RowLock, require_transaction, row_lock_clause, validate_patch_fields
+from . import RowLock, require_transaction, row_lock_clause, update_row
 from ._sample_helpers import (
     link_entity_to_studies,
     require_tiers_read_every_value,
@@ -179,34 +179,16 @@ async def update_sequenced_sample(
     nulls submission_error when last_submission_at changes unless
     the same UPDATE explicitly sets submission_error.
     """
-    # Reject misuse at the repo boundary so the SQL builder never sees
-    # an empty SET clause or an unknown column name.
-    validate_patch_fields(
-        fields,
+    row = await update_row(
+        conn,
+        table="qiita.sequenced_sample",
+        row_idx=sequenced_sample_idx,
+        fields=fields,
         allowlist=SEQUENCED_SAMPLE_PATCHABLE_COLUMNS,
+        returning_cols="idx",
         repo_name="update_sequenced_sample",
     )
-
-    # Build the parameterized SET clause. Column names come from the
-    # allowlist above so f-string interpolation is safe; per-column
-    # values are passed as positional asyncpg parameters. Sort keys so
-    # the generated SQL is deterministic across calls (helps logs and
-    # plan-cache stability).
-    columns = sorted(fields.keys())
-    set_clause = ", ".join(f"{col} = ${i + 1}" for i, col in enumerate(columns))
-    values = [fields[col] for col in columns]
-    idx_param = f"${len(columns) + 1}"
-
-    # Single UPDATE with RETURNING idx so a zero-row result fails
-    # loudly here instead of silently 200-ing with stale joined data;
-    # the route's FOR UPDATE preflight makes the None branch
-    # unreachable from the current caller.
-    returned_idx = await conn.fetchval(
-        f"UPDATE qiita.sequenced_sample SET {set_clause} WHERE idx = {idx_param} RETURNING idx",
-        *values,
-        sequenced_sample_idx,
-    )
-    if returned_idx is None:
+    if row is None:
         raise RuntimeError(
             f"update_sequenced_sample: no sequenced_sample row matched idx={sequenced_sample_idx}"
         )

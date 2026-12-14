@@ -53,6 +53,16 @@ finished. The canonical statement of the gate contract lives on
 `qiita_control_plane.repositories.amplicon.close_amplicon_samples`.
 """
 
+SylphSampleState = Literal["pending", "completed", "no_data"]
+"""A prep_sample's per-`(processing_idx, prep_sample)` sylph-profile state.
+
+Mirrors the `qiita.sylph_sample.state` TEXT/CHECK column (NOT a Postgres ENUM).
+`'completed'` means the run profiled the prep_sample and its rows are in the lake;
+`'no_data'` means it ran and sylph reported no genome, or the prep_sample had no reads
+under the mask; `'pending'` means it has not finished. The gate contract lives on
+`qiita_control_plane.repositories.sylph`.
+"""
+
 
 class ProcessingStatus(StrEnum):
     """Lifecycle of a processing CONFIG (`qiita.processing.status`), of any kind

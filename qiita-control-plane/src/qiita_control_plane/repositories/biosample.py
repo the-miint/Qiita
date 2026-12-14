@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 import asyncpg
 from qiita_common.models import (
+    EXPORT_ENTITY_ID,
     IDX_KEY,
     BiosampleIdentifierKey,
     BiosampleLookupKey,
@@ -311,7 +312,7 @@ _BIOSAMPLE_LOOKUP_SQL: dict[BiosampleLookupKey, tuple[str, str]] = {
     "biosample_accession": ("biosample.biosample_accession", ""),
     "ena_sample_accession": ("biosample.ena_sample_accession", ""),
     "matrix_tube_id": ("biosample.matrix_tube_id", ""),
-    "export_entity_id": export_entity_id_lookup(EntityKind.BIOSAMPLE),
+    EXPORT_ENTITY_ID: export_entity_id_lookup(EntityKind.BIOSAMPLE),
 }
 
 

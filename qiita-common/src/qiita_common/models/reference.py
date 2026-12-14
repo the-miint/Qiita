@@ -454,6 +454,17 @@ class ReferenceArtifactPurgeResponse(BaseModel):
     removed: bool
 
 
+class SylphDatabaseDeleteResponse(BaseModel):
+    """A sylph database deleted from its reference: the row is gone and the
+    orchestrator deleted the file at `fs_path`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reference_idx: int
+    reference_index_idx: int
+    fs_path: str
+
+
 class ReferenceDeleteResponse(BaseModel):
     """Summary of a full reference purge across Postgres, DuckLake, and disk.
 
@@ -584,9 +595,8 @@ class ReferenceFeatureGenomeSyncResponse(BaseModel):
 class ReferenceGenomeMapTicketResponse(BaseModel):
     """POST /reference/{reference_idx}/genome-map/doget: a DoGet ticket for the
     reference's `reference_genome_map` surface, and how many `(feature_idx,
-    genome_idx)` pairs Postgres holds for it with their checksum, which the client
-    checks the stream against (`_stage_genome_map` in `qiita feature-table build`
-    says why).
+    genome_idx)` pairs Postgres holds for it with their checksum, which a reader checks
+    the stream against (`qiita_common.genome_map` says how).
 
     `pair_checksum` is `sum(feature_idx * genome_idx)` over the pairs, in decimal
     digits. A string, not a JSON number: the sum passes 2**63 on a large reference

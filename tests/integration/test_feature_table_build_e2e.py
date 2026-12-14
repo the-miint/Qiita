@@ -47,6 +47,7 @@ import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_common.models.reference import Tier
 from qiita_common.taxonomy import RANK_COLUMNS
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
 from qiita_control_plane.repositories.block import (
     MASK_SAMPLE_COMPLETED,
@@ -441,7 +442,7 @@ async def test_a_user_builds_a_publishable_feature_table(
 
     seed = publishable_cohort
     dp_url = f"grpc://{LOOPBACK_HOST}:{data_plane['port']}"
-    monkeypatch.setenv("QIITA_TOKEN", regular_user_session["token"])
+    monkeypatch.setenv(QIITA_TOKEN_ENV, regular_user_session["token"])
     # A directory of the test's own: `cp_server` keeps its dummy token file in tmp_path,
     # and one assertion below is that the two bundles are ALL that a build leaves behind.
     out_dir = tmp_path / "out"
@@ -825,7 +826,7 @@ async def test_a_cohort_across_pools_builds_one_table_in_parts(
     seed = cross_pool_cohort
     ps0, ps1, ps2 = seed["samples"]
     dp_url = f"grpc://{LOOPBACK_HOST}:{data_plane['port']}"
-    monkeypatch.setenv("QIITA_TOKEN", regular_user_session["token"])
+    monkeypatch.setenv(QIITA_TOKEN_ENV, regular_user_session["token"])
     out_dir = tmp_path / "out"
     out_dir.mkdir()
 
