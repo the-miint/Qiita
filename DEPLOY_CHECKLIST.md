@@ -42,7 +42,7 @@ _None yet._
 
 - (#1042) `GET /biosample/{biosample_idx}/study/list` admits any caller who may read the biosample and lists only the studies they may read (no `study_idx` where only a public default admits them); a retired biosample answers 404 to admins too. Both sample study lists add `export_entity_id`, `title` and `record_view` to each row.
 - (#1062) `POST /sequencing-run/{R}/sequenced-pool/{P}/sequenced-sample` and `PATCH /sequenced-sample/{idx}` answer `422` to an `ena_run_accession` that is not a run accession (`SRR`/`ERR`/`DRR` followed by digits). Rows already stored are not touched.
-- (#TBD) `GET /sequencing-run/{R}/sequenced-pool/{P}/completion` (and `qiita pool-completion`) counts golay-demux tickets as the pool's demux: an amplicon pool's `demux_state` now reports its golay-demux ticket's state instead of `not_submitted`.
+- (#1070) `GET /sequencing-run/{R}/sequenced-pool/{P}/completion` (and `qiita pool-completion`) counts golay-demux tickets as the pool's demux: an amplicon pool's `demux_state` now reports its golay-demux ticket's state instead of `not_submitted`.
 
 ## Deployed history
 
