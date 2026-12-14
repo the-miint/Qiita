@@ -164,6 +164,16 @@ PATH_PREP_PROTOCOL_ROOT = ""  # list against the prefix itself
 
 URL_PREP_PROTOCOL_PREFIX = f"{API_PREFIX}{PATH_PREP_PROTOCOL_PREFIX}"
 
+# =============================================================================
+# /missing-value-reason/*
+# =============================================================================
+
+PATH_MISSING_VALUE_REASON_PREFIX = "/missing-value-reason"
+PATH_MISSING_VALUE_REASON_ROOT = ""  # list against the prefix itself
+
+URL_MISSING_VALUE_REASON_PREFIX = f"{API_PREFIX}{PATH_MISSING_VALUE_REASON_PREFIX}"
+URL_MISSING_VALUE_REASON_LIST = f"{URL_MISSING_VALUE_REASON_PREFIX}{PATH_MISSING_VALUE_REASON_ROOT}"
+
 
 # =============================================================================
 # Library primitive names
@@ -1286,16 +1296,24 @@ URL_PREP_SAMPLE_STUDY_FIELD_BY_IDX = f"{URL_STUDY_PREFIX}{PATH_PREP_SAMPLE_STUDY
 
 PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX = "/biosample-global-field"
 PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT = ""  # list against the prefix itself
+PATH_BIOSAMPLE_GLOBAL_FIELD_TERM = "/{internal_name}/term"
 PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX = "/prep-sample-global-field"
 PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT = ""  # list against the prefix itself
+PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM = "/{internal_name}/term"
 
 URL_BIOSAMPLE_GLOBAL_FIELD_PREFIX = f"{API_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX}"
 URL_BIOSAMPLE_GLOBAL_FIELD_LIST = (
     f"{URL_BIOSAMPLE_GLOBAL_FIELD_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT}"
 )
+URL_BIOSAMPLE_GLOBAL_FIELD_TERM = (
+    f"{URL_BIOSAMPLE_GLOBAL_FIELD_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_TERM}"
+)
 URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX = f"{API_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}"
 URL_PREP_SAMPLE_GLOBAL_FIELD_LIST = (
     f"{URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT}"
+)
+URL_PREP_SAMPLE_GLOBAL_FIELD_TERM = (
+    f"{URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM}"
 )
 
 # =============================================================================
