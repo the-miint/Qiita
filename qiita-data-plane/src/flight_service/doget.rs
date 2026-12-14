@@ -87,9 +87,10 @@ const DOGET_ROW_COUNT_KEY: &str = "row_count";
 /// (`DOGET_ROW_COUNT_KEY`). A stream that failed sends no such message: its error
 /// ends it.
 ///
-/// The count rides on an empty batch, not on a message with no IPC header. pyarrow
-/// reads either, but arrow-rs's `FlightDataDecoder` refuses a message without a
-/// header. A client that predates the count reads the empty batch as zero more rows.
+/// The count rides on an empty batch, not on a message with no IPC header, which
+/// arrow-rs's `FlightDataDecoder` refused when the Rust integration suite read one. A
+/// client that predates the count reads the empty batch as zero more rows
+/// (`test_a_client_from_before_the_row_count_reads_it_as_no_more_rows`).
 pub(super) fn encode_with_row_count(
     batches: ReceiverStream<Result<RecordBatch, FlightError>>,
     write_options: IpcWriteOptions,
@@ -288,11 +289,15 @@ fn send_query_batches(
 /// encoder splits a batch into several messages, so a coalesced batch goes out as
 /// one. DuckDB yields one 2048-row chunk per `step`, a few hundred KB of alignment
 /// rows, and sent as they came a stream was one message per chunk: measured on a
-/// 3M-row alignment stream, 1,465 messages became 147, and with zstd the stream took
-/// 23% less time (494 ms to 378 ms); uncompressed it took about the same.
+/// 3M-row alignment stream from a release build to a Python client over loopback on
+/// one workstation (arrow-flight 60), 1,465 messages became
+/// 147, and with zstd the stream took 23% less time (494 ms to 378 ms); uncompressed
+/// it took about the same.
 const DOGET_BATCH_TARGET_BYTES: usize = arrow_flight::encode::GRPC_TARGET_MAX_FLIGHT_SIZE_BYTES;
 
-/// A batch's size as the Flight encoder measures it when deciding to split.
+/// A batch's size as the Flight encoder measures it when deciding to split: the sum
+/// arrow-flight 60's `split_batch_for_grpc_response` takes, which sends a batch at or
+/// under `DOGET_BATCH_TARGET_BYTES` as one message.
 fn batch_bytes(batch: &RecordBatch) -> usize {
     batch
         .columns()

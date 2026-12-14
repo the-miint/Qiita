@@ -1666,15 +1666,31 @@ fn only_the_alignment_surface_requires_a_projection() {
 /// though the live one is stricter.
 #[test]
 fn projection_allowlist_matches_the_alignment_ddl() {
+    assert_allowlist_matches_ddl("alignment", ALIGNMENT_PROJECTION_COLUMNS);
+}
+
+/// `reference_sequences` takes a projection too, so its allowlist is checked against
+/// its DDL the same way.
+#[test]
+fn projection_allowlist_matches_the_reference_sequences_ddl() {
+    assert_allowlist_matches_ddl(
+        "reference_sequences",
+        REFERENCE_SEQUENCES_PROJECTION_COLUMNS,
+    );
+}
+
+/// The column names of `qiita_lake.<table>`'s `CREATE TABLE` in `ducklake.rs` equal
+/// `allowlist`.
+fn assert_allowlist_matches_ddl(table: &str, allowlist: &[&str]) {
     const DUCKLAKE_SRC: &str = include_str!("../ducklake.rs");
 
     let start = DUCKLAKE_SRC
-        .find("CREATE TABLE IF NOT EXISTS qiita_lake.alignment (")
-        .expect("the alignment DDL moved; this test reads it out of ducklake.rs");
+        .find(&format!("CREATE TABLE IF NOT EXISTS qiita_lake.{table} ("))
+        .unwrap_or_else(|| panic!("the {table} DDL moved; this test reads it out of ducklake.rs"));
     let tail = &DUCKLAKE_SRC[start..];
     let body = &tail[..tail
         .find(");")
-        .expect("unterminated alignment CREATE TABLE")];
+        .unwrap_or_else(|| panic!("unterminated {table} CREATE TABLE"))];
 
     let mut ddl_columns: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for line in body.lines().skip(1) {
@@ -1685,17 +1701,16 @@ fn projection_allowlist_matches_the_alignment_ddl() {
         ddl_columns.insert(line.split_whitespace().next().expect("non-empty line"));
     }
     assert!(
-        ddl_columns.len() > 5,
-        "parsed only {ddl_columns:?} out of the alignment DDL — the shape changed \
+        !ddl_columns.is_empty(),
+        "parsed only {ddl_columns:?} out of the {table} DDL — the shape changed \
          and this test is no longer reading it"
     );
 
-    let allowed: std::collections::BTreeSet<&str> =
-        ALIGNMENT_PROJECTION_COLUMNS.iter().copied().collect();
+    let allowed: std::collections::BTreeSet<&str> = allowlist.iter().copied().collect();
     assert_eq!(
         ddl_columns,
         allowed,
-        "the projection allowlist and the alignment DDL have drifted; \
+        "the projection allowlist and the {table} DDL have drifted; \
          only in the DDL: {:?}; only in the allowlist: {:?}",
         ddl_columns.difference(&allowed).collect::<Vec<_>>(),
         allowed.difference(&ddl_columns).collect::<Vec<_>>()

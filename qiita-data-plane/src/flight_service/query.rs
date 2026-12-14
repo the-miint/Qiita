@@ -256,15 +256,17 @@ fn projection_rule(table: &str) -> Option<&'static ProjectionRule> {
 
 /// The SQL select list for `table`, given the ticket's (possibly empty) column
 /// list: the signed columns in the ticket's own order, or `*` when the ticket
-/// names none and the table's rule does not require it (or the table has no rule).
+/// names none and the table's rule does not require it (or the table has no rule),
+/// each prefixed with `alias` (`t.` under the membership JOIN, where a bare name is
+/// ambiguous).
 ///
 /// Every rejection is a control-plane bug rather than client input — the CP
 /// validates the same set before signing — so failing loudly is the point: the
 /// alternative is quietly serving a different set of columns than was signed.
-fn select_list_for(table: &str, columns: &[String]) -> Result<String, Status> {
+fn select_list_for(table: &str, columns: &[String], alias: &str) -> Result<String, Status> {
     match (projection_rule(table), columns.is_empty()) {
-        (None, true) => Ok("*".to_string()),
-        (Some(rule), true) if !rule.required => Ok("*".to_string()),
+        (None, true) => Ok(format!("{alias}*")),
+        (Some(rule), true) if !rule.required => Ok(format!("{alias}*")),
         // No server-side default to fall back to: the consumer is the only
         // component that knows which columns it binds, and a fallback here would
         // be a second answer to that question, free to drift wider than what was
@@ -281,7 +283,11 @@ fn select_list_for(table: &str, columns: &[String]) -> Result<String, Status> {
         ))),
         (Some(rule), false) => {
             check_projection_columns(rule.columns, columns)?;
-            Ok(columns.join(", "))
+            Ok(columns
+                .iter()
+                .map(|c| format!("{alias}{c}"))
+                .collect::<Vec<_>>()
+                .join(", "))
         }
     }
 }
@@ -598,7 +604,16 @@ pub(super) fn build_query(
     // on its own path — otherwise the block-read and `read_masked` selectors
     // would silently ignore a column list rather than refuse it, which is the
     // silent-widening failure this mechanism exists to prevent.
-    let select_list = select_list_for(table, columns)?;
+    // The MEMBERSHIP_JOIN_TABLES have no reference_idx column of their own. When
+    // the filter includes reference_idx, resolve it via a JOIN with the membership
+    // table, under which every base column is qualified with its alias.
+    let needs_membership_join =
+        MEMBERSHIP_JOIN_TABLES.contains(&table) && filter.contains_key("reference_idx");
+    let select_list = select_list_for(
+        table,
+        columns,
+        if needs_membership_join { "t." } else { "" },
+    )?;
 
     // Block-read selectors resolve to a different relation than their ticket name
     // and are scoped by `members`, not by a column filter — handle them first, and
@@ -686,12 +701,6 @@ pub(super) fn build_query(
         }
     }
 
-    // The MEMBERSHIP_JOIN_TABLES have no reference_idx column of their own. When
-    // the filter includes reference_idx, resolve it via a JOIN with the membership
-    // table.
-    let needs_membership_join =
-        MEMBERSHIP_JOIN_TABLES.contains(&table) && filter.contains_key("reference_idx");
-
     let mut where_clauses = Vec::new();
     for (col, values) in filter {
         // Whitelist column names — all SQL is constructed from known-safe identifiers.
@@ -741,12 +750,6 @@ pub(super) fn build_query(
 
     let where_str = where_clauses.join(" AND ");
     let sql = if needs_membership_join {
-        // Qualified with the base alias, as the feature_idx filter above is.
-        let select_list = select_list
-            .split(", ")
-            .map(|c| format!("t.{c}"))
-            .collect::<Vec<_>>()
-            .join(", ");
         format!(
             "SELECT {select_list} FROM {full_table} t \
              JOIN qiita_lake.reference_membership m ON t.feature_idx = m.feature_idx \

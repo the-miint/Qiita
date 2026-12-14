@@ -8,6 +8,7 @@ the stream ends with, not the transport. The Flight half (`counted_doget`,
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 
 import pytest
@@ -28,24 +29,17 @@ def _registered_counted(conn, relation, stream, **kwargs):
         yield relation
 
 
-def _int_stream(n: int, *, sent: object = None, batch: int = 3) -> DoGetStream:
+_ROWS = object()
+
+
+def _int_stream(n: int, *, sent: object = _ROWS, batch: int = 3) -> DoGetStream:
     """`n` rows in batches of `batch`, ending with the row count `sent` (by default
-    `n`)."""
+    `n`); `sent=None` leaves the count out, as a stream cut short does."""
     import pyarrow as pa  # noqa: PLC0415
 
     table = pa.table({"sequence_idx": pa.array(range(n), pa.int64())})
     reader = pa.RecordBatchReader.from_batches(table.schema, table.to_batches(batch))
-    return DoGetStream(reader) if sent is None else DoGetStream(reader, sent=sent)
-
-
-def _cut_stream(n: int) -> DoGetStream:
-    """`n` rows and no row count: a stream cut short."""
-    import pyarrow as pa  # noqa: PLC0415
-
-    table = pa.table({"sequence_idx": pa.array(range(n), pa.int64())})
-    return DoGetStream(
-        pa.RecordBatchReader.from_batches(table.schema, table.to_batches(3)), sent=None
-    )
+    return DoGetStream(reader) if sent is _ROWS else DoGetStream(reader, sent=sent)
 
 
 def test_counted_reader_passes_a_stream_drained_in_full():
@@ -165,7 +159,7 @@ def test_counted_reader_refuses_a_stream_cut_short_before_its_row_count():
 
     with duckdb.connect() as conn:
         with pytest.raises(fs.StreamRowCountMismatch, match="after 5 rows without the data"):
-            with _registered_counted(conn, "r", _cut_stream(5)) as rel:
+            with _registered_counted(conn, "r", _int_stream(5, sent=None)) as rel:
                 conn.execute(f"CREATE TABLE t AS SELECT * FROM {rel}")
 
 
@@ -174,7 +168,7 @@ def test_counted_reader_refuses_a_stream_cut_short_that_a_body_left_unread():
 
     with duckdb.connect() as conn:
         with pytest.raises(fs.StreamRowCountMismatch, match="it was cut short"):
-            with _registered_counted(conn, "r", _cut_stream(30_000)) as rel:
+            with _registered_counted(conn, "r", _int_stream(30_000, sent=None)) as rel:
                 conn.execute(f"SELECT * FROM {rel} LIMIT 1").fetchall()
 
 
@@ -205,6 +199,19 @@ def test_read_all_counted_returns_a_whole_stream_without_a_second_query():
             table = fs.read_all_counted(client, b"signed", name="t")
         assert table.num_rows == 5000
         assert server.actions == []
+
+
+def test_a_client_from_before_the_row_count_reads_it_as_no_more_rows():
+    """A client installed before the row count reads a stream with `read_all()` and
+    checks it against `count_doget`; the empty last batch adds no rows to either."""
+    import pyarrow.flight as flight  # noqa: PLC0415
+
+    with DoGetServer(rows=5000, sent=5000) as server:
+        with flight.FlightClient(server.url) as client:
+            table = client.do_get(flight.Ticket(b"signed")).read_all()
+            (counted,) = client.do_action(flight.Action("count_doget", b"signed"))
+        assert table.num_rows == 5000
+        assert json.loads(counted.body.to_pybytes())["count"] == table.num_rows
 
 
 def test_read_all_counted_refuses_a_short_stream():

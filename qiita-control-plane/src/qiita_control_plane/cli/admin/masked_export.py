@@ -872,7 +872,7 @@ def _handle_masked_read_export(args: argparse.Namespace, parser: argparse.Argume
         # them --data-plane-url (unparseable, or a scheme with no Flight
         # transport, such as http) and an existing parquet target it cannot read.
         # StreamRowCountMismatch is a stream that delivered a different number of
-        # rows than the data plane counted for its ticket.
+        # rows than the row count it ended with, or that ended without one.
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:

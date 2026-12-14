@@ -50,16 +50,6 @@ class DoGetStream:
         empty = pa.RecordBatch.from_pylist([], schema=self.schema)
         return SimpleNamespace(data=empty, app_metadata=pa.py_buffer(count))
 
-    def read_all(self) -> pa.Table:
-        import pyarrow as pa  # noqa: PLC0415
-
-        return pa.Table.from_batches(list(self._batches), schema=self.schema)
-
-    def to_reader(self) -> pa.RecordBatchReader:
-        import pyarrow as pa  # noqa: PLC0415
-
-        return pa.RecordBatchReader.from_batches(self.schema, self._batches)
-
 
 class DoGetServer:
     """An in-process Flight server whose DoGet streams `rows` rows and then, unless

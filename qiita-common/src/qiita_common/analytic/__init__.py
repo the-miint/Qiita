@@ -219,7 +219,6 @@ from .write import (
 
 __all__ = [
     "ALIGNMENT_COLUMNS",
-    "LENGTH_COLUMNS",
     "ALIGNMENT_TABLE",
     "AlignmentGate",
     "BIOM_GENERATED_BY",
@@ -248,6 +247,7 @@ __all__ = [
     "GENOME_LENGTHS_TABLE",
     "GateClearance",
     "LABELED_COLUMNS",
+    "LENGTH_COLUMNS",
     "LABELED_RELATION",
     "LABELED_SCHEMA",
     "LabelClearance",
