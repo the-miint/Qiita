@@ -9,6 +9,7 @@ stubbed; the members are real Postgres rows.
 """
 
 import contextlib
+import re
 import uuid
 
 import pyarrow as pa
@@ -198,10 +199,13 @@ async def test_a_request_naming_no_value_is_refused_before_any_read(role_keyed_c
 
 
 async def test_a_reference_parameter_naming_no_reference_is_404(role_keyed_clients, sylph_run):
-    body = _body(sylph_run, "ps_a", sylph_reference={"name": "no-such-ref", "version": "0"})
+    missing = await role_keyed_clients["pool"].fetchval(
+        "SELECT coalesce(max(reference_idx), 0) + 1 FROM qiita.reference"
+    )
+    body = _body(sylph_run, "ps_a", sylph_reference_idx=missing)
     resp = await _post(role_keyed_clients["wet"], body)
     assert resp.status_code == 404, resp.text
-    assert "no-such-ref" in resp.json()["detail"]
+    assert f"no reference with reference_idx {missing}" in resp.json()["detail"]
     assert sylph_run["fetched"] == []
 
 
@@ -218,14 +222,17 @@ async def test_runs_against_different_references_are_refused_until_one_is_named(
     resp = await _post(role_keyed_clients["wet"], _body(run, "ps_a"))
     assert resp.status_code == 409, resp.text
     detail = resp.json()["detail"]
-    # Each reference by its handle, in the form a request names it; no reference_idx.
+    # Each reference by its handle, never by a reference_idx the caller did not send.
     for reference in (run["reference"], second):
         assert f'"name":"{reference["handle"]["name"]}"' in detail, detail
-    assert "reference_idx" not in detail, detail
+        assert not re.search(rf"\b{reference['reference_idx']}\b", detail), detail
+    assert "sylph_reference=" in detail and "sylph_reference_idx=" not in detail, detail
+    assert "named by its reference_idx (sylph_reference_idx)" in detail, detail
     assert run["fetched"] == []
 
     resp = await _post(
-        role_keyed_clients["wet"], _body(run, "ps_a", sylph_reference=second["handle"])
+        role_keyed_clients["wet"],
+        _body(run, "ps_a", sylph_reference_idx=second["reference_idx"]),
     )
     assert resp.status_code == 200, resp.text
     samples, rows = read_feature_table(resp.content)

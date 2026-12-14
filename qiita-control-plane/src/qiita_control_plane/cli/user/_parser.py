@@ -2031,8 +2031,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Draw only on runs with this setting (repeatable). The method's runs over the"
             " cohort must agree on the settings that make features comparable; when they"
-            " do not, the refusal lists the ones found to choose from. A reference is"
-            ' named by its JSON handle, e.g. sylph_reference={"name": "wol", "version": "3"}.'
+            " do not, the refusal lists the ones found to choose from."
+        ),
+    )
+    p_ft_select.add_argument(
+        "--sylph-reference-idx",
+        type=int,
+        help=(
+            "--method sylph-profile: draw only on runs that profiled against this reference"
+            " (its reference_idx, from `qiita reference list`). The table and its manifest"
+            " name the reference by its name and version."
         ),
     )
     select_cohort = p_ft_select.add_mutually_exclusive_group(required=True)

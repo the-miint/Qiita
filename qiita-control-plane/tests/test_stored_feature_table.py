@@ -583,19 +583,36 @@ def _request(**fields):
         ({"method": "amplicon", "value": "taxonomic_abundance"}, "not 'taxonomic_abundance'"),
         (
             {"method": "sylph-profile", "value": "sequence_abundance", "parameters": {"trim": 1}},
-            "takes the parameters sylph_reference;",
+            "takes the parameters sylph_reference_idx;",
         ),
         (
+            # The answer's name for the setting is not a parameter a request takes.
             {
                 "method": "sylph-profile",
                 "value": "sequence_abundance",
                 "parameters": {"sylph_reference": 18},
             },
-            "sylph_reference takes a reference's",
+            "takes the parameters sylph_reference_idx; not sylph_reference",
         ),
         (
-            {"method": "amplicon", "parameters": {"trim": {"name": "wol", "version": "3"}}},
-            "trim takes a setting, not a",
+            {
+                "method": "sylph-profile",
+                "value": "sequence_abundance",
+                "parameters": {"sylph_reference_idx": True},
+            },
+            "sylph_reference_idx takes a reference_idx, not True",
+        ),
+        (
+            {
+                "method": "sylph-profile",
+                "value": "sequence_abundance",
+                "parameters": {"sylph_reference_idx": "18"},
+            },
+            "sylph_reference_idx takes a reference_idx, not '18'",
+        ),
+        (
+            {"method": "amplicon", "parameters": {"sylph_reference_idx": 18}},
+            "amplicon takes the parameters",
         ),
     ],
 )
@@ -605,6 +622,18 @@ def test_a_value_or_parameter_the_method_does_not_store_is_refused(fields, detai
     with pytest.raises(CohortError, match=detail) as exc:
         source_of(_request(**fields))
     assert exc.value.status == 422
+
+
+def test_a_request_parameter_does_not_take_a_reference_handle():
+    """A request names a reference by its reference_idx; the handle is the answer's."""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        _request(
+            method="sylph-profile",
+            value="sequence_abundance",
+            parameters={"sylph_reference_idx": {"name": "wol", "version": "3"}},
+        )
 
 
 @pytest.mark.parametrize(
@@ -646,3 +675,4 @@ def test_runs_against_two_references_are_refused_naming_each_handle():
     assert exc.value.status == 409
     assert '"name":"wol"' in exc.value.detail and '"name":"gtdb"' in exc.value.detail
     assert "18" not in exc.value.detail and "19" not in exc.value.detail
+    assert "named by its reference_idx (sylph_reference_idx)" in exc.value.detail

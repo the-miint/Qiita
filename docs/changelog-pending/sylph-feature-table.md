@@ -9,9 +9,12 @@
   `QF`), and carry no sequence, so the bundle has no `<stem>.sequences.parquet`. With
   `taxonomy`, a genome's lineage is its member features' in the named reference, as in
   `feature-table build`. Runs merge into one table only when they profiled against the
-  same reference. The method's one parameter, `sylph_reference`, names that reference by
-  its public `{"name", "version"}` handle; runs against different references are refused
-  (409, listing each reference's handle) until the request names one.
+  same reference. A request names that reference by its `reference_idx` in the method's
+  one parameter, `sylph_reference_idx` (`--sylph-reference-idx` on the CLI); the answer
+  and the bundle's manifest name it as `sylph_reference`, by its public
+  `{"name", "version"}` handle. Runs against different references are refused (409,
+  listing each reference's handle) until the request names one; a `reference_idx` that
+  names no reference is `404`.
 - **`sylph-profile` 1.1.0 mints a public identifier for each profiled prep_sample
   (#TBD).** After the gate closes, the new `mint-sylph-identifiers` step gives the
   processed sample its QM, which is what makes the profile servable by

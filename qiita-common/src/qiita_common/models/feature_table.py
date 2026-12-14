@@ -32,17 +32,15 @@ from qiita_common.models.study import StudyLookupKey
 # and a request names which one when its method stores more than one.
 FeatureTableValueKind = Literal["count", "taxonomic_abundance", "sequence_abundance"]
 
-# A method parameter's value. Strict, because a parameter matches a run's stored setting
-# as JSON compares them: "150" is not 150, and true is not 1. Finite, because Postgres
-# JSON has no NaN or Infinity to compare against. A parameter naming a reference takes
-# its public handle; the server matches the run's setting by the reference it names.
+# A method parameter's value in a request. Strict, because a parameter matches a run's
+# stored setting as JSON compares them: "150" is not 150, and true is not 1. Finite,
+# because Postgres JSON has no NaN or Infinity to compare against. A parameter naming a
+# reference takes its reference_idx, as the run stores it.
 FeatureTableParameter = (
-    StrictBool
-    | StrictInt
-    | Annotated[StrictFloat, AllowInfNan(False)]
-    | StrictStr
-    | ReferenceHandle
+    StrictBool | StrictInt | Annotated[StrictFloat, AllowInfNan(False)] | StrictStr
 )
+# A setting the runs share, as an answer names it: a reference by its public handle.
+FeatureTableSetting = FeatureTableParameter | ReferenceHandle
 
 
 class FeatureTableStudy(BaseModel):
@@ -119,8 +117,9 @@ class FeatureTableSamples(BaseModel):
     method: str
     value_kind: FeatureTableValueKind
     # The settings the runs share, one per parameter the method takes, whether or not
-    # the request named it; None where the runs store none.
-    parameters: dict[str, FeatureTableParameter | None]
+    # the request named it, a reference under its own name and by its handle; None where
+    # the runs store none.
+    parameters: dict[str, FeatureTableSetting | None]
     # The reference that classified the features, when the request named one.
     taxonomy: ReferenceHandle | None = None
     samples: list[FeatureTableSample]

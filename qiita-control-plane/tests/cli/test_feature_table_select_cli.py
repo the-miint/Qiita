@@ -544,6 +544,49 @@ def test_a_sylph_bundle_has_no_sequence_companion_and_records_its_value(monkeypa
     assert "table.sequences.parquet" not in manifest["files"]
 
 
+def test_sylph_reference_idx_is_sent_as_the_parameter_and_answered_by_handle(monkeypatch, tmp_path):
+    out, sent = _run_sylph(
+        monkeypatch,
+        tmp_path,
+        _sylph_body(_values([("QM1", "GCF_1", 60.0)])),
+        extra=["--value", "taxonomic_abundance", "--sylph-reference-idx", "18"],
+    )
+    assert sent[0]["parameters"] == {"sylph_reference_idx": 18}
+    manifest = json.loads(out.with_name("table.manifest.json").read_text())
+    assert manifest["parameters"] == {"sylph_reference": {"name": "wol", "version": "3"}}
+    assert "18" not in json.dumps(manifest)
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (
+            ["--sylph-reference-idx", "18", "--parameter", "sylph_reference_idx=19"],
+            "--parameter names sylph_reference_idx more than once",
+        ),
+    ],
+)
+def test_sylph_reference_idx_named_twice_is_refused(monkeypatch, tmp_path, capsys, extra, message):
+    _, sent = _run_sylph(
+        monkeypatch,
+        tmp_path,
+        _sylph_body(_values([])),
+        extra=["--value", "taxonomic_abundance", *extra],
+        rc=1,
+    )
+    assert sent == []
+    assert message in capsys.readouterr().err
+
+
+def test_sylph_reference_idx_is_refused_for_another_method(monkeypatch, tmp_path, capsys):
+    _, sent = _run(monkeypatch, tmp_path, None, None, ["--sylph-reference-idx", "18"], rc=1)
+    assert sent == []
+    assert (
+        "--sylph-reference-idx is for --method sylph-profile, not amplicon"
+        in capsys.readouterr().err
+    )
+
+
 def test_a_sylph_bundle_carries_each_genomes_lineage(monkeypatch, tmp_path):
     from qiita_common.models.reference import ReferenceHandle
 
