@@ -81,7 +81,8 @@ from run_preflight.file_io import load_db_file
 
 from qiita_control_plane.cli import _common as cli_common
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
-from qiita_control_plane.cli.user import _read_preflight_rows, main
+from qiita_control_plane.cli.user import main
+from qiita_control_plane.cli.user.pool import _read_preflight_rows
 from qiita_control_plane.preflight import SampleRefs
 
 from .conftest import _stub_post
@@ -3451,7 +3452,7 @@ def test__read_preflight_rows_round_trips_library_records(preflight_stub):
     the reader carries each record over as a ref."""
     import argparse
 
-    from qiita_control_plane.cli.user import _PreflightRow, _read_preflight_rows
+    from qiita_control_plane.cli.user.pool import _PreflightRow, _read_preflight_rows
 
     blob = preflight_stub(rows=[(7, "SAMN001", "PRJ001", ["PRJ002", "PRJ003"])])
     rows = _read_preflight_rows(blob.read_bytes(), blob, argparse.ArgumentParser())
@@ -3516,7 +3517,7 @@ def test__read_preflight_rows_reads_a_real_preflight(
     or by export IDs alone: each row carries the identifiers the sheet gives."""
     import argparse
 
-    from qiita_control_plane.cli.user import _PreflightRow, _read_preflight_rows
+    from qiita_control_plane.cli.user.pool import _PreflightRow, _read_preflight_rows
 
     db = illumina_preflight(biosample_kind, project_kind)
     rows = _read_preflight_rows(db.read_bytes(), db, argparse.ArgumentParser())
@@ -3532,7 +3533,7 @@ def test__read_preflight_rows_refuses_a_missing_identifier(illumina_preflight, c
     it, and the operator sees the row, not a traceback."""
     import argparse
 
-    from qiita_control_plane.cli.user import _read_preflight_rows
+    from qiita_control_plane.cli.user.pool import _read_preflight_rows
 
     project_only = illumina_preflight(biosample_kind=None)
     with pytest.raises(SystemExit) as exc_info:

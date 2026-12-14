@@ -24,12 +24,13 @@ from qiita_common.pacbio import index_run_bams
 
 from qiita_control_plane.cli import _common
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
-from qiita_control_plane.cli.user import (
+from qiita_control_plane.cli.user import main
+from qiita_control_plane.cli.user.pacbio import (
+    _PacbioPreflightRow,
     _read_pacbio_preflight_rows,
     _resolve_sample_bams,
-    main,
+    _validate_pacbio_protocol,
 )
-from qiita_control_plane.cli.user.pacbio import _PacbioPreflightRow, _validate_pacbio_protocol
 from qiita_control_plane.preflight import SampleRefs
 from qiita_control_plane.testing.parser import RaisingParser
 
