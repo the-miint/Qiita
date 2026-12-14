@@ -620,3 +620,29 @@ def test_the_value_defaults_only_when_the_method_stores_one(fields, kind):
 
     request = _request(**fields)
     assert value_of(source_of(request), request) == kind
+
+
+def _run_row(reference_idx):
+    return {"params": {"workflow": "sylph-profile", "sylph_reference_idx": reference_idx}}
+
+
+def test_runs_against_one_reference_share_its_handle():
+    from qiita_control_plane.stored_feature_table import _shared_settings
+
+    wol = ReferenceHandle(name="wol", version="3")
+    shared = _shared_settings(SOURCES["sylph-profile"], [_run_row(18), _run_row(18)], {18: wol})
+    assert shared == {"sylph_reference": wol}
+
+
+def test_runs_against_two_references_are_refused_naming_each_handle():
+    from qiita_control_plane.stored_feature_table import CohortError, _shared_settings
+
+    handles = {
+        18: ReferenceHandle(name="wol", version="3"),
+        19: ReferenceHandle(name="gtdb", version="220"),
+    }
+    with pytest.raises(CohortError) as exc:
+        _shared_settings(SOURCES["sylph-profile"], [_run_row(18), _run_row(19)], handles)
+    assert exc.value.status == 409
+    assert '"name":"wol"' in exc.value.detail and '"name":"gtdb"' in exc.value.detail
+    assert "18" not in exc.value.detail and "19" not in exc.value.detail

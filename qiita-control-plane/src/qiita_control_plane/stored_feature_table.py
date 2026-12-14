@@ -67,6 +67,7 @@ from .miint import duckdb_connect
 from .repositories.biosample import fetch_biosample_idxs_by_identifier
 from .repositories.exported_feature import mint_genome_features, mint_observed_features
 from .repositories.prep_sample import fetch_live_prep_sample_idxs_by_biosample
+from .repositories.reference import fetch_reference_by_handle
 from .repositories.study import fetch_study_idxs_by_natural_key
 from .sample_names import BIOSAMPLE_NAME_JOIN, BIOSAMPLE_NAME_SQL
 
@@ -96,8 +97,8 @@ class Source:
     # (`repositories.exported_feature`), taking the keys under `axis.feature_key` and
     # returning `key -> handle`.
     mint: Callable[..., Awaitable[dict[int, str]]]
-    # Each merge key that stores a reference_idx, under the parameter name a request
-    # and an answer use for it, valued by the reference's public handle
+    # Each merge key that stores a reference_idx, under the parameter name that a
+    # request and an answer use for it, valued by the reference's public handle
     # (`ReferenceHandle`), so the internal idx neither enters nor leaves.
     reference_parameters: dict[str, str] = field(default_factory=dict)
 
@@ -247,7 +248,8 @@ def parameter_names(source: Source) -> list[str]:
 
 
 def _rendered(value: FeatureTableParameter | None) -> str:
-    """A setting as a refusal shows it: a reference as the JSON a request names it by."""
+    """A setting as it appears in a refusal: a reference as the JSON that a request
+    names it by."""
     if isinstance(value, ReferenceHandle):
         return value.model_dump_json()
     return str(value)
@@ -295,16 +297,12 @@ async def _stored_parameters(
         if name not in source.reference_parameters:
             stored[name] = value
             continue
-        idx = await pool.fetchval(
-            "SELECT reference_idx FROM qiita.reference WHERE name = $1 AND version = $2",
-            value.name,
-            value.version,
-        )
-        if idx is None:
+        row = await fetch_reference_by_handle(pool, value)
+        if row is None:
             raise CohortError(
                 404, f"no reference named ({value.name!r}, {value.version!r}) for {name}"
             )
-        stored[source.reference_parameters[name]] = idx
+        stored[source.reference_parameters[name]] = row["reference_idx"]
     return stored
 
 

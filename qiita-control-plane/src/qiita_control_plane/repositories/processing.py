@@ -30,6 +30,7 @@ import json
 from typing import Literal
 
 import asyncpg
+from qiita_common.actions import PROCESSING_GATE_TABLES
 from qiita_common.hashing import canonical_params_hash
 from qiita_common.models import ProcessingStatus, SampleGateState
 from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
@@ -53,16 +54,18 @@ PROCESSING_RETURNING = (
     " deprecated_at, deprecated_by_idx, deprecation_reason, superseded_by"
 )
 
-# The per-sample completion gates, as (gate, table): one per kind of run that has one.
-# A run's rows are in the one table its workflow's gate action writes
-# (`ActionDefinition` refuses a workflow declaring two), so the reads take the union,
-# tagged with the gate, rather than choosing a table per run.
-ASSEMBLY_GATE = "assembly"
-SAMPLE_GATES: tuple[tuple[str, str], ...] = (
-    (ASSEMBLY_GATE, "qiita.assembly_sample"),
-    ("amplicon", "qiita.amplicon_sample"),
-    ("sylph", "qiita.sylph_sample"),
+# The per-sample completion gates, as (gate, table), one per table in
+# `PROCESSING_GATE_TABLES`, the gate named by its table (`qiita.<gate>_sample`). A
+# run's rows are in the one table its workflow's gate action writes (`ActionDefinition`
+# refuses a workflow declaring two), so the reads take the union, tagged with the gate,
+# rather than choosing a table per run.
+SAMPLE_GATES: tuple[tuple[str, str], ...] = tuple(
+    (table.removeprefix("qiita.").removesuffix("_sample"), table)
+    for table in PROCESSING_GATE_TABLES.values()
 )
+ASSEMBLY_GATE = "assembly"
+if ASSEMBLY_GATE not in dict(SAMPLE_GATES):
+    raise RuntimeError(f"no {ASSEMBLY_GATE!r} gate in {SAMPLE_GATES}")
 
 # The states the tallies count, across every gate's states (`SampleGateState`).
 _GATE_COMPLETED = gate_state_literal("completed", SampleGateState)

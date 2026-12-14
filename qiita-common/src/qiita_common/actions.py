@@ -542,15 +542,14 @@ def action_threads_processing_idx(steps: Iterable[WorkflowEntry]) -> bool:
     )
 
 
-# The finalize actions that close a processing-keyed per-sample gate, one per gate
-# table the /processing reads union (`repositories.processing.SAMPLE_GATES`).
-PROCESSING_GATE_ACTIONS = frozenset(
-    {
-        LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE,
-        LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE,
-        LibraryPrimitive.FINALIZE_SYLPH_SAMPLE,
-    }
-)
+# Each finalize action that closes a processing-keyed per-sample gate, to the gate's
+# table. The /processing reads take the union of these tables
+# (`repositories.processing.SAMPLE_GATES`).
+PROCESSING_GATE_TABLES: dict[LibraryPrimitive, str] = {
+    LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE: "qiita.assembly_sample",
+    LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE: "qiita.amplicon_sample",
+    LibraryPrimitive.FINALIZE_SYLPH_SAMPLE: "qiita.sylph_sample",
+}
 
 
 class ActionDefinition(BaseModel):
@@ -720,7 +719,7 @@ class ActionDefinition(BaseModel):
             {
                 e.name
                 for e in self.steps
-                if isinstance(e, WorkflowAction) and e.name in PROCESSING_GATE_ACTIONS
+                if isinstance(e, WorkflowAction) and e.name in PROCESSING_GATE_TABLES
             }
         )
         if len(declared) > 1:

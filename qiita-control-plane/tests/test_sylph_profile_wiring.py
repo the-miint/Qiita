@@ -249,3 +249,22 @@ async def test_finalize_arm_refuses_a_non_prep_sample_scope(tmp_path):
             {PROCESSING_IDX_BINDING: 31},
             tmp_path,
         )
+
+
+async def test_a_mint_for_a_ticket_with_no_row_fails_loud(tmp_path):
+    entry = WorkflowAction(
+        kind="action", name=LibraryPrimitive.MINT_SYLPH_IDENTIFIERS, inputs=[], outputs=[]
+    )
+    with pytest.raises(RuntimeError, match="work_ticket 9 not found"):
+        await _run_action_primitive(
+            run_context(
+                pool=_OriginatorPool(None),
+                scope_target={"kind": "prep_sample", "prep_sample_idx": 5},
+                work_ticket_idx=9,
+                signing_key=b"sekret",
+                data_plane_url="grpc://dp:50051",
+            ),
+            entry,
+            {PROCESSING_IDX_BINDING: 31},
+            tmp_path,
+        )

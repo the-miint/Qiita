@@ -42,6 +42,7 @@ from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
 from ..error_responses import error_responses, raises
 from ..miint import run_on_connection
 from ..repositories import IncompleteMintError
+from ..repositories.reference import fetch_reference_by_handle
 from ..repositories.reference_membership import fetch_genome_members
 from ..stored_feature_table import (
     Cohort,
@@ -144,12 +145,7 @@ async def _classifying_reference(pool: asyncpg.Pool, handle: ReferenceHandle) ->
     is servable (`require_servable_reference`) and it carries a taxonomy: its kind is in
     `CLASSIFYING_REFERENCE_KINDS`, and it is not a host reference, which is used to remove
     host reads and has no taxonomy."""
-    row = await pool.fetchrow(
-        "SELECT reference_idx, status, kind, is_host FROM qiita.reference"
-        " WHERE name = $1 AND version = $2",
-        handle.name,
-        handle.version,
-    )
+    row = await fetch_reference_by_handle(pool, handle)
     if row is None:
         raise HTTPException(
             status_code=404, detail=f"no reference named ({handle.name!r}, {handle.version!r})"

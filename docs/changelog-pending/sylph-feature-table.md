@@ -25,7 +25,7 @@
   they read only `qiita.assembly_sample` before. Each roster entry gains `gate_state`,
   the prep_sample's state in its run's gate; `assembly_state` is now null for a run that
   is not an assembly. `GET /assembly/{processing_idx}/prep-sample` still lists only an
-  assembly run's prep_samples, and its entries gain `gate_state` too. A workflow may now
-  declare one per-sample gate action.
+  assembly run's prep_samples, and its entries gain `gate_state` too. A workflow that
+  declares more than one per-sample gate action is now refused when it is loaded.
 - **`feature-table select` refuses an answer for a method other than the one it asked
   for (#TBD),** and one whose sequence columns do not match the method, writing nothing.

@@ -1,0 +1,18 @@
+"""Reads of `qiita.reference` by its public handle."""
+
+import asyncpg
+from qiita_common.models.reference import ReferenceHandle
+
+
+async def fetch_reference_by_handle(
+    db: asyncpg.Pool | asyncpg.Connection, handle: ReferenceHandle
+) -> asyncpg.Record | None:
+    """The reference that `handle` names, as `(reference_idx, status, kind, is_host)`,
+    or None when no reference has that `(name, version)`. Each caller decides what a
+    missing or unusable reference refuses with."""
+    return await db.fetchrow(
+        "SELECT reference_idx, status, kind, is_host FROM qiita.reference"
+        " WHERE name = $1 AND version = $2",
+        handle.name,
+        handle.version,
+    )

@@ -39,7 +39,10 @@ async def _seed_reference(db) -> dict:
     row = await db.fetchrow(
         "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", reference_idx
     )
-    return {"reference_idx": reference_idx, "handle": {"name": row["name"], "version": "1.0"}}
+    return {
+        "reference_idx": reference_idx,
+        "handle": {"name": row["name"], "version": row["version"]},
+    }
 
 
 async def _mint_sylph_run(db, owner_idx, prep_sample_idxs, *, reference_idx):
@@ -124,6 +127,8 @@ async def sylph_run(role_keyed_clients, pool_alignment_seed, monkeypatch):
         "references": references,
         **seed,
     }
+    # Narrower than the entity sweep on purpose: the prep_samples are the shared seed's,
+    # and only this fixture's runs, their QMs and its references are its own.
     await db.execute(
         "DELETE FROM qiita.exported_identifier WHERE processing_idx = ANY($1::bigint[])", runs
     )
@@ -233,8 +238,8 @@ async def genome_reference(role_keyed_clients, sylph_run, monkeypatch):
     600's stand-in none, the stub read's genome_idxs rewritten to the real genomes."""
     db = role_keyed_clients["pool"]
     reference_idx = await seed_bare_reference(db, label="sylph-ft")
-    name = await db.fetchval(
-        "SELECT name FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    named = await db.fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", reference_idx
     )
     await db.execute(
         "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
@@ -266,7 +271,8 @@ async def genome_reference(role_keyed_clients, sylph_run, monkeypatch):
     monkeypatch.setattr(route, "open_table", _open)
     yield {
         "reference_idx": reference_idx,
-        "name": name,
+        "name": named["name"],
+        "version": named["version"],
         "with_members": with_members,
         "without_members": without_members,
         "features": features,
@@ -294,7 +300,7 @@ async def test_a_genomes_lineage_is_read_for_its_members_in_the_reference(
         ),
     )
     body = _body(sylph_run, "ps_a")
-    body["taxonomy"] = {"name": ref["name"], "version": "1.0"}
+    body["taxonomy"] = {"name": ref["name"], "version": ref["version"]}
     resp = await _post(role_keyed_clients["wet"], body)
     assert resp.status_code == 200, resp.text
     # Only the genomes' members in the named reference are read.
@@ -327,7 +333,10 @@ async def test_the_members_are_staged_off_the_event_loop(
     monkeypatch.setattr(StagedTable, "stage_members", _stage)
     _stub_taxonomy(monkeypatch, _taxonomy_table([]))
     body = _body(sylph_run, "ps_a")
-    body["taxonomy"] = {"name": genome_reference["name"], "version": "1.0"}
+    body["taxonomy"] = {
+        "name": genome_reference["name"],
+        "version": genome_reference["version"],
+    }
     resp = await _post(role_keyed_clients["wet"], body)
     assert resp.status_code == 200, resp.text
     assert len(threads) == 1
