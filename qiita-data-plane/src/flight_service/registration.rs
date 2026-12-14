@@ -166,13 +166,16 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
 /// says why), so a later load must not swap in the other strand. Attaching the
 /// file would keep both rows, so `keep_stored_sql` inserts only the features the
 /// lake does not hold, and the file is removed once that commits. The table is
-/// one short row per ASV, so the copy is cheap. Writers that only insert do not
-/// conflict (`crate::lake_locks`), so the lake lock is what keeps two loads of a
-/// new ASV from both inserting it.
+/// one short row per ASV.
 ///
 /// A stored row with no `sequence` is replaced: an amplicon run before ASVs were
 /// stored inline left its rows' bytes in a chunk table, and the column was added
-/// NULL to those rows (`ducklake::ensure_amplicon_tables`).
+/// NULL to those rows (`ducklake::ensure_amplicon_tables`). The lake lock keeps
+/// two loads of a new ASV from both inserting it. If a writer's lock session ends
+/// before its COMMIT, the repair DELETE, which runs even when it matches no row,
+/// is what orders them: DuckLake fails a DELETE whose table another transaction
+/// inserted into (`crate::lake_locks`), and two inserts alone would both commit.
+/// So the repair cannot be dropped without another guard.
 const KEEP_STORED_TABLE: &str = "amplicon_sequence";
 
 /// The repair and the insert `KEEP_STORED_TABLE` runs per file, each binding its
@@ -473,7 +476,8 @@ pub(super) fn transact_with_retry<T>(
 /// What one `register_files` call did.
 #[derive(Debug)]
 struct Registration {
-    /// Permanent lake paths registered, in payload iteration order.
+    /// The lake paths the ledger records, in payload iteration order. A
+    /// `KEEP_STORED_TABLE` path names a file removed after the commit.
     registered: Vec<String>,
     /// Rows the replace passes and the `KEEP_STORED_TABLE` repair removed, per
     /// table — non-zero entries only. Empty when none of them removed a row, and

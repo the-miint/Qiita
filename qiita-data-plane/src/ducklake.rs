@@ -1387,8 +1387,14 @@ pub fn ensure_amplicon_tables(conn: &Connection) -> Result<(), Box<dyn std::erro
     // -- the CREATE states NOT NULL for a fresh lake, but a widen cannot retro-fill
     // existing rows -- and the loader always provides it. Same evolve-at-boot pattern,
     // and reasons, as ensure_assembly_tables.
+    // `register_files` copies this table's new rows in with an INSERT, which DuckLake
+    // may inline (`REGISTERED_FILE_INLINING_ROW_LIMIT`), and inlined rows slow a
+    // filtered read (`flush_registered_file`). Nothing flushes this table, so it
+    // inlines nothing.
     conn.execute_batch(
-        "ALTER TABLE qiita_lake.amplicon_sequence ADD COLUMN IF NOT EXISTS sequence VARCHAR;",
+        "ALTER TABLE qiita_lake.amplicon_sequence ADD COLUMN IF NOT EXISTS sequence VARCHAR;
+         CALL qiita_lake.set_option('data_inlining_row_limit', 0, \
+          table_name => 'amplicon_sequence');",
     )?;
     Ok(())
 }

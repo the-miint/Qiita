@@ -4576,9 +4576,20 @@ fn a_later_load_of_a_stored_asv_keeps_the_stored_strand() {
     let (_first, payload) = amplicon_sequence_payload(&[(stored, "AAAC")], ticket);
     register(&payload);
 
+    let data_files = || -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM ducklake_list_files('qiita_lake', 'amplicon_sequence')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let files_before = data_files();
     let (_later, payload) =
         amplicon_sequence_payload(&[(stored, "GTTT"), (added, "CCCC")], ticket + 1);
     let later = register(&payload);
+    // The one new row is written to a data file, not inlined in the catalog.
+    assert_eq!(data_files(), files_before + 1);
     let replay = register(&payload);
 
     assert!(later.replaced.is_empty(), "{:?}", later.replaced);
@@ -4629,6 +4640,53 @@ fn a_later_load_replaces_a_stored_asv_without_a_sequence() {
         amplicon_sequences(&conn, &[repaired, untouched]),
         vec![(repaired, Some("GTTT".to_string())), (untouched, None)]
     );
+}
+
+/// A registration that only copies `amplicon_sequence` rows in takes the lake lock:
+/// while another session holds it, the registration times out and its file goes
+/// back to staging, with no row written.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn an_amplicon_sequence_registration_waits_for_the_lake_lock() {
+    prepare_amplicon_and_assembly_tables();
+    let feature: i64 = 978_001;
+    let ticket: i64 = 978_000_000 + std::process::id() as i64 * 10;
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+    let conn = attached_writer(&connstr, &data_path);
+    conn.execute_batch(&format!(
+        "DELETE FROM qiita_lake.amplicon_sequence WHERE feature_idx = {feature}"
+    ))
+    .unwrap();
+    let (staging, payload) = amplicon_sequence_payload(&[(feature, "AAAC")], ticket);
+
+    let holder = LakeLocks::new(connstr.clone());
+    let mut held = holder.session("the test holder").unwrap();
+    held.lock_global().unwrap();
+    let refused = register_files(
+        &|| Ok(&conn),
+        &LakeLocks::with_budget(connstr, std::time::Duration::from_millis(500)),
+        &data_path,
+        std::path::Path::new("/"),
+        &payload,
+    )
+    .expect_err("an amplicon_sequence registration ran without the lake lock");
+    drop(held);
+
+    assert_eq!(
+        refused.code(),
+        tonic::Code::Unavailable,
+        "{}",
+        refused.message()
+    );
+    assert!(
+        refused.message().contains("moved back to staging"),
+        "{}",
+        refused.message()
+    );
+    assert!(staging.path().join("amplicon_sequence.parquet").exists());
+    assert_eq!(amplicon_sequences(&conn, &[feature]), vec![]);
 }
 
 /// A sylph profile staged for registration: one row per genome in `genomes`, for
