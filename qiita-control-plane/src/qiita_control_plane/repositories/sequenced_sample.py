@@ -25,10 +25,9 @@ from dataclasses import dataclass
 
 import asyncpg
 from qiita_common.actions import (
-    BAM_TO_PARQUET_ACTION_ID,
     BCL_CONVERT_ACTION_ID,
     BCL_CONVERT_SAMPLE_MAP_KEY,
-    FASTQ_TO_PARQUET_ACTION_ID,
+    PER_SAMPLE_INGEST_ACTION_IDS,
     READ_MASK_ACTION_ID,
 )
 from qiita_common.models import NON_TERMINAL_WORK_TICKET_STATES, FailureType, WorkTicketState
@@ -875,7 +874,6 @@ async def fetch_non_terminal_work_tickets_for_sequenced_sample(
     return list(rows)
 
 
-_PER_SAMPLE_INGEST_ACTION_IDS = (FASTQ_TO_PARQUET_ACTION_ID, BAM_TO_PARQUET_ACTION_ID)
 _POOL_INGEST_DONE_STATES = (WorkTicketState.COMPLETED.value, WorkTicketState.NO_DATA.value)
 
 
@@ -942,7 +940,7 @@ async def fetch_empty_ingest_tickets(
         "      WHERE sr.prep_sample_idx = newest.prep_sample_idx"
         "   )",
         list(prep_sample_idxs),
-        list(_PER_SAMPLE_INGEST_ACTION_IDS),
+        list(PER_SAMPLE_INGEST_ACTION_IDS),
         WorkTicketState.NO_DATA.value,
         current_work_ticket_idx,
         BCL_CONVERT_ACTION_ID,

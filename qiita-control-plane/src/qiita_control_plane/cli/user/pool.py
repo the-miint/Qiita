@@ -60,12 +60,9 @@ from ...preflight import SHEET_TYPE_PACBIO_ABSQUANT, SampleRefs, sample_refs
 from .. import _common
 from ._helpers import _inspect_run_folder, _load_preflight_conn, _read_preflight_blob
 
-# The bundled bcl-convert submission flow's action_id. Its version, below, is pinned
-# here so it does not drift from the workflow YAML the operator's deploy
-# syncs into qiita.action; bumping the workflow major version is a coordinated
-# change.
-_BCL_CONVERT_ACTION_ID = BCL_CONVERT_ACTION_ID
-
+# The bcl-convert version the bundled submission flow submits, pinned so it does
+# not drift from the workflow YAML the operator's deploy syncs into qiita.action;
+# bumping the workflow major version is a coordinated change.
 _BCL_CONVERT_ACTION_VERSION = "1.0.0"
 
 # action_id for the submit-host-filter-pool fan-out — imported from the shared
@@ -470,7 +467,7 @@ def _handle_submit_bcl_convert(args: argparse.Namespace, parser: argparse.Argume
             for r in per_sample_results
         ]
         ticket_body = WorkTicketCreateRequest(
-            action_id=_BCL_CONVERT_ACTION_ID,
+            action_id=BCL_CONVERT_ACTION_ID,
             action_version=_BCL_CONVERT_ACTION_VERSION,
             scope_target={
                 "kind": ScopeTargetKind.SEQUENCED_POOL.value,

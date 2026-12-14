@@ -21,7 +21,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from qiita_common.actions import GOLAY_DEMUX_ACTION_ID
+from qiita_common.actions import GOLAY_DEMUX_ACTION_ID, GOLAY_DEMUX_BARCODE_MAP_KEY
 from qiita_common.api_paths import PATH_WORK_TICKET_PREFIX
 from qiita_common.models import (
     Platform,
@@ -194,7 +194,7 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
             # dummy-sheet path.
             "bcl_input_dir": inspected.path,
             "amplicon": True,
-            "barcode_map": barcode_map,
+            GOLAY_DEMUX_BARCODE_MAP_KEY: barcode_map,
         }
 
         ticket_body = WorkTicketCreateRequest(

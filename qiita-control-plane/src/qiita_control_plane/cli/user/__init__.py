@@ -38,7 +38,6 @@ from .pacbio import (
     _resolve_sample_bams,
 )
 from .pool import (
-    _BCL_CONVERT_ACTION_ID,
     _BCL_CONVERT_ACTION_VERSION,
     _READ_MASK_ACTION_VERSION,
     _assert_host_reference_ready,
@@ -73,7 +72,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 __all__ = [
-    "_BCL_CONVERT_ACTION_ID",
     "_BCL_CONVERT_ACTION_VERSION",
     "_PacbioPreflightRow",
     "_PreflightRow",
