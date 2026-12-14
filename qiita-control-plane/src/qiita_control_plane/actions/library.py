@@ -2958,7 +2958,8 @@ async def register_files(
     """Register Parquet files in DuckLake via the data plane's DoAction.
 
     Signs the Ed25519 action token, calls Flight in a thread (FlightClient
-    is synchronous), and returns the list of registered permanent paths.
+    is synchronous), and returns the lake paths the data plane's ledger records
+    (`Registration.registered` there says which of them name a removed file).
     Status-state guards live in the caller; reference-add typically
     requires status='loading' before invoking.
 

@@ -12,7 +12,7 @@ parquets, both keyed off mint-features' feature_map:
 
 each output basename is the table name, so register-files loads it by stem.
 membership is replace-keyed on (prep_sample_idx, processing_idx); amplicon_sequence
-is replace-keyed on feature_idx.
+keeps the row the lake already holds for a feature_idx.
 """
 
 from __future__ import annotations
