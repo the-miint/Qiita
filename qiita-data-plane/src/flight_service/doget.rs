@@ -295,9 +295,9 @@ fn send_query_batches(
 /// it took about the same.
 const DOGET_BATCH_TARGET_BYTES: usize = arrow_flight::encode::GRPC_TARGET_MAX_FLIGHT_SIZE_BYTES;
 
-/// A batch's size as the Flight encoder measures it when deciding to split: the sum
-/// arrow-flight 60's `split_batch_for_grpc_response` takes, which sends a batch at or
-/// under `DOGET_BATCH_TARGET_BYTES` as one message.
+/// A batch's size as the Flight encoder measures it when deciding to split: the sum of
+/// its columns' buffer sizes. The encoder splits a batch only above
+/// `DOGET_BATCH_TARGET_BYTES` (`the_encoder_sends_a_batch_at_the_target_as_one_message`).
 fn batch_bytes(batch: &RecordBatch) -> usize {
     batch
         .columns()

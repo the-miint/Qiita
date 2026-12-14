@@ -132,8 +132,9 @@ the macro, so the scan skips the sequences and qualities too
 (`a_read_masked_projection_reaches_the_read_scan`).
 
 `reference_sequences` takes an optional list too, for consumers that read only
-lengths: `sequence_hash` is most of its bytes, and a ticket without a list streams
-the whole shape, since users reach the table through the reference DoGet route.
+lengths: `sequence_hash` is most of its bytes. A ticket without a list streams the
+whole shape, as before: users read the table through the reference DoGet route,
+whose existing callers send no list.
 
 The alignment surface requires a list because of one measured number: on a
 **HiFi** alignment payload of 716,187 rows (mean CIGAR ≈ 1,092 bytes), the Arrow
@@ -168,7 +169,7 @@ Allowlist constants: `PROJECTION_RULES` and its column lists
 Both are hand-copies (neither language can import the other) pinned by parity
 tests, and each Rust column list is also checked against the live shape that it
 projects: the `alignment_visible` schema, a `DESCRIBE` of a `read_masked` call, and
-the `reference_sequences` table.
+the `reference_sequences` DDL in `qiita-data-plane/src/ducklake.rs`.
 
 ### Two mint paths for the alignment DoGet
 

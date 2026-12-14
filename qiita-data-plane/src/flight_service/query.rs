@@ -257,8 +257,7 @@ fn projection_rule(table: &str) -> Option<&'static ProjectionRule> {
 /// The SQL select list for `table`, given the ticket's (possibly empty) column
 /// list: the signed columns in the ticket's own order, or `*` when the ticket
 /// names none and the table's rule does not require it (or the table has no rule),
-/// each prefixed with `alias` (`t.` under the membership JOIN, where a bare name is
-/// ambiguous).
+/// each prefixed with `alias`.
 ///
 /// Every rejection is a control-plane bug rather than client input — the CP
 /// validates the same set before signing — so failing loudly is the point: the
@@ -600,15 +599,16 @@ pub(super) fn build_query(
     members: &[auth::BlockReadMember],
     columns: &[String],
 ) -> Result<(String, String), Status> {
-    // Resolve the projection FIRST, before any early return below can build SQL
-    // on its own path — otherwise the block-read and `read_masked` selectors
-    // would silently ignore a column list rather than refuse it, which is the
-    // silent-widening failure this mechanism exists to prevent.
     // The MEMBERSHIP_JOIN_TABLES have no reference_idx column of their own. When
     // the filter includes reference_idx, resolve it via a JOIN with the membership
     // table, under which every base column is qualified with its alias.
     let needs_membership_join =
         MEMBERSHIP_JOIN_TABLES.contains(&table) && filter.contains_key("reference_idx");
+
+    // Resolve the projection FIRST, before any early return below can build SQL
+    // on its own path — otherwise the block-read and `read_masked` selectors
+    // would silently ignore a column list rather than refuse it, which is the
+    // silent-widening failure this mechanism exists to prevent.
     let select_list = select_list_for(
         table,
         columns,

@@ -862,3 +862,29 @@ async fn count_masked_and_count_doget_part_on_a_pass_row_with_no_read() {
     }
     assert_eq!(counts, vec![3, 2], "count_masked, then count_doget");
 }
+
+// The encoder sends a batch whose `batch_bytes` is at the target as one message and
+// splits one just over it, so a coalesced batch goes out whole.
+#[tokio::test]
+async fn the_encoder_sends_a_batch_at_the_target_as_one_message() {
+    let messages = |rows: usize| async move {
+        let values: arrow_array::ArrayRef =
+            Arc::new(arrow_array::Int64Array::from(vec![0_i64; rows]));
+        let batch = RecordBatch::try_from_iter([("v", values)]).unwrap();
+        let bytes = batch_bytes(&batch);
+        let encoded: Vec<FlightData> = FlightDataEncoderBuilder::new()
+            .build(stream::iter([Ok(batch)]))
+            .map(|m| m.expect("encode"))
+            .collect()
+            .await;
+        // The first message is the schema.
+        (bytes, encoded.len() - 1)
+    };
+    let at_target = DOGET_BATCH_TARGET_BYTES / 8;
+    let (bytes, sent) = messages(at_target).await;
+    assert_eq!(bytes, DOGET_BATCH_TARGET_BYTES);
+    assert_eq!(sent, 1, "a batch at the target was split");
+    let (bytes, sent) = messages(at_target + 8).await;
+    assert!(bytes > DOGET_BATCH_TARGET_BYTES);
+    assert_eq!(sent, 2, "a batch over the target went out whole");
+}
