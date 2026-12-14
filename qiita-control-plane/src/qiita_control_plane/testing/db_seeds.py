@@ -1391,6 +1391,49 @@ async def seed_reference_membership(
     )
 
 
+async def seed_reference_with_genomes(
+    pool: asyncpg.Pool,
+    *,
+    label: str,
+    created_by_idx: int,
+    genomes: dict[str | None, list[str]],
+    status: ReferenceStatus = ReferenceStatus.ACTIVE,
+) -> tuple[int, dict[str, int], dict[str, tuple[int, str]]]:
+    """A `sequence_reference` whose members are one fresh feature per accession, linked
+    to the genomes that list it: `genomes` maps a genome's label to its accessions, and
+    an accession under two labels is one feature linked to both (a shared plasmid); the
+    accessions under `None` have no genome. Returns `(reference_idx, {accession:
+    feature_idx}, {label: (genome_idx, source_id)})`, the genomes `genbank`. Undo with
+    `delete_host_reference_graph`."""
+    reference_idx = await seed_bare_reference(pool, label=label, created_by_idx=created_by_idx)
+    await pool.execute(
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        str(status),
+    )
+    features: dict[str, int] = {}
+    for accessions in genomes.values():
+        for accession in accessions:
+            if accession not in features:
+                features[accession] = await seed_bare_feature(pool)
+                await seed_reference_membership(
+                    pool,
+                    reference_idx=reference_idx,
+                    feature_idx=features[accession],
+                    accession=accession,
+                )
+    seeded: dict[str, tuple[int, str]] = {}
+    for genome, accessions in genomes.items():
+        if genome is None:
+            continue
+        seeded[genome] = await seed_genome(pool, source=GenomeSource.GENBANK)
+        for accession in accessions:
+            await seed_feature_genome(
+                pool, feature_idx=features[accession], genome_idx=seeded[genome][0]
+            )
+    return reference_idx, features, seeded
+
+
 async def seed_feature_genome(pool: asyncpg.Pool, *, feature_idx: int, genome_idx: int) -> None:
     """Associate a feature with a genome. Many-to-many since the standalone
     UNIQUE(feature_idx) was dropped, so call it twice to seed a shared plasmid."""

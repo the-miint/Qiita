@@ -23,7 +23,9 @@ _None yet._
 
 ### 3. Migrations
 
-_None yet._
+- `20261214000000_reference_derivation_genome_subset.sql`: `reference_derivation.method` admits
+  `genome_subset`, and `qiita.reference_derivation_to_genome` holds a genome-subset derivation's
+  genomes. Plain `make migrate`. (#1074)
 
 ### 4. Deploy
 
@@ -55,6 +57,24 @@ _None yet._
   so theirs become `0440` too. The image check:
   `cd /tmp && sudo -u qiita-orch apptainer exec --no-home "$PATH_DERIVED/images/assembly-placement-jest-0.4.13.sif" cat /opt/qiita/jest.pins`
   prints `Version: 0.4.13`.
+- `[operator]` (#1074) `make verify-deploy`'s action list shows `reference-genome-subset-derive`
+  1.0.0.
+- `[admin]` (#1074) **Derive web-of-life 3-rc4's 95% ANI reference from reference 18 and build its
+  sylph database.** The genome list is the first column of the release's 95% ANI taxonomy file,
+  less the `.fna.gz` suffix (95,255 genomes):
+  ```bash
+  curl -fsS https://ftp.microbio.me/wol3/wol3_rc4_ftp/databases/sylph/wol3_rc4_95ani/wol3_rc4_ani95_taxonomy.tsv \
+    | cut -f1 | sed 's/\.fna\.gz$//' > ani95.txt
+  qiita reference derive-genome-subset --source-reference-idx 18 --name web-of-life \
+    --version 3-rc4-ani95 --genome-source genbank --genome-list ani95.txt
+  # once the derived reference is active, with its reference_idx:
+  qiita ticket submit --action-id build-sylph-index --action-version 1.0.0 \
+    --scope-target-json '{"kind": "reference", "reference_idx": <derived>}'
+  ```
+  `qiita reference derivation --reference-idx <derived>` reports 95255 kept genomes. Then
+  profile one masked prep_sample against it and against the public
+  `wol3_rc4_ani95.syl2db` (same directory as the list); the genomes reported should match,
+  named by `genome_idx` in Qiita's and by file name in the public one.
 
 ### 6. After the deploy verifies green
 
@@ -65,6 +85,13 @@ _None yet._
   is running.
 
 ### Notes (no host action)
+
+- (#1074) `build-sylph-index` 1.0.0's step takes a second staged input, `sylph_genome_path`
+  (the genomes a genome-subset derived reference holds; no rows for any other reference),
+  synced by the usual `qiita-admin actions sync`. A build of any other reference is unchanged,
+  and a ticket dispatched before the deploy gets the file on its redrive.
+- (#1074) The rendered nginx config gives `POST /api/v1/reference/{idx}/derive-genome-subset`
+  its own body limit, for a genome list larger than nginx's default.
 
 - (#1047) `contig_place` hard-links the active krepp build's JEST files from `PATH_DERIVED`
   into its ticket workspace under `PATH_SCRATCH` instead of copying them, so the two must be

@@ -5,7 +5,8 @@ target_kind: reference
 description: >
   Build a sylph two-stage database (`.syl2db`) for an existing active reference, one genome per
   `genome_idx`, with miint's `sylph_index_create`. Before the step runs, the control
-  plane stages the exclusion set; the step streams the reference's genome map and
+  plane stages the exclusion set and, for a genome-subset derived reference, the
+  genomes it holds; the step streams the reference's genome map and
   sequence chunks from the data plane, leaves out excluded features and features with
   no genome, and writes the database under
   `PATH_DERIVED/references/{reference_idx}/sylph/{work_ticket_idx}.syl2db`.
@@ -29,7 +30,7 @@ steps:
   - step: build_sylph_index
     step_type: singleton
     module: qiita_compute_orchestrator.jobs.build_sylph_index
-    inputs: [sylph_excluded_feature_path]
+    inputs: [sylph_excluded_feature_path, sylph_genome_path]
     outputs: [sylph_index_meta]
     # Not measured. The step copies every chunk of the reference into workspace
     # Parquet files, one sorted file per bucket of genomes, then sketches one genome

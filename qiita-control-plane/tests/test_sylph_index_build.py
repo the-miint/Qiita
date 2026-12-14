@@ -12,6 +12,7 @@ from qiita_common.models import INDEX_TYPE_SYLPH, ReferenceStatus
 
 from qiita_control_plane.runner._reference import (
     SYLPH_EXCLUDED_FEATURE_BINDING,
+    SYLPH_GENOME_BINDING,
     _stage_sylph_build_inputs,
 )
 
@@ -119,10 +120,26 @@ async def test_stages_the_exclusion_set(postgres_pool, reference, tmp_path):
 
     bound = await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
 
-    assert list(bound) == [SYLPH_EXCLUDED_FEATURE_BINDING]
+    assert list(bound) == [SYLPH_EXCLUDED_FEATURE_BINDING, SYLPH_GENOME_BINDING]
+    # Not a genome-subset derived reference: no rows, every genome of the map.
+    assert _rows(bound[SYLPH_GENOME_BINDING], "genome_idx") == []
     excluded = {r[0] for r in _rows(bound[SYLPH_EXCLUDED_FEATURE_BINDING], "feature_idx")}
     assert {features[1], features[4]} <= excluded
     assert not {features[0], features[2], features[3]} & excluded
+
+
+async def test_a_redrive_stages_a_missing_genome_set_and_keeps_its_exclusion_set(
+    postgres_pool, reference, tmp_path
+):
+    """A ticket first dispatched before the genome set was staged has only the exclusion
+    set; its redrive writes the genome set and leaves the exclusion set as it was."""
+    ref, *_ = reference
+    bound = await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
+    bound[SYLPH_GENOME_BINDING].unlink()
+    taken = bound[SYLPH_EXCLUDED_FEATURE_BINDING].read_bytes()
+    again = await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
+    assert again[SYLPH_GENOME_BINDING].exists()
+    assert again[SYLPH_EXCLUDED_FEATURE_BINDING].read_bytes() == taken
 
 
 async def test_an_unblocked_exclusion_is_not_staged(postgres_pool, reference, tmp_path):

@@ -33,7 +33,8 @@ once, cannot be the source. It is written in two passes (`_write_source`), becau
 
 A feature in the map with no streamed chunk refuses the build, since its genome would be
 built without it. A streamed feature outside the map (no genome, or excluded) is left
-out.
+out. When the control plane staged a genome set (a genome-subset derived reference's),
+the map keeps only the pairs of those genomes.
 
 The database is written beside `sylph_index_path`, outside the workspace, and renamed
 onto it once it is whole, so a killed build leaves no file at that path.
@@ -153,12 +154,15 @@ class Inputs(BaseModel):
     """Typed input contract for build_sylph_index.
 
     `sylph_excluded_feature_path` is `(feature_idx BIGINT)`, the resolved exclusion set
-    across every reference. `reference_idx` and `work_ticket_idx` are framework-injected
-    scope scalars."""
+    across every reference. `sylph_genome_path` is `(genome_idx BIGINT)`, the genomes the
+    database holds, with no rows when it holds every genome of the map
+    (`qiita_control_plane.runner._reference.SYLPH_GENOME_BINDING`). `reference_idx` and
+    `work_ticket_idx` are framework-injected scope scalars."""
 
     reference_idx: int
     work_ticket_idx: int
     sylph_excluded_feature_path: Path
+    sylph_genome_path: Path
 
 
 def _raise_open_file_limit(needed: int) -> None:
@@ -289,6 +293,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     source_dir = workspace / SOURCE_DIR
     source_sql = validate_parquet_path(source_dir / SORTED_SUBDIR / "*.parquet")
     excluded_sql = validate_parquet_path(inputs.sylph_excluded_feature_path)
+    genome_sql = validate_parquet_path(inputs.sylph_genome_path)
 
     try:
         with (
@@ -325,10 +330,18 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     " the feature_genome mirror is out of step with Postgres"
                     " (`qiita-admin reference feature-genome-sync --execute`)"
                 )
+            [(subset,)] = conn.execute(
+                f"SELECT EXISTS (FROM read_parquet('{genome_sql}'))"
+            ).fetchall()
             conn.execute(
                 f"CREATE TEMP TABLE {_MAP_TABLE} AS SELECT m.feature_idx, m.genome_idx"
                 f" FROM {_STREAMED_MAP} m"
                 f" ANTI JOIN read_parquet('{excluded_sql}') x ON m.feature_idx = x.feature_idx"
+                + (
+                    f" SEMI JOIN read_parquet('{genome_sql}') g ON m.genome_idx = g.genome_idx"
+                    if subset
+                    else ""
+                )
             )
             [(n_genomes,)] = conn.execute(
                 f"SELECT count(DISTINCT genome_idx) FROM {_MAP_TABLE}"

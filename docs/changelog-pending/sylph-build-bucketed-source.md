@@ -1,3 +1,22 @@
+### Added
+
+- **A reference can be derived from another holding only some of its genomes (#1074).**
+  `POST /reference/{idx}/derive-genome-subset` (`qiita reference derive-genome-subset
+  --genome-list FILE`) creates a reference from an active one (not a host reference) that
+  keeps the named genomes, each as `(genome_source, id)`, and the new
+  `reference-genome-subset-derive` 1.0.0 workflow fills it in from the source, with no FASTA
+  read: the source's members linked to a kept genome, with their taxonomy. It builds no
+  index. This is how a species-level sylph database is built: web-of-life 3-rc4's 95% ANI
+  set (95,255 representatives) derived from the whole release, which the WoL3 README
+  recommends for profiling. `GET /reference/{idx}/derivation` answers a genome subset's
+  `kept_genome_count`. A new migration adds the `genome_subset` method and the
+  `qiita.reference_derivation_to_genome` snapshot.
+- **`build-sylph-index` builds a genome-subset derived reference from its own genomes only
+  (#1074).** The control plane stages the subset's genomes beside the exclusion set, and the
+  step keeps only their pairs of the genome map: a feature a kept genome shares with a
+  dropped one is a member of the derived reference, and without this its pair with the
+  dropped genome would put that genome in the database. Any other reference builds as before.
+
 ### Fixed
 
 - **`build-sylph-index` sorts its source one bucket of genomes at a time (#1074).** The step

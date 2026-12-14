@@ -1,7 +1,8 @@
-"""What the host-reference-derive jobs read: the derivation roster, every member of the
-source reference as derive-host-membership wrote it from the derivation's snapshot
-(`qiita_control_plane.repositories.reference_derivation.DERIVATION_ROSTER_SQL` names
-the columns), and the derived reference's features once its masked copies are minted.
+"""What the derive jobs read: the derivation roster, every member of the source
+reference as a derive-*-membership step wrote it from the derivation's snapshot
+(`qiita_control_plane.repositories.reference_derivation.DERIVATION_ROSTER_SQL` names a
+host derivation's columns, `SUBSET_ROSTER_SQL` a genome subset's), and a host derived
+reference's features once its masked copies are minted.
 
 A private shared helper, not a native job: it exports neither `Inputs` nor
 `execute`, and its leading underscore exempts it from the boot-time job scan.
@@ -17,23 +18,13 @@ from ._feature_load import build_feature_id_map
 from ._sql_anomaly import anomaly
 
 
-def load_derivation_roster(conn: duckdb.DuckDBPyConnection, path: Path) -> None:
-    """Load the roster as `roster` (`feature_idx, excluded`), `kept` (the members
-    copied unchanged) and `masked` (the excluded members whose flag masks regions of
-    them: `feature_idx, excluded, accession, oriented_sequence_hash,
-    sequence_length_bp, mask_intervals`). Refuses a roster that cannot describe a derivation: empty,
-    NULL, a feature listed twice, nothing excluded, nothing kept or masked, or a
-    masked row missing what the masking needs or with intervals that overlap or leave
-    the contig. The file crosses a process boundary, so it is checked here rather
-    than trusted to its producer."""
+def load_roster(conn: duckdb.DuckDBPyConnection, path: Path) -> None:
+    """Load the roster's `(feature_idx, excluded)` as `roster` and the members copied
+    unchanged as `kept`. Refuses a roster that cannot describe a derivation: empty,
+    NULL, a feature listed twice, or nothing excluded. The file crosses a process
+    boundary, so it is checked here rather than trusted to its producer."""
     conn.execute(
         "CREATE TEMP TABLE roster AS SELECT feature_idx, excluded FROM read_parquet(?)",
-        [str(path)],
-    )
-    conn.execute(
-        "CREATE TEMP TABLE masked AS SELECT feature_idx, excluded, accession,"
-        " oriented_sequence_hash, sequence_length_bp, mask_intervals FROM read_parquet(?)"
-        " WHERE mask_intervals IS NOT NULL",
         [str(path)],
     )
     total, nulls, distinct, excluded = conn.execute(
@@ -48,6 +39,22 @@ def load_derivation_roster(conn: duckdb.DuckDBPyConnection, path: Path) -> None:
         raise ValueError(f"derivation roster {path} lists a feature more than once")
     if excluded == 0:
         raise ValueError(f"derivation roster {path} excludes nothing")
+    conn.execute("CREATE TEMP TABLE kept AS SELECT feature_idx FROM roster WHERE NOT excluded")
+
+
+def load_derivation_roster(conn: duckdb.DuckDBPyConnection, path: Path) -> None:
+    """A host derivation's roster: `load_roster`'s tables, and `masked` (the excluded
+    members whose flag masks regions of them: `feature_idx, excluded, accession,
+    oriented_sequence_hash, sequence_length_bp, mask_intervals`). Refuses, beyond
+    `load_roster`, nothing kept or masked, or a masked row missing what the masking needs
+    or with intervals that overlap or leave the contig."""
+    load_roster(conn, path)
+    conn.execute(
+        "CREATE TEMP TABLE masked AS SELECT feature_idx, excluded, accession,"
+        " oriented_sequence_hash, sequence_length_bp, mask_intervals FROM read_parquet(?)"
+        " WHERE mask_intervals IS NOT NULL",
+        [str(path)],
+    )
     n, first = anomaly(
         conn,
         "SELECT feature_idx FROM masked"
@@ -78,8 +85,7 @@ def load_derivation_roster(conn: duckdb.DuckDBPyConnection, path: Path) -> None:
             f"derivation roster {path} has {n} masked row(s) whose intervals overlap or"
             f" leave the contig, e.g. feature {first}"
         )
-    conn.execute("CREATE TEMP TABLE kept AS SELECT feature_idx FROM roster WHERE NOT excluded")
-    if excluded == total and not conn.execute("SELECT EXISTS (FROM masked)").fetchone()[0]:
+    if not conn.execute("SELECT EXISTS (FROM kept) OR EXISTS (FROM masked)").fetchone()[0]:
         raise ValueError(f"derivation roster {path} keeps nothing")
 
 

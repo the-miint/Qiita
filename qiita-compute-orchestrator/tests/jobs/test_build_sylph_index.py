@@ -105,11 +105,20 @@ def _use_map(monkeypatch, build_sylph_index, parquet: Path, **kwargs) -> None:
     )
 
 
-def _inputs(build_sylph_index, *, excluded, work_ticket_idx=42):
+def _genomes(path: Path, genome_idx: list[int]) -> Path:
+    """The staged genome set: `(genome_idx BIGINT)`, no rows for every genome."""
+    if not genome_idx:
+        return _write_parquet(path, "SELECT NULL::BIGINT AS genome_idx WHERE false")
+    values = ", ".join("(?::BIGINT)" for _ in genome_idx)
+    return _write_parquet(path, f"SELECT * FROM (VALUES {values}) t(genome_idx)", genome_idx)
+
+
+def _inputs(build_sylph_index, *, excluded, work_ticket_idx=42, genomes=None):
     return build_sylph_index.Inputs(
         reference_idx=7,
         work_ticket_idx=work_ticket_idx,
         sylph_excluded_feature_path=excluded,
+        sylph_genome_path=genomes or _genomes(excluded.with_name("genomes.parquet"), []),
     )
 
 
@@ -283,6 +292,26 @@ def test_open_file_limit_is_raised_to_what_the_split_needs(monkeypatch):
     assert calls == [(1280, 4096)]
     with pytest.raises(RuntimeError, match="needs 5000 open files; the hard limit is 4096"):
         build_sylph_index._raise_open_file_limit(5000)
+
+
+def test_a_genome_set_keeps_only_its_genomes_pairs(stubbed, tmp_path):
+    """Feature 200 is in genomes 10 and 20. A genome set of 10 and 30 keeps 200 under
+    10 and leaves its pair with 20 out, so genome 20 is not built."""
+    build_sylph_index, _, _, build = stubbed
+    excluded = _excluded(tmp_path / "excluded.parquet", [])
+    genomes = _genomes(tmp_path / "subset.parquet", [10, 30])
+    asyncio.run(
+        build_sylph_index.execute(
+            _inputs(build_sylph_index, excluded=excluded, genomes=genomes), tmp_path / "ws"
+        )
+    )
+    assert sorted(build["rows"]) == [
+        (10, 100, 0, "ACGT"),
+        (10, 100, 1, "GGGG"),
+        (10, 101, 0, "TTTT"),
+        (10, 200, 0, "AAAA"),
+        (30, 300, 0, "CCCC"),
+    ]
 
 
 def test_each_build_ticket_writes_its_own_file(stubbed, tmp_path):

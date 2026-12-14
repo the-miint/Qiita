@@ -11,6 +11,7 @@ import asyncpg
 import duckdb
 from qiita_common.flight_stream import read_all_counted
 from qiita_common.models import (
+    GENOME_SUBSET,
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
     INDEX_TYPE_BOWTIE2,
@@ -18,6 +19,7 @@ from qiita_common.models import (
     INDEX_TYPE_RYPE_ROUTER,
     ReferenceStatus,
 )
+from qiita_common.parquet import PARQUET_COMPRESSION_INTERMEDIATE
 
 import qiita_control_plane.runner as _runner_pkg
 
@@ -810,13 +812,32 @@ async def _resolve_sortmerna_ref(
 # The resolved exclusion set, one `feature_idx` per row; `_stage_sylph_build_inputs`
 # says which moment it is taken at.
 SYLPH_EXCLUDED_FEATURE_BINDING = "sylph_excluded_feature_path"
+# The genomes the database holds, one `genome_idx` per row: a genome-subset derived
+# reference's snapshot, and no rows for any other reference, whose database holds every
+# genome of its map. A genome-subset derivation keeps at least one genome, so no rows
+# cannot mean an empty subset.
+SYLPH_GENOME_BINDING = "sylph_genome_path"
+
+
+def _write_genome_parquet(genome_idxs: list[int], dest: Path) -> None:
+    import pyarrow as pa  # noqa: PLC0415
+    import pyarrow.parquet as pq  # noqa: PLC0415
+
+    pq.write_table(
+        pa.table({"genome_idx": pa.array(genome_idxs, pa.int64())}),
+        str(dest),
+        compression=PARQUET_COMPRESSION_INTERMEDIATE,
+    )
 
 
 async def _stage_sylph_build_inputs(
     pool: asyncpg.Pool, reference_idx: int, workspace: Path
 ) -> dict[str, Path]:
-    """Stage the exclusion set `build_sylph_index` leaves out of the database (the job
-    streams the genome map itself).
+    """Stage the exclusion set `build_sylph_index` leaves out of the database, and the
+    genomes it holds (`SYLPH_GENOME_BINDING`). The job streams the genome map itself.
+    A genome-subset derived reference's map can name genomes outside its subset: a
+    feature a kept genome shares with another genome is a member, and its pair with the
+    other genome is in the map. The genome set leaves those pairs out.
 
     The set is resolved to features, so a genome-level block leaves out every feature
     of the genome, and with them each such feature's pair with any other genome that
@@ -824,11 +845,13 @@ async def _stage_sylph_build_inputs(
     feature-level block leaves out that contig from every genome. An exclusion added
     after a build is in no database until `build-sylph-index` runs again.
 
-    The file is taken at the ticket's first dispatch and reused as it is on every
+    The files are taken at the ticket's first dispatch and reused as they are on every
     later one. The pre-loop resolvers run again on a startup resume and a `/run`
     redrive, and a resumed ticket can re-attach to a SLURM attempt that is reading
-    it. It is written under a temporary name and renamed into place, so a file that
-    exists is a whole one.
+    it. Each is written under a temporary name and renamed into place, so a file that
+    exists is a whole one, and each is written only when it does not exist: a ticket
+    first dispatched before the genome set was staged gets one on its redrive, and
+    keeps its exclusion set.
 
     Refuses a reference that is not `active` (the build reads its sequences from the
     lake) and one with no (feature, genome) pair, since sylph profiles genomes.
@@ -837,10 +860,11 @@ async def _stage_sylph_build_inputs(
         pool, reference_idx, purpose="to build a sylph database from"
     )
     excluded = workspace / "sylph_excluded_feature.parquet"
-    bindings = {SYLPH_EXCLUDED_FEATURE_BINDING: excluded}
-    if excluded.exists():
+    genomes = workspace / "sylph_genome.parquet"
+    bindings = {SYLPH_EXCLUDED_FEATURE_BINDING: excluded, SYLPH_GENOME_BINDING: genomes}
+    if excluded.exists() and genomes.exists():
         return bindings
-    if not await pool.fetchval(
+    if not excluded.exists() and not await pool.fetchval(
         "SELECT EXISTS (SELECT 1" + GENOME_MAP_PAIRS_SQL + ")", reference_idx
     ):
         raise _submission_bad_input(
@@ -848,7 +872,26 @@ async def _stage_sylph_build_inputs(
             " is built from genomes"
         )
     workspace.mkdir(parents=True, exist_ok=True)
-    staging = excluded.with_name(excluded.name + ".partial")
-    await asyncio.to_thread(write_exclusion_parquet, await resolve_excluded_features(pool), staging)
-    staging.replace(excluded)
+    if not genomes.exists():
+        await _stage_sylph_genomes(pool, reference_idx, genomes)
+    if not excluded.exists():
+        staging = excluded.with_name(excluded.name + ".partial")
+        await asyncio.to_thread(
+            write_exclusion_parquet, await resolve_excluded_features(pool), staging
+        )
+        staging.replace(excluded)
     return bindings
+
+
+async def _stage_sylph_genomes(pool: asyncpg.Pool, reference_idx: int, genomes: Path) -> None:
+    """Write `SYLPH_GENOME_BINDING`'s file for `reference_idx`."""
+    kept = await pool.fetch(
+        "SELECT s.genome_idx FROM qiita.reference_derivation_to_genome s"
+        " JOIN qiita.reference_derivation d USING (reference_idx)"
+        " WHERE s.reference_idx = $1 AND d.method = $2 ORDER BY s.genome_idx",
+        reference_idx,
+        GENOME_SUBSET,
+    )
+    staging = genomes.with_name(genomes.name + ".partial")
+    await asyncio.to_thread(_write_genome_parquet, [r["genome_idx"] for r in kept], staging)
+    staging.replace(genomes)

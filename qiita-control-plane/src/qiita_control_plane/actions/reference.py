@@ -365,6 +365,10 @@ async def delete_reference_cascade(
         reference_idx,
     )
     await conn.execute(
+        "DELETE FROM qiita.reference_derivation_to_genome WHERE reference_idx = $1",
+        reference_idx,
+    )
+    await conn.execute(
         "DELETE FROM qiita.reference_derivation WHERE reference_idx = $1", reference_idx
     )
     # Must precede the membership delete: a flag's composite FK names a member. A

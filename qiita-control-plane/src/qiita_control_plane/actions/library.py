@@ -49,6 +49,7 @@ from qiita_common.assembly_constants import (
 from qiita_common.data_plane_errors import is_data_plane_busy, is_data_plane_status
 from qiita_common.flight_stream import counted_doget
 from qiita_common.models import (
+    GENOME_SUBSET,
     INDEX_TYPE_KREPP,
     INDEX_TYPE_RYPE_ROUTER,
     FeatureHashEntry,
@@ -113,6 +114,8 @@ from ..repositories.prep_sample_qc_check import upsert_qc_checks
 from ..repositories.reference_derivation import (
     DERIVATION_ROSTER_SQL,
     SNAPSHOT_EXCLUDES_MEMBER_SQL,
+    SUBSET_KEEPS_MEMBER_SQL,
+    SUBSET_ROSTER_SQL,
 )
 from ..repositories.reference_exclusion import resolve_excluded_features
 from ..repositories.reference_index import activate_krepp_build
@@ -2256,6 +2259,113 @@ async def derive_host_membership(
                 ),
             ]
         ),
+        sink=out,
+    )
+    return out
+
+
+# One batch of `derive_genome_subset_membership`'s copy: as `_DERIVE_MEMBERSHIP_BATCH_SQL`
+# (whose measurements bound the batch size), inserting the members of source $2 that
+# genome-subset derived reference $1 keeps. Returns the batch's largest feature_idx
+# (NULL when no member is left), its member count and how many of them it keeps.
+_DERIVE_SUBSET_MEMBERSHIP_BATCH_SQL = (
+    "WITH batch AS ("
+    "  SELECT m.feature_idx, m.accession,"
+    f"        {SUBSET_KEEPS_MEMBER_SQL} AS kept"
+    "  FROM qiita.reference_membership m"
+    "  WHERE m.reference_idx = $2 AND m.feature_idx > $3"
+    "  ORDER BY m.feature_idx LIMIT $4),"
+    " copied AS ("
+    "  INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
+    "  SELECT $1, feature_idx, accession FROM batch WHERE kept"
+    "  ON CONFLICT DO NOTHING)"
+    " SELECT max(feature_idx), count(*), count(*) FILTER (WHERE kept) FROM batch"
+)
+
+
+async def derive_genome_subset_membership(
+    pool: asyncpg.Pool, reference_idx: int, source_reference_idx: int, output_dir: Path
+) -> Path:
+    """Copy a genome-subset derived reference's Postgres membership from its source: the
+    members linked to a genome its derivation snapshotted (`SUBSET_KEEPS_MEMBER_SQL`).
+    Writes the roster, `(feature_idx, excluded)` for each source member
+    (`SUBSET_ROSTER_SQL`), under `DERIVATION_ROSTER_OUTPUT_BASENAME` for the job that
+    stages the lake rows.
+
+    Reads the snapshot, so a replay writes what the first run wrote. Raises when
+    `reference_idx` has no genome-subset derivation or names another source, when it is
+    not in `loading`, when the source is not an active reference outside the host
+    references, when the subset keeps no member or every member, or when the membership
+    afterwards does not hold exactly the members the subset keeps."""
+    scope = f"derive-genome-subset-membership: reference {reference_idx}"
+    async with pool.acquire() as conn, conn.transaction():
+        derivation = await conn.fetchrow(
+            "SELECT source_reference_idx, method FROM qiita.reference_derivation"
+            " WHERE reference_idx = $1",
+            reference_idx,
+        )
+        if derivation is None or derivation["method"] != GENOME_SUBSET:
+            raise RuntimeError(f"{scope} has no genome-subset derivation")
+        if derivation["source_reference_idx"] != source_reference_idx:
+            raise RuntimeError(
+                f"{scope} is derived from reference {derivation['source_reference_idx']},"
+                f" not {source_reference_idx}"
+            )
+        # FOR SHARE on both: the delete gate's FOR UPDATE waits for this copy.
+        status = await conn.fetchval(
+            "SELECT status FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
+            reference_idx,
+        )
+        if status != ReferenceStatus.LOADING:
+            raise RuntimeError(
+                f"{scope} is {status!r}; its membership is copied in"
+                f" {ReferenceStatus.LOADING.value!r}"
+            )
+        source = await conn.fetchrow(
+            "SELECT is_host, status FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
+            source_reference_idx,
+        )
+        if source["is_host"] or source["status"] != ReferenceStatus.ACTIVE:
+            raise RuntimeError(
+                f"{scope}: source reference {source_reference_idx} is not an active reference"
+                f" outside the host references (is_host={source['is_host']},"
+                f" status={source['status']!r})"
+            )
+        after, members, kept = 0, 0, 0
+        while True:
+            last, batch_members, batch_kept = await conn.fetchrow(
+                _DERIVE_SUBSET_MEMBERSHIP_BATCH_SQL,
+                reference_idx,
+                source_reference_idx,
+                after,
+                _DERIVE_MEMBERSHIP_BATCH_SIZE,
+            )
+            if last is None:
+                break
+            after, members, kept = last, members + batch_members, kept + batch_kept
+        if kept == 0:
+            raise RuntimeError(f"{scope}: the subset keeps none of the source's members")
+        if kept == members:
+            raise RuntimeError(
+                f"{scope}: the subset keeps every member of the source; it would copy it unchanged"
+            )
+        # Every kept member was inserted or was there already (a replay), so a count
+        # equal to the kept members' is that set and nothing else.
+        held = await conn.fetchval(
+            "SELECT count(*) FROM qiita.reference_membership WHERE reference_idx = $1",
+            reference_idx,
+        )
+        if held != kept:
+            raise RuntimeError(
+                f"{scope}: membership holds {held} feature(s); the subset keeps {kept}"
+            )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    out = output_dir / DERIVATION_ROSTER_OUTPUT_BASENAME
+    await _export_query_to_parquet(
+        pool,
+        sql=SUBSET_ROSTER_SQL,
+        params=(reference_idx, source_reference_idx),
+        schema=pa.schema([("feature_idx", pa.int64()), ("excluded", pa.bool_())]),
         sink=out,
     )
     return out
@@ -4443,6 +4553,7 @@ LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.MINT_GENE_FEATURES: mint_gene_features,
     LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP: export_subject_genome_map,
     LibraryPrimitive.DERIVE_HOST_MEMBERSHIP: derive_host_membership,
+    LibraryPrimitive.DERIVE_GENOME_SUBSET_MEMBERSHIP: derive_genome_subset_membership,
     LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP: export_assembly_membership,
     LibraryPrimitive.ACTIVATE_KREPP_BUILD: activate_krepp_build_of_reference,
     LibraryPrimitive.REGISTER_FILES: register_files,
