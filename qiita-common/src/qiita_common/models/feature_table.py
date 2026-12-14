@@ -116,9 +116,10 @@ class FeatureTableSamples(BaseModel):
     # The runs' method (`qiita.processing.workflow`) and what its values are.
     method: str
     value_kind: FeatureTableValueKind
-    # The settings the runs share, one per parameter the method takes, whether or not
-    # the request named it, a reference under its own name and by its handle; None where
-    # the runs store none.
+    # The settings the runs share, one per setting the method merges on, whether or not
+    # the request named it; None where the runs store none. A reference is keyed by the
+    # answer's name for it (`sylph_reference`), not the request's (`sylph_reference_idx`),
+    # and valued by its handle.
     parameters: dict[str, FeatureTableSetting | None]
     # The reference that classified the features, when the request named one.
     taxonomy: ReferenceHandle | None = None

@@ -557,16 +557,8 @@ def test_sylph_reference_idx_is_sent_as_the_parameter_and_answered_by_handle(mon
     assert "18" not in json.dumps(manifest)
 
 
-@pytest.mark.parametrize(
-    ("extra", "message"),
-    [
-        (
-            ["--sylph-reference-idx", "18", "--parameter", "sylph_reference_idx=19"],
-            "--parameter names sylph_reference_idx more than once",
-        ),
-    ],
-)
-def test_sylph_reference_idx_named_twice_is_refused(monkeypatch, tmp_path, capsys, extra, message):
+def test_sylph_reference_idx_named_twice_is_refused(monkeypatch, tmp_path, capsys):
+    extra = ["--sylph-reference-idx", "18", "--parameter", "sylph_reference_idx=19"]
     _, sent = _run_sylph(
         monkeypatch,
         tmp_path,
@@ -575,7 +567,7 @@ def test_sylph_reference_idx_named_twice_is_refused(monkeypatch, tmp_path, capsy
         rc=1,
     )
     assert sent == []
-    assert message in capsys.readouterr().err
+    assert "--parameter names sylph_reference_idx more than once" in capsys.readouterr().err
 
 
 def test_sylph_reference_idx_is_refused_for_another_method(monkeypatch, tmp_path, capsys):

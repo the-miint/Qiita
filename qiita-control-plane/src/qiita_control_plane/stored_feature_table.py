@@ -266,7 +266,8 @@ def _shared_settings(
 ) -> dict[str, FeatureTableSetting | None]:
     """The merge-key settings every run in `processed` shares, under their answer names
     (a reference by its handle, from `references`), or a refusal listing each setting
-    found, which the caller can name in `parameters` to choose one."""
+    found. A request chooses one by naming it in `parameters`: a setting as listed, a
+    reference by its reference_idx under its merge key."""
 
     def public(key: str, row: asyncpg.Record) -> FeatureTableSetting | None:
         value = _params(row).get(key)

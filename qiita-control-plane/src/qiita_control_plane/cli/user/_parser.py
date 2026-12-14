@@ -2039,8 +2039,8 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         help=(
             "--method sylph-profile: draw only on runs that profiled against this reference"
-            " (its reference_idx, from `qiita reference list`). The table and its manifest"
-            " name the reference by its name and version."
+            " (its reference_idx, from `qiita reference list`). The manifest names the"
+            " reference by its name and version."
         ),
     )
     select_cohort = p_ft_select.add_mutually_exclusive_group(required=True)
