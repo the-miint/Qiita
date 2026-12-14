@@ -580,8 +580,9 @@ impl Drop for PooledConnection {
 /// was gone by 90 s. `LOAD postgres` first, because the setting is the extension's.
 const KEEP_CATALOG_BACKEND: &str = "LOAD postgres; SET pg_pool_idle_timeout_millis=0;";
 
-/// What a lake write runs at, for the length of its borrow; the reset on return
-/// puts back the pool's baseline.
+/// What a lake write runs at, for the length of its borrow apart from a
+/// `LakeWriter::delete_at_pool_threads`; the reset on return puts back the pool's
+/// baseline.
 ///
 /// One thread, because on DuckLake `d8a1881e` a multi-threaded `INSERT` into a
 /// lake table loses its rows' order whatever `preserve_insertion_order` or an
@@ -652,12 +653,13 @@ impl LakeWriter {
         match (deleted, reset) {
             (Ok(n), Ok(())) => Ok(n),
             (Err(e), Ok(())) => Err(Status::internal(format!("{e}"))),
-            (deleted, Err(reset)) => Err(Status::internal(format!(
-                "failed to return a lake write to one thread: {reset}{}",
-                deleted
-                    .err()
-                    .map(|e| format!(" (the DELETE also failed: {e})"))
-                    .unwrap_or_default()
+            // Inside a transaction a failed DELETE aborts it and the reset fails
+            // too, so the DELETE's error leads.
+            (Err(e), Err(reset)) => Err(Status::internal(format!(
+                "{e} (and returning the lake write to one thread failed: {reset})"
+            ))),
+            (Ok(_), Err(reset)) => Err(Status::internal(format!(
+                "failed to return a lake write to one thread: {reset}"
             ))),
         }
     }

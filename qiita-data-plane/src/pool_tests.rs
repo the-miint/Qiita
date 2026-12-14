@@ -631,6 +631,20 @@ fn a_writer_runs_a_delete_at_the_pool_threads_and_inserts_on_one() {
         "a failed DELETE returns to one thread too"
     );
 
+    // Inside a transaction a failed DELETE aborts it, so the reset fails as well;
+    // the DELETE's own error still leads.
+    writer.execute_batch("BEGIN TRANSACTION").unwrap();
+    let aborted = writer
+        .delete_at_pool_threads("DELETE FROM t WHERE k = error('boom')::BIGINT", &[])
+        .unwrap_err();
+    assert!(
+        aborted.message().contains("boom")
+            && aborted.message().find("boom") < aborted.message().find("one thread"),
+        "{}",
+        aborted.message()
+    );
+    writer.execute_batch("ROLLBACK").unwrap();
+
     let refused = writer
         .delete_at_pool_threads("INSERT INTO t VALUES (99)", &[])
         .unwrap_err();
