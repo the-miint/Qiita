@@ -1,5 +1,6 @@
 //! Postgres advisory locks that order writers of the lake's replace-keyed tables
-//! (and of `amplicon_sequence`, whose copy `flight_service::registration` orders),
+//! (and of `amplicon_sequence`, which `flight_service::registration` copies in
+//! under the same lock),
 //! and the in-process gate that bounds how many lock sessions a process opens.
 //!
 //! DuckLake detects conflicts per table: a `DELETE` conflicts with any concurrent
