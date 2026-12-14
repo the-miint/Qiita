@@ -3187,28 +3187,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pool_completion = sub.add_parser(
         "pool-completion",
         help=(
-            "Read a sequenced-pool's end-to-end processing rollup: its demux"
-            " state and how many sequenced_samples finished host-masking"
-            " (read-mask)."
+            "Read a sequenced-pool's end-to-end processing rollup: how many"
+            " sequenced_samples are ingested, host-masked (read-mask) and processed."
         ),
         description=(
-            "GET the pool's completion status. Reports the pool-scoped demux"
-            " (bcl-convert or golay-demux) `demux_state`, then classifies each non-retired"
-            " sequenced_sample into pool-level counts (completed / invalidated /"
-            " in-flight / no-data / cancelled / failed / not-submitted), with a"
-            " `complete` flag set when every sequenced_sample reached a usable or"
-            " terminal-accounted state (masked, or NO_DATA) and a"
-            " `fully_processed` flag set when demux COMPLETED and host-masking is"
-            " complete. It tells the operator whether host-masking has finished,"
-            " by either path — the per-prep_sample read-mask fan-out from"
-            " submit-host-filter-pool, or a block-mask plan —"
-            " including sequenced_samples a partial fan-out never submitted"
-            " (`samples_not_submitted`) and masking runs withdrawn after the fact"
-            " (`samples_invalidated`), which are counted but are not usable."
-            " Whether a sequenced_sample counts as masked is read primarily from"
-            " the same gate the masked-read pull reads. Compute-on-read — it never"
-            " drifts when a sequenced_sample is re-processed, withdrawn, or"
-            " deleted."
+            "GET the pool's completion status. Classifies each non-retired"
+            " sequenced_sample into ingest counts (`ingest_*`: completed / in-flight /"
+            " no-data / cancelled / failed / not-submitted) from its newest ingest"
+            " ticket, and into host-masking counts (`samples_*`: completed /"
+            " invalidated / in-flight / no-data / cancelled / failed / not-submitted)"
+            " by either masking path, the read-mask fan-out or a block-mask plan."
+            " `samples_processed` counts the sequenced_samples done with their last"
+            " stage: ingest for an amplicon protocol, host-masking for every other."
+            " `fully_processed` is set when every sequenced_sample is ingested and"
+            " processed; `ingest_complete` and `complete` (host-masking) report the"
+            " two stages alone. `demux_state` is the pool's bcl-convert or golay-demux"
+            " ticket's state, `not_applicable` for a pool loaded without one."
+            " Compute-on-read: it never drifts when a sequenced_sample is"
+            " re-processed, withdrawn, or deleted."
         ),
     )
     p_pool_completion.add_argument(

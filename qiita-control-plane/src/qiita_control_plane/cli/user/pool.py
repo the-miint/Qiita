@@ -1331,13 +1331,10 @@ def _handle_submit_align_pool(args: argparse.Namespace, parser: argparse.Argumen
 
 
 def _render_pool_completion(body: dict | list) -> None:
-    """Print the PoolCompletionStatus JSON, then a one-line human summary that
-    surfaces the three questions an operator actually asks — is the pool done and
-    clean (`fully_processed`), what is the demux stage at (`demux_state`), and how
-    many samples were never submitted (`samples_not_submitted`) — so the answer
-    doesn't have to be picked out of the raw body. JSON to stdout (the
-    machine-readable channel); the summary to stderr. Mirrors the render= +
-    stderr-summary pattern in `cli/admin/mask.py`.
+    """Print the PoolCompletionStatus JSON, then a one-line human summary: is the
+    pool done and clean (`fully_processed`), and where each stage stands. JSON to
+    stdout (the machine-readable channel); the summary to stderr. Mirrors the
+    render= + stderr-summary pattern in `cli/admin/mask.py`.
     """
     print(json.dumps(body, indent=2))
     # Only summarize a recognized PoolCompletionStatus body — gate on its
@@ -1349,8 +1346,15 @@ def _render_pool_completion(body: dict | list) -> None:
     verdict = "DONE and clean" if body.get("fully_processed") else "NOT fully processed"
     print(
         f"pool {body.get('sequenced_pool_idx')}: {verdict}"
-        f" — demux {body.get('demux_state')};"
-        f" host-masking {body.get('samples_completed')}/{body.get('sample_count')} completed,"
+        f" — {body.get('samples_processed')}/{body.get('sample_count')} processed;"
+        f" ingest {body.get('ingest_completed')} completed,"
+        f" {body.get('ingest_no_data')} no-data,"
+        f" {body.get('ingest_in_flight')} in-flight,"
+        f" {body.get('ingest_failed')} failed,"
+        f" {body.get('ingest_cancelled')} cancelled,"
+        f" {body.get('ingest_not_submitted')} never-submitted;"
+        f" demux {body.get('demux_state')};"
+        f" host-masking {body.get('samples_completed')} completed,"
         f" {body.get('samples_invalidated')} withdrawn samples,"
         f" {body.get('samples_no_data')} no-data,"
         f" {body.get('samples_in_flight')} in-flight,"
@@ -1363,9 +1367,7 @@ def _render_pool_completion(body: dict | list) -> None:
 
 def _handle_pool_completion(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """GET the pool's end-to-end processing rollup and print its JSON body plus a
-    human summary line: the demux `demux_state`, the per-sample
-    read-mask buckets with the host-masking `complete` flag, and `fully_processed`
-    (demux + masking).
+    human summary line (`_render_pool_completion`).
 
     Dedicated (rather than the generic `read` command) because the route is keyed
     on two ids — sequencing_run_idx and sequenced_pool_idx — which `read` (single

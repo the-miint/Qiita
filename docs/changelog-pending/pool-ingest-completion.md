@@ -1,0 +1,21 @@
+### Changed
+
+- **Pool completion reports the ingest stage, and `fully_processed` no longer needs a
+  demux (#TBD).** `GET .../sequenced-pool/{P}/completion` and `qiita pool-completion`
+  add `ingest_*` counts from each sample's newest ingest ticket (fastq-to-parquet,
+  bam-to-parquet, bcl-convert, golay-demux, download-ena-study), `ingest_complete`,
+  and `samples_processed`. `fully_processed` is now every sample ingested and done with
+  its last stage: ingest for an amplicon protocol, host-masking for any other. A
+  PacBio, ENA or per-sample-loaded pool can now reach it; an ENA run whose download
+  failed holds it back. `demux_state` reads `not_applicable` for a pool loaded without
+  a bcl-convert or golay-demux ticket.
+
+### Fixed
+
+- **golay-demux and ENA downloads count in the empty-ingest proof (#TBD).** A finished
+  golay-demux whose barcode roster lists a prep_sample with no reads shows it empty, as
+  bcl-convert does, so its read-mask ends `no_data` instead of failing. A newer
+  golay-demux, or a newer download-ena-study for its pool, that failed, was cancelled
+  or has not finished now overrides an older `no_data`.
+- **The pool completion route's docstring names its real read gate (#TBD).** The run's
+  creator or a wet_lab_admin+ may read it, and the response holds counts, not rows.

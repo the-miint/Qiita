@@ -16,7 +16,7 @@ description: >
   prep), assigns each read to the prep_sample whose barcode its corrected index
   matches (Golay error-correction cloud), mints a sequence_idx range per sample,
   and writes the sorted read.parquet; register-files loads it into `read`.
-  Downstream: read-mask, then amplicon.
+  Downstream: amplicon, which reads the raw reads unmasked.
 
   The per-sample barcode roster (`barcode_map`, each entry carrying its
   `barcodes_are_rc` provenance flag) is embedded in action_context and

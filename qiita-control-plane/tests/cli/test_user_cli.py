@@ -4561,33 +4561,33 @@ def test_pool_completion_requires_both_idxs(capsys):
 
 
 def test_pool_completion_help_uses_current_labels(capsys):
-    """The --help text describes the command in demux (bcl-convert or golay-demux)
-    + host-masking (read-mask) terms, not the retired fastq-to-parquet / prep-generation /
-    GenPrepFileJob labels the read-storage/masking split obsoleted."""
+    """The --help text names the ingest, demux (bcl-convert or golay-demux) and
+    host-masking (read-mask) stages, not the retired prep-generation /
+    GenPrepFileJob labels."""
     from qiita_control_plane.cli.user import main
 
     with pytest.raises(SystemExit) as exc:
         main(["pool-completion", "--help"])
     assert exc.value.code == 0
     out = capsys.readouterr().out
-    assert "bcl-convert" in out
-    assert "golay-demux" in out
-    assert "read-mask" in out
-    for stale in ("fastq-to-parquet", "prep-generation", "GenPrepFileJob"):
+    for label in ("ingest", "bcl-convert", "golay-demux", "read-mask", "not_applicable"):
+        assert label in out, label
+    for stale in ("prep-generation", "GenPrepFileJob"):
         assert stale not in out
 
 
-def test_render_pool_completion_summarizes_fully_processed(capsys):
-    """The render prints the full JSON to stdout AND a human verdict line to
-    stderr surfacing fully_processed / demux_state / never-submitted, so the
-    'is this pool done and clean?' answer is legible at a glance."""
-    from qiita_control_plane.cli.user.pool import _render_pool_completion
-
+def _completion_body(**overrides):
     body = {
         "sequenced_pool_idx": 5,
         "sequencing_run_idx": 3,
         "demux_state": "completed",
         "sample_count": 4,
+        "ingest_completed": 4,
+        "ingest_in_flight": 0,
+        "ingest_no_data": 0,
+        "ingest_cancelled": 0,
+        "ingest_failed": 0,
+        "ingest_not_submitted": 0,
         "samples_completed": 4,
         "samples_invalidated": 0,
         "samples_cancelled": 0,
@@ -4595,44 +4595,52 @@ def test_render_pool_completion_summarizes_fully_processed(capsys):
         "samples_no_data": 0,
         "samples_failed": 0,
         "samples_not_submitted": 0,
+        "samples_processed": 4,
+        "ingest_complete": True,
         "complete": True,
         "fully_processed": True,
     }
-    _render_pool_completion(body)
+    return body | overrides
+
+
+def test_render_pool_completion_summarizes_fully_processed(capsys):
+    """The render prints the full JSON to stdout AND a human verdict line to
+    stderr, so the 'is this pool done and clean?' answer is legible at a glance."""
+    from qiita_control_plane.cli.user.pool import _render_pool_completion
+
+    _render_pool_completion(_completion_body())
     cap = capsys.readouterr()
     # Full machine-readable body still on stdout.
     assert '"fully_processed": true' in cap.out
-    # Human summary on stderr surfaces the three operator questions.
     assert "DONE and clean" in cap.err
+    assert "4/4 processed" in cap.err
+    assert "ingest 4 completed" in cap.err
     assert "demux completed" in cap.err
-    assert "0 never-submitted" in cap.err
 
 
 def test_render_pool_completion_flags_incomplete_and_stranded(capsys):
     """A pool with stranded (never-submitted) samples reads NOT fully processed
     with the never-submitted count front-and-center, instead of the operator
-    having to spot it in the raw JSON (the stranded-samples incident that
-    motivated this surface was originally found only by hand-written SQL)."""
+    having to spot it in the raw JSON."""
     from qiita_control_plane.cli.user.pool import _render_pool_completion
 
-    body = {
-        "sequenced_pool_idx": 9,
-        "sequencing_run_idx": 3,
-        "demux_state": "completed",
-        "sample_count": 200,
-        "samples_completed": 5,
-        "samples_invalidated": 0,
-        "samples_cancelled": 0,
-        "samples_in_flight": 0,
-        "samples_no_data": 0,
-        "samples_failed": 0,
-        "samples_not_submitted": 195,
-        "complete": False,
-        "fully_processed": False,
-    }
+    body = _completion_body(
+        sequenced_pool_idx=9,
+        sample_count=200,
+        ingest_completed=199,
+        ingest_failed=1,
+        samples_completed=5,
+        samples_not_submitted=195,
+        samples_processed=5,
+        ingest_complete=False,
+        complete=False,
+        fully_processed=False,
+    )
     _render_pool_completion(body)
     err = capsys.readouterr().err
     assert "NOT fully processed" in err
+    assert "5/200 processed" in err
+    assert "1 failed" in err
     assert "195 never-submitted" in err
 
 

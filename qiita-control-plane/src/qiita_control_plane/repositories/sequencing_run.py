@@ -21,18 +21,39 @@ from typing import Any
 import asyncpg
 from qiita_common.actions import (
     BLOCK_MASK_ACTION_ID,
+    INGEST_ACTIONS,
+    PER_SAMPLE_INGEST_ACTION_IDS,
     PER_SAMPLE_MASK_ACTION_IDS,
     POOL_DEMUX_ACTION_IDS,
     READ_MASK_ACTION_ID,
+    IngestScope,
 )
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
     Platform,
     WorkTicketState,
 )
+from qiita_common.qc_metrics import DATA_TYPE_THRESHOLD_KINDS, DataTypeThresholdKind
 
 from . import INT4_MASK, require_transaction
 from .block import MASK_SAMPLE_COMPLETED, MASK_SAMPLE_INVALIDATED, MASK_SAMPLE_PENDING
+from .sequenced_sample import newest_ingest_record_sql
+
+# Amplicon reads are never host-masked (workflows/amplicon denoises the raw reads),
+# so an amplicon sample's last stage is its ingest.
+INGEST_ONLY_PREP_PROTOCOLS = frozenset(
+    name
+    for name, kind in DATA_TYPE_THRESHOLD_KINDS.items()
+    if kind is DataTypeThresholdKind.AMPLICON
+)
+
+# The pool-scoped ingests that are not a demux: a pool with one of these, or with a
+# per-sample ingest on a sample, and no demux ticket has no demux stage.
+_POOL_NON_DEMUX_INGEST_ACTION_IDS = tuple(
+    a.action_id
+    for a in INGEST_ACTIONS
+    if a.scope is IngestScope.POOL and a.action_id not in POOL_DEMUX_ACTION_IDS
+)
 
 
 class PayloadMismatch(Exception):
@@ -616,15 +637,18 @@ async def fetch_sequenced_pool_completion(
     *,
     reference_idx: int | None = None,
 ) -> asyncpg.Record:
-    """Return the pool's host-masking completion rollup: counts of its
-    non-retired sequenced_samples bucketed by masking outcome. Always returns one
-    row (aggregate over zero rows is a single all-zero row), so a zero-sample /
-    missing pool reads as all-zero counts — the caller still 404s a missing pool
-    via require_sequenced_pool_in_run. (The demux stage is reported
-    separately by fetch_sequenced_pool_demux_state.)
+    """Return the pool's completion rollup: counts of its non-retired
+    sequenced_samples bucketed by ingest outcome and by masking outcome, and how
+    many closed their last expected stage. Always returns one row (aggregate over
+    zero rows is a single all-zero row), so a zero-sample / missing pool reads as
+    all-zero counts — the caller still 404s a missing pool via
+    require_sequenced_pool_in_run. (The demux stage is reported separately by
+    fetch_sequenced_pool_demux_state.)
 
     Per-sample classification mirrors qiita_common.models.PoolCompletionStatus,
-    which carries the bucket definitions and their precedence.
+    which carries the bucket definitions and their precedence. The ingest buckets
+    read each sample's newest ingest record (`newest_ingest_record_sql`); the rest
+    of this docstring is about the masking buckets.
 
     **Gate and tickets are resolved by anti-join, forked from
     `mask_definition._MASKED_SAMPLE_CTE`** — read that comment for why the gate
@@ -694,6 +718,9 @@ async def fetch_sequenced_pool_completion(
     THIS reference?" instead of the reference-agnostic "masked at all?": a sample
     masked only against a DIFFERENT reference reads `not_submitted` here. None
     keeps the reference-agnostic behavior."""
+    newest_ingest, newest_ingest_args = newest_ingest_record_sql(
+        "SELECT prep_sample_idx FROM pool_sample", first_param=14, current_work_ticket_idx=None
+    )
     return await pool_or_conn.fetchrow(
         # The pool's active sample set, named once and reused to bound every CTE
         # below to this pool; without it the gate and ticket aggregates run over
@@ -706,8 +733,10 @@ async def fetch_sequenced_pool_completion(
         # (block_member_prep_sample_idx); mask_sample would want the twin. Not
         # added here — this fork's plan has not been measured.
         "WITH pool_sample AS ("
-        "  SELECT ss.prep_sample_idx FROM qiita.sequenced_sample ss"
+        "  SELECT ss.prep_sample_idx, ss.download_failure_reason, pp.name AS prep_protocol"
+        "  FROM qiita.sequenced_sample ss"
         "  JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
+        "  JOIN qiita.prep_protocol pp ON pp.idx = ps.prep_protocol_idx"
         "  WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
         "    AND ss.ena_status IS NULL"
         "),"
@@ -784,9 +813,44 @@ async def fetch_sequenced_pool_completion(
         "    has_inflight OR (has_gate_pending AND NOT has_no_data"
         "                     AND NOT has_cancelled AND NOT has_failed) AS outstanding"
         "  FROM sample_state"
+        "),"
+        f" newest_ingest AS ({newest_ingest}),"
+        # The ingest bucket per sample, by PoolCompletionStatus's precedence.
+        " ingest_classified AS ("
+        "  SELECT ps.prep_sample_idx, ps.prep_protocol,"
+        "    CASE"
+        "      WHEN ni.state = ANY($5::qiita.work_ticket_state[]) THEN 'in_flight'"
+        "      WHEN EXISTS (SELECT 1 FROM qiita.sequence_range sr"
+        "                    WHERE sr.prep_sample_idx = ps.prep_sample_idx) THEN 'completed'"
+        "      WHEN ni.shows_empty THEN 'no_data'"
+        "      WHEN ni.state = $11::qiita.work_ticket_state THEN 'cancelled'"
+        "      WHEN ni.state = $7::qiita.work_ticket_state"
+        "           OR ps.download_failure_reason IS NOT NULL THEN 'failed'"
+        "      ELSE 'not_submitted'"
+        "    END AS ingest"
+        "  FROM pool_sample ps"
+        "  LEFT JOIN newest_ingest ni ON ni.prep_sample_idx = ps.prep_sample_idx"
+        "),"
+        # The stage each sample ends at: ingest for a protocol whose reads are not
+        # masked, masking for every other.
+        " staged AS ("
+        "  SELECT c.*, i.ingest,"
+        "    CASE WHEN i.prep_protocol = ANY($13::text[])"
+        "      THEN i.ingest IN ('completed', 'no_data')"
+        "      ELSE has_completed OR (NOT has_invalidated AND NOT outstanding AND has_no_data)"
+        "    END AS processed"
+        "  FROM classified c"
+        "  JOIN ingest_classified i ON i.prep_sample_idx = c.prep_sample_idx"
         ")"
         " SELECT"
         "   count(*) AS sample_count,"
+        "   count(*) FILTER (WHERE ingest = 'completed') AS ingest_completed,"
+        "   count(*) FILTER (WHERE ingest = 'in_flight') AS ingest_in_flight,"
+        "   count(*) FILTER (WHERE ingest = 'no_data') AS ingest_no_data,"
+        "   count(*) FILTER (WHERE ingest = 'cancelled') AS ingest_cancelled,"
+        "   count(*) FILTER (WHERE ingest = 'failed') AS ingest_failed,"
+        "   count(*) FILTER (WHERE ingest = 'not_submitted') AS ingest_not_submitted,"
+        "   count(*) FILTER (WHERE processed) AS samples_processed,"
         "   count(*) FILTER (WHERE has_completed) AS samples_completed,"
         "   count(*) FILTER (WHERE NOT has_completed AND has_invalidated)"
         "     AS samples_invalidated,"
@@ -805,7 +869,7 @@ async def fetch_sequenced_pool_completion(
         "     AND NOT outstanding AND NOT has_no_data AND NOT has_cancelled"
         "     AND NOT has_failed)"
         "     AS samples_not_submitted"
-        " FROM classified",
+        " FROM staged",
         sequenced_pool_idx,
         list(PER_SAMPLE_MASK_ACTION_IDS),
         BLOCK_MASK_ACTION_ID,
@@ -818,6 +882,8 @@ async def fetch_sequenced_pool_completion(
         WorkTicketState.COMPLETED.value,
         WorkTicketState.CANCELLED.value,
         MASK_SAMPLE_PENDING,
+        list(INGEST_ONLY_PREP_PROTOCOLS),
+        *newest_ingest_args,
     )
 
 
@@ -825,15 +891,17 @@ async def fetch_sequenced_pool_demux_state(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     sequenced_pool_idx: int,
 ) -> str:
-    """Return the pool's demux stage state, one of
-    'completed' / 'in_flight' / 'no_data' / 'failed' / 'not_submitted'.
+    """Return the pool's demux stage state, one of 'completed' / 'in_flight' /
+    'no_data' / 'failed' / 'not_submitted' / 'not_applicable'.
 
     A demux ticket is one whose action is in `POOL_DEMUX_ACTION_IDS`, matched on
     the bare id whatever its version. A pool has one, occasionally more if a force
     re-submit landed a second, so this folds every such ticket on the pool with
     bool_or aggregates and applies the same precedence the per-sample read-mask
-    rollup uses (completed > in_flight > no_data > failed), falling back to
-    'not_submitted' when the pool has none. The in-flight set is bound from
+    rollup uses (completed > in_flight > no_data > failed). A pool with none is
+    'not_applicable' when it has another ingest record (a pool ticket of another
+    ingest action, or a per-sample ingest on any of its samples) and
+    'not_submitted' otherwise. The in-flight set is bound from
     NON_TERMINAL_WORK_TICKET_STATES; it appears only inside a bool_or in the target
     list, never in a WHERE, so no partial-index predicate depends on its spelling."""
     row = await pool_or_conn.fetchrow(
@@ -842,7 +910,13 @@ async def fetch_sequenced_pool_demux_state(
         "  bool_or(state = ANY($3::qiita.work_ticket_state[])) AS has_in_flight,"
         "  bool_or(state = $5::qiita.work_ticket_state) AS has_no_data,"
         "  bool_or(state = $6::qiita.work_ticket_state) AS has_failed,"
-        "  count(*) AS ticket_count"
+        "  count(*) AS demux_ticket_count,"
+        "  EXISTS (SELECT 1 FROM qiita.work_ticket o"
+        "           WHERE o.sequenced_pool_idx = $1 AND o.action_id = ANY($7::text[]))"
+        "  OR EXISTS (SELECT 1 FROM qiita.sequenced_sample ss"
+        "              JOIN qiita.work_ticket o ON o.prep_sample_idx = ss.prep_sample_idx"
+        "             WHERE ss.sequenced_pool_idx = $1 AND o.action_id = ANY($8::text[]))"
+        "    AS has_other_ingest"
         " FROM qiita.work_ticket"
         " WHERE sequenced_pool_idx = $1 AND action_id = ANY($2::text[])",
         sequenced_pool_idx,
@@ -851,6 +925,8 @@ async def fetch_sequenced_pool_demux_state(
         WorkTicketState.COMPLETED.value,
         WorkTicketState.NO_DATA.value,
         WorkTicketState.FAILED.value,
+        list(_POOL_NON_DEMUX_INGEST_ACTION_IDS),
+        list(PER_SAMPLE_INGEST_ACTION_IDS),
     )
     if row["has_completed"]:
         return "completed"
@@ -860,6 +936,8 @@ async def fetch_sequenced_pool_demux_state(
         return "no_data"
     if row["has_failed"]:
         return "failed"
+    if row["demux_ticket_count"] == 0 and row["has_other_ingest"]:
+        return "not_applicable"
     return "not_submitted"
 
 

@@ -43,6 +43,7 @@ _None yet._
 - (#1042) `GET /biosample/{biosample_idx}/study/list` admits any caller who may read the biosample and lists only the studies they may read (no `study_idx` where only a public default admits them); a retired biosample answers 404 to admins too. Both sample study lists add `export_entity_id`, `title` and `record_view` to each row.
 - (#1062) `POST /sequencing-run/{R}/sequenced-pool/{P}/sequenced-sample` and `PATCH /sequenced-sample/{idx}` answer `422` to an `ena_run_accession` that is not a run accession (`SRR`/`ERR`/`DRR` followed by digits). Rows already stored are not touched.
 - (#1070) `GET /sequencing-run/{R}/sequenced-pool/{P}/completion` (and `qiita pool-completion`) counts golay-demux tickets as the pool's demux: an amplicon pool's `demux_state` now reports its golay-demux ticket's state instead of `not_submitted`.
+- (#TBD) `GET /sequencing-run/{R}/sequenced-pool/{P}/completion` (and `qiita pool-completion`) adds ingest counts (`ingest_completed` / `_in_flight` / `_no_data` / `_cancelled` / `_failed` / `_not_submitted`), `ingest_complete` and `samples_processed`. `fully_processed` now means every sample ingested and done with its last stage (ingest for an amplicon protocol, host-masking otherwise), no longer demux completed plus masking: it can now be `true` for PacBio, ENA, per-sample-loaded and amplicon pools. `demux_state` gains `not_applicable` for a pool loaded without a demux ticket. The golay-demux 1.0.0 description changes in place at the deploy's action sync; no version bump.
 
 ## Deployed history
 
