@@ -159,24 +159,32 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
 /// A feature table publishes each ASV's sequence and md5 from this row, and an
 /// ASV and its reverse complement share a `feature_idx` (`REPLACE_KEY_TABLES`
 /// says why), so a later load must not swap in the other strand. Attaching the
-/// file would keep both rows, so `KEEP_STORED_SQL` inserts only the features the
-/// lake does not hold, under the lake lock, and the file is removed once that
-/// commits. The table is one short row per ASV, so the copy is cheap.
+/// file would keep both rows, so `keep_stored_sql` inserts only the features the
+/// lake does not hold, and the file is removed once that commits. The table is
+/// one short row per ASV, so the copy is cheap. Writers that only insert do not
+/// conflict (`crate::lake_locks`), so the lake lock is what keeps two loads of a
+/// new ASV from both inserting it.
 ///
 /// A stored row with no `sequence` is replaced: an amplicon run before ASVs were
 /// stored inline left its rows' bytes in a chunk table, and the column was added
 /// NULL to those rows (`ducklake::ensure_amplicon_tables`).
 const KEEP_STORED_TABLE: &str = "amplicon_sequence";
 
-/// The two statements `KEEP_STORED_TABLE` runs per file, each binding its path.
-/// `amplicon_load` writes one row per `feature_idx`.
-const KEEP_STORED_SQL: [&str; 2] = [
-    "DELETE FROM qiita_lake.amplicon_sequence AS s USING read_parquet(?) AS f \
-     WHERE s.feature_idx = f.feature_idx AND s.sequence IS NULL",
-    "INSERT INTO qiita_lake.amplicon_sequence BY NAME \
-     SELECT f.* FROM read_parquet(?) AS f \
-     ANTI JOIN qiita_lake.amplicon_sequence AS s USING (feature_idx)",
-];
+/// The repair and the insert `KEEP_STORED_TABLE` runs per file, each binding its
+/// path. `amplicon_load` writes one row per `feature_idx`.
+fn keep_stored_sql() -> [String; 2] {
+    let t = KEEP_STORED_TABLE;
+    [
+        format!(
+            "DELETE FROM qiita_lake.{t} AS s USING read_parquet(?) AS f \
+             WHERE s.feature_idx = f.feature_idx AND s.sequence IS NULL"
+        ),
+        format!(
+            "INSERT INTO qiita_lake.{t} BY NAME SELECT f.* FROM read_parquet(?) AS f \
+             ANTI JOIN qiita_lake.{t} AS s USING (feature_idx)"
+        ),
+    ]
+}
 
 /// One `REPLACE_KEY_TABLES` entry.
 struct ReplaceKey {
@@ -462,9 +470,8 @@ pub(super) fn transact_with_retry<T>(
 struct Registration {
     /// Permanent lake paths registered, in payload iteration order.
     registered: Vec<String>,
-    /// Rows the replace passes removed, per table — non-zero entries only. Empty
-    /// when no `REPLACE_KEY_TABLES` key this call carried was already in the lake
-    /// and this ticket had registered none of its `read` prep_samples before, and
+    /// Rows the replace passes and the `KEEP_STORED_TABLE` repair removed, per
+    /// table — non-zero entries only. Empty when none of them removed a row, and
     /// when the call answers a replay of a registration that already committed,
     /// whose removals nothing kept.
     ///
@@ -857,10 +864,10 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
             let mut registered = Vec::new();
             for (table, dest) in &moved {
                 if table == KEEP_STORED_TABLE {
-                    let [repair, insert] = KEEP_STORED_SQL;
+                    let [repair, insert] = keep_stored_sql();
                     let repaired = conn
-                        .execute(repair, [dest])
-                        .and_then(|repaired| conn.execute(insert, [dest]).map(|_| repaired));
+                        .execute(&repair, [dest])
+                        .and_then(|repaired| conn.execute(&insert, [dest]).map(|_| repaired));
                     let repaired = repaired.map_err(|e| {
                         Status::internal(format!("copy failed for {table}/{dest}: {e}"))
                     })?;
