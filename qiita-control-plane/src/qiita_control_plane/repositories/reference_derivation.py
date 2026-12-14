@@ -189,11 +189,12 @@ async def create_genome_subset_derived_reference(
     behind. Returns the new reference_idx. The caller checks the source under a lock;
     this does not.
 
-    Refuses, listing them, ids that name no genome the source holds whole: one with no
-    feature, or with a feature that is not a member of the source. Such a genome would
-    be built from part of its features. When the source is itself a genome subset, it
-    holds whole the genomes it kept and any genome whose every feature it holds through
-    them (a duplicate assembly of a kept genome, for example). Refuses genomes that hold
+    Refuses, listing them, ids that name no genome the source holds whole. The source
+    holds a genome whole when the genome has at least one feature and every one of its
+    features is a member of the source; a sylph database built from the subset would
+    otherwise hold part of the genome. A genome-subset source therefore holds whole the
+    genomes it kept, and also any other genome whose features are all features of those
+    (a duplicate assembly of a kept genome, for example). Refuses genomes that hold
     every member of the source. The membership copy
     (`derive_genome_subset_membership`) checks again that the subset keeps at least one
     member and leaves out at least one, as the links stand when it runs."""

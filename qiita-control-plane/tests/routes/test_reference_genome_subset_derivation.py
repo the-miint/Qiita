@@ -166,7 +166,9 @@ async def _active_subset(ctx, *labels) -> int:
             f,
         )
     await ctx["pool"].execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", derived
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        derived,
+        ReferenceStatus.ACTIVE,
     )
     return derived
 

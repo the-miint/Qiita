@@ -78,9 +78,20 @@ _None yet._
     --context-json '{"sylph_mask_idx": 11, "sylph_reference_idx": <derived>}'
   ```
   The ticket ends `completed` with rows in the lake `sylph_profile` table, or `no_data` when
-  sylph reports no genome. Comparing that profile with one against the public
-  `wol3_rc4_ani95.syl2db` needs the sample's masked reads outside Qiita, which no CLI exports;
-  it is not a deploy check.
+  sylph reports no genome. To compare with the public database, export the same reads and
+  profile them against `wol3_rc4_ani95.syl2db` (same directory as the list) in DuckDB with
+  miint loaded ([`sylph_profile`](https://the-miint.github.io/duckdb-miint/profiling/#sylph_profile)):
+  ```bash
+  qiita-admin masked-read-export --sequenced-pool-idx <pool of 30438> --mask-idx 11 \
+    --format parquet --output-dir ani95-compare --data-plane-url <url>
+  # the manifest names the prep_sample's file
+  duckdb -c "LOAD miint; CREATE TABLE reads AS SELECT read_id, sequence1, sequence2
+    FROM 'ani95-compare/<file>.parquet';
+    SELECT genome_name, taxonomic_abundance, adjusted_ani FROM sylph_profile('reads',
+    'wol3_rc4_ani95.syl2db') ORDER BY taxonomic_abundance DESC"
+  ```
+  The genomes should match the ticket's, named by file name in the public database and by
+  `genome_idx` in Qiita's.
 
 ### 6. After the deploy verifies green
 

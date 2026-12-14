@@ -483,7 +483,10 @@ def add_user_reference_derivation_subparsers(reference_sub) -> None:
         "--genome-source",
         required=True,
         choices=[s.value for s in GenomeSource],
-        help="The namespace the ids in --genome-list are accessions of.",
+        help=(
+            "The genome source the ids in --genome-list are recorded under (web-of-life"
+            " G ids are under genbank)."
+        ),
     )
     g.add_argument(
         "--genome-list",

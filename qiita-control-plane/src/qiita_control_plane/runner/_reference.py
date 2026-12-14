@@ -886,10 +886,9 @@ async def _stage_sylph_build_inputs(
 async def _stage_sylph_genomes(pool: asyncpg.Pool, reference_idx: int, genomes: Path) -> None:
     """Write `SYLPH_GENOME_BINDING`'s file for `reference_idx`: no rows for a reference
     that was not derived or is a host derivation, whose database holds every genome of
-    its map. Raises for a genome-subset derivation with no snapshotted genome, or with a
-    kept genome linked to a feature the reference does not hold (checked when the set is
-    taken, which `_stage_sylph_build_inputs` says is once per ticket), and for any other
-    method, rather than reading either as every genome or building a genome in part."""
+    its map. Refuses (bad input) a genome-subset derivation with no snapshotted genome,
+    and one with a kept genome the reference no longer holds whole. Raises for any other
+    method, since no rows would mean every genome."""
     method = await pool.fetchval(
         "SELECT method FROM qiita.reference_derivation WHERE reference_idx = $1",
         reference_idx,
@@ -901,13 +900,13 @@ async def _stage_sylph_genomes(pool: asyncpg.Pool, reference_idx: int, genomes: 
             reference_idx,
         )
         if not kept:
-            raise RuntimeError(
+            raise _submission_bad_input(
                 f"reference {reference_idx} is a genome-subset derivation with no"
                 " snapshotted genome"
             )
-        # Checked at derive time too; a link a reference load writes since can give a
-        # kept genome a feature the derived reference does not hold, which the database
-        # would build that genome without.
+        # The derive checked this (`create_genome_subset_derived_reference`). A
+        # reference load since then can link a kept genome to a feature the derived
+        # reference does not hold, and the build would leave that feature out.
         partial = await pool.fetchval(
             "SELECT count(DISTINCT s.genome_idx) FROM qiita.reference_derivation_to_genome s"
             " JOIN qiita.feature_genome fg ON fg.genome_idx = s.genome_idx"
@@ -917,12 +916,11 @@ async def _stage_sylph_genomes(pool: asyncpg.Pool, reference_idx: int, genomes: 
             reference_idx,
         )
         if partial:
-            raise RuntimeError(
+            raise _submission_bad_input(
                 f"reference {reference_idx}: {partial} of its genomes are linked to a"
                 " feature it does not hold; derive the subset again"
             )
     elif method not in (None, HOST_CONTIG_EXCLUSION):
-        # No rows means every genome of the map, which a new method may not.
         raise RuntimeError(
             f"reference {reference_idx} is derived by {method!r}; which of its map's"
             " genomes a sylph database holds is not defined for that method"

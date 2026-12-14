@@ -21,7 +21,8 @@ from pathlib import Path
 import asyncpg
 import pytest
 import pytest_asyncio
-from qiita_common.models.reference import GenomeSource
+from qiita_common.models import GENOME_SUBSET
+from qiita_common.models.reference import GenomeSource, ReferenceStatus
 
 from qiita_control_plane.backfill import wol_genome_repair
 from qiita_control_plane.backfill.wol_genome_repair import (
@@ -706,15 +707,17 @@ async def test_refuses_a_genome_subset_holding_a_genome_it_changes(world, held):
     a = await w.rc4_genome("B")
     derived = await w.pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, 'subset', 'sequence_reference', 'active', $2) RETURNING reference_idx",
+        " VALUES ($1, 'subset', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"wol-subset-{a['n']}",
         w.owner_idx,
+        ReferenceStatus.ACTIVE,
     )
     await w.pool.execute(
         "INSERT INTO qiita.reference_derivation (reference_idx, source_reference_idx, method)"
-        " VALUES ($1, $2, 'genome_subset')",
+        " VALUES ($1, $2, $3)",
         derived,
         w.reference_idx,
+        GENOME_SUBSET,
     )
     await w.pool.execute(
         "INSERT INTO qiita.reference_derivation_to_genome"

@@ -225,8 +225,9 @@ async def test_a_genome_subset_derivation_with_no_genome_is_refused(
         GENOME_SUBSET,
     )
     try:
-        with pytest.raises(RuntimeError, match="no snapshotted genome"):
+        with pytest.raises(BackendFailure, match="no snapshotted genome") as ei:
             await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
+        assert ei.value.kind == FailureKind.BAD_INPUT
     finally:
         await postgres_pool.execute(
             "DELETE FROM qiita.reference_derivation WHERE reference_idx = $1", ref

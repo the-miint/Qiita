@@ -9,6 +9,7 @@ import secrets
 import duckdb
 import pytest
 import pytest_asyncio
+from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.models import GenomeSource, ReferenceStatus
 
 from qiita_control_plane.actions.library import (
@@ -197,7 +198,9 @@ async def test_the_sylph_build_stages_a_subsets_genomes_and_none_for_its_source(
     derived = await ctx["derive"]("a", "c")
     await derive_genome_subset_membership(pool, derived, ctx["source_idx"], tmp_path / "copy")
     await pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", derived
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        derived,
+        ReferenceStatus.ACTIVE,
     )
     subset = await _stage_sylph_build_inputs(pool, derived, tmp_path / "subset")
     assert sorted(_staged_genomes(subset[SYLPH_GENOME_BINDING])) == sorted(
@@ -214,7 +217,9 @@ async def test_the_sylph_build_refuses_a_kept_genome_linked_since_to_a_feature_o
     derived = await ctx["derive"]("a")
     await derive_genome_subset_membership(pool, derived, ctx["source_idx"], tmp_path / "copy")
     await pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", derived
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        derived,
+        ReferenceStatus.ACTIVE,
     )
     # b1 is a member of the source, not of the subset.
     await pool.execute(
@@ -223,8 +228,9 @@ async def test_the_sylph_build_refuses_a_kept_genome_linked_since_to_a_feature_o
         g["a"][0],
     )
     try:
-        with pytest.raises(RuntimeError, match="1 of its genomes are linked to a feature"):
+        with pytest.raises(BackendFailure, match="1 of its genomes are linked to a feature") as ei:
             await _stage_sylph_build_inputs(pool, derived, tmp_path / "subset")
+        assert ei.value.kind == FailureKind.BAD_INPUT
     finally:
         await pool.execute(
             "DELETE FROM qiita.feature_genome WHERE feature_idx = $1 AND genome_idx = $2",
