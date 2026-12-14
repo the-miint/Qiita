@@ -28,7 +28,6 @@ from qiita_common.models import (
     PrepSampleStudyFieldCreateRequest,
     PrepSampleStudyFieldResponse,
     SampleStudyFieldPatchRequest,
-    StudyListItem,
     StudyListResponse,
     TerminologyTermResponse,
     Tier,
@@ -39,7 +38,6 @@ from ..auth.guards import (
     caller_metadata_tiers,
     require_complete_profile,
     require_human,
-    require_prep_sample_exists,
     require_role_at_least,
     require_scope,
     require_study_access,
@@ -49,6 +47,7 @@ from ..auth.guards import (
 from ..auth.principal import HumanUser, Principal, get_current_principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
 from ..error_responses import error_responses
+from ..repositories import fetch_entity_exists
 from ..repositories._sample_helpers import (
     SampleEntityKind,
     fetch_active_studies_for_entity,
@@ -60,7 +59,7 @@ from ..repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 from ._helpers import (
     GLOBAL_FIELD_TERMS_RESPONSES,
     SAMPLE_STUDIES_HARD_CAP,
-    cap_rows,
+    build_study_list_response,
     create_and_map_study_field,
     etag_for_updated_at,
     map_global_field_row,
@@ -75,39 +74,41 @@ study_scoped_router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["prep-sample"])
 global_field_router = APIRouter(prefix=PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX, tags=["prep-sample"])
 
 
-@router.get(PATH_PREP_SAMPLE_STUDY_LIST)
+@router.get(PATH_PREP_SAMPLE_STUDY_LIST, responses=error_responses(404))
 async def list_studies_for_prep_sample(
     prep_sample_idx: Annotated[int, Field(gt=0)],
-    pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     user: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
-    _role: Principal = Depends(require_role_at_least(SystemRole.WET_LAB_ADMIN)),
-    _exists: None = Depends(require_prep_sample_exists),
+    _role: Principal = Depends(require_role_at_least(METADATA_BYPASS_ROLE)),
 ) -> StudyListResponse:
     """List the studies this prep_sample is actively linked to, ascending by
-    study_idx, each with its BioProject and ENA study accessions.
+    study_idx, each with its export_entity_id, title, BioProject and ENA study
+    accessions, and record_view.
 
     Caller must be a HumanUser with Scope.PREP_SAMPLE_READ and system_role at
-    least wet_lab_admin. require_prep_sample_exists fires a 404 before the read
-    runs. Retired prep_sample_to_study links are excluded. The accessions let
-    an ENA-submission caller read the BioProject accession (the experiment
+    least METADATA_BYPASS_ROLE; 404 on a missing prep_sample. Retired
+    prep_sample_to_study links are excluded. The accessions let an
+    ENA-submission caller read the BioProject accession (the experiment
     study_ref) without a per-study GET. The `truncated` flag indicates the
     underlying set exceeded the hard cap.
     """
-    # Over-fetch by one so cap_rows can tell a full page from a cut one.
-    rows = await fetch_active_studies_for_entity(
-        pool,
-        spec=PREP_SAMPLE_METADATA_SPEC,
-        entity_idx=prep_sample_idx,
-        limit=SAMPLE_STUDIES_HARD_CAP + 1,
-    )
-    rows, truncated = cap_rows(rows, SAMPLE_STUDIES_HARD_CAP)
-    return StudyListResponse(
-        studies=[StudyListItem.model_validate(dict(r)) for r in rows],
-        count=len(rows),
-        truncated=truncated,
-        caller_system_role=user.system_role,
-    )
+    # One snapshot, so the existence check and the study rows agree.
+    async with snapshot() as conn:
+        if not await fetch_entity_exists(conn, "prep_sample", prep_sample_idx):
+            raise HTTPException(
+                status_code=404,
+                detail=resource_not_found_detail(SampleEntityKind.PREP_SAMPLE, prep_sample_idx),
+            )
+        # Over-fetch by one so the cap can tell a full page from a cut one.
+        rows = await fetch_active_studies_for_entity(
+            conn,
+            spec=PREP_SAMPLE_METADATA_SPEC,
+            entity_idx=prep_sample_idx,
+            limit=SAMPLE_STUDIES_HARD_CAP + 1,
+        )
+    # The role gate admits only callers who read every study in full.
+    return build_study_list_response(rows, caller_system_role=user.system_role, record_views=None)
 
 
 @router.patch(PATH_PREP_SAMPLE_RETIRED, status_code=204, responses=error_responses(404, 409))

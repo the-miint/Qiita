@@ -1389,7 +1389,7 @@ def test_list_studies_issues_get_against_the_idx(
             "studies": [],
             "count": 0,
             "truncated": False,
-            "caller_system_role": "wet_lab_admin",
+            "caller_system_role": SystemRole.WET_LAB_ADMIN,
         },
         status=200,
     )
@@ -1433,7 +1433,7 @@ def test_sequenced_sample_list_issues_get_against_the_run(monkeypatch):
             "samples": [],
             "count": 0,
             "truncated": False,
-            "caller_system_role": "wet_lab_admin",
+            "caller_system_role": SystemRole.WET_LAB_ADMIN,
         },
         status=200,
     )
@@ -3771,7 +3771,7 @@ def _pool_samples_body(samples):
         "samples": [_row(e) for e in samples],
         "count": len(samples),
         "truncated": False,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
 
 
