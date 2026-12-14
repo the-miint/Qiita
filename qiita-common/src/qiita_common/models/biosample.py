@@ -47,6 +47,7 @@ from qiita_common.models.sample_field import (
     SampleStudyFieldResponse,
     derive_metadata_field_scope,
 )
+from qiita_common.models.study import StudyRecordView
 
 # matrix_tube_id values are digit-only (per local convention) and may carry
 # leading zeros; the width fixes the length at exactly ten digits and rejects
@@ -1242,30 +1243,49 @@ class SequencedSampleListResponse(BaseModel):
 
 
 class StudyListItem(BaseModel):
-    """One study a prep_sample is actively linked to, with its accessions.
-
-    Carries the study_idx plus both study accessions so an ENA-submission
-    caller can read a prep_sample's studies — and the BioProject accession
-    that becomes the experiment study_ref — without a per-study GET. Both
-    accession columns are nullable until their submissions succeed.
+    """One study a biosample or prep_sample is actively linked to: its public
+    handle, its title, and its BioProject and ENA study accessions. Both
+    accession columns are nullable until their submissions succeed. A study the
+    caller can read only through its public default is a `StudyListPublicItem`
+    instead; `record_view` tells the two apart.
     """
 
-    study_idx: int
+    study_idx: Annotated[int, Field(gt=0)]
+    export_entity_id: str
+    title: str
     bioproject_accession: str | None
     ena_study_accession: str | None
+    record_view: Literal[StudyRecordView.FULL, StudyRecordView.SUMMARY]
+
+
+class StudyListPublicItem(BaseModel):
+    """A `StudyListItem` for a study the caller can read only through its public
+    default (the public view, docs/architecture/data-model.md): no `study_idx`.
+
+    Its fields are listed here, not inherited, for the reason `StudyPublicSummary`
+    gives.
+    """
+
+    export_entity_id: str
+    title: str
+    bioproject_accession: str | None
+    ena_study_accession: str | None
+    record_view: Literal[StudyRecordView.PUBLIC] = StudyRecordView.PUBLIC
 
 
 class StudyListResponse(BaseModel):
-    """Returned by the prep-sample study list (GET
-    /prep-sample/{prep_sample_idx}/study/list).
+    """Returned by the biosample and prep-sample study lists (GET
+    /biosample/{biosample_idx}/study/list, /prep-sample/{prep_sample_idx}/study/list).
 
-    Carries richer per-study rows (study_idx + both accessions), so the
+    Carries richer per-study rows (StudyListItem or StudyListPublicItem), so the
     segment is `list` rather than `list-idxs`. `truncated` mirrors
     IdxsListResponse semantics: true when the underlying set exceeded the
     route's hard cap.
     """
 
-    studies: list[StudyListItem]
+    studies: list[
+        Annotated[StudyListItem | StudyListPublicItem, Field(discriminator="record_view")]
+    ]
     count: Annotated[int, Field(ge=0)]
     truncated: bool
     caller_system_role: SystemRole
