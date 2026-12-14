@@ -79,7 +79,7 @@ def write_sorted_reads(
     `ROW_NUMBER() OVER (ORDER BY sequence_index)` to renumber densely the rows that
     `where_sql` keeps (one sample's slice of a pooled intermediate, say). Both
     are trusted, caller-built SQL fragments (not user input); a caller interpolating
-    a value MUST cast it (golay uses an int).
+    a value must cast it.
 
     Sorts by `sequence_idx` alone: `prep_sample_idx` is a constant literal for
     the whole sample (cardinality 1), so adding it to the sort key orders
