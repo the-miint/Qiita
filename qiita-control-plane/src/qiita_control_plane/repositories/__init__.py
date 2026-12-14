@@ -218,8 +218,6 @@ async def update_row(
     set_clause = ", ".join(set_chunks)
     row_param = f"${len(columns) + 1}"
 
-    # Single round trip: UPDATE ... RETURNING with the same column list
-    # the per-repo fetch wrapper selects.
     return await conn.fetchrow(
         f"UPDATE {table} SET {set_clause} WHERE idx = {row_param} RETURNING {returning_cols}",
         *values,
