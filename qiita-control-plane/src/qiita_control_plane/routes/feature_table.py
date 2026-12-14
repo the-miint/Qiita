@@ -42,6 +42,7 @@ from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
 from ..error_responses import error_responses, raises
 from ..miint import run_on_connection
 from ..repositories import IncompleteMintError
+from ..repositories.reference_membership import fetch_genome_members
 from ..stored_feature_table import (
     Cohort,
     CohortError,
@@ -49,8 +50,7 @@ from ..stored_feature_table import (
     ReferenceTaxonomyError,
     StagedTable,
     StoredDataError,
-    fetch_genome_members,
-    keys_genomes,
+    is_genome_keyed,
     mint_feature_labels,
     open_table,
     open_taxonomy,
@@ -197,7 +197,7 @@ async def feature_table(
                 # A genome's lineage is its member features' in the reference, so those
                 # are what the taxonomy is read for.
                 classified = feature_idx
-                if keys_genomes(cohort.source):
+                if is_genome_keyed(cohort.source):
                     members = await fetch_genome_members(
                         pool, reference_idx=reference_idx, genome_idx=feature_idx
                     )
@@ -236,9 +236,10 @@ async def feature_table(
             key = cohort.source.axis.feature_key
             unnamed = exc.missing[key]
             _log.error("feature table: no registry row for %s %s", key, unnamed)
+            noun = cohort.source.axis.feature_noun
             raise HTTPException(
                 status_code=500,
-                detail=f"{len(unnamed)} of the table's features have no feature"
+                detail=f"{len(unnamed)} of the table's {noun}s have no {noun}"
                 " record to name them, so the table cannot be published; the server log"
                 " names them.",
             ) from exc

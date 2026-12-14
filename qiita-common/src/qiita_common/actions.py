@@ -542,6 +542,17 @@ def action_threads_processing_idx(steps: Iterable[WorkflowEntry]) -> bool:
     )
 
 
+# The finalize actions that close a processing-keyed per-sample gate, one per gate
+# table the /processing reads union (`repositories.processing.SAMPLE_GATES`).
+PROCESSING_GATE_ACTIONS = frozenset(
+    {
+        LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE,
+        LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE,
+        LibraryPrimitive.FINALIZE_SYLPH_SAMPLE,
+    }
+)
+
+
 class ActionDefinition(BaseModel):
     """Top-level action definition. YAML is source-of-truth; the sync routine
     upserts the YAML-authoritative columns into qiita.action.
@@ -697,6 +708,25 @@ class ActionDefinition(BaseModel):
                     f" {PROCESSING_IDX_BINDING!r} through some step's `params:` — the"
                     " gate row is keyed on the processing_idx that threading mints"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _at_most_one_processing_gate(self) -> ActionDefinition:
+        # The /processing reads count and list a run's prep_samples from the union of
+        # the processing-keyed gates (`repositories.processing.SAMPLE_GATES`), which
+        # holds only while a run's rows are in one of them: a workflow declaring two
+        # gate actions would count each of its prep_samples twice.
+        declared = sorted(
+            {
+                e.name
+                for e in self.steps
+                if isinstance(e, WorkflowAction) and e.name in PROCESSING_GATE_ACTIONS
+            }
+        )
+        if len(declared) > 1:
+            raise ValueError(
+                f"an action may declare one per-sample processing gate; this declares {declared}"
+            )
         return self
 
     @model_validator(mode="after")

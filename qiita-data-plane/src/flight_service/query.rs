@@ -117,8 +117,8 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     "amplicon_sequence",
     // The sylph feature-table surface: one row per (prep_sample, run, genome) a sylph
     // profile reported, scoped like the amplicon counts (`stored_cohort_where`). Served
-    // as stored, with no `_visible` view: why is under "sylph is excluded at build
-    // time" in docs/architecture/reference-data.md.
+    // as stored, with no `_visible` view: why is under `sylph is excluded at build
+    // time` in docs/architecture/reference-data.md.
     "sylph_profile",
     // The placements of a cohort's runs that a ticket names
     // (`ducklake::ensure_placement_current_macros` says which rows). It carries a

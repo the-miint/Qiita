@@ -340,8 +340,7 @@ class LibraryPrimitive(StrEnum):
     # qiita_control_plane.actions.library.finalize_sylph_sample_gate.
     FINALIZE_SYLPH_SAMPLE = "finalize-sylph-sample"
     # Sylph: mint the public QM identifier of the ticket's processed sample, as the
-    # ticket's originator, after finalize-sylph-sample closes its gate. See
-    # qiita_control_plane.actions.library.mint_sylph_identifiers.
+    # ticket's originator. See qiita_control_plane.actions.library.mint_sylph_identifiers.
     MINT_SYLPH_IDENTIFIERS = "mint-sylph-identifiers"
 
 

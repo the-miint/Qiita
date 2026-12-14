@@ -51,6 +51,12 @@ MANIFEST_NOTE = (
 SELECT_METHOD_CHOICES = tuple(sorted(SOURCES))
 # Each `--value` choice: every kind of value a method stores.
 SELECT_VALUE_CHOICES = get_args(FeatureTableValueKind)
+# The values each method that stores more than one takes, for `--value`'s help.
+SELECT_VALUE_HELP = "; ".join(
+    f"{method}: {' or '.join(sorted(source.value_columns))}"
+    for method, source in sorted(SOURCES.items())
+    if len(source.value_columns) > 1
+)
 # Each `--key` choice: a study's identifier kinds, and a biosample's as the biosample
 # commands spell them, with export_entity_id (the default) first.
 SELECT_KEY_CHOICES = tuple(
@@ -103,9 +109,9 @@ def _request(args: argparse.Namespace) -> FeatureTableRequest:
     )
 
 
-def _sequenced(method: str) -> bool:
-    """Whether `method`'s features are sequences, so the answer carries a sequence
-    for each and the bundle a sequences companion."""
+def _carries_sequences(method: str) -> bool:
+    """Whether `method`'s answer carries each feature's sequence, and so the bundle a
+    sequences companion."""
     return SOURCES[method].sequences_table is not None
 
 
@@ -136,19 +142,20 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
     if columns.method != args.method:
         raise RuntimeError(f"/feature-table answered {columns.method}, not {args.method}")
     taxonomy = columns.taxonomy
-    sequenced = _sequenced(columns.method)
-    if sequenced != ("sequence" in rows.column_names):
+    carries_sequences = _carries_sequences(columns.method)
+    if carries_sequences != ("sequence" in rows.column_names):
         raise RuntimeError(
             f"/feature-table answered {columns.method} rows"
-            f" {'without' if sequenced else 'with'} sequences"
+            f" {'without' if carries_sequences else 'with'} sequences"
         )
-    # One row per value, carrying its feature's sequence and, under --taxonomy, its
-    # lineage: the table and each companion are read from it.
+    # One row per value, carrying its feature's sequence when the answer carries
+    # sequences and, under --taxonomy, its lineage: the table and each companion are
+    # read from it.
     with registered(con, "stored_rows", _decoded(rows)):
         con.execute(
             "CREATE TEMP TABLE stored_values AS SELECT sample, feature, value FROM stored_rows"
         )
-        if sequenced:
+        if carries_sequences:
             con.execute(
                 # A row whose sequence is NULL names an unsequenced feature, refused below.
                 "CREATE TEMP TABLE stored_features AS"
@@ -161,9 +168,10 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
                 f" SELECT DISTINCT feature, {', '.join(QUOTED_RANK_COLUMNS)} FROM stored_rows"
             )
 
-    # Every feature the table counts needs its sequence, checked before --classified-only
-    # narrows, so an unsequenced feature is refused even when the narrowing would drop it.
-    if sequenced:
+    # When the answer carries sequences, every feature the table counts needs one,
+    # checked before --classified-only narrows, so an unsequenced feature is refused even
+    # when the narrowing would drop it.
+    if carries_sequences:
         ft.run_diagnostics(
             con,
             ft.sequences_diagnostics_sql("stored_values", "feature", "stored_features", "feature"),
@@ -188,7 +196,7 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
         " SELECT feature AS feature_id, sample AS sample_id, value"
         f" FROM {values_from}"
     )
-    if sequenced:
+    if carries_sequences:
         con.execute(
             f"CREATE TEMP TABLE {ft.FEATURE_SEQUENCE_TABLE} AS SELECT * FROM {features_from}"
         )
@@ -224,7 +232,7 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
             ),
             ft.check_taxonomy_diagnostics,
         )
-    if sequenced:
+    if carries_sequences:
         clearances["sequences"] = ft.run_diagnostics(
             con, ft.sequences_diagnostics_sql(), ft.check_sequences_diagnostics
         )
@@ -246,7 +254,8 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
             "note": MANIFEST_NOTE,
             "kind": columns.method,
             "value_kind": columns.value_kind,
-            "parameters": columns.parameters,
+            # A reference parameter is its public handle, written as JSON.
+            "parameters": columns.model_dump(mode="json")["parameters"],
             # The reference that classified the lineage beside the table, when one did:
             # the same features classify differently under another reference, so this is
             # what makes the lineage reproducible.
@@ -298,7 +307,7 @@ def _handle_feature_table_select(args: argparse.Namespace, parser: argparse.Argu
                 " that reference classifies"
             )
         companions = (
-            *(("sequences",) if _sequenced(args.method) else ()),
+            *(("sequences",) if _carries_sequences(args.method) else ()),
             *(("taxonomy",) if args.taxonomy else ()),
         )
         _bundle_targets(args.output, args.format, companions=_companions(*companions))

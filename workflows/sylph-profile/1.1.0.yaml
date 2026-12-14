@@ -81,9 +81,8 @@ steps:
     inputs: []
     outputs: []
 
-  # Mint the public QM identifier of this processed sample, so a feature table of the
-  # run's values can name its column without exposing prep_sample_idx. After finalize:
-  # the mint refuses a sample whose gate is not 'completed'.
+  # Mint this processed sample's public QM identifier (`mint_sylph_identifiers` says
+  # why it follows finalize).
   - action: mint-sylph-identifiers
     inputs: []
     outputs: []

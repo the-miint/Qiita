@@ -984,10 +984,8 @@ async def _run_action_primitive(
         return {}
 
     if entry.name == LibraryPrimitive.MINT_SYLPH_IDENTIFIERS:
-        # After finalize-sylph-sample, so the mint's gate check passes only for a
-        # profile whose rows landed. prep_sample_idx from the scope target and
-        # processing_idx from `bound`, as finalize-sylph-sample reads them; created_by
-        # is the ticket's originator, as for mint-amplicon-identifiers.
+        # prep_sample_idx from the scope target and processing_idx from `bound`;
+        # identifiers are minted for the ticket's originator.
         _require_scope(entry.name, ctx.scope_target, ScopeTargetKind.PREP_SAMPLE)
         originator_idx = await _ticket_originator_idx(ctx)
         await LIBRARY[LibraryPrimitive.MINT_SYLPH_IDENTIFIERS](

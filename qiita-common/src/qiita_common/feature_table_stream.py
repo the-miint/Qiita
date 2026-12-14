@@ -51,12 +51,12 @@ class FeatureTableCutShort(ValueError):
     """A feature-table answer that ended before the rows it states."""
 
 
-def stream_schema(samples: FeatureTableSamples, rows: int, *, sequenced: bool) -> pa.Schema:
-    """`STREAM_SCHEMA`, with `SEQUENCE_FIELDS` when the features are `sequenced` and a
+def stream_schema(samples: FeatureTableSamples, rows: int, *, carries_sequences: bool) -> pa.Schema:
+    """`STREAM_SCHEMA`, with `SEQUENCE_FIELDS` when it `carries_sequences` and a
     column per rank when `samples` names a reference, carrying the table's columns and
     its row count."""
     schema = STREAM_SCHEMA
-    if sequenced:
+    if carries_sequences:
         schema = pa.schema([*schema, *SEQUENCE_FIELDS])
     if samples.taxonomy is not None:
         schema = pa.schema([*schema, *(pa.field(rank, _NAME) for rank in RANK_COLUMNS)])

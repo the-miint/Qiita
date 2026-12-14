@@ -34,9 +34,14 @@ FeatureTableValueKind = Literal["count", "taxonomic_abundance", "sequence_abunda
 
 # A method parameter's value. Strict, because a parameter matches a run's stored setting
 # as JSON compares them: "150" is not 150, and true is not 1. Finite, because Postgres
-# JSON has no NaN or Infinity to compare against.
+# JSON has no NaN or Infinity to compare against. A parameter naming a reference takes
+# its public handle; the server matches the run's setting by the reference it names.
 FeatureTableParameter = (
-    StrictBool | StrictInt | Annotated[StrictFloat, AllowInfNan(False)] | StrictStr
+    StrictBool
+    | StrictInt
+    | Annotated[StrictFloat, AllowInfNan(False)]
+    | StrictStr
+    | ReferenceHandle
 )
 
 

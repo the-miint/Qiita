@@ -100,8 +100,7 @@ async def assert_sylph_sample_completed(
     if state != SYLPH_SAMPLE_COMPLETED:
         raise RuntimeError(
             f"sylph_sample (processing={processing_idx}, prep_sample={prep_sample_idx}) is"
-            f" {state or 'missing'}, not completed; its identifier is minted only after"
-            " finalize-sylph-sample closes it"
+            f" {state or 'missing'}, not completed"
         )
 
 

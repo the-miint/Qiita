@@ -108,6 +108,22 @@ _GENOME_MAP_PAIRS_FROM = (
 _GENOME_MAP_PAIRS_WHERE = " WHERE rm.reference_idx = $1"
 GENOME_MAP_PAIRS_SQL = _GENOME_MAP_PAIRS_FROM + _GENOME_MAP_PAIRS_WHERE
 
+
+async def fetch_genome_members(
+    db: asyncpg.Pool | asyncpg.Connection, *, reference_idx: int, genome_idx: list[int]
+) -> list[asyncpg.Record]:
+    """The `(feature_idx, genome_idx)` pairs of `GENOME_MAP_PAIRS_SQL` for `genome_idx`
+    only: each named genome's member features in the reference. A genome with no member
+    there has no row. Unordered; a genome shared by a feature is one pair per genome."""
+    return await db.fetch(
+        "SELECT rm.feature_idx, fg.genome_idx"
+        + GENOME_MAP_PAIRS_SQL
+        + " AND fg.genome_idx = ANY($2::bigint[])",
+        reference_idx,
+        genome_idx,
+    )
+
+
 # Only the fetch needs the genome row, for its provenance columns. Deliberately
 # NOT folded into the fragment above: `feature_genome.genome_idx` is NOT NULL and
 # FKs to `genome`, so the join can neither drop nor duplicate a row — it cannot

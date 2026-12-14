@@ -403,7 +403,7 @@ def _sylph_cohort(*names, value_kind="taxonomic_abundance", taxonomy=None):
         source=SOURCES["sylph-profile"],
         value_kind=value_kind,
         runs=[8],
-        parameters={"sylph_reference_idx": 18},
+        parameters={"sylph_reference": ReferenceHandle(name="wol", version="3")},
         samples=[
             ProcessedSample(
                 processing_idx=8,
@@ -445,13 +445,8 @@ def _genome_labels(rows):
 
 
 def _members(rows):
-    """fetch_genome_members: (contig_id = feature_idx, genome_id = genome_idx)."""
-    return pa.table(
-        {
-            "contig_id": pa.array([r[0] for r in rows], pa.int64()),
-            "genome_id": pa.array([r[1] for r in rows], pa.int64()),
-        }
-    )
+    """fetch_genome_members rows: (feature_idx, genome_idx)."""
+    return [{"feature_idx": f, "genome_idx": g} for f, g in rows]
 
 
 def sylph_stream(cohort, profile, labels, members=None, taxonomy=None):
@@ -501,7 +496,7 @@ def test_sylph_value_kind_picks_the_column():
 def test_sylph_values_are_read_without_sequences():
     staged = StagedTable(_sylph_cohort("QM1"))
     try:
-        with pytest.raises(RuntimeError, match="not sequenced"):
+        with pytest.raises(RuntimeError, match="read without their features' sequences"):
             staged.read(_reader(_profile([(1, 100, 60.0, 30.0)])), _reader(_sequences([])))
     finally:
         staged.close()
@@ -510,7 +505,7 @@ def test_sylph_values_are_read_without_sequences():
 def test_amplicon_values_are_not_read_without_sequences():
     staged = StagedTable(_cohort("QM1"))
     try:
-        with pytest.raises(RuntimeError, match="are sequenced"):
+        with pytest.raises(RuntimeError, match="read with their features' sequences"):
             staged.read(_reader(_membership([(1, 10, 5)])), None)
     finally:
         staged.close()
@@ -583,12 +578,24 @@ def _request(**fields):
 @pytest.mark.parametrize(
     ("fields", "detail"),
     [
-        ({"method": "sylph-profile"}, "name one as the value"),
+        ({"method": "sylph-profile"}, "name one in the request's `value` field"),
         ({"method": "sylph-profile", "value": "count"}, "not 'count'"),
         ({"method": "amplicon", "value": "taxonomic_abundance"}, "not 'taxonomic_abundance'"),
         (
             {"method": "sylph-profile", "value": "sequence_abundance", "parameters": {"trim": 1}},
-            "takes the parameters sylph_reference_idx",
+            "takes the parameters sylph_reference;",
+        ),
+        (
+            {
+                "method": "sylph-profile",
+                "value": "sequence_abundance",
+                "parameters": {"sylph_reference": 18},
+            },
+            "sylph_reference takes a reference's",
+        ),
+        (
+            {"method": "amplicon", "parameters": {"trim": {"name": "wol", "version": "3"}}},
+            "trim takes a setting, not a",
         ),
     ],
 )

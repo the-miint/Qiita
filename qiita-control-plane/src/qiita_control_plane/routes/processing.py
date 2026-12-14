@@ -232,7 +232,7 @@ async def list_processing_prep_samples_route(
         description="Only samples on this sequenced_pool.",
     ),
 ) -> ProcessingPrepSampleListResponse:
-    """The samples processed under one run, ascending by prep_sample_idx, each
+    """The prep_samples processed under one run, ascending by prep_sample_idx, each
     with its gate state. 404 if the run does not exist.
 
     Reads the run's per-sample gate (`SAMPLE_GATES`) and nothing else. Where the mask roster

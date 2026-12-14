@@ -180,6 +180,7 @@ from .stored_feature_table import (
     SELECT_KEY_CHOICES,
     SELECT_METHOD_CHOICES,
     SELECT_VALUE_CHOICES,
+    SELECT_VALUE_HELP,
     _handle_feature_table_select,
 )
 from .study import (
@@ -1570,11 +1571,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # `processing list` / `show` / `samples` — the mask twin. See
     # `cli/user/processing.py` for which identity these discover and why.
-    p_processing = sub.add_parser("processing", help="Assembly-run discovery (read-only)")
+    p_processing = sub.add_parser(
+        "processing", help="Processing-run discovery: assembly, amplicon, sylph (read-only)"
+    )
     p_processing_sub = p_processing.add_subparsers(dest="processing_cmd", required=True)
     p_processing_list = p_processing_sub.add_parser(
         "list",
-        help="List assembly runs with their per-run prep_sample tallies (GET /processing)",
+        help="List processing runs with their per-run prep_sample tallies (GET /processing)",
     )
     p_processing_list.add_argument(
         "--sequenced-pool-idx",
@@ -1584,7 +1587,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_processing_list.add_argument(
         "--prep-sample-idx",
         type=int,
-        help="Only runs this prep_sample was assembled under",
+        help="Only runs this prep_sample was processed under",
     )
     p_processing_list.add_argument(
         "--status",
@@ -1595,7 +1598,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_processing_show = p_processing_sub.add_parser(
         "show",
-        help="Print one run's assembly config (GET /processing/{processing_idx})",
+        help="Print one run's config (GET /processing/{processing_idx})",
     )
     p_processing_show.add_argument("--processing-idx", type=int, required=True)
     p_processing_show.set_defaults(handler=_handle_processing_show)
@@ -1603,7 +1606,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_processing_samples = p_processing_sub.add_parser(
         "samples",
         help=(
-            "List the prep_samples assembled under one run, with their assembly state"
+            "List the prep_samples processed under one run, with their state in its gate"
             " (GET /processing/{processing_idx}/prep-sample)"
         ),
     )
@@ -2018,8 +2021,7 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=SELECT_VALUE_CHOICES,
         help=(
             "Which of the method's stored values the table carries; needed when the method"
-            " stores more than one (sylph-profile: taxonomic_abundance or"
-            " sequence_abundance)."
+            f" stores more than one ({SELECT_VALUE_HELP})."
         ),
     )
     p_ft_select.add_argument(
@@ -2029,7 +2031,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Draw only on runs with this setting (repeatable). The method's runs over the"
             " cohort must agree on the settings that make features comparable; when they"
-            " do not, the refusal lists the ones found to choose from."
+            " do not, the refusal lists the ones found to choose from. A reference is"
+            ' named by its JSON handle, e.g. sylph_reference={"name": "wol", "version": "3"}.'
         ),
     )
     select_cohort = p_ft_select.add_mutually_exclusive_group(required=True)

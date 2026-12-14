@@ -32,10 +32,17 @@ from .test_feature_table import _qb, _qm, _stub_taxonomy, _taxonomy_table
 
 pytestmark = pytest.mark.db
 
-REFERENCE_IDX = 18
+
+async def _seed_reference(db) -> dict:
+    """A reference a sylph run names, and its public handle."""
+    reference_idx = await seed_bare_reference(db, label="sylph-ft")
+    row = await db.fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    )
+    return {"reference_idx": reference_idx, "handle": {"name": row["name"], "version": "1.0"}}
 
 
-async def _mint_sylph_run(db, owner_idx, prep_sample_idxs, *, reference_idx=REFERENCE_IDX):
+async def _mint_sylph_run(db, owner_idx, prep_sample_idxs, *, reference_idx):
     params = {
         "workflow": "sylph-profile",
         "version": "1.1.0",
@@ -61,7 +68,14 @@ async def sylph_run(role_keyed_clients, pool_alignment_seed, monkeypatch):
     500 (in both) and 600 (in ps_a only), and the genome mint stubbed to a handle per
     genome."""
     seed, db = pool_alignment_seed, role_keyed_clients["pool"]
-    processing_idx = await _mint_sylph_run(db, seed["owner_idx"], [seed["ps_a"], seed["ps_c"]])
+    reference = await _seed_reference(db)
+    references = [reference["reference_idx"]]
+    processing_idx = await _mint_sylph_run(
+        db,
+        seed["owner_idx"],
+        [seed["ps_a"], seed["ps_c"]],
+        reference_idx=reference["reference_idx"],
+    )
     runs = [processing_idx]
     fetched: list[str] = []
     minted: list[dict] = []
@@ -106,12 +120,17 @@ async def sylph_run(role_keyed_clients, pool_alignment_seed, monkeypatch):
         "fetched": fetched,
         "minted": minted,
         "qb": qb,
+        "reference": reference,
+        "references": references,
         **seed,
     }
     await db.execute(
         "DELETE FROM qiita.exported_identifier WHERE processing_idx = ANY($1::bigint[])", runs
     )
     await db.execute("DELETE FROM qiita.processing WHERE processing_idx = ANY($1::bigint[])", runs)
+    await db.execute(
+        "DELETE FROM qiita.reference WHERE reference_idx = ANY($1::bigint[])", references
+    )
 
 
 def _body(run, *prep_samples, value="taxonomic_abundance", **parameters):
@@ -140,7 +159,11 @@ async def test_a_sylph_table_is_genomes_by_processed_samples_with_no_sequence(
     samples, rows = read_feature_table(resp.content)
     assert samples.method == "sylph-profile"
     assert samples.value_kind == "taxonomic_abundance"
-    assert samples.parameters == {"sylph_reference_idx": REFERENCE_IDX}
+    # The reference is named by its public handle, never its idx.
+    assert samples.model_dump(mode="json")["parameters"] == {
+        "sylph_reference": run["reference"]["handle"]
+    }
+    assert "reference_idx" not in samples.model_dump_json()
     assert rows.column_names == ["sample", "feature", "value"]
     qm_a = await _qm(db, run["processing_idx"], run["ps_a"])
     qm_c = await _qm(db, run["processing_idx"], run["ps_c"])
@@ -165,7 +188,15 @@ async def test_the_value_names_the_column(role_keyed_clients, sylph_run):
 async def test_a_request_naming_no_value_is_refused_before_any_read(role_keyed_clients, sylph_run):
     resp = await _post(role_keyed_clients["wet"], _body(sylph_run, "ps_a", value=None))
     assert resp.status_code == 422, resp.text
-    assert "name one as the value" in resp.json()["detail"]
+    assert "name one in the request's `value` field" in resp.json()["detail"]
+    assert sylph_run["fetched"] == []
+
+
+async def test_a_reference_parameter_naming_no_reference_is_404(role_keyed_clients, sylph_run):
+    body = _body(sylph_run, "ps_a", sylph_reference={"name": "no-such-ref", "version": "0"})
+    resp = await _post(role_keyed_clients["wet"], body)
+    assert resp.status_code == 404, resp.text
+    assert "no-such-ref" in resp.json()["detail"]
     assert sylph_run["fetched"] == []
 
 
@@ -173,15 +204,24 @@ async def test_runs_against_different_references_are_refused_until_one_is_named(
     role_keyed_clients, sylph_run
 ):
     run, db = sylph_run, role_keyed_clients["pool"]
-    other = await _mint_sylph_run(db, run["owner_idx"], [run["ps_a"]], reference_idx=19)
+    second = await _seed_reference(db)
+    run["references"].append(second["reference_idx"])
+    other = await _mint_sylph_run(
+        db, run["owner_idx"], [run["ps_a"]], reference_idx=second["reference_idx"]
+    )
     run["runs"].append(other)
     resp = await _post(role_keyed_clients["wet"], _body(run, "ps_a"))
     assert resp.status_code == 409, resp.text
     detail = resp.json()["detail"]
-    assert "sylph_reference_idx=18" in detail and "sylph_reference_idx=19" in detail, detail
+    # Each reference by its handle, in the form a request names it; no reference_idx.
+    for reference in (run["reference"], second):
+        assert f'"name":"{reference["handle"]["name"]}"' in detail, detail
+    assert "reference_idx" not in detail, detail
     assert run["fetched"] == []
 
-    resp = await _post(role_keyed_clients["wet"], _body(run, "ps_a", sylph_reference_idx=19))
+    resp = await _post(
+        role_keyed_clients["wet"], _body(run, "ps_a", sylph_reference=second["handle"])
+    )
     assert resp.status_code == 200, resp.text
     samples, rows = read_feature_table(resp.content)
     assert set(rows.column("sample").to_pylist()) == {await _qm(db, other, run["ps_a"])}
@@ -266,3 +306,29 @@ async def test_a_genomes_lineage_is_read_for_its_members_in_the_reference(
     assert by_genome[f"QF{ref['with_members']}"]["phylum"] == "p__Bacillota"
     # A genome with no member in the reference keeps its row, unclassified.
     assert all(by_genome[f"QF{ref['without_members']}"][r] is None for r in RANK_COLUMNS)
+
+
+async def test_the_members_are_staged_off_the_event_loop(
+    role_keyed_clients, sylph_run, genome_reference, monkeypatch
+):
+    """The members' conversion and staging scale with the genomes' members, so they
+    run with the table's other staging, off the loop."""
+    import threading
+
+    from qiita_control_plane.stored_feature_table import StagedTable
+
+    loop_thread, threads = threading.get_ident(), []
+    stage = StagedTable.stage_members
+
+    def _stage(self, members):
+        threads.append(threading.get_ident())
+        return stage(self, members)
+
+    monkeypatch.setattr(StagedTable, "stage_members", _stage)
+    _stub_taxonomy(monkeypatch, _taxonomy_table([]))
+    body = _body(sylph_run, "ps_a")
+    body["taxonomy"] = {"name": genome_reference["name"], "version": "1.0"}
+    resp = await _post(role_keyed_clients["wet"], body)
+    assert resp.status_code == 200, resp.text
+    assert len(threads) == 1
+    assert loop_thread not in threads

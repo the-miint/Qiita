@@ -31,13 +31,12 @@ from typing import Literal
 
 import asyncpg
 from qiita_common.hashing import canonical_params_hash
-from qiita_common.models import ProcessingStatus
+from qiita_common.models import ProcessingStatus, SampleGateState
 from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
 
-from . import require_transaction
+from . import gate_state_literal, require_transaction
 from ._sample_scope import sample_scope_sql
 from .assembly import (
-    ASSEMBLY_SAMPLE_COMPLETED,
     ASSEMBLY_SAMPLE_INVALIDATED,
     ASSEMBLY_SAMPLE_NO_DATA,
     ASSEMBLY_SAMPLE_PENDING,
@@ -55,19 +54,29 @@ PROCESSING_RETURNING = (
 )
 
 # The per-sample completion gates, as (gate, table): one per kind of run that has one.
-# The runner opens a run's gate rows in the table its workflow's terminal action
-# declares, so a run's rows are in one of them; the reads take the union, tagged with
-# the gate, rather than choosing a table per run.
+# A run's rows are in the one table its workflow's gate action writes
+# (`ActionDefinition` refuses a workflow declaring two), so the reads take the union,
+# tagged with the gate, rather than choosing a table per run.
+ASSEMBLY_GATE = "assembly"
 SAMPLE_GATES: tuple[tuple[str, str], ...] = (
-    ("assembly", "qiita.assembly_sample"),
+    (ASSEMBLY_GATE, "qiita.assembly_sample"),
     ("amplicon", "qiita.amplicon_sample"),
     ("sylph", "qiita.sylph_sample"),
 )
-ASSEMBLY_GATE = "assembly"
+
+# The states the tallies count, across every gate's states (`SampleGateState`).
+_GATE_COMPLETED = gate_state_literal("completed", SampleGateState)
+_GATE_PENDING = gate_state_literal("pending", SampleGateState)
+_GATE_NO_DATA = gate_state_literal("no_data", SampleGateState)
+_GATE_INVALIDATED = gate_state_literal("invalidated", SampleGateState)
 
 
 def _gate_rows_sql(gates: tuple[tuple[str, str], ...] = SAMPLE_GATES) -> str:
-    """`(gate, processing_idx, prep_sample_idx, state)` across `gates`."""
+    """`(gate, processing_idx, prep_sample_idx, state)` across `gates`, each of which
+    must be one of `SAMPLE_GATES`, since its names are written into the SQL."""
+    unknown = [g for g in gates if g not in SAMPLE_GATES]
+    if unknown:
+        raise ValueError(f"not per-sample gates: {unknown}; have {SAMPLE_GATES}")
     return " UNION ALL ".join(
         f"SELECT '{gate}' AS gate, processing_idx, prep_sample_idx, state FROM {table}"
         for gate, table in gates
@@ -203,7 +212,7 @@ async def list_processing(
     The tally counts the run's gate rows (`SAMPLE_GATES`) by state. Unlike the mask tally
     there is no work_ticket arm to union in: no work_ticket column carries a
     processing_idx, so a ticket cannot be attributed to a run and the gate is the
-    only source. A sample whose assembly ticket died before the runner minted the
+    only source. A prep_sample whose ticket died before the runner minted the
     identity therefore has no row and is counted nowhere — read the work_ticket
     for that, as `fetch_assembly_sample_state` states.
 
@@ -223,12 +232,7 @@ async def list_processing(
     Callers that need to detect truncation pass `limit = cap + 1`; a returned
     length > cap means the set exceeded the cap.
     """
-    args: list = [
-        ASSEMBLY_SAMPLE_COMPLETED,
-        ASSEMBLY_SAMPLE_PENDING,
-        ASSEMBLY_SAMPLE_NO_DATA,
-        ASSEMBLY_SAMPLE_INVALIDATED,
-    ]
+    args: list = [_GATE_COMPLETED, _GATE_PENDING, _GATE_NO_DATA, _GATE_INVALIDATED]
     scope, narrowed = sample_scope_sql(
         alias=_ROSTER_ALIAS,
         args=args,

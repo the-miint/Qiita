@@ -44,7 +44,7 @@ def _body(values, features, taxonomy=None):
         }
         for v in values.to_pylist()
     ]
-    schema = stream_schema(samples, len(rows), sequenced=True)
+    schema = stream_schema(samples, len(rows), carries_sequences=True)
     plain = pa.schema(
         [f.with_type(f.type.value_type) if pa.types.is_dictionary(f.type) else f for f in schema]
     )
@@ -464,20 +464,20 @@ def test_an_unsequenced_feature_is_refused_even_where_classified_only_would_drop
     assert not out.exists()
 
 
-def _sylph_body(values, value_kind="taxonomic_abundance", taxonomy=None, sequenced=False):
-    """A sylph-profile answer: values only, with no sequence columns unless
-    `sequenced` (an answer the client must refuse)."""
+def _sylph_body(values, value_kind="taxonomic_abundance", taxonomy=None, carries_sequences=False):
+    """A sylph-profile answer: values only, with no sequence columns unless it
+    `carries_sequences` (an answer the client must refuse)."""
     samples = FeatureTableSamples(
         method="sylph-profile",
         value_kind=value_kind,
-        parameters={"sylph_reference_idx": 18},
+        parameters={"sylph_reference": {"name": "wol", "version": "3"}},
         samples=_SAMPLES,
         taxonomy=None if taxonomy is None else taxonomy[0],
     )
     lineage = {} if taxonomy is None else taxonomy[1]
-    sequence = {"sequence": "ACGT", "length": 4, "md5": "x"} if sequenced else {}
+    sequence = {"sequence": "ACGT", "length": 4, "md5": "x"} if carries_sequences else {}
     rows = [{**v, **sequence, **lineage.get(v["feature"], {})} for v in values.to_pylist()]
-    schema = stream_schema(samples, len(rows), sequenced=sequenced)
+    schema = stream_schema(samples, len(rows), carries_sequences=carries_sequences)
     plain = pa.schema(
         [f.with_type(f.type.value_type) if pa.types.is_dictionary(f.type) else f for f in schema]
     )
@@ -576,7 +576,7 @@ def test_an_answer_whose_sequences_disagree_with_the_method_is_refused(
 ):
     """A sylph answer carrying sequence columns is not one this client knows how to
     write, so it is refused rather than written without its companion."""
-    body = _sylph_body(_values([("QM1", "GCF_1", 5.0)]), sequenced=True)
+    body = _sylph_body(_values([("QM1", "GCF_1", 5.0)]), carries_sequences=True)
     _run_sylph(monkeypatch, tmp_path, body, extra=["--value", "taxonomic_abundance"], rc=1)
     assert "sylph-profile rows with sequences" in capsys.readouterr().err
     assert not (tmp_path / "table.parquet").exists()

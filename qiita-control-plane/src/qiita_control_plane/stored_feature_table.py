@@ -19,7 +19,7 @@ is the server's to choose, and they merge only when their features compare
     scope, into a `StagedTable`;
   * when the request names a reference, `open_taxonomy` streams its lineage for the
     table's features into the same `StagedTable` (for genomes, the lineage of their
-    member features in that reference, `fetch_genome_members`);
+    member features in that reference, `StagedTable.stage_members`);
   * `mint_feature_labels` names each feature, and `StagedTable.relabel` relabels the
     reads on the source's axis into public handles only, through `stage_values` /
     `stage_features`, before `StagedTable.chunks` streams the answer.
@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 
 import asyncpg
@@ -96,6 +96,10 @@ class Source:
     # (`repositories.exported_feature`), taking the keys under `axis.feature_key` and
     # returning `key -> handle`.
     mint: Callable[..., Awaitable[dict[int, str]]]
+    # Each merge key that stores a reference_idx, under the parameter name a request
+    # and an answer use for it, valued by the reference's public handle
+    # (`ReferenceHandle`), so the internal idx neither enters nor leaves.
+    reference_parameters: dict[str, str] = field(default_factory=dict)
 
 
 # The registry of methods `/feature-table` can answer. A method belongs here when its
@@ -134,6 +138,7 @@ SOURCES: dict[str, Source] = {
         },
         sequences_table=None,
         merge_keys=(SYLPH_REFERENCE_IDX_BINDING,),
+        reference_parameters={"sylph_reference": SYLPH_REFERENCE_IDX_BINDING},
         noun="genomes",
         feature_id_note=(
             "exported-feature handle of the reference genome: its accession where it has"
@@ -168,9 +173,9 @@ class ProcessedSample:
     column: FeatureTableSample
 
 
-def keys_genomes(source: Source) -> bool:
+def is_genome_keyed(source: Source) -> bool:
     """Whether `source`'s rows are reference genomes, whose lineage is their member
-    features' (`fetch_genome_members`), rather than features carrying their own."""
+    features' (`StagedTable.stage_members`), rather than features carrying their own."""
     return source.axis.feature_key == ft.STORED_GENOME_AXIS.feature_key
 
 
@@ -234,23 +239,102 @@ def _params(row: asyncpg.Record) -> dict:
     return json.loads(params) if isinstance(params, str) else (params or {})
 
 
+def parameter_names(source: Source) -> list[str]:
+    """The parameters a request may name for `source`: its merge keys, each under its
+    public name (`Source.reference_parameters`)."""
+    public = {stored: name for name, stored in source.reference_parameters.items()}
+    return [public.get(k, k) for k in source.merge_keys]
+
+
+def _rendered(value: FeatureTableParameter | None) -> str:
+    """A setting as a refusal shows it: a reference as the JSON a request names it by."""
+    if isinstance(value, ReferenceHandle):
+        return value.model_dump_json()
+    return str(value)
+
+
 def _shared_settings(
-    source: Source, processed: list[asyncpg.Record]
+    source: Source,
+    processed: list[asyncpg.Record],
+    references: dict[int, ReferenceHandle],
 ) -> dict[str, FeatureTableParameter | None]:
-    """The merge-key settings every run in `processed` shares, or a refusal listing each
-    setting found, which the caller can name in `parameters` to choose one."""
-    found = {tuple(_params(r).get(k) for k in source.merge_keys) for r in processed}
+    """The merge-key settings every run in `processed` shares, under their public names
+    (a reference by its handle, from `references`), or a refusal listing each setting
+    found, which the caller can name in `parameters` to choose one."""
+    stored_of = dict(zip(parameter_names(source), source.merge_keys, strict=True))
+
+    def public(name: str, row: asyncpg.Record) -> FeatureTableParameter | None:
+        value = _params(row).get(stored_of[name])
+        if name in source.reference_parameters and value is not None:
+            return references[value]
+        return value
+
+    names = parameter_names(source)
+    found = {tuple(public(n, r) for n in names) for r in processed}
     if len(found) > 1:
         detail = "; ".join(
-            ", ".join(f"{k}={v}" for k, v in zip(source.merge_keys, setting, strict=True))
+            ", ".join(f"{n}={_rendered(v)}" for n, v in zip(names, setting, strict=True))
             for setting in sorted(found, key=repr)
         )
         raise CohortError(
             409,
-            f"the cohort's {source.method} runs disagree on {', '.join(source.merge_keys)},"
+            f"the cohort's {source.method} runs disagree on {', '.join(names)},"
             f" so their {source.noun} are not comparable ({detail}); name one in parameters",
         )
-    return dict(zip(source.merge_keys, found.pop(), strict=True))
+    return dict(zip(names, found.pop(), strict=True))
+
+
+async def _stored_parameters(
+    pool: asyncpg.Pool, source: Source, request: FeatureTableRequest
+) -> dict[str, FeatureTableParameter]:
+    """`request.parameters` as the runs store them: each reference handle as the
+    reference_idx it names, under its merge key, refusing (404) a handle that names no
+    reference."""
+    stored = {}
+    for name, value in request.parameters.items():
+        if name not in source.reference_parameters:
+            stored[name] = value
+            continue
+        idx = await pool.fetchval(
+            "SELECT reference_idx FROM qiita.reference WHERE name = $1 AND version = $2",
+            value.name,
+            value.version,
+        )
+        if idx is None:
+            raise CohortError(
+                404, f"no reference named ({value.name!r}, {value.version!r}) for {name}"
+            )
+        stored[source.reference_parameters[name]] = idx
+    return stored
+
+
+async def _reference_handles(
+    pool: asyncpg.Pool, source: Source, processed: list[asyncpg.Record]
+) -> dict[int, ReferenceHandle]:
+    """The public handle of each reference the runs in `processed` store under a
+    reference merge key."""
+    idxs = sorted(
+        {
+            _params(r)[stored]
+            for r in processed
+            for stored in source.reference_parameters.values()
+            if _params(r).get(stored) is not None
+        }
+    )
+    if not idxs:
+        return {}
+    rows = await pool.fetch(
+        "SELECT reference_idx, name, version FROM qiita.reference"
+        " WHERE reference_idx = ANY($1::bigint[])",
+        idxs,
+    )
+    handles = {
+        r["reference_idx"]: ReferenceHandle(name=r["name"], version=r["version"]) for r in rows
+    }
+    missing = [i for i in idxs if i not in handles]
+    if missing:
+        raise RuntimeError(f"{source.method} runs name references that do not exist: {missing}")
+    return handles
 
 
 def value_of(source: Source, request: FeatureTableRequest) -> FeatureTableValueKind:
@@ -260,7 +344,9 @@ def value_of(source: Source, request: FeatureTableRequest) -> FeatureTableValueK
     if request.value is None:
         if len(kinds) > 1:
             raise CohortError(
-                422, f"{source.method} stores {', '.join(kinds)}; name one as the value"
+                422,
+                f"{source.method} stores {', '.join(kinds)}; name one in the request's"
+                " `value` field",
             )
         return kinds[0]
     if request.value not in source.value_columns:
@@ -279,13 +365,19 @@ def source_of(request: FeatureTableRequest) -> Source:
             f"a feature table of stored values serves {', '.join(sorted(SOURCES))},"
             f" not {request.method!r}",
         )
-    unknown = sorted(set(request.parameters) - set(source.merge_keys))
+    names = parameter_names(source)
+    unknown = sorted(set(request.parameters) - set(names))
     if unknown:
         raise CohortError(
             422,
-            f"{source.method} takes the parameters {', '.join(source.merge_keys)};"
-            f" not {', '.join(unknown)}",
+            f"{source.method} takes the parameters {', '.join(names)}; not {', '.join(unknown)}",
         )
+    for name, value in request.parameters.items():
+        if (name in source.reference_parameters) != isinstance(value, ReferenceHandle):
+            what = "a reference's" if name in source.reference_parameters else "a setting, not a"
+            raise CohortError(
+                422, f"{source.method}'s parameter {name} takes {what} {{name, version}}"
+            )
     value_of(source, request)
     return source
 
@@ -297,7 +389,8 @@ async def resolve_cohort(
     name.
 
     A processed sample is a live QM (`exported_identifier`) of an active run of the
-    method whose params contain `request.parameters` (as JSON compares them), and whose
+    method whose params contain `request.parameters` (as JSON compares them, a reference
+    handle as the reference_idx it names, `_stored_parameters`), and whose
     prep_sample is in the study (live link) or among the named biosamples' prep_samples,
     with neither it nor its biosample retired, so a study cohort and a biosample cohort
     agree, and whose run ENA still makes available (`ena_status` NULL). Each workflow mints one per
@@ -306,6 +399,7 @@ async def resolve_cohort(
     method's merge keys (`_shared_settings`). A named biosample that no matching run
     processed is refused rather than trimmed.
     """
+    stored = await _stored_parameters(pool, source, request)
     # Ordered so the columns' order is the same on every request.
     processed = await pool.fetch(
         "SELECT ei.processing_idx, ei.prep_sample_idx, ps.biosample_idx, ei.export_id, p.params,"
@@ -324,7 +418,7 @@ async def resolve_cohort(
         "   AND ($4::bigint[] IS NULL OR ps.idx = ANY($4::bigint[]))"
         " ORDER BY ei.prep_sample_idx, ei.processing_idx",
         source.method,
-        json.dumps(request.parameters),
+        json.dumps(stored),
         scope.study_idx,
         None if scope.biosample_idx is None else scope.prep_sample_idxs,
         ProcessingStatus.ACTIVE,
@@ -358,7 +452,9 @@ async def resolve_cohort(
         )
     if any(r["biosample"] is None for r in processed):
         raise RuntimeError("a processed sample's biosample has no accession and no QB")
-    parameters = _shared_settings(source, processed)
+    parameters = _shared_settings(
+        source, processed, await _reference_handles(pool, source, processed)
+    )
     # No cap on runs: a processing is one distinct parameter set fleet-wide, so a cohort
     # matches a handful, and the cohort cap below already bounds the signed scope.
     runs = sorted({r["processing_idx"] for r in processed})
@@ -445,29 +541,6 @@ async def mint_feature_labels(
         {
             key: pa.array(list(handles), pa.int64()),
             "export_feature_id": pa.array(list(handles.values()), pa.string()),
-        }
-    )
-
-
-async def fetch_genome_members(
-    pool: asyncpg.Pool, *, reference_idx: int, genome_idx: list[int]
-) -> pa.Table:
-    """Each `(feature, genome)` pair of `genome_idx` among the reference's features, as
-    `ft.MAP_TABLE`'s `(contig_id, genome_id)`: the members whose lineage
-    `ft.taxonomy_sidecar_sql` reduces to the genome's. A genome with no member in the
-    reference has no row, and its lineage comes back NULL."""
-    rows = await pool.fetch(
-        "SELECT fg.feature_idx, fg.genome_idx FROM qiita.feature_genome fg"
-        "  JOIN qiita.reference_membership rm"
-        "    ON rm.feature_idx = fg.feature_idx AND rm.reference_idx = $1"
-        " WHERE fg.genome_idx = ANY($2::bigint[])",
-        reference_idx,
-        genome_idx,
-    )
-    return pa.table(
-        {
-            "contig_id": pa.array([r["feature_idx"] for r in rows], pa.int64()),
-            "genome_id": pa.array([r["genome_idx"] for r in rows], pa.int64()),
         }
     )
 
@@ -605,8 +678,8 @@ class StagedTable:
 
     def __init__(self, cohort: Cohort) -> None:
         self.cohort = cohort
-        # Whether the features carry a sequence, read beside the values.
-        self.sequenced = cohort.source.sequences_table is not None
+        # Whether the answer carries each feature's sequence, read beside the values.
+        self.carries_sequences = cohort.source.sequences_table is not None
         self.con = duckdb_connect()
         self._dictionaries: pa.Table | None = None
         self.rows = 0
@@ -620,14 +693,13 @@ class StagedTable:
     def read(
         self, values: pa.RecordBatchReader, sequences: pa.RecordBatchReader | None
     ) -> list[int]:
-        """Stage the values and, for sequenced features, their sequences, and refuse
+        """Stage the values and, when the answer carries them, their sequences, and refuse
         what no relabel can fix, so nothing is minted for a refused request; return the
         features the mint must name."""
-        if (sequences is not None) != self.sequenced:
+        if (sequences is not None) != self.carries_sequences:
+            expected = "with" if self.carries_sequences else "without"
             raise RuntimeError(
-                f"{self.cohort.source.method} features are"
-                f" {'' if self.sequenced else 'not '}sequenced: read their sequences"
-                f" {'with' if self.sequenced else 'never'}"
+                f"{self.cohort.source.method} values are read {expected} their features' sequences"
             )
         con = self.con
         reads = [(_STAGED_VALUES, values)]
@@ -641,25 +713,34 @@ class StagedTable:
                 con, cohort=self.cohort, names="names", values=_STAGED_VALUES
             )
         con.execute(f"DROP TABLE {_STAGED_VALUES}")
-        if self.sequenced:
+        if self.carries_sequences:
             check_cohort_sequences(con, sequences=_STAGED_SEQUENCES)
         return features
 
-    def stage_members(self, members: pa.Table) -> list[int]:
-        """Stage the table's genomes' member features in the named reference
-        (`fetch_genome_members`) as `ft.MAP_TABLE`, and return the features whose
-        lineage `read_taxonomy` must read."""
-        if not keys_genomes(self.cohort.source):
+    def stage_members(self, members: Iterable[Mapping[str, int]]) -> list[int]:
+        """Stage the table's genomes' member features in the named reference, the
+        `(feature_idx, genome_idx)` rows of
+        `repositories.reference_membership.fetch_genome_members`, as `ft.MAP_TABLE`
+        (whose lineage `ft.taxonomy_sidecar_sql` reduces to each genome's), and return
+        the features whose lineage `read_taxonomy` must read.
+
+        The pairs come from Postgres, which the control plane reads directly; a client,
+        which cannot, reads the same pair set through the lake's genome-map ticket
+        (`feature-table build`). Their lineage is read from the lake either way."""
+        if not is_genome_keyed(self.cohort.source):
             raise RuntimeError(f"{self.cohort.source.method} features have no members")
+        rows = list(members)
+        table = pa.table(
+            {
+                "contig_id": pa.array([r["feature_idx"] for r in rows], pa.int64()),
+                "genome_id": pa.array([r["genome_idx"] for r in rows], pa.int64()),
+            }
+        )
         con = self.con
-        with registered(con, "members", members):
+        with registered(con, "members", table):
             con.execute(f"CREATE TABLE {ft.MAP_TABLE} AS SELECT contig_id, genome_id FROM members")
-        return [
-            f
-            for (f,) in con.execute(
-                f"SELECT DISTINCT contig_id FROM {ft.MAP_TABLE} ORDER BY 1"
-            ).fetchall()
-        ]
+        distinct = con.execute(f"SELECT DISTINCT contig_id FROM {ft.MAP_TABLE}").fetchall()
+        return [f for (f,) in distinct]
 
     def read_taxonomy(
         self, reads: Iterable[contextlib.AbstractContextManager[pa.RecordBatchReader]]
@@ -691,10 +772,10 @@ class StagedTable:
     def relabel(self, labels: pa.Table) -> None:
         """Relabel the staged values and features, and code them for streaming."""
         con, cohort = self.con, self.cohort
-        genomes = keys_genomes(cohort.source)
+        genomes = is_genome_keyed(cohort.source)
         with registered(con, "names", names_table(cohort)), registered(con, "labels", labels):
             stage_values(con, axis=cohort.source.axis, names="names", labels="labels")
-            if self.sequenced:
+            if self.carries_sequences:
                 stage_features(con, sequences=_STAGED_SEQUENCES)
             if self._taxonomy_staged:
                 con.execute(
@@ -704,7 +785,7 @@ class StagedTable:
         # client has read the whole answer.
         con.execute(f"DROP VIEW {ft.LABELED_RELATION}")
         con.execute(f"DROP TABLE {ft.FEATURE_OUTPUT_TABLE}")
-        if self.sequenced:
+        if self.carries_sequences:
             con.execute(f"DROP TABLE {_STAGED_SEQUENCES}")
         samples = pa.table(
             {
@@ -728,9 +809,9 @@ class StagedTable:
             # A lineage was asked for, but the table names no feature, so `read_taxonomy`
             # read none.
             ranks = "".join(f", NULL::VARCHAR AS {quote_rank(r)}" for r in RANK_COLUMNS)
-        # Each feature the table names: from its sequence row, or, unsequenced, from its
-        # label.
-        if self.sequenced:
+        # Each feature the table names: from its sequence row when the answer carries
+        # one, else from its label.
+        if self.carries_sequences:
             columns, features = "f.feature, f.sequence, f.length, f.md5", ft.FEATURE_SEQUENCE_TABLE
         else:
             features = f"(SELECT feature_id AS feature FROM {cohort.source.axis.feature_label})"
@@ -746,7 +827,7 @@ class StagedTable:
             con.execute(f"DROP TABLE {ft.TAXONOMY_TABLE}")
         if genomes:
             con.execute(f"DROP TABLE IF EXISTS {ft.MAP_TABLE}")
-        if self.sequenced:
+        if self.carries_sequences:
             con.execute(f"DROP TABLE {ft.FEATURE_SEQUENCE_TABLE}")
         # Ordered by code because `batches` reads a feature's dictionary entries by
         # position: entry i must be the feature coded i.
@@ -763,7 +844,7 @@ class StagedTable:
         features = self._dictionaries
         sample_names = pa.array([s.column.export_id for s in self.cohort.samples], pa.string())
         feature_names = features.column("feature").combine_chunks()
-        if self.sequenced:
+        if self.carries_sequences:
             sequences, lengths, md5s = (
                 features.column(c).combine_chunks() for c in ("sequence", "length", "md5")
             )
@@ -776,7 +857,9 @@ class StagedTable:
         rank_names = [
             features.column(r).combine_chunks() for r in RANK_COLUMNS if self.lineage_requested
         ]
-        schema = stream_schema(_samples(self.cohort), self.rows, sequenced=self.sequenced)
+        schema = stream_schema(
+            _samples(self.cohort), self.rows, carries_sequences=self.carries_sequences
+        )
         for batch in reader:
             samples, codes = batch.column("sample"), batch.column("feature")
             sequence_columns = (
@@ -785,7 +868,7 @@ class StagedTable:
                     lengths.take(codes),
                     pa.DictionaryArray.from_arrays(codes, md5s),
                 ]
-                if self.sequenced
+                if self.carries_sequences
                 else []
             )
             yield pa.RecordBatch.from_arrays(
@@ -802,7 +885,9 @@ class StagedTable:
     def chunks(self) -> Iterator[bytes]:
         """The answer's bytes, for a streamed response; closes the connection."""
         try:
-            schema = stream_schema(_samples(self.cohort), self.rows, sequenced=self.sequenced)
+            schema = stream_schema(
+                _samples(self.cohort), self.rows, carries_sequences=self.carries_sequences
+            )
             yield from ipc_chunks(schema, self.batches())
         finally:
             self.close()

@@ -4526,12 +4526,11 @@ async def finalize_sylph_sample_gate(
 async def mint_sylph_identifiers(
     pool: asyncpg.Pool, *, processing_idx: int, prep_sample_idx: int, created_by_idx: int
 ) -> None:
-    """Mint the public QM identifier of the ticket's processed sample (one run's profile
-    of one prep_sample), so a feature table of the run's values can name its column
-    without exposing prep_sample_idx. Refuses unless the sample's sylph_sample gate is
-    'completed' (`assert_sylph_sample_completed`), so a handle never names a profile
-    whose rows did not land; the workflow orders finalize-sylph-sample before this
-    mint."""
+    """Mint the public QM identifier of the processed sample (one run's profile of one
+    prep_sample). Refuses unless its sylph_sample gate is 'completed'
+    (`assert_sylph_sample_completed`): the gate closes after register-files, so a
+    handle never names a profile whose rows did not land, and a workflow declaring
+    this action runs it after finalize-sylph-sample."""
     async with pool.acquire() as conn, conn.transaction():
         await assert_sylph_sample_completed(
             conn, processing_idx=processing_idx, prep_sample_idx=prep_sample_idx

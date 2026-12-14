@@ -3,28 +3,29 @@
 - **Sylph profiles can be read as a feature table (#TBD).** `POST /feature-table` and
   `qiita feature-table select` take the method `sylph-profile`. A request names which of
   sylph's two values it wants with the new `value` field (`--value` on the CLI):
-  `taxonomic_abundance` or `sequence_abundance`; a method that stores one value
-  (`amplicon`, `count`) still needs none. The table's rows are reference genomes, named by
-  their exported-feature handle (the genome's accession where it has one, else a `QF`),
-  and carry no sequence, so the bundle has no `<stem>.sequences.parquet`. With
+  `taxonomic_abundance` or `sequence_abundance`. A method that stores one value, such as
+  `amplicon` with its `count`, needs none. The table's rows are reference genomes, named
+  by their exported-feature handle (the genome's accession where it has one, else a
+  `QF`), and carry no sequence, so the bundle has no `<stem>.sequences.parquet`. With
   `taxonomy`, a genome's lineage is its member features' in the named reference, as in
   `feature-table build`. Runs merge into one table only when they profiled against the
-  same reference (`sylph_reference_idx`, the method's one parameter); runs against
-  different references are refused (409) until the request names one.
-- **`sylph-profile` 1.1.0 mints each profiled sample's public identifier (#TBD).** After the
-  gate closes, the new `mint-sylph-identifiers` step gives the processed sample its QM,
-  which is what makes the profile servable by `/feature-table`. Profiles run under 1.0.0
-  have no QM and are not served; profiling the prep_sample again under 1.1.0 is a new
-  run.
+  same reference. The method's one parameter, `sylph_reference`, names that reference by
+  its public `{"name", "version"}` handle; runs against different references are refused
+  (409, listing each reference's handle) until the request names one.
+- **`sylph-profile` 1.1.0 mints a public identifier for each profiled prep_sample
+  (#TBD).** After the gate closes, the new `mint-sylph-identifiers` step gives the
+  processed sample its QM, which is what makes the profile servable by
+  `/feature-table`. The action sync disables 1.0.0 when 1.1.0 syncs.
 
 ### Changed
 
 - **`/processing` reads every kind of run's per-sample gate (#TBD).** The run list's
   tallies and `GET /processing/{processing_idx}/prep-sample` count and list a sylph or
-  amplicon run's samples from `qiita.sylph_sample` / `qiita.amplicon_sample`, where they
-  read only `qiita.assembly_sample` before. Each roster entry gains `gate_state`, the
-  sample's state in its run's gate; `assembly_state` is now null for a run that is not an
-  assembly. `GET /assembly/{processing_idx}/prep-sample` still lists assembly runs'
-  samples only, and its entries gain `gate_state` too.
-- **`feature-table select` refuses an answer for another method (#TBD)** than the one it asked
-  for, and one whose sequence columns do not match the method, writing nothing.
+  amplicon run's prep_samples from `qiita.sylph_sample` / `qiita.amplicon_sample`, where
+  they read only `qiita.assembly_sample` before. Each roster entry gains `gate_state`,
+  the prep_sample's state in its run's gate; `assembly_state` is now null for a run that
+  is not an assembly. `GET /assembly/{processing_idx}/prep-sample` still lists only an
+  assembly run's prep_samples, and its entries gain `gate_state` too. A workflow may now
+  declare one per-sample gate action.
+- **`feature-table select` refuses an answer for a method other than the one it asked
+  for (#TBD),** and one whose sequence columns do not match the method, writing nothing.
