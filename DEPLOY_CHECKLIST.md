@@ -46,6 +46,7 @@ _None yet._
 
 - (#1067) `POST /api/v1/reference/{idx}/genome-map/doget` also accepts the service-only `ticket:doget`, as `POST …/ticket/doget` does, so the compute service account (provisioned with `ticket:doget`, not `reference:read`) can stream a genome map. `build-sylph-index` 1.0.0, not yet deployed, now streams the map itself and is changed in place.
 - (#1067) `qiita-admin sylph-index remove --reference-idx N --reference-index-idx M` deletes a sylph database that is no longer the reference's current one, and its file.
+- (#1042) `GET /biosample/{biosample_idx}/study/list` admits any caller who may read the biosample and lists only the studies they may read (no `study_idx` where only a public default admits them); a retired biosample answers 404 to admins too. Both sample study lists add `export_entity_id`, `title` and `record_view` to each row.
 - (#1062) `POST /sequencing-run/{R}/sequenced-pool/{P}/sequenced-sample` and `PATCH /sequenced-sample/{idx}` answer `422` to an `ena_run_accession` that is not a run accession (`SRR`/`ERR`/`DRR` followed by digits). Rows already stored are not touched.
 
 ## Deployed history
