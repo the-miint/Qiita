@@ -41,7 +41,6 @@ build's `work_ticket_idx` (`SYLPH_BUILD_TICKET_PARAM`).
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import duckdb
@@ -68,6 +67,7 @@ from ..miint import (
     resolve_duckdb_memory_gb,
     stream_on_probe_side,
 )
+from ..publish import published
 from ._inputs import require_inputs
 from ._sql_anomaly import anomaly
 
@@ -125,16 +125,18 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         get_settings().path_derived, inputs.reference_idx, inputs.work_ticket_idx
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    # Same directory, so the rename is atomic. `two_stage := true` sets the format
-    # whatever the suffix
-    # (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create).
-    partial_path = out_path.parent / f"{out_path.name}.partial"
+    # `two_stage := true` sets the format whatever the suffix of the partial it is
+    # written to (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create).
     source_path = workspace / SOURCE_FILE
     source_sql = validate_parquet_path(source_path)
     excluded_sql = validate_parquet_path(inputs.sylph_excluded_feature_path)
 
     try:
-        with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
+        with (
+            published(out_path) as (partial_path,),
+            duckdb_tmp_dir(workspace) as duckdb_tmp,
+            open_miint_conn() as conn,
+        ):
             apply_duckdb_settings(
                 conn,
                 duckdb_tmp,
@@ -204,12 +206,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 f"CREATE TEMP VIEW {_SOURCE_VIEW} AS SELECT * FROM read_parquet('{source_sql}')"
             )
             _run_sylph_index_create(conn, _SOURCE_VIEW, str(partial_path))
-        os.replace(partial_path, out_path)
     finally:
         # A whole-reference copy, read only by the build above.
         source_path.unlink(missing_ok=True)
-        # Gone once renamed; otherwise what a failed or killed build left.
-        partial_path.unlink(missing_ok=True)
 
     meta = {
         "index_type": INDEX_TYPE_SYLPH,
