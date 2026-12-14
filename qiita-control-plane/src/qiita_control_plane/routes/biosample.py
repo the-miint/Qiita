@@ -27,10 +27,9 @@ from qiita_common.api_paths import (
     PATH_BIOSAMPLE_FIELD_EXCEPTION,
     PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX,
     PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT,
+    PATH_BIOSAMPLE_GLOBAL_FIELD_TERM,
     PATH_BIOSAMPLE_LIST_BY_STUDY,
     PATH_BIOSAMPLE_LOOKUP,
-    PATH_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-    PATH_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID,
     PATH_BIOSAMPLE_LOOKUP_BY_STUDY,
     PATH_BIOSAMPLE_METADATA_BY_STUDY,
     PATH_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
@@ -47,7 +46,6 @@ from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.hashing import canonical_json
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
-    IDX_KEY,
     UNIQUE_FIELD_KEY,
     BiosampleBulkImportBlankCells,
     BiosampleBulkImportGlobalFieldColumn,
@@ -62,8 +60,6 @@ from qiita_common.models import (
     BiosampleGlobalFieldResponse,
     BiosampleImportRequest,
     BiosampleImportResponse,
-    BiosampleLookupByAccessionRequest,
-    BiosampleLookupByMatrixTubeIdRequest,
     BiosampleLookupRequest,
     BiosampleMetadataWriteByUniqueFieldResponse,
     BiosamplePatchRequest,
@@ -93,6 +89,7 @@ from qiita_common.models import (
     StudyListResponse,
     StudyRecordView,
     StudyScopedBiosampleResponse,
+    TerminologyTermResponse,
     Tier,
 )
 from qiita_common.models.biosample import (
@@ -120,7 +117,7 @@ from ..auth.guards import (
     resource_retired_detail,
     study_record_view,
 )
-from ..auth.principal import HumanUser, Principal
+from ..auth.principal import HumanUser, Principal, get_current_principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
 from ..error_responses import error_responses, unprocessable_or
 from ..natural_key_resolution import classify_roster, fetch_roster_facts
@@ -183,6 +180,7 @@ from ._field_exception import (
 from ._helpers import (
     GENERIC_CHECK_VIOLATION,
     GENERIC_FK_VIOLATION,
+    GLOBAL_FIELD_TERMS_RESPONSES,
     SAMPLE_METADATA_WRITE_ERRORS,
     SAMPLE_STUDIES_HARD_CAP,
     UNIQUE_FIELD_LOOKUP_ERRORS,
@@ -203,6 +201,7 @@ from ._helpers import (
     raise_http_for_unique_field_lookup_error,
     raise_transient_retry,
     read_and_map_study_field,
+    read_global_field_terms,
     read_study_scoped_entity,
     representation_etag,
     require_etag_match,
@@ -1038,6 +1037,23 @@ async def list_biosample_global_fields(
         map_global_field_row(row, response_model=BiosampleGlobalFieldResponse) for row in rows
     ]
     return fields
+
+
+# same-pattern-ok: cross-entity twin of list_prep_sample_global_field_terms; the
+# spec is the declaration, over the shared read_global_field_terms.
+@global_field_router.get(PATH_BIOSAMPLE_GLOBAL_FIELD_TERM, responses=GLOBAL_FIELD_TERMS_RESPONSES)
+async def list_biosample_global_field_terms(
+    internal_name: str,
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
+    _principal: Principal = Depends(get_current_principal),
+) -> list[TerminologyTermResponse]:
+    """List the terms a global biosample field accepts.
+
+    Anonymous-OK: terms are vocabulary, not study data.
+    """
+    return await read_global_field_terms(
+        snapshot, spec=BIOSAMPLE_METADATA_SPEC, internal_name=internal_name
+    )
 
 
 # Hard cap on the bulk-id read. Sized to comfortably cover any single
@@ -2088,42 +2104,6 @@ async def lookup_biosample(
     return lookup_response
 
 
-@biosample_router.post(PATH_BIOSAMPLE_LOOKUP_BY_ACCESSION, deprecated=True)
-async def lookup_biosample_by_accession(
-    body: BiosampleLookupByAccessionRequest,
-    pool: asyncpg.Pool = Depends(get_db_pool),
-    user: HumanUser = Depends(require_human),
-    _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
-) -> NaturalKeyLookupResponse:
-    """Deprecated in favor of POST /biosample/lookup: the same resolution,
-    keyed on the accession column named by `body.accession_field` (default
-    biosample_accession)."""
-    _ = user
-    lookup_response = await resolve_natural_keys(
-        values=body.accessions,
-        fetcher=partial(fetch_biosample_idxs_by_natural_key, pool, key=body.accession_field),
-        return_key=IDX_KEY,
-    )
-    return lookup_response
-
-
-@biosample_router.post(PATH_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID, deprecated=True)
-async def lookup_biosample_by_matrix_tube_id(
-    body: BiosampleLookupByMatrixTubeIdRequest,
-    pool: asyncpg.Pool = Depends(get_db_pool),
-    user: HumanUser = Depends(require_human),
-    _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
-) -> NaturalKeyLookupResponse:
-    """Deprecated in favor of POST /biosample/lookup with key matrix_tube_id."""
-    _ = user
-    lookup_response = await resolve_natural_keys(
-        values=body.matrix_tube_ids,
-        fetcher=partial(fetch_biosample_idxs_by_natural_key, pool, key="matrix_tube_id"),
-        return_key=IDX_KEY,
-    )
-    return lookup_response
-
-
 @biosample_router.post(
     PATH_BIOSAMPLE_RESOLVE_ROSTER,
     responses={422: unprocessable_or("rows did not resolve; detail is an AllOrNothingFailure")},
@@ -2144,7 +2124,7 @@ async def resolve_biosample_roster(
     submitter fixes the sheet once rather than one miss per attempt.
 
     Auth: `biosample:read` and `study:read`, since the answer names both. No
-    per-row access predicate runs, as in lookup_biosample_by_accession: the
+    per-row access predicate runs, as in lookup_biosample: the
     response carries only idxs, and creating a prep_sample on a resolved study
     still passes that route's own study-access check. The facts are read in one
     read-only snapshot, so a concurrent retire cannot mix two states.

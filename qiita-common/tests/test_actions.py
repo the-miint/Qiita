@@ -122,8 +122,9 @@ def test_duplicate_step_names_rejected():
     assert "duplicate step name" in str(exc_info.value)
 
 
-def test_assembly_gate_without_a_threaded_processing_idx_rejected():
-    """An action declaring `finalize-assembly-sample` must thread `processing_idx`
+@pytest.mark.parametrize("gate", ["finalize-assembly-sample", "finalize-sylph-sample"])
+def test_processing_keyed_gate_without_a_threaded_processing_idx_rejected(gate):
+    """An action declaring a gate keyed on `processing_idx` must thread it
     through some step's `params:`; without it the runner mints no run identity and
     the gate row has no key. Rejected at construction, which covers both the YAML
     load and the qiita.action reconstruction."""
@@ -138,7 +139,7 @@ def test_assembly_gate_without_a_threaded_processing_idx_rejected():
     kwargs = _minimal_action_kwargs()
     kwargs["steps"] = [
         {"step": "assemble", **step},
-        {"action": "finalize-assembly-sample"},
+        {"action": gate},
     ]
     with pytest.raises(ValidationError) as exc_info:
         ActionDefinition(**kwargs)
@@ -146,10 +147,10 @@ def test_assembly_gate_without_a_threaded_processing_idx_rejected():
 
     kwargs["steps"] = [
         {"step": "assemble", "params": {"processing_idx": "processing_idx"}, **step},
-        {"action": "finalize-assembly-sample"},
+        {"action": gate},
     ]
     threaded = ActionDefinition(**kwargs)
-    assert threaded.steps[-1].name == "finalize-assembly-sample"
+    assert threaded.steps[-1].name == gate
 
     # The requirement rides on the gate entry, not on the workflow: an action with
     # neither is untouched.
