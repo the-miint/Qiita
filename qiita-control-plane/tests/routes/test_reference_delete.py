@@ -33,8 +33,8 @@ from qiita_control_plane.repositories.host_filter_profile import (
 )
 from qiita_control_plane.repositories.reference_derivation import create_derived_reference
 from qiita_control_plane.testing.db_seeds import (
+    delete_derived_reference_graph,
     delete_host_filter_profile,
-    delete_host_reference_graph,
     flag_contigs_committed,
     seed_host_filter_profile,
     seed_host_reference_with_members,
@@ -993,7 +993,7 @@ async def test_delete_reference_blocked_by_its_derived_reference_even_with_force
             assert resp.status_code == 409, resp.text
             assert "1 reference(s) derived from it" in resp.json()["detail"]
     finally:
-        await delete_host_reference_graph(postgres_pool, [derived_idx, source_idx])
+        await delete_derived_reference_graph(postgres_pool, [derived_idx, source_idx])
 
 
 async def test_delete_derived_reference_removes_its_derivation_and_snapshot(client, postgres_pool):
@@ -1021,7 +1021,7 @@ async def test_delete_derived_reference_removes_its_derivation_and_snapshot(clie
         resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=source_idx))
         assert resp.status_code == 200, resp.text
     finally:
-        await delete_host_reference_graph(postgres_pool, [derived_idx, source_idx])
+        await delete_derived_reference_graph(postgres_pool, [derived_idx, source_idx])
 
 
 async def test_delete_reference_blocked_by_a_host_filter_profile_or_its_history(
@@ -1079,7 +1079,7 @@ async def test_delete_reference_blocked_by_a_host_filter_profile_or_its_history(
         assert data_plane_calls == []
     finally:
         await delete_host_filter_profile(postgres_pool, profile_idx)
-        await delete_host_reference_graph(postgres_pool, [old, new])
+        await delete_derived_reference_graph(postgres_pool, [old, new])
 
 
 async def test_delete_reference_blocked_by_a_profile_second_stage_or_its_history(
@@ -1147,7 +1147,7 @@ async def test_delete_reference_blocked_by_a_profile_second_stage_or_its_history
     finally:
         for profile_idx in profile_idxs:
             await delete_host_filter_profile(postgres_pool, profile_idx)
-        await delete_host_reference_graph(postgres_pool, [rype, current, replaced, replacement])
+        await delete_derived_reference_graph(postgres_pool, [rype, current, replaced, replacement])
 
 
 async def test_a_repoint_during_the_data_removal_waits_and_is_refused(
@@ -1204,4 +1204,4 @@ async def test_a_repoint_during_the_data_removal_waits_and_is_refused(
     finally:
         await cancel_unfinished(repoint)
         await delete_host_filter_profile(postgres_pool, profile_idx)
-        await delete_host_reference_graph(postgres_pool, [kept, doomed])
+        await delete_derived_reference_graph(postgres_pool, [kept, doomed])

@@ -14,7 +14,7 @@ from qiita_control_plane.actions.reference import (
     transition_reference_status,
 )
 from qiita_control_plane.testing.db_seeds import (
-    delete_host_reference_graph,
+    delete_derived_reference_graph,
     seed_host_reference_with_members,
 )
 
@@ -39,7 +39,7 @@ async def test_pending_to_loading_refused_without_a_derivation(postgres_pool):
             await transition_reference_status(postgres_pool, reference_idx, ReferenceStatus.LOADING)
         assert exc.value.current == ReferenceStatus.PENDING
     finally:
-        await delete_host_reference_graph(postgres_pool, [reference_idx])
+        await delete_derived_reference_graph(postgres_pool, [reference_idx])
 
 
 async def _derived_pair(pool) -> tuple[int, int]:
@@ -64,7 +64,7 @@ async def test_pending_to_loading_admitted_for_a_derived_reference(postgres_pool
         )
         assert moved.status == ReferenceStatus.LOADING
     finally:
-        await delete_host_reference_graph(postgres_pool, [derived_idx, source_idx])
+        await delete_derived_reference_graph(postgres_pool, [derived_idx, source_idx])
 
 
 async def test_pending_to_hashing_refused_for_a_derived_reference(postgres_pool):
@@ -76,7 +76,7 @@ async def test_pending_to_hashing_refused_for_a_derived_reference(postgres_pool)
             await transition_reference_status(postgres_pool, derived_idx, ReferenceStatus.HASHING)
         assert exc.value.current == ReferenceStatus.PENDING
     finally:
-        await delete_host_reference_graph(postgres_pool, [derived_idx, source_idx])
+        await delete_derived_reference_graph(postgres_pool, [derived_idx, source_idx])
 
 
 async def test_pending_to_hashing_admitted_without_a_derivation(postgres_pool):
@@ -87,7 +87,7 @@ async def test_pending_to_hashing_admitted_without_a_derivation(postgres_pool):
         )
         assert moved.status == ReferenceStatus.HASHING
     finally:
-        await delete_host_reference_graph(postgres_pool, [reference_idx])
+        await delete_derived_reference_graph(postgres_pool, [reference_idx])
 
 
 async def test_minting_to_loading_needs_no_derivation(postgres_pool):
@@ -98,4 +98,4 @@ async def test_minting_to_loading_needs_no_derivation(postgres_pool):
         )
         assert moved.status == ReferenceStatus.LOADING
     finally:
-        await delete_host_reference_graph(postgres_pool, [reference_idx])
+        await delete_derived_reference_graph(postgres_pool, [reference_idx])

@@ -18,7 +18,7 @@ from qiita_control_plane.repositories.host_contig_flag import (
     unflag_contigs,
 )
 from qiita_control_plane.testing.db_seeds import (
-    delete_host_reference_graph,
+    delete_derived_reference_graph,
     flag_contigs_committed,
     seed_bare_feature,
     seed_host_reference_with_members,
@@ -49,7 +49,7 @@ async def ctx(postgres_pool):
         "features": features,
     }
 
-    await delete_host_reference_graph(postgres_pool, [reference_idx])
+    await delete_derived_reference_graph(postgres_pool, [reference_idx])
     await postgres_pool.execute("DELETE FROM qiita.user WHERE principal_idx = $1", principal_idx)
     await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", principal_idx)
 

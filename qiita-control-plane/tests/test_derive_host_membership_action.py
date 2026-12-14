@@ -23,7 +23,7 @@ from qiita_control_plane.repositories.host_contig_flag import (
 )
 from qiita_control_plane.repositories.reference_derivation import create_derived_reference
 from qiita_control_plane.testing.db_seeds import (
-    delete_host_reference_graph,
+    delete_derived_reference_graph,
     flag_contigs_committed,
     seed_host_reference_with_members,
     seed_reference_membership,
@@ -71,7 +71,7 @@ async def ctx(postgres_pool):
         "derived_idx": derived_idx,
         "features": features,
     }
-    await delete_host_reference_graph(postgres_pool, [derived_idx, source_idx])
+    await delete_derived_reference_graph(postgres_pool, [derived_idx, source_idx])
 
 
 async def _membership(pool, reference_idx) -> dict[int, str]:
@@ -251,7 +251,7 @@ async def test_a_masked_contig_is_left_out_and_its_masks_ride_the_roster(postgre
             [{"start_bp": 292, "stop_bp": 23_647}, {"start_bp": 30_000, "stop_bp": 30_100}],
         )
     finally:
-        await delete_host_reference_graph(
+        await delete_derived_reference_graph(
             postgres_pool, [i for i in (derived_idx, source_idx) if i is not None]
         )
 
@@ -293,7 +293,7 @@ async def test_a_derivation_whose_only_survivors_are_masked_keeps_them(postgres_
                 created_by_idx=principal_idx,
             )
     finally:
-        await delete_host_reference_graph(
+        await delete_derived_reference_graph(
             postgres_pool, [i for i in (derived_idx, source_idx) if i is not None]
         )
     assert derived_idx is not None

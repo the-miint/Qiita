@@ -14,7 +14,7 @@ from qiita_common.api_paths import URL_REFERENCE_DERIVATION, URL_REFERENCE_DERIV
 from qiita_common.models import GENOME_SUBSET, ReferenceStatus
 
 from qiita_control_plane.testing.db_seeds import (
-    delete_host_reference_graph,
+    delete_derived_reference_graph,
     seed_host_reference_with_members,
     seed_reference_with_genomes,
 )
@@ -41,7 +41,7 @@ async def ctx(role_keyed_clients):
         "suffix": suffix,
         "refs": refs,
     }
-    await delete_host_reference_graph(pool, refs[::-1])
+    await delete_derived_reference_graph(pool, refs[::-1])
 
 
 def _ids(ctx, *labels):

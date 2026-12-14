@@ -24,7 +24,7 @@ from qiita_control_plane.runner._reference import (
     _stage_sylph_build_inputs,
 )
 from qiita_control_plane.testing.db_seeds import (
-    delete_host_reference_graph,
+    delete_derived_reference_graph,
     seed_reference_with_genomes,
 )
 
@@ -68,7 +68,7 @@ async def ctx(postgres_pool):
         "genomes": genomes,
         "derive": derive,
     }
-    await delete_host_reference_graph(postgres_pool, refs[::-1])
+    await delete_derived_reference_graph(postgres_pool, refs[::-1])
 
 
 async def _membership(pool, reference_idx) -> dict[int, str]:
