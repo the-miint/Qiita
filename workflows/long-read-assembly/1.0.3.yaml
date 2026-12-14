@@ -25,7 +25,7 @@ description: >
   A sync leaves only the highest version of an action_id enabled
   (`actions/sync.py`), so once this file is synced 1.0.2 stops accepting submissions,
   and a 1.0.2 ticket still unfinished cannot be redriven. The images are 1.0.2's
-  (`sif-build.d`), plus `assembly-placement-jest-0.3.3.sif`, which
+  (`sif-build.d`), plus `assembly-placement-jest-0.4.13.sif`, which
   `workflows/assembly-placement/sif-build.d/jest.env` builds.
 
 scopes: []
@@ -583,7 +583,7 @@ steps:
 
   - step: jest_filter
     step_type: singleton
-    container: assembly-placement-jest-0.3.3.sif
+    container: assembly-placement-jest-0.4.13.sif
     entrypoint: /opt/qiita/jest_filter.sh
     inputs: [placements, contig_status, jest_inputs]
     outputs: [jest_result]

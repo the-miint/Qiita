@@ -20,7 +20,6 @@ sequence — each ASV's bytes inline, for amplicon_load to store).
 from __future__ import annotations
 
 import logging
-import os
 import time
 from pathlib import Path
 
@@ -38,6 +37,7 @@ from ..miint import (
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
+from ..publish import published
 from ..read_source import bind_step_reads
 
 YAML_STEP_NAME = "denoise"
@@ -295,13 +295,8 @@ def _write_outputs(conn, *, counts_out: Path, manifest_out: Path, sequences_out:
     per ASV, `(sequence_hash, sequence)`, the bytes inline. An ASV is shorter than one
     chunk, so it is stored whole rather than split and reassembled. write each to
     `.partial`, then rename in."""
-    counts_partial = counts_out.parent / f"{counts_out.name}.partial"
-    manifest_partial = manifest_out.parent / f"{manifest_out.name}.partial"
-    sequences_partial = sequences_out.parent / f"{sequences_out.name}.partial"
-    safe_counts = validate_parquet_path(counts_partial)
-    safe_manifest = validate_parquet_path(manifest_partial)
-    safe_sequences = validate_parquet_path(sequences_partial)
-    try:
+    with published(counts_out, manifest_out, sequences_out) as partials:
+        safe_counts, safe_manifest, safe_sequences = map(validate_parquet_path, partials)
         conn.execute(
             f"COPY (SELECT prep_sample_idx, sequence_hash, count FROM asv "
             f"ORDER BY prep_sample_idx, sequence_hash) TO '{safe_counts}' ({PARQUET_OPTS_TRANSFER})"
@@ -314,10 +309,3 @@ def _write_outputs(conn, *, counts_out: Path, manifest_out: Path, sequences_out:
             f"COPY (SELECT sequence_hash, sequence1 AS sequence FROM asv_seq "
             f"ORDER BY sequence_hash) TO '{safe_sequences}' ({PARQUET_OPTS_TRANSFER})"
         )
-        os.replace(counts_partial, counts_out)
-        os.replace(manifest_partial, manifest_out)
-        os.replace(sequences_partial, sequences_out)
-    finally:
-        counts_partial.unlink(missing_ok=True)
-        manifest_partial.unlink(missing_ok=True)
-        sequences_partial.unlink(missing_ok=True)

@@ -16,10 +16,20 @@ Every touch point of derived storage is an orchestrator concern:
   * ``jobs/build_rype_index`` writes the rype ``.ryxdi``;
   * ``jobs/build_minimap2_index`` writes the minimap2 ``.mmi``;
   * ``jobs/host_filter`` reads them (via the DB-recorded ``reference_index.fs_path``);
-  * ``jobs/krepp_index_register`` registers a krepp build placed by hand under it
-    (``krepp_build_relpath``);
+  * ``jobs/build_bowtie2_index`` writes the bowtie2 ``.bt2`` set, whole-reference or
+    per shard, and ``jobs/build_routing_index`` the rype router ``.ryxdi``;
+    ``jobs/align_sharded`` reads them;
+  * ``jobs/krepp_index_check`` checks a krepp build placed by hand under it
+    (``krepp_build_relpath``), or makes one there from another build
+    (``krepp_build.link_build``), and ``jobs/krepp_index_register`` puts JEST's nulls in
+    it and registers it; the placement jobs (``jobs/_placement``) read the active build
+    through ``node_cache``;
+  * ``jobs/build_sylph_index`` writes a sylph database (``sylph_index_path``), and
+    ``jobs/sylph_profile`` reads it;
   * the ``DELETE /reference-artifact/{idx}`` endpoint (``reference_artifact``)
-    purges the whole per-reference subtree.
+    purges the whole per-reference subtree, and
+    ``DELETE /reference-artifact/{idx}/sylph/{build_ticket_idx}`` removes one sylph
+    database.
 
 A krepp build's row holds a path relative to ``PATH_DERIVED``; ``node_cache`` copies
 it to the same relative path under ``PATH_NODE_LOCAL`` (on each compute node's own

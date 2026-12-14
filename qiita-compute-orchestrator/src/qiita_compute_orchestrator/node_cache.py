@@ -43,12 +43,12 @@ from pathlib import Path
 
 from .config import get_settings, resolve_path_node_local
 from .derived_store import relative_path_under
+from .publish import PARTIAL_SUFFIX
 
 SHA256SUMS = "SHA256SUMS"
 MANIFEST = "manifest.json"
 # Lock files, one per cached folder, under PATH_NODE_LOCAL.
 LOCK_DIR = ".locks"
-_PARTIAL_SUFFIX = ".partial"
 _CHUNK = 8 << 20
 
 # `probe`'s exit codes; the readiness probe script maps each to the node-cache row.
@@ -123,29 +123,33 @@ def seal(folder: Path, fields: dict, *, threads: int = 1) -> tuple[str, dict]:
     """Write `manifest.json` (`fields` plus `files`: every file's size) and then
     `SHA256SUMS`; return (sha256 of SHA256SUMS, manifest). Reads every file once.
     Refuses a folder already sealed with other content, which means it changed after
-    it was sealed. Everything written is a function of the folder's content and
-    `fields`, so sealing the same folder twice gives the same hash."""
+    it was sealed; a file already holding what would be written is left as it is, so
+    a folder sealed read-only can be sealed again. Everything written is a function
+    of the folder's content and `fields`, so sealing the same folder twice gives the
+    same hash."""
     if "files" in fields:
         raise ValueError("`files` is the manifest key seal() fills in")
     content = [rel for rel in all_files(folder) if rel not in (SHA256SUMS, MANIFEST)]
     manifest = {**fields, "files": {rel: (folder / rel).stat().st_size for rel in content}}
     text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     path = folder / MANIFEST
-    if path.exists() and path.read_text() != text:
+    if not path.exists():
+        path.write_text(text)
+    elif path.read_text() != text:
         raise SealedFolderInvalid(
             "sealed",
             f"{MANIFEST} exists with other content; the folder changed since it was sealed",
         )
-    path.write_text(text)
     digests = _hash_all(folder, sorted([*content, MANIFEST]), threads)
     sums = "".join(f"{digests[rel]}  {rel}\n" for rel in sorted(digests))
     sums_path = folder / SHA256SUMS
-    if sums_path.exists() and sums_path.read_text() != sums:
+    if not sums_path.exists():
+        sums_path.write_text(sums)
+    elif sums_path.read_text() != sums:
         raise SealedFolderInvalid(
             "sealed",
             f"{SHA256SUMS} exists with other content; the folder changed since it was sealed",
         )
-    sums_path.write_text(sums)
     return hashlib.sha256(sums.encode()).hexdigest(), manifest
 
 
@@ -236,7 +240,7 @@ def _locked(root: Path, relpath: str) -> Iterator[None]:
 
 
 def _partial(target: Path) -> Path:
-    return target.parent / f".{target.name}{_PARTIAL_SUFFIX}"
+    return target.parent / f".{target.name}{PARTIAL_SUFFIX}"
 
 
 def _copy_hashed(src: Path, dst: Path, want: str) -> None:
@@ -329,6 +333,11 @@ def evict(relpaths: Iterable[str]) -> None:
                     shutil.rmtree(path)
 
 
+def master_path(relpath: str) -> Path:
+    """The master copy of the sealed folder at `relpath`, under PATH_DERIVED."""
+    return relative_path_under(get_settings().path_derived, relpath)
+
+
 def materialize(
     relpath: str,
     expected_sums_sha256: str,
@@ -341,7 +350,7 @@ def materialize(
     removed folder's space is free for this one. Raises SealedFolderInvalid when the
     master or a copy is not the recorded folder, NodeCacheError when the node cannot
     hold it."""
-    master = relative_path_under(get_settings().path_derived, relpath)
+    master = master_path(relpath)
     root = _node_root()
     if root is None:
         verify_sealed(master, expected_sums_sha256)

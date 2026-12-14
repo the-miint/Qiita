@@ -23,7 +23,7 @@ The control-plane user (`qiita-api`) connects to `qiita_miint` only; the data-pl
 Three shared filesystems, mounted on every host that runs Qiita components or SLURM workers. Each is an env-var **base root** the operator sets per component; the services derive fixed subdirs from it (no per-leaf env var):
 
 - **`PATH_PERSISTENT/`** — durable, backed up. System-of-record state. `PATH_PERSISTENT` is an env var the data plane reads directly; it derives the DuckLake data path as `PATH_PERSISTENT/ducklake`. The recommended runbook value is `/data` (see `docs/runbooks/first-deploy.md`); production deploys whose shared filesystem is mounted elsewhere override at deploy time. The data plane's fallback when `PATH_PERSISTENT` is unset is `$TMPDIR/qiita` — so DuckLake lands at `$TMPDIR/qiita/ducklake`, further falling back to `/tmp/qiita/ducklake` if `TMPDIR` itself is unset — a tmp-rooted default, never a production-looking path.
-- **`PATH_SCRATCH/`** — fast, working. The control plane derives `PATH_SCRATCH/ticket` (per-ticket workspaces) and `PATH_SCRATCH/staging` (DoPut upload staging); the data plane derives the same `PATH_SCRATCH/staging` and its own `PATH_SCRATCH/duckdb-spill` (DuckDB spill), and the orchestrator derives the same `PATH_SCRATCH/ticket` (its readiness probe checks it). Recommended runbook value `/scratch`.
+- **`PATH_SCRATCH/`** — fast, working. The control plane derives `PATH_SCRATCH/ticket` (per-ticket workspaces) and `PATH_SCRATCH/staging` (DoPut upload staging); the data plane derives the same `PATH_SCRATCH/staging` and its own `PATH_SCRATCH/duckdb-spill` (DuckDB spill), and the orchestrator derives the same `PATH_SCRATCH/ticket` (its readiness probe checks it). Recommended runbook value `/scratch`. `PATH_SCRATCH` and `PATH_DERIVED` are one filesystem: `contig_place` hard-links its krepp build's JEST files into its workspace (`jobs/contig_place.py`).
 - **`PATH_DERIVED/`** — built artifacts. The compute orchestrator derives `PATH_DERIVED/images`, the Apptainer SIF tier SLURM container steps resolve bare `container:` filenames against (required when `COMPUTE_BACKEND=slurm`). Recommended runbook value `/scratch/persistent`.
 
 Layout (`/scratch/` is the recommended runbook value for `PATH_SCRATCH`; substitute the configured roots in other deploys):
@@ -40,7 +40,7 @@ PATH_PERSISTENT/                            durable, backed up
   references/staging/<name>/<version>/     operator-staged reference source files (docs/reference-data-staging.md)
   persistent/                               shared FS, never auto-deleted; cluster purge exemption requested
     references/<reference_idx>/<index>/     built reference indexes (PATH_DERIVED/references; derived_store.py)
-    references/<reference_idx>/krepp/<build_label>/  master copy of a krepp build, placed by hand, sealed at registration
+    references/<reference_idx>/krepp/<build_label>/  master copy of a krepp build, placed by hand or made from another build, sealed at registration
   qiita-miint/                              recommended PATH_NODE_LOCAL (optional): the node cache, on each compute node's own disk
     .locks/<sha256 of path>.lock            one per cached folder; jobs on a node take it in turn
     references/<reference_idx>/krepp/<build_label>/  this node's copy of a sealed folder, made by the first job that needed it
