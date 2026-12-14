@@ -44,6 +44,7 @@ _None yet._
   and `POST /api/v1/biosample/lookup-by-matrix-tube-id` are removed and answer 405. Clients move
   to `POST /api/v1/study/lookup` / `POST /api/v1/biosample/lookup`; the field mapping is in
   the #1040 changelog entry.
+- (#1042) `GET /biosample/{biosample_idx}/study/list` admits any caller who may read the biosample and lists only the studies they may read (no `study_idx` where only a public default admits them); a retired biosample answers 404 to admins too. Both sample study lists add `export_entity_id`, `title` and `record_view` to each row.
 - (#1062) `POST /sequencing-run/{R}/sequenced-pool/{P}/sequenced-sample` and `PATCH /sequenced-sample/{idx}` answer `422` to an `ena_run_accession` that is not a run accession (`SRR`/`ERR`/`DRR` followed by digits). Rows already stored are not touched.
 
 ## Deployed history
