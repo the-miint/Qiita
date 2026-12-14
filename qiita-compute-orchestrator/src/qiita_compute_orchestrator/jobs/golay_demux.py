@@ -11,7 +11,7 @@ sequence2/qual2 in `read` (deblur is R1-only, matching the GG2 V4 catalog).
 
 The per-prep_sample mint + sorted write is the shared `read_staging` core `ingest_reads`
 and `ingest_ena_reads` use; golay only differs in re-numbering each prep_sample's slice of
-the pooled demux intermediate (see the `write_sorted_reads` call below).
+the pooled demux intermediate (see the `write_read_parts` call below).
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from ..miint import (
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
-from ..read_staging import hardlink, write_sorted_reads
+from ..read_staging import link_read_parts, write_read_parts
 from ..sequence_range_retry import mint_or_reuse_sequence_range
 
 YAML_STEP_NAME = "golay_demux"
@@ -337,18 +337,18 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     # applying the mint offset (ingest_reads' source is already
                     # per-prep_sample and passes sequence_index verbatim).
                     await asyncio.to_thread(
-                        write_sorted_reads,
+                        write_read_parts,
                         demuxed,
                         prep_sample_idx=prep_sample_idx,
                         sequence_idx_start=start,
-                        out_path=durable,
+                        out_dir=durable,
                         duckdb_tmp=duckdb_tmp,
                         memory_gb=memory_gb,
                         threads=_DUCKDB_THREADS,
                         local_index_sql="ROW_NUMBER() OVER (ORDER BY sequence_index)",
                         where_sql=f"prep_sample_idx = {int(prep_sample_idx)}",
                     )
-                    hardlink(durable, register_dir / f"{prep_sample_idx}.parquet")
+                    link_read_parts(durable, register_dir, prep_sample_idx)
         finally:
             demuxed.unlink(missing_ok=True)
 

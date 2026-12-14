@@ -6,12 +6,9 @@ Lives at the sibling level (NOT inside `jobs/`) for the same reason
 `Inputs` model and an `execute` coroutine (enforced by `scan_native_jobs`),
 so shared helpers go alongside, not inside (see `docs/writing-a-job.md`).
 
-`ingest_reads` (the bcl-convert workflow's read-storage step) and
-`ingest_ena_reads` (the download-ena-study workflow's read-storage step)
-both write the durable `read.parquet` via the same
-mint-then-sort-and-assign-sequence_idx pipeline and the same
-hardlink-into-the-register-dir tail; this module is the one place that
-logic lives so the two jobs cannot silently diverge.
+It holds the one writer of a prep_sample's durable reads (`write_read_parts`) and the
+linking of them into a register dir (`link_read_parts`), so the jobs that store reads
+cannot silently diverge.
 """
 
 from __future__ import annotations
@@ -29,8 +26,15 @@ from .miint import (
     detected_ram_gb,
     duckdb_headroom_gb,
     open_conn,
+    parquet_bytes_per_row,
     slurm_alloc_gb,
 )
+
+# Target uncompressed payload per read part (see `write_read_parts`). The per-part
+# ORDER BY sorts at most this much, so a part's sort is bounded by it rather than by
+# the prep_sample, while it stays far above `ROW_GROUP_SIZE_BYTES` so each part still
+# holds many row groups.
+READ_PART_TARGET_BYTES = 1024**3
 
 
 def per_slot_caps(concurrency: int, *, threads: int, fallback_memory_gb: int) -> tuple[int, int]:
@@ -56,72 +60,106 @@ def per_slot_caps(concurrency: int, *, threads: int, fallback_memory_gb: int) ->
     return max(1, usable // concurrency), threads
 
 
-def write_sorted_reads(
+def write_read_parts(
     intermediate_path: Path,
     prep_sample_idx: int,
     sequence_idx_start: int,
-    out_path: Path,
+    out_dir: Path,
     duckdb_tmp: Path,
     memory_gb: int,
     threads: int,
     local_index_sql: str = "sequence_index",
     where_sql: str | None = None,
-) -> None:
-    """Second pass: read the staged intermediate, assign the minted
-    `sequence_idx`, and write the durable `read.parquet` at `out_path` sorted by
-    `sequence_idx`. No FASTQ/ENA re-fetch — the heavy fetch already happened
-    when the caller staged `intermediate_path`. `sequence_idx_start` is the
-    inclusive mint start; `sequence_index` is the staged intermediate's
-    1-based per-run/per-file row index.
+) -> int:
+    """Second pass: read the staged intermediate, assign the minted `sequence_idx`,
+    and write the durable reads as `out_dir/part_*.parquet`, each part sorted by
+    `sequence_idx` and every part's range below the next one's. Returns the number of
+    parts.
 
-    `local_index_sql` is the per-sample 1-based row index expression: ingest_reads
-    and ingest_ena_reads pass the default `sequence_index` (their intermediate is
-    already per-sample), while golay_demux passes
-    `ROW_NUMBER() OVER (ORDER BY sequence_index)` because its demux intermediate is
-    POOLED (numbered across all samples) and each sample's slice must be re-numbered
-    densely. `where_sql` restricts a pooled intermediate to one sample's slice
-    (golay: `prep_sample_idx = <int>`), None for an already-per-sample source. Both
-    are trusted, caller-built SQL fragments (not user input); a caller interpolating
-    a value MUST cast it (golay uses an int).
+    `sequence_idx_start` is the inclusive mint start. `local_index_sql` is the
+    prep_sample's 1-based row index: the default `sequence_index` is the
+    intermediate's own per-file ordinal, and golay_demux passes `ROW_NUMBER() OVER
+    (ORDER BY sequence_index)` with a `where_sql` restricting its pooled intermediate
+    to one prep_sample's slice. Both are trusted, caller-built SQL fragments; a caller
+    that interpolates a value must cast it. The window form is computed again for each
+    part, over the whole slice; a golay slice is one amplicon prep_sample's reads, far
+    under one part.
 
-    Sorts by `sequence_idx` alone: `prep_sample_idx` is a constant literal for
-    the whole sample (cardinality 1), so adding it to the sort key orders
-    nothing — the output is identical to sorting by `(prep_sample_idx,
-    sequence_idx)`. The explicit ORDER BY is load-bearing: the read happens
-    with `preserve_insertion_order=false`, which lets DuckDB write rows out of
-    order, so only the sort guarantees `sequence_idx` is ordered at rest (for
-    DuckLake pruning / row-group pushdown).
+    Why parts rather than one sorted COPY: `COPY (... ORDER BY sequence_idx)` over the
+    whole read set is a blocking sort of the full sequence+quality payload, tens of GB
+    for a long-read prep_sample. Pruning needs each row group's min/max on the key, not
+    a global order, and `sequence_idx` is already monotone in the local index, so the
+    reads are sliced on it and each slice written as its own part: part N's range sits
+    wholly below part N+1's, and the sort inside a part covers at most
+    `READ_PART_TARGET_BYTES` of payload. Each part still needs its ORDER BY: with
+    `preserve_insertion_order=false` DuckDB may write a slice out of order.
 
-    **Atomic publish.** The sorted COPY lands in a `.partial` sibling, then
-    `os.replace`s into `out_path` (atomic on the same filesystem). This is
-    load-bearing for idempotency: `out_path` is ALSO the retry sentinel (the
-    caller skips a sample/run whose durable copy already exists), so it must
-    only ever appear complete — DuckDB `COPY ... TO` is not atomic, and an
-    OOM-kill / walltime cut mid-COPY would otherwise leave a truncated
-    `read.parquet` that the next attempt skips and registers as the full read
-    set."""
+    The slicing assumes the local index is dense 1..count. If that ever stopped
+    holding, a slice would silently drop rows, so the parts' row count is checked
+    against the source's before anything is published.
+
+    **Atomic publish.** The parts land in a `.partial` sibling directory, which is
+    renamed onto `out_dir` once complete, replacing what was there. `out_dir` is also
+    the caller's retry sentinel (a prep_sample whose durable copy exists is skipped), so it
+    must only ever appear whole."""
     where_clause = f" WHERE {where_sql}" if where_sql else ""
-    partial_path = out_path.parent / f"{out_path.name}.partial"
-    partial = validate_parquet_path(partial_path)
+    partial_dir = out_dir.parent / f"{out_dir.name}.partial"
+    _remove(partial_dir)
+    source = str(intermediate_path)
     try:
         with open_conn() as conn:
             apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
-            conn.execute(
-                "COPY ( SELECT "
-                "  ?::BIGINT AS prep_sample_idx,"
-                f"  {local_index_sql} + ? - 1 AS sequence_idx,"
-                "  read_id, sequence1, qual1, sequence2, qual2 "
-                f"FROM read_parquet(?){where_clause} "
-                "ORDER BY sequence_idx ) "
-                f"TO '{partial}' ({PARQUET_OPTS_AT_REST})",
-                [prep_sample_idx, sequence_idx_start, str(intermediate_path)],
+            (count,) = conn.execute(
+                f"SELECT count(*) FROM read_parquet(?){where_clause}", [source]
+            ).fetchone()
+            if count == 0:
+                raise ValueError(f"no reads to write for prep_sample {prep_sample_idx}: {source}")
+            rows_per_part = max(1, READ_PART_TARGET_BYTES // parquet_bytes_per_row(conn, source))
+            partial_dir.mkdir(parents=True)
+            parts = 0
+            for lo in range(1, count + 1, rows_per_part):
+                part = validate_parquet_path(partial_dir / f"part_{parts:05d}.parquet")
+                conn.execute(
+                    "COPY ( SELECT "
+                    "  ?::BIGINT AS prep_sample_idx,"
+                    "  local_index + ? - 1 AS sequence_idx,"
+                    "  read_id, sequence1, qual1, sequence2, qual2 "
+                    f"FROM (SELECT *, {local_index_sql} AS local_index "
+                    f"      FROM read_parquet(?){where_clause}) "
+                    "WHERE local_index BETWEEN ? AND ? "
+                    "ORDER BY sequence_idx ) "
+                    f"TO '{part}' ({PARQUET_OPTS_AT_REST})",
+                    [
+                        prep_sample_idx,
+                        sequence_idx_start,
+                        source,
+                        lo,
+                        min(lo + rows_per_part - 1, count),
+                    ],
+                )
+                parts += 1
+            (written,) = conn.execute(
+                "SELECT count(*) FROM read_parquet(?)", [str(partial_dir / "part_*.parquet")]
+            ).fetchone()
+        if written != count:
+            raise ValueError(
+                f"wrote {written} reads across {parts} part(s) from a source of {count}: "
+                "the local-index slicing dropped rows (is the index still dense?)"
             )
-        # Publish atomically: the durable path only ever appears complete.
-        os.replace(partial_path, out_path)
+        _remove(out_dir)
+        os.replace(partial_dir, out_dir)
+        return parts
     finally:
-        # If the COPY died before the replace, drop the half-written partial so
-        # a retry re-derives instead of finding stale bytes.
-        partial_path.unlink(missing_ok=True)
+        _remove(partial_dir)
+
+
+def _remove(path: Path) -> None:
+    """Remove `path`, a directory of parts or a single file (what an earlier copy, or
+    a partial one, may be), if it exists."""
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def hardlink(src: Path, dst: Path) -> None:
@@ -133,6 +171,17 @@ def hardlink(src: Path, dst: Path) -> None:
         os.link(src, dst)
     except OSError:
         shutil.copyfile(src, dst)
+
+
+def link_read_parts(durable: Path, register_dir: Path, prep_sample_idx: int) -> None:
+    """Hardlink a prep_sample's durable reads (`write_read_parts`) into `register_dir`,
+    each part as `<prep_sample_idx>_<part>.parquet`. A durable copy written before
+    reads were stored as parts is one file, linked as `<prep_sample_idx>.parquet`."""
+    if durable.is_dir():
+        for part in sorted(durable.glob("*.parquet")):
+            hardlink(part, register_dir / f"{prep_sample_idx}_{part.name}")
+    else:
+        hardlink(durable, register_dir / f"{prep_sample_idx}.parquet")
 
 
 def read_roster_parquet(

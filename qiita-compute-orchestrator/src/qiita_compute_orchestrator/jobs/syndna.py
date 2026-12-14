@@ -58,7 +58,7 @@ from pathlib import Path
 import duckdb
 from pydantic import BaseModel
 from qiita_common.models import ReadMaskReason
-from qiita_common.parquet import validate_parquet_path
+from qiita_common.parquet import parquet_source, validate_parquet_path
 
 from ..miint import (
     PARQUET_OPTS_TRANSFER,
@@ -291,7 +291,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     partial_mask = workspace / "syndna_mask.parquet"
     alignment = workspace / "syndna_alignment.parquet"
 
-    reads_sql = validate_parquet_path(inputs.reads)
+    reads_sql = parquet_source(inputs.reads)
     out_sql = validate_parquet_path(partial_mask)
     alignment_sql = validate_parquet_path(alignment)
     # prep_sample_idx is framework-injected; NULL only in a unit-test harness.

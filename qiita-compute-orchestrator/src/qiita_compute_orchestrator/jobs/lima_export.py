@@ -49,7 +49,7 @@ from pathlib import Path
 import duckdb
 from pydantic import BaseModel
 from qiita_common.models import ReadMaskReason
-from qiita_common.parquet import validate_parquet_path
+from qiita_common.parquet import parquet_source, validate_parquet_path
 
 from ..miint import (
     apply_duckdb_settings,
@@ -225,7 +225,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     lima_in_bam = workspace / "lima_in.bam"
     lima_config = workspace / "lima_config.json"
 
-    reads_sql = validate_parquet_path(inputs.reads)
+    reads_sql = parquet_source(inputs.reads)
     bam_sql = validate_parquet_path(lima_in_bam)
 
     success = False

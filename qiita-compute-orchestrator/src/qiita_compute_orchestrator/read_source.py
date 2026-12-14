@@ -62,7 +62,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from qiita_common.parquet import validate_parquet_path
+from qiita_common.parquet import parquet_source, validate_parquet_path
 
 from .data_plane_client import open_read_block_stream
 from .miint import PARQUET_OPTS_TRANSFER
@@ -157,9 +157,7 @@ async def _bind_parquet_view(
     memory stays flat in row count, re-scannable, and resolvable by miint on its
     own connection.
     """
-    conn.execute(
-        f"CREATE VIEW {relation} AS SELECT * FROM read_parquet('{validate_parquet_path(path)}')"
-    )
+    conn.execute(f"CREATE VIEW {relation} AS SELECT * FROM read_parquet('{parquet_source(path)}')")
     try:
         yield relation
     finally:

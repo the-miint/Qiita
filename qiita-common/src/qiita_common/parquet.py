@@ -121,3 +121,10 @@ def validate_parquet_path(path: Path) -> str:
     if "'" in text or "\\" in text or any(ord(c) < 0x20 for c in text):
         raise ValueError(f"Output path contains unsafe characters: {text}")
     return text
+
+
+def parquet_source(path: Path) -> str:
+    """The `read_parquet` argument for `path`: a Parquet file, or a directory whose
+    `*.parquet` files are one data set's parts. Checked by `validate_parquet_path`, for
+    the same SQL-literal reason."""
+    return validate_parquet_path(path / "*.parquet" if path.is_dir() else path)

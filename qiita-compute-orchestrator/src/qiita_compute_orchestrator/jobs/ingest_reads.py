@@ -80,7 +80,7 @@ from ..miint import (
     duckdb_tmp_dir,
     open_miint_conn,
 )
-from ..read_staging import hardlink, per_slot_caps, read_roster_parquet, write_sorted_reads
+from ..read_staging import link_read_parts, per_slot_caps, read_roster_parquet, write_read_parts
 from ..sequence_range_retry import mint_or_reuse_sequence_range
 
 # YAML step name this module implements. Hard-coded because execute()
@@ -166,7 +166,7 @@ def _stage_intermediate_reads(
     This is the *single* FASTQ parse of the per-sample pipeline. The count is the
     COPY's row-count return value, NOT a second streaming `read_fastx` pass —
     FASTQ parsing is slow and inherently serial, so the mint that sits between
-    this and `write_sorted_reads` (../read_staging.py) rides on the parse we have
+    this and `write_read_parts` (../read_staging.py) rides on the parse we have
     to do anyway. Paired
     input is staged in lockstep, one row per pair, so the count is the pair
     count."""
@@ -216,13 +216,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         client."""
         async with sem:
             durable = compute_reads_staging_path(inputs.reads_staging_root, prep_sample_idx)
-            part = register_dir / f"{prep_sample_idx}.parquet"
 
             # Idempotent fast path: reads already stored on a prior attempt.
-            # Re-create the register hardlink (the prior workspace is gone) so the
+            # Re-create the register hardlinks (the prior workspace is gone) so the
             # retry still registers this sample.
             if durable.exists():
-                hardlink(durable, part)
+                link_read_parts(durable, register_dir, prep_sample_idx)
                 return "registered"
 
             r1 = _match_fastq(inputs.convert_dir, pool_item_id, "R1")
@@ -262,7 +261,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     step_name=YAML_STEP_NAME,
                 )
                 await asyncio.to_thread(
-                    write_sorted_reads,
+                    write_read_parts,
                     intermediate,
                     prep_sample_idx,
                     sequence_idx_start,
@@ -273,7 +272,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 )
             finally:
                 intermediate.unlink(missing_ok=True)
-            hardlink(durable, part)
+            link_read_parts(durable, register_dir, prep_sample_idx)
             return "registered"
 
     with duckdb_tmp_dir(workspace) as duckdb_tmp:

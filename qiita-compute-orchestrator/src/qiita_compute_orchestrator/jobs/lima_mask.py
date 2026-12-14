@@ -54,7 +54,7 @@ import duckdb
 from pydantic import BaseModel
 from qiita_common.duckdb_miint import is_empty_sequence_file
 from qiita_common.models import ReadMaskReason
-from qiita_common.parquet import validate_parquet_path
+from qiita_common.parquet import parquet_source, validate_parquet_path
 
 from ..miint import (
     PARQUET_OPTS_TRANSFER,
@@ -161,7 +161,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     workspace.mkdir(parents=True, exist_ok=True)
     partial_mask = workspace / "partial_mask.parquet"
 
-    reads_sql = validate_parquet_path(inputs.reads)
+    reads_sql = parquet_source(inputs.reads)
     lima_sql = validate_parquet_path(inputs.lima_out_fastq)
     out_sql = validate_parquet_path(partial_mask)
 
