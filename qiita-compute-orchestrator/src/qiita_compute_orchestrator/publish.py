@@ -8,8 +8,8 @@ partial that a killed run left.
 
 A directory (a data set written as parts) is published the same way, but
 ``os.replace`` will not move a directory onto a file or onto a non-empty directory, so
-an earlier copy is first moved aside to an `.old` sibling and removed after: the path
-is missing only between two renames.
+an earlier copy is first moved aside to an `.old` sibling and removed after. A kill
+between the two renames leaves the path missing until a retry writes it again.
 """
 
 from __future__ import annotations
