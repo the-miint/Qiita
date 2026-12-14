@@ -32,6 +32,7 @@ from qiita_common.models import ReferenceArtifactPurgeResponse
 
 from .config import Settings
 from .derived_store import reference_derived_dir, sylph_index_path
+from .publish import partial_path
 from .step import _require_cp_to_co_token
 
 router = APIRouter(prefix=PATH_REFERENCE_ARTIFACT_PREFIX, tags=["reference-artifact"])
@@ -80,7 +81,7 @@ async def purge_sylph_database(
     target = sylph_index_path(settings.path_derived, reference_idx, build_ticket_idx)
     removed = target.exists()
     target.unlink(missing_ok=True)
-    target.with_name(f"{target.name}.partial").unlink(missing_ok=True)
+    partial_path(target).unlink(missing_ok=True)
     return ReferenceArtifactPurgeResponse(
         reference_idx=reference_idx, path=str(target), removed=removed
     )
