@@ -116,7 +116,7 @@ from ..auth.principal import (
     Principal,
     get_current_principal,
 )
-from ..auth.tickets import sign_ticket
+from ..auth.tickets import check_projection, sign_ticket
 from ..block_read import READ_BLOCK_TABLE, READ_MASKED_BLOCK_TABLE, READ_MASKED_TABLE
 from ..deps import (
     TxConnFactory,
@@ -1285,13 +1285,13 @@ async def create_doget_ticket(
         filter["feature_idx"] = body.feature_idx
 
     try:
-        ticket_bytes = sign_ticket(
-            table=body.table,
-            filter=filter,
-            columns=body.columns,
-            secret=signing_key,
-        )
+        check_projection(body.table, body.columns)
     except ValueError as exc:
-        # A projection the table does not take, or a column it does not have.
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    ticket_bytes = sign_ticket(
+        table=body.table,
+        filter=filter,
+        columns=body.columns,
+        secret=signing_key,
+    )
     return DoGetTicketResponse(ticket=base64.b64encode(ticket_bytes).decode())

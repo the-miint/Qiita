@@ -84,7 +84,7 @@ def test_sigterm_finishes_an_open_stream_refuses_new_requests_and_exits_zero_whe
             chunk = reader.read_chunk()
         except StopIteration:
             break
-        # The last message carries the row count and no data.
+        # The last message carries the row count on a zero-row batch.
         if chunk.data is not None:
             rows += chunk.data.num_rows
         time.sleep(READ_SLEEP_S)

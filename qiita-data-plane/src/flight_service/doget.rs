@@ -89,8 +89,7 @@ const DOGET_ROW_COUNT_KEY: &str = "row_count";
 ///
 /// The count rides on an empty batch, not on a message with no IPC header, which
 /// arrow-rs's `FlightDataDecoder` refused when the Rust integration suite read one. A
-/// client that predates the count reads the empty batch as zero more rows
-/// (`test_a_client_from_before_the_row_count_reads_it_as_no_more_rows`).
+/// client that predates the count reads the empty batch as zero more rows.
 pub(super) fn encode_with_row_count(
     batches: ReceiverStream<Result<RecordBatch, FlightError>>,
     write_options: IpcWriteOptions,

@@ -131,7 +131,8 @@ class CountedStream:
         if self._sent is None:
             raise StreamRowCountMismatch(
                 f"the stream {self._name!r} ended after {delivered + unread} rows without "
-                "the data plane's row count: it was cut short"
+                "the data plane's row count: it was cut short, or the data plane predates the "
+                "row count"
             )
         if delivered + unread != self._sent:
             raise StreamRowCountMismatch(

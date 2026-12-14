@@ -168,66 +168,11 @@ async def run_signed_flight_call[T](sign: Callable[[], bytes], call: Callable[[b
     return await asyncio.get_running_loop().run_in_executor(None, lambda: call(sign()))
 
 
-def sign_ticket(
-    *,
-    table: str,
-    filter: dict[str, Any],
-    secret: bytes,
-    members: list[dict[str, int]] | None = None,
-    columns: list[str] | None = None,
-    ttl_seconds: int = DEFAULT_TTL_SECONDS,
-    expiry_epoch: int | None = None,
-) -> bytes:
-    """Sign a DoGet Flight ticket with Ed25519.
-
-    **A signed ticket is always scoped.** The data plane treats an empty filter
-    as ``SELECT * FROM <table>``, so signing an unscoped ticket would authorize a
-    full-table dump. This boundary enforces that a ticket carries at least one of
-    the two scoping mechanisms, so a future caller cannot mint a dump-everything
-    ticket even if it forgets its route-level guard:
-
-    * ``filter`` — the column/value form, non-empty with non-empty value lists.
-    * ``members`` — the block-read selector (``read_block`` /
-      ``read_masked_block``), a non-empty list of ``{prep_sample_idx,
-      sequence_idx_start, sequence_idx_stop}`` triples that a flat column filter
-      cannot express. ``read_masked_block`` carries BOTH (its ``mask_idx``
-      filter plus members); ``read_block`` carries members alone, so an empty
-      ``filter`` is legitimate there and only there.
-
-    ``columns`` is the orthogonal, *projection* scope: it narrows what each
-    returned row carries rather than which rows are returned. It is **only
-    accepted for** the tables in ``_PROJECTION_COLUMNS``, and **required for**
-    those in ``_PROJECTION_REQUIRED`` (why: the guard below). Validating it here
-    rather than at the route is the same choice ``members`` makes above — this is
-    the one place every ticket passes through, so a future caller cannot mint an
-    unvalidated projection by forgetting a route-level guard.
-
-    Both ``members`` and ``columns`` are omitted from the payload entirely when
-    absent, so every existing ticket signs byte-identical bytes (the data plane
-    defaults each field).
-    """
-    if filter and any(not value for value in filter.values()):
-        raise ValueError("sign_ticket rejects a filter with an empty value list")
-    if members and table not in _MEMBERS_TABLES:
-        # The members selector is only meaningful for the block-read selectors,
-        # and only they can be scoped by it alone. Signing it onto another table
-        # would mint a ticket the data plane rejects — or, worse, one whose empty
-        # filter passed the scope check below on the strength of a selector that
-        # table ignores. Enforce here so the boundary holds what it documents.
-        raise ValueError(
-            f"sign_ticket: a members selector is only valid for "
-            f"{sorted(_MEMBERS_TABLES)}, got {table!r}"
-        )
-    if members is not None and not members:
-        # Distinct from "no members at all": an explicitly empty selector means
-        # the caller computed a block footprint and got nothing, which is a
-        # planning bug — never a license to read the whole table.
-        raise ValueError("sign_ticket rejects an empty members selector")
-    if not filter and not members:
-        raise ValueError(
-            "sign_ticket requires a scope: a non-empty filter, a non-empty "
-            "members selector, or both"
-        )
+def check_projection(table: str, columns: list[str] | None) -> None:
+    """Raise `ValueError` when `columns` is not a projection `table` takes: a list on
+    a table that takes none, none on a table that requires one, or an empty,
+    unknown or repeated column. `sign_ticket` applies it to every ticket; a route
+    that accepts a caller's list calls it first, to answer a bad one with a 422."""
     if columns is None and table in _PROJECTION_REQUIRED:
         # A projection-required table must carry its list, because the data plane
         # refuses a ticket for one that arrives without it. Signing anyway would mint a 201
@@ -260,6 +205,69 @@ def sign_ticket(
             # Two identically-named Arrow fields, which consumers collapse or
             # reject inconsistently — refuse rather than pick for them.
             raise ValueError(f"sign_ticket: duplicate projection column(s) in {columns}")
+
+
+def sign_ticket(
+    *,
+    table: str,
+    filter: dict[str, Any],
+    secret: bytes,
+    members: list[dict[str, int]] | None = None,
+    columns: list[str] | None = None,
+    ttl_seconds: int = DEFAULT_TTL_SECONDS,
+    expiry_epoch: int | None = None,
+) -> bytes:
+    """Sign a DoGet Flight ticket with Ed25519.
+
+    **A signed ticket is always scoped.** The data plane treats an empty filter
+    as ``SELECT * FROM <table>``, so signing an unscoped ticket would authorize a
+    full-table dump. This boundary enforces that a ticket carries at least one of
+    the two scoping mechanisms, so a future caller cannot mint a dump-everything
+    ticket even if it forgets its route-level guard:
+
+    * ``filter`` — the column/value form, non-empty with non-empty value lists.
+    * ``members`` — the block-read selector (``read_block`` /
+      ``read_masked_block``), a non-empty list of ``{prep_sample_idx,
+      sequence_idx_start, sequence_idx_stop}`` triples that a flat column filter
+      cannot express. ``read_masked_block`` carries BOTH (its ``mask_idx``
+      filter plus members); ``read_block`` carries members alone, so an empty
+      ``filter`` is legitimate there and only there.
+
+    ``columns`` is the orthogonal, *projection* scope: it narrows what each
+    returned row carries rather than which rows are returned. It is **only
+    accepted for** the tables in ``_PROJECTION_COLUMNS``, and **required for**
+    those in ``_PROJECTION_REQUIRED`` (why: ``check_projection``). Validating it here
+    rather than at the route is the same choice ``members`` makes above — this is
+    the one place every ticket passes through, so a future caller cannot mint an
+    unvalidated projection by forgetting a route-level guard.
+
+    Both ``members`` and ``columns`` are omitted from the payload entirely when
+    absent, so every existing ticket signs byte-identical bytes (the data plane
+    defaults each field).
+    """
+    if filter and any(not value for value in filter.values()):
+        raise ValueError("sign_ticket rejects a filter with an empty value list")
+    if members and table not in _MEMBERS_TABLES:
+        # The members selector is only meaningful for the block-read selectors,
+        # and only they can be scoped by it alone. Signing it onto another table
+        # would mint a ticket the data plane rejects — or, worse, one whose empty
+        # filter passed the scope check below on the strength of a selector that
+        # table ignores. Enforce here so the boundary holds what it documents.
+        raise ValueError(
+            f"sign_ticket: a members selector is only valid for "
+            f"{sorted(_MEMBERS_TABLES)}, got {table!r}"
+        )
+    if members is not None and not members:
+        # Distinct from "no members at all": an explicitly empty selector means
+        # the caller computed a block footprint and got nothing, which is a
+        # planning bug — never a license to read the whole table.
+        raise ValueError("sign_ticket rejects an empty members selector")
+    if not filter and not members:
+        raise ValueError(
+            "sign_ticket requires a scope: a non-empty filter, a non-empty "
+            "members selector, or both"
+        )
+    check_projection(table, columns)
 
     payload: dict[str, Any] = {"filter": filter, "table": table}
     if members:

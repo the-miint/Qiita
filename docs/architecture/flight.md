@@ -133,8 +133,7 @@ the macro, so the scan skips the sequences and qualities too
 
 `reference_sequences` takes an optional list too, for consumers that read only
 lengths: `sequence_hash` is most of its bytes. A ticket without a list streams the
-whole shape, because users read the table through the reference DoGet route, whose
-callers send no list.
+whole shape, for a caller that reads `sequence_hash`.
 
 The alignment surface requires a list because of one measured number: on a
 **HiFi** alignment payload of 716,187 rows (mean CIGAR ≈ 1,092 bytes), the Arrow

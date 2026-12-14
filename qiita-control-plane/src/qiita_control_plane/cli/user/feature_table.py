@@ -678,7 +678,12 @@ def _create_assembly_run_doget_ticket(
 
 
 def create_reference_doget_ticket(
-    base_url: str, token: str, *, reference_idx: int, table: str, columns=None
+    base_url: str,
+    token: str,
+    *,
+    reference_idx: int,
+    table: str,
+    columns: Sequence[str] | None = None,
 ) -> bytes:
     """Mint a whole-reference DoGet ticket for one of the reference's lake tables.
 
@@ -689,8 +694,8 @@ def create_reference_doget_ticket(
     request body.
 
     Parameterized by `table` rather than one helper per table: the route already signs
-    every reference table this recipe reads, and the two calls differ in nothing else.
-    `columns` projects the stream, for a table that takes a projection.
+    every reference table this recipe reads. `columns` projects the stream, for a table
+    that takes a projection.
     """
     path = f"{PATH_REFERENCE_PREFIX}{PATH_REFERENCE_DOGET.format(reference_idx=reference_idx)}"
     body: dict[str, Any] = {"table": table}
@@ -2511,7 +2516,9 @@ def _run_build(
         # whole-reference read that costs a ticket mint and a small aggregate, so a
         # failure in it should not come after a cohort's worth of alignment rows have
         # already crossed the wire. Same order as the server-side job.
-        def _reference_stream(*, table: str, relation: str, table_sql, columns=None) -> None:
+        def _reference_stream(
+            *, table: str, relation: str, table_sql, columns: Sequence[str] | None = None
+        ) -> None:
             _stage_from_stream(
                 con,
                 flight_client,
