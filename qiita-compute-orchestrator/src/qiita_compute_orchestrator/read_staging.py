@@ -84,14 +84,14 @@ def write_sorted_reads(
     Sorts by `sequence_idx` alone: `prep_sample_idx` is a constant literal for
     the whole sample (cardinality 1), so adding it to the sort key orders
     nothing — the output is identical to sorting by `(prep_sample_idx,
-    sequence_idx)`. The explicit ORDER BY is load-bearing: the read happens
+    sequence_idx)`. The explicit ORDER BY is needed: the read happens
     with `preserve_insertion_order=false`, which lets DuckDB write rows out of
     order, so only the sort guarantees `sequence_idx` is ordered at rest (for
     DuckLake pruning / row-group pushdown).
 
     **Atomic publish.** The sorted COPY lands in a `.partial` sibling, then
-    `os.replace`s into `out_path` (atomic on the same filesystem). This is
-    load-bearing for idempotency: `out_path` is ALSO the retry sentinel (the
+    `os.replace`s into `out_path` (atomic on the same filesystem). It keeps
+    the step idempotent: `out_path` is also the retry sentinel (the
     caller skips a sample/run whose durable copy already exists), so it must
     only ever appear complete — DuckDB `COPY ... TO` is not atomic, and an
     OOM-kill / walltime cut mid-COPY would otherwise leave a truncated
