@@ -3188,12 +3188,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "pool-completion",
         help=(
             "Read a sequenced-pool's end-to-end processing rollup: its demux"
-            " (bcl-convert) state and how many sequenced_samples finished host-masking"
+            " state and how many sequenced_samples finished host-masking"
             " (read-mask)."
         ),
         description=(
             "GET the pool's completion status. Reports the pool-scoped demux"
-            " (bcl-convert) `demux_state`, then classifies each non-retired"
+            " `demux_state`, then classifies each non-retired"
             " sequenced_sample into pool-level counts (completed / invalidated /"
             " in-flight / no-data / cancelled / failed / not-submitted), with a"
             " `complete` flag set when every sequenced_sample reached a usable or"

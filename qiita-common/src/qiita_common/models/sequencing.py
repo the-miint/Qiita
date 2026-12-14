@@ -495,10 +495,10 @@ class PoolCompletionStatus(BaseModel):
 
     The pool's end-to-end processing rollup over two stages:
 
-    `demux_state` — the pool-scoped bcl-convert (demux) work ticket's state, the
-    stage that stores each sample's reads once. One of completed / in_flight /
-    no_data / failed / not_submitted (precedence highest-first when more than one
-    bcl-convert ticket exists; not_submitted when there is none).
+    `demux_state` — the pool-scoped demux work ticket's state, the stage that
+    stores each sample's reads once. One of completed / in_flight / no_data /
+    failed / not_submitted (precedence highest-first when more than one demux
+    ticket exists; not_submitted when there is none).
 
     The per-sequenced_sample buckets below — the HOST-MASKING stage. Each
     non-retired sequenced_sample lands in exactly one, by the precedence they are

@@ -24,6 +24,7 @@ from qiita_common.actions import (
     BCL_CONVERT_ACTION_ID,
     BLOCK_MASK_ACTION_ID,
     FASTQ_TO_PARQUET_ACTION_ID,
+    GOLAY_DEMUX_ACTION_ID,
     READ_MASK_ACTION_ID,
 )
 
@@ -53,8 +54,8 @@ async def _delete_work_tickets(pool, actions) -> None:
 
 @pytest_asyncio.fixture
 async def pool_ctx(pool_ctx, postgres_pool):
-    """Add the read-mask, read-mask-block, feature-to-profile and bcl-convert
-    actions to the shared pool fixture, plus the helpers built on them:
+    """Add the read-mask, read-mask-block, feature-to-profile, bcl-convert and
+    golay-demux actions to the shared pool fixture, plus the helpers built on them:
     `add_ticket(prep_sample_idx, state)` (a per-sample read-mask ticket),
     `add_gate(prep_sample_idx, mask_idx, state)` (a qiita.mask_sample gate row)
     and `add_block(prep_sample_idxs, state, ...)` (a block, its members, and its
@@ -96,6 +97,21 @@ async def pool_ctx(pool_ctx, postgres_pool):
         bcl_action_version,
         json.dumps({"service": False, "human_roles": ["user"]}),
     )
+    # Its amplicon twin, golay-demux, demultiplexes a pool the same way.
+    golay_action_id = GOLAY_DEMUX_ACTION_ID
+    golay_action_version = f"v-{uuid.uuid4()}"
+    await postgres_pool.execute(
+        "INSERT INTO qiita.action ("
+        "  action_id, version, target_kind, target_processing_kinds,"
+        "  scopes, audience, context_schema, steps,"
+        "  cpu_ceiling, mem_ceiling_gb, walltime_ceiling, success_status, failure_status"
+        ") VALUES ($1, $2, 'sequenced_pool'::qiita.scope_target_kind,"
+        "          ARRAY[]::qiita.processing_kind[], ARRAY['prep_sample:write']::text[],"
+        "          $3::jsonb, '{}'::jsonb, '[]'::jsonb, 1, 1, '1 minute', 'active', 'failed')",
+        golay_action_id,
+        golay_action_version,
+        json.dumps({"service": False, "human_roles": ["user"]}),
+    )
 
     # The block-scoped masking action. Its target_kind is 'block', and
     # target_processing_kinds must be empty for any non-prep_sample target_kind
@@ -132,6 +148,7 @@ async def pool_ctx(pool_ctx, postgres_pool):
     seeded_actions = (
         (action_id, action_version),
         (bcl_action_id, bcl_action_version),
+        (golay_action_id, golay_action_version),
         (block_action_id, block_action_version),
         (f2p_action_id, f2p_action_version),
     )
@@ -285,8 +302,9 @@ async def pool_ctx(pool_ctx, postgres_pool):
             state,
         )
 
-    async def add_demux_ticket(state):
-        # The pool-scoped bcl-convert ticket (sequenced_pool scope target).
+    async def add_demux_ticket(state, *, golay=False):
+        # The pool-scoped demux ticket (sequenced_pool scope target): bcl-convert,
+        # or golay-demux for an amplicon pool.
         failed = state == "failed"
         await postgres_pool.execute(
             "INSERT INTO qiita.work_ticket"
@@ -296,8 +314,8 @@ async def pool_ctx(pool_ctx, postgres_pool):
             " VALUES ($1, $2, $3, 'sequenced_pool'::qiita.scope_target_kind, $4,"
             "         $5::qiita.work_ticket_state,"
             "         $6::qiita.failure_type, $7::qiita.work_ticket_failure_stage, $8)",
-            bcl_action_id,
-            bcl_action_version,
+            golay_action_id if golay else bcl_action_id,
+            golay_action_version if golay else bcl_action_version,
             owner_idx,
             pool_idx,
             state,
@@ -798,12 +816,12 @@ async def test_every_sample_lands_in_exactly_one_bucket(pool_ctx):
 
 
 # ---------------------------------------------------------------------------
-# fetch_sequenced_pool_demux_state — the pool-scoped bcl-convert stage
+# fetch_sequenced_pool_demux_state — the pool-scoped demux stage
 # ---------------------------------------------------------------------------
 
 
 async def test_demux_state_not_submitted_without_ticket(pool_ctx):
-    """A pool with no bcl-convert ticket reads as not_submitted."""
+    """A pool with no demux ticket reads as not_submitted."""
     state = await fetch_sequenced_pool_demux_state(pool_ctx["pool"], pool_ctx["pool_idx"])
     assert state == "not_submitted"
 
@@ -827,6 +845,16 @@ async def test_demux_state_completed_wins_over_failed(pool_ctx):
     await pool_ctx["add_demux_ticket"]("completed")
     state = await fetch_sequenced_pool_demux_state(pool_ctx["pool"], pool_ctx["pool_idx"])
     assert state == "completed"
+
+
+async def test_demux_state_reads_an_amplicon_pools_golay_demux(pool_ctx):
+    """An amplicon pool is demultiplexed by golay-demux, not bcl-convert; its
+    tickets are the pool's demux stage all the same."""
+    pool, pool_idx = pool_ctx["pool"], pool_ctx["pool_idx"]
+    await pool_ctx["add_demux_ticket"]("processing", golay=True)
+    assert await fetch_sequenced_pool_demux_state(pool, pool_idx) == "in_flight"
+    await pool_ctx["add_demux_ticket"]("completed", golay=True)
+    assert await fetch_sequenced_pool_demux_state(pool, pool_idx) == "completed"
 
 
 # ---------------------------------------------------------------------------

@@ -1366,7 +1366,7 @@ def _render_pool_completion(body: dict | list) -> None:
 
 def _handle_pool_completion(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """GET the pool's end-to-end processing rollup and print its JSON body plus a
-    human summary line: the demux (bcl-convert) `demux_state`, the per-sample
+    human summary line: the demux `demux_state`, the per-sample
     read-mask buckets with the host-masking `complete` flag, and `fully_processed`
     (demux + masking).
 

@@ -176,6 +176,14 @@ PER_SAMPLE_MASK_ACTION_IDS = (READ_MASK_ACTION_ID, FASTQ_TO_PARQUET_ACTION_ID)
 # which bcl-convert version produced it.
 BCL_CONVERT_ACTION_ID = "bcl-convert"
 
+# The amplicon twin of bcl-convert (workflows/golay-demux/<version>.yaml): one
+# sequenced_pool-scoped ticket that demultiplexes an amplicon run by Golay barcode.
+GOLAY_DEMUX_ACTION_ID = "golay-demux"
+
+# Every action that loads a pool's reads by demultiplexing its run: what "did this
+# pool's demux finish?" folds over.
+POOL_DEMUX_ACTION_IDS = (BCL_CONVERT_ACTION_ID, GOLAY_DEMUX_ACTION_ID)
+
 # The bcl-convert action_context key that holds the pool roster: one
 # `{prep_sample_idx, pool_item_id}` entry per prep_sample the ingest reads.
 BCL_CONVERT_SAMPLE_MAP_KEY = "sample_map"

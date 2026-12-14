@@ -991,9 +991,9 @@ async def get_sequenced_pool_completion(
         ),
     ),
 ) -> PoolCompletionStatus:
-    """Read the pool's end-to-end processing rollup: the demux (bcl-convert)
+    """Read the pool's end-to-end processing rollup: the demux
     stage state plus the host-masking stage. `demux_state` is the pool-scoped
-    bcl-convert ticket's state; the per-sample buckets classify each non-retired
+    demux ticket's state; the per-sample buckets classify each non-retired
     sequenced_sample — completed / invalidated / in-flight / no-data / failed /
     cancelled / not-submitted — with a pool-level `complete` flag for
     host-masking (every sample masked or NO_DATA and the pool non-empty, so a

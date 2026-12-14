@@ -20,9 +20,9 @@ from typing import Any
 
 import asyncpg
 from qiita_common.actions import (
-    BCL_CONVERT_ACTION_ID,
     BLOCK_MASK_ACTION_ID,
     PER_SAMPLE_MASK_ACTION_IDS,
+    POOL_DEMUX_ACTION_IDS,
     READ_MASK_ACTION_ID,
 )
 from qiita_common.models import (
@@ -620,7 +620,7 @@ async def fetch_sequenced_pool_completion(
     non-retired sequenced_samples bucketed by masking outcome. Always returns one
     row (aggregate over zero rows is a single all-zero row), so a zero-sample /
     missing pool reads as all-zero counts — the caller still 404s a missing pool
-    via require_sequenced_pool_in_run. (The demux/bcl-convert stage is reported
+    via require_sequenced_pool_in_run. (The demux stage is reported
     separately by fetch_sequenced_pool_demux_state.)
 
     Per-sample classification mirrors qiita_common.models.PoolCompletionStatus,
@@ -825,19 +825,17 @@ async def fetch_sequenced_pool_demux_state(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     sequenced_pool_idx: int,
 ) -> str:
-    """Return the pool's demux (bcl-convert) stage state, one of
+    """Return the pool's demux stage state, one of
     'completed' / 'in_flight' / 'no_data' / 'failed' / 'not_submitted'.
 
-    bcl-convert is sequenced_pool-scoped (one ticket per pool, occasionally more
-    if a force re-submit landed a second), so this folds every bcl-convert ticket
-    on the pool with bool_or aggregates and applies the same precedence the
-    per-sample read-mask rollup uses (completed > in_flight > no_data > failed),
-    falling back to 'not_submitted' when the pool has no bcl-convert ticket at
-    all. Matched on the bare BCL_CONVERT_ACTION_ID (version-agnostic — "did this
-    pool's demux finish?" holds regardless of which version produced it). The
-    in-flight set is bound from NON_TERMINAL_WORK_TICKET_STATES; it appears only
-    inside a bool_or in the target list, never in a WHERE, so no partial-index
-    predicate depends on its spelling."""
+    A demux ticket is one whose action is in `POOL_DEMUX_ACTION_IDS`, matched on
+    the bare id whatever its version. A pool has one, occasionally more if a force
+    re-submit landed a second, so this folds every such ticket on the pool with
+    bool_or aggregates and applies the same precedence the per-sample read-mask
+    rollup uses (completed > in_flight > no_data > failed), falling back to
+    'not_submitted' when the pool has none. The in-flight set is bound from
+    NON_TERMINAL_WORK_TICKET_STATES; it appears only inside a bool_or in the target
+    list, never in a WHERE, so no partial-index predicate depends on its spelling."""
     row = await pool_or_conn.fetchrow(
         "SELECT"
         "  bool_or(state = $4::qiita.work_ticket_state) AS has_completed,"
@@ -846,9 +844,9 @@ async def fetch_sequenced_pool_demux_state(
         "  bool_or(state = $6::qiita.work_ticket_state) AS has_failed,"
         "  count(*) AS ticket_count"
         " FROM qiita.work_ticket"
-        " WHERE sequenced_pool_idx = $1 AND action_id = $2",
+        " WHERE sequenced_pool_idx = $1 AND action_id = ANY($2::text[])",
         sequenced_pool_idx,
-        BCL_CONVERT_ACTION_ID,
+        list(POOL_DEMUX_ACTION_IDS),
         list(NON_TERMINAL_WORK_TICKET_STATES),
         WorkTicketState.COMPLETED.value,
         WorkTicketState.NO_DATA.value,
