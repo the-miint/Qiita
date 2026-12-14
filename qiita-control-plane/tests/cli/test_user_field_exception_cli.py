@@ -18,6 +18,7 @@ from qiita_common.api_paths import (
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 
 from qiita_control_plane.cli import _common
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.cli.user import main
 
 _BASE = "https://q.example.test"
@@ -100,7 +101,7 @@ def _serve(monkeypatch, *, existing: bool) -> list[dict]:
         return httpx.Response(204, request=req)
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
     return requests
 
 

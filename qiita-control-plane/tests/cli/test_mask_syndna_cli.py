@@ -8,6 +8,7 @@ import pytest
 from qiita_common.models import AS_OF_SCOPE, SyndnaReadCountResponse
 
 from qiita_control_plane.cli import user as cli
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.cli.user import mask as mx
 from qiita_control_plane.miint import connect_with_miint
 
@@ -130,7 +131,7 @@ def test_an_existing_output_is_refused(tmp_path):
 
 
 def _run(monkeypatch, tmp_path, *extra, response=_TWO):
-    monkeypatch.setenv("QIITA_TOKEN", "t")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "t")
     monkeypatch.setattr(mx, "_get_syndna_read_count", lambda *a, **k: response)
     return cli.main(
         ["--base-url", "https://cp", "mask", "syndna-read-count", "--mask-idx", "3", *extra]
@@ -237,7 +238,7 @@ def test_accession_names_need_no_data_plane(monkeypatch, tmp_path):
 def test_a_response_the_cli_does_not_recognize_is_one_error_line(monkeypatch, tmp_path, capsys):
     """A syndna-read-count body that fails SyndnaReadCountResponse (e.g. from a
     control plane at a different version) is one stderr line, exit 1, no file."""
-    monkeypatch.setenv("QIITA_TOKEN", "t")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "t")
     monkeypatch.setattr(mx._common, "call", lambda *a, **k: {"mask_idx": 3})
     out = tmp_path / "syndna.biom"
     rc = cli.main(
@@ -302,7 +303,7 @@ def test_include_deprecated_reaches_the_route_and_the_read_is_marked(monkeypatch
         seen.append(kw.get("params"))
         return body
 
-    monkeypatch.setenv("QIITA_TOKEN", "t")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "t")
     monkeypatch.setattr(mx._common, "call", fake_call)
     out = tmp_path / "syndna.parquet"
     argv = ["--base-url", "https://cp", "mask", "syndna-read-count", "--mask-idx", "3"]
@@ -322,7 +323,7 @@ def test_as_of_event_reaches_the_route_and_the_sidecar_records_the_decisions(mon
         seen.append(kw.get("params"))
         return _TWO.model_dump(mode="json")
 
-    monkeypatch.setenv("QIITA_TOKEN", "t")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "t")
     monkeypatch.setattr(mx._common, "call", fake_call)
     out = tmp_path / "syndna.parquet"
     argv = ["--base-url", "https://cp", "mask", "syndna-read-count", "--mask-idx", "3"]

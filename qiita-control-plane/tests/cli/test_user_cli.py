@@ -80,6 +80,7 @@ from run_preflight.db import (
 from run_preflight.file_io import load_db_file
 
 from qiita_control_plane.cli import _common as cli_common
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.cli.user import _read_preflight_rows, main
 from qiita_control_plane.preflight import SampleRefs
 
@@ -153,7 +154,7 @@ def test_whoami_dispatches_with_base_url(monkeypatch):
         return {"kind": "human", "principal_idx": 7}
 
     monkeypatch.setattr(_common, "whoami", fake_whoami)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test_user")
 
     rc = main(["--base-url", "https://qiita.example.test", "whoami"])
     assert rc == 0
@@ -166,14 +167,14 @@ def test_whoami_without_token_errors(monkeypatch, tmp_path, capsys):
     a message naming QIITA_TOKEN. Mirrors the admin behavior."""
     from qiita_control_plane.cli.user import main
 
-    monkeypatch.delenv("QIITA_TOKEN", raising=False)
+    monkeypatch.delenv(QIITA_TOKEN_ENV, raising=False)
     monkeypatch.setattr(
         "qiita_control_plane.cli._common.TOKEN_FILE_DEFAULT",
         tmp_path / "absent",
     )
     rc = main(["whoami"])
     assert rc == 1
-    assert "QIITA_TOKEN" in capsys.readouterr().err
+    assert QIITA_TOKEN_ENV in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -199,7 +200,7 @@ def test_profile_set_sends_only_supplied_fields(monkeypatch):
         return _httpx.Response(200, json={"principal_idx": 7}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -241,7 +242,7 @@ def test_ticket_submit_mem_gb_sets_resource_override(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -285,7 +286,7 @@ def test_ticket_submit_without_mem_gb_omits_resource_override(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -326,7 +327,7 @@ def test_ticket_submit_chains_a_follow_on(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -377,7 +378,7 @@ def test_ticket_run_posts_to_run_endpoint_with_no_body(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -402,7 +403,7 @@ def test_profile_set_boolean_optional_action_distinguishes_unset_false_true(monk
         return _httpx.Response(200, json={"principal_idx": 7}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -451,7 +452,7 @@ def test_study_create_minimal_sends_only_title(monkeypatch):
         return _httpx.Response(201, json={"study_idx": 42}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -478,7 +479,7 @@ def test_study_create_passes_through_optional_fields(monkeypatch):
         return _httpx.Response(201, json={"study_idx": 42}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -573,7 +574,7 @@ def test_study_create_passes_study_idx(monkeypatch):
         return _httpx.Response(201, json={"study_idx": 10317}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -617,7 +618,7 @@ def test_study_create_owner_email_resolves_owner_idx_before_post(monkeypatch):
         return _httpx.Response(201, json={}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -668,7 +669,7 @@ def test_study_create_passes_extra_metadata(monkeypatch):
         return _httpx.Response(201, json={"study_idx": 42}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -2473,7 +2474,7 @@ def test_connection_error_prints_friendly_message_and_exits_1(monkeypatch, capsy
 
     from qiita_control_plane.cli.user import main
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     def boom(base_url, token):
         # Mirror how httpx raises a connect failure: the exception carries the
@@ -2508,7 +2509,7 @@ def test_response_failing_its_model_prints_one_line_and_exits_1(monkeypatch, cap
         return _httpx.Response(200, json={"principal_idx": 77}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["study", "create", "--title", "T", "--owner-email", "owner@example.org"])
     assert rc == 1
@@ -2548,7 +2549,7 @@ def test_http_to_non_localhost_allowed_with_insecure(monkeypatch, capsys):
         return {"kind": "human"}
 
     monkeypatch.setattr(_common, "whoami", fake_whoami)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["--base-url", "http://qiita.example.com", "--insecure", "whoami"])
     assert rc == 0
@@ -2564,7 +2565,7 @@ def test_http_to_localhost_allowed_without_insecure(monkeypatch):
     from qiita_control_plane.cli.user import main
 
     monkeypatch.setattr(_common, "whoami", lambda base_url, token: {})
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     # Default base-url is already http://localhost — verify a few hostnames.
     for url in (
@@ -2584,7 +2585,7 @@ def test_https_to_non_localhost_allowed(monkeypatch):
     from qiita_control_plane.cli.user import main
 
     monkeypatch.setattr(_common, "whoami", lambda base_url, token: {})
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["--base-url", "https://qiita.example.com", "whoami"])
     assert rc == 0
@@ -2681,7 +2682,7 @@ def _stub_multi_response(monkeypatch, captured: dict, *, responses):
         return _httpx.Response(status, json=body, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
 
 def _seed_bcl_folder(tmp_path: Path, name: str, *, with_runinfo: bool = True) -> Path:
@@ -4522,7 +4523,7 @@ def test_pool_completion_issues_get_against_run_and_pool(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(
         [
@@ -4678,7 +4679,7 @@ def test_read_subcommand_issues_get(monkeypatch, argv, expected_url):
         return _httpx.Response(200, json={"ok": True}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["--base-url", _BASE, *argv])
     assert rc == 0
@@ -4720,7 +4721,7 @@ def test_read_subcommand_http_error_exits_1(monkeypatch, capsys):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["--base-url", _BASE, "study", "get", "--study-idx", "999"])
     assert rc == 1
@@ -4788,7 +4789,7 @@ def test_patch_subcommand_get_etag_then_patch_if_match(
         return _httpx.Response(200, json={"ok": True}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["--base-url", _BASE, *argv])
     assert rc == 0
@@ -4824,7 +4825,7 @@ def test_study_patch_names_the_study_by_export_id(monkeypatch):
         return _httpx.Response(200, json={"ok": True}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     argv = ["study", "patch", "--study-export-id", "QS7", "--ena-study-accession", "PRJEB1"]
     assert main(["--base-url", _BASE, *argv]) == 0
@@ -4877,7 +4878,7 @@ def test_patch_subcommand_conflict_exits_1(monkeypatch, capsys):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(
         [
@@ -4915,7 +4916,7 @@ def test_run_preflight_update_lane_posts_body(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -4971,7 +4972,7 @@ def test_run_preflight_update_lane_sends_explicit_null(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -5007,7 +5008,7 @@ def test_run_preflight_update_lane_identical_lanes_errors(monkeypatch, capsys):
         raise AssertionError("no HTTP request should be made for an identical-lane no-op")
 
     monkeypatch.setattr(_common.httpx, "request", boom)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -5043,7 +5044,7 @@ def test_run_preflight_update_lane_blank_reason_errors(monkeypatch, capsys):
         raise AssertionError("no HTTP request should be made for a blank reason")
 
     monkeypatch.setattr(_common.httpx, "request", boom)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -5604,7 +5605,7 @@ def _stub_reference_list(monkeypatch, *, references, indexes_by_idx):
         return _httpx.Response(200, json=body, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
     return requests
 
 
@@ -5917,7 +5918,7 @@ def test_create_field_local_sends_expected_body(surface, monkeypatch):
         return _httpx.Response(201, json={}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -5956,7 +5957,7 @@ def test_create_field_linked_omits_type_columns(surface, monkeypatch):
         return _httpx.Response(201, json={}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
@@ -5985,7 +5986,7 @@ def test_create_field_linked_with_data_type_exits_2(surface, capsys, monkeypatch
     model's mode-coupling validator and exits 2 without a POST."""
     from qiita_control_plane.cli.user import main
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     with pytest.raises(SystemExit) as exc_info:
         main(
@@ -6021,7 +6022,7 @@ def test_create_field_required_boolean_optional(monkeypatch):
         return _httpx.Response(201, json={}, request=_httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     from qiita_control_plane.cli.user import main
 
