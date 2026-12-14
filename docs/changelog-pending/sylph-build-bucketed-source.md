@@ -1,6 +1,6 @@
 ### Fixed
 
-- **`build-sylph-index` sorts its source one bucket of genomes at a time (#TBD).** The step
+- **`build-sylph-index` sorts its source one bucket of genomes at a time (#1074).** The step
   sorted every chunk of the reference by `genome_idx` in one `ORDER BY`, which ran out of
   memory on web-of-life 3-rc4 in 64 GB and 128 GB allocations. It now splits the chunks
   into up to 1024 files of consecutive genomes, sorts each file on its own, and builds
