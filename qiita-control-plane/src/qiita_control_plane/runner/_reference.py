@@ -886,8 +886,10 @@ async def _stage_sylph_build_inputs(
 async def _stage_sylph_genomes(pool: asyncpg.Pool, reference_idx: int, genomes: Path) -> None:
     """Write `SYLPH_GENOME_BINDING`'s file for `reference_idx`: no rows for a reference
     that was not derived or is a host derivation, whose database holds every genome of
-    its map. Raises for a genome-subset derivation with no snapshotted genome, and for
-    any other method, rather than reading either as every genome."""
+    its map. Raises for a genome-subset derivation with no snapshotted genome, or with a
+    kept genome linked to a feature the reference does not hold (checked when the set is
+    taken, which `_stage_sylph_build_inputs` says is once per ticket), and for any other
+    method, rather than reading either as every genome or building a genome in part."""
     method = await pool.fetchval(
         "SELECT method FROM qiita.reference_derivation WHERE reference_idx = $1",
         reference_idx,
@@ -903,9 +905,9 @@ async def _stage_sylph_genomes(pool: asyncpg.Pool, reference_idx: int, genomes: 
                 f"reference {reference_idx} is a genome-subset derivation with no"
                 " snapshotted genome"
             )
-        # Checked at derive time too; a link written since (a load, the WoL repair)
-        # can give a kept genome a feature the derived reference does not hold, which
-        # the database would build that genome without.
+        # Checked at derive time too; a link a reference load writes since can give a
+        # kept genome a feature the derived reference does not hold, which the database
+        # would build that genome without.
         partial = await pool.fetchval(
             "SELECT count(DISTINCT s.genome_idx) FROM qiita.reference_derivation_to_genome s"
             " JOIN qiita.feature_genome fg ON fg.genome_idx = s.genome_idx"
