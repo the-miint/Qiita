@@ -1,0 +1,31 @@
+### Added
+
+- **`qiita mask export`: any signed-in user exports the masked reads they may read
+  (#TBD).** The prep_samples are named by public handles: `--study QS<n>`,
+  `--biosample QB<n>` (repeatable) and `--run <instrument_run_id>`, which covers every
+  pool on the run. Several names intersect, and at least one is required. Each processed
+  prep_sample is written to its own `<biosample_accession>.<QM…>` file set, in parquet or
+  fastq, as the admin export wrote it. Access follows the read rule at `viewer`: a grant
+  or a public default admits the caller, a prep_sample is kept only when every study it
+  links to admits them, and a name that selects nothing the caller may read is reported
+  as not found, whether it is unknown or unreadable. Two routes serve it:
+  `GET /read-masked/export` returns the roster, naming each prep_sample by its `QM`, its
+  mask's `QP`, its `QB` and accession, and minting those handles on read.
+  `POST /read-masked/export/ticket` signs a DoGet ticket for one `QM`, and answers 404
+  for a `QM` the caller may not read, as for an unknown one. Messages name a prep_sample
+  by its `QB` and accession, never its idx.
+- **The `read_masked:export` scope (#TBD),** on every human role and on no service
+  account. A token minted before a role carried it is refused with the stale-token
+  marker; log in again or mint a new token.
+
+### Removed
+
+- **`qiita-admin masked-read-export` and its routes (#TBD).** System and wet-lab admins
+  use `qiita mask export`, which reads every study for them. Gone with it:
+  `GET /admin/sequenced-pool/{idx}/masked-read-export`,
+  `POST /admin/masked-read-export/ticket`, `POST /exported-identifier/mask`,
+  `POST /exported-processing/mask` (the roster mints those handles now), and the
+  `admin:masked_read_export` scope. A token that still carries the scope keeps working;
+  the scope is ignored. The `--sequenced-pool-idx` option is gone: name the run instead.
+  Files of the earlier `<accession>.<run>.<pool>.<prep_sample>` naming are no longer
+  recognized or replaced; an export leaves them in place.

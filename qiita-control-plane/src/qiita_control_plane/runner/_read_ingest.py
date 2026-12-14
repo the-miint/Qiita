@@ -643,7 +643,7 @@ def _do_action_export_read(data_plane_url: str, token: bytes) -> dict[str, Any]:
 def _stream_masked_reads_to_fastq(data_plane_url: str, ticket_bytes: bytes, dest: Path) -> int:
     """Stream one prep_sample's `read_masked` pass-set from the data plane and write
     it as gzip FASTQ with miint's native `COPY … (FORMAT FASTQ)` — the EXACT
-    capability the admin masked-read export uses. The data plane STREAMS the rows
+    capability `qiita mask export` uses. The data plane STREAMS the rows
     over a DoGet; it never writes a file, there is no intermediate Parquet, and no
     hand-rolled FASTQ writer. Returns the FASTQ record count (0 ⇒ the mask filtered
     everything out; the caller turns that into a terminal NO_DATA). Module-level so
@@ -837,8 +837,8 @@ async def _resolve_staged_masked_reads(
     """Bind `masked_reads_fastq` to a gzip FASTQ of a prep_sample's MASKED read
     pass-set for a mask_idx — the reads a downstream assembler consumes.
 
-    Reuses the EXISTING streaming masked-read capability (the admin masked-read
-    export): sign a `read_masked` DoGet ticket, STREAM the pass-set from the data
+    Reuses the EXISTING streaming masked-read capability (the one `qiita mask
+    export` uses): sign a `read_masked` DoGet ticket, STREAM the pass-set from the data
     plane, and write FASTQ with miint's native `COPY … (FORMAT FASTQ)`. No bespoke
     DoAction/payload, no intermediate Parquet, no hand-rolled FASTQ writer, and the
     data plane never writes a file — it streams (`_stream_masked_reads_to_fastq`).
@@ -847,7 +847,7 @@ async def _resolve_staged_masked_reads(
     `fetch_mask_sample_state`): the sample must be `completed` under this `mask_idx`.
     A `pending` row (a covering block still in flight) OR no row (masking not
     finalized for this pair) would expose an absent or PARTIAL pass-set, so it is
-    rejected (SUBMISSION/BAD_INPUT) — the same fail-closed gate the admin export
+    rejected (SUBMISSION/BAD_INPUT) — the same fail-closed gate the export ticket
     enforces. A fully-masked-out sample (0 passing reads) is a COMMON, expected
     outcome, not an error: it is a terminal NO_DATA (logged; the outer handler
     transitions the ticket to NO_DATA). An unreachable data plane / no file written
@@ -857,7 +857,7 @@ async def _resolve_staged_masked_reads(
     # Completion gate (contract: see `fetch_mask_sample_state`): the sample must be
     # 'completed' under this mask_idx. A 'pending' row or no row means read_masked
     # would expose an absent or partial pass-set — reject rather than assemble
-    # partial/empty reads. Mirrors routes/admin masked-export.
+    # partial/empty reads. The export ticket in routes/read_masked.py refuses alike.
     gate_state = await fetch_mask_sample_state(
         pool, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx
     )

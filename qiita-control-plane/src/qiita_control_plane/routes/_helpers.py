@@ -114,7 +114,7 @@ from ..repositories.alignment_definition import (
 )
 from ..repositories.block import list_incomplete_alignment_samples
 from ..repositories.exported_entity import EntityKind, fetch_export_entity_ids_by_idx
-from ..repositories.mask_definition import MaskHasLiveWork, fetch_mask_definition_by_idx
+from ..repositories.mask_definition import MaskHasLiveWork
 from ..repositories.processing import fetch_processing_by_idx
 from ..repositories.study_access import CallerMetadataTiers
 from ..runner._reference import _resolve_reference_index_path
@@ -371,22 +371,6 @@ def deprecated_upstream_read(
             "deprecated_upstreams": [u.model_dump(mode="json") for u in upstreams],
         },
     )
-
-
-async def refuse_deprecated_mask_read(
-    pool_or_conn: asyncpg.Pool | asyncpg.Connection, mask_idx: int
-) -> NoReturn:
-    """`deprecated_read`'s 409 for a mask that a mint found deprecated without
-    `include_deprecated` (`MaskDefinitionDeprecated`)."""
-    row = await fetch_mask_definition_by_idx(pool_or_conn, mask_idx)
-    deprecated_read(
-        kind=DefinitionKind.MASK,
-        idx=mask_idx,
-        deprecated=True,
-        deprecation_reason=None if row is None else row["deprecation_reason"],
-        include_deprecated=False,
-    )
-    raise AssertionError("deprecated_read returned for a deprecated mask without the flag")
 
 
 @dataclass(frozen=True)
@@ -2225,6 +2209,22 @@ def gate_roster_narrowing_idx(caller: HumanUser) -> int | None:
 # `truncated` above it; the export roster refuses instead, because its caller writes one
 # file set from the whole roster.
 GATE_ROSTER_HARD_CAP = 100_000
+
+
+async def keep_readable_prep_samples[R: Mapping](
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, *, caller: Principal, rows: list[R]
+) -> list[R]:
+    """The `rows` whose `prep_sample_idx` the caller may read at `COHORT_MIN_TIER`
+    (`filter_prep_samples_caller_can_read`), in order: an export roster narrows to the
+    caller's slice rather than refusing it."""
+    access = await filter_prep_samples_caller_can_read(
+        pool_or_conn,
+        caller=caller,
+        prep_sample_idxs=[r["prep_sample_idx"] for r in rows],
+        min_tier=COHORT_MIN_TIER,
+    )
+    readable = set(access.readable)
+    return [r for r in rows if r["prep_sample_idx"] in readable]
 
 
 def cap_rows[T](rows: list[T], cap: int) -> tuple[list[T], bool]:

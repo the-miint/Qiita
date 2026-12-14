@@ -32,6 +32,9 @@ from qiita_common.ena_accession import validate_run_accession
 from qiita_common.models._base import (
     MAX_NATURAL_KEY_LOOKUP_VALUES,
     AccessionText,
+    BiosampleExportEntityId,
+    ExportId,
+    ExportProcessingId,
     MetadataRequestModel,
     NaturalKeyLookupResponse,
     NonBlankText,
@@ -51,7 +54,6 @@ from qiita_common.models.definition_group import (
     SampleResolutionReason,
     SampleResolutionState,
 )
-from qiita_common.models.output_equivalence import DefinitionKind
 from qiita_common.models.reference import Platform
 from qiita_common.models.step import ProjectionColumns
 from qiita_common.models.work_ticket import WorkTicketState
@@ -1672,42 +1674,6 @@ class ReadMaskedDoGetTicketRequest(BaseModel):
     columns: ProjectionColumns | None = None
 
 
-class MaskedReadExportSample(BaseModel):
-    """One prep_sample in a sequenced_pool's masked-read export manifest.
-
-    `biosample_accession` is None until the biosample is submitted to NCBI. The
-    per-prep_sample output filename
-    `<biosample_accession>.<sequencing_run_idx>.<sequenced_pool_idx>.<prep_sample_idx>`
-    requires it, so the export refuses a prep_sample whose accession is still None —
-    the manifest surfaces the None rather than silently dropping the prep_sample, and
-    the export route/CLI fails loudly on it. The pool-wide
-    `sequencing_run_idx`/`sequenced_pool_idx` live on the manifest, not repeated
-    per row.
-
-    `resolution` is the prep_sample's resolution across the manifest's mask group.
-    Only a `processed` prep_sample is exported, from `resolution.definition_idx`; the
-    others are listed with their reason.
-
-    `mask_state` is the prep_sample's completion gate under the manifest's own `mask_idx`
-    (`qiita.mask_sample.state`, see `MaskSampleState`), or `None` when no gate row
-    exists there. It says nothing about the other members of the group.
-    """
-
-    prep_sample_idx: Annotated[int, Field(gt=0)]
-    biosample_accession: str | None
-    mask_state: MaskSampleState | None = None
-    resolution: SampleResolution
-
-    @model_validator(mode="after")
-    def _resolution_is_this_mask_sample(self) -> MaskedReadExportSample:
-        if (
-            self.resolution.prep_sample_idx != self.prep_sample_idx
-            or self.resolution.definition_kind is not DefinitionKind.MASK
-        ):
-            raise ValueError("resolution must be this prep_sample's, across a mask group")
-        return self
-
-
 class ExportedIdentifierRequest(BaseModel):
     """Body for POST /api/v1/exported-identifier — mint (or recover) the public
     handle for each processed sample in a cohort.
@@ -1821,98 +1787,68 @@ class ExportedProcessingResponse(BaseModel):
     export_processing_id: str
 
 
-class ExportedMaskProcessingRequest(BaseModel):
-    """Body for POST /api/v1/exported-processing/mask — mint (or recover) the public
-    handle for a mask, so a masked-read export can cite which mask produced each file
-    without carrying ``mask_idx``. system_admin + admin:masked_read_export only.
-    """
+class MaskedReadExportRosterSample(BaseModel):
+    """One processed prep_sample in a masked-read export roster, named by public
+    handles only: its `QM` under the mask it resolved to (`export_id`), that mask's
+    `QP` (`export_processing_id`), and its biosample's `QB` and accession.
 
-    model_config = ConfigDict(extra="forbid")
+    `biosample_accession` is None until the biosample is submitted to NCBI; the
+    export names its files by it, so it refuses such a prep_sample rather than the
+    roster dropping it."""
 
-    mask_idx: Annotated[int, Field(gt=0)]
-    # Admits a deprecated mask (refused without it), as on the masked-read export.
-    include_deprecated: bool = False
-
-
-class ExportedMaskProcessingResponse(BaseModel):
-    """Returned by POST /api/v1/exported-processing/mask.
-
-    ``export_processing_id`` (``QP<idx>``) shares its namespace with the alignment
-    kind's handles. ``mask_idx`` is echoed back from the request and goes in this
-    response only, never in the exported files.
-    """
-
-    mask_idx: Annotated[int, Field(gt=0)]
-    export_processing_id: str
+    export_id: ExportId
+    export_processing_id: ExportProcessingId
+    biosample_export_entity_id: BiosampleExportEntityId
+    biosample_accession: str | None
 
 
-class ExportedMaskIdentifierRequest(BaseModel):
-    """Body for POST /api/v1/exported-identifier/mask — mint (or recover) the public
-    handle for each prep_sample masked under ``mask_idx``. Each
-    ``(mask_idx, prep_sample_idx)`` is one processed prep_sample, which is what an
-    ``export_id`` stands for. system_admin + admin:masked_read_export only.
-    """
+class MaskedReadExportLeftOut(BaseModel):
+    """A prep_sample the roster selected and will not export, because it is
+    `incomplete` or `not_processed` across the mask's group. Named by its biosample:
+    it has no `QM`, since a `QM` names a processed sample."""
 
-    model_config = ConfigDict(extra="forbid")
-
-    mask_idx: Annotated[int, Field(gt=0)]
-    prep_sample_idx: PrepSampleCohort
-    # Admits a deprecated mask (refused without it), as on the masked-read export.
-    include_deprecated: bool = False
+    biosample_export_entity_id: BiosampleExportEntityId
+    biosample_accession: str | None
+    state: SampleResolutionState
+    reason: SampleResolutionReason
 
 
-class ExportedMaskIdentifierResponse(BaseModel):
-    """Returned by POST /api/v1/exported-identifier/mask: one entry per distinct
-    requested prep_sample, ascending by prep_sample_idx. Every requested prep_sample is
-    present or the request failed.
-    """
+class MaskedReadExportRoster(BaseModel):
+    """Returned by GET /read-masked/export: the prep_samples that the caller's names
+    select and that the caller may read, each resolved across the group of masks
+    that `mask_idx` belongs to (`group`, ascending).
 
-    mask_idx: Annotated[int, Field(gt=0)]
-    identifiers: list[ExportedIdentifier]
-    count: Annotated[int, Field(ge=0)]
-
-
-class MaskedReadExportManifest(BaseModel):
-    """Returned by GET /admin/sequenced-pool/{sequenced_pool_idx}/masked-read-export.
-
-    The roster of a sequenced_pool's non-retired prep_samples, each resolved across
-    the group of masks that `mask_idx` belongs to (`group`, ascending), with each
-    prep_sample's filename parts. The caller then mints a per-prep_sample DoGet ticket
-    (POST /admin/masked-read-export/ticket) under each processed prep_sample's
-    `resolution.definition_idx` and streams its read_masked rows from the data plane,
-    writing parquet/fastq locally. system_admin + admin:masked_read_export only.
+    A processed prep_sample is in `samples`, the rest in `left_out`. A name that
+    selects nothing the caller may read, because it is unknown or because the caller
+    cannot read it, is in `missing`, as given; the two are not told apart. The
+    caller then mints a DoGet ticket per `samples[].export_id`
+    (POST /read-masked/export/ticket).
 
     `deprecated` is true for a deprecated mask read under `include_deprecated`:
     `group` is then the mask alone and each prep_sample is resolved to it exactly
     (`definition_resolver`, exact mode); `deprecation_reason` is the mask's.
     """
 
-    sequenced_pool_idx: Annotated[int, Field(gt=0)]
-    sequencing_run_idx: Annotated[int, Field(gt=0)]
     mask_idx: Annotated[int, Field(gt=0)]
     group: list[Annotated[int, Field(gt=0)]]
-    samples: list[MaskedReadExportSample]
+    samples: list[MaskedReadExportRosterSample]
+    left_out: list[MaskedReadExportLeftOut]
+    missing: list[str]
     deprecated: bool = False
     deprecation_reason: str | None = None
     # The output-equivalence verdicts the roster was resolved under.
     decisions: DecisionProvenance | None = None
 
 
-class MaskedReadExportTicketRequest(BaseModel):
-    """Body for POST /admin/masked-read-export/ticket.
-
-    Mints a Flight DoGet ticket scoped to one (prep_sample_idx, mask_idx) on the
-    data plane's read_masked macro — the human (system_admin) counterpart to the
-    service-account POST /read-masked/ticket/doget. Minted just-in-time per
-    sample by the export CLI. Both identifiers mandatory (the data plane's
-    empty-filter path would dump every sample's pass reads). system_admin +
-    admin:masked_read_export only.
-    """
+class MaskedReadDoGetTicketRequest(BaseModel):
+    """Body for POST /read-masked/export/ticket: a DoGet ticket on `read_masked` for
+    the processed sample a mask-kind `QM` names, which is one
+    `(prep_sample_idx, mask_idx)` pair. An idx in the body is refused (extra fields
+    are forbidden): the handle is the only way to name the pair."""
 
     model_config = ConfigDict(extra="forbid")
 
-    prep_sample_idx: Annotated[int, Field(gt=0)]
-    mask_idx: Annotated[int, Field(gt=0)]
+    export_id: ExportId
     # A deprecated mask is refused unless set; then the prep_sample must resolve to
     # it exactly (`definition_resolver`, exact mode).
     include_deprecated: bool = False

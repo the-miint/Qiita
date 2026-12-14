@@ -84,7 +84,7 @@ a 775 MiB alignment stream takes 0.65 s uncompressed over 10 GbE against 1.53 s
 with zstd, but 6.5 s against 2.9 s over 1 GbE. Every in-repo caller sits above
 that line (the control-plane runner reaches the data plane over loopback,
 compute jobs over the cluster fabric), so none of them sends the header. It is
-for clients on slow links, and `qiita-admin masked-read-export` exposes it as
+for clients on slow links, and `qiita mask export` exposes it as
 `--compress` because that is the DoGet whose payload is largest. It is not the
 only off-site DoGet — `qiita reference genome-export` (`cli/user/reference.py`)
 is a user-facing client and streams too; it does not opt in yet, and the flag is
@@ -210,7 +210,7 @@ handles, and the calls that mint them are REST rather than signed Flight tickets
 | `POST /exported-identifier` | `(alignment_idx, prep_sample_idx)` → `export_id` | the identifier is *minted* here; it exists in Postgres only, and creating one is a write |
 | `POST /exported-feature` | `genome_idx` \| `feature_idx` → `export_feature_id` | same — a mint, and a write |
 | `POST /exported-processing` | `alignment_idx` → `export_processing_id` | same |
-| `POST /exported-identifier/mask`, `POST /exported-processing/mask` | `(mask_idx, prep_sample_idx)` → `export_id`; `mask_idx` → `export_processing_id` (system_admin + `admin:masked_read_export`, for the masked-read export) | same |
+| `GET /read-masked/export` | each processed prep_sample's `export_id` under its mask, and that mask's `export_processing_id`, minted as the masked-read export roster is read | same |
 
 That is the whole criterion: each answer is minted, a write to Postgres, not rows to
 read. Table data reaches the client over a ticket (`CLAUDE.md`, "Serving table data to

@@ -1,0 +1,968 @@
+"""DB tests for the masked-read export a signed-in caller drives (`qiita mask export`):
+
+  * GET  /read-masked/export — the roster. The caller names samples by public names
+    (a study's `QS`, a biosample's `QB`, a run's `instrument_run_id`); the route
+    narrows them to the prep_samples the caller may read, resolves each across the
+    mask's group, and names each processed one by its minted `QM` and its mask's `QP`.
+  * POST /read-masked/export/ticket — a DoGet ticket on `read_masked` for one `QM`.
+
+Both read at `Tier.VIEWER` through the read rule (docs/architecture/data-model.md,
+"Who reads a study's data"): a grant or a public default admits a caller, on every
+study a prep_sample is linked to; wet_lab_admin and above bypass it.
+"""
+
+import base64
+import json
+import secrets
+import struct
+import time
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from qiita_common.api_paths import URL_READ_MASKED_EXPORT, URL_READ_MASKED_EXPORT_TICKET
+from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER, Scope
+from qiita_common.models import (
+    JOINING_VERDICTS,
+    DefinitionGroupRefusal,
+    DefinitionKind,
+    MaskDefinitionStatus,
+    SampleResolutionReason,
+    SampleResolutionState,
+    Tier,
+    WorkTicketState,
+)
+
+from qiita_control_plane.auth.tickets import token_expiry
+from qiita_control_plane.definition_similarity import decide_equivalence, open_equivalence
+from qiita_control_plane.main import app
+from qiita_control_plane.repositories.block import MASK_SAMPLE_COMPLETED
+from qiita_control_plane.repositories.exported_identifier import mint_exported_mask_identifiers
+from qiita_control_plane.repositories.mask_definition import transition_mask_definition_status
+from qiita_control_plane.testing.db_seeds import (
+    seed_biosample_to_study_link,
+    seed_biosample_with_sequenced_prep_sample,
+    seed_sequenced_sample_subtype,
+)
+from qiita_control_plane.testing.db_teardown import delete_output_equivalences
+
+from . import test_mask_definition_read as mask_read
+from .conftest import _grant_study_access, _seed_study, role_keyed_clients  # noqa: F401
+from .test_mask_definition_read import _seed_gate_row, _seed_mask, _seed_mask_ticket
+
+pytestmark = pytest.mark.db
+
+ctx = mask_read.ctx
+
+# Keys the export must never send a caller: every internal idx that names study data.
+# A mask's idx is a global config's name (`qiita mask list` prints it), so the
+# `mask_idx`, `group` and `definition_idx` a response carries are not in this set.
+_STUDY_DATA_IDX_KEYS = frozenset(
+    {
+        "prep_sample_idx",
+        "work_ticket_idx",
+        "study_idx",
+        "biosample_idx",
+        "sequenced_pool_idx",
+        "sequencing_run_idx",
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def _signing_key(ctx):
+    """A known signing key on app.state, so the ticket route's
+    get_flight_signing_key resolves."""
+    from qiita_control_plane.config import Settings
+
+    app.state.settings = Settings(
+        database_url="unused", flight_signing_key=b"\x00" * 32, data_plane_url="unused"
+    )
+
+
+def _keys_at_any_depth(value) -> set[str]:
+    if isinstance(value, dict):
+        return set(value) | {k for v in value.values() for k in _keys_at_any_depth(v)}
+    if isinstance(value, list):
+        return {k for v in value for k in _keys_at_any_depth(v)}
+    return set()
+
+
+def _decode_ticket_payload(ticket_b64: str) -> dict:
+    """The JSON payload of a signed Flight ticket.
+    Wire: <1B version><4B payload_len><payload><64B Ed25519 signature><8B expiry>."""
+    raw = base64.b64decode(ticket_b64)
+    payload_len = struct.unpack(">I", raw[1:5])[0]
+    return json.loads(raw[5 : 5 + payload_len])
+
+
+async def _export_entity_id(pool, *, column: str, idx: int) -> str:
+    handle = await pool.fetchval(
+        f"SELECT export_entity_id FROM qiita.exported_entity WHERE {column} = $1", idx
+    )
+    assert handle is not None, (column, idx)
+    return handle
+
+
+async def _live_qm(pool, *, mask_idx: int, prep_sample_idx: int) -> str | None:
+    return await pool.fetchval(
+        "SELECT export_id FROM qiita.exported_identifier"
+        " WHERE mask_idx = $1 AND prep_sample_idx = $2 AND NOT retired",
+        mask_idx,
+        prep_sample_idx,
+    )
+
+
+async def _live_qp(pool, *, mask_idx: int) -> str | None:
+    return await pool.fetchval(
+        "SELECT export_processing_id FROM qiita.exported_processing"
+        " WHERE mask_idx = $1 AND NOT retired",
+        mask_idx,
+    )
+
+
+async def _mint_qm(ctx, *, mask_idx: int, prep_sample_idx: int, **kwargs) -> str:
+    """Mint a `QM` directly, so a ticket test does not depend on the roster."""
+    rows = await mint_exported_mask_identifiers(
+        ctx["pool"],
+        mask_idx=mask_idx,
+        prep_sample_idxs=[prep_sample_idx],
+        created_by_idx=ctx["admin_session"]["principal_idx"],
+        **kwargs,
+    )
+    return rows[0]["export_id"]
+
+
+async def _new_run(ctx, *, pools: int) -> tuple[str, int, list[int]]:
+    """A sequencing run with `pools` pools, tracked for teardown. Returns
+    `(instrument_run_id, run_idx, pool_idxs)`."""
+    owner = ctx["admin_session"]["principal_idx"]
+    instrument_run_id = f"export-run-{secrets.token_hex(4)}"
+    run_idx = await ctx["pool"].fetchval(
+        "INSERT INTO qiita.sequencing_run (instrument_run_id, platform, created_by_idx)"
+        " VALUES ($1, 'illumina'::qiita.platform, $2) RETURNING idx",
+        instrument_run_id,
+        owner,
+    )
+    ctx["created"]["sequencing_run"].append(run_idx)
+    pool_idxs = []
+    for _ in range(pools):
+        pool_idx = await ctx["pool"].fetchval(
+            "INSERT INTO qiita.sequenced_pool (sequencing_run_idx, created_by_idx)"
+            " VALUES ($1, $2) RETURNING idx",
+            run_idx,
+            owner,
+        )
+        ctx["created"]["sequenced_pool"].append(pool_idx)
+        pool_idxs.append(pool_idx)
+    return instrument_run_id, run_idx, pool_idxs
+
+
+async def _sample(ctx, *, run_idx: int, pool_idx: int, studies: list[int]) -> dict:
+    """A prep_sample with a biosample accession, on `pool_idx`, linked to each of
+    `studies`. Returns its idxs, accession and `QB`."""
+    pool = ctx["pool"]
+    owner = ctx["admin_session"]["principal_idx"]
+    biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
+        pool, owner_idx=owner
+    )
+    ctx["created"]["biosample"].append(biosample_idx)
+    ctx["created"]["prep_sample"].append(prep_sample_idx)
+    accession = f"SAMN{secrets.token_hex(4)}"
+    await pool.execute(
+        "UPDATE qiita.biosample SET biosample_accession = $1 WHERE idx = $2",
+        accession,
+        biosample_idx,
+    )
+    for study_idx in studies:
+        await seed_biosample_to_study_link(
+            pool, biosample_idx=biosample_idx, study_idx=study_idx, created_by_idx=owner
+        )
+        await pool.execute(
+            "INSERT INTO qiita.prep_sample_to_study (prep_sample_idx, study_idx, created_by_idx)"
+            " VALUES ($1, $2, $3)",
+            prep_sample_idx,
+            study_idx,
+            owner,
+        )
+    await seed_sequenced_sample_subtype(
+        pool,
+        prep_sample_idx=prep_sample_idx,
+        owner_idx=owner,
+        sequenced_pool_item_id=f"item-{secrets.token_hex(4)}",
+        sequencing_run_idx=run_idx,
+        sequenced_pool_idx=pool_idx,
+    )
+    return {
+        "prep_sample_idx": prep_sample_idx,
+        "accession": accession,
+        "qb": await _export_entity_id(pool, column="biosample_idx", idx=biosample_idx),
+    }
+
+
+@pytest_asyncio.fixture
+async def world(ctx):
+    """One mask, three studies, and samples placed to exercise every rule.
+
+    Studies: `granted` (private, the regular user holds VIEWER), `hidden` (private,
+    no grant), `public` (public default, no grant).
+
+    Run `run` has two pools, `lane1` and `lane2`; `other_run` and `hidden_run` have
+    one each. Every sample is masked-complete under `mask` unless noted:
+
+    - `done` (lane1, granted) and `second` (lane2, granted): processed;
+    - `unmasked` (lane1, granted): no run under the mask, so left out;
+    - `hidden_ps` (lane1, hidden): not readable by the user;
+    - `shared` (lane1, granted and hidden): not readable, as one link is hidden;
+    - `public_ps` (lane2, public): readable through the public default;
+    - `retired` (lane1, granted): a retired prep_sample, never listed;
+    - `flagged` (lane1, granted): ENA status set, never listed;
+    - `elsewhere` (other_run, granted): processed, on another run;
+    - `hidden_only` (hidden_run, hidden): the only sample on its run.
+    """
+    pool = ctx["pool"]
+    admin = ctx["admin_session"]["principal_idx"]
+    mask = await _seed_mask(ctx, params=json.dumps({"t": f"export-{secrets.token_hex(4)}"}))
+    granted = await _seed_study(ctx, owner_idx=admin, suffix="granted")
+    await _grant_study_access(
+        ctx,
+        study_idx=granted,
+        principal_idx=ctx["user_session"]["principal_idx"],
+        access_tier=Tier.VIEWER,
+        granted_by_idx=admin,
+    )
+    hidden = await _seed_study(ctx, owner_idx=admin, suffix="hidden")
+    public = await _seed_study(ctx, owner_idx=admin, suffix="public", default_tier=Tier.PUBLIC)
+
+    run_id, run_idx, (lane1, lane2) = await _new_run(ctx, pools=2)
+    other_run_id, other_run_idx, (other_pool,) = await _new_run(ctx, pools=1)
+    hidden_run_id, hidden_run_idx, (hidden_pool,) = await _new_run(ctx, pools=1)
+
+    placement = {
+        "done": (run_idx, lane1, [granted]),
+        "second": (run_idx, lane2, [granted]),
+        "unmasked": (run_idx, lane1, [granted]),
+        "hidden_ps": (run_idx, lane1, [hidden]),
+        "shared": (run_idx, lane1, [granted, hidden]),
+        "public_ps": (run_idx, lane2, [public]),
+        "retired": (run_idx, lane1, [granted]),
+        "flagged": (run_idx, lane1, [granted]),
+        "elsewhere": (other_run_idx, other_pool, [granted]),
+        "hidden_only": (hidden_run_idx, hidden_pool, [hidden]),
+    }
+    samples = {
+        name: await _sample(ctx, run_idx=r, pool_idx=p, studies=s)
+        for name, (r, p, s) in placement.items()
+    }
+    for name, sample in samples.items():
+        if name != "unmasked":
+            await _seed_gate_row(
+                ctx,
+                mask_idx=mask,
+                prep_sample_idx=sample["prep_sample_idx"],
+                state=MASK_SAMPLE_COMPLETED,
+            )
+    await pool.execute(
+        "UPDATE qiita.prep_sample"
+        " SET retired = true, retired_at = now(), retired_by_idx = $2 WHERE idx = $1",
+        samples["retired"]["prep_sample_idx"],
+        admin,
+    )
+    await pool.execute(
+        "UPDATE qiita.sequenced_sample"
+        " SET ena_status = 'suppressed', ena_availability_checked_at = now()"
+        " WHERE prep_sample_idx = $1",
+        samples["flagged"]["prep_sample_idx"],
+    )
+
+    yield {
+        "mask": mask,
+        "qs": {
+            "granted": await _export_entity_id(pool, column="study_idx", idx=granted),
+            "hidden": await _export_entity_id(pool, column="study_idx", idx=hidden),
+            "public": await _export_entity_id(pool, column="study_idx", idx=public),
+        },
+        "run": run_id,
+        "other_run": other_run_id,
+        "hidden_run": hidden_run_id,
+        **samples,
+    }
+
+    await pool.execute(
+        "DELETE FROM qiita.exported_processing WHERE mask_idx = ANY($1::bigint[])",
+        ctx["created"]["mask"],
+    )
+
+
+async def _roster(client, mask_idx: int, **params):
+    return await client.get(URL_READ_MASKED_EXPORT, params={"mask_idx": mask_idx, **params})
+
+
+def _by_qb(entries: list[dict]) -> dict[str, dict]:
+    return {e["biosample_export_entity_id"]: e for e in entries}
+
+
+def _qbs(world, *names: str) -> set[str]:
+    return {world[name]["qb"] for name in names}
+
+
+# ---------------------------------------------------------------------------
+# Roster: what a caller reads
+# ---------------------------------------------------------------------------
+
+
+async def test_a_viewer_reads_a_studys_processed_samples_by_public_handles(ctx, world):
+    """Each processed prep_sample comes back named by its minted `QM`, its mask's
+    `QP`, its biosample's `QB` and accession; the one with no run is left out with
+    its state and reason."""
+    resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["missing"] == []
+    assert body["mask_idx"] == world["mask"]
+    samples = _by_qb(body["samples"])
+    assert set(samples) == _qbs(world, "done", "second", "elsewhere")
+    qp = await _live_qp(ctx["pool"], mask_idx=world["mask"])
+    for name in ("done", "second", "elsewhere"):
+        sample = samples[world[name]["qb"]]
+        assert sample["biosample_accession"] == world[name]["accession"]
+        assert sample["export_processing_id"] == qp
+        assert sample["export_id"] == await _live_qm(
+            ctx["pool"], mask_idx=world["mask"], prep_sample_idx=world[name]["prep_sample_idx"]
+        )
+        assert sample["export_id"].startswith("QM")
+    assert qp.startswith("QP")
+    left_out = _by_qb(body["left_out"])
+    assert set(left_out) == _qbs(world, "unmasked")
+    assert left_out[world["unmasked"]["qb"]] == {
+        "biosample_export_entity_id": world["unmasked"]["qb"],
+        "biosample_accession": world["unmasked"]["accession"],
+        "state": SampleResolutionState.NOT_PROCESSED,
+        "reason": SampleResolutionReason.NO_RUN,
+    }
+
+
+async def test_a_private_study_without_a_grant_is_missing(ctx, world):
+    resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["hidden"])
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["samples"], body["left_out"], body["missing"]) == (
+        [],
+        [],
+        [world["qs"]["hidden"]],
+    )
+
+
+async def test_a_public_default_study_is_read_without_a_grant(ctx, world):
+    resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["public"])
+
+    assert resp.status_code == 200, resp.text
+    assert set(_by_qb(resp.json()["samples"])) == _qbs(world, "public_ps")
+
+
+async def test_a_sample_linked_to_a_study_the_caller_cannot_read_is_narrowed_out(ctx, world):
+    """`shared` is linked to `granted` too, but the rule must hold on every link."""
+    body = (await _roster(ctx["user"], world["mask"], instrument_run_id=world["run"])).json()
+
+    listed = set(_by_qb(body["samples"])) | set(_by_qb(body["left_out"]))
+    assert world["shared"]["qb"] not in listed
+    assert world["hidden_ps"]["qb"] not in listed
+    assert body["missing"] == []
+
+
+async def test_a_narrowed_out_sample_gets_no_handle(ctx, world):
+    """Narrowing comes before minting: reading a run mints nothing for the samples
+    the caller cannot read."""
+    resp = await _roster(ctx["user"], world["mask"], instrument_run_id=world["run"])
+
+    assert resp.status_code == 200, resp.text
+    for name in ("hidden_ps", "shared"):
+        assert (
+            await _live_qm(
+                ctx["pool"], mask_idx=world["mask"], prep_sample_idx=world[name]["prep_sample_idx"]
+            )
+            is None
+        ), name
+
+
+async def test_a_run_covers_every_pool_on_it(ctx, world):
+    body = (await _roster(ctx["user"], world["mask"], instrument_run_id=world["run"])).json()
+
+    assert set(_by_qb(body["samples"])) == _qbs(world, "done", "second", "public_ps")
+    assert set(_by_qb(body["left_out"])) == _qbs(world, "unmasked")
+
+
+@pytest.mark.parametrize("role", ["wet", "admin"])
+async def test_the_bypass_roles_read_every_sample(ctx, world, role):
+    body = (await _roster(ctx[role], world["mask"], instrument_run_id=world["run"])).json()
+
+    assert set(_by_qb(body["samples"])) == _qbs(
+        world, "done", "second", "public_ps", "hidden_ps", "shared"
+    )
+    assert set(_by_qb(body["left_out"])) == _qbs(world, "unmasked")
+
+
+@pytest.mark.parametrize("role", ["user", "wet"])
+async def test_retired_and_ena_flagged_samples_are_never_listed(ctx, world, role):
+    body = (await _roster(ctx[role], world["mask"], study=world["qs"]["granted"])).json()
+
+    listed = set(_by_qb(body["samples"])) | set(_by_qb(body["left_out"]))
+    assert not listed & _qbs(world, "retired", "flagged")
+
+
+async def test_selectors_combine_as_and(ctx, world):
+    body = (
+        await _roster(
+            ctx["user"],
+            world["mask"],
+            study=world["qs"]["granted"],
+            instrument_run_id=world["run"],
+        )
+    ).json()
+
+    assert set(_by_qb(body["samples"])) == _qbs(world, "done", "second")
+    assert set(_by_qb(body["left_out"])) == _qbs(world, "unmasked")
+
+
+async def test_biosamples_are_named_by_a_repeated_qb(ctx, world):
+    body = (
+        await _roster(
+            ctx["user"], world["mask"], biosample=[world["done"]["qb"], world["public_ps"]["qb"]]
+        )
+    ).json()
+
+    assert set(_by_qb(body["samples"])) == _qbs(world, "done", "public_ps")
+    assert body["missing"] == []
+
+
+def _missing_name(world, param: str, kind: str) -> str:
+    if kind == "unknown":
+        return {
+            "study": "QS999999999",
+            "biosample": "QB999999999",
+            "instrument_run_id": f"no-such-run-{secrets.token_hex(4)}",
+        }[param]
+    return {
+        "study": world["qs"]["hidden"],
+        "biosample": world["hidden_ps"]["qb"],
+        "instrument_run_id": world["hidden_run"],
+    }[param]
+
+
+@pytest.mark.parametrize("kind", ["unknown", "unreadable"])
+@pytest.mark.parametrize("param", ["study", "biosample", "instrument_run_id"])
+async def test_unknown_and_unreadable_names_are_missing_alike(ctx, world, param, kind):
+    """An unknown name and one the caller cannot read get the same answer, so the
+    roster tells nobody whether a study, a biosample or a run exists."""
+    name = _missing_name(world, param, kind)
+    resp = await _roster(ctx["user"], world["mask"], **{param: name})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() | {"decisions": None} == {
+        "mask_idx": world["mask"],
+        "group": [world["mask"]],
+        "deprecated": False,
+        "deprecation_reason": None,
+        "decisions": None,
+        "samples": [],
+        "left_out": [],
+        "missing": [name],
+    }
+
+
+@pytest.mark.parametrize(
+    ("param", "value"),
+    [("study", "QB1"), ("study", "1"), ("biosample", "QS1"), ("biosample", "QB")],
+)
+async def test_a_malformed_handle_is_422(ctx, world, param, value):
+    resp = await _roster(ctx["user"], world["mask"], **{param: value})
+    assert resp.status_code == 422, resp.text
+
+
+async def test_the_roster_sends_no_study_data_idx(ctx, world):
+    resp = await _roster(ctx["wet"], world["mask"], instrument_run_id=world["run"])
+
+    assert resp.status_code == 200, resp.text
+    assert not _keys_at_any_depth(resp.json()) & _STUDY_DATA_IDX_KEYS
+
+
+async def test_the_handles_are_minted_once(ctx, world):
+    first = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
+    second = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["samples"] == second.json()["samples"]
+
+
+async def test_a_left_out_sample_gets_no_handle(ctx, world):
+    resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
+
+    assert resp.status_code == 200, resp.text
+    assert (
+        await _live_qm(
+            ctx["pool"],
+            mask_idx=world["mask"],
+            prep_sample_idx=world["unmasked"]["prep_sample_idx"],
+        )
+        is None
+    )
+
+
+# ---------------------------------------------------------------------------
+# Roster: refusals and callers
+# ---------------------------------------------------------------------------
+
+
+async def test_a_roster_without_a_selector_is_422(ctx, world):
+    resp = await _roster(ctx["user"], world["mask"])
+    assert resp.status_code == 422, resp.text
+
+
+async def test_a_roster_without_a_mask_is_422(ctx, world):
+    resp = await ctx["user"].get(URL_READ_MASKED_EXPORT, params={"study": world["qs"]["granted"]})
+    assert resp.status_code == 422, resp.text
+
+
+async def test_an_unknown_mask_is_404(ctx, world):
+    resp = await _roster(ctx["user"], 999_999_999, study=world["qs"]["granted"])
+    assert resp.status_code == 404, resp.text
+
+
+async def test_a_roster_above_the_cap_is_413(ctx, world, monkeypatch):
+    monkeypatch.setattr("qiita_control_plane.routes.read_masked.GATE_ROSTER_HARD_CAP", 1)
+    resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
+    assert resp.status_code == 413, resp.text
+
+
+async def test_anonymous_is_401(ctx, world):
+    app.state.pool = ctx["pool"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
+        roster = await _roster(anon, world["mask"], study=world["qs"]["granted"])
+        ticket = await anon.post(URL_READ_MASKED_EXPORT_TICKET, json={"export_id": "QM1"})
+    assert (roster.status_code, ticket.status_code) == (401, 401)
+
+
+async def test_a_service_account_is_refused(ctx, world, compute_worker_service_account):
+    """The worker holds `read_masked:doget`; neither human route is its."""
+    qm = await _mint_qm(
+        ctx, mask_idx=world["mask"], prep_sample_idx=world["done"]["prep_sample_idx"]
+    )
+    headers = {"Authorization": f"Bearer {compute_worker_service_account['token']}"}
+    app.state.pool = ctx["pool"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        roster = await client.get(
+            URL_READ_MASKED_EXPORT,
+            params={"mask_idx": world["mask"], "study": world["qs"]["granted"]},
+            headers=headers,
+        )
+        ticket = await client.post(
+            URL_READ_MASKED_EXPORT_TICKET, json={"export_id": qm}, headers=headers
+        )
+    assert (roster.status_code, ticket.status_code) == (403, 403), (roster.text, ticket.text)
+
+
+async def test_a_roster_needs_prep_sample_read(ctx, world, make_pat_client):
+    client = await make_pat_client(label="no-prep-sample-read", scopes=[Scope.SELF_PROFILE])
+    resp = await _roster(client, world["mask"], study=world["qs"]["granted"])
+    assert resp.status_code == 403, resp.text
+
+
+# ---------------------------------------------------------------------------
+# Ticket
+# ---------------------------------------------------------------------------
+
+
+async def _ticket(client, export_id: str, **body):
+    return await client.post(URL_READ_MASKED_EXPORT_TICKET, json={"export_id": export_id, **body})
+
+
+@pytest.mark.parametrize("name", ["done", "public_ps"])
+async def test_a_reader_gets_a_ticket_for_the_qm_the_roster_named(ctx, world, name):
+    """The signed filter is the `QM`'s own pair, on `read_masked`, at the data
+    plane's 3600 s maximum (expiry is checked only when a DoGet starts)."""
+    study = "granted" if name == "done" else "public"
+    roster = await _roster(ctx["user"], world["mask"], study=world["qs"][study])
+    qm = _by_qb(roster.json()["samples"])[world[name]["qb"]]["export_id"]
+    before = int(time.time())
+
+    resp = await _ticket(ctx["user"], qm)
+
+    assert resp.status_code == 201, resp.text
+    ticket = resp.json()["ticket"]
+    payload = _decode_ticket_payload(ticket)
+    assert payload["table"] == "read_masked"
+    assert payload["filter"] == {
+        "prep_sample_idx": [world[name]["prep_sample_idx"]],
+        "mask_idx": [world["mask"]],
+    }
+    assert before + 3600 - 5 <= token_expiry(base64.b64decode(ticket)) <= before + 3600 + 5
+
+
+async def test_an_unreadable_qm_is_404_like_an_unknown_one(ctx, world):
+    """Access comes before the gate: once the user cannot read the prep_sample, its
+    `QM` gets the unknown `QM`'s answer, whether or not its gate is complete. The
+    wet_lab_admin's answers show the pair is otherwise exportable, then not."""
+    qm = await _mint_qm(
+        ctx, mask_idx=world["mask"], prep_sample_idx=world["hidden_ps"]["prep_sample_idx"]
+    )
+    unknown = "QM999999999"
+
+    unknown_resp = await _ticket(ctx["user"], unknown)
+    assert unknown_resp.status_code == 404, unknown_resp.text
+    for gate, wet_status in ((MASK_SAMPLE_COMPLETED, 201), ("pending", 409)):
+        await ctx["pool"].execute(
+            "UPDATE qiita.mask_sample SET state = $3 WHERE mask_idx = $1 AND prep_sample_idx = $2",
+            world["mask"],
+            world["hidden_ps"]["prep_sample_idx"],
+            gate,
+        )
+        resp = await _ticket(ctx["user"], qm)
+        assert resp.status_code == 404, (gate, resp.text)
+        assert json.dumps(resp.json()).replace(qm, "QM?") == json.dumps(
+            unknown_resp.json()
+        ).replace(unknown, "QM?")
+        assert (await _ticket(ctx["wet"], qm)).status_code == wet_status, gate
+
+
+@pytest.mark.parametrize("role", ["user", "wet"])
+async def test_a_retired_qm_is_404(ctx, world, role):
+    qm = await _mint_qm(
+        ctx, mask_idx=world["mask"], prep_sample_idx=world["done"]["prep_sample_idx"]
+    )
+    await ctx["pool"].execute(
+        "UPDATE qiita.exported_identifier"
+        " SET retired = true, retired_at = now(), retire_reason = 'retired by a test'"
+        " WHERE export_id = $1",
+        qm,
+    )
+    resp = await _ticket(ctx[role], qm)
+    assert resp.status_code == 404, resp.text
+
+
+async def test_a_sample_not_masked_complete_is_409(ctx, world):
+    """The completion gate is checked per ticket: a `QM` minted while the gate was
+    complete does not outlive a gate that is no longer complete."""
+    qm = await _mint_qm(
+        ctx, mask_idx=world["mask"], prep_sample_idx=world["done"]["prep_sample_idx"]
+    )
+    await ctx["pool"].execute(
+        "UPDATE qiita.mask_sample SET state = 'pending'"
+        " WHERE mask_idx = $1 AND prep_sample_idx = $2",
+        world["mask"],
+        world["done"]["prep_sample_idx"],
+    )
+    resp = await _ticket(ctx["user"], qm)
+    assert resp.status_code == 409, resp.text
+
+
+async def test_a_qm_whose_gate_row_is_gone_is_409(ctx, world):
+    """No gate row means not masked-complete under the mask: a `QM` that outlives
+    its gate row gets no ticket."""
+    qm = await _mint_qm(
+        ctx, mask_idx=world["mask"], prep_sample_idx=world["done"]["prep_sample_idx"]
+    )
+    await ctx["pool"].execute(
+        "DELETE FROM qiita.mask_sample WHERE mask_idx = $1 AND prep_sample_idx = $2",
+        world["mask"],
+        world["done"]["prep_sample_idx"],
+    )
+    resp = await _ticket(ctx["user"], qm)
+    assert resp.status_code == 409, resp.text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"export_id": "QS1"},
+        {"export_id": "QM"},
+        {"export_id": "QM-1"},
+        {"export_id": "12"},
+        {},
+        {"export_id": "QM1", "mask_idx": 1},
+    ],
+)
+async def test_a_bad_ticket_body_is_422(ctx, body):
+    resp = await ctx["user"].post(URL_READ_MASKED_EXPORT_TICKET, json=body)
+    assert resp.status_code == 422, resp.text
+
+
+async def test_a_ticket_needs_read_masked_export(ctx, world, make_pat_client):
+    """A user's token minted without the scope is refused with the stale-token
+    marker, since the user's role carries it."""
+    qm = await _mint_qm(
+        ctx, mask_idx=world["mask"], prep_sample_idx=world["done"]["prep_sample_idx"]
+    )
+    client = await make_pat_client(label="no-masked-export", scopes=[Scope.PREP_SAMPLE_READ])
+    resp = await _ticket(client, qm)
+    assert resp.status_code == 403, resp.text
+    assert resp.headers.get(STALE_TOKEN_SCOPE_HEADER) == "1"
+
+
+# ---------------------------------------------------------------------------
+# Across a mask group, and a deprecated mask
+# ---------------------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def group(ctx):
+    """Masks `low` < `high`, joined by a verdict, and four prep_samples in a study
+    the user holds VIEWER on:
+
+    - `on_low`: completed under `low` only, so processed under `low`;
+    - `on_both`: completed under both, so processed under `high`, the newest;
+    - `running`: completed under `low`, a ticket running under `high`, so incomplete;
+    - `none`: no run under either, so not processed.
+    """
+    pool = ctx["pool"]
+    admin = ctx["admin_session"]["principal_idx"]
+    low = await _seed_mask(ctx, params=json.dumps({"t": f"low-{secrets.token_hex(4)}"}))
+    high = await _seed_mask(ctx, params=json.dumps({"t": f"high-{secrets.token_hex(4)}"}))
+    assert low < high
+    async with pool.acquire() as conn, conn.transaction():
+        equivalence, _ = await open_equivalence(
+            conn, kind=DefinitionKind.MASK, definition_idxs=[low, high], principal_idx=admin
+        )
+        await decide_equivalence(
+            conn,
+            output_equivalence_idx=equivalence["output_equivalence_idx"],
+            verdict=sorted(JOINING_VERDICTS)[0],
+            reason="same filter, checked against a mock community",
+            principal_idx=admin,
+        )
+    study = await _seed_study(ctx, owner_idx=admin, suffix="group")
+    await _grant_study_access(
+        ctx,
+        study_idx=study,
+        principal_idx=ctx["user_session"]["principal_idx"],
+        access_tier=Tier.VIEWER,
+        granted_by_idx=admin,
+    )
+    _, run_idx, (pool_idx,) = await _new_run(ctx, pools=1)
+    samples = {
+        name: await _sample(ctx, run_idx=run_idx, pool_idx=pool_idx, studies=[study])
+        for name in ("on_low", "on_both", "running", "none")
+    }
+    for name in ("on_low", "on_both", "running"):
+        await _seed_gate_row(
+            ctx,
+            mask_idx=low,
+            prep_sample_idx=samples[name]["prep_sample_idx"],
+            state=MASK_SAMPLE_COMPLETED,
+        )
+    await _seed_gate_row(
+        ctx,
+        mask_idx=high,
+        prep_sample_idx=samples["on_both"]["prep_sample_idx"],
+        state=MASK_SAMPLE_COMPLETED,
+    )
+    await _seed_mask_ticket(
+        ctx,
+        mask_idx=high,
+        prep_sample_idx=samples["running"]["prep_sample_idx"],
+        state=WorkTicketState.PROCESSING,
+    )
+
+    yield {
+        "low": low,
+        "high": high,
+        "qs": await _export_entity_id(pool, column="study_idx", idx=study),
+        **samples,
+    }
+
+    await pool.execute(
+        "DELETE FROM qiita.exported_processing WHERE mask_idx = ANY($1::bigint[])",
+        ctx["created"]["mask"],
+    )
+    await delete_output_equivalences(pool, [equivalence["output_equivalence_idx"]])
+
+
+@pytest.mark.parametrize("anchor", ["low", "high"])
+async def test_each_sample_is_named_under_the_member_it_resolved_to(ctx, group, anchor):
+    """Either member names the whole group. A processed prep_sample's `QM` and `QP`
+    are those of the member it resolved to; the others are left out with why."""
+    resp = await _roster(ctx["user"], group[anchor], study=group["qs"])
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["group"] == [group["low"], group["high"]]
+    samples = _by_qb(body["samples"])
+    assert set(samples) == {group["on_low"]["qb"], group["on_both"]["qb"]}
+    for name, member in (("on_low", "low"), ("on_both", "high")):
+        sample = samples[group[name]["qb"]]
+        assert sample["export_processing_id"] == await _live_qp(ctx["pool"], mask_idx=group[member])
+        assert sample["export_id"] == await _live_qm(
+            ctx["pool"], mask_idx=group[member], prep_sample_idx=group[name]["prep_sample_idx"]
+        )
+    left_out = _by_qb(body["left_out"])
+    assert (
+        left_out[group["running"]["qb"]]["state"],
+        left_out[group["running"]["qb"]]["reason"],
+    ) == (SampleResolutionState.INCOMPLETE, SampleResolutionReason.IN_PROGRESS)
+    assert (
+        left_out[group["none"]["qb"]]["state"],
+        left_out[group["none"]["qb"]]["reason"],
+    ) == (SampleResolutionState.NOT_PROCESSED, SampleResolutionReason.NO_RUN)
+
+
+async def test_a_qm_under_a_member_the_sample_did_not_resolve_to_is_409(ctx, group):
+    """`on_both` is complete under `low` but resolves to `high`. The refusal says so
+    without sending the prep_sample's idx or a work ticket's."""
+    qm = await _mint_qm(
+        ctx, mask_idx=group["low"], prep_sample_idx=group["on_both"]["prep_sample_idx"]
+    )
+
+    resp = await _ticket(ctx["user"], qm)
+
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    assert detail["reason"] == DefinitionGroupRefusal.RESOLVED_ELSEWHERE
+    assert not _keys_at_any_depth(detail) & _STUDY_DATA_IDX_KEYS
+
+
+async def test_a_qm_whose_sample_has_a_run_going_under_a_newer_member_is_409(ctx, group):
+    """`running` is complete under `low`, but a run under `high` is still going, so
+    it resolves to neither: its `QM` under `low` gets no ticket."""
+    qm = await _mint_qm(
+        ctx, mask_idx=group["low"], prep_sample_idx=group["running"]["prep_sample_idx"]
+    )
+
+    resp = await _ticket(ctx["user"], qm)
+
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    assert detail["reason"] == DefinitionGroupRefusal.INCOMPLETE
+    assert not _keys_at_any_depth(detail) & _STUDY_DATA_IDX_KEYS
+
+
+async def test_the_roster_and_ticket_record_and_take_the_decision_set(ctx, group):
+    roster = await _roster(ctx["user"], group["low"], study=group["qs"])
+    assert roster.status_code == 200, roster.text
+    decisions = roster.json()["decisions"]
+    assert (decisions["as_of"], decisions["equivalences_used"]) == (False, 1)
+    qm = _by_qb(roster.json()["samples"])[group["on_both"]["qb"]]["export_id"]
+
+    ticket = await _ticket(ctx["user"], qm, as_of_event=decisions["decision_set"])
+    assert ticket.status_code == 201, ticket.text
+    assert ticket.json()["decisions"] == {**decisions, "as_of": True}
+
+    unknown = "sha256:" + "f" * 64
+    assert (
+        await _roster(ctx["user"], group["low"], study=group["qs"], as_of_event=unknown)
+    ).status_code == 422
+    assert (await _ticket(ctx["user"], qm, as_of_event=unknown)).status_code == 422
+
+
+async def test_the_flag_changes_nothing_for_an_active_mask(ctx, group):
+    plain = await _roster(ctx["user"], group["low"], study=group["qs"])
+    flagged = await _roster(ctx["user"], group["low"], study=group["qs"], include_deprecated="true")
+    assert (plain.status_code, flagged.status_code) == (200, 200)
+    assert plain.json() == flagged.json()
+    assert flagged.json()["deprecated"] is False
+
+    # `on_low` resolves to `low` and `on_both` to `high`: the flag changes neither.
+    for name, expected in (("on_low", 201), ("on_both", 409)):
+        qm = await _mint_qm(
+            ctx, mask_idx=group["low"], prep_sample_idx=group[name]["prep_sample_idx"]
+        )
+        for flag in (False, True):
+            resp = await _ticket(ctx["user"], qm, include_deprecated=flag)
+            assert resp.status_code == expected, (name, flag, resp.text)
+
+
+async def _deprecate(ctx, mask_idx: int) -> None:
+    await transition_mask_definition_status(
+        ctx["pool"],
+        mask_idx=mask_idx,
+        status=MaskDefinitionStatus.DEPRECATED,
+        reason="filter found to keep host reads",
+        superseded_by=None,
+        principal_idx=ctx["admin_session"]["principal_idx"],
+    )
+
+
+def _refused_as_deprecated(resp) -> None:
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    assert (detail["reason"], detail["deprecation_reason"]) == (
+        "deprecated",
+        "filter found to keep host reads",
+    )
+    assert "--include-deprecated" in detail["detail"]
+
+
+async def test_a_deprecated_mask_is_read_only_under_the_flag(ctx, world):
+    """Without the flag the roster refuses; with it, each prep_sample is resolved to
+    the deprecated mask alone, and its `QM` there gets a ticket only with the flag."""
+    await _deprecate(ctx, world["mask"])
+    _refused_as_deprecated(await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"]))
+
+    resp = await _roster(
+        ctx["user"], world["mask"], study=world["qs"]["granted"], include_deprecated="true"
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["deprecated"], body["deprecation_reason"], body["group"]) == (
+        True,
+        "filter found to keep host reads",
+        [world["mask"]],
+    )
+    qm = _by_qb(body["samples"])[world["done"]["qb"]]["export_id"]
+    _refused_as_deprecated(await _ticket(ctx["user"], qm))
+    assert (await _ticket(ctx["user"], qm, include_deprecated=True)).status_code == 201
+
+
+async def _withdraw_gate(ctx, *, mask_idx: int, prep_sample_idx: int) -> None:
+    await ctx["pool"].execute(
+        "UPDATE qiita.mask_sample SET state = 'invalidated', invalidated_at = now(),"
+        " invalidated_by_idx = $3, invalidation_reason = 'withdrawn by a test'"
+        " WHERE mask_idx = $1 AND prep_sample_idx = $2",
+        mask_idx,
+        prep_sample_idx,
+        ctx["admin_session"]["principal_idx"],
+    )
+
+
+async def test_under_the_flag_a_sample_not_complete_there_is_left_out_with_no_handle(ctx, world):
+    """The flag keeps the completion rule: under the deprecated mask alone, a
+    withdrawn sample and one with no run are left out with why, and get no `QM`."""
+    await _withdraw_gate(
+        ctx, mask_idx=world["mask"], prep_sample_idx=world["second"]["prep_sample_idx"]
+    )
+    await _deprecate(ctx, world["mask"])
+
+    resp = await _roster(
+        ctx["user"], world["mask"], study=world["qs"]["granted"], include_deprecated="true"
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert set(_by_qb(body["samples"])) == _qbs(world, "done", "elsewhere")
+    left_out = _by_qb(body["left_out"])
+    assert {qb: entry["reason"] for qb, entry in left_out.items()} == {
+        world["second"]["qb"]: SampleResolutionReason.WITHDRAWN,
+        world["unmasked"]["qb"]: SampleResolutionReason.NO_RUN,
+    }
+    for name in ("second", "unmasked"):
+        assert (
+            await _live_qm(
+                ctx["pool"], mask_idx=world["mask"], prep_sample_idx=world[name]["prep_sample_idx"]
+            )
+            is None
+        )
+
+
+async def test_a_deprecated_masks_qm_is_refused_under_the_flag_once_withdrawn(ctx, world):
+    qm = await _mint_qm(
+        ctx, mask_idx=world["mask"], prep_sample_idx=world["done"]["prep_sample_idx"]
+    )
+    await _deprecate(ctx, world["mask"])
+    await _withdraw_gate(
+        ctx, mask_idx=world["mask"], prep_sample_idx=world["done"]["prep_sample_idx"]
+    )
+
+    resp = await _ticket(ctx["user"], qm, include_deprecated=True)
+
+    assert resp.status_code == 409, resp.text

@@ -16,6 +16,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    StringConstraints,
     computed_field,
     model_validator,
 )
@@ -113,6 +114,16 @@ NonBlankName = Annotated[NonBlankText, Field(max_length=MAX_NAME_LENGTH)]
 # first caller sending empty text would take that single slot and every later one
 # would collide. Absent means NULL, never empty text.
 AccessionText = Annotated[NonBlankText, Field(max_length=MAX_ACCESSION_LENGTH)]
+
+# The public handles a caller names Qiita's entities by (CLAUDE.md, opaque
+# identifiers): a study's and a biosample's `exported_entity.export_entity_id`, and a
+# processed sample's `exported_identifier.export_id`, and a processing's
+# `exported_processing.export_processing_id`. Each is a letters-only prefix
+# then the minting table's idx, which those tables' migrations fix.
+StudyExportEntityId = Annotated[str, StringConstraints(pattern=r"^QS[0-9]+$")]
+BiosampleExportEntityId = Annotated[str, StringConstraints(pattern=r"^QB[0-9]+$")]
+ExportId = Annotated[str, StringConstraints(pattern=r"^QM[0-9]+$")]
+ExportProcessingId = Annotated[str, StringConstraints(pattern=r"^QP[0-9]+$")]
 
 # An email naming an existing qiita.user, which is only looked up, never stored,
 # so it is checked for shape alone: `EmailStr` would refuse addresses an account

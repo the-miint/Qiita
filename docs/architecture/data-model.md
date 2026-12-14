@@ -299,7 +299,8 @@ one of these holds:
 A public default admits reads, and two kinds of mint that only name what a
 caller reads: data tickets, and the `QM`/`QP` handles that name a published
 table's prep_samples and processing (`POST /api/v1/exported-identifier`,
-`POST /api/v1/exported-processing`). Every other write keeps its `member` or
+`POST /api/v1/exported-processing`) or a masked-read export's files
+(`GET /api/v1/read-masked/export`). Every other write keeps its `member` or
 `admin` floor. A
 public default does not increase the caller's own tier on the study, which is
 what `GET /api/v1/study`'s `min_tier` filters on. A role at or above a route's

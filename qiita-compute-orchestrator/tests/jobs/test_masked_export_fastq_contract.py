@@ -1,7 +1,6 @@
 """Real-miint contract pins for the `COPY ... TO ... (FORMAT FASTQ)` writer the
-admin masked-read export builds on (the `qiita-admin masked-read-export` CLI
-streams the data plane's `read_masked` macro and writes per-sample FASTQ locally
-via this COPY).
+masked-read export builds on (`qiita mask export` streams the data plane's
+`read_masked` macro and writes per-sample FASTQ locally via this COPY).
 
 These run against the team-mirror miint build (staged by the session-autouse
 `_stage_miint_extension` fixture in tests/conftest.py; `open_miint_conn` is

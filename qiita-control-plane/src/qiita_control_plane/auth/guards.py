@@ -26,6 +26,7 @@ from qiita_common.models import StudyAccessVia, StudyRecordView, Tier
 from ..deps import get_db_pool
 from ..error_responses import raises
 from ..repositories import ExistsEntity, fetch_entity_exists
+from ..repositories.biosample import fetch_active_study_idxs_by_biosample_idx
 from ..repositories.prep_sample import fetch_active_study_idxs_by_prep_sample_idx
 from ..repositories.sequencing_run import (
     fetch_sequenced_pool,
@@ -725,6 +726,38 @@ async def filter_prep_samples_caller_can_read(
         else:
             readable.append(prep_sample_idx)
     return PrepSampleReadAccess(readable=readable, unlinked=unlinked, blocked_by=blocked_by)
+
+
+async def filter_biosamples_caller_can_read(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
+    *,
+    caller: HumanUser,
+    biosamples: Iterable[tuple[int, int]],
+    min_tier: Tier,
+    bypass_role: SystemRole = SystemRole.WET_LAB_ADMIN,
+) -> set[int]:
+    """The biosamples of `biosamples` (`(biosample_idx, owner_idx)` pairs) the caller
+    may read: all of them at or above `bypass_role`; otherwise those the caller owns,
+    and those with an active link to a study the read rule admits at `min_tier`.
+
+    One readable link is enough here, where a prep_sample needs every link
+    (`filter_prep_samples_caller_can_read`). A retired biosample is refused by the
+    caller, before this."""
+    biosamples = dict(biosamples)
+    if caller.has_role_at_least(bypass_role):
+        return set(biosamples)
+    readable = {idx for idx, owner_idx in biosamples.items() if owner_idx == caller.principal_idx}
+    links = await fetch_active_study_idxs_by_biosample_idx(
+        pool_or_conn, [idx for idx in biosamples if idx not in readable]
+    )
+    studies = await filter_studies_caller_can_read(
+        pool_or_conn,
+        caller=caller,
+        study_idxs={s for linked in links.values() for s in linked},
+        min_tier=min_tier,
+        bypass_role=bypass_role,
+    )
+    return readable | {idx for idx, linked in links.items() if set(linked) & studies}
 
 
 async def require_caller_has_tier_on_all_studies(

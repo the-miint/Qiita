@@ -112,6 +112,17 @@ class Scope(StrEnum):
     # to service accounts that drive the masked-read consumer path, never
     # piggybacking on the surfaces TICKET_DOGET already opens.
     READ_MASKED_DOGET = "read_masked:doget"
+    # Mint a `read_masked` DoGet ticket as a HUMAN, for one prep_sample named by its
+    # mask-kind public handle (`QM`): the export `qiita mask export` drives.
+    #
+    # Split from READ_MASKED_DOGET on ALIGNMENT_DOGET's argument: that scope signs
+    # what a service names, this one resolves the handle and authorizes it per-study
+    # (Tier.VIEWER on every study the prep_sample links to, which a public default
+    # satisfies) before signing. So it is on every human role ceiling, where the
+    # per-study check is the boundary, and on no service ceiling, so one surface
+    # never has two validation paths. It reaches nothing READ_MASKED_DOGET does not:
+    # host-depleted reads only, never raw `read` (READ_DOGET).
+    READ_MASKED_EXPORT = "read_masked:export"
     # DoGet against the data plane's BLOCK-read selectors (`read_block` /
     # `read_masked_block`) — one block's `(prep_sample_idx, sequence_idx
     # sub-range)` members, streamed to a block-scoped compute job.
@@ -196,14 +207,6 @@ class Scope(StrEnum):
     # system_admin in ROLE_IMPLIED_SCOPES; never wet_lab_admin or service
     # accounts.
     ADMIN_BIOSAMPLE_OWNER_ID_READ = "admin:biosample_owner_id_read"
-    # Admin per-pool masked-read export: list a sequenced_pool's samples and mint
-    # per-sample DoGet tickets on the data plane's read_masked macro, so an admin
-    # can download masked sequence data locally. This is the first *human*
-    # masked-read pull — distinct from the service-account READ_MASKED_DOGET path
-    # (which is untouched). Admin-gated until there's a model for auto-selecting
-    # the correct mask; granted solely to system_admin in ROLE_IMPLIED_SCOPES,
-    # never wet_lab_admin or service accounts.
-    ADMIN_MASKED_READ_EXPORT = "admin:masked_read_export"
 
     # Operator-cancel of in-flight compute: flip a work_ticket terminal
     # (cancelled) so the CP stops driving it AND scancel its SLURM job(s). Privileged

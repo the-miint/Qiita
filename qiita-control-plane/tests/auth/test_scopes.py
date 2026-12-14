@@ -173,23 +173,38 @@ def test_alignment_definition_lifecycle_is_system_admin_only():
     assert Scope.ALIGNMENT_DEFINITION_LIFECYCLE not in SERVICE_ACCOUNT_SCOPE_CEILING
 
 
-def test_masked_read_export_is_system_admin_only():
-    """admin:masked_read_export gates the admin per-pool masked-read export
-    (the manifest + per-sample DoGet ticket the qiita-admin masked-read-export
-    CLI drives). system_admin only — wet_lab_admin and user don't get it, and it
-    is NOT on the service-account ceiling. The pre-existing service-account
-    read_masked:doget path is separate and untouched; this is the first *human*
-    masked-read pull, and it is admin-gated until there's a model for selecting
-    the correct mask automatically."""
+def test_the_admin_masked_read_export_scope_is_gone():
+    """The admin export's scope is gone: humans export masked reads with
+    read_masked:export. A token minted before its removal still carries the string,
+    which no route checks."""
     from qiita_control_plane.auth.scopes import (
         ROLE_IMPLIED_SCOPES,
         SERVICE_ACCOUNT_SCOPE_CEILING,
     )
 
-    assert Scope.ADMIN_MASKED_READ_EXPORT in ROLE_IMPLIED_SCOPES[SystemRole.SYSTEM_ADMIN]
-    assert Scope.ADMIN_MASKED_READ_EXPORT not in ROLE_IMPLIED_SCOPES[SystemRole.WET_LAB_ADMIN]
-    assert Scope.ADMIN_MASKED_READ_EXPORT not in ROLE_IMPLIED_SCOPES[SystemRole.USER]
-    assert Scope.ADMIN_MASKED_READ_EXPORT not in SERVICE_ACCOUNT_SCOPE_CEILING
+    removed = "admin:masked_read_export"
+    assert removed not in {scope.value for scope in Scope}
+    for role, ceiling in ROLE_IMPLIED_SCOPES.items():
+        assert removed not in ceiling, f"{role} still implies {removed}"
+    assert removed not in SERVICE_ACCOUNT_SCOPE_CEILING
+
+
+def test_read_masked_export_is_human_only_and_on_every_human_ceiling():
+    """read_masked:export gates the human masked-read export ticket. For it the
+    per-study tier check is the boundary, as for alignment:doget, so it is on every
+    human role ceiling; and it is on no service ceiling, so the worker path keeps
+    read_masked:doget and one surface never has two validation paths."""
+    from qiita_control_plane.auth.scopes import (
+        ROLE_IMPLIED_SCOPES,
+        SERVICE_ACCOUNT_SCOPE_CEILING,
+    )
+
+    for role, ceiling in ROLE_IMPLIED_SCOPES.items():
+        assert Scope.READ_MASKED_EXPORT in ceiling, f"{role} must imply read_masked:export"
+    assert Scope.READ_MASKED_EXPORT not in SERVICE_ACCOUNT_SCOPE_CEILING
+    assert Scope.READ_MASKED_DOGET in SERVICE_ACCOUNT_SCOPE_CEILING
+    for role, ceiling in ROLE_IMPLIED_SCOPES.items():
+        assert Scope.READ_MASKED_DOGET not in ceiling, f"read_masked:doget must stay off {role}"
 
 
 def test_reject_scopes_outside_ceiling():

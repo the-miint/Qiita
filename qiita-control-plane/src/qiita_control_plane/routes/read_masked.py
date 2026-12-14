@@ -11,9 +11,15 @@ Two routers live here because they are the two halves of one feature:
   out of Flight by construction, so unmasked/human reads are unreachable).
 
 Both are service-account-only, gated on ``Scope.READ_MASKED_DOGET``. Humans
-never mint an arbitrary config or pull masked reads — the masked-read consumer path is
-service-driven, and the lake retains privacy-sensitive (human/host) reads that
-the ``read_masked`` macro excludes only via an unconditional ``reason='pass'``.
+never mint an arbitrary config, and pull masked reads only through the export below —
+the lake retains privacy-sensitive (human/host) reads that the ``read_masked`` macro
+excludes only via an unconditional ``reason='pass'``.
+
+**The export is a person's read of masked reads** (``qiita mask export``).
+``GET /read-masked/export`` resolves public names to the prep_samples the caller may
+read and names each processed one by its ``QM``; ``POST /read-masked/export/ticket``
+signs a ``read_masked`` ticket for one ``QM`` (``Scope.READ_MASKED_EXPORT`` carries
+why that scope is a human one). Both read at ``Tier.VIEWER`` through the read rule.
 
 The one human mint is ``POST /mask-definition/{idx}/successor`` (system_admin): not a
 config the caller writes, but the one a submission would now mint for an existing
@@ -51,7 +57,7 @@ the data plane's query construction.
 
 import base64
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Annotated
 
 import asyncpg
@@ -68,6 +74,8 @@ from qiita_common.api_paths import (
     PATH_MASK_DEFINITION_SUCCESSOR,
     PATH_MASK_DEFINITION_SYNDNA_READ_COUNT,
     PATH_READ_MASKED_DOGET,
+    PATH_READ_MASKED_EXPORT,
+    PATH_READ_MASKED_EXPORT_TICKET,
     PATH_READ_MASKED_PREFIX,
 )
 from qiita_common.auth_constants import Scope
@@ -75,6 +83,7 @@ from qiita_common.models import (
     AS_OF_SCOPE,
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
+    BiosampleExportEntityId,
     DecisionSetToken,
     DefinitionKind,
     DoGetTicketResponse,
@@ -85,6 +94,10 @@ from qiita_common.models import (
     MaskDefinitionStatusUpdate,
     MaskDefinitionSuccessorRequest,
     MaskDefinitionSummary,
+    MaskedReadDoGetTicketRequest,
+    MaskedReadExportLeftOut,
+    MaskedReadExportRoster,
+    MaskedReadExportRosterSample,
     MaskPrepSample,
     MaskPrepSampleListResponse,
     MaskSampleStatusUpdate,
@@ -93,6 +106,7 @@ from qiita_common.models import (
     SampleResolution,
     SampleResolutionReason,
     SampleResolutionState,
+    StudyExportEntityId,
     SyndnaInsert,
     SyndnaReadCountResponse,
     SyndnaReadCountSample,
@@ -100,7 +114,12 @@ from qiita_common.models import (
 
 from ..auth.guards import (
     COHORT_MIN_TIER,
+    METADATA_BYPASS_ROLE,
+    filter_biosamples_caller_can_read,
+    filter_prep_samples_caller_can_read,
+    filter_studies_caller_can_read,
     require_caller_has_tier_on_all_studies,
+    require_complete_profile,
     require_human,
     require_scope,
     require_service_with_scope,
@@ -109,7 +128,7 @@ from ..auth.guards import (
 from ..auth.principal import HumanUser, Principal, ServiceAccount
 from ..auth.tickets import sign_ticket
 from ..block_read import READ_MASKED_TABLE
-from ..definition_resolver import resolve_exact, resolve_group
+from ..definition_resolver import cohort_refusal, resolve_exact, resolve_group
 from ..definition_similarity import (
     EquivalenceRefused,
     refuse_deprecating_with_joining_equivalences,
@@ -122,7 +141,12 @@ from ..deps import (
     get_tx_conn_factory,
 )
 from ..error_responses import error_responses
+from ..repositories import IncompleteMintError
 from ..repositories.block import MASK_SAMPLE_COMPLETED, fetch_mask_sample_state
+from ..repositories.exported_identifier import (
+    MaskSampleNotCompleteError,
+    mint_exported_mask_identifiers,
+)
 from ..repositories.exported_processing import mint_exported_mask_processing
 from ..repositories.host_filter_profile import lock_host_filter_profile, profiles_naming_builds
 from ..repositories.mask_definition import (
@@ -153,6 +177,7 @@ from ._helpers import (
     equivalence_refused_http,
     first_few,
     gate_roster_narrowing_idx,
+    keep_readable_prep_samples,
     live_work_http,
     load_groups_as_of,
     mask_exact_read,
@@ -451,7 +476,7 @@ async def get_syndna_read_count_route(
 
     After every refusal, each mask the counts came from gets its public handle
     (`samples[].mask_export_processing_id`, minted idempotently by
-    `_mint_syndna_mask_handles`), so the written table can cite it; `left_out`'s
+    `_mint_mask_handles`), so the written table can cite it; `left_out`'s
     biosample accessions are in `left_out_biosample_accession`.
     """
     if study_idx is None and sequenced_pool_idx is None and not prep_sample_idx:
@@ -584,8 +609,12 @@ async def get_syndna_read_count_route(
                 " syndna-read-count`)"
             ),
         )
-    handles = await _mint_syndna_mask_handles(
-        pool, sorted(set(mask_by_sample.values())), caller=caller, include_deprecated=exact
+    handles = await _mint_mask_handles(
+        pool,
+        mask_by_sample.values(),
+        caller=caller,
+        include_deprecated=exact,
+        while_reading="its counts were read",
     )
     accession = {r["prep_sample_idx"]: r["biosample_accession"] for r in rows}
     response = SyndnaReadCountResponse(
@@ -622,15 +651,20 @@ async def get_syndna_read_count_route(
     )
 
 
-async def _mint_syndna_mask_handles(
-    pool: asyncpg.Pool, mask_idxs: list[int], *, caller: HumanUser, include_deprecated: bool
+async def _mint_mask_handles(
+    pool: asyncpg.Pool,
+    mask_idxs: Iterable[int],
+    *,
+    caller: HumanUser,
+    include_deprecated: bool,
+    while_reading: str,
 ) -> dict[int, str]:
-    """mask_idx -> its public handle (`QP<n>`), minted (idempotently) for each mask the
-    counts came from, after every refusal, so a refused request mints nothing. Each mint
+    """mask_idx -> its public handle (`QP<n>`), minted (idempotently) for each mask a
+    read came from, after every refusal, so a refused request mints nothing. Each mint
     is its own short transaction (`mint_exported_mask_processing`); a mask deprecated or
-    deleted since the snapshot is a 409."""
+    deleted since the read's snapshot is a 409 naming `while_reading`."""
     handles: dict[int, str] = {}
-    for m in mask_idxs:
+    for m in sorted(set(mask_idxs)):
         try:
             row = await mint_exported_mask_processing(
                 pool,
@@ -641,7 +675,7 @@ async def _mint_syndna_mask_handles(
         except (MaskDefinitionNotFound, MaskDefinitionDeprecated) as exc:
             raise HTTPException(
                 status_code=409,
-                detail=f"mask {m} changed while its counts were read; retry: {exc}",
+                detail=f"mask {m} changed while {while_reading}; retry: {exc}",
             ) from exc
         handles[m] = row["export_processing_id"]
     return handles
@@ -1028,3 +1062,405 @@ async def create_read_masked_doget_ticket(
         # signing boundary (`auth/tickets.py`).
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return DoGetTicketResponse(ticket=base64.b64encode(ticket_bytes).decode())
+
+
+# ---------------------------------------------------------------------------
+# The export a person drives (`qiita mask export`)
+# ---------------------------------------------------------------------------
+
+# Export tickets are minted at the data plane's maximum ticket lifetime. The data
+# plane checks expiry only when a DoGet starts, never mid-stream, so this bounds
+# mint -> stream start (sub-second, as the client mints each ticket just before its
+# stream), not the download: a multi-hour stream of one sample is unaffected.
+_EXPORT_TICKET_TTL_SECONDS = 3600
+
+# The prep_samples a roster's names select: sequenced, non-retired, available at ENA
+# (or never checked), and matching every name given (a NULL parameter matches all).
+# `$1` a study_idx, `$2` biosample_idxs, `$3` a sequencing_run_idx, `$4` the limit.
+_EXPORT_SELECTION_SQL = (
+    "SELECT ps.idx AS prep_sample_idx, bs.biosample_accession,"
+    "       ee.export_entity_id AS biosample_export_entity_id"
+    "  FROM qiita.sequenced_sample ss"
+    "  JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
+    "  JOIN qiita.biosample bs ON bs.idx = ps.biosample_idx"
+    "  JOIN qiita.exported_entity ee ON ee.biosample_idx = bs.idx"
+    "  JOIN qiita.sequenced_pool sp ON sp.idx = ss.sequenced_pool_idx"
+    " WHERE NOT ps.retired AND ss.ena_status IS NULL"
+    "   AND ($1::bigint IS NULL OR EXISTS ("
+    "        SELECT 1 FROM qiita.prep_sample_to_study pts"
+    "         WHERE pts.prep_sample_idx = ps.idx AND pts.study_idx = $1 AND NOT pts.retired))"
+    "   AND ($2::bigint[] IS NULL OR ps.biosample_idx = ANY($2::bigint[]))"
+    "   AND ($3::bigint IS NULL OR sp.sequencing_run_idx = $3)"
+    " ORDER BY ps.idx"
+    " LIMIT $4"
+)
+
+
+async def _select_for_export(
+    conn: asyncpg.Connection,
+    *,
+    study_idx: int | None = None,
+    biosample_idxs: list[int] | None = None,
+    sequencing_run_idx: int | None = None,
+) -> list[asyncpg.Record]:
+    """The prep_samples the names select (`_EXPORT_SELECTION_SQL`), 413 above
+    GATE_ROSTER_HARD_CAP rather than a short list, as the client writes one file set
+    from the whole roster."""
+    rows = await conn.fetch(
+        _EXPORT_SELECTION_SQL,
+        study_idx,
+        biosample_idxs,
+        sequencing_run_idx,
+        GATE_ROSTER_HARD_CAP + 1,
+    )
+    if len(rows) > GATE_ROSTER_HARD_CAP:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"more than {GATE_ROSTER_HARD_CAP} prep_samples match; narrow with study,"
+                " biosample or instrument_run_id"
+            ),
+        )
+    return rows
+
+
+async def _mint_export_handles(
+    pool: asyncpg.Pool,
+    resolved: Mapping[int, int],
+    *,
+    caller: HumanUser,
+    include_deprecated: bool,
+) -> tuple[dict[int, str], dict[int, str]]:
+    """Mint (idempotently) the `QP` of each mask in `resolved` (prep_sample_idx ->
+    the mask it resolved to, `_mint_mask_handles`) and the `QM` of each prep_sample
+    under its mask. Each mint is its own short transaction; a mask deprecated or
+    deleted, or a run withdrawn, since the roster's snapshot is a 409 to retry. The
+    detail names the mask only, never a prep_sample. Returns `(QP by mask_idx, QM by
+    prep_sample_idx)`."""
+    processing_ids = await _mint_mask_handles(
+        pool,
+        resolved.values(),
+        caller=caller,
+        include_deprecated=include_deprecated,
+        while_reading="the roster was read",
+    )
+    by_mask: dict[int, list[int]] = {}
+    for prep_sample_idx, mask_idx in resolved.items():
+        by_mask.setdefault(mask_idx, []).append(prep_sample_idx)
+    export_ids: dict[int, str] = {}
+    for mask_idx, prep_sample_idxs in sorted(by_mask.items()):
+        try:
+            rows = await mint_exported_mask_identifiers(
+                pool,
+                mask_idx=mask_idx,
+                prep_sample_idxs=prep_sample_idxs,
+                created_by_idx=caller.principal_idx,
+                include_deprecated=include_deprecated,
+            )
+        except (
+            MaskDefinitionNotFound,
+            MaskDefinitionDeprecated,
+            MaskSampleNotCompleteError,
+            IncompleteMintError,
+        ) as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"mask {mask_idx}, or a run under it, changed while the roster was read; retry"
+                ),
+            ) from exc
+        export_ids.update({r["prep_sample_idx"]: r["export_id"] for r in rows})
+    return processing_ids, export_ids
+
+
+@read_masked_router.get(
+    PATH_READ_MASKED_EXPORT,
+    response_model=MaskedReadExportRoster,
+    responses=error_responses(404, 409, 413, 422),
+)
+async def get_masked_read_export_roster(
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
+    caller: HumanUser = Depends(require_human),
+    _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
+    mask_idx: int = Query(gt=0),
+    study: StudyExportEntityId | None = Query(
+        default=None, description="prep_samples linked to this study (its QS handle)."
+    ),
+    biosample: list[BiosampleExportEntityId] | None = Query(
+        default=None, description="prep_samples of these biosamples (QB handles; repeatable)."
+    ),
+    instrument_run_id: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=255,
+        description="prep_samples on every pool of this sequencing run.",
+    ),
+    include_deprecated: bool = Query(
+        default=False, description="Read a deprecated mask's own runs (refused without it)."
+    ),
+    as_of_event: DecisionSetToken | None = Query(
+        default=None,
+        description=(
+            "Group the masks under this earlier decision set (a `decisions.decision_set`);"
+            f" {AS_OF_SCOPE}."
+        ),
+    ),
+) -> MaskedReadExportRoster:
+    """The roster of a masked-read export: the prep_samples that the caller's public
+    names select and that the caller may read, each resolved across `mask_idx`'s
+    group (`definition_resolver`). A processed prep_sample is named by its `QM`
+    under the member it resolved to and that member's `QP`, both minted here,
+    after every refusal; the others are left out with the reason. The caller then
+    mints a DoGet ticket per `QM` (`create_masked_read_export_ticket`).
+
+    **Names.** At least one of `study`, `biosample` (repeatable) and
+    `instrument_run_id`; several select the prep_samples that match all of them. A run
+    has no public handle of its own, and its pools have none, so the sequencer's run id
+    names every pool on it.
+
+    **Reads at `Tier.VIEWER`**, through the read rule (data-model.md, "Who reads a
+    study's data"): a grant or a public default admits the caller. A name that
+    selects nothing the caller may read is in `missing`, whether it is unknown or
+    unreadable, so the roster answers no question about what exists: a study the
+    caller cannot read, a biosample they have no read path to (as
+    `GET /biosample/{idx}`), a run with no prep_sample they may read. Inside a
+    selection, a prep_sample is kept only when the rule holds on every study it is
+    linked to (`filter_prep_samples_caller_can_read`); the rest are narrowed out,
+    without a handle minted for them, as a discovery read narrows.
+
+    404 for an unknown mask. 409 when the mask is deprecated, unless
+    `include_deprecated`, which resolves each prep_sample to that mask alone; and when
+    a mint finds the mask or a run changed since the snapshot. 413 above
+    GATE_ROSTER_HARD_CAP. 422 without a name.
+
+    One read-only snapshot for the names, the access checks and the resolution, so
+    they see one state of the gates, tickets and output-equivalence verdicts.
+    """
+    if study is None and not biosample and instrument_run_id is None:
+        raise HTTPException(
+            status_code=422, detail="name at least one of study, biosample, instrument_run_id"
+        )
+    biosample_names = list(dict.fromkeys(biosample or []))
+    missing: list[str] = []
+    async with snapshot() as conn:
+        groups = await load_groups_as_of(conn, as_of_event)
+        if (DefinitionKind.MASK, mask_idx) not in groups.definitions:
+            raise HTTPException(status_code=404, detail=_MSG_MASK_NOT_FOUND)
+        mask = await fetch_mask_definition_by_idx(conn, mask_idx)
+        exact = mask_exact_read(mask, include_deprecated=include_deprecated)
+
+        study_idx = None
+        if study is not None:
+            study_idx = await conn.fetchval(
+                "SELECT study_idx FROM qiita.exported_entity"
+                " WHERE export_entity_id = $1 AND study_idx IS NOT NULL",
+                study,
+            )
+            if study_idx is None or not await filter_studies_caller_can_read(
+                conn, caller=caller, study_idxs=[study_idx], min_tier=COHORT_MIN_TIER
+            ):
+                missing.append(study)
+        biosample_idxs = None
+        if biosample_names:
+            rows = await conn.fetch(
+                "SELECT ee.export_entity_id, bs.idx, bs.owner_idx, bs.retired"
+                "  FROM qiita.exported_entity ee"
+                "  JOIN qiita.biosample bs ON bs.idx = ee.biosample_idx"
+                " WHERE ee.export_entity_id = ANY($1::text[])",
+                biosample_names,
+            )
+            readable = await filter_biosamples_caller_can_read(
+                conn,
+                caller=caller,
+                biosamples=[(r["idx"], r["owner_idx"]) for r in rows if not r["retired"]],
+                min_tier=COHORT_MIN_TIER,
+                bypass_role=METADATA_BYPASS_ROLE,
+            )
+            idx_by_name = {r["export_entity_id"]: r["idx"] for r in rows if r["idx"] in readable}
+            missing.extend(n for n in biosample_names if n not in idx_by_name)
+            biosample_idxs = sorted(idx_by_name.values())
+        run_idx = None
+        if instrument_run_id is not None:
+            run_idx = await conn.fetchval(
+                "SELECT idx FROM qiita.sequencing_run WHERE instrument_run_id = $1",
+                instrument_run_id,
+            )
+            on_run = (
+                []
+                if run_idx is None
+                else await _select_for_export(conn, sequencing_run_idx=run_idx)
+            )
+            if not await keep_readable_prep_samples(conn, caller=caller, rows=on_run):
+                missing.append(instrument_run_id)
+
+        selected: list[asyncpg.Record] = []
+        if not missing:
+            selected = await _select_for_export(
+                conn,
+                study_idx=study_idx,
+                biosample_idxs=biosample_idxs,
+                sequencing_run_idx=run_idx,
+            )
+            selected = await keep_readable_prep_samples(conn, caller=caller, rows=selected)
+        resolution = await (resolve_exact if exact else resolve_group)(
+            conn,
+            kind=DefinitionKind.MASK,
+            definition_idx=mask_idx,
+            prep_sample_idxs=[r["prep_sample_idx"] for r in selected],
+            groups=groups,
+        )
+
+    resolved = {
+        ps: r.definition_idx
+        for ps, r in resolution.samples.items()
+        if r.state is SampleResolutionState.PROCESSED
+    }
+    processing_ids, export_ids = await _mint_export_handles(
+        pool, resolved, caller=caller, include_deprecated=exact
+    )
+    samples: list[MaskedReadExportRosterSample] = []
+    left_out: list[MaskedReadExportLeftOut] = []
+    for r in selected:
+        ps = r["prep_sample_idx"]
+        names = {
+            "biosample_export_entity_id": r["biosample_export_entity_id"],
+            "biosample_accession": r["biosample_accession"],
+        }
+        if ps in resolved:
+            samples.append(
+                MaskedReadExportRosterSample(
+                    export_id=export_ids[ps],
+                    export_processing_id=processing_ids[resolved[ps]],
+                    **names,
+                )
+            )
+        else:
+            outcome = resolution.samples[ps]
+            left_out.append(
+                MaskedReadExportLeftOut(state=outcome.state, reason=outcome.reason, **names)
+            )
+    return MaskedReadExportRoster(
+        mask_idx=mask_idx,
+        group=list(resolution.group),
+        samples=samples,
+        left_out=left_out,
+        missing=missing,
+        deprecated=exact,
+        deprecation_reason=mask["deprecation_reason"] if exact else None,
+        decisions=resolution.decisions,
+    )
+
+
+@read_masked_router.post(
+    PATH_READ_MASKED_EXPORT_TICKET, status_code=201, responses=error_responses(404, 409, 422)
+)
+async def create_masked_read_export_ticket(
+    body: MaskedReadDoGetTicketRequest,
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
+    signing_key: bytes = Depends(get_flight_signing_key),
+    caller: HumanUser = Depends(require_complete_profile),
+    _scope: Principal = Depends(require_scope(Scope.READ_MASKED_EXPORT)),
+) -> DoGetTicketResponse:
+    """Sign a DoGet ticket on `read_masked` for the processed sample a mask-kind `QM`
+    names: one `(prep_sample_idx, mask_idx)` pair. The export client mints one per
+    sample, just before streaming it.
+
+    **Access first, and a refusal of access is a 404.** An unknown `QM`, a retired
+    one, an alignment-kind one, and one naming a prep_sample the caller may not read
+    (`Tier.VIEWER` on every study it is linked to) get the same answer, so the route
+    tells nobody whether a `QM` exists, or whether a sample they cannot read is
+    masked or complete.
+
+    Then, as for every `read_masked` ticket: a deprecated mask is 409 unless
+    `include_deprecated` (`deprecated_read`), and with it the prep_sample must
+    resolve to the mask exactly. The `mask_sample` gate must be `completed`
+    (contract: `fetch_mask_sample_state`), else 409: a pull would be absent,
+    partial or unfit. The prep_sample must resolve to this mask in its group
+    (`definition_resolver`), else 409 with the refusal code and the resolution,
+    which names no prep_sample or work ticket.
+
+    The signed filter is re-asserted non-empty before signing (the module docstring
+    says why).
+    """
+    not_found = HTTPException(status_code=404, detail=f"masked sample {body.export_id} not found")
+    async with snapshot() as conn:
+        handle = await conn.fetchrow(
+            "SELECT prep_sample_idx, mask_idx FROM qiita.exported_identifier"
+            " WHERE export_id = $1 AND NOT retired AND mask_idx IS NOT NULL",
+            body.export_id,
+        )
+        if handle is None:
+            raise not_found
+        prep_sample_idx, mask_idx = handle["prep_sample_idx"], handle["mask_idx"]
+        access = await filter_prep_samples_caller_can_read(
+            conn, caller=caller, prep_sample_idxs=[prep_sample_idx], min_tier=COHORT_MIN_TIER
+        )
+        if not access.readable:
+            raise not_found
+        row = await conn.fetchrow(
+            "SELECT md.mask_idx, md.status, md.deprecation_reason, msamp.state AS mask_state"
+            "  FROM qiita.mask_definition md"
+            "  LEFT JOIN qiita.mask_sample msamp"
+            "    ON msamp.mask_idx = md.mask_idx AND msamp.prep_sample_idx = $2"
+            " WHERE md.mask_idx = $1",
+            mask_idx,
+            prep_sample_idx,
+        )
+        exact = mask_exact_read(row, include_deprecated=body.include_deprecated)
+        if row["mask_state"] != MASK_SAMPLE_COMPLETED:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "reason": (
+                        f"{body.export_id} is not masked-complete under mask {mask_idx}"
+                        f" (mask_sample.state={row['mask_state']!r}): a covering block is"
+                        " still in flight, or the run was withdrawn as untrustworthy"
+                        " ('invalidated'). Its masked reads would be partial or unfit."
+                        " A withdrawn run is not retryable."
+                    ),
+                    "export_id": body.export_id,
+                    "mask_idx": mask_idx,
+                    "mask_state": row["mask_state"],
+                },
+            )
+        resolution = await (resolve_exact if exact else resolve_group)(
+            conn,
+            kind=DefinitionKind.MASK,
+            definition_idx=mask_idx,
+            prep_sample_idxs=[prep_sample_idx],
+            groups=await load_groups_as_of(conn, body.as_of_event),
+        )
+    resolved = resolution.samples[prep_sample_idx]
+    refusal = cohort_refusal(resolved, mask_idx)
+    if refusal is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "detail": (
+                    f"{body.export_id} does not resolve to mask {mask_idx}:"
+                    f" {resolved.state.value}"
+                    + (f" ({resolved.reason.value})" if resolved.reason else "")
+                ),
+                "reason": refusal.value,
+                "export_id": body.export_id,
+                "mask_idx": mask_idx,
+                "resolution": resolved.public().model_dump(mode="json"),
+            },
+        )
+
+    filter_ = {"prep_sample_idx": [prep_sample_idx], "mask_idx": [mask_idx]}
+    if any(not v for v in filter_.values()):
+        raise HTTPException(
+            status_code=422,
+            detail="masked-read export ticket requires a non-empty prep_sample_idx and mask_idx",
+        )
+    ticket_bytes = sign_ticket(
+        table=READ_MASKED_TABLE,
+        filter=filter_,
+        secret=signing_key,
+        ttl_seconds=_EXPORT_TICKET_TTL_SECONDS,
+    )
+    return DoGetTicketResponse(
+        ticket=base64.b64encode(ticket_bytes).decode(), decisions=resolution.decisions
+    )
