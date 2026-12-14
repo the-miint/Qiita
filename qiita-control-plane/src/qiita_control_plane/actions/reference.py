@@ -27,6 +27,7 @@ from qiita_common.models import (
     ReferenceResponse,
     ReferenceStatus,
 )
+from qiita_common.sylph_constants import SYLPH_REFERENCE_IDX_BINDING
 
 from ..definition_similarity import (
     is_definition_ref,
@@ -170,8 +171,9 @@ _WORK_TICKET_TERMINAL_STATES = TERMINAL_WORK_TICKET_STATES
 class ReferenceDeleteBlocked(Exception):
     """Raised when a reference cannot be deleted. `alignment_definitions`,
     `genome_derivations`, `derived_references`, `host_filter_profiles`,
-    `krepp_builds` (krepp builds not yet removed), `processing_runs`, `read_masks` and
-    `syndna_masks` block unconditionally (even with force); `in_flight` work tickets always block;
+    `krepp_builds` (krepp builds not yet removed), `sylph_profiles`, `processing_runs`,
+    `read_masks` and `syndna_masks` block unconditionally (even with force); `in_flight`
+    work tickets always block;
     `terminal` work tickets block only when the caller did not pass force=True."""
 
     def __init__(
@@ -185,6 +187,7 @@ class ReferenceDeleteBlocked(Exception):
         derived_references: int = 0,
         host_filter_profiles: int = 0,
         krepp_builds: int = 0,
+        sylph_profiles: int = 0,
         processing_runs: int = 0,
         read_masks: int = 0,
         syndna_masks: int = 0,
@@ -197,6 +200,7 @@ class ReferenceDeleteBlocked(Exception):
         self.derived_references = derived_references
         self.host_filter_profiles = host_filter_profiles
         self.krepp_builds = krepp_builds
+        self.sylph_profiles = sylph_profiles
         self.processing_runs = processing_runs
         self.read_masks = read_masks
         self.syndna_masks = syndna_masks
@@ -239,6 +243,13 @@ class ReferenceDeleteBlocked(Exception):
                 "take the master copy under PATH_DERIVED with it, and Qiita cannot rebuild "
                 "a krepp index. Force does not override this; remove each build first "
                 "(`qiita-admin krepp-index remove`)"
+            )
+        elif sylph_profiles:
+            reason = (
+                f"{sylph_profiles} sylph profile run(s) name it; their DuckLake"
+                " `sylph_profile` rows are keyed on its genomes, which this delete removes"
+                " when no other reference holds them, so a reference a sylph run names"
+                " cannot be deleted, with or without force"
             )
         elif processing_runs or read_masks or syndna_masks:
             parts = []
@@ -295,7 +306,8 @@ async def assert_reference_deletable(
     tickets reference it (in-flight always; terminal unless force), if any
     alignment definition aligns against it, if it asserts any genome derivation, if
     any reference was derived from it, if a host-filter profile or profile change
-    names it, or if an active processing run or read mask or a deprecated run with an
+    names it, if a krepp build of it is not removed, if a sylph profile run's params name
+    it, or if an active processing run or read mask or a deprecated run with an
     unfinished ticket names it in its settings, or any mask names it as its SynDNA
     reference (all always, even with force). Run this *before* any destructive step so a
     blocked delete touches nothing.
@@ -371,6 +383,14 @@ async def assert_reference_deletable(
         INDEX_TYPE_KREPP,
         ReferenceIndexState.REMOVED.value,
     )
+    # A sylph-profile ticket is prep_sample-scoped, so the reference_idx gate above
+    # cannot see it; the processing params name the reference, as an alignment
+    # definition's do. Blocks even with force, for the same reason.
+    sylph_profiles = await conn.fetchval(
+        "SELECT count(*) FROM qiita.processing WHERE (params->>$2)::bigint = $1",
+        reference_idx,
+        SYLPH_REFERENCE_IDX_BINDING,
+    )
     # A deprecated run counts while a ticket of it is unfinished: an amplicon ticket
     # leaves work_ticket.reference_idx NULL, so the ticket gate above cannot see it.
     processing_runs = await conn.fetchval(
@@ -399,6 +419,7 @@ async def assert_reference_deletable(
     read_masks, syndna_masks = mask_counts["other"], mask_counts["syndna"]
     if (
         alignment_definitions
+        or sylph_profiles
         or genome_derivations
         or derived_references
         or host_filter_profiles
@@ -418,6 +439,7 @@ async def assert_reference_deletable(
             derived_references=derived_references,
             host_filter_profiles=host_filter_profiles,
             krepp_builds=krepp_builds,
+            sylph_profiles=sylph_profiles,
             processing_runs=processing_runs,
             read_masks=read_masks,
             syndna_masks=syndna_masks,

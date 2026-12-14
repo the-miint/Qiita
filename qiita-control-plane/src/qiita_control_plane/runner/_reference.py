@@ -15,7 +15,6 @@ from qiita_common.models import (
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
     INDEX_TYPE_BOWTIE2,
-    INDEX_TYPE_KREPP,
     INDEX_TYPE_MINIMAP2,
     INDEX_TYPE_RYPE_ROUTER,
     ReferenceStatus,
@@ -23,7 +22,7 @@ from qiita_common.models import (
 
 import qiita_control_plane.runner as _runner_pkg
 
-from ..actions.library import export_member_genome, write_exclusion_parquet
+from ..actions.library import write_exclusion_parquet
 from ..actions.reference import (
     ReferenceNotFound,
 )
@@ -115,12 +114,19 @@ async def _resolve_reference_index_path(
       * ReferenceIndexNotBuilt (a ValueError subclass) — the reference is active
         but no `index_type` index exists yet. Narrower than the not-active case
         so `_resolve_host_filter_indexes` can treat a single missing index type
-        as "skip that stage" while still hard-failing a non-active reference."""
-    if index_type == INDEX_TYPE_KREPP:
-        # A krepp row's fs_path is relative and its build has a lifecycle; this
-        # newest-row lookup would serve a registered or retired build, and its path is
-        # relative to the orchestrator's PATH_DERIVED, not a host path.
-        raise ValueError("a krepp build is not resolved by _resolve_reference_index_path")
+        as "skip that stage" while still hard-failing a non-active reference.
+      * RuntimeError — `index_type` is neither rype nor minimap2."""
+    if index_type not in (HOST_FILTER_INDEX_TYPE_RYPE, HOST_FILTER_INDEX_TYPE_MINIMAP2):
+        # Newest-row is the rule for the host-filter indexes only. A krepp build has a
+        # lifecycle and a path relative to the orchestrator's PATH_DERIVED; a sylph
+        # database's current one is its newest build ticket's
+        # (`repositories.sylph_index.current_sylph_database`), not its newest row. Not a
+        # ValueError: callers turn one into a user-facing refusal, and every caller
+        # passes rype or minimap2, so another type is a programming error.
+        raise RuntimeError(
+            f"_resolve_reference_index_path resolves only {HOST_FILTER_INDEX_TYPE_RYPE!r}"
+            f" and {HOST_FILTER_INDEX_TYPE_MINIMAP2!r} indexes, not {index_type!r}"
+        )
     await _require_active_reference(
         pool, reference_idx, purpose=f"to resolve its {index_type!r} index"
     )
@@ -139,8 +145,17 @@ async def _resolve_reference_index_path(
     return fs_path
 
 
-def _coerce_reference_idx(value: Any, field: str) -> int:
-    """Validate a host-filter reference idx pulled from `action_context`. `type(...)
+def _schema_integer(value: Any) -> Any:
+    """`value` as an int when it is a float with no fractional part, else unchanged.
+    A JSON-schema `type: integer` admits `42.0`, so an action_context idx can arrive as
+    one; why that matters to an identity hash is on `_build_denovo_alignment_params`."""
+    if type(value) is float and value.is_integer():
+        return int(value)
+    return value
+
+
+def _coerce_positive_idx(value: Any, field: str) -> int:
+    """Validate an idx pulled from `action_context` (a reference's, a mask's). `type(...)
     is int` (not isinstance) rejects a JSON bool — an int subclass — rather than
     silently treating it as 0/1. Raises a SUBMISSION BAD_INPUT on a missing /
     non-positive / wrong-typed value."""
@@ -247,7 +262,7 @@ async def _resolve_host_filter_two_reference(
     bound: dict[str, Path] = {
         "host_rype_path": await _resolve_required_host_index(
             pool,
-            _coerce_reference_idx(rype_idx, "host_rype_reference_idx"),
+            _coerce_positive_idx(rype_idx, "host_rype_reference_idx"),
             HOST_FILTER_INDEX_TYPE_RYPE,
             "host_rype_reference_idx",
         )
@@ -255,7 +270,7 @@ async def _resolve_host_filter_two_reference(
     if minimap2_idx is not None:
         bound["host_minimap2_path"] = await _resolve_required_host_index(
             pool,
-            _coerce_reference_idx(minimap2_idx, "host_minimap2_reference_idx"),
+            _coerce_positive_idx(minimap2_idx, "host_minimap2_reference_idx"),
             HOST_FILTER_INDEX_TYPE_MINIMAP2,
             "host_minimap2_reference_idx",
         )
@@ -269,9 +284,9 @@ async def _resolve_syndna_index(
 ) -> dict[str, Path]:
     """Resolve the syndna spike-in minimap2 index when syndna is enabled, else {}.
 
-    A syndna reference is just another **minimap2** reference —
-    `_resolve_reference_index_path` is generic on `index_type`, so no new index type,
-    builder, or `derived_store` path is needed. Binds `syndna_minimap2_path` for the
+    A syndna reference is a **minimap2** reference, one of the types
+    `_resolve_reference_index_path` resolves, so no new index type, builder, or
+    `derived_store` path is needed. Binds `syndna_minimap2_path` for the
     syndna step's input. (The spike-in inserts are the subject sequences; a read
     aligning to one at high identity is a spike-in — see `jobs/syndna.py`.)
 
@@ -292,7 +307,7 @@ async def _resolve_syndna_index(
     return {
         SYNDNA_MINIMAP2_BINDING: await _resolve_required_host_index(
             pool,
-            _coerce_reference_idx(syndna_idx, "syndna_reference_idx"),
+            _coerce_positive_idx(syndna_idx, "syndna_reference_idx"),
             HOST_FILTER_INDEX_TYPE_MINIMAP2,
             "syndna_reference_idx",
         )
@@ -307,7 +322,7 @@ async def _resolve_host_filter_legacy(
     `host_reference_idx` names ONE active reference; bind whichever of its
     rype/minimap2 indexes exist (>=1 required; a missing one skips that stage).
     Preserved for 1.1.0 back-compat. See `_resolve_host_filter_indexes`."""
-    host_reference_idx = _coerce_reference_idx(host_reference_idx, "host_reference_idx")
+    host_reference_idx = _coerce_positive_idx(host_reference_idx, "host_reference_idx")
 
     # Resolve each index type independently: a host reference may carry only one
     # (rype-only / minimap2-only). A missing index type (ReferenceIndexNotBuilt)
@@ -481,7 +496,7 @@ async def _resolve_sharded_align_index_bindings(
         )
     try:
         router_paths, shard_directory = await _resolve_sharded_align_indexes(
-            pool, _coerce_reference_idx(reference_idx, "align_reference_idx"), str(aligner)
+            pool, _coerce_positive_idx(reference_idx, "align_reference_idx"), str(aligner)
         )
     except ReferenceNotFound as exc:
         raise _submission_bad_input(
@@ -791,11 +806,6 @@ async def _resolve_sortmerna_ref(
 # sylph database build inputs
 # =============================================================================
 
-# The reference's `(feature_idx, genome_idx)` pairs (`export_member_genome`), which
-# `build_sylph_index` groups contigs into genomes by. A name of its own, not
-# `GENOME_MAP_PATH_BINDING`: declaring that one routes a reference ticket into the
-# feature-table resolver.
-SYLPH_GENOME_MAP_BINDING = "sylph_genome_map_path"
 # The resolved exclusion set, one `feature_idx` per row; `_stage_sylph_build_inputs`
 # says which moment it is taken at.
 SYLPH_EXCLUDED_FEATURE_BINDING = "sylph_excluded_feature_path"
@@ -804,19 +814,20 @@ SYLPH_EXCLUDED_FEATURE_BINDING = "sylph_excluded_feature_path"
 async def _stage_sylph_build_inputs(
     pool: asyncpg.Pool, reference_idx: int, workspace: Path
 ) -> dict[str, Path]:
-    """Stage what `build_sylph_index` builds from: the reference's genome map and the
-    exclusion set.
+    """Stage the exclusion set `build_sylph_index` leaves out of the database (the job
+    streams the genome map itself).
 
-    The build leaves every excluded feature out of the database: a genome-level block
-    drops the genome, and a feature-level block drops that contig from its genome. An
-    exclusion added after a build is in no database until `build-sylph-index` runs
-    again.
+    The set is resolved to features, so a genome-level block leaves out every feature
+    of the genome, and with them each such feature's pair with any other genome that
+    holds it: a contig two genomes share leaves both when one of them is blocked. A
+    feature-level block leaves out that contig from every genome. An exclusion added
+    after a build is in no database until `build-sylph-index` runs again.
 
-    Both files are taken at the ticket's first dispatch and reused as they are on every
+    The file is taken at the ticket's first dispatch and reused as it is on every
     later one. The pre-loop resolvers run again on a startup resume and a `/run`
     redrive, and a resumed ticket can re-attach to a SLURM attempt that is reading
-    these files. Each is written under a temporary name and renamed into place, so a
-    file that exists is a whole one.
+    it. It is written under a temporary name and renamed into place, so a file that
+    exists is a whole one.
 
     Refuses a reference that is not `active` (the build reads its sequences from the
     lake) and one with no (feature, genome) pair, since sylph profiles genomes.
@@ -824,11 +835,9 @@ async def _stage_sylph_build_inputs(
     await _require_active_reference_for_submission(
         pool, reference_idx, purpose="to build a sylph database from"
     )
-    bindings = {
-        SYLPH_GENOME_MAP_BINDING: workspace / "sylph_genome_map.parquet",
-        SYLPH_EXCLUDED_FEATURE_BINDING: workspace / "sylph_excluded_feature.parquet",
-    }
-    if all(path.exists() for path in bindings.values()):
+    excluded = workspace / "sylph_excluded_feature.parquet"
+    bindings = {SYLPH_EXCLUDED_FEATURE_BINDING: excluded}
+    if excluded.exists():
         return bindings
     if not await pool.fetchval(
         "SELECT EXISTS (SELECT 1" + GENOME_MAP_PAIRS_SQL + ")", reference_idx
@@ -838,11 +847,6 @@ async def _stage_sylph_build_inputs(
             " is built from genomes"
         )
     workspace.mkdir(parents=True, exist_ok=True)
-    genome_map = bindings[SYLPH_GENOME_MAP_BINDING]
-    staging = genome_map.with_name(genome_map.name + ".partial")
-    await export_member_genome(pool, reference_idx, staging)
-    staging.replace(genome_map)
-    excluded = bindings[SYLPH_EXCLUDED_FEATURE_BINDING]
     staging = excluded.with_name(excluded.name + ".partial")
     await asyncio.to_thread(write_exclusion_parquet, await resolve_excluded_features(pool), staging)
     staging.replace(excluded)

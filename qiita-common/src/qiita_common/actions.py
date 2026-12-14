@@ -224,6 +224,14 @@ ESTIMATE_FEATURE_TABLE_ACTION_ID = "estimate-feature-table"
 # readers that key on the constant above key on this one.
 ALIGN_DENOVO_ACTION_ID = "align-denovo"
 
+# The sylph profile action's bare id (workflows/sylph-profile/<version>.yaml). Its
+# action_context names the reference whose sylph database it reads
+# (`sylph_reference_idx`), so a reader asking "which unfinished tickets may read this
+# database" keys on it. The runner recognizes the workflow by its
+# `finalize-sylph-sample` step instead; a second workflow declaring that step would be
+# one this id does not name, and such a reader would need it too.
+SYLPH_PROFILE_ACTION_ID = "sylph-profile"
+
 
 class Audience(BaseModel):
     """Who may invoke this action — answers "may invoke", not "may execute".
@@ -514,7 +522,7 @@ def action_threads_processing_idx(steps: Iterable[WorkflowEntry]) -> bool:
     """True iff some entry threads PROCESSING_IDX_BINDING through its `params:`.
 
     The single statement of the rule, for the two sites that have to agree on
-    it: `ActionDefinition._assembly_gate_declares_a_processing_identity` below
+    it: `ActionDefinition._processing_keyed_gate_declares_a_processing_identity` below
     refuses an action declaring the terminal `finalize-assembly-sample` entry
     without it, and the control-plane runner mints the run identity before its
     step loop when it holds (`runner._processing._workflow_needs_processing`).
@@ -665,28 +673,30 @@ class ActionDefinition(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _assembly_gate_declares_a_processing_identity(self) -> ActionDefinition:
-        # The qiita.assembly_sample gate row is keyed on (processing_idx,
-        # prep_sample), and the runner mints that processing_idx only when some
-        # entry threads PROCESSING_IDX_BINDING through its `params:`. An action
-        # that declares the terminal gate action without that thread has no key
-        # to write the row under, so every ticket it accepts assembles behind a
+    def _processing_keyed_gate_declares_a_processing_identity(self) -> ActionDefinition:
+        # The qiita.assembly_sample and qiita.sylph_sample gate rows are keyed on
+        # (processing_idx, prep_sample), and the runner mints that processing_idx only
+        # when some entry threads PROCESSING_IDX_BINDING through its `params:`. An
+        # action that declares one of their terminal gate actions without that thread
+        # has no key to write the row under, so every ticket it accepts runs behind a
         # gate no write ever materializes. Both halves are static properties of
-        # `steps`, so reject the pair here: the load sweep the test suite runs
-        # over `workflows/` fails on a YAML mistake, and `_fetch_action`'s
-        # model_validate applies the same refusal to a qiita.action row. The
-        # runner repeats the check per ticket; this site owns the argument.
-        declares_gate = any(
-            isinstance(e, WorkflowAction) and e.name == LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE
-            for e in self.steps
-        )
-        if declares_gate and not action_threads_processing_idx(self.steps):
-            raise ValueError(
-                f"an action declaring the {LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE} "
-                f"entry must thread {PROCESSING_IDX_BINDING!r} through some step's "
-                "`params:` — the gate row is keyed on the processing_idx that "
-                "threading mints"
+        # `steps`, so reject the pair here: the load sweep the test suite runs over
+        # `workflows/` fails on a YAML mistake, and `_fetch_action`'s model_validate
+        # applies the same refusal to a qiita.action row. The runner repeats the
+        # check per ticket; this site owns the argument.
+        for gate in (
+            LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE,
+            LibraryPrimitive.FINALIZE_SYLPH_SAMPLE,
+        ):
+            declares_gate = any(
+                isinstance(e, WorkflowAction) and e.name == gate for e in self.steps
             )
+            if declares_gate and not action_threads_processing_idx(self.steps):
+                raise ValueError(
+                    f"an action declaring the {gate} entry must thread"
+                    f" {PROCESSING_IDX_BINDING!r} through some step's `params:` — the"
+                    " gate row is keyed on the processing_idx that threading mints"
+                )
         return self
 
     @model_validator(mode="after")
@@ -697,7 +707,7 @@ class ActionDefinition(BaseModel):
         # identity whose rows carry a different one. The runner mints it off the
         # terminal gate action itself, so what needs asserting here is the other half:
         # that some step is handed it. Same shape, and the same reason, as
-        # `_assembly_gate_declares_a_processing_identity` above.
+        # `_processing_keyed_gate_declares_a_processing_identity` above.
         declares_gate = any(
             isinstance(e, WorkflowAction) and e.name == LibraryPrimitive.FINALIZE_ALIGNMENT_SAMPLE
             for e in self.steps

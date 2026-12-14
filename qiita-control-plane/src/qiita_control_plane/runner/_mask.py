@@ -15,7 +15,11 @@ from qiita_common.hashing import canonical_params_hash
 
 from ..actions.library import complete_empty_mask_sample
 from ..actions.reference import NamedReferenceMissing, hold_named_references
-from ..repositories.block import MaskSampleInvalidated
+from ..repositories.block import (
+    MASK_SAMPLE_COMPLETED,
+    MaskSampleInvalidated,
+    fetch_mask_sample_state,
+)
 from ..repositories.definition_hold import MintHoldExhausted, mint_and_hold
 from ..repositories.mask_definition import (
     ADAPTER_HASH_SCHEME_SEQUENCE_HASH,
@@ -24,13 +28,19 @@ from ..repositories.mask_definition import (
     RESOLVED_SYNDNA_KEY,
     SYNDNA_REFERENCE_IDX_KEY,
     MaskDefinitionDeprecated,
+    fetch_mask_definition_by_idx,
     lock_active_mask,
     mint_mask_definition,
 )
 from ..repositories.reference_membership import reference_sequence_set_hash
 from ._base import _log, _workflow_declares_action
 from ._record import fail_exhausted_hold, record_minted
-from ._reference import QC_ADAPTER_BINDING, _resolve_qc_adapters
+from ._reference import (
+    QC_ADAPTER_BINDING,
+    _coerce_positive_idx,
+    _resolve_qc_adapters,
+    _schema_integer,
+)
 from ._upload import _submission_bad_input
 
 # =============================================================================
@@ -695,3 +705,67 @@ async def _record_mask_gate_empty(
             prep_sample_idx,
             mask_idx,
         )
+
+
+async def _require_mask_completed(
+    pool: asyncpg.Pool, *, mask_idx: int, prep_sample_idx: int, binding: str
+) -> None:
+    """Refuse the submission unless the prep_sample's pass-set under `mask_idx` is
+    complete. `binding` is the action_context key that named the mask, for the refusal.
+
+    Reads the gate, whose contract `fetch_mask_sample_state` states; the invariant
+    there is that a consumer which must not read an absent, partial or withdrawn
+    pass-set proceeds on 'completed' alone. A per-prep_sample workflow whose job streams
+    the pass-set is such a consumer: a 'pending' row would hand it a fraction of the
+    prep_sample's reads and record the result as the whole of it.
+
+    `routes/read_masked.py` applies the same gate when it mints the DoGet ticket, but
+    that runs when the job asks for it — from a compute node already holding its
+    allocation, and after the runner has written the ticket's columns and a gate row
+    at 'pending' that no reconcile sweeps. Checking here refuses the submission before
+    any of that. `_read_ingest` checks the same gate before its own read stream for the
+    same reason.
+    """
+    state = await fetch_mask_sample_state(pool, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx)
+    if state != MASK_SAMPLE_COMPLETED:
+        raise _submission_bad_input(
+            f"{binding} {mask_idx} is not masked-complete for prep_sample "
+            f"{prep_sample_idx} (mask_sample.state={state!r}); its pass-set is this "
+            "workflow's input, and an absent or partial one would process a fraction "
+            "of the prep_sample's reads as though it were all of them. Resubmit once "
+            "masking is completed."
+        )
+
+
+async def _consume_mask(
+    pool: asyncpg.Pool,
+    *,
+    work_ticket_idx: int,
+    prep_sample_idx: int,
+    bound: dict[str, Any],
+    binding: str,
+    purpose: str,
+) -> int:
+    """The mask a per-prep_sample workflow reads the pass-set of, named by `binding` in
+    action_context, once it is known to exist and to have completed for the prep_sample;
+    recorded on the ticket as a consumed mask (`_persist_mask_idx`) and returned.
+    `purpose` says what the mask selects, for the refusal of a missing one. An
+    integral float (`99.0`, which `type: integer` admits) is read as its int.
+
+    Every refusal comes before the ticket column is written: none of them is a
+    terminal exit that is not a failure, which is what the column is written early
+    for."""
+    if bound.get(binding) is None:
+        raise _submission_bad_input(
+            f"this workflow requires {binding!r} in action_context: it selects {purpose}"
+        )
+    mask_idx = _coerce_positive_idx(_schema_integer(bound[binding]), binding)
+    if await fetch_mask_definition_by_idx(pool, mask_idx) is None:
+        raise _submission_bad_input(
+            f"action_context names {binding} {mask_idx}, which does not exist"
+        )
+    await _require_mask_completed(
+        pool, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx, binding=binding
+    )
+    await _persist_mask_idx(pool, work_ticket_idx, mask_idx)
+    return mask_idx

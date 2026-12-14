@@ -1,4 +1,5 @@
-"""Tests for the self-hosted OpenAPI docs surface.
+"""Tests for the self-hosted OpenAPI docs surface, and for what the spec and
+routing say about the lookup routes.
 
 FastAPI's default `/docs` and `/redoc` pull Swagger UI / ReDoc JS+CSS from
 the jsdelivr CDN, which renders blank behind a strict CSP or on a host (or
@@ -18,10 +19,9 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_BIOSAMPLE_LOOKUP,
-    URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-    URL_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID,
+    URL_BIOSAMPLE_PREFIX,
     URL_STUDY_LOOKUP,
-    URL_STUDY_LOOKUP_BY_ACCESSION,
+    URL_STUDY_PREFIX,
 )
 
 # Substrings that betray a leak back to an external CDN / font host. The
@@ -61,24 +61,31 @@ async def test_openapi_schema_served():
     assert len(body["paths"]) > 0
 
 
-@pytest.mark.parametrize(
-    ("url", "deprecated"),
-    [
-        (URL_STUDY_LOOKUP_BY_ACCESSION, True),
-        (URL_BIOSAMPLE_LOOKUP_BY_ACCESSION, True),
-        (URL_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID, True),
-        (URL_STUDY_LOOKUP, False),
-        (URL_BIOSAMPLE_LOOKUP, False),
-    ],
-)
-async def test_openapi_schema_served_marks_lookups_deprecated(url, deprecated):
-    """Tests the case where a lookup route is superseded: the spec marks its
-    POST operation deprecated, and leaves its replacement unmarked."""
+@pytest.mark.parametrize("url", [URL_STUDY_LOOKUP, URL_BIOSAMPLE_LOOKUP])
+async def test_openapi_schema_served_lookups_not_deprecated(url):
+    """Tests the case where a lookup route is current: the spec leaves its POST
+    operation unmarked."""
     async with _client() as ac:
         r = await ac.get("/openapi.json")
     assert r.status_code == 200
-    operation = r.json()["paths"][url]["post"]
-    assert operation.get("deprecated", False) is deprecated
+    assert r.json()["paths"][url]["post"].get("deprecated", False) is False
+
+
+# These paths have no constants; the segments are spelled here.
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"{URL_STUDY_PREFIX}/lookup-by-accession",
+        f"{URL_BIOSAMPLE_PREFIX}/lookup-by-accession",
+        f"{URL_BIOSAMPLE_PREFIX}/lookup-by-matrix-tube-id",
+    ],
+)
+async def test_removed_lookup_routes_answer_405(url):
+    """Tests the case where a client still POSTs to a removed lookup route: the
+    path still matches an `{idx}` route, which takes no POST, so it answers 405."""
+    async with _client() as ac:
+        r = await ac.post(url, json={})
+    assert (r.status_code, r.json()) == (405, {"detail": "Method Not Allowed"})
 
 
 async def test_swagger_ui_served_from_local_assets():

@@ -345,8 +345,9 @@ async def delete_sequenced_pool_cascade(
         above cannot reach them) then the blocks themselves (→ block_member
         CASCADEs; a block is planned per (pool, mask/alignment), so every block
         covering one of this pool's samples is this pool's) →
-      mask_sample + alignment_sample + assembly_sample + amplicon_sample
-        (per-(mask/alignment/assembly/amplicon, prep_sample) completion gates) →
+      mask_sample + alignment_sample + assembly_sample + amplicon_sample +
+        sylph_sample (per-(mask/alignment/assembly/amplicon/sylph, prep_sample)
+        completion gates) →
       assembly_membership.genome_idx detach + the assembly genomes it pointed at →
       prep_sample (→ sequence_range and assembly_membership CASCADE) →
       sequenced_pool.
@@ -468,6 +469,10 @@ async def delete_sequenced_pool_cascade(
     )
     await conn.execute(
         "DELETE FROM qiita.amplicon_sample WHERE prep_sample_idx = ANY($1::bigint[])",
+        prep_sample_idxs,
+    )
+    await conn.execute(
+        "DELETE FROM qiita.sylph_sample WHERE prep_sample_idx = ANY($1::bigint[])",
         prep_sample_idxs,
     )
     # Detach before deleting the genomes: the FK is NO ACTION, so a genome with a

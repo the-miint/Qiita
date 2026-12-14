@@ -13,6 +13,7 @@ import asyncpg
 from qiita_common.models import AmpliconSampleState
 
 from . import gate_state_literal, require_transaction
+from ._sample_gate import open_gate_rows_pending
 
 AMPLICON_SAMPLE_PENDING = gate_state_literal("pending", AmpliconSampleState)
 AMPLICON_SAMPLE_COMPLETED = gate_state_literal("completed", AmpliconSampleState)
@@ -61,22 +62,15 @@ async def assert_pool_samples_completed(
 async def create_amplicon_samples_pending(
     conn: asyncpg.Connection, *, processing_idx: int, prep_sample_idxs: list[int]
 ) -> None:
-    """Materialize the run's gate rows at 'pending' for `prep_sample_idxs`.
-
-    Idempotent, and asymmetric on re-entry: a row a previous run of the same
-    identity left 'no_data' reopens to 'pending' (this run has not finished), while
-    one it left 'completed' stays — that run's ASVs are already in the lake, and a
-    later run counting none for the sample must not remove them."""
-    require_transaction(conn)
-    await conn.execute(
-        "INSERT INTO qiita.amplicon_sample (processing_idx, prep_sample_idx, state)"
-        " SELECT $1, unnest($2::bigint[]), $3"
-        " ON CONFLICT (processing_idx, prep_sample_idx) DO UPDATE SET state = $3"
-        "   WHERE qiita.amplicon_sample.state = $4",
-        processing_idx,
-        prep_sample_idxs,
-        AMPLICON_SAMPLE_PENDING,
-        AMPLICON_SAMPLE_NO_DATA,
+    """Materialize the run's gate rows at 'pending' for `prep_sample_idxs`
+    (`_sample_gate.open_gate_rows_pending` says what re-entry does)."""
+    await open_gate_rows_pending(
+        conn,
+        table="qiita.amplicon_sample",
+        processing_idx=processing_idx,
+        prep_sample_idxs=prep_sample_idxs,
+        pending=AMPLICON_SAMPLE_PENDING,
+        no_data=AMPLICON_SAMPLE_NO_DATA,
     )
 
 
