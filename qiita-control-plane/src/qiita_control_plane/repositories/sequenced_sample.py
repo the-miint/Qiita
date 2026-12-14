@@ -53,8 +53,8 @@ from .study_access import CallerMetadataTiers
 # via GENERATED ALWAYS AS so no caller passes it there.
 _PROCESSING_KIND_SEQUENCED = "sequenced"
 
-# The sequenced_samples every pool read counts, a download roster's and each pool
-# rollup's: not retired and not ENA-flagged (aliases `ss`, `ps`).
+# A sequenced_sample that reads list and count: its prep_sample is not retired and
+# it is not ENA-flagged (aliases `ss`, `ps`).
 ACTIVE_POOL_SAMPLE = "ps.retired = false AND ss.ena_status IS NULL"
 
 # The SequencedSampleListItem projection, shared verbatim by the pool- and
