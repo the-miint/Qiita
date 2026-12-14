@@ -233,6 +233,9 @@ def test_write_read_parts_replaces_an_earlier_copy(tmp_path):
     read_staging.write_read_parts(src, 42, 100, out, tmp_path, 1, 1)
     read_staging.write_read_parts(src, 42, 100, out, tmp_path, 1, 1)
     assert [r["sequence_idx"] for r in _read_out(out)] == list(range(100, 110))
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("read.parquet")) == [
+        "read.parquet"
+    ], "the earlier copy, moved aside, is gone"
 
 
 def test_link_read_parts_links_each_part_or_a_single_file(tmp_path):

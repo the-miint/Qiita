@@ -284,3 +284,16 @@ def test_parquet_source_reads_a_file_or_a_directory_of_parts(tmp_path):
         assert count(parts) == 12
     with pytest.raises(ValueError, match="unsafe"):
         parquet_source(tmp_path / "it's")
+
+
+def test_remove_parquet_source_removes_a_file_or_a_directory_of_parts(tmp_path):
+    single = tmp_path / "one.parquet"
+    single.write_bytes(b"PAR1")
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    (parts / "part_00000.parquet").write_bytes(b"PAR1")
+    parquet.remove_parquet_source(single)
+    parquet.remove_parquet_source(parts)
+    assert not single.exists() and not parts.exists()
+    with pytest.raises(FileNotFoundError):
+        parquet.remove_parquet_source(single)

@@ -17,7 +17,6 @@ Two things this delete deliberately does NOT touch:
 from __future__ import annotations
 
 import logging
-import shutil
 from pathlib import Path
 
 import asyncpg
@@ -27,6 +26,7 @@ from qiita_common.models import (
     TERMINAL_WORK_TICKET_STATES,
     WorkTicketState,
 )
+from qiita_common.parquet import remove_parquet_source
 
 from ..repositories.sequenced_sample import fetch_pool_prep_sample_idxs
 
@@ -532,10 +532,7 @@ def reap_staged_reads(staging_root: Path | None, prep_sample_idxs: list[int]) ->
         path = compute_reads_staging_path(staging_root, prep_sample_idx)
         try:
             try:
-                if path.is_dir():
-                    shutil.rmtree(path)
-                else:
-                    path.unlink()
+                remove_parquet_source(path)
                 reaped += 1
             except FileNotFoundError:
                 pass  # already gone — idempotent

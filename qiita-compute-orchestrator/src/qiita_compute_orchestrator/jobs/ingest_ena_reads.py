@@ -22,7 +22,7 @@ were numbered from (`_ReadSource`). A failed run's reason gives each source's an
 
 For every `(prep_sample_idx, ena_run_accession)` in the runner-staged
 `ena_run_map.parquet` roster, fetch that run's reads, mint a contiguous
-`sequence_idx` range from the control plane, and write them as `read.parquet` —
+`sequence_idx` range from the control plane, and write them as sorted parts —
 the same mint-then-sort-and-assign pipeline as `ingest_reads` (`..read_staging`).
 Two-write-target and idempotent/re-runnable semantics are identical too.
 

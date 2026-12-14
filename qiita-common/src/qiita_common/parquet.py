@@ -1,5 +1,6 @@
 """Shared Parquet helpers used across qiita services."""
 
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -128,3 +129,12 @@ def parquet_source(path: Path) -> str:
     `*.parquet` files are one data set's parts. Checked by `validate_parquet_path`, for
     the same SQL-literal reason."""
     return validate_parquet_path(path / "*.parquet" if path.is_dir() else path)
+
+
+def remove_parquet_source(path: Path) -> None:
+    """Remove `path`, a data set `parquet_source` reads: one Parquet file or a directory
+    of parts. Raises FileNotFoundError when there is neither."""
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()

@@ -21,16 +21,16 @@ embeds the roster in the bcl-convert ticket's action_context and the
 runner materializes it (`_resolve_sample_map`), exactly as it
 materializes the QC adapter set.
 
-**Two write targets per sample** (one inode, hardlinked):
-  1. `<read_staging_dir>/read/<prep_sample_idx>.parquet` — a part file a
-     downstream `register-files` step loads into the DuckLake `read`
+**Two write targets per prep_sample** (hardlinked, one inode per part):
+  1. `<read_staging_dir>/read/<prep_sample_idx>_part_NNNNN.parquet` — the part
+     files a downstream `register-files` step loads into the DuckLake `read`
      table (its subdir-of-parts -> one-table convention).
   2. `compute_reads_staging_path(reads_staging_root, prep_sample_idx)` —
-     `<root>/reads/<prep_sample_idx>/read.parquet`, the durable,
-     prep_sample-addressable copy the read-mask workflow binds as
-     `reads`. Written first; (1) is `os.link`ed to it, so registration
-     and the durable copy share one inode and a register-time unlink of
-     the part can't drop the durable read.
+     `<root>/reads/<prep_sample_idx>/read.parquet/`, the durable,
+     prep_sample-addressable directory of parts the read-mask workflow binds
+     as `reads`. Written first; each part of (1) is `os.link`ed to one of it
+     (`read_staging.link_read_parts`), so a register-time unlink of a part
+     can't drop the durable read.
 
 **Idempotent / re-runnable.** A sample whose durable `read.parquet`
 already exists is skipped (its range was minted and reads written on a

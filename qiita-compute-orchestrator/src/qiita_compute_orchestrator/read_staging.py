@@ -18,7 +18,7 @@ import shutil
 from pathlib import Path
 
 import duckdb
-from qiita_common.parquet import validate_parquet_path
+from qiita_common.parquet import remove_parquet_source, validate_parquet_path
 
 from .miint import (
     PARQUET_OPTS_AT_REST,
@@ -34,9 +34,10 @@ from .miint import (
 # ORDER BY sorts at most this much, so a part's sort is bounded by it rather than by
 # the prep_sample, while it stays far above `ROW_GROUP_SIZE_BYTES` so each part still
 # holds many row groups. Measured at the fastq step's settings (7 GB, 8 threads) on
-# 2.4 GB of short reads and 3.9 GB of HiFi reads: 2 GiB and 4 GiB parts, or one part
-# whenever the payload fits half the memory limit, were no faster, and the larger
-# sorts spilled up to 0.8 GB where 1 GiB parts spilled nothing.
+# DuckDB 2.0.0, one 14-core workstation, over intermediates whose payload is 1.6 GB
+# (Illumina) and 2.4 GB (PacBio HiFi): 2 GiB and 4 GiB parts, or one part whenever
+# the payload fits half the memory limit, were no faster, and the larger sorts spilled
+# up to 0.8 GB where 1 GiB parts spilled nothing.
 READ_PART_TARGET_BYTES = 1024**3
 
 
@@ -107,6 +108,7 @@ def write_read_parts(
     must only ever appear whole."""
     where_clause = f" WHERE {where_sql}" if where_sql else ""
     partial_dir = out_dir.parent / f"{out_dir.name}.partial"
+    old_dir = out_dir.parent / f"{out_dir.name}.old"
     _remove(partial_dir)
     source = str(intermediate_path)
     try:
@@ -149,20 +151,24 @@ def write_read_parts(
                 f"wrote {written} reads across {parts} part(s) from a source of {count}: "
                 "the local-index slicing dropped rows (is the index still dense?)"
             )
-        _remove(out_dir)
+        # Move an earlier copy aside rather than delete it first, so the durable path
+        # is missing only between two renames, not for a whole directory's removal.
+        _remove(old_dir)
+        if out_dir.exists():
+            os.replace(out_dir, old_dir)
         os.replace(partial_dir, out_dir)
+        _remove(old_dir)
         return parts
     finally:
         _remove(partial_dir)
 
 
 def _remove(path: Path) -> None:
-    """Remove `path`, a directory of parts or a single file (what an earlier copy, or
-    a partial one, may be), if it exists."""
-    if path.is_dir():
-        shutil.rmtree(path)
-    else:
-        path.unlink(missing_ok=True)
+    """Remove `path` (a directory of parts or a single file), if it exists."""
+    try:
+        remove_parquet_source(path)
+    except FileNotFoundError:
+        pass
 
 
 def hardlink(src: Path, dst: Path) -> None:

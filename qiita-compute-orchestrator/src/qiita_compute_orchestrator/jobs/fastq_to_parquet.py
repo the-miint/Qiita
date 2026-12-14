@@ -28,7 +28,7 @@ authors stage inputs onto an immutable shared filesystem region (the
 orchestrator never writes back to the input path).
 
 Schema (each part sorted by sequence_idx, and every part's range below the next's —
-prep_sample_idx is a per-sample constant, so it adds nothing to the sort; this is the
+prep_sample_idx is a per-prep_sample constant, so it adds nothing to the sort; this is the
 DuckLake `read` table's join key) — uses miint's native column names so the file
 round-trips through read_fastx-shaped consumers without aliasing:
 

@@ -5,7 +5,7 @@ I1 index, and reads that convert_dir's I1/R1/R2 FASTQs directly.
 
 Two halves: demux (build the Golay cloud, pair I1 against R1/R2 by record order with
 I1 reverse-complemented, assign each read to its prep_sample) and ingest (mint a
-sequence_idx range per prep_sample, write the sorted read.parquet). The I1 index keys the
+sequence_idx range per prep_sample, write its reads as sorted parts). The I1 index keys the
 record, so R1 and R2 land under the same prep_sample; R2 is persisted as
 sequence2/qual2 in `read` (deblur is R1-only, matching the GG2 V4 catalog).
 

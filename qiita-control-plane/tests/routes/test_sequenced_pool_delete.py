@@ -914,7 +914,8 @@ async def test_delete_pool_reaps_staged_reads(
     staged = compute_reads_staging_path(tmp_path, ids["prep_sample_idx"])
     staged.parent.mkdir(parents=True, exist_ok=True)
     staged.write_bytes(b"PAR1-fake")
-    # The reap runs off the event loop's thread.
+    # The reap runs off the event loop's thread, which runs this test body too.
+    loop_thread = threading.current_thread()
     from qiita_control_plane.routes import sequencing_run
 
     reaped_on = []
@@ -931,7 +932,7 @@ async def test_delete_pool_reaps_staged_reads(
         assert resp.json()["staged_reads_reaped"] == 1
         assert not staged.exists()
         assert not staged.parent.exists()  # empty per-sample dir removed too
-        assert reaped_on and reaped_on[0] is not threading.main_thread()
+        assert reaped_on and reaped_on[0] is not loop_thread
     finally:
         _install_settings(app)  # restore the no-staging default for other tests
         await _cleanup(postgres_pool, ids)
