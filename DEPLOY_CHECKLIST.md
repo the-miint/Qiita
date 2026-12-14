@@ -27,7 +27,7 @@ _None yet._
 
 ### 4. Deploy
 
-- `[admin]` **Data planes on other hosts run this build before jobs resume.** Native jobs and the control plane now fail a DoGet stream that does not end with the data plane's row count, which a data plane on the previous build does not send. If `QIITA_DATA_PLANE_PEERS` in `/etc/qiita/data-plane.env` names other hosts, deploy this build to them in the same window, since `activate.sh` does not restart peers. A native job that starts between the checkout update (step 1 of `make redeploy`) and the deploy's verify can fail the same way; after the deploy verifies, list failed tickets with `qiita ticket list --state failed --all --limit 500`, and re-run each one whose `updated_at` falls between the pull and the verify with `qiita ticket run <work_ticket_idx>`.
+- `[admin]` **Every data plane runs this build before jobs resume.** Native jobs, the control plane and the CLIs now fail a DoGet stream that does not end with the data plane's row count, which a data plane on the previous build does not send. If `QIITA_DATA_PLANE_PEERS` in `/etc/qiita/data-plane.env` names other hosts, deploy this build to them in the same window, since `activate.sh` does not restart peers. A native job that starts between the checkout update (step 1 of `make redeploy`) and the deploy's verify can fail the same way; after the deploy verifies, list failed tickets with `qiita ticket list --state failed --all --limit 500`, and re-run each one whose `updated_at` falls between the pull and the verify with `qiita ticket run <work_ticket_idx>`. A `qiita` or `qiita-admin` installed after this merges fails its exports and builds against a data plane still on the previous build; one installed before keeps working after the deploy (an old client reads the row-count batch as zero more rows).
 
 ### 5. Verify
 
@@ -40,8 +40,6 @@ _None yet._
 
 ### Notes (no host action)
 
-- A `qiita` or `qiita-admin` installed after this merges fails its exports and builds against a data plane that has not been deployed yet; one installed before keeps working after the deploy (the data plane keeps `count_doget`, and an old client reads the row-count batch as zero more rows).
-- `POST /reference/{reference_idx}/ticket/doget` takes an optional `columns` projection (`reference_sequences` takes one; any other table answers 422 to it); a request without it signs the same ticket as before.
 - (#1042) `GET /biosample/{biosample_idx}/study/list` admits any caller who may read the biosample and lists only the studies they may read (no `study_idx` where only a public default admits them); a retired biosample answers 404 to admins too. Both sample study lists add `export_entity_id`, `title` and `record_view` to each row.
 - (#1062) `POST /sequencing-run/{R}/sequenced-pool/{P}/sequenced-sample` and `PATCH /sequenced-sample/{idx}` answer `422` to an `ena_run_accession` that is not a run accession (`SRR`/`ERR`/`DRR` followed by digits). Rows already stored are not touched.
 
