@@ -102,10 +102,11 @@ def write_read_parts(
     holding, a slice would silently drop rows, so the parts' row count is checked
     against the source's before anything is published.
 
-    **Atomic publish.** The parts land in a `.partial` sibling directory, which is
-    renamed onto `out_dir` once complete, replacing what was there. `out_dir` is also
-    the caller's retry sentinel (a prep_sample whose durable copy exists is skipped), so it
-    must only ever appear whole."""
+    **Publish whole.** The parts land in a `.partial` sibling directory, which is
+    renamed onto `out_dir` once complete; an earlier copy is first moved aside to a
+    `.old` sibling and removed after. `out_dir` is also the caller's retry sentinel (a
+    prep_sample whose durable copy exists is skipped), so it must only ever appear
+    whole."""
     where_clause = f" WHERE {where_sql}" if where_sql else ""
     partial_dir = out_dir.parent / f"{out_dir.name}.partial"
     old_dir = out_dir.parent / f"{out_dir.name}.old"
@@ -151,8 +152,8 @@ def write_read_parts(
                 f"wrote {written} reads across {parts} part(s) from a source of {count}: "
                 "the local-index slicing dropped rows (is the index still dense?)"
             )
-        # Move an earlier copy aside rather than delete it first, so the durable path
-        # is missing only between two renames, not for a whole directory's removal.
+        # Moved aside rather than deleted first, so the durable path is missing only
+        # between two renames.
         _remove(old_dir)
         if out_dir.exists():
             os.replace(out_dir, old_dir)
