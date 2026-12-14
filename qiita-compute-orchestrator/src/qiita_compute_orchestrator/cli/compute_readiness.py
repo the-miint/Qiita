@@ -303,6 +303,9 @@ def build_probe_script(*, path_scratch: str) -> str:
     sra_probe = _registration_probe(
         "MIINT_SRA_PROBE", "miint-sra-reader-fn", ["read_ncbi_sra_sequences"]
     )
+    sylph_probe = _registration_probe(
+        "MIINT_SYLPH_PROBE", "miint-sylph-build-fn", ["sylph_index_create"]
+    )
     return f"""#!/bin/bash
 # Stay forgiving: a missing env var should produce a `*=fail` line,
 # not abort the probe and lose all subsequent diagnostics.
@@ -544,6 +547,10 @@ rm -f "$MIINT_BOUNDARY_PROBE"
 # not treat as SRA being unable to supply the run, so the step fails rather than
 # falling back to ENA. Registration only: invoking it fetches a run from NCBI.
 {sra_probe}
+
+# `build-sylph-index` builds its database with `sylph_index_create`. Registration only:
+# invoking it writes a database file.
+{sylph_probe}
 
 # The per-ticket workspace that SLURM jobs run in (qiita_common.workspace).
 SF="${{PATH_SCRATCH:-{sf_default}}}/{WORK_TICKET_SUBDIR}"

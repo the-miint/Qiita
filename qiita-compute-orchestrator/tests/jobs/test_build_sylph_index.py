@@ -1,0 +1,275 @@
+"""Tests for `build_sylph_index.execute`.
+
+The orchestration tests stub the chunk stream (`open_reference_chunk_stream`, with a
+local chunk Parquet) and the build (`_run_sylph_index_create`), and assert what the
+build is handed: the source rows, the per-ticket output path, and the meta. The smoke
+at the bottom runs the real `sylph_index_create` on chunk rows and checks the database
+profiles reads the same as one built from whole contigs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import duckdb
+import pytest
+from qiita_common.chunking import CHUNK_SIZE, sequence_split_expr
+from qiita_common.models import INDEX_TYPE_SYLPH
+
+
+def _write_parquet(path: Path, sql: str, params: list | None = None) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with duckdb.connect(":memory:") as conn:
+        conn.execute(f"COPY ({sql}) TO '{path}' (FORMAT PARQUET)", params or [])
+    return path
+
+
+def _chunks(path: Path, rows: list[tuple[int, int, str]]) -> Path:
+    """`(feature_idx BIGINT, chunk_index INTEGER, chunk_data VARCHAR)`, the stream's shape."""
+    values = ", ".join("(?::BIGINT, ?::INTEGER, ?::VARCHAR)" for _ in rows)
+    return _write_parquet(
+        path,
+        f"SELECT * FROM (VALUES {values}) t(feature_idx, chunk_index, chunk_data)",
+        [v for r in rows for v in r],
+    )
+
+
+def _genome_map(path: Path, rows: list[tuple[int, int]]) -> Path:
+    values = ", ".join("(?::BIGINT, ?::BIGINT)" for _ in rows)
+    return _write_parquet(
+        path,
+        f"SELECT * FROM (VALUES {values}) t(feature_idx, genome_idx)",
+        [v for r in rows for v in r],
+    )
+
+
+def _excluded(path: Path, feature_idx: list[int]) -> Path:
+    if not feature_idx:
+        return _write_parquet(path, "SELECT NULL::BIGINT AS feature_idx WHERE false")
+    values = ", ".join("(?::BIGINT)" for _ in feature_idx)
+    return _write_parquet(path, f"SELECT * FROM (VALUES {values}) t(feature_idx)", feature_idx)
+
+
+def _fake_stream(parquet: Path, captured: dict):
+    @asynccontextmanager
+    async def fake(conn, *, reference_idx, feature_idx, relation="reference_chunks"):
+        captured["reference_idx"] = reference_idx
+        captured["feature_idx"] = feature_idx
+        conn.execute(f"CREATE VIEW {relation} AS SELECT * FROM read_parquet('{parquet}')")
+        try:
+            yield relation
+        finally:
+            conn.execute(f"DROP VIEW IF EXISTS {relation}")
+
+    return fake
+
+
+def _inputs(build_sylph_index, tmp_path, *, genome_map, excluded, work_ticket_idx=42):
+    return build_sylph_index.Inputs(
+        reference_idx=7,
+        work_ticket_idx=work_ticket_idx,
+        sylph_genome_map_path=genome_map,
+        sylph_excluded_feature_path=excluded,
+    )
+
+
+@pytest.fixture
+def stubbed(tmp_path, monkeypatch):
+    """Stub both seams. Features: 100 (two chunks) and 101 in genome 10; 200 in genome
+    20 and also in genome 10 (one feature, two genomes); 300 in genome 30; 400 streamed
+    with no genome."""
+    from qiita_compute_orchestrator.jobs import build_sylph_index
+
+    monkeypatch.setenv("PATH_DERIVED", str(tmp_path / "derived"))
+    stream = _chunks(
+        tmp_path / "stream.parquet",
+        [
+            (100, 1, "GGGG"),
+            (300, 0, "CCCC"),
+            (100, 0, "ACGT"),
+            (101, 0, "TTTT"),
+            (200, 0, "AAAA"),
+            (400, 0, "NNNN"),
+        ],
+    )
+    stream_capture: dict = {}
+    monkeypatch.setattr(
+        build_sylph_index, "open_reference_chunk_stream", _fake_stream(stream, stream_capture)
+    )
+    build: dict = {}
+
+    def fake_build(conn, source, output_path):
+        build["rows"] = conn.execute(
+            f"SELECT genome_idx, read_id, chunk_index, sequence1 FROM {source}"
+        ).fetchall()
+        build["output_path"] = output_path
+        Path(output_path).write_bytes(b"syldb")
+
+    monkeypatch.setattr(build_sylph_index, "_run_sylph_index_create", fake_build)
+    genome_map = _genome_map(
+        tmp_path / "map.parquet", [(100, 10), (101, 10), (200, 10), (200, 20), (300, 30)]
+    )
+    return build_sylph_index, genome_map, stream_capture, build
+
+
+def test_source_is_the_mapped_unexcluded_chunks_sorted_by_genome(stubbed, tmp_path):
+    build_sylph_index, genome_map, stream_capture, build = stubbed
+    # 101 is excluded; 999 is an excluded feature of some other reference.
+    excluded = _excluded(tmp_path / "excluded.parquet", [101, 999])
+    out = asyncio.run(
+        build_sylph_index.execute(
+            _inputs(build_sylph_index, tmp_path, genome_map=genome_map, excluded=excluded),
+            tmp_path / "ws",
+        )
+    )
+
+    assert stream_capture == {"reference_idx": 7, "feature_idx": None}
+    rows = build["rows"]
+    assert [r[0] for r in rows] == sorted(r[0] for r in rows), "source not sorted by genome"
+    assert sorted(rows) == [
+        (10, 100, 0, "ACGT"),
+        (10, 100, 1, "GGGG"),
+        (10, 200, 0, "AAAA"),
+        (20, 200, 0, "AAAA"),
+        (30, 300, 0, "CCCC"),
+    ]
+
+    expected = tmp_path / "derived" / "references" / "7" / "sylph" / "42.syl2db"
+    assert build["output_path"] == str(expected)
+    meta = json.loads(Path(out["sylph_index_meta"]).read_text())
+    assert meta == {
+        "index_type": INDEX_TYPE_SYLPH,
+        "fs_path": str(expected),
+        "params": {
+            "k": build_sylph_index.K,
+            "c": build_sylph_index.C,
+            "two_stage": True,
+            "screen_c": build_sylph_index.SCREEN_C,
+            "min_sparse_kmers": build_sylph_index.MIN_SPARSE_KMERS,
+        },
+    }
+    assert not (tmp_path / "ws" / build_sylph_index.SOURCE_FILE).exists()
+
+
+def test_each_build_ticket_writes_its_own_file(stubbed, tmp_path):
+    build_sylph_index, genome_map, _, build = stubbed
+    excluded = _excluded(tmp_path / "excluded.parquet", [])
+    paths = []
+    for ticket in (1, 2):
+        asyncio.run(
+            build_sylph_index.execute(
+                _inputs(
+                    build_sylph_index,
+                    tmp_path,
+                    genome_map=genome_map,
+                    excluded=excluded,
+                    work_ticket_idx=ticket,
+                ),
+                tmp_path / f"ws{ticket}",
+            )
+        )
+        paths.append(build["output_path"])
+    assert paths[0] != paths[1]
+    assert all(Path(p).exists() for p in paths)
+
+
+def test_mapped_feature_without_chunks_refuses(stubbed, tmp_path):
+    build_sylph_index, _, _, _ = stubbed
+    genome_map = _genome_map(tmp_path / "map2.parquet", [(100, 10), (555, 10)])
+    excluded = _excluded(tmp_path / "excluded.parquet", [])
+    with pytest.raises(ValueError, match=r"1 feature\(s\) of the genome map streamed no"):
+        asyncio.run(
+            build_sylph_index.execute(
+                _inputs(build_sylph_index, tmp_path, genome_map=genome_map, excluded=excluded),
+                tmp_path / "ws",
+            )
+        )
+
+
+def test_every_pair_excluded_refuses(stubbed, tmp_path):
+    build_sylph_index, genome_map, _, _ = stubbed
+    excluded = _excluded(tmp_path / "excluded.parquet", [100, 101, 200, 300])
+    with pytest.raises(ValueError, match="no \\(feature, genome\\) pair is left"):
+        asyncio.run(
+            build_sylph_index.execute(
+                _inputs(build_sylph_index, tmp_path, genome_map=genome_map, excluded=excluded),
+                tmp_path / "ws",
+            )
+        )
+
+
+def test_real_build_from_chunks_matches_a_whole_contig_build(tmp_path, monkeypatch):
+    """The real `sylph_index_create`, on the chunk rows the job hands it. A database
+    built from whole contigs, with the job's parameters, is the oracle: sylph rejoins a
+    contig's pieces in `order_by` order, so the two files must be byte-identical. The
+    chunk rows come from `sequence_split_expr`, as the lake's do, and are written in
+    random order; each contig spans several chunks, so a misordered rejoin changes the
+    k-mers across a boundary, and with them the file. Both builds run on one thread,
+    and the oracle's contigs share one `order_by` value so it names each genome as the
+    job's `chunk_index` 0 does; the docs' "Grouping" paragraph and `order_by` parameter
+    say why each is needed
+    (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create). A profile
+    of reads from two of the genomes names them by `genome_idx`."""
+    from qiita_compute_orchestrator.jobs import build_sylph_index
+    from qiita_compute_orchestrator.miint import open_miint_conn
+
+    monkeypatch.setenv("PATH_DERIVED", str(tmp_path / "derived"))
+    monkeypatch.setattr(build_sylph_index, "_DUCKDB_THREADS", 1)
+    rng = random.Random(7)
+    contigs = {}  # feature_idx -> (genome_idx, sequence)
+    for genome_idx, features in ((10, (100, 101)), (20, (200,)), (30, (300, 301))):
+        for f in features:
+            contigs[f] = (genome_idx, "".join(rng.choice("ACGT") for _ in range(160_000)))
+    assert all(len(s) > 2 * CHUNK_SIZE for _, s in contigs.values())
+
+    stream = tmp_path / "stream.parquet"
+    oracle = tmp_path / "whole.syl2db"
+    with open_miint_conn() as conn:
+        conn.execute(
+            "CREATE TABLE whole AS SELECT * FROM (VALUES "
+            + ", ".join("(?::BIGINT, ?::BIGINT, ?::VARCHAR)" for _ in contigs)
+            + ") t(genome_idx, read_id, sequence1)",
+            [v for f, (g, s) in contigs.items() for v in (g, f, s)],
+        )
+        conn.execute(
+            "COPY (SELECT w.read_id AS feature_idx, c.chunk_index, c.chunk_data"
+            f" FROM whole w, UNNEST({sequence_split_expr('w.sequence1')}) u(c)"
+            f" ORDER BY random()) TO '{stream}' (FORMAT PARQUET)"
+        )
+        conn.execute("CREATE VIEW whole_v AS SELECT *, 0::BIGINT AS ord FROM whole")
+        conn.execute(
+            "SELECT * FROM sylph_index_create('whole_v', ?, genome_id := 'genome_idx',"
+            f" order_by := 'ord', k := {build_sylph_index.K}, c := {build_sylph_index.C},"
+            f" two_stage := true, screen_c := {build_sylph_index.SCREEN_C},"
+            f" min_sparse_kmers := {build_sylph_index.MIN_SPARSE_KMERS}, threads := 1)",
+            [str(oracle)],
+        ).fetchall()
+
+    monkeypatch.setattr(build_sylph_index, "open_reference_chunk_stream", _fake_stream(stream, {}))
+    genome_map = _genome_map(tmp_path / "map.parquet", [(f, g) for f, (g, _) in contigs.items()])
+    excluded = _excluded(tmp_path / "excluded.parquet", [])
+    out = asyncio.run(
+        build_sylph_index.execute(
+            _inputs(build_sylph_index, tmp_path, genome_map=genome_map, excluded=excluded),
+            tmp_path / "ws",
+        )
+    )
+    built = Path(json.loads(Path(out["sylph_index_meta"]).read_text())["fs_path"])
+    assert built.read_bytes() == oracle.read_bytes()
+
+    reads = []
+    for read_id in range(20_000):
+        _, s = contigs[rng.choice((100, 101, 200))]
+        p = rng.randrange(0, len(s) - 300)
+        reads.append((read_id, s[p : p + 150], s[p + 150 : p + 300]))
+    with open_miint_conn() as conn:
+        conn.execute("CREATE TABLE r (read_id BIGINT, sequence1 VARCHAR, sequence2 VARCHAR)")
+        conn.executemany("INSERT INTO r VALUES (?, ?, ?)", reads)
+        names = conn.execute(
+            "SELECT genome_name FROM sylph_profile('r', ?) ORDER BY 1", [str(built)]
+        ).fetchall()
+    assert names == [("10",), ("20",)]
