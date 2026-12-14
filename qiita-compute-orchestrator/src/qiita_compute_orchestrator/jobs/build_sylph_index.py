@@ -24,11 +24,12 @@ genome's contigs tie for the lowest value and miint's tie rule for `order_by` pi
 (same link). Nothing reads that name: a genome is identified by `genome_name`, its
 `genome_idx`.
 
-Because the source is read once per genome, it is a set of Parquet files in the
-workspace clustered by `genome_idx`, so each genome's read skips the row groups of the
-others; a stream is read once and cannot be the source. It is written in two passes
-(`_write_source`), because one `ORDER BY genome_idx` over a whole reference's chunks ran
-out of memory (see `_MAX_SOURCE_BUCKETS`).
+Each thread of the build reads one genome's rows at a time (same link), so the source
+is read once per genome: it is a set of Parquet files in the workspace clustered by
+`genome_idx` (`_SOURCE_ROW_GROUP_ROWS` has what clustering measured), and a stream, read
+once, cannot be the source. It is written in two passes (`_write_source`), because one
+`ORDER BY genome_idx` over a whole reference's chunks ran out of memory (see
+`_MAX_SOURCE_BUCKETS`).
 
 A feature in the map with no streamed chunk refuses the build, since its genome would be
 built without it. A streamed feature outside the map (no genome, or excluded) is left
@@ -105,32 +106,46 @@ _STREAMED_MAP = "sylph_streamed_genome_map"
 _MAP_TABLE = "sylph_genome_map"
 _SOURCE_VIEW = "sylph_source"
 SOURCE_DIR = "sylph_source"
-# The subdirectory of `SOURCE_DIR` that holds the sorted files the build reads.
+# The subdirectories of `SOURCE_DIR`: each bucket's file as the split writes it, and as
+# the build reads it.
+SPLIT_SUBDIR = "split"
 SORTED_SUBDIR = "sorted"
 
 # The source is split into at most this many buckets of consecutive `genome_idx` (equal
 # genome counts), and each bucket is sorted on its own. One `ORDER BY genome_idx` over
 # all of web-of-life 3-rc4's chunks ran out of memory in SLURM allocations of 64 GB and
 # 128 GB (DuckDB's `failed to pin block`, with 35.3 GiB and 94.9 GiB in use; 2026-12-14).
-# On a local 3000-genome reference of 6.73 Gbp at `memory_limit` 2 GB and 10 threads,
-# that sort ran out of memory the same way, while the split and per-bucket sorts at 256
-# and 1024 buckets finished in 62 and 70 s at 3.70 and 4.35 GB peak RSS.
+# The local measurements below are of a 3000-genome reference of 6.73 Gbp (106,552
+# chunks) at `memory_limit` 2 GB and 10 threads. That sort ran out of memory the same
+# way. `_write_source` at this module's settings (`_SPLIT_BATCH_ROWS`,
+# `_SPLIT_BUFFER_BYTES`), its chunks read from a Parquet view and from a registered Arrow
+# stream of 2048-row batches, finished at:
+#
+#   buckets  source   time  peak RSS  pyarrow peak
+#   1024     view     38 s   8.8 GB    5.35 GB
+#   1024     stream   44 s  12.4 GB    8.69 GB
+#   256      view     34 s  10.0 GB    6.01 GB
+#   256      stream   41 s  15.8 GB    9.56 GB
+#
+# The whole reference is under `_SPLIT_BUFFER_BYTES`, so most of it was buffered at once;
+# a larger reference holds at most that much.
 _MAX_SOURCE_BUCKETS = 1024
-# Each bucket's pass-1 file stays open for the whole split.
+# Open files beyond the buckets' split files, for what else the process holds while they
+# are open: DuckDB's spill files, the data plane's stream, logs. Not measured.
 _OPEN_FILE_HEADROOM = 256
 # Rows per record batch read from the join, each up to `qiita_common.chunking.CHUNK_SIZE`
-# bytes. On the same local reference, read from a registered Arrow stream of 2048-row
-# batches with a 256 MB split buffer, the split and sorts peaked at 9.3 GB RSS with
-# 256-row batches and 12.2 GB with 1024-row ones.
+# bytes. With a 256 MB split buffer and the stream, the split and sorts peaked at 9.3 GB
+# RSS with 256-row batches and 12.2 GB with 1024-row ones.
 _SPLIT_BATCH_ROWS = 256
 # Arrow data buffered across all buckets before their row groups are written, shared
-# equally (`RowGroupBuffer` says why it buffers). Not measured: half of the reserve held
-# back from DuckDB, which the split runs inside.
-# DuckDB's GB, which the reserve is counted in, is decimal (`qiita_common.parquet`).
+# equally (`RowGroupBuffer` says why it buffers): half of the reserve held back from
+# DuckDB, which the split runs inside. DuckDB's GB, which the reserve is counted in, is
+# decimal (`qiita_common.parquet`).
 _SPLIT_BUFFER_BYTES = _SYLPH_RESERVE_GB * 1000**3 // 2
-# Rows per row group of the sorted files. On the same local reference, a build from one
-# file with 16,384-row groups took 160 s at 7.26 GB peak RSS; from 32 or 1024 files with
-# 256-row groups, 74 and 73 s at 3.47 and 3.91 GB, with the same profiles.
+# Rows per row group of the sorted files. The build from 32 or 1024 zstd files with
+# 256-row groups took 74 and 73 s at 3.47 and 3.91 GB peak RSS, and from one file with
+# 16,384-row groups 160 s at 7.26 GB (10 threads, `memory_limit` 8 GB), with the same
+# profiles. From this module's 256 snappy files it took 31 s at 1.72 GB.
 _SOURCE_ROW_GROUP_ROWS = 256
 
 
@@ -157,6 +172,10 @@ def _raise_open_file_limit(needed: int) -> None:
     resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
 
 
+def _bucket_file(directory: Path, bucket: int) -> Path:
+    return directory / f"{bucket:05d}.parquet"
+
+
 def _write_source(
     conn: duckdb.DuckDBPyConnection, chunks: str, source_dir: Path, n_genomes: int
 ) -> None:
@@ -165,16 +184,20 @@ def _write_source(
     by `genome_idx`.
 
     Pass 1 reads the join one record batch at a time and appends each bucket's rows to
-    that bucket's file. Pass 2 sorts each bucket's file and deletes it. A join with no
-    rows writes one empty file, so the build's check names the features with no chunks.
+    that bucket's file. Pass 2 sorts each bucket's file and deletes it; a bucket of one
+    genome, as every bucket is when there are no more genomes than buckets, is moved
+    as it is. A join with no rows writes one empty file, so the build's check names the
+    features with no chunks. The files are `PARQUET_OPTS_INTERMEDIATE` (snappy): the
+    build reads each one once per genome it holds.
 
     Pass 1 is not DuckDB's `COPY … (PARTITION_BY (bucket))`: on the local reference at
-    `memory_limit` 2 GB it ran out of memory at 10 threads and 32 buckets and at 4
-    threads and 256 buckets, and its default `partitioned_write_flush_threshold` of
-    524,288 rows is about 32 GB of chunks per open partition."""
+    `memory_limit` 2 GB, read from Parquet, with `partitioned_write_flush_threshold`
+    lowered from its default 524,288 rows (about 32 GB of chunks per open partition) to
+    256, it ran out of memory at 10 threads and 32 buckets and at 4 threads and 256
+    buckets."""
     buckets = min(n_genomes, _MAX_SOURCE_BUCKETS)
     _raise_open_file_limit(buckets + _OPEN_FILE_HEADROOM)
-    split_dir = source_dir / "split"
+    split_dir = source_dir / SPLIT_SUBDIR
     sorted_dir = source_dir / SORTED_SUBDIR
     split_dir.mkdir(parents=True)
     sorted_dir.mkdir()
@@ -206,7 +229,7 @@ def _write_source(
                     runs.values.to_pylist(), runs.run_ends.to_pylist(), strict=True
                 ):
                     if bucket not in writers:
-                        split = split_dir / f"{bucket:05d}.parquet"
+                        split = _bucket_file(split_dir, bucket)
                         writer = pq.ParquetWriter(
                             split, schema, compression=PARQUET_COMPRESSION_INTERMEDIATE
                         )
@@ -226,16 +249,19 @@ def _write_source(
         if not writers:
             pq.write_table(
                 schema.empty_table(),
-                sorted_dir / "00000.parquet",
+                _bucket_file(sorted_dir, 0),
                 compression=PARQUET_COMPRESSION_INTERMEDIATE,
             )
 
     for bucket in sorted(writers):
         split = writers[bucket][0]
+        if buckets == n_genomes:
+            split.rename(_bucket_file(sorted_dir, bucket))
+            continue
         conn.execute(
             f"COPY (SELECT * FROM read_parquet('{validate_parquet_path(split)}')"
             " ORDER BY genome_idx)"
-            f" TO '{validate_parquet_path(sorted_dir / split.name)}'"
+            f" TO '{validate_parquet_path(_bucket_file(sorted_dir, bucket))}'"
             f" ({PARQUET_OPTS_INTERMEDIATE}, ROW_GROUP_SIZE {_SOURCE_ROW_GROUP_ROWS})"
         )
         split.unlink()

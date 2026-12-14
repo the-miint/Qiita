@@ -257,6 +257,18 @@ def test_a_split_that_fails_raises_its_own_error(stubbed, tmp_path, monkeypatch)
     assert not (tmp_path / "ws" / build_sylph_index.SOURCE_DIR).exists()
 
 
+def test_the_split_raises_the_open_file_limit_for_its_buckets(stubbed, tmp_path, monkeypatch):
+    build_sylph_index, _, _, _ = stubbed
+    asked = []
+    monkeypatch.setattr(build_sylph_index, "_raise_open_file_limit", asked.append)
+    monkeypatch.setattr(build_sylph_index, "_MAX_SOURCE_BUCKETS", 2)
+    excluded = _excluded(tmp_path / "excluded.parquet", [])
+    asyncio.run(
+        build_sylph_index.execute(_inputs(build_sylph_index, excluded=excluded), tmp_path / "ws")
+    )
+    assert asked == [2 + build_sylph_index._OPEN_FILE_HEADROOM]
+
+
 def test_open_file_limit_is_raised_to_what_the_split_needs(monkeypatch):
     import resource
 
