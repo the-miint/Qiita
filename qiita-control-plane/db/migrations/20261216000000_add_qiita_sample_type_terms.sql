@@ -76,7 +76,7 @@ DECLARE
     updated_count integer;
 BEGIN
     UPDATE qiita.terminology
-       SET version = '2026-12-14'
+       SET version = '2026-12-14', loaded_at = NOW()
      WHERE name = 'Qiita Sample Type' AND version = '2026-08-27';
     GET DIAGNOSTICS updated_count = ROW_COUNT;
     IF updated_count <> 1 THEN
@@ -108,6 +108,8 @@ DELETE FROM qiita.terminology_term
        'vaginal_mucus', 'vaginal_swab', 'waste_water', 'whole_gut'
    );
 
+-- The seed's original loaded_at is not stored, so the rollback sets it to the
+-- current time, which is when this terminology's content last changed.
 UPDATE qiita.terminology
-   SET version = '2026-08-27'
+   SET version = '2026-08-27', loaded_at = NOW()
  WHERE name = 'Qiita Sample Type';
