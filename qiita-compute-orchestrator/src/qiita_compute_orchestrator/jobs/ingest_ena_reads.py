@@ -214,11 +214,11 @@ class _ReadSource(BaseModel):
     Written before the run's read numbering is minted, so that once it is, a retry of
     the same ticket asks only `outcome.reads_source` (`_pinned_source`): the numbering
     covers that source's count, and another source's copy of the run can hold a
-    different number of reads (docs/runbooks/ena-import.md, "Which reads a run
-    stores"), which `mint_or_reuse_sequence_range` refuses. A record another ticket
-    wrote does not limit which sources this ticket asks: whether this ticket may number
-    the run is the control plane's call. Written whole (`_write_read_source`), like the
-    durable copy."""
+    different number of reads (docs/runbooks/ena-import.md, "A retry keeps the source
+    a run's reads were numbered from"), which `mint_or_reuse_sequence_range` refuses. A
+    record another ticket wrote does not limit which sources this ticket asks: whether
+    this ticket may number the run is the control plane's call. Written whole
+    (`_write_read_source`), like the durable copy."""
 
     model_config = ConfigDict(extra="forbid")
 
