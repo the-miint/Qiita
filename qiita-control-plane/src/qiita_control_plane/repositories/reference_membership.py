@@ -97,9 +97,8 @@ async def reference_sequence_set_hash(
 
 
 # The (feature, genome) pair set for one reference — THE definition: every reader of
-# the pair set in Postgres composes its query from this text, so the compute job's
-# Parquet, the capped map, and the counts the routes answer describe the same pairs
-# rather than promising to in each reader's docstring.
+# the pair set in Postgres composes its query from this text, so the readers describe
+# the same pairs rather than promising to in each reader's docstring.
 # `$1` is the reference_idx; callers bind it in that position. Split in two only
 # because SQL puts every JOIN ahead of the WHERE and the fetch has one more.
 _GENOME_MAP_PAIRS_FROM = (
