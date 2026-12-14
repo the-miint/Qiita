@@ -3585,8 +3585,9 @@ fn every_content_addressed_lake_table_is_registered() {
     );
     for table in &shaped {
         assert!(
-            REPLACE_KEY_TABLES.iter().any(|entry| entry.table == table),
-            "qiita_lake.{table} is content-addressed but absent from REPLACE_KEY_TABLES, \
+            table == KEEP_STORED_TABLE
+                || REPLACE_KEY_TABLES.iter().any(|entry| entry.table == table),
+            "qiita_lake.{table} is content-addressed but in neither REPLACE_KEY_TABLES nor KEEP_STORED_TABLE, \
              so a second load carrying its keys would duplicate them; found shaped tables: \
              {shaped:?}"
         );
