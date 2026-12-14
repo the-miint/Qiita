@@ -16,9 +16,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import duckdb
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from qiita_common import genome_map as genome_map_check
 from qiita_common.chunking import CHUNK_SIZE, sequence_split_expr
+from qiita_common.duckdb_relation import registered
 from qiita_common.models import INDEX_TYPE_SYLPH
 from qiita_common.models.reference import ReferenceGenomeMapTicketResponse
 
@@ -57,15 +60,17 @@ def _excluded(path: Path, feature_idx: list[int]) -> Path:
 
 
 def _fake_stream(parquet: Path, captured: dict):
+    """The chunk stream over a local Parquet, registered as an Arrow stream reader the way
+    `open_doget_stream` registers the data plane's."""
+
     @asynccontextmanager
     async def fake(conn, *, reference_idx, feature_idx, relation="reference_chunks"):
         captured["reference_idx"] = reference_idx
         captured["feature_idx"] = feature_idx
-        conn.execute(f"CREATE VIEW {relation} AS SELECT * FROM read_parquet('{parquet}')")
-        try:
+        file = pq.ParquetFile(parquet)
+        reader = pa.RecordBatchReader.from_batches(file.schema_arrow, file.iter_batches())
+        with registered(conn, relation, reader):
             yield relation
-        finally:
-            conn.execute(f"DROP VIEW IF EXISTS {relation}")
 
     return fake
 
@@ -137,6 +142,15 @@ def stubbed(tmp_path, monkeypatch):
         build["rows"] = conn.execute(
             f"SELECT genome_idx, read_id, chunk_index, sequence1 FROM {source}"
         ).fetchall()
+        # Each source file's `genome_idx` column, in file and row order.
+        [sorted_dir] = tmp_path.glob(f"ws*/{build_sylph_index.SOURCE_DIR}/sorted")
+        build["files"] = {
+            f.name: [
+                g
+                for (g,) in duckdb.execute(f"SELECT genome_idx FROM read_parquet('{f}')").fetchall()
+            ]
+            for f in sorted(sorted_dir.glob("*.parquet"))
+        }
         build["output_path"] = output_path
         Path(output_path).write_bytes(b"syldb")
 
@@ -161,7 +175,12 @@ def test_source_is_the_mapped_unexcluded_chunks_sorted_by_genome(stubbed, tmp_pa
 
     assert stream_capture == {"reference_idx": 7, "feature_idx": None}
     rows = build["rows"]
-    assert [r[0] for r in rows] == sorted(r[0] for r in rows), "source not sorted by genome"
+    # Three genomes, so a bucket each.
+    assert build["files"] == {
+        "00000.parquet": [10, 10, 10],
+        "00001.parquet": [20],
+        "00002.parquet": [30],
+    }
     assert sorted(rows) == [
         (10, 100, 0, "ACGT"),
         (10, 100, 1, "GGGG"),
@@ -188,7 +207,68 @@ def test_source_is_the_mapped_unexcluded_chunks_sorted_by_genome(stubbed, tmp_pa
             "min_sparse_kmers": build_sylph_index.MIN_SPARSE_KMERS,
         },
     }
-    assert not (tmp_path / "ws" / build_sylph_index.SOURCE_FILE).exists()
+    assert not (tmp_path / "ws" / build_sylph_index.SOURCE_DIR).exists()
+
+
+def test_source_buckets_hold_consecutive_genomes_each_sorted(stubbed, tmp_path, monkeypatch):
+    """With fewer buckets than genomes, each bucket holds a run of consecutive genomes,
+    sorted, and no genome is split across two. Batches of two rows and a one-byte buffer
+    write every bucket from several batches and several row groups."""
+    build_sylph_index, _, _, build = stubbed
+    monkeypatch.setattr(build_sylph_index, "_MAX_SOURCE_BUCKETS", 2)
+    monkeypatch.setattr(build_sylph_index, "_SPLIT_BATCH_ROWS", 2)
+    monkeypatch.setattr(build_sylph_index, "_SPLIT_BUFFER_BYTES", 1)
+    excluded = _excluded(tmp_path / "excluded.parquet", [])
+    asyncio.run(
+        build_sylph_index.execute(_inputs(build_sylph_index, excluded=excluded), tmp_path / "ws")
+    )
+    # Genome ranks 0, 1, 2 into two buckets: 0 * 2 // 3, 1 * 2 // 3 = 0; 2 * 2 // 3 = 1.
+    assert build["files"] == {"00000.parquet": [10, 10, 10, 10, 20], "00001.parquet": [30]}
+    assert sorted(build["rows"]) == [
+        (10, 100, 0, "ACGT"),
+        (10, 100, 1, "GGGG"),
+        (10, 101, 0, "TTTT"),
+        (10, 200, 0, "AAAA"),
+        (20, 200, 0, "AAAA"),
+        (30, 300, 0, "CCCC"),
+    ]
+
+
+def test_a_split_that_fails_raises_its_own_error(stubbed, tmp_path, monkeypatch):
+    """A split that fails partway through the chunk stream raises its own error, not the
+    stream's unregister refusing a reader left open, and leaves no source behind."""
+    build_sylph_index, _, _, build = stubbed
+    monkeypatch.setattr(build_sylph_index, "_SPLIT_BATCH_ROWS", 2)
+
+    def failing_add(self, data):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(build_sylph_index.RowGroupBuffer, "add", failing_add)
+    excluded = _excluded(tmp_path / "excluded.parquet", [])
+    with pytest.raises(OSError, match="disk full"):
+        asyncio.run(
+            build_sylph_index.execute(
+                _inputs(build_sylph_index, excluded=excluded), tmp_path / "ws"
+            )
+        )
+    assert "output_path" not in build
+    assert not (tmp_path / "ws" / build_sylph_index.SOURCE_DIR).exists()
+
+
+def test_open_file_limit_is_raised_to_what_the_split_needs(monkeypatch):
+    import resource
+
+    from qiita_compute_orchestrator.jobs import build_sylph_index
+
+    calls = []
+    monkeypatch.setattr(resource, "getrlimit", lambda _: (1024, 4096))
+    monkeypatch.setattr(resource, "setrlimit", lambda kind, limits: calls.append(limits))
+    build_sylph_index._raise_open_file_limit(1000)
+    assert calls == []
+    build_sylph_index._raise_open_file_limit(1280)
+    assert calls == [(1280, 4096)]
+    with pytest.raises(RuntimeError, match="needs 5000 open files; the hard limit is 4096"):
+        build_sylph_index._raise_open_file_limit(5000)
 
 
 def test_each_build_ticket_writes_its_own_file(stubbed, tmp_path):
@@ -236,7 +316,8 @@ def test_every_pair_excluded_refuses(stubbed, tmp_path):
         )
 
 
-def test_real_build_from_chunks_matches_a_whole_contig_build(tmp_path, monkeypatch):
+@pytest.mark.parametrize("max_buckets", [1024, 2], ids=["bucket-per-genome", "two-buckets"])
+def test_real_build_from_chunks_matches_a_whole_contig_build(tmp_path, monkeypatch, max_buckets):
     """The real `sylph_index_create`, on the chunk rows the job hands it. A database
     built from whole contigs, with the job's parameters, is the oracle: sylph rejoins a
     contig's pieces in `order_by` order, so the two files must be byte-identical. The
@@ -247,12 +328,16 @@ def test_real_build_from_chunks_matches_a_whole_contig_build(tmp_path, monkeypat
     job's `chunk_index` 0 does; the docs' "Grouping" paragraph and `order_by` parameter
     say why each is needed
     (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create). A profile
-    of reads from two of the genomes names them by `genome_idx`."""
+    of reads from two of the genomes names them by `genome_idx`. The source is split
+    into a bucket per genome, and into two buckets read in batches of three rows."""
     from qiita_compute_orchestrator.jobs import build_sylph_index
     from qiita_compute_orchestrator.miint import open_miint_conn
 
     monkeypatch.setenv("PATH_DERIVED", str(tmp_path / "derived"))
     monkeypatch.setattr(build_sylph_index, "_DUCKDB_THREADS", 1)
+    monkeypatch.setattr(build_sylph_index, "_MAX_SOURCE_BUCKETS", max_buckets)
+    if max_buckets == 2:
+        monkeypatch.setattr(build_sylph_index, "_SPLIT_BATCH_ROWS", 3)
     rng = random.Random(7)
     contigs = {}  # feature_idx -> (genome_idx, sequence)
     for genome_idx, features in ((10, (100, 101)), (20, (200,)), (30, (300, 301))):

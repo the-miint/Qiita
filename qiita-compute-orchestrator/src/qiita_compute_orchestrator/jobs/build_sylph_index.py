@@ -24,9 +24,11 @@ genome's contigs tie for the lowest value and miint's tie rule for `order_by` pi
 (same link). Nothing reads that name: a genome is identified by `genome_name`, its
 `genome_idx`.
 
-Because the source is read once per genome, it is a Parquet in the workspace written
-sorted by `genome_idx`, so each genome's read skips the row groups of the others; a
-stream is read once and cannot be the source.
+Because the source is read once per genome, it is a set of Parquet files in the
+workspace clustered by `genome_idx`, so each genome's read skips the row groups of the
+others; a stream is read once and cannot be the source. It is written in two passes
+(`_write_source`), because one `ORDER BY genome_idx` over a whole reference's chunks ran
+out of memory (see `_MAX_SOURCE_BUCKETS`).
 
 A feature in the map with no streamed chunk refuses the build, since its genome would be
 built without it. A streamed feature outside the map (no genome, or excluded) is left
@@ -41,13 +43,22 @@ build's `work_ticket_idx` (`SYLPH_BUILD_TICKET_PARAM`).
 from __future__ import annotations
 
 import json
+import resource
+import shutil
 from pathlib import Path
 
 import duckdb
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 from pydantic import BaseModel
 from qiita_common import genome_map
 from qiita_common.models import INDEX_TYPE_SYLPH
-from qiita_common.parquet import validate_parquet_path
+from qiita_common.parquet import (
+    PARQUET_COMPRESSION_INTERMEDIATE,
+    PARQUET_OPTS_INTERMEDIATE,
+    RowGroupBuffer,
+    validate_parquet_path,
+)
 from qiita_common.sylph_constants import (
     SYLPH_BUILD_TICKET_PARAM,
     SYLPH_PARAM_C,
@@ -60,7 +71,6 @@ from ..config import get_settings
 from ..data_plane_client import open_reference_chunk_stream, open_reference_genome_map_stream
 from ..derived_store import sylph_index_path
 from ..miint import (
-    PARQUET_OPTS_CHUNKED_TRANSFER,
     apply_duckdb_settings,
     duckdb_tmp_dir,
     open_miint_conn,
@@ -73,10 +83,11 @@ from ._sql_anomaly import anomaly
 
 YAML_STEP_NAME = "build_sylph_index"
 
-# Not measured. DuckDB sorts the reference's chunks (spilling past `memory_limit`) and
-# serves sylph's per-genome reads; `_SYLPH_RESERVE_GB` is held back from DuckDB for
-# the sketches sylph holds until its write (miint's memory note:
-# https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create).
+# Not measured. DuckDB sorts each bucket of the reference's chunks and serves sylph's
+# per-genome reads; `_SYLPH_RESERVE_GB` is held back from DuckDB for the sketches sylph
+# holds until its write (miint's memory note:
+# https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create), and before
+# the build for the split's buffers (`_SPLIT_BUFFER_BYTES`).
 _DUCKDB_MEMORY_GB = 16
 _DUCKDB_THREADS = 16
 _SYLPH_RESERVE_GB = 16
@@ -93,7 +104,30 @@ MIN_SPARSE_KMERS = 50
 _STREAMED_MAP = "sylph_streamed_genome_map"
 _MAP_TABLE = "sylph_genome_map"
 _SOURCE_VIEW = "sylph_source"
-SOURCE_FILE = "sylph_source.parquet"
+SOURCE_DIR = "sylph_source"
+
+# The source is split into at most this many buckets of consecutive `genome_idx` (equal
+# genome counts), and each bucket is sorted on its own. One `ORDER BY genome_idx` over
+# all of web-of-life 3-rc4's chunks ran out of memory at 35.3 GiB and at 94.9 GiB
+# (DuckDB's `failed to pin block`, ticket 18137, 2026-12-14). On a local 3000-genome
+# reference of 6.73 Gbp at `memory_limit` 2 GB and 10 threads, that sort ran out of
+# memory the same way, while the split and per-bucket sorts at 256 and 1024 buckets
+# finished in 62 and 70 s at 3.70 and 4.35 GB peak RSS.
+_MAX_SOURCE_BUCKETS = 1024
+# Each bucket's pass-1 file stays open for the whole split.
+_OPEN_FILE_HEADROOM = 256
+# Rows per record batch read from the join; a chunk row is up to 64 KB. On the same local
+# reference, read from a registered Arrow stream of 2048-row batches with a 256 MB split
+# buffer, the split and sorts peaked at 9.3 GB RSS with 256-row batches and 12.2 GB with
+# 1024-row ones.
+_SPLIT_BATCH_ROWS = 256
+# Arrow data buffered across all buckets before their row groups are written, shared
+# equally. A row group per batch would put one footer entry per few rows in each file.
+_SPLIT_BUFFER_BYTES = 8 * 1024**3
+# Rows per row group of the sorted files. On the same local reference, a build from one
+# file with 16,384-row groups took 160 s at 7.26 GB peak RSS; from 32 or 1024 files with
+# 256-row groups, 74 and 73 s at 3.47 and 3.91 GB, with the same profiles.
+_SOURCE_ROW_GROUP_ROWS = 256
 
 
 class Inputs(BaseModel):
@@ -106,6 +140,85 @@ class Inputs(BaseModel):
     reference_idx: int
     work_ticket_idx: int
     sylph_excluded_feature_path: Path
+
+
+def _raise_open_file_limit(needed: int) -> None:
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft == resource.RLIM_INFINITY or soft >= needed:
+        return
+    if hard != resource.RLIM_INFINITY and hard < needed:
+        raise RuntimeError(
+            f"splitting the sylph source needs {needed} open files; the hard limit is {hard}"
+        )
+    resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
+
+
+def _write_source(
+    conn: duckdb.DuckDBPyConnection, chunks: str, source_dir: Path, n_genomes: int
+) -> None:
+    """Write `chunks` joined to the genome map into `source_dir/sorted/*.parquet`, one
+    file per bucket of consecutive `genome_idx`, each sorted by `genome_idx`.
+
+    Pass 1 reads the join one record batch at a time and appends each bucket's rows to
+    that bucket's file. Pass 2 sorts each bucket's file and deletes it."""
+    buckets = min(n_genomes, _MAX_SOURCE_BUCKETS)
+    _raise_open_file_limit(buckets + _OPEN_FILE_HEADROOM)
+    split_dir = source_dir / "split"
+    sorted_dir = source_dir / "sorted"
+    split_dir.mkdir(parents=True)
+    sorted_dir.mkdir()
+
+    writers: dict[int, tuple[pq.ParquetWriter, RowGroupBuffer]] = {}
+    # The reader is closed inside the chunk stream's block, however the split ends: one
+    # left open makes the stream's unregister fail (`qiita_common.duckdb_relation`).
+    with (
+        stream_on_probe_side(conn),
+        conn.sql(
+            "WITH bucketed AS (SELECT feature_idx, genome_idx,"
+            f" (dense_rank() OVER (ORDER BY genome_idx) - 1) * {buckets} // {n_genomes}"
+            f" AS bucket FROM {_MAP_TABLE})"
+            " SELECT b.bucket, b.genome_idx, c.feature_idx AS read_id, c.chunk_index,"
+            " c.chunk_data AS sequence1"
+            f" FROM {chunks} c JOIN bucketed b ON c.feature_idx = b.feature_idx"
+        ).to_arrow_reader(_SPLIT_BATCH_ROWS) as reader,
+    ):
+        columns = [name for name in reader.schema.names if name != "bucket"]
+        schema = reader.schema.remove(reader.schema.get_field_index("bucket"))
+        threshold = _SPLIT_BUFFER_BYTES // buckets
+        try:
+            for batch in reader:
+                order = pc.sort_indices(batch.column("bucket"))
+                runs = pc.run_end_encode(batch.column("bucket").take(order))
+                rows = batch.select(columns)
+                start = 0
+                for bucket, end in zip(
+                    runs.values.to_pylist(), runs.run_ends.to_pylist(), strict=True
+                ):
+                    if bucket not in writers:
+                        writer = pq.ParquetWriter(
+                            split_dir / f"{bucket:05d}.parquet",
+                            schema,
+                            compression=PARQUET_COMPRESSION_INTERMEDIATE,
+                        )
+                        writers[bucket] = (writer, RowGroupBuffer(writer, threshold=threshold))
+                    # `take` copies, so a buffered bucket does not hold the whole batch.
+                    writers[bucket][1].add(rows.take(order.slice(start, end - start)))
+                    start = end
+            for _, buffer in writers.values():
+                buffer.flush()
+        finally:
+            for writer, _ in writers.values():
+                writer.close()
+
+    for bucket in sorted(writers):
+        split = split_dir / f"{bucket:05d}.parquet"
+        conn.execute(
+            f"COPY (SELECT * FROM read_parquet('{validate_parquet_path(split)}')"
+            " ORDER BY genome_idx)"
+            f" TO '{validate_parquet_path(sorted_dir / split.name)}'"
+            f" ({PARQUET_OPTS_INTERMEDIATE}, ROW_GROUP_SIZE {_SOURCE_ROW_GROUP_ROWS})"
+        )
+        split.unlink()
 
 
 def _run_sylph_index_create(conn: duckdb.DuckDBPyConnection, source: str, output_path: str) -> None:
@@ -127,8 +240,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     # `two_stage := true` sets the format whatever the suffix of the partial it is
     # written to (https://the-miint.github.io/duckdb-miint/profiling/#sylph_index_create).
-    source_path = workspace / SOURCE_FILE
-    source_sql = validate_parquet_path(source_path)
+    source_dir = workspace / SOURCE_DIR
+    source_sql = validate_parquet_path(source_dir / "sorted" / "*.parquet")
     excluded_sql = validate_parquet_path(inputs.sylph_excluded_feature_path)
 
     try:
@@ -171,8 +284,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 f" FROM {_STREAMED_MAP} m"
                 f" ANTI JOIN read_parquet('{excluded_sql}') x ON m.feature_idx = x.feature_idx"
             )
-            [(any_pair,)] = conn.execute(f"SELECT EXISTS (SELECT 1 FROM {_MAP_TABLE})").fetchall()
-            if not any_pair:
+            [(n_genomes,)] = conn.execute(
+                f"SELECT count(DISTINCT genome_idx) FROM {_MAP_TABLE}"
+            ).fetchall()
+            if not n_genomes:
                 raise ValueError(
                     f"reference {inputs.reference_idx}: no (feature, genome) pair is left"
                     " after the exclusion set, so there is no genome to build"
@@ -181,14 +296,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             async with open_reference_chunk_stream(
                 conn, reference_idx=inputs.reference_idx, feature_idx=None
             ) as rel:
-                with stream_on_probe_side(conn):
-                    conn.execute(
-                        "COPY (SELECT m.genome_idx, c.feature_idx AS read_id, c.chunk_index,"
-                        " c.chunk_data AS sequence1"
-                        f" FROM {rel} c JOIN {_MAP_TABLE} m ON c.feature_idx = m.feature_idx"
-                        f" ORDER BY m.genome_idx) TO '{source_sql}'"
-                        f" ({PARQUET_OPTS_CHUNKED_TRANSFER})"
-                    )
+                _write_source(conn, rel, source_dir, n_genomes)
             n, first = anomaly(
                 conn,
                 f"SELECT feature_idx FROM {_MAP_TABLE}"
@@ -208,7 +316,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             _run_sylph_index_create(conn, _SOURCE_VIEW, str(partial_path))
     finally:
         # A whole-reference copy, read only by the build above.
-        source_path.unlink(missing_ok=True)
+        if source_dir.exists():
+            shutil.rmtree(source_dir)
 
     meta = {
         "index_type": INDEX_TYPE_SYLPH,
