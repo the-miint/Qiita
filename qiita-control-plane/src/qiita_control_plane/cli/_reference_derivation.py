@@ -189,10 +189,12 @@ async def _submit_and_watch(
 
 
 def read_genome_list(path: str) -> list[str]:
-    """The genome ids in `path`: the first tab-separated field of each non-blank line.
-    Refuses a file that names none."""
+    """The genome ids in `path`, one per non-blank line. Refuses a line holding more
+    than one field, and a file that names none."""
     with open(path, encoding="utf-8") as fh:
-        ids = [line.split("\t", 1)[0].strip() for line in fh if line.strip()]
+        ids = [line.strip() for line in fh if line.strip()]
+    if bad := next((i for i in ids if len(i.split()) > 1), None):
+        raise ValueError(f"{path}: a line holds more than one genome id: {bad!r}")
     if not ids:
         raise ValueError(f"{path} names no genome")
     return ids
@@ -488,8 +490,8 @@ def add_user_reference_derivation_subparsers(reference_sub) -> None:
         required=True,
         metavar="FILE",
         help=(
-            "The genomes to keep: the first tab-separated field of each non-blank line,"
-            " as `(--genome-source, id)` names a genome."
+            "The genomes to keep: one id per non-blank line, as `(--genome-source, id)`"
+            " names a genome."
         ),
     )
     g.add_argument(

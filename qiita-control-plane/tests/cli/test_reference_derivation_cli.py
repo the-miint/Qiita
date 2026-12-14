@@ -330,12 +330,15 @@ async def test_derive_genome_subset_names_the_reference_a_failed_submit_leaves(c
     assert "reference-genome-subset-derive" in caplog.text
 
 
-def test_genome_list_reads_the_first_field_of_each_line(tmp_path):
+def test_genome_list_reads_one_id_per_line(tmp_path):
     from qiita_control_plane.cli._reference_derivation import read_genome_list
 
-    path = tmp_path / "list.tsv"
-    path.write_text("G000000001\td__Bacteria;p__X\n\nG000000002\n  \n")
+    path = tmp_path / "list.txt"
+    path.write_text("G000000001\n\n G000000002 \n  \n")
     assert read_genome_list(str(path)) == ["G000000001", "G000000002"]
+    path.write_text("G000000001\td__Bacteria;p__X\n")
+    with pytest.raises(ValueError, match="more than one genome id"):
+        read_genome_list(str(path))
     path.write_text("\n\n")
     with pytest.raises(ValueError, match="names no genome"):
         read_genome_list(str(path))

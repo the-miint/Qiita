@@ -819,12 +819,12 @@ SYLPH_EXCLUDED_FEATURE_BINDING = "sylph_excluded_feature_path"
 SYLPH_GENOME_BINDING = "sylph_genome_path"
 
 
-def _write_genome_parquet(genome_idxs: list[int], dest: Path) -> None:
+def _write_genome_parquet(rows: list[asyncpg.Record], dest: Path) -> None:
     import pyarrow as pa  # noqa: PLC0415
     import pyarrow.parquet as pq  # noqa: PLC0415
 
     pq.write_table(
-        pa.table({"genome_idx": pa.array(genome_idxs, pa.int64())}),
+        pa.table({"genome_idx": pa.array([r["genome_idx"] for r in rows], pa.int64())}),
         str(dest),
         compression=PARQUET_COMPRESSION_INTERMEDIATE,
     )
@@ -849,9 +849,8 @@ async def _stage_sylph_build_inputs(
     later one. The pre-loop resolvers run again on a startup resume and a `/run`
     redrive, and a resumed ticket can re-attach to a SLURM attempt that is reading
     it. Each is written under a temporary name and renamed into place, so a file that
-    exists is a whole one, and each is written only when it does not exist: a ticket
-    first dispatched before the genome set was staged gets one on its redrive, and
-    keeps its exclusion set.
+    exists is a whole one, and each is written only when it does not exist: a workspace
+    holding one of the two gets the other, and keeps the one it has.
 
     Refuses a reference that is not `active` (the build reads its sequences from the
     lake) and one with no (feature, genome) pair, since sylph profiles genomes.
@@ -884,14 +883,25 @@ async def _stage_sylph_build_inputs(
 
 
 async def _stage_sylph_genomes(pool: asyncpg.Pool, reference_idx: int, genomes: Path) -> None:
-    """Write `SYLPH_GENOME_BINDING`'s file for `reference_idx`."""
-    kept = await pool.fetch(
-        "SELECT s.genome_idx FROM qiita.reference_derivation_to_genome s"
-        " JOIN qiita.reference_derivation d USING (reference_idx)"
-        " WHERE s.reference_idx = $1 AND d.method = $2 ORDER BY s.genome_idx",
+    """Write `SYLPH_GENOME_BINDING`'s file for `reference_idx`. Raises when a
+    genome-subset derivation has no snapshotted genome, which would otherwise read as
+    every genome of the map."""
+    method = await pool.fetchval(
+        "SELECT method FROM qiita.reference_derivation WHERE reference_idx = $1",
         reference_idx,
-        GENOME_SUBSET,
     )
+    kept = []
+    if method == GENOME_SUBSET:
+        kept = await pool.fetch(
+            "SELECT genome_idx FROM qiita.reference_derivation_to_genome"
+            " WHERE reference_idx = $1 ORDER BY genome_idx",
+            reference_idx,
+        )
+        if not kept:
+            raise RuntimeError(
+                f"reference {reference_idx} is a genome-subset derivation with no"
+                " snapshotted genome"
+            )
     staging = genomes.with_name(genomes.name + ".partial")
-    await asyncio.to_thread(_write_genome_parquet, [r["genome_idx"] for r in kept], staging)
+    await asyncio.to_thread(_write_genome_parquet, kept, staging)
     staging.replace(genomes)

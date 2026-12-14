@@ -4,9 +4,8 @@ target_kind: reference
 
 description: >
   Fill in a reference derived from an active reference (not a host reference) that
-  holds only some of the source's genomes (web-of-life 3-rc4's 95% ANI representatives,
-  for a species-level sylph database, for example), without re-reading a FASTA. The derived reference
-  is created, and the genomes it keeps snapshotted, by POST
+  holds only some of the source's genomes, without re-reading a FASTA. The derived
+  reference is created, and the genomes it keeps snapshotted, by POST
   /reference/{source}/derive-genome-subset (`qiita reference derive-genome-subset`);
   this workflow fills it in. Its members are the source's members linked to a kept
   genome, with the source's taxonomy of each; its sequences are the source's, which the

@@ -40,9 +40,11 @@ COMMENT ON TABLE qiita.reference_derivation_to_genome IS
 -- migrate:down
 
 DROP TABLE IF EXISTS qiita.reference_derivation_to_genome;
+-- A genome-subset derived reference stays, with its membership, as a reference with
+-- no derivation recorded.
+DELETE FROM qiita.reference_derivation WHERE method = 'genome_subset';
 ALTER TABLE qiita.reference_derivation
     DROP CONSTRAINT reference_derivation_method_check;
--- Fails while a genome-subset derivation exists; delete those references first.
 ALTER TABLE qiita.reference_derivation
     ADD CONSTRAINT reference_derivation_method_check
     CHECK (method IN ('host_contig_exclusion'));

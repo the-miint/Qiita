@@ -23,7 +23,7 @@ _None yet._
 
 ### 3. Migrations
 
-- `20261214000000_reference_derivation_genome_subset.sql`: `reference_derivation.method` admits
+- `20261214120000_reference_derivation_genome_subset.sql`: `reference_derivation.method` admits
   `genome_subset`, and `qiita.reference_derivation_to_genome` holds a genome-subset derivation's
   genomes. Plain `make migrate`. (#1074)
 

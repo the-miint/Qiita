@@ -196,7 +196,10 @@ async def create_genome_subset_derived_reference(
         method=GENOME_SUBSET,
         created_by_idx=created_by_idx,
     )
-    kept = await conn.fetch(
+    # The ids that name no snapshotted genome are found in SQL: the list holds up to
+    # MAX_DERIVATION_GENOMES ids, and a set difference over it in Python would run on
+    # the event loop.
+    unknown, first_unknown = await conn.fetchrow(
         "WITH snapshot AS ("
         "  INSERT INTO qiita.reference_derivation_to_genome"
         "  (reference_idx, source_reference_idx, genome_idx)"
@@ -205,20 +208,21 @@ async def create_genome_subset_derived_reference(
         "    AND EXISTS (SELECT 1 FROM qiita.feature_genome fg"
         "      JOIN qiita.reference_membership m ON m.feature_idx = fg.feature_idx"
         "      WHERE fg.genome_idx = g.genome_idx AND m.reference_idx = $2)"
-        "  RETURNING genome_idx)"
-        " SELECT g.source_id FROM snapshot JOIN qiita.genome g USING (genome_idx)",
+        "  RETURNING genome_idx),"
+        " kept AS (SELECT g.source_id FROM snapshot JOIN qiita.genome g USING (genome_idx))"
+        " SELECT count(*), (array_agg(n.id ORDER BY n.ord))[1:10]"
+        " FROM unnest($4::text[]) WITH ORDINALITY AS n(id, ord)"
+        " WHERE NOT EXISTS (SELECT 1 FROM kept WHERE kept.source_id = n.id)",
         reference_idx,
         source_reference_idx,
         genome_source.value,
         genome_source_ids,
     )
-    found = {r[0] for r in kept}
-    unknown = [i for i in genome_source_ids if i not in found]
     if unknown:
         raise UnknownGenomes(
-            f"{len(unknown)} of the {len(genome_source_ids)} named genome(s) are not"
+            f"{unknown} of the {len(genome_source_ids)} named genome(s) are not"
             f" {genome_source.value} genomes of reference {source_reference_idx}:"
-            f" {', '.join(unknown[:10])}{', …' if len(unknown) > 10 else ''}"
+            f" {', '.join(first_unknown)}{', …' if unknown > 10 else ''}"
         )
     return reference_idx
 
