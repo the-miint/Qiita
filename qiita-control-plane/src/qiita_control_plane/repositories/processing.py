@@ -12,8 +12,9 @@ Mirrors repositories.mask_definition.
 
 The read side answers three questions a client otherwise needs a psql shell for:
 which runs exist (`list_processing`), what one run encodes
-(`fetch_processing_by_idx`), and which samples it assembled
-(`fetch_processing_prep_samples`). Both list reads narrow to the samples the
+(`fetch_processing_by_idx`), and which samples it processed
+(`fetch_processing_prep_samples`), each read through the per-sample gates
+(`SAMPLE_GATES`). Both list reads narrow to the samples the
 caller may see through the shared `_sample_scope.sample_scope_sql`.
 
 The lifecycle writes (`transition_processing_status`, `set_assembly_sample_states`)
@@ -52,6 +53,26 @@ PROCESSING_RETURNING = (
     "processing_idx, workflow, version, params, created_at, status,"
     " deprecated_at, deprecated_by_idx, deprecation_reason, superseded_by"
 )
+
+# The per-sample completion gates, as (gate, table): one per kind of run that has one.
+# The runner opens a run's gate rows in the table its workflow's terminal action
+# declares, so a run's rows are in one of them; the reads take the union, tagged with
+# the gate, rather than choosing a table per run.
+SAMPLE_GATES: tuple[tuple[str, str], ...] = (
+    ("assembly", "qiita.assembly_sample"),
+    ("amplicon", "qiita.amplicon_sample"),
+    ("sylph", "qiita.sylph_sample"),
+)
+ASSEMBLY_GATE = "assembly"
+
+
+def _gate_rows_sql(gates: tuple[tuple[str, str], ...] = SAMPLE_GATES) -> str:
+    """`(gate, processing_idx, prep_sample_idx, state)` across `gates`."""
+    return " UNION ALL ".join(
+        f"SELECT '{gate}' AS gate, processing_idx, prep_sample_idx, state FROM {table}"
+        for gate, table in gates
+    )
+
 
 # The same projection, qualified for the list query's join against the tally CTE.
 # Derived from it rather than retyped so a lifecycle column cannot reach one
@@ -179,7 +200,7 @@ async def list_processing(
     `visible_to_principal_idx` has no default: None means "see every sample", so a
     caller that omitted it by accident would get fleet-wide visibility silently.
 
-    The tally counts qiita.assembly_sample rows by state. Unlike the mask tally
+    The tally counts the run's gate rows (`SAMPLE_GATES`) by state. Unlike the mask tally
     there is no work_ticket arm to union in: no work_ticket column carries a
     processing_idx, so a ticket cannot be attributed to a run and the gate is the
     only source. A sample whose assembly ticket died before the runner minted the
@@ -242,7 +263,7 @@ async def list_processing(
         f"           count(*) FILTER (WHERE {_ROSTER_ALIAS}.state = $2) AS samples_pending,"
         f"           count(*) FILTER (WHERE {_ROSTER_ALIAS}.state = $3) AS samples_no_data,"
         f"           count(*) FILTER (WHERE {_ROSTER_ALIAS}.state = $4) AS samples_invalidated"
-        f"      FROM qiita.assembly_sample {_ROSTER_ALIAS}"
+        f"      FROM ({_gate_rows_sql()}) {_ROSTER_ALIAS}"
         f"     WHERE true{scope}"
         f"     GROUP BY {_ROSTER_ALIAS}.processing_idx"
         ")"
@@ -269,9 +290,12 @@ async def fetch_processing_prep_samples(
     study_idx: int | None = None,
     prep_sample_idx: int | None = None,
     limit: int,
+    gate: str | None = None,
 ) -> list[asyncpg.Record]:
-    """Return up to `limit` samples assembled under `processing_idx`, ascending by
-    prep_sample_idx, each with its gate state.
+    """Return up to `limit` samples processed under `processing_idx`, ascending by
+    prep_sample_idx, each with its gate state (`gate_state`, and `assembly_state` for
+    an assembly run). `gate` reads only that gate's rows (`SAMPLE_GATES`); a caller
+    that serves one kind of run names it, so a run of another kind has no samples.
 
     `visible_to_principal_idx` has no default, for the reason given on
     `list_processing`.
@@ -297,11 +321,16 @@ async def fetch_processing_prep_samples(
         study_idx=study_idx,
     )
     args.append(limit)
+    gates = SAMPLE_GATES if gate is None else tuple(g for g in SAMPLE_GATES if g[0] == gate)
+    if not gates:
+        raise ValueError(f"no per-sample gate {gate!r}; have {[g for g, _ in SAMPLE_GATES]}")
     query = (
         f"SELECT {_ROSTER_ALIAS}.prep_sample_idx,"
-        f"       {_ROSTER_ALIAS}.state AS assembly_state,"
+        f"       {_ROSTER_ALIAS}.state AS gate_state,"
+        f"       CASE WHEN {_ROSTER_ALIAS}.gate = '{ASSEMBLY_GATE}'"
+        f"            THEN {_ROSTER_ALIAS}.state END AS assembly_state,"
         "        bs.biosample_accession"
-        f"   FROM qiita.assembly_sample {_ROSTER_ALIAS}"
+        f"   FROM ({_gate_rows_sql(gates)}) {_ROSTER_ALIAS}"
         f"   JOIN qiita.prep_sample ps ON ps.idx = {_ROSTER_ALIAS}.prep_sample_idx"
         "   JOIN qiita.biosample bs ON bs.idx = ps.biosample_idx"
         f"  WHERE {_ROSTER_ALIAS}.processing_idx = $1"

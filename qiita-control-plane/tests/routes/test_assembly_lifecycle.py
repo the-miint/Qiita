@@ -542,6 +542,58 @@ async def test_the_roster_reports_every_gated_sample_and_its_state(client, lifec
     )
     states = {s["prep_sample_idx"]: s["assembly_state"] for s in after.json()["samples"]}
     assert states[lifecycle["ps_done"]] == "invalidated"
+    # The gate-agnostic field carries the same state for an assembly run.
+    assert all(s["gate_state"] == s["assembly_state"] for s in after.json()["samples"])
+
+
+@pytest.mark.parametrize(
+    ("workflow", "gate"),
+    [("sylph-profile", "qiita.sylph_sample"), ("amplicon", "qiita.amplicon_sample")],
+)
+async def test_a_run_of_another_kind_is_tallied_and_rostered_from_its_own_gate(
+    postgres_pool, client, lifecycle, workflow, gate
+):
+    """A sylph or amplicon run's samples are read from the gate that kind writes: the
+    tally counts them, and the roster reports `gate_state` with no `assembly_state`.
+    The assembly export roster reads the assembly gate only, so it lists none of them.
+    Control: the fixture's samples gated under it too."""
+    async with postgres_pool.acquire() as conn:
+        row = await mint_processing(
+            conn,
+            workflow=workflow,
+            version="1.0.0",
+            params={"workflow": workflow, "nonce": secrets.token_hex(4)},
+        )
+    run = row["processing_idx"]
+    try:
+        await postgres_pool.executemany(
+            f"INSERT INTO {gate} (processing_idx, prep_sample_idx, state) VALUES ($1, $2, $3)",
+            [(run, lifecycle["ps_done"], "completed"), (run, lifecycle["ps_no_data"], "no_data")],
+        )
+        listed = (await client.get(URL_PROCESSING_PREFIX)).json()["processing"]
+        [summary] = [p for p in listed if p["processing_idx"] == run]
+        assert (
+            summary["samples_completed"],
+            summary["samples_pending"],
+            summary["samples_no_data"],
+            summary["samples_invalidated"],
+        ) == (1, 0, 1, 0)
+
+        roster = await client.get(URL_PROCESSING_PREP_SAMPLE.format(processing_idx=run))
+        assert roster.status_code == 200, roster.text
+        samples = {s["prep_sample_idx"]: s for s in roster.json()["samples"]}
+        assert {p: s["gate_state"] for p, s in samples.items()} == {
+            lifecycle["ps_done"]: "completed",
+            lifecycle["ps_no_data"]: "no_data",
+        }
+        assert all(s["assembly_state"] is None for s in samples.values())
+
+        export = await client.get(URL_ASSEMBLY_PREP_SAMPLE.format(processing_idx=run))
+        assert export.status_code == 200, export.text
+        assert export.json()["samples"] == []
+    finally:
+        await postgres_pool.execute(f"DELETE FROM {gate} WHERE processing_idx = $1", run)
+        await postgres_pool.execute("DELETE FROM qiita.processing WHERE processing_idx = $1", run)
 
 
 async def test_a_plain_user_sees_only_the_runs_over_samples_they_may_see(

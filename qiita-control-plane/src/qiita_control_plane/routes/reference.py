@@ -84,7 +84,7 @@ from qiita_common.models import (
     WorkTicketState,
 )
 from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
-from qiita_common.sylph_constants import SYLPH_BUILD_TICKET_PARAM
+from qiita_common.sylph_constants import SYLPH_BUILD_TICKET_PARAM, SYLPH_PROFILE_TABLE
 
 from ..actions.library import (
     MIRROR_SYNC_FAILURES,
@@ -1181,6 +1181,9 @@ _DOGET_ALLOWED_TABLES = frozenset(
         # are excluded from _REFERENCE_DOGET_TABLES below, like `alignment_visible`.
         AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         AMPLICON_SEQUENCE_TABLE,
+        # The sylph profiles, served by routes/feature_table.py and scoped to a cohort
+        # as the amplicon counts are. Excluded from _REFERENCE_DOGET_TABLES below.
+        SYLPH_PROFILE_TABLE,
         # The candidate placements of an assembly processing's subjects, served by the
         # assembly placement ticket route (`denovo_placement.placement_ticket`), which
         # scopes it to one placement and a cohort.
@@ -1221,6 +1224,7 @@ _REFERENCE_DOGET_TABLES = _DOGET_ALLOWED_TABLES - frozenset(
         # Served by the feature-table route, cohort-scoped, not reference-scoped.
         AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         AMPLICON_SEQUENCE_TABLE,
+        SYLPH_PROFILE_TABLE,
         # Keyed on placement runs; signed by the assembly placement ticket route.
         PLACEMENT_GENOME_CANDIDATE_TABLE,
         # Signed by its own route, which answers the pair count beside the ticket.

@@ -101,6 +101,8 @@ _None yet._
   processing_idx = <the ticket's>`). Each is named in the public database by its
   `qiita.genome.source_id`, perhaps with the `.fna.gz` the release's file names carry. The two
   sets should match.
+- `[operator]` (#TBD) `make verify-deploy`'s action list shows `sylph-profile` 1.1.0 beside 1.0.0.
+- `[admin]` (#TBD) Profile one prep_sample under `sylph-profile` 1.1.0 (`--action-version 1.1.0`, the same context as 1.0.0). Once it is `completed`, `qiita feature-table select --method sylph-profile --value taxonomic_abundance --biosample <its biosample's QB> --output t.biom --format biom` writes a table with one column, its rows genome handles.
 
 ### 6. After the deploy verifies green
 
@@ -130,6 +132,9 @@ _None yet._
 - (#1047) Placements made with JEST 0.3.3 stop being current (`jest_version` and the pre alpha,
   now 0.01, are part of the placement's processing); their rows stay. In those made with
   0.4.13, `placement_genome_filter.pre_p`/`post_p` hold JEST's null percentiles, not p-values.
+- (#TBD) `POST /feature-table` serves `sylph-profile`, with a new optional request field `value`; the data plane serves the lake table `sylph_profile` to the control plane's cohort-scoped tickets.
+- (#TBD) The `/processing` roster and `/assembly/{idx}/prep-sample` entries gain `gate_state`; `assembly_state` is null for a run that is not an assembly. A client reading `assembly_state` from `/processing/{idx}/prep-sample` for any run should read `gate_state`.
+- (#TBD) A `sylph-profile` 1.0.0 profile has no public sample identifier, so `/feature-table` does not serve it; submit new profiles at 1.1.0.
 
 ## Deployed history
 

@@ -179,6 +179,7 @@ from .sequencing import (
 from .stored_feature_table import (
     SELECT_KEY_CHOICES,
     SELECT_METHOD_CHOICES,
+    SELECT_VALUE_CHOICES,
     _handle_feature_table_select,
 )
 from .study import (
@@ -2013,6 +2014,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="The method whose stored values make the table.",
     )
     p_ft_select.add_argument(
+        "--value",
+        choices=SELECT_VALUE_CHOICES,
+        help=(
+            "Which of the method's stored values the table carries; needed when the method"
+            " stores more than one (sylph-profile: taxonomic_abundance or"
+            " sequence_abundance)."
+        ),
+    )
+    p_ft_select.add_argument(
         "--parameter",
         action="append",
         metavar="KEY=VALUE",
@@ -2053,7 +2063,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Keep only the features that the --taxonomy reference classifies at one rank or"
-            " more, in the table, its sequences and its lineage. Done on this machine, on"
+            " more, in the table, its sequences (if any) and its lineage. Done on this machine, on"
             " the table it downloaded; the identifier map still names every column, and"
             " the manifest records how many features were dropped."
         ),
@@ -2076,7 +2086,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Where to write the table. The rest of the bundle is named after it:"
             " <stem>.exported-identifier.json, <stem>.manifest.json,"
-            " <stem>.sequences.parquet and, with --taxonomy, <stem>.taxonomy.parquet."
+            " <stem>.sequences.parquet for a method whose features are sequences and, with"
+            " --taxonomy, <stem>.taxonomy.parquet."
         ),
     )
     p_ft_select.set_defaults(handler=_handle_feature_table_select)

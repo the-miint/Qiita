@@ -44,7 +44,7 @@ def _batch(schema, codes):
 
 
 def test_the_columns_and_rows_round_trip():
-    schema = stream_schema(_SAMPLES, rows=2)
+    schema = stream_schema(_SAMPLES, rows=2, sequenced=True)
     samples, rows = read_feature_table(b"".join(ipc_chunks(schema, iter([_batch(schema, [0, 1])]))))
     assert samples == _SAMPLES
     assert rows.column("sequence").to_pylist() == ["ACGT", "TTTTT"]
@@ -54,7 +54,7 @@ def test_each_dictionary_is_written_once_across_batches():
     """Batches that share a dictionary carry codes only after the first: the stream for
     three batches is the stream for one plus two batches of codes, not three copies of
     every sequence."""
-    schema = stream_schema(_SAMPLES, rows=6)
+    schema = stream_schema(_SAMPLES, rows=6, sequenced=True)
     one = b"".join(ipc_chunks(schema, iter([_batch(schema, [0, 1])])))
     three = b"".join(ipc_chunks(schema, iter([_batch(schema, [0, 1])] * 3)))
     reader = pa.ipc.open_stream(three)
@@ -68,7 +68,7 @@ def test_each_dictionary_is_written_once_across_batches():
 def test_a_stream_cut_part_way_is_refused_not_read_short():
     """A failure while streaming raises out of the writer; what had arrived still parses
     as a table, so the stated row count is what refuses it."""
-    schema = stream_schema(_SAMPLES, rows=4)
+    schema = stream_schema(_SAMPLES, rows=4, sequenced=True)
 
     def failing():
         yield _batch(schema, [0, 1])
@@ -88,7 +88,7 @@ def test_a_stream_without_the_columns_is_refused():
 
 
 def test_a_stream_holding_more_rows_than_it_states_is_refused():
-    schema = stream_schema(_SAMPLES, rows=1)
+    schema = stream_schema(_SAMPLES, rows=1, sequenced=True)
     with pytest.raises(ValueError, match="holds 2 rows but states 1"):
         read_feature_table(b"".join(ipc_chunks(schema, iter([_batch(schema, [0, 1])]))))
 
@@ -97,10 +97,11 @@ def test_a_named_reference_adds_a_column_per_rank():
     from qiita_common.models.reference import ReferenceHandle
     from qiita_common.taxonomy import RANK_COLUMNS
 
-    plain = stream_schema(_SAMPLES, rows=0)
+    plain = stream_schema(_SAMPLES, rows=0, sequenced=True)
     classified = stream_schema(
         _SAMPLES.model_copy(update={"taxonomy": ReferenceHandle(name="silva", version="1")}),
         rows=0,
+        sequenced=True,
     )
     assert classified.names == [*plain.names, *RANK_COLUMNS]
     assert all(pa.types.is_dictionary(classified.field(r).type) for r in RANK_COLUMNS)

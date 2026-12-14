@@ -28,8 +28,9 @@ from qiita_common.models.biosample import (
 from qiita_common.models.reference import ReferenceHandle
 from qiita_common.models.study import StudyLookupKey
 
-# What a table's values are.
-FeatureTableValueKind = Literal["count"]
+# What a table's values are: a method stores one or more of these per (sample, feature),
+# and a request names which one when its method stores more than one.
+FeatureTableValueKind = Literal["count", "taxonomic_abundance", "sequence_abundance"]
 
 # A method parameter's value. Strict, because a parameter matches a run's stored setting
 # as JSON compares them: "150" is not 150, and true is not 1. Finite, because Postgres
@@ -77,6 +78,9 @@ class FeatureTableRequest(BaseModel):
 
     method: NonBlankText
     parameters: dict[str, FeatureTableParameter] = Field(default_factory=dict)
+    # Which of the method's stored values the table carries; may be omitted when the
+    # method stores only one.
+    value: FeatureTableValueKind | None = None
     study: FeatureTableStudy | None = None
     biosample: FeatureTableBiosamples | None = None
     # The reference to classify the table's features against, when the caller wants
