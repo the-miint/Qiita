@@ -358,17 +358,16 @@ pub(super) const EXPORT_READ_COLUMNS: &str =
 /// the row's `prep_sample_idx` is a member's and its `sequence_idx` falls in that
 /// member's sub-range, so a split member never leaks a sibling block's rows
 /// (independent of tiling order). The coarse pair is a superset of the residual,
-/// so `coarse AND exact == exact`, and the residual is a join rather than a scan
-/// filter, so the coarse pair is all the pruning there is.
+/// so `coarse AND exact == exact`.
 ///
 /// The residual is a `VALUES` list rather than one `OR` term per member because,
 /// on the default stack of a tokio `spawn_blocking` thread (where the data plane
 /// runs its queries) and of a Rust test thread, an `OR` of 3000 member terms
 /// overflows the stack inside DuckDB and aborts the process; nesting the terms as
 /// a balanced tree overflows at 3000 too. The `VALUES` residual answers 20000
-/// members on the same stack (`block_read_where_clause_holds_a_block_of_many_members`
-/// pins 5000). Measured in-memory with DuckDB 2.0, the `OR` took 262 ms at 200
-/// members against 13 ms for the `VALUES` form, and the same at 2 members.
+/// members on the same stack. Measured in-memory with DuckDB 2.0, the `OR` took
+/// 262 ms at 200 members against 13 ms for the `VALUES` form, and 4.9 ms against
+/// 4.4 ms at 2 members.
 /// Its columns carry a `member_` prefix so that the bare `prep_sample_idx` and
 /// `sequence_idx` inside the subquery bind to the outer row.
 ///

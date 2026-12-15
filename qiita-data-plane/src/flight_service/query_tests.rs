@@ -645,16 +645,15 @@ fn count_selected(rows: &str, members: &[auth::BlockReadMember]) -> i64 {
 /// past its member's stop.
 #[test]
 fn block_read_where_clause_selects_exactly_each_members_sub_range() {
-    let rows = "SELECT 11::BIGINT AS prep_sample_idx, i::BIGINT AS sequence_idx FROM range(100, 211) t(i) \
+    let rows = "SELECT 11::BIGINT AS prep_sample_idx, i AS sequence_idx FROM range(100, 211) t(i) \
                 UNION ALL SELECT 12, i FROM range(500, 561) t(i) \
                 UNION ALL SELECT 11, 520 UNION ALL SELECT 12, 150";
     // 11: [100, 199] = 100 rows; 12: [500, 549] = 50 rows.
     assert_eq!(count_selected(rows, &block_members()), 150);
 }
 
-/// A block's member count has no cap (the planner tiles by reads), and an `OR`
-/// of 3000 member terms aborted this thread with a stack overflow
-/// (`block_read_where_clause` says why the residual is a `VALUES` list).
+/// A block's member count has no cap (the planner tiles by reads); see
+/// `block_read_where_clause` for why the residual is a `VALUES` list.
 #[test]
 fn block_read_where_clause_holds_a_block_of_many_members() {
     let n: i64 = 5_000;
@@ -666,7 +665,7 @@ fn block_read_where_clause_holds_a_block_of_many_members() {
         })
         .collect();
     let rows = format!(
-        "SELECT (i // 10)::BIGINT AS prep_sample_idx, i::BIGINT AS sequence_idx FROM range(0, {}) t(i)",
+        "SELECT i // 10 AS prep_sample_idx, i AS sequence_idx FROM range(0, {}) t(i)",
         n * 10
     );
     assert_eq!(count_selected(&rows, &members), n * 5);
