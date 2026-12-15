@@ -190,10 +190,10 @@ def test_the_admin_masked_read_export_scope_is_gone():
 
 
 def test_read_masked_export_is_human_only_and_on_every_human_ceiling():
-    """read_masked:export gates the human masked-read export ticket. For it the
-    per-study tier check is the boundary, as for alignment:doget, so it is on every
-    human role ceiling; and it is on no service ceiling, so the worker path keeps
-    read_masked:doget and one surface never has two validation paths."""
+    """read_masked:export gates the human masked-read export ticket. Its ceilings
+    are alignment:doget's, for the reasons `Scope.ALIGNMENT_DOGET` gives: every human
+    role ceiling, and no service ceiling, so the worker path keeps read_masked:doget
+    and one surface never has two validation paths."""
     from qiita_control_plane.auth.scopes import (
         ROLE_IMPLIED_SCOPES,
         SERVICE_ACCOUNT_SCOPE_CEILING,

@@ -3,8 +3,7 @@
 the real control plane (`cp_server`: auth, the roster, ticket signing), the real
 Flight wire and Rust streaming DoGet, and the real `read_masked` redaction.
 
-This is the layer the faked CLI unit tests (qiita-control-plane/tests/cli/
-test_mask_export_cli.py, which stub both httpx and pyarrow.flight) cannot reach. It
+This is the layer that unit tests faking httpx and pyarrow.flight cannot reach. It
 proves, against the running control plane, data plane and integration Postgres:
 
   * a ticket the control plane signs for a `QM`, after checking the caller's access,
@@ -16,8 +15,7 @@ proves, against the running control plane, data plane and integration Postgres:
     AND paired fastq (R1/R2) on the caller's disk;
   * a caller who may not read the study gets nothing.
 
-The route-level access rules are covered exhaustively by
-qiita-control-plane/tests/routes/test_read_masked_export.py; here the value is the
+The route-level access rules are the route tests' to cover; here the value is the
 whole path from a person's token to files on their disk.
 
 Shared fixtures (`cp_server`, `data_plane`, `postgres_pool`, `human_admin_session`,

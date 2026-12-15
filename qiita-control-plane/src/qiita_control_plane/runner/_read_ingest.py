@@ -651,7 +651,7 @@ def _stream_masked_reads_to_fastq(data_plane_url: str, ticket_bytes: bytes, dest
 
     Single-pass over the stream: the DoGet reader is registered as `masked`, the
     COPY consumes it, and `COPY … TO` returns the rows it wrote. Realigning the
-    incoming Flight buffers (DataTypeSpecific) mirrors the admin export — Acero
+    incoming Flight buffers (DataTypeSpecific) mirrors `cli/user/mask_export.py` — Acero
     warns per-batch on the zero-copy gRPC buffers otherwise (apache/arrow#37195)."""
     import pyarrow.flight as flight  # noqa: PLC0415
     import pyarrow.ipc as ipc  # noqa: PLC0415
@@ -857,7 +857,7 @@ async def _resolve_staged_masked_reads(
     # Completion gate (contract: see `fetch_mask_sample_state`): the sample must be
     # 'completed' under this mask_idx. A 'pending' row or no row means read_masked
     # would expose an absent or partial pass-set — reject rather than assemble
-    # partial/empty reads. The export ticket in routes/read_masked.py refuses alike.
+    # partial/empty reads. The export ticket in routes/read_masked_export.py refuses alike.
     gate_state = await fetch_mask_sample_state(
         pool, mask_idx=mask_idx, prep_sample_idx=prep_sample_idx
     )
@@ -873,8 +873,8 @@ async def _resolve_staged_masked_reads(
     dest = workspace / "masked_reads.fastq.gz"
     # Flight failure -> wrapped by `_submission_dp_fetch_failure` like the other
     # pre-loop resolvers. The blocking stream+COPY runs off the event loop. The
-    # ticket is the SAME read_masked DoGet ticket the admin export
-    # mints — a generic ticket scoped to exactly (prep_sample_idx, mask_idx), no
+    # ticket has the shape the read_masked routes sign (`sign_read_masked_ticket`)
+    # — a generic ticket scoped to exactly (prep_sample_idx, mask_idx), no
     # bespoke action or payload type.
     try:
         count = await run_signed_flight_call(

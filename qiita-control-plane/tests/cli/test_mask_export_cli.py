@@ -18,8 +18,10 @@ from qiita_common.models import (
     SampleResolutionState,
 )
 
+from qiita_control_plane.repositories.block import MASK_SAMPLE_INVALIDATED
+
 # ---------------------------------------------------------------------------
-# masked-read-export (parquet path)
+# mask export (parquet path)
 # ---------------------------------------------------------------------------
 
 
@@ -381,11 +383,11 @@ def test_mask_export_retries_a_sample_whose_stream_dropped(monkeypatch, tmp_path
     import duckdb
 
     from qiita_control_plane.cli import user as cli
-    from qiita_control_plane.cli.user import mask_export as masked_export
+    from qiita_control_plane.cli.user import mask_export
 
     tickets: list[int] = []
     tables = _two_sample_export(monkeypatch, tickets)
-    monkeypatch.setattr(masked_export.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(mask_export.time, "sleep", lambda _s: None)
     client = _failing_then_serving_client(tables, {42: 2}, lambda: OSError(_STREAM_DROPPED))
     monkeypatch.setattr("pyarrow.flight.FlightClient", client)
 
@@ -1451,7 +1453,7 @@ def test_mask_export_adopted_file_of_a_refused_sample_is_listed(monkeypatch, tmp
 
     def refusing(method, url, **kw):
         if method == "POST" and url.endswith(URL_READ_MASKED_EXPORT_TICKET):
-            body = {"detail": {"reason": "x", "mask_idx": 3, "mask_state": "invalidated"}}
+            body = {"detail": {"reason": "x", "mask_idx": 3, "mask_state": MASK_SAMPLE_INVALIDATED}}
             return httpx.Response(409, json=body, request=httpx.Request(method, url))
         return served(method, url, **kw)
 
@@ -1463,7 +1465,10 @@ def test_mask_export_adopted_file_of_a_refused_sample_is_listed(monkeypatch, tmp
     assert cli.main(_export_argv(out_dir, "parquet", "--adopt-unrecorded")) == 1
     err = capsys.readouterr().err
     assert "left 1 unrecorded export file(s) in place" in err and "SAMN_A.QM542.parquet" in err
-    assert "QL642 (QB742, SAMN_A): refused, not masked-complete under mask 3 (invalidated)" in err
+    assert (
+        f"QL642 (QB742, SAMN_A): refused, not masked-complete under mask 3"
+        f" ({MASK_SAMPLE_INVALIDATED})"
+    ) in err
     assert "mask_sample" not in err
 
 
@@ -1752,7 +1757,7 @@ def test_mask_export_unreachable_control_plane_is_one_line(
 
 
 # ---------------------------------------------------------------------------
-# masked-read-export (fastq path — R1/R2)
+# mask export (fastq path — R1/R2)
 #
 # These run the REAL miint FORMAT FASTQ writer (miint is a core dependency,
 # installed/loaded by setup_miint_test_env in tests/conftest.py). The fake
@@ -2098,12 +2103,12 @@ def test_mask_export_miint_load_failure_is_an_error_not_a_traceback(monkeypatch,
     import duckdb
     import pyarrow as pa
 
-    from qiita_control_plane.cli.user import mask_export as masked_export
+    from qiita_control_plane.cli.user import mask_export
 
     def no_miint():
         raise duckdb.IOException("Failed to download extension miint")
 
-    monkeypatch.setattr(masked_export, "connect_with_miint", no_miint)
+    monkeypatch.setattr(mask_export, "connect_with_miint", no_miint)
     table = pa.table({"read_id": ["rS0"], "sequence1": ["GGGG"]})
     rc, out_dir = _run_masked_export(monkeypatch, tmp_path, table)
     assert rc == 1
@@ -2158,12 +2163,12 @@ def test_mask_export_bug_is_a_traceback(monkeypatch, tmp_path):
     plane or the client host, so the handler lets it propagate."""
     import pyarrow as pa
 
-    from qiita_control_plane.cli.user import mask_export as masked_export
+    from qiita_control_plane.cli.user import mask_export
 
     def bug(*args, **kwargs):
         raise ValueError("a bug in the writer")
 
-    monkeypatch.setattr(masked_export, "_write_masked_sample", bug)
+    monkeypatch.setattr(mask_export, "_write_masked_sample", bug)
     table = pa.table({"read_id": ["r"], "sequence1": ["A"]})
     with pytest.raises(ValueError, match="a bug in the writer"):
         _run_masked_export(monkeypatch, tmp_path, table, fmt="parquet")

@@ -81,6 +81,7 @@ from qiita_common.models import (
 
 from ..auth.guards import (
     COHORT_MIN_TIER,
+    keep_readable_prep_samples,
     require_complete_profile,
     require_scope,
     require_service_with_scope,
@@ -108,7 +109,6 @@ from ._helpers import (
     GENOME_MAP_HARD_CAP,
     PLACEMENT_HAS_NO_GATE,
     authorize_prep_sample_cohort,
-    keep_readable_prep_samples,
     refuse_placement_processing,
     require_reference_exists,
 )

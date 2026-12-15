@@ -2004,8 +2004,6 @@ async def get_biosample(
                 detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
             )
 
-        # The links come from biosample_to_study in this snapshot, whose study_idx
-        # references qiita.study, so every study they name exists.
         authorized = await filter_biosamples_caller_can_read(
             conn,
             caller=user,

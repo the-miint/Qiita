@@ -9,10 +9,10 @@ import pytest
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from qiita_common.models import (
-    MaskedReadDoGetTicketRequest,
     MaskedReadExportLeftOut,
     MaskedReadExportRoster,
     MaskedReadExportRosterSample,
+    MaskedReadExportTicketRequest,
     PrepSampleExportId,
     SampleResolutionReason,
     SampleResolutionState,
@@ -33,20 +33,20 @@ _STUDY_DATA_IDX_FIELDS = frozenset(
 
 
 def test_the_ticket_request_takes_a_qm():
-    assert MaskedReadDoGetTicketRequest(export_id="QM12").export_id == "QM12"
+    assert MaskedReadExportTicketRequest(export_id="QM12").export_id == "QM12"
 
 
 @pytest.mark.parametrize("bad", ["QS12", "QB12", "QP12", "QM", "QM-1", "qm12", "12", " QM12"])
 def test_the_ticket_request_refuses_anything_but_a_qm(bad):
     with pytest.raises(ValidationError):
-        MaskedReadDoGetTicketRequest(export_id=bad)
+        MaskedReadExportTicketRequest(export_id=bad)
 
 
 def test_the_ticket_request_forbids_extra_fields():
     """The `QM` alone names the pair a ticket signs; an idx in the body is a client
     error, not a second way in."""
     with pytest.raises(ValidationError):
-        MaskedReadDoGetTicketRequest(export_id="QM12", prep_sample_idx=3)
+        MaskedReadExportTicketRequest(export_id="QM12", prep_sample_idx=3)
 
 
 def _field_names(model: type[BaseModel], seen: set[type] | None = None) -> set[str]:

@@ -195,9 +195,9 @@ def _describe_resolution(
     resolution: SampleResolution | PublicSampleResolution,
     work_ticket_idx: int | None,
 ) -> str:
-    """The one line `SampleResolution.describe` and `PublicSampleResolution.describe`
-    give: `subject`, the state and reason, the member they are about, the ticket it
-    waits on and the upstream a reason names, each when known."""
+    """One line for a resolution: `subject`, the state and reason, the member they
+    are about, the ticket it waits on and the upstream a reason names, each when
+    known."""
     line = f"{subject}: {resolution.state.value}"
     if resolution.reason is not None:
         line += f" ({resolution.reason.value})"

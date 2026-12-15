@@ -661,10 +661,10 @@ URL_DEFINITION_GROUP_RESOLVE = f"{URL_DEFINITION_GROUP_PREFIX}{PATH_DEFINITION_G
 # /read-masked/* — Flight DoGet ticket for the masked-read surface
 # =============================================================================
 # Signs an HMAC DoGet ticket scoped to a single (prep_sample_idx, mask_idx) on
-# the data plane's `read_masked` macro. POST is service-account-only
-# (Scope.READ_MASKED_DOGET). The route enforces the mandatory-filter invariant:
-# both identifiers are required (they are the macro's arguments), so an
-# unfiltered read_masked ticket is never signed.
+# the data plane's `read_masked` macro. POST .../ticket/doget is
+# service-account-only (Scope.READ_MASKED_DOGET) and names both identifiers.
+# A route that mints a read_masked ticket signs it under the mandatory-filter
+# invariant (`sign_read_masked_ticket`, in the control plane's routes/_helpers.py).
 #
 # The export a person drives: GET .../export resolves public names (QS, QB, a run's
 # instrument_run_id) to the prep_samples the caller may read and names each by its

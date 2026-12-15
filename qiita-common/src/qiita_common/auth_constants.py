@@ -113,15 +113,16 @@ class Scope(StrEnum):
     # piggybacking on the surfaces TICKET_DOGET already opens.
     READ_MASKED_DOGET = "read_masked:doget"
     # Mint a `read_masked` DoGet ticket as a HUMAN, for one prep_sample named by its
-    # mask-kind public handle (`QM`): the export `qiita mask export` drives.
+    # mask-kind public handle (`QM`): the export that `qiita mask export` drives.
     #
-    # Split from READ_MASKED_DOGET on ALIGNMENT_DOGET's argument: that scope signs
-    # what a service names, this one resolves the handle and authorizes it per-study
-    # (Tier.VIEWER on every study the prep_sample links to, which a public default
-    # satisfies) before signing. So it is on every human role ceiling, where the
-    # per-study check is the boundary, and on no service ceiling, so one surface
-    # never has two validation paths. It reaches nothing READ_MASKED_DOGET does not:
-    # host-depleted reads only, never raw `read` (READ_DOGET).
+    # Split from READ_MASKED_DOGET as ALIGNMENT_DOGET is split from TICKET_DOGET:
+    # READ_MASKED_DOGET signs what a service names, while this scope's route resolves
+    # the handle and authorizes it per study (Tier.VIEWER on every study the
+    # prep_sample links to, which a public default satisfies) before signing. Its
+    # ceilings are ALIGNMENT_DOGET's, for the reasons given there, including which
+    # roles the per-study check bounds: every human role, and no service account. It
+    # reaches nothing READ_MASKED_DOGET does not: host-depleted reads only, never raw
+    # `read` (READ_DOGET).
     READ_MASKED_EXPORT = "read_masked:export"
     # DoGet against the data plane's BLOCK-read selectors (`read_block` /
     # `read_masked_block`) — one block's `(prep_sample_idx, sequence_idx

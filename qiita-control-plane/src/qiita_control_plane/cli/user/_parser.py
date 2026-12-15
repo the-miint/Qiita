@@ -41,6 +41,7 @@ from qiita_common.api_paths import (
 from qiita_common.ena_accession import RUN_ACCESSION_FORM
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
+    BIOSAMPLE_EXPORT_PREFIX,
     BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
     EXPORT_ENTITY_ID,
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
@@ -52,6 +53,7 @@ from qiita_common.models import (
     PREP_SAMPLE_GLOBAL_FIELD_IDX_WIRE,
     REDRIVABLE_WORK_TICKET_STATES,
     STORABLE_ACCESS_TIERS,
+    STUDY_EXPORT_PREFIX,
     BiosamplePatchRequest,
     BiosampleStudyFieldCreateRequest,
     FailureType,
@@ -140,6 +142,7 @@ from .mask_export import (
     _handle_mask_export,
     _retry_seconds_arg,
     _study_handle_arg,
+    handle_metavar,
 )
 from .pacbio import _handle_submit_pacbio_ingest
 from .pool import (
@@ -1547,14 +1550,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_mask_export.add_argument(
         "--study",
         type=_study_handle_arg,
-        metavar="QS<n>",
+        metavar=handle_metavar(STUDY_EXPORT_PREFIX),
         help="A study's public handle: the prep_samples linked to it.",
     )
     p_mask_export.add_argument(
         "--biosample",
         type=_biosample_handle_arg,
         action="append",
-        metavar="QB<n>",
+        metavar=handle_metavar(BIOSAMPLE_EXPORT_PREFIX),
         help="A biosample's public handle: its prep_samples. Repeat for more biosamples.",
     )
     p_mask_export.add_argument(

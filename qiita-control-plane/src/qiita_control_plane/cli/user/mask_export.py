@@ -34,12 +34,16 @@ from qiita_common.data_plane_errors import is_data_plane_transient
 from qiita_common.flight_constants import ipc_compression_headers
 from qiita_common.flight_stream import StreamRowCountMismatch, count_doget, counted_stream
 from qiita_common.models import (
+    BIOSAMPLE_EXPORT_PREFIX,
+    EXPORT_ID_PREFIX,
+    STUDY_EXPORT_PREFIX,
     BiosampleExportEntityId,
     MaskedReadExportLeftOut,
     MaskedReadExportRoster,
     MaskedReadExportRosterSample,
     PublicSampleResolution,
     StudyExportEntityId,
+    handle_pattern,
 )
 from qiita_common.parquet import PARQUET_COMPRESSION, RowGroupBuffer
 from qiita_common.sql import sql_string_literal
@@ -269,12 +273,11 @@ def _export_stem(biosample_accession: str, export_id: str) -> str:
     return f"{biosample_accession}.{export_id}"
 
 
-# The data files this command writes, by name: `_export_stem` (the export_id is
-# 'QM' || idx, `qiita.exported_identifier`) followed by a suffix `_candidate_names`
-# produces. A name not matching it is not an export data file and is never counted,
-# rewritten or removed.
+# The data files that this command writes, by name: `_export_stem` followed by a
+# suffix that `_candidate_names` produces. A name not matching it is not an export
+# data file, and is never counted or rewritten.
 _DATA_SUFFIX = r"\.(?:parquet|fastq\.gz|R[12]\.fastq\.gz)$"
-_EXPORT_NAME = re.compile(r"^[A-Za-z0-9._-]+\.QM[0-9]+" + _DATA_SUFFIX)
+_EXPORT_NAME = re.compile(r"^[A-Za-z0-9._-]+\." + handle_pattern(EXPORT_ID_PREFIX) + _DATA_SUFFIX)
 
 
 def _unrecorded_files(output_dir: Path, recorded: dict[str, dict]) -> list[str]:
@@ -427,6 +430,11 @@ _STUDY_HANDLE = TypeAdapter(StudyExportEntityId)
 _BIOSAMPLE_HANDLE = TypeAdapter(BiosampleExportEntityId)
 
 
+def handle_metavar(prefix: str) -> str:
+    """How a usage line spells a public handle with `prefix`."""
+    return f"{prefix}<n>"
+
+
 def _handle_arg(adapter: TypeAdapter, prefix: str):
     """argparse `type=` for a public handle: `<prefix><digits>`, checked against the
     handle's model type so the CLI and the route accept the same spellings."""
@@ -440,8 +448,8 @@ def _handle_arg(adapter: TypeAdapter, prefix: str):
     return parse
 
 
-_study_handle_arg = _handle_arg(_STUDY_HANDLE, "QS")
-_biosample_handle_arg = _handle_arg(_BIOSAMPLE_HANDLE, "QB")
+_study_handle_arg = _handle_arg(_STUDY_HANDLE, STUDY_EXPORT_PREFIX)
+_biosample_handle_arg = _handle_arg(_BIOSAMPLE_HANDLE, BIOSAMPLE_EXPORT_PREFIX)
 
 
 def _roster_params(args: argparse.Namespace) -> dict:

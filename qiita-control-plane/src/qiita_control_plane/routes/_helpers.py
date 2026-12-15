@@ -4,6 +4,7 @@ Centralizing them keeps response wording consistent across parallel
 endpoints — same input shape, same on-the-wire output.
 """
 
+import base64
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,10 +21,12 @@ from qiita_common.models import (
     STUDY_FIELD_IDX_ATTR,
     AlignmentDefinitionStatus,
     AllOrNothingFailure,
+    DecisionProvenance,
     DefinitionGroupRefusal,
     DefinitionKind,
     DeprecatedUpstream,
     DeprecationRefusal,
+    DoGetTicketResponse,
     IdxsListResponse,
     LookupReturnKey,
     MaskDefinitionStatus,
@@ -59,6 +62,8 @@ from ..auth.guards import (
     tier_at_least,
 )
 from ..auth.principal import HumanUser, Principal
+from ..auth.tickets import DEFAULT_TTL_SECONDS, sign_ticket
+from ..block_read import READ_MASKED_TABLE
 from ..decision_set import DecisionSetUnknown, load_decision_set
 from ..definition_similarity import (
     EquivalenceRefused,
@@ -114,7 +119,12 @@ from ..repositories.alignment_definition import (
 )
 from ..repositories.block import list_incomplete_alignment_samples
 from ..repositories.exported_entity import EntityKind, fetch_export_entity_ids_by_idx
-from ..repositories.mask_definition import MaskHasLiveWork
+from ..repositories.exported_processing import mint_exported_mask_processing
+from ..repositories.mask_definition import (
+    MaskDefinitionDeprecated,
+    MaskDefinitionNotFound,
+    MaskHasLiveWork,
+)
 from ..repositories.processing import fetch_processing_by_idx
 from ..repositories.study_access import CallerMetadataTiers
 from ..runner._reference import _resolve_reference_index_path
@@ -2211,20 +2221,79 @@ def gate_roster_narrowing_idx(caller: HumanUser) -> int | None:
 GATE_ROSTER_HARD_CAP = 100_000
 
 
-async def keep_readable_prep_samples[R: Mapping](
-    pool_or_conn: asyncpg.Pool | asyncpg.Connection, *, caller: Principal, rows: list[R]
-) -> list[R]:
-    """The `rows` whose `prep_sample_idx` the caller may read at `COHORT_MIN_TIER`
-    (`filter_prep_samples_caller_can_read`), in order: an export roster narrows to the
-    caller's slice rather than refusing it."""
-    access = await filter_prep_samples_caller_can_read(
-        pool_or_conn,
-        caller=caller,
-        prep_sample_idxs=[r["prep_sample_idx"] for r in rows],
-        min_tier=COHORT_MIN_TIER,
-    )
-    readable = set(access.readable)
-    return [r for r in rows if r["prep_sample_idx"] in readable]
+MSG_MASK_NOT_FOUND = "Mask definition not found"
+
+
+async def mint_mask_handles(
+    pool: asyncpg.Pool,
+    mask_idxs: Iterable[int],
+    *,
+    caller: HumanUser,
+    include_deprecated: bool,
+    while_reading: str,
+) -> dict[int, str]:
+    """mask_idx -> its public handle (`QP<n>`), minted (idempotently) for each mask a
+    read came from, after every refusal, so a refused request mints nothing. Each mint
+    is its own short transaction (`mint_exported_mask_processing`); a mask deprecated or
+    deleted since the read's snapshot is a 409 naming `while_reading`."""
+    handles: dict[int, str] = {}
+    for m in sorted(set(mask_idxs)):
+        try:
+            row = await mint_exported_mask_processing(
+                pool,
+                mask_idx=m,
+                created_by_idx=caller.principal_idx,
+                include_deprecated=include_deprecated,
+            )
+        except (MaskDefinitionNotFound, MaskDefinitionDeprecated) as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=f"mask {m} changed while {while_reading}; retry: {exc}",
+            ) from exc
+        handles[m] = row["export_processing_id"]
+    return handles
+
+
+def sign_read_masked_ticket(
+    *,
+    prep_sample_idx: int,
+    mask_idx: int,
+    signing_key: bytes,
+    columns: list[str] | None = None,
+    ttl_seconds: int = DEFAULT_TTL_SECONDS,
+    decisions: DecisionProvenance | None = None,
+) -> DoGetTicketResponse:
+    """Sign a DoGet ticket on the data plane's `read_masked` macro, filtered to one
+    `(prep_sample_idx, mask_idx)`. Every route that mints one signs it here, with its
+    own TTL; `columns` narrows each row to those of the macro's columns, and an
+    unknown or repeated one is a 422 (the allowlist lives at the signing boundary,
+    `auth/tickets.py`).
+
+    **Mandatory-filter invariant: defense in depth, and keep it that way.** Both
+    identifiers must be positive, else 422 before signing. This was once the only
+    thing between a mis-signed ticket and a fleet-wide read. It no longer is: the
+    macro forecloses that read on its own (see its comment in
+    `qiita-data-plane/src/ducklake.rs`). **Do not delete the check on that basis.** It
+    fails a bad ticket at signing time rather than at DoGet time, which is where a
+    scoping bug should surface, and it keeps the guarantee independent of the data
+    plane's query construction.
+    """
+    if prep_sample_idx <= 0 or mask_idx <= 0:
+        raise HTTPException(
+            status_code=422,
+            detail="read_masked ticket requires a positive prep_sample_idx and mask_idx",
+        )
+    try:
+        ticket_bytes = sign_ticket(
+            table=READ_MASKED_TABLE,
+            filter={"prep_sample_idx": [prep_sample_idx], "mask_idx": [mask_idx]},
+            columns=columns,
+            secret=signing_key,
+            ttl_seconds=ttl_seconds,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return DoGetTicketResponse(ticket=base64.b64encode(ticket_bytes).decode(), decisions=decisions)
 
 
 def cap_rows[T](rows: list[T], cap: int) -> tuple[list[T], bool]:

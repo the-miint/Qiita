@@ -641,6 +641,53 @@ async def fetch_sequenced_samples_for_run(
     return list(rows)
 
 
+async def fetch_named_prep_samples(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
+    *,
+    study_idx: int | None,
+    biosample_idxs: list[int] | None,
+    sequencing_run_idx: int | None,
+    limit: int | None,
+) -> list[asyncpg.Record]:
+    """The sequenced prep_samples (`ACTIVE_ROSTER_ROW`) that match every filter
+    given, None matching all: linked to `study_idx` by a live link, of one of
+    `biosample_idxs`, and on a pool of `sequencing_run_idx`. A sequenced_sample on no
+    pool is on no run, so only the run filter excludes it.
+
+    Each row carries `prep_sample_idx` and the public names: `biosample_accession`,
+    `biosample_export_entity_id` (`QB`) and `prep_sample_export_id` (the live `QL`).
+    Ordered by prep_sample_idx, a stable order: one selection reads its rows in the
+    same order every time, and `limit` (None reads every row) drops the same tail.
+    """
+    rows = await pool_or_conn.fetch(
+        "SELECT ps.idx AS prep_sample_idx, bs.biosample_accession,"
+        "       ee.export_entity_id AS biosample_export_entity_id,"
+        "       eps.export_prep_sample_id AS prep_sample_export_id"
+        "  FROM qiita.sequenced_sample ss"
+        "  JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
+        "  JOIN qiita.biosample bs ON bs.idx = ps.biosample_idx"
+        "  JOIN qiita.exported_entity ee ON ee.biosample_idx = bs.idx"
+        "  JOIN qiita.exported_prep_sample eps"
+        "    ON eps.prep_sample_idx = ps.idx AND NOT eps.retired"
+        f" WHERE {ACTIVE_ROSTER_ROW}"
+        "   AND ($1::bigint IS NULL OR EXISTS ("
+        "        SELECT 1 FROM qiita.prep_sample_to_study pts"
+        "         WHERE pts.prep_sample_idx = ps.idx AND pts.study_idx = $1"
+        "           AND NOT pts.retired))"
+        "   AND ($2::bigint[] IS NULL OR ps.biosample_idx = ANY($2::bigint[]))"
+        "   AND ($3::bigint IS NULL OR EXISTS ("
+        "        SELECT 1 FROM qiita.sequenced_pool sp"
+        "         WHERE sp.idx = ss.sequenced_pool_idx AND sp.sequencing_run_idx = $3))"
+        " ORDER BY ps.idx"
+        " LIMIT $4",
+        study_idx,
+        biosample_idxs,
+        sequencing_run_idx,
+        limit,
+    )
+    return list(rows)
+
+
 async def fetch_sequenced_sample_idxs_for_study(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,

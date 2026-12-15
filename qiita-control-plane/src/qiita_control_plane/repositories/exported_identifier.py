@@ -7,6 +7,7 @@ import asyncpg
 from . import IncompleteMintError, missing_by_column
 from .block import MASK_SAMPLE_COMPLETED
 from .mask_definition import lock_active_mask, lock_mask
+from .sequenced_sample import ACTIVE_ROSTER_ROW
 
 # Every caller-visible column, plus the accessions that ride along for
 # information. Both accessions are LEFT-joined and nullable: an unaccessioned
@@ -37,6 +38,24 @@ _SELECT_LIVE_TEMPLATE = (
 # The kind columns, each with its own partial unique index on live rows.
 # Interpolated into SQL, so the set is closed.
 _KIND_COLUMNS = frozenset({"alignment_idx", "mask_idx", "processing_idx"})
+
+
+async def fetch_live_mask_export_pair(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, export_id: str
+) -> tuple[int, int] | None:
+    """The `(prep_sample_idx, mask_idx)` that a live mask-kind `export_id` names, or
+    None when it names none: an unknown or retired handle, one of another kind, and
+    one whose prep_sample is no longer an active sequenced one (`ACTIVE_ROSTER_ROW`)
+    alike."""
+    row = await pool_or_conn.fetchrow(
+        "SELECT ei.prep_sample_idx, ei.mask_idx FROM qiita.exported_identifier ei"
+        "  JOIN qiita.prep_sample ps ON ps.idx = ei.prep_sample_idx"
+        "  JOIN qiita.sequenced_sample ss ON ss.prep_sample_idx = ps.idx"
+        " WHERE ei.export_id = $1 AND NOT ei.retired AND ei.mask_idx IS NOT NULL"
+        f"   AND {ACTIVE_ROSTER_ROW}",
+        export_id,
+    )
+    return None if row is None else (row["prep_sample_idx"], row["mask_idx"])
 
 
 async def _mint_live(

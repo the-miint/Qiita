@@ -152,8 +152,9 @@ async def run_signed_flight_call[T](sign: Callable[[], bytes], call: Callable[[b
     waiting. Minting in the worker keeps that queue wait out of the token's TTL
     (`DEFAULT_TTL_SECONDS` above), which then spans mint -> the data plane's verify
     and nothing else. The data plane verifies before it does the work, so the call's
-    own duration is under no TTL either (see `routes.admin`, which states that
-    property where it acts on it by minting at the maximum lifetime).
+    own duration is under no TTL either (see `_EXPORT_TICKET_TTL_SECONDS` in
+    `routes.read_masked_export`, which states that property where it acts on it by
+    minting at the maximum lifetime).
 
     Lives here rather than beside a caller because `runner`, `actions` and `routes`
     all mint, and `runner` imports `actions` — a helper in either would invert that.

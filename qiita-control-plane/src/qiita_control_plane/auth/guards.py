@@ -14,7 +14,7 @@ underlying resolution per-request even when many guards compose.
 """
 
 import inspect
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from enum import StrEnum
 from typing import NamedTuple
 
@@ -736,13 +736,15 @@ async def filter_biosamples_caller_can_read(
     min_tier: Tier,
     bypass_role: SystemRole = SystemRole.WET_LAB_ADMIN,
 ) -> set[int]:
-    """The biosamples of `biosamples` (`(biosample_idx, owner_idx)` pairs) the caller
-    may read: all of them at or above `bypass_role`; otherwise those the caller owns,
-    and those with an active link to a study the read rule admits at `min_tier`.
+    """The biosamples of `biosamples` (`(biosample_idx, owner_idx)` pairs) that the
+    caller may read: all of them at or above `bypass_role`; otherwise those the caller
+    owns, and those with an active link to a study the read rule admits at `min_tier`.
 
     One readable link is enough here, where a prep_sample needs every link
-    (`filter_prep_samples_caller_can_read`). A retired biosample is refused by the
-    caller, before this."""
+    (`filter_prep_samples_caller_can_read`). The links are read from
+    `biosample_to_study`, whose study_idx references `qiita.study`, so every study
+    they name exists. Refusing a retired biosample is the caller's job, before this
+    call."""
     biosamples = dict(biosamples)
     if caller.has_role_at_least(bypass_role):
         return set(biosamples)
@@ -758,6 +760,22 @@ async def filter_biosamples_caller_can_read(
         bypass_role=bypass_role,
     )
     return readable | {idx for idx, linked in links.items() if set(linked) & studies}
+
+
+async def keep_readable_prep_samples[R: Mapping](
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, *, caller: Principal, rows: list[R]
+) -> list[R]:
+    """The `rows` whose `prep_sample_idx` the caller may read at `COHORT_MIN_TIER`
+    (`filter_prep_samples_caller_can_read`), in their order. The others are dropped,
+    not refused."""
+    access = await filter_prep_samples_caller_can_read(
+        pool_or_conn,
+        caller=caller,
+        prep_sample_idxs=[r["prep_sample_idx"] for r in rows],
+        min_tier=COHORT_MIN_TIER,
+    )
+    readable = set(access.readable)
+    return [r for r in rows if r["prep_sample_idx"] in readable]
 
 
 async def require_caller_has_tier_on_all_studies(

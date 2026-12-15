@@ -1,6 +1,6 @@
 """DB tests for the masked-read export a signed-in caller drives (`qiita mask export`):
 
-  * GET  /read-masked/export — the roster. The caller names samples by public names
+  * GET  /read-masked/export — the roster. The caller names prep_samples by public names
     (a study's `QS`, a biosample's `QB`, a run's `instrument_run_id`); the route
     narrows them to the prep_samples the caller may read, resolves each across the
     mask's group, and names each processed one by its minted `QM` and its mask's `QP`.
@@ -37,7 +37,11 @@ from qiita_control_plane.auth.tickets import token_expiry
 from qiita_control_plane.definition_similarity import decide_equivalence, open_equivalence
 from qiita_control_plane.main import app
 from qiita_control_plane.repositories import IncompleteMintError
-from qiita_control_plane.repositories.block import MASK_SAMPLE_COMPLETED
+from qiita_control_plane.repositories.block import (
+    MASK_SAMPLE_COMPLETED,
+    MASK_SAMPLE_INVALIDATED,
+    MASK_SAMPLE_PENDING,
+)
 from qiita_control_plane.repositories.exported_identifier import mint_exported_mask_identifiers
 from qiita_control_plane.repositories.mask_definition import (
     MaskDefinitionNotFound,
@@ -222,13 +226,13 @@ async def _sample(ctx, *, run_idx: int | None, pool_idx: int | None, studies: li
 
 @pytest_asyncio.fixture
 async def world(ctx):
-    """One mask, three studies, and samples placed to exercise every rule.
+    """One mask, three studies, and prep_samples placed to exercise every rule.
 
     Studies: `granted` (private, the regular user holds VIEWER), `hidden` (private,
     no grant), `public` (public default, no grant).
 
     Run `run` has two pools, `lane1` and `lane2`; `other_run` and `hidden_run` have
-    one each. Every sample is masked-complete under `mask` unless noted:
+    one each. Every prep_sample is masked-complete under `mask` unless noted:
 
     - `done` (lane1, granted) and `second` (lane2, granted): processed;
     - `unmasked` (lane1, granted): no run under the mask, so left out;
@@ -238,7 +242,7 @@ async def world(ctx):
     - `retired` (lane1, granted): a retired prep_sample, never listed;
     - `flagged` (lane1, granted): ENA status set, never listed;
     - `elsewhere` (other_run, granted): processed, on another run;
-    - `hidden_only` (hidden_run, hidden): the only sample on its run.
+    - `hidden_only` (hidden_run, hidden): the only prep_sample on its run.
     """
     pool = ctx["pool"]
     admin = ctx["admin_session"]["principal_idx"]
@@ -434,6 +438,7 @@ async def test_retired_and_ena_flagged_samples_are_never_listed(ctx, world, role
 
     listed = set(_by_qb(body["samples"])) | set(_by_qb(body["left_out"]))
     assert not listed & _qbs(world, "retired", "flagged")
+    assert _qbs(world, "done", "second") <= set(_by_qb(body["samples"]))
 
 
 async def test_selectors_combine_as_and(ctx, world):
@@ -570,7 +575,7 @@ async def test_a_run_the_caller_cannot_read_is_missing_whatever_its_size(
     """Probing a run for a readable prep_sample is not capped: a run the caller can
     read nothing on is `missing`, never a 413 that would say it exists and is big.
     Every run is above a cap of 0."""
-    monkeypatch.setattr("qiita_control_plane.routes.read_masked.GATE_ROSTER_HARD_CAP", 0)
+    monkeypatch.setattr("qiita_control_plane.routes.read_masked_export.GATE_ROSTER_HARD_CAP", 0)
     params = {"instrument_run_id": world["hidden_run"]}
     if with_study:
         params["study"] = world["qs"]["granted"]
@@ -603,7 +608,7 @@ async def test_an_unknown_mask_is_404(ctx, world):
 
 async def test_a_roster_above_the_cap_is_413(ctx, world, monkeypatch):
     """The detail speaks to a person: no "roster", and no query parameter names."""
-    monkeypatch.setattr("qiita_control_plane.routes.read_masked.GATE_ROSTER_HARD_CAP", 1)
+    monkeypatch.setattr("qiita_control_plane.routes.read_masked_export.GATE_ROSTER_HARD_CAP", 1)
     resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
     assert resp.status_code == 413, resp.text
     assert "roster" not in resp.text
@@ -613,8 +618,8 @@ async def test_a_roster_above_the_cap_is_413(ctx, world, monkeypatch):
 @pytest.mark.parametrize(
     ("target", "error"),
     [
-        ("mint_exported_mask_processing", MaskDefinitionNotFound(1)),
-        ("mint_exported_mask_identifiers", IncompleteMintError({})),
+        ("_helpers.mint_exported_mask_processing", MaskDefinitionNotFound(1)),
+        ("read_masked_export.mint_exported_mask_identifiers", IncompleteMintError({})),
     ],
 )
 async def test_a_mint_racing_a_change_is_409_without_roster_wording(
@@ -623,7 +628,7 @@ async def test_a_mint_racing_a_change_is_409_without_roster_wording(
     async def raising(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(f"qiita_control_plane.routes.read_masked.{target}", raising)
+    monkeypatch.setattr(f"qiita_control_plane.routes.{target}", raising)
     resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
     assert resp.status_code == 409, resp.text
     assert "roster" not in resp.text
@@ -631,7 +636,7 @@ async def test_a_mint_racing_a_change_is_409_without_roster_wording(
 
 async def test_a_roster_needs_a_complete_profile(ctx, world):
     """An incomplete profile is refused before anything is read, so nothing is
-    minted for the samples it names."""
+    minted for the prep_samples it names."""
     from qiita_control_plane.auth.token import mint_api_token
 
     admin = ctx["admin_session"]["principal_idx"]
@@ -760,7 +765,7 @@ async def test_an_unreadable_qm_is_404_like_an_unknown_one(ctx, world):
 
     unknown_resp = await _ticket(ctx["user"], unknown)
     assert unknown_resp.status_code == 404, unknown_resp.text
-    for gate, wet_status in ((MASK_SAMPLE_COMPLETED, 201), ("pending", 409)):
+    for gate, wet_status in ((MASK_SAMPLE_COMPLETED, 201), (MASK_SAMPLE_PENDING, 409)):
         await ctx["pool"].execute(
             "UPDATE qiita.mask_sample SET state = $3 WHERE mask_idx = $1 AND prep_sample_idx = $2",
             world["mask"],
@@ -839,10 +844,10 @@ async def test_a_sample_not_masked_complete_is_409(ctx, world):
         ctx, mask_idx=world["mask"], prep_sample_idx=world["done"]["prep_sample_idx"]
     )
     await ctx["pool"].execute(
-        "UPDATE qiita.mask_sample SET state = 'pending'"
-        " WHERE mask_idx = $1 AND prep_sample_idx = $2",
+        "UPDATE qiita.mask_sample SET state = $3 WHERE mask_idx = $1 AND prep_sample_idx = $2",
         world["mask"],
         world["done"]["prep_sample_idx"],
+        MASK_SAMPLE_PENDING,
     )
     resp = await _ticket(ctx["user"], qm)
     assert resp.status_code == 409, resp.text
@@ -1113,18 +1118,19 @@ async def test_a_deprecated_mask_is_read_only_under_the_flag(ctx, world):
 
 async def _withdraw_gate(ctx, *, mask_idx: int, prep_sample_idx: int) -> None:
     await ctx["pool"].execute(
-        "UPDATE qiita.mask_sample SET state = 'invalidated', invalidated_at = now(),"
+        "UPDATE qiita.mask_sample SET state = $4, invalidated_at = now(),"
         " invalidated_by_idx = $3, invalidation_reason = 'withdrawn by a test'"
         " WHERE mask_idx = $1 AND prep_sample_idx = $2",
         mask_idx,
         prep_sample_idx,
         ctx["admin_session"]["principal_idx"],
+        MASK_SAMPLE_INVALIDATED,
     )
 
 
 async def test_under_the_flag_a_sample_not_complete_there_is_left_out_with_no_handle(ctx, world):
     """The flag keeps the completion rule: under the deprecated mask alone, a
-    withdrawn sample and one with no run are left out with why, and get no `QM`."""
+    withdrawn prep_sample and one with no run are left out with why, and get no `QM`."""
     await _withdraw_gate(
         ctx, mask_idx=world["mask"], prep_sample_idx=world["second"]["prep_sample_idx"]
     )
