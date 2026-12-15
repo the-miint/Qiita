@@ -24,6 +24,7 @@ import httpx
 import pyarrow as pa
 import pytest
 from qiita_common import analytic as ft
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.hashing import canonical_params_hash
 from qiita_common.models import (
     AS_OF_SCOPE,
@@ -505,7 +506,7 @@ def _patched(
         table name the same way the route does. Only the lengths stream is projected,
         to the columns the lengths tables read."""
         rec["reference_idx"] = reference_idx
-        assert columns == (ft.LENGTH_COLUMNS if table == ftc._SEQUENCES_TABLE else None)
+        assert columns == (ft.LENGTH_COLUMNS if table == REFERENCE_SEQUENCES_TABLE else None)
         if table == ftc._TAXONOMY_TABLE:
             rec["taxonomy_minted"] += 1
             return _TAXONOMY_TICKET

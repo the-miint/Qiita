@@ -46,6 +46,7 @@ from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_TABLE,
 )
 from qiita_common.duckdb_relation import registered
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.flight_stream import counted_doget
 from qiita_common.models.reference import ReferenceGenomeMapTicketResponse
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
@@ -649,7 +650,7 @@ async def open_reference_sequences_stream(
     async with _open_whole_reference_stream(
         conn,
         reference_idx=reference_idx,
-        table="reference_sequences",
+        table=REFERENCE_SEQUENCES_TABLE,
         relation=relation,
         columns=LENGTH_COLUMNS,
     ) as rel:

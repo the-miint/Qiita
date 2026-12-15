@@ -57,6 +57,7 @@ from qiita_common.assembly_constants import (
     BIN_QUALITY_TABLE,
 )
 from qiita_common.auth_constants import Scope
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.genome_map import REFERENCE_GENOME_MAP_TABLE
 from qiita_common.models import (
     CurrentPlacementRuns,
@@ -1135,7 +1136,7 @@ async def delete_reference(
 # for why the members-scoped `read_block` selector is not a hole).
 _DOGET_ALLOWED_TABLES = frozenset(
     {
-        "reference_sequences",
+        REFERENCE_SEQUENCES_TABLE,
         "reference_sequence_chunks",
         # The exclusion-aware taxonomy VIEW, not the raw base table: taxonomy
         # reads go through the anti-join view so a curated exclusion can't be

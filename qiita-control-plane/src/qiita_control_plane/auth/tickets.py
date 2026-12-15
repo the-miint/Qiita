@@ -24,6 +24,7 @@ from collections.abc import Callable
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.hashing import canonical_json
 
 from ..block_read import READ_BLOCK_TABLE, READ_MASKED_BLOCK_TABLE, READ_MASKED_TABLE
@@ -42,7 +43,7 @@ _MEMBERS_TABLES = frozenset({READ_BLOCK_TABLE, READ_MASKED_BLOCK_TABLE})
 # A table absent from this mapping takes no projection at all: the data plane
 # streams every column and rejects a list outright.
 _PROJECTION_COLUMNS: dict[str, frozenset[str]] = {
-    "reference_sequences": frozenset({"feature_idx", "sequence_hash", "sequence_length_bp"}),
+    REFERENCE_SEQUENCES_TABLE: frozenset({"feature_idx", "sequence_hash", "sequence_length_bp"}),
     "alignment_visible": frozenset(
         {
             "alignment_idx",

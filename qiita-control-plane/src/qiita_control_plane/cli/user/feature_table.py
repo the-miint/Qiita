@@ -57,6 +57,7 @@ from qiita_common.assembly_constants import (
     BIN_QUALITY_TABLE,
 )
 from qiita_common.duckdb_relation import registered
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.flight_stream import counted_doget, read_all_counted
 from qiita_common.models import (
     INCLUDE_DEPRECATED_FLAG,
@@ -136,11 +137,6 @@ _PLACEMENT_STREAM = "denovo_placement_stream"
 # the gate's diagnostics read (see `_gate_clearance`).
 _PART_SAMPLES = "gate_part_samples"
 _PART_SLICE = "gate_part_slice"
-
-# The data-plane table the per-feature lengths come from. Whole-reference, for the
-# reason `ft.genome_lengths_table_sql` gives: the coverage denominator is the FULL
-# genome length, so contigs with no alignment in the cohort are needed too.
-_SEQUENCES_TABLE = "reference_sequences"
 
 # The exclusion-aware VIEW, never the base table. `qiita_common.taxonomy` carries why,
 # beside the reduction that depends on it.
@@ -2537,7 +2533,7 @@ def _run_build(
         filtering = ft.coverage_filter_applies(args.coverage_threshold)
         if circular_gate or filtering:
             _reference_stream(
-                table=_SEQUENCES_TABLE,
+                table=REFERENCE_SEQUENCES_TABLE,
                 relation=_LENGTHS_STREAM,
                 columns=ft.LENGTH_COLUMNS,
                 table_sql=(

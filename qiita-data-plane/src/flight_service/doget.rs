@@ -2,7 +2,7 @@
 //! streams a DuckLake query's batches coalesced to the Flight message size, and the
 //! row count a stream ends with.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
@@ -88,56 +88,49 @@ const DOGET_ROW_COUNT_KEY: &str = "row_count";
 /// ends it.
 ///
 /// The count rides on an empty batch, not on a message with no IPC header, which
-/// arrow-rs's `FlightDataDecoder` refused when the Rust integration suite read one. A
-/// client that predates the count reads the empty batch as zero more rows.
+/// arrow-rs's `FlightDataDecoder` refuses
+/// (`the_decoder_refuses_a_header_less_row_count_message`). A client that predates the
+/// count reads the empty batch as zero more rows.
 pub(super) fn encode_with_row_count(
     batches: ReceiverStream<Result<RecordBatch, FlightError>>,
     write_options: IpcWriteOptions,
 ) -> impl Stream<Item = Result<FlightData, Status>> + Send + 'static {
     let rows = Arc::new(AtomicU64::new(0));
-    let failed = Arc::new(AtomicBool::new(false));
-    let schema = Arc::new(std::sync::Mutex::new(None));
-    let (counted_rows, batch_failed, encode_failed, seen_schema) =
-        (rows.clone(), failed.clone(), failed.clone(), schema.clone());
-    let counted = batches.inspect(move |item| match item {
-        Ok(batch) => {
+    let counted_rows = rows.clone();
+    let counted = batches.inspect(move |item| {
+        if let Ok(batch) = item {
             counted_rows.fetch_add(batch.num_rows() as u64, Ordering::Relaxed);
-            seen_schema
-                .lock()
-                .expect("the schema slot is never poisoned")
-                .get_or_insert_with(|| batch.schema());
         }
-        Err(_) => batch_failed.store(true, Ordering::Relaxed),
     });
     let trailer_options = write_options.clone();
-    let encoded = FlightDataEncoderBuilder::new()
+    let encoder = FlightDataEncoderBuilder::new()
         .with_options(write_options)
-        .build(counted)
-        .map(move |result| {
-            result.map_err(|e| {
-                encode_failed.store(true, Ordering::Relaxed);
-                Status::internal(format!("data plane stream error: {e}"))
-            })
-        });
-    // Polled only once `encoded` has ended, so the count is final. A stream that
-    // succeeded sent at least one batch (an empty result sends its schema as one).
-    let trailer = stream::once(async move {
-        if failed.load(Ordering::Relaxed) {
-            return None;
+        .build(counted);
+    // The encoder is held until it ends, so the trailer is built from the schema it
+    // sent (`known_schema`), in which a dictionary column is its value type: the
+    // producer's schema would need dictionary ids that the trailer never sends. A
+    // stream that succeeded sent at least one batch (an empty result sends its schema
+    // as one), so that schema is known. An error ends the stream, with no count.
+    stream::unfold(Some(encoder), move |state| {
+        let (rows, trailer_options) = (rows.clone(), trailer_options.clone());
+        async move {
+            let mut encoder = state?;
+            match encoder.next().await {
+                Some(Ok(message)) => Some((Ok(message), Some(encoder))),
+                Some(Err(e)) => {
+                    let status = Status::internal(format!("data plane stream error: {e}"));
+                    Some((Err(status), None))
+                }
+                None => {
+                    let schema = encoder.known_schema()?;
+                    let count =
+                        serde_json::json!({ DOGET_ROW_COUNT_KEY: rows.load(Ordering::Relaxed) });
+                    let trailer = row_count_message(&schema, &trailer_options, count.to_string());
+                    Some((trailer, None))
+                }
+            }
         }
-        let schema = schema
-            .lock()
-            .expect("the schema slot is never poisoned")
-            .clone()?;
-        let count = serde_json::json!({ DOGET_ROW_COUNT_KEY: rows.load(Ordering::Relaxed) });
-        Some(row_count_message(
-            &schema,
-            &trailer_options,
-            count.to_string(),
-        ))
     })
-    .filter_map(std::future::ready);
-    encoded.chain(trailer)
 }
 
 /// An empty batch of `schema` as a Flight message, encoded as the stream's batches are
@@ -287,11 +280,9 @@ fn send_query_batches(
 /// The size a DoGet batch is coalesced up to: the size above which the Flight
 /// encoder splits a batch into several messages, so a coalesced batch goes out as
 /// one. DuckDB yields one 2048-row chunk per `step`, a few hundred KB of alignment
-/// rows, and sent as they came a stream was one message per chunk: measured on a
-/// 3M-row alignment stream from a release build to a Python client over loopback on
-/// one workstation (arrow-flight 60), 1,465 messages became
-/// 147, and with zstd the stream took 23% less time (494 ms to 378 ms); uncompressed
-/// it took about the same.
+/// rows. Measured on a 3M-row alignment stream from a release build to a Python client
+/// over loopback on one workstation (arrow-flight 60): one message per chunk, 1,465
+/// messages; coalesced, 147. With zstd, 494 ms vs 378 ms; uncompressed, about the same.
 const DOGET_BATCH_TARGET_BYTES: usize = arrow_flight::encode::GRPC_TARGET_MAX_FLIGHT_SIZE_BYTES;
 
 /// A batch's size as the Flight encoder measures it when deciding to split: the sum of

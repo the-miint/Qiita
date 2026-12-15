@@ -15,6 +15,7 @@ from qiita_common.api_paths import (
     compute_reads_staging_path,
 )
 from qiita_common.backend_failure import StepNoData
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.flight_stream import counted_doget, read_all_counted
 from qiita_common.models import ScopeTargetKind
 from qiita_common.parquet import PARQUET_COMPRESSION_INTERMEDIATE, validate_parquet_path
@@ -93,7 +94,6 @@ ENA_RUN_MAP_BINDING = "ena_run_map"
 # (build_rype/minimap2/bowtie2_index) resolve them as their `Inputs`.
 SHARD_FEATURES_BINDING = "shard_features"
 SHARD_ID_BINDING = "shard_id"
-_REFERENCE_SEQUENCES_TABLE = "reference_sequences"
 
 # Binding the plan-shards arm sets to gate the whole-reference rype_router build
 # entries (build_routing_index → register-index → finalize-shard) that follow it
@@ -124,7 +124,7 @@ def _do_get_reference_sequences_roster(
     import pyarrow.parquet as pq  # noqa: PLC0415
 
     with flight.FlightClient(data_plane_url) as client:
-        roster = read_all_counted(client, ticket_bytes, name="reference_sequences")
+        roster = read_all_counted(client, ticket_bytes, name=REFERENCE_SEQUENCES_TABLE)
     pq.write_table(roster, str(out_path), compression=PARQUET_COMPRESSION_INTERMEDIATE)
     return roster.num_rows
 
@@ -169,7 +169,7 @@ async def _stage_shard_roster(
     try:
         await run_signed_flight_call(
             lambda: sign_ticket(
-                table=_REFERENCE_SEQUENCES_TABLE,
+                table=REFERENCE_SEQUENCES_TABLE,
                 filter={"reference_idx": [reference_idx], "feature_idx": feature_idxs},
                 # The shard build reads `feature_idx` to scope its own chunk stream
                 # and `sequence_length_bp` for plan() sizing.

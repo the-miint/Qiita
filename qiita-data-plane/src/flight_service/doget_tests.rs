@@ -556,6 +556,74 @@ async fn a_failed_stream_sends_no_row_count() {
     assert!(messages.iter().all(|m| m.app_metadata.is_empty()));
 }
 
+// A dictionary column goes out as its value type (the encoder hydrates it), and the
+// row count's empty batch must be built from that sent schema: one built from the
+// producer's schema needs a dictionary id the stream never registered.
+#[tokio::test]
+async fn a_dictionary_column_stream_ends_with_its_row_count() {
+    let (batches, result) = tokio::task::spawn_blocking(|| {
+        drain_send_query_batches("SELECT ('a'::ENUM('a','b')) AS e, i AS v FROM range(10) t(i)")
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    assert!(
+        matches!(
+            batches[0].schema().field(0).data_type(),
+            arrow_schema::DataType::Dictionary(_, _)
+        ),
+        "the producer must hand the encoder a dictionary column for this to test anything"
+    );
+    let (messages, error) = trailing_row_count(batches.into_iter().map(Ok).collect()).await;
+    assert!(error.is_none(), "{error:?}");
+    let count: serde_json::Value =
+        serde_json::from_slice(&messages.last().expect("messages").app_metadata).unwrap();
+    assert_eq!(count, serde_json::json!({ DOGET_ROW_COUNT_KEY: 10 }));
+    let decoded: Vec<_> = FlightDataDecoder::new(stream::iter(messages.into_iter().map(Ok)))
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .map(|m| m.expect("every message decodes"))
+        .collect();
+    let rows: usize = decoded
+        .iter()
+        .filter_map(|m| match &m.payload {
+            DecodedPayload::RecordBatch(b) => Some(b.num_rows()),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(rows, 10);
+}
+
+// Why the row count rides on an empty batch: arrow-rs's decoder refuses a message
+// with no IPC header, so a header-less trailer would fail every Rust client.
+#[tokio::test]
+async fn the_decoder_refuses_a_header_less_row_count_message() {
+    async fn decode(messages: Vec<FlightData>) -> Result<(), FlightError> {
+        let mut decoder = FlightDataDecoder::new(stream::iter(messages.into_iter().map(Ok)));
+        while let Some(item) = decoder.next().await {
+            item?;
+        }
+        Ok(())
+    }
+    let sent: Vec<FlightData> = FlightDataEncoderBuilder::new()
+        .build(stream::iter([Ok(int_batch(vec![1, 2, 3]))]))
+        .map(|m| m.unwrap())
+        .collect()
+        .await;
+    decode(sent.clone()).await.expect("schema and batch decode");
+    let mut with_bare_count = sent;
+    with_bare_count.push(FlightData {
+        app_metadata: serde_json::json!({ DOGET_ROW_COUNT_KEY: 3 })
+            .to_string()
+            .into(),
+        ..Default::default()
+    });
+    decode(with_bare_count)
+        .await
+        .expect_err("a header-less message must not decode");
+}
+
 // ------------------------------------------------------------------
 // DoGet IPC compression — the parser being right does not prove the encoder
 // honored it, so these drive the real `do_get` end to end and assert on
