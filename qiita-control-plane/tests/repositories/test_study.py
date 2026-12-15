@@ -23,7 +23,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, SystemRole
-from qiita_common.models import LEGACY_IDX_RESERVED_CEILING, Platform, Tier
+from qiita_common.models import EXPORT_ENTITY_ID, LEGACY_IDX_RESERVED_CEILING, Platform, Tier
 
 from qiita_control_plane.repositories import ExistsEntity, fetch_entity_exists
 from qiita_control_plane.repositories import study as study_module
@@ -1372,7 +1372,7 @@ async def test_fetch_study_idxs_by_natural_key_resolves_by_export_entity_id(post
             handle = row["export_entity_id"]
 
             resolved = await fetch_study_idxs_by_natural_key(
-                conn, values=[handle, "QS-absent"], key="export_entity_id"
+                conn, values=[handle, "QS-absent"], key=EXPORT_ENTITY_ID
             )
 
             assert resolved == {handle: row["idx"]}

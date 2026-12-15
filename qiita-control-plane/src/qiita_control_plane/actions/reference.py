@@ -227,7 +227,7 @@ class ReferenceDeleteBlocked(Exception):
         elif derived_references:
             reason = (
                 f"{derived_references} reference(s) derived from it name it as their"
-                " source, and their snapshots hold its host contig flags; delete those"
+                " source, and their derivation snapshots refer to it; delete those"
                 " first. Force does not override this"
             )
         elif host_filter_profiles:
@@ -546,6 +546,10 @@ async def delete_reference_cascade(
     # derivation row. A reference derived FROM this one is refused by the gate.
     await conn.execute(
         "DELETE FROM qiita.reference_derivation_to_host_contig_flag WHERE reference_idx = $1",
+        reference_idx,
+    )
+    await conn.execute(
+        "DELETE FROM qiita.reference_derivation_to_genome WHERE reference_idx = $1",
         reference_idx,
     )
     await conn.execute(

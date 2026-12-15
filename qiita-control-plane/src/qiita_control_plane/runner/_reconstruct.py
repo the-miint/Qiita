@@ -229,8 +229,8 @@ async def _reconstruct_completed_outputs(
 def _reconstruct_action_outputs(entry: WorkflowAction, attempt_workspace: Path) -> dict[str, Any]:
     """Deterministic output paths an `action:` primitive wrote, for resume.
     The minting primitives contribute a binding (the feature-map Parquet each wrote
-    into its workspace), as do export-subject-genome-map and derive-host-membership
-    (its roster); the other primitives
+    into its workspace), as do export-subject-genome-map and the two derive-*-membership
+    primitives (their roster); the other primitives
     produce no bound output.
     (`plan-shards` is handled separately in `_reconstruct_completed_outputs` —
     its bindings come from the DB, not a scratch path.)
@@ -252,7 +252,10 @@ def _reconstruct_action_outputs(entry: WorkflowAction, attempt_workspace: Path) 
         return {entry.outputs[0]: attempt_workspace / MINT_GENE_FEATURES_OUTPUT_BASENAME}
     if entry.name == LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP:
         return {entry.outputs[0]: attempt_workspace / SUBJECT_GENOME_MAP_OUTPUT_BASENAME}
-    if entry.name == LibraryPrimitive.DERIVE_HOST_MEMBERSHIP:
+    if entry.name in (
+        LibraryPrimitive.DERIVE_HOST_MEMBERSHIP,
+        LibraryPrimitive.DERIVE_GENOME_SUBSET_MEMBERSHIP,
+    ):
         return {entry.outputs[0]: attempt_workspace / DERIVATION_ROSTER_OUTPUT_BASENAME}
     if entry.name == LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP:
         return {entry.outputs[0]: attempt_workspace / ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME}
@@ -648,10 +651,13 @@ async def _run_action_primitive(
         )
         return {entry.outputs[0]: subject_genome_map_path}
 
-    if entry.name == LibraryPrimitive.DERIVE_HOST_MEMBERSHIP:
+    if entry.name in (
+        LibraryPrimitive.DERIVE_HOST_MEMBERSHIP,
+        LibraryPrimitive.DERIVE_GENOME_SUBSET_MEMBERSHIP,
+    ):
         if entry.inputs:
             raise RuntimeError(f"{entry.name} takes no inputs; got {entry.inputs!r}")
-        roster_path = await LIBRARY[LibraryPrimitive.DERIVE_HOST_MEMBERSHIP](
+        roster_path = await LIBRARY[entry.name](
             ctx.pool,
             ctx.scope_target["reference_idx"],
             int(bound["source_reference_idx"]),

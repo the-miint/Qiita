@@ -3162,7 +3162,7 @@ async def test_lookup_biosample_resolves_by_export_entity_id(ctx):
 
     resp = await ctx["wet"].post(
         URL_BIOSAMPLE_LOOKUP,
-        json={"key": "export_entity_id", "values": [export_id, unknown_id]},
+        json={"key": EXPORT_ENTITY_ID, "values": [export_id, unknown_id]},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"resolved": {export_id: export_id}, "missing": [unknown_id]}
@@ -3248,7 +3248,7 @@ async def test_lookup_biosample_missing_scope_403(ctx, no_biosample_read_client)
     Scope.BIOSAMPLE_READ: require_scope raises 403 before any DB work."""
     resp = await no_biosample_read_client.post(
         URL_BIOSAMPLE_LOOKUP,
-        json={"key": "export_entity_id", "values": ["anything"]},
+        json={"key": EXPORT_ENTITY_ID, "values": ["anything"]},
     )
     assert resp.status_code == 403
     assert "biosample:read" in resp.json()["detail"]

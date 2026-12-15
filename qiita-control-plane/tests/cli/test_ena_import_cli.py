@@ -19,6 +19,7 @@ import pytest
 from qiita_common.api_paths import URL_ENA_IMPORT_BATCH_BY_IDX, URL_ENA_IMPORT_BATCH_PREFIX
 from qiita_common.models import BatchItemState, FailureType
 
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.ena_import.registration import EnaRunRegistrationStatus
 
 
@@ -160,7 +161,7 @@ def test_from_file_skips_blank_and_comment_lines_and_posts_in_order(
     }
     handler, calls = _make_handler(post_body=post_body)
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -266,7 +267,7 @@ def test_handler_refuses_invalid_accession_before_any_http_call(
     from qiita_control_plane.cli.user._parser import _build_parser
 
     patch_async_client(httpx.MockTransport(_forbidden_handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(["submit-ena-import", "PRJEB11419", accession])
@@ -284,7 +285,7 @@ def test_run_accessions_are_accepted_positionally_and_posted_mixed(monkeypatch, 
     post_body = {"ena_import_batch_idx": 3, "items": [_item("PRJEB11419", "pending")]}
     handler, calls = _make_handler(post_body=post_body)
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(["submit-ena-import", "PRJEB11419", "ERR1074767", "--no-watch"])
@@ -302,7 +303,7 @@ def test_run_accessions_are_accepted_from_file(tmp_path, monkeypatch, patch_asyn
         post_body={"ena_import_batch_idx": 3, "items": [_item("", "pending")]}
     )
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(["submit-ena-import", "--from-file", str(accession_file), "--no-watch"])
@@ -322,7 +323,7 @@ def test_no_watch_posts_once_and_does_not_poll(monkeypatch, patch_async_client, 
     post_body = {"ena_import_batch_idx": 42, "items": [_item("PRJEB11419", "pending")]}
     handler, calls = _make_handler(post_body=post_body)
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -354,7 +355,7 @@ def test_watch_polls_until_all_items_terminal(monkeypatch, patch_async_client, c
     ]
     handler, calls = _make_handler(post_body=post_body, get_bodies=get_bodies)
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -397,7 +398,7 @@ def test_watch_exits_1_when_any_item_failed(monkeypatch, patch_async_client, cap
     ]
     handler, calls = _make_handler(post_body=post_body, get_bodies=get_bodies)
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -447,7 +448,7 @@ def test_watch_exits_1_and_names_the_failed_runs_when_an_item_is_completed_parti
     ]
     handler, calls = _make_handler(post_body=post_body, get_bodies=get_bodies)
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -498,7 +499,7 @@ def test_watch_exits_0_when_a_done_item_has_failed_ena_runs(
     ]
     handler, calls = _make_handler(post_body=post_body, get_bodies=get_bodies)
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -526,7 +527,7 @@ def test_non_202_submit_response_surfaces_status_and_body(
         return httpx.Response(status_code, json={"detail": "nope"})
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -553,7 +554,7 @@ def test_non_202_submit_response_shows_stale_scope_prompt_not_expected_202(
         )
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -574,7 +575,7 @@ def test_non_202_submit_response_200_surfaces_status(monkeypatch, patch_async_cl
         return httpx.Response(200, json={"detail": "not the expected 202"})
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -593,7 +594,7 @@ def test_post_connect_error_names_url_and_base_url_flag(monkeypatch, patch_async
         raise httpx.ConnectError("reset", request=request)
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -624,7 +625,7 @@ def test_first_watch_get_stale_scope_403_shows_relogin_prompt(
         )
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -667,7 +668,7 @@ def test_watch_retries_transient_503_then_succeeds(monkeypatch, patch_async_clie
         return get_responses.pop(0)
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -704,7 +705,7 @@ def test_watch_retries_connect_error_then_succeeds(monkeypatch, patch_async_clie
         )
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -736,7 +737,7 @@ def test_watch_fatal_404_stops_after_one_poll(monkeypatch, patch_async_client, c
         return httpx.Response(404, json={"detail": "batch not found"})
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -772,7 +773,7 @@ def test_watch_retries_503_forever_until_zero_timeout_fires(
         return httpx.Response(503, text="still restarting")
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -820,7 +821,7 @@ def test_watch_follows_an_ungrouped_run_list_item_as_it_splits_into_study_items(
         post_body={"ena_import_batch_idx": 5, "items": [ungrouped]}, get_bodies=get_bodies
     )
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -856,7 +857,7 @@ def test_watch_times_out_naming_the_batch(monkeypatch, patch_async_client, capsy
     ]
     handler, calls = _make_handler(post_body=post_body, get_bodies=get_bodies)
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -905,7 +906,7 @@ def test_ctrl_c_during_watch_prints_status_pointer_and_exits_130(
         raise KeyboardInterrupt
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -929,7 +930,7 @@ def test_ctrl_c_during_post_exits_130_naming_uncertain_batch(
         raise KeyboardInterrupt
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -956,7 +957,7 @@ def test_lost_post_response_names_the_list_command_with_a_since(
         raise error("no response", request=request)
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     before = datetime.now(UTC).replace(microsecond=0)
     parser = _build_parser()
@@ -985,7 +986,7 @@ def test_gateway_error_on_post_names_the_list_command(
         return httpx.Response(status, json={"detail": "upstream"})
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -1004,7 +1005,7 @@ def test_unreachable_control_plane_gives_no_batch_hint(monkeypatch, patch_async_
         raise httpx.ConnectError("refused", request=request)
 
     patch_async_client(httpx.MockTransport(handler))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     parser = _build_parser()
     ns = parser.parse_args(
@@ -1038,7 +1039,7 @@ def test_ena_import_status_issues_get_against_the_idx(monkeypatch):
         return httpx.Response(200, json=response_json, request=httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["--base-url", "https://q.example.test", "ena-import-status", "5"])
 
@@ -1069,7 +1070,7 @@ def test_ena_import_status_exits_0_for_a_completed_partial_item(monkeypatch, cap
         return httpx.Response(200, json=response_json, request=httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["--base-url", "https://q.example.test", "ena-import-status", "5"])
 
@@ -1086,7 +1087,7 @@ def test_ena_import_status_non_200_surfaces_status_and_body(monkeypatch, capsys)
         return httpx.Response(500, json={"detail": "boom"}, request=request)
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["--base-url", "https://q.example.test", "ena-import-status", "5"])
 
@@ -1112,7 +1113,7 @@ def test_ena_import_status_stale_scope_403_shows_relogin_prompt(monkeypatch, cap
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["--base-url", "https://q.example.test", "ena-import-status", "5"])
 
@@ -1145,7 +1146,7 @@ def _capture_list_request(monkeypatch, response_json=None):
         return httpx.Response(200, json=body, request=httpx.Request(method, url))
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
     return captured
 
 
@@ -1198,7 +1199,7 @@ def test_ena_import_list_non_200_surfaces_status_and_body(monkeypatch, capsys):
         return httpx.Response(422, json={"detail": "bad since"}, request=request)
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
     rc = main(["--base-url", "https://q.example.test", "ena-import-list", "--since", "yesterday"])
 

@@ -179,7 +179,7 @@ async def seed_host_reference_with_members(
 ) -> tuple[int, dict[str, int]]:
     """A host reference whose members are one fresh feature per accession; returns
     `(reference_idx, {accession: feature_idx})`. `status` overrides the column's
-    `pending` default. Undo with `delete_host_reference_graph`."""
+    `pending` default. Undo with `delete_derived_reference_graph`."""
     reference_idx = await seed_host_reference(db, name=name, created_by_idx=created_by_idx)
     if status is not None:
         await db.execute(
@@ -206,7 +206,7 @@ async def seed_ready_host_reference(
 ) -> int:
     """An active host reference with one registered whole-reference index row per
     entry of `index_types`: what the submit-time readiness check accepts for that
-    stage. No members. Undo with `delete_host_reference_graph`."""
+    stage. No members. Undo with `delete_derived_reference_graph`."""
     reference_idx, _ = await seed_host_reference_with_members(
         db,
         name=name,
@@ -292,9 +292,9 @@ async def respond_during_reference_delete[T](
     return await task
 
 
-async def delete_host_reference_graph(pool: asyncpg.Pool, reference_idxs: list[int]) -> None:
-    """Delete host references with their derivations, flags and members, through the
-    delete route's cascade: each derived reference before the reference it was
+async def delete_derived_reference_graph(pool: asyncpg.Pool, reference_idxs: list[int]) -> None:
+    """Delete references with their derivations, host contig flags and members, through
+    the delete route's cascade: each derived reference before the reference it was
     derived from, which the cascade's caller must order. References already gone are
     skipped. Ungated: a test's teardown removes what the route would refuse to."""
     from ..actions.reference import delete_reference_cascade
@@ -1388,6 +1388,49 @@ async def seed_reference_membership(
         feature_idx,
         accession,
     )
+
+
+async def seed_reference_with_genomes(
+    pool: asyncpg.Pool,
+    *,
+    label: str,
+    created_by_idx: int,
+    genomes: dict[str | None, list[str]],
+    status: ReferenceStatus = ReferenceStatus.ACTIVE,
+) -> tuple[int, dict[str, int], dict[str, tuple[int, str]]]:
+    """A `sequence_reference` whose members are one fresh feature per accession, linked
+    to the genomes that list it: `genomes` maps a genome's label to its accessions, and
+    an accession under two labels is one feature linked to both (a shared plasmid); the
+    accessions under `None` have no genome. Returns `(reference_idx, {accession:
+    feature_idx}, {label: (genome_idx, source_id)})`, the genomes `genbank`. Undo with
+    `delete_derived_reference_graph`."""
+    reference_idx = await seed_bare_reference(pool, label=label, created_by_idx=created_by_idx)
+    await pool.execute(
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        str(status),
+    )
+    features: dict[str, int] = {}
+    for accessions in genomes.values():
+        for accession in accessions:
+            if accession not in features:
+                features[accession] = await seed_bare_feature(pool)
+                await seed_reference_membership(
+                    pool,
+                    reference_idx=reference_idx,
+                    feature_idx=features[accession],
+                    accession=accession,
+                )
+    seeded: dict[str, tuple[int, str]] = {}
+    for genome, accessions in genomes.items():
+        if genome is None:
+            continue
+        seeded[genome] = await seed_genome(pool, source=GenomeSource.GENBANK)
+        for accession in accessions:
+            await seed_feature_genome(
+                pool, feature_idx=features[accession], genome_idx=seeded[genome][0]
+            )
+    return reference_idx, features, seeded
 
 
 async def seed_feature_genome(pool: asyncpg.Pool, *, feature_idx: int, genome_idx: int) -> None:
