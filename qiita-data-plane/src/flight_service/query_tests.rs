@@ -609,15 +609,66 @@ fn block_members() -> Vec<auth::BlockReadMember> {
     ]
 }
 
-/// The coarse conjuncts come first, at the top level, so pruning never waits on
-/// the optimizer pushing the per-member OR down (`block_read_where_clause`).
+/// The coarse conjuncts come first, at the top level, so pruning never depends on
+/// the per-member residual (`block_read_where_clause`).
 #[test]
 fn block_read_where_clause_leads_with_the_coarse_conjuncts() {
     let clause = block_read_where_clause(&block_members());
     assert!(
-        clause.starts_with("prep_sample_idx IN (11,12) AND sequence_idx BETWEEN 100 AND 549 AND ("),
+        clause.starts_with(
+            "prep_sample_idx IN (11,12) AND sequence_idx BETWEEN 100 AND 549 AND EXISTS ("
+        ),
         "{clause}"
     );
+}
+
+/// Count the rows of `rows` (`(prep_sample_idx, sequence_idx)` pairs) that the
+/// clause for `members` selects, in an in-memory DuckDB.
+fn count_selected(rows: &str, members: &[auth::BlockReadMember]) -> i64 {
+    let conn = duckdb::Connection::open_in_memory().unwrap();
+    conn.execute_batch(&format!("CREATE TABLE r AS {rows}"))
+        .unwrap();
+    conn.query_row(
+        &format!(
+            "SELECT count(*) FROM r WHERE {}",
+            block_read_where_clause(members)
+        ),
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// The residual pairs each prep_sample with its own sub-range: a row of prep 11
+/// whose sequence_idx lies in prep 12's sub-range (and the reverse) passes both
+/// coarse conjuncts and must still be left out, as must each prep_sample's reads
+/// past its member's stop.
+#[test]
+fn block_read_where_clause_selects_exactly_each_members_sub_range() {
+    let rows = "SELECT 11::BIGINT AS prep_sample_idx, i AS sequence_idx FROM range(100, 211) t(i) \
+                UNION ALL SELECT 12, i FROM range(500, 561) t(i) \
+                UNION ALL SELECT 11, 520 UNION ALL SELECT 12, 150";
+    // 11: [100, 199] = 100 rows; 12: [500, 549] = 50 rows.
+    assert_eq!(count_selected(rows, &block_members()), 150);
+}
+
+/// A block's member count has no cap (the planner tiles by reads); see
+/// `block_read_where_clause` for why the residual is a `VALUES` list.
+#[test]
+fn block_read_where_clause_holds_a_block_of_many_members() {
+    let n: i64 = 5_000;
+    let members: Vec<auth::BlockReadMember> = (0..n)
+        .map(|i| auth::BlockReadMember {
+            prep_sample_idx: i,
+            sequence_idx_start: i * 10,
+            sequence_idx_stop: i * 10 + 4,
+        })
+        .collect();
+    let rows = format!(
+        "SELECT i // 10 AS prep_sample_idx, i AS sequence_idx FROM range(0, {}) t(i)",
+        n * 10
+    );
+    assert_eq!(count_selected(&rows, &members), n * 5);
 }
 
 #[test]
@@ -2303,10 +2354,8 @@ fn files_read_for(conn: &Connection, query: &str) -> i64 {
 /// 4-file block (one a mid-file split member) is queried after seeding a
 /// SMALL then a LARGE set of disjoint filler files; `Total Files Read` must
 /// stay == the block's file count both times. Also confirms the shipped
-/// `IN + BETWEEN + OR` (V3) prunes exactly as well as `IN + BETWEEN` (V2) — the
-/// exactness residual does not defeat file pruning — and pins that the
-/// per-member `OR` alone (V1) prunes too, which `block_read_where_clause` says
-/// it does not rely on.
+/// selector (V3) prunes exactly as well as its coarse `IN + BETWEEN` pair alone
+/// (V2): the per-member residual does not defeat file pruning.
 #[test]
 #[serial_test::serial]
 #[cfg(feature = "integration")]
@@ -2346,8 +2395,8 @@ fn block_read_selector_prunes_and_scales() {
     let expected_result: i64 = 6_000 + 6_000 + 2_000 + 6_000; // split trims 4000
 
     // V3 is built from the SAME production helper the export uses, so this
-    // test can't drift from the query the code actually emits. V1/V2 are
-    // hand-written comparison baselines (not production shapes).
+    // test can't drift from the query the code actually emits. V2 is a
+    // hand-written comparison baseline (not a production shape).
     let member_structs: Vec<auth::BlockReadMember> = members
         .iter()
         .map(|(p, _, s, e)| auth::BlockReadMember {
@@ -2359,12 +2408,6 @@ fn block_read_selector_prunes_and_scales() {
     let in_list = "970000,970001,970002,970003";
     let block_min = 6_000_000;
     let block_max = 6_065_999;
-    let member_or = members
-        .iter()
-        .map(|(p, _, s, e)| format!("(prep_sample_idx = {p} AND sequence_idx BETWEEN {s} AND {e})"))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    let v1 = format!("SELECT prep_sample_idx FROM qiita_lake.read WHERE ({member_or})");
     let v2 = format!(
         "SELECT prep_sample_idx FROM qiita_lake.read WHERE prep_sample_idx IN ({in_list}) AND sequence_idx BETWEEN {block_min} AND {block_max}"
     );
@@ -2404,9 +2447,8 @@ fn block_read_selector_prunes_and_scales() {
         .unwrap();
     let v3_large = files_read_for(&conn, &v3);
     let v2_large = files_read_for(&conn, &v2);
-    let v1_large = files_read_for(&conn, &v1);
     eprintln!(
-        "[1b] {files_large} prep_sample files total; files read V1={v1_large} V2={v2_large} V3={v3_large} (block = {block_files})"
+        "[1b] {files_large} prep_sample files total; files read V2={v2_large} V3={v3_large} (block = {block_files})"
     );
 
     // SCALE INVARIANCE: 5x more files, same block → same files read.
@@ -2422,18 +2464,8 @@ fn block_read_selector_prunes_and_scales() {
         v2_large, block_files,
         "V2 (IN+BETWEEN) prunes to block files"
     );
-    // A canary for the fact `block_read_where_clause`'s docstring records: DuckDB
-    // prunes on the per-member OR alone. V3 still prunes on its coarse conjuncts
-    // (the assertions above), so a failure here breaks no query.
-    assert_eq!(
-        v1_large, block_files,
-        "DuckDB no longer prunes on the per-member OR alone: correct the sentence in \
-         block_read_where_clause's docstring that says it does, and drop or invert \
-         this assertion"
-    );
-
     // Exactness: V3 returns the split-trimmed result; V2 over-selects the
-    // split member's tail (the OR residual is what trims it).
+    // split member's tail (the per-member residual is what trims it).
     let v3_rows: i64 = conn
         .query_row(&format!("SELECT count(*) FROM ({v3})"), [], |r| r.get(0))
         .unwrap();

@@ -134,10 +134,10 @@ steps:
   # alignment tables BEFORE register-files re-writes it, so a block re-run (a
   # retry, or an operator resubmit covering the same footprint) deletes-then-
   # re-registers and never double-counts. On a fresh block it deletes 0 rows.
-  # Exact by construction (per-member OR), so a sample split across several blocks
-  # keeps its sibling blocks' rows — only THIS block's footprint goes. The
-  # footprint is feature_idx-agnostic (all of a read's alignment rows go). block_idx
-  # from the scope target, alignment_idx from the ticket — no file inputs.
+  # Exact by construction, so a sample split across several blocks keeps its
+  # sibling blocks' rows — only THIS block's footprint goes. The footprint is
+  # feature_idx-agnostic (all of a read's alignment rows go). block_idx from the
+  # scope target, alignment_idx from the ticket — no file inputs.
   - action: delete-alignment-block
     inputs: []
     outputs: []

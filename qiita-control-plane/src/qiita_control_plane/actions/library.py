@@ -3732,9 +3732,9 @@ async def delete_read_mask_block_data(
     `members` is the block's cover-map as `{prep_sample_idx, sequence_idx_start,
     sequence_idx_stop}` dicts (from `block_member`). The data plane deletes the
     rows for `mask_idx` whose `(prep_sample_idx, sequence_idx)` fall in those
-    sub-ranges — exact by construction (per-member OR), so a split sample's
-    sibling-block rows survive. This is the idempotent-block-replace step run
-    immediately before register-files.
+    sub-ranges — exact by construction, so a split sample's sibling-block rows
+    survive. This is the idempotent-block-replace step run immediately before
+    register-files.
 
     Idempotent: a fresh block (no rows yet) deletes 0 and still succeeds; an empty
     `members` list short-circuits without a Flight call (an empty block is a
@@ -3769,9 +3769,9 @@ async def delete_alignment_block_data(
     `members` is the block's cover-map as `{prep_sample_idx, sequence_idx_start,
     sequence_idx_stop}` dicts (from `block_member`). The data plane deletes the
     rows for `alignment_idx` whose `(prep_sample_idx, sequence_idx)` fall in those
-    sub-ranges — exact by construction (per-member OR) and feature_idx-agnostic
-    (all of a read's alignment rows go, since a read produces multiple rows via
-    cross-shard + PE multiplicity), so a split sample's sibling-block rows survive.
+    sub-ranges — exact by construction and feature_idx-agnostic (all of a read's
+    alignment rows go, since a read produces multiple rows via cross-shard + PE
+    multiplicity), so a split sample's sibling-block rows survive.
     This is the idempotent-block-replace step run immediately before register-files.
 
     Idempotent: a fresh block (no rows yet) deletes 0 and still succeeds; an empty
@@ -3897,9 +3897,9 @@ async def delete_read_mask_block(
 
     Reads the block's cover-map (`block_member`) and asks the data plane to delete
     the `read_mask` rows for `mask_idx` whose `(prep_sample_idx, sequence_idx)`
-    fall in the members' sub-ranges. The delete is exact by construction (per-member
-    OR residual), so a sample split across several blocks keeps its sibling blocks'
-    rows — only THIS block's footprint goes.
+    fall in the members' sub-ranges. The delete is exact by construction, so a
+    sample split across several blocks keeps its sibling blocks' rows — only THIS
+    block's footprint goes.
 
     On a fresh block this deletes 0 rows (nothing registered yet); on a re-run
     (retry, or an operator-resubmitted block covering the same footprint) it clears
@@ -4281,10 +4281,10 @@ async def delete_alignment_block(
 
     Reads the block's cover-map (`block_member`) and asks the data plane to delete
     the `alignment` rows for `alignment_idx` whose `(prep_sample_idx, sequence_idx)`
-    fall in the members' sub-ranges. The delete is exact by construction (per-member
-    OR residual) and feature_idx-agnostic — it clears ALL of a read's alignment rows
-    (a read produces multiple rows via cross-shard + PE multiplicity) — so a sample
-    split across several blocks keeps its sibling blocks' rows; only THIS block's
+    fall in the members' sub-ranges. The delete is exact by construction and
+    feature_idx-agnostic — it clears ALL of a read's alignment rows (a read
+    produces multiple rows via cross-shard + PE multiplicity) — so a sample split
+    across several blocks keeps its sibling blocks' rows; only THIS block's
     footprint goes.
 
     On a fresh block this deletes 0 rows (nothing registered yet); on a re-run

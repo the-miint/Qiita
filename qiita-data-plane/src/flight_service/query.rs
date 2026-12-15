@@ -344,24 +344,43 @@ fn block_read_source(table: &str) -> Option<&'static str> {
 pub(super) const EXPORT_READ_COLUMNS: &str =
     "prep_sample_idx, sequence_idx, read_id, sequence1, qual1, sequence2, qual2";
 
-/// Build a block's `read` WHERE clause from its members. The ONE translator from
+/// Build a block's `read` WHERE clause from its members. The one translator from
 /// block members to SQL: the block-read DoGet selectors (`build_block_read_query`)
 /// and the block DELETE actions all go through it, so a block's read footprint and
-/// its delete footprint cannot drift, and the pushdown performance-assessment test
-/// exercises the EXACT predicate they emit rather than a hand-written copy.
+/// its delete footprint cannot drift.
 ///
 /// Two coarse conjuncts drive pruning (both are top-level, so DuckDB pushes them
 /// to the scan): `prep_sample_idx IN (...)` prunes DuckLake data files by their
 /// per-file `prep_sample_idx` stats, and `sequence_idx BETWEEN block_min AND
-/// block_max` bounds the row-group span. A third conjunct — the per-member OR of
-/// `(prep_sample_idx = p AND sequence_idx BETWEEN start AND stop)` — is the exact
-/// residual on the pruned rows, so a split member never leaks a sibling block's
-/// rows (independent of tiling order). The coarse pair is a superset of the OR,
-/// so `coarse AND exact == exact`. DuckDB 2.0 prunes files on the OR alone too,
-/// but 1.5 full-scanned it: pushing an OR of ANDs down to the scan is the
-/// optimizer's choice, and the coarse pair keeps the pruning from depending on
-/// it. `members` must be non-empty (caller guards);
-/// all integers are signature-verified i64s, safe to inline.
+/// block_max` bounds the row-group span. A third conjunct is the exact residual
+/// on the pruned rows: an `EXISTS` over the members as a `VALUES` list, true when
+/// the row's `prep_sample_idx` is a member's and its `sequence_idx` falls in that
+/// member's sub-range, so a split member never leaks a sibling block's rows
+/// (independent of tiling order). The coarse pair is a superset of the residual,
+/// so `coarse AND exact == exact`.
+///
+/// The residual is a `VALUES` list rather than one `OR` term per member because
+/// an `OR` of a few thousand member terms overflows a thread's stack inside DuckDB
+/// and aborts the process, and where it does not, it is slow. Measured with DuckDB
+/// 2.0 on macOS (arm64): on a tokio `spawn_blocking` thread (where the data plane
+/// runs its queries) it overflowed at 2500 members and not at 2250, and on a Rust
+/// test thread at 3000 and not at 2000; driven from Python with the scan spread over
+/// 8 DuckDB worker threads, at 2000 and not at 1750. Nesting the terms as a
+/// balanced tree overflowed at 3000 as well. Driven from Python on Linux (arm64,
+/// 8 MiB `ulimit -s`, 8 threads), the `OR` did not overflow at 5000 but took 161 s
+/// there, against 0.18 s for the `VALUES` form. The `VALUES` form answered 20000
+/// members on the Rust test thread and 100000 from Python without overflowing.
+///
+/// It is an `EXISTS` rather than a `SEMI JOIN` because the same clause is the
+/// WHERE of both the block-read SELECT and the block DELETEs, and a `SEMI JOIN`
+/// is a FROM-clause construct that a WHERE cannot hold. It is a `VALUES` list
+/// rather than an `unnest` of a list of structs, which took 4.2 s at 100000
+/// members against 3.1 s for `VALUES` in-memory with DuckDB 2.0. Its columns
+/// carry a `member_` prefix so that the bare `prep_sample_idx` and `sequence_idx`
+/// inside the subquery bind to the outer row.
+///
+/// `members` must be non-empty (caller guards); all integers are
+/// signature-verified i64s, safe to inline.
 pub(super) fn block_read_where_clause(members: &[auth::BlockReadMember]) -> String {
     let in_list = block_member_preps(members)
         .iter()
@@ -371,20 +390,23 @@ pub(super) fn block_read_where_clause(members: &[auth::BlockReadMember]) -> Stri
     // Unwraps are safe: `members` is non-empty (caller guards).
     let block_min = members.iter().map(|m| m.sequence_idx_start).min().unwrap();
     let block_max = members.iter().map(|m| m.sequence_idx_stop).max().unwrap();
-    let member_terms = members
+    let member_rows = members
         .iter()
         .map(|m| {
             format!(
-                "(prep_sample_idx = {} AND sequence_idx BETWEEN {} AND {})",
+                "({}, {}, {})",
                 m.prep_sample_idx, m.sequence_idx_start, m.sequence_idx_stop
             )
         })
         .collect::<Vec<_>>()
-        .join(" OR ");
+        .join(", ");
     format!(
         "prep_sample_idx IN ({in_list}) \
          AND sequence_idx BETWEEN {block_min} AND {block_max} \
-         AND ({member_terms})"
+         AND EXISTS (SELECT 1 FROM (VALUES {member_rows}) \
+         AS block_member(member_prep_sample_idx, member_sequence_idx_start, member_sequence_idx_stop) \
+         WHERE member_prep_sample_idx = prep_sample_idx \
+         AND sequence_idx BETWEEN member_sequence_idx_start AND member_sequence_idx_stop)"
     )
 }
 
