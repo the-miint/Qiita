@@ -61,10 +61,10 @@ def _names_reference_sql(value_text: str) -> str:
     does not read as one. It counts every spelling `::bigint` accepts ("17", " 17", "+17",
     "0x11", "1_7"), as the readers' casts do (`SYNDNA_REFERENCE_SQL`, the host-key reads in
     `repositories/sequencing_run.py`), and any equal number (17.0, "1.7e1"), which is more
-    than those resolve. The sylph readers take only a JSON integer. A value of any other
-    shape, or one too long for `numeric`, is skipped rather than a cast error for every
-    delete. `pg_input_is_valid`, and `numeric`'s non-decimal spellings, need Postgres 16 or
-    later."""
+    than those resolve. The sylph readers cast nothing: they take a JSON number with no
+    fractional part. A value of any other shape, or one too long for `numeric`, is skipped
+    rather than a cast error for every delete. `pg_input_is_valid`, and `numeric`'s
+    non-decimal spellings, need Postgres 16 or later."""
     return (
         f"CASE WHEN pg_input_is_valid({value_text}, 'numeric')"
         f" THEN ({value_text})::numeric = $1::bigint END"
@@ -386,8 +386,8 @@ async def assert_reference_deletable(
     # A sylph-profile ticket is prep_sample-scoped, so the reference_idx gate above
     # cannot see it; the processing params name the reference, as an alignment
     # definition's do. Blocks even with force, for the same reason. The processing-run count
-    # below counts an active sylph run too; the sylph reason is reported first, since
-    # deprecating the run does not lift it.
+    # below also counts an active sylph run (its key ends in `reference_idx`); the message
+    # names only the sylph reason, since deprecating the run does not lift it.
     sylph_profiles = await conn.fetchval(
         f"SELECT count(*) FROM qiita.processing WHERE {_names_reference_sql('params->>$2')}",
         reference_idx,
