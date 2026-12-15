@@ -46,7 +46,7 @@ _None yet._
 
 ### 5. Verify
 
-- `[admin]` (#1037) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-ena-md5-skip-warning=ok`: the staged miint has duckdb-miint#536, whose md5-skip warning `ingest_ena_reads` reads to record a run `fastq_md5_skipped`. The staged build must also be mirror build `e05509280f` or later, for duckdb-miint#556 (a `PAIRED` run whose second FASTQ is empty is read as single-end, and its skipped md5 now warns). No row checks for #556, so a host still on `6f8c746c48` reads `ok`; the redeploy's miint stage (`stage-miint --check`, [redeploy.md](docs/runbooks/redeploy.md)) restages when the mirror has moved.
+- `[admin]` (#1037) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-ena-md5-skip-warning=ok`: the staged miint has duckdb-miint#536, whose md5-skip warning `ingest_ena_reads` reads to record a run `fastq_md5_skipped`. The staged build must also be mirror build `e05509280f` or later, for duckdb-miint#556 (a `PAIRED` run whose second FASTQ is empty is read as single-end, and its skipped md5 now warns). No row checks for #556, so a host still on `6f8c746c48` reads `ok`; if the redeploy's miint stage left it there, run the redeploy again with `FORCE_STAGE_MIINT=1` ([redeploy.md](docs/runbooks/redeploy.md)).
 - `[operator]` (#1047) **Register the new build, then activate it**
   (`docs/runbooks/krepp-index.md` §2–3). Registration now runs three steps: the checks, the
   `jest_nulls` step in the JEST image (two nulls; `jest_nulls.sh` has the time measured for this tree),
