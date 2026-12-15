@@ -6,10 +6,9 @@ OOM kill, a lost node) leaves no truncated file at the path for a retry to take 
 done or to refuse. The partial is removed when the write fails, and a retry removes a
 partial that a killed run left.
 
-A directory (a data set written as parts) is published the same way, but
-``os.replace`` will not move a directory onto a file or onto a non-empty directory, so
-an earlier copy is first moved aside to an `.old` sibling and removed after. A kill
-between the two renames leaves the path missing until a retry writes it again.
+A directory (a data set written as parts) is published the same way, onto a path that
+does not exist yet: ``os.replace`` refuses to move a directory onto a file or a
+non-empty directory, so a directory is never swapped out from under a reader.
 """
 
 from __future__ import annotations
@@ -21,7 +20,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 PARTIAL_SUFFIX = ".partial"
-OLD_SUFFIX = ".old"
 
 
 def partial_path(path: Path) -> Path:
@@ -36,18 +34,6 @@ def _remove(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def _replace(partial: Path, path: Path) -> None:
-    if not partial.is_dir():
-        os.replace(partial, path)
-        return
-    old = path.with_name(path.name + OLD_SUFFIX)
-    _remove(old)
-    if path.exists():
-        os.replace(path, old)
-    os.replace(partial, path)
-    _remove(old)
-
-
 @contextmanager
 def published(*paths: Path) -> Iterator[tuple[Path, ...]]:
     """Yield the partial path (``partial_path``) for each of `paths`, to write (a file,
@@ -59,7 +45,7 @@ def published(*paths: Path) -> Iterator[tuple[Path, ...]]:
     try:
         yield partials
         for partial, path in zip(partials, paths, strict=True):
-            _replace(partial, path)
+            os.replace(partial, path)
     finally:
         for partial in partials:
             _remove(partial)

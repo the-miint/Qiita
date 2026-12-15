@@ -332,17 +332,21 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         work_ticket_idx=inputs.work_ticket_idx,
                         step_name=YAML_STEP_NAME,
                     )
-                    await asyncio.to_thread(
-                        write_read_parts,
-                        demuxed,
-                        prep_sample_idx=prep_sample_idx,
-                        sequence_idx_start=start,
-                        out_dir=durable,
-                        duckdb_tmp=duckdb_tmp,
-                        memory_gb=memory_gb,
-                        threads=_DUCKDB_THREADS,
-                        pooled=True,
-                    )
+                    # A retry of this ticket reuses its own range, so a copy an earlier
+                    # attempt wrote holds these same reads; a mask may be reading it.
+                    # The mint stays first: another ticket's range is still refused.
+                    if not durable.exists():
+                        await asyncio.to_thread(
+                            write_read_parts,
+                            demuxed,
+                            prep_sample_idx=prep_sample_idx,
+                            sequence_idx_start=start,
+                            out_dir=durable,
+                            duckdb_tmp=duckdb_tmp,
+                            memory_gb=memory_gb,
+                            threads=_DUCKDB_THREADS,
+                            pooled=True,
+                        )
                     link_read_parts(durable, register_dir, prep_sample_idx)
         finally:
             demuxed.unlink(missing_ok=True)

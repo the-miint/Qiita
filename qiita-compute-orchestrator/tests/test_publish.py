@@ -34,14 +34,18 @@ def test_a_partial_that_a_killed_run_left_is_removed_first(tmp_path):
     assert a.read_text() == "new"
 
 
-def test_a_directory_replaces_an_earlier_file_or_directory(tmp_path):
+@pytest.mark.parametrize("earlier", ["file", "directory"])
+def test_a_directory_is_not_published_over_an_earlier_copy(tmp_path, earlier):
     a = tmp_path / "read.parquet"
-    a.write_text("an earlier single file")
-    for n in (1, 2):
-        with published(a) as (pa,):
-            pa.mkdir()
-            (pa / "part_00000.parquet").write_text(str(n))
-        assert (a / "part_00000.parquet").read_text() == str(n)
+    if earlier == "file":
+        a.write_text("earlier")
+    else:
+        a.mkdir()
+        (a / "part_00000.parquet").write_text("earlier")
+    with pytest.raises(OSError), published(a) as (pa,):
+        pa.mkdir()
+        (pa / "part_00000.parquet").write_text("new")
+    assert (a if earlier == "file" else a / "part_00000.parquet").read_text() == "earlier"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["read.parquet"]
 
 
@@ -54,20 +58,3 @@ def test_a_partial_directory_that_a_killed_run_left_is_removed_first(tmp_path):
         pa.mkdir()
         raise RuntimeError("killed")
     assert not a.exists() and not partial_path(a).exists()
-
-
-@pytest.mark.parametrize("left", ["file", "directory"])
-def test_an_old_copy_that_a_killed_run_left_is_removed_first(tmp_path, left):
-    a = tmp_path / "read.parquet"
-    a.mkdir()
-    old = tmp_path / "read.parquet.old"
-    if left == "file":
-        old.write_text("left by a killed run")
-    else:
-        old.mkdir()
-        (old / "part_00000.parquet").write_text("left by a killed run")
-    with published(a) as (pa,):
-        pa.mkdir()
-        (pa / "part_00000.parquet").write_text("new")
-    assert (a / "part_00000.parquet").read_text() == "new"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["read.parquet"]

@@ -235,21 +235,6 @@ def test_write_read_parts_refuses_an_index_with_a_gap_and_publishes_nothing(tmp_
     assert not (tmp_path / "read.parquet.partial").exists()
 
 
-def test_write_read_parts_replaces_an_earlier_copy(tmp_path):
-    """A rewrite (golay writes every attempt) replaces what was there, a copy written
-    as one file included."""
-    src = tmp_path / "intermediate.parquet"
-    _many_reads(src, 10)
-    out = tmp_path / "read.parquet"
-    out.write_bytes(b"an earlier single-file copy")
-    read_staging.write_read_parts(src, 42, 100, out, tmp_path, 1, 1)
-    read_staging.write_read_parts(src, 42, 100, out, tmp_path, 1, 1)
-    assert [r["sequence_idx"] for r in _read_out(out)] == list(range(100, 110))
-    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("read.parquet")) == [
-        "read.parquet"
-    ], "the earlier copy, moved aside, is gone"
-
-
 def test_link_read_parts_links_each_part_or_a_single_file(tmp_path):
     parts = tmp_path / "durable" / "read.parquet"
     parts.mkdir(parents=True)

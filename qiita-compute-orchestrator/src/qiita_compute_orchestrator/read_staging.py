@@ -103,7 +103,8 @@ def write_read_parts(
     against the source's before anything is published.
 
     **Publish whole** (``publish.published``). The parts land in a `.partial` sibling
-    directory, renamed onto `out_dir` once complete. `out_dir` is also the caller's
+    directory, renamed onto `out_dir` once complete; an earlier copy at `out_dir` fails
+    the rename, never replaced, so a reader never sees it swapped. `out_dir` is also the caller's
     retry sentinel (a prep_sample whose durable copy exists is skipped), so it must
     only ever appear whole."""
     source = str(intermediate_path)
