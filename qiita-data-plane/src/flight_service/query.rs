@@ -351,8 +351,8 @@ pub(super) const EXPORT_READ_COLUMNS: &str =
 /// exercises the EXACT predicate they emit rather than a hand-written copy.
 ///
 /// Two coarse conjuncts drive pruning (both are top-level, so DuckDB pushes them
-/// to the scan): `prep_sample_idx IN (...)` prunes DuckLake data files by their
-/// per-file `prep_sample_idx` stats, and `sequence_idx BETWEEN block_min AND
+/// to the scan): the members' prep_samples (`member_of`) prune DuckLake data files by
+/// their per-file `prep_sample_idx` stats, and `sequence_idx BETWEEN block_min AND
 /// block_max` bounds the row-group span. A third conjunct — the per-member OR of
 /// `(prep_sample_idx = p AND sequence_idx BETWEEN start AND stop)` — is the exact
 /// residual on the pruned rows, so a split member never leaks a sibling block's
@@ -363,11 +363,7 @@ pub(super) const EXPORT_READ_COLUMNS: &str =
 /// it. `members` must be non-empty (caller guards);
 /// all integers are signature-verified i64s, safe to inline.
 pub(super) fn block_read_where_clause(members: &[auth::BlockReadMember]) -> String {
-    let in_list = block_member_preps(members)
-        .iter()
-        .map(|v| v.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
+    let preps = member_of("prep_sample_idx", &block_member_preps(members));
     // Unwraps are safe: `members` is non-empty (caller guards).
     let block_min = members.iter().map(|m| m.sequence_idx_start).min().unwrap();
     let block_max = members.iter().map(|m| m.sequence_idx_stop).max().unwrap();
@@ -382,7 +378,7 @@ pub(super) fn block_read_where_clause(members: &[auth::BlockReadMember]) -> Stri
         .collect::<Vec<_>>()
         .join(" OR ");
     format!(
-        "prep_sample_idx IN ({in_list}) \
+        "{preps} \
          AND sequence_idx BETWEEN {block_min} AND {block_max} \
          AND ({member_terms})"
     )
@@ -759,31 +755,49 @@ pub(super) fn build_query(
 
 /// The predicate that `column` is one of `values` (non-empty, signature-verified).
 ///
-/// A gap-free run of values becomes a `BETWEEN`. Any other list of more than one value
-/// becomes `IN (SELECT unnest([...]))`, not a literal `IN` list, which DuckDB plans as a
-/// MARK join above the scan when it has gaps (`build_assembly_run_query` has the plans). Measured on DuckDB 2.0.0
-/// against a 200-file lake (the query alone): a 30,000-feature roster spread over the
-/// identity space read `reference_sequence_chunks` in 727 ms as a literal list and in
-/// 297 ms as an unnested array (10,000: 264 ms and 144 ms; at 100 or fewer the two
-/// tie). DuckDB already plans a gap-free literal list as a range, and the unnested
-/// array would make that 1.7 times slower. It stays an `IN` predicate rather than a
-/// SEMI JOIN because it is one conjunct of the ticket's shared WHERE clause.
-fn member_of(column: &str, values: &[i64]) -> String {
+/// `column` is interpolated: it must be a fixed identifier, or one the caller checked
+/// against `ALLOWED_FILTER_COLUMNS`, optionally qualified by a table alias.
+///
+/// The SQL text's literals dominate a long list's cost, so the predicate names as few
+/// as it can. One value is `=`; a gap-free run is a `BETWEEN`; a run lacking at most a
+/// fifth of the values between its ends is that `BETWEEN` less the ones it lacks; anything else is
+/// `IN (SELECT unnest([...]))`, which DuckDB plans as a semi join, not a literal `IN`
+/// list, which it plans as a MARK join above the scan. Measured on DuckDB 2.0.0 with a
+/// local Postgres catalog (Apple M4 Max), against a 200-file `reference_sequence_chunks`:
+/// 30,000 spread values read in 714 ms as a literal list and 293 ms unnested; 10,000
+/// with 500 gaps in 102 ms unnested and 20 ms as the range less its gaps.
+pub(super) fn member_of(column: &str, values: &[i64]) -> String {
+    debug_assert!(
+        ALLOWED_FILTER_COLUMNS.contains(&column.rsplit('.').next().unwrap_or(column)),
+        "member_of interpolates {column:?}, which is not an allowed filter column"
+    );
     let mut sorted = values.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
     let (first, last) = (sorted[0], sorted[sorted.len() - 1]);
-    if sorted.len() == 1 {
-        format!("{column} IN ({first})")
-    } else if i128::from(last) - i128::from(first) + 1 == sorted.len() as i128 {
-        format!("{column} BETWEEN {first} AND {last}")
-    } else {
-        let csv = sorted
+    let missing = i128::from(last) - i128::from(first) + 1 - sorted.len() as i128;
+    let csv = |values: &[i64]| {
+        values
             .iter()
             .map(|v| v.to_string())
             .collect::<Vec<_>>()
-            .join(",");
-        format!("{column} IN (SELECT unnest([{csv}]::BIGINT[]))")
+            .join(",")
+    };
+    if sorted.len() == 1 {
+        format!("{column} = {first}")
+    } else if missing == 0 {
+        format!("{column} BETWEEN {first} AND {last}")
+    } else if missing * 4 <= sorted.len() as i128 {
+        let gaps: Vec<i64> = sorted
+            .windows(2)
+            .flat_map(|pair| pair[0] + 1..pair[1])
+            .collect();
+        format!(
+            "{column} BETWEEN {first} AND {last} AND {column} NOT IN ({})",
+            csv(&gaps)
+        )
+    } else {
+        format!("{column} IN (SELECT unnest([{}]::BIGINT[]))", csv(&sorted))
     }
 }
 
@@ -882,17 +896,10 @@ fn amplicon_cohort_where(table: &str, filter: &auth::TicketFilter) -> Result<Str
             filter.len()
         )));
     }
-    let csv = |values: &[i64]| {
-        values
-            .iter()
-            .map(|v| v.to_string())
-            .collect::<Vec<_>>()
-            .join(",")
-    };
     Ok(format!(
-        "processing_idx IN ({}) AND prep_sample_idx IN ({})",
-        csv(&processing),
-        csv(&preps)
+        "{} AND {}",
+        member_of("processing_idx", &processing),
+        member_of("prep_sample_idx", &preps)
     ))
 }
 
@@ -944,15 +951,11 @@ fn build_bin_quality_query(filter: &auth::TicketFilter) -> Result<(String, Strin
         )));
     }
     let full_table = "qiita_lake.bin_quality".to_string();
-    let preps = prep_sample_idx
-        .iter()
-        .map(|v| v.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let preps = member_of("prep_sample_idx", &prep_sample_idx);
     Ok((
         format!(
             "SELECT * FROM {full_table} \
-             WHERE processing_idx = {processing_idx} AND prep_sample_idx IN ({preps})"
+             WHERE processing_idx = {processing_idx} AND {preps}"
         ),
         full_table,
     ))
