@@ -359,15 +359,25 @@ pub(super) const EXPORT_READ_COLUMNS: &str =
 /// (independent of tiling order). The coarse pair is a superset of the residual,
 /// so `coarse AND exact == exact`.
 ///
-/// The residual is a `VALUES` list rather than one `OR` term per member because,
-/// on the default stack of a tokio `spawn_blocking` thread (where the data plane
-/// runs its queries) and of a Rust test thread, an `OR` of 3000 member terms
-/// overflows the stack inside DuckDB and aborts the process; nesting the terms as
-/// a balanced tree overflows at 3000 too. The `VALUES` residual answers 20000
-/// members on the same stack. Measured in-memory with DuckDB 2.0, the `OR` took
-/// 262 ms at 200 members against 13 ms for the `VALUES` form, and 4.9 ms against
-/// 4.4 ms at 2 members.
-/// Its columns carry a `member_` prefix so that the bare `prep_sample_idx` and
+/// The residual is a `VALUES` list rather than one `OR` term per member because
+/// an `OR` of a few thousand member terms overflows a thread's stack inside DuckDB
+/// and aborts the process, and where it does not, it is slow. Measured with DuckDB
+/// 2.0 on macOS (arm64): on a tokio `spawn_blocking` thread (where the data plane
+/// runs its queries) it overflowed at 2500 members and not at 2250, and on a Rust
+/// test thread at 3000 and not at 2000; driven from Python with the scan spread over
+/// 8 DuckDB worker threads, at 2000 and not at 1750. Nesting the terms as a
+/// balanced tree overflowed at 3000 as well. Driven from Python on Linux (arm64,
+/// 8 MiB `ulimit -s`, 8 threads), the `OR` did not overflow at 5000 but took 161 s
+/// there, against 0.18 s for the `VALUES` form. The `VALUES` form answered 20000
+/// members on the Rust test thread and 100000 from Python without overflowing.
+///
+/// It is an `EXISTS` rather than a `SEMI JOIN` because the same clause is the
+/// WHERE of both the block-read SELECT and the block DELETEs, and a `SEMI JOIN`
+/// is a FROM-clause construct that a WHERE cannot hold. It is a `VALUES` list
+/// rather than an `unnest` of a list of structs because each member is a triple
+/// matched by range rather than a single value; in-memory with DuckDB 2.0 the
+/// struct `unnest` took 4.2 s at 100000 members against 3.1 s for `VALUES`. Its
+/// columns carry a `member_` prefix so that the bare `prep_sample_idx` and
 /// `sequence_idx` inside the subquery bind to the outer row.
 ///
 /// `members` must be non-empty (caller guards); all integers are

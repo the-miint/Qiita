@@ -1052,7 +1052,7 @@ async def _run_action_primitive(
         # Idempotent block replace: delete this block's exact read_mask footprint
         # BEFORE register-files re-writes it, so a re-run (retry, or a resubmitted
         # block covering the same footprint) never double-counts. Exact by
-        # construction (per-member OR), so a split sample's sibling-block rows
+        # construction, so a split sample's sibling-block rows
         # survive. No file inputs: block_idx from the scope target, mask_idx from
         # the ticket (runner-bound above for the block branch).
         _require_scope(entry.name, ctx.scope_target, ScopeTargetKind.BLOCK)
@@ -1086,7 +1086,7 @@ async def _run_action_primitive(
         # Idempotent block replace (align): delete this block's exact alignment
         # footprint BEFORE register-files re-writes it, so a re-run (retry, or a
         # resubmitted block covering the same footprint) never double-counts. Exact
-        # by construction (per-member OR) and feature_idx-agnostic (all of a read's
+        # by construction and feature_idx-agnostic (all of a read's
         # alignment rows go), so a split sample's sibling-block rows survive. No
         # file inputs: block_idx from the scope target, alignment_idx from the
         # ticket (runner-bound above for the align block branch).
