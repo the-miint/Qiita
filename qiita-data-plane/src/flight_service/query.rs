@@ -350,10 +350,10 @@ pub(super) const EXPORT_READ_COLUMNS: &str =
 /// its delete footprint cannot drift, and the pushdown performance-assessment test
 /// exercises the EXACT predicate they emit rather than a hand-written copy.
 ///
-/// Two coarse conjuncts drive pruning (both are top-level, and a DELETE reads the same
-/// files as the SELECT): the members' prep_samples (`member_of`) prune DuckLake data files by their per-file
-/// `prep_sample_idx` stats, and `sequence_idx BETWEEN block_min AND
-/// block_max` bounds the row-group span. A third conjunct — the per-member OR of
+/// Two coarse conjuncts drive pruning (both are top-level, so they reach the scan, and
+/// a DELETE reads the same files as the SELECT): the members' prep_samples
+/// (`member_of`) prune DuckLake data files by their per-file `prep_sample_idx` stats,
+/// and `sequence_idx BETWEEN block_min AND block_max` bounds the row-group span. A third conjunct — the per-member OR of
 /// `(prep_sample_idx = p AND sequence_idx BETWEEN start AND stop)` — is the exact
 /// residual on the pruned rows, so a split member never leaks a sibling block's
 /// rows (independent of tiling order). The coarse pair is a superset of the OR,
@@ -767,7 +767,7 @@ pub(super) fn build_query(
 /// `reference_sequence_chunks`: 30,000 spread values read in 714 ms as a literal list
 /// and 293 ms unnested; 10,000 with 500 gaps in 102 ms unnested and 20 ms as the range
 /// less its gaps. Over 10,000- and 100,000-value spans, on that table and on taxonomy,
-/// lake and native (8 cells per fraction), the range less its gaps was 1.2-4x faster
+/// each as a DuckLake table and as a native DuckDB table (8 cells per fraction), the range less its gaps was 1.2-4x faster
 /// in all 8 with a fifth of the span missing, and slower in 5 of 8 with half missing.
 pub(super) fn member_of(column: &str, values: &[i64]) -> String {
     assert!(
