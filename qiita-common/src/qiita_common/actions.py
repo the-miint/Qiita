@@ -542,8 +542,6 @@ def action_threads_processing_idx(steps: Iterable[WorkflowEntry]) -> bool:
     )
 
 
-# The per-sample processing gate tables, each keyed on (processing_idx, prep_sample_idx).
-# SQL that reads or writes one composes its text from these names.
 ASSEMBLY_SAMPLE_TABLE = "qiita.assembly_sample"
 AMPLICON_SAMPLE_TABLE = "qiita.amplicon_sample"
 SYLPH_SAMPLE_TABLE = "qiita.sylph_sample"

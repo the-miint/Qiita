@@ -9,7 +9,8 @@ from qiita_common.actions import AMPLICON_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE
 
 from . import require_transaction
 
-GATE_TABLES = (AMPLICON_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE)
+# The gate tables `open_gate_rows_pending` opens rows in.
+OPEN_PENDING_GATE_TABLES = (AMPLICON_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE)
 
 
 async def open_gate_rows_pending(
@@ -28,8 +29,10 @@ async def open_gate_rows_pending(
     'completed' stays, since that run's rows are already in the lake and a later run
     finding none for the prep_sample must not remove them. `pending` and `no_data` are
     the gate's own state constants (`gate_state_literal`)."""
-    if table not in GATE_TABLES:
-        raise ValueError(f"{table!r} is not a gate table; have {GATE_TABLES}")
+    if table not in OPEN_PENDING_GATE_TABLES:
+        raise ValueError(
+            f"{table!r} is not a gate table this opens rows in; have {OPEN_PENDING_GATE_TABLES}"
+        )
     require_transaction(conn)
     await conn.execute(
         f"INSERT INTO {table} (processing_idx, prep_sample_idx, state)"
