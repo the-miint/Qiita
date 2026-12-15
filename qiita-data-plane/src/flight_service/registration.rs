@@ -882,9 +882,14 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
                 if table == KEEP_STORED_TABLE {
                     let [repair, insert] = keep_stored_sql();
                     let repaired = conn
-                        .execute(&repair, [dest])
-                        .and_then(|repaired| conn.execute(&insert, [dest]).map(|_| repaired));
-                    let repaired = repaired.map_err(|e| {
+                        .delete_at_pool_threads(&repair, &[dest as &dyn duckdb::ToSql])
+                        .map_err(|e| {
+                            Status::internal(format!(
+                                "repair failed for {table}/{dest}: {}",
+                                e.message()
+                            ))
+                        })?;
+                    conn.execute(&insert, [dest]).map_err(|e| {
                         Status::internal(format!("copy failed for {table}/{dest}: {e}"))
                     })?;
                     if repaired > 0 {
