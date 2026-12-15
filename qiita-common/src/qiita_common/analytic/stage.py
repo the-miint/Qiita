@@ -93,9 +93,13 @@ def feature_lengths_table_sql(source: str) -> str:
     rows cost two BIGINTs each and nothing else, and the gate's clearance releases them.
     """
     return (
-        f"CREATE TABLE {FEATURE_LENGTHS_TABLE} AS "
-        f"SELECT feature_idx, sequence_length_bp FROM {source}"
+        f"CREATE TABLE {FEATURE_LENGTHS_TABLE} AS SELECT {', '.join(LENGTH_COLUMNS)} FROM {source}"
     )
+
+
+# The columns that a consumer of a reference_sequences stream's lengths reads, and
+# that its ticket projects the stream to.
+LENGTH_COLUMNS: tuple[str, ...] = ("feature_idx", "sequence_length_bp")
 
 
 def genome_lengths_table_sql(source: str) -> str:

@@ -185,11 +185,6 @@ const ALIGNMENT_PROJECTION_COLUMNS: &[&str] = &[
 
 /// Tables that resolve a `reference_idx` filter through a JOIN against
 /// `reference_membership` — they have no `reference_idx` column of their own.
-///
-/// Named rather than inlined at the one `if` that needs them because the JOIN and
-/// the projection do not compose (see `build_query`), and an invariant nothing can
-/// name is an invariant nothing can check —
-/// `no_membership_join_table_has_a_projection_allowlist` does.
 const MEMBERSHIP_JOIN_TABLES: &[&str] = &["reference_sequences", "reference_sequence_chunks"];
 
 /// The columns that a `read_masked` ticket may project: the macro's output, in its
@@ -207,6 +202,11 @@ const READ_MASKED_PROJECTION_COLUMNS: &[&str] = &[
     "qual2",
 ];
 
+/// The columns that a `reference_sequences` ticket may project: the table's whole
+/// shape.
+const REFERENCE_SEQUENCES_PROJECTION_COLUMNS: &[&str] =
+    &["feature_idx", "sequence_hash", "sequence_length_bp"];
+
 /// How one table takes a projection: the columns that a ticket may name, and
 /// whether it must name some.
 struct ProjectionRule {
@@ -223,6 +223,13 @@ struct ProjectionRule {
 /// there parses out of this source — keep each entry on the
 /// `(name, ProjectionRule { columns, required })` shape it reads.
 const PROJECTION_RULES: &[(&str, ProjectionRule)] = &[
+    (
+        "reference_sequences",
+        ProjectionRule {
+            columns: REFERENCE_SEQUENCES_PROJECTION_COLUMNS,
+            required: false,
+        },
+    ),
     (
         "alignment_visible",
         ProjectionRule {
@@ -249,15 +256,16 @@ fn projection_rule(table: &str) -> Option<&'static ProjectionRule> {
 
 /// The SQL select list for `table`, given the ticket's (possibly empty) column
 /// list: the signed columns in the ticket's own order, or `*` when the ticket
-/// names none and the table's rule does not require it (or the table has no rule).
+/// names none and the table's rule does not require it (or the table has no rule),
+/// each prefixed with `alias`.
 ///
 /// Every rejection is a control-plane bug rather than client input — the CP
 /// validates the same set before signing — so failing loudly is the point: the
 /// alternative is quietly serving a different set of columns than was signed.
-fn select_list_for(table: &str, columns: &[String]) -> Result<String, Status> {
+fn select_list_for(table: &str, columns: &[String], alias: &str) -> Result<String, Status> {
     match (projection_rule(table), columns.is_empty()) {
-        (None, true) => Ok("*".to_string()),
-        (Some(rule), true) if !rule.required => Ok("*".to_string()),
+        (None, true) => Ok(format!("{alias}*")),
+        (Some(rule), true) if !rule.required => Ok(format!("{alias}*")),
         // No server-side default to fall back to: the consumer is the only
         // component that knows which columns it binds, and a fallback here would
         // be a second answer to that question, free to drift wider than what was
@@ -274,7 +282,11 @@ fn select_list_for(table: &str, columns: &[String]) -> Result<String, Status> {
         ))),
         (Some(rule), false) => {
             check_projection_columns(rule.columns, columns)?;
-            Ok(columns.join(", "))
+            Ok(columns
+                .iter()
+                .map(|c| format!("{alias}{c}"))
+                .collect::<Vec<_>>()
+                .join(", "))
         }
     }
 }
@@ -609,11 +621,21 @@ pub(super) fn build_query(
     members: &[auth::BlockReadMember],
     columns: &[String],
 ) -> Result<(String, String), Status> {
+    // The MEMBERSHIP_JOIN_TABLES have no reference_idx column of their own. When
+    // the filter includes reference_idx, resolve it via a JOIN with the membership
+    // table, under which every base column is qualified with its alias.
+    let needs_membership_join =
+        MEMBERSHIP_JOIN_TABLES.contains(&table) && filter.contains_key("reference_idx");
+
     // Resolve the projection FIRST, before any early return below can build SQL
     // on its own path — otherwise the block-read and `read_masked` selectors
     // would silently ignore a column list rather than refuse it, which is the
     // silent-widening failure this mechanism exists to prevent.
-    let select_list = select_list_for(table, columns)?;
+    let select_list = select_list_for(
+        table,
+        columns,
+        if needs_membership_join { "t." } else { "" },
+    )?;
 
     // Block-read selectors resolve to a different relation than their ticket name
     // and are scoped by `members`, not by a column filter — handle them first, and
@@ -701,12 +723,6 @@ pub(super) fn build_query(
         }
     }
 
-    // The MEMBERSHIP_JOIN_TABLES have no reference_idx column of their own. When
-    // the filter includes reference_idx, resolve it via a JOIN with the membership
-    // table.
-    let needs_membership_join =
-        MEMBERSHIP_JOIN_TABLES.contains(&table) && filter.contains_key("reference_idx");
-
     let mut where_clauses = Vec::new();
     for (col, values) in filter {
         // Whitelist column names — all SQL is constructed from known-safe identifiers.
@@ -756,27 +772,8 @@ pub(super) fn build_query(
 
     let where_str = where_clauses.join(" AND ");
     let sql = if needs_membership_join {
-        // This arm hardcodes `SELECT t.*` and does NOT use `select_list`, so a
-        // projection reaching it would be silently dropped and the stream would
-        // carry wider rows than the ticket signed. That is the one failure the
-        // projection mechanism exists to prevent, so refuse instead.
-        //
-        // Unreachable twice over today: no MEMBERSHIP_JOIN_TABLES entry has a
-        // projection allowlist (pinned by
-        // `no_membership_join_table_has_a_projection_allowlist`), and
-        // `select_list_for` at the top of this function already rejects a list for
-        // an allowlist-less table. The day one of them gains an allowlist, this is
-        // what stands between that and a silently widened stream — the two
-        // features compose badly (under the JOIN a bare column name is ambiguous,
-        // since both sides carry feature_idx, so a projection here would need
-        // `t.`-qualifying), so it must be a decision, not a default.
-        if !columns.is_empty() {
-            return Err(Status::internal(format!(
-                "projection column list is not supported on {table:?} (membership JOIN)"
-            )));
-        }
         format!(
-            "SELECT t.* FROM {full_table} t \
+            "SELECT {select_list} FROM {full_table} t \
              JOIN qiita_lake.reference_membership m ON t.feature_idx = m.feature_idx \
              WHERE {where_str}"
         )

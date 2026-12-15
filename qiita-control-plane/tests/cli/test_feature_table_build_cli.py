@@ -24,6 +24,7 @@ import httpx
 import pyarrow as pa
 import pytest
 from qiita_common import analytic as ft
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.hashing import canonical_params_hash
 from qiita_common.models import (
     AS_OF_SCOPE,
@@ -36,6 +37,7 @@ from qiita_common.models import (
     deprecated_read_refusal,
 )
 from qiita_common.placement_constants import DEFAULT_CAP_FRACTION
+from qiita_common.testing.flight import DoGetStream
 
 from qiita_control_plane.cli.user import feature_table as ftc
 from qiita_control_plane.cli.user._helpers import _UNSET
@@ -193,14 +195,6 @@ def _phylogeny_reader(rows, *, numbered: bool = False) -> pa.RecordBatchReader:
     ).to_reader()
 
 
-class _FakeStream:
-    def __init__(self, reader):
-        self._reader = reader
-
-    def to_reader(self):
-        return self._reader
-
-
 class _FakeFlightClient:
     """Routes each DoGet by the ticket bytes it was signed for, so a handler that
     streamed the lengths ticket where the alignment belongs fails here rather than
@@ -217,18 +211,12 @@ class _FakeFlightClient:
 
     def do_get(self, ticket, *options):
         self.tickets.append(ticket.ticket)
-        return _FakeStream(self._readers[ticket.ticket]())
-
-    def do_action(self, action, *options):
-        """The `count_doget` the stream is checked against: the rows the DoGet of
-        the same ticket serves."""
-        import pyarrow.flight as flight  # noqa: PLC0415
-
-        assert action.type == "count_doget"
-        factory = self._readers[action.body.to_pybytes()]
+        factory = self._readers[ticket.ticket]
         counter = getattr(factory, "count", None)
-        rows = counter() if counter is not None else factory().read_all().num_rows
-        return [flight.Result(json.dumps({"count": rows}).encode())]
+        if counter is None:
+            return DoGetStream(factory())
+        # The row count the stream ends with, when the factory names one.
+        return DoGetStream(factory(), sent=counter())
 
     def close(self):
         self.closed = True
@@ -513,10 +501,12 @@ def _patched(
         rec["ticket_cohort"] = list(prep_sample_idx)
         return _ALIGNMENT_TICKET
 
-    def _reference_ticket(base_url, token, *, reference_idx, table):
+    def _reference_ticket(base_url, token, *, reference_idx, table, columns=None):
         """One helper signs every reference table now, so the fake dispatches on the
-        table name the same way the route does."""
+        table name the same way the route does. Only the lengths stream is projected,
+        to the columns the lengths tables read."""
         rec["reference_idx"] = reference_idx
+        assert columns == (ft.LENGTH_COLUMNS if table == REFERENCE_SEQUENCES_TABLE else None)
         if table == ftc._TAXONOMY_TABLE:
             rec["taxonomy_minted"] += 1
             return _TAXONOMY_TICKET
@@ -2443,8 +2433,7 @@ def _patched_two_pools(
 
             return pa.RecordBatchReader.from_batches(inner.schema, batches())
 
-        # The fake's `count_doget` answer, counted without draining a reader: a drain
-        # here would record a "drained" event at count time, before the real one.
+        # The row count the stream ends with.
         reader.count = lambda: sum(r[0] in rec["tickets"][alignment_idx] for r in rows)
         return reader
 
@@ -2460,7 +2449,7 @@ def _patched_two_pools(
         **rec["genome_map_readers"],
     }
     if overcounted is not None:
-        # The data plane counts one row more than this ticket's stream delivers.
+        # The data plane's row count is one more than this ticket's stream delivers.
         short = readers[overcounted]
         counted = short.count
 

@@ -1717,15 +1717,31 @@ fn only_the_alignment_surface_requires_a_projection() {
 /// though the live one is stricter.
 #[test]
 fn projection_allowlist_matches_the_alignment_ddl() {
+    assert_allowlist_matches_ddl("alignment", ALIGNMENT_PROJECTION_COLUMNS);
+}
+
+/// `reference_sequences` takes a projection too, so its allowlist is checked against
+/// its DDL the same way.
+#[test]
+fn projection_allowlist_matches_the_reference_sequences_ddl() {
+    assert_allowlist_matches_ddl(
+        "reference_sequences",
+        REFERENCE_SEQUENCES_PROJECTION_COLUMNS,
+    );
+}
+
+/// The column names of `qiita_lake.<table>`'s `CREATE TABLE` in `ducklake.rs` equal
+/// `allowlist`.
+fn assert_allowlist_matches_ddl(table: &str, allowlist: &[&str]) {
     const DUCKLAKE_SRC: &str = include_str!("../ducklake.rs");
 
     let start = DUCKLAKE_SRC
-        .find("CREATE TABLE IF NOT EXISTS qiita_lake.alignment (")
-        .expect("the alignment DDL moved; this test reads it out of ducklake.rs");
+        .find(&format!("CREATE TABLE IF NOT EXISTS qiita_lake.{table} ("))
+        .unwrap_or_else(|| panic!("the {table} DDL moved; this test reads it out of ducklake.rs"));
     let tail = &DUCKLAKE_SRC[start..];
     let body = &tail[..tail
         .find(");")
-        .expect("unterminated alignment CREATE TABLE")];
+        .unwrap_or_else(|| panic!("unterminated {table} CREATE TABLE"))];
 
     let mut ddl_columns: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for line in body.lines().skip(1) {
@@ -1736,41 +1752,61 @@ fn projection_allowlist_matches_the_alignment_ddl() {
         ddl_columns.insert(line.split_whitespace().next().expect("non-empty line"));
     }
     assert!(
-        ddl_columns.len() > 5,
-        "parsed only {ddl_columns:?} out of the alignment DDL — the shape changed \
+        !ddl_columns.is_empty(),
+        "parsed only {ddl_columns:?} out of the {table} DDL — the shape changed \
          and this test is no longer reading it"
     );
 
-    let allowed: std::collections::BTreeSet<&str> =
-        ALIGNMENT_PROJECTION_COLUMNS.iter().copied().collect();
+    let allowed: std::collections::BTreeSet<&str> = allowlist.iter().copied().collect();
     assert_eq!(
         ddl_columns,
         allowed,
-        "the projection allowlist and the alignment DDL have drifted; \
+        "the projection allowlist and the {table} DDL have drifted; \
          only in the DDL: {:?}; only in the allowlist: {:?}",
         ddl_columns.difference(&allowed).collect::<Vec<_>>(),
         allowed.difference(&ddl_columns).collect::<Vec<_>>()
     );
 }
 
-/// The membership-JOIN arm of `build_query` hardcodes `SELECT t.*`, so a
-/// projection reaching it would be silently dropped and the stream would carry
-/// wider rows than the ticket signed.
-///
-/// Today nothing can: no joined table has an allowlist. That is an invariant,
-/// not a coincidence, and this is where it is enforced — adding an allowlist to
-/// a joined table fails here, at unit time, instead of at runtime behind a
-/// guard someone may have decided was dead code.
+/// A projection on a membership-JOIN table reaches the SELECT, qualified with the
+/// base alias under the JOIN, whichever arm the filter takes; with
+/// no list the joined arm still streams the base table's whole row and nothing of
+/// the membership table.
 #[test]
-fn no_membership_join_table_has_a_projection_allowlist() {
-    for table in MEMBERSHIP_JOIN_TABLES {
-        assert!(
-            projection_rule(table).is_none(),
-            "{table} takes the membership JOIN, whose SELECT t.* would silently \
-             drop a projection — teach build_query to qualify the columns with \
-             the base alias before giving it an allowlist"
-        );
-    }
+fn a_reference_sequences_projection_survives_the_membership_join() {
+    let lengths = columns(&["feature_idx", "sequence_length_bp"]);
+    let joined = filter_of(&[
+        ("reference_idx", vec![serde_json::json!(5)]),
+        (
+            "feature_idx",
+            vec![serde_json::json!(7), serde_json::json!(9)],
+        ),
+    ]);
+    let (sql, _) = build_query("reference_sequences", &joined, &[], &lengths).unwrap();
+    assert!(
+        sql.starts_with("SELECT t.feature_idx, t.sequence_length_bp FROM"),
+        "got: {sql}"
+    );
+    let (sql, _) = build_query("reference_sequences", &joined, &[], &[]).unwrap();
+    assert!(sql.starts_with("SELECT t.* FROM"), "got: {sql}");
+    let direct = filter_of(&[("feature_idx", vec![serde_json::json!(7)])]);
+    let (sql, _) = build_query("reference_sequences", &direct, &[], &lengths).unwrap();
+    assert!(
+        sql.starts_with("SELECT feature_idx, sequence_length_bp FROM"),
+        "got: {sql}"
+    );
+    let err = build_query(
+        "reference_sequences",
+        &joined,
+        &[],
+        &columns(&["chunk_data"]),
+    )
+    .expect_err("a column off the allowlist");
+    assert!(
+        err.message().contains("unknown projection column"),
+        "{}",
+        err.message()
+    );
 }
 
 #[test]
