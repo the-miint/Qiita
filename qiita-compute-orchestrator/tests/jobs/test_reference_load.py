@@ -834,12 +834,22 @@ def test_placement_on_an_edge_the_jplace_tree_lacks_raises(staging_inputs, tmp_p
         _run(_inputs(**staging_inputs, jplace_path=jplace), tmp_path / "ws")
 
 
-def test_a_jplace_tree_numbered_with_brackets_is_refused(staging_inputs, tmp_path):
-    """`read_newick` takes `[N]` as a comment (duckdb-miint#419), so the load says the
-    edges are unnumbered rather than that every edge_num is missing from the tree."""
+def test_a_jplace_tree_numbered_with_brackets_loads(staging_inputs, tmp_path):
     tree = _JPLACE_TREE.replace("{", "[").replace("}", "]")
+    jplace = _raw_jplace(tmp_path / "in.jplace", [("seq1", 0), ("seq2", 7)], tree=tree)
+    outputs = _run(_inputs(**staging_inputs, jplace_path=jplace), tmp_path / "ws")
+    assert [r[1] for r in _placements(outputs["staging_dir"] / "reference_placements.parquet")] == [
+        0,
+        7,
+    ]
+
+
+def test_a_jplace_tree_without_edge_numbers_is_refused(staging_inputs, tmp_path):
+    """The load says the edges are unnumbered rather than that every edge_num is missing
+    from the tree."""
+    tree = "((seq1:0.1,seq2:0.2):0.3,(seq3:0.4,(seq4:0.5,seq5:0.6):0.7):0.8);"
     jplace = _raw_jplace(tmp_path / "in.jplace", [("seq1", 0)], tree=tree)
-    with pytest.raises(ValueError, match=r"8 of the 8 edges in the jplace's tree carry no \{N\}"):
+    with pytest.raises(ValueError, match=r"8 of the 8 edges in the jplace's tree carry no edge"):
         _run(_inputs(**staging_inputs, jplace_path=jplace), tmp_path / "ws")
 
 
