@@ -13,16 +13,69 @@ negative:
             taxon_id: "256318"
             collection_date: "missing: control sample"
             geographic_location_country_or_sea: "missing: control sample"
-  control_sterile_water: {}
   control_sea_water: {}
+  control_sterile_water: {}
 positive:
+  control_katharoseq: {}
+  control_mock_community: {}
   control_spike_in: {}
 not_control:
+  - air
+  - air_filter
+  - anaerobic_digester_content
+  - anal_swab
+  - animal_feed
+  - aquarium_water
   - artificial_sea_water
+  - bacterial_isolate
+  - biofilm
+  - bladder_mucosa
+  - blood
+  - bone
+  - breast_milk
+  - breast_tissue
+  - bronchoalveolar_lavage_fluid
+  - cerebrospinal_fluid
+  - colon_content
+  - colon_mucosa
+  - dental_plaque
+  - dust
+  - earwax
   - estuarine_water_filter
+  - feces
+  - fermented_food
+  - fingernail
+  - food
+  - fresh_water
+  - fruit
+  - leaf
+  - lung_tissue
+  - marine_sediment
+  - meconium
+  - menstrual_fluid
+  - mesenteric_fat
+  - nasal_mucus
+  - oral_swab
+  - oropharynx_mucus
+  - plasma
+  - rectal_swab
+  - rhizome
+  - root
+  - saliva
   - sea_water
   - sea_water_filter
-  - aquarium_water
-  - cerebrospinal_fluid
-  - plasma
-  - feces
+  - sediment
+  - serum
+  - skin
+  - soil
+  - sputum
+  - stem
+  - surface
+  - tissue
+  - tumor
+  - unknown
+  - urine
+  - vaginal_mucus
+  - vaginal_swab
+  - waste_water
+  - whole_gut

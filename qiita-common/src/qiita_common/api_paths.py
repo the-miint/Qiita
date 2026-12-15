@@ -82,6 +82,8 @@ PATH_REFERENCE_HOST_CONTIG_FLAG_UNFLAG = "/{reference_idx}/host-contig-flag/unfl
 # Derive a new host reference from this one, minus its active host contig flags (a
 # verb segment: it creates a different reference), and read where one came from.
 PATH_REFERENCE_DERIVE = "/{reference_idx}/derive"
+# Derive a new reference holding only the named genomes of this one.
+PATH_REFERENCE_DERIVE_GENOME_SUBSET = "/{reference_idx}/derive-genome-subset"
 PATH_REFERENCE_DERIVATION = "/{reference_idx}/derivation"
 # Resolve a genome to its member features (feature_idx + accession) within one
 # reference — the inverse of export_member_genome, keyed on (reference_idx,
@@ -128,6 +130,7 @@ URL_REFERENCE_HOST_CONTIG_FLAG_UNFLAG = (
     f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_HOST_CONTIG_FLAG_UNFLAG}"
 )
 URL_REFERENCE_DERIVE = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_DERIVE}"
+URL_REFERENCE_DERIVE_GENOME_SUBSET = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_DERIVE_GENOME_SUBSET}"
 URL_REFERENCE_DERIVATION = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_DERIVATION}"
 URL_REFERENCE_GENOME_MEMBER = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MEMBER}"
 URL_REFERENCE_GENOME_MAP = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MAP}"
@@ -221,6 +224,10 @@ class LibraryPrimitive(StrEnum):
     # derivation snapshotted. See
     # qiita_control_plane.actions.library.derive_host_membership.
     DERIVE_HOST_MEMBERSHIP = "derive-host-membership"
+    # Copy a genome-subset derived reference's membership from its source: the members
+    # linked to a genome its derivation snapshotted. See
+    # qiita_control_plane.actions.library.derive_genome_subset_membership.
+    DERIVE_GENOME_SUBSET_MEMBERSHIP = "derive-genome-subset-membership"
     # One assembly run's membership rows `(feature_idx, kind, bin_id, genome_idx)`, from
     # qiita.assembly_membership, for the placement steps. See
     # qiita_control_plane.actions.library.export_assembly_membership.
