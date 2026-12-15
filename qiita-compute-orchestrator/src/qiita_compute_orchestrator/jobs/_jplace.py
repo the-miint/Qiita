@@ -16,7 +16,7 @@ miint still does the parsing. A part carries only the `placements` array — `re
 reads nothing else — so it is not a jplace by the spec, and it never leaves the job's
 temp directory. The jplace's own `tree` is kept too, from the same pass rather than
 `read_jplace_newick` (duckdb-miint#413, in the same `docs/duckdb-miint.md` entry): its
-`{N}` decorations are what the placements' `edge_num`s name.
+edge numbers are what the placements' `edge_num`s name.
 
 This is a **private helper**, not a dispatchable native job: it exports neither `Inputs`
 nor `execute`, and its leading underscore exempts it from the boot-time job scan.
@@ -357,9 +357,8 @@ def load_jplace(
         f"CREATE TEMP TABLE {tree_table} AS SELECT * FROM read_newick(?)", [str(tree_path)]
     )
     tree_path.unlink()
-    # Every edge must carry its `{N}`, or a placement on it could not name it.
-    # `read_newick` reads an edge number written `[N]`, as some jplace writers do, as a
-    # comment (duckdb-miint#419), so such a tree arrives here with none.
+    # Every edge must carry its edge number, or a placement on it could not name it
+    # (https://the-miint.github.io/duckdb-miint/reading/#newick says how read_newick reads one).
     unnumbered, edges = conn.execute(
         f"SELECT count(*) FILTER (WHERE edge_id IS NULL), count(*) FROM {tree_table}"
         " WHERE parent_index IS NOT NULL"
@@ -367,6 +366,5 @@ def load_jplace(
     if unnumbered:
         raise ValueError(
             f"{jplace_path}: {unnumbered} of the {edges} edges in the jplace's tree carry no "
-            "{N} edge number, so the tree is refused; number every edge {N}. An edge number "
-            "written [N] does not count: read_newick takes it as a comment (duckdb-miint#419)"
+            "edge number, so the tree is refused; number every edge {N} or [N]"
         )
