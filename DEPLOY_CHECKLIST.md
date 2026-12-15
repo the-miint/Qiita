@@ -77,7 +77,9 @@ _None yet._
 - (#1047) Placements made with JEST 0.3.3 stop being current (`jest_version` and the pre alpha,
   now 0.01, are part of the placement's processing); their rows stay. In those made with
   0.4.13, `placement_genome_filter.pre_p`/`post_p` hold JEST's null percentiles, not p-values.
-- (#1077) A prep_sample's durable staged reads (`<scratch>/reads/<prep_sample_idx>/read.parquet`) are now written as a directory of parts. A copy already there as one file still registers, and a pool purge removes either.
+- (#1077) A prep_sample's durable staged reads (`$PATH_SCRATCH/staging/reads/<prep_sample_idx>/read.parquet`) are now written as a directory of parts. A copy already there as one file still registers, and a pool purge removes either.
+  Rolling back past this change: the earlier code's retry skip, `golay_demux` rewrite and staged-read reap fail on a parts directory, so with no read-storage or read-mask ticket in flight, first remove them (a mask falls back to the lake for a removed copy):
+  `find "$PATH_SCRATCH/staging/reads" -mindepth 2 -maxdepth 2 -type d -name 'read.parquet*' -exec rm -rf {} +`
 
 ## Deployed history
 
