@@ -28,7 +28,7 @@ _None yet._
   genomes. Plain `make migrate`. (#1074)
 - `20261216000000_add_qiita_sample_type_terms.sql`: adds terms to the `Qiita Sample Type`
   terminology and sets its version to `2026-12-14`; it aborts if one of the terms already
-  exists or the version is not `2026-08-27`. Plain `make migrate`. (#N)
+  exists or the version is not `2026-08-27`. Plain `make migrate`. (#1079)
 
 ### 4. Deploy
 
