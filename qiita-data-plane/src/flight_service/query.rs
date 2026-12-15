@@ -374,11 +374,10 @@ pub(super) const EXPORT_READ_COLUMNS: &str =
 /// It is an `EXISTS` rather than a `SEMI JOIN` because the same clause is the
 /// WHERE of both the block-read SELECT and the block DELETEs, and a `SEMI JOIN`
 /// is a FROM-clause construct that a WHERE cannot hold. It is a `VALUES` list
-/// rather than an `unnest` of a list of structs because each member is a triple
-/// matched by range rather than a single value; in-memory with DuckDB 2.0 the
-/// struct `unnest` took 4.2 s at 100000 members against 3.1 s for `VALUES`. Its
-/// columns carry a `member_` prefix so that the bare `prep_sample_idx` and
-/// `sequence_idx` inside the subquery bind to the outer row.
+/// rather than an `unnest` of a list of structs, which took 4.2 s at 100000
+/// members against 3.1 s for `VALUES` in-memory with DuckDB 2.0. Its columns
+/// carry a `member_` prefix so that the bare `prep_sample_idx` and `sequence_idx`
+/// inside the subquery bind to the outer row.
 ///
 /// `members` must be non-empty (caller guards); all integers are
 /// signature-verified i64s, safe to inline.
