@@ -907,12 +907,20 @@ async def _stage_sylph_genomes(pool: asyncpg.Pool, reference_idx: int, genomes: 
         # The derive checked this (`create_genome_subset_derived_reference`). A
         # reference load since then can link a kept genome to a feature the derived
         # reference does not hold, and the build would leave that feature out.
+        #
+        # One EXISTS per kept genome. Measured on the live DB on 2026-12-15 for
+        # web-of-life 3-rc4's 95% ANI subset (95,255 genomes and members): this
+        # shape planned a parallel hash semi join and took 103 ms. A join of the
+        # snapshot to feature_genome with count(DISTINCT genome_idx), planned with the
+        # new reference's membership estimated at 1 row, ran a nested-loop anti join
+        # over 4.5 billion rows for 423 s, past the pool's 10 s `command_timeout`.
         partial = await pool.fetchval(
-            "SELECT count(DISTINCT s.genome_idx) FROM qiita.reference_derivation_to_genome s"
-            " JOIN qiita.feature_genome fg ON fg.genome_idx = s.genome_idx"
-            " WHERE s.reference_idx = $1 AND NOT EXISTS ("
-            "   SELECT 1 FROM qiita.reference_membership m"
-            "   WHERE m.reference_idx = $1 AND m.feature_idx = fg.feature_idx)",
+            "SELECT count(*) FROM qiita.reference_derivation_to_genome s"
+            " WHERE s.reference_idx = $1 AND EXISTS ("
+            "   SELECT 1 FROM qiita.feature_genome fg"
+            "   WHERE fg.genome_idx = s.genome_idx AND NOT EXISTS ("
+            "     SELECT 1 FROM qiita.reference_membership m"
+            "     WHERE m.reference_idx = $1 AND m.feature_idx = fg.feature_idx))",
             reference_idx,
         )
         if partial:

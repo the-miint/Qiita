@@ -26,6 +26,9 @@ _None yet._
 - `20261214120000_reference_derivation_genome_subset.sql`: `reference_derivation.method` admits
   `genome_subset`, and `qiita.reference_derivation_to_genome` holds a genome-subset derivation's
   genomes. Plain `make migrate`. (#1074)
+- `20261216000000_add_qiita_sample_type_terms.sql`: adds terms to the `Qiita Sample Type`
+  terminology and sets its version to `2026-12-14`; it aborts if one of the terms already
+  exists or the version is not `2026-08-27`. Plain `make migrate`. (#1079)
 
 ### 4. Deploy
 
