@@ -1,0 +1,70 @@
+action_id: reference-genome-subset-derive
+version: 1.0.0
+target_kind: reference
+
+description: >
+  Fill in a reference derived from an active reference (not a host reference) that
+  holds only some of the source's genomes, without re-reading a FASTA. The derived
+  reference is created, and the genomes it keeps snapshotted, by POST
+  /reference/{source}/derive-genome-subset (`qiita reference derive-genome-subset`);
+  this workflow fills it in. Its members are the source's members linked to a kept
+  genome, with the source's taxonomy of each when it has one; its sequences are the source's, which the
+  lake keys by feature alone. It builds no index: `build-sylph-index` (or any other
+  builder) runs on it once it is active.
+
+  The lifecycle is `pending → loading → active`.
+
+scopes:
+  - reference:write
+
+audience:
+  service: false
+  human_roles: [wet_lab_admin, system_admin]
+
+context_schema:
+  type: object
+  required: [source_reference_idx]
+  # A context naming an undeclared key is refused, not silently ignored.
+  additionalProperties: false
+  properties:
+    # The reference the target was derived from. Must match the derivation row
+    # POST /reference/{source}/derive-genome-subset recorded;
+    # derive-genome-subset-membership refuses one that does not.
+    source_reference_idx: {type: integer, minimum: 1}
+
+success_status: active
+failure_status: failed
+
+steps:
+  # Postgres membership (the source's members linked to a kept genome) and the roster
+  # the job below reads. See
+  # qiita_control_plane.actions.library.derive_genome_subset_membership.
+  - action: derive-genome-subset-membership
+    target_status: loading
+    inputs: []
+    outputs: [derivation_roster]
+
+  # The derived reference's lake membership and taxonomy, staged for register-files.
+  # Not measured; the job holds one row per source feature.
+  - step: reference_subset_derive
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.reference_subset_derive
+    inputs: [derivation_roster]
+    params: {source_reference_idx: source_reference_idx}
+    outputs: [staging_dir]
+    baseline_resources:
+      cpu: 2
+      mem_gb: 8
+      walltime: PT2H
+
+  - action: register-files
+    inputs: [staging_dir]
+    outputs: []
+
+  # No sync-reference-exclusion or sync-feature-genome step: the workflow mints no
+  # feature and links no genome, so neither lake mirror changes.
+
+action_ceiling:
+  cpu: 8
+  mem_gb: 64
+  walltime: PT12H

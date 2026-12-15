@@ -67,6 +67,7 @@ SWEEP_TIERS = (
         ("prep_sample_metadata", (("prep_sample_idx", PREP_SAMPLE),)),
         ("prep_sample_qc_check", (("prep_sample_idx", PREP_SAMPLE),)),
         ("prep_sample_to_study", (("prep_sample_idx", PREP_SAMPLE), ("study_idx", STUDY))),
+        ("reference_derivation_to_genome", (("genome_idx", GENOME_OF_PREP_SAMPLE),)),
         ("sequence_range", (("prep_sample_idx", PREP_SAMPLE),)),
         ("sequenced_sample", (("prep_sample_idx", PREP_SAMPLE),)),
         ("study_access", (("study_idx", STUDY),)),
