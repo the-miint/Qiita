@@ -318,6 +318,6 @@ deprecated side and a deprecation refuses a side of a `similar` verdict.
 
 ## 8. Keep the old reference
 
-Leave `S` active: the old masks keep naming it. `D`'s derivation and the profile's
-history both name `S` too, so a `DELETE /reference/<S>` is refused anyway (`409`,
-before anything is removed).
+Leave `S` active: the old masks keep naming it. Those masks, `D`'s derivation and the
+profile's history all name `S`, so a `DELETE /reference/<S>` is refused anyway (`409`,
+even with `force`, before anything is removed).

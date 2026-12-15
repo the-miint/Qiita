@@ -48,6 +48,7 @@ from qiita_common.models import (
 )
 
 from .actions.library import complete_empty_mask_sample_in_tx
+from .actions.reference import NamedReferenceMissing, hold_named_references
 from .dispatch import schedule_dispatch
 from .fanout_dispatch import read_mask_block_cohort, top_up_dispatch
 from .host_filter_resolver import resolve_host_filter_many
@@ -409,9 +410,10 @@ class HostReferenceNotReady(RuntimeError):
     """A host reference the resolved plan points at is not usable: the reference
     row is missing, is not ACTIVE, or has no index of the required type built yet.
     Caught before any mask is minted so the whole plan is refused with one
-    actionable error rather than fanning out into N failed blocks. The route maps
-    it to a 422 — it is a host_filter_profile / reference-build config problem, not
-    a client typo (the caller never named the reference; resolution did)."""
+    actionable error rather than fanning out into N failed blocks. The mask mint also
+    raises it for a reference deleted after that check, when masks minted earlier in the
+    plan may already have committed. The route maps it to a 422: the request is
+    well-formed, but the reference the plan resolved to cannot be used."""
 
 
 async def resolve_pool_sample_decisions(
@@ -600,7 +602,7 @@ async def plan_and_submit_blocks(
     applies one decision to every prep_sample. A pool that cannot resolve (an
     UNRESOLVED prep_sample, or >1 host) raises `PoolHostFilterRefusal`; a resolved
     reference that is not built raises `HostReferenceNotReady` — both before any
-    mask is minted.
+    mask is minted (`HostReferenceNotReady` says when the mint raises it too).
 
     A prep_sample without a sequence_range has nothing to tile. When ingest found it empty
     it still resolves a mask like any other prep_sample, and the same transaction records
@@ -675,15 +677,20 @@ async def plan_and_submit_blocks(
                     ),
                     adapter_set_hashes,
                 )
-                mask_row = await mint_mask_definition(
-                    conn,
-                    filter_workflow=_MASK_FILTER_WORKFLOW,
-                    filter_version=_MASK_FILTER_VERSION,
-                    params=params,
-                    principal_idx=originator_principal_idx,
-                    legacy_params=legacy_params,
-                    adapter_hash_scheme=adapter_set_hashes.scheme(),
-                )
+                try:
+                    async with conn.transaction():
+                        await hold_named_references(conn, params)
+                        mask_row = await mint_mask_definition(
+                            conn,
+                            filter_workflow=_MASK_FILTER_WORKFLOW,
+                            filter_version=_MASK_FILTER_VERSION,
+                            params=params,
+                            principal_idx=originator_principal_idx,
+                            legacy_params=legacy_params,
+                            adapter_hash_scheme=adapter_set_hashes.scheme(),
+                        )
+                except NamedReferenceMissing as exc:
+                    raise HostReferenceNotReady(str(exc)) from exc
                 mask_idx = mask_row["mask_idx"]
                 mask_by_key[key] = mask_idx
                 decision_by_mask[mask_idx] = decision

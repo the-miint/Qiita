@@ -394,7 +394,9 @@ serves the other kind of feature table: one whose values a run already stored, o
 (processed sample, feature), so the table is a selection rather than a computation. The
 methods that store values this way are `SOURCES` in `stored_feature_table.py`; amplicon
 is one. The request names a method, its parameters and a cohort, never a run; the
-control plane chooses the method's matching runs. Because nothing has to be computed
+control plane chooses the method's matching runs, and refuses runs whose features do not
+compare (`Source.merge_keys`, `Source.reference_keys`). A reference among the parameters
+is named, and reported back, by its public `(name, version)`. Because nothing has to be computed
 over the cohort, it reads the values over Flight, relabels them in its own DuckDB
 through the same `qiita_common.analytic` relabel the client-side table uses
 (`ft.FEATURE_AXIS` here, `ft.GENOME_AXIS` there), and answers one Arrow IPC stream: a
