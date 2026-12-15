@@ -143,7 +143,7 @@ steps:
       mem_gb: 56
       walltime: PT8H
 
-  # Load the per-sample read parts into the DuckLake `read` table. The
+  # Load the per-prep_sample read parts into the DuckLake `read` table. The
   # `read/` subdir of `read_staging_dir` holds each prep_sample's parts; register
   # maps the subdir → the `read` table (subdir-of-parts convention).
   - action: register-files
