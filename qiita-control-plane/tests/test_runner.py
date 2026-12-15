@@ -5146,7 +5146,7 @@ async def test_stage_shard_mapping_raises_when_no_assignment(
 
 
 async def test_plan_shards_arm_stages_router_on_fanout(
-    postgres_pool, reference_idx, tmp_path, monkeypatch
+    postgres_pool, reference_idx, pending_work_ticket, tmp_path, monkeypatch
 ):
     """On a real fan-out (N > 0) the plan-shards arm returns router_pending True
     and a staged shard_mapping Parquet built from the shard assignment. The
@@ -5160,11 +5160,13 @@ async def test_plan_shards_arm_stages_router_on_fanout(
     entry = WorkflowAction(kind="action", name="plan-shards", inputs=[], outputs=[])
     ref_scope = {"kind": "reference", "reference_idx": reference_idx}
     # Seed the assignment the fan-out would have written; the arm stages the
-    # mapping from it. (plan_and_submit_shards is stubbed, so no work_ticket /
-    # status transition is needed.)
+    # mapping from it. plan_and_submit_shards is stubbed, so the ticket row is read
+    # only for its originator.
     feats = await _add_shard_members(postgres_pool, reference_idx, [0, 1])
+    seen = {}
 
     async def fake_fanout(pool, ref, **kwargs):
+        seen["originator"] = kwargs["originator_principal_idx"]
         return {"reference_idx": ref, "shards": 2, "tickets": [10, 11]}
 
     monkeypatch.setattr(
@@ -5176,7 +5178,7 @@ async def test_plan_shards_arm_stages_router_on_fanout(
             run_context(
                 pool=postgres_pool,
                 scope_target=ref_scope,
-                work_ticket_idx=1,
+                work_ticket_idx=pending_work_ticket["work_ticket_idx"],
                 signing_key=b"x" * 32,
                 data_plane_url="grpc://unused:1",
                 dispatch_cb=lambda _idx: None,
@@ -5186,6 +5188,7 @@ async def test_plan_shards_arm_stages_router_on_fanout(
             tmp_path,
         )
         assert out["router_pending"] is True
+        assert seen["originator"] == 1
         with duckdb.connect(":memory:") as con:
             rows = con.execute(
                 f"SELECT bucket_name FROM read_parquet('{out['shard_mapping']}')"
@@ -5202,7 +5205,7 @@ async def test_plan_shards_arm_stages_router_on_fanout(
 
 
 async def test_plan_shards_arm_raises_on_zero_shards_when_requested(
-    postgres_pool, reference_idx, tmp_path, monkeypatch
+    postgres_pool, reference_idx, pending_work_ticket, tmp_path, monkeypatch
 ):
     """An EXPLICIT shard_index=true request that yields N == 0 shardable features
     (no genomes / no genome map) FAILS the ticket rather than finalizing an
@@ -5226,7 +5229,7 @@ async def test_plan_shards_arm_raises_on_zero_shards_when_requested(
             run_context(
                 pool=postgres_pool,
                 scope_target=ref_scope,
-                work_ticket_idx=1,
+                work_ticket_idx=pending_work_ticket["work_ticket_idx"],
                 signing_key=b"x" * 32,
                 data_plane_url="grpc://unused:1",
                 dispatch_cb=lambda _idx: None,

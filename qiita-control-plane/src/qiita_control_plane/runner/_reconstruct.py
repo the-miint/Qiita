@@ -818,10 +818,7 @@ async def _run_action_primitive(
             # shard tickets in PENDING until the next startup reconcile — fail
             # loud instead (dispatch always threads a callback in production).
             raise RuntimeError(f"{entry.name} requires a dispatch_cb to fan out shard tickets")
-        originator_principal_idx = await ctx.pool.fetchval(
-            "SELECT originator_principal_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
-            ctx.work_ticket_idx,
-        )
+        originator_principal_idx = await _ticket_originator_idx(ctx)
         shard_context = {k: bound[k] for k in SHARD_BUILD_CONTEXT_KEYS if k in bound}
         summary = await plan_and_submit_shards(
             ctx.pool,
