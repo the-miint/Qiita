@@ -31,6 +31,7 @@ from qiita_common.models import (
     WorkTicketState,
 )
 from qiita_common.models.reference import GenomeSource, ReferenceStatus
+from qiita_common.sylph_constants import SYLPH_REFERENCE_IDX_BINDING
 
 from qiita_control_plane.actions.reference import assert_reference_deletable
 from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
@@ -1386,7 +1387,8 @@ async def _delete_with_mask_storing(client, postgres_pool, human_admin_session, 
         )
 
 
-@pytest.mark.parametrize(
+# Values that do not read as the reference_idx: skipped, or another number.
+_NOT_THE_REFERENCE = pytest.mark.parametrize(
     "spell",
     [
         lambda idx: "abc",
@@ -1397,19 +1399,8 @@ async def _delete_with_mask_storing(client, postgres_pool, human_admin_session, 
     ],
     ids=["word", "non-ascii-space", "non-ascii-digits", "other-number", "overflow"],
 )
-@_NAMES_REFERENCE_AS
-async def test_a_value_that_is_not_the_reference_as_a_number_does_not_block_a_delete(
-    client, postgres_pool, human_admin_session, names_reference, block, spell
-):
-    """A value that does not read as a number is skipped rather than a cast error, and a
-    number that is not the reference_idx does not match; neither blocks the delete."""
-    resp = await _delete_with_mask_storing(
-        client, postgres_pool, human_admin_session, lambda idx: names_reference(spell(idx))
-    )
-    assert resp.status_code == 200, resp.text
-
-
-@pytest.mark.parametrize(
+# Spellings of the reference_idx the gate counts.
+_SPELLED_AS_THE_REFERENCE = pytest.mark.parametrize(
     "spell",
     [
         str,
@@ -1440,6 +1431,22 @@ async def test_a_value_that_is_not_the_reference_as_a_number_does_not_block_a_de
         "float",
     ],
 )
+
+
+@_NOT_THE_REFERENCE
+@_NAMES_REFERENCE_AS
+async def test_a_value_that_is_not_the_reference_as_a_number_does_not_block_a_delete(
+    client, postgres_pool, human_admin_session, names_reference, block, spell
+):
+    """A value that does not read as a number is skipped rather than a cast error, and a
+    number that is not the reference_idx does not match; neither blocks the delete."""
+    resp = await _delete_with_mask_storing(
+        client, postgres_pool, human_admin_session, lambda idx: names_reference(spell(idx))
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@_SPELLED_AS_THE_REFERENCE
 @_NAMES_REFERENCE_AS
 async def test_a_reference_stored_as_another_spelling_still_blocks_a_delete(
     client, postgres_pool, human_admin_session, names_reference, block, spell
@@ -1451,6 +1458,47 @@ async def test_a_reference_stored_as_another_spelling_still_blocks_a_delete(
     )
     assert resp.status_code == 409, resp.text
     assert block in resp.json()["detail"]
+
+
+async def _mint_sylph_run(pool, stored):
+    """A sylph profile run whose settings store `stored` as its reference."""
+    from qiita_control_plane.repositories.processing import mint_processing
+
+    version = f"v-{uuid.uuid4()}"
+    params = {"workflow": "sylph-profile", "version": version, SYLPH_REFERENCE_IDX_BINDING: stored}
+    async with pool.acquire() as conn:
+        return await mint_processing(conn, workflow="sylph-profile", version=version, params=params)
+
+
+@_SPELLED_AS_THE_REFERENCE
+async def test_a_sylph_reference_stored_as_another_spelling_still_blocks_a_delete(
+    client, postgres_pool, spell
+):
+    ref_idx = await _create_ref(client, f"del-sylph-spelled-{uuid.uuid4()}")
+    run = await _mint_sylph_run(postgres_pool, spell(ref_idx))
+    try:
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+        assert resp.status_code == 409, resp.text
+        assert "1 sylph profile run(s)" in resp.json()["detail"]
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
+        )
+
+
+@_NOT_THE_REFERENCE
+async def test_a_sylph_value_that_is_not_the_reference_does_not_block_a_delete(
+    client, postgres_pool, spell
+):
+    ref_idx = await _create_ref(client, f"del-sylph-other-{uuid.uuid4()}")
+    run = await _mint_sylph_run(postgres_pool, spell(ref_idx))
+    try:
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+        assert resp.status_code == 200, resp.text
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
+        )
 
 
 async def _set_status(client, url, status, reason=None):
@@ -1524,6 +1572,27 @@ async def test_a_deprecated_run_with_an_unfinished_ticket_blocks(client, postgre
         await postgres_pool.execute(
             "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", wt_idx
         )
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
+        )
+
+
+async def test_a_deprecated_sylph_run_still_blocks(client, postgres_pool):
+    """Unlike another run, deprecating a sylph run does not lift its block: its lake rows
+    are keyed on the reference's genomes."""
+    ref_idx = await _create_ref(client, f"del-sylph-deprecated-{uuid.uuid4()}")
+    run = await _mint_sylph_run(postgres_pool, ref_idx)
+    status_url = URL_PROCESSING_STATUS.format(processing_idx=run["processing_idx"])
+    try:
+        assert (
+            await _set_status(client, status_url, ProcessingStatus.DEPRECATED, "test")
+        ).status_code == 200
+        resp = await client.delete(
+            URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params={"force": "true"}
+        )
+        assert resp.status_code == 409, resp.text
+        assert "1 sylph profile run(s)" in resp.json()["detail"]
+    finally:
         await postgres_pool.execute(
             "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
         )
