@@ -1069,8 +1069,7 @@ fn delete_pool_reads(
 ///
 /// The WHERE clause is the SAME exact-by-construction footprint selector
 /// the `read_block` selector emits (`block_read_where_clause`), scoped further by
-/// `mask_idx = ?`: `mask_idx = {m} AND prep_sample_idx IN (...) AND sequence_idx
-/// BETWEEN block_min AND block_max AND (per-member OR)`. The per-member OR
+/// `mask_idx = ?`: `mask_idx = {m} AND <block_read_where_clause>`. Its per-member
 /// residual makes it exact — a split member deletes ONLY its own sub-range, so a
 /// sibling block's rows for a shared prep_sample survive (independent of tiling
 /// order). The coarse `IN + BETWEEN` pair is a pushdown hint (see
@@ -1211,7 +1210,7 @@ fn delete_lake_rows(
 ///
 /// The alignment twin of `delete_read_mask_block`: same exact-by-construction
 /// footprint selector (`block_read_where_clause`) scoped further by
-/// `alignment_idx = ?`. The per-member OR residual makes it exact — a split member
+/// `alignment_idx = ?`. Its per-member residual makes it exact — a split member
 /// deletes ONLY its own sub-range, so a sibling block's rows for a shared prep_sample
 /// survive (independent of tiling order). The selector is on `(prep_sample_idx,
 /// sequence_idx)` and is feature_idx-agnostic, so it clears ALL of a read's
