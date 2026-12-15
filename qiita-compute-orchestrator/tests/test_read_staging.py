@@ -80,6 +80,9 @@ _OUT_COLS = [
 ]
 
 
+_SOURCE_COLS = ["prep_sample_idx", "sequence_index", *_OUT_COLS[2:]]
+
+
 def _write_source(path: Path, rows: list[tuple], columns: list[str]) -> None:
     """Write a tiny source parquet from python rows. The index columns are BIGINT
     (the writer does arithmetic on the local index); the rest VARCHAR."""
@@ -140,15 +143,7 @@ def test_write_read_parts_golay_mode_renumbers_per_prep_sample(tmp_path):
             (7, 4, "s7b", "TTTT", "IIII", None, None),
             (7, 5, "s7c", "ACAC", "IIII", None, None),
         ],
-        [
-            "prep_sample_idx",
-            "sequence_index",
-            "read_id",
-            "sequence1",
-            "qual1",
-            "sequence2",
-            "qual2",
-        ],
+        _SOURCE_COLS,
     )
     out = tmp_path / "read.parquet"
     read_staging.write_read_parts(
@@ -159,13 +154,30 @@ def test_write_read_parts_golay_mode_renumbers_per_prep_sample(tmp_path):
         tmp_path,
         1,
         1,
-        local_index_sql="ROW_NUMBER() OVER (ORDER BY sequence_index)",
-        where_sql="prep_sample_idx = 7",
+        pooled=True,
     )
     rows = _read_out(out)
     assert [r["read_id"] for r in rows] == ["s7a", "s7b", "s7c"]
     assert [r["sequence_idx"] for r in rows] == [500, 501, 502]
     assert all(r["prep_sample_idx"] == 7 for r in rows)
+
+
+def test_write_read_parts_pooled_filters_on_a_bound_prep_sample_idx(tmp_path):
+    """The pooled slice is `prep_sample_idx = ?` with the writer's own argument bound,
+    not caller SQL: a prep_sample absent from the pool fails loudly and publishes
+    nothing, and a present one gets only its own rows."""
+    src = tmp_path / "demuxed.parquet"
+    _write_source(
+        src,
+        [(70, 1, "s70", "AAAA", "IIII", None, None), (7, 2, "s7", "CCCC", "IIII", None, None)],
+        _SOURCE_COLS,
+    )
+    out = tmp_path / "read.parquet"
+    with pytest.raises(ValueError, match="no reads to write for prep_sample 8"):
+        read_staging.write_read_parts(src, 8, 1, out, tmp_path, 1, 1, pooled=True)
+    assert not out.exists()
+    read_staging.write_read_parts(src, 7, 1, out, tmp_path, 1, 1, pooled=True)
+    assert [r["read_id"] for r in _read_out(out)] == ["s7"]
 
 
 def _many_reads(path: Path, n: int, *, gap_at: int | None = None) -> None:

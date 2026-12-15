@@ -332,10 +332,6 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         work_ticket_idx=inputs.work_ticket_idx,
                         step_name=YAML_STEP_NAME,
                     )
-                    # The demux intermediate numbers reads across ALL prep_samples, so
-                    # re-number this prep_sample's slice 1..count with ROW_NUMBER before
-                    # applying the mint offset (ingest_reads' source is already
-                    # per-prep_sample and passes sequence_index verbatim).
                     await asyncio.to_thread(
                         write_read_parts,
                         demuxed,
@@ -345,8 +341,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         duckdb_tmp=duckdb_tmp,
                         memory_gb=memory_gb,
                         threads=_DUCKDB_THREADS,
-                        local_index_sql="ROW_NUMBER() OVER (ORDER BY sequence_index)",
-                        where_sql=f"prep_sample_idx = {int(prep_sample_idx)}",
+                        pooled=True,
                     )
                     link_read_parts(durable, register_dir, prep_sample_idx)
         finally:

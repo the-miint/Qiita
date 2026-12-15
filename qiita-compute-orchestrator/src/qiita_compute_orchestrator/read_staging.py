@@ -73,22 +73,21 @@ def write_read_parts(
     duckdb_tmp: Path,
     memory_gb: int,
     threads: int,
-    local_index_sql: str = "sequence_index",
-    where_sql: str | None = None,
+    *,
+    pooled: bool = False,
 ) -> int:
     """Second pass: read the staged intermediate, assign the minted `sequence_idx`,
     and write the durable reads as `out_dir/part_*.parquet`, each part sorted by
     `sequence_idx` and every part's range below the next one's. Returns the number of
     parts.
 
-    `sequence_idx_start` is the inclusive mint start. `local_index_sql` is the
-    prep_sample's 1-based row index: the default `sequence_index` is the
-    intermediate's own per-file ordinal, and golay_demux passes `ROW_NUMBER() OVER
-    (ORDER BY sequence_index)` with a `where_sql` restricting its pooled intermediate
-    to one prep_sample's slice. Both are trusted, caller-built SQL fragments; a caller
-    that interpolates a value must cast it. The window form is computed again for each
-    part, over the whole slice; a golay slice is one amplicon prep_sample's reads, far
-    under one part.
+    `sequence_idx_start` is the inclusive mint start. The prep_sample's 1-based row
+    index is the intermediate's own per-file `sequence_index`. A `pooled` intermediate
+    (golay_demux's) holds every prep_sample of a pool, numbered across all of them: it
+    is filtered to rows whose `prep_sample_idx` column is this one and renumbered with
+    `ROW_NUMBER() OVER (ORDER BY sequence_index)`. The window is computed again for
+    each part, over the whole slice; a golay slice is one amplicon prep_sample's reads,
+    far under one part.
 
     Why parts rather than one sorted COPY: `COPY (... ORDER BY sequence_idx)` over the
     whole read set is a blocking sort of the full sequence+quality payload, tens of GB
@@ -107,14 +106,19 @@ def write_read_parts(
     directory, renamed onto `out_dir` once complete. `out_dir` is also the caller's
     retry sentinel (a prep_sample whose durable copy exists is skipped), so it must
     only ever appear whole."""
-    where_clause = f" WHERE {where_sql}" if where_sql else ""
     source = str(intermediate_path)
+    if pooled:
+        relation = "(SELECT * FROM read_parquet(?) WHERE prep_sample_idx = ?)"
+        relation_params: list[object] = [source, prep_sample_idx]
+        local_index = "ROW_NUMBER() OVER (ORDER BY sequence_index)"
+    else:
+        relation = "read_parquet(?)"
+        relation_params = [source]
+        local_index = "sequence_index"
     with published(out_dir) as (partial_dir,):
         with open_conn() as conn:
             apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
-            (count,) = conn.execute(
-                f"SELECT count(*) FROM read_parquet(?){where_clause}", [source]
-            ).fetchone()
+            (count,) = conn.execute(f"SELECT count(*) FROM {relation}", relation_params).fetchone()
             if count == 0:
                 raise ValueError(f"no reads to write for prep_sample {prep_sample_idx}: {source}")
             rows_per_part = max(1, READ_PART_TARGET_BYTES // parquet_bytes_per_row(conn, source))
@@ -127,15 +131,14 @@ def write_read_parts(
                     "  ?::BIGINT AS prep_sample_idx,"
                     "  local_index + ? - 1 AS sequence_idx,"
                     "  read_id, sequence1, qual1, sequence2, qual2 "
-                    f"FROM (SELECT *, {local_index_sql} AS local_index "
-                    f"      FROM read_parquet(?){where_clause}) "
+                    f"FROM (SELECT *, {local_index} AS local_index FROM {relation}) "
                     "WHERE local_index BETWEEN ? AND ? "
                     "ORDER BY sequence_idx ) "
                     f"TO '{part}' ({PARQUET_OPTS_AT_REST})",
                     [
                         prep_sample_idx,
                         sequence_idx_start,
-                        source,
+                        *relation_params,
                         lo,
                         min(lo + rows_per_part - 1, count),
                     ],
