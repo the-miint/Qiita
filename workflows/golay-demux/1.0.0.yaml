@@ -15,7 +15,7 @@ description: >
   golay_demux pairs I1 against R1/R2 by record order (I1 is submitted RC to the
   prep), assigns each read to the prep_sample whose barcode its corrected index
   matches (Golay error-correction cloud), mints a sequence_idx range per sample,
-  and writes the sorted read.parquet; register-files loads it into `read`.
+  and writes its reads as sorted parts; register-files loads them into `read`.
   Downstream: read-mask, then amplicon.
 
   The per-sample barcode roster (`barcode_map`, each entry carrying its

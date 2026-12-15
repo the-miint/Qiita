@@ -121,8 +121,8 @@ steps:
 
   # Store the pool's reads once. For each sample in `sample_map`, locate its
   # FASTQ(s) under `convert_dir` (the bcl_convert output), mint a sequence_idx
-  # range, and write the full reads — into `read/<prep_sample_idx>.parquet`
-  # (the register part) and the durable per-sample copy under
+  # range, and write the full reads — into `read/<prep_sample_idx>_part_*.parquet`
+  # (the register parts) and the durable per-sample copy under
   # `reads_staging_root`. Idempotent: a sample whose durable copy exists is
   # skipped, so a ticket retry never re-mints or re-parses.
   - step: ingest_reads

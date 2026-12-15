@@ -1,6 +1,6 @@
 """Native job: stage a sample's raw reads as a CCS uBAM for the `lima` container.
 
-`read.parquet -> lima_in.bam` + `lima_config.json`. First entry of the long-read
+`reads -> lima_in.bam` + `lima_config.json`. First entry of the long-read
 adapter chain (`lima_export -> lima -> lima_mask`), which runs BEFORE `qc` so the
 Twist adaptor is stripped before QC's length/quality filter sees the insert.
 
@@ -134,7 +134,7 @@ COPY (
 class Inputs(BaseModel):
     """Typed input contract for lima_export.
 
-    `reads` is the raw `read.parquet` (binding `reads`):
+    `reads` is the raw reads, a Parquet file or a directory of parts:
     `(prep_sample_idx, sequence_idx, read_id, sequence1, qual1, sequence2, qual2)`.
     `lima_args` is the control-plane-resolved lima argument string — the CP maps
     the client's `lima_preset` to it, so it is never client-supplied. Long reads

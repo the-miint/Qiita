@@ -4,7 +4,7 @@ DuckLake `read` table, once.
 Runs as the read-storage tail of the bcl-convert workflow, after the
 `bcl_convert` demux step. For every prep_sample in the pool it parses that
 prep_sample's FASTQ(s) ONCE, mints a contiguous `sequence_idx` range from the
-control plane, and writes the FULL reads as `read.parquet` keyed by the
+control plane, and writes the FULL reads as a directory of parts keyed by the
 minted `sequence_idx`. The read count needed to size the mint comes from
 the staged intermediate's row count, not a second FASTQ parse. The reads
 are stored ONCE here, independent of any mask; the repeatable read-mask
@@ -41,7 +41,7 @@ every prep_sample.
 
 **Transparent retry of a mint-then-crash partial.** If a prior attempt
 minted a prep_sample's range but crashed before publishing its durable
-`read.parquet` (the classic case: OOM-killed mid-write on an oversized
+copy (the classic case: OOM-killed mid-write on an oversized
 prep_sample), the durable copy is absent, so the retry does NOT skip — it
 re-mints, which 409s. Rather than fail and demand operator recovery,
 this step reads the existing range back (`get_sequence_range`), validates
@@ -89,12 +89,12 @@ from ..sequence_range_retry import mint_or_reuse_sequence_range
 # diverges from the `- step: ingest_reads` YAML entry fails loudly.
 YAML_STEP_NAME = "ingest_reads"
 
-# Bounded-concurrent pool loop: up to _CONCURRENCY samples are staged / minted /
+# Bounded-concurrent pool loop: up to _CONCURRENCY prep_samples are staged / minted /
 # written at once (asyncio.gather + a Semaphore; the DuckDB work runs in worker
 # threads, which is real parallelism because DuckDB releases the GIL in its C++
 # COPY). Each slot gets _DUCKDB_THREADS DuckDB threads. The read_fastx parse is
 # serial (~1 core; measured parse CPU-time ≈ wall-time) but the sort phase
-# parallelizes ~2x, so 2 threads/slot keeps each sample's turnaround fast — the
+# parallelizes ~2x, so 2 threads/slot keeps each prep_sample's turnaround fast — the
 # priority is clearing wells quickly — at the cost of underusing the 2nd core
 # during the parse. Total cores wanted = _CONCURRENCY * _DUCKDB_THREADS. Per-slot
 # memory is divided from the real SLURM cgroup by the shared `per_slot_caps`
@@ -108,11 +108,11 @@ _DUCKDB_THREADS = 2
 class Inputs(BaseModel):
     """Typed input contract for ingest_reads.
 
-    `convert_dir` is the `bcl_convert` step's output directory (per-sample
+    `convert_dir` is the `bcl_convert` step's output directory (per-prep_sample
     FASTQs nested under Sample_Project subdirs). `sample_map` is the
     runner-staged Parquet roster `(prep_sample_idx BIGINT, pool_item_id
     VARCHAR)`. `reads_staging_root` is the scratch staging root the durable
-    per-sample `read.parquet` copies hang under (via
+    per-prep_sample copies (directories of parts) hang under (via
     `compute_reads_staging_path`). `sequenced_pool_idx` / `sequencing_run_idx`
     / `work_ticket_idx` are the framework-injected scope scalars for the
     sequenced_pool-scoped bcl-convert ticket.
@@ -159,11 +159,11 @@ def _stage_intermediate_reads(
     memory_gb: int,
     threads: int,
 ) -> int:
-    """Parse one sample's FASTQ(s) ONCE into a transient intermediate Parquet at
+    """Parse one prep_sample's FASTQ(s) ONCE into a transient intermediate Parquet at
     `intermediate_path`, keyed by miint's 1-based per-file `sequence_index`, and
     return the read count.
 
-    This is the *single* FASTQ parse of the per-sample pipeline. The count is the
+    This is the *single* FASTQ parse of the per-prep_sample pipeline. The count is the
     COPY's row-count return value, NOT a second streaming `read_fastx` pass —
     FASTQ parsing is slow and inherently serial, so the mint that sits between
     this and `write_read_parts` (../read_staging.py) rides on the parse we have
@@ -188,8 +188,8 @@ def _stage_intermediate_reads(
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
-    """Ingest every pool sample's reads, up to `_CONCURRENCY` at once. See the
-    module docstring for the per-sample pipeline and idempotency model."""
+    """Ingest every pool prep_sample's reads, up to `_CONCURRENCY` at once. See the
+    module docstring for the per-prep_sample pipeline and idempotency model."""
     if not inputs.convert_dir.is_dir():
         raise FileNotFoundError(f"convert_dir not found: {inputs.convert_dir}")
     roster = read_roster_parquet(
@@ -207,10 +207,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     sem = asyncio.Semaphore(_CONCURRENCY)
 
     async def _process_sample(http: object, prep_sample_idx: int, pool_item_id: str) -> object:
-        """Store one sample's reads. Returns ``"registered"``, ``"empty"``, or a
+        """Store one prep_sample's reads. Returns ``"registered"``, ``"empty"``, or a
         ``("missing_r1", message)`` tuple; raises (→ dispatcher) on a hard error.
-        Each sample is independent of every other (its own FASTQ, atomic mint,
-        and output file), so samples run concurrently under the semaphore. The
+        Each prep_sample is independent of every other (its own FASTQ, atomic mint,
+        and output), so prep_samples run concurrently under the semaphore. The
         DuckDB stage / write run in worker threads (the GIL is released in C++);
         the mint stays on the event loop, where many overlap on the one shared CP
         client."""
@@ -219,7 +219,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
 
             # Idempotent fast path: reads already stored on a prior attempt.
             # Re-create the register hardlinks (the prior workspace is gone) so the
-            # retry still registers this sample.
+            # retry still registers this prep_sample.
             if durable.exists():
                 link_read_parts(durable, register_dir, prep_sample_idx)
                 return "registered"

@@ -1,6 +1,6 @@
 """Native job: mark SynDNA spike-in reads. FIRST step of the read-mask chain.
 
-`read.parquet -> syndna_mask.parquet`. Emits a PARTIAL mask (the 6-column
+`reads -> syndna_mask.parquet`. Emits a PARTIAL mask (the 6-column
 `(sequence_idx, reason, left_trim1, right_trim1, left_trim2, right_trim2)` shape
 qc / lima_mask emit), NOT the final `read_mask`.
 

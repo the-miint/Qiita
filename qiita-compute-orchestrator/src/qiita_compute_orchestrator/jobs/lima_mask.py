@@ -1,6 +1,6 @@
 """Native job: turn lima's clipped FASTQ into a partial read mask.
 
-`(read.parquet, lima_out.fastq [, partial_mask]) -> partial_mask`. Last entry of the
+`(reads, lima_out.fastq [, partial_mask]) -> partial_mask`. Last entry of the
 long-read adapter chain (`lima_export -> lima -> lima_mask`); it emits the
 `partial_mask` binding qc consumes (or host_filter, further down the chain),
 which then extends the trims cumulatively (see jobs/qc.py).
@@ -96,8 +96,9 @@ def _carry_select(incoming_view: str) -> str:
 class Inputs(BaseModel):
     """Typed input contract for lima_mask.
 
-    `reads` is the raw `read.parquet` lima_export exported — and also the lookup
-    that keys lima's output back to the lake, since both sides carry `read_id`.
+    `reads` is the raw reads lima_export exported (a Parquet file or a directory of
+    parts) — and also the lookup that keys lima's output back to the lake, since both
+    sides carry `read_id`.
     `lima_out_fastq` is lima's clipped output. `partial_mask` is the OPTIONAL upstream mask (today:
     syndna's) — when bound, only its `pass` reads went to lima, and its non-`pass`
     rows (the spike-ins) are carried through unchanged. `prep_sample_idx` is
