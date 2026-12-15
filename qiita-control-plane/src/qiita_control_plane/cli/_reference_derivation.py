@@ -5,8 +5,13 @@ not-host on it, and builds its host-filter indexes: POST /reference/{source}/der
 creates the reference and snapshots the flags (`reference:write`), then POST
 /work-ticket runs host-reference-derive on it.
 
+`derive-genome-subset` derives a reference holding only the named genomes of an active
+one (not a host reference): POST /reference/{source}/derive-genome-subset creates the
+reference and snapshots the genomes (`reference:write`), then POST /work-ticket runs
+reference-genome-subset-derive on it.
+
 `derivation` reads GET /reference/{idx}/derivation (`reference:read`): the
-reference a derived host reference came from and the flags it excluded.
+reference a derived reference came from and what its snapshot holds.
 
 `.reference_load` is imported inside functions: `cli.user` imports this module
 eagerly, and `.reference_load` must stay out of that closure (see `_build_parser`).
@@ -25,6 +30,7 @@ from qiita_common.api_paths import (
     PATH_REFERENCE_DERIVATION,
     PATH_REFERENCE_PREFIX,
     URL_REFERENCE_DERIVE,
+    URL_REFERENCE_DERIVE_GENOME_SUBSET,
     URL_REFERENCE_INDEX,
     URL_WORK_TICKET_PREFIX,
 )
@@ -32,6 +38,7 @@ from qiita_common.models import (
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
     MINIMAP2_HOST_PRESETS,
+    GenomeSource,
     ScopeTargetKind,
 )
 
@@ -41,6 +48,8 @@ _log = logging.getLogger(__name__)
 
 HOST_REFERENCE_DERIVE_ACTION_ID = "host-reference-derive"
 HOST_REFERENCE_DERIVE_ACTION_VERSION = "1.1.0"
+GENOME_SUBSET_DERIVE_ACTION_ID = "reference-genome-subset-derive"
+GENOME_SUBSET_DERIVE_ACTION_VERSION = "1.0.0"
 
 # The host-filter index types the workflow can build, each with its builder's
 # selection key in the action context and the build param `derive-host` carries
@@ -111,59 +120,30 @@ def _derive_context(
     return context
 
 
-async def do_host_reference_derive(
-    *,
+async def _submit_and_watch(
     http,
     token: str,
-    source_reference_idx: int,
-    name: str,
-    version: str,
-    build_rype: bool = True,
-    build_minimap2: bool = True,
-    rype_w: int | None = None,
-    minimap2_preset: str | None = None,
-    mem_gb: int | None = None,
-    watch: bool = True,
-    poll_interval_seconds: float | None = None,
-    timeout_seconds: float | None = None,
+    *,
+    reference_idx: int,
+    action_id: str,
+    action_version: str,
+    action_context: dict[str, Any],
+    mem_gb: int | None,
+    watch: bool,
+    poll_interval_seconds: float | None,
+    timeout_seconds: float | None,
 ) -> dict[str, Any]:
-    """Derive a host reference from `source_reference_idx` and submit
-    host-reference-derive on it. Returns `reference_idx`, `work_ticket_idx`,
-    `action_context` and (when `watch`) the final `work_ticket` body.
-
-    The index selection is settled before anything is created, so a source with no
-    host index, or flags that would build none, leaves nothing behind."""
+    """Submit the workflow that fills in derived reference `reference_idx`, and (when
+    `watch`) poll its ticket. Returns `reference_idx`, `work_ticket_idx`,
+    `action_context` and, when watched, the final `work_ticket` body. A failed submit
+    is logged with the body to POST by hand, since the derived reference stays
+    `pending` without it."""
     from ._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
-    from .reference_load import _get, _post, watch_work_ticket
-
-    rows = await _get(http, token, URL_REFERENCE_INDEX.format(reference_idx=source_reference_idx))
-    action_context = _derive_context(
-        source_reference_idx,
-        _source_host_indexes(rows),
-        allowed={"build_rype": build_rype, "build_minimap2": build_minimap2},
-        overrides={"rype_w": rype_w, "minimap2_preset": minimap2_preset},
-    )
-
-    derivation = await _post(
-        http,
-        token,
-        URL_REFERENCE_DERIVE.format(reference_idx=source_reference_idx),
-        body={"name": name, "version": version},
-        expected_status=(201,),
-    )
-    reference_idx = derivation["reference_idx"]
-    _log.info(
-        "derived reference %d (%s, %s) from %d, excluding %d contig(s)",
-        reference_idx,
-        name,
-        version,
-        source_reference_idx,
-        len(derivation["excluded"]),
-    )
+    from .reference_load import _post, watch_work_ticket
 
     submit_body: dict[str, Any] = {
-        "action_id": HOST_REFERENCE_DERIVE_ACTION_ID,
-        "action_version": HOST_REFERENCE_DERIVE_ACTION_VERSION,
+        "action_id": action_id,
+        "action_version": action_version,
         "scope_target": {"kind": ScopeTargetKind.REFERENCE, "reference_idx": reference_idx},
         "action_context": action_context,
     }
@@ -175,9 +155,10 @@ async def do_host_reference_derive(
         )
     except Exception:
         _log.error(
-            "reference %d was derived but host-reference-derive was not submitted on it;"
+            "reference %d was derived but %s was not submitted on it;"
             " it stays pending until it is deleted or this body is POSTed to %s: %s",
             reference_idx,
+            action_id,
             URL_WORK_TICKET_PREFIX,
             json.dumps(submit_body),
         )
@@ -207,9 +188,137 @@ async def do_host_reference_derive(
     return result
 
 
-def _handle_derive_host(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """Exit 1 on any refusal or on a watched ticket that does not complete, as
-    `qiita reference load` does."""
+def read_genome_list(path: str) -> list[str]:
+    """The genome ids in `path`, one per non-blank line. Refuses a line holding more
+    than one field, and a file that names none."""
+    with open(path, encoding="utf-8") as fh:
+        ids = [line.strip() for line in fh if line.strip()]
+    if bad := next((i for i in ids if len(i.split()) > 1), None):
+        raise ValueError(f"{path}: a line holds more than one genome id: {bad!r}")
+    if not ids:
+        raise ValueError(f"{path} names no genome")
+    return ids
+
+
+async def do_genome_subset_derive(
+    *,
+    http,
+    token: str,
+    source_reference_idx: int,
+    name: str,
+    version: str,
+    genome_source: str,
+    genome_source_ids: list[str],
+    mem_gb: int | None = None,
+    watch: bool = True,
+    poll_interval_seconds: float | None = None,
+    timeout_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Derive a reference holding only the named genomes of `source_reference_idx` and
+    submit reference-genome-subset-derive on it; returns what `_submit_and_watch` does."""
+    from .reference_load import _post
+
+    derivation = await _post(
+        http,
+        token,
+        URL_REFERENCE_DERIVE_GENOME_SUBSET.format(reference_idx=source_reference_idx),
+        body={
+            "name": name,
+            "version": version,
+            "genome_source": genome_source,
+            "genome_source_ids": genome_source_ids,
+        },
+        expected_status=(201,),
+    )
+    reference_idx = derivation["reference_idx"]
+    _log.info(
+        "derived reference %d (%s, %s) from %d, keeping %d genome(s)",
+        reference_idx,
+        name,
+        version,
+        source_reference_idx,
+        derivation["kept_genome_count"],
+    )
+    return await _submit_and_watch(
+        http,
+        token,
+        reference_idx=reference_idx,
+        action_id=GENOME_SUBSET_DERIVE_ACTION_ID,
+        action_version=GENOME_SUBSET_DERIVE_ACTION_VERSION,
+        action_context={"source_reference_idx": source_reference_idx},
+        mem_gb=mem_gb,
+        watch=watch,
+        poll_interval_seconds=poll_interval_seconds,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+async def do_host_reference_derive(
+    *,
+    http,
+    token: str,
+    source_reference_idx: int,
+    name: str,
+    version: str,
+    build_rype: bool = True,
+    build_minimap2: bool = True,
+    rype_w: int | None = None,
+    minimap2_preset: str | None = None,
+    mem_gb: int | None = None,
+    watch: bool = True,
+    poll_interval_seconds: float | None = None,
+    timeout_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Derive a host reference from `source_reference_idx` and submit
+    host-reference-derive on it. Returns `reference_idx`, `work_ticket_idx`,
+    `action_context` and (when `watch`) the final `work_ticket` body.
+
+    The index selection is settled before anything is created, so a source with no
+    host index, or flags that would build none, leaves nothing behind."""
+    from .reference_load import _get, _post
+
+    rows = await _get(http, token, URL_REFERENCE_INDEX.format(reference_idx=source_reference_idx))
+    action_context = _derive_context(
+        source_reference_idx,
+        _source_host_indexes(rows),
+        allowed={"build_rype": build_rype, "build_minimap2": build_minimap2},
+        overrides={"rype_w": rype_w, "minimap2_preset": minimap2_preset},
+    )
+
+    derivation = await _post(
+        http,
+        token,
+        URL_REFERENCE_DERIVE.format(reference_idx=source_reference_idx),
+        body={"name": name, "version": version},
+        expected_status=(201,),
+    )
+    reference_idx = derivation["reference_idx"]
+    _log.info(
+        "derived reference %d (%s, %s) from %d, excluding %d contig(s)",
+        reference_idx,
+        name,
+        version,
+        source_reference_idx,
+        len(derivation["excluded"]),
+    )
+
+    return await _submit_and_watch(
+        http,
+        token,
+        reference_idx=reference_idx,
+        action_id=HOST_REFERENCE_DERIVE_ACTION_ID,
+        action_version=HOST_REFERENCE_DERIVE_ACTION_VERSION,
+        action_context=action_context,
+        mem_gb=mem_gb,
+        watch=watch,
+        poll_interval_seconds=poll_interval_seconds,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def _run_derive(args: argparse.Namespace, derive) -> int:
+    """Run `derive(http, token)` and print its result. Exit 1 on any refusal or on a
+    watched ticket that does not complete, as `qiita reference load` does."""
     import httpx
     from qiita_common.models import WorkTicketState
 
@@ -223,21 +332,7 @@ def _handle_derive_host(args: argparse.Namespace, parser: argparse.ArgumentParse
         async with httpx.AsyncClient(
             base_url=args.base_url, timeout=_common.CLI_HTTP_TIMEOUT_SECONDS
         ) as http:
-            return await do_host_reference_derive(
-                http=http,
-                token=token,
-                source_reference_idx=args.source_reference_idx,
-                name=args.name,
-                version=args.version,
-                build_rype=not args.no_rype_index,
-                build_minimap2=not args.no_minimap2_index,
-                rype_w=args.rype_w,
-                minimap2_preset=args.minimap2_preset,
-                mem_gb=args.mem_gb,
-                watch=not args.no_watch,
-                poll_interval_seconds=args.poll_interval,
-                timeout_seconds=args.timeout,
-            )
+            return await derive(http, token)
 
     try:
         result = asyncio.run(_run())
@@ -255,6 +350,51 @@ def _handle_derive_host(args: argparse.Namespace, parser: argparse.ArgumentParse
     return 1 if state is not None and state != WorkTicketState.COMPLETED.value else 0
 
 
+def _handle_derive_host(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    return _run_derive(
+        args,
+        lambda http, token: do_host_reference_derive(
+            http=http,
+            token=token,
+            source_reference_idx=args.source_reference_idx,
+            name=args.name,
+            version=args.version,
+            build_rype=not args.no_rype_index,
+            build_minimap2=not args.no_minimap2_index,
+            rype_w=args.rype_w,
+            minimap2_preset=args.minimap2_preset,
+            mem_gb=args.mem_gb,
+            watch=not args.no_watch,
+            poll_interval_seconds=args.poll_interval,
+            timeout_seconds=args.timeout,
+        ),
+    )
+
+
+def _handle_derive_genome_subset(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    try:
+        ids = read_genome_list(args.genome_list)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return _run_derive(
+        args,
+        lambda http, token: do_genome_subset_derive(
+            http=http,
+            token=token,
+            source_reference_idx=args.source_reference_idx,
+            name=args.name,
+            version=args.version,
+            genome_source=args.genome_source,
+            genome_source_ids=ids,
+            mem_gb=args.mem_gb,
+            watch=not args.no_watch,
+            poll_interval_seconds=args.poll_interval,
+            timeout_seconds=args.timeout,
+        ),
+    )
+
+
 def _derivation_via_route(base_url: str, token: str, reference_idx: int) -> dict:
     path = f"{PATH_REFERENCE_PREFIX}{PATH_REFERENCE_DERIVATION.format(reference_idx=reference_idx)}"
     return _common.call("GET", base_url, token, path)
@@ -264,10 +404,15 @@ def _handle_derivation(args: argparse.Namespace, parser: argparse.ArgumentParser
     def _render(body: dict | list) -> None:
         print(json.dumps(body, indent=2))
         if isinstance(body, dict):
+            kept = body.get("kept_genome_count")
+            held = (
+                f"keeping {kept} genome(s)"
+                if kept is not None
+                else f"excluding {len(body.get('excluded', []))} contig(s)"
+            )
             print(
                 f"reference {body.get('reference_idx')} derived from"
-                f" {body.get('source_reference_idx')}, excluding"
-                f" {len(body.get('excluded', []))} contig(s).",
+                f" {body.get('source_reference_idx')}, {held}.",
                 file=sys.stderr,
             )
 
@@ -277,7 +422,8 @@ def _handle_derivation(args: argparse.Namespace, parser: argparse.ArgumentParser
 
 
 def add_user_reference_derivation_subparsers(reference_sub) -> None:
-    """Register `derive-host` and `derivation` under `qiita reference`."""
+    """Register `derive-host`, `derive-genome-subset` and `derivation` under
+    `qiita reference`."""
     from ._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
 
     d = reference_sub.add_parser(
@@ -322,11 +468,58 @@ def add_user_reference_derivation_subparsers(reference_sub) -> None:
     d.add_argument("--timeout", type=float, default=DEFAULT_POLL_TIMEOUT_SECONDS)
     d.set_defaults(handler=_handle_derive_host)
 
+    g = reference_sub.add_parser(
+        "derive-genome-subset",
+        help=(
+            "Derive a reference holding only some genomes of an active one (not a host"
+            " reference), with no FASTA re-read (reference-genome-subset-derive): its"
+            " members are the source's members linked to a named genome."
+        ),
+    )
+    g.add_argument("--source-reference-idx", type=int, dest="source_reference_idx", required=True)
+    g.add_argument("--name", required=True, help="The derived reference's name")
+    g.add_argument("--version", required=True, help="The derived reference's version")
+    g.add_argument(
+        "--genome-source",
+        required=True,
+        choices=[s.value for s in GenomeSource],
+        help=(
+            "The genome source the ids in --genome-list are recorded under (web-of-life"
+            " G ids are under genbank)."
+        ),
+    )
+    g.add_argument(
+        "--genome-list",
+        required=True,
+        metavar="FILE",
+        help=(
+            "The genomes to keep: one id per non-blank line, as `(--genome-source, id)`"
+            " names a genome."
+        ),
+    )
+    g.add_argument(
+        "--mem-gb",
+        type=int,
+        help=(
+            "Per-run memory floor (GB) for the workflow's SLURM step, bounded by the"
+            " action's ceiling, as `qiita reference load --mem-gb`."
+        ),
+    )
+    g.add_argument(
+        "--no-watch",
+        action="store_true",
+        help="Submit the work_ticket and exit without polling.",
+    )
+    g.add_argument("--poll-interval", type=float, default=DEFAULT_POLL_INTERVAL_SECONDS)
+    g.add_argument("--timeout", type=float, default=DEFAULT_POLL_TIMEOUT_SECONDS)
+    g.set_defaults(handler=_handle_derive_genome_subset)
+
     p = reference_sub.add_parser(
         "derivation",
         help=(
-            "Show where a derived host reference came from and the contigs it excluded"
-            " via GET /reference/{idx}/derivation."
+            "Show where a derived reference came from and what it holds (the contigs a"
+            " host derivation excluded, or how many genomes a genome subset kept) via"
+            " GET /reference/{idx}/derivation."
         ),
     )
     p.add_argument("--reference-idx", type=int, dest="reference_idx", required=True)

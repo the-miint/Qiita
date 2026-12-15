@@ -36,7 +36,11 @@ def test_the_file_classifies_negative_positive_and_not_control():
         "control_sterile_water",
         "control_sea_water",
     }
-    assert _terms(ControlKind.POSITIVE) == {"control_spike_in"}
+    assert _terms(ControlKind.POSITIVE) == {
+        "control_spike_in",
+        "control_katharoseq",
+        "control_mock_community",
+    }
 
 
 @pytest.mark.parametrize("loader", [load_control_types, load_preflight_control_templates])
