@@ -1170,7 +1170,7 @@ async def test_amplicon_pool_done_at_ingest(pool_ctx):
 async def test_an_amplicon_pool_with_nothing_stored_is_not_done(pool_ctx):
     """A golay-demux in which no read matched any barcode finds every
     sequenced_sample empty. Each is ingested and processed, but nothing was stored,
-    so the pool is not done: that outcome usually means the wrong barcode set."""
+    so the pool is not fully processed."""
     samples = [
         (await pool_ctx["add_sample"](protocol_name="short_read_amplicon")).prep_sample_idx
         for _ in range(2)

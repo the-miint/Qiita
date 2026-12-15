@@ -4562,7 +4562,8 @@ def test_pool_completion_help_uses_current_labels(capsys):
     with pytest.raises(SystemExit) as exc:
         main(["pool-completion", "--help"])
     assert exc.value.code == 0
-    out = capsys.readouterr().out
+    # argparse wraps help at hyphens too, so rejoin the wrapped lines first.
+    out = " ".join(capsys.readouterr().out.split()).replace("- ", "-")
     for label in ("ingest", "bcl-convert", "golay-demux", "read-mask", "not_applicable"):
         assert label in out, label
     for stale in ("prep-generation", "GenPrepFileJob"):
