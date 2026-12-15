@@ -4,19 +4,18 @@
 
 from __future__ import annotations
 
-from typing import Literal, get_args
-
 import asyncpg
+from qiita_common.actions import AMPLICON_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE
 
 from . import require_transaction
 
-GateTable = Literal["qiita.amplicon_sample", "qiita.sylph_sample"]
+GATE_TABLES = (AMPLICON_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE)
 
 
 async def open_gate_rows_pending(
     conn: asyncpg.Connection,
     *,
-    table: GateTable,
+    table: str,
     processing_idx: int,
     prep_sample_idxs: list[int],
     pending: str,
@@ -29,8 +28,8 @@ async def open_gate_rows_pending(
     'completed' stays, since that run's rows are already in the lake and a later run
     finding none for the prep_sample must not remove them. `pending` and `no_data` are
     the gate's own state constants (`gate_state_literal`)."""
-    if table not in get_args(GateTable):
-        raise ValueError(f"{table!r} is not a gate table; have {get_args(GateTable)}")
+    if table not in GATE_TABLES:
+        raise ValueError(f"{table!r} is not a gate table; have {GATE_TABLES}")
     require_transaction(conn)
     await conn.execute(
         f"INSERT INTO {table} (processing_idx, prep_sample_idx, state)"

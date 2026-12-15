@@ -9,6 +9,7 @@ What sylph reported for the prep_sample is in the lake's `sylph_profile`, not he
 from __future__ import annotations
 
 import asyncpg
+from qiita_common.actions import SYLPH_SAMPLE_TABLE
 from qiita_common.models import SylphSampleState
 
 from . import gate_state_literal, require_transaction
@@ -26,7 +27,7 @@ async def create_sylph_sample_pending(
     (`_sample_gate.open_gate_rows_pending` says what re-entry does)."""
     await open_gate_rows_pending(
         conn,
-        table="qiita.sylph_sample",
+        table=SYLPH_SAMPLE_TABLE,
         processing_idx=processing_idx,
         prep_sample_idxs=[prep_sample_idx],
         pending=SYLPH_SAMPLE_PENDING,
@@ -41,7 +42,7 @@ async def complete_sylph_sample(
     missing row is a fault in the submit path, and this raises rather than creating it."""
     require_transaction(conn)
     updated = await conn.fetchval(
-        "UPDATE qiita.sylph_sample SET state = $3"
+        f"UPDATE {SYLPH_SAMPLE_TABLE} SET state = $3"
         " WHERE processing_idx = $1 AND prep_sample_idx = $2 RETURNING 1",
         processing_idx,
         prep_sample_idx,
@@ -66,7 +67,7 @@ async def close_sylph_sample_no_data(
     a raise leaves the ticket in PROCESSING."""
     require_transaction(conn)
     standing = await conn.fetchval(
-        "SELECT state FROM qiita.sylph_sample"
+        f"SELECT state FROM {SYLPH_SAMPLE_TABLE}"
         " WHERE processing_idx = $1 AND prep_sample_idx = $2 FOR UPDATE",
         processing_idx,
         prep_sample_idx,
@@ -74,7 +75,7 @@ async def close_sylph_sample_no_data(
     if standing == SYLPH_SAMPLE_COMPLETED:
         return standing
     await conn.execute(
-        "INSERT INTO qiita.sylph_sample (processing_idx, prep_sample_idx, state)"
+        f"INSERT INTO {SYLPH_SAMPLE_TABLE} (processing_idx, prep_sample_idx, state)"
         " VALUES ($1, $2, $3)"
         " ON CONFLICT (processing_idx, prep_sample_idx) DO UPDATE SET state = $3",
         processing_idx,
@@ -109,7 +110,8 @@ async def fetch_sylph_sample_state(
 ) -> str | None:
     """The gate's state for the pair, or None when no row exists."""
     return await conn.fetchval(
-        "SELECT state FROM qiita.sylph_sample WHERE processing_idx = $1 AND prep_sample_idx = $2",
+        f"SELECT state FROM {SYLPH_SAMPLE_TABLE}"
+        " WHERE processing_idx = $1 AND prep_sample_idx = $2",
         processing_idx,
         prep_sample_idx,
     )

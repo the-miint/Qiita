@@ -10,6 +10,7 @@ sample carries is a count over the lake's `amplicon_membership`, not kept here.
 from __future__ import annotations
 
 import asyncpg
+from qiita_common.actions import AMPLICON_SAMPLE_TABLE
 from qiita_common.models import AmpliconSampleState
 
 from . import gate_state_literal, require_transaction
@@ -47,7 +48,7 @@ async def assert_pool_samples_completed(
     completed = {
         r["prep_sample_idx"]
         for r in await conn.fetch(
-            "SELECT prep_sample_idx FROM qiita.amplicon_sample"
+            f"SELECT prep_sample_idx FROM {AMPLICON_SAMPLE_TABLE}"
             " WHERE processing_idx = $1 AND prep_sample_idx = ANY($2::bigint[]) AND state = $3",
             processing_idx,
             cohort,
@@ -66,7 +67,7 @@ async def create_amplicon_samples_pending(
     (`_sample_gate.open_gate_rows_pending` says what re-entry does)."""
     await open_gate_rows_pending(
         conn,
-        table="qiita.amplicon_sample",
+        table=AMPLICON_SAMPLE_TABLE,
         processing_idx=processing_idx,
         prep_sample_idxs=prep_sample_idxs,
         pending=AMPLICON_SAMPLE_PENDING,
@@ -96,7 +97,7 @@ async def close_amplicon_samples(
     require_transaction(conn)
     completed = await conn.fetchval(
         "WITH written AS ("
-        "  INSERT INTO qiita.amplicon_sample (processing_idx, prep_sample_idx, state)"
+        f"  INSERT INTO {AMPLICON_SAMPLE_TABLE} (processing_idx, prep_sample_idx, state)"
         "  SELECT $1, unnest($2::bigint[]), $3"
         "  ON CONFLICT (processing_idx, prep_sample_idx) DO UPDATE SET state = $3"
         "  RETURNING 1"
@@ -107,7 +108,7 @@ async def close_amplicon_samples(
     )
     no_data = await conn.fetchval(
         "WITH written AS ("
-        "  UPDATE qiita.amplicon_sample SET state = $3"
+        f"  UPDATE {AMPLICON_SAMPLE_TABLE} SET state = $3"
         "   WHERE processing_idx = $1 AND state = $2"
         "     AND prep_sample_idx = ANY($5::bigint[])"
         "     AND prep_sample_idx <> ALL($4::bigint[])"

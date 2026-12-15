@@ -542,13 +542,19 @@ def action_threads_processing_idx(steps: Iterable[WorkflowEntry]) -> bool:
     )
 
 
+# The per-sample processing gate tables, each keyed on (processing_idx, prep_sample_idx).
+# SQL that reads or writes one composes its text from these names.
+ASSEMBLY_SAMPLE_TABLE = "qiita.assembly_sample"
+AMPLICON_SAMPLE_TABLE = "qiita.amplicon_sample"
+SYLPH_SAMPLE_TABLE = "qiita.sylph_sample"
+
 # Each finalize action that closes a processing-keyed per-sample gate, to the gate's
 # table. The /processing reads take the union of these tables
 # (`repositories.processing.SAMPLE_GATES`).
 PROCESSING_GATE_TABLES: dict[LibraryPrimitive, str] = {
-    LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE: "qiita.assembly_sample",
-    LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE: "qiita.amplicon_sample",
-    LibraryPrimitive.FINALIZE_SYLPH_SAMPLE: "qiita.sylph_sample",
+    LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE: ASSEMBLY_SAMPLE_TABLE,
+    LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE: AMPLICON_SAMPLE_TABLE,
+    LibraryPrimitive.FINALIZE_SYLPH_SAMPLE: SYLPH_SAMPLE_TABLE,
 }
 
 

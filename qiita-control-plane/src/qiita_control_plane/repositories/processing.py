@@ -30,7 +30,7 @@ import json
 from typing import Literal
 
 import asyncpg
-from qiita_common.actions import PROCESSING_GATE_TABLES
+from qiita_common.actions import ASSEMBLY_SAMPLE_TABLE, PROCESSING_GATE_TABLES
 from qiita_common.hashing import canonical_params_hash
 from qiita_common.models import ProcessingStatus, SampleGateState
 from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
@@ -426,7 +426,7 @@ async def set_assembly_sample_states(
     present = {
         r["prep_sample_idx"]: r["state"]
         for r in await conn.fetch(
-            "SELECT prep_sample_idx, state FROM qiita.assembly_sample"
+            f"SELECT prep_sample_idx, state FROM {ASSEMBLY_SAMPLE_TABLE}"
             " WHERE processing_idx = $1 AND prep_sample_idx = ANY($2::bigint[])"
             " ORDER BY prep_sample_idx"
             " FOR UPDATE",
@@ -443,7 +443,7 @@ async def set_assembly_sample_states(
     if to_update:
         invalidating = state == ASSEMBLY_SAMPLE_INVALIDATED
         await conn.execute(
-            "UPDATE qiita.assembly_sample"
+            f"UPDATE {ASSEMBLY_SAMPLE_TABLE}"
             "    SET state = $3,"
             "        invalidated_at = CASE WHEN $4::boolean THEN now() END,"
             "        invalidated_by_idx = CASE WHEN $4::boolean THEN $5::bigint END,"

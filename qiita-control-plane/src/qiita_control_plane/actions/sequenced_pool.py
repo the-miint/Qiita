@@ -20,6 +20,7 @@ import logging
 from pathlib import Path
 
 import asyncpg
+from qiita_common.actions import AMPLICON_SAMPLE_TABLE, ASSEMBLY_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE
 from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
@@ -465,15 +466,15 @@ async def delete_sequenced_pool_cascade(
         prep_sample_idxs,
     )
     await conn.execute(
-        "DELETE FROM qiita.assembly_sample WHERE prep_sample_idx = ANY($1::bigint[])",
+        f"DELETE FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = ANY($1::bigint[])",
         prep_sample_idxs,
     )
     await conn.execute(
-        "DELETE FROM qiita.amplicon_sample WHERE prep_sample_idx = ANY($1::bigint[])",
+        f"DELETE FROM {AMPLICON_SAMPLE_TABLE} WHERE prep_sample_idx = ANY($1::bigint[])",
         prep_sample_idxs,
     )
     await conn.execute(
-        "DELETE FROM qiita.sylph_sample WHERE prep_sample_idx = ANY($1::bigint[])",
+        f"DELETE FROM {SYLPH_SAMPLE_TABLE} WHERE prep_sample_idx = ANY($1::bigint[])",
         prep_sample_idxs,
     )
     # Detach before deleting the genomes: the FK is NO ACTION, so a genome with a
