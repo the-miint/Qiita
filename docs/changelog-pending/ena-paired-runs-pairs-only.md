@@ -10,10 +10,11 @@
   (an ERR run NCBI renders unpaired, such as ERR10360961) is read from ENA.
 - **A FASTQ URL that serves something other than gzip fails the run at once (#1073).**
   miint now tells a page or an empty body apart from a cut transfer
-  ([duckdb-miint#460](https://github.com/the-miint/duckdb-miint/issues/460)), so such a
-  run is recorded `permanent` instead of being retried. This needs a staged miint at or
-  after duckdb-miint `05a1ea24`; an older one still reports it as a truncated gzip,
-  which is retried as before.
+  ([duckdb-miint#460](https://github.com/the-miint/duckdb-miint/issues/460), fixed by
+  [#553](https://github.com/the-miint/duckdb-miint/pull/553)), so such a run is recorded
+  `permanent` instead of being retried. This needs the staged miint at mirror build
+  `e05509280f` or later; an older one still reports it as a truncated gzip, which is
+  retried as before.
 
 ### Removed
 

@@ -118,7 +118,7 @@ _None yet._
   and a ticket dispatched before the deploy gets the file on its redrive.
 - (#1074) The rendered nginx config gives `POST /api/v1/reference/{idx}/derive-genome-subset`
   its own body limit, for a genome list larger than nginx's default.
-- (#1073) The ENA import stores only a paired run's pairs: a run with unpaired spots stores fewer reads than its Portal `read_count`. Runs already stored keep their unpaired spots, and a download ticket that numbered such a run but had not stored it before the deploy fails on the numbering guard if re-driven after it; its pool has to be removed and imported again. A FASTQ URL serving something other than gzip fails the run `permanent` once the staged miint is at or after duckdb-miint `05a1ea24`.
+- (#1073) The ENA import stores only a paired run's pairs: a run with unpaired spots stores fewer reads than its Portal `read_count`. Runs already stored keep their unpaired spots, and a download ticket that numbered such a run but had not stored it before the deploy fails on the numbering guard if re-driven after it; its pool has to be removed and imported again. A FASTQ URL serving something other than gzip fails the run `permanent` once the staged miint is mirror build `e05509280f` or later.
 
 - (#1047) `contig_place` hard-links the active krepp build's JEST files from `PATH_DERIVED`
   into its ticket workspace under `PATH_SCRATCH` instead of copying them, so the two must be
