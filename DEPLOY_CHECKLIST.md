@@ -23,7 +23,9 @@ _None yet._
 
 ### 3. Migrations
 
-_None yet._
+- `20261214120000_reference_derivation_genome_subset.sql`: `reference_derivation.method` admits
+  `genome_subset`, and `qiita.reference_derivation_to_genome` holds a genome-subset derivation's
+  genomes. Plain `make migrate`. (#1074)
 
 ### 4. Deploy
 
@@ -55,6 +57,47 @@ _None yet._
   so theirs become `0440` too. The image check:
   `cd /tmp && sudo -u qiita-orch apptainer exec --no-home "$PATH_DERIVED/images/assembly-placement-jest-0.4.13.sif" cat /opt/qiita/jest.pins`
   prints `Version: 0.4.13`.
+- `[operator]` (#1074) `make verify-deploy`'s action list shows `reference-genome-subset-derive`
+  1.0.0.
+- `[admin]` (#1074) **Derive web-of-life 3-rc4's 95% ANI reference from reference 18 and build its
+  sylph database.** The genome list is the first column of the release's 95% ANI taxonomy file,
+  less the `.fna.gz` suffix (95,255 genomes):
+  ```bash
+  curl -fsS https://ftp.microbio.me/wol3/wol3_rc4_ftp/databases/sylph/wol3_rc4_95ani/wol3_rc4_ani95_taxonomy.tsv \
+    | cut -f1 | sed 's/\.fna\.gz$//' > ani95.txt
+  qiita reference derive-genome-subset --source-reference-idx 18 --name web-of-life \
+    --version 3-rc4-ani95 --genome-source genbank --genome-list ani95.txt
+  # once the derived reference is active, with its reference_idx:
+  qiita ticket submit --action-id build-sylph-index --action-version 1.0.0 \
+    --scope-target-json '{"kind": "reference", "reference_idx": <derived>}'
+  ```
+  `qiita reference derivation --reference-idx <derived>` reports 95255 kept genomes. Once its
+  sylph database is registered, profile prep_sample 30438 under mask 11 against it:
+  ```bash
+  qiita ticket submit --action-id sylph-profile --action-version 1.0.0 --prep-sample-idx 30438 \
+    --context-json '{"sylph_mask_idx": 11, "sylph_reference_idx": <derived>}'
+  ```
+  The ticket ends `completed` with rows in the lake `sylph_profile` table, or `no_data` when
+  sylph reports no genome. To compare its genomes with the public database's, profile the same
+  reads against `wol3_rc4_ani95.syl2db` in DuckDB with miint loaded
+  ([`sylph_profile`](https://the-miint.github.io/duckdb-miint/profiling/#sylph_profile)), at
+  the ticket's `estimate_unknown`:
+  ```bash
+  curl -fsSO https://ftp.microbio.me/wol3/wol3_rc4_ftp/databases/sylph/wol3_rc4_95ani/wol3_rc4_ani95.syl2db
+  qiita-admin masked-read-export --sequenced-pool-idx <pool of 30438> --mask-idx 11 \
+    --format parquet --output-dir ani95-compare --data-plane-url <url>
+  # Every prep_sample of the pool is exported; masked-read-export.manifest.json names
+  # 30438's file and the mask it came from, which should be mask 11's.
+  duckdb -c "LOAD miint; CREATE TABLE reads AS SELECT read_id, sequence1, sequence2
+    FROM 'ani95-compare/<30438's file name from the manifest>';
+    SELECT genome_name FROM sylph_profile('reads', 'wol3_rc4_ani95.syl2db',
+    estimate_unknown := true) ORDER BY 1"
+  ```
+  The ticket's genomes are its `qiita_lake.sylph_profile` rows (`make lake-shell`:
+  `SELECT genome_idx FROM qiita_lake.sylph_profile WHERE prep_sample_idx = 30438 AND
+  processing_idx = <the ticket's>`). Each is named in the public database by its
+  `qiita.genome.source_id`, perhaps with the `.fna.gz` the release's file names carry. The two
+  sets should match.
 
 ### 6. After the deploy verifies green
 
@@ -67,6 +110,13 @@ _None yet._
 ### Notes (no host action)
 
 - (#1070) `GET /sequencing-run/{R}/sequenced-pool/{P}/completion` (and `qiita pool-completion`) counts golay-demux tickets as the pool's demux, and adds ingest counts (`ingest_completed` / `_in_flight` / `_no_data` / `_cancelled` / `_failed` / `_not_submitted`), `ingest_complete` and `samples_processed`. `fully_processed` now means every sequenced_sample ingested and done with its last stage (ingest for an amplicon protocol, host-masking otherwise), no longer demux completed plus masking: it can now be `true` for PacBio, ENA, per-sample-loaded and amplicon pools. `demux_state` gains `not_applicable` for a pool loaded without a demux ticket. The golay-demux 1.0.0 description changes in place at the deploy's action sync; no version bump.
+- (#1074) `build-sylph-index` 1.0.0's step takes a second staged input, `sylph_genome_path`
+  (the genomes a genome-subset derived reference holds; no rows for any other reference),
+  synced by the usual `qiita-admin actions sync`. A build of any other reference is unchanged,
+  and a ticket dispatched before the deploy gets the file on its redrive.
+- (#1074) The rendered nginx config gives `POST /api/v1/reference/{idx}/derive-genome-subset`
+  its own body limit, for a genome list larger than nginx's default.
+
 - (#1047) `contig_place` hard-links the active krepp build's JEST files from `PATH_DERIVED`
   into its ticket workspace under `PATH_SCRATCH` instead of copying them, so the two must be
   one filesystem (`os.link` fails otherwise). On the deploy host they are (both under

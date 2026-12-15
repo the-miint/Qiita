@@ -17,6 +17,7 @@ from qiita_control_plane.backfill.assembly_gene_call import (
     Run,
     RunStatus,
 )
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.cli.admin import backfill_assembly_gene_call as cli
 from qiita_control_plane.cli.admin import main
 
@@ -61,7 +62,7 @@ def planned(monkeypatch, tmp_path):
 
 
 def test_a_dry_run_reports_and_posts_nothing(monkeypatch, planned, tmp_path, capsys):
-    monkeypatch.delenv("QIITA_TOKEN", raising=False)
+    monkeypatch.delenv(QIITA_TOKEN_ENV, raising=False)
     monkeypatch.setattr(cli._common, "read_token", lambda: pytest.fail("a dry run needs no PAT"))
     monkeypatch.setattr(cli._common, "call", lambda *a, **k: pytest.fail("a dry run posts"))
 
@@ -78,7 +79,7 @@ def test_a_dry_run_reports_and_posts_nothing(monkeypatch, planned, tmp_path, cap
 
 
 def test_execute_posts_one_ticket_per_writable_run(monkeypatch, planned, capsys):
-    monkeypatch.setenv("QIITA_TOKEN", "pat")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "pat")
     posted: list[tuple[str, dict]] = []
 
     def _call(method, base_url, token, path, *, json=None, params=None):
@@ -93,7 +94,7 @@ def test_execute_posts_one_ticket_per_writable_run(monkeypatch, planned, capsys)
 
 
 def test_a_refused_submission_exits_non_zero(monkeypatch, planned, capsys):
-    monkeypatch.setenv("QIITA_TOKEN", "pat")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "pat")
 
     def _call(method, base_url, token, path, *, json=None, params=None):
         request = httpx.Request(method, f"{base_url}{path}")

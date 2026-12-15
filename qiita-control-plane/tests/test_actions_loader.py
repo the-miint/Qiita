@@ -916,8 +916,14 @@ def test_load_actions_loads_on_disk_local_host_reference_add_yaml():
             {"bin_map", "manifest", "feature_map", "genomes_dir"},
         ),
         ("DERIVE_HOST_MEMBERSHIP", set()),
+        ("DERIVE_GENOME_SUBSET_MEMBERSHIP", set()),
     ],
-    ids=["write-membership", "write-assembly-membership", "derive-host-membership"],
+    ids=[
+        "write-membership",
+        "write-assembly-membership",
+        "derive-host-membership",
+        "derive-genome-subset-membership",
+    ],
 )
 def test_every_library_primitive_step_declares_the_runner_contract_inputs(primitive, required):
     """Every on-disk step for these primitives must declare `inputs:` exactly the
@@ -1339,7 +1345,7 @@ def test_load_actions_loads_on_disk_bcl_convert_yaml():
     # build time instead.
     from qiita_common.actions import BCL_CONVERT_ACTION_ID
 
-    from qiita_control_plane.cli.user import _BCL_CONVERT_ACTION_VERSION
+    from qiita_control_plane.cli.user.pool import _BCL_CONVERT_ACTION_VERSION
 
     assert BCL_CONVERT_ACTION_ID == bcl.action_id == "bcl-convert"
     assert _BCL_CONVERT_ACTION_VERSION == bcl.version == "1.0.0"

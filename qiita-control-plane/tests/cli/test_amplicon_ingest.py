@@ -20,6 +20,7 @@ import httpx
 import pytest
 
 from qiita_control_plane.cli import _common
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.cli.user import main
 from qiita_control_plane.cli.user.amplicon import _read_amplicon_preflight_rows
 from qiita_control_plane.testing.parser import RaisingParser
@@ -136,7 +137,7 @@ def _stub_submit_flow(monkeypatch, captured: dict) -> None:
         raise AssertionError(f"unexpected request to {url}")
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
 
 
 def test_submit_golay_demux_builds_barcode_map_and_one_ticket(

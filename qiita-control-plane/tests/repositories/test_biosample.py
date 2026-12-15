@@ -2049,7 +2049,7 @@ async def test_fetch_biosample_idxs_by_natural_key_export_entity_id(ctx):
     )
 
     result = await fetch_biosample_idxs_by_natural_key(
-        ctx["pool"], key="export_entity_id", values=[bs_handle, study_handle]
+        ctx["pool"], key=EXPORT_ENTITY_ID, values=[bs_handle, study_handle]
     )
     assert result == {bs_handle: bs_idx}
 
@@ -2070,7 +2070,7 @@ async def test_fetch_biosample_idxs_by_natural_key_export_entity_id_excludes_ret
     await retire_biosample(ctx["pool"], biosample_idx=bs_idx, retired_by_idx=ctx["principal_idx"])
 
     result = await fetch_biosample_idxs_by_natural_key(
-        ctx["pool"], key="export_entity_id", values=[bs_handle]
+        ctx["pool"], key=EXPORT_ENTITY_ID, values=[bs_handle]
     )
     assert result == {}
 
