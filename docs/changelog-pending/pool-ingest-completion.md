@@ -22,9 +22,10 @@
 - **golay-demux and ENA downloads count in the empty-ingest proof (#1070).** A finished
   golay-demux whose barcode roster lists a prep_sample with no reads shows it empty, as
   bcl-convert does, so its read-mask ends `no_data` instead of failing. A newer
-  golay-demux, or a newer download-ena-study for its pool, that failed, was cancelled
-  or has not finished now overrides an older `no_data`, as a newer per-sample or
-  bcl-convert ingest already did: the prep_sample is no longer proven empty, and its
-  read-mask fails `bad_input` rather than ending `no_data`.
+  golay-demux that failed, was cancelled or has not finished, or a newer
+  download-ena-study for its pool in any state, now overrides an older `no_data`, as a
+  newer per-sample or bcl-convert ingest already did: the prep_sample is no longer
+  proven empty, and unless it is an expected-empty control its read-mask fails
+  `bad_input` rather than ending `no_data`.
 - **The pool completion route's docstring names its real read gate (#1070).** The run's
   creator or a wet_lab_admin+ may read it, and the response holds counts, not rows.
