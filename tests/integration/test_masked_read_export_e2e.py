@@ -53,6 +53,7 @@ from qiita_common.models import (
     SampleResolutionReason,
     SampleResolutionState,
 )
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.repositories.block import MASK_SAMPLE_COMPLETED
 from qiita_control_plane.testing.db_teardown import (
     delete_output_equivalences,
@@ -323,7 +324,7 @@ async def test_masked_read_export_e2e_parquet_and_fastq(
     _roster, bridge = await _real_bridge(
         postgres_pool, secret, pool_idx=pool_idx, mask_idx=mask_idx, owner=seeded["owner"]
     )
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     monkeypatch.setattr(_common.httpx, "request", bridge)
     dp_url = f"grpc://{LOOPBACK_HOST}:{data_plane['port']}"
     stem = f"{accession}.{await _export_id(postgres_pool, mask_idx, prep)}"
@@ -421,7 +422,7 @@ async def test_masked_read_export_e2e_parquet_idempotent_recount(
     _roster, bridge = await _real_bridge(
         postgres_pool, secret, pool_idx=pool_idx, mask_idx=mask_idx, owner=seeded["owner"]
     )
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     monkeypatch.setattr(_common.httpx, "request", bridge)
     dp_url = f"grpc://{LOOPBACK_HOST}:{data_plane['port']}"
     stem = f"{accession}.{await _export_id(postgres_pool, mask_idx, prep)}"
@@ -630,7 +631,7 @@ async def test_masked_read_export_e2e_across_a_mask_group(
         SampleResolutionReason.NO_RUN,
     )
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     monkeypatch.setattr(_common.httpx, "request", bridge)
     out_dir = tmp_path / "exp"
     rc = cli.main(

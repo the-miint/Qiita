@@ -394,8 +394,8 @@ async def test_a_repoint_waiting_on_the_lock_records_what_the_other_left(postgre
         repoint_host_filter_profile,
     )
     from qiita_control_plane.testing.db_seeds import (
+        delete_derived_reference_graph,
         delete_host_filter_profile,
-        delete_host_reference_graph,
     )
     from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
@@ -454,4 +454,4 @@ async def test_a_repoint_waiting_on_the_lock_records_what_the_other_left(postgre
     finally:
         await cancel_unfinished(waiting)
         await delete_host_filter_profile(postgres_pool, profile.idx)
-        await delete_host_reference_graph(postgres_pool, [original, first, second])
+        await delete_derived_reference_graph(postgres_pool, [original, first, second])

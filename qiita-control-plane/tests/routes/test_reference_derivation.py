@@ -19,7 +19,7 @@ from qiita_common.api_paths import (
 from qiita_common.models import HOST_CONTIG_EXCLUSION, ReferenceStatus
 
 from qiita_control_plane.testing.db_seeds import (
-    delete_host_reference_graph,
+    delete_derived_reference_graph,
     respond_during_reference_delete,
     seed_bare_feature,
     seed_bare_reference,
@@ -53,7 +53,7 @@ async def ctx(role_keyed_clients):
         "refs": refs,
     }
     # Derived references first: their snapshot rows hold the source's flags.
-    await delete_host_reference_graph(pool, refs[::-1])
+    await delete_derived_reference_graph(pool, refs[::-1])
 
 
 async def _flag(ctx, accessions, reason="EBV contamination"):

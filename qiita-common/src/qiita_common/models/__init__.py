@@ -328,9 +328,12 @@ from qiita_common.models.reference import (
     read_mask_reason_sql_list,
 )
 from qiita_common.models.reference_derivation import (
+    GENOME_SUBSET,
     HOST_CONTIG_EXCLUSION,
+    MAX_DERIVATION_GENOMES,
     ReferenceDerivation,
     ReferenceDeriveRequest,
+    ReferenceGenomeSubsetDeriveRequest,
 )
 from qiita_common.models.run_folder import (
     IlluminaRunInfo,
@@ -676,9 +679,12 @@ __all__ = [
     "HostContigTargets",
     "MaskInterval",
     # Reference derivation.
+    "GENOME_SUBSET",
     "HOST_CONTIG_EXCLUSION",
+    "MAX_DERIVATION_GENOMES",
     "ReferenceDerivation",
     "ReferenceDeriveRequest",
+    "ReferenceGenomeSubsetDeriveRequest",
     # Reference.
     "FeatureHashEntry",
     "FieldDataType",

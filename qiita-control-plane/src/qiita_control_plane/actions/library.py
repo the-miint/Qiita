@@ -49,6 +49,8 @@ from qiita_common.assembly_constants import (
 from qiita_common.data_plane_errors import is_data_plane_busy, is_data_plane_status
 from qiita_common.flight_stream import counted_doget
 from qiita_common.models import (
+    GENOME_SUBSET,
+    HOST_CONTIG_EXCLUSION,
     INDEX_TYPE_KREPP,
     INDEX_TYPE_RYPE_ROUTER,
     FeatureHashEntry,
@@ -113,6 +115,8 @@ from ..repositories.prep_sample_qc_check import upsert_qc_checks
 from ..repositories.reference_derivation import (
     DERIVATION_ROSTER_SQL,
     SNAPSHOT_EXCLUDES_MEMBER_SQL,
+    SUBSET_KEEPS_MEMBER_SQL,
+    SUBSET_ROSTER_SQL,
 )
 from ..repositories.reference_exclusion import resolve_excluded_features
 from ..repositories.reference_index import activate_krepp_build
@@ -2129,60 +2133,92 @@ async def export_subject_genome_map(
     return out
 
 
-# One batch of `derive_host_membership`'s copy. It selects the next $4 members of
+# One batch of a derived reference's membership copy (`_copy_derived_membership`'s
+# `batch_sql`), for a predicate `keeps` over a source member `m`: it selects the next $4 members of
 # source $2 with a feature_idx greater than $3, and inserts into derived reference
-# $1's membership the ones that its snapshot does not exclude. It returns the largest
-# feature_idx in the batch, excluded members included, so the next batch starts after
-# it; NULL when no member is left.
+# $1's membership the ones it keeps. It returns the batch's largest feature_idx, left
+# out members included, so the next batch starts after it (NULL when no member is
+# left), its member count, and how many of them it keeps.
 #
-# Measured on the live DB on 2026-12-10 for the first
-# derive of `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0 (555,777 members): selecting a
-# batch with its snapshot check took 3 ms, and the foreign-key lookups of 10,000 of
-# its members in qiita.feature took 126 ms. The insert's own writes are not measured;
-# the whole copy in one statement ran past the 10 s `command_timeout`.
+# Measured on the live DB on 2026-12-10 for the first host derive of
+# `HPRCr2-hg38-T2TCHM13v2.0-gencode49` v1.0 (555,777 members), with the host snapshot
+# predicate: selecting a batch with its snapshot check took 3 ms, and the foreign-key
+# lookups of 10,000 of its members in qiita.feature took 126 ms. The insert's own
+# writes are not measured, nor is the genome-subset predicate; the whole copy in one
+# statement ran past the 10 s `command_timeout`.
 _DERIVE_MEMBERSHIP_BATCH_SIZE = _CHUNK_SIZE
-_DERIVE_MEMBERSHIP_BATCH_SQL = (
-    "WITH batch AS ("
-    "  SELECT m.feature_idx, m.accession,"
-    f"        {SNAPSHOT_EXCLUDES_MEMBER_SQL} AS excluded"
-    "  FROM qiita.reference_membership m"
-    "  WHERE m.reference_idx = $2 AND m.feature_idx > $3"
-    "  ORDER BY m.feature_idx LIMIT $4),"
-    " copied AS ("
-    "  INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
-    "  SELECT $1, feature_idx, accession FROM batch WHERE NOT excluded"
-    "  ON CONFLICT DO NOTHING)"
-    " SELECT max(feature_idx) FROM batch"
+
+
+_HOST_KEEPS_MEMBER_SQL = f"NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL}"
+
+_HOST_ROSTER_SCHEMA = pa.schema(
+    [
+        ("feature_idx", pa.int64()),
+        ("excluded", pa.bool_()),
+        ("accession", pa.string()),
+        ("oriented_sequence_hash", pa.uuid()),
+        ("sequence_length_bp", pa.int64()),
+        (
+            "mask_intervals",
+            pa.list_(pa.struct([("start_bp", pa.int64()), ("stop_bp", pa.int64())])),
+        ),
+    ]
 )
+_SUBSET_ROSTER_SCHEMA = pa.schema([("feature_idx", pa.int64()), ("excluded", pa.bool_())])
 
 
-async def derive_host_membership(
-    pool: asyncpg.Pool, reference_idx: int, source_reference_idx: int, output_dir: Path
+async def _copy_derived_membership(
+    pool: asyncpg.Pool,
+    *,
+    scope: str,
+    reference_idx: int,
+    source_reference_idx: int,
+    method: str,
+    source_is_host: bool,
+    keeps: str,
+    require_proper_subset: bool,
+    roster_sql: str,
+    roster_schema: pa.Schema,
+    output_dir: Path,
 ) -> Path:
-    """Copy a derived host reference's Postgres membership from its source, minus the
-    features its derivation snapshotted, and write the source's roster — one row per
-    source member, `DERIVATION_ROSTER_SQL` says which columns — under
-    `DERIVATION_ROSTER_OUTPUT_BASENAME` for the jobs that copy the lake rows and mask
-    contigs. A masked contig is left out here like any flagged one: write-membership
-    adds the masked copy once it is minted.
+    """Copy the members of `source_reference_idx` that `keeps` holds for into derived
+    reference `reference_idx`'s Postgres membership, then write the source's roster
+    (`roster_sql`) under `DERIVATION_ROSTER_OUTPUT_BASENAME` for the jobs that stage
+    the lake rows.
 
-    Reads the snapshot, never the source's current flags, so a replay writes what the
-    first run wrote however the flags have changed since. Raises when
-    `reference_idx` has no derivation or names another source, when it is not in
-    `loading`, when the source is not an active host reference, or when the
-    membership afterwards is not exactly the source's minus the snapshot, so a wrong
-    membership fails this step before any index is built from it."""
-    scope = f"derive-host-membership: reference {reference_idx}"
+    Raises when `reference_idx` has no `method` derivation or names another source,
+    when it is not in `loading`, when the source is not active or its `is_host` is not
+    `source_is_host`, with `require_proper_subset` when the copy keeps no member or
+    every member, and when the membership afterwards is not exactly the members `keeps`
+    holds for, so a wrong membership fails this step before any index is built from
+    it."""
+    # `keeps` is interpolated into the SQL text below, so only these two are taken.
+    if keeps not in (_HOST_KEEPS_MEMBER_SQL, SUBSET_KEEPS_MEMBER_SQL):
+        raise ValueError(f"not a membership predicate: {keeps!r}")
+    batch_sql = (
+        "WITH batch AS ("
+        f"  SELECT m.feature_idx, m.accession, {keeps} AS kept"
+        "  FROM qiita.reference_membership m"
+        "  WHERE m.reference_idx = $2 AND m.feature_idx > $3"
+        "  ORDER BY m.feature_idx LIMIT $4),"
+        " copied AS ("
+        "  INSERT INTO qiita.reference_membership (reference_idx, feature_idx, accession)"
+        "  SELECT $1, feature_idx, accession FROM batch WHERE kept"
+        "  ON CONFLICT DO NOTHING)"
+        " SELECT max(feature_idx), count(*), count(*) FILTER (WHERE kept) FROM batch"
+    )
     async with pool.acquire() as conn, conn.transaction():
-        recorded = await conn.fetchval(
-            "SELECT source_reference_idx FROM qiita.reference_derivation WHERE reference_idx = $1",
+        derivation = await conn.fetchrow(
+            "SELECT source_reference_idx, method FROM qiita.reference_derivation"
+            " WHERE reference_idx = $1",
             reference_idx,
         )
-        if recorded is None:
-            raise RuntimeError(f"{scope} has no derivation")
-        if recorded != source_reference_idx:
+        if derivation is None or derivation["method"] != method:
+            raise RuntimeError(f"{scope} has no {method} derivation")
+        if derivation["source_reference_idx"] != source_reference_idx:
             raise RuntimeError(
-                f"{scope} is derived from reference {recorded}, not {source_reference_idx}"
+                f"{scope} is derived from reference {derivation['source_reference_idx']},"
+                f" not {source_reference_idx}"
             )
         # FOR SHARE on both: the delete gate's FOR UPDATE waits for this copy.
         status = await conn.fetchval(
@@ -2198,32 +2234,39 @@ async def derive_host_membership(
             "SELECT is_host, status FROM qiita.reference WHERE reference_idx = $1 FOR SHARE",
             source_reference_idx,
         )
-        if not source["is_host"] or source["status"] != ReferenceStatus.ACTIVE:
+        if source["is_host"] != source_is_host or source["status"] != ReferenceStatus.ACTIVE:
+            wanted = "host reference" if source_is_host else "reference outside the host references"
             raise RuntimeError(
-                f"{scope}: source reference {source_reference_idx} is not an active host"
-                f" reference (is_host={source['is_host']}, status={source['status']!r})"
+                f"{scope}: source reference {source_reference_idx} is not an active {wanted}"
+                f" (is_host={source['is_host']}, status={source['status']!r})"
             )
         # In batches of the source's members, each its own statement under the pool's
-        # `command_timeout` (`_DERIVE_MEMBERSHIP_BATCH_SQL` carries the measurements).
-        after = 0
-        while (
-            last := await conn.fetchval(
-                _DERIVE_MEMBERSHIP_BATCH_SQL,
+        # `command_timeout` (`_DERIVE_MEMBERSHIP_BATCH_SIZE` carries the measurements).
+        after, members, kept = 0, 0, 0
+        while True:
+            last, batch_members, batch_kept = await conn.fetchrow(
+                batch_sql,
                 reference_idx,
                 source_reference_idx,
                 after,
                 _DERIVE_MEMBERSHIP_BATCH_SIZE,
             )
-        ) is not None:
-            after = last
-        # The check runs as one statement: over two sides of 555,777 members each it
-        # took 1.25 s on the live DB on 2026-12-10, under the pool's 10 s
-        # `command_timeout`.
+            if last is None:
+                break
+            after, members, kept = last, members + batch_members, kept + batch_kept
+        if require_proper_subset and kept == 0:
+            raise RuntimeError(f"{scope}: the subset keeps none of the source's members")
+        if require_proper_subset and kept == members:
+            raise RuntimeError(
+                f"{scope}: the subset keeps every member of the source; it would copy it unchanged"
+            )
+        # The check runs as one statement: with the host predicate, over two sides of
+        # 555,777 members each, it took 1.25 s on the live DB on 2026-12-10, under the
+        # pool's 10 s `command_timeout`.
         missing, unexpected = await conn.fetchrow(
             "WITH expected AS ("
             "  SELECT m.feature_idx, m.accession FROM qiita.reference_membership m"
-            "  WHERE m.reference_idx = $2"
-            f"    AND NOT {SNAPSHOT_EXCLUDES_MEMBER_SQL}),"
+            f"  WHERE m.reference_idx = $2 AND {keeps}),"
             " actual AS ("
             "  SELECT feature_idx, accession FROM qiita.reference_membership"
             "  WHERE reference_idx = $1)"
@@ -2234,31 +2277,75 @@ async def derive_host_membership(
         )
         if missing or unexpected:
             raise RuntimeError(
-                f"{scope}: membership is not the source's minus the snapshot"
+                f"{scope}: membership is not the members the derivation keeps"
                 f" ({missing} expected row(s) missing, {unexpected} unexpected)"
             )
     output_dir.mkdir(parents=True, exist_ok=True)
     out = output_dir / DERIVATION_ROSTER_OUTPUT_BASENAME
     await _export_query_to_parquet(
         pool,
-        sql=DERIVATION_ROSTER_SQL,
+        sql=roster_sql,
         params=(reference_idx, source_reference_idx),
-        schema=pa.schema(
-            [
-                ("feature_idx", pa.int64()),
-                ("excluded", pa.bool_()),
-                ("accession", pa.string()),
-                ("oriented_sequence_hash", pa.uuid()),
-                ("sequence_length_bp", pa.int64()),
-                (
-                    "mask_intervals",
-                    pa.list_(pa.struct([("start_bp", pa.int64()), ("stop_bp", pa.int64())])),
-                ),
-            ]
-        ),
+        schema=roster_schema,
         sink=out,
     )
     return out
+
+
+async def derive_host_membership(
+    pool: asyncpg.Pool, reference_idx: int, source_reference_idx: int, output_dir: Path
+) -> Path:
+    """Copy a derived host reference's Postgres membership from its source, minus the
+    features its derivation snapshotted, and write the source's roster — one row per
+    source member, `DERIVATION_ROSTER_SQL` says which columns — for the jobs that copy
+    the lake rows and mask contigs. A masked contig is left out here like any flagged
+    one: write-membership adds the masked copy once it is minted.
+
+    Reads the snapshot, never the source's current flags, so a replay writes what the
+    first run wrote however the flags have changed since. Raises as
+    `_copy_derived_membership` says, for an active host source."""
+    return await _copy_derived_membership(
+        pool,
+        scope=f"derive-host-membership: reference {reference_idx}",
+        reference_idx=reference_idx,
+        source_reference_idx=source_reference_idx,
+        method=HOST_CONTIG_EXCLUSION,
+        source_is_host=True,
+        keeps=_HOST_KEEPS_MEMBER_SQL,
+        require_proper_subset=False,
+        roster_sql=DERIVATION_ROSTER_SQL,
+        roster_schema=_HOST_ROSTER_SCHEMA,
+        output_dir=output_dir,
+    )
+
+
+async def derive_genome_subset_membership(
+    pool: asyncpg.Pool, reference_idx: int, source_reference_idx: int, output_dir: Path
+) -> Path:
+    """Copy a genome-subset derived reference's Postgres membership from its source: the
+    members linked to a genome its derivation snapshotted (`SUBSET_KEEPS_MEMBER_SQL`).
+    Writes the roster, `(feature_idx, excluded)` for each source member
+    (`SUBSET_ROSTER_SQL`), for the job that stages the lake rows.
+
+    The kept genomes are the snapshot's; which members they keep is read from
+    qiita.feature_genome when the copy runs, so a replay after the source's genome links
+    changed keeps different members, and the postcondition refuses a membership the
+    first run left that no longer matches. Raises as `_copy_derived_membership` says,
+    for an active source outside the host references, and when the subset keeps no
+    member or every member."""
+    return await _copy_derived_membership(
+        pool,
+        scope=f"derive-genome-subset-membership: reference {reference_idx}",
+        reference_idx=reference_idx,
+        source_reference_idx=source_reference_idx,
+        method=GENOME_SUBSET,
+        source_is_host=False,
+        keeps=SUBSET_KEEPS_MEMBER_SQL,
+        require_proper_subset=True,
+        roster_sql=SUBSET_ROSTER_SQL,
+        roster_schema=_SUBSET_ROSTER_SCHEMA,
+        output_dir=output_dir,
+    )
 
 
 async def lake_membership_fingerprint(
@@ -2958,7 +3045,8 @@ async def register_files(
     """Register Parquet files in DuckLake via the data plane's DoAction.
 
     Signs the Ed25519 action token, calls Flight in a thread (FlightClient
-    is synchronous), and returns the list of registered permanent paths.
+    is synchronous), and returns the lake paths the data plane's ledger records
+    (`Registration.registered` there says which of them name a removed file).
     Status-state guards live in the caller; reference-add typically
     requires status='loading' before invoking.
 
@@ -4443,6 +4531,7 @@ LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.MINT_GENE_FEATURES: mint_gene_features,
     LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP: export_subject_genome_map,
     LibraryPrimitive.DERIVE_HOST_MEMBERSHIP: derive_host_membership,
+    LibraryPrimitive.DERIVE_GENOME_SUBSET_MEMBERSHIP: derive_genome_subset_membership,
     LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP: export_assembly_membership,
     LibraryPrimitive.ACTIVATE_KREPP_BUILD: activate_krepp_build_of_reference,
     LibraryPrimitive.REGISTER_FILES: register_files,
