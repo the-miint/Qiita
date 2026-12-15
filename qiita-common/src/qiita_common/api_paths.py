@@ -531,10 +531,10 @@ URL_QC_CHECK_BY_PREP_SAMPLE = f"{URL_QC_CHECK_PREFIX}{PATH_QC_CHECK_BY_PREP_SAMP
 # /mask-definition/* — control-plane read-filtering config identity
 # =============================================================================
 # Mints (idempotently, deduped on a canonical-config hash) the mask_idx that
-# tags the data plane's read_mask / read_masked rows. POST is service-account-
-# only (Scope.READ_MASKED_DOGET).
+# tags the data plane's read_mask / read_masked rows. POST on the root is
+# service-account-only (Scope.READ_MASKED_DOGET).
 #
-# The three GETs are the human read surface: which masks exist, what config a
+# Three GETs are the mask discovery reads: which masks exist, what config a
 # mask encodes, and which samples are masked-complete under it. They carry no
 # read data — only filter metadata and per-sample completion state — so they sit
 # at Scope.PREP_SAMPLE_READ (every human role holds it), narrowed per study for a
@@ -660,7 +660,7 @@ URL_DEFINITION_GROUP_RESOLVE = f"{URL_DEFINITION_GROUP_PREFIX}{PATH_DEFINITION_G
 # =============================================================================
 # /read-masked/* — Flight DoGet ticket for the masked-read surface
 # =============================================================================
-# Signs an HMAC DoGet ticket scoped to a single (prep_sample_idx, mask_idx) on
+# Signs an Ed25519 DoGet ticket scoped to a single (prep_sample_idx, mask_idx) on
 # the data plane's `read_masked` macro. POST .../ticket/doget is
 # service-account-only (Scope.READ_MASKED_DOGET) and names both identifiers.
 # A route that mints a read_masked ticket signs it under the mandatory-filter
