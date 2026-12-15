@@ -635,8 +635,8 @@ impl LakeWriter {
     /// one thread is checked, and its failure is reported even when the DELETE failed
     /// too: a borrow left at the pool's threads would run its next INSERT at them.
     ///
-    /// A delete scans every file its keys do not prune, and the replace-by-key and
-    /// reference deletes run under the lake-wide lock. Measured on DuckDB 2.0.0 with a
+    /// A delete scans every file its keys do not prune, and one run under the lake-wide
+    /// lock holds that lock for the whole scan. Measured on DuckDB 2.0.0 with a
     /// local Postgres catalog (Apple M4 Max), 200,000 keys spread over a 30M-row,
     /// 100-file table deleted in 295 ms at one thread and 105 ms at six.
     pub(crate) fn delete_at_pool_threads(

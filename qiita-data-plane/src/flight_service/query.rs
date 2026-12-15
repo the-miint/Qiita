@@ -350,9 +350,10 @@ pub(super) const EXPORT_READ_COLUMNS: &str =
 /// its delete footprint cannot drift, and the pushdown performance-assessment test
 /// exercises the EXACT predicate they emit rather than a hand-written copy.
 ///
-/// Two coarse conjuncts drive pruning (both are top-level, so DuckDB pushes them
-/// to the scan): the members' prep_samples (`member_of`) prune DuckLake data files by
-/// their per-file `prep_sample_idx` stats, and `sequence_idx BETWEEN block_min AND
+/// Two coarse conjuncts drive pruning (both are top-level, so they reach the scan,
+/// as a filter or as the semi join's dynamic filter; a DELETE prunes the same): the
+/// members' prep_samples (`member_of`) prune DuckLake data files by their per-file
+/// `prep_sample_idx` stats, and `sequence_idx BETWEEN block_min AND
 /// block_max` bounds the row-group span. A third conjunct — the per-member OR of
 /// `(prep_sample_idx = p AND sequence_idx BETWEEN start AND stop)` — is the exact
 /// residual on the pruned rows, so a split member never leaks a sibling block's
@@ -760,14 +761,16 @@ pub(super) fn build_query(
 ///
 /// The SQL text's literals dominate a long list's cost, so the predicate names as few
 /// as it can. One value is `=`; a gap-free run is a `BETWEEN`; a run lacking at most a
-/// fifth of the values between its ends is that `BETWEEN` less the ones it lacks; anything else is
-/// `IN (SELECT unnest([...]))`, which DuckDB plans as a semi join, not a literal `IN`
-/// list, which it plans as a MARK join above the scan. Measured on DuckDB 2.0.0 with a
-/// local Postgres catalog (Apple M4 Max), against a 200-file `reference_sequence_chunks`:
-/// 30,000 spread values read in 714 ms as a literal list and 293 ms unnested; 10,000
-/// with 500 gaps in 102 ms unnested and 20 ms as the range less its gaps.
+/// fifth of the values between its ends is that `BETWEEN` less the ones it lacks;
+/// anything else is `IN (SELECT unnest([...]))`, which DuckDB plans as a semi join, not
+/// a literal `IN` list, which it plans as a MARK join above the scan. Measured on DuckDB
+/// 2.0.0 with a local Postgres catalog (Apple M4 Max), against a 200-file
+/// `reference_sequence_chunks`: 30,000 spread values read in 714 ms as a literal list
+/// and 293 ms unnested; 10,000 with 500 gaps in 102 ms unnested and 20 ms as the range
+/// less its gaps. The range less its gaps was still 1.2-4x faster with a fifth of the
+/// span missing, and mostly slower than unnesting with half missing.
 pub(super) fn member_of(column: &str, values: &[i64]) -> String {
-    debug_assert!(
+    assert!(
         ALLOWED_FILTER_COLUMNS.contains(&column.rsplit('.').next().unwrap_or(column)),
         "member_of interpolates {column:?}, which is not an allowed filter column"
     );

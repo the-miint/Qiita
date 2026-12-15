@@ -2753,6 +2753,11 @@ fn member_of_picks_the_predicate_for_the_list_shape() {
         member_of("feature_idx", &[5, 1, 2, 4]),
         "feature_idx BETWEEN 1 AND 5 AND feature_idx NOT IN (3)"
     );
+    // Two missing among four: past the bound, so unnested.
+    assert_eq!(
+        member_of("feature_idx", &[1, 2, 5, 6]),
+        "feature_idx IN (SELECT unnest([1,2,5,6]::BIGINT[]))"
+    );
     assert_eq!(
         member_of(
             "feature_idx",

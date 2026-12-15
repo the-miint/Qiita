@@ -527,11 +527,8 @@ fn replace_mirror(
         .map_err(|e| Status::internal(format!("failed to begin transaction: {e}")))?;
 
     let loaded = (|| -> Result<i64, Status> {
-        conn.execute(
-            &format!("DELETE FROM qiita_lake.{table}"),
-            duckdb::params![],
-        )
-        .map_err(|e| Status::internal(format!("failed to clear {table}: {e}")))?;
+        conn.delete_at_pool_threads(&format!("DELETE FROM qiita_lake.{table}"), &[])
+            .map_err(|e| Status::internal(format!("failed to clear {table}: {}", e.message())))?;
         // `dest_str` is the canonicalized path, verified above to resolve under
         // the scratch root and to carry no single quote, so inlining it into the
         // read_parquet literal is safe. The columns are projected by name so the

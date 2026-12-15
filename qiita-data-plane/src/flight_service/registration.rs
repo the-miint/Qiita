@@ -12,6 +12,7 @@ use crate::auth;
 use crate::lake_locks::LakeLocks;
 use crate::pool::LakeWriter;
 
+use super::query::member_of;
 use super::QiitaFlightService;
 
 impl QiitaFlightService {
@@ -761,8 +762,8 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
     // paths are bound.
     let read_replace_sql = (!replace_read_files.is_empty()).then(|| {
         format!(
-            "DELETE FROM qiita_lake.read WHERE prep_sample_idx IN ({}) AND filename IN ({})",
-            sql_i64_list(&replace_read_prep_samples),
+            "DELETE FROM qiita_lake.read WHERE {} AND filename IN ({})",
+            member_of("prep_sample_idx", &replace_read_prep_samples),
             vec!["?"; replace_read_files.len()].join(", ")
         )
     });
@@ -1171,8 +1172,8 @@ fn ticket_read_files_in_lake(
     // `filename` is the data file each row is read from.
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT DISTINCT filename FROM qiita_lake.read WHERE prep_sample_idx IN ({})",
-            sql_i64_list(&wanted)
+            "SELECT DISTINCT filename FROM qiita_lake.read WHERE {}",
+            member_of("prep_sample_idx", &wanted)
         ))
         .map_err(lookup_failed)?;
     let files = stmt
@@ -1184,16 +1185,6 @@ fn ticket_read_files_in_lake(
         .flatten()
         .filter(|file| lake_file_ticket(file) == Some(work_ticket_idx))
         .collect())
-}
-
-/// Comma-separated `i64` literals for a SQL `IN (…)` list. The values are
-/// integers, so inlining them carries no injection surface.
-pub(super) fn sql_i64_list(values: &[i64]) -> String {
-    values
-        .iter()
-        .map(i64::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// The work ticket a lake data file was registered under, read from the
