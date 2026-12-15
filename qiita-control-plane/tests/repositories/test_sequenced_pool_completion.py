@@ -1148,8 +1148,9 @@ async def test_illumina_shotgun_pool_done_after_demux_and_masking(pool_ctx):
 
 
 async def test_amplicon_pool_done_at_ingest(pool_ctx):
-    """Amplicon reads are not masked, so a golay-demux that stores one sample and
-    finds the other's barcode empty finishes the pool with no masking at all."""
+    """An amplicon pool's completion stops at ingest, so a golay-demux that stores one
+    sequenced_sample and finds the other's barcode empty finishes the pool with no
+    masking at all."""
     reads, blank = [
         (await pool_ctx["add_sample"](protocol_name="short_read_amplicon")).prep_sample_idx
         for _ in range(2)

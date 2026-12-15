@@ -543,8 +543,9 @@ class PoolCompletionStatus(BaseModel):
 
     `demux_state` is the state of the pool's demux ticket (`POOL_DEMUX_ACTION_IDS`):
     completed / in_flight / no_data / failed, by that precedence when there are
-    several; not_submitted when there is none; not_applicable when there is none but
-    the pool has another ingest record, as a PacBio, ENA or per-sample load does.
+    several; not_submitted when there is none, or only cancelled ones; not_applicable
+    when there is none but the pool has another ingest record, as a PacBio, ENA or
+    per-sample load does.
     The ingest buckets supersede it as the measure of progress.
 
     `reference_idx`, when set, scopes the masking buckets and `samples_processed`

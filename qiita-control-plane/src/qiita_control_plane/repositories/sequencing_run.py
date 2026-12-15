@@ -38,8 +38,8 @@ from . import INT4_MASK, require_transaction
 from .block import MASK_SAMPLE_COMPLETED, MASK_SAMPLE_INVALIDATED, MASK_SAMPLE_PENDING
 from .sequenced_sample import ACTIVE_POOL_SAMPLE, newest_ingest_record_sql
 
-# Amplicon reads are never host-masked (workflows/amplicon denoises the raw reads),
-# so an amplicon sample's last stage is its ingest.
+# Amplicon sequenced_samples are not expected to be host-masked (workflows/amplicon
+# denoises the raw reads), so completion stops at ingest for them.
 INGEST_ONLY_PREP_PROTOCOLS = frozenset(
     name
     for name, kind in DATA_TYPE_THRESHOLD_KINDS.items()
@@ -815,7 +815,7 @@ async def fetch_sequenced_pool_completion(
         "  FROM sample_state"
         "),"
         f" newest_ingest AS ({newest_ingest}),"
-        # The ingest bucket per sample, by PoolCompletionStatus's precedence.
+        # The ingest bucket per sequenced_sample, by PoolCompletionStatus's precedence.
         " ingest_classified AS ("
         "  SELECT ps.prep_sample_idx, ps.prep_protocol,"
         "    CASE"
@@ -831,8 +831,8 @@ async def fetch_sequenced_pool_completion(
         "  FROM pool_sample ps"
         "  LEFT JOIN newest_ingest ni ON ni.prep_sample_idx = ps.prep_sample_idx"
         "),"
-        # The stage each sample ends at: ingest for a protocol whose reads are not
-        # masked, masking for every other.
+        # The stage each sequenced_sample's completion stops at: ingest for an
+        # INGEST_ONLY_PREP_PROTOCOLS protocol, masking for every other.
         " staged AS ("
         "  SELECT c.*, i.ingest,"
         "    CASE WHEN i.prep_protocol = ANY($13::text[])"
