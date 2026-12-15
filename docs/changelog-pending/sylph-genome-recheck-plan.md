@@ -3,4 +3,5 @@
 - **`build-sylph-index` on a genome-subset reference no longer times out before it runs
   (#TBD).** The check that each kept genome is still held whole ran for 423 s on
   web-of-life 3-rc4's 95% ANI subset, past the control plane's 10 s statement limit, so the
-  ticket failed at submission. Written as one test per kept genome, it took 103 ms there.
+  ticket failed at submission. Rewritten to check each kept genome with one EXISTS
+  subquery, it took 103 ms there.
