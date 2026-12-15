@@ -870,6 +870,12 @@ def test_pool_completion_status_fully_processed_flag():
     assert _pool_status(samples_processed=2).fully_processed is False
     assert _pool_status(ingest_failed=1).fully_processed is False
     assert _pool_status(sample_count=0, samples_processed=0).fully_processed is False
+    # Nothing stored: ingest found every sample empty.
+    all_empty = _pool_status(ingest_no_data=3, samples_no_data=3)
+    assert all_empty.ingest_complete is True
+    assert all_empty.complete is True
+    assert all_empty.fully_processed is False
+    assert _pool_status(ingest_no_data=2, samples_no_data=2).fully_processed is True
 
 
 def test_pool_completion_status_refuses_buckets_that_do_not_partition():

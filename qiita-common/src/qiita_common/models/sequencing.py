@@ -631,8 +631,14 @@ class PoolCompletionStatus(BaseModel):
     @property
     def fully_processed(self) -> bool:
         """The single "this pool is done and clean" signal: every sequenced_sample
-        is ingested and has closed its last expected stage (`samples_processed`)."""
-        return self.ingest_complete and self.samples_processed == self.sample_count
+        is ingested and has closed its last expected stage (`samples_processed`), and
+        at least one has stored reads. A pool where ingest found every one empty most
+        often had the wrong barcodes, not a plate of blanks, so it is not done."""
+        return (
+            self.ingest_complete
+            and self.ingest_completed > 0
+            and self.samples_processed == self.sample_count
+        )
 
 
 # One anomaly a sequenced-sample can carry in the exceptions drill-down. `no_reads`

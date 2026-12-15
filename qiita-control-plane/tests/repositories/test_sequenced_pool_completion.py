@@ -1167,6 +1167,39 @@ async def test_amplicon_pool_done_at_ingest(pool_ctx):
     assert status.fully_processed is True
 
 
+async def test_an_amplicon_pool_with_nothing_stored_is_not_done(pool_ctx):
+    """A golay-demux in which no read matched any barcode finds every
+    sequenced_sample empty. Each is ingested and processed, but nothing was stored,
+    so the pool is not done: that outcome usually means the wrong barcode set."""
+    samples = [
+        (await pool_ctx["add_sample"](protocol_name="short_read_amplicon")).prep_sample_idx
+        for _ in range(2)
+    ]
+    await pool_ctx["add_ingest"](GOLAY_DEMUX_ACTION_ID, "no_data", roster=samples)
+
+    status = await _status(pool_ctx)
+    assert status.demux_state == "no_data"
+    assert _ingest(status) == {"no_data": 2}
+    assert status.ingest_complete is True
+    assert status.samples_processed == 2
+    assert status.fully_processed is False
+
+
+async def test_an_illumina_pool_with_nothing_stored_is_not_done(pool_ctx):
+    """bcl-convert finds every well empty and each read-mask ends no_data: the
+    masking stage is complete, but with nothing stored the pool is not done."""
+    samples = [(await pool_ctx["add_sample"]()).prep_sample_idx for _ in range(2)]
+    await pool_ctx["add_ingest"](BCL_CONVERT_ACTION_ID, "no_data", roster=samples)
+    for ps in samples:
+        await pool_ctx["add_ticket"](ps, "no_data")
+
+    status = await _status(pool_ctx)
+    assert _ingest(status) == {"no_data": 2}
+    assert status.complete is True
+    assert status.samples_processed == 2
+    assert status.fully_processed is False
+
+
 async def test_pacbio_pool_done_after_bam_loads_and_masking(pool_ctx):
     """A PacBio pool has no demux ticket: demux_state is not_applicable and does
     not hold fully_processed back."""

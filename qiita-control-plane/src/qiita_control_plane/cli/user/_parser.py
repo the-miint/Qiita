@@ -3255,11 +3255,11 @@ def _build_parser() -> argparse.ArgumentParser:
             " `samples_processed` counts the sequenced_samples done with their last"
             " stage: ingest for an amplicon protocol, host-masking for every other."
             " `fully_processed` is set when every sequenced_sample is ingested and"
-            " processed; `ingest_complete` and `complete` (host-masking) report the"
-            " two stages alone. `demux_state` is the pool's bcl-convert or golay-demux"
-            " ticket's state, `not_applicable` for a pool loaded without one."
-            " Compute-on-read: it never drifts when a sequenced_sample is"
-            " re-processed, withdrawn, or deleted."
+            " processed and at least one stored reads; `ingest_complete` and"
+            " `complete` (host-masking) report the two stages alone. `demux_state` is"
+            " the pool's bcl-convert or golay-demux ticket's state, `not_applicable`"
+            " for a pool loaded without one. Compute-on-read: it never drifts when a"
+            " sequenced_sample is re-processed, withdrawn, or deleted."
         ),
     )
     p_pool_completion.add_argument(
