@@ -17,7 +17,7 @@ description: >
   The `fastq` step parses, counts, mints a contiguous sequence_idx range, and
   writes the reads as a directory of parts (with prep_sample_idx) — then a register-files step loads
   those full reads into the DuckLake `read` table. The reads are stored ONCE per
-  sample, independent of any mask; a new host reference is a new mask over the
+  prep_sample, independent of any mask; a new host reference is a new mask over the
   same `read` rows, never a re-run of fastq.
 
   QC (`qc`) is the same fastp-equivalent transform (adapter trim → optional polyG

@@ -128,10 +128,10 @@ class Inputs(BaseModel):
 
 def _match_fastq(convert_dir: Path, pool_item_id: str, read_tag: str) -> Path | None:
     """Resolve the single `<pool_item_id>_*_<read_tag>_*.fastq.gz` under
-    convert_dir (recursive — bcl-convert nests per-sample FASTQs under a
+    convert_dir (recursive — bcl-convert nests per-prep_sample FASTQs under a
     Sample_Project subdir). The trailing `_` anchors the prefix so `12`
     never matches `120_...`. Returns the Path on a unique match, None when
-    none match. >1 match (lane-split) raises ValueError — the per-sample
+    none match. >1 match (lane-split) raises ValueError — the per-prep_sample
     pipeline takes a single fastq_path.
 
     INVARIANT: `pool_item_id` == the bcl-convert FASTQ basename prefix. It
@@ -239,7 +239,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
 
             durable.parent.mkdir(parents=True, exist_ok=True)
             intermediate = durable.parent / "_intermediate_reads.parquet"
-            # Per-sample DuckDB temp dir so concurrent slots never collide on spill.
+            # Per-prep_sample DuckDB temp dir so concurrent slots never collide on spill.
             sample_tmp = duckdb_tmp / str(prep_sample_idx)
             sample_tmp.mkdir(parents=True, exist_ok=True)
             try:
@@ -249,7 +249,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 # The intermediate is mint-independent (keyed by the per-file
                 # sequence_index), so staging it before the mint is safe and lets
                 # the count come for free. DuckDB work runs off the event loop so
-                # sibling samples progress while this one parses/sorts.
+                # sibling prep_samples progress while this one parses/sorts.
                 count = await asyncio.to_thread(
                     _stage_intermediate_reads, r1, r2, intermediate, sample_tmp, memory_gb, threads
                 )
@@ -284,7 +284,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
 
     # Surface the first hard error in roster order — matches the old sequential
     # abort-on-first behavior and preserves the dispatcher's wrapping of bare
-    # ValueError / duckdb.Error. Independent samples that already completed have
+    # ValueError / duckdb.Error. Independent prep_samples that already completed have
     # only written their own durable copy, which is harmless.
     for outcome in outcomes:
         if isinstance(outcome, BaseException):
@@ -299,7 +299,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             stage=WorkTicketFailureStage.STEP_RUN,
             step_name=YAML_STEP_NAME,
             reason=(
-                "could not resolve a required R1 FASTQ for every pool sample; "
+                "could not resolve a required R1 FASTQ for every pool prep_sample; "
                 "no reads registered:\n" + "\n".join(missing_r1)
             ),
         )
@@ -312,5 +312,5 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         )
 
     # `read_staging_dir` is the workspace: register-files finds the `read/`
-    # subdir of per-sample parts and loads them all into the `read` table.
+    # subdir of per-prep_sample parts and loads them all into the `read` table.
     return {"read_staging_dir": workspace}

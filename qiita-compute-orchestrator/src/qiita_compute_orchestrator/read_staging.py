@@ -103,10 +103,10 @@ def write_read_parts(
     against the source's before anything is published.
 
     **Publish whole** (``publish.published``). The parts land in a `.partial` sibling
-    directory, renamed onto `out_dir` once complete; an earlier copy at `out_dir` fails
-    the rename, never replaced, so a reader never sees it swapped. `out_dir` is also the caller's
-    retry sentinel (a prep_sample whose durable copy exists is skipped), so it must
-    only ever appear whole."""
+    directory, renamed onto `out_dir` once complete; if a copy already exists at
+    `out_dir`, the rename fails and the copy is left as it is (see `publish`). `out_dir`
+    is also the caller's retry sentinel (a prep_sample whose durable copy exists is
+    skipped), so it must only ever appear whole."""
     source = str(intermediate_path)
     if pooled:
         relation = "(SELECT * FROM read_parquet(?) WHERE prep_sample_idx = ?)"

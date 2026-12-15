@@ -1,4 +1,4 @@
-"""Native job: stage a sample's raw reads as a CCS uBAM for the `lima` container.
+"""Native job: stage a prep_sample's raw reads as a CCS uBAM for the `lima` container.
 
 `reads -> lima_in.bam` + `lima_config.json`. First entry of the long-read
 adapter chain (`lima_export -> lima -> lima_mask`), which runs BEFORE `qc` so the

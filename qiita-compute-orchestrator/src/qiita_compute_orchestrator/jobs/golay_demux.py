@@ -10,8 +10,8 @@ record, so R1 and R2 land under the same prep_sample; R2 is persisted as
 sequence2/qual2 in `read` (deblur is R1-only, matching the GG2 V4 catalog).
 
 The per-prep_sample mint + sorted write is the shared `read_staging` core `ingest_reads`
-and `ingest_ena_reads` use; golay only differs in re-numbering each prep_sample's slice of
-the pooled demux intermediate (see the `write_read_parts` call below).
+and `ingest_ena_reads` use; golay's intermediate is pooled (`write_read_parts`'s
+`pooled`).
 """
 
 from __future__ import annotations
