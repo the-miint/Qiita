@@ -315,6 +315,53 @@ async def test_delete_pool_retires_its_published_identifiers(
         )
 
 
+async def test_delete_pool_retires_its_prep_sample_handles(
+    admin_client, postgres_pool, human_admin_session
+):
+    """A prep_sample deleted with its pool keeps its `QL`, retired, with its
+    biosample's accession and `QB`."""
+    ids = await _seed_pool_with_sample(postgres_pool, human_admin_session["principal_idx"])
+    accession = f"SAMEA{secrets.randbelow(10**9)}"
+    await postgres_pool.execute(
+        "UPDATE qiita.biosample SET biosample_accession = $2 WHERE idx = $1",
+        ids["biosample_idx"],
+        accession,
+    )
+    entity = await postgres_pool.fetchval(
+        "SELECT export_entity_id FROM qiita.exported_entity WHERE biosample_idx = $1",
+        ids["biosample_idx"],
+    )
+    handle = await postgres_pool.fetchrow(
+        "SELECT idx, export_prep_sample_id FROM qiita.exported_prep_sample"
+        " WHERE prep_sample_idx = $1 AND NOT retired",
+        ids["prep_sample_idx"],
+    )
+    assert handle is not None
+    try:
+        resp = await admin_client.delete(_url(ids))
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["prep_sample_deleted"] == 1
+
+        row = await postgres_pool.fetchrow(
+            "SELECT export_prep_sample_id, retired, prep_sample_idx,"
+            "       named_biosample_accession, named_biosample_export_entity_id"
+            "  FROM qiita.exported_prep_sample WHERE idx = $1",
+            handle["idx"],
+        )
+        assert row["export_prep_sample_id"] == handle["export_prep_sample_id"]
+        assert row["retired"] and row["prep_sample_idx"] is None
+        assert (row["named_biosample_accession"], row["named_biosample_export_entity_id"]) == (
+            accession,
+            entity,
+        )
+    finally:
+        # The retired row's prep_sample_idx is NULL, so the prep_sample-keyed sweep cannot reach it.
+        await postgres_pool.execute(
+            "DELETE FROM qiita.exported_prep_sample WHERE idx = $1", handle["idx"]
+        )
+        await _cleanup(postgres_pool, ids)
+
+
 async def test_delete_pool_clears_completion_gate_rows(
     admin_client, postgres_pool, human_admin_session
 ):

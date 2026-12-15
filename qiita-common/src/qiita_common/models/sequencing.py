@@ -40,6 +40,7 @@ from qiita_common.models._base import (
     NonBlankText,
     PatchRequestModel,
     PrepSampleCohort,
+    PrepSampleExportId,
     ReadCounts,
     check_withdrawal_reason,
 )
@@ -1790,7 +1791,8 @@ class ExportedProcessingResponse(BaseModel):
 class MaskedReadExportRosterSample(BaseModel):
     """One processed prep_sample in a masked-read export roster, named by public
     handles only: its `QM` under the mask it resolved to (`export_id`), that mask's
-    `QP` (`export_processing_id`), and its biosample's `QB` and accession.
+    `QP` (`export_processing_id`), its own `QL` (`prep_sample_export_id`), and its
+    biosample's `QB` and accession.
 
     `biosample_accession` is None until the biosample is submitted to NCBI; the
     export names its files by it, so it refuses such a prep_sample rather than the
@@ -1798,15 +1800,17 @@ class MaskedReadExportRosterSample(BaseModel):
 
     export_id: ExportId
     export_processing_id: ExportProcessingId
+    prep_sample_export_id: PrepSampleExportId
     biosample_export_entity_id: BiosampleExportEntityId
     biosample_accession: str | None
 
 
 class MaskedReadExportLeftOut(BaseModel):
     """A prep_sample the roster selected and will not export, because it is
-    `incomplete` or `not_processed` across the mask's group. Named by its biosample:
-    it has no `QM`, since a `QM` names a processed sample."""
+    `incomplete` or `not_processed` across the mask's group. Named by its `QL` and
+    its biosample's `QB`: it has no `QM`, since a `QM` names a processed sample."""
 
+    prep_sample_export_id: PrepSampleExportId
     biosample_export_entity_id: BiosampleExportEntityId
     biosample_accession: str | None
     state: SampleResolutionState

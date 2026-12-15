@@ -379,12 +379,15 @@ def _candidate_names(stem: str, fmt: str) -> list[str]:
     return [name for paired in (False, True) for name in _fastq_names(stem, paired=paired)]
 
 
-def _sample_name(sample: MaskedReadExportRosterSample | MaskedReadExportLeftOut) -> str:
-    """A prep_sample as the run's messages name it: its biosample's `QB`, and the
-    biosample accession when it has one."""
-    if sample.biosample_accession is None:
-        return sample.biosample_export_entity_id
-    return f"{sample.biosample_export_entity_id} ({sample.biosample_accession})"
+def _sample_name(
+    sample: MaskedReadExportRosterSample | MaskedReadExportLeftOut, *, with_accession: bool = True
+) -> str:
+    """A prep_sample as the run's messages name it: its `QL`, then its biosample's
+    `QB` and, when it has one and `with_accession`, the biosample accession."""
+    ql, qb = sample.prep_sample_export_id, sample.biosample_export_entity_id
+    if not with_accession or sample.biosample_accession is None:
+        return f"{ql} ({qb})"
+    return f"{ql} ({qb}, {sample.biosample_accession})"
 
 
 def _left_out_line(sample: MaskedReadExportLeftOut) -> str:
@@ -408,10 +411,10 @@ def _refusal_line(name: str, response: httpx.Response) -> str:
         else:
             return f"{resolution.describe(name)}; refused: {detail.get('reason')}"
     if isinstance(detail, dict) and "mask_state" in detail:
-        return (
-            f"{name}: refused, mask_sample.state="
-            f"{detail['mask_state']!r} under mask {detail.get('mask_idx')}"
-        )
+        mask_idx, state = detail.get("mask_idx"), detail["mask_state"]
+        if state is None:
+            return f"{name}: refused, no masked reads under mask {mask_idx}"
+        return f"{name}: refused, not masked-complete under mask {mask_idx} ({state})"
     return f"{name}: refused: {str(detail)[:200]}"
 
 
@@ -561,7 +564,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
         )
         return 1
     if roster.decisions is None:
-        print("error: the roster carries no `decisions`", file=sys.stderr)
+        print("error: the server's reply carries no `decisions`", file=sys.stderr)
         return 1
     decisions = roster.decisions.model_dump(mode="json")
     deprecated = roster.deprecated
@@ -591,15 +594,16 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
 
     # Validate every exported prep_sample's accession up front so an unsubmitted/odd
     # prep_sample fails the whole export before any download — never a partial output set.
+    # The line leaves the accession out: it is missing or not fit to print.
     bad = sorted(
-        s.biosample_export_entity_id
+        _sample_name(s, with_accession=False)
         for s in processed
         if not s.biosample_accession or not _SAFE_ACCESSION.match(s.biosample_accession)
     )
     if bad:
         print(
             f"error: {len(bad)} prep_sample(s) have no usable biosample_accession (missing"
-            f" or outside [A-Za-z0-9._-]): biosample {', '.join(bad)}. The export filename"
+            f" or outside [A-Za-z0-9._-]): {', '.join(bad)}. The export filename"
             " requires the accession — submit/repair these biosamples first.",
             file=sys.stderr,
         )

@@ -116,12 +116,14 @@ NonBlankName = Annotated[NonBlankText, Field(max_length=MAX_NAME_LENGTH)]
 AccessionText = Annotated[NonBlankText, Field(max_length=MAX_ACCESSION_LENGTH)]
 
 # The public handles a caller names Qiita's entities by (CLAUDE.md, opaque
-# identifiers): a study's and a biosample's `exported_entity.export_entity_id`, and a
-# processed sample's `exported_identifier.export_id`, and a processing's
+# identifiers): a study's and a biosample's `exported_entity.export_entity_id`, a
+# prep_sample's `exported_prep_sample.export_prep_sample_id`, a processed sample's
+# `exported_identifier.export_id`, and a processing's
 # `exported_processing.export_processing_id`. Each is a letters-only prefix
 # then the minting table's idx, which those tables' migrations fix.
 StudyExportEntityId = Annotated[str, StringConstraints(pattern=r"^QS[0-9]+$")]
 BiosampleExportEntityId = Annotated[str, StringConstraints(pattern=r"^QB[0-9]+$")]
+PrepSampleExportId = Annotated[str, StringConstraints(pattern=r"^QL[0-9]+$")]
 ExportId = Annotated[str, StringConstraints(pattern=r"^QM[0-9]+$")]
 ExportProcessingId = Annotated[str, StringConstraints(pattern=r"^QP[0-9]+$")]
 

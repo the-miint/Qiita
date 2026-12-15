@@ -36,15 +36,20 @@ from qiita_common.models import (
 from qiita_control_plane.auth.tickets import token_expiry
 from qiita_control_plane.definition_similarity import decide_equivalence, open_equivalence
 from qiita_control_plane.main import app
+from qiita_control_plane.repositories import IncompleteMintError
 from qiita_control_plane.repositories.block import MASK_SAMPLE_COMPLETED
 from qiita_control_plane.repositories.exported_identifier import mint_exported_mask_identifiers
-from qiita_control_plane.repositories.mask_definition import transition_mask_definition_status
+from qiita_control_plane.repositories.mask_definition import (
+    MaskDefinitionNotFound,
+    transition_mask_definition_status,
+)
 from qiita_control_plane.testing.db_seeds import (
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
     seed_sequenced_sample_subtype,
+    seed_user_principal,
 )
-from qiita_control_plane.testing.db_teardown import delete_output_equivalences
+from qiita_control_plane.testing.db_teardown import delete_output_equivalences, delete_principal
 
 from . import test_mask_definition_read as mask_read
 from .conftest import _grant_study_access, _seed_study, role_keyed_clients  # noqa: F401
@@ -121,6 +126,14 @@ async def _live_qp(pool, *, mask_idx: int) -> str | None:
     )
 
 
+async def _live_ql(pool, *, prep_sample_idx: int) -> str | None:
+    return await pool.fetchval(
+        "SELECT export_prep_sample_id FROM qiita.exported_prep_sample"
+        " WHERE prep_sample_idx = $1 AND NOT retired",
+        prep_sample_idx,
+    )
+
+
 async def _mint_qm(ctx, *, mask_idx: int, prep_sample_idx: int, **kwargs) -> str:
     """Mint a `QM` directly, so a ticket test does not depend on the roster."""
     rows = await mint_exported_mask_identifiers(
@@ -158,9 +171,9 @@ async def _new_run(ctx, *, pools: int) -> tuple[str, int, list[int]]:
     return instrument_run_id, run_idx, pool_idxs
 
 
-async def _sample(ctx, *, run_idx: int, pool_idx: int, studies: list[int]) -> dict:
-    """A prep_sample with a biosample accession, on `pool_idx`, linked to each of
-    `studies`. Returns its idxs, accession and `QB`."""
+async def _sample(ctx, *, run_idx: int | None, pool_idx: int | None, studies: list[int]) -> dict:
+    """A prep_sample with a biosample accession, on `pool_idx` (unpooled when None),
+    linked to each of `studies`. Returns its idxs, accession and `QB`."""
     pool = ctx["pool"]
     owner = ctx["admin_session"]["principal_idx"]
     biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
@@ -185,14 +198,21 @@ async def _sample(ctx, *, run_idx: int, pool_idx: int, studies: list[int]) -> di
             study_idx,
             owner,
         )
-    await seed_sequenced_sample_subtype(
-        pool,
-        prep_sample_idx=prep_sample_idx,
-        owner_idx=owner,
-        sequenced_pool_item_id=f"item-{secrets.token_hex(4)}",
-        sequencing_run_idx=run_idx,
-        sequenced_pool_idx=pool_idx,
-    )
+    if pool_idx is None:
+        await pool.execute(
+            "INSERT INTO qiita.sequenced_sample (prep_sample_idx, created_by_idx) VALUES ($1, $2)",
+            prep_sample_idx,
+            owner,
+        )
+    else:
+        await seed_sequenced_sample_subtype(
+            pool,
+            prep_sample_idx=prep_sample_idx,
+            owner_idx=owner,
+            sequenced_pool_item_id=f"item-{secrets.token_hex(4)}",
+            sequencing_run_idx=run_idx,
+            sequenced_pool_idx=pool_idx,
+        )
     return {
         "prep_sample_idx": prep_sample_idx,
         "accession": accession,
@@ -277,6 +297,7 @@ async def world(ctx):
 
     yield {
         "mask": mask,
+        "granted_study_idx": granted,
         "qs": {
             "granted": await _export_entity_id(pool, column="study_idx", idx=granted),
             "hidden": await _export_entity_id(pool, column="study_idx", idx=hidden),
@@ -336,6 +357,9 @@ async def test_a_viewer_reads_a_studys_processed_samples_by_public_handles(ctx, 
     left_out = _by_qb(body["left_out"])
     assert set(left_out) == _qbs(world, "unmasked")
     assert left_out[world["unmasked"]["qb"]] == {
+        "prep_sample_export_id": await _live_ql(
+            ctx["pool"], prep_sample_idx=world["unmasked"]["prep_sample_idx"]
+        ),
         "biosample_export_entity_id": world["unmasked"]["qb"],
         "biosample_accession": world["unmasked"]["accession"],
         "state": SampleResolutionState.NOT_PROCESSED,
@@ -510,6 +534,53 @@ async def test_a_left_out_sample_gets_no_handle(ctx, world):
     )
 
 
+async def test_each_entry_names_its_prep_sample_by_its_ql(ctx, world):
+    """A biosample can have several prep_samples, so every entry, exported or left
+    out, carries its prep_sample's own live `QL` beside its biosample's `QB`."""
+    body = (await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])).json()
+
+    entries = _by_qb(body["samples"]) | _by_qb(body["left_out"])
+    assert set(entries) == _qbs(world, "done", "second", "elsewhere", "unmasked")
+    for name in ("done", "second", "elsewhere", "unmasked"):
+        ql = await _live_ql(ctx["pool"], prep_sample_idx=world[name]["prep_sample_idx"])
+        assert ql is not None and ql.startswith("QL"), name
+        assert entries[world[name]["qb"]]["prep_sample_export_id"] == ql, name
+
+
+async def test_an_unpooled_sample_in_a_named_study_is_listed(ctx, world):
+    """A sequenced_sample on no pool is still selected by its study; only the run
+    filter needs a pool."""
+    unpooled = await _sample(ctx, run_idx=None, pool_idx=None, studies=[world["granted_study_idx"]])
+    await _seed_gate_row(
+        ctx,
+        mask_idx=world["mask"],
+        prep_sample_idx=unpooled["prep_sample_idx"],
+        state=MASK_SAMPLE_COMPLETED,
+    )
+
+    body = (await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])).json()
+
+    assert unpooled["qb"] in _by_qb(body["samples"])
+
+
+@pytest.mark.parametrize("with_study", [False, True])
+async def test_a_run_the_caller_cannot_read_is_missing_whatever_its_size(
+    ctx, world, monkeypatch, with_study
+):
+    """Probing a run for a readable prep_sample is not capped: a run the caller can
+    read nothing on is `missing`, never a 413 that would say it exists and is big.
+    Every run is above a cap of 0."""
+    monkeypatch.setattr("qiita_control_plane.routes.read_masked.GATE_ROSTER_HARD_CAP", 0)
+    params = {"instrument_run_id": world["hidden_run"]}
+    if with_study:
+        params["study"] = world["qs"]["granted"]
+
+    resp = await _roster(ctx["user"], world["mask"], **params)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["missing"] == [world["hidden_run"]]
+
+
 # ---------------------------------------------------------------------------
 # Roster: refusals and callers
 # ---------------------------------------------------------------------------
@@ -531,9 +602,87 @@ async def test_an_unknown_mask_is_404(ctx, world):
 
 
 async def test_a_roster_above_the_cap_is_413(ctx, world, monkeypatch):
+    """The detail speaks to a person: no "roster", and no query parameter names."""
     monkeypatch.setattr("qiita_control_plane.routes.read_masked.GATE_ROSTER_HARD_CAP", 1)
     resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
     assert resp.status_code == 413, resp.text
+    assert "roster" not in resp.text
+    assert "instrument_run_id" not in resp.text
+
+
+@pytest.mark.parametrize(
+    ("target", "error"),
+    [
+        ("mint_exported_mask_processing", MaskDefinitionNotFound(1)),
+        ("mint_exported_mask_identifiers", IncompleteMintError({})),
+    ],
+)
+async def test_a_mint_racing_a_change_is_409_without_roster_wording(
+    ctx, world, monkeypatch, target, error
+):
+    async def raising(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(f"qiita_control_plane.routes.read_masked.{target}", raising)
+    resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
+    assert resp.status_code == 409, resp.text
+    assert "roster" not in resp.text
+
+
+async def test_a_roster_needs_a_complete_profile(ctx, world):
+    """An incomplete profile is refused before anything is read, so nothing is
+    minted for the samples it names."""
+    from qiita_control_plane.auth.token import mint_api_token
+
+    admin = ctx["admin_session"]["principal_idx"]
+    caller = await seed_user_principal(
+        ctx["pool"],
+        prefix="export-incomplete",
+        suffix=secrets.token_hex(4),
+        profile_complete=False,
+    )
+    await _grant_study_access(
+        ctx,
+        study_idx=world["granted_study_idx"],
+        principal_idx=caller,
+        access_tier=Tier.VIEWER,
+        granted_by_idx=admin,
+    )
+    token, _ = await mint_api_token(
+        ctx["pool"],
+        principal_idx=caller,
+        label="export-incomplete",
+        scopes=[Scope.PREP_SAMPLE_READ],
+    )
+    app.state.pool = ctx["pool"]
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {token}"},
+        ) as client:
+            resp = await _roster(client, world["mask"], study=world["qs"]["granted"])
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["detail"]["reason"] == "profile_incomplete"
+        assert await _live_qp(ctx["pool"], mask_idx=world["mask"]) is None
+        assert (
+            await _live_qm(
+                ctx["pool"],
+                mask_idx=world["mask"],
+                prep_sample_idx=world["done"]["prep_sample_idx"],
+            )
+            is None
+        )
+    finally:
+        # Any handle a wrongly admitted caller minted references them; clear it so
+        # the assertion above, not the teardown, reports the failure.
+        for table in ("exported_identifier", "exported_processing"):
+            await ctx["pool"].execute(
+                f"DELETE FROM qiita.{table} WHERE created_by_idx = $1", caller
+            )
+        for table in ("study_access", "api_token"):
+            await ctx["pool"].execute(f"DELETE FROM qiita.{table} WHERE principal_idx = $1", caller)
+        await delete_principal(ctx["pool"], [caller])
 
 
 async def test_anonymous_is_401(ctx, world):
@@ -626,6 +775,48 @@ async def test_an_unreadable_qm_is_404_like_an_unknown_one(ctx, world):
         assert (await _ticket(ctx["wet"], qm)).status_code == wet_status, gate
 
 
+async def test_the_404_names_the_qm_alone(ctx, world):
+    resp = await _ticket(ctx["user"], "QM999999999")
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["detail"] == "QM999999999 not found"
+
+
+@pytest.mark.parametrize("change", ["retired", "ena_status"])
+@pytest.mark.parametrize("role", ["user", "wet"])
+async def test_a_qm_whose_sample_left_the_selection_is_404_like_an_unknown_one(
+    ctx, world, role, change
+):
+    """The ticket re-applies the roster's selection rule: once a prep_sample is
+    retired, or its sequenced_sample gets an ENA status, its `QM` gets the unknown
+    `QM`'s answer, as the roster no longer lists it."""
+    qm = await _mint_qm(
+        ctx, mask_idx=world["mask"], prep_sample_idx=world["done"]["prep_sample_idx"]
+    )
+    if change == "retired":
+        await ctx["pool"].execute(
+            "UPDATE qiita.prep_sample"
+            " SET retired = true, retired_at = now(), retired_by_idx = $2 WHERE idx = $1",
+            world["done"]["prep_sample_idx"],
+            ctx["admin_session"]["principal_idx"],
+        )
+    else:
+        await ctx["pool"].execute(
+            "UPDATE qiita.sequenced_sample"
+            " SET ena_status = 'suppressed', ena_availability_checked_at = now()"
+            " WHERE prep_sample_idx = $1",
+            world["done"]["prep_sample_idx"],
+        )
+    unknown = "QM999999999"
+    unknown_resp = await _ticket(ctx[role], unknown)
+
+    resp = await _ticket(ctx[role], qm)
+
+    assert resp.status_code == 404, resp.text
+    assert json.dumps(resp.json()).replace(qm, "QM?") == json.dumps(unknown_resp.json()).replace(
+        unknown, "QM?"
+    )
+
+
 @pytest.mark.parametrize("role", ["user", "wet"])
 async def test_a_retired_qm_is_404(ctx, world, role):
     qm = await _mint_qm(
@@ -655,6 +846,8 @@ async def test_a_sample_not_masked_complete_is_409(ctx, world):
     )
     resp = await _ticket(ctx["user"], qm)
     assert resp.status_code == 409, resp.text
+    assert "mask_sample" not in resp.text
+    assert "covering block" not in resp.text
 
 
 async def test_a_qm_whose_gate_row_is_gone_is_409(ctx, world):
@@ -670,6 +863,10 @@ async def test_a_qm_whose_gate_row_is_gone_is_409(ctx, world):
     )
     resp = await _ticket(ctx["user"], qm)
     assert resp.status_code == 409, resp.text
+    reason = resp.json()["detail"]["reason"]
+    assert "mask_sample" not in reason
+    assert "covering block" not in reason
+    assert "None" not in reason  # the no-row case is named, not printed as a state
 
 
 @pytest.mark.parametrize(

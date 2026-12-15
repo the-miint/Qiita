@@ -163,6 +163,7 @@ from ..repositories.mask_definition import (
     transition_mask_definition_status,
 )
 from ..repositories.reference_derivation import get_derivation
+from ..repositories.sequenced_sample import ACTIVE_ROSTER_ROW
 from ..repositories.syndna_read_count import (
     fetch_mask_syndna_references,
     fetch_syndna_export_roster,
@@ -1076,21 +1077,26 @@ _EXPORT_TICKET_TTL_SECONDS = 3600
 
 # The prep_samples a roster's names select: sequenced, non-retired, available at ENA
 # (or never checked), and matching every name given (a NULL parameter matches all).
-# `$1` a study_idx, `$2` biosample_idxs, `$3` a sequencing_run_idx, `$4` the limit.
+# A sequenced_sample on no pool is on no run, so only the run filter excludes it.
+# `$1` a study_idx, `$2` biosample_idxs, `$3` a sequencing_run_idx, `$4` the limit
+# (NULL reads every row).
 _EXPORT_SELECTION_SQL = (
     "SELECT ps.idx AS prep_sample_idx, bs.biosample_accession,"
-    "       ee.export_entity_id AS biosample_export_entity_id"
+    "       ee.export_entity_id AS biosample_export_entity_id,"
+    "       eps.export_prep_sample_id AS prep_sample_export_id"
     "  FROM qiita.sequenced_sample ss"
     "  JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
     "  JOIN qiita.biosample bs ON bs.idx = ps.biosample_idx"
     "  JOIN qiita.exported_entity ee ON ee.biosample_idx = bs.idx"
-    "  JOIN qiita.sequenced_pool sp ON sp.idx = ss.sequenced_pool_idx"
+    "  JOIN qiita.exported_prep_sample eps ON eps.prep_sample_idx = ps.idx AND NOT eps.retired"
     " WHERE NOT ps.retired AND ss.ena_status IS NULL"
     "   AND ($1::bigint IS NULL OR EXISTS ("
     "        SELECT 1 FROM qiita.prep_sample_to_study pts"
     "         WHERE pts.prep_sample_idx = ps.idx AND pts.study_idx = $1 AND NOT pts.retired))"
     "   AND ($2::bigint[] IS NULL OR ps.biosample_idx = ANY($2::bigint[]))"
-    "   AND ($3::bigint IS NULL OR sp.sequencing_run_idx = $3)"
+    "   AND ($3::bigint IS NULL OR EXISTS ("
+    "        SELECT 1 FROM qiita.sequenced_pool sp"
+    "         WHERE sp.idx = ss.sequenced_pool_idx AND sp.sequencing_run_idx = $3))"
     " ORDER BY ps.idx"
     " LIMIT $4"
 )
@@ -1102,23 +1108,25 @@ async def _select_for_export(
     study_idx: int | None = None,
     biosample_idxs: list[int] | None = None,
     sequencing_run_idx: int | None = None,
+    capped: bool = True,
 ) -> list[asyncpg.Record]:
-    """The prep_samples the names select (`_EXPORT_SELECTION_SQL`), 413 above
+    """The prep_samples the names select (`_EXPORT_SELECTION_SQL`). Capped, 413 above
     GATE_ROSTER_HARD_CAP rather than a short list, as the client writes one file set
-    from the whole roster."""
+    from the whole roster. Uncapped for a probe that narrows before it counts, so
+    that its answer says nothing about rows the caller cannot read."""
     rows = await conn.fetch(
         _EXPORT_SELECTION_SQL,
         study_idx,
         biosample_idxs,
         sequencing_run_idx,
-        GATE_ROSTER_HARD_CAP + 1,
+        GATE_ROSTER_HARD_CAP + 1 if capped else None,
     )
-    if len(rows) > GATE_ROSTER_HARD_CAP:
+    if capped and len(rows) > GATE_ROSTER_HARD_CAP:
         raise HTTPException(
             status_code=413,
             detail=(
-                f"more than {GATE_ROSTER_HARD_CAP} prep_samples match; narrow with study,"
-                " biosample or instrument_run_id"
+                f"more than {GATE_ROSTER_HARD_CAP} prep_samples match; name fewer, by"
+                " study, biosample or run"
             ),
         )
     return rows
@@ -1142,7 +1150,7 @@ async def _mint_export_handles(
         resolved.values(),
         caller=caller,
         include_deprecated=include_deprecated,
-        while_reading="the roster was read",
+        while_reading="the selection was read",
     )
     by_mask: dict[int, list[int]] = {}
     for prep_sample_idx, mask_idx in resolved.items():
@@ -1166,7 +1174,8 @@ async def _mint_export_handles(
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    f"mask {mask_idx}, or a run under it, changed while the roster was read; retry"
+                    f"mask {mask_idx}, or a run under it, changed while the selection was"
+                    " read; retry"
                 ),
             ) from exc
         export_ids.update({r["prep_sample_idx"]: r["export_id"] for r in rows})
@@ -1181,7 +1190,7 @@ async def _mint_export_handles(
 async def get_masked_read_export_roster(
     pool: asyncpg.Pool = Depends(get_db_pool),
     snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
-    caller: HumanUser = Depends(require_human),
+    caller: HumanUser = Depends(require_complete_profile),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
     mask_idx: int = Query(gt=0),
     study: StudyExportEntityId | None = Query(
@@ -1289,7 +1298,7 @@ async def get_masked_read_export_roster(
             on_run = (
                 []
                 if run_idx is None
-                else await _select_for_export(conn, sequencing_run_idx=run_idx)
+                else await _select_for_export(conn, sequencing_run_idx=run_idx, capped=False)
             )
             if not await keep_readable_prep_samples(conn, caller=caller, rows=on_run):
                 missing.append(instrument_run_id)
@@ -1324,6 +1333,7 @@ async def get_masked_read_export_roster(
     for r in selected:
         ps = r["prep_sample_idx"]
         names = {
+            "prep_sample_export_id": r["prep_sample_export_id"],
             "biosample_export_entity_id": r["biosample_export_entity_id"],
             "biosample_accession": r["biosample_accession"],
         }
@@ -1367,10 +1377,11 @@ async def create_masked_read_export_ticket(
     sample, just before streaming it.
 
     **Access first, and a refusal of access is a 404.** An unknown `QM`, a retired
-    one, an alignment-kind one, and one naming a prep_sample the caller may not read
-    (`Tier.VIEWER` on every study it is linked to) get the same answer, so the route
-    tells nobody whether a `QM` exists, or whether a sample they cannot read is
-    masked or complete.
+    one, an alignment-kind one, one whose prep_sample the roster no longer selects
+    (retired, or ENA-flagged: `ACTIVE_ROSTER_ROW`), and one naming a prep_sample the
+    caller may not read (`Tier.VIEWER` on every study it is linked to) get the same
+    answer, so the route tells nobody whether a `QM` exists, or whether a sample they
+    cannot read is masked or complete.
 
     Then, as for every `read_masked` ticket: a deprecated mask is 409 unless
     `include_deprecated` (`deprecated_read`), and with it the prep_sample must
@@ -1383,11 +1394,14 @@ async def create_masked_read_export_ticket(
     The signed filter is re-asserted non-empty before signing (the module docstring
     says why).
     """
-    not_found = HTTPException(status_code=404, detail=f"masked sample {body.export_id} not found")
+    not_found = HTTPException(status_code=404, detail=f"{body.export_id} not found")
     async with snapshot() as conn:
         handle = await conn.fetchrow(
-            "SELECT prep_sample_idx, mask_idx FROM qiita.exported_identifier"
-            " WHERE export_id = $1 AND NOT retired AND mask_idx IS NOT NULL",
+            "SELECT ei.prep_sample_idx, ei.mask_idx FROM qiita.exported_identifier ei"
+            "  JOIN qiita.prep_sample ps ON ps.idx = ei.prep_sample_idx"
+            "  JOIN qiita.sequenced_sample ss ON ss.prep_sample_idx = ps.idx"
+            " WHERE ei.export_id = $1 AND NOT ei.retired AND ei.mask_idx IS NOT NULL"
+            f"   AND {ACTIVE_ROSTER_ROW}",
             body.export_id,
         )
         if handle is None:
@@ -1413,11 +1427,13 @@ async def create_masked_read_export_ticket(
                 status_code=409,
                 detail={
                     "reason": (
-                        f"{body.export_id} is not masked-complete under mask {mask_idx}"
-                        f" (mask_sample.state={row['mask_state']!r}): a covering block is"
-                        " still in flight, or the run was withdrawn as untrustworthy"
-                        " ('invalidated'). Its masked reads would be partial or unfit."
-                        " A withdrawn run is not retryable."
+                        f"{body.export_id} has no masked reads under mask {mask_idx}: no run"
+                        " of the mask has covered its prep_sample."
+                        if row["mask_state"] is None
+                        else f"{body.export_id} is not masked-complete under mask {mask_idx}"
+                        f" (state {row['mask_state']!r}): its masking run is still going, or"
+                        " was withdrawn as untrustworthy ('invalidated'). Its masked reads"
+                        " would be partial or unfit. A withdrawn run is not retryable."
                     ),
                     "export_id": body.export_id,
                     "mask_idx": mask_idx,

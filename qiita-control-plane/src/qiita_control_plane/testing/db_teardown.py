@@ -60,6 +60,7 @@ SWEEP_TIERS = (
         ("exported_entity", (("biosample_idx", BIOSAMPLE), ("study_idx", STUDY))),
         ("exported_feature", (("genome_idx", GENOME_OF_PREP_SAMPLE),)),
         ("exported_identifier", (("prep_sample_idx", PREP_SAMPLE),)),
+        ("exported_prep_sample", (("prep_sample_idx", PREP_SAMPLE),)),
         ("feature_genome", (("genome_idx", GENOME_OF_PREP_SAMPLE),)),
         ("genome_derivation", (("genome_idx", GENOME_OF_PREP_SAMPLE),)),
         ("mask_sample", (("prep_sample_idx", PREP_SAMPLE),)),
@@ -323,10 +324,20 @@ async def delete_principal(pool: asyncpg.Pool, principal_idxs: int | Iterable[in
 
     Runs last in a teardown: every table the caller created referencing a
     principal must already be gone, since those references are RESTRICT.
+
+    One kind of row no caller records goes here too: the `QL` handle of a
+    prep_sample deleted outside the sweep (a pool delete, a cascade). It outlives
+    its prep_sample, retired and detached, still attributed to the principal that
+    created the prep_sample, so nothing the sweep is given reaches it.
     """
     named = _as_idx_list(principal_idxs)
     if not named:
         return
+    await pool.execute(
+        "DELETE FROM qiita.exported_prep_sample"
+        " WHERE created_by_idx = ANY($1::bigint[]) AND prep_sample_idx IS NULL",
+        named,
+    )
     await pool.execute("DELETE FROM qiita.user WHERE principal_idx = ANY($1::bigint[])", named)
     await delete_idxs(pool, "principal", named)
 

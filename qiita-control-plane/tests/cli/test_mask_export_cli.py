@@ -124,6 +124,11 @@ def _biosample_handle(prep_sample_idx: int) -> str:
     return f"QB{700 + prep_sample_idx}"
 
 
+def _prep_sample_handle(prep_sample_idx: int) -> str:
+    """The fake roster's `QL` for `prep_sample_idx`."""
+    return f"QL{600 + prep_sample_idx}"
+
+
 def _public_resolution(state, definition_idx, reason=None) -> dict:
     """A resolution as the ticket route's 409 serves it: without the prep_sample's idx
     or a work ticket's."""
@@ -140,10 +145,10 @@ def _fake_masked_export_http(manifest):
 
     A fixture sample without a `resolution` is processed under the named mask. The
     roster GET names each processed sample by `_sample_handle` (its `QM`),
-    `_mask_handle` of the mask it resolved to (its `QP`) and `_biosample_handle`, and
-    lists the rest in `left_out` with their state and reason. The ticket POST maps the
-    `QM` back to its `(prep_sample_idx, mask_idx)` pair and encodes it as the ticket
-    bytes, which the fake Flight client reads.
+    `_mask_handle` of the mask it resolved to (its `QP`), `_prep_sample_handle` and
+    `_biosample_handle`, and lists the rest in `left_out` with their state and reason.
+    The ticket POST maps the `QM` back to its `(prep_sample_idx, mask_idx)` pair and
+    encodes it as the ticket bytes, which the fake Flight client reads.
 
     The returned function carries `pairs` (QM -> pair) and `tickets` (the pair of
     each ticket POST, in order)."""
@@ -158,6 +163,7 @@ def _fake_masked_export_http(manifest):
             ps, SampleResolutionState.PROCESSED, manifest["mask_idx"]
         )
         names = {
+            "prep_sample_export_id": _prep_sample_handle(ps),
             "biosample_export_entity_id": _biosample_handle(ps),
             "biosample_accession": s["biosample_accession"],
         }
@@ -787,6 +793,7 @@ def test_mask_export_aborts_on_null_accession(monkeypatch, tmp_path, capsys):
     err = capsys.readouterr().err
     assert "biosample_accession" in err
     assert "QB743" in err  # names the offending biosample
+    assert "QL643 (QB743)" in err  # and the prep_sample, by its QL
     assert list(out_dir.iterdir()) == []  # nothing written
 
 
@@ -840,6 +847,7 @@ def test_mask_export_aborts_on_unsafe_accession(monkeypatch, tmp_path, capsys):
     assert rc == 1
     err = capsys.readouterr().err
     assert "QB799" in err  # names the offending biosample
+    assert "QL699 (QB799)" in err  # by its QL, without the unusable accession
     assert list(out_dir.iterdir()) == []
 
 
@@ -1067,8 +1075,8 @@ def test_mask_export_exports_each_processed_sample_from_its_mask(monkeypatch, tm
     captured = capsys.readouterr()
     assert "exported 2 prep_sample(s)" in captured.out
     assert "not exported: 2 prep_sample(s)" in captured.err
-    assert "QB744 (SAMN_C): incomplete (in_progress)" in captured.err
-    assert "QB745: not_processed (no_run)" in captured.err
+    assert "QL644 (QB744, SAMN_C): incomplete (in_progress)" in captured.err
+    assert "QL645 (QB745): not_processed (no_run)" in captured.err
     assert "work_ticket" not in captured.err
 
 
@@ -1131,7 +1139,7 @@ def test_mask_export_a_ticket_refused_partway_is_left_out(monkeypatch, tmp_path,
     assert fake_cls.instances[0].do_get_calls == [43]
     assert sorted(_read_export_manifest(out_dir)) == ["SAMN_B.QM543.parquet"]
     err = capsys.readouterr().err
-    assert "QB742 (SAMN_A): incomplete (in_progress), mask 12" in err
+    assert "QL642 (QB742, SAMN_A): incomplete (in_progress), mask 12" in err
     assert "refused: incomplete" in err
     assert cli.main(_export_argv(out_dir, "parquet", "--allow-partial")) == 0
 
@@ -1179,6 +1187,22 @@ def test_mask_export_refused_roster_is_one_error(monkeypatch, tmp_path, capsys):
     assert cli.main(_export_argv(out_dir)) == 1
     assert "http error 409" in capsys.readouterr().err
     assert list(out_dir.iterdir()) == []
+
+
+def test_mask_export_a_reply_without_decisions_is_one_error(monkeypatch, tmp_path, capsys):
+    """A server reply with no `decisions` ends the run before anything is written,
+    with an error that does not speak of a "roster"."""
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli import user as cli
+
+    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    served = _fake_masked_export_http({**_ONE_SAMPLE_ROSTER, "decisions": None})
+    monkeypatch.setattr(_common.httpx, "request", served)
+    out_dir = tmp_path / "exp"
+    assert cli.main(_export_argv(out_dir)) == 1
+    err = capsys.readouterr().err
+    assert "decisions" in err and "roster" not in err
+    assert served.tickets == []
 
 
 def _record(out_dir, name, export_processing_id):
@@ -1439,7 +1463,8 @@ def test_mask_export_adopted_file_of_a_refused_sample_is_listed(monkeypatch, tmp
     assert cli.main(_export_argv(out_dir, "parquet", "--adopt-unrecorded")) == 1
     err = capsys.readouterr().err
     assert "left 1 unrecorded export file(s) in place" in err and "SAMN_A.QM542.parquet" in err
-    assert "mask_sample.state='invalidated'" in err
+    assert "QL642 (QB742, SAMN_A): refused, not masked-complete under mask 3 (invalidated)" in err
+    assert "mask_sample" not in err
 
 
 def test_mask_export_an_empty_or_new_directory_needs_no_flag(monkeypatch, tmp_path):

@@ -62,6 +62,7 @@ _MANUAL_TEARDOWN_ROWS = (
     ("biosample_to_study", "study_idx = $1", "study_idx"),
     ("exported_entity", "biosample_idx = $1", "biosample_idx"),
     ("exported_entity", "study_idx = $1", "study_idx"),
+    ("exported_prep_sample", "prep_sample_idx = $1", "prep_sample_idx"),
     ("prep_sample", "idx = $1", "prep_sample_idx"),
     ("biosample", "idx = $1", "biosample_idx"),
     ("study", "idx = $1", "study_idx"),
@@ -237,7 +238,7 @@ async def test_assert_entity_graph_swept_names_the_table_the_sweep_missed(postgr
     has to fail naming that table rather than as an FK violation three
     statements later.
     """
-    with pytest.raises(EntityGraphNotSweptError, match="sequenced_sample"):
+    with pytest.raises(EntityGraphNotSweptError, match="exported_prep_sample"):
         await assert_entity_graph_swept(
             postgres_pool,
             study_idxs=[],

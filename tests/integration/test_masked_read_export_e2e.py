@@ -576,7 +576,15 @@ async def test_masked_read_export_e2e_across_a_mask_group(
     assert rc == 0
     captured = capsys.readouterr()
     assert "exported 2 prep_sample(s)" in captured.out
-    assert f"{g['s_3']['qb']} ({g['s_3']['accession']}): not_processed (no_run)" in captured.err
+    ql_3 = await postgres_pool.fetchval(
+        "SELECT export_prep_sample_id FROM qiita.exported_prep_sample"
+        " WHERE prep_sample_idx = $1 AND NOT retired",
+        ps_3,
+    )
+    assert (
+        f"{ql_3} ({g['s_3']['qb']}, {g['s_3']['accession']}): not_processed (no_run)"
+        in captured.err
+    )
     name_1 = f"{g['accession']}.{await _export_id(postgres_pool, mask_1, ps_1)}.parquet"
     name_2 = f"{g['s_2']['accession']}.{await _export_id(postgres_pool, mask_2, ps_2)}.parquet"
     idxs = {str(i) for i in (g["run_idx"], g["pool_idx"], ps_1, ps_2, ps_3, mask_1, mask_2)}

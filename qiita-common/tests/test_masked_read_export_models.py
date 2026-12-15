@@ -6,9 +6,17 @@ from __future__ import annotations
 import typing
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from qiita_common.models import MaskedReadDoGetTicketRequest, MaskedReadExportRoster
+from qiita_common.models import (
+    MaskedReadDoGetTicketRequest,
+    MaskedReadExportLeftOut,
+    MaskedReadExportRoster,
+    MaskedReadExportRosterSample,
+    PrepSampleExportId,
+    SampleResolutionReason,
+    SampleResolutionState,
+)
 
 # The internal idxs that name study data. A mask's idx names a global config, so
 # `mask_idx` is not among them.
@@ -60,3 +68,41 @@ def _field_names(model: type[BaseModel], seen: set[type] | None = None) -> set[s
 
 def test_the_roster_carries_no_study_data_idx():
     assert not _field_names(MaskedReadExportRoster) & _STUDY_DATA_IDX_FIELDS
+
+
+_PREP_SAMPLE_HANDLE = TypeAdapter(PrepSampleExportId)
+
+
+def test_a_prep_sample_handle_is_a_ql():
+    assert _PREP_SAMPLE_HANDLE.validate_python("QL12") == "QL12"
+
+
+@pytest.mark.parametrize("bad", ["QM12", "QB12", "QS12", "QL", "QL-1", "ql12", "12", " QL12"])
+def test_a_prep_sample_handle_refuses_anything_but_a_ql(bad):
+    with pytest.raises(ValidationError):
+        _PREP_SAMPLE_HANDLE.validate_python(bad)
+
+
+def test_a_roster_entry_names_its_prep_sample_by_its_ql():
+    """A biosample can have several prep_samples, so each entry carries the
+    prep_sample's own handle beside its biosample's."""
+    sample = MaskedReadExportRosterSample(
+        export_id="QM1",
+        export_processing_id="QP2",
+        prep_sample_export_id="QL3",
+        biosample_export_entity_id="QB4",
+        biosample_accession="SAMN_A",
+    )
+    left_out = MaskedReadExportLeftOut(
+        prep_sample_export_id="QL5",
+        biosample_export_entity_id="QB4",
+        biosample_accession="SAMN_A",
+        state=SampleResolutionState.NOT_PROCESSED,
+        reason=SampleResolutionReason.NO_RUN,
+    )
+    assert (sample.prep_sample_export_id, left_out.prep_sample_export_id) == ("QL3", "QL5")
+
+
+@pytest.mark.parametrize("model", [MaskedReadExportRosterSample, MaskedReadExportLeftOut])
+def test_a_roster_entry_requires_a_ql(model):
+    assert model.model_fields["prep_sample_export_id"].is_required()
