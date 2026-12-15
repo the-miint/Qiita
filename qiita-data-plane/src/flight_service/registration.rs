@@ -804,10 +804,7 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
             // Replace-by-key runs as its OWN pass, ahead of every add: one statement
             // per target table over all the files headed for it, so no delete can
             // touch a row this same registration already added. The deletes run at
-            // the pool's threads: they hold the lake-wide lock, and a delete scans
-            // every file its keys do not prune. Measured on DuckDB 2.0.0, 200,000 keys
-            // spread over a 50M-row table took 423 ms to delete at one thread and
-            // 118 ms at six.
+            // the pool's threads (`LakeWriter::delete_at_pool_threads` says why).
             let mut replaced: BTreeMap<&'static str, usize> = BTreeMap::new();
             for (entry, dests) in &incoming {
                 let sql = replace_key_delete_sql(entry.table, entry.key, dests.len());

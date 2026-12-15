@@ -601,8 +601,8 @@ const LAKE_WRITE_SETTINGS: &str = "SET threads=1; SET preserve_insertion_order=t
 /// handed a read's connection; it does not stop SQL that writes being run on a
 /// `PooledConnection` directly.
 ///
-/// A DELETE can run at the pool's threads through `delete_at_pool_threads`;
-/// everything else on the borrow runs at one.
+/// Every DELETE on the borrow runs at the pool's threads through
+/// `delete_at_pool_threads`; everything else runs at one.
 pub struct LakeWriter {
     conn: WriterConnection,
     /// The pool's thread count, which `delete_at_pool_threads` runs at.
@@ -634,6 +634,11 @@ impl LakeWriter {
     /// else is refused, since an INSERT at more than one thread would. The return to
     /// one thread is checked, and its failure is reported even when the DELETE failed
     /// too: a borrow left at the pool's threads would run its next INSERT at them.
+    ///
+    /// A delete scans every file its keys do not prune, and the replace-by-key and
+    /// reference deletes run under the lake-wide lock. Measured on DuckDB 2.0.0 with a
+    /// local Postgres catalog (Apple M4 Max), 200,000 keys spread over a 30M-row,
+    /// 100-file table deleted in 295 ms at one thread and 105 ms at six.
     pub(crate) fn delete_at_pool_threads(
         &self,
         sql: &str,
