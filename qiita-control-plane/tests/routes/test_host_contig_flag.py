@@ -19,7 +19,7 @@ from qiita_common.api_paths import (
 from qiita_common.models import ReferenceStatus
 
 from qiita_control_plane.testing.db_seeds import (
-    delete_host_reference_graph,
+    delete_derived_reference_graph,
     respond_during_reference_delete,
     seed_bare_feature,
     seed_bare_reference,
@@ -47,7 +47,7 @@ async def ctx(role_keyed_clients):
 
     yield {**role_keyed_clients, "host_idx": host_idx, "features": features, "refs": created_refs}
 
-    await delete_host_reference_graph(pool, created_refs)
+    await delete_derived_reference_graph(pool, created_refs)
 
 
 def _url(reference_idx: int) -> str:

@@ -154,12 +154,12 @@ def _inputs(module, tmp_path, roster, masked=()):
 @pytest.fixture
 def stage(tmp_path, monkeypatch):
     """Run reference_derive; returns (outputs, captured stream args)."""
-    from qiita_compute_orchestrator.jobs import reference_derive
+    from qiita_compute_orchestrator.jobs import _derived_taxonomy, reference_derive
 
     def _run(roster=_ROSTER, taxonomy=_TAXONOMY, masked=()):
         captured: dict = {}
         monkeypatch.setattr(
-            reference_derive,
+            _derived_taxonomy,
             "open_reference_taxonomy_stream",
             _fake_stream(
                 _taxonomy(tmp_path / "src" / "taxonomy.parquet", taxonomy),
@@ -637,3 +637,71 @@ def test_roster_whose_only_survivors_are_masked_keeps_them(copy_chunks):
     roster = [_masked_roster()[2], (4, True)]
     out, _ = copy_chunks(roster=roster, masked=[_MASKED_COPY])
     assert _rows(out["reference_sequence_chunks"], "feature_idx") == [(77,)]
+
+
+# ---------------------------------------------------------------------------
+# reference_subset_derive: a genome-subset derivation, nothing masked
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def stage_subset(tmp_path, monkeypatch):
+    """Run reference_subset_derive; returns (outputs, captured stream args)."""
+    from qiita_compute_orchestrator.jobs import _derived_taxonomy, reference_subset_derive
+
+    def _run(roster=_ROSTER, taxonomy=_TAXONOMY):
+        captured: dict = {}
+        monkeypatch.setattr(
+            _derived_taxonomy,
+            "open_reference_taxonomy_stream",
+            _fake_stream(
+                _taxonomy(tmp_path / "src" / "taxonomy.parquet", taxonomy),
+                captured,
+                "taxonomy",
+                "reference_taxonomy",
+            ),
+        )
+        inputs = _inputs(reference_subset_derive, tmp_path, roster)
+        out = asyncio.run(reference_subset_derive.execute(inputs, tmp_path / "stage"))
+        return out, captured
+
+    return _run
+
+
+def test_a_subset_stages_membership_and_taxonomy_of_the_kept_features(stage_subset):
+    out, captured = stage_subset()
+    staging = out["staging_dir"]
+    assert sorted(p.name for p in staging.iterdir()) == [
+        "reference_membership.parquet",
+        "reference_taxonomy.parquet",
+    ]
+    assert _rows(staging / "reference_membership.parquet") == [(DERIVED, 1), (DERIVED, 2)]
+    taxonomy = _rows(staging / "reference_taxonomy.parquet")
+    assert taxonomy == [(DERIVED, f, *_TAXONOMY[f]) for f in (1, 2)]
+    assert captured["taxonomy"] == {"reference_idx": SOURCE}
+
+
+def test_a_subset_of_a_source_with_no_taxonomy_stages_none(stage_subset):
+    """A source loaded without taxonomy streams none; its subset gets none, where a
+    host derivation (`test_stage_refuses_taxonomy_that_disagrees_with_the_roster`)
+    refuses."""
+    out, _ = stage_subset(taxonomy={})
+    staging = out["staging_dir"]
+    assert sorted(p.name for p in staging.iterdir()) == ["reference_membership.parquet"]
+    assert _rows(staging / "reference_membership.parquet") == [(DERIVED, 1), (DERIVED, 2)]
+
+
+@pytest.mark.parametrize(
+    ("roster", "message"),
+    [
+        ([(1, True), (2, True)], "keeps nothing"),
+        ([(1, False), (2, False)], "excludes nothing"),
+        ([(1, False), (1, True)], "lists a feature more than once"),
+    ],
+)
+def test_a_subset_roster_that_cannot_describe_a_derivation_is_refused(
+    stage_subset, tmp_path, roster, message
+):
+    with pytest.raises(ValueError, match=message):
+        stage_subset(roster=roster)
+    assert not (tmp_path / "stage" / "staging").exists()

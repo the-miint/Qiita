@@ -699,6 +699,6 @@ def _refuse_a_tree_other_than_the_jplaces(conn: duckdb.DuckDBPyConnection, phylo
             " tree's nodes have no node in it with the same edge number, parent edge number"
             " and tip name and a branch length within"
             f" {BRANCH_LENGTH_RELATIVE_TOLERANCE:g} of the larger length (e.g. {diff.examples}). "
-            "A jplace's edge_nums name edges of its own tree, so load that tree, `{N}` "
-            "decorations included"
+            "A jplace's edge_nums name edges of its own tree, so load that tree, edge "
+            "numbers included"
         )

@@ -1,5 +1,5 @@
-"""Unit tests for `qiita reference derivation` and `qiita reference derive-host` (no
-DB, no server)."""
+"""Unit tests for `qiita reference derivation`, `qiita reference derive-host` and
+`qiita reference derive-genome-subset` (no DB, no server)."""
 
 import json
 import logging
@@ -9,11 +9,13 @@ import pytest
 from qiita_common.api_paths import (
     URL_REFERENCE_DERIVATION,
     URL_REFERENCE_DERIVE,
+    URL_REFERENCE_DERIVE_GENOME_SUBSET,
     URL_REFERENCE_INDEX,
     URL_WORK_TICKET_BY_IDX,
     URL_WORK_TICKET_PREFIX,
 )
 from qiita_common.models import (
+    GENOME_SUBSET,
     HOST_CONTIG_EXCLUSION,
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
@@ -95,6 +97,17 @@ def _transport(indexes, *, submit_status=202):
                     "source_reference_idx": SOURCE,
                     "method": HOST_CONTIG_EXCLUSION,
                     "excluded": [],
+                },
+            )
+        if path == URL_REFERENCE_DERIVE_GENOME_SUBSET.format(reference_idx=SOURCE):
+            return httpx.Response(
+                201,
+                json={
+                    "reference_idx": DERIVED,
+                    "source_reference_idx": SOURCE,
+                    "method": GENOME_SUBSET,
+                    "excluded": [],
+                    "kept_genome_count": len(body["genome_source_ids"]),
                 },
             )
         if path == URL_WORK_TICKET_PREFIX:
@@ -258,3 +271,103 @@ def test_user_parser_wires_derive_host():
         False,
         None,
     )
+
+
+# =============================================================================
+# derive-genome-subset
+# =============================================================================
+
+
+async def _derive_subset(*, submit_status=202, ids=("G000000001", "G000000002")):
+    from qiita_control_plane.cli._reference_derivation import do_genome_subset_derive
+
+    transport, calls = _transport([], submit_status=submit_status)
+    async with httpx.AsyncClient(transport=transport, base_url="http://cp.test") as http:
+        result = await do_genome_subset_derive(
+            http=http,
+            token="t",
+            source_reference_idx=SOURCE,
+            name="web-of-life",
+            version="3-rc4-ani95",
+            genome_source="genbank",
+            genome_source_ids=list(ids),
+            poll_interval_seconds=0,
+        )
+    return result, calls
+
+
+async def test_derive_genome_subset_derives_then_submits_the_workflow():
+    from qiita_control_plane.cli._reference_derivation import (
+        GENOME_SUBSET_DERIVE_ACTION_ID,
+        GENOME_SUBSET_DERIVE_ACTION_VERSION,
+    )
+
+    result, calls = await _derive_subset()
+    assert [(m, p) for m, p, _ in calls] == [
+        ("POST", URL_REFERENCE_DERIVE_GENOME_SUBSET.format(reference_idx=SOURCE)),
+        ("POST", URL_WORK_TICKET_PREFIX),
+        ("GET", URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=TICKET)),
+    ]
+    assert calls[0][2] == {
+        "name": "web-of-life",
+        "version": "3-rc4-ani95",
+        "genome_source": "genbank",
+        "genome_source_ids": ["G000000001", "G000000002"],
+    }
+    assert _submitted(calls) == {
+        "action_id": GENOME_SUBSET_DERIVE_ACTION_ID,
+        "action_version": GENOME_SUBSET_DERIVE_ACTION_VERSION,
+        "scope_target": {"kind": ScopeTargetKind.REFERENCE, "reference_idx": DERIVED},
+        "action_context": {"source_reference_idx": SOURCE},
+    }
+    assert (result["reference_idx"], result["work_ticket_idx"]) == (DERIVED, TICKET)
+
+
+async def test_derive_genome_subset_names_the_reference_a_failed_submit_leaves(caplog):
+    with caplog.at_level(logging.ERROR), pytest.raises(httpx.HTTPStatusError):
+        await _derive_subset(submit_status=422)
+    assert f"reference {DERIVED}" in caplog.text
+    assert "reference-genome-subset-derive" in caplog.text
+
+
+def test_genome_list_reads_one_id_per_line(tmp_path):
+    from qiita_control_plane.cli._reference_derivation import read_genome_list
+
+    path = tmp_path / "list.txt"
+    path.write_text("G000000001\n\n G000000002 \n  \n")
+    assert read_genome_list(str(path)) == ["G000000001", "G000000002"]
+    path.write_text("G000000001\td__Bacteria;p__X\n")
+    with pytest.raises(ValueError, match="more than one genome id"):
+        read_genome_list(str(path))
+    path.write_text("\n\n")
+    with pytest.raises(ValueError, match="names no genome"):
+        read_genome_list(str(path))
+
+
+def test_user_parser_wires_derive_genome_subset():
+    from qiita_control_plane.cli import _reference_derivation as rd
+    from qiita_control_plane.cli.user._parser import _build_parser
+
+    args = _build_parser().parse_args(
+        [
+            "reference",
+            "derive-genome-subset",
+            "--source-reference-idx",
+            "18",
+            "--name",
+            "web-of-life",
+            "--version",
+            "3-rc4-ani95",
+            "--genome-source",
+            "genbank",
+            "--genome-list",
+            "ani95.txt",
+        ]
+    )
+    assert args.handler is rd._handle_derive_genome_subset
+    assert (args.source_reference_idx, args.name, args.version) == (
+        18,
+        "web-of-life",
+        "3-rc4-ani95",
+    )
+    assert (args.genome_source, args.genome_list, args.no_watch) == ("genbank", "ani95.txt", False)
