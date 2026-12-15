@@ -344,11 +344,10 @@ fn block_read_source(table: &str) -> Option<&'static str> {
 pub(super) const EXPORT_READ_COLUMNS: &str =
     "prep_sample_idx, sequence_idx, read_id, sequence1, qual1, sequence2, qual2";
 
-/// Build a block's `read` WHERE clause from its members. The ONE translator from
+/// Build a block's `read` WHERE clause from its members. The one translator from
 /// block members to SQL: the block-read DoGet selectors (`build_block_read_query`)
 /// and the block DELETE actions all go through it, so a block's read footprint and
-/// its delete footprint cannot drift, and the pushdown performance-assessment test
-/// exercises the EXACT predicate they emit rather than a hand-written copy.
+/// its delete footprint cannot drift.
 ///
 /// Two coarse conjuncts drive pruning (both are top-level, so DuckDB pushes them
 /// to the scan): `prep_sample_idx IN (...)` prunes DuckLake data files by their
