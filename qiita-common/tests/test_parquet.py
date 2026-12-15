@@ -275,6 +275,9 @@ def test_parquet_source_reads_a_file_or_a_directory_of_parts(tmp_path):
                 f"COPY (SELECT range AS v FROM range({i * 10}, {i * 10 + 4})) "
                 f"TO '{parts / f'part_{i:05d}.parquet'}' (FORMAT PARQUET)"
             )
+        # Only the directory's own parts: a bare directory would also read a nested one.
+        (parts / "sub").mkdir()
+        con.execute(f"COPY (SELECT 1 AS v) TO '{parts / 'sub' / 'p.parquet'}' (FORMAT PARQUET)")
 
         def count(path: Path) -> int:
             sql = f"SELECT count(*) FROM read_parquet('{parquet_source(path)}')"
