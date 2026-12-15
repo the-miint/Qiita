@@ -357,9 +357,8 @@ def load_jplace(
         f"CREATE TEMP TABLE {tree_table} AS SELECT * FROM read_newick(?)", [str(tree_path)]
     )
     tree_path.unlink()
-    # Every edge must carry its `{N}`, or a placement on it could not name it.
-    # `read_newick` reads an edge number written `[N]`, as some jplace writers do, as a
-    # comment (duckdb-miint#419), so such a tree arrives here with none.
+    # Every edge must carry its edge number, `{N}` or `[N]`, or a placement on it could
+    # not name it.
     unnumbered, edges = conn.execute(
         f"SELECT count(*) FILTER (WHERE edge_id IS NULL), count(*) FROM {tree_table}"
         " WHERE parent_index IS NOT NULL"
@@ -367,6 +366,5 @@ def load_jplace(
     if unnumbered:
         raise ValueError(
             f"{jplace_path}: {unnumbered} of the {edges} edges in the jplace's tree carry no "
-            "{N} edge number, so the tree is refused; number every edge {N}. An edge number "
-            "written [N] does not count: read_newick takes it as a comment (duckdb-miint#419)"
+            "edge number, so the tree is refused; number every edge {N} or [N]"
         )
