@@ -27,9 +27,8 @@ IPC_COMPRESSION_NONE = "none"
 # `DOGET_ROW_COUNT_KEY` in `qiita-data-plane/src/flight_service/doget.rs`.
 DOGET_ROW_COUNT_KEY = "row_count"
 
-# The DoGet ticket table of a reference's per-feature sequence rows: `feature_idx`,
-# `sequence_hash`, `sequence_length_bp`. The data plane names it in its own
-# allowlists (`qiita-data-plane/src/flight_service/query.rs`).
+# The DoGet ticket table of a reference's per-feature sequence rows. The data plane
+# names it in its own allowlists (`qiita-data-plane/src/flight_service/query.rs`).
 REFERENCE_SEQUENCES_TABLE = "reference_sequences"
 
 

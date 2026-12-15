@@ -31,6 +31,7 @@ from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_TABLE,
 )
 from qiita_common.backend_failure import FailureKind
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.flight_stream import StreamRowCountMismatch
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 from qiita_common.testing.flight import DoGetServer
@@ -328,7 +329,7 @@ async def test_open_alignment_stream_composes_ticket_and_stream(monkeypatch):
         # lengths are read, so the stream is projected to them.
         (
             "open_reference_sequences_stream",
-            "reference_sequences",
+            REFERENCE_SEQUENCES_TABLE,
             "reference_lengths",
             ("feature_idx", "sequence_length_bp"),
         ),

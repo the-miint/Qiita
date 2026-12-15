@@ -282,7 +282,8 @@ fn send_query_batches(
 /// one. DuckDB yields one 2048-row chunk per `step`, a few hundred KB of alignment
 /// rows. Measured on a 3M-row alignment stream from a release build to a Python client
 /// over loopback on one workstation (arrow-flight 60): one message per chunk, 1,465
-/// messages; coalesced, 147. With zstd, 494 ms vs 378 ms; uncompressed, about the same.
+/// messages; coalesced, 147. With zstd, 494 ms per chunk and 378 ms coalesced;
+/// uncompressed, about the same.
 const DOGET_BATCH_TARGET_BYTES: usize = arrow_flight::encode::GRPC_TARGET_MAX_FLIGHT_SIZE_BYTES;
 
 /// A batch's size as the Flight encoder measures it when deciding to split: the sum of
