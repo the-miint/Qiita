@@ -12,6 +12,7 @@ import uuid
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from qiita_common.actions import SYLPH_PROFILE_ACTION_ID
 from qiita_common.api_paths import (
     URL_ADMIN_DEFINITION_SETTINGS,
     URL_HOST_FILTER_PROFILE_BY_IDX,
@@ -1273,14 +1274,15 @@ async def test_a_repoint_during_the_data_removal_waits_and_is_refused(
         await delete_derived_reference_graph(postgres_pool, [kept, doomed])
 
 
-async def _mint_run_naming(pool, ref_idx):
-    """An amplicon run whose settings name `ref_idx` as its SortMeRNA reference."""
+async def _mint_run_naming(pool, stored, *, workflow="amplicon", setting="sortmerna_reference_idx"):
+    """A `workflow` run whose `setting` stores `stored`; by default an amplicon run's
+    SortMeRNA reference."""
     from qiita_control_plane.repositories.processing import mint_processing
 
     version = f"v-{uuid.uuid4()}"
-    params = {"workflow": "amplicon", "version": version, "sortmerna_reference_idx": ref_idx}
+    params = {"workflow": workflow, "version": version, setting: stored}
     async with pool.acquire() as conn:
-        return await mint_processing(conn, workflow="amplicon", version=version, params=params)
+        return await mint_processing(conn, workflow=workflow, version=version, params=params)
 
 
 async def test_delete_reference_blocked_by_a_run_naming_it_even_with_force(client, postgres_pool):
@@ -1460,14 +1462,10 @@ async def test_a_reference_stored_as_another_spelling_still_blocks_a_delete(
     assert block in resp.json()["detail"]
 
 
-async def _mint_sylph_run(pool, stored):
-    """A sylph profile run whose settings store `stored` as its reference."""
-    from qiita_control_plane.repositories.processing import mint_processing
-
-    version = f"v-{uuid.uuid4()}"
-    params = {"workflow": "sylph-profile", "version": version, SYLPH_REFERENCE_IDX_BINDING: stored}
-    async with pool.acquire() as conn:
-        return await mint_processing(conn, workflow="sylph-profile", version=version, params=params)
+def _mint_sylph_run(pool, stored):
+    return _mint_run_naming(
+        pool, stored, workflow=SYLPH_PROFILE_ACTION_ID, setting=SYLPH_REFERENCE_IDX_BINDING
+    )
 
 
 @_SPELLED_AS_THE_REFERENCE
@@ -1578,8 +1576,7 @@ async def test_a_deprecated_run_with_an_unfinished_ticket_blocks(client, postgre
 
 
 async def test_a_deprecated_sylph_run_still_blocks(client, postgres_pool):
-    """Unlike another run, deprecating a sylph run does not lift its block: its lake rows
-    are keyed on the reference's genomes."""
+    """Unlike another run, deprecating a sylph run does not lift its block."""
     ref_idx = await _create_ref(client, f"del-sylph-deprecated-{uuid.uuid4()}")
     run = await _mint_sylph_run(postgres_pool, ref_idx)
     status_url = URL_PROCESSING_STATUS.format(processing_idx=run["processing_idx"])
