@@ -46,7 +46,7 @@ _None yet._
 
 ### 5. Verify
 
-- `[admin]` (#1037) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-ena-md5-skip-warning=ok`: the staged miint has duckdb-miint#536, whose md5-skip warning `ingest_ena_reads` reads to record a run `fastq_md5_skipped`. Mirror build `6f8c746c48` has it. No row checks for duckdb-miint#556.
+- `[admin]` (#1037) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-ena-md5-skip-warning=ok`: the staged miint has duckdb-miint#536, whose md5-skip warning `ingest_ena_reads` reads to record a run `fastq_md5_skipped`. Stage mirror build `e05509280f` or later (the redeploy's miint stage does): it also has duckdb-miint#556, which warns for a `PAIRED` run's empty second FASTQ, and no row checks for that.
 - `[operator]` (#1047) **Register the new build, then activate it**
   (`docs/runbooks/krepp-index.md` §2–3). Registration now runs three steps: the checks, the
   `jest_nulls` step in the JEST image (two nulls; `jest_nulls.sh` has the time measured for this tree),
@@ -120,7 +120,7 @@ _None yet._
   and a ticket dispatched before the deploy gets the file on its redrive.
 - (#1074) The rendered nginx config gives `POST /api/v1/reference/{idx}/derive-genome-subset`
   its own body limit, for a genome list larger than nginx's default.
-- (#1037) `download_integrity_check` (per run in `GET /ena-import-batch/{idx}`) has a new value, `fastq_md5_skipped`: a run from ENA with a FASTQ miint read without checking its md5, most often because ENA lists no `fastq_md5` for it. Such runs used to read `fastq_md5`; a client that treats that value as "md5-checked" should treat the new one as not. The job reads it from the warning duckdb-miint#536 added, so a staged miint before that build keeps recording `fastq_md5` for them, and one before duckdb-miint#556 does so for a `PAIRED` run whose second FASTQ is empty.
+- (#1037) `download_integrity_check` (per run in `GET /ena-import-batch/{idx}`) has a new value, `fastq_md5_skipped`: a run from ENA with a FASTQ miint read without checking its md5, most often because ENA lists no `fastq_md5` for it. Such runs used to read `fastq_md5`; a client that treats that value as "md5-checked" should treat the new one as not. The job reads it from the warning duckdb-miint#536 added, so a staged miint before that build keeps recording `fastq_md5` for them.
 
 - (#1047) `contig_place` hard-links the active krepp build's JEST files from `PATH_DERIVED`
   into its ticket workspace under `PATH_SCRATCH` instead of copying them, so the two must be

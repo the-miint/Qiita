@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
+import gzip
 import json
 import math
 import os
@@ -2424,10 +2425,11 @@ def _fastq_gz(run: str, spots: int) -> bytes:
         return path.read_bytes()
 
 
-def _run_files(layout: str) -> dict[str, bytes]:
+def _run_files(layout: str, empty_r2: bool = False) -> dict[str, bytes]:
     if layout == "SINGLE":
         return {"ERR1.fastq.gz": _fastq_gz("ERR1", 3)}
-    return {"ERR1_1.fastq.gz": _fastq_gz("ERR1", 3), "ERR1_2.fastq.gz": _fastq_gz("ERR1", 3)}
+    r2 = gzip.compress(b"", mtime=0) if empty_r2 else _fastq_gz("ERR1", 3)
+    return {"ERR1_1.fastq.gz": _fastq_gz("ERR1", 3), "ERR1_2.fastq.gz": r2}
 
 
 def _md5(body: bytes) -> str:
@@ -2436,14 +2438,19 @@ def _md5(body: bytes) -> str:
     return hashlib.md5(body, usedforsecurity=False).hexdigest()
 
 
+def _all_md5s(files: dict[str, bytes]) -> list[str]:
+    return [_md5(b) for b in files.values()]
+
+
 @pytest.mark.parametrize(
-    ("layout", "md5s", "skipped"),
+    ("layout", "empty_r2", "md5s", "skipped"),
     [
-        ("SINGLE", lambda files: [_md5(b) for b in files.values()], False),
-        ("SINGLE", lambda files: [""], True),
-        ("PAIRED", lambda files: [_md5(b) for b in files.values()], False),
-        ("PAIRED", lambda files: [_md5(files["ERR1_1.fastq.gz"]), ""], True),
-        ("PAIRED", lambda files: [_md5(files["ERR1_1.fastq.gz"])], True),
+        ("SINGLE", False, _all_md5s, False),
+        ("SINGLE", False, lambda files: [""], True),
+        ("PAIRED", False, _all_md5s, False),
+        ("PAIRED", False, lambda files: [_md5(files["ERR1_1.fastq.gz"]), ""], True),
+        ("PAIRED", False, lambda files: [_md5(files["ERR1_1.fastq.gz"])], True),
+        ("PAIRED", True, _all_md5s, True),
     ],
     ids=[
         "single-checked",
@@ -2451,17 +2458,18 @@ def _md5(body: bytes) -> str:
         "paired-checked",
         "one-mate-no-md5",
         "not-one-per-file",
+        "empty-second-file",
     ],
 )
 def test_a_file_miint_read_without_its_md5_is_reported(
-    monkeypatch, tmp_path, layout, md5s, skipped
+    monkeypatch, tmp_path, layout, empty_r2, md5s, skipped
 ):
-    """miint reads a file ENA lists no md5 for, or every file of a run whose `fastq_md5`
-    does not list one per file, and reports each in `miint_warnings()`; the run's
-    reads are staged either way, and `_stage_run_reads` says whether any went
-    unchecked."""
+    """miint reads a file ENA lists no md5 for, every file of a run whose `fastq_md5`
+    does not list one per file, or a paired run's empty second file (reading the run
+    as single-end), and reports each in `miint_warnings()`; the run's reads are staged
+    either way, and `_stage_run_reads` says whether any went unchecked."""
     intermediate = tmp_path / "ERR1.parquet"
-    files = _run_files(layout)
+    files = _run_files(layout, empty_r2)
     with _portal_stand_in(layout, files, md5s(files)) as port:
         monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://127.0.0.1:{port}/portal/api")
         md5_skipped = ingest_module._stage_run_reads(
