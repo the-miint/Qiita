@@ -31,6 +31,7 @@ import pytest
 from helpers import write_chunked_blob_upload
 from qiita_common.backend_failure import StepNoData
 from qiita_common.models import WorkTicketState
+from qiita_common.parquet import parquet_source
 
 from qiita_compute_orchestrator import cp_retry, sequence_range_retry
 from qiita_compute_orchestrator.jobs.fastq_to_parquet import (
@@ -55,7 +56,7 @@ def _read_parquet(path) -> list[tuple]:
     with duckdb.connect(":memory:") as conn:
         return conn.execute(
             "SELECT sequence_idx, read_id, sequence1, qual1"
-            f" FROM read_parquet('{path}') ORDER BY sequence_idx"
+            f" FROM read_parquet('{parquet_source(path)}') ORDER BY sequence_idx"
         ).fetchall()
 
 
@@ -92,10 +93,10 @@ def test_execute_writes_reads_parquet_for_fastq(fake_mint, tmp_path):
         tmp_path / "ws",
     )
     parquet = outputs["reads"]
-    assert parquet.name == "read.parquet"
-    assert parquet.exists()
+    assert parquet.name == "read"
+    assert parquet.is_dir()
     # The workspace is exposed as read_staging_dir so a register-files step loads
-    # read.parquet into the DuckLake `read` table.
+    # the read/ parts into the DuckLake `read` table.
     assert outputs["read_staging_dir"] == tmp_path / "ws"
 
     # mint was called once with the exact count.
@@ -104,7 +105,7 @@ def test_execute_writes_reads_parquet_for_fastq(fake_mint, tmp_path):
     # Every read carries the prep_sample_idx scope/prune column.
     with duckdb.connect(":memory:") as conn:
         ps = conn.execute(
-            f"SELECT DISTINCT prep_sample_idx FROM read_parquet('{parquet}')"
+            f"SELECT DISTINCT prep_sample_idx FROM read_parquet('{parquet_source(parquet)}')"
         ).fetchall()
     assert ps == [(42,)]
 
@@ -192,7 +193,7 @@ def test_execute_writes_paired_reads_with_shared_sequence_idx(fake_mint, tmp_pat
     with duckdb.connect(":memory:") as conn:
         rows = conn.execute(
             "SELECT sequence_idx, read_id, sequence1, qual1,"
-            f" sequence2, qual2 FROM read_parquet('{parquet}')"
+            f" sequence2, qual2 FROM read_parquet('{parquet_source(parquet)}')"
             " ORDER BY sequence_idx"
         ).fetchall()
     assert len(rows) == 2
@@ -221,7 +222,7 @@ def test_execute_unpaired_emits_null_paired_columns(fake_mint, tmp_path):
     with duckdb.connect(":memory:") as conn:
         rows = conn.execute(
             "SELECT sequence2, qual2 FROM read_parquet(?) ORDER BY sequence_idx",
-            [str(parquet)],
+            [parquet_source(parquet)],
         ).fetchall()
     assert all(r[0] is None for r in rows)
     assert all(r[1] is None for r in rows)
@@ -293,7 +294,7 @@ def test_execute_empty_input_is_no_data(fake_mint, tmp_path):
     assert excinfo.value.step_name == YAML_STEP_NAME
     # No mint call for an empty sample (no_data happens before phase 3).
     assert fake_mint == []
-    # No read.parquet emitted — workspace contains no Parquet artifact.
+    # No reads emitted — workspace contains no Parquet artifact.
     workspace = tmp_path / "ws"
     if workspace.exists():
         assert list(workspace.glob("*.parquet")) == []
@@ -531,7 +532,7 @@ def test_execute_reuses_range_left_by_a_crashed_attempt(monkeypatch, tmp_path):
         ws,
     )
 
-    rows = _read_parquet(out["read_staging_dir"] / "read.parquet")
+    rows = _read_parquet(out["read_staging_dir"] / "read")
     assert len(rows) == _MINIMAL_FASTQ_READS
     # Reused the existing range's start rather than consuming a fresh one.
     assert [r[0] for r in rows] == list(range(1000, 1000 + _MINIMAL_FASTQ_READS))

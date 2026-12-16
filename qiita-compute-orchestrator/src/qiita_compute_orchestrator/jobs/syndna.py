@@ -1,6 +1,6 @@
 """Native job: mark SynDNA spike-in reads. FIRST step of the read-mask chain.
 
-`read.parquet -> syndna_mask.parquet`. Emits a PARTIAL mask (the 6-column
+`reads -> syndna_mask.parquet`. Emits a PARTIAL mask (the 6-column
 `(sequence_idx, reason, left_trim1, right_trim1, left_trim2, right_trim2)` shape
 qc / lima_mask emit), NOT the final `read_mask`.
 
@@ -58,7 +58,7 @@ from pathlib import Path
 import duckdb
 from pydantic import BaseModel
 from qiita_common.models import ReadMaskReason
-from qiita_common.parquet import validate_parquet_path
+from qiita_common.parquet import parquet_source, validate_parquet_path
 
 from ..miint import (
     PARQUET_OPTS_TRANSFER,
@@ -291,7 +291,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     partial_mask = workspace / "syndna_mask.parquet"
     alignment = workspace / "syndna_alignment.parquet"
 
-    reads_sql = validate_parquet_path(inputs.reads)
+    reads_sql = parquet_source(inputs.reads)
     out_sql = validate_parquet_path(partial_mask)
     alignment_sql = validate_parquet_path(alignment)
     # prep_sample_idx is framework-injected; NULL only in a unit-test harness.

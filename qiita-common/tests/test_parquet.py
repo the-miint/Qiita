@@ -260,3 +260,43 @@ def test_row_group_buffer_on_empty_input_leaves_a_typed_file(tmp_path):
     with duckdb.connect() as con:
         assert con.execute(f"DESCRIBE FROM '{path}'").fetchall()[0][:2] == ("n", "BIGINT")
         assert con.execute(f"SELECT count(*) FROM '{path}'").fetchone() == (0,)
+
+
+def test_parquet_source_reads_a_file_or_a_directory_of_parts(tmp_path):
+    from qiita_common.parquet import parquet_source  # noqa: PLC0415
+
+    single = tmp_path / "one.parquet"
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    with duckdb.connect() as con:
+        con.execute(f"COPY (SELECT range AS v FROM range(5)) TO '{single}' (FORMAT PARQUET)")
+        for i in range(3):
+            con.execute(
+                f"COPY (SELECT range AS v FROM range({i * 10}, {i * 10 + 4})) "
+                f"TO '{parts / f'part_{i:05d}.parquet'}' (FORMAT PARQUET)"
+            )
+        # Only the directory's own parts, not a nested directory's.
+        (parts / "sub").mkdir()
+        con.execute(f"COPY (SELECT 1 AS v) TO '{parts / 'sub' / 'p.parquet'}' (FORMAT PARQUET)")
+
+        def count(path: Path) -> int:
+            sql = f"SELECT count(*) FROM read_parquet('{parquet_source(path)}')"
+            return con.execute(sql).fetchone()[0]
+
+        assert count(single) == 5
+        assert count(parts) == 12
+    with pytest.raises(ValueError, match="unsafe"):
+        parquet_source(tmp_path / "it's")
+
+
+def test_remove_parquet_source_removes_a_file_or_a_directory_of_parts(tmp_path):
+    single = tmp_path / "one.parquet"
+    single.write_bytes(b"PAR1")
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    (parts / "part_00000.parquet").write_bytes(b"PAR1")
+    parquet.remove_parquet_source(single)
+    parquet.remove_parquet_source(parts)
+    assert not single.exists() and not parts.exists()
+    with pytest.raises(FileNotFoundError):
+        parquet.remove_parquet_source(single)

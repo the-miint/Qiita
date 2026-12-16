@@ -35,10 +35,11 @@ from qiita_common.models import (
     TERMINAL_WORK_TICKET_STATES,
     WorkTicketState,
 )
+from qiita_common.parquet import parquet_source
 from qiita_common.work_ticket_constants import POOL_REMOVAL_RECOVERY
 
 import qiita_compute_orchestrator.jobs.bam_to_parquet as bam_module
-from qiita_compute_orchestrator import sequence_range_retry
+from qiita_compute_orchestrator import read_staging, sequence_range_retry
 from qiita_compute_orchestrator.jobs.bam_to_parquet import YAML_STEP_NAME, Inputs, execute
 from qiita_compute_orchestrator.miint import open_miint_conn
 from qiita_compute_orchestrator.sequence_range import (
@@ -90,13 +91,12 @@ def fake_mint(monkeypatch):
 
 def _read_parquet(path) -> list[tuple]:
     """Read the reads back. `path` may be a single parquet or the `read/` parts dir —
-    the output is a DIRECTORY of part_*.parquet (see _write_read_parts)."""
-    target = f"{path}/*.parquet" if path.is_dir() else str(path)
+    the output is a DIRECTORY of part_*.parquet (see read_staging.write_read_parts)."""
     with duckdb.connect(":memory:") as conn:
         return conn.execute(
             "SELECT prep_sample_idx, sequence_idx, read_id, sequence1, qual1, "
             "sequence2, qual2 FROM read_parquet(?) ORDER BY sequence_idx",
-            [target],
+            [parquet_source(path)],
         ).fetchall()
 
 
@@ -599,7 +599,7 @@ def test_reads_are_written_as_monotone_disjoint_parts(fake_mint, monkeypatch, tm
 
     Forcing a tiny per-part budget makes several parts out of a handful of reads.
     """
-    monkeypatch.setattr(bam_module, "_ROWS_PER_PART_TARGET_BYTES", 1)  # ~1 read per part
+    monkeypatch.setattr(read_staging, "READ_PART_TARGET_BYTES", 1)  # ~1 read per part
 
     reads = [_sam_record(f"r{i}", "ACGT", "IIII") for i in range(1, 8)]
     sam = tmp_path / "in.sam"

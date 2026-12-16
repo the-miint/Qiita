@@ -27,9 +27,9 @@ Parquet whose rows mismatch the prior attempt's assignment. Workflow
 authors stage inputs onto an immutable shared filesystem region (the
 orchestrator never writes back to the input path).
 
-Schema (sorted by sequence_idx — prep_sample_idx is a per-sample
-constant, so it adds nothing to the sort; this is the DuckLake `read`
-table's join key) — uses miint's native column names so the file
+Schema (each part sorted by sequence_idx, and every part's range below the next's —
+prep_sample_idx is a per-prep_sample constant, so it adds nothing to the sort; this is the
+DuckLake `read` table's join key) — uses miint's native column names so the file
 round-trips through read_fastx-shaped consumers without aliasing:
 
     prep_sample_idx   BIGINT      NOT NULL  -- the sample these reads belong to (lake scope/prune)
@@ -40,9 +40,10 @@ round-trips through read_fastx-shaped consumers without aliasing:
     sequence2         VARCHAR               -- R2 sequence (paired-end); NULL when unpaired
     qual2             UTINYINT[]            -- R2 phred-decoded; NULL for FASTA or unpaired
 
-The output Parquet is written into the step workspace as `read.parquet`,
-and the workspace is exposed as the `staging_dir` binding so a downstream
-`register-files` step loads it into the DuckLake `read` table (the same
+The reads are written into the step workspace as `read/part_*.parquet`
+(`read_staging.write_read_parts`), and the workspace is exposed as the
+`read_staging_dir` binding so a downstream `register-files` step loads them into the
+DuckLake `read` table (the same
 DoPut → register path reference data uses). The full reads are stored
 ONCE per sample, independent of any mask; downstream masking never
 re-runs this step.
@@ -89,14 +90,14 @@ Pipeline (B-staged-Parquet):
 
   5. Read intermediate + assign sequence_idx via
      `sequence_index + start - 1` (miint's per-file 1-based index is
-     carried through the intermediate), write the final Parquet
-     sorted by sequence_idx. Assignment is deterministic by
-     construction — no window function or extra sort needed.
+     carried through the intermediate), write the final parts
+     (`read_staging.write_read_parts`). Assignment is deterministic by
+     construction — no window function needed.
 
   6. (try/finally) cleanup intermediate + DuckDB temp_directory
      before returning. The SLURM launcher's manifest walker runs
      AFTER execute() returns, so the transient files are invisible
-     to it — the manifest sees only read.parquet.
+     to it — the manifest sees only the read parts.
 """
 
 from __future__ import annotations
@@ -107,18 +108,18 @@ import duckdb
 from pydantic import BaseModel
 from qiita_common.backend_failure import StepNoData
 from qiita_common.duckdb_miint import is_empty_sequence_file
-from qiita_common.parquet import validate_parquet_path
 
 from ..cp_client import make_cp_client
 from ..miint import (
-    PARQUET_OPTS_AT_REST,
     PARQUET_OPTS_INTERMEDIATE,
     apply_duckdb_settings,
     duckdb_tmp_dir,
     open_conn,
     open_miint_conn,
+    resolve_duckdb_memory_gb,
 )
 from ..read_count import write_read_count
+from ..read_staging import write_read_parts
 from ..sequence_range_retry import mint_or_reuse_sequence_range
 from ._blob_input import resolve_reads_blob_input
 
@@ -136,23 +137,10 @@ YAML_STEP_NAME = "fastq"
 # cgroup: in every workflows/fastq-to-parquet/ version, `cpu` is
 # _DUCKDB_THREADS and `mem_gb` covers _DUCKDB_MEMORY_GB plus
 # `duckdb_headroom_gb(_DUCKDB_THREADS)` for Python/miint/OS and DuckDB's
-# above-limit overshoot (a workflow test pins both).
-# A thread's writer state is about one row group: ~2.4 GB of long reads at
-# DuckDB's default 122,880 rows (2048 STANDARD_VECTOR_SIZE × 60 × ~20 KB avg
-# long-read record incl. quality), but ROW_GROUP_SIZE_BYTES caps it near 64 MB in
-# both COPYs here, the unsorted intermediate write and the final sorted one. So 8
-# threads hold well under 1 GB of it, and the rest of the 7 GB is for the final
-# COPY's sort, which spills past the limit. That split is derived, not measured.
-#
-# TWO KNOWN GAPS vs bam_to_parquet:
-#
-#   1. This limit is NOT sized from the real cgroup, so the runner's OOM escalation
-#      cannot reach DuckDB here — an escalated retry re-OOMs at this same value.
-#   2. The final write is still ONE blocking `COPY ... ORDER BY sequence_idx` over
-#      the full seq+qual payload. bam_to_parquet now batches that into bounded
-#      monotone parts precisely because it OOM'd on real long reads. A memory sizing
-#      like the one above proved false there, and an ONT run arrives through THIS
-#      path as FASTQ.
+# above-limit overshoot (a workflow test pins both). The limit itself is sized
+# from the real cgroup by `resolve_duckdb_memory_gb`, so a `--mem-gb` override
+# and the runner's OOM escalation reach DuckDB; `_DUCKDB_MEMORY_GB` is the
+# off-SLURM ceiling.
 _DUCKDB_MEMORY_GB = 7
 # 8 threads because the final write compresses at the at-rest zstd level, one row
 # group per thread. On an unsorted COPY of synthetic paired reads, whose row groups
@@ -194,6 +182,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         raise FileNotFoundError(f"reverse FASTQ file not found: {inputs.reverse_fastq_path}")
 
     workspace.mkdir(parents=True, exist_ok=True)
+    memory_gb = resolve_duckdb_memory_gb(_DUCKDB_MEMORY_GB, threads=_DUCKDB_THREADS)
 
     # Two front-ends reach this step. A wet-lab admin names a host path under
     # PATH_INGEST_ROOTS and the value here IS the FASTQ; a regular user DoPuts
@@ -211,7 +200,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         apply_duckdb_settings(
             staging_conn,
             staging_tmp,
-            memory_gb=_DUCKDB_MEMORY_GB,
+            memory_gb=memory_gb,
             threads=_DUCKDB_THREADS,
         )
         fastq_path = resolve_reads_blob_input(
@@ -267,10 +256,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         )
 
     intermediate = workspace / "_intermediate_reads.parquet"
-    # Output basename is the DuckLake table name: a downstream register-files
-    # step maps `read.parquet` -> the `read` table.
-    out_path = workspace / "read.parquet"
-    out = validate_parquet_path(out_path)
+    # The directory name is the DuckLake table name: a downstream register-files step
+    # maps the parts in `read/` -> the `read` table.
+    read_dir = workspace / "read"
 
     # Paired-end input: pass R2 via miint's `sequence2:=` named arg.
     # miint reads both streams in lockstep and emits one row per pair
@@ -295,7 +283,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             apply_duckdb_settings(
                 conn,
                 duckdb_tmp,
-                memory_gb=_DUCKDB_MEMORY_GB,
+                memory_gb=memory_gb,
                 threads=_DUCKDB_THREADS,
             )
             # `sequence_index` (miint's 1-based per-file row index) is
@@ -321,7 +309,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             apply_duckdb_settings(
                 conn,
                 duckdb_tmp,
-                memory_gb=_DUCKDB_MEMORY_GB,
+                memory_gb=memory_gb,
                 threads=_DUCKDB_THREADS,
             )
             count = conn.execute(
@@ -353,45 +341,26 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 step_name=YAML_STEP_NAME,
             )
 
-        # Rewrite intermediate -> final with sequence_idx assigned and
-        # physically sorted on disk.
-        with duckdb_tmp_dir(workspace) as duckdb_tmp, open_conn() as conn:
-            apply_duckdb_settings(
-                conn,
+        # Rewrite intermediate -> final parts with sequence_idx assigned
+        # (sequence_index + start - 1: file order IS the assignment order).
+        with duckdb_tmp_dir(workspace) as duckdb_tmp:
+            write_read_parts(
+                intermediate,
+                inputs.prep_sample_idx,
+                sequence_idx_start,
+                read_dir,
                 duckdb_tmp,
-                memory_gb=_DUCKDB_MEMORY_GB,
-                threads=_DUCKDB_THREADS,
+                memory_gb,
+                _DUCKDB_THREADS,
             )
-            # sequence_idx = miint's sequence_index (1-based per file)
-            # + start - 1. Deterministic by construction — file order
-            # IS the assignment order. `prep_sample_idx` is a per-run
-            # constant — the DuckLake `read` table's scope/prune column —
-            # bound as the first param. The outer ORDER BY controls the
-            # physical row order in the final Parquet
-            # (preserve_insertion_order=false means the COPY respects only
-            # explicit ORDER BY clauses). Sort by sequence_idx ALONE:
-            # prep_sample_idx is a constant for the whole file (cardinality
-            # 1), so adding it to the sort key orders nothing — the output
-            # is identical to sorting by (prep_sample_idx, sequence_idx),
-            # the `read` table's join key, for row-group pruning.
-            conn.execute(
-                "COPY ( SELECT "
-                "  ?::BIGINT AS prep_sample_idx,"
-                "  sequence_index + ? - 1 AS sequence_idx,"
-                "  read_id, sequence1, qual1, sequence2, qual2 "
-                "FROM read_parquet(?) "
-                "ORDER BY sequence_idx ) "
-                f"TO '{out}' ({PARQUET_OPTS_AT_REST})",
-                [inputs.prep_sample_idx, sequence_idx_start, str(intermediate)],
-            )
-            # Emit the raw read count: the reads out of bcl-convert,
-            # before qc/host_filter. Reuse this connection — write_read_count
-            # only does a footer-level read_parquet count.
-            raw_read_count = write_read_count(conn, out_path, workspace)
+        # Emit the raw read count: the reads out of bcl-convert, before
+        # qc/host_filter. write_read_count only does a footer-level count.
+        with open_conn() as conn:
+            raw_read_count = write_read_count(conn, read_dir, workspace)
     finally:
         # Clean up the intermediate Parquet BEFORE returning so the SLURM
         # launcher's manifest walker (which runs after execute()) sees only
-        # reads.parquet. Best-effort: a hard-killed process leaves it behind in
+        # the read parts. Best-effort: a hard-killed process leaves it behind in
         # the failed-attempt workspace, but the runner creates a fresh
         # attempt-N+1 dir on retry so it doesn't cascade. (The DuckDB spill dir
         # is torn down by each `duckdb_tmp_dir` block above.)
@@ -399,17 +368,17 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         for stitched_path in stitched:
             stitched_path.unlink(missing_ok=True)
 
-    # `reads` is the read.parquet path the downstream qc/host_filter steps
+    # `reads` is the read parts directory the downstream qc/host_filter steps
     # consume; `read_staging_dir` is the workspace a register-files step loads
-    # into the DuckLake `read` table (only `read.parquet` matches its `*.parquet`
-    # convention — the read_count.json sidecar is inert there, and the
-    # intermediate Parquet was unlinked in the finally above). A distinct
+    # into the DuckLake `read` table (only the `read/` parts match its convention —
+    # the read_count.json sidecar is inert there, and the intermediate Parquet was
+    # unlinked in the finally above). A distinct
     # staging-dir binding (not the generic `staging_dir`) so it can't be
     # clobbered by host_filter's own staging dir later in the workflow.
     # `raw_read_count` is retained for back-compat but read counts are now
     # sourced from the mask.
     return {
-        "reads": out_path,
+        "reads": read_dir,
         "read_staging_dir": workspace,
         "raw_read_count": raw_read_count,
     }
