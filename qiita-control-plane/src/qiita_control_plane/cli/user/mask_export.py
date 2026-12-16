@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 import httpx
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from qiita_common.api_paths import (
     PATH_READ_MASKED_EXPORT,
     PATH_READ_MASKED_EXPORT_TICKET,
@@ -34,15 +34,11 @@ from qiita_common.data_plane_errors import is_data_plane_transient
 from qiita_common.flight_constants import ipc_compression_headers
 from qiita_common.flight_stream import StreamRowCountMismatch, count_doget, counted_stream
 from qiita_common.models import (
-    BIOSAMPLE_EXPORT_PREFIX,
     EXPORT_ID_PREFIX,
-    STUDY_EXPORT_PREFIX,
-    BiosampleExportEntityId,
     MaskedReadExportLeftOut,
     MaskedReadExportRoster,
     MaskedReadExportRosterSample,
     PublicSampleResolution,
-    StudyExportEntityId,
     handle_pattern,
 )
 from qiita_common.parquet import PARQUET_COMPRESSION, RowGroupBuffer
@@ -422,32 +418,6 @@ def _refusal_line(name: str, response: httpx.Response) -> str:
 def _few(names: list[str], limit: int = 5) -> str:
     shown = ", ".join(names[:limit])
     return shown if len(names) <= limit else f"{shown}, …"
-
-
-_STUDY_HANDLE = TypeAdapter(StudyExportEntityId)
-_BIOSAMPLE_HANDLE = TypeAdapter(BiosampleExportEntityId)
-
-
-def handle_metavar(prefix: str) -> str:
-    """How a usage line spells a public handle with `prefix`."""
-    return f"{prefix}<n>"
-
-
-def _handle_arg(adapter: TypeAdapter, prefix: str):
-    """argparse `type=` for a public handle: `<prefix><digits>`, checked against the
-    handle's model type so the CLI and the route accept the same spellings."""
-
-    def parse(value: str) -> str:
-        try:
-            return adapter.validate_python(value)
-        except ValidationError:
-            raise argparse.ArgumentTypeError(f"expected {prefix}<digits>, got {value!r}") from None
-
-    return parse
-
-
-_study_handle_arg = _handle_arg(_STUDY_HANDLE, STUDY_EXPORT_PREFIX)
-_biosample_handle_arg = _handle_arg(_BIOSAMPLE_HANDLE, BIOSAMPLE_EXPORT_PREFIX)
 
 
 def _roster_params(args: argparse.Namespace) -> dict:

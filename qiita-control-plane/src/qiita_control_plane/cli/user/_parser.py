@@ -145,11 +145,8 @@ from .mask import (
 )
 from .mask_export import (
     DEFAULT_EXPORT_RETRY_SECONDS,
-    _biosample_handle_arg,
     _handle_mask_export,
     _retry_seconds_arg,
-    _study_handle_arg,
-    handle_metavar,
 )
 from .pacbio import _handle_submit_pacbio_ingest
 from .pool import (
@@ -1593,15 +1590,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_mask_export.add_argument(
         "--study",
-        type=_study_handle_arg,
-        metavar=handle_metavar(STUDY_EXPORT_PREFIX),
+        type=_common.study_handle_arg,
+        metavar=_common.handle_metavar(STUDY_EXPORT_PREFIX),
         help="A study's public handle: the prep_samples linked to it.",
     )
     p_mask_export.add_argument(
         "--biosample",
-        type=_biosample_handle_arg,
+        type=_common.biosample_handle_arg,
         action="append",
-        metavar=handle_metavar(BIOSAMPLE_EXPORT_PREFIX),
+        metavar=_common.handle_metavar(BIOSAMPLE_EXPORT_PREFIX),
         help="A biosample's public handle: its prep_samples. Repeat for more biosamples.",
     )
     p_mask_export.add_argument(
