@@ -37,7 +37,7 @@ from ..miint import (
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
-from ..read_staging import link_read_parts, write_read_parts
+from ..read_staging import check_durable_start, link_read_parts, write_read_parts
 from ..sequence_range_retry import mint_or_reuse_sequence_range
 
 YAML_STEP_NAME = "golay_demux"
@@ -333,10 +333,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         work_ticket_idx=inputs.work_ticket_idx,
                         step_name=YAML_STEP_NAME,
                     )
-                    # A retry of this ticket reuses its own range, so a copy an earlier
-                    # attempt wrote holds these same reads; a mask may be reading it.
-                    # The mint stays first: another ticket's range is still refused.
-                    if not durable.exists():
+                    # A retry of this ticket reuses its own range, so a copy that an
+                    # earlier attempt wrote holds these same reads; a mask may be reading
+                    # it. The mint stays first: another ticket's range is still refused.
+                    if durable.exists():
+                        await asyncio.to_thread(check_durable_start, durable, start)
+                    else:
                         await asyncio.to_thread(
                             write_read_parts,
                             demuxed,

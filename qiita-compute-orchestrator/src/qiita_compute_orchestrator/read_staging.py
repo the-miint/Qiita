@@ -18,7 +18,7 @@ import shutil
 from pathlib import Path
 
 import duckdb
-from qiita_common.parquet import validate_parquet_path
+from qiita_common.parquet import parquet_source, validate_parquet_path
 
 from .miint import (
     PARQUET_OPTS_AT_REST,
@@ -154,6 +154,22 @@ def write_read_parts(
                 "the local-index slicing dropped rows (is the index still dense?)"
             )
     return parts
+
+
+def check_durable_start(durable: Path, start: int) -> None:
+    """Raise unless the durable copy's lowest `sequence_idx` is `start`, the range
+    start just minted or reused for its prep_sample. A copy can outlive its range: a
+    reap that failed leaves it behind, and a prep_sample created again at the same
+    explicit idx gets a new range."""
+    with open_conn() as conn:
+        (first,) = conn.execute(
+            "SELECT min(sequence_idx) FROM read_parquet(?)", [parquet_source(durable)]
+        ).fetchone()
+    if first != start:
+        raise ValueError(
+            f"durable reads {durable} start at sequence_idx {first}, not at the range "
+            f"start {start}: the copy is from another range; remove it and retry"
+        )
 
 
 def hardlink(src: Path, dst: Path) -> None:
