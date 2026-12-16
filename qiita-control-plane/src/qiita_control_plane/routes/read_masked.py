@@ -24,7 +24,7 @@ Two routers:
   (``routes/read_masked_export.py``, on the same prefix).
 
 A route that mints a ``read_masked`` ticket signs it with ``sign_read_masked_ticket``,
-which holds the mandatory-filter invariant.
+over the shared ``auth.tickets.sign_read_masked``.
 
 **The three discovery GETs are the mask read surface, and are gated differently.**
 They answer which masks exist, what config a mask encodes, and which samples are
@@ -960,9 +960,8 @@ async def create_read_masked_doget_ticket(
     reads by construction. An optional `columns` list narrows each row to those
     of the macro's columns; omitted, the ticket streams the full shape.
 
-    Both identifiers are required and positive (Pydantic gt=0), and
-    `sign_read_masked_ticket` re-asserts it before signing (the mandatory-filter
-    invariant).
+    Both identifiers are required and positive (Pydantic gt=0), and the signer
+    checks it again (`sign_read_masked`).
 
     Completion gate (contract: see `fetch_mask_sample_state`): the sample must be
     'completed' under this `mask_idx`, else 409 — a 'pending' row (a covering block

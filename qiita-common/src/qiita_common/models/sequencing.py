@@ -1723,9 +1723,8 @@ class ReadMaskedDoGetTicketRequest(BaseModel):
 
     Signs a Flight DoGet ticket scoped to a single (prep_sample_idx, mask_idx)
     on the data plane's `read_masked` macro. Both identifiers are mandatory —
-    they are the macro's required arguments — and the route refuses to sign a
-    ticket missing either, as defense in depth (the mandatory-filter invariant,
-    `sign_read_masked_ticket`).
+    they are the macro's required arguments — and the signer refuses a ticket
+    without a positive pair (`sign_read_masked`).
 
     ``columns`` optionally narrows the stream to those of the macro's columns,
     in that order; omitted, the ticket streams the macro's full shape. The names

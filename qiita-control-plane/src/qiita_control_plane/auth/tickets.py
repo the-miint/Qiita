@@ -283,6 +283,41 @@ def sign_ticket(
     )
 
 
+def require_read_masked_pair(prep_sample_idx: int, mask_idx: int) -> None:
+    """Raise `ValueError` unless both idxs of a `read_masked` ticket are positive.
+    `sign_read_masked` runs it; a caller that signs inside a data-plane `try`
+    (`run_signed_flight_call`) runs it first, so a planning bug is not reported as a
+    data-plane failure."""
+    if prep_sample_idx <= 0 or mask_idx <= 0:
+        raise ValueError("read_masked ticket requires a positive prep_sample_idx and mask_idx")
+
+
+def sign_read_masked(
+    *,
+    prep_sample_idx: int,
+    mask_idx: int,
+    secret: bytes,
+    columns: list[str] | None = None,
+    ttl_seconds: int = DEFAULT_TTL_SECONDS,
+) -> bytes:
+    """Sign a DoGet token on the data plane's `read_masked` macro, filtered to one
+    `(prep_sample_idx, mask_idx)`. Every `read_masked` token is signed here.
+
+    Both idxs must be positive (`require_read_masked_pair`), so a mis-scoped ticket
+    fails where it is minted rather than at DoGet. The macro also refuses an
+    unscoped read on its own (its comment in `qiita-data-plane/src/ducklake.rs`).
+    `columns` narrows each row to those of the macro's columns (`check_projection`).
+    """
+    require_read_masked_pair(prep_sample_idx, mask_idx)
+    return sign_ticket(
+        table=READ_MASKED_TABLE,
+        filter={"prep_sample_idx": [prep_sample_idx], "mask_idx": [mask_idx]},
+        columns=columns,
+        secret=secret,
+        ttl_seconds=ttl_seconds,
+    )
+
+
 def sign_action(
     *,
     action: str,

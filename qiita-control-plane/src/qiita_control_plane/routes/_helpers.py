@@ -68,8 +68,7 @@ from ..auth.guards import (
     tier_at_least,
 )
 from ..auth.principal import HumanUser, Principal
-from ..auth.tickets import DEFAULT_TTL_SECONDS, sign_ticket
-from ..block_read import READ_MASKED_TABLE
+from ..auth.tickets import DEFAULT_TTL_SECONDS, sign_read_masked
 from ..decision_set import DecisionSetUnknown, load_decision_set
 from ..definition_similarity import (
     EquivalenceRefused,
@@ -2307,30 +2306,13 @@ def sign_read_masked_ticket(
     ttl_seconds: int = DEFAULT_TTL_SECONDS,
     decisions: DecisionProvenance | None = None,
 ) -> DoGetTicketResponse:
-    """Sign a DoGet ticket on the data plane's `read_masked` macro, filtered to one
-    `(prep_sample_idx, mask_idx)`. Every route that mints one signs it here, with its
-    own TTL; `columns` narrows each row to those of the macro's columns, and an
-    unknown or repeated one is a 422 (the allowlist lives at the signing boundary,
-    `auth/tickets.py`).
-
-    **Mandatory-filter invariant: defense in depth, and keep it that way.** Both
-    identifiers must be positive, else 422 before signing. This was once the only
-    thing between a mis-signed ticket and a fleet-wide read. It no longer is: the
-    macro forecloses that read on its own (see its comment in
-    `qiita-data-plane/src/ducklake.rs`). **Do not delete the check on that basis.** It
-    fails a bad ticket at signing time rather than at DoGet time, which is where a
-    scoping bug should surface, and it keeps the guarantee independent of the data
-    plane's query construction.
-    """
-    if prep_sample_idx <= 0 or mask_idx <= 0:
-        raise HTTPException(
-            status_code=422,
-            detail="read_masked ticket requires a positive prep_sample_idx and mask_idx",
-        )
+    """A route's `read_masked` DoGet ticket (`auth.tickets.sign_read_masked`), at the
+    route's own TTL. What the signer refuses, a non-positive idx or an unknown or
+    repeated column, is a 422."""
     try:
-        ticket_bytes = sign_ticket(
-            table=READ_MASKED_TABLE,
-            filter={"prep_sample_idx": [prep_sample_idx], "mask_idx": [mask_idx]},
+        ticket_bytes = sign_read_masked(
+            prep_sample_idx=prep_sample_idx,
+            mask_idx=mask_idx,
             columns=columns,
             secret=signing_key,
             ttl_seconds=ttl_seconds,

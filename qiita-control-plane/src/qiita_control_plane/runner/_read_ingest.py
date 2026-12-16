@@ -24,8 +24,13 @@ from qiita_common.work_ticket_constants import ENA_RUN_ACCESSIONS_KEY
 
 import qiita_control_plane.runner as _runner_pkg
 
-from ..auth.tickets import run_signed_flight_call, sign_action, sign_ticket
-from ..block_read import READ_MASKED_TABLE
+from ..auth.tickets import (
+    require_read_masked_pair,
+    run_signed_flight_call,
+    sign_action,
+    sign_read_masked,
+    sign_ticket,
+)
 from ..host_filter_resolver import is_control_sample
 from ..miint import connect_with_miint_staged
 from ..preflight import AmpliconBarcode, AmpliconPreflightError, amplicon_barcode_from_blob
@@ -870,16 +875,12 @@ async def _resolve_staged_masked_reads(
     workspace.mkdir(parents=True, exist_ok=True)
     dest = workspace / "masked_reads.fastq.gz"
     # Flight failure -> wrapped by `_submission_dp_fetch_failure` like the other
-    # pre-loop resolvers. The blocking stream+COPY runs off the event loop. The
-    # ticket has the shape the read_masked routes sign (`sign_read_masked_ticket`)
-    # — a generic ticket scoped to exactly (prep_sample_idx, mask_idx), no
-    # bespoke action or payload type.
+    # pre-loop resolvers. The blocking stream+COPY runs off the event loop.
+    require_read_masked_pair(prep_sample_idx, mask_idx)
     try:
         count = await run_signed_flight_call(
-            lambda: sign_ticket(
-                table=READ_MASKED_TABLE,
-                filter={"prep_sample_idx": [prep_sample_idx], "mask_idx": [mask_idx]},
-                secret=signing_key,
+            lambda: sign_read_masked(
+                prep_sample_idx=prep_sample_idx, mask_idx=mask_idx, secret=signing_key
             ),
             lambda ticket: _runner_pkg._stream_masked_reads_to_fastq(data_plane_url, ticket, dest),
         )

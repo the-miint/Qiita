@@ -695,8 +695,8 @@ URL_DEFINITION_GROUP_RESOLVE = f"{URL_DEFINITION_GROUP_PREFIX}{PATH_DEFINITION_G
 # Signs an Ed25519 DoGet ticket scoped to a single (prep_sample_idx, mask_idx) on
 # the data plane's `read_masked` macro. POST .../ticket/doget is
 # service-account-only (Scope.READ_MASKED_DOGET) and names both identifiers.
-# A route that mints a read_masked ticket signs it under the mandatory-filter
-# invariant (`sign_read_masked_ticket`, in the control plane's routes/_helpers.py).
+# Every read_masked ticket is signed by `sign_read_masked`, in the control plane's
+# auth/tickets.py.
 #
 # The export a person drives: GET .../export resolves public names (QS, QB, a run's
 # instrument_run_id) to the prep_samples the caller may read and names each by its

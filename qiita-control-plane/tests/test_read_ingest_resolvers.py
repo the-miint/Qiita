@@ -625,6 +625,18 @@ def test_resolve_staged_masked_reads_streams_fastq_and_binds(tmp_path, monkeypat
     assert dest.exists()
 
 
+@pytest.mark.parametrize(("prep_sample_idx", "mask_idx"), [(0, 77), (42, 0)])
+def test_resolve_staged_masked_reads_refuses_a_non_positive_idx_before_streaming(
+    tmp_path, monkeypatch, prep_sample_idx, mask_idx
+):
+    """The runner signs through the shared `read_masked` signer, whose positive-idx
+    check runs before the data-plane call, so a planning bug is not reported as a
+    data-plane failure."""
+    monkeypatch.setattr(_STREAM_MASKED, lambda _u, _t, _d: pytest.fail("must not stream"))
+    with pytest.raises(ValueError, match="positive prep_sample_idx and mask_idx"):
+        _run_masked(_FakePool("completed"), prep_sample_idx, tmp_path / "ws", mask_idx=mask_idx)
+
+
 def test_resolve_staged_masked_reads_incomplete_mask_is_bad_input(tmp_path, monkeypatch):
     """A mask_sample gate row that is not 'completed' (a covering block still
     masking) → BAD_INPUT before any stream — never assemble a partial pass-set."""

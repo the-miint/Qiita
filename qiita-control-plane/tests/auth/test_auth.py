@@ -461,3 +461,22 @@ def test_cp_projection_tables_and_requirement_match_the_dp():
         "the CP and DP disagree on which tables require a projection; "
         f"DP: {sorted(rust_required)}; CP: {sorted(_PROJECTION_REQUIRED)}"
     )
+
+
+def test_sign_read_masked_scopes_the_ticket_to_one_pair():
+    from qiita_control_plane.auth.tickets import sign_read_masked
+    from qiita_control_plane.block_read import READ_MASKED_TABLE
+
+    ticket = sign_read_masked(prep_sample_idx=4, mask_idx=9, secret=_TEST_SEED)
+
+    payload = json.loads(_payload_of(ticket))
+    assert payload["table"] == READ_MASKED_TABLE
+    assert payload["filter"] == {"prep_sample_idx": [4], "mask_idx": [9]}
+
+
+@pytest.mark.parametrize(("prep_sample_idx", "mask_idx"), [(0, 9), (4, 0), (-1, 9), (4, -2)])
+def test_sign_read_masked_refuses_a_non_positive_idx(prep_sample_idx, mask_idx):
+    from qiita_control_plane.auth.tickets import sign_read_masked
+
+    with pytest.raises(ValueError, match="positive prep_sample_idx and mask_idx"):
+        sign_read_masked(prep_sample_idx=prep_sample_idx, mask_idx=mask_idx, secret=_TEST_SEED)
