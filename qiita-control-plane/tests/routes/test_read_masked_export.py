@@ -23,6 +23,7 @@ from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_READ_MASKED_EXPORT, URL_READ_MASKED_EXPORT_TICKET
 from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER, Scope
 from qiita_common.models import (
+    EXPORT_ID_PREFIX,
     JOINING_VERDICTS,
     PREP_SAMPLE_EXPORT_PREFIX,
     DefinitionGroupRefusal,
@@ -357,7 +358,7 @@ async def test_a_viewer_reads_a_studys_processed_samples_by_public_handles(ctx, 
         assert sample["export_id"] == await _live_qm(
             ctx["pool"], mask_idx=world["mask"], prep_sample_idx=world[name]["prep_sample_idx"]
         )
-        assert sample["export_id"].startswith("QM")
+        assert sample["export_id"].startswith(EXPORT_ID_PREFIX)
     assert qp.startswith("QP")
     left_out = _by_qb(body["left_out"])
     assert set(left_out) == _qbs(world, "unmasked")
@@ -401,9 +402,9 @@ async def test_a_sample_linked_to_a_study_the_caller_cannot_read_is_narrowed_out
     assert body["missing"] == []
 
 
-async def test_a_narrowed_out_sample_gets_no_handle(ctx, world):
-    """Narrowing comes before minting: reading a run mints nothing for the samples
-    the caller cannot read."""
+async def test_a_narrowed_out_prep_sample_gets_no_handle(ctx, world):
+    """Narrowing comes before minting: reading a run mints nothing for the
+    prep_samples that the caller cannot read."""
     resp = await _roster(ctx["user"], world["mask"], instrument_run_id=world["run"])
 
     assert resp.status_code == 200, resp.text
@@ -515,7 +516,9 @@ async def test_the_roster_sends_no_study_data_idx(ctx, world):
     resp = await _roster(ctx["wet"], world["mask"], instrument_run_id=world["run"])
 
     assert resp.status_code == 200, resp.text
-    assert not _keys_at_any_depth(resp.json()) & _STUDY_DATA_IDX_KEYS
+    keys = _keys_at_any_depth(resp.json())
+    assert {"export_prep_sample_id", "biosample_accession"} <= keys  # reaches nested
+    assert not keys & _STUDY_DATA_IDX_KEYS
 
 
 async def test_the_handles_are_minted_once(ctx, world):

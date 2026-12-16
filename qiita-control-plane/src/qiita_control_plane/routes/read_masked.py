@@ -27,11 +27,11 @@ A route that mints a ``read_masked`` ticket signs it with ``sign_read_masked_tic
 over the shared ``auth.tickets.sign_read_masked``.
 
 **The three discovery GETs are the mask read surface, and are gated differently.**
-They answer which masks exist, what config a mask encodes, and which samples are
-masked under it — a ``mask_idx`` is required to submit ``long-read-assembly``,
+They answer which masks exist, what config a mask encodes, and which prep_samples
+are masked under it — a ``mask_idx`` is required to submit ``long-read-assembly``,
 whose audience includes a plain ``user``, so an admin-only discovery path would
 put the workflow out of reach of its own audience. They carry filter metadata and
-per-sample completion state, never read data, so they sit at
+per-prep_sample completion state, never read data, so they sit at
 ``Scope.PREP_SAMPLE_READ`` (held by every human role) at ``require_human``.
 
 A caller below ``wet_lab_admin`` sees only samples they could submit against:

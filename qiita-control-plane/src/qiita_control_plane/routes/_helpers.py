@@ -2275,10 +2275,12 @@ async def mint_mask_handles(
     include_deprecated: bool,
     while_reading: str,
 ) -> dict[int, str]:
-    """mask_idx -> its public handle (`QP<n>`), minted (idempotently) for each mask a
-    read came from, after every refusal, so a refused request mints nothing. Each mint
-    is its own short transaction (`mint_exported_mask_processing`); a mask deprecated or
-    deleted since the read's snapshot is a 409 naming `while_reading`."""
+    """mask_idx -> its public handle (`QP<n>`), minted (idempotently) for each mask
+    that a read came from. Each mint is its own short transaction
+    (`mint_exported_mask_processing`); a mask deprecated or deleted since the read's
+    snapshot is a 409 naming `while_reading`. A 409 on a later mask leaves the earlier
+    masks' handles minted, and a retry reuses them. Each caller states where it runs
+    this relative to its own refusals."""
     handles: dict[int, str] = {}
     for m in sorted(set(mask_idxs)):
         try:

@@ -195,9 +195,9 @@ def _describe_resolution(
     resolution: SampleResolution | PublicSampleResolution,
     work_ticket_idx: int | None,
 ) -> str:
-    """One line for a resolution: `subject`, the state and reason, the member they
-    are about, the ticket it waits on and the upstream a reason names, each when
-    known."""
+    """One line for a resolution: `subject`, the state and reason, the member that
+    they are about, the ticket that it waits on and the upstream that a reason
+    names, each when known."""
     line = f"{subject}: {resolution.state.value}"
     if resolution.reason is not None:
         line += f" ({resolution.reason.value})"
@@ -263,7 +263,7 @@ class SampleResolution(BaseModel):
 
     def describe(self, *, ticket: bool = True) -> str:
         """One line for a person about the prep_sample (`_describe_resolution`), with
-        the ticket it waits on unless `ticket` is false."""
+        the ticket that it waits on unless `ticket` is false."""
         return _describe_resolution(
             f"prep_sample {self.prep_sample_idx}",
             self,

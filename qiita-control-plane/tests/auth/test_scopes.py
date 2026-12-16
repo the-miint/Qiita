@@ -173,10 +173,9 @@ def test_alignment_definition_lifecycle_is_system_admin_only():
     assert Scope.ALIGNMENT_DEFINITION_LIFECYCLE not in SERVICE_ACCOUNT_SCOPE_CEILING
 
 
-def test_the_admin_masked_read_export_scope_is_gone():
-    """The admin export's scope is gone: humans export masked reads with
-    read_masked:export. A token minted before its removal still carries the string,
-    which no route checks."""
+def test_admin_masked_read_export_is_not_a_scope():
+    """`admin:masked_read_export` is not a `Scope` and no ceiling holds it, so a token
+    that carries the string is granted nothing by it."""
     from qiita_control_plane.auth.scopes import (
         ROLE_IMPLIED_SCOPES,
         SERVICE_ACCOUNT_SCOPE_CEILING,
@@ -190,10 +189,9 @@ def test_the_admin_masked_read_export_scope_is_gone():
 
 
 def test_read_masked_export_is_human_only_and_on_every_human_ceiling():
-    """read_masked:export gates the human masked-read export ticket. Its ceilings
-    are alignment:doget's, for the reasons `Scope.ALIGNMENT_DOGET` gives: every human
-    role ceiling, and no service ceiling, so the worker path keeps read_masked:doget
-    and one surface never has two validation paths."""
+    """read_masked:export gates the human masked-read export ticket, on alignment:doget's
+    ceilings (`Scope.READ_MASKED_EXPORT` says why): every human role ceiling, and no
+    service ceiling."""
     from qiita_control_plane.auth.scopes import (
         ROLE_IMPLIED_SCOPES,
         SERVICE_ACCOUNT_SCOPE_CEILING,

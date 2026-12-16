@@ -93,9 +93,10 @@ async def _select_for_export(
     sequencing_run_idx: int | None = None,
     capped: bool = True,
 ) -> list[asyncpg.Record]:
-    """The prep_samples that the names select (`fetch_named_prep_samples`). Capped
-    (`_require_within_cap`). Uncapped for a probe that narrows before it counts, so
-    that its answer says nothing about rows the caller cannot read."""
+    """The prep_samples that the names select (`fetch_named_prep_samples`), capped
+    (`_require_within_cap`). Uncapped for the run probe: a run that the caller can
+    read nothing on is `missing` whatever its size, never a 413. Once the probe finds
+    something readable, the roster caps the probe's rows itself."""
     rows = await fetch_named_prep_samples(
         conn,
         study_idx=study_idx,
@@ -131,10 +132,11 @@ async def _mint_export_handles(
 ) -> tuple[dict[int, str], dict[int, str]]:
     """Mint (idempotently) the `QP` of each mask in `resolved` (prep_sample_idx ->
     the mask it resolved to, `mint_mask_handles`) and the `QM` of each prep_sample
-    under its mask. Each mint is its own short transaction; a mask deprecated or
-    deleted, or a run withdrawn, since the roster's snapshot is a 409 to retry. The
-    detail names the mask only, never a prep_sample. Returns `(QP by mask_idx, QM by
-    prep_sample_idx)`."""
+    under its mask, after the roster's refusals. Each mint is its own short
+    transaction; a mask deprecated or deleted, or a prep_sample's masking withdrawn,
+    since the roster's snapshot is a 409 to retry, and leaves the handles minted
+    before it in place. The detail names the mask only, never a prep_sample. Returns
+    `(QP by mask_idx, QM by prep_sample_idx)`."""
     processing_ids = await mint_mask_handles(
         pool,
         resolved.values(),
@@ -164,8 +166,8 @@ async def _mint_export_handles(
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    f"mask {mask_idx}, or a run under it, changed while the selection was"
-                    " read; retry"
+                    f"mask {mask_idx}, or a prep_sample's masking under it, changed while"
+                    " the selection was read; retry"
                 ),
             ) from exc
         export_ids.update({r["prep_sample_idx"]: r["export_id"] for r in rows})
@@ -196,7 +198,7 @@ async def get_masked_read_export_roster(
         description="prep_samples on every pool of this sequencing run.",
     ),
     include_deprecated: bool = Query(
-        default=False, description="Read a deprecated mask's own runs (refused without it)."
+        default=False, description="Export from a deprecated mask alone (refused without it)."
     ),
     as_of_event: DecisionSetToken | None = Query(
         default=None,
@@ -234,7 +236,7 @@ async def get_masked_read_export_roster(
 
     404 for an unknown mask. 409 when the mask is deprecated, unless
     `include_deprecated`, which resolves each prep_sample to that mask alone; and when
-    a mint finds the mask or a run changed since the snapshot. 413 above
+    a mint finds the mask or a prep_sample's masking changed since the snapshot. 413 above
     GATE_ROSTER_HARD_CAP. 422 without a name.
 
     One read-only snapshot for the names, the access checks and the resolution, so

@@ -699,8 +699,9 @@ URL_DEFINITION_GROUP_RESOLVE = f"{URL_DEFINITION_GROUP_PREFIX}{PATH_DEFINITION_G
 # auth/tickets.py.
 #
 # The export a person drives: GET .../export resolves public names (QS, QB, a run's
-# instrument_run_id) to the prep_samples the caller may read and names each by its
-# QM; POST .../export/ticket signs a DoGet ticket for one QM (Scope.READ_MASKED_EXPORT).
+# instrument_run_id) to the prep_samples that the caller may read, and names each
+# processed one by its QM; POST .../export/ticket signs a DoGet ticket for one QM
+# (Scope.READ_MASKED_EXPORT).
 
 PATH_READ_MASKED_PREFIX = "/read-masked"
 PATH_READ_MASKED_DOGET = "/ticket/doget"

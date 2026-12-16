@@ -1,5 +1,5 @@
 """Tests for `qiita mask export`: a signed-in caller's export of masked reads to
-per-sample files.
+per-prep_sample files.
 
 The control plane is a fake `httpx.request` serving the two export routes
 (`_fake_masked_export_http`), and the data plane a fake `pyarrow.flight.FlightClient`.
@@ -47,7 +47,7 @@ def _fake_flight_client_class(tables_by_prep, counts_by_prep=None):
     """Build a fake pyarrow.flight.FlightClient class whose do_get returns the
     queued table for the prep_sample_idx encoded in the (fake) ticket. The
     monkeypatched ticket endpoint encodes {"prep_sample_idx": N} as the ticket
-    bytes, so the fake maps a DoGet back to its sample without real signing.
+    bytes, so the fake maps a DoGet back to its prep_sample without real signing.
 
     The stream ends with the row count, and do_action serves the `count_doget`
     probe with `{"count": N}`, both for the ticket's prep: N is from
@@ -136,10 +136,10 @@ def _public_resolution(state, definition_idx, reason=None) -> dict:
     }
 
 
-def _fake_masked_export_http(manifest):
+def _fake_masked_export_http(roster):
     """A fake httpx.request serving the export routes from a fixture roster.
 
-    A fixture sample without a `resolution` is processed under the named mask. The
+    A fixture prep_sample without a `resolution` is processed under the named mask. The
     roster GET names each processed sample by `_sample_handle` (its `QM`),
     `_mask_handle` of the mask it resolved to (its `QP`), `_prep_sample_handle` and
     `_biosample_handle`, and lists the rest in `left_out` with their state and reason.
@@ -153,10 +153,10 @@ def _fake_masked_export_http(manifest):
 
     samples, left_out = [], []
     pairs: dict[str, tuple[int, int]] = {}
-    for s in manifest["samples"]:
+    for s in roster["samples"]:
         ps = s["prep_sample_idx"]
         resolution = s.get("resolution") or _resolution(
-            ps, SampleResolutionState.PROCESSED, manifest["mask_idx"]
+            ps, SampleResolutionState.PROCESSED, roster["mask_idx"]
         )
         names = {
             "export_prep_sample_id": _prep_sample_handle(ps),
@@ -175,14 +175,14 @@ def _fake_masked_export_http(manifest):
         else:
             left_out.append({**names, "state": resolution["state"], "reason": resolution["reason"]})
     served = {
-        "mask_idx": manifest["mask_idx"],
-        "group": manifest.get("group", [manifest["mask_idx"]]),
+        "mask_idx": roster["mask_idx"],
+        "group": roster.get("group", [roster["mask_idx"]]),
         "samples": samples,
         "left_out": left_out,
-        "missing": manifest.get("missing", []),
-        "deprecated": manifest.get("deprecated", False),
-        "deprecation_reason": manifest.get("deprecation_reason"),
-        "decisions": manifest.get("decisions", ROSTER_DECISIONS),
+        "missing": roster.get("missing", []),
+        "deprecated": roster.get("deprecated", False),
+        "deprecation_reason": roster.get("deprecation_reason"),
+        "decisions": roster.get("decisions", ROSTER_DECISIONS),
     }
     tickets: list[tuple[int, int]] = []
 
@@ -214,14 +214,14 @@ def test_mask_export_writes_parquet_per_sample(monkeypatch, tmp_path):
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [
             {"prep_sample_idx": 42, "biosample_accession": "SAMN_A"},
             {"prep_sample_idx": 43, "biosample_accession": "SAMN_B"},
         ],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
     tables = {
         42: pa.table({"read_id": ["rA0", "rA1"], "sequence1": ["ACGT", "TTGG"]}),
         43: pa.table({"read_id": ["rB0"], "sequence1": ["CCAA"]}),
@@ -345,14 +345,14 @@ def _two_sample_export(monkeypatch, tickets):
     from qiita_control_plane.cli import _common
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [
             {"prep_sample_idx": 42, "biosample_accession": "SAMN_A"},
             {"prep_sample_idx": 43, "biosample_accession": "SAMN_B"},
         ],
     }
-    served = _fake_masked_export_http(manifest)
+    served = _fake_masked_export_http(roster)
 
     def counting_request(method, url, **kw):
         if method == "POST" and url.endswith(URL_READ_MASKED_EXPORT_TICKET):
@@ -416,7 +416,7 @@ def test_mask_export_does_not_retry_a_failure_of_its_own(monkeypatch, tmp_path, 
 
 def test_mask_export_gives_up_after_retry_seconds(monkeypatch, tmp_path, capsys):
     """With the retry window spent, a transient failure fails the export, and the
-    sample being written leaves no file."""
+    prep_sample being written leaves no file."""
     from qiita_control_plane.cli import user as cli
 
     tickets: list[int] = []
@@ -478,7 +478,7 @@ def test_export_failure_is_transient(make_exc, transient):
 
 
 def test_mask_export_empty_sample_parquet(monkeypatch, tmp_path):
-    """A sample with zero masked reads → a valid empty `<stem>.parquet`. The
+    """A prep_sample with zero masked reads → a valid empty `<stem>.parquet`. The
     ParquetWriter is opened from `reader.schema`, so even a zero-batch stream
     produces a schema-carrying file (no crash, no missing output)."""
     import duckdb
@@ -488,11 +488,11 @@ def test_mask_export_empty_sample_parquet(monkeypatch, tmp_path):
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
     empty = pa.table(
         {"read_id": pa.array([], type=pa.string()), "sequence1": pa.array([], type=pa.string())}
     )
@@ -530,7 +530,7 @@ def test_mask_export_empty_sample_parquet(monkeypatch, tmp_path):
 def test_mask_export_parquet_coalesces_row_groups(monkeypatch, tmp_path):
     """A multi-batch stream (the data plane sends ~2048-row DataChunks) must be
     coalesced into row groups sized by ROW_GROUP_SIZE_BYTES, not written one tiny
-    row group per batch. Here the whole sample is well under the byte cap, so the
+    row group per batch. Here the whole prep_sample is well under the byte cap, so the
     three input batches land in a single row group (guards the fragmentation
     regression a naive write_batch-per-batch would cause)."""
     import pyarrow as pa
@@ -540,11 +540,11 @@ def test_mask_export_parquet_coalesces_row_groups(monkeypatch, tmp_path):
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
     batches = [
         pa.record_batch({"read_id": [f"r{b}{i}" for i in range(4)], "sequence1": ["ACGT"] * 4})
         for b in range(3)
@@ -591,14 +591,14 @@ def test_mask_export_fastq_realigns_flight_buffers(monkeypatch, tmp_path):
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [
             {"prep_sample_idx": 42, "biosample_accession": "SAMN_A"},
             {"prep_sample_idx": 43, "biosample_accession": "SAMN_B"},
         ],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
     tables = {
         42: pa.table(
             {
@@ -642,7 +642,7 @@ def test_mask_export_fastq_realigns_flight_buffers(monkeypatch, tmp_path):
     )
     assert rc == 0
 
-    # One client, two DoGets (one per sample), each carrying the realign option.
+    # One client, two DoGets (one per prep_sample), each carrying the realign option.
     assert len(fake_cls.instances) == 1
     options = fake_cls.instances[0].do_get_options
     assert len(options) == 2
@@ -652,7 +652,7 @@ def test_mask_export_fastq_realigns_flight_buffers(monkeypatch, tmp_path):
 
 
 def _run_masked_export_capturing_options(monkeypatch, tmp_path, fmt, extra_argv):
-    """Run `qiita mask export` over one sample and return the captured
+    """Run `qiita mask export` over one prep_sample and return the captured
     FlightCallOptions of its single DoGet."""
     import pyarrow as pa
 
@@ -660,11 +660,11 @@ def _run_masked_export_capturing_options(monkeypatch, tmp_path, fmt, extra_argv)
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
     tables = {
         42: pa.table(
             {
@@ -736,27 +736,27 @@ def test_mask_export_compress_keeps_the_fastq_realignment(monkeypatch, tmp_path)
 
 
 def test_mask_export_aborts_on_null_accession(monkeypatch, tmp_path, capsys):
-    """A sample with a null biosample_accession (unsubmitted) fails the whole
+    """A prep_sample with a null biosample_accession (unsubmitted) fails the whole
     export loudly before any download — no partial output."""
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [
             {"prep_sample_idx": 42, "biosample_accession": "SAMN_A"},
             {"prep_sample_idx": 43, "biosample_accession": None},
         ],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
 
     class _BoomFlightClient:
         def __init__(self, url):
             pass
 
         def do_get(self, ticket):
-            raise AssertionError("must not DoGet when a sample is missing its accession")
+            raise AssertionError("must not DoGet when a prep_sample is missing its accession")
 
         def close(self):
             pass
@@ -797,21 +797,21 @@ def test_mask_export_aborts_on_unsafe_accession(monkeypatch, tmp_path, capsys):
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [
             {"prep_sample_idx": 42, "biosample_accession": "SAMN_A"},
             {"prep_sample_idx": 99, "biosample_accession": "../evil'"},
         ],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
 
     class _BoomFlightClient:
         def __init__(self, url):
             pass
 
         def do_get(self, ticket):
-            raise AssertionError("must not DoGet when a sample's accession is unsafe")
+            raise AssertionError("must not DoGet when a prep_sample's accession is unsafe")
 
         def close(self):
             pass
@@ -874,7 +874,7 @@ ROSTER_DECISIONS = {
 
 # A roster resolved across mask 3's group {3, 12}: 42 processed under 3, 43 under
 # 12, 44 incomplete (a ticket under 12 still running), 45 not processed anywhere
-# (and unsubmitted, which does not matter for a sample that is not exported).
+# (and unsubmitted, which does not matter for a prep_sample that is not exported).
 _GROUP_ROSTER = {
     "mask_idx": 3,
     "group": [3, 12],
@@ -1021,7 +1021,7 @@ def test_mask_export_of_a_deprecated_mask_passes_the_flag_and_marks_the_read(
 
 
 def test_mask_export_exports_each_processed_sample_from_its_mask(monkeypatch, tmp_path, capsys):
-    """Across a group: each processed sample is exported under the mask it resolved
+    """Across a group: each processed prep_sample is exported under the mask it resolved
     to, the rest are listed on stderr with their reason and skipped, the run exits 0
     under --allow-partial, and the manifest names each file by public handles only."""
     import json as _json
@@ -1142,8 +1142,8 @@ def test_mask_export_a_ticket_refused_partway_is_left_out(monkeypatch, tmp_path,
 
 @pytest.mark.parametrize("extra", [(), ("--allow-partial",)])
 def test_mask_export_with_nothing_processed_writes_nothing(monkeypatch, tmp_path, capsys, extra):
-    """No processed sample: no ticket is minted and nothing is streamed, the samples are listed,
-    and the run exits 1, with or without --allow-partial."""
+    """No processed prep_sample: no ticket is minted and nothing is streamed, the
+    prep_samples are listed, and the export exits 1, with or without --allow-partial."""
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
@@ -1235,8 +1235,9 @@ def _record(out_dir, name, export_processing_id):
 def test_mask_export_refuses_a_file_recorded_under_another_mask(
     monkeypatch, tmp_path, capsys, fmt, name, refusal
 ):
-    """An existing file the manifest records under another mask's handle is never
-    replaced: the whole run is refused before any stream, and nothing changes."""
+    """An existing file that the manifest records under another mask's handle is
+    never replaced: the whole export is refused before any stream, and nothing
+    changes."""
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
     from qiita_control_plane.cli.user.mask_export import MANIFEST_NAME
@@ -1265,7 +1266,7 @@ def test_mask_export_refuses_a_file_recorded_under_another_mask(
 
 def test_mask_export_a_recorded_file_gone_from_disk_is_no_conflict(monkeypatch, tmp_path):
     """A manifest entry under another mask whose file no longer exists guards
-    nothing: the sample is exported and the entry rewritten."""
+    nothing: the prep_sample is exported and the entry rewritten."""
     import json as _json
 
     from qiita_control_plane.cli import _common
@@ -1330,7 +1331,7 @@ def _patch_one_sample(monkeypatch):
 
 
 def test_mask_export_refuses_an_unrecorded_file(monkeypatch, tmp_path, capsys):
-    """An export file that the manifest does not record refuses the run before any
+    """An export file that the manifest does not record refuses the export before any
     ticket is minted or anything streamed."""
     from qiita_control_plane.cli import user as cli
 
@@ -1484,7 +1485,7 @@ def test_mask_export_an_empty_or_new_directory_needs_no_flag(monkeypatch, tmp_pa
 
 
 def test_mask_export_manifest_keeps_entries_another_run_recorded(tmp_path):
-    """Each record re-reads the manifest, so an entry that another run wrote after
+    """Each record re-reads the roster, so an entry that another export wrote after
     this one started is kept rather than overwritten by this run's copy."""
     import json as _json
 
@@ -1497,7 +1498,7 @@ def test_mask_export_manifest_keeps_entries_another_run_recorded(tmp_path):
     entry = {"export_id": "QM1", "biosample_accession": "SAMN_A", "export_processing_id": "QP3"}
     _record_in_export_manifest(tmp_path, {"a.parquet": entry})
     assert _read_export_manifest(tmp_path) == {"a.parquet": entry}
-    # Another run records b; this one, which read the manifest before, then records c.
+    # Another export records b; this one, which read the manifest before, then records c.
     _record_in_export_manifest(tmp_path, {"b.parquet": entry})
     _record_in_export_manifest(tmp_path, {"c.parquet": entry})
     files = _json.loads((tmp_path / MANIFEST_NAME).read_text())["files"]
@@ -1561,11 +1562,11 @@ def test_mask_export_creates_missing_output_dir(monkeypatch, tmp_path):
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
     monkeypatch.setattr(
         "pyarrow.flight.FlightClient",
         _fake_flight_client_class({42: pa.table({"read_id": ["rA0"], "sequence1": ["ACGT"]})}),
@@ -1594,7 +1595,7 @@ def test_mask_export_creates_missing_output_dir(monkeypatch, tmp_path):
 
 
 def test_mask_export_skips_unchanged_parquet(monkeypatch, tmp_path, capsys):
-    """Re-exporting when nothing changed skips every sample: the second run probes
+    """Re-exporting when nothing changed skips every prep_sample: the second export probes
     the data plane's count (count_doget), finds it equals the on-disk record
     count, and neither re-streams (no DoGet) nor rewrites the file."""
     import pyarrow as pa
@@ -1603,14 +1604,14 @@ def test_mask_export_skips_unchanged_parquet(monkeypatch, tmp_path, capsys):
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [
             {"prep_sample_idx": 42, "biosample_accession": "SAMN_A"},
             {"prep_sample_idx": 43, "biosample_accession": "SAMN_B"},
         ],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
     tables = {
         42: pa.table({"read_id": ["rA0", "rA1"], "sequence1": ["ACGT", "TTGG"]}),
         43: pa.table({"read_id": ["rB0"], "sequence1": ["CCAA"]}),
@@ -1639,7 +1640,7 @@ def test_mask_export_skips_unchanged_parquet(monkeypatch, tmp_path, capsys):
 
     assert cli.main(argv) == 0  # second export: nothing changed
     assert "exported 0 prep_sample(s) (skipped 2 already up to date)" in capsys.readouterr().out
-    # The re-run client streamed nothing (every sample skipped) but counted both.
+    # The second export streamed nothing (every prep_sample skipped) but counted both.
     rerun = fake_cls.instances[-1]
     assert rerun.do_get_calls == []
     assert sorted(rerun.do_action_calls) == [42, 43]
@@ -1647,7 +1648,7 @@ def test_mask_export_skips_unchanged_parquet(monkeypatch, tmp_path, capsys):
 
 def test_mask_export_overwrites_changed_parquet(monkeypatch, tmp_path):
     """When the data plane's count differs from the on-disk file (reads added or
-    removed since the last export), the sample is re-streamed and overwritten."""
+    removed since the last export), the prep_sample is re-streamed and overwritten."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -1655,11 +1656,11 @@ def test_mask_export_overwrites_changed_parquet(monkeypatch, tmp_path):
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
 
     out_dir = tmp_path / "exp"
     out_dir.mkdir()
@@ -1697,7 +1698,7 @@ def test_mask_export_overwrites_changed_parquet(monkeypatch, tmp_path):
     assert pq.ParquetFile(out_dir / "SAMN_A.QM542.parquet").metadata.num_rows == 2
 
 
-# The manifest GET runs before the loop over prep_samples and the ticket POST
+# The roster GET runs before the loop over prep_samples and the ticket POST
 # inside it; each sits under its own except arms.
 @pytest.mark.parametrize("unreachable_method", ["GET", "POST"])
 def test_mask_export_unreachable_control_plane_is_one_line(
@@ -1713,11 +1714,11 @@ def test_mask_export_unreachable_control_plane_is_one_line(
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
     }
-    serve = _fake_masked_export_http(manifest)
+    serve = _fake_masked_export_http(roster)
 
     def fake_request(method, url, **kwargs):
         if method == unreachable_method:
@@ -1764,7 +1765,7 @@ def test_mask_export_unreachable_control_plane_is_one_line(
 # installed/loaded by setup_miint_test_env in tests/conftest.py). The fake
 # Flight stream hands DuckDB a table carrying the read_masked macro's columns
 # (read_id, sequence1, qual1, sequence2, qual2; qual* are UTINYINT[]); pairing
-# is read from sequence2 null-ness, since the manifest carries no paired flag.
+# is read from sequence2 null-ness, since the roster carries no paired flag.
 # ---------------------------------------------------------------------------
 
 
@@ -1788,18 +1789,18 @@ def _read_gz_text(path):
 def _run_masked_export(
     monkeypatch, tmp_path, table, *, fmt="fastq", data_plane_url="grpc://dp:50051"
 ):
-    """Drive a single-prep_sample export against the fake manifest, returning
+    """Drive a single-prep_sample export against the fake roster, returning
     (rc, out_dir). A fake Flight stream serves `table`; with `table=None` none is
     installed, so pyarrow builds a real client from `data_plane_url`."""
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
     if table is not None:
         monkeypatch.setattr("pyarrow.flight.FlightClient", _fake_flight_client_class({42: table}))
 
@@ -1825,7 +1826,7 @@ def _run_masked_export(
 
 
 def test_mask_export_single_end_fastq(monkeypatch, tmp_path):
-    """A single-end sample (sequence2 NULL throughout) → one gzip <stem>.fastq.gz,
+    """A single-end prep_sample (sequence2 NULL throughout) → one gzip <stem>.fastq.gz,
     0600, no R1/R2 split. UTINYINT[] qual written ASCII phred+33 (Q40 → 'I')."""
     import pyarrow as pa
 
@@ -1855,7 +1856,7 @@ def test_mask_export_single_end_fastq(monkeypatch, tmp_path):
 
 
 def test_mask_export_paired_fastq_r1_r2(monkeypatch, tmp_path):
-    """A paired sample (sequence2 set) → <stem>.R1.fastq.gz + <stem>.R2.fastq.gz via
+    """A paired prep_sample (sequence2 set) → <stem>.R1.fastq.gz + <stem>.R2.fastq.gz via
     the {ORIENTATION} placeholder, each 0600, no single-file <stem>.fastq.gz. Mates
     split sequence1→R1 / sequence2→R2; qual phred+33 (Q30..37 → '?@ABCDEF')."""
     import pyarrow as pa
@@ -1923,9 +1924,9 @@ def test_mask_export_paired_fastq_streams_all_batches(monkeypatch, tmp_path):
 
 
 def test_mask_export_empty_sample_fastq(monkeypatch, tmp_path):
-    """A sample with zero masked reads → one empty <stem>.fastq.gz, no R1/R2 split.
+    """A prep_sample with zero masked reads → one empty <stem>.fastq.gz, no R1/R2 split.
     `bool_or(...)` over zero rows is SQL NULL, so pairing detection must treat an
-    empty sample as single-end (not crash, not split)."""
+    empty prep_sample as single-end (not crash, not split)."""
     import pyarrow as pa
 
     table = pa.table(
@@ -1963,14 +1964,14 @@ def test_mask_export_fastq_refuses_existing_file(monkeypatch, tmp_path, capsys, 
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [
             {"prep_sample_idx": 42, "biosample_accession": "SAMN_A"},
             {"prep_sample_idx": 43, "biosample_accession": "SAMN_B"},
         ],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
     se = {
         "qual1": _qual([[40] * 4]),
         "sequence2": pa.array([None], type=pa.string()),
@@ -2041,11 +2042,11 @@ def test_mask_export_data_plane_failure_is_an_error_not_a_traceback(
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
     table = pa.table(
         {
             "read_id": pa.array(["rS0"]),
@@ -2201,8 +2202,8 @@ def test_export_file_name_patterns(name, export):
 
 @pytest.mark.parametrize("fmt", ["parquet", "fastq"])
 def test_mask_export_leaves_no_file_when_the_stream_is_short(monkeypatch, tmp_path, capsys, fmt):
-    """The data plane counts one row more than sample 42's stream delivers. The
-    count check runs before the partials are renamed, so no file of that sample is
+    """The data plane counts one row more than prep_sample 42's stream delivers. The
+    count check runs before the partials are renamed, so no file of that prep_sample is
     left under any name, and the command reports it and exits 1."""
     import pyarrow as pa
 
@@ -2210,11 +2211,11 @@ def test_mask_export_leaves_no_file_when_the_stream_is_short(monkeypatch, tmp_pa
     from qiita_control_plane.cli import user as cli
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    manifest = {
+    roster = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
     }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(manifest))
+    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
     tables = {
         42: pa.table(
             {
@@ -2254,7 +2255,7 @@ def test_mask_export_leaves_no_file_when_the_stream_is_short(monkeypatch, tmp_pa
 
 
 # ---------------------------------------------------------------------------
-# Naming the samples, and what the user wire adds
+# Naming the prep_samples, and the fields that the user's roster adds
 # ---------------------------------------------------------------------------
 
 

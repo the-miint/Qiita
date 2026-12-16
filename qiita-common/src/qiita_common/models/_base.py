@@ -120,7 +120,7 @@ AccessionText = Annotated[NonBlankText, Field(max_length=MAX_ACCESSION_LENGTH)]
 # prep_sample's `exported_prep_sample.export_prep_sample_id`, a processed sample's
 # `exported_identifier.export_id`, and a processing's
 # `exported_processing.export_processing_id`. Each is a letters-only prefix
-# then the minting table's idx, which those tables' migrations fix.
+# then the minting table's idx, as those tables' migrations define it.
 STUDY_EXPORT_PREFIX = "QS"
 BIOSAMPLE_EXPORT_PREFIX = "QB"
 PREP_SAMPLE_EXPORT_PREFIX = "QL"

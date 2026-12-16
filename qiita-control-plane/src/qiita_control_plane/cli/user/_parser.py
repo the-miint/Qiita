@@ -1637,8 +1637,9 @@ def _build_parser() -> argparse.ArgumentParser:
             "Directory to write each prep_sample's files into (created, with"
             " parents, if missing; files are mode 0600), plus"
             " masked-read-export.manifest.json mapping each file to the prep_sample's"
-            " and the mask's public handles. A file that the manifest records under a"
-            " different mask is never overwritten. Otherwise, on re-export, an"
+            " and the mask's public handles. An export that would write a file the"
+            " manifest records under a different mask is refused. Otherwise, on"
+            " re-export, an"
             " existing parquet file is skipped when its count matches the data"
             " plane and overwritten when it differs; an existing fastq target"
             " is refused. A directory holding an export file that the manifest does"
@@ -1663,8 +1664,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Exit 0 when some prep_samples were left out (not processed in the"
             " group, or refused partway) and the rest were exported. Without it such"
-            " a run exits 1; its files are kept and recorded either way. A run that"
-            " exports nothing exits 1 regardless."
+            " an export exits 1; its files are kept and recorded either way. An export"
+            " that writes nothing exits 1 regardless."
         ),
     )
     p_mask_export.add_argument(
@@ -1673,10 +1674,11 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="adopt_unrecorded",
         help=(
             "Accept an output directory holding export files that its manifest does"
-            " not record, such as one written before the manifest. Each such file"
-            " that this run writes is rewritten from the current resolution and"
-            " recorded. Unrecorded files this run does not write are left in place"
-            " and listed."
+            " not record, such as those of an export stopped before it recorded them,"
+            " or of a directory whose manifest was removed. Each such file that this"
+            " export writes is rewritten from the current resolution and recorded."
+            " Unrecorded files that this export does not write are left in place and"
+            " listed."
         ),
     )
     p_mask_export.add_argument(

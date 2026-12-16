@@ -43,8 +43,8 @@ def test_the_ticket_request_refuses_anything_but_a_qm(bad):
 
 
 def test_the_ticket_request_forbids_extra_fields():
-    """The `QM` alone names the pair a ticket signs; an idx in the body is a client
-    error, not a second way in."""
+    """The `QM` alone names the pair that a ticket signs: a body that also carries an
+    idx is refused, so an idx can never name the pair."""
     with pytest.raises(ValidationError):
         MaskedReadExportTicketRequest(export_id="QM12", prep_sample_idx=3)
 
@@ -67,7 +67,9 @@ def _field_names(model: type[BaseModel], seen: set[type] | None = None) -> set[s
 
 
 def test_the_roster_carries_no_study_data_idx():
-    assert not _field_names(MaskedReadExportRoster) & _STUDY_DATA_IDX_FIELDS
+    names = _field_names(MaskedReadExportRoster)
+    assert {"export_prep_sample_id", "biosample_accession"} <= names  # reaches nested
+    assert not names & _STUDY_DATA_IDX_FIELDS
 
 
 _PREP_SAMPLE_HANDLE = TypeAdapter(ExportPrepSampleId)

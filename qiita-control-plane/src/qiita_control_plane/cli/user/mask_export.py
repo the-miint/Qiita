@@ -154,7 +154,7 @@ def _peek_paired(reader):
     that batch's `sequence2` null-ness, then return `(paired, stream)` where
     `stream` re-prepends the peeked batches in front of the still-unconsumed tail.
     This lets the fastq COPY stream straight through (bounded to one batch) rather
-    than materializing the whole sample just to choose its output target. An empty
+    than materializing the whole prep_sample just to choose its output target. An empty
     stream (no rows at all) reports single-end."""
     import pyarrow as pa  # noqa: PLC0415
 
@@ -174,7 +174,7 @@ def _peek_paired(reader):
 def _write_masked_sample(
     reader, stem: str, output_dir: Path, fmt: str, con, verify=None
 ) -> list[str]:
-    """Write one sample's streamed masked reads under output_dir, atomically (via
+    """Write one prep_sample's streamed masked reads under output_dir, atomically (via
     a `.partial` sibling renamed into place) and chmod 0600, and return the names
     of the files committed. Both formats stream the Arrow `reader` (bounded memory,
     no full materialization):
@@ -188,14 +188,14 @@ def _write_masked_sample(
                 produces a valid empty `<stem>.parquet`.
       fastq   — stream through the caller's shared miint DuckDB `con` (the FORMAT
                 FASTQ writer lives in DuckDB+miint; `con` is reused across all
-                samples). Output is gzip-compressed (`<stem>.fastq.gz`). The
-                manifest carries no paired flag, so pairing is read from the data
+                prep_samples). Output is gzip-compressed (`<stem>.fastq.gz`). The
+                roster carries no paired flag, so pairing is read from the data
                 (`sequence2` null-ness) by peeking the first batch (`_peek_paired`),
-                without draining the single-pass reader. A single-end sample → one
-                `<stem>.fastq.gz`; a paired sample → `<stem>.R1.fastq.gz` +
+                without draining the single-pass reader. A single-end prep_sample →
+                one `<stem>.fastq.gz`; a paired one → `<stem>.R1.fastq.gz` +
                 `<stem>.R2.fastq.gz` via miint's `{ORIENTATION}` placeholder
                 (paired rows into a single path are a hard error in the writer;
-                should the per-sample SE/PE uniformity ever break, a misdetected
+                should the per-prep_sample SE/PE uniformity ever break, a misdetected
                 single-end COPY hits that error and fails loudly).
 
     `verify`, when given, runs after the write and before the `.partial` files are
@@ -262,7 +262,7 @@ def _fastq_names(stem: str, *, paired: bool) -> list[str]:
 
 
 def _export_stem(biosample_accession: str, export_id: str) -> str:
-    """Per-sample output filename stem, single-sourced so the export loop and the
+    """Per-prep_sample output filename stem, single-sourced so the export loop and the
     pre-scans can't drift: ``<biosample_accession>.<export_id>``, where `export_id` is
     the prep_sample's handle under the mask it is exported from, as the roster names
     it. Both are public; no `_idx` is in the name."""
@@ -357,7 +357,7 @@ def _record_in_export_manifest(
 ) -> None:
     """Merge `entries` into `output_dir`'s manifest and drop the entries named in
     `drop`. Under an exclusive `flock` on the directory itself, the manifest is re-read,
-    so the entries another run recorded since this one read it are kept, and then
+    so the entries another export recorded since this one read it are kept, and then
     replaced (`_write_export_manifest`). The manifest cannot carry the lock: each write
     replaces it with a new file."""
     fd = os.open(output_dir, os.O_RDONLY)
@@ -397,8 +397,9 @@ def _left_out_line(sample: MaskedReadExportLeftOut) -> str:
 
 def _refusal_line(name: str, response: httpx.Response) -> str:
     """One line for a prep_sample (`name`, as `_sample_name` gives it) whose export
-    ticket was refused (409) partway through the run: the resolution and refusal code
-    when the route names them, else the gate state, else the route's detail."""
+    ticket was refused (409) partway through the export: the resolution and refusal
+    code when the route names them, else the route's reason for the gate state, else
+    the route's detail."""
     try:
         detail = response.json().get("detail")
     except ValueError:
@@ -441,7 +442,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     """Export the masked reads of every (non-retired) prep_sample that the names select
     (`--study`, `--biosample`, `--run`; they intersect) and the caller may read, and
     that is processed in `--mask-idx`'s similarity group, each from the mask it
-    resolved to, to per-sample files named `<biosample_accession>.<export_id>`
+    resolved to, to per-prep_sample files named `<biosample_accession>.<export_id>`
     (`_export_stem`).
 
     GETs the roster, which resolves each prep_sample across the group (409 when
@@ -449,14 +450,14 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     resolved to that mask alone, a stderr line says so, and each manifest entry
     records `"deprecated": true`) and names each by public handles only. A prep_sample
     that is `incomplete` or `not_processed` is not exported, and neither is one whose
-    export ticket is refused (409) partway through the run because its resolution
-    changed since the roster was read; the run lists them, by biosample handle and
-    accession, with the reason, on stderr after the summary. For each processed
+    export ticket is refused (409) partway through the export because its resolution
+    changed since the roster was read; the export lists them as
+    `QL<n> (QB<n>, <accession>)`, with the reason, on stderr after the summary. For each processed
     prep_sample it mints a just-in-time DoGet ticket by its `QM` and streams its
     read_masked rows from the data plane straight to disk (parquet via a pyarrow
     ParquetWriter; fastq.gz via one shared miint DuckDB connection reused across every
     prep_sample), so a large selection never buffers in memory or on an intermediate
-    disk hop. Per-sample writes are atomic and 0600.
+    disk hop. Per-prep_sample writes are atomic and 0600.
 
     **Exit status.** 0 when every roster prep_sample was exported or found up to
     date. 1 when any was left out, unless `--allow-partial`; 1 when none was exported
@@ -480,14 +481,14 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     when its record count matches the data plane's, overwritten when the counts differ.
     fastq has no cheap on-disk count, so an existing recorded fastq target is refused.
 
-    **`--adopt-unrecorded`.** An unrecorded file that this run writes is rewritten from
-    the current resolution (never skipped as up to date) and recorded. An unrecorded
-    file that this run does not write (another selection's, another format's, or a
+    **`--adopt-unrecorded`.** An unrecorded file that this export writes is rewritten
+    from the current resolution (never skipped as up to date) and recorded. An
+    unrecorded file that this export does not write (another selection's, another format's, or a
     prep_sample left out) is left in place and listed.
 
     After each prep_sample's files are committed, or its parquet is found up to date,
     it records them in the output directory's manifest (`MANIFEST_NAME`): file name →
-    prep_sample handle, biosample accession, mask handle.
+    the prep_sample's `QM` and `QL`, biosample accession, mask handle.
 
     A prep_sample whose export fails because the data plane or the control plane is
     unreachable is exported again from the start, for up to `--retry-seconds`
@@ -598,9 +599,9 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     if unrecorded and not args.adopt_unrecorded:
         print(
             f"error: {output_dir} holds {len(unrecorded)} export file(s) that"
-            f" {MANIFEST_NAME} does not record ({_few(unrecorded)}). Re-run with"
-            " --adopt-unrecorded to rewrite this run's from the current resolution and"
-            " record them.",
+            f" {MANIFEST_NAME} does not record ({_few(unrecorded)}). Export again with"
+            " --adopt-unrecorded to rewrite the ones this export writes from the current"
+            " resolution and record them.",
             file=sys.stderr,
         )
         return 1
@@ -611,10 +612,10 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     left_in_place = sorted(set(unrecorded) - adopted)
 
     # fastq output is never overwritten: a gzipped fastq has no cheap footer to
-    # count (unlike parquet), and a paired sample's two files make a count-vs-disk
+    # count (unlike parquet), and a paired prep_sample's two files make a count-vs-disk
     # compare ambiguous. So for fastq, refuse up front if any recorded target name
     # already exists — fail loudly before streaming rather than clobber a prior export.
-    # (parquet re-export is decided per-sample by the count probe in the loop.)
+    # (parquet re-export is decided per prep_sample by the count probe in the loop.)
     if args.format == "fastq":
         existing = sorted(
             str(output_dir / name)
@@ -682,8 +683,8 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     skipped = 0
     try:
         # The fastq writer needs a miint DuckDB connection; open it once and reuse
-        # it across all samples (each sample re-registers the `masked` view) rather
-        # than paying a fresh connect + extension LOAD per sample. Parquet needs no
+        # it across all prep_samples (each re-registers the `masked` view) rather
+        # than paying a fresh connect + extension LOAD per prep_sample. Parquet needs no
         # DuckDB.
         con = connect_with_miint() if args.format == "fastq" else None
         flight_client = flight.FlightClient(args.data_plane_url)
@@ -791,7 +792,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     if left_in_place:
         print(
             f"note: left {len(left_in_place)} unrecorded export file(s) in place that this"
-            f" run does not write ({_few(left_in_place)}); export the selection, format or"
+            f" export does not write ({_few(left_in_place)}); export the selection, format or"
             " prep_sample they belong to with --adopt-unrecorded",
             file=sys.stderr,
         )
