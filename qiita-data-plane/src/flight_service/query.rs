@@ -807,11 +807,11 @@ const MEMBER_OF_ALIASES: &[&str] = &["t", "m"];
 ///
 /// The range less its gaps prunes DuckLake files by the range alone: a file holding
 /// only gap values is still read, where the unnested form skips it. On those
-/// `feature_idx`-clustered tables a gap usually shares its file with members. It was
-/// measured on `feature_idx` alone, and on `read`, `read_mask` and `alignment` a
-/// `prep_sample_idx` value has files of its own, so every other column takes the
-/// unnested form: with one file per `prep_sample_idx`, `{1,2,4,5}` read 5 files as the
-/// range less 3 and 4 unnested.
+/// `feature_idx`-clustered tables a gap usually shares its file with members. The
+/// range less its gaps was measured on `feature_idx` alone, and on `read`,
+/// `read_mask` and `alignment` a `prep_sample_idx` value has files of its own, so
+/// every other column takes the unnested form: with one file per `prep_sample_idx`,
+/// `{1,2,4,5}` read 5 files as the range less 3 and 4 unnested.
 pub(super) fn member_of(column: &str, values: &[i64]) -> String {
     let (alias, bare) = match column.split_once('.') {
         Some((alias, bare)) => (Some(alias), bare),
