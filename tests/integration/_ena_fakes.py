@@ -48,7 +48,7 @@ def fake_stage_run_reads_factory(by_run: dict[str, list[tuple]]):
     ):
         rows = by_run[run_accession]
         write_intermediate(intermediate_path, rows)
-        return len(rows)
+        return False
 
     return _fake
 

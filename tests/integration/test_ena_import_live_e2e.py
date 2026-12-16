@@ -23,17 +23,14 @@ import duckdb
 import pytest
 import pytest_asyncio
 import yaml
-from qiita_common.actions import ActionDefinition, WorkflowAction
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID, ActionDefinition, WorkflowAction
 from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_common.auth_constants import SystemRole
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.models.ena_import import BatchItemState
 from qiita_control_plane.auth.principal import HumanUser
 from qiita_control_plane.dispatch import build_dispatch_semaphore
-from qiita_control_plane.ena_import import (
-    DOWNLOAD_ENA_STUDY_ACTION_ID,
-    DOWNLOAD_ENA_STUDY_ACTION_VERSION,
-)
+from qiita_control_plane.ena_import import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 from qiita_control_plane.ena_import.batch import (
     _process_one_study,
     create_ena_import_batch,

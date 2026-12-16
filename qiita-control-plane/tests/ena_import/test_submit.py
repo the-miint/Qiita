@@ -3,10 +3,10 @@ the composer that opens one sequenced_pool-scoped download-ena-study ticket."""
 
 from __future__ import annotations
 
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.models import ScopeTargetKind, WorkTicketCreateRequest
 
 from qiita_control_plane.ena_import import (
-    DOWNLOAD_ENA_STUDY_ACTION_ID,
     DOWNLOAD_ENA_STUDY_ACTION_VERSION,
     build_download_ena_study_ticket,
 )

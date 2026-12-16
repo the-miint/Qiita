@@ -26,7 +26,9 @@ union keyed on `kind` for the WorkflowStep / WorkflowAction Pydantic arms.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import timedelta
+from enum import StrEnum
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -167,18 +169,85 @@ BAM_TO_PARQUET_ACTION_ID = "bam-to-parquet"
 # backfill migration for it.
 PER_SAMPLE_MASK_ACTION_IDS = (READ_MASK_ACTION_ID, FASTQ_TO_PARQUET_ACTION_ID)
 
-# The pool-scoped demux action's bare id (its YAML lives at
-# workflows/bcl-convert/<version>.yaml). One sequenced_pool-scoped work ticket
-# per pool demultiplexes the run and stores each sample's reads once. Defined
-# here so readers that key off it (e.g. the pool completion rollup's demux-state
-# query) import one canonical value instead of re-typing the literal. Bare id,
-# NOT a (id, version) pair: "did this pool's demux finish?" holds regardless of
-# which bcl-convert version produced it.
+# Illumina demux (workflows/bcl-convert/<version>.yaml): one sequenced_pool-scoped
+# ticket per pool demultiplexes the run and stores each sample's reads once.
 BCL_CONVERT_ACTION_ID = "bcl-convert"
 
 # The bcl-convert action_context key that holds the pool roster: one
 # `{prep_sample_idx, pool_item_id}` entry per prep_sample the ingest reads.
 BCL_CONVERT_SAMPLE_MAP_KEY = "sample_map"
+
+# The amplicon twin of bcl-convert (workflows/golay-demux/<version>.yaml): one
+# sequenced_pool-scoped ticket that demultiplexes an amplicon run by Golay barcode.
+GOLAY_DEMUX_ACTION_ID = "golay-demux"
+
+# The golay-demux action_context key that holds the pool roster: one
+# `{prep_sample_idx, barcode, barcodes_are_rc}` entry per prep_sample.
+GOLAY_DEMUX_BARCODE_MAP_KEY = "barcode_map"
+
+# The ENA download (workflows/download-ena-study/<version>.yaml): one
+# sequenced_pool-scoped ticket stores the pool's runs, read from its live membership.
+DOWNLOAD_ENA_STUDY_ACTION_ID = "download-ena-study"
+
+
+class IngestScope(StrEnum):
+    """Whether an ingest ticket names its prep_sample or its sequenced_pool."""
+
+    PER_SAMPLE = "per_sample"
+    POOL = "pool"
+
+
+@dataclass(frozen=True)
+class IngestAction:
+    """One action that stores prep_samples' reads, minting their sequence_range.
+
+    `roster_key` is the action_context key of a pool ticket's roster, an array of
+    `{prep_sample_idx, ...}` entries naming every prep_sample it reads; None for a
+    pool ticket that reads the pool's live membership, and for a per-sample ticket.
+    `proves_empty` says whether a finished ticket shows a prep_sample it read, and
+    left with no range, to be empty. Only a ticket that knows which prep_samples it
+    read can, so a pool action that proves needs a roster.
+    """
+
+    action_id: str
+    scope: IngestScope
+    roster_key: str | None
+    proves_empty: bool
+
+    def __post_init__(self) -> None:
+        if self.scope is IngestScope.PER_SAMPLE and self.roster_key is not None:
+            raise ValueError(f"{self.action_id}: a per-sample ingest has no roster")
+        if self.scope is IngestScope.POOL and self.proves_empty and self.roster_key is None:
+            raise ValueError(f"{self.action_id}: a pool ingest without a roster cannot prove empty")
+
+
+# Every ingest action, by bare id: "were this prep_sample's reads stored?" holds
+# whichever version stored them. A download-ena-study run that holds no reads fails
+# its download rather than ending empty.
+INGEST_ACTIONS = (
+    IngestAction(FASTQ_TO_PARQUET_ACTION_ID, IngestScope.PER_SAMPLE, None, proves_empty=True),
+    IngestAction(BAM_TO_PARQUET_ACTION_ID, IngestScope.PER_SAMPLE, None, proves_empty=True),
+    IngestAction(
+        BCL_CONVERT_ACTION_ID, IngestScope.POOL, BCL_CONVERT_SAMPLE_MAP_KEY, proves_empty=True
+    ),
+    IngestAction(
+        GOLAY_DEMUX_ACTION_ID, IngestScope.POOL, GOLAY_DEMUX_BARCODE_MAP_KEY, proves_empty=True
+    ),
+    IngestAction(DOWNLOAD_ENA_STUDY_ACTION_ID, IngestScope.POOL, None, proves_empty=False),
+)
+
+PER_SAMPLE_INGEST_ACTION_IDS = tuple(
+    a.action_id for a in INGEST_ACTIONS if a.scope is IngestScope.PER_SAMPLE
+)
+
+# The pool ingests that demultiplex a run against a submitted roster.
+POOL_ROSTER_INGESTS = tuple(a for a in INGEST_ACTIONS if a.roster_key is not None)
+POOL_DEMUX_ACTION_IDS = tuple(a.action_id for a in POOL_ROSTER_INGESTS)
+
+# The pool ingests that read the pool's live membership.
+POOL_MEMBERSHIP_INGEST_ACTION_IDS = tuple(
+    a.action_id for a in INGEST_ACTIONS if a.scope is IngestScope.POOL and a.roster_key is None
+)
 
 # The two BLOCK-scoped actions' bare ids (their YAML lives at
 # workflows/read-mask-block/<version>.yaml and workflows/align/<version>.yaml).

@@ -10,7 +10,7 @@
 #
 # Run as the account that owns MIINT_EXTENSION_DIRECTORY (qiita-orch in prod):
 #   PATH_DERIVED=/scratch/persistent \
-#   SLURM_NATIVE_PYTHON=/opt/qiita/qiita-compute-orchestrator/.venv/bin/python \
+#   SLURM_NATIVE_PYTHON=/opt/qiita/compute-orchestrator/.venv/bin/python \
 #   bash scripts/stage-miint-extension.sh
 #
 # Env:

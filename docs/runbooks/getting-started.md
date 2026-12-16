@@ -712,8 +712,7 @@ row's position in the sheet, so read it off the file rather than counting.
 `qiita submit-pacbio-ingest` takes a run folder that is already demultiplexed and
 queues one job per prep_sample, finding each one's BAM by its barcode. Before your
 first PacBio run on a site, read [`pacbio-ingest.md`](pacbio-ingest.md): it
-covers the flags Illumina does not have, which protocol to choose, and why
-`pool-completion` never calls a PacBio pool finished.
+covers the flags Illumina does not have and which protocol to choose.
 
 ### Retrying, and what `--force` is for
 

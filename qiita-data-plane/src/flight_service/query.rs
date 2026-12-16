@@ -391,6 +391,12 @@ pub(super) const EXPORT_READ_COLUMNS: &str =
 /// carry a `member_` prefix so that the bare `prep_sample_idx` and `sequence_idx`
 /// inside the subquery bind to the outer row.
 ///
+/// The members' prep_samples are a literal `IN` list, not `member_of`'s unnested
+/// form: under the correlated `EXISTS`, DuckDB plans an unnested list as a MARK join
+/// with no dynamic filter, and it prunes no files. With one file per prep_sample
+/// (DuckDB 2.0.0, ducklake 417a9117), a block of 4, 1,000 or 3,000 members read
+/// every file unnested and only the members' files as a literal list.
+///
 /// `members` must be non-empty (caller guards); all integers are
 /// signature-verified i64s, safe to inline.
 pub(super) fn block_read_where_clause(members: &[auth::BlockReadMember]) -> String {
@@ -738,7 +744,6 @@ pub(super) fn build_query(
                 "filter column {col:?} has empty values list"
             )));
         }
-        // Build IN clause with integer values only
         let int_values: Vec<i64> = values
             .iter()
             .map(|v| {
@@ -749,24 +754,18 @@ pub(super) fn build_query(
                 })
             })
             .collect::<Result<_, _>>()?;
-        let csv = int_values
-            .iter()
-            .map(|v| v.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-
         if needs_membership_join && col == "reference_idx" {
             // Applied as a WHERE on the joined membership table alias.
-            where_clauses.push(format!("m.reference_idx IN ({csv})"));
+            where_clauses.push(member_of("m.reference_idx", &int_values));
         } else if needs_membership_join {
             // Under the membership JOIN, feature_idx exists on BOTH the base
             // table (t) and the membership table (m), so an unqualified
             // reference is ambiguous — a combined {reference_idx, feature_idx}
             // filter (what the CP's feature_idx-scoped DoGet ticket mints)
             // would otherwise fail to bind. Qualify with the base alias.
-            where_clauses.push(format!("t.{col} IN ({csv})"));
+            where_clauses.push(member_of(&format!("t.{col}"), &int_values));
         } else {
-            where_clauses.push(format!("{col} IN ({csv})"));
+            where_clauses.push(member_of(col, &int_values));
         }
     }
 
@@ -781,6 +780,76 @@ pub(super) fn build_query(
         format!("SELECT {select_list} FROM {full_table} WHERE {where_str}")
     };
     Ok((sql, full_table))
+}
+
+/// The table aliases `member_of`'s callers qualify a column with: the base table (`t`)
+/// and `reference_membership` (`m`) in `build_query`'s membership join.
+const MEMBER_OF_ALIASES: &[&str] = &["t", "m"];
+
+/// The predicate that `column` is one of `values` (non-empty, signature-verified).
+///
+/// `column` is interpolated: it must be a fixed identifier, or one the caller checked
+/// against `ALLOWED_FILTER_COLUMNS`, optionally qualified by a caller's table alias
+/// (`MEMBER_OF_ALIASES`).
+///
+/// The SQL text's literals dominate a long list's cost, so the predicate names as few
+/// as it can. One value is `=`; a gap-free run is a `BETWEEN`; on `feature_idx`, a run
+/// lacking at most a fifth of the values between its ends is that `BETWEEN` less the
+/// ones it lacks; anything else is `IN (SELECT unnest([...]))`, which DuckDB plans as a
+/// semi join, not a literal `IN` list, which it plans as a MARK join above the scan.
+/// Measured on DuckDB 2.0.0 with a local Postgres catalog (Apple M4 Max), against a
+/// 200-file `reference_sequence_chunks`: 30,000 spread values read in 714 ms as a
+/// literal list and 293 ms unnested; 10,000 with 500 gaps in 102 ms unnested and 20 ms
+/// as the range less its gaps. Over 10,000- and 100,000-value spans, on that table and
+/// on taxonomy, each as a DuckLake table and as a native DuckDB table (8 cells per
+/// fraction), the range less its gaps was 1.2-4x faster in all 8 with a fifth of the
+/// span missing, and slower in 5 of 8 with half missing.
+///
+/// The range less its gaps prunes DuckLake files by the range alone: a file holding
+/// only gap values is still read, where the unnested form skips it. On those
+/// `feature_idx`-clustered tables a gap usually shares its file with members. The
+/// range less its gaps was measured on `feature_idx` alone, and on `read`,
+/// `read_mask` and `alignment` a `prep_sample_idx` value has files of its own, so
+/// every other column takes the unnested form: with one file per `prep_sample_idx`,
+/// `{1,2,4,5}` read 5 files as the range less 3 and 4 unnested.
+pub(super) fn member_of(column: &str, values: &[i64]) -> String {
+    let (alias, bare) = match column.split_once('.') {
+        Some((alias, bare)) => (Some(alias), bare),
+        None => (None, column),
+    };
+    assert!(
+        ALLOWED_FILTER_COLUMNS.contains(&bare)
+            && alias.is_none_or(|alias| MEMBER_OF_ALIASES.contains(&alias)),
+        "member_of interpolates {column:?}, which is not an allowed filter column"
+    );
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let (first, last) = (sorted[0], sorted[sorted.len() - 1]);
+    let missing = i128::from(last) - i128::from(first) + 1 - sorted.len() as i128;
+    let csv = |values: &[i64]| {
+        values
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    if sorted.len() == 1 {
+        format!("{column} = {first}")
+    } else if missing == 0 {
+        format!("{column} BETWEEN {first} AND {last}")
+    } else if bare == "feature_idx" && missing * 4 <= sorted.len() as i128 {
+        let gaps: Vec<i64> = sorted
+            .windows(2)
+            .flat_map(|pair| pair[0] + 1..pair[1])
+            .collect();
+        format!(
+            "{column} BETWEEN {first} AND {last} AND {column} NOT IN ({})",
+            csv(&gaps)
+        )
+    } else {
+        format!("{column} IN (SELECT unnest([{}]::BIGINT[]))", csv(&sorted))
+    }
 }
 
 /// Build the `read_masked` DoGet: a call to the table macro, not a filtered SELECT.
@@ -878,17 +947,10 @@ fn amplicon_cohort_where(table: &str, filter: &auth::TicketFilter) -> Result<Str
             filter.len()
         )));
     }
-    let csv = |values: &[i64]| {
-        values
-            .iter()
-            .map(|v| v.to_string())
-            .collect::<Vec<_>>()
-            .join(",")
-    };
     Ok(format!(
-        "processing_idx IN ({}) AND prep_sample_idx IN ({})",
-        csv(&processing),
-        csv(&preps)
+        "{} AND {}",
+        member_of("processing_idx", &processing),
+        member_of("prep_sample_idx", &preps)
     ))
 }
 
@@ -940,15 +1002,11 @@ fn build_bin_quality_query(filter: &auth::TicketFilter) -> Result<(String, Strin
         )));
     }
     let full_table = "qiita_lake.bin_quality".to_string();
-    let preps = prep_sample_idx
-        .iter()
-        .map(|v| v.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let preps = member_of("prep_sample_idx", &prep_sample_idx);
     Ok((
         format!(
             "SELECT * FROM {full_table} \
-             WHERE processing_idx = {processing_idx} AND prep_sample_idx IN ({preps})"
+             WHERE processing_idx = {processing_idx} AND {preps}"
         ),
         full_table,
     ))
