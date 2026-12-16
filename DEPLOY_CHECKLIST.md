@@ -30,6 +30,7 @@ _None yet._
   terminology and sets its version to `2026-12-14`; it aborts if one of the terms already
   exists or the version is not `2026-08-27`. Plain `make migrate`. (#1079)
 - `[operator]` (#1037) Run `make migrate` — adds `20261216120000_sequenced_sample_fastq_md5_skipped`: `download_integrity_check` may hold `fastq_md5_skipped` (ENA runs only); replaces two CHECKs, no row changes, no out-of-band setup.
+- `[operator]` (#1045) `make migrate` adds `20261217000000_sequenced_sample_ena_experiment_shared_by_runs`: drops the UNIQUE constraint on `sequenced_sample.ena_experiment_accession` and adds a table `qiita.ena_experiment`, backfilled with one row per accession held today and kept by triggers, that lets an accession repeat only within one biosample, plus an index on the column; makes `prep_sample.biosample_idx` immutable. No out-of-band setup. Its down step refuses, naming the accessions, once two sequenced_samples share one (the re-import in bucket 6 makes that so).
 
 ### 4. Deploy
 
@@ -120,6 +121,7 @@ _None yet._
   ```bash
   sudo -u qiita-job find <scratch>/staging/reads -mindepth 2 -maxdepth 2 -type d -name 'read.parquet*' -exec rm -rf {} +
   ```
+- `[operator]` (#1045) Re-import PRJNA79707, by `docs/runbooks/ena-import.md` "Re-importing", and any other study whose import item reports runs `failed` with `sequenced_sample_ena_experiment_accession_unique`: the runs already registered come back `skipped_already_present`, and the runs that failed register into a new pool with its own download ticket.
 
 ### Notes (no host action)
 
@@ -145,6 +147,7 @@ _None yet._
   now 0.01, are part of the placement's processing); their rows stay. In those made with
   0.4.13, `placement_genome_filter.pre_p`/`post_p` hold JEST's null percentiles, not p-values.
 - (#1077) A prep_sample's durable staged reads (`<scratch>/staging/reads/<prep_sample_idx>/read.parquet`) are now written as a directory of parts. A copy already there as one file still registers, and a pool purge removes either.
+- (#1045) POST and PATCH of a sequenced_sample accept an `ena_experiment_accession` that another sequenced_sample of the same biosample holds (was `409 ena_experiment_accession already in use`); one held under another biosample still answers `409`, with the detail `ena_experiment_accession is held by a sequenced_sample of another biosample`.
 
 - (#1088) `GET /reference` takes `name` and `version` filters. The `qiita` CLI's reference
   flags take `NAME VERSION` instead of a `reference_idx` (`--reference`, `--source-reference`,
