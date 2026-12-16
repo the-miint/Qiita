@@ -22,9 +22,11 @@ is always set. The install/load SQL and connect config are single-sourced in
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import shutil
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -44,6 +46,8 @@ from qiita_common.parquet import (
 )
 
 from .miint_staging import write_staging_marker
+
+_LOG = logging.getLogger(__name__)
 
 # The Parquet option sets are single-sourced in `qiita_common.parquet` (the one
 # module this service and the control plane both depend on), which says which set a
@@ -405,6 +409,50 @@ MIINT_HTTP_RETRY_SETTINGS: dict[str, str] = {
 }
 
 
+# Every native job LOADs miint and httpfs from the one extension directory the deploy
+# staged on the cluster's shared filesystem, so jobs on different nodes LOAD the same
+# files at the same moment. A LOAD by name reads the extension's `.info` under a
+# non-blocking shared fcntl lock (DuckDB 2.0.0: `TryReadInfoFile` opens it through
+# `BufferedFileReader`, whose lock defaults to READ_LOCK, and `F_SETLK` never waits), so
+# whenever the filesystem reports a conflicting lock the LOAD fails at once with "Could
+# not set lock on file". No Qiita or DuckDB runtime path takes an exclusive lock on a
+# staged `.info`, and the "Conflicting lock is held in PID 0" such a failure has shown
+# on the cluster names no process on the failing node: DuckDB prints the pid of its
+# follow-up F_GETLK, which stays at its zeroed 0 when the conflict is already gone (no
+# lock found leaves the pid untouched) or the holder is not a local process. So the
+# conflict is another node's and momentary, and the LOAD is retried after each of these
+# waits (15.5 s in all). A lock that outlasts them all is not contention, and DuckDB's
+# error is raised.
+MIINT_LOAD_LOCK_RETRY_DELAYS_S: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0, 8.0)
+
+
+def _is_extension_lock_conflict(exc: duckdb.IOException) -> bool:
+    """True if `exc` is DuckDB refusing a lock on an installed extension's `.info`, as
+    opposed to any other IO failure (a missing extension, or a lock on a database
+    file), which a wait does not clear."""
+    text = str(exc)
+    return "Could not set lock on file" in text and '.duckdb_extension.info"' in text
+
+
+def _load_miint(conn: duckdb.DuckDBPyConnection) -> None:
+    """Run `miint_load_sql()` on `conn`, retrying a lock conflict on the staged
+    extension per `MIINT_LOAD_LOCK_RETRY_DELAYS_S`. Repeating the statements is safe:
+    the conflict is raised before DuckDB opens the library, and a LOAD of an extension
+    already loaded does nothing."""
+    for delay in MIINT_LOAD_LOCK_RETRY_DELAYS_S:
+        try:
+            conn.execute(miint_load_sql())
+            return
+        except duckdb.IOException as exc:
+            if not _is_extension_lock_conflict(exc):
+                raise
+            _LOG.warning(
+                "LOAD miint met a lock on the staged extension; retrying in %ss: %s", delay, exc
+            )
+            time.sleep(delay)
+    conn.execute(miint_load_sql())
+
+
 def open_conn() -> duckdb.DuckDBPyConnection:
     """Open an in-memory DuckDB connection with the miint-load config: unsigned
     extensions are always allowed (miint installs from a mirror, not a
@@ -434,9 +482,11 @@ def open_miint_conn() -> duckdb.DuckDBPyConnection:
     HOME at the workspace precisely so DuckDB can cache extensions), so it never
     hits the `/dev/null` home the CP hit. On `COMPUTE_BACKEND=local` (dev/smoke)
     the var is legitimately unset and a developer's own `$HOME` resolves fine —
-    requiring it here would break that path for every native job."""
+    requiring it here would break that path for every native job.
+
+    A lock conflict on the staged extension is waited out (`_load_miint`)."""
     conn = open_conn()
-    conn.execute(miint_load_sql())
+    _load_miint(conn)
     for name, value in MIINT_HTTP_RETRY_SETTINGS.items():
         conn.execute(f"SET {name}={value}")
     return conn
