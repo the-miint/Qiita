@@ -805,17 +805,14 @@ def _handle_masked_read_export(args: argparse.Namespace, parser: argparse.Argume
                 # count matches (nothing changed), and fall through to overwrite on a
                 # mismatch. An adopted file is always rewritten, and fastq took the
                 # all-or-nothing existence check above, so both export.
-                # The data plane's count of the ticket's rows, taken once: it is what an
-                # existing file is compared with, and what the stream is checked against.
-                expected_rows = count_doget(flight_client, ticket_bytes)
                 if args.format == "parquet" and not rewrite:
                     target = output_dir / f"{stem}.parquet"
-                    if target.exists() and _parquet_row_count(target) == expected_rows:
+                    if target.exists() and _parquet_row_count(target) == count_doget(
+                        flight_client, ticket_bytes
+                    ):
                         return [target.name], False
                 stream = flight_client.do_get(flight.Ticket(ticket_bytes), read_opts)
-                with counted_stream(
-                    stream.to_reader(), expected_rows=expected_rows, name=stem
-                ) as counted:
+                with counted_stream(stream, name=stem) as counted:
                     written = _write_masked_sample(
                         counted.reader, stem, output_dir, args.format, con, verify=counted.verify
                     )
@@ -875,7 +872,7 @@ def _handle_masked_read_export(args: argparse.Namespace, parser: argparse.Argume
         # them --data-plane-url (unparseable, or a scheme with no Flight
         # transport, such as http) and an existing parquet target it cannot read.
         # StreamRowCountMismatch is a stream that delivered a different number of
-        # rows than the data plane counted for its ticket.
+        # rows than the row count it ended with, or that ended without one.
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:
