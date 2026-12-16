@@ -19,13 +19,17 @@ from datetime import datetime
 from pathlib import Path
 
 import asyncpg
-from qiita_common.actions import STEP_LOGS_SUBDIR, STEP_STDERR_FILENAME, STEP_STDOUT_FILENAME
+from qiita_common.actions import (
+    DOWNLOAD_ENA_STUDY_ACTION_ID,
+    STEP_LOGS_SUBDIR,
+    STEP_STDERR_FILENAME,
+    STEP_STDOUT_FILENAME,
+)
 from qiita_common.models import TERMINAL_STEP_PROGRESS_STATES, WorkTicketState
 
 from .backfill.assembly_gene_call import RunStatus as GeneCallRunStatus
 from .backfill.assembly_gene_call import plan_backfill as plan_gene_call_backfill
 from .backfill.syndna_read_count import plan_backfill as plan_syndna_backfill
-from .ena_import import DOWNLOAD_ENA_STUDY_ACTION_ID
 from .ena_import.registration import fetch_pool_download_ticket
 from .workspace import (
     ATTEMPT_DIR_PREFIX,

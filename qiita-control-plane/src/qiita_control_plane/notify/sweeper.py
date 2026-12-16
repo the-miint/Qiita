@@ -38,13 +38,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
     TERMINAL_WORK_TICKET_STATES,
     EmailReceiptStatus,
 )
 
-from ..ena_import.submit import DOWNLOAD_ENA_STUDY_ACTION_ID
 from ..repositories.ena_import_batch import (
     fetch_partial_download_counts,
     fetch_reads_source_counts,

@@ -56,7 +56,11 @@ from typing import Any
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from qiita_common.actions import STEP_STDERR_FILENAME, STEP_STDOUT_FILENAME
+from qiita_common.actions import (
+    DOWNLOAD_ENA_STUDY_ACTION_ID,
+    STEP_STDERR_FILENAME,
+    STEP_STDOUT_FILENAME,
+)
 from qiita_common.api_paths import (
     PATH_WORK_TICKET_BY_IDX,
     PATH_WORK_TICKET_CANCEL,
@@ -104,7 +108,6 @@ from ..dispatch import (
     schedule_dispatch,
 )
 from ..ena_import.registration import download_ticket_has_live_job, fetch_pool_download_ticket
-from ..ena_import.submit import DOWNLOAD_ENA_STUDY_ACTION_ID
 from ..error_responses import error_responses
 from ..fanout_dispatch import (
     COHORT_BUILDERS,

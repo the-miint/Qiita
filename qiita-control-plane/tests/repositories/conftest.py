@@ -540,9 +540,10 @@ async def pool_ctx(postgres_pool):
         ena_sample_accession=None,
         ena_experiment_accession=None,
         ena_run_accession=None,
+        protocol_name="short_read_metagenomics",
     ):
         bs_idx, ps_idx = await seed_biosample_with_sequenced_prep_sample(
-            postgres_pool, owner_idx=owner_idx
+            postgres_pool, owner_idx=owner_idx, protocol_name=protocol_name
         )
         _run, _pool, ss_idx = await seed_sequenced_sample_subtype(
             postgres_pool,

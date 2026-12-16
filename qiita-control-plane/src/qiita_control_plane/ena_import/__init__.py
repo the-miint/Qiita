@@ -43,14 +43,12 @@ from .registration import (
 )
 from .resolver import EnaAccessionNotFoundError
 from .submit import (
-    DOWNLOAD_ENA_STUDY_ACTION_ID,
     DOWNLOAD_ENA_STUDY_ACTION_VERSION,
     build_download_ena_study_ticket,
 )
 
 __all__ = [
     "BROWSER_API_BASE_URL",
-    "DOWNLOAD_ENA_STUDY_ACTION_ID",
     "DOWNLOAD_ENA_STUDY_ACTION_VERSION",
     "BatchImportItemHandle",
     "CreatedPool",

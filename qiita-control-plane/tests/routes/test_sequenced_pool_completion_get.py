@@ -1,8 +1,8 @@
 """Route tests for GET /sequencing-run/{run}/sequenced-pool/{pool}/completion —
-the pool's end-to-end processing rollup (demux state + host-masking buckets).
+the pool's end-to-end processing rollup (ingest, demux state, host-masking).
 
 Covers the happy path (per-sample read-mask tickets bucketed + the `complete`
-flag), the all-completed pool, the empty pool, the demux `demux_state` /
+flag), the all-completed pool, the empty pool, the ingest / `demux_state` /
 `fully_processed` wiring, and the read gate (404 missing pool, 422
 pool-not-in-run, 401 anonymous, 403 missing scope / regular user). Bucket
 precedence is exercised at the repo layer in test_sequenced_pool_completion;
@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from qiita_common.actions import BCL_CONVERT_SAMPLE_MAP_KEY
 from qiita_common.api_paths import URL_SEQUENCED_POOL_COMPLETION
 
 from qiita_control_plane.main import app
@@ -148,17 +149,19 @@ async def _seed_bcl_action(db):
     return action_id, version
 
 
-async def _add_pool_ticket(db, *, action, owner, sequenced_pool_idx, state):
-    """Insert a sequenced_pool-scoped (demux) work ticket."""
+async def _add_pool_ticket(db, *, action, owner, sequenced_pool_idx, state, roster=()):
+    """Insert a sequenced_pool-scoped (demux) work ticket whose `sample_map` lists
+    the `roster` prep_sample_idxs."""
     action_id, version = action
     failed = state == "failed"
+    sample_map = [{"prep_sample_idx": ps, "pool_item_id": f"item-{ps}"} for ps in roster]
     await db.execute(
         "INSERT INTO qiita.work_ticket"
         "  (action_id, action_version, originator_principal_idx,"
-        "   scope_target_kind, sequenced_pool_idx, state,"
+        "   scope_target_kind, sequenced_pool_idx, state, action_context,"
         "   failure_type, failure_stage, failure_reason)"
         " VALUES ($1, $2, $3, 'sequenced_pool'::qiita.scope_target_kind, $4,"
-        "         $5::qiita.work_ticket_state,"
+        "         $5::qiita.work_ticket_state, $9::jsonb,"
         "         $6::qiita.failure_type, $7::qiita.work_ticket_failure_stage, $8)",
         action_id,
         version,
@@ -168,6 +171,28 @@ async def _add_pool_ticket(db, *, action, owner, sequenced_pool_idx, state):
         "permanent" if failed else None,
         "finalize" if failed else None,
         "test failure" if failed else None,
+        json.dumps({BCL_CONVERT_SAMPLE_MAP_KEY: sample_map}),
+    )
+
+
+async def _pool_prep_samples(db, pool_idx):
+    return await db.fetch(
+        "SELECT prep_sample_idx FROM qiita.sequenced_sample"
+        " WHERE sequenced_pool_idx = $1 ORDER BY sequenced_pool_item_id",
+        pool_idx,
+    )
+
+
+async def _store_reads(db, prep_sample_idx, owner):
+    start = 10**12 + secrets.randbelow(10**9) * 1000
+    await db.execute(
+        "INSERT INTO qiita.sequence_range"
+        " (prep_sample_idx, sequence_idx_start, sequence_idx_stop, created_by_idx)"
+        " VALUES ($1, $2, $3, $4)",
+        prep_sample_idx,
+        start,
+        start + 9,
+        owner,
     )
 
 
@@ -251,7 +276,10 @@ async def test_get_completion_buckets_samples(ctx, seeded_pool):
     assert body["samples_not_submitted"] == 1
     # Not every sample completed → not complete.
     assert body["complete"] is False
-    # No bcl-convert ticket seeded by default → demux not_submitted, not fully done.
+    # No ingest seeded by default → nothing ingested, demux not_submitted.
+    assert body["ingest_not_submitted"] == 2
+    assert body["ingest_complete"] is False
+    assert body["samples_processed"] == 1
     assert body["demux_state"] == "not_submitted"
     assert body["fully_processed"] is False
     # Pool-wide (no reference scope) echoes reference_idx=null.
@@ -332,37 +360,48 @@ async def _complete_second_sample(db, seeded_pool):
     )
 
 
-async def test_get_completion_fully_processed_when_demux_done_and_all_masked(ctx, seeded_pool):
-    """demux COMPLETED + every sample masked → fully_processed True."""
+async def test_get_completion_fully_processed_when_ingested_and_all_masked(ctx, seeded_pool):
+    """Every sample's reads stored by bcl-convert, and every sample masked →
+    fully_processed True."""
     db = ctx["pool"]
     await _complete_second_sample(db, seeded_pool)
+    samples = [r["prep_sample_idx"] for r in await _pool_prep_samples(db, seeded_pool["pool_idx"])]
     await _add_pool_ticket(
         db,
         action=seeded_pool["bcl_action"],
         owner=seeded_pool["owner"],
         sequenced_pool_idx=seeded_pool["pool_idx"],
         state="completed",
+        roster=samples,
     )
+    for ps in samples:
+        await _store_reads(db, ps, seeded_pool["owner"])
     body = (await ctx["wet"].get(_url(seeded_pool["run_idx"], seeded_pool["pool_idx"]))).json()
     assert body["demux_state"] == "completed"
+    assert body["ingest_completed"] == 2
+    assert body["ingest_complete"] is True
     assert body["complete"] is True
+    assert body["samples_processed"] == 2
     assert body["fully_processed"] is True
 
 
-async def test_get_completion_failed_demux_blocks_fully_processed(ctx, seeded_pool):
-    """Even with every sample masked (`complete`), a FAILED demux keeps
-    fully_processed False — the end-to-end flag requires demux completed."""
+async def test_get_completion_failed_ingest_blocks_fully_processed(ctx, seeded_pool):
+    """Even with every sample masked (`complete`), a FAILED demux that stored no
+    reads leaves both samples failed at ingest and fully_processed False."""
     db = ctx["pool"]
     await _complete_second_sample(db, seeded_pool)
+    samples = [r["prep_sample_idx"] for r in await _pool_prep_samples(db, seeded_pool["pool_idx"])]
     await _add_pool_ticket(
         db,
         action=seeded_pool["bcl_action"],
         owner=seeded_pool["owner"],
         sequenced_pool_idx=seeded_pool["pool_idx"],
         state="failed",
+        roster=samples,
     )
     body = (await ctx["wet"].get(_url(seeded_pool["run_idx"], seeded_pool["pool_idx"]))).json()
     assert body["demux_state"] == "failed"
+    assert body["ingest_failed"] == 2
     assert body["complete"] is True
     assert body["fully_processed"] is False
 

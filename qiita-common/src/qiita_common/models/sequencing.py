@@ -488,16 +488,28 @@ class PoolQCReport(BaseModel):
 class PoolCompletionStatus(BaseModel):
     """Returned by GET /api/v1/sequencing-run/{R}/sequenced-pool/{P}/completion.
 
-    The pool's end-to-end processing rollup over two stages:
+    The pool's end-to-end processing rollup. Each non-retired, non-ENA-flagged
+    sequenced_sample lands in exactly one bucket of each stage, by the precedence
+    the buckets are listed in, so each stage's buckets sum to `sample_count`.
 
-    `demux_state` — the pool-scoped bcl-convert (demux) work ticket's state, the
-    stage that stores each sample's reads once. One of completed / in_flight /
-    no_data / failed / not_submitted (precedence highest-first when more than one
-    bcl-convert ticket exists; not_submitted when there is none).
+    The INGEST stage (`ingest_*`), from the sequenced_sample's prep_sample's newest
+    ingest record (the ingest actions are `qiita_common.actions.INGEST_ACTIONS`):
 
-    The per-sequenced_sample buckets below — the HOST-MASKING stage. Each
-    non-retired sequenced_sample lands in exactly one, by the precedence they are
-    listed in, and the seven sum to `sample_count`:
+      in_flight     — that record is still running.
+      completed     — its reads are stored (it has a sequence range).
+      no_data       — an ingest read it and found it empty.
+      cancelled     — that record was cancelled.
+      failed        — that record failed, or its ENA run failed to download.
+      not_submitted — the residual: no record, or a finished one that neither
+                      stored reads nor recorded a failure, which no current
+                      writer leaves (a per-sample ingest that stores nothing ends
+                      NO_DATA; `persist_ena_run_outcomes` records each run a
+                      download does not store).
+
+    `repositories.sequenced_sample.newest_ingest_record_sql` says which tickets are
+    a prep_sample's records and when one shows it empty.
+
+    The HOST-MASKING stage (`samples_*` other than `samples_processed`):
 
       completed     — masked under at least one mask in scope.
       invalidated   — not completed, and a masking run for it was withdrawn.
@@ -519,29 +531,41 @@ class PoolCompletionStatus(BaseModel):
                       `fetch_sequenced_pool_completion` for the one edge it also
                       absorbs.
 
-    Which source decides which bucket, and how the masking gate and the work
-    tickets are resolved against each other, is on
+    Which source decides which masking bucket, and how the masking gate and the
+    work tickets are resolved against each other, is on
     `repositories.sequencing_run.fetch_sequenced_pool_completion`. Both sources
     span the per-sample and the block masking paths.
 
-    `complete` is the host-masking done flag: the pool is non-empty and every
-    sequenced_sample is in a terminal-accounted state — completed or no_data (so
-    a plate of real data with empty wells still reaches `complete=True`, and a
-    zero-sample pool reads `complete=False`, not vacuously true). A withdrawn
-    sample is in neither bucket, so a pool holding one reads `complete=False`.
-    `fully_processed` is the end-to-end flag: demux completed AND `complete`.
-    Everything is compute-on-read, so it never drifts when a sample is
+    `samples_processed` counts the sequenced_samples whose last expected stage is
+    closed (completed or no_data). An amplicon one (its prep_protocol's kind in
+    `qiita_common.qc_metrics.DATA_TYPE_THRESHOLD_KINDS`) is done once ingested;
+    any other, including one whose protocol that map does not list, once masked.
+
+    `demux_state` is the state of the pool's demux ticket (`POOL_DEMUX_ACTION_IDS`):
+    completed / in_flight / no_data / failed, by that precedence when there are
+    several; not_submitted when there is none, or only cancelled ones; not_applicable
+    when there is none but the pool has another ingest record, as a PacBio, ENA or
+    per-sample load does.
+    The ingest buckets supersede it as the measure of progress.
+
+    `reference_idx`, when set, scopes the masking buckets and `samples_processed`
+    to masks that used that host reference; the ingest stage is pool-wide.
+    Everything is compute-on-read, so it never drifts when a sequenced_sample is
     re-processed, re-submitted, withdrawn, or deleted."""
 
     sequenced_pool_idx: Annotated[int, Field(gt=0)]
     sequencing_run_idx: Annotated[int, Field(gt=0)]
-    # Echo of the optional host-reference scope: when set, the host-masking
-    # buckets count only masks that used this reference, so `samples_not_submitted`
-    # means "not masked against THIS reference" (vs. the reference-agnostic "not
-    # masked at all" when None). The demux stage is pool-wide, unaffected.
     reference_idx: Annotated[int, Field(gt=0)] | None = None
-    demux_state: Literal["completed", "in_flight", "no_data", "failed", "not_submitted"]
+    demux_state: Literal[
+        "completed", "in_flight", "no_data", "failed", "not_submitted", "not_applicable"
+    ]
     sample_count: Annotated[int, Field(ge=0)]
+    ingest_completed: Annotated[int, Field(ge=0)]
+    ingest_in_flight: Annotated[int, Field(ge=0)]
+    ingest_no_data: Annotated[int, Field(ge=0)]
+    ingest_cancelled: Annotated[int, Field(ge=0)]
+    ingest_failed: Annotated[int, Field(ge=0)]
+    ingest_not_submitted: Annotated[int, Field(ge=0)]
     samples_completed: Annotated[int, Field(ge=0)]
     samples_invalidated: Annotated[int, Field(ge=0)]
     samples_in_flight: Annotated[int, Field(ge=0)]
@@ -549,15 +573,55 @@ class PoolCompletionStatus(BaseModel):
     samples_failed: Annotated[int, Field(ge=0)]
     samples_cancelled: Annotated[int, Field(ge=0)]
     samples_not_submitted: Annotated[int, Field(ge=0)]
+    samples_processed: Annotated[int, Field(ge=0)]
+
+    @model_validator(mode="after")
+    def _buckets_partition_the_samples(self):
+        ingest = (
+            self.ingest_completed
+            + self.ingest_in_flight
+            + self.ingest_no_data
+            + self.ingest_cancelled
+            + self.ingest_failed
+            + self.ingest_not_submitted
+        )
+        masking = (
+            self.samples_completed
+            + self.samples_invalidated
+            + self.samples_in_flight
+            + self.samples_no_data
+            + self.samples_failed
+            + self.samples_cancelled
+            + self.samples_not_submitted
+        )
+        if ingest != self.sample_count or masking != self.sample_count:
+            raise ValueError(
+                f"ingest buckets sum to {ingest} and masking buckets to {masking},"
+                f" not sample_count {self.sample_count}"
+            )
+        if self.samples_processed > self.sample_count:
+            raise ValueError(
+                f"samples_processed {self.samples_processed} exceeds"
+                f" sample_count {self.sample_count}"
+            )
+        return self
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def ingest_complete(self) -> bool:
+        """True when the pool has sequenced_samples and every one's reads are
+        stored or were found empty."""
+        return (
+            self.sample_count > 0
+            and (self.ingest_completed + self.ingest_no_data) == self.sample_count
+        )
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def complete(self) -> bool:
-        """True when the pool has sequenced_samples and every one is in a
-        terminal-accounted state for HOST-MASKING: masked, or a NO_DATA
-        (empty-well) outcome. A withdrawn sample is in neither bucket and so
-        holds this False. Says nothing about demux — see `fully_processed` for
-        the end-to-end signal."""
+        """True when the pool has sequenced_samples and every one finished
+        HOST-MASKING: masked, or a NO_DATA (empty-well) outcome. A withdrawn one is in
+        neither bucket and so holds this False."""
         return (
             self.sample_count > 0
             and (self.samples_completed + self.samples_no_data) == self.sample_count
@@ -566,10 +630,15 @@ class PoolCompletionStatus(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def fully_processed(self) -> bool:
-        """End-to-end done-and-clean flag: the pool's demux COMPLETED and every
-        sample finished host-masking (`complete`). The single signal for
-        "this pool is fully processed without error."""
-        return self.demux_state == "completed" and self.complete
+        """The single "this pool is done and clean" signal: every sequenced_sample
+        is ingested and has closed its last expected stage (`samples_processed`), and
+        at least one has stored reads. A pool where ingest found every one empty can
+        mean a wrong or reverse-complemented barcode set, so it is not done."""
+        return (
+            self.ingest_complete
+            and self.ingest_completed > 0
+            and self.samples_processed == self.sample_count
+        )
 
 
 # One anomaly a sequenced-sample can carry in the exceptions drill-down. `no_reads`
