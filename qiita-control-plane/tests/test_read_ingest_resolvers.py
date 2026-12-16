@@ -629,9 +629,9 @@ def test_resolve_staged_masked_reads_streams_fastq_and_binds(tmp_path, monkeypat
 def test_resolve_staged_masked_reads_refuses_a_non_positive_idx_before_streaming(
     tmp_path, monkeypatch, prep_sample_idx, mask_idx
 ):
-    """The runner signs through the shared `read_masked` signer, whose positive-idx
-    check runs before the data-plane call, so a planning bug is not reported as a
-    data-plane failure."""
+    """The runner checks the pair (`require_read_masked_pair`) before its data-plane
+    call, whose failures it reports as data-plane failures, so a planning bug is
+    raised as itself."""
     monkeypatch.setattr(_STREAM_MASKED, lambda _u, _t, _d: pytest.fail("must not stream"))
     with pytest.raises(ValueError, match="positive prep_sample_idx and mask_idx"):
         _run_masked(_FakePool("completed"), prep_sample_idx, tmp_path / "ws", mask_idx=mask_idx)
