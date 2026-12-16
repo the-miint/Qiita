@@ -103,6 +103,7 @@ Only rules whose trigger appears in the diff can fire.
 | SQL built by f-string, `.format` or `%` | R4 |
 | A guard shaped as a denylist; a check that shells out and swallows errors; a `skipif` on the assertion a test exists for | R4 |
 | A guard, fallback or presence-probe for a state that may be unreachable, including a missing miint function in a request or job path | R4 |
+| A trigger, check or lock that guards a change to a column (a row moved to another parent) | R4 |
 | `Path.exists()`, `is_file()` or `is_dir()` deciding an outcome (a skip, a residue or error line, a 404) | R4 |
 | A branch or label over an enum or state column that groups several members ("anything else is failed"); a message built from a column that is NULL for some states | R4 |
 | A loop with a cap, `break` or early return that feeds a report's or summary's counts | R4 |
@@ -132,7 +133,7 @@ Only rules whose trigger appears in the diff can fire.
 | `qiita-compute-orchestrator/**`; a `module:` step import; a new dependency | R7 |
 | A `UNION` / `UNION ALL` whose branches project different columns or fill some with `NULL` | R8 |
 | Inline SQL against another component's tables | R7 |
-| An `_idx` composed into anything that leaves the system (an external alias, an exported filename or column, a submission payload) | R7 |
+| An `_idx` composed into anything that leaves the system (an external alias, an exported filename or column, a submission payload); an `_idx` in a trigger's or function's `RAISE` message or `DETAIL` | R7 |
 | A `CAST` in a JOIN predicate or a projection, a producer `ORDER BY`, a new `DISTINCT`, an alias that renames nothing, `any_value`, a literal `IN (…)` list on a lake table, a repeated function call | R8 |
 | `IN (SELECT …)` / `NOT IN (SELECT …)`; a DELETE trimming a table the previous statement built; a temp table read once; a join predicate built by concatenation, a split or a parse | R8 |
 | A row → Pydantic-model shaper; a wire column order derived from tool output (`a.* EXCLUDE …`) | R8 |
@@ -268,6 +269,7 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - **Rows that must all match are refused, not dropped.** An inner join between inputs that should match row for row (a tool's output against the input it was run on) loses a mismatched row without an error. Refuse it with an `ANTI JOIN` that names the first unmatched row; the test feeds one.
 - **Stored data compared with a computed value is normalized as its producer normalizes it.** Rows written before a normalization was added (upper-casing, strand folding, trimming) can still hold the old form, so a raw comparison of stored bytes with a computed value treats a difference the system ignores as a real one. Compare the normalized forms, or the hashes the producer mints; the test stores the old form.
 - **A guard on one option of a tool run guards every option that changes its output.** Pinning one recorded setting while another that also changes what the tool reports goes unchecked passes a stale or hand-run result. Pin the set the producer passes, refuse an option that is absent or unexpected, and test each.
+- **A guard on a change that no code path makes is a question.** A trigger or lock that guards an UPDATE of a column (a row moved to another parent) that no writer issues guards only hand-written SQL, and a lock it takes makes the row's other writers wait. List every writer of the column; if none changes it, ask whether the column can be immutable instead, refused by a `BEFORE UPDATE` trigger as the metadata tables' key columns are.
 - **Cause, not aftermath** [soft]. For a fix that removes bad state after it lands, ask whether the state can be refused where it is created.
 - **A bound on one form of an input bounds every form.** When a request can name its population in more than one way (an explicit list, or a study that resolves to one), a cap on the list applies to the resolved population too, and a route that reads a whole stream into one response has a cap that bounds it. The test sends the uncapped form over the cap.
 - **A check of an artifact is as deep as its siblings' checks and takes the cheapest form that settles the question** [soft]. Ask before a functional check (running the tool on a known answer, a structural comparison of two trees) where sibling artifacts get none, or where a checksum, a magic value or comparing two files' digests answers the same question. A check of data the system already holds is "Mirror — don't over-guard" below; a check repeated on every use is R9 "Per-invocation setup that belongs once".
@@ -310,7 +312,7 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - **The orchestrator has no database access**: no Postgres driver, no `qiita.<table>` query, no DB credentials, no path that reads or writes DB state except through the control plane's REST API.
 - **A native `module:` step imports only declared dependencies** (`CLAUDE.md`, "Workflow runtimes"). A trust-boundary dependency is pinned directly, not inherited transitively.
 - **A component owns its schema.** Inline SQL against another component's tables means the owner is missing an accessor.
-- **An `_idx` does not leave the system** (`CLAUDE.md`, opaque identifiers). Ask whether `qiita.exported_identifier` (or, for a study or biosample, `qiita.exported_entity`) applies.
+- **An `_idx` does not leave the system** (`CLAUDE.md`, opaque identifiers). Ask whether `qiita.exported_identifier` (or, for a study or biosample, `qiita.exported_entity`) applies. An error's text leaves too: asyncpg's `str()` of a Postgres error appends its `DETAIL`, and a failure reason or error detail that stores or returns that text hands a caller every idx a trigger's `RAISE` put in either. Name the row by an accession or a public handle, or not at all.
 - When `CLAUDE.md` or `docs/architecture/` declares a component contract, flag a violation even if it works.
 
 ### R8 — Query and model shaping
