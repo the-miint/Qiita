@@ -1721,7 +1721,7 @@ def test_ena_alone_never_asks_sra(fake_mint, monkeypatch, tmp_path):
 def test_the_ena_portal_override_skips_sra(fake_mint, monkeypatch, tmp_path):
     """`MIINT_ENA_PORTAL_URL_BASE` points miint's ENA reads at a stand-in whose local
     copy is meant to win, so SRA is not asked even when the order names it first."""
-    monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, "http://127.0.0.1:9/portal/api")
+    monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://{LOOPBACK_HOST}:9/portal/api")
     fakes = _Sources(ena={"SRR001": _ENA_ROWS}).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
 
@@ -1734,7 +1734,7 @@ def test_the_ena_portal_override_skips_sra(fake_mint, monkeypatch, tmp_path):
 def test_sra_alone_under_the_portal_override_is_refused_before_any_download(
     fake_mint, monkeypatch, tmp_path
 ):
-    monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, "http://127.0.0.1:9/portal/api")
+    monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://{LOOPBACK_HOST}:9/portal/api")
     fakes = _Sources().install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
 
@@ -2099,7 +2099,7 @@ def _ena_files(*names):
     ("entry", "url"),
     [
         ("ftp://h/R.fastq.gz", "https://h/R.fastq.gz"),
-        ("http://127.0.0.1:9/R.fastq.gz", "http://127.0.0.1:9/R.fastq.gz"),
+        (f"http://{LOOPBACK_HOST}:9/R.fastq.gz", f"http://{LOOPBACK_HOST}:9/R.fastq.gz"),
         ("https://h/R.fastq.gz", "https://h/R.fastq.gz"),
     ],
     ids=["ftp-scheme", "http-kept", "https-kept"],
@@ -2204,7 +2204,9 @@ def test_a_skipped_fastq_download_retries_a_transient_status(tmp_path):
     server, served = _serve_sequence([(503, b"", {}), (200, body, {})])
     with server as port:
         ingest_module._download_verified(
-            f"http://127.0.0.1:{port}/R.fastq.gz", hashlib.md5(body).hexdigest(), tmp_path / "R"
+            f"http://{LOOPBACK_HOST}:{port}/R.fastq.gz",
+            hashlib.md5(body).hexdigest(),
+            tmp_path / "R",
         )
     assert served == [503, 200]
     assert (tmp_path / "R").read_bytes() == body
@@ -2220,7 +2222,9 @@ def test_a_skipped_fastq_md5_is_over_the_stored_bytes(tmp_path):
     server, _ = _serve_sequence([(200, body, {"Content-Encoding": "gzip"})])
     with server as port:
         ingest_module._download_verified(
-            f"http://127.0.0.1:{port}/R.fastq.gz", hashlib.md5(body).hexdigest(), tmp_path / "R"
+            f"http://{LOOPBACK_HOST}:{port}/R.fastq.gz",
+            hashlib.md5(body).hexdigest(),
+            tmp_path / "R",
         )
     assert (tmp_path / "R").read_bytes() == body
 
@@ -2230,11 +2234,11 @@ def test_a_skipped_fastq_that_cannot_be_reached_is_retried_as_unreachable(tmp_pa
     import socket
 
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
+        sock.bind((LOOPBACK_HOST, 0))
         port = sock.getsockname()[1]
     with pytest.raises(duckdb.Error) as exc:
         ingest_module._download_verified(
-            f"http://127.0.0.1:{port}/R.fastq.gz", "0" * 32, tmp_path / "R"
+            f"http://{LOOPBACK_HOST}:{port}/R.fastq.gz", "0" * 32, tmp_path / "R"
         )
     assert exc.value.status_code == 0
     assert ingest_module._classify_ena_fetch_error("R", exc.value, step_name="s").transient
@@ -2248,7 +2252,7 @@ def test_a_skipped_fastq_is_downloaded_and_checked_against_its_md5(tmp_path):
     with _serve(body) as port:
         dest = tmp_path / "R.fastq.gz"
         ingest_module._download_verified(
-            f"http://127.0.0.1:{port}/R.fastq.gz", hashlib.md5(body).hexdigest(), dest
+            f"http://{LOOPBACK_HOST}:{port}/R.fastq.gz", hashlib.md5(body).hexdigest(), dest
         )
     assert dest.read_bytes() == body
 
@@ -2258,7 +2262,7 @@ def test_a_skipped_fastq_whose_bytes_disagree_with_its_md5_is_retried(tmp_path):
     alike, so the run retries, bounded by the ticket."""
     with _serve(b"some gzip bytes") as port, pytest.raises(duckdb.Error) as exc:
         ingest_module._download_verified(
-            f"http://127.0.0.1:{port}/R.fastq.gz", "0" * 32, tmp_path / "R.fastq.gz"
+            f"http://{LOOPBACK_HOST}:{port}/R.fastq.gz", "0" * 32, tmp_path / "R.fastq.gz"
         )
     failure = ingest_module._classify_ena_fetch_error("R", exc.value, step_name="s")
     assert failure.transient and "fastq_md5" in failure.reason
@@ -2269,7 +2273,7 @@ def test_a_skipped_fastq_whose_bytes_disagree_with_its_md5_is_retried(tmp_path):
 def test_a_skipped_fastq_http_error_classifies_as_an_ena_fetch(tmp_path, status, transient):
     with _serve(b"", status) as port, pytest.raises(duckdb.Error) as exc:
         ingest_module._download_verified(
-            f"http://127.0.0.1:{port}/R.fastq.gz", "0" * 32, tmp_path / "R.fastq.gz"
+            f"http://{LOOPBACK_HOST}:{port}/R.fastq.gz", "0" * 32, tmp_path / "R.fastq.gz"
         )
     failure = ingest_module._classify_ena_fetch_error("R", exc.value, step_name="s")
     assert failure.transient is transient
@@ -2585,7 +2589,9 @@ def test_a_file_miint_read_without_its_md5_is_reported(
     intermediate = tmp_path / "ERR1.parquet"
     files = _run_files(layout, empty_r2)
     with _portal_stand_in(layout, files, md5s(files)) as port:
-        monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://127.0.0.1:{port}/portal/api")
+        monkeypatch.setenv(
+            MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://{LOOPBACK_HOST}:{port}/portal/api"
+        )
         md5_skipped = ingest_module._stage_run_reads(
             "ERR1", "http", intermediate, tmp_path / "tmp", 1, 1
         )
@@ -2599,7 +2605,9 @@ def test_another_runs_md5_skip_does_not_count(monkeypatch):
     warning. No other test reads ERR99, so this holds whether `miint_warnings()` is
     scoped to the database or the process."""
     with _portal_stand_in("SINGLE", _run_files("SINGLE"), [""]) as port:
-        monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://127.0.0.1:{port}/portal/api")
+        monkeypatch.setenv(
+            MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://{LOOPBACK_HOST}:{port}/portal/api"
+        )
         with ingest_module.open_miint_conn() as conn:
             conn.execute(
                 "SELECT count(*) FROM read_ena_sequences('ERR990', download_method => 'http')"
