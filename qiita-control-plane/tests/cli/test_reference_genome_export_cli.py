@@ -415,3 +415,11 @@ def test_export_file_stem_refuses_a_name_that_leaves_the_output_directory(name, 
 
 def test_export_file_stem_joins_name_and_version():
     assert ref._export_file_stem("web-of-life", "3-rc4-ani95") == "web-of-life_3-rc4-ani95"
+
+
+def test_export_file_stem_keeps_two_references_apart():
+    """`a_b 1` and `a b_1` joined plainly are both `a_b_1`, and the second export
+    would replace the first's files."""
+    assert ref._export_file_stem("a_b", "1") == "a%5Fb_1"
+    assert ref._export_file_stem("a", "b_1") == "a_b_1"
+    assert ref._export_file_stem("a%5Fb", "1") == "a%255Fb_1"

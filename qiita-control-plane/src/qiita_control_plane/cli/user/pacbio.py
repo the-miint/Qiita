@@ -522,7 +522,7 @@ def _handle_submit_pacbio_ingest(args: argparse.Namespace, parser: argparse.Argu
             # Partial fan-out: emit the summary to stderr (it's an error report —
             # the success path returns it for stdout) and exit non-zero so a
             # scripted caller can't mistake a partial run for success.
-            print(json.dumps(summary, indent=2), file=sys.stderr)
+            print(json.dumps(_common.rewrite_output(summary, token), indent=2), file=sys.stderr)
             sys.exit(1)
         return summary
 

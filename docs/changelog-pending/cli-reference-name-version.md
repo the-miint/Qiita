@@ -3,8 +3,8 @@
 - **`GET /reference` filters by `name` and `version` (#1088).** An exact match on each; the two
   together select at most one reference.
 - **`qiita-admin reference list` (#1088).** Lists references with their `reference_idx`,
-  filtered by `--host`, `--active`, `--name` and `--version`, for the operator commands and
-  ticket contexts that still take the idx.
+  filtered by `--host`, `--active`, `--name` and `--version`, for the operator commands that
+  take the idx.
 
 ### Changed
 
@@ -24,5 +24,8 @@
   version, replacing `--reference-idx`. Answers print each `*reference_idx` key as a
   `*reference` key holding `{name, version}` (`null` for a deleted reference), and a
   reference row printed by `reference list` drops its `reference_idx`. `reference export`
-  names its files `<name>_<version>.<genome_idx>.{fasta.gz|parquet}`. `qiita-admin`, the REST
-  routes and ticket contexts keep `reference_idx`.
+  names its files `<name>_<version>.<genome_idx>.{fasta.gz|parquet}`, with `%` and `_` in the
+  name written `%25` and `%5F` so that two references never share a file name.
+  `ticket submit --context-json` and `--then-context-json` take a reference as
+  `"<key>_reference": {"name": …, "version": …}`, the form `ticket status` prints, and send
+  `<key>_reference_idx`. `qiita-admin` and the REST routes keep `reference_idx`.

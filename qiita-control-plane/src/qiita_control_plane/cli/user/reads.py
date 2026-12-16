@@ -255,7 +255,7 @@ def _handle_submit_reads(args: argparse.Namespace, parser: argparse.ArgumentPars
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    print(json.dumps(result, indent=2, default=str))
+    print(json.dumps(_common.rewrite_output(result, token), indent=2, default=str))
     # Under --watch anything but COMPLETED exits 1, so a script wrapping this
     # distinguishes "reads loaded" from "ticket finished without loading any".
     state = (result.get("work_ticket") or {}).get("state")

@@ -1,22 +1,18 @@
-"""How the user CLI names a reference: by its name and version, never its reference_idx.
-
-`reference_idx` is internal (CLAUDE.md, "Use of opaque identifiers outside of Qiita").
-The routes and ticket contexts still take it, so the user CLI translates at its two
-edges:
+"""How the user CLI names a reference: by its name and version (`CLAUDE.md`, opaque
+identifiers). The routes take a `reference_idx`, so the CLI translates at its edges:
 
 - In: a flag added with `add_reference_argument` takes `NAME VERSION`, and `main`
   calls `resolve_reference_args`, which looks the pair up through
   `GET /reference?name=&version=` and sets the matching `*_reference_idx` attribute
-  the handler reads.
+  the handler reads. `context_with_reference_idx` does the same for a
+  `*reference: {name, version}` key of an action context.
 - Out: `public_body` rewrites every `*reference_idx` key of a JSON body the CLI
   prints into a `*reference` key holding `{name, version}`.
-
-`qiita-admin` keeps `--reference-idx`: it is the operator's tool, and its commands
-register their flags directly.
 """
 
 import argparse
 import sys
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -30,6 +26,7 @@ from . import _common
 _REFERENCE_DESTS: dict[str, str] = {}
 
 _IDX_SUFFIX = "_idx"
+_REFERENCE_DEST_SUFFIX = "reference"
 _REFERENCE_IDX_KEY = "reference_idx"
 
 
@@ -55,7 +52,7 @@ def add_reference_argument(
     `dest` ends in `reference` (`host_rype_reference`); the handler reads the
     resolved id at `<dest>_idx`, which `resolve_reference_args` sets, and which is
     None when the flag was not given."""
-    if not dest.endswith("reference"):
+    if not dest.endswith(_REFERENCE_DEST_SUFFIX):
         raise ValueError(f"reference flag dest {dest!r} must end in 'reference'")
     parser.add_argument(
         flag,
@@ -80,12 +77,16 @@ def lookup_reference_idx(base_url: str, token: str, name: str, version: str) -> 
     )
     if not rows:
         return None
-    if len(rows) > 1:
+    row = rows[0]
+    # A control plane older than the name/version filters ignores them and answers
+    # every reference: more than one row, or a single row naming another reference.
+    if len(rows) > 1 or (row["name"], row["version"]) != (name, version):
         raise RuntimeError(
-            f"GET /reference returned {len(rows)} references named {name!r} version"
-            f" {version!r}; (name, version) is unique, so the server ignored the filter"
+            f"GET /reference for {name!r} version {version!r} answered {len(rows)}"
+            f" reference(s), the first named {row['name']!r} version {row['version']!r};"
+            " (name, version) is unique, so the server ignored the filter"
         )
-    return rows[0][_REFERENCE_IDX_KEY]
+    return row[_REFERENCE_IDX_KEY]
 
 
 def resolve_reference_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
@@ -123,6 +124,38 @@ def resolve_reference_args(args: argparse.Namespace, parser: argparse.ArgumentPa
         if idx is None:
             parser.error(f"{flag} {name} {version}: no reference has this name and version")
         setattr(args, f"{dest}{_IDX_SUFFIX}", idx)
+
+
+_HANDLE_KEYS = frozenset({"name", "version"})
+
+
+def context_with_reference_idx(context: Any, lookup: Callable[[str, str], int | None]) -> Any:
+    """`context` with every `*reference` key holding `{name, version}` replaced by a
+    `*reference_idx` key holding that reference's id, at any depth: the inverse of
+    `public_body`, so an action context `qiita ticket status` printed can be
+    submitted again. `lookup(name, version)` is `lookup_reference_idx` with the
+    connection bound. Raises ValueError for a pair that names no reference and for a
+    `*reference` key that is null (`public_body` writes null for a deleted one)."""
+    if isinstance(context, list):
+        return [context_with_reference_idx(item, lookup) for item in context]
+    if not isinstance(context, dict):
+        return context
+    out: dict[str, Any] = {}
+    for key, value in context.items():
+        if not key.endswith(_REFERENCE_DEST_SUFFIX):
+            out[key] = context_with_reference_idx(value, lookup)
+            continue
+        if value is None:
+            raise ValueError(f"{key} is null: the reference it named has been deleted")
+        if not isinstance(value, dict) or set(value) != _HANDLE_KEYS:
+            raise ValueError(f"{key} must be an object with exactly 'name' and 'version'")
+        idx = lookup(value["name"], value["version"])
+        if idx is None:
+            raise ValueError(
+                f"{key}: no reference is named {value['name']!r} version {value['version']!r}"
+            )
+        out[f"{key}{_IDX_SUFFIX}"] = idx
+    return out
 
 
 class ReferenceHandles:

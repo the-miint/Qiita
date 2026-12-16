@@ -1,9 +1,5 @@
-"""A reference named the way a user names it: by its name and version.
-
-A message an ordinary user can read names a reference this way, never by its
-reference_idx (`CLAUDE.md`, opaque identifiers). Messages only admins and operators
-read may keep the idx.
-"""
+"""A reference named by its name and version, for a message an ordinary user can
+read (`CLAUDE.md`, opaque identifiers)."""
 
 import asyncpg
 from qiita_common.models.reference import MISSING_REFERENCE_LABEL, ReferenceHandle

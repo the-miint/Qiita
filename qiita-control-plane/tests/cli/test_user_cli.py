@@ -87,7 +87,7 @@ from qiita_control_plane.cli.user import main
 from qiita_control_plane.cli.user.pool import _read_preflight_rows
 from qiita_control_plane.preflight import SampleRefs
 
-from .conftest import _stub_post, fake_reference
+from .conftest import _stub_post, fake_reference, fake_reference_handle
 
 _BASE = "https://q.example.test"
 _ILLUMINA_CSV = Path(__file__).resolve().parent / "data" / "good_standard_metagv100.csv"
@@ -1986,6 +1986,78 @@ def test_ticket_submit_with_context_json(monkeypatch):
         "fastq_path": "/scratch/filename_prefix_R1.fastq",
         "reverse_fastq_path": "/scratch/filename_prefix_R2.fastq",
     }
+
+
+def _submit_with_contexts(context: str, then_context: str) -> int:
+    from qiita_control_plane.cli.user import main
+
+    return main(
+        [
+            "ticket",
+            "submit",
+            "--action-id",
+            "sylph-profile",
+            "--action-version",
+            "1.0.0",
+            "--prep-sample-idx",
+            "55",
+            "--context-json",
+            context,
+            "--then-action-id",
+            "long-read-assembly",
+            "--then-action-version",
+            "1.0.0",
+            "--then-context-json",
+            then_context,
+        ]
+    )
+
+
+def test_ticket_submit_context_names_references_by_name_and_version(monkeypatch):
+    """A `*reference: {name, version}` key, as `ticket status` prints a context, goes
+    on the wire as the `*reference_idx` the action's context schema takes, in both
+    the ticket's context and its follow-on's. Other keys pass through, an `_idx`
+    the caller wrote included."""
+    captured: dict = {}
+    _stub_post(
+        monkeypatch,
+        captured,
+        response_json={"work_ticket_idx": 12, "state": "pending"},
+        status=202,
+    )
+
+    rc = _submit_with_contexts(
+        json.dumps({"sylph_mask_idx": 3, "sylph_reference": fake_reference_handle(22)}),
+        json.dumps({"placement_reference": fake_reference_handle(7), "other_reference_idx": 9}),
+    )
+    assert rc == 0
+    assert captured["json"]["action_context"] == {"sylph_mask_idx": 3, "sylph_reference_idx": 22}
+    assert captured["json"]["on_success"]["action_context"] == {
+        "placement_reference_idx": 7,
+        "other_reference_idx": 9,
+    }
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ({"name": "nope", "version": "1"}, "no reference is named 'nope' version '1'"),
+        (None, "has been deleted"),
+        ({"name": "ref-22"}, "exactly 'name' and 'version'"),
+    ],
+)
+def test_ticket_submit_context_refuses_a_reference_it_cannot_resolve(
+    monkeypatch, capsys, value, message
+):
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json={}, status=202)
+    with pytest.raises(SystemExit) as exc_info:
+        _submit_with_contexts(json.dumps({"sylph_reference": value}), "{}")
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "--context-json: sylph_reference" in err
+    assert message in err
+    assert "json" not in captured
 
 
 def test_ticket_submit_with_scope_target_json(monkeypatch):
@@ -3909,6 +3981,7 @@ def test_submit_host_filter_pool_pacbio_sets_qc_adapter_enabled_false(monkeypatc
     assert ctx["syndna_enabled"] is True  # absquant
     assert ctx["lima_enabled"] is False  # no twist adaptor
     assert ctx["host_filter_enabled"] is False  # seawater pass-through
+    assert ctx["syndna_reference_idx"] == 14  # the reference `--syndna-reference` named
 
 
 def test_submit_host_filter_pool_fans_out_one_ticket_per_sample(monkeypatch, capsys):
@@ -4182,10 +4255,11 @@ def test_submit_host_filter_pool_instrument_model_absent_omitted(monkeypatch):
     assert "instrument_model" not in post["json"]["action_context"]
 
 
-def test_submit_host_filter_pool_minimap2_without_rype_errors(capsys):
+def test_submit_host_filter_pool_minimap2_without_rype_errors(monkeypatch, capsys):
     """--host-minimap2-reference without --host-rype-reference is rejected
     before any network call (minimap2 is the optional second stage, never
     standalone)."""
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
     with pytest.raises(SystemExit) as exc_info:
         _run_submit_host_filter_pool(minimap2=8)
     assert exc_info.value.code == 2
@@ -4333,6 +4407,7 @@ def test_submit_host_filter_pool_host_ref_without_force_is_an_error(monkeypatch,
     """A --host-rype-reference with NO --force is rejected up front: the
     references are resolved from metadata now, so a bare flag would either be a
     silent no-op or a surprise override. Neither is acceptable, so it errors."""
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
     with pytest.raises(SystemExit) as exc_info:
         _run_submit_host_filter_pool(rype=7)
     assert exc_info.value.code == 2
@@ -4366,6 +4441,32 @@ def test_submit_host_filter_pool_force_overrides_resolution_pool_wide(monkeypatc
         ctx = post["json"]["action_context"]
         assert ctx["host_filter_enabled"] is True
         assert ctx["host_rype_reference_idx"] == 7
+
+
+def test_submit_host_filter_pool_force_sends_both_named_references(monkeypatch, capsys):
+    """--force with --host-rype-reference and --host-minimap2-reference sends the
+    reference_idx of each reference the flags name."""
+    captured: dict = {}
+    _stub_multi_response(
+        monkeypatch,
+        captured,
+        responses=[
+            (200, _pool_samples_body([(100, 1000, "10", False)])),
+            (200, _seq_run_body(instrument_model="NovaSeq 6000")),
+            (200, _ref_active_body(reference_idx=7)),  # rype reference
+            (200, [_both_indexes_body()[0]]),  # rype-only index list
+            (200, _ref_active_body(reference_idx=8)),  # minimap2 reference
+            (200, [_both_indexes_body(reference_idx=8)[1]]),  # minimap2-only index list
+            (202, {"work_ticket_idx": 900}),
+        ],
+    )
+
+    rc = _run_submit_host_filter_pool(rype=7, minimap2=8, force=True)
+    assert rc == 0
+    post = next(r for r in captured["requests"] if r["method"] == "POST")
+    ctx = post["json"]["action_context"]
+    assert ctx["host_rype_reference_idx"] == 7
+    assert ctx["host_minimap2_reference_idx"] == 8
 
 
 def test_submit_host_filter_pool_dry_run_resolves_but_posts_nothing(monkeypatch, capsys):

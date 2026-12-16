@@ -7,7 +7,9 @@ import sqlite3
 import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Any
 
+import httpx
 from pydantic import BaseModel, ValidationError
 from qiita_common.api_paths import PATH_RUN_FOLDER_INSPECT, PATH_RUN_FOLDER_PREFIX
 from qiita_common.models import (
@@ -18,7 +20,7 @@ from qiita_common.models import (
     WorkTicketFollowOn,
 )
 
-from .. import _common
+from .. import _common, _reference_handle
 
 _OUTPUT_FLAG = "--output"
 # The namespace attribute that holds the internal_name given to create-field's
@@ -168,6 +170,36 @@ def _build_body(
         parser.error(f"invalid {model_cls.__name__}: {_common.validation_messages(exc)}")
 
 
+def _context_with_reference_idx(
+    context: Any, args: argparse.Namespace, parser: argparse.ArgumentParser, *, flag: str
+) -> Any:
+    """`context` as `_reference_handle.context_with_reference_idx` returns it. Reads
+    the token only when the context names a reference. A pair that names no
+    reference exits through `parser.error`; a failed lookup prints its error and
+    exits 1."""
+    token: str | None = None
+
+    def lookup(name: str, version: str) -> int | None:
+        nonlocal token
+        if token is None:
+            token = _common.read_token()
+        return _reference_handle.lookup_reference_idx(args.base_url, token, name, version)
+
+    try:
+        return _reference_handle.context_with_reference_idx(context, lookup)
+    except ValueError as exc:
+        parser.error(f"{flag}: {exc}")
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    except httpx.HTTPStatusError as exc:
+        _common.print_http_status_error(exc.response)
+        sys.exit(1)
+    except httpx.RequestError as exc:
+        _common.print_request_error(exc)
+        sys.exit(1)
+
+
 def _follow_on_from_args(
     args: argparse.Namespace, parser: argparse.ArgumentParser
 ) -> WorkTicketFollowOn | None:
@@ -178,6 +210,7 @@ def _follow_on_from_args(
     parent ticket is submitted."""
     action_id, action_version = args.then_action_id, args.then_action_version
     context = _common.parse_json_arg(args.then_context_json, parser, flag="--then-context-json")
+    context = _context_with_reference_idx(context, args, parser, flag="--then-context-json")
     if action_id is None and action_version is None and context is None:
         return None
     if action_id is None or action_version is None:

@@ -460,9 +460,13 @@ def _export_one_genome(
 
 
 def _export_file_stem(name: str, version: str) -> str:
-    """`<name>_<version>`, the start of each exported file's name. Refuses a name or
-    version that would put the file outside the output directory."""
-    stem = f"{name}_{version}"
+    """`<name>_<version>`, the start of each exported file's name, with each `%` and
+    `_` in the name written `%25` and `%5F`: the first `_` of the stem then ends the
+    name, so two references never share a stem (`a_b 1` and `a b_1` would both give
+    `a_b_1`). Refuses a name or version that would put the file outside the output
+    directory."""
+    escaped_name = name.replace("%", "%25").replace("_", "%5F")
+    stem = f"{escaped_name}_{version}"
     if "/" in stem or "\0" in stem or stem.startswith("."):
         raise ValueError(
             f"reference {name!r} version {version!r} cannot name an export file:"

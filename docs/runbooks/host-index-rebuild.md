@@ -80,14 +80,19 @@ the row whose term is NCBI taxon 9606:
 
 ```sql
 -- make lake-shell
-SELECT p.idx AS profile_idx, t.term_id, t.label, p.rype_reference_idx, p.minimap2_reference_idx
+SELECT p.idx AS profile_idx, t.term_id, t.label,
+       p.rype_reference_idx, r.name AS rype_name, r.version AS rype_version,
+       p.minimap2_reference_idx, m.name AS minimap2_name, m.version AS minimap2_version
 FROM qiita_cp.qiita.host_filter_profile p
 JOIN qiita_cp.qiita.terminology_term t ON t.idx = p.host_term_idx
+JOIN qiita_cp.qiita.reference r ON r.reference_idx = p.rype_reference_idx
+LEFT JOIN qiita_cp.qiita.reference m ON m.reference_idx = p.minimap2_reference_idx
 WHERE p.platform = 'illumina';
 ```
 
-That profile's `rype_reference_idx` is `S`. Note whether its `minimap2_reference_idx`
-is `S` too (step 5).
+That profile's `rype_reference_idx` is `S`, and `rype_name`, `rype_version` are
+`<S-name>`, `<S-version>` (step 3). Note whether its `minimap2_reference_idx` is `S`
+too (step 5).
 
 ## 2. Flag the contigs
 

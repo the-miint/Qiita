@@ -1,10 +1,5 @@
-"""`qiita-admin reference list`: references with their reference_idx.
-
-The `qiita` CLI names a reference by name and version and prints no reference_idx
-(`cli/_reference_handle.py`). The operator's commands and a ticket's context still take
-the idx, and this is where an operator reads it: `GET /reference`, printed as the route
-answers it.
-"""
+"""`qiita-admin reference list`: `GET /reference`, printed as the route answers it,
+`reference_idx` included (`qiita reference list` drops it)."""
 
 import argparse
 

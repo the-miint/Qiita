@@ -238,7 +238,10 @@ def _add_follow_on_args(subparser: argparse.ArgumentParser) -> None:
     group.add_argument("--then-action-version", help="action_version of the follow-on ticket")
     group.add_argument(
         "--then-context-json",
-        help="the follow-on's action context as a JSON object (default {})",
+        help=(
+            "the follow-on's action context as a JSON object (default {}); a"
+            " reference is named as in --context-json"
+        ),
     )
 
 
@@ -2121,7 +2124,10 @@ def _build_parser() -> argparse.ArgumentParser:
             ' \'{"fastq_path": "/abs/filename_prefix_R1.fastq",'
             ' "reverse_fastq_path": "/abs/filename_prefix_R2.fastq"}\' — each'
             " fastq basename must start with the sequenced-sample's"
-            " --pool-item-id."
+            " --pool-item-id. Name a reference as"
+            ' \'{"sylph_reference": {"name": N, "version": V}}\', the form'
+            " `ticket status` prints; it is sent as the sylph_reference_idx the"
+            " action takes."
         ),
     )
     p_ticket_submit.add_argument(
@@ -2519,7 +2525,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # Parquet. A user feature (reference:read — both the member route and the
     # reference DoGet ticket route accept it), and the end-to-end verification that
     # a genome round-trips with all its contigs incl. a shared plasmid. One output
-    # file per genome: <name>_<version>.<genome_idx>.{fasta.gz|parquet}.
+    # file per genome: <name>_<version>.<genome_idx>.{fasta.gz|parquet} (`_export_file_stem`).
     p_reference_export = p_reference_sub.add_parser(
         "export",
         help="Export one or more genomes' sequences (FASTA.gz or Parquet)",

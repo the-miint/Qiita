@@ -920,9 +920,8 @@ def print_request_error(exc: httpx.RequestError) -> None:
     )
 
 
-# Applied by `run_http_subcommand` to each body before it is printed or rendered.
-# The user CLI's `main` sets it (`set_output_rewriter`) so its answers name
-# references by name and version; `qiita-admin` leaves it unset.
+# What `rewrite_output` passes a body and the token through before it is printed;
+# None prints the body as the route answered it.
 _output_rewriter: Callable[[dict | list, str], dict | list] | None = None
 
 

@@ -43,6 +43,15 @@ def fake_reference_handle(idx: int) -> dict[str, str]:
 
 
 @pytest.fixture(autouse=True)
+def no_ambient_token(monkeypatch, tmp_path):
+    """Start each test with no PAT: neither `$QIITA_TOKEN` nor a token file at the
+    default path. Without this a test passes on a machine that has a token and
+    fails on CI, which has none. A test that needs one sets `$QIITA_TOKEN`."""
+    monkeypatch.delenv(QIITA_TOKEN_ENV, raising=False)
+    monkeypatch.setattr(_common, "TOKEN_FILE_DEFAULT", tmp_path / "no-token")
+
+
+@pytest.fixture(autouse=True)
 def fake_reference_handles(monkeypatch):
     """Answer the user CLI's reference lookups without HTTP: `ref-N 1` is reference
     N, and reference N prints as `fake_reference_handle(N)`. The tests' HTTP stubs

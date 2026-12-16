@@ -1,12 +1,15 @@
 """The user CLI's reference handles: `--reference NAME VERSION` in, `{name, version}` out."""
 
 import argparse
+import ast
+from pathlib import Path
 
 import httpx
 import pytest
 from qiita_common.api_paths import URL_REFERENCE_BY_IDX, URL_REFERENCE_PREFIX
 
 from qiita_control_plane.cli import _common, _reference_handle
+from qiita_control_plane.cli import user as user_cli
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 
 _BASE = "http://cp"
@@ -63,6 +66,14 @@ def test_lookup_refuses_more_than_one_row(monkeypatch):
     """Two rows for one pair means the server did not apply the filter; taking the
     first would act on whichever reference sorted first."""
     _serve(monkeypatch, {_list_key("wol", "3"): (200, [_row(1, "a", "1"), _row(2, "b", "1")])})
+    with pytest.raises(RuntimeError, match="ignored the filter"):
+        _reference_handle.lookup_reference_idx(_BASE, "t", "wol", "3")
+
+
+def test_lookup_refuses_one_row_naming_another_reference(monkeypatch):
+    """A server that ignores the filter and holds one reference answers that one,
+    whatever pair was asked for."""
+    _serve(monkeypatch, {_list_key("wol", "3"): (200, [_row(5, "GRCh38", "p14")])})
     with pytest.raises(RuntimeError, match="ignored the filter"):
         _reference_handle.lookup_reference_idx(_BASE, "t", "wol", "3")
 
@@ -176,6 +187,112 @@ def test_resolve_reports_a_filter_the_server_ignored_on_one_line(monkeypatch, ca
     assert "ignored the filter" in capsys.readouterr().err
 
 
+def test_context_with_reference_idx_inverts_public_body():
+    """What `public_body` printed comes back as the context the server takes, at any
+    depth, without a lookup for a key that names no reference."""
+    lookups: list = []
+
+    def lookup(name, version):
+        lookups.append((name, version))
+        return {("wol", "3"): 22, ("GRCh38", "p14"): 5}[(name, version)]
+
+    context = {
+        "mask_idx": 3,
+        "sylph_reference": {"name": "wol", "version": "3"},
+        "steps": [{"host_reference": {"name": "GRCh38", "version": "p14"}}],
+    }
+    assert _reference_handle.context_with_reference_idx(context, lookup) == {
+        "mask_idx": 3,
+        "sylph_reference_idx": 22,
+        "steps": [{"host_reference_idx": 5}],
+    }
+    assert lookups == [("wol", "3"), ("GRCh38", "p14")]
+    assert _reference_handle.context_with_reference_idx({"mask_idx": 3}, None) == {"mask_idx": 3}
+
+
 def test_reference_label_names_a_reference_or_a_deleted_one():
     assert _reference_handle.reference_label({"name": "wol", "version": "3"}) == "wol 3"
     assert _reference_handle.reference_label(None) == "(no such reference)"
+
+
+# A `print(json.dumps(...))` in the user CLI that need not pass through
+# `rewrite_output`, keyed (module, function), with why.
+_UNREWRITTEN_JSON_PRINTS = {
+    ("biosample.py", "_render"): "a `run_http_subcommand` renderer: its body is rewritten",
+    ("pool.py", "_render_align_plan"): "a `run_http_subcommand` renderer: its body is rewritten",
+    (
+        "pool.py",
+        "_render_pool_completion",
+    ): "a `run_http_subcommand` renderer: its body is rewritten",
+    ("sequencing.py", "_handle_run_preflight_convert_legacy"): "prints only the local output path",
+}
+
+
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def _own_nodes(func: ast.AST):
+    """The nodes of `func`'s body, not descending into a function nested in it."""
+    stack = list(ast.iter_child_nodes(func))
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, _FUNCTION_NODES):
+            stack.extend(ast.iter_child_nodes(node))
+
+
+def _json_prints(tree: ast.AST):
+    """Yield (function name, printed expression, names bound from `rewrite_output`)
+    for each `print(json.dumps(X, …))` in `tree`, X being the printed expression and
+    the function the innermost one holding the print."""
+    for func in ast.walk(tree):
+        if not isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        rewritten = {
+            target.id
+            for node in _own_nodes(func)
+            if isinstance(node, ast.Assign) and _is_call_to(node.value, "rewrite_output")
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        }
+        for node in _own_nodes(func):
+            if (
+                _is_call_to(node, "print")
+                and node.args
+                and _is_call_to(node.args[0], "dumps")
+                and node.args[0].args
+            ):
+                yield func.name, node.args[0].args[0], rewritten
+
+
+def _is_call_to(node: ast.AST, name: str) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    return (isinstance(func, ast.Name) and func.id == name) or (
+        isinstance(func, ast.Attribute) and func.attr == name
+    )
+
+
+def test_every_json_print_in_the_user_cli_passes_through_rewrite_output():
+    """`run_http_subcommand` rewrites what it prints; a handler printing JSON itself
+    has to call `rewrite_output`, or a `reference_idx` in its body reaches the user.
+    A body printed by a renderer, or one that holds no server data, is listed in
+    `_UNREWRITTEN_JSON_PRINTS`."""
+    user_dir = Path(user_cli.__file__).parent
+    unrewritten = []
+    seen_exempt = set()
+    for path in sorted(user_dir.glob("*.py")):
+        tree = ast.parse(path.read_text(), filename=str(path))
+        for func_name, printed, rewritten in _json_prints(tree):
+            if _is_call_to(printed, "rewrite_output") or (
+                isinstance(printed, ast.Name) and printed.id in rewritten
+            ):
+                continue
+            key = (path.name, func_name)
+            if key in _UNREWRITTEN_JSON_PRINTS:
+                seen_exempt.add(key)
+                continue
+            unrewritten.append(f"{path.name}:{printed.lineno} in {func_name}")
+    assert unrewritten == []
+    assert seen_exempt == set(_UNREWRITTEN_JSON_PRINTS)

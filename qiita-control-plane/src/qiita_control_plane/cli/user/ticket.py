@@ -19,7 +19,7 @@ from qiita_common.models import (
 )
 
 from .. import _common
-from ._helpers import _build_body, _follow_on_from_args
+from ._helpers import _build_body, _context_with_reference_idx, _follow_on_from_args
 
 
 def _post_work_ticket(base_url: str, token: str, body: dict) -> dict:
@@ -150,7 +150,12 @@ def _handle_ticket_submit(args: argparse.Namespace, parser: argparse.ArgumentPar
         args.scope_target = _common.parse_json_arg(
             args.scope_target_json, parser, flag="--scope-target-json"
         )
-    parsed_context = _common.parse_json_arg(args.context_json, parser, flag="--context-json")
+    parsed_context = _context_with_reference_idx(
+        _common.parse_json_arg(args.context_json, parser, flag="--context-json"),
+        args,
+        parser,
+        flag="--context-json",
+    )
     # action_context defaults to {} server-side via the model; only set it
     # when the user supplied --context-json so unset stays "not set".
     if parsed_context is not None:
@@ -376,5 +381,8 @@ def _handle_ticket_redrive(args: argparse.Namespace, parser: argparse.ArgumentPa
     except ValidationError as exc:
         _common.print_validation_error(exc)
         return 1
-    print(json.dumps(report, indent=2), file=sys.stdout if complete else sys.stderr)
+    print(
+        json.dumps(_common.rewrite_output(report, token), indent=2),
+        file=sys.stdout if complete else sys.stderr,
+    )
     return 0 if complete else 1
