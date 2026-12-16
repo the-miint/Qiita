@@ -4536,7 +4536,8 @@ async def test_resolve_host_filter_two_reference_minimap2_missing_its_index(
 
 
 async def test_resolve_host_filter_two_reference_unknown_rype_reference(postgres_pool):
-    """An unknown host_rype_reference_idx → BAD_INPUT naming the field."""
+    """An unknown host_rype_reference_idx → BAD_INPUT naming the field, not the idx:
+    fastq-to-parquet is open to the `user` role, whose CLI never shows a reference_idx."""
     from qiita_control_plane.runner import _resolve_host_filter_indexes
 
     with pytest.raises(BackendFailure) as ei:
@@ -4548,7 +4549,8 @@ async def test_resolve_host_filter_two_reference_unknown_rype_reference(postgres
             },
         )
     assert ei.value.kind == FailureKind.BAD_INPUT
-    assert "host_rype_reference_idx" in ei.value.reason
+    assert "the reference given as host_rype_reference_idx does not exist" in ei.value.reason
+    assert "999999999" not in ei.value.reason
 
 
 async def test_resolve_host_filter_two_reference_rejects_mixed_layouts(
