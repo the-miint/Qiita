@@ -112,14 +112,16 @@ _None yet._
   (`docs/runbooks/krepp-index.md` §4). Each node copies the new build (186 GB) on its first
   placement, since it is another folder. Remove `w43_r0-25` (§5) once no ticket fixed to it
   is running.
-- `[operator]` (#1073) **Re-import the pools that hold a prep_sample stored with both
-  paired and unpaired reads.** An earlier build stored a paired run's unpaired spots too
-  (`sequence2` NULL), and a sharded alignment refuses such a prep_sample. `make lake-shell`
-  lists them with the query in `docs/runbooks/ena-import.md` ("A run is stored all paired
-  or all single-end"). Remove each one's pool with `qiita delete-sequenced-pool --force`, which
-  takes every prep_sample in the pool, and import it again. Do the same for the pool of a
-  download ticket that numbered such a run before the deploy and, re-driven after it,
-  fails on the numbering guard.
+- `[admin]` (#1073) **List the prep_samples stored with both paired and unpaired reads.**
+  An earlier build stored a run's unpaired spots beside its pairs (`sequence2` NULL), and
+  a sharded alignment refuses such a prep_sample. Run the query in
+  `docs/runbooks/ena-import.md` ("A run is stored all paired or all single-end") in
+  `make lake-shell`, and hand the list to the operator.
+- `[operator]` (#1073) **Re-import the pools of the prep_samples the admin listed.** Remove
+  each one's pool with `qiita delete-sequenced-pool --force`, which takes every
+  prep_sample in the pool, and import it again. Do the same for the pool of a download
+  ticket that numbered such a run before the deploy and, re-driven after it, fails on the
+  numbering guard.
 
 ### Notes (no host action)
 
