@@ -98,6 +98,11 @@ from qiita_common.models import (
     SyndnaReadCountSample,
 )
 
+from ..actions.reference import (
+    MalformedReferenceSetting,
+    NamedReferenceMissing,
+    hold_named_references,
+)
 from ..auth.guards import (
     COHORT_MIN_TIER,
     require_caller_has_tier_on_all_studies,
@@ -217,6 +222,10 @@ async def mint_mask_definition_route(
     same mask_idx, so a 201 may carry a pre-existing row. Caller must be a
     ServiceAccount holding `read_masked:doget`.
 
+    Holds the references the params name (`hold_named_references`): one named by a
+    value that is not a reference_idx is a 400, as this route's other bad parameters
+    are, and one that does not exist a 409.
+
     Maps repository-layer exceptions to HTTP status:
       - asyncpg.ForeignKeyViolationError → 400 (unknown principal_idx; defense
         in depth — the principal is the authenticated service account).
@@ -226,6 +235,7 @@ async def mint_mask_definition_route(
     """
     async with tx() as conn:
         try:
+            await hold_named_references(conn, body.params)
             row = await mint_mask_definition(
                 conn,
                 filter_workflow=body.filter_workflow,
@@ -233,6 +243,10 @@ async def mint_mask_definition_route(
                 params=body.params,
                 principal_idx=sa.principal_idx,
             )
+        except MalformedReferenceSetting as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except NamedReferenceMissing as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except MaskDefinitionDeprecated as exc:
             # The config is void: minting would put new data behind a filter we no
             # longer stand behind. 409 rather than 400 — the request is well-formed
@@ -715,6 +729,8 @@ async def update_mask_definition_status_route(
     Deprecating is refused (409, listing them) while any work ticket carrying the
     mask is unfinished, held ones included, and while the mask is a side of a
     joining output equivalence, `same` or `similar` (`definition_similarity`).
+    Returning it to active is refused (409) when a reference its settings name has
+    been deleted.
 
     system_admin only (`mask_definition:lifecycle`).
     """
@@ -733,8 +749,14 @@ async def update_mask_definition_status_route(
                 superseded_by=body.superseded_by,
                 principal_idx=caller.principal_idx,
             )
+            if body.status is MaskDefinitionStatus.ACTIVE:
+                await hold_named_references(conn, json.loads(row["params"]))
     except MaskDefinitionNotFound:
         raise HTTPException(status_code=404, detail=_MSG_MASK_NOT_FOUND)
+    except NamedReferenceMissing as exc:
+        raise HTTPException(status_code=409, detail=f"{exc}; it cannot be set active") from exc
+    except MalformedReferenceSetting as exc:
+        raise HTTPException(status_code=409, detail=f"{exc}; it cannot be set active") from exc
     except MaskHasLiveWork as exc:
         raise live_work_http(exc) from exc
     except EquivalenceRefused as exc:

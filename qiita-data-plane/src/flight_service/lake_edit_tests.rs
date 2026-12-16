@@ -203,7 +203,7 @@ fn delete_reference_whose_commit_answer_is_lost_reports_what_it_deleted() {
 }
 
 /// `delete_read_mask_block` deletes EXACTLY one block's footprint: the
-/// per-member OR residual keeps a split prep_sample's sibling-block sub-range, the
+/// per-member residual keeps a split prep_sample's sibling-block sub-range, the
 /// `mask_idx` scope keeps a different mask's rows for the same prep_sample, and a
 /// re-delete is an idempotent 0-row noop (the self-cleaning re-run guarantee).
 #[test]
@@ -241,7 +241,7 @@ fn delete_read_mask_block_deletes_footprint_only() {
 
     // Block 1's footprint: prep_a[100,101] (its half of the split) + prep_b
     // whole. block_min=100, block_max=201 spans prep_a's 102-103 too, so the
-    // per-member OR is what keeps block 2's sub-range intact.
+    // per-member residual is what keeps block 2's sub-range intact.
     let members = vec![
         auth::BlockReadMember {
             prep_sample_idx: prep_a,
@@ -274,7 +274,7 @@ fn delete_read_mask_block_deletes_footprint_only() {
         )
         .unwrap()
     };
-    // Block 2's sub-range of the split prep_sample survives (per-member OR exact).
+    // Block 2's sub-range of the split prep_sample survives (the per-member residual).
     assert_eq!(
         count(mask_a, prep_a),
         2,
@@ -296,7 +296,7 @@ fn delete_read_mask_block_deletes_footprint_only() {
 }
 
 /// `delete_alignment_block` deletes EXACTLY one block's footprint from every
-/// `ALIGNMENT_DELETE_TABLES` table: the per-member OR residual keeps a split
+/// `ALIGNMENT_DELETE_TABLES` table: the per-member residual keeps a split
 /// prep_sample's sibling-block sub-range, the `alignment_idx` scope keeps a
 /// different alignment's rows for the same prep_sample, ALL of a read's rows go
 /// (multiplicity — a read with two feature_idx rows loses both), and a
@@ -358,7 +358,7 @@ fn delete_alignment_block_deletes_footprint_only() {
 
     // Block 1's footprint: prep_a[100,101] (its half of the split) + prep_b
     // whole. block_min=100, block_max=201 spans prep_a's 102-103 too, so the
-    // per-member OR is what keeps block 2's sub-range intact.
+    // per-member residual is what keeps block 2's sub-range intact.
     let members = vec![
         auth::BlockReadMember {
             prep_sample_idx: prep_a,
@@ -392,7 +392,7 @@ fn delete_alignment_block_deletes_footprint_only() {
         )
         .unwrap()
     };
-    // Block 2's sub-range of the split prep_sample survives (per-member OR exact).
+    // Block 2's sub-range of the split prep_sample survives (the per-member residual).
     assert_eq!(
         count("alignment", align_a, prep_a),
         2,
@@ -409,7 +409,7 @@ fn delete_alignment_block_deletes_footprint_only() {
 
     // The same three properties on the side table. prep_a's surviving row is
     // seq 103 — inside the coarse BETWEEN 100 AND 201 span, so only the
-    // per-member OR residual keeps it.
+    // per-member residual keeps it.
     assert_eq!(
         count("alignment_origin_spanning", align_a, prep_a),
         1,

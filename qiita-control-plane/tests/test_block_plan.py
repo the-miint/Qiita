@@ -970,6 +970,29 @@ async def test_plan_forced_reference_not_ready_raises(hf, planapp):
         await pool.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", bare_ref)
 
 
+async def test_plan_forced_reference_deleted_before_the_mint_raises(hf, planapp, monkeypatch):
+    """A reference deleted after the preflight is refused by the mask mint's hold as
+    HostReferenceNotReady, and no mask is minted for it."""
+
+    async def _ready(pool, decisions):
+        return None
+
+    monkeypatch.setattr(block_planner, "_assert_pool_references_ready", _ready)
+    pool = hf["pool"]
+    await hf["add_sample"](reads=50)
+    gone = await pool.fetchval("SELECT COALESCE(MAX(reference_idx), 0) + 1000 FROM qiita.reference")
+    with pytest.raises(block_planner.HostReferenceNotReady, match="which do not exist"):
+        await _plan(
+            hf,
+            planapp,
+            force_decision=block_planner.SampleHostFilter(enabled=True, rype_reference_idx=gone),
+        )
+    assert not await pool.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM qiita.mask_definition WHERE created_by_idx = $1)",
+        hf["principal_idx"],
+    )
+
+
 async def test_plan_holds_each_partition_mask_in_its_ticket_transaction(
     pooled, planapp, monkeypatch
 ):

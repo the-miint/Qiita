@@ -81,9 +81,12 @@ def test_sigterm_finishes_an_open_stream_refuses_new_requests_and_exits_zero_whe
     reader = client.do_get(ticket)
     while True:
         try:
-            rows += reader.read_chunk().data.num_rows
+            chunk = reader.read_chunk()
         except StopIteration:
             break
+        # The last message carries the row count on a zero-row batch.
+        if chunk.data is not None:
+            rows += chunk.data.num_rows
         time.sleep(READ_SLEEP_S)
     stream_ended_at = time.monotonic()
     client.close()

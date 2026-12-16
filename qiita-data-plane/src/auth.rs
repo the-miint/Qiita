@@ -357,8 +357,8 @@ pub struct BlockReadMember {
 /// delete-then-re-register without double-counting or clobbering a sibling
 /// block's rows for a shared prep_sample. The footprint is the SAME
 /// `(prep_sample_idx, sub-range)` member list the `read_block` DoGet selector carries
-/// (reusing `BlockReadMember`); it is exact by construction (per-member
-/// OR residual), so a split member never deletes a sibling block's tail. The
+/// (reusing `BlockReadMember`); it is exact by construction (the per-member
+/// residual of `block_read_where_clause`), so a split member never deletes a sibling block's tail. The
 /// extra `mask_idx` scopes the delete to this filtering identity — the `read`
 /// export needs no such column, `read_mask` does. `deny_unknown_fields` keeps
 /// the contract tight: any extra field is a design slip surfaced loudly here.
@@ -400,8 +400,8 @@ pub fn verify_delete_read_mask_block(
 /// delete-then-re-register without double-counting or clobbering a sibling
 /// block's rows for a shared prep_sample. The footprint is the SAME
 /// `(prep_sample_idx, sub-range)` member list the `read_masked_block` DoGet selector carries
-/// (reusing `BlockReadMember`); it is exact by construction (per-member OR
-/// residual) and feature_idx-agnostic (all of a read's alignment rows go, since a
+/// (reusing `BlockReadMember`); it is exact by construction (the per-member
+/// residual of `block_read_where_clause`) and feature_idx-agnostic (all of a read's alignment rows go, since a
 /// read produces multiple rows via cross-shard + PE multiplicity). The extra
 /// `alignment_idx` scopes the delete to this align-config identity — the raw
 /// `read` export needs no such column, the `alignment` sink does.

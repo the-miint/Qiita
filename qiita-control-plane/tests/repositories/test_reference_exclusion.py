@@ -398,38 +398,19 @@ async def test_list_multi_genome_direct_block_no_genome_blocked_is_lowest(ref):
     assert r["genome_idx"] == g_low
 
 
-async def test_direct_feature_block_survives_feature_deletion(ref):
-    """A block SURVIVES hard-deletion of its feature (targets are NOT foreign
-    keys). delete_reference_cascade's orphan-GC can drop the feature row, but the
-    block persists — and since feature_idx is content-hash-stable, a direct
-    feature block still resolves immediately (ready to re-mask the moment the same
-    bytes are re-ingested). "I blocked this, it stays blocked."""
-    pool = ref["pool"]
-    feat = await _seed_feature(ref, in_reference=False)
-    await add_exclusion(pool, feature_idx=feat, reason="bad", excluded_by_idx=ref["principal_idx"])
-    await pool.execute("DELETE FROM qiita.feature WHERE feature_idx = $1", feat)
-    # Row survives (no FK cascade) and a direct feature block still resolves.
-    survived = await pool.fetchval(
-        "SELECT count(*) FROM qiita.reference_exclusion WHERE feature_idx = $1", feat
-    )
-    assert survived == 1
-    assert await resolve_excluded_features(pool) == [feat]
-
-
 async def test_genome_block_survives_genome_deletion_and_reattaches(ref):
-    """A genome block SURVIVES orphan-GC of the genome. While the genome/features
-    are gone the block resolves to nothing (no feature_genome to expand), but the
+    """A genome block SURVIVES orphan-GC of the genome. While the genome and its
+    links are gone the block resolves to nothing (no feature_genome to expand), but the
     row persists; re-ingesting the same (source, source_id) genome reuses the
     genome_idx and its features re-appear in feature_genome, so the surviving
     block re-arms without any operator action."""
     pool = ref["pool"]
-    genome_idx, feats = await _seed_genome(ref, n_features=1, in_reference=False)
+    genome_idx, _ = await _seed_genome(ref, n_features=1, in_reference=False)
     await add_exclusion(
         pool, genome_idx=genome_idx, reason="bad", excluded_by_idx=ref["principal_idx"]
     )
-    # Orphan-GC order (feature_genome + feature first, then genome).
+    # Orphan-GC order (feature_genome first, then genome).
     await pool.execute("DELETE FROM qiita.feature_genome WHERE genome_idx = $1", genome_idx)
-    await pool.execute("DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])", feats)
     await pool.execute("DELETE FROM qiita.genome WHERE genome_idx = $1", genome_idx)
     # Block row survives; dormant until re-ingest (no feature_genome to expand).
     survived = await pool.fetchval(
