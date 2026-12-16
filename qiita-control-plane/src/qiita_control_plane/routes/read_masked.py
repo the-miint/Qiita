@@ -261,7 +261,7 @@ async def list_mask_definitions_route(
     sequenced_pool_idx: int | None = Query(
         default=None,
         gt=0,
-        description="Only masks with at least one sample on this sequenced_pool.",
+        description="Only masks with at least one prep_sample on this sequenced_pool.",
     ),
     prep_sample_idx: int | None = Query(
         default=None,
@@ -277,7 +277,7 @@ async def list_mask_definitions_route(
         ),
     ),
 ) -> MaskDefinitionListResponse:
-    """List read-filtering masks, newest first, each with its sample tally.
+    """List read-filtering masks, newest first, each with its prep_sample tally.
 
     The tally (`samples_completed` / `samples_pending`) is scoped to the same
     filters as the list and counts the same rows the roster read returns. A pool
@@ -286,7 +286,7 @@ async def list_mask_definitions_route(
     one) and the tally says which is usable.
 
     Caller must be a HumanUser with `Scope.PREP_SAMPLE_READ`. Below
-    wet_lab_admin the result narrows to masks over samples the caller has
+    wet_lab_admin the result narrows to masks over prep_samples that the caller has
     study-admin on.
     """
     rows, truncated = cap_rows(
@@ -332,8 +332,8 @@ async def get_mask_definition_route(
     filtered on without reading the orchestrator source. See the model docstring
     for what `params` does and does not cover.
 
-    Unnarrowed: the row is one config blob with no sample in it, so there is no
-    per-study set to narrow. The samples masked under it are the roster read,
+    Unnarrowed: the row is one config blob with no prep_sample in it, so there is no
+    per-study set to narrow. The prep_samples masked under it are the roster read,
     which does narrow.
     """
     row = await fetch_mask_definition_by_idx(pool, mask_idx)
@@ -351,24 +351,25 @@ async def list_mask_prep_samples_route(
     sequenced_pool_idx: int | None = Query(
         default=None,
         gt=0,
-        description="Only samples on this sequenced_pool.",
+        description="Only prep_samples on this sequenced_pool.",
     ),
 ) -> MaskPrepSampleListResponse:
     """The samples masked under one mask, ascending by prep_sample_idx, each with
     its masking state. 404 if the mask does not exist.
 
-    Reads the `mask_sample` gate row where one exists, and the sample's own
-    per-sample masking ticket where it does not — which on that path means the
+    Reads the `mask_sample` gate row where one exists, and the prep_sample's own
+    per-prep_sample masking ticket where it does not — which on that path means the
     ticket has not completed, a state the gate table cannot represent. `source`
     says which answered; `work_ticket_state` separates a running ticket from a
     failed one.
 
     Existence is checked before the roster read, so a typo'd mask_idx 404s rather
     than returning an empty roster. An empty roster on a real mask means no
-    sample the caller may see is masked under it.
+    prep_sample the caller may see is masked under it.
 
     Caller must be a HumanUser with `Scope.PREP_SAMPLE_READ`. Below
-    wet_lab_admin the roster narrows to samples the caller has study-admin on.
+    wet_lab_admin the roster narrows to prep_samples that the caller has study-admin
+    on.
     """
     if await fetch_mask_definition_by_idx(pool, mask_idx) is None:
         raise HTTPException(status_code=404, detail=MSG_MASK_NOT_FOUND)
@@ -688,8 +689,8 @@ async def update_mask_definition_status_route(
 
     Deprecating stops the mask being minted against, so no NEW data can be masked
     under it. It changes nothing about data already masked: the mask keeps its
-    rows, its GET keeps answering, and the per-sample runs keep whatever state they
-    held. Withdrawing individual runs is the sample-status route below; the two are
+    rows, its GET keeps answering, and the per-prep_sample runs keep whatever state they
+    held. Withdrawing individual runs is the prep_sample-status route below; the two are
     different judgments.
 
     Deletion is the other tool and the wrong one here: `read_masked` is a
@@ -918,7 +919,7 @@ async def update_mask_sample_status_route(
 
     A sound config can produce an untrustworthy run — the measured case being a
     job that OOM-escalated into a larger Arrow batch — so this is the granularity
-    the judgment is actually made at. An invalidated `(mask, sample)` stops being
+    the judgment is actually made at. An invalidated `(mask, prep_sample)` stops being
     consumable immediately: every masked-read consumer proceeds only on
     `'completed'`, so a third state is refused by construction rather than by a
     check each of them had to remember.
@@ -956,7 +957,7 @@ async def create_read_masked_doget_ticket(
     """Sign a DoGet ticket scoped to (prep_sample_idx, mask_idx) on read_masked.
 
     Caller must be a ServiceAccount holding `read_masked:doget`. The ticket
-    filters the data plane's read_masked macro to exactly one sample under
+    filters the data plane's read_masked macro to exactly one prep_sample under
     exactly one mask config; the macro's unconditional `reason='pass'` excludes human/host
     reads by construction. An optional `columns` list narrows each row to those
     of the macro's columns; omitted, the ticket streams the full shape.
