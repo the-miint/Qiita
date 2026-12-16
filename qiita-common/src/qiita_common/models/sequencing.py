@@ -632,8 +632,8 @@ class PoolCompletionStatus(BaseModel):
     def fully_processed(self) -> bool:
         """The single "this pool is done and clean" signal: every sequenced_sample
         is ingested and has closed its last expected stage (`samples_processed`), and
-        at least one has stored reads. A pool where ingest found every one empty most
-        often had the wrong barcodes, not a plate of blanks, so it is not done."""
+        at least one has stored reads. A pool where ingest found every one empty can
+        mean a wrong or reverse-complemented barcode set, so it is not done."""
         return (
             self.ingest_complete
             and self.ingest_completed > 0

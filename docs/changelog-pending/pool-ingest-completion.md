@@ -7,7 +7,7 @@
   and `samples_processed`. `fully_processed` is now every sequenced_sample ingested and done with
   its last stage (ingest for an amplicon protocol, host-masking for any other), with at
   least one sequenced_sample's reads stored. A pool where ingest found every one empty
-  is not done: that usually means a wrong barcode set, not a plate of blanks. A
+  is not done: that can mean a wrong or reverse-complemented barcode set. A
   PacBio, ENA or per-sample-loaded pool can now reach it; an ENA run whose download
   failed holds it back. A newer ingest that has not finished (a force re-demux, a
   re-import or another ENA download) puts the sequenced_samples it reads back in

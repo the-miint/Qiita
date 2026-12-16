@@ -68,4 +68,5 @@ once every prep_sample's reads are stored or were found empty. `demux_state` rea
 `not_applicable`, since the instrument delivers the reads already demultiplexed.
 PacBio metagenomic runs **are** host-filtered, exactly like Illumina ones, via
 `qiita submit-host-filter-pool`, so `fully_processed` turns `true` only once that
-masking finishes; an amplicon pool is done once loaded.
+masking finishes; an amplicon pool is done once loaded, unless its barcodes were
+all found empty.
