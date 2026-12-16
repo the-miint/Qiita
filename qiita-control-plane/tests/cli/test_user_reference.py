@@ -577,7 +577,7 @@ async def test_do_reference_load_shard_index_rejects_minimap2_preset(
 async def test_do_reference_load_host_with_reference_idx_rejects_non_host(
     fasta_file, taxonomy_file, tmp_path, cp_transport, reference_state
 ):
-    """`--host --reference-idx N` against a reference whose is_host=false is
+    """`--host` with `reference_idx` (a `--resume` load) against a reference whose is_host=false is
     rejected: is_host is write-once at creation, so running host-reference-add
     against a non-host reference would be a silent mismatch. The CLI GETs the
     reference, sees is_host=false, and raises before any upload / work-ticket."""
@@ -609,7 +609,7 @@ async def test_do_reference_load_host_with_reference_idx_rejects_non_host(
 async def test_do_reference_load_host_with_reference_idx_allows_host_ref(
     fasta_file, taxonomy_file, tmp_path, cp_transport, reference_state
 ):
-    """`--host --reference-idx N` against a genuine host reference proceeds —
+    """`--host` with `reference_idx` (a `--resume` load) against a genuine host reference proceeds —
     the legitimate re-run / regenerate-index flow. No POST /reference (binding),
     but the host-reference-add action is submitted."""
     from qiita_control_plane.cli.reference_load import do_reference_load
@@ -852,7 +852,7 @@ def test_handler_threads_index_selection_flags(monkeypatch, tmp_path):
 async def test_do_reference_load_skips_creation_when_reference_idx_set(
     fasta_file, tmp_path, cp_transport
 ):
-    """With --reference-idx, POST /reference is skipped — the CLI binds
+    """With reference_idx (a `--resume` load), POST /reference is skipped — the CLI binds
     to an existing reference instead of creating one."""
     from qiita_control_plane.cli.reference_load import do_reference_load
 
@@ -872,7 +872,7 @@ async def test_do_reference_load_skips_creation_when_reference_idx_set(
 
     assert result["reference_idx"] == 42
     assert not any(p == URL_REFERENCE_PREFIX for (_m, p, _b) in calls), (
-        "POST /reference should not fire when --reference-idx is supplied"
+        "POST /reference should not fire when reference_idx is supplied"
     )
 
 
@@ -1322,7 +1322,7 @@ async def test_do_reference_load_fail_loud_on_doput_error(fasta_file, tmp_path, 
 
 
 async def test_do_reference_load_rejects_ambiguous_reference_selection(fasta_file, tmp_path):
-    """Both --reference-idx AND --name/--version is a contract violation —
+    """Both reference_idx AND name/version is a contract violation —
     the caller must pick one. ValueError surfaces directly."""
     from qiita_control_plane.cli.reference_load import do_reference_load
 

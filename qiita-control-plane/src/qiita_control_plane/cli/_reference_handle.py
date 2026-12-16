@@ -21,6 +21,7 @@ from typing import Any
 
 import httpx
 from qiita_common.api_paths import PATH_REFERENCE_BY_IDX, PATH_REFERENCE_PREFIX
+from qiita_common.models.reference import ReferenceHandle
 
 from . import _common
 
@@ -30,6 +31,16 @@ _REFERENCE_DESTS: dict[str, str] = {}
 
 _IDX_SUFFIX = "_idx"
 _REFERENCE_IDX_KEY = "reference_idx"
+_DELETED_LABEL = "(deleted reference)"
+
+
+def reference_label(handle: Any) -> str:
+    """`name version` of a reference, for a message: `handle` is a mapping with
+    `name` and `version` (a reference row, or a handle `public_body` wrote), or None
+    for a deleted reference."""
+    if handle is None:
+        return _DELETED_LABEL
+    return f"{handle['name']} {handle['version']}"
 
 
 def add_reference_argument(
@@ -107,6 +118,9 @@ def resolve_reference_args(args: argparse.Namespace, parser: argparse.ArgumentPa
         except httpx.RequestError as exc:
             _common.print_request_error(exc)
             sys.exit(1)
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            sys.exit(1)
         if idx is None:
             parser.error(f"{flag} {name} {version}: no reference has this name and version")
         setattr(args, f"{dest}{_IDX_SUFFIX}", idx)
@@ -122,7 +136,7 @@ class ReferenceHandles:
 
     def handle(self, reference_idx: int) -> dict[str, str] | None:
         """`{name, version}` of the reference, or None when it no longer exists
-        (a deleted reference's row is gone, `actions.reference.delete_reference_cascade`)."""
+        (deleting a reference deletes its row)."""
         if reference_idx not in self._cache:
             sub_path = PATH_REFERENCE_BY_IDX.format(reference_idx=reference_idx)
             path = f"{PATH_REFERENCE_PREFIX}{sub_path}"
@@ -133,15 +147,14 @@ class ReferenceHandles:
                     raise
                 self._cache[reference_idx] = None
             else:
-                self._cache[reference_idx] = {"name": row["name"], "version": row["version"]}
+                self._cache[reference_idx] = ReferenceHandle(
+                    name=row["name"], version=row["version"]
+                ).model_dump()
         return self._cache[reference_idx]
 
     def label(self, reference_idx: int) -> str:
-        """`name version` for a message, or `(deleted reference)`."""
-        found = self.handle(reference_idx)
-        if found is None:
-            return "(deleted reference)"
-        return f"{found['name']} {found['version']}"
+        """`reference_label` of the reference."""
+        return reference_label(self.handle(reference_idx))
 
 
 def public_body(body: Any, handles: ReferenceHandles) -> Any:

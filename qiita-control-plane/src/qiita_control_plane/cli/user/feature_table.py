@@ -90,7 +90,7 @@ from ...feature_table import (
     denovo_assembly_deprecation_error,
 )
 from ...problem_list import MAX_REPORTED_IDS
-from .. import _common
+from .. import _common, _reference_handle
 from ._helpers import _UNSET
 from .alignment import (
     _alignment_reference_idx,
@@ -727,7 +727,7 @@ def _stage_response(
 
 
 def _stage_genome_map(
-    con, flight_client, minted: ReferenceGenomeMapTicketResponse, *, reference_idx: int
+    con, flight_client, minted: ReferenceGenomeMapTicketResponse, *, reference_label: str
 ) -> None:
     """Stream the reference's genome map into the roll-up key, `MAP_TABLE`, and refuse
     it unless it holds the pair count and checksum the ticket route read from Postgres.
@@ -754,7 +754,7 @@ def _stage_genome_map(
     differs = genome_map.mismatch(minted, rows, checksum)
     if differs is not None:
         raise RuntimeError(
-            f"the reference's stored genome map is out of date: it"
+            f"{reference_label}'s stored genome map is out of date: it"
             f" {differs}. Ask an operator to run `qiita-admin reference"
             " feature-genome-sync --execute`, then build the table again."
         )
@@ -2122,7 +2122,11 @@ def _refuse_unprocessed(refused: list[SampleResolution], *, anchor: str) -> None
 
 
 def _parts(
-    resolution: DefinitionGroupResolveResponse, *, listing: dict[str, Any], reference_idx: int
+    resolution: DefinitionGroupResolveResponse,
+    *,
+    listing: dict[str, Any],
+    reference_idx: int,
+    handles: _reference_handle.ReferenceHandles,
 ) -> list[_Part]:
     """The cohort's prep_samples grouped into parts by the alignment each resolved to, in
     `alignment_idx` order. Refuses an incomplete or not-processed prep_sample
@@ -2143,8 +2147,9 @@ def _parts(
         if part_reference != reference_idx:
             raise ValueError(
                 f"{len(samples)} prep_sample(s) resolve to alignment {alignment_idx}, which"
-                " ran against a different reference than alignment"
-                f" {resolution.definition_idx}. A table is relabeled through one"
+                f" ran against reference {handles.label(part_reference)}; alignment"
+                f" {resolution.definition_idx} ran against reference"
+                f" {handles.label(reference_idx)}. A table is relabeled through one"
                 " reference's genome map, so these cannot be built into one table."
             )
         parts.append(_Part(alignment_idx, summary, tuple(sorted(samples))))
@@ -2350,7 +2355,7 @@ def _run_build(
     # names but the caller cannot read, which is exactly what every reference DoGet ticket
     # below would then fail on.
     reference = _fetch_reference(args.base_url, token, reference_idx=reference_idx)
-    reference_label = f"reference {reference['name']} {reference['version']}"
+    reference_label = f"reference {_reference_handle.reference_label(reference)}"
     exact = _reads_exactly(anchor_summary, flag=args.include_deprecated, role="alignment")
     resolved_cohort = _resolve_cohort(args.base_url, token, args, per_pool=per_pool, exact=exact)
     resolution, left_out = _skip_unprocessed(
@@ -2369,7 +2374,12 @@ def _run_build(
     )
     # Every later resolve and DoGet of this build reads the anchor's decision set.
     pinned = _pinned(resolution, args.as_of_event)
-    parts = _parts(resolution, listing=listing, reference_idx=reference_idx)
+    parts = _parts(
+        resolution,
+        listing=listing,
+        reference_idx=reference_idx,
+        handles=_reference_handle.ReferenceHandles(args.base_url, token),
+    )
     cohort = [entry.prep_sample_idx for entry in resolution.samples]
 
     # The de novo arm, from the same merged listing that the reference arm came from,
@@ -2397,7 +2407,7 @@ def _run_build(
             con,
             map_client,
             _create_genome_map_ticket(args.base_url, token, reference_idx=reference_idx),
-            reference_idx=reference_idx,
+            reference_label=reference_label,
         )
     if requested_denovo:
         # One map per prep_sample with a de novo alignment, folded into one relation with

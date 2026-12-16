@@ -2319,7 +2319,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_reference_list = p_reference_sub.add_parser(
         "list",
         help=(
-            "List references (idx/name/version/status/is_host + built index types),"
+            "List references (name/version/status/is_host + built index types),"
             " with optional filters — discover the name and version for --host-rype-reference etc."
         ),
     )

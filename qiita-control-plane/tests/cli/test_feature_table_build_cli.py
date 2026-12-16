@@ -2838,7 +2838,8 @@ def test_a_part_against_another_reference_is_refused(monkeypatch, tmp_path, caps
     args = _two_pool_args(tmp_path, prep_sample_idx=[1, 2])
 
     assert ftc._handle_feature_table_build(args, parser=None) == 1
-    assert "ran against a different reference than alignment" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "ran against reference ref-10 1; alignment 3 ran against reference ref-9 1" in err
     assert not _FakeFlightClient.instances
 
 

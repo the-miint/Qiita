@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 from qiita_common.api_paths import URL_REFERENCE_DOGET, URL_REFERENCE_GENOME_MEMBER
 from qiita_common.testing.flight import DoGetStream
 
@@ -399,3 +400,18 @@ def test_export_one_genome_leaves_no_file_when_the_stream_is_short(monkeypatch, 
             output_dir=tmp_path,
         )
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "version"),
+    [("wol/3", "1"), ("wol", "../x"), (".hidden", "1"), ("wol", "a\0b")],
+)
+def test_export_file_stem_refuses_a_name_that_leaves_the_output_directory(name, version):
+    """A reference name or version holding '/' or NUL, or a name starting with '.',
+    cannot name an export file: it would write outside --output-dir or hide the file."""
+    with pytest.raises(ValueError, match="cannot name an export file"):
+        ref._export_file_stem(name, version)
+
+
+def test_export_file_stem_joins_name_and_version():
+    assert ref._export_file_stem("web-of-life", "3-rc4-ani95") == "web-of-life_3-rc4-ani95"

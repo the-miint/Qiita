@@ -163,3 +163,19 @@ def test_public_body_drops_the_idx_of_a_reference_row(monkeypatch):
     public = _reference_handle.public_body(rows, _reference_handle.ReferenceHandles(_BASE, "t"))
     assert public == [{"name": "GRCh38", "version": "p14"}]
     assert calls == []
+
+
+def test_resolve_reports_a_filter_the_server_ignored_on_one_line(monkeypatch, capsys):
+    """More than one row for one pair exits 1 with an error line, not a traceback."""
+    _serve(monkeypatch, {_list_key("wol", "3"): (200, [_row(1, "a", "1"), _row(2, "b", "1")])})
+    parser = _parser()
+    args = parser.parse_args(["--rype-ref-test", "wol", "3"])
+    with pytest.raises(SystemExit) as exc_info:
+        _reference_handle.resolve_reference_args(args, parser)
+    assert exc_info.value.code == 1
+    assert "ignored the filter" in capsys.readouterr().err
+
+
+def test_reference_label_names_a_reference_or_a_deleted_one():
+    assert _reference_handle.reference_label({"name": "wol", "version": "3"}) == "wol 3"
+    assert _reference_handle.reference_label(None) == "(deleted reference)"

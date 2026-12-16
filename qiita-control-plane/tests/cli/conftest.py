@@ -134,7 +134,7 @@ def upload_state():
 @pytest.fixture
 def reference_state():
     """Controls the `is_host` the mock GET /reference/{idx} reports — used by
-    the `--host` + `--reference-idx` bind-path verification tests. Default
+    the `--host` + `reference_idx` (`--resume`) bind-path verification tests. Default
     false; tests that bind to a host reference flip it to true."""
     return {"is_host": False}
 

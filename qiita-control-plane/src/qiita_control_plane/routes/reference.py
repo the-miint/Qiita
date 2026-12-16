@@ -222,8 +222,7 @@ async def list_references(
 ) -> list[ReferenceResponse]:
     """Anonymous-OK list of references, optionally filtered by `kind`,
     `is_host`, `status`, `name` and `version` (exact match; a name and version
-    together select at most one row, by the table's UNIQUE (name, version), which is
-    how the user CLI turns `--reference NAME VERSION` into a reference_idx).
+    together select at most one row, by the table's UNIQUE (name, version)).
     Ordered by reference_idx, bounded by `limit`
     (default 1000) so the anonymous endpoint can't be made to return an
     unbounded payload. Row-level visibility (e.g. hiding private references) is

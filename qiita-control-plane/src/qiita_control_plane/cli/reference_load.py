@@ -100,6 +100,7 @@ from qiita_common.chunking import (
 from qiita_common.models import TERMINAL_WORK_TICKET_STATES
 
 from . import _common, _watch
+from ._reference_handle import reference_label
 
 if TYPE_CHECKING:
     import pyarrow.flight as flight
@@ -776,7 +777,7 @@ async def do_reference_load(
         existing = await _get(http, token, URL_REFERENCE_BY_IDX.format(reference_idx=reference_idx))
         if not existing.get("is_host"):
             raise ValueError(
-                f"--host was given but reference {existing['name']} {existing['version']}"
+                f"--host was given but reference {reference_label(existing)}"
                 " has is_host=false; is_host is fixed at creation, so host-reference-add"
                 " cannot run against a non-host reference. Create a new host reference with"
                 " a new --name/--version and --host, or drop --host to run reference-add"

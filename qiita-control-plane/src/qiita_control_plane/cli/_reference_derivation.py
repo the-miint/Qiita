@@ -43,7 +43,7 @@ from qiita_common.models import (
 )
 
 from . import _common
-from ._reference_handle import add_reference_argument
+from ._reference_handle import add_reference_argument, reference_label
 
 _log = logging.getLogger(__name__)
 
@@ -400,14 +400,6 @@ def _derivation_via_route(base_url: str, token: str, reference_idx: int) -> dict
     return _common.call("GET", base_url, token, path)
 
 
-def _label(handle: dict | None) -> str:
-    """`name version` of a `{name, version}` handle `public_body` wrote, or
-    `(deleted reference)`."""
-    if handle is None:
-        return "(deleted reference)"
-    return f"{handle['name']} {handle['version']}"
-
-
 def _handle_derivation(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     def _render(body: dict | list) -> None:
         print(json.dumps(body, indent=2))
@@ -419,8 +411,8 @@ def _handle_derivation(args: argparse.Namespace, parser: argparse.ArgumentParser
                 else f"excluding {len(body.get('excluded', []))} contig(s)"
             )
             print(
-                f"reference {_label(body.get('reference'))} derived from"
-                f" {_label(body.get('source_reference'))}, {held}.",
+                f"reference {reference_label(body['reference'])} derived from"
+                f" {reference_label(body['source_reference'])}, {held}.",
                 file=sys.stderr,
             )
 

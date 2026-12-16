@@ -291,7 +291,7 @@ of the list goes ahead. Nothing is re-masked: the successor has no runs of its o
 This step is for the case where the data check found no stored read affected by the
 flagged contigs. If it found some, the two masks do not give equivalent outputs:
 re-mask those pools instead. For a mask of the profile kind, submit
-`qiita submit-block-mask-pool` without `--force` or `--host-*-reference-idx`, so each
+`qiita submit-block-mask-pool` without `--force` or `--host-*-reference`, so each
 prep_sample resolves through the profile and its run lands on the successor. For one
 of the explicit kind, submit with `--force` and the successor's references.
 

@@ -3637,12 +3637,12 @@ def test_submit_bcl_convert_rejects_host_ref_args(monkeypatch, tmp_path, capsys,
                 str(blob),
                 "--prep-protocol-idx",
                 "7",
-                "--host-rype-reference-idx",
-                "7",
+                "--host-rype-reference",
+                *fake_reference(7),
             ]
         )
     assert exc_info.value.code == 2
-    assert "--host-rype-reference-idx" in capsys.readouterr().err
+    assert "--host-rype-reference" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -4183,7 +4183,7 @@ def test_submit_host_filter_pool_instrument_model_absent_omitted(monkeypatch):
 
 
 def test_submit_host_filter_pool_minimap2_without_rype_errors(capsys):
-    """--host-minimap2-reference-idx without --host-rype-reference-idx is rejected
+    """--host-minimap2-reference without --host-rype-reference is rejected
     before any network call (minimap2 is the optional second stage, never
     standalone)."""
     with pytest.raises(SystemExit) as exc_info:
@@ -4330,7 +4330,7 @@ def test_submit_host_filter_pool_multi_host_aborts_no_posts(monkeypatch, capsys)
 
 
 def test_submit_host_filter_pool_host_ref_without_force_is_an_error(monkeypatch, capsys):
-    """A --host-rype-reference-idx with NO --force is rejected up front: the
+    """A --host-rype-reference with NO --force is rejected up front: the
     references are resolved from metadata now, so a bare flag would either be a
     silent no-op or a surprise override. Neither is acceptable, so it errors."""
     with pytest.raises(SystemExit) as exc_info:
@@ -5804,7 +5804,7 @@ def _decisions(*enabled_minimap2):
 
 
 def test_pacbio_submission_requires_syndna_reference(capsys):
-    """An absquant pool carries SynDNA spike-ins, so --syndna-reference-idx is
+    """An absquant pool carries SynDNA spike-ins, so --syndna-reference is
     required — unchanged by the host-filter swap."""
     from qiita_control_plane.cli.user.pool import _assert_pacbio_submission_coherent
 
@@ -5854,7 +5854,7 @@ def test_pacbio_submission_allows_a_mixed_filtered_unfiltered_pool(capsys):
 
 
 def test_pacbio_submission_rejects_syndna_ref_on_a_non_absquant_pool(capsys):
-    """--syndna-reference-idx given but no sample carries SynDNA (not an absquant
+    """--syndna-reference given but no sample carries SynDNA (not an absquant
     sheet) → abort. Unchanged by the host-filter swap."""
     from qiita_control_plane.cli.user.pool import _assert_pacbio_submission_coherent
 

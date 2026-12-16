@@ -58,7 +58,7 @@ from qiita_common.models import (
 
 from ...preflight import SHEET_TYPE_PACBIO_ABSQUANT, SampleRefs, sample_refs
 from .. import _common
-from .._reference_handle import ReferenceHandles
+from .._reference_handle import ReferenceHandles, reference_label
 from ._helpers import _inspect_run_folder, _load_preflight_conn, _read_preflight_blob
 
 # The bcl-convert version the bundled submission flow submits, pinned so it does
@@ -549,7 +549,7 @@ def _assert_host_reference_ready(
     )
     if reference.get("status") != ReferenceStatus.ACTIVE.value:
         sys.stderr.write(
-            f"{flag} host reference {reference['name']} {reference['version']} is not active"
+            f"{flag} host reference {reference_label(reference)} is not active"
             f" (status={reference.get('status')!r}); load it to completion"
             " before host-filtering\n"
         )
@@ -563,8 +563,7 @@ def _assert_host_reference_ready(
     index_types = {row["index_type"] for row in indexes}
     if index_type not in index_types:
         sys.stderr.write(
-            f"{flag} host reference {reference['name']} {reference['version']}"
-            f" has no {index_type!r} index"
+            f"{flag} host reference {reference_label(reference)} has no {index_type!r} index"
             f" (has {sorted(index_types)}); build it with host-reference-add\n"
         )
         sys.exit(1)
