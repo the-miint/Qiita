@@ -4,8 +4,9 @@ accession.
 The migration replaces UNIQUE (ena_experiment_accession) on qiita.sequenced_sample
 with a claim per accession in qiita.ena_experiment, kept by triggers, that lets the
 accession repeat only within one biosample, and makes prep_sample.biosample_idx
-immutable so a claim's biosample stays its holders'. Its down step restores UNIQUE,
-so it must refuse, naming the accessions, while two sequenced_samples share one.
+immutable, so the biosample a claim names stays the biosample of every
+sequenced_sample holding its accession. Its down step restores UNIQUE, so it must
+refuse, naming the accessions, while two sequenced_samples share one.
 
 The up- and down-SQL are read from the file, so the test tracks the real
 migration rather than a copy. The session database already has the migration
