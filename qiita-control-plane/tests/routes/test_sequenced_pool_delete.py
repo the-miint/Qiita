@@ -301,11 +301,6 @@ async def test_delete_pool_retires_its_published_identifiers(
             (None, mask_idx),
         ]
     finally:
-        # The retired row's prep_sample_idx is NULL, so the prep_sample-keyed sweep cannot reach it.
-        await postgres_pool.execute(
-            "DELETE FROM qiita.exported_identifier WHERE idx = ANY($1::bigint[])",
-            [h["idx"] for h in handles],
-        )
         await _cleanup(postgres_pool, ids)
         await postgres_pool.execute(
             "DELETE FROM qiita.alignment_definition WHERE alignment_idx = $1", alignment_idx
@@ -1030,6 +1025,10 @@ async def test_delete_pool_removes_the_assembly_genomes_its_samples_minted(
         )
         await postgres_pool.execute("DELETE FROM qiita.genome WHERE genome_idx = $1", genome_idx)
         await postgres_pool.execute("DELETE FROM qiita.feature WHERE feature_idx = $1", feature_idx)
+        await _cleanup(postgres_pool, ids)
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", processing_idx
+        )
 
 
 async def test_delete_pool_refuses_when_a_reference_claims_an_assembly_genome(
@@ -1091,3 +1090,7 @@ async def test_delete_pool_refuses_when_a_reference_claims_an_assembly_genome(
         )
         await postgres_pool.execute("DELETE FROM qiita.genome WHERE genome_idx = $1", genome_idx)
         await postgres_pool.execute("DELETE FROM qiita.feature WHERE feature_idx = $1", feature_idx)
+        await _cleanup(postgres_pool, ids)
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", processing_idx
+        )

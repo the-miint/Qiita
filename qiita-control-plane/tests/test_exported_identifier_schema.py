@@ -230,32 +230,26 @@ async def test_deleting_the_prep_sample_retires_the_identifier_and_keeps_what_it
         biosample_idx,
     )
     assert entity is not None
-    try:
-        for table in ("alignment_sample", "sequenced_sample"):
-            await postgres_pool.execute(
-                f"DELETE FROM qiita.{table} WHERE prep_sample_idx = $1", probe["prep_sample_idx"]
-            )
+    for table in ("alignment_sample", "sequenced_sample"):
         await postgres_pool.execute(
-            "DELETE FROM qiita.prep_sample WHERE idx = $1", probe["prep_sample_idx"]
+            f"DELETE FROM qiita.{table} WHERE prep_sample_idx = $1", probe["prep_sample_idx"]
         )
+    await postgres_pool.execute(
+        "DELETE FROM qiita.prep_sample WHERE idx = $1", probe["prep_sample_idx"]
+    )
 
-        row = await postgres_pool.fetchrow(
-            "SELECT * FROM qiita.exported_identifier WHERE export_id = $1", minted["export_id"]
-        )
-        assert row["retired"] and row["retired_at"] is not None
-        assert row["retired_by_idx"] is None
-        assert "prep_sample this identifier named was deleted" in row["retire_reason"]
-        assert row["prep_sample_idx"] is None
-        assert row["alignment_idx"] == probe["alignment_idx"]
-        assert (row["named_biosample_accession"], row["named_biosample_export_entity_id"]) == (
-            accession,
-            entity,
-        )
-    finally:
-        # The retired row's prep_sample_idx is NULL, so the prep_sample-keyed sweep cannot reach it.
-        await postgres_pool.execute(
-            "DELETE FROM qiita.exported_identifier WHERE idx = $1", minted["idx"]
-        )
+    row = await postgres_pool.fetchrow(
+        "SELECT * FROM qiita.exported_identifier WHERE export_id = $1", minted["export_id"]
+    )
+    assert row["retired"] and row["retired_at"] is not None
+    assert row["retired_by_idx"] is None
+    assert "prep_sample this identifier named was deleted" in row["retire_reason"]
+    assert row["prep_sample_idx"] is None
+    assert row["alignment_idx"] == probe["alignment_idx"]
+    assert (row["named_biosample_accession"], row["named_biosample_export_entity_id"]) == (
+        accession,
+        entity,
+    )
 
 
 async def test_a_live_row_names_a_prep_sample(postgres_pool, probe):
