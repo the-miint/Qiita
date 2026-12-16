@@ -665,8 +665,8 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     # (no Acero), so it needs no realignment and keeps those bulk buffers zero-copy.
     #
     # Built unconditionally so the two independent knobs — realignment (fastq
-    # only) and compression (`--compress`) — cannot drop each other. The earlier
-    # form returned `None` for parquet, which left no place to put a header.
+    # only) and compression (`--compress`) — cannot drop each other: a parquet
+    # export still needs somewhere to carry the compression header.
     # Empty headers plus `read_options=None` is equivalent to passing no options.
     read_opts = flight.FlightCallOptions(
         headers=ipc_compression_headers(args.compress),
