@@ -120,8 +120,9 @@ _None yet._
 - `[operator]` (#1073) **Re-import the pools of the prep_samples the admin listed.** Remove
   each one's pool with `qiita delete-sequenced-pool --force`, which takes every
   prep_sample in the pool, and import it again. Do the same for the pool of a download
-  ticket that numbered such a run before the deploy and, re-driven after it, fails on the
-  numbering guard.
+  ticket that numbered a run before the deploy and, re-driven after it, fails with
+  "already has read numbering for N reads … but the input now has M" (the run's stored
+  read count changed with this deploy).
 
 ### Notes (no host action)
 

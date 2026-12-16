@@ -75,7 +75,7 @@ def _portal_without_counts(request, monkeypatch):
         monkeypatch.setattr(
             ingest_module,
             "_portal_run",
-            lambda run_accession: ingest_module._PortalRun(None, None, None),
+            lambda run_accession: ingest_module._PortalRun(None, None, None, 0),
         )
 
 
@@ -1260,11 +1260,14 @@ class _Sources:
                 [],
             )
             spots, paired, bases = _counts(rows)
-            return ingest_module._PortalRun(spots, bases, None)
+            return ingest_module._PortalRun(spots, bases, None, 0)
         answer = self.portal[run_accession]
         if isinstance(answer, BaseException):
             raise answer
-        return None if answer is None else ingest_module._PortalRun(*answer)
+        if answer is None:
+            return None
+        # A tuple that leaves out `fastq_files` lists no FASTQs.
+        return ingest_module._PortalRun(*answer, *(0,) * (4 - len(answer)))
 
     def stage_sra(self, run_accession, intermediate_path, duckdb_tmp, memory_gb, threads):
         return _counts(self._answer("sra", self.sra, run_accession, intermediate_path))

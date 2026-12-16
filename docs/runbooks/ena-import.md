@@ -568,8 +568,8 @@ the batch status and, as a count per source, on the download ticket's digest row
 no reads for has only those checksums (`sra_checksums`), and one it reports a
 `read_count` but no `base_count` for (0 or none) is compared by its read count alone; a
 run read from ENA is checked against `fastq_md5` (below), and also against the Portal's
-counts when it reports them, unless the copy is one that `_fetch` in
-`jobs/ingest_ena_reads.py` does not compare. The check applied is recorded beside the
+counts when it reports them, except the copy that the comment at the
+`_check_portal_counts` call in `jobs/ingest_ena_reads.py` names. The check applied is recorded beside the
 source (`download_integrity_check`), or `fastq_md5_skipped` when miint read one of the
 run's FASTQs without checking its md5. What each
 check covers and misses, including the read count ENA reports for some paired runs, is
@@ -593,15 +593,15 @@ recorded, which read ENA only, and so left no record, is kept on ENA the same wa
 **A run is stored all paired or all single-end.** ENA lists three FASTQs for a paired run
 with unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and
 `<run>.fastq.gz` with the spots that have one read. From SRA, miint returns every spot, an
-unpaired one with `sequence2` NULL; which files `read_ena_sequences` reads is on `_fetch`
-in `jobs/ingest_ena_reads.py`. A run the Portal calls `PAIRED` (in any case) stores only
+unpaired one with `sequence2` NULL; which files `read_ena_sequences` reads is linked from
+the comment at the `_check_portal_counts` call in `jobs/ingest_ena_reads.py`. A run the Portal calls `PAIRED` (in any case) stores only
 its pairs, and so does any other run whose pairs outnumber its unpaired spots. Every other
 run stores all its spots single-end, dropping the mates of its pairs (why:
 `_stores_pairs_only` in `jobs/ingest_ena_reads.py`). Stored pairs are numbered from 1 in
 spot order. A `PAIRED` run whose copy has no pairs falls back to the next source; with no
 pairs at any source it is refused ("zero read pairs"). SRA's copy is compared with the
 Portal's `read_count` and `base_count` on every spot before anything is dropped. ENA's
-copy is compared too, except as `_fetch` says.
+copy is compared too, except as that comment says.
 
 | Run | Portal `read_count` | Pairs in SRA's copy (2026-12-13) | Pairs in ENA's `_1`/`_2` (2026-12-01) |
 |---|---|---|---|

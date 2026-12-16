@@ -368,7 +368,7 @@ class _PortalRun(NamedTuple):
     read_count: int | None
     base_count: int | None
     library_layout: str | None
-    fastq_files: int = 0
+    fastq_files: int
 
 
 def _portal_run(run_accession: str) -> _PortalRun | None:
@@ -396,7 +396,7 @@ def _stores_pairs_only(library_layout: str | None, spots: int, paired: int) -> b
     mostly pairs (SRR30783722; 85 of 20,000 Illumina SINGLE runs made public since
     2025-06-01 list three FASTQs, probed 2026-12-16), and others SINGLE whose few
     pairs would leave most spots behind. Storing such a run single-end keeps every
-    spot and the source's numbering, as it was stored before pairs were split out."""
+    spot and the source's numbering."""
     if (library_layout or "").upper() == "PAIRED":
         return True
     return paired > spots - paired
