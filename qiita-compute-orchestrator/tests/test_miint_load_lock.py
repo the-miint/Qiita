@@ -104,3 +104,25 @@ def test_a_missing_extension_is_not_retried(fast_backoff, monkeypatch, tmp_path,
         with pytest.raises(duckdb.IOException):
             open_miint_conn()
     assert not _retry_warnings(caplog)
+
+
+def test_each_wait_is_shortened_at_random(monkeypatch):
+    """Jobs that met the lock together must not retry together, so each wait falls
+    somewhere in the upper half of its delay rather than on it."""
+    delays = (0.2,) * 8
+    monkeypatch.setattr(miint, "MIINT_LOAD_LOCK_RETRY_DELAYS_S", delays)
+    holder = _hold_lock(30)
+    waits: list[float] = []
+    try:
+        # `time` is the shared module, so undo the patch before anything else sleeps
+        # (waiting on the holder below does).
+        with monkeypatch.context() as patch:
+            patch.setattr(miint.time, "sleep", waits.append)
+            with pytest.raises(duckdb.IOException, match="Could not set lock on file"):
+                open_miint_conn()
+    finally:
+        holder.kill()
+        holder.wait(timeout=10)
+    assert len(waits) == len(delays)
+    assert all(0.1 <= w <= 0.2 for w in waits)
+    assert len(set(waits)) > 1

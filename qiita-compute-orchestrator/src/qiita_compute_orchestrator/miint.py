@@ -415,14 +415,15 @@ MIINT_HTTP_RETRY_SETTINGS: dict[str, str] = {
 # files at the same moment. When DuckDB loads an extension by name, it reads the
 # extension's `.info` file under a shared fcntl lock that it does not wait for. If the
 # filesystem reports a conflicting lock, the LOAD fails at once with "Could not set lock
-# on file" (read from DuckDB 2.0.0's source).
+# on file". The only exclusive lock DuckDB takes there is INSTALL's, on a temporary file
+# it then renames over the `.info`, and only the deploy INSTALLs. (Read from DuckDB
+# 2.0.0's source.)
 #
 # The cluster's failures said "Conflicting lock is held in PID 0". DuckDB asks the
 # filesystem who holds the lock and prints that pid. PID 0 means either that no lock was
-# found by then, or that the holder is not a process on this node. Nothing in Qiita or
-# DuckDB takes an exclusive lock on a staged `.info` while jobs run; only the deploy's
-# INSTALL writes one, by renaming a new file into place. So the conflict comes from how
-# the shared filesystem reports other nodes' locks, and it clears.
+# found by then, or that the holder is not a process on this node. So the conflict comes
+# from how the shared filesystem reports other nodes' locks, and is expected to clear in
+# moments; how long it lasts has not been measured.
 #
 # The LOAD is therefore retried after each of these waits, each shortened at random so
 # jobs that started together do not retry together. The waits are a starting point, not
@@ -453,7 +454,7 @@ def _load_miint(conn: duckdb.DuckDBPyConnection) -> None:
                 raise
             wait = random.uniform(delay / 2, delay)
             _LOG.warning(
-                "LOAD miint met a lock on the staged extension; retrying in %.1fs: %s", wait, exc
+                "LOAD miint met a lock on the staged extension; retrying in %.2fs: %s", wait, exc
             )
             time.sleep(wait)
     conn.execute(miint_load_sql())
