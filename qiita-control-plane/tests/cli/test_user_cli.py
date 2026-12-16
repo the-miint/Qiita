@@ -2044,6 +2044,7 @@ def test_ticket_submit_context_names_references_by_name_and_version(monkeypatch)
         ({"name": "nope", "version": "1"}, "no reference is named 'nope' version '1'"),
         (None, "has been deleted"),
         ({"name": "ref-22"}, "exactly 'name' and 'version'"),
+        ({"name": "ref-22", "version": 1}, "both strings"),
     ],
 )
 def test_ticket_submit_context_refuses_a_reference_it_cannot_resolve(
@@ -2058,6 +2059,42 @@ def test_ticket_submit_context_refuses_a_reference_it_cannot_resolve(
     assert "--context-json: sylph_reference" in err
     assert message in err
     assert "json" not in captured
+
+
+def test_ticket_submit_context_refuses_a_reference_named_twice(monkeypatch, capsys):
+    """A `*reference` key beside its own `*reference_idx` is refused, not resolved
+    with one of the two silently winning."""
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json={}, status=202)
+    context = {"sylph_reference": fake_reference_handle(22), "sylph_reference_idx": 9}
+    with pytest.raises(SystemExit) as exc_info:
+        _submit_with_contexts(json.dumps(context), "{}")
+    assert exc_info.value.code == 2
+    assert "sylph_reference and sylph_reference_idx both name" in capsys.readouterr().err
+    assert "json" not in captured
+
+
+def test_ticket_submit_reference_scope_target_by_name_and_version(monkeypatch):
+    """A reference scope target, as `ticket status` prints it, goes on the wire with
+    its reference_idx."""
+    from qiita_control_plane.cli.user import main
+
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json={"work_ticket_idx": 1}, status=202)
+    rc = main(
+        [
+            "ticket",
+            "submit",
+            "--action-id",
+            "reference-index-activate",
+            "--action-version",
+            "1.0.0",
+            "--scope-target-json",
+            json.dumps({"kind": "reference", "reference": fake_reference_handle(18)}),
+        ]
+    )
+    assert rc == 0
+    assert captured["json"]["scope_target"] == {"kind": "reference", "reference_idx": 18}
 
 
 def test_ticket_submit_with_scope_target_json(monkeypatch):

@@ -91,7 +91,7 @@ WHERE p.platform = 'illumina';
 ```
 
 That profile's `rype_reference_idx` is `S`, and `rype_name`, `rype_version` are
-`<S-name>`, `<S-version>` (step 3). Note whether its `minimap2_reference_idx` is `S`
+`<S-name>`, `<S-version>` (steps 2 and 3). Note whether its `minimap2_reference_idx` is `S`
 too (step 5).
 
 ## 2. Flag the contigs

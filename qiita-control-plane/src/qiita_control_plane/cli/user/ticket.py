@@ -18,8 +18,8 @@ from qiita_common.models import (
     WorkTicketListResponse,
 )
 
-from .. import _common
-from ._helpers import _build_body, _context_with_reference_idx, _follow_on_from_args
+from .. import _common, _reference_handle
+from ._helpers import _build_body, _follow_on_from_args
 
 
 def _post_work_ticket(base_url: str, token: str, body: dict) -> dict:
@@ -147,10 +147,13 @@ def _handle_ticket_submit(args: argparse.Namespace, parser: argparse.ArgumentPar
             "prep_sample_idx": args.prep_sample_idx,
         }
     else:
-        args.scope_target = _common.parse_json_arg(
-            args.scope_target_json, parser, flag="--scope-target-json"
+        args.scope_target = _reference_handle.resolve_context_references(
+            _common.parse_json_arg(args.scope_target_json, parser, flag="--scope-target-json"),
+            args,
+            parser,
+            flag="--scope-target-json",
         )
-    parsed_context = _context_with_reference_idx(
+    parsed_context = _reference_handle.resolve_context_references(
         _common.parse_json_arg(args.context_json, parser, flag="--context-json"),
         args,
         parser,

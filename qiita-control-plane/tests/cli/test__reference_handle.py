@@ -216,16 +216,22 @@ def test_reference_label_names_a_reference_or_a_deleted_one():
 
 
 # A `print(json.dumps(...))` in the user CLI that need not pass through
-# `rewrite_output`, keyed (module, function), with why.
+# `rewrite_output`, keyed (module, function), with why. A renderer passed to
+# `run_http_subcommand` as `render=` needs no entry: its body is rewritten.
 _UNREWRITTEN_JSON_PRINTS = {
-    ("biosample.py", "_render"): "a `run_http_subcommand` renderer: its body is rewritten",
-    ("pool.py", "_render_align_plan"): "a `run_http_subcommand` renderer: its body is rewritten",
-    (
-        "pool.py",
-        "_render_pool_completion",
-    ): "a `run_http_subcommand` renderer: its body is rewritten",
     ("sequencing.py", "_handle_run_preflight_convert_legacy"): "prints only the local output path",
 }
+
+
+def _renderers(tree: ast.AST) -> set[str]:
+    """Names of the functions `tree` passes to `run_http_subcommand` as `render=`."""
+    return {
+        keyword.value.id
+        for node in ast.walk(tree)
+        if _is_call_to(node, "run_http_subcommand")
+        for keyword in node.keywords
+        if keyword.arg == "render" and isinstance(keyword.value, ast.Name)
+    }
 
 
 _FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
@@ -239,6 +245,15 @@ def _own_nodes(func: ast.AST):
         yield node
         if not isinstance(node, _FUNCTION_NODES):
             stack.extend(ast.iter_child_nodes(node))
+
+
+# Modules outside `cli/user/` whose commands the user CLI registers.
+_SHARED_USER_MODULES = (
+    "_host_contig_flag.py",
+    "_host_filter_profile.py",
+    "_reference_derivation.py",
+    "_reference_exclusion.py",
+)
 
 
 def _json_prints(tree: ast.AST):
@@ -277,17 +292,20 @@ def _is_call_to(node: ast.AST, name: str) -> bool:
 def test_every_json_print_in_the_user_cli_passes_through_rewrite_output():
     """`run_http_subcommand` rewrites what it prints; a handler printing JSON itself
     has to call `rewrite_output`, or a `reference_idx` in its body reaches the user.
-    A body printed by a renderer, or one that holds no server data, is listed in
-    `_UNREWRITTEN_JSON_PRINTS`."""
+    A print that holds no server data is listed in `_UNREWRITTEN_JSON_PRINTS`."""
     user_dir = Path(user_cli.__file__).parent
+    paths = [*sorted(user_dir.glob("*.py")), *(user_dir.parent / m for m in _SHARED_USER_MODULES)]
     unrewritten = []
     seen_exempt = set()
-    for path in sorted(user_dir.glob("*.py")):
+    for path in paths:
         tree = ast.parse(path.read_text(), filename=str(path))
+        renderers = _renderers(tree)
         for func_name, printed, rewritten in _json_prints(tree):
             if _is_call_to(printed, "rewrite_output") or (
                 isinstance(printed, ast.Name) and printed.id in rewritten
             ):
+                continue
+            if func_name in renderers:
                 continue
             key = (path.name, func_name)
             if key in _UNREWRITTEN_JSON_PRINTS:

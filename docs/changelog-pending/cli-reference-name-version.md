@@ -25,7 +25,8 @@
   `*reference` key holding `{name, version}` (`null` for a deleted reference), and a
   reference row printed by `reference list` drops its `reference_idx`. `reference export`
   names its files `<name>_<version>.<genome_idx>.{fasta.gz|parquet}`, with `%` and `_` in the
-  name written `%25` and `%5F` so that two references never share a file name.
-  `ticket submit --context-json` and `--then-context-json` take a reference as
+  name written `%25` and `%5F` so that two references never share a file name (on a
+  case-insensitive filesystem, names differing only in case still do).
+  `ticket submit --context-json`, `--then-context-json` and `--scope-target-json` take a reference as
   `"<key>_reference": {"name": …, "version": …}`, the form `ticket status` prints, and send
   `<key>_reference_idx`. `qiita-admin` and the REST routes keep `reference_idx`.

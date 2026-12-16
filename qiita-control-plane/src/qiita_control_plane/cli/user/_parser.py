@@ -239,8 +239,9 @@ def _add_follow_on_args(subparser: argparse.ArgumentParser) -> None:
     group.add_argument(
         "--then-context-json",
         help=(
-            "the follow-on's action context as a JSON object (default {}); a"
-            " reference is named as in --context-json"
+            "the follow-on's action context as a JSON object (default {}). Name a"
+            ' reference as \'{"sortmerna_reference": {"name": N, "version": V}}\';'
+            " it is sent as the sortmerna_reference_idx the action takes."
         ),
     )
 
@@ -2113,7 +2114,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--scope-target-json",
         help=(
             "Verbatim scope_target as a JSON object — escape hatch for"
-            " non-prep_sample scope kinds (study_prep, reference)"
+            " non-prep_sample scope kinds (study_prep, reference). Name a reference"
+            ' as \'{"kind": "reference", "reference": {"name": N, "version": V}}\'.'
         ),
     )
     p_ticket_submit.add_argument(

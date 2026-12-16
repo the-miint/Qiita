@@ -5,7 +5,7 @@ identifiers). The routes take a `reference_idx`, so the CLI translates at its ed
   calls `resolve_reference_args`, which looks the pair up through
   `GET /reference?name=&version=` and sets the matching `*_reference_idx` attribute
   the handler reads. `context_with_reference_idx` does the same for a
-  `*reference: {name, version}` key of an action context.
+  `*reference: {name, version}` key of an action context or scope target.
 - Out: `public_body` rewrites every `*reference_idx` key of a JSON body the CLI
   prints into a `*reference` key holding `{name, version}`.
 """
@@ -89,6 +89,27 @@ def lookup_reference_idx(base_url: str, token: str, name: str, version: str) -> 
     return row[_REFERENCE_IDX_KEY]
 
 
+def _token_or_exit(parser: argparse.ArgumentParser) -> str:
+    """The PAT; with none, exits through `parser.error`."""
+    try:
+        return _common.read_token()
+    except RuntimeError as exc:
+        parser.error(str(exc))
+
+
+def _lookup_or_exit(base_url: str, token: str, name: str, version: str) -> int | None:
+    """`lookup_reference_idx`; a failed lookup prints its error and exits 1."""
+    try:
+        return lookup_reference_idx(base_url, token, name, version)
+    except httpx.HTTPStatusError as exc:
+        _common.print_http_status_error(exc.response)
+    except httpx.RequestError as exc:
+        _common.print_request_error(exc)
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+
 def resolve_reference_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """For each reference flag the namespace carries, set `<dest>_idx` to the
     reference it names (None when the flag was not given). A pair that names no
@@ -104,23 +125,10 @@ def resolve_reference_args(args: argparse.Namespace, parser: argparse.ArgumentPa
             setattr(args, f"{dest}{_IDX_SUFFIX}", None)
     if not given:
         return
-    try:
-        token = _common.read_token()
-    except RuntimeError as exc:
-        parser.error(str(exc))
+    token = _token_or_exit(parser)
     for dest, flag in given.items():
         name, version = getattr(args, dest)
-        try:
-            idx = lookup_reference_idx(args.base_url, token, name, version)
-        except httpx.HTTPStatusError as exc:
-            _common.print_http_status_error(exc.response)
-            sys.exit(1)
-        except httpx.RequestError as exc:
-            _common.print_request_error(exc)
-            sys.exit(1)
-        except RuntimeError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            sys.exit(1)
+        idx = _lookup_or_exit(args.base_url, token, name, version)
         if idx is None:
             parser.error(f"{flag} {name} {version}: no reference has this name and version")
         setattr(args, f"{dest}{_IDX_SUFFIX}", idx)
@@ -129,13 +137,20 @@ def resolve_reference_args(args: argparse.Namespace, parser: argparse.ArgumentPa
 _HANDLE_KEYS = frozenset({"name", "version"})
 
 
+class ContextReferenceError(Exception):
+    """A `*reference` key of a submitted body that `context_with_reference_idx`
+    cannot turn into a `*reference_idx`."""
+
+
 def context_with_reference_idx(context: Any, lookup: Callable[[str, str], int | None]) -> Any:
     """`context` with every `*reference` key holding `{name, version}` replaced by a
     `*reference_idx` key holding that reference's id, at any depth: the inverse of
-    `public_body`, so an action context `qiita ticket status` printed can be
-    submitted again. `lookup(name, version)` is `lookup_reference_idx` with the
-    connection bound. Raises ValueError for a pair that names no reference and for a
-    `*reference` key that is null (`public_body` writes null for a deleted one)."""
+    `public_body`, so an action context or scope target `qiita ticket status`
+    printed can be submitted again. `lookup(name, version)` is `lookup_reference_idx` with the
+    connection bound. Raises ContextReferenceError for a `*reference` key that is not
+    `{name, version}` with string values, is null (`public_body` writes null for a
+    deleted reference), sits beside its own `*reference_idx` key, or names no
+    reference."""
     if isinstance(context, list):
         return [context_with_reference_idx(item, lookup) for item in context]
     if not isinstance(context, dict):
@@ -145,17 +160,47 @@ def context_with_reference_idx(context: Any, lookup: Callable[[str, str], int | 
         if not key.endswith(_REFERENCE_DEST_SUFFIX):
             out[key] = context_with_reference_idx(value, lookup)
             continue
+        idx_key = f"{key}{_IDX_SUFFIX}"
+        if idx_key in context:
+            raise ContextReferenceError(f"{key} and {idx_key} both name the reference; give one")
         if value is None:
-            raise ValueError(f"{key} is null: the reference it named has been deleted")
-        if not isinstance(value, dict) or set(value) != _HANDLE_KEYS:
-            raise ValueError(f"{key} must be an object with exactly 'name' and 'version'")
+            raise ContextReferenceError(f"{key} is null: the reference it named has been deleted")
+        if (
+            not isinstance(value, dict)
+            or set(value) != _HANDLE_KEYS
+            or not all(isinstance(value[k], str) for k in _HANDLE_KEYS)
+        ):
+            raise ContextReferenceError(
+                f"{key} must be an object with exactly 'name' and 'version', both strings"
+            )
         idx = lookup(value["name"], value["version"])
         if idx is None:
-            raise ValueError(
+            raise ContextReferenceError(
                 f"{key}: no reference is named {value['name']!r} version {value['version']!r}"
             )
-        out[f"{key}{_IDX_SUFFIX}"] = idx
+        out[idx_key] = idx
     return out
+
+
+def resolve_context_references(
+    context: Any, args: argparse.Namespace, parser: argparse.ArgumentParser, *, flag: str
+) -> Any:
+    """`context` (parsed from `flag`) as `context_with_reference_idx` returns it, for
+    a handler. Reads the token only when the context names a reference. A
+    `*reference` key it refuses exits through `parser.error`; a failed lookup
+    prints its error and exits 1."""
+    token: str | None = None
+
+    def lookup(name: str, version: str) -> int | None:
+        nonlocal token
+        if token is None:
+            token = _token_or_exit(parser)
+        return _lookup_or_exit(args.base_url, token, name, version)
+
+    try:
+        return context_with_reference_idx(context, lookup)
+    except ContextReferenceError as exc:
+        parser.error(f"{flag}: {exc}")
 
 
 class ReferenceHandles:
