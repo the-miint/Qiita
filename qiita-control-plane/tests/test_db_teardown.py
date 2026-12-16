@@ -29,6 +29,7 @@ from qiita_control_plane.testing.db_teardown import (
     _ENTITY_TABLES,
     _GENOME_KEY_COLUMN,
     BIOSAMPLE,
+    DETACHING_HANDLE_TABLES,
     PREP_SAMPLE,
     STUDY,
     SWEEP_TIERS,
@@ -875,19 +876,35 @@ async def test_teardown_entity_graph_sweeps_the_detached_handles_of_its_biosampl
             qb,
         )
 
-    ours = await detached(qb_by_biosample[graph["biosample_idx"]])
-    theirs = await detached(qb_by_biosample[other_biosample_idx])
+    try:
+        ours = await detached(qb_by_biosample[graph["biosample_idx"]])
+        theirs = await detached(qb_by_biosample[other_biosample_idx])
 
-    await teardown_entity_graph(
-        postgres_pool,
-        study_idxs=[graph["study_idx"]],
-        biosample_idxs=[graph["biosample_idx"]],
-        prep_sample_idxs=[graph["prep_sample_idx"]],
-    )
+        await teardown_entity_graph(
+            postgres_pool,
+            study_idxs=[graph["study_idx"]],
+            biosample_idxs=[graph["biosample_idx"]],
+            prep_sample_idxs=[graph["prep_sample_idx"]],
+        )
 
-    assert await _count(postgres_pool, table, "idx", [ours]) == 0
-    assert await _count(postgres_pool, table, "idx", [theirs]) == 1
-    await teardown_entity_graph(
-        postgres_pool, study_idxs=[], biosample_idxs=[other_biosample_idx], prep_sample_idxs=[]
-    )
+        assert await _count(postgres_pool, table, "idx", [ours]) == 0
+        assert await _count(postgres_pool, table, "idx", [theirs]) == 1
+    finally:
+        await teardown_entity_graph(
+            postgres_pool, study_idxs=[], biosample_idxs=[other_biosample_idx], prep_sample_idxs=[]
+        )
     assert await _count(postgres_pool, table, "idx", [theirs]) == 0
+
+
+@pytest.mark.db
+async def test_detaching_handle_tables_match_the_live_schema(postgres_pool):
+    """A table whose foreign key to prep_sample is ON DELETE SET NULL keeps rows that a
+    prep_sample delete detaches; unless the detached-handle pass lists it, those rows
+    outlive every teardown."""
+    rows = await postgres_pool.fetch(
+        "SELECT c.conrelid::regclass::text AS table_name FROM pg_constraint c"
+        " WHERE c.contype = 'f' AND c.confrelid = 'qiita.prep_sample'::regclass"
+        "   AND c.confdeltype = 'n'"
+    )
+    assert rows
+    assert {r["table_name"].removeprefix("qiita.") for r in rows} == set(DETACHING_HANDLE_TABLES)

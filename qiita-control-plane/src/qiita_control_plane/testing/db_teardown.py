@@ -284,7 +284,7 @@ async def assert_entity_graph_swept(
 
 # The published-handle tables whose rows a prep_sample delete retires and detaches
 # (ON DELETE SET NULL), naming the biosample by its QB instead.
-_DETACHING_HANDLE_TABLES = ("exported_identifier", "exported_prep_sample")
+DETACHING_HANDLE_TABLES = ("exported_identifier", "exported_prep_sample")
 
 
 async def _delete_detached_handles(pool: _Executor, biosample_idxs: list[int]) -> None:
@@ -293,7 +293,7 @@ async def _delete_detached_handles(pool: _Executor, biosample_idxs: list[int]) -
     prep_sample_idx left to sweep by; it names its biosample by the `QB`
     (`named_biosample_export_entity_id`), so this runs before the tier that deletes
     `exported_entity`."""
-    for table in _DETACHING_HANDLE_TABLES:
+    for table in DETACHING_HANDLE_TABLES:
         await pool.execute(
             f"DELETE FROM qiita.{table} h"
             "  USING qiita.exported_entity ee"

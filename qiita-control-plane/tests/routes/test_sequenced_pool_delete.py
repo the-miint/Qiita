@@ -1020,12 +1020,8 @@ async def test_delete_pool_removes_the_assembly_genomes_its_samples_minted(
             is None
         )
     finally:
-        await postgres_pool.execute(
-            "DELETE FROM qiita.assembly_membership WHERE prep_sample_idx = $1", prep
-        )
-        await postgres_pool.execute("DELETE FROM qiita.genome WHERE genome_idx = $1", genome_idx)
-        await postgres_pool.execute("DELETE FROM qiita.feature WHERE feature_idx = $1", feature_idx)
         await _cleanup(postgres_pool, ids)
+        await postgres_pool.execute("DELETE FROM qiita.feature WHERE feature_idx = $1", feature_idx)
         await postgres_pool.execute(
             "DELETE FROM qiita.processing WHERE processing_idx = $1", processing_idx
         )
@@ -1080,17 +1076,10 @@ async def test_delete_pool_refuses_when_a_reference_claims_an_assembly_genome(
         resp = await admin_client.delete(_url(ids) + "?force=true")
         assert resp.status_code == 200, resp.text
     finally:
-        # The successful delete above CASCADEs the membership row and takes the
-        # genome; this covers the path where the body failed before that.
-        await postgres_pool.execute(
-            "DELETE FROM qiita.feature_genome WHERE genome_idx = $1", genome_idx
-        )
-        await postgres_pool.execute(
-            "DELETE FROM qiita.assembly_membership WHERE prep_sample_idx = $1", prep
-        )
-        await postgres_pool.execute("DELETE FROM qiita.genome WHERE genome_idx = $1", genome_idx)
-        await postgres_pool.execute("DELETE FROM qiita.feature WHERE feature_idx = $1", feature_idx)
+        # The sweep reaches the genome and its rows through the prep_sample, when the
+        # body failed before the delete took them.
         await _cleanup(postgres_pool, ids)
+        await postgres_pool.execute("DELETE FROM qiita.feature WHERE feature_idx = $1", feature_idx)
         await postgres_pool.execute(
             "DELETE FROM qiita.processing WHERE processing_idx = $1", processing_idx
         )
