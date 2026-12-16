@@ -5,8 +5,10 @@
   run's `read_count` and `base_count` in a search of its own, and any one search timing
   out failed its run, which retried the whole ticket: a 65-run PRJNA1050903 download
   failed four attempts in a row on one run's Portal timeout. Each attempt now reads the
-  counts for every run of the ticket in one `read_ena` call before it fetches any run,
-  which miint searches in batches (2 searches for 65 runs). Each run is still checked
-  against its own counts, and a run the Portal has no record of is still refused by
-  both sources. If the read fails, each run still to fetch fails as before (retriable
-  when ENA was unavailable).
+  counts for every run of the ticket in one miint `read_ena` call before it fetches any
+  run, which miint searches in batches
+  ([insdc_ena](https://the-miint.github.io/duckdb-miint/insdc_ena/)). Each run is still
+  checked against its own counts, and a run the Portal has no record of is still
+  refused by every source. If that read fails, every run still to fetch in the attempt
+  fails with it (retriable when ENA was unavailable), where before only the run it was
+  for did; runs stored by an earlier attempt still land on the last one.

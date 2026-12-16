@@ -553,9 +553,9 @@ damaged, it holds no reads, its counts disagree with the Portal's (below), or a 
 connection or 5xx outlasts DuckDB's retries. A run the Portal has no record of is read
 from neither source: SRA's copy is checked against the Portal and ENA's files are found
 through it. The Portal's counts are read once per download attempt, for all the
-ticket's runs together (`_runs_portal_counts`), not in one search per run. A failure to
-read them is not a fallback: ENA's FASTQs are found through the same Portal, so each run
-still to fetch fails as an ENA failure would. A run no source can supply fails with a
+ticket's runs together (`execute` in the job says why). A failure to read them is not
+a fallback: ENA's FASTQs are found through the same Portal, so every run still to fetch
+in that attempt fails as an ENA failure would. A run no source can supply fails with a
 reason giving each source's answer; it counts as retriable if either failure was. With
 `MIINT_ENA_PORTAL_URL_BASE` set in the job's environment (ENA's Portal pointed at a
 local stand-in), SRA is skipped, and a ticket naming only `sra`

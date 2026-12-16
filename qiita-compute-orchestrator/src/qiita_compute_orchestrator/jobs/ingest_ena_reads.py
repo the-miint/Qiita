@@ -363,14 +363,9 @@ def _no_portal_record(source: DownloadSource, run_accession: str) -> _SourceRefu
 
 def _runs_portal_counts(run_accessions: list[str]) -> dict[str, tuple[int | None, int | None]]:
     """The ENA Portal's `(read_count, base_count)` for each of `run_accessions` it has a
-    record of, by run accession, on a connection of its own. Raises `duckdb.Error` when
-    the Portal cannot be read.
-
-    One call for the whole roster, which miint's `read_ena` searches in batches of runs
-    (https://the-miint.github.io/duckdb-miint/insdc_ena/), rather than one search per
-    run: every search is a chance of a transient failure, and one failing fails its run
-    and retries the ticket. From the compute nodes a per-run search took 0.6 to 220 s,
-    and one hand-built search naming 71 runs took 16.4 s."""
+    record of, by run accession, in one `read_ena` call, which miint searches in batches
+    of runs (https://the-miint.github.io/duckdb-miint/insdc_ena/), on a connection of its
+    own. Raises `duckdb.Error` when the Portal cannot be read."""
     with open_miint_conn() as conn:
         rows = conn.execute(
             "SELECT run_accession, read_count, base_count "
@@ -905,9 +900,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     )
     sem = asyncio.Semaphore(inputs.run_concurrency)
 
-    # Read once, before the fan-out. A recognized ENA failure is recorded against each run
-    # still to fetch, so a run an earlier attempt stored still lands; any other error
-    # fails the step here.
+    # Read once for the roster, before the fan-out, rather than once per run: each Portal
+    # search can fail transiently, and a failed one fails the runs it was for and retries
+    # the ticket, so fewer searches mean fewer lost attempts. Searched one run at a time
+    # from the compute nodes (December 2026), a search took 0.6 to 220 s. A recognized
+    # ENA failure is recorded against each run still to fetch, so a run an earlier
+    # attempt stored still lands; any other error fails the step here.
     portal_counts: dict[str, tuple[int | None, int | None]] = {}
     portal_failures: dict[str, BackendFailure] = {}
     try:

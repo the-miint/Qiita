@@ -1620,13 +1620,29 @@ def test_an_unrecognized_portal_error_fails_the_step(fake_mint, monkeypatch, tmp
     assert fakes.calls == []
 
 
+def _portal_search_body(path: str, row_for) -> bytes:
+    """A Portal stand-in's answer to miint's `read_run` search at `path`: the TSV header
+    of the fields it asks for, then a row for each accession its query names, from
+    `row_for(accession)` (the fields' values, or None for an accession the stand-in has
+    no record of)."""
+    import re
+    from urllib.parse import parse_qs, urlparse
+
+    qs = parse_qs(urlparse(path).query)
+    names = qs["fields"][0].split(",")
+    lines = ["\t".join(names)]
+    for accession in re.findall(r'"([^"]+)"', qs["query"][0]):
+        if (row := row_for(accession)) is not None:
+            lines.append("\t".join(str(row.get(name, "")) for name in names))
+    return ("\n".join(lines) + "\n").encode()
+
+
 @pytest.fixture
 def portal_searches(monkeypatch):
     """A Portal API stand-in for `MIINT_ENA_PORTAL_URL_BASE` that answers miint's
     `read_run` searches for the runs it knows. Yields `(counts, searches)`: the test fills
     `counts` (a run to its `(read_count, base_count)`), and `searches` records each
     search's query as the stand-in received it."""
-    import re
     from http.server import BaseHTTPRequestHandler
     from urllib.parse import parse_qs, urlparse
 
@@ -1635,18 +1651,16 @@ def portal_searches(monkeypatch):
     counts: dict[str, tuple[int, int]] = {}
     searches: list[str] = []
 
+    def _row(run):
+        if run not in counts:
+            return None
+        read_count, base_count = counts[run]
+        return {"run_accession": run, "read_count": read_count, "base_count": base_count}
+
     class _Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            qs = parse_qs(urlparse(self.path).query)
-            searches.append(qs["query"][0])
-            names = qs["fields"][0].split(",")
-            lines = ["\t".join(names)]
-            for run in re.findall(r'"([^"]+)"', qs["query"][0]):
-                if run in counts:
-                    read_count, base_count = counts[run]
-                    row = {"run_accession": run, "read_count": read_count, "base_count": base_count}
-                    lines.append("\t".join(str(row.get(name, "")) for name in names))
-            body = ("\n".join(lines) + "\n").encode()
+            searches.append(parse_qs(urlparse(self.path).query)["query"][0])
+            body = _portal_search_body(self.path, _row)
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -1661,13 +1675,14 @@ def portal_searches(monkeypatch):
         yield counts, searches
 
 
-def test_a_pool_reads_the_portal_counts_in_one_request(
+def test_the_rosters_portal_counts_are_read_together(
     fake_mint, portal_searches, monkeypatch, tmp_path
 ):
     """The roster's counts are read together, not in one search per run
-    (`_runs_portal_counts` says why), and each run is still checked against its own: the
+    (`execute` says why), and each run is still checked against its own: the
     run whose counts disagree is refused, the run the Portal has no record of is refused
-    by both sources, and their siblings are stored."""
+    (by ENA, the only source asked under the stand-in), and their siblings are
+    stored."""
     counts, searches = portal_searches
     counts.update({"SRR001": (1, 8), "SRR002": (1, 8), "SRR003": (2, 12)})
     by_run = {run: _ENA_ROWS for run in [*counts, "SRR004"]}
@@ -2485,28 +2500,23 @@ def _portal_stand_in(layout: str, files: dict[str, bytes], md5s: list[str]):
     """A Portal API stand-in for `MIINT_ENA_PORTAL_URL_BASE`: answers miint's `read_run`
     search for any run with `layout`, `files` (FASTQ name to bytes, served under
     `/fastq/`) and `md5s` as its `fastq_md5`; any other path answers 404."""
-    import re
     from http.server import BaseHTTPRequestHandler
-    from urllib.parse import parse_qs, urlparse
 
     from qiita_common.testing.loopback import serve_on_loopback
 
     class _Handler(BaseHTTPRequestHandler):
         def _search(self):
-            qs = parse_qs(urlparse(self.path).query)
-            names = qs["fields"][0].split(",")
             host, port = self.server.server_address[:2]
-            lines = ["\t".join(names)]
-            for acc in re.findall(r'"([^"]+)"', qs["query"][0]):
-                row = {
+            return _portal_search_body(
+                self.path,
+                lambda acc: {
                     "run_accession": acc,
                     "library_layout": layout,
                     "fastq_ftp": ";".join(f"http://{host}:{port}/fastq/{n}" for n in files),
                     "fastq_bytes": ";".join(str(len(b)) for b in files.values()),
                     "fastq_md5": ";".join(md5s),
-                }
-                lines.append("\t".join(row.get(name, "") for name in names))
-            return ("\n".join(lines) + "\n").encode()
+                },
+            )
 
         def _respond(self, head_only: bool):
             if self.path.startswith("/portal/api/search"):
