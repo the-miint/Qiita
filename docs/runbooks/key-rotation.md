@@ -88,9 +88,12 @@ sudo systemctl restart qiita-control-plane qiita-data-plane@50051   # + any extr
 
 ```bash
 make verify-health         # DP gRPC health SERVING
-# and one live DoGet (as a system_admin with a fresh PAT), under a mask that has
-# been exported before: a roster read publishes the mask's handles, which locks
-# its settings.
+# and one live DoGet (as a system_admin with a fresh PAT), under a mask already in
+# production use: the export publishes a QP for each mask of <M>'s group that the
+# run's prep_samples resolve to, which locks those masks' settings. The masks
+# published so far:
+#   SELECT DISTINCT mask_idx FROM qiita.exported_processing
+#    WHERE mask_idx IS NOT NULL AND NOT retired;
 qiita mask export --run <instrument_run_id> --mask-idx <M> --allow-partial \
     --output-dir /tmp/rot-check --data-plane-url grpc+tls://<fqdn>:443
 ```

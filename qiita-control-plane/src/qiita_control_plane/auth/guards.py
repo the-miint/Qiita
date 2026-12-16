@@ -736,9 +736,10 @@ async def filter_biosamples_caller_can_read(
 ) -> dict[int, set[int] | None]:
     """The biosamples of `biosamples` (`(biosample_idx, owner_idx)` pairs) that the
     caller may read, each mapped to its linked studies that the read rule admits the
-    caller to at `min_tier`. At or above `bypass_role` the caller reads every
-    biosample and every study, and each maps to None. Below it, the caller reads a
-    biosample they own, and one with an active link to a study the read rule admits.
+    caller to at `min_tier`. At or above `bypass_role` the caller may read every
+    biosample and every study, and each maps to None. Below it, the caller may read a
+    biosample that they own, and one with an active link to a study that the read rule
+    admits them to.
 
     One readable link is enough here, where a prep_sample needs every link
     (`filter_prep_samples_caller_can_read`). The links are read from

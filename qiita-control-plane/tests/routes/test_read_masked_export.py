@@ -16,6 +16,7 @@ import json
 import secrets
 import struct
 import time
+import typing
 
 import pytest
 import pytest_asyncio
@@ -24,11 +25,13 @@ from qiita_common.api_paths import URL_READ_MASKED_EXPORT, URL_READ_MASKED_EXPOR
 from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER, Scope
 from qiita_common.models import (
     EXPORT_ID_PREFIX,
+    EXPORT_PROCESSING_PREFIX,
     JOINING_VERDICTS,
     PREP_SAMPLE_EXPORT_PREFIX,
     DefinitionGroupRefusal,
     DefinitionKind,
     MaskDefinitionStatus,
+    MaskSampleState,
     SampleResolutionReason,
     SampleResolutionState,
     Tier,
@@ -359,7 +362,7 @@ async def test_a_viewer_reads_a_studys_processed_samples_by_public_handles(ctx, 
             ctx["pool"], mask_idx=world["mask"], prep_sample_idx=world[name]["prep_sample_idx"]
         )
         assert sample["export_id"].startswith(EXPORT_ID_PREFIX)
-    assert qp.startswith("QP")
+    assert qp.startswith(EXPORT_PROCESSING_PREFIX)
     left_out = _by_qb(body["left_out"])
     assert set(left_out) == _qbs(world, "unmasked")
     assert left_out[world["unmasked"]["qb"]] == {
@@ -848,15 +851,19 @@ async def test_a_retired_qm_is_404(ctx, world, role):
     assert resp.status_code == 404, resp.text
 
 
+# What each gate state that is not `completed` says; a state that `MaskSampleState`
+# gains without an entry here fails the test below with a KeyError.
+_NOT_COMPLETED_SAYS = {
+    None: "has not been masked",
+    MASK_SAMPLE_PENDING: "export it again once",
+    MASK_SAMPLE_INVALIDATED: "withdrawn",
+}
+
+
 @pytest.mark.parametrize(
-    ("gate", "says"),
-    [
-        (None, "has not been masked"),
-        (MASK_SAMPLE_PENDING, "export it again once"),
-        (MASK_SAMPLE_INVALIDATED, "withdrawn"),
-    ],
+    "gate", [None, *(s for s in typing.get_args(MaskSampleState) if s != MASK_SAMPLE_COMPLETED)]
 )
-async def test_a_qm_whose_gate_is_not_completed_is_409_saying_which(ctx, world, gate, says):
+async def test_a_qm_whose_gate_is_not_completed_is_409_saying_which(ctx, world, gate):
     """The completion gate is checked per ticket: a `QM` minted while the gate was
     complete does not outlive one that no longer is. Each state gets the one reading
     that applies to it, in the caller's words."""
@@ -883,7 +890,7 @@ async def test_a_qm_whose_gate_is_not_completed_is_409_saying_which(ctx, world, 
     assert resp.status_code == 409, resp.text
     detail = resp.json()["detail"]
     assert detail["mask_state"] == gate
-    assert says in detail["reason"]
+    assert _NOT_COMPLETED_SAYS[gate] in detail["reason"]
     for insider in ("mask_sample", "covering block", "covered", "masked-complete", "None"):
         assert insider not in detail["reason"], insider
 

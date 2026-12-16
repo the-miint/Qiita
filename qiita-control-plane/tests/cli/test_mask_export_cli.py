@@ -1020,9 +1020,12 @@ def test_mask_export_of_a_deprecated_mask_passes_the_flag_and_marks_the_read(
     assert "--include-deprecated" in err
 
 
-def test_mask_export_exports_each_processed_sample_from_its_mask(monkeypatch, tmp_path, capsys):
-    """Across a group: each processed prep_sample is exported under the mask it resolved
-    to, the rest are listed on stderr with their reason and skipped, the run exits 0
+def test_mask_export_exports_each_processed_prep_sample_from_its_mask(
+    monkeypatch, tmp_path, capsys
+):
+    """Across a group: each processed prep_sample is exported under the mask that it
+    resolved to, the rest are listed on stderr with their reason and skipped, the export
+    exits 0
     under --allow-partial, and the manifest names each file by public handles only."""
     import json as _json
 
@@ -1484,9 +1487,9 @@ def test_mask_export_an_empty_or_new_directory_needs_no_flag(monkeypatch, tmp_pa
     assert cli.main(_export_argv(tmp_path / "new")) == 0
 
 
-def test_mask_export_manifest_keeps_entries_another_run_recorded(tmp_path):
-    """Each record re-reads the roster, so an entry that another export wrote after
-    this one started is kept rather than overwritten by this run's copy."""
+def test_mask_export_manifest_keeps_entries_another_export_recorded(tmp_path):
+    """Each record re-reads the manifest, so an entry that another export wrote after
+    this one started is kept rather than overwritten by this export's copy."""
     import json as _json
 
     from qiita_control_plane.cli.user.mask_export import (
@@ -1506,8 +1509,8 @@ def test_mask_export_manifest_keeps_entries_another_run_recorded(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == [MANIFEST_NAME]
 
 
-def test_mask_export_manifest_waits_for_another_runs_lock(tmp_path):
-    """A record waits while another run holds the directory's lock, then merges."""
+def test_mask_export_manifest_waits_for_another_exports_lock(tmp_path):
+    """A record waits while another export holds the directory's lock, then merges."""
     import fcntl
     import os
     import threading

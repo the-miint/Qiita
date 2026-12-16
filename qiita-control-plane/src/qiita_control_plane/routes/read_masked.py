@@ -34,12 +34,13 @@ put the workflow out of reach of its own audience. They carry filter metadata an
 per-prep_sample completion state, never read data, so they sit at
 ``Scope.PREP_SAMPLE_READ`` (held by every human role) at ``require_human``.
 
-A caller below ``wet_lab_admin`` sees only samples they could submit against:
+A caller below ``wet_lab_admin`` sees only prep_samples that they could submit
+against:
 the same per-study policy the submission gate applies
 (``_check_prep_sample_study_access`` — Tier.ADMIN on every non-retired linked
 study), pushed into the query as a predicate so the narrowing happens in one
 round trip. Narrowing also restricts *which masks* the list returns, so a
-zero-tally row never reveals a mask whose samples were all filtered out.
+zero-tally row never reveals a mask whose prep_samples were all filtered out.
 """
 
 import json

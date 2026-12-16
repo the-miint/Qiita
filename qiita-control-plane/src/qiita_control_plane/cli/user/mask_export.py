@@ -304,8 +304,8 @@ def _parquet_row_count(path: Path) -> int:
 # `"deprecated": true` on a file exported from a deprecated mask under --include-deprecated.
 # Each prep_sample's entries are merged in after its files are committed, or after its
 # parquet is found up to date, under a lock (`_record_in_export_manifest`). The overwrite
-# check reads it: an export that would write a file it names under another mask's handle
-# is refused.
+# check reads it: an export that would write a file that it names under another mask's
+# handle is refused.
 MANIFEST_NAME = "masked-read-export.manifest.json"
 
 
@@ -382,7 +382,7 @@ def _candidate_names(stem: str, fmt: str) -> list[str]:
 def _sample_name(
     sample: MaskedReadExportRosterSample | MaskedReadExportLeftOut, *, with_accession: bool = True
 ) -> str:
-    """A prep_sample as the run's messages name it: its `QL`, then its biosample's
+    """A prep_sample as the export's messages name it: its `QL`, then its biosample's
     `QB` and, when it has one and `with_accession`, the biosample accession."""
     ql, qb = sample.export_prep_sample_id, sample.biosample_export_entity_id
     if not with_accession or sample.biosample_accession is None:
@@ -600,8 +600,8 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
         print(
             f"error: {output_dir} holds {len(unrecorded)} export file(s) that"
             f" {MANIFEST_NAME} does not record ({_few(unrecorded)}). Export again with"
-            " --adopt-unrecorded to rewrite the ones this export writes from the current"
-            " resolution and record them.",
+            " --adopt-unrecorded to rewrite the ones that this export writes from the"
+            " current resolution and record them.",
             file=sys.stderr,
         )
         return 1

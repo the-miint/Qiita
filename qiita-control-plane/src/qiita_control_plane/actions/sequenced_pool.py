@@ -332,11 +332,10 @@ async def delete_sequenced_pool_cascade(
     the caller's transaction; the caller must have already gated via
     `assert_sequenced_pool_deletable`.
 
-    Every prep_sample-referencing FK in the subtree is ON DELETE RESTRICT, so each
-    must be cleared before prep_sample, with these exceptions: sequence_range and
-    assembly_membership CASCADE off prep_sample (as work_ticket_step does off
-    work_ticket), and the published-handle tables below (`exported_identifier`,
-    `exported_prep_sample`) are SET NULL and retire their rows.
+    A prep_sample-referencing FK in the subtree is ON DELETE RESTRICT, and its rows
+    are cleared before prep_sample, unless they die with the prep_sample (ON DELETE
+    CASCADE, as `sequence_range`'s and `assembly_membership`'s do) or are retired by
+    it (ON DELETE SET NULL: the published-handle tables below).
     Order:
       work_ticket (pool- and sample-scoped; → work_ticket_step CASCADEs) →
       prep_sample_metadata → prep_sample_field_exception → prep_sample_to_study →

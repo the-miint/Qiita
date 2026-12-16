@@ -95,8 +95,9 @@ async def _select_for_export(
 ) -> list[asyncpg.Record]:
     """The prep_samples that the names select (`fetch_named_prep_samples`), capped
     (`_require_within_cap`). Uncapped for the run probe: a run that the caller can
-    read nothing on is `missing` whatever its size, never a 413. Once the probe finds
-    something readable, the roster caps the probe's rows itself."""
+    read nothing on is `missing` whatever its size, never a 413. When the run is the
+    only name and the probe finds something readable, the roster caps the probe's rows
+    itself; with other names, it caps the selection that they make together."""
     rows = await fetch_named_prep_samples(
         conn,
         study_idx=study_idx,
@@ -198,7 +199,11 @@ async def get_masked_read_export_roster(
         description="prep_samples on every pool of this sequencing run.",
     ),
     include_deprecated: bool = Query(
-        default=False, description="Export from a deprecated mask alone (refused without it)."
+        default=False,
+        description=(
+            "Resolve each prep_sample to this deprecated mask alone, not its group;"
+            " without it, a deprecated mask is a 409."
+        ),
     ),
     as_of_event: DecisionSetToken | None = Query(
         default=None,
@@ -215,9 +220,10 @@ async def get_masked_read_export_roster(
     after every refusal; the others are left out with the reason. The caller then
     mints a DoGet ticket per `QM` (`create_masked_read_export_ticket`).
 
-    **A roster read publishes the mask's handles.** The `QP` and `QM`s it mints are
-    live public handles like any other, so once a roster names a mask, that mask's
-    settings can no longer be edited (`definition_settings`, published handles).
+    **A roster read publishes handles.** It mints a `QP` for each mask of the group
+    that a selected prep_sample resolves to, and the `QM`s under it; they are live
+    public handles like any other, so from then on that mask's settings can no longer
+    be edited (`definition_settings`, published handles).
 
     **Names.** At least one of `study`, `biosample` (repeatable) and
     `instrument_run_id`; several select the prep_samples that match all of them. A run

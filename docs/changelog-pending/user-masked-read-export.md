@@ -12,8 +12,8 @@
   may read is reported as not found, whether it is unknown or unreadable. Two routes serve it:
   `GET /read-masked/export` returns the roster, naming each prep_sample by its `QL` and
   its biosample's `QB` and accession, and each processed one also by its `QM` and its
-  mask's `QP`, which it mints on read. A roster read publishes them, so a mask that has been exported can
-  no longer have its settings edited.
+  mask's `QP`, which it mints on read. A roster read publishes them, so each mask that
+  it resolves a prep_sample to can no longer have its settings edited.
   `POST /read-masked/export/ticket` signs a DoGet ticket for one `QM`, and answers 404
   for a `QM` that the caller may not read, as for an unknown one. When its masking has
   not finished or was withdrawn, the 409 says which. Messages name a prep_sample

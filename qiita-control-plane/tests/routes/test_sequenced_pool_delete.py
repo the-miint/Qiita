@@ -355,10 +355,6 @@ async def test_delete_pool_retires_its_prep_sample_handles(
             entity,
         )
     finally:
-        # The retired row's prep_sample_idx is NULL, so the prep_sample-keyed sweep cannot reach it.
-        await postgres_pool.execute(
-            "DELETE FROM qiita.exported_prep_sample WHERE idx = $1", handle["idx"]
-        )
         await _cleanup(postgres_pool, ids)
 
 

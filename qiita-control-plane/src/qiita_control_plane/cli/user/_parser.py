@@ -1637,8 +1637,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "Directory to write each prep_sample's files into (created, with"
             " parents, if missing; files are mode 0600), plus"
             " masked-read-export.manifest.json mapping each file to the prep_sample's"
-            " and the mask's public handles. An export that would write a file the"
-            " manifest records under a different mask is refused. Otherwise, on"
+            " and the mask's public handles. An export that would write a file that"
+            " the manifest records under a different mask is refused. Otherwise, on"
             " re-export, an"
             " existing parquet file is skipped when its count matches the data"
             " plane and overwritten when it differs; an existing fastq target"
@@ -1665,7 +1665,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "Exit 0 when some prep_samples were left out (not processed in the"
             " group, or refused partway) and the rest were exported. Without it such"
             " an export exits 1; its files are kept and recorded either way. An export"
-            " that writes nothing exits 1 regardless."
+            " that neither writes a file nor finds one up to date exits 1 regardless."
         ),
     )
     p_mask_export.add_argument(
