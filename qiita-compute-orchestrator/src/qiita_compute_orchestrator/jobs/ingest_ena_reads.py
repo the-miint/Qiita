@@ -149,7 +149,8 @@ _REASON_LISTED_ITEMS = 20
 TRANSIENT_FETCH_ERROR_TEXT = "transient fetch error"
 
 # "is not gzip data": miint's stable marker for a FASTQ URL answered with a page or an
-# empty body, which needs ENA's side to change (insdc_ena docs, "Failure handling").
+# empty body, which needs ENA's side to change
+# (https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences).
 _PERMANENT_ERROR_MARKERS = ("malformed", "invalid fastq", "no sequence data", "is not gzip data")
 # ENA's own words when it answers a search with HTTP 200 but stops writing the
 # results; miint quotes them when the answer survives its retries

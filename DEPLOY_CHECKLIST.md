@@ -110,6 +110,14 @@ _None yet._
   (`docs/runbooks/krepp-index.md` §4). Each node copies the new build (186 GB) on its first
   placement, since it is another folder. Remove `w43_r0-25` (§5) once no ticket fixed to it
   is running.
+- `[operator]` (#1073) **Re-import the pools that hold a prep_sample stored with both
+  paired and unpaired reads.** An earlier build stored a paired run's unpaired spots too
+  (`sequence2` NULL), and a sharded alignment refuses such a prep_sample. `make lake-shell`
+  lists them with the query in `docs/runbooks/ena-import.md` ("A paired run stores only
+  its pairs"). Remove each one's pool with `qiita delete-sequenced-pool --force`, which
+  takes every prep_sample in the pool, and import it again. Do the same for the pool of a
+  download ticket that numbered such a run before the deploy and, re-driven after it,
+  fails on the numbering guard.
 
 ### Notes (no host action)
 
@@ -121,7 +129,11 @@ _None yet._
   and a ticket dispatched before the deploy gets the file on its redrive.
 - (#1074) The rendered nginx config gives `POST /api/v1/reference/{idx}/derive-genome-subset`
   its own body limit, for a genome list larger than nginx's default.
-- (#1073) The ENA import stores only a paired run's pairs: a run with unpaired spots stores fewer reads than its Portal `read_count`. Runs already stored keep their unpaired spots, and a download ticket that numbered such a run but had not stored it before the deploy fails on the numbering guard if re-driven after it; its pool has to be removed and imported again. A FASTQ URL serving something other than gzip fails the run `permanent` once the staged miint is mirror build `e05509280f` or later.
+- (#1073) The ENA import stores only the pairs of a run that has them, so a run with
+  unpaired spots stores fewer reads than its Portal `read_count`, and refuses a run the
+  Portal calls `PAIRED` that has no pairs at any source. A FASTQ URL serving something
+  other than gzip fails the run `permanent` once the staged miint is mirror build
+  `e05509280f` or later.
 - (#1047) `contig_place` hard-links the active krepp build's JEST files from `PATH_DERIVED`
   into its ticket workspace under `PATH_SCRATCH` instead of copying them, so the two must be
   one filesystem (`os.link` fails otherwise). On the deploy host they are (both under

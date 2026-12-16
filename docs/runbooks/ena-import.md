@@ -568,7 +568,7 @@ the batch status and, as a count per source, on the download ticket's digest row
 no reads for has only those checksums (`sra_checksums`), and one it reports a
 `read_count` but no `base_count` for (0 or none) is compared by its read count alone; a
 run read from ENA is checked against `fastq_md5` (below), and also against the Portal's
-counts when it reports them and the run is not paired. The
+counts when it reports them, unless it lists a third FASTQ for the run (below). The
 check applied is recorded beside the source (`download_integrity_check`). What each
 check covers and misses, including the read count ENA reports for some paired runs, is
 on `IntegrityCheck` and `_check_portal_counts`.
@@ -592,11 +592,17 @@ recorded, which read ENA only, and so left no record, is kept on ENA the same wa
 unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and
 `<run>.fastq.gz` with the spots that have one read. From SRA, miint returns every spot, an
 unpaired one with `sequence2` NULL; from ENA, `read_ena_sequences` reads only the `_1`/`_2`
-files. A run the Portal's `library_layout` calls `PAIRED` stores only its pairs from
-either source, numbered from 1 in spot order (why: `_PAIRS_ONLY` in
-`jobs/ingest_ena_reads.py`). SRA's copy is compared with the Portal's `read_count` and
-`base_count` on every spot before the unpaired ones are dropped; ENA's copy of a paired
-run is not compared, since it never holds the unpaired spots the Portal counts.
+files. A run that has pairs stores only them, from either source, numbered from 1 in
+spot order (why: `_PAIRS_ONLY` in `jobs/ingest_ena_reads.py`). The pairs decide, not the
+Portal's `library_layout`: it calls some runs `SINGLE` whose FASTQs hold pairs and
+unpaired spots (SRR30783722; 85 of 20,000 Illumina `SINGLE` runs made public since
+2025-06-01 list three FASTQs, probed 2026-12-16). A run the Portal calls `PAIRED`, in any
+case, whose copy has no pairs falls back to the next source; with no pairs at any source
+it is refused ("zero read pairs"), where an earlier build stored it single-end. SRA's
+copy is compared with the Portal's `read_count` and `base_count` on every spot before
+the unpaired ones are dropped. ENA's copy is compared too, unless the Portal lists a
+third FASTQ for the run: ENA's copy never holds the unpaired spots that the Portal
+counts.
 
 | Run | Portal `read_count` | Pairs in SRA's copy (2026-12-13) | Pairs in ENA's `_1`/`_2` (2026-12-01) |
 |---|---|---|---|
@@ -607,7 +613,20 @@ run is not compared, since it never holds the unpaired spots the Portal counts.
 `test_sra_and_ena_store_the_same_reads_live` compares the rows each source stores.
 
 A paired run stored by an earlier build can hold its unpaired spots too (all 42,008 rows of
-DRR274142, say); importing it again means removing its pool first.
+DRR274142, say), and a sharded alignment refuses its prep_sample. In `make lake-shell`,
+these prep_samples are the ones that hold both kinds of row (the query reads every row of
+`read`):
+
+```sql
+SELECT prep_sample_idx, count(*) AS reads, count(sequence2) AS pairs
+FROM qiita_lake.read
+GROUP BY prep_sample_idx
+HAVING 0 < count(sequence2) AND count(sequence2) < count(*)
+ORDER BY prep_sample_idx;
+```
+
+Importing one again means removing its pool first (`qiita delete-sequenced-pool --force`,
+which takes every prep_sample in the pool with it).
 
 The row-for-row match holds for runs NCBI or DDBJ took in (SRR, DRR). For a run ENA took
 in (ERR), NCBI's object is its own rendering of ENA's, and can number or pair the spots
@@ -636,7 +655,7 @@ status) are retried the same way, as are ENA's "Not all results may have been
 written" answer and a gzip that ends before its end marker. A run whose file returns a
 404, or a page or an empty body instead of gzip, fails at once.
 
-Where verification does not apply (an SFF run, a file that is not gzip-compressed, no
+Where verification does not apply (an SFF run, an uncompressed `.fastq` URL, no
 `fastq_md5` from ENA) the run still registers. A run that comes back empty fails
 permanently.
 
