@@ -23,13 +23,13 @@ _None yet._
 
 ### 3. Migrations
 
-- `[operator]` (#1037) Run `make migrate` — adds `20261214000000_sequenced_sample_fastq_md5_skipped`: `download_integrity_check` may hold `fastq_md5_skipped` (ENA runs only); replaces two CHECKs, no row changes, no out-of-band setup.
 - `20261214120000_reference_derivation_genome_subset.sql`: `reference_derivation.method` admits
   `genome_subset`, and `qiita.reference_derivation_to_genome` holds a genome-subset derivation's
   genomes. Plain `make migrate`. (#1074)
 - `20261216000000_add_qiita_sample_type_terms.sql`: adds terms to the `Qiita Sample Type`
   terminology and sets its version to `2026-12-14`; it aborts if one of the terms already
   exists or the version is not `2026-08-27`. Plain `make migrate`. (#1079)
+- `[operator]` (#1037) Run `make migrate` — adds `20261216120000_sequenced_sample_fastq_md5_skipped`: `download_integrity_check` may hold `fastq_md5_skipped` (ENA runs only); replaces two CHECKs, no row changes, no out-of-band setup.
 
 ### 4. Deploy
 
@@ -47,7 +47,7 @@ _None yet._
 
 ### 5. Verify
 
-- `[admin]` (#1037) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-ena-md5-skip-warning=ok`: the staged miint has duckdb-miint#536, whose md5-skip warning `ingest_ena_reads` reads to record a run `fastq_md5_skipped`. The staged build must also be mirror build `e05509280f` or later, for duckdb-miint#556 (a `PAIRED` run whose second FASTQ is empty is read as single-end, and its skipped md5 now warns). No row checks for #556, so a host still on `6f8c746c48` reads `ok`; if the redeploy's miint stage left it there, run the redeploy again with `FORCE_STAGE_MIINT=1` ([redeploy.md](docs/runbooks/redeploy.md)).
+- `[admin]` (#1037) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-ena-md5-skip-warning=ok`: the staged miint has duckdb-miint#536, whose md5-skip warning `ingest_ena_reads` reads to record a run `fastq_md5_skipped`. The staged build must also descend from duckdb-miint#556's merge commit `75fdf23f91` (a `PAIRED` run whose second FASTQ is empty is read as single-end, and its skipped md5 now warns); no readiness row checks that. Print the staged build: `sudo -u qiita-orch bash -c 'set -a; source /etc/qiita/compute-orchestrator.env; set +a; exec /opt/qiita/compute-orchestrator/.venv/bin/python -c "import duckdb; from qiita_common.duckdb_miint import miint_connect_config, miint_load_sql; c = duckdb.connect(config=miint_connect_config()); c.execute(miint_load_sql()); print(c.execute(\"SELECT miint_version()\").fetchone()[0])"'`, then, from any machine with `gh`, `gh api repos/the-miint/duckdb-miint/compare/75fdf23f91...<that sha> --jq .status` must print `ahead` or `identical` (the mirror build `e05509280f` prints `ahead`; `6f8c746c48` prints `behind`). If it prints `behind` or `diverged`, run the redeploy again with `FORCE_STAGE_MIINT=1` ([redeploy.md](docs/runbooks/redeploy.md)).
 - `[operator]` (#1047) **Register the new build, then activate it**
   (`docs/runbooks/krepp-index.md` §2–3). Registration now runs three steps: the checks, the
   `jest_nulls` step in the JEST image (two nulls; `jest_nulls.sh` has the time measured for this tree),
