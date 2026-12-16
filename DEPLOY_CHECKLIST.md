@@ -146,7 +146,7 @@ _None yet._
   0.4.13, `placement_genome_filter.pre_p`/`post_p` hold JEST's null percentiles, not p-values.
 - (#1077) A prep_sample's durable staged reads (`<scratch>/staging/reads/<prep_sample_idx>/read.parquet`) are now written as a directory of parts. A copy already there as one file still registers, and a pool purge removes either.
 
-- (#TBD) `GET /reference` takes `name` and `version` filters. The `qiita` CLI's reference
+- (#1088) `GET /reference` takes `name` and `version` filters. The `qiita` CLI's reference
   flags take `NAME VERSION` instead of a `reference_idx` (`--reference`, `--source-reference`,
   `--host-rype-reference`, `--host-minimap2-reference`, `--syndna-reference`; `reference load
   --resume` replaces `--reference-idx`), and its answers print `{name, version}` in place of

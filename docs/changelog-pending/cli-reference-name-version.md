@@ -1,20 +1,20 @@
 ### Added
 
-- **`GET /reference` filters by `name` and `version` (#TBD).** An exact match on each; the two
+- **`GET /reference` filters by `name` and `version` (#1088).** An exact match on each; the two
   together select at most one reference.
-- **`qiita-admin reference list` (#TBD).** Lists references with their `reference_idx`,
+- **`qiita-admin reference list` (#1088).** Lists references with their `reference_idx`,
   filtered by `--host`, `--active`, `--name` and `--version`, for the operator commands and
   ticket contexts that still take the idx.
 
 ### Changed
 
-- **Messages an ordinary user can read name a reference by name and version (#TBD).** A
+- **Messages an ordinary user can read name a reference by name and version (#1088).** A
   refusal or failure reason of a workflow open to the `user` role (amplicon, fastq-to-parquet,
   long-read-assembly, sylph-profile), and an error from a route the role reaches (the
   reference read routes, `POST /exported-feature`, the SynDNA read-count read) say
   `reference <name> <version>` where they said `reference <reference_idx>`.
 - **The `qiita` CLI names a reference by its name and version, never its `reference_idx`
-  (#TBD).** Each flag that took a `reference_idx` now takes `NAME VERSION`:
+  (#1088).** Each flag that took a `reference_idx` now takes `NAME VERSION`:
   `--reference` (`reference export`, `reference derivation`, `reference exclusion list`,
   `reference host-contig-flag list`, `submit-align-pool`), `--source-reference`
   (`reference derive-host`, `reference derive-genome-subset`), `--host-rype-reference`,
