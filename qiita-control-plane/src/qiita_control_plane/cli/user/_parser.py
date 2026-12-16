@@ -241,7 +241,7 @@ def _add_follow_on_args(subparser: argparse.ArgumentParser) -> None:
         help=(
             "the follow-on's action context as a JSON object (default {}). Name a"
             ' reference as \'{"sortmerna_reference": {"name": N, "version": V}}\';'
-            " it is sent as the sortmerna_reference_idx the action takes."
+            " the CLI sends it as sortmerna_reference_idx, the key that the action takes."
         ),
     )
 
@@ -2113,7 +2113,7 @@ def _build_parser() -> argparse.ArgumentParser:
     target_group.add_argument(
         "--scope-target-json",
         help=(
-            "Verbatim scope_target as a JSON object — escape hatch for"
+            "The scope_target as a JSON object — escape hatch for"
             " non-prep_sample scope kinds (study_prep, reference). Name a reference"
             ' as \'{"kind": "reference", "reference": {"name": N, "version": V}}\'.'
         ),

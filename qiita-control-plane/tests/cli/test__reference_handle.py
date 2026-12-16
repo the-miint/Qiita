@@ -247,7 +247,7 @@ def _own_nodes(func: ast.AST):
             stack.extend(ast.iter_child_nodes(node))
 
 
-# Modules outside `cli/user/` whose commands the user CLI registers.
+# Modules outside `cli/user/` whose commands the user CLI registers (its `add_user_*` imports).
 _SHARED_USER_MODULES = (
     "_host_contig_flag.py",
     "_host_filter_profile.py",
@@ -294,6 +294,15 @@ def test_every_json_print_in_the_user_cli_passes_through_rewrite_output():
     has to call `rewrite_output`, or a `reference_idx` in its body reaches the user.
     A print that holds no server data is listed in `_UNREWRITTEN_JSON_PRINTS`."""
     user_dir = Path(user_cli.__file__).parent
+    parser_tree = ast.parse((user_dir / "_parser.py").read_text())
+    registered = {
+        f"{node.module}.py"
+        for node in ast.walk(parser_tree)
+        if isinstance(node, ast.ImportFrom)
+        and node.level == 2
+        and any(alias.name.startswith("add_user_") for alias in node.names)
+    }
+    assert registered == set(_SHARED_USER_MODULES)
     paths = [*sorted(user_dir.glob("*.py")), *(user_dir.parent / m for m in _SHARED_USER_MODULES)]
     unrewritten = []
     seen_exempt = set()

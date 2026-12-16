@@ -135,9 +135,10 @@ def _render_ticket_logs(body: dict) -> None:
 
 def _handle_ticket_submit(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Submit a work-ticket. Construct the scope_target from the convenience
-    --prep-sample-idx flag when supplied; otherwise parse --scope-target-json
-    verbatim. action_context comes from --context-json (or stays {} when
-    omitted), and the `--then-*` flags chain an optional follow-on. All JSON
+    --prep-sample-idx flag when supplied; otherwise parse --scope-target-json.
+    action_context comes from --context-json (or stays {} when omitted); a
+    reference named by name and version in either is sent as its reference_idx
+    (`resolve_context_references`), and the `--then-*` flags chain an optional follow-on. All JSON
     parsing flows through parse_json_arg so a malformed paste lands as a clean
     exit 2.
     """
