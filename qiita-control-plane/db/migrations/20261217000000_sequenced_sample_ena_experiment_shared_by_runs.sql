@@ -56,8 +56,8 @@ COMMENT ON COLUMN qiita.sequenced_sample.ena_experiment_accession IS
 -- a release deleted the row between the INSERT and the SELECT. The prep_sample's
 -- biosample_idx needs no lock: it is immutable (below).
 --
--- The message names the accession and no biosample: it reaches the caller (an ENA
--- import's failure_reason quotes it), and a biosample idx is internal.
+-- The message names the accession and no biosample idx: an error's text can reach
+-- a caller, and an idx is internal (CLAUDE.md, opaque identifiers).
 CREATE FUNCTION qiita.sequenced_sample_ena_experiment_accession_one_biosample()
 RETURNS trigger AS $$
 DECLARE
@@ -134,14 +134,13 @@ CREATE TRIGGER sequenced_sample_ena_experiment_release
   FOR EACH ROW EXECUTE FUNCTION qiita.sequenced_sample_ena_experiment_release();
 
 -- A prep_sample moved to another biosample would carry its sequenced_samples'
--- experiment accessions away from the biosample their claim names. Nothing moves
--- one: a prep_sample prepped from the wrong biosample is retired and a new one
--- created under the right biosample, as with prep_sample_metadata's key columns.
+-- experiment accessions away from the biosample their claim names. No code path
+-- moves one, so the column is immutable, as prep_sample_metadata's key columns are.
 CREATE FUNCTION qiita.prep_sample_reject_biosample_update()
 RETURNS trigger AS $$
 BEGIN
   IF NEW.biosample_idx IS DISTINCT FROM OLD.biosample_idx THEN
-    RAISE EXCEPTION 'prep_sample.biosample_idx is immutable; retire the prep_sample and create one under the right biosample instead';
+    RAISE EXCEPTION 'prep_sample.biosample_idx is immutable';
   END IF;
   RETURN NEW;
 END;

@@ -1409,10 +1409,11 @@ async def test_a_run_accession_still_names_one_sequenced_sample(reg):
 
 
 async def test_a_run_refused_for_another_biosamples_experiment_names_only_the_accession(reg):
-    """ENA ties an experiment to one sample, so a run whose experiment another
-    sample's run already holds fails. Its failure_reason is served to the import's
-    caller, so it names the experiment accession and carries no internal biosample
-    idx, neither the holder's nor the failed run's own, whose row was rolled back."""
+    """ENA ties an experiment to one ENA sample (one biosample), so a run whose
+    experiment another biosample's run already holds fails. Its failure_reason is
+    served to the import's caller, so it names the experiment accession and carries
+    no internal biosample idx, neither the holder's nor the failed run's own, whose
+    row was rolled back."""
     study_accession = unique_ena_accession("PRJNA")
     header = _study_header(study_accession=study_accession)
     first, second = _multi_lane_experiment(study_accession=study_accession, lanes=2)
