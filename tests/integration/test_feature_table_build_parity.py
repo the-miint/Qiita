@@ -39,6 +39,7 @@ from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_common.assembly_constants import KIND_LCG, KIND_MAG
 from qiita_common.models import ScopeTargetKind, WorkTicketState
 from qiita_common.models.reference import Tier
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
 from qiita_control_plane.repositories.block import (
     create_alignment_sample_pending,
@@ -451,7 +452,7 @@ async def test_client_and_server_builds_agree_on_a_combined_table(
     dp_url = f"grpc://{LOOPBACK_HOST}:{data_plane['port']}"
 
     # --- Client: `qiita feature-table build`, as a VIEWER. ---
-    monkeypatch.setenv("QIITA_TOKEN", regular_user_session["token"])
+    monkeypatch.setenv(QIITA_TOKEN_ENV, regular_user_session["token"])
     out_dir = tmp_path / "out"
     out_dir.mkdir()
     client_table = out_dir / "combined.parquet"

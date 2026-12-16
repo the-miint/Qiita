@@ -31,6 +31,7 @@ from .miint import (
     open_conn,
     slurm_alloc_gb,
 )
+from .publish import published
 
 
 def per_slot_caps(concurrency: int, *, threads: int, fallback_memory_gb: int) -> tuple[int, int]:
@@ -92,18 +93,16 @@ def write_sorted_reads(
     order, so only the sort guarantees `sequence_idx` is ordered at rest (for
     DuckLake pruning / row-group pushdown).
 
-    **Atomic publish.** The sorted COPY lands in a `.partial` sibling, then
-    `os.replace`s into `out_path` (atomic on the same filesystem). This is
-    load-bearing for idempotency: `out_path` is ALSO the retry sentinel (the
+    **Atomic publish** (``publish.published``). The sorted COPY lands in a `.partial`
+    sibling, renamed into `out_path` once complete. `out_path` is also the retry sentinel (the
     caller skips a sample/run whose durable copy already exists), so it must
     only ever appear complete — DuckDB `COPY ... TO` is not atomic, and an
     OOM-kill / walltime cut mid-COPY would otherwise leave a truncated
     `read.parquet` that the next attempt skips and registers as the full read
     set."""
     where_clause = f" WHERE {where_sql}" if where_sql else ""
-    partial_path = out_path.parent / f"{out_path.name}.partial"
-    partial = validate_parquet_path(partial_path)
-    try:
+    with published(out_path) as (partial_path,):
+        partial = validate_parquet_path(partial_path)
         with open_conn() as conn:
             apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
             conn.execute(
@@ -116,12 +115,6 @@ def write_sorted_reads(
                 f"TO '{partial}' ({PARQUET_OPTS_AT_REST})",
                 [prep_sample_idx, sequence_idx_start, str(intermediate_path)],
             )
-        # Publish atomically: the durable path only ever appears complete.
-        os.replace(partial_path, out_path)
-    finally:
-        # If the COPY died before the replace, drop the half-written partial so
-        # a retry re-derives instead of finding stale bytes.
-        partial_path.unlink(missing_ok=True)
 
 
 def hardlink(src: Path, dst: Path) -> None:

@@ -32,19 +32,23 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import TYPE_CHECKING
 
 import httpx
+from qiita_common.analytic import LENGTH_COLUMNS
 from qiita_common.api_paths import (
     URL_ALIGNMENT_DOGET,
     URL_ASSEMBLY_DOGET,
     URL_READ_DOGET,
     URL_READ_MASKED_DOGET,
     URL_REFERENCE_DOGET,
+    URL_REFERENCE_GENOME_MAP_DOGET,
 )
 from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
     ASSEMBLED_SEQUENCE_TABLE,
 )
 from qiita_common.duckdb_relation import registered
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.flight_stream import counted_doget
+from qiita_common.models.reference import ReferenceGenomeMapTicketResponse
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
 from .config import get_settings
@@ -78,6 +82,7 @@ async def fetch_reference_doget_ticket(
     reference_idx: int,
     table: str,
     feature_idx: list[int] | None = None,
+    columns: Sequence[str] | None = None,
 ) -> bytes:
     """POST /reference/{idx}/ticket/doget and return the raw signed ticket bytes.
 
@@ -87,7 +92,8 @@ async def fetch_reference_doget_ticket(
 
     `feature_idx` scopes the ticket to a subset (a shard's roster); omit it
     (None) for a whole-reference ticket. An empty list is rejected by the CP
-    (422) — pass None for whole-reference, never `[]`.
+    (422) — pass None for whole-reference, never `[]`. `columns` projects the
+    stream, for a table that takes a projection.
 
     The CP returns the ticket base64-encoded; this decodes it to the raw bytes
     `open_doget_stream` wraps in a `flight.Ticket`. Raises
@@ -97,6 +103,8 @@ async def fetch_reference_doget_ticket(
     body: dict[str, object] = {"table": table}
     if feature_idx is not None:
         body["feature_idx"] = feature_idx
+    if columns is not None:
+        body["columns"] = list(columns)
     resp = await http.post(
         URL_REFERENCE_DOGET.format(reference_idx=reference_idx),
         json=body,
@@ -230,16 +238,60 @@ async def open_reference_chunk_stream(
         yield rel
 
 
+async def fetch_reference_genome_map_ticket(
+    *, http: httpx.AsyncClient, reference_idx: int
+) -> ReferenceGenomeMapTicketResponse:
+    """POST /reference/{idx}/genome-map/doget: the ticket for the reference's
+    `reference_genome_map` surface, with the pair count and checksum a reader checks
+    the stream against (`qiita_common.genome_map`). Raises `httpx.HTTPStatusError` on
+    a non-2xx."""
+    resp = await http.post(URL_REFERENCE_GENOME_MAP_DOGET.format(reference_idx=reference_idx))
+    resp.raise_for_status()
+    return ReferenceGenomeMapTicketResponse.model_validate(resp.json())
+
+
+@asynccontextmanager
+async def open_reference_genome_map_stream(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    reference_idx: int,
+    relation: str = "reference_genome_map",
+) -> AsyncIterator[tuple[str, ReferenceGenomeMapTicketResponse]]:
+    """Stream the reference's `(feature_idx, genome_idx)` pairs into `conn` as
+    `relation`, yielding it with the route's answer, whose pair count and checksum the
+    caller checks what it read against (`qiita_common.genome_map.mismatch`)."""
+    minted: list[ReferenceGenomeMapTicketResponse] = []
+
+    async def _mint(http: httpx.AsyncClient) -> bytes:
+        minted.append(
+            await fetch_reference_genome_map_ticket(http=http, reference_idx=reference_idx)
+        )
+        return base64.b64decode(minted[-1].ticket)
+
+    async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
+        yield rel, minted[-1]
+
+
 @asynccontextmanager
 async def _open_whole_reference_stream(
-    conn: duckdb.DuckDBPyConnection, *, reference_idx: int, table: str, relation: str
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    reference_idx: int,
+    table: str,
+    relation: str,
+    columns: Sequence[str] | None = None,
 ) -> AsyncIterator[str]:
-    """Mint a whole-reference (`feature_idx=None`) DoGet ticket for `table` (CO→CP)
-    and stream its rows into `conn` as `relation`."""
+    """Mint a whole-reference (`feature_idx=None`) DoGet ticket for `table` (CO→CP),
+    projected to `columns` when given, and stream its rows into `conn` as
+    `relation`."""
 
     async def _mint(http: httpx.AsyncClient) -> bytes:
         return await fetch_reference_doget_ticket(
-            http=http, reference_idx=reference_idx, table=table, feature_idx=None
+            http=http,
+            reference_idx=reference_idx,
+            table=table,
+            feature_idx=None,
+            columns=columns,
         )
 
     async with _open_ticket_stream(conn, mint=_mint, relation=relation) as rel:
@@ -586,9 +638,8 @@ async def open_reference_sequences_stream(
     relation: str = "reference_lengths",
 ) -> AsyncIterator[str]:
     """Mint a WHOLE-reference `reference_sequences` DoGet ticket (CO→CP) and stream
-    its per-feature metadata rows (`feature_idx, sequence_hash,
-    sequence_length_bp`) into `conn` as `relation`, yielding the registered
-    relation name.
+    its per-feature lengths (`qiita_common.analytic.LENGTH_COLUMNS`) into `conn` as `relation`,
+    yielding the registered relation name.
 
     The feature-table job reads `(feature_idx, sequence_length_bp)` from it to
     build per-genome length denominators for `genome_coverage`. Whole-reference
@@ -597,7 +648,11 @@ async def open_reference_sequences_stream(
     alignment in the cohort.
     """
     async with _open_whole_reference_stream(
-        conn, reference_idx=reference_idx, table="reference_sequences", relation=relation
+        conn,
+        reference_idx=reference_idx,
+        table=REFERENCE_SEQUENCES_TABLE,
+        relation=relation,
+        columns=LENGTH_COLUMNS,
     ) as rel:
         yield rel
 

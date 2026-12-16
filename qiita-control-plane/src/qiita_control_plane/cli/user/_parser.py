@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 
+from qiita_common.amplicon_constants import SORTMERNA_REFERENCE_PARAMETER
 from qiita_common.analytic import (
     CIRCULAR_MIN_COVERAGE,
     CIRCULAR_MIN_IDENTITY,
@@ -16,14 +17,18 @@ from qiita_common.api_paths import (
     PATH_BIOSAMPLE_FIELD_EXCEPTION,
     PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX,
     PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT,
+    PATH_BIOSAMPLE_GLOBAL_FIELD_TERM,
     PATH_BIOSAMPLE_LIST_BY_STUDY,
     PATH_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
     PATH_BIOSAMPLE_PREFIX,
     PATH_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
     PATH_BIOSAMPLE_STUDY_LINK,
     PATH_BIOSAMPLE_STUDY_LIST,
+    PATH_MISSING_VALUE_REASON_PREFIX,
+    PATH_MISSING_VALUE_REASON_ROOT,
     PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX,
     PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT,
+    PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     PATH_PREP_SAMPLE_PREFIX,
     PATH_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
     PATH_PREP_SAMPLE_STUDY_LIST,
@@ -38,10 +43,11 @@ from qiita_common.api_paths import (
     PATH_STUDY_BY_IDX,
     PATH_STUDY_PREFIX,
 )
-from qiita_common.ena_accession import RUN_ACCESSION_FORM
+from qiita_common.insdc_accession import RUN_ACCESSION_FORM
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
     BIOSAMPLE_EXPORT_PREFIX,
+    BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
     BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
     EXPORT_ENTITY_ID,
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
@@ -91,6 +97,7 @@ from ._helpers import (
     _UNSET,
     GLOBAL_FIELD_INTERNAL_NAME_DEST,
     _cap_fraction_arg,
+    _global_field_name_arg,
     _handle_patch,
     _handle_read,
     _handle_study_scoped_call,
@@ -332,16 +339,19 @@ def _add_study_field_create_args(
     )
 
 
-def _add_list_studies_subcommand(entity_sub, *, entity_noun: str, read_path: str) -> None:
+def _add_list_studies_subcommand(
+    entity_sub, *, entity_noun: str, read_path: str, readers: str = ""
+) -> None:
     """Declare one entity's `list-studies` subcommand, which reads the studies
     that a single sample is linked to. `entity_noun` names the entity and its idx
-    flag.
+    flag; `readers`, if given, is a clause saying which studies a caller sees.
     """
     hyphenated = entity_noun.replace("_", "-")
     p_list_studies = entity_sub.add_parser(
         "list-studies",
         help=(
-            f"List the studies a {hyphenated} is linked to, with their accessions"
+            f"List the studies linked to a {hyphenated}, with their public IDs,"
+            f" titles and accessions{readers}"
             f" (GET /{hyphenated}/{{idx}}/study/list)"
         ),
     )
@@ -359,10 +369,14 @@ def _add_field_list_subcommands(
     entity_noun: str,
     study_field_path: str,
     global_field_path: str,
+    global_field_term_path: str,
+    default_term_field: str | None,
 ) -> None:
-    """Declare one entity's two field-listing subcommands.
+    """Declare one entity's list-fields, list-global-fields and list-terms subcommands.
 
-    `entity_noun` names the entity in help text.
+    `entity_noun` names the entity in help text. `default_term_field` is the
+    internal_name `list-terms` reads when --field is omitted; None makes --field
+    required.
     """
     hyphenated = entity_noun.replace("_", "-")
 
@@ -385,6 +399,27 @@ def _add_field_list_subcommands(
         handler=_handle_read,
         read_path=global_field_path,
         read_idx_arg=None,
+    )
+
+    p_list_terms = entity_sub.add_parser(
+        "list-terms",
+        help=f"List the values a global {hyphenated} field accepts, for a field with a fixed list",
+    )
+    field_help = "the global field's internal name, as list-global-fields prints it"
+    if default_term_field is not None:
+        field_help += f" (default: {default_term_field})"
+    p_list_terms.add_argument(
+        "--field",
+        dest="internal_name",
+        type=_global_field_name_arg,
+        required=default_term_field is None,
+        default=default_term_field,
+        help=field_help,
+    )
+    p_list_terms.set_defaults(
+        handler=_handle_read,
+        read_path=global_field_term_path,
+        read_idx_arg="internal_name",
     )
 
 
@@ -884,6 +919,10 @@ def _build_parser() -> argparse.ArgumentParser:
         entity_noun="biosample",
         study_field_path=biosample_study_field_path,
         global_field_path=biosample_global_field_path,
+        global_field_term_path=(
+            f"{PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_TERM}"
+        ),
+        default_term_field=BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
     )
 
     p_biosample_link = p_biosample_sub.add_parser(
@@ -993,6 +1032,7 @@ def _build_parser() -> argparse.ArgumentParser:
         p_biosample_sub,
         entity_noun="biosample",
         read_path=f"{PATH_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_STUDY_LIST}",
+        readers="; below wet_lab_admin, only the linked studies you may read",
     )
     _add_field_exception_subcommands(
         p_biosample_sub,
@@ -1378,6 +1418,10 @@ def _build_parser() -> argparse.ArgumentParser:
         entity_noun="prep_sample",
         study_field_path=prep_sample_study_field_path,
         global_field_path=prep_sample_global_field_path,
+        global_field_term_path=(
+            f"{PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM}"
+        ),
+        default_term_field=None,
     )
 
     p_prepsample_retire = p_prepsample_sub.add_parser(
@@ -2126,7 +2170,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Draw only on runs with this setting (repeatable). The method's runs over the"
             " cohort must agree on the settings that make features comparable; when they"
-            " do not, the refusal lists the ones found to choose from."
+            " do not, the refusal lists the ones found to choose from. A reference setting"
+            f" ({SORTMERNA_REFERENCE_PARAMETER}) takes its name and version as JSON:"
+            f""" {SORTMERNA_REFERENCE_PARAMETER}='{{"name": "NAME", "version": "VERSION"}}'."""
         ),
     )
     select_cohort = p_ft_select.add_mutually_exclusive_group(required=True)
@@ -2681,6 +2727,22 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Include retired protocols (default: only non-retired)",
     )
     p_prep_protocol_list.set_defaults(handler=_handle_prep_protocol_list)
+
+    p_missing_value_reason = sub.add_parser(
+        "missing-value-reason", help="Missing-value reason discovery (read-only)"
+    )
+    p_missing_value_reason_sub = p_missing_value_reason.add_subparsers(
+        dest="missing_value_reason_cmd", required=True
+    )
+    p_missing_value_reason_list = p_missing_value_reason_sub.add_parser(
+        "list",
+        help="List the reasons a metadata file may write in place of a field's value",
+    )
+    p_missing_value_reason_list.set_defaults(
+        handler=_handle_read,
+        read_path=f"{PATH_MISSING_VALUE_REASON_PREFIX}{PATH_MISSING_VALUE_REASON_ROOT}",
+        read_idx_arg=None,
+    )
 
     p_submit_bcl = sub.add_parser(
         "submit-bcl-convert",
@@ -3333,28 +3395,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pool_completion = sub.add_parser(
         "pool-completion",
         help=(
-            "Read a sequenced-pool's end-to-end processing rollup: its demux"
-            " (bcl-convert) state and how many sequenced_samples finished host-masking"
-            " (read-mask)."
+            "Read a sequenced-pool's end-to-end processing rollup: how many"
+            " sequenced_samples are ingested, host-masked (read-mask) and processed."
         ),
         description=(
-            "GET the pool's completion status. Reports the pool-scoped demux"
-            " (bcl-convert) `demux_state`, then classifies each non-retired"
-            " sequenced_sample into pool-level counts (completed / invalidated /"
-            " in-flight / no-data / cancelled / failed / not-submitted), with a"
-            " `complete` flag set when every sequenced_sample reached a usable or"
-            " terminal-accounted state (masked, or NO_DATA) and a"
-            " `fully_processed` flag set when demux COMPLETED and host-masking is"
-            " complete. It tells the operator whether host-masking has finished,"
-            " by either path — the per-prep_sample read-mask fan-out from"
-            " submit-host-filter-pool, or a block-mask plan —"
-            " including sequenced_samples a partial fan-out never submitted"
-            " (`samples_not_submitted`) and masking runs withdrawn after the fact"
-            " (`samples_invalidated`), which are counted but are not usable."
-            " Whether a sequenced_sample counts as masked is read primarily from"
-            " the same gate the masked-read pull reads. Compute-on-read — it never"
-            " drifts when a sequenced_sample is re-processed, withdrawn, or"
-            " deleted."
+            "GET the pool's completion status. Classifies each non-retired"
+            " sequenced_sample into ingest counts (`ingest_*`: completed / in-flight /"
+            " no-data / cancelled / failed / not-submitted) from its newest ingest"
+            " ticket, and into host-masking counts (`samples_*`: completed /"
+            " invalidated / in-flight / no-data / cancelled / failed / not-submitted)"
+            " by either masking path, the read-mask fan-out or a block-mask plan."
+            " `samples_processed` counts the sequenced_samples done with their last"
+            " stage: ingest for an amplicon protocol, host-masking for every other."
+            " `fully_processed` is set when every sequenced_sample is ingested and"
+            " processed, and at least one has stored reads; `ingest_complete` and"
+            " `complete` (host-masking) report the two stages alone. `demux_state` is"
+            " the pool's bcl-convert or golay-demux ticket's state, `not_applicable`"
+            " for a pool loaded without one. Compute-on-read: it never drifts when a"
+            " sequenced_sample is re-processed, withdrawn, or deleted."
         ),
     )
     p_pool_completion.add_argument(

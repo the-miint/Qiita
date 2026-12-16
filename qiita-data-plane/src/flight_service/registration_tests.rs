@@ -3585,8 +3585,9 @@ fn every_content_addressed_lake_table_is_registered() {
     );
     for table in &shaped {
         assert!(
-            REPLACE_KEY_TABLES.iter().any(|entry| entry.table == table),
-            "qiita_lake.{table} is content-addressed but absent from REPLACE_KEY_TABLES, \
+            table == KEEP_STORED_TABLE
+                || REPLACE_KEY_TABLES.iter().any(|entry| entry.table == table),
+            "qiita_lake.{table} is content-addressed but in neither REPLACE_KEY_TABLES nor KEEP_STORED_TABLE, \
              so a second load carrying its keys would duplicate them; found shaped tables: \
              {shaped:?}"
         );
@@ -4498,4 +4499,278 @@ fn a_lock_session_outlasts_an_idle_in_transaction_timeout() {
         .lock_global()
         .expect_err("the idle-in-transaction timeout ended the holder's session");
     drop(session);
+}
+
+/// A staged `amplicon_sequence` file holding `rows` as `(feature_idx, sequence)`.
+/// The hash is a function of the feature, as the producer's canonical hash is.
+#[cfg(feature = "integration")]
+fn amplicon_sequence_payload(
+    rows: &[(i64, &str)],
+    ticket: i64,
+) -> (tempfile::TempDir, auth::ActionPayload) {
+    let staging = tempfile::tempdir().unwrap();
+    let values = rows
+        .iter()
+        .map(|(feature_idx, sequence)| format!("({feature_idx}, '{sequence}')"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Connection::open_in_memory()
+        .unwrap()
+        .execute_batch(&format!(
+            "COPY (SELECT f::BIGINT AS feature_idx, md5(f::VARCHAR)::UUID AS sequence_hash, \
+                    length(s)::BIGINT AS sequence_length_bp, s AS sequence \
+                   FROM (VALUES {values}) AS t(f, s)) \
+             TO '{}' (FORMAT PARQUET)",
+            staging.path().join("amplicon_sequence.parquet").display()
+        ))
+        .unwrap();
+    let payload = auth::ActionPayload {
+        action: "register_files".to_string(),
+        staging_dir: staging.path().to_str().unwrap().to_string(),
+        files: [(
+            "amplicon_sequence.parquet".to_string(),
+            "amplicon_sequence".to_string(),
+        )]
+        .into_iter()
+        .collect(),
+        work_ticket_idx: ticket,
+    };
+    (staging, payload)
+}
+
+/// `features`' `amplicon_sequence` rows, ordered.
+#[cfg(feature = "integration")]
+fn amplicon_sequences(conn: &Connection, features: &[i64]) -> Vec<(i64, Option<String>)> {
+    conn.prepare(&format!(
+        "SELECT feature_idx, sequence FROM qiita_lake.amplicon_sequence \
+         WHERE {} ORDER BY ALL",
+        member_of("feature_idx", features)
+    ))
+    .unwrap()
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+/// A later load of a stored ASV, on the other strand, keeps the stored sequence
+/// and adds only the ASVs the lake does not hold; a replay of that registration
+/// writes nothing more. The copied file does not stay in the lake.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn a_later_load_of_a_stored_asv_keeps_the_stored_strand() {
+    prepare_amplicon_and_assembly_tables();
+    let (stored, added): (i64, i64) = (975_001, 975_002);
+    let ticket: i64 = 975_000_000 + std::process::id() as i64 * 10;
+    let data_path = crate::test_catalog::data_path();
+    let conn = attached_writer(&crate::test_catalog::connstr(), &data_path);
+    conn.execute_batch(&format!(
+        "DELETE FROM qiita_lake.amplicon_sequence WHERE feature_idx IN ({stored}, {added})"
+    ))
+    .unwrap();
+    let register = |payload: &auth::ActionPayload| {
+        register_files_with(&conn, &data_path, std::path::Path::new("/"), payload)
+            .expect("register_files failed")
+    };
+    let (_first, payload) = amplicon_sequence_payload(&[(stored, "AAAC")], ticket);
+    register(&payload);
+
+    let data_files = || -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM ducklake_list_files('qiita_lake', 'amplicon_sequence')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let files_before = data_files();
+    let (_later, payload) =
+        amplicon_sequence_payload(&[(stored, "GTTT"), (added, "CCCC")], ticket + 1);
+    let later = register(&payload);
+    // The one new row is written to a data file, not inlined in the catalog.
+    assert_eq!(data_files(), files_before + 1);
+    let replay = register(&payload);
+
+    assert!(later.replaced.is_empty(), "{:?}", later.replaced);
+    assert_eq!(replay.registered, later.registered);
+    assert!(!std::path::Path::new(&later.registered[0]).exists());
+    assert_eq!(
+        amplicon_sequences(&conn, &[stored, added]),
+        vec![
+            (stored, Some("AAAC".to_string())),
+            (added, Some("CCCC".to_string()))
+        ]
+    );
+}
+
+/// A stored ASV with no sequence, as an amplicon run from before sequences were
+/// stored inline left it, is replaced by a later load that carries it.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn a_later_load_replaces_a_stored_asv_without_a_sequence() {
+    prepare_amplicon_and_assembly_tables();
+    let (repaired, untouched): (i64, i64) = (976_001, 976_002);
+    let ticket: i64 = 976_000_000 + std::process::id() as i64 * 10;
+    let data_path = crate::test_catalog::data_path();
+    let conn = attached_writer(&crate::test_catalog::connstr(), &data_path);
+    // The table as an older lake holds it: created without `sequence`, which the
+    // data plane then adds at boot.
+    conn.execute_batch(&format!(
+        "DROP TABLE IF EXISTS qiita_lake.amplicon_sequence; \
+         CREATE TABLE qiita_lake.amplicon_sequence ( \
+             feature_idx BIGINT NOT NULL, sequence_hash UUID NOT NULL, \
+             sequence_length_bp BIGINT NOT NULL); \
+         INSERT INTO qiita_lake.amplicon_sequence \
+         SELECT f, md5(f::VARCHAR)::UUID, 4 FROM (VALUES ({repaired}), ({untouched})) AS t(f);"
+    ))
+    .unwrap();
+    ducklake::ensure_amplicon_tables(&conn).unwrap();
+    let (_staging, payload) = amplicon_sequence_payload(&[(repaired, "GTTT")], ticket);
+
+    let registration = register_files_with(&conn, &data_path, std::path::Path::new("/"), &payload)
+        .expect("register_files failed");
+
+    assert_eq!(
+        registration.replaced,
+        BTreeMap::from([("amplicon_sequence", 1)])
+    );
+    assert_eq!(
+        amplicon_sequences(&conn, &[repaired, untouched]),
+        vec![(repaired, Some("GTTT".to_string())), (untouched, None)]
+    );
+}
+
+/// A registration that only copies `amplicon_sequence` rows in takes the lake lock:
+/// while another session holds it, the registration times out and its file goes
+/// back to staging, with no row written.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn an_amplicon_sequence_registration_waits_for_the_lake_lock() {
+    prepare_amplicon_and_assembly_tables();
+    let feature: i64 = 978_001;
+    let ticket: i64 = 978_000_000 + std::process::id() as i64 * 10;
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+    let conn = attached_writer(&connstr, &data_path);
+    conn.execute_batch(&format!(
+        "DELETE FROM qiita_lake.amplicon_sequence WHERE feature_idx = {feature}"
+    ))
+    .unwrap();
+    let (staging, payload) = amplicon_sequence_payload(&[(feature, "AAAC")], ticket);
+
+    let holder = LakeLocks::new(connstr.clone());
+    let mut held = holder.session("the test holder").unwrap();
+    held.lock_global().unwrap();
+    let refused = register_files(
+        &|| Ok(&conn),
+        &LakeLocks::with_budget(connstr, std::time::Duration::from_millis(500)),
+        &data_path,
+        std::path::Path::new("/"),
+        &payload,
+    )
+    .expect_err("an amplicon_sequence registration ran without the lake lock");
+    drop(held);
+
+    assert_eq!(
+        refused.code(),
+        tonic::Code::Unavailable,
+        "{}",
+        refused.message()
+    );
+    assert!(
+        refused.message().contains("moved back to staging"),
+        "{}",
+        refused.message()
+    );
+    assert!(staging.path().join("amplicon_sequence.parquet").exists());
+    assert_eq!(amplicon_sequences(&conn, &[feature]), vec![]);
+}
+
+/// A sylph profile staged for registration: one row per genome in `genomes`, for
+/// one `(prep_sample_idx, processing_idx)` run.
+#[cfg(feature = "integration")]
+fn sylph_profile_payload(
+    prep_sample_idx: i64,
+    processing_idx: i64,
+    genomes: &[i64],
+    ticket: i64,
+) -> (tempfile::TempDir, auth::ActionPayload) {
+    let staging = tempfile::tempdir().unwrap();
+    let values = genomes
+        .iter()
+        .map(|g| format!("({g}::BIGINT)"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Connection::open_in_memory()
+        .unwrap()
+        .execute_batch(&format!(
+            "COPY (SELECT {prep_sample_idx}::BIGINT AS prep_sample_idx, \
+                    {processing_idx}::BIGINT AS processing_idx, g AS genome_idx, \
+                    50.0::DOUBLE AS sequence_abundance, 50.0::DOUBLE AS taxonomic_abundance, \
+                    0.99::DOUBLE AS adjusted_ani, 0.98::DOUBLE AS naive_ani, \
+                    3.0::DOUBLE AS eff_cov, NULL::BIGINT AS kmers_reassigned \
+                    FROM (VALUES {values}) t(g)) \
+             TO '{}' (FORMAT PARQUET)",
+            staging.path().join("sylph_profile.parquet").display()
+        ))
+        .unwrap();
+    let payload = auth::ActionPayload {
+        action: "register_files".to_string(),
+        staging_dir: staging.path().to_str().unwrap().to_string(),
+        files: [(
+            "sylph_profile.parquet".to_string(),
+            "sylph_profile".to_string(),
+        )]
+        .into_iter()
+        .collect(),
+        work_ticket_idx: ticket,
+    };
+    (staging, payload)
+}
+
+/// A sylph run registered again replaces its own rows, keyed on
+/// `(prep_sample_idx, processing_idx)`: the second registration's genomes stand
+/// in for the first's, and another run of the same prep_sample keeps its rows.
+#[test]
+#[serial_test::serial]
+#[cfg(feature = "integration")]
+fn a_sylph_profile_re_registration_replaces_its_run() {
+    let data_path = crate::test_catalog::data_path();
+    let conn = attached_writer(&crate::test_catalog::connstr(), &data_path);
+    ducklake::ensure_sylph_tables(&conn).unwrap();
+    ducklake::ensure_registered_file_table(&conn).unwrap();
+    let prep = 979_000_000 + (std::process::id() as i64 % 1000) * 10;
+    let register = |payload: &auth::ActionPayload| {
+        register_files(
+            &|| Ok(&conn),
+            &test_locks(),
+            &data_path,
+            std::path::Path::new("/"),
+            payload,
+        )
+        .unwrap()
+    };
+    let (_a, first) = sylph_profile_payload(prep, 1, &[10, 20, 30], prep);
+    let (_b, other_run) = sylph_profile_payload(prep, 2, &[10], prep + 1);
+    let (_c, again) = sylph_profile_payload(prep, 1, &[20, 40], prep + 2);
+    register(&first);
+    register(&other_run);
+    register(&again);
+    let genomes = |processing_idx: i64| -> Vec<i64> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT genome_idx FROM qiita_lake.sylph_profile \
+                 WHERE prep_sample_idx = ? AND processing_idx = ? ORDER BY genome_idx",
+            )
+            .unwrap();
+        stmt.query_map(duckdb::params![prep, processing_idx], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(genomes(1), vec![20, 40]);
+    assert_eq!(genomes(2), vec![10]);
 }

@@ -82,6 +82,8 @@ PATH_REFERENCE_HOST_CONTIG_FLAG_UNFLAG = "/{reference_idx}/host-contig-flag/unfl
 # Derive a new host reference from this one, minus its active host contig flags (a
 # verb segment: it creates a different reference), and read where one came from.
 PATH_REFERENCE_DERIVE = "/{reference_idx}/derive"
+# Derive a new reference holding only the named genomes of this one.
+PATH_REFERENCE_DERIVE_GENOME_SUBSET = "/{reference_idx}/derive-genome-subset"
 PATH_REFERENCE_DERIVATION = "/{reference_idx}/derivation"
 # Resolve a genome to its member features (feature_idx + accession) within one
 # reference — the inverse of export_member_genome, keyed on (reference_idx,
@@ -105,6 +107,9 @@ PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID = "/{reference_idx}/phylogeny/mint-edge-id
 # Operator: mark a registered or retired krepp build removed. A verb segment on one
 # index row. Param path, 4 segments, no literal shadow.
 PATH_REFERENCE_INDEX_REMOVE = "/{reference_idx}/index/{reference_index_idx}/remove"
+# Operator: delete one sylph database of the reference, row and file. Param path, 3
+# segments, no literal shadow.
+PATH_REFERENCE_SYLPH_DATABASE_BY_IDX = "/{reference_idx}/sylph-database/{reference_index_idx}"
 # Operator: the assembly runs whose placement on the reference's active krepp build is
 # current for the krepp that the control plane links. Param path, 3 segments, no
 # literal shadow.
@@ -125,6 +130,7 @@ URL_REFERENCE_HOST_CONTIG_FLAG_UNFLAG = (
     f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_HOST_CONTIG_FLAG_UNFLAG}"
 )
 URL_REFERENCE_DERIVE = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_DERIVE}"
+URL_REFERENCE_DERIVE_GENOME_SUBSET = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_DERIVE_GENOME_SUBSET}"
 URL_REFERENCE_DERIVATION = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_DERIVATION}"
 URL_REFERENCE_GENOME_MEMBER = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MEMBER}"
 URL_REFERENCE_GENOME_MAP = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_GENOME_MAP}"
@@ -133,6 +139,9 @@ URL_REFERENCE_PHYLOGENY_MINT_EDGE_ID = (
     f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_PHYLOGENY_MINT_EDGE_ID}"
 )
 URL_REFERENCE_INDEX_REMOVE = f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_INDEX_REMOVE}"
+URL_REFERENCE_SYLPH_DATABASE_BY_IDX = (
+    f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_SYLPH_DATABASE_BY_IDX}"
+)
 URL_REFERENCE_PLACEMENT_RUN_CURRENT = (
     f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_PLACEMENT_RUN_CURRENT}"
 )
@@ -163,6 +172,16 @@ PATH_PREP_PROTOCOL_PREFIX = "/prep-protocol"
 PATH_PREP_PROTOCOL_ROOT = ""  # list against the prefix itself
 
 URL_PREP_PROTOCOL_PREFIX = f"{API_PREFIX}{PATH_PREP_PROTOCOL_PREFIX}"
+
+# =============================================================================
+# /missing-value-reason/*
+# =============================================================================
+
+PATH_MISSING_VALUE_REASON_PREFIX = "/missing-value-reason"
+PATH_MISSING_VALUE_REASON_ROOT = ""  # list against the prefix itself
+
+URL_MISSING_VALUE_REASON_PREFIX = f"{API_PREFIX}{PATH_MISSING_VALUE_REASON_PREFIX}"
+URL_MISSING_VALUE_REASON_LIST = f"{URL_MISSING_VALUE_REASON_PREFIX}{PATH_MISSING_VALUE_REASON_ROOT}"
 
 
 # =============================================================================
@@ -205,6 +224,10 @@ class LibraryPrimitive(StrEnum):
     # derivation snapshotted. See
     # qiita_control_plane.actions.library.derive_host_membership.
     DERIVE_HOST_MEMBERSHIP = "derive-host-membership"
+    # Copy a genome-subset derived reference's membership from its source: the members
+    # linked to a genome its derivation snapshotted. See
+    # qiita_control_plane.actions.library.derive_genome_subset_membership.
+    DERIVE_GENOME_SUBSET_MEMBERSHIP = "derive-genome-subset-membership"
     # One assembly run's membership rows `(feature_idx, kind, bin_id, genome_idx)`, from
     # qiita.assembly_membership, for the placement steps. See
     # qiita_control_plane.actions.library.export_assembly_membership.
@@ -310,6 +333,12 @@ class LibraryPrimitive(StrEnum):
     # materializes the 'pending' rows for any workflow that declares it. See
     # qiita_control_plane.actions.library.finalize_amplicon_sample.
     FINALIZE_AMPLICON_SAMPLE = "finalize-amplicon-sample"
+    # Per-sample sylph profile completion: the terminal step of the sylph-profile
+    # workflow. Writes 'completed' into the qiita.sylph_sample gate for this ticket's
+    # (processing_idx, prep_sample). The runner materializes the 'pending' row for any
+    # workflow that declares it. See
+    # qiita_control_plane.actions.library.finalize_sylph_sample_gate.
+    FINALIZE_SYLPH_SAMPLE = "finalize-sylph-sample"
 
 
 # =============================================================================
@@ -360,9 +389,12 @@ URL_STEP_CANCEL = f"{URL_STEP_PREFIX}{PATH_STEP_CANCEL}"
 
 PATH_REFERENCE_ARTIFACT_PREFIX = "/reference-artifact"
 PATH_REFERENCE_ARTIFACT_BY_IDX = "/{reference_idx}"
+# One sylph database file, named by the ticket that built it.
+PATH_REFERENCE_ARTIFACT_SYLPH = "/{reference_idx}/sylph/{build_ticket_idx}"
 
 URL_REFERENCE_ARTIFACT_PREFIX = f"{API_PREFIX}{PATH_REFERENCE_ARTIFACT_PREFIX}"
 URL_REFERENCE_ARTIFACT_BY_IDX = f"{URL_REFERENCE_ARTIFACT_PREFIX}{PATH_REFERENCE_ARTIFACT_BY_IDX}"
+URL_REFERENCE_ARTIFACT_SYLPH = f"{URL_REFERENCE_ARTIFACT_PREFIX}{PATH_REFERENCE_ARTIFACT_SYLPH}"
 
 
 # =============================================================================
@@ -886,8 +918,6 @@ PATH_STUDY_BY_IDX = "/{study_idx}"
 # Bulk lookup by the natural key that the body names. POST (not GET) so the value
 # list rides in the body, which has no URL-line cap.
 PATH_STUDY_LOOKUP = "/lookup"
-# Deprecated in favor of PATH_STUDY_LOOKUP.
-PATH_STUDY_LOOKUP_BY_ACCESSION = "/lookup-by-accession"
 # Per-study access rows (qiita.study_access): list/grant against the study,
 # change-tier/revoke against one grantee's row.
 PATH_STUDY_ACCESS = "/{study_idx}/access"
@@ -896,7 +926,6 @@ PATH_STUDY_ACCESS_BY_PRINCIPAL = "/{study_idx}/access/{principal_idx}"
 URL_STUDY_PREFIX = f"{API_PREFIX}{PATH_STUDY_PREFIX}"
 URL_STUDY_BY_IDX = f"{URL_STUDY_PREFIX}{PATH_STUDY_BY_IDX}"
 URL_STUDY_LOOKUP = f"{URL_STUDY_PREFIX}{PATH_STUDY_LOOKUP}"
-URL_STUDY_LOOKUP_BY_ACCESSION = f"{URL_STUDY_PREFIX}{PATH_STUDY_LOOKUP_BY_ACCESSION}"
 URL_STUDY_ACCESS = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS}"
 URL_STUDY_ACCESS_BY_PRINCIPAL = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS_BY_PRINCIPAL}"
 
@@ -951,10 +980,7 @@ PATH_SEQUENCED_POOL_BY_IDX = "/{sequencing_run_idx}/sequenced-pool/{sequenced_po
 PATH_SEQUENCED_POOL_QC_REPORT = (
     "/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/qc-report"
 )
-# GET the pool's end-to-end processing rollup: the demux (bcl-convert) stage
-# state plus per-sample read-mask (host-masking) state bucketed into completed /
-# in-flight / no-data / failed / not-submitted counts, with `complete` (host
-# masking) and `fully_processed` (demux + masking) flags.
+# GET the pool's end-to-end processing rollup (`PoolCompletionStatus`).
 PATH_SEQUENCED_POOL_COMPLETION = (
     "/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/completion"
 )
@@ -1085,15 +1111,11 @@ PATH_BIOSAMPLE_STUDY_FIELD_BY_IDX = "/{study_idx}/biosample-field/{study_field_i
 
 PATH_BIOSAMPLE_PREFIX = "/biosample"
 PATH_BIOSAMPLE_BY_IDX = "/{biosample_idx}"
-# The studies that a biosample is actively linked to, with their accessions.
+# The studies that a biosample is actively linked to and the caller may read.
 PATH_BIOSAMPLE_STUDY_LIST = "/{biosample_idx}/study/list"
 # Bulk lookup by the natural key that the body names; POST for the reason
 # PATH_STUDY_LOOKUP gives.
 PATH_BIOSAMPLE_LOOKUP = "/lookup"
-# Deprecated in favor of PATH_BIOSAMPLE_LOOKUP.
-PATH_BIOSAMPLE_LOOKUP_BY_ACCESSION = "/lookup-by-accession"
-# Deprecated in favor of PATH_BIOSAMPLE_LOOKUP.
-PATH_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID = "/lookup-by-matrix-tube-id"
 # Resolve a pool roster (one row per pool item, naming its biosample and projects by
 # their identifiers) to biosample_idx + study links in one round trip; 422 lists
 # every row's problem.
@@ -1121,10 +1143,6 @@ URL_BIOSAMPLE_PREFIX = f"{API_PREFIX}{PATH_BIOSAMPLE_PREFIX}"
 URL_BIOSAMPLE_BY_IDX = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_BY_IDX}"
 URL_BIOSAMPLE_STUDY_LIST = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_STUDY_LIST}"
 URL_BIOSAMPLE_LOOKUP = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_LOOKUP}"
-URL_BIOSAMPLE_LOOKUP_BY_ACCESSION = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_LOOKUP_BY_ACCESSION}"
-URL_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID = (
-    f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID}"
-)
 URL_BIOSAMPLE_RESOLVE_ROSTER = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_RESOLVE_ROSTER}"
 URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT = f"{URL_BIOSAMPLE_PREFIX}{PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT}"
 
@@ -1270,16 +1288,24 @@ URL_PREP_SAMPLE_STUDY_FIELD_BY_IDX = f"{URL_STUDY_PREFIX}{PATH_PREP_SAMPLE_STUDY
 
 PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX = "/biosample-global-field"
 PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT = ""  # list against the prefix itself
+PATH_BIOSAMPLE_GLOBAL_FIELD_TERM = "/{internal_name}/term"
 PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX = "/prep-sample-global-field"
 PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT = ""  # list against the prefix itself
+PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM = "/{internal_name}/term"
 
 URL_BIOSAMPLE_GLOBAL_FIELD_PREFIX = f"{API_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX}"
 URL_BIOSAMPLE_GLOBAL_FIELD_LIST = (
     f"{URL_BIOSAMPLE_GLOBAL_FIELD_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT}"
 )
+URL_BIOSAMPLE_GLOBAL_FIELD_TERM = (
+    f"{URL_BIOSAMPLE_GLOBAL_FIELD_PREFIX}{PATH_BIOSAMPLE_GLOBAL_FIELD_TERM}"
+)
 URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX = f"{API_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}"
 URL_PREP_SAMPLE_GLOBAL_FIELD_LIST = (
     f"{URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT}"
+)
+URL_PREP_SAMPLE_GLOBAL_FIELD_TERM = (
+    f"{URL_PREP_SAMPLE_GLOBAL_FIELD_PREFIX}{PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM}"
 )
 
 # =============================================================================

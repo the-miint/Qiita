@@ -229,8 +229,8 @@ async def _reconstruct_completed_outputs(
 def _reconstruct_action_outputs(entry: WorkflowAction, attempt_workspace: Path) -> dict[str, Any]:
     """Deterministic output paths an `action:` primitive wrote, for resume.
     The minting primitives contribute a binding (the feature-map Parquet each wrote
-    into its workspace), as do export-subject-genome-map and derive-host-membership
-    (its roster); the other primitives
+    into its workspace), as do export-subject-genome-map and the two derive-*-membership
+    primitives (their roster); the other primitives
     produce no bound output.
     (`plan-shards` is handled separately in `_reconstruct_completed_outputs` —
     its bindings come from the DB, not a scratch path.)
@@ -252,7 +252,10 @@ def _reconstruct_action_outputs(entry: WorkflowAction, attempt_workspace: Path) 
         return {entry.outputs[0]: attempt_workspace / MINT_GENE_FEATURES_OUTPUT_BASENAME}
     if entry.name == LibraryPrimitive.EXPORT_SUBJECT_GENOME_MAP:
         return {entry.outputs[0]: attempt_workspace / SUBJECT_GENOME_MAP_OUTPUT_BASENAME}
-    if entry.name == LibraryPrimitive.DERIVE_HOST_MEMBERSHIP:
+    if entry.name in (
+        LibraryPrimitive.DERIVE_HOST_MEMBERSHIP,
+        LibraryPrimitive.DERIVE_GENOME_SUBSET_MEMBERSHIP,
+    ):
         return {entry.outputs[0]: attempt_workspace / DERIVATION_ROSTER_OUTPUT_BASENAME}
     if entry.name == LibraryPrimitive.EXPORT_ASSEMBLY_MEMBERSHIP:
         return {entry.outputs[0]: attempt_workspace / ASSEMBLY_MEMBERSHIP_OUTPUT_BASENAME}
@@ -648,10 +651,13 @@ async def _run_action_primitive(
         )
         return {entry.outputs[0]: subject_genome_map_path}
 
-    if entry.name == LibraryPrimitive.DERIVE_HOST_MEMBERSHIP:
+    if entry.name in (
+        LibraryPrimitive.DERIVE_HOST_MEMBERSHIP,
+        LibraryPrimitive.DERIVE_GENOME_SUBSET_MEMBERSHIP,
+    ):
         if entry.inputs:
             raise RuntimeError(f"{entry.name} takes no inputs; got {entry.inputs!r}")
-        roster_path = await LIBRARY[LibraryPrimitive.DERIVE_HOST_MEMBERSHIP](
+        roster_path = await LIBRARY[entry.name](
             ctx.pool,
             ctx.scope_target["reference_idx"],
             int(bound["source_reference_idx"]),
@@ -961,6 +967,18 @@ async def _run_action_primitive(
             ) from exc
         return {}
 
+    if entry.name == LibraryPrimitive.FINALIZE_SYLPH_SAMPLE:
+        # Terminal step of the sylph-profile workflow. No file inputs: prep_sample_idx
+        # from the scope target, processing_idx from `bound`, for the reason the
+        # assembly gate's arm above reads it there.
+        _require_scope(entry.name, ctx.scope_target, ScopeTargetKind.PREP_SAMPLE)
+        await LIBRARY[LibraryPrimitive.FINALIZE_SYLPH_SAMPLE](
+            ctx.pool,
+            processing_idx=bound[PROCESSING_IDX_BINDING],
+            prep_sample_idx=ctx.scope_target["prep_sample_idx"],
+        )
+        return {}
+
     if entry.name == LibraryPrimitive.FINALIZE_ALIGNMENT_SAMPLE:
         # Terminal step of a prep_sample-scoped alignment workflow (align-denovo):
         # flip this sample's alignment_sample gate to 'completed'. No file inputs:
@@ -1034,9 +1052,9 @@ async def _run_action_primitive(
         # Idempotent block replace: delete this block's exact read_mask footprint
         # BEFORE register-files re-writes it, so a re-run (retry, or a resubmitted
         # block covering the same footprint) never double-counts. Exact by
-        # construction (per-member OR), so a split sample's sibling-block rows
-        # survive. No file inputs: block_idx from the scope target, mask_idx from
-        # the ticket (runner-bound above for the block branch).
+        # construction, so a split sample's sibling-block rows survive. No file
+        # inputs: block_idx from the scope target, mask_idx from the ticket
+        # (runner-bound above for the block branch).
         _require_scope(entry.name, ctx.scope_target, ScopeTargetKind.BLOCK)
         await LIBRARY[LibraryPrimitive.DELETE_READ_MASK_BLOCK](
             ctx.pool,
@@ -1068,10 +1086,10 @@ async def _run_action_primitive(
         # Idempotent block replace (align): delete this block's exact alignment
         # footprint BEFORE register-files re-writes it, so a re-run (retry, or a
         # resubmitted block covering the same footprint) never double-counts. Exact
-        # by construction (per-member OR) and feature_idx-agnostic (all of a read's
-        # alignment rows go), so a split sample's sibling-block rows survive. No
-        # file inputs: block_idx from the scope target, alignment_idx from the
-        # ticket (runner-bound above for the align block branch).
+        # by construction and feature_idx-agnostic (all of a read's alignment rows
+        # go), so a split sample's sibling-block rows survive. No file inputs:
+        # block_idx from the scope target, alignment_idx from the ticket
+        # (runner-bound above for the align block branch).
         _require_scope(entry.name, ctx.scope_target, ScopeTargetKind.BLOCK)
         await LIBRARY[LibraryPrimitive.DELETE_ALIGNMENT_BLOCK](
             ctx.pool,

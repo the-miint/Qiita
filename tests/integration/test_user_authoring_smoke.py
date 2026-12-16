@@ -31,6 +31,7 @@ import httpx
 import pytest
 from qiita_common.api_paths import URL_UPLOAD_PREFIX
 from qiita_common.models import WorkTicketState
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 from qiita_control_plane.testing.unique_names import unique_ena_accession
 
@@ -100,7 +101,7 @@ def _invoke_cli(base_url: str, token: str, *args: str) -> subprocess.CompletedPr
             base_url,
             *args,
         ],
-        env={**os.environ, "QIITA_TOKEN": token},
+        env={**os.environ, QIITA_TOKEN_ENV: token},
         capture_output=True,
         text=True,
         timeout=30,

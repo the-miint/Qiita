@@ -26,8 +26,8 @@ from qiita_common.models import (
 
 from qiita_control_plane.testing.db_seeds import (
     NCBI_TAXONOMY_HUMAN_TERM_ID,
+    delete_derived_reference_graph,
     delete_host_filter_profile,
-    delete_host_reference_graph,
     fetch_ncbi_taxonomy_term,
     respond_during_reference_delete,
     seed_host_filter_profile,
@@ -196,7 +196,7 @@ async def repoint(role_keyed_clients):
     yield {**role_keyed_clients, **refs, "profile_idx": profile_idx}
 
     await delete_host_filter_profile(pool, profile_idx)
-    await delete_host_reference_graph(pool, list(refs.values()))
+    await delete_derived_reference_graph(pool, list(refs.values()))
 
 
 _NO_RYPE = f"no {HOST_FILTER_INDEX_TYPE_RYPE!r} index"
@@ -375,7 +375,7 @@ async def test_a_repoint_waits_out_a_delete_of_the_build_it_names(repoint):
             lambda: repoint["admin"].patch(_profile_url(repoint), json=_body(doomed, None)),
         )
     finally:
-        await delete_host_reference_graph(pool, [doomed])
+        await delete_derived_reference_graph(pool, [doomed])
     assert resp.status_code == 422, resp.text
     assert "not found" in resp.json()["detail"]
     assert (await _profile_row(repoint))["rype_reference_idx"] == repoint["old"]

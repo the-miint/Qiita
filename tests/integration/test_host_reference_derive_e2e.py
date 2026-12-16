@@ -216,7 +216,7 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
     tmp_path,
 ):
     from qiita_compute_orchestrator.jobs import (
-        reference_derive,
+        _derived_taxonomy,
         reference_derive_chunks,
         reference_mask,
     )
@@ -225,7 +225,7 @@ async def test_a_derived_host_reference_stops_masking_its_flagged_contigs(
 
     monkeypatch.setenv("PATH_DERIVED", str(tmp_path / "derived"))
     monkeypatch.setattr(
-        reference_derive,
+        _derived_taxonomy,
         "open_reference_taxonomy_stream",
         signed_stream_opener(data_plane, TAXONOMY_SOURCE_TABLE, "reference_taxonomy"),
     )

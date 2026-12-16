@@ -372,6 +372,37 @@ def test_every_mint_features_entry_binds_manifest():
                 assert s.inputs == ["manifest"], f"{a.action_id}: mint-features got {s.inputs!r}"
 
 
+def test_ingest_registry_matches_the_on_disk_workflows():
+    """Every INGEST_ACTIONS row names an on-disk action of its scope's target_kind,
+    and each roster key is a required array of `{prep_sample_idx, ...}` entries in
+    every version's context_schema: the empty-ingest proof reads the roster there."""
+    from pathlib import Path
+
+    from qiita_common.actions import INGEST_ACTIONS, IngestScope
+    from qiita_common.models import ScopeTargetKind
+
+    from qiita_control_plane.actions import load_actions
+
+    target_kind = {
+        IngestScope.PER_SAMPLE: ScopeTargetKind.PREP_SAMPLE,
+        IngestScope.POOL: ScopeTargetKind.SEQUENCED_POOL,
+    }
+    actions = load_actions(Path(__file__).resolve().parents[2] / "workflows")
+    for ingest in INGEST_ACTIONS:
+        versions = [a for a in actions if a.action_id == ingest.action_id]
+        assert versions, f"{ingest.action_id} has no workflow on disk"
+        for action in versions:
+            label = f"{action.action_id} {action.version}"
+            assert action.target_kind == target_kind[ingest.scope], label
+            if ingest.roster_key is None:
+                continue
+            schema = action.context_schema
+            assert ingest.roster_key in schema["required"], label
+            roster = schema["properties"][ingest.roster_key]
+            assert roster["type"] == "array", label
+            assert "prep_sample_idx" in roster["items"]["required"], label
+
+
 def test_load_actions_loads_on_disk_golay_demux_yaml():
     """`workflows/golay-demux/1.0.0.yaml` loads with the ingest shape:
     sequenced_pool-scoped; context REQUIRES bcl_input_dir + amplicon + barcode_map
@@ -379,17 +410,21 @@ def test_load_actions_loads_on_disk_golay_demux_yaml():
     bcl_convert_prep → bcl_convert → golay_demux → register-files."""
     from pathlib import Path
 
+    from qiita_common.actions import GOLAY_DEMUX_ACTION_ID
     from qiita_common.models import ScopeTargetKind
 
     from qiita_control_plane.actions import load_actions
+    from qiita_control_plane.cli.user.amplicon import _GOLAY_DEMUX_ACTION_VERSION
 
     actions = load_actions(Path(__file__).resolve().parents[2] / "workflows")
     by_id = {a.action_id: a for a in actions}
-    assert "golay-demux" in by_id, "workflows/golay-demux/1.0.0.yaml must load"
-    golay = by_id["golay-demux"]
+    assert GOLAY_DEMUX_ACTION_ID in by_id, "workflows/golay-demux/1.0.0.yaml must load"
+    golay = by_id[GOLAY_DEMUX_ACTION_ID]
 
     assert golay.target_kind == ScopeTargetKind.SEQUENCED_POOL
     assert golay.version == "1.0.0"
+    # `qiita submit-golay-demux` submits against this pinned version.
+    assert _GOLAY_DEMUX_ACTION_VERSION == golay.version
     assert golay.context_schema["required"] == [
         "bcl_input_dir",
         "amplicon",
@@ -881,8 +916,14 @@ def test_load_actions_loads_on_disk_local_host_reference_add_yaml():
             {"bin_map", "manifest", "feature_map", "genomes_dir"},
         ),
         ("DERIVE_HOST_MEMBERSHIP", set()),
+        ("DERIVE_GENOME_SUBSET_MEMBERSHIP", set()),
     ],
-    ids=["write-membership", "write-assembly-membership", "derive-host-membership"],
+    ids=[
+        "write-membership",
+        "write-assembly-membership",
+        "derive-host-membership",
+        "derive-genome-subset-membership",
+    ],
 )
 def test_every_library_primitive_step_declares_the_runner_contract_inputs(primitive, required):
     """Every on-disk step for these primitives must declare `inputs:` exactly the
@@ -1302,12 +1343,11 @@ def test_load_actions_loads_on_disk_bcl_convert_yaml():
     # its action_id or version without the CLI following, the bundled flow
     # would 404 against a non-existent action at submit time. Fail here at
     # build time instead.
-    from qiita_control_plane.cli.user import (
-        _BCL_CONVERT_ACTION_ID,
-        _BCL_CONVERT_ACTION_VERSION,
-    )
+    from qiita_common.actions import BCL_CONVERT_ACTION_ID
 
-    assert _BCL_CONVERT_ACTION_ID == bcl.action_id == "bcl-convert"
+    from qiita_control_plane.cli.user.pool import _BCL_CONVERT_ACTION_VERSION
+
+    assert BCL_CONVERT_ACTION_ID == bcl.action_id == "bcl-convert"
     assert _BCL_CONVERT_ACTION_VERSION == bcl.version == "1.0.0"
 
     step_names = [s.name for s in bcl.steps]
@@ -1401,10 +1441,9 @@ def test_load_actions_loads_on_disk_download_ena_study_yaml():
     # Pin the submit helper's hardcoded action_id/version against the YAML the
     # operator's deploy syncs into qiita.action — mirrors the bcl-convert pin
     # above. A drift here would submit tickets against a non-existent action.
-    from qiita_control_plane.ena_import import (
-        DOWNLOAD_ENA_STUDY_ACTION_ID,
-        DOWNLOAD_ENA_STUDY_ACTION_VERSION,
-    )
+    from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
+
+    from qiita_control_plane.ena_import import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 
     assert DOWNLOAD_ENA_STUDY_ACTION_ID == dl.action_id == "download-ena-study"
     assert DOWNLOAD_ENA_STUDY_ACTION_VERSION == dl.version == "1.0.0"

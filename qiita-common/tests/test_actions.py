@@ -122,8 +122,9 @@ def test_duplicate_step_names_rejected():
     assert "duplicate step name" in str(exc_info.value)
 
 
-def test_assembly_gate_without_a_threaded_processing_idx_rejected():
-    """An action declaring `finalize-assembly-sample` must thread `processing_idx`
+@pytest.mark.parametrize("gate", ["finalize-assembly-sample", "finalize-sylph-sample"])
+def test_processing_keyed_gate_without_a_threaded_processing_idx_rejected(gate):
+    """An action declaring a gate keyed on `processing_idx` must thread it
     through some step's `params:`; without it the runner mints no run identity and
     the gate row has no key. Rejected at construction, which covers both the YAML
     load and the qiita.action reconstruction."""
@@ -138,7 +139,7 @@ def test_assembly_gate_without_a_threaded_processing_idx_rejected():
     kwargs = _minimal_action_kwargs()
     kwargs["steps"] = [
         {"step": "assemble", **step},
-        {"action": "finalize-assembly-sample"},
+        {"action": gate},
     ]
     with pytest.raises(ValidationError) as exc_info:
         ActionDefinition(**kwargs)
@@ -146,10 +147,10 @@ def test_assembly_gate_without_a_threaded_processing_idx_rejected():
 
     kwargs["steps"] = [
         {"step": "assemble", "params": {"processing_idx": "processing_idx"}, **step},
-        {"action": "finalize-assembly-sample"},
+        {"action": gate},
     ]
     threaded = ActionDefinition(**kwargs)
-    assert threaded.steps[-1].name == "finalize-assembly-sample"
+    assert threaded.steps[-1].name == gate
 
     # The requirement rides on the gate entry, not on the workflow: an action with
     # neither is untouched.
@@ -1015,3 +1016,39 @@ def test_as_flat_rejects_the_lookup_population():
     )
     with pytest.raises(AssertionError, match="lookup population"):
         br.as_flat()
+
+
+def test_ingest_registry_derives_its_id_sets():
+    """The per-sample ids and the demux ids are read off INGEST_ACTIONS, and the
+    ENA download, which reads live pool membership, is neither."""
+    from qiita_common.actions import (
+        BAM_TO_PARQUET_ACTION_ID,
+        BCL_CONVERT_ACTION_ID,
+        DOWNLOAD_ENA_STUDY_ACTION_ID,
+        FASTQ_TO_PARQUET_ACTION_ID,
+        GOLAY_DEMUX_ACTION_ID,
+        INGEST_ACTIONS,
+        PER_SAMPLE_INGEST_ACTION_IDS,
+        POOL_DEMUX_ACTION_IDS,
+    )
+
+    per_sample = {FASTQ_TO_PARQUET_ACTION_ID, BAM_TO_PARQUET_ACTION_ID}
+    assert set(PER_SAMPLE_INGEST_ACTION_IDS) == per_sample
+    assert set(POOL_DEMUX_ACTION_IDS) == {BCL_CONVERT_ACTION_ID, GOLAY_DEMUX_ACTION_ID}
+    by_id = {a.action_id: a for a in INGEST_ACTIONS}
+    assert len(by_id) == len(INGEST_ACTIONS)
+    assert by_id[DOWNLOAD_ENA_STUDY_ACTION_ID].proves_empty is False
+
+
+@pytest.mark.parametrize(
+    ("scope", "roster_key", "proves_empty", "match"),
+    [
+        ("per_sample", "sample_map", True, "per-sample ingest has no roster"),
+        ("pool", None, True, "without a roster cannot prove empty"),
+    ],
+)
+def test_ingest_action_refuses_an_inconsistent_row(scope, roster_key, proves_empty, match):
+    from qiita_common.actions import IngestAction, IngestScope
+
+    with pytest.raises(ValueError, match=match):
+        IngestAction("x", IngestScope(scope), roster_key, proves_empty=proves_empty)

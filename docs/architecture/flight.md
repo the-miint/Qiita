@@ -15,7 +15,8 @@ Client interfaces are the user-facing layer through which researchers and system
 - **DoGet**: select by key (table + integer identifiers encoded in signed Flight ticket)
 - **DoPut**: upload data (stream RecordBatches to shared filesystem via FlightDescriptor, authorized by signed action token)
 - **DoAction**: register file (`ducklake_add_data_files`), delete by key, insert-from-processing-method (authorized by signed action token)
-- **`count_doget`** (DoAction, authorized by a DoGet ticket): how many rows a DoGet of the same ticket streams. Every DoGet consumer, in jobs, the control plane and the CLIs, opens its stream through `qiita_common.flight_stream` and fails when the stream delivered a different number, which catches a stream that ends short without an error.
+- **Row count**: a DoGet ends with an empty batch whose `app_metadata` holds the number of rows the stream held (`DOGET_ROW_COUNT_KEY` in `flight_service/doget.rs`). Every DoGet consumer, in jobs, the control plane and the CLIs, opens its stream through `qiita_common.flight_stream` and fails when that message is missing or names a different number, which catches a stream that ends short without an error. A stream that fails sends its error instead.
+- **`count_doget`** (DoAction, authorized by a DoGet ticket): how many rows a DoGet of the same ticket streams, without streaming them. The masked-read export compares it with a file already on disk; clients that predate the row-count message still check their streams against it.
 
 ### Concurrency bound
 
@@ -62,7 +63,9 @@ it is derived from that filesystem's free space; else it is a 4GiB default
 order off, so a DoGet's rows arrive in no defined order; a client that needs one
 orders them itself. A DoAction that writes to the lake runs instead on one
 thread with order on, so what it writes keeps its source's order (`LakeWriter`
-in `qiita-data-plane/src/pool.rs` says why one thread). The size is a catalog budget
+in `qiita-data-plane/src/pool.rs` says why one thread); a DELETE, which adds no
+data rows, runs at the pool's threads.
+The size is a catalog budget
 too: each attached connection holds one lake-Postgres backend for as long as it
 lives, each of up to `LOCK_SESSIONS` lake lock sessions (`qiita-data-plane/src/lake_locks.rs`)
 holds one more while it is open, and every data-plane process on every host draws on
@@ -118,7 +121,7 @@ into a 422 with a useful message, and the data plane's is the defense-in-depth
 that keeps a signed name out of interpolated SQL, the same argument
 `ALLOWED_FILTER_COLUMNS` makes for the filter.
 
-**Two tables are projectable, and only `alignment_visible` *requires* a column
+**Three tables are projectable, and only `alignment_visible` *requires* a column
 list.** The rule per table is `PROJECTION_RULES` in
 `qiita-data-plane/src/flight_service/query.rs`, mirrored at the signer. Every
 other DoGet table streams `SELECT *` and rejects a list rather than ignoring one.
@@ -130,6 +133,10 @@ narrowed to the named columns, and the projection reaches the `read` scan inside
 the macro, so the scan skips the sequences and qualities too
 (`a_read_masked_projection_reaches_the_read_scan`).
 
+`reference_sequences` takes an optional list too, for consumers that read only
+lengths: `sequence_hash` is most of its bytes. A ticket without a list streams the
+whole shape, for a caller that reads `sequence_hash`.
+
 The alignment surface requires a list because of one measured number: on a
 **HiFi** alignment payload of 716,187 rows (mean CIGAR ≈ 1,092 bytes), the Arrow
 stream was 775.6 MiB, of which `cigar` alone was 746.1 MiB (96.2%) and the six
@@ -138,9 +145,7 @@ combined. Serving that unprojected is ~26x the bytes. Two caveats the figure nee
 than "everything but `cigar`", so it is not a `cigar`-only saving; and the
 equivalent **short-read** shape was never measured — short-read CIGARs are
 near-degenerate, so expect a much smaller share there and do not quote 96% for
-it. Meanwhile the reference tables are broadly readable by design (mirroring the
-anonymous REST `GET /reference/{idx}`) and narrowing them would buy nothing
-measurable.
+it.
 
 **Changing a consumer's column set is a rollout-order decision.** The data plane
 must be restarted before, or with, the control plane that starts signing the new
@@ -154,16 +159,18 @@ For `alignment_visible` there is **no server-side default projection** — a tic
 without a column list is refused. Why is stated at the guard in `select_list_for`
 (`qiita-data-plane/src/flight_service/query.rs`).
 
-A consumer of either table owns its list as one constant and uses it twice — for
+A consumer of a projectable table owns its list as one constant and uses it twice — for
 the ticket and for the `SELECT` that it binds — so the two cannot drift.
 
 Allowlist constants: `PROJECTION_RULES` and its column lists
-(`ALIGNMENT_PROJECTION_COLUMNS`, `READ_MASKED_PROJECTION_COLUMNS`) in
+(`ALIGNMENT_PROJECTION_COLUMNS`, `READ_MASKED_PROJECTION_COLUMNS`,
+`REFERENCE_SEQUENCES_PROJECTION_COLUMNS`) in
 `qiita-data-plane/src/flight_service/query.rs`, and `_PROJECTION_COLUMNS` with
 `_PROJECTION_REQUIRED` in `qiita-control-plane/src/qiita_control_plane/auth/tickets.py`.
 Both are hand-copies (neither language can import the other) pinned by parity
 tests, and each Rust column list is also checked against the live shape that it
-projects: the `alignment_visible` schema, and a `DESCRIBE` of a `read_masked` call.
+projects: the `alignment_visible` schema, a `DESCRIBE` of a `read_masked` call, and
+the `reference_sequences` DDL in `qiita-data-plane/src/ducklake.rs`.
 
 ### Two mint paths for the alignment DoGet
 
@@ -258,9 +265,9 @@ reads the data plane's `reference_genome_map` surface, `reference_membership` jo
 the lake's `feature_genome` mirror ([reference data](reference-data.md#the-feature_genome-mirror)),
 and an assembly run's (`POST .../genome-map/doget`) reads its `assembly_genome_map`.
 A stream cut short is caught by its row count: the reference map's against the pair
-count the ticket route read from Postgres (`_stage_genome_map` in
-`cli/user/feature_table.py` says what else that count catches), and every stream's
-against the data plane's `count_doget`. A GG2-scale reference is millions
+count the ticket route read from Postgres (`qiita_common.genome_map` says what else that
+count and its checksum catch), and every stream's against the row count the data plane
+ends it with. A GG2-scale reference is millions
 of rows, and `routes/_helpers.GENOME_MAP_HARD_CAP` records which of the deploy's
 references already exceed the JSON form's cap.
 
@@ -394,7 +401,9 @@ serves the other kind of feature table: one whose values a run already stored, o
 (processed sample, feature), so the table is a selection rather than a computation. The
 methods that store values this way are `SOURCES` in `stored_feature_table.py`; amplicon
 is one. The request names a method, its parameters and a cohort, never a run; the
-control plane chooses the method's matching runs. Because nothing has to be computed
+control plane chooses the method's matching runs, and refuses runs whose features do not
+compare (`Source.merge_keys`, `Source.reference_keys`). A reference among the parameters
+is named, and reported back, by its public `(name, version)`. Because nothing has to be computed
 over the cohort, it reads the values over Flight, relabels them in its own DuckDB
 through the same `qiita_common.analytic` relabel the client-side table uses
 (`ft.FEATURE_AXIS` here, `ft.GENOME_AXIS` there), and answers one Arrow IPC stream: a

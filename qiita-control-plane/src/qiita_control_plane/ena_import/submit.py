@@ -15,12 +15,12 @@ disallow-without-delete checks are never duplicated here.
 
 from __future__ import annotations
 
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.models import ScopeTargetKind, WorkTicketCreateRequest
 from qiita_common.work_ticket_constants import ENA_RUN_ACCESSIONS_KEY
 
-# action_id + version for the download-ena-study workflow. Pinned here so a
-# caller can't drift from the workflow YAML the deploy syncs into qiita.action.
-DOWNLOAD_ENA_STUDY_ACTION_ID = "download-ena-study"
+# The download-ena-study version submitted. Pinned here so a caller can't drift
+# from the workflow YAML the deploy syncs into qiita.action.
 DOWNLOAD_ENA_STUDY_ACTION_VERSION = "1.0.0"
 
 

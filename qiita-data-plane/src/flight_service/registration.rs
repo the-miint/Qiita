@@ -12,6 +12,7 @@ use crate::auth;
 use crate::lake_locks::LakeLocks;
 use crate::pool::LakeWriter;
 
+use super::query::member_of;
 use super::QiitaFlightService;
 
 impl QiitaFlightService {
@@ -78,7 +79,8 @@ impl QiitaFlightService {
 /// concatenated — neither strand, and a length that matches nothing. With it a
 /// reader gets one coherent sequence that `sequence_length_bp` describes.
 /// Nothing records which chunk arrived in which load, so keeping the older
-/// strand instead is not expressible.
+/// strand instead is not expressible for a chunked table. `amplicon_sequence` is
+/// not chunked, and keeps the older strand (`KEEP_STORED_TABLE`).
 ///
 /// The incoming file is taken whole: it is a single load, self-consistent by
 /// construction, so no chunk of one strand lands beside a chunk of another. A
@@ -150,11 +152,48 @@ const REPLACE_KEY_TABLES: &[ReplaceKey] = &[
         "amplicon_membership",
         &["prep_sample_idx", "processing_idx"],
     ),
-    // amplicon's ASV sequences (bytes inline, no chunk table — an ASV is short):
-    // keyed on feature_idx, replaced (not appended) so a re-load of the same ASV
-    // converges.
-    ReplaceKey::own("amplicon_sequence", &["feature_idx"]),
+    // A sylph profile's rows: `sylph_profile` derives the run's rows for its one
+    // prep_sample from its own workspace, and a re-run resolves to the same
+    // processing_idx. A profile with no rows registers nothing (the job raises
+    // StepNoData), so the table is never empty where it is registered.
+    ReplaceKey::own("sylph_profile", &["prep_sample_idx", "processing_idx"]),
 ];
+
+/// The one lake table whose incoming rows are copied in rather than attached,
+/// keeping the row the lake already holds for a `feature_idx`.
+///
+/// A feature table publishes each ASV's sequence and md5 from this row, and an
+/// ASV and its reverse complement share a `feature_idx` (`REPLACE_KEY_TABLES`
+/// says why), so a later load must not swap in the other strand. Attaching the
+/// file would keep both rows, so `keep_stored_sql` inserts only the features the
+/// lake does not hold, and the file is removed once that commits. The table is
+/// one short row per ASV.
+///
+/// A stored row with no `sequence` is replaced: an amplicon run before ASVs were
+/// stored inline left its rows' bytes in a chunk table, and the column was added
+/// NULL to those rows (`ducklake::ensure_amplicon_tables`). The lake lock keeps
+/// two loads of a new ASV from both inserting it. If a writer's lock session ends
+/// before its COMMIT, the repair DELETE, which runs even when it matches no row,
+/// is what orders them: DuckLake fails a DELETE whose table another transaction
+/// inserted into (`crate::lake_locks`), and two inserts alone would both commit.
+/// So the repair cannot be dropped without another guard.
+const KEEP_STORED_TABLE: &str = "amplicon_sequence";
+
+/// The repair and the insert `KEEP_STORED_TABLE` runs per file, each binding its
+/// path. `amplicon_load` writes one row per `feature_idx`.
+fn keep_stored_sql() -> [String; 2] {
+    let t = KEEP_STORED_TABLE;
+    [
+        format!(
+            "DELETE FROM qiita_lake.{t} AS s USING read_parquet(?) AS f \
+             WHERE s.feature_idx = f.feature_idx AND s.sequence IS NULL"
+        ),
+        format!(
+            "INSERT INTO qiita_lake.{t} BY NAME SELECT f.* FROM read_parquet(?) AS f \
+             ANTI JOIN qiita_lake.{t} AS s USING (feature_idx)"
+        ),
+    ]
+}
 
 /// One `REPLACE_KEY_TABLES` entry.
 struct ReplaceKey {
@@ -301,9 +340,8 @@ fn replace_key_delete_sql(table: &str, keys: &[&str], n_files: usize) -> String 
 /// with a contiguous incoming key set: a whole registration transaction (lock
 /// UPDATE + replace-by-key DELETE + one `ducklake_add_data_files`, without the
 /// ledger INSERT) takes ~14 ms against a lake that already holds the incoming
-/// keys, ~7 ms when it does not. Those times were taken at the pool's threads, not
-/// at the one thread a lake write runs on (`pool::LakeWriter`); a 50M-row delete
-/// transaction measured 2.00 s at one thread against 1.32 s at six, locally.
+/// keys, ~7 ms when it does not, measured with the whole transaction at the pool's
+/// threads; only the DELETE runs at them (`pool::LakeWriter::delete_at_pool_threads`).
 /// Writers that delete from a replace-keyed table reach COMMIT one at a time
 /// (`crate::lake_locks`). This budget bounds a writer's retries after a lost
 /// COMMIT; it does not include time spent waiting for the lake locks.
@@ -438,11 +476,11 @@ pub(super) fn transact_with_retry<T>(
 /// What one `register_files` call did.
 #[derive(Debug)]
 struct Registration {
-    /// Permanent lake paths registered, in payload iteration order.
+    /// The lake paths the ledger records, in payload iteration order. A
+    /// `KEEP_STORED_TABLE` path names a file removed after the commit.
     registered: Vec<String>,
-    /// Rows the replace passes removed, per table — non-zero entries only. Empty
-    /// when no `REPLACE_KEY_TABLES` key this call carried was already in the lake
-    /// and this ticket had registered none of its `read` prep_samples before, and
+    /// Rows the replace passes and the `KEEP_STORED_TABLE` repair removed, per
+    /// table — non-zero entries only. Empty when none of them removed a row, and
     /// when the call answers a replay of a registration that already committed,
     /// whose removals nothing kept.
     ///
@@ -687,8 +725,8 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
     // `return_to_staging` moves the files back unless the ledger leaves that in
     // doubt, so the call can be made again with the same payload.
     //
-    // Registrations that touch a replace-keyed table are ordered by the lake locks
-    // taken below, and retry when they lose a COMMIT anyway.
+    // Registrations that touch a replace-keyed table or `KEEP_STORED_TABLE` are
+    // ordered by the lake locks taken below, and retry when they lose a COMMIT anyway.
     //
     // The loser's work is fully re-runnable — its files are already at the paths
     // `lake_dest_filename` minted and the delete+add is idempotent against whatever
@@ -725,13 +763,14 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
             Some((entry, dests))
         })
         .collect();
-    let takes_lock = !incoming.is_empty();
+    let takes_lock = !incoming.is_empty() || moved.iter().any(|(t, _)| t == KEEP_STORED_TABLE);
 
     // Every failure from here to the transaction leaves nothing committed, so the
     // moved files go back to staging and a redrive starts over.
     let unmove = |e: Status| return_to_staging(&placed, e, Ok(Ledgered::Nothing));
     let subject = format!("work_ticket_idx={}", payload.work_ticket_idx);
-    // Writers of a replace-keyed table hold the global lake lock exclusively
+    // Writers of a replace-keyed table, or of `KEEP_STORED_TABLE`, whose insert
+    // reads what the lake holds, hold the global lake lock exclusively
     // (`crate::lake_locks` says why, and what DuckLake counts as a conflict). The
     // writer that ran the checks and the moves is returned before the wait, so the
     // wait holds no pooled connection.
@@ -757,8 +796,8 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
     // paths are bound.
     let read_replace_sql = (!replace_read_files.is_empty()).then(|| {
         format!(
-            "DELETE FROM qiita_lake.read WHERE prep_sample_idx IN ({}) AND filename IN ({})",
-            sql_i64_list(&replace_read_prep_samples),
+            "DELETE FROM qiita_lake.read WHERE {} AND filename IN ({})",
+            member_of("prep_sample_idx", &replace_read_prep_samples),
             vec!["?"; replace_read_files.len()].join(", ")
         )
     });
@@ -797,19 +836,24 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
         payload.work_ticket_idx,
         |attempt| {
             let phase = std::time::Instant::now();
-
             // Replace-by-key runs as its OWN pass, ahead of every add: one statement
             // per target table over all the files headed for it, so no delete can
-            // touch a row this same registration already added.
+            // touch a row this same registration already added. The deletes run at
+            // the pool's threads (`LakeWriter::delete_at_pool_threads` says why).
             let mut replaced: BTreeMap<&'static str, usize> = BTreeMap::new();
             for (entry, dests) in &incoming {
                 let sql = replace_key_delete_sql(entry.table, entry.key, dests.len());
                 let params: Vec<&dyn duckdb::ToSql> =
                     dests.iter().map(|d| d as &dyn duckdb::ToSql).collect();
-                let deleted = conn.execute(&sql, params.as_slice()).map_err(|e| {
-                    let table = entry.table;
-                    Status::internal(format!("replace-by-key delete failed for {table}: {e}"))
-                })?;
+                let deleted = conn
+                    .delete_at_pool_threads(&sql, params.as_slice())
+                    .map_err(|e| {
+                        let table = entry.table;
+                        Status::internal(format!(
+                            "replace-by-key delete failed for {table}: {}",
+                            e.message()
+                        ))
+                    })?;
                 // Zero is the ordinary case (a first load, or a run whose features
                 // are all new) and says nothing; only a real supersede earns an entry.
                 if deleted > 0 {
@@ -821,9 +865,11 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
                     .iter()
                     .map(|file| file as &dyn duckdb::ToSql)
                     .collect();
-                let deleted = conn.execute(sql, params.as_slice()).map_err(|e| {
-                    Status::internal(format!("replace delete failed for read: {e}"))
-                })?;
+                let deleted = conn
+                    .delete_at_pool_threads(sql, params.as_slice())
+                    .map_err(|e| {
+                        Status::internal(format!("replace delete failed for read: {}", e.message()))
+                    })?;
                 if deleted > 0 {
                     replaced.insert("read", deleted);
                 }
@@ -833,15 +879,33 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
             let phase = std::time::Instant::now();
             let mut registered = Vec::new();
             for (table, dest) in &moved {
-                conn.execute(
-                    "CALL ducklake_add_data_files('qiita_lake', ?, ?)",
-                    duckdb::params![table, dest],
-                )
-                .map_err(|e| {
-                    Status::internal(format!(
-                        "ducklake_add_data_files failed for {table}/{dest}: {e}"
-                    ))
-                })?;
+                if table == KEEP_STORED_TABLE {
+                    let [repair, insert] = keep_stored_sql();
+                    let repaired = conn
+                        .delete_at_pool_threads(&repair, &[dest as &dyn duckdb::ToSql])
+                        .map_err(|e| {
+                            Status::internal(format!(
+                                "repair failed for {table}/{dest}: {}",
+                                e.message()
+                            ))
+                        })?;
+                    conn.execute(&insert, [dest]).map_err(|e| {
+                        Status::internal(format!("copy failed for {table}/{dest}: {e}"))
+                    })?;
+                    if repaired > 0 {
+                        *replaced.entry(KEEP_STORED_TABLE).or_default() += repaired;
+                    }
+                } else {
+                    conn.execute(
+                        "CALL ducklake_add_data_files('qiita_lake', ?, ?)",
+                        duckdb::params![table, dest],
+                    )
+                    .map_err(|e| {
+                        Status::internal(format!(
+                            "ducklake_add_data_files failed for {table}/{dest}: {e}"
+                        ))
+                    })?;
+                }
                 registered.push(dest.clone());
             }
             let add_ms = phase.elapsed().as_millis();
@@ -888,6 +952,14 @@ fn register_files<W: std::borrow::Borrow<LakeWriter>>(
     });
     // The locks are released only after the outcome is settled.
     drop(session);
+    if settled.is_ok() {
+        // A file left behind is an orphan `scripts/lake-gc.sh` reclaims.
+        for (_, dest) in moved.iter().filter(|(t, _)| t == KEEP_STORED_TABLE) {
+            if let Err(e) = std::fs::remove_file(dest) {
+                eprintln!("warning: could not remove the copied {dest}: {e}");
+            }
+        }
+    }
     settled
 }
 
@@ -1160,8 +1232,8 @@ fn ticket_read_files_in_lake(
     // `filename` is the data file each row is read from.
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT DISTINCT filename FROM qiita_lake.read WHERE prep_sample_idx IN ({})",
-            sql_i64_list(&wanted)
+            "SELECT DISTINCT filename FROM qiita_lake.read WHERE {}",
+            member_of("prep_sample_idx", &wanted)
         ))
         .map_err(lookup_failed)?;
     let files = stmt
@@ -1173,16 +1245,6 @@ fn ticket_read_files_in_lake(
         .flatten()
         .filter(|file| lake_file_ticket(file) == Some(work_ticket_idx))
         .collect())
-}
-
-/// Comma-separated `i64` literals for a SQL `IN (…)` list. The values are
-/// integers, so inlining them carries no injection surface.
-pub(super) fn sql_i64_list(values: &[i64]) -> String {
-    values
-        .iter()
-        .map(i64::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// The work ticket a lake data file was registered under, read from the

@@ -201,6 +201,7 @@ Provided by your DBA:
 
 - `qiita_miint` database with `qiita_miint_rw` role (used by the control plane)
 - `qiita_miint_lake` database with `qiita_miint_lake_rw` role (used by the data plane as DuckLake catalog), granted `pg_read_all_stats` (`GRANT pg_read_all_stats TO qiita_miint_lake_rw;`, as superuser) for `verify-deploy`'s `catalog-connections` row ([`data-plane-scaling.md`](data-plane-scaling.md#catalog-connections))
+- Postgres 16 or later on the `qiita_miint` server (`SHOW server_version_num` ≥ `160000`)
 - Network reachability from the deploy host to the Postgres host
 - **Postgres extensions enabled** in `qiita_miint`: `citext` (required by the auth migrations) and `btree_gist` (the `assembly_membership` one-genome-per-subject EXCLUDE constraint). Created by the DBA as superuser: `sudo -u postgres psql -d qiita_miint -c "CREATE EXTENSION IF NOT EXISTS citext; CREATE EXTENSION IF NOT EXISTS btree_gist;"`. Installing them here means no migration has to, which is why this step exists at all — though `btree_gist`'s migration will self-install it if you skip this (it is TRUSTED, and the `qiita_miint_rw` role holds `CREATE` on the database; that migration records the measurement). Doing it here keeps the deploy working if those grants are ever tightened. Keep this list current by grepping `qiita-control-plane/db/migrations/` for `CREATE EXTENSION` before each deploy.
 - **NTP** running on both the deploy host and the PG host. A `cli_login_code` CHECK constraint (`expires_at > created_at`) compares a Python-computed `expires_at` against a PG-computed `created_at`; clock drift larger than `CLI_LOGIN_CODE_TTL_SECONDS` (default 30s) violates it and produces a 500 on `/auth/handoff`. Standard `chronyd` setup on both hosts; verify with `chronyc tracking` and `timedatectl`.
@@ -277,6 +278,14 @@ The **device numbers** of `<persistent>/ducklake` and `<scratch>/ticket` /
 ([storage](../architecture/storage.md), "`PATH_SCRATCH` and `PATH_PERSISTENT` are
 separate filesystems"). Matching numbers mean both are on one mount; raise it with
 infra before going on.
+
+`PATH_DERIVED` (`<derived>` below) and `<scratch>/ticket`, by contrast, must be one filesystem: a placement
+hard-links its krepp build's JEST files into its ticket workspace
+([storage](../architecture/storage.md)). Their device numbers must match:
+```bash
+# [either]
+stat -c '%n  device=%d' <derived> <scratch>/ticket
+```
 
 ### 0.4 nginx + TLS + DNS
 

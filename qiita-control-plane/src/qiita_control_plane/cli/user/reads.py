@@ -47,9 +47,7 @@ from . import _common
 # Fixed here rather than taken from a flag: this gesture knows which workflow
 # loads reads, and an operator who needs a different one has `qiita ticket
 # submit`. Bumping a workflow's version means bumping it here.
-_FASTQ_ACTION_ID = FASTQ_TO_PARQUET_ACTION_ID
 _FASTQ_ACTION_VERSION = "1.3.0"
-_BAM_ACTION_ID = BAM_TO_PARQUET_ACTION_ID
 _BAM_ACTION_VERSION = "1.0.0"
 
 # Suffixes that decide which loader a file goes to. Checked against the
@@ -115,13 +113,13 @@ async def do_submit_reads(
     uploads[forward.name] = forward_result
     if kind == "fastq":
         context["fastq_upload_idx"] = forward_result.upload_idx
-        action_id, action_version = _FASTQ_ACTION_ID, _FASTQ_ACTION_VERSION
+        action_id, action_version = FASTQ_TO_PARQUET_ACTION_ID, _FASTQ_ACTION_VERSION
     else:
         context["bam_upload_idx"] = forward_result.upload_idx
         # The loader supports only unaligned basecaller uBAMs; declare it the
         # same way the PacBio fan-out does.
         context["expect_unaligned"] = True
-        action_id, action_version = _BAM_ACTION_ID, _BAM_ACTION_VERSION
+        action_id, action_version = BAM_TO_PARQUET_ACTION_ID, _BAM_ACTION_VERSION
 
     if reverse is not None:
         reverse_result = await upload_file(

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from qiita_common import analytic as ft
+from qiita_common import genome_map
 from qiita_common.api_paths import (
     PATH_ALIGNMENT_COHORT_DOGET,
     PATH_ALIGNMENT_PREFIX,
@@ -56,6 +57,7 @@ from qiita_common.assembly_constants import (
     BIN_QUALITY_TABLE,
 )
 from qiita_common.duckdb_relation import registered
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.flight_stream import counted_doget, read_all_counted
 from qiita_common.models import (
     INCLUDE_DEPRECATED_FLAG,
@@ -135,11 +137,6 @@ _PLACEMENT_STREAM = "denovo_placement_stream"
 # the gate's diagnostics read (see `_gate_clearance`).
 _PART_SAMPLES = "gate_part_samples"
 _PART_SLICE = "gate_part_slice"
-
-# The data-plane table the per-feature lengths come from. Whole-reference, for the
-# reason `ft.genome_lengths_table_sql` gives: the coverage denominator is the FULL
-# genome length, so contigs with no alignment in the cohort are needed too.
-_SEQUENCES_TABLE = "reference_sequences"
 
 # The exclusion-aware VIEW, never the base table. `qiita_common.taxonomy` carries why,
 # beside the reduction that depends on it.
@@ -677,7 +674,12 @@ def _create_assembly_run_doget_ticket(
 
 
 def create_reference_doget_ticket(
-    base_url: str, token: str, *, reference_idx: int, table: str
+    base_url: str,
+    token: str,
+    *,
+    reference_idx: int,
+    table: str,
+    columns: Sequence[str] | None = None,
 ) -> bytes:
     """Mint a whole-reference DoGet ticket for one of the reference's lake tables.
 
@@ -688,10 +690,14 @@ def create_reference_doget_ticket(
     request body.
 
     Parameterized by `table` rather than one helper per table: the route already signs
-    every reference table this recipe reads, and the two calls differ in nothing else.
+    every reference table this recipe reads. `columns` projects the stream, for a table
+    that takes a projection.
     """
     path = f"{PATH_REFERENCE_PREFIX}{PATH_REFERENCE_DOGET.format(reference_idx=reference_idx)}"
-    resp = _common.call("POST", base_url, token, path, json={"table": table})
+    body: dict[str, Any] = {"table": table}
+    if columns is not None:
+        body["columns"] = list(columns)
+    resp = _common.call("POST", base_url, token, path, json=body)
     return base64.b64decode(resp["ticket"])
 
 
@@ -731,11 +737,9 @@ def _stage_genome_map(
     accession is unique in the published namespace.
 
     **The pair count and checksum detect a `feature_genome` mirror out of step with
-    Postgres for this reference.** The surface reads the lake mirror, and a map short by
-    a pair would roll that feature up to no genome. The count alone passes a relink of a
-    feature to another genome (the WoL genome repair makes them); the checksum,
-    `sum(feature_idx * genome_idx)`, moves with it. Every writer of the links replaces
-    the mirror after it writes: each reference load's last step, the WoL genome repair.
+    Postgres for this reference** (`qiita_common.genome_map` says how). A relink comes
+    from the WoL genome repair. Every writer of the links replaces the mirror after it
+    writes: each reference load's last step, the WoL genome repair.
     A reference delete leaves its links in the mirror until the next sync; they are
     never served, because the surface joins the reference's own membership.
     """
@@ -745,14 +749,10 @@ def _stage_genome_map(
         con.execute(ft.map_table_sql(source))
     # fetchall: an open fetchone result makes the next `register` on `con` refuse.
     [(rows, checksum)] = con.execute(
-        f"SELECT count(*), coalesce(sum(contig_id::HUGEINT * genome_id), 0) FROM {ft.MAP_TABLE}"
+        genome_map.fingerprint_sql(ft.MAP_TABLE, feature="contig_id", genome="genome_id")
     ).fetchall()
-    if rows != minted.pair_count or checksum != int(minted.pair_checksum):
-        differs = (
-            f"listed {rows} feature-to-genome link(s) where the reference has {minted.pair_count}"
-            if rows != minted.pair_count
-            else f"differs from the reference's {rows} feature-to-genome link(s)"
-        )
+    differs = genome_map.mismatch(minted, rows, checksum)
+    if differs is not None:
         raise RuntimeError(
             f"reference {reference_idx}'s stored genome map is out of date: it"
             f" {differs}. Ask an operator to run `qiita-admin reference"
@@ -2512,12 +2512,14 @@ def _run_build(
         # whole-reference read that costs a ticket mint and a small aggregate, so a
         # failure in it should not come after a cohort's worth of alignment rows have
         # already crossed the wire. Same order as the server-side job.
-        def _reference_stream(*, table: str, relation: str, table_sql) -> None:
+        def _reference_stream(
+            *, table: str, relation: str, table_sql, columns: Sequence[str] | None = None
+        ) -> None:
             _stage_from_stream(
                 con,
                 flight_client,
                 create_reference_doget_ticket(
-                    args.base_url, token, reference_idx=reference_idx, table=table
+                    args.base_url, token, reference_idx=reference_idx, table=table, columns=columns
                 ),
                 relation=relation,
                 table_sql=table_sql,
@@ -2531,8 +2533,9 @@ def _run_build(
         filtering = ft.coverage_filter_applies(args.coverage_threshold)
         if circular_gate or filtering:
             _reference_stream(
-                table=_SEQUENCES_TABLE,
+                table=REFERENCE_SEQUENCES_TABLE,
                 relation=_LENGTHS_STREAM,
+                columns=ft.LENGTH_COLUMNS,
                 table_sql=(
                     ft.feature_lengths_table_sql if circular_gate else ft.genome_lengths_table_sql
                 ),

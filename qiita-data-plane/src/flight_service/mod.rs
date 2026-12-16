@@ -25,7 +25,6 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use arrow_flight::encode::FlightDataEncoderBuilder;
 use arrow_flight::flight_service_server::FlightService;
 use arrow_flight::{
     Action, ActionType, Criteria, FlightData, FlightDescriptor, FlightInfo, HandshakeRequest,
@@ -33,7 +32,7 @@ use arrow_flight::{
 };
 use arrow_ipc::writer::IpcWriteOptions;
 use duckdb::Connection;
-use futures::stream::{self, StreamExt};
+use futures::stream;
 use tonic::{Request, Response, Status, Streaming};
 
 use crate::auth;
@@ -48,7 +47,7 @@ mod registration;
 #[cfg(test)]
 mod test_support;
 
-use doget::{requested_ipc_codec, stream_ducklake_batches};
+use doget::{encode_with_row_count, requested_ipc_codec, stream_ducklake_batches};
 use query::ticket_query;
 
 /// The qiita data plane Flight service.
@@ -304,14 +303,9 @@ impl FlightService for QiitaFlightService {
         let write_options = IpcWriteOptions::default()
             .try_with_compression(codec)
             .map_err(|e| Status::internal(format!("IPC codec {codec:?} unavailable: {e}")))?;
-        let flight_stream = FlightDataEncoderBuilder::new()
-            .with_options(write_options)
-            .build(batch_stream);
-        let mapped = flight_stream.map(|result| {
-            result.map_err(|e| Status::internal(format!("data plane stream error: {e}")))
-        });
+        let flight_stream = encode_with_row_count(batch_stream, write_options);
 
-        Ok(Response::new(Box::pin(mapped)))
+        Ok(Response::new(Box::pin(flight_stream)))
     }
 
     // --- Unimplemented methods return Unimplemented status ---

@@ -37,6 +37,7 @@ from qiita_common.models import (
     SampleResolutionState,
     Tier,
 )
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.repositories.block import MASK_SAMPLE_COMPLETED
 from qiita_control_plane.testing.db_teardown import (
     delete_output_equivalences,
@@ -269,7 +270,7 @@ async def test_masked_read_export_e2e_parquet_and_fastq(
     phred+33 quals round-trip into parquet and R1/R2 fastq."""
     prep, mask_idx = seeded["prep_sample_idx"], seeded["mask_idx"]
     _seed_lake(data_plane["data_path"], prep=prep, mask_idx=mask_idx, reads=_paired_reads())
-    monkeypatch.setenv("QIITA_TOKEN", regular_user_session["token"])
+    monkeypatch.setenv(QIITA_TOKEN_ENV, regular_user_session["token"])
 
     def export(fmt: str, out_dir: Path) -> int:
         return _cli_export(
@@ -332,7 +333,7 @@ async def test_masked_read_export_e2e_parquet_idempotent_recount(
     prep, mask_idx = seeded["prep_sample_idx"], seeded["mask_idx"]
     # Two 'pass' reads + one host hit (redacted): the on-disk parquet starts at 2 rows.
     _seed_lake(data_plane["data_path"], prep=prep, mask_idx=mask_idx, reads=_paired_reads())
-    monkeypatch.setenv("QIITA_TOKEN", regular_user_session["token"])
+    monkeypatch.setenv(QIITA_TOKEN_ENV, regular_user_session["token"])
     # One out_dir reused across runs; the CLI creates it on the first run.
     out_dir = tmp_path / "exp"
 
@@ -398,7 +399,7 @@ async def test_masked_read_export_e2e_a_caller_who_cannot_read_the_study_gets_no
         seeded["study_idx"],
         seeded["reader_idx"],
     )
-    monkeypatch.setenv("QIITA_TOKEN", regular_user_session["token"])
+    monkeypatch.setenv(QIITA_TOKEN_ENV, regular_user_session["token"])
     out_dir = tmp_path / "exp"
 
     rc = _cli_export(
@@ -559,7 +560,7 @@ async def test_masked_read_export_e2e_across_a_mask_group(
         (s["biosample_export_entity_id"], s["state"], s["reason"]) for s in roster["left_out"]
     ] == [(g["s_3"]["qb"], SampleResolutionState.NOT_PROCESSED, SampleResolutionReason.NO_RUN)]
 
-    monkeypatch.setenv("QIITA_TOKEN", regular_user_session["token"])
+    monkeypatch.setenv(QIITA_TOKEN_ENV, regular_user_session["token"])
     out_dir = tmp_path / "exp"
     rc = _cli_export(
         cp_server,

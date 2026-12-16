@@ -22,17 +22,13 @@ from pydantic.types import Base64Bytes
 from qiita_common.auth_constants import SystemRole
 from qiita_common.models._base import (
     IDX_KEY,
-    MAX_NATURAL_KEY_LOOKUP_VALUES,
     AccessionText,
-    AllOrNothingFailure,
     MetadataRequestModel,
     NaturalKeyLookupRequest,
-    NaturalKeyLookupResponse,
     NonBlankName,
     NonBlankText,
     PatchRequestModel,
     ReadCounts,
-    RequestItemProblem,
     RequestItemWarning,
     check_no_repeats,
 )
@@ -47,6 +43,7 @@ from qiita_common.models.sample_field import (
     SampleStudyFieldResponse,
     derive_metadata_field_scope,
 )
+from qiita_common.models.study import StudyRecordView
 
 # matrix_tube_id values are digit-only (per local convention) and may carry
 # leading zeros; the width fixes the length at exactly ten digits and rejects
@@ -541,6 +538,14 @@ class MissingReasonRef(BaseModel):
         return MISSING_REASON_VALUE_COLUMN
 
 
+class MissingValueReasonResponse(BaseModel):
+    """One qiita.missing_value_reason row as the reason listing returns it."""
+
+    name: Annotated[str, Field(min_length=1)]
+    description: str | None
+    is_obsolete: bool
+
+
 class TerminologyTermRef(BaseModel):
     """Resolved-once shape for a metadata text value matched against a
     qiita.terminology_term row scoped to the field's terminology_idx.
@@ -923,36 +928,6 @@ class BiosampleBulkLinkResponse(BaseModel):
     already_linked: list[str]
 
 
-class BiosampleLookupByAccessionRequest(BaseModel):
-    """Body for the deprecated POST /api/v1/biosample/lookup-by-accession, which
-    BiosampleLookupRequest supersedes: resolves biosample accession values keyed
-    on the column named by `accession_field` (default biosample_accession).
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    accessions: list[NonBlankText] = Field(min_length=1, max_length=MAX_NATURAL_KEY_LOOKUP_VALUES)
-    accession_field: BiosampleAccessionField = "biosample_accession"
-
-
-# same-pattern-ok: per-key wire shape; parallels BiosampleLookupByAccessionRequest
-class BiosampleLookupByMatrixTubeIdRequest(BaseModel):
-    """Body for the deprecated POST /api/v1/biosample/lookup-by-matrix-tube-id,
-    which BiosampleLookupRequest supersedes.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    matrix_tube_ids: list[MatrixTubeIdText] = Field(
-        min_length=1, max_length=MAX_NATURAL_KEY_LOOKUP_VALUES
-    )
-
-
-# The deprecated lookups' former response names; each is NaturalKeyLookupResponse.
-BiosampleLookupByAccessionResponse = NaturalKeyLookupResponse
-BiosampleLookupByMatrixTubeIdResponse = NaturalKeyLookupResponse
-
-
 def normalize_matrix_tube_id(raw: str) -> str:
     """The stored form of a matrix tube id: digits only, left-padded to the
     width MATRIX_TUBE_ID_PATTERN fixes.
@@ -1098,11 +1073,6 @@ class PreflightPresubmitResponse(BaseModel):
     warnings: list[RequestItemWarning]
 
 
-# Roster-specific names for the shared all-or-nothing models.
-RosterProblem = RequestItemProblem
-RosterResolveFailure = AllOrNothingFailure
-
-
 class BiosamplePatchRequest(PatchRequestModel):
     """Body for PATCH /api/v1/biosample/{biosample_idx}.
 
@@ -1242,30 +1212,49 @@ class SequencedSampleListResponse(BaseModel):
 
 
 class StudyListItem(BaseModel):
-    """One study a prep_sample is actively linked to, with its accessions.
-
-    Carries the study_idx plus both study accessions so an ENA-submission
-    caller can read a prep_sample's studies — and the BioProject accession
-    that becomes the experiment study_ref — without a per-study GET. Both
-    accession columns are nullable until their submissions succeed.
+    """One study a biosample or prep_sample is actively linked to: its public
+    handle, its title, and its BioProject and ENA study accessions. Both
+    accession columns are nullable until their submissions succeed. A study the
+    caller can read only through its public default is a `StudyListPublicItem`
+    instead; `record_view` tells the two apart.
     """
 
-    study_idx: int
+    study_idx: Annotated[int, Field(gt=0)]
+    export_entity_id: str
+    title: str
     bioproject_accession: str | None
     ena_study_accession: str | None
+    record_view: Literal[StudyRecordView.FULL, StudyRecordView.SUMMARY]
+
+
+class StudyListPublicItem(BaseModel):
+    """A `StudyListItem` for a study the caller can read only through its public
+    default (the public view, docs/architecture/data-model.md): no `study_idx`.
+
+    Its fields are listed here, not inherited, for the reason `StudyPublicSummary`
+    gives.
+    """
+
+    export_entity_id: str
+    title: str
+    bioproject_accession: str | None
+    ena_study_accession: str | None
+    record_view: Literal[StudyRecordView.PUBLIC] = StudyRecordView.PUBLIC
 
 
 class StudyListResponse(BaseModel):
-    """Returned by the prep-sample study list (GET
-    /prep-sample/{prep_sample_idx}/study/list).
+    """Returned by the biosample and prep-sample study lists (GET
+    /biosample/{biosample_idx}/study/list, /prep-sample/{prep_sample_idx}/study/list).
 
-    Carries richer per-study rows (study_idx + both accessions), so the
+    Carries richer per-study rows (StudyListItem or StudyListPublicItem), so the
     segment is `list` rather than `list-idxs`. `truncated` mirrors
     IdxsListResponse semantics: true when the underlying set exceeded the
     route's hard cap.
     """
 
-    studies: list[StudyListItem]
+    studies: list[
+        Annotated[StudyListItem | StudyListPublicItem, Field(discriminator="record_view")]
+    ]
     count: Annotated[int, Field(ge=0)]
     truncated: bool
     caller_system_role: SystemRole

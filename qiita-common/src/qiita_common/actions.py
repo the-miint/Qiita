@@ -26,7 +26,9 @@ union keyed on `kind` for the WorkflowStep / WorkflowAction Pydantic arms.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import timedelta
+from enum import StrEnum
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -167,18 +169,85 @@ BAM_TO_PARQUET_ACTION_ID = "bam-to-parquet"
 # backfill migration for it.
 PER_SAMPLE_MASK_ACTION_IDS = (READ_MASK_ACTION_ID, FASTQ_TO_PARQUET_ACTION_ID)
 
-# The pool-scoped demux action's bare id (its YAML lives at
-# workflows/bcl-convert/<version>.yaml). One sequenced_pool-scoped work ticket
-# per pool demultiplexes the run and stores each sample's reads once. Defined
-# here so readers that key off it (e.g. the pool completion rollup's demux-state
-# query) import one canonical value instead of re-typing the literal. Bare id,
-# NOT a (id, version) pair: "did this pool's demux finish?" holds regardless of
-# which bcl-convert version produced it.
+# Illumina demux (workflows/bcl-convert/<version>.yaml): one sequenced_pool-scoped
+# ticket per pool demultiplexes the run and stores each sample's reads once.
 BCL_CONVERT_ACTION_ID = "bcl-convert"
 
 # The bcl-convert action_context key that holds the pool roster: one
 # `{prep_sample_idx, pool_item_id}` entry per prep_sample the ingest reads.
 BCL_CONVERT_SAMPLE_MAP_KEY = "sample_map"
+
+# The amplicon twin of bcl-convert (workflows/golay-demux/<version>.yaml): one
+# sequenced_pool-scoped ticket that demultiplexes an amplicon run by Golay barcode.
+GOLAY_DEMUX_ACTION_ID = "golay-demux"
+
+# The golay-demux action_context key that holds the pool roster: one
+# `{prep_sample_idx, barcode, barcodes_are_rc}` entry per prep_sample.
+GOLAY_DEMUX_BARCODE_MAP_KEY = "barcode_map"
+
+# The ENA download (workflows/download-ena-study/<version>.yaml): one
+# sequenced_pool-scoped ticket stores the pool's runs, read from its live membership.
+DOWNLOAD_ENA_STUDY_ACTION_ID = "download-ena-study"
+
+
+class IngestScope(StrEnum):
+    """Whether an ingest ticket names its prep_sample or its sequenced_pool."""
+
+    PER_SAMPLE = "per_sample"
+    POOL = "pool"
+
+
+@dataclass(frozen=True)
+class IngestAction:
+    """One action that stores prep_samples' reads, minting their sequence_range.
+
+    `roster_key` is the action_context key of a pool ticket's roster, an array of
+    `{prep_sample_idx, ...}` entries naming every prep_sample it reads; None for a
+    pool ticket that reads the pool's live membership, and for a per-sample ticket.
+    `proves_empty` says whether a finished ticket shows a prep_sample it read, and
+    left with no range, to be empty. Only a ticket that knows which prep_samples it
+    read can, so a pool action that proves needs a roster.
+    """
+
+    action_id: str
+    scope: IngestScope
+    roster_key: str | None
+    proves_empty: bool
+
+    def __post_init__(self) -> None:
+        if self.scope is IngestScope.PER_SAMPLE and self.roster_key is not None:
+            raise ValueError(f"{self.action_id}: a per-sample ingest has no roster")
+        if self.scope is IngestScope.POOL and self.proves_empty and self.roster_key is None:
+            raise ValueError(f"{self.action_id}: a pool ingest without a roster cannot prove empty")
+
+
+# Every ingest action, by bare id: "were this prep_sample's reads stored?" holds
+# whichever version stored them. A download-ena-study run that holds no reads fails
+# its download rather than ending empty.
+INGEST_ACTIONS = (
+    IngestAction(FASTQ_TO_PARQUET_ACTION_ID, IngestScope.PER_SAMPLE, None, proves_empty=True),
+    IngestAction(BAM_TO_PARQUET_ACTION_ID, IngestScope.PER_SAMPLE, None, proves_empty=True),
+    IngestAction(
+        BCL_CONVERT_ACTION_ID, IngestScope.POOL, BCL_CONVERT_SAMPLE_MAP_KEY, proves_empty=True
+    ),
+    IngestAction(
+        GOLAY_DEMUX_ACTION_ID, IngestScope.POOL, GOLAY_DEMUX_BARCODE_MAP_KEY, proves_empty=True
+    ),
+    IngestAction(DOWNLOAD_ENA_STUDY_ACTION_ID, IngestScope.POOL, None, proves_empty=False),
+)
+
+PER_SAMPLE_INGEST_ACTION_IDS = tuple(
+    a.action_id for a in INGEST_ACTIONS if a.scope is IngestScope.PER_SAMPLE
+)
+
+# The pool ingests that demultiplex a run against a submitted roster.
+POOL_ROSTER_INGESTS = tuple(a for a in INGEST_ACTIONS if a.roster_key is not None)
+POOL_DEMUX_ACTION_IDS = tuple(a.action_id for a in POOL_ROSTER_INGESTS)
+
+# The pool ingests that read the pool's live membership.
+POOL_MEMBERSHIP_INGEST_ACTION_IDS = tuple(
+    a.action_id for a in INGEST_ACTIONS if a.scope is IngestScope.POOL and a.roster_key is None
+)
 
 # The two BLOCK-scoped actions' bare ids (their YAML lives at
 # workflows/read-mask-block/<version>.yaml and workflows/align/<version>.yaml).
@@ -223,6 +292,14 @@ ESTIMATE_FEATURE_TABLE_ACTION_ID = "estimate-feature-table"
 # `read_masked` pass-set named by its action_context `align_mask_idx` — so the same
 # readers that key on the constant above key on this one.
 ALIGN_DENOVO_ACTION_ID = "align-denovo"
+
+# The sylph profile action's bare id (workflows/sylph-profile/<version>.yaml). Its
+# action_context names the reference whose sylph database it reads
+# (`sylph_reference_idx`), so a reader asking "which unfinished tickets may read this
+# database" keys on it. The runner recognizes the workflow by its
+# `finalize-sylph-sample` step instead; a second workflow declaring that step would be
+# one this id does not name, and such a reader would need it too.
+SYLPH_PROFILE_ACTION_ID = "sylph-profile"
 
 
 class Audience(BaseModel):
@@ -514,7 +591,7 @@ def action_threads_processing_idx(steps: Iterable[WorkflowEntry]) -> bool:
     """True iff some entry threads PROCESSING_IDX_BINDING through its `params:`.
 
     The single statement of the rule, for the two sites that have to agree on
-    it: `ActionDefinition._assembly_gate_declares_a_processing_identity` below
+    it: `ActionDefinition._processing_keyed_gate_declares_a_processing_identity` below
     refuses an action declaring the terminal `finalize-assembly-sample` entry
     without it, and the control-plane runner mints the run identity before its
     step loop when it holds (`runner._processing._workflow_needs_processing`).
@@ -665,28 +742,30 @@ class ActionDefinition(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _assembly_gate_declares_a_processing_identity(self) -> ActionDefinition:
-        # The qiita.assembly_sample gate row is keyed on (processing_idx,
-        # prep_sample), and the runner mints that processing_idx only when some
-        # entry threads PROCESSING_IDX_BINDING through its `params:`. An action
-        # that declares the terminal gate action without that thread has no key
-        # to write the row under, so every ticket it accepts assembles behind a
+    def _processing_keyed_gate_declares_a_processing_identity(self) -> ActionDefinition:
+        # The qiita.assembly_sample and qiita.sylph_sample gate rows are keyed on
+        # (processing_idx, prep_sample), and the runner mints that processing_idx only
+        # when some entry threads PROCESSING_IDX_BINDING through its `params:`. An
+        # action that declares one of their terminal gate actions without that thread
+        # has no key to write the row under, so every ticket it accepts runs behind a
         # gate no write ever materializes. Both halves are static properties of
-        # `steps`, so reject the pair here: the load sweep the test suite runs
-        # over `workflows/` fails on a YAML mistake, and `_fetch_action`'s
-        # model_validate applies the same refusal to a qiita.action row. The
-        # runner repeats the check per ticket; this site owns the argument.
-        declares_gate = any(
-            isinstance(e, WorkflowAction) and e.name == LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE
-            for e in self.steps
-        )
-        if declares_gate and not action_threads_processing_idx(self.steps):
-            raise ValueError(
-                f"an action declaring the {LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE} "
-                f"entry must thread {PROCESSING_IDX_BINDING!r} through some step's "
-                "`params:` — the gate row is keyed on the processing_idx that "
-                "threading mints"
+        # `steps`, so reject the pair here: the load sweep the test suite runs over
+        # `workflows/` fails on a YAML mistake, and `_fetch_action`'s model_validate
+        # applies the same refusal to a qiita.action row. The runner repeats the
+        # check per ticket; this site owns the argument.
+        for gate in (
+            LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE,
+            LibraryPrimitive.FINALIZE_SYLPH_SAMPLE,
+        ):
+            declares_gate = any(
+                isinstance(e, WorkflowAction) and e.name == gate for e in self.steps
             )
+            if declares_gate and not action_threads_processing_idx(self.steps):
+                raise ValueError(
+                    f"an action declaring the {gate} entry must thread"
+                    f" {PROCESSING_IDX_BINDING!r} through some step's `params:` — the"
+                    " gate row is keyed on the processing_idx that threading mints"
+                )
         return self
 
     @model_validator(mode="after")
@@ -697,7 +776,7 @@ class ActionDefinition(BaseModel):
         # identity whose rows carry a different one. The runner mints it off the
         # terminal gate action itself, so what needs asserting here is the other half:
         # that some step is handed it. Same shape, and the same reason, as
-        # `_assembly_gate_declares_a_processing_identity` above.
+        # `_processing_keyed_gate_declares_a_processing_identity` above.
         declares_gate = any(
             isinstance(e, WorkflowAction) and e.name == LibraryPrimitive.FINALIZE_ALIGNMENT_SAMPLE
             for e in self.steps

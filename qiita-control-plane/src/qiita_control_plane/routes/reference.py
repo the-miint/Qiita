@@ -47,6 +47,7 @@ from qiita_common.api_paths import (
     PATH_REFERENCE_ROOT,
     PATH_REFERENCE_SHARD_INDEX_STATUS,
     PATH_REFERENCE_STATUS,
+    PATH_REFERENCE_SYLPH_DATABASE_BY_IDX,
 )
 from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_CHUNKS_TABLE,
@@ -56,6 +57,8 @@ from qiita_common.assembly_constants import (
     BIN_QUALITY_TABLE,
 )
 from qiita_common.auth_constants import Scope
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
+from qiita_common.genome_map import REFERENCE_GENOME_MAP_TABLE
 from qiita_common.models import (
     CurrentPlacementRuns,
     DoGetTicketRequest,
@@ -78,9 +81,11 @@ from qiita_common.models import (
     ReferenceShardIndexStatus,
     ReferenceStatus,
     ReferenceStatusUpdate,
+    SylphDatabaseDeleteResponse,
     WorkTicketState,
 )
 from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
+from qiita_common.sylph_constants import SYLPH_BUILD_TICKET_PARAM
 
 from ..actions.library import (
     MIRROR_SYNC_FAILURES,
@@ -112,7 +117,7 @@ from ..auth.principal import (
     Principal,
     get_current_principal,
 )
-from ..auth.tickets import sign_ticket
+from ..auth.tickets import check_projection, sign_ticket
 from ..block_read import READ_BLOCK_TABLE, READ_MASKED_BLOCK_TABLE, READ_MASKED_TABLE
 from ..deps import (
     TxConnFactory,
@@ -141,6 +146,11 @@ from ..repositories.reference_membership import (
     count_reference_shards,
     fetch_genome_map,
     genome_map_fingerprint,
+)
+from ..repositories.sylph_index import (
+    SylphDatabaseNotFound,
+    SylphDatabaseRemovalRefused,
+    delete_sylph_database,
 )
 from ..runner import placement_settings_params
 from ..shard_orchestration import (
@@ -269,6 +279,59 @@ async def remove_reference_krepp_build(
     )
     row["params"] = json.loads(row["params"])
     return ReferenceIndex(**row)
+
+
+@router.delete(PATH_REFERENCE_SYLPH_DATABASE_BY_IDX, responses=error_responses(404, 409, 502, 503))
+async def delete_reference_sylph_database(
+    request: Request,
+    reference_idx: Annotated[int, Field(gt=0)],
+    reference_index_idx: Annotated[int, Field(gt=0)],
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    _scope: Principal = Depends(require_scope(Scope.REFERENCE_DELETE)),
+) -> SylphDatabaseDeleteResponse:
+    """Delete a sylph database of the reference, row and file (`reference:delete`,
+    system_admin). 404 when the reference has no sylph database of that
+    reference_index_idx; 409 when it is the reference's current database or a ticket
+    may still read it (`repositories.sylph_index.delete_sylph_database`).
+
+    The orchestrator deletes the file while the row is held, and the row's delete takes
+    effect at commit: a 502 (the file could not be deleted) rolls it back. 503, before
+    anything is read, when no orchestrator is configured, since the file would be left
+    behind with nothing naming it."""
+    client = getattr(request.app.state, "compute_backend_client", None)
+    if client is None:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "no compute orchestrator is configured, and only it can delete the"
+                " database file; nothing was removed"
+            ),
+        )
+    try:
+        async with pool.acquire() as conn, conn.transaction():
+            removed = await delete_sylph_database(
+                conn, reference_idx=reference_idx, reference_index_idx=reference_index_idx
+            )
+            build_ticket_idx = json.loads(removed["params"])[SYLPH_BUILD_TICKET_PARAM]
+            try:
+                await client.purge_sylph_database(reference_idx, build_ticket_idx)
+            except httpx.HTTPError as exc:
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        f"the orchestrator could not delete sylph database"
+                        f" {removed['fs_path']}; nothing was removed, retry: {exc}"
+                    ),
+                ) from exc
+    except SylphDatabaseNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except SylphDatabaseRemovalRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return SylphDatabaseDeleteResponse(
+        reference_idx=reference_idx,
+        reference_index_idx=reference_index_idx,
+        fs_path=removed["fs_path"],
+    )
 
 
 @router.get(PATH_REFERENCE_PLACEMENT_RUN_CURRENT, responses=error_responses(404, 502))
@@ -527,32 +590,28 @@ async def get_reference_genome_map(
     )
 
 
-# The data plane's surface over one reference's genome map (`reference_membership`
-# joined to the `feature_genome` mirror); the Rust allowlist names it too.
-REFERENCE_GENOME_MAP_TABLE = "reference_genome_map"
-
-
 @router.post(PATH_REFERENCE_GENOME_MAP_DOGET, status_code=201, responses=error_responses(404))
 async def create_reference_genome_map_ticket(
     reference_idx: Annotated[int, Field(gt=0)],
     pool: asyncpg.Pool = Depends(get_db_pool),
     signing_key: bytes = Depends(get_flight_signing_key),
-    _scope: Principal = Depends(require_scope(Scope.REFERENCE_READ)),
+    _scope: Principal = Depends(require_any_scope(Scope.REFERENCE_READ, Scope.TICKET_DOGET)),
 ) -> ReferenceGenomeMapTicketResponse:
     """The same pairs as the JSON route above, with no cap: a DoGet ticket for the
     data plane's `reference_genome_map` surface, and the pair count and checksum
     Postgres holds for the reference (`genome_map_fingerprint`).
 
     The surface reads the lake's `feature_genome` mirror, which the control plane
-    replaces from Postgres after each reference load (`sync_feature_genome`); the
-    client's check of the stream against them is `_stage_genome_map` in
-    `cli/user/feature_table.py`.
+    replaces from Postgres after each reference load (`sync_feature_genome`); a
+    reader's check of the stream against them is `qiita_common.genome_map`.
 
     404s an unknown reference; a reference with no genome-bearing features signs a
     ticket for an empty stream, a count of 0 and a checksum of 0. Its own route rather
     than a table of `POST /{reference_idx}/ticket/doget`: that route's answer has no
     place for the count, and it refuses a reference that is not `active` or
-    `indexing`, which this map, as the JSON route, does not."""
+    `indexing`, which this map, as the JSON route, does not. Its scopes are that
+    route's, so a compute job (`ticket:doget`) can stream the map as a person
+    (`reference:read`) can: `build_sylph_index` does."""
     await require_reference_exists(pool, reference_idx)
     pair_count, pair_checksum = await genome_map_fingerprint(pool, reference_idx)
     ticket_bytes = sign_ticket(
@@ -981,8 +1040,8 @@ async def delete_reference(
     indexes. system_admin only (`reference:delete`).
 
     Gating (409): `assert_reference_deletable` says what blocks the delete, and which
-    blockers `force=true` overrides. Shared features (claimed by another reference) are
-    never deleted.
+    blockers `force=true` overrides. `qiita.feature` rows are never deleted
+    (`delete_reference_cascade` says why).
 
     Ordering is data-plane → orchestrator → Postgres, chosen so the operation
     is *retriable*: every step is idempotent and the `qiita.reference` row — the
@@ -993,7 +1052,7 @@ async def delete_reference(
     re-issuing the DELETE re-runs every idempotent step. The one residual
     degraded state is a Postgres teardown that fails *after* the data is gone:
     the reference is then empty-but-listed until a retry completes the teardown
-    (Postgres membership is still intact, so its orphan GC stays correct).
+    (Postgres membership is still intact, so its orphan computation stays correct).
     Reclaiming DuckLake/disk bytes in that window is not yet automated.
     """
     # One transaction from the gate to the teardown, holding the reference row
@@ -1077,7 +1136,7 @@ async def delete_reference(
 # for why the members-scoped `read_block` selector is not a hole).
 _DOGET_ALLOWED_TABLES = frozenset(
     {
-        "reference_sequences",
+        REFERENCE_SEQUENCES_TABLE,
         "reference_sequence_chunks",
         # The exclusion-aware taxonomy VIEW, not the raw base table: taxonomy
         # reads go through the anti-join view so a curated exclusion can't be
@@ -1226,9 +1285,15 @@ async def create_doget_ticket(
     if body.feature_idx:
         filter["feature_idx"] = body.feature_idx
 
+    # Checked before signing so that only a caller's bad projection is a 422.
+    try:
+        check_projection(body.table, body.columns)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     ticket_bytes = sign_ticket(
         table=body.table,
         filter=filter,
+        columns=body.columns,
         secret=signing_key,
     )
     return DoGetTicketResponse(ticket=base64.b64encode(ticket_bytes).decode())

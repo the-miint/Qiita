@@ -5,9 +5,10 @@ The runner mints it before the step loop, so there is no POST here: at HTTP
 submit time there is nothing to key on. What this router carries is the surface
 around that identity — three reads and the two lifecycle PATCHes.
 
-`qiita.processing` holds three kinds of row: an assembly run's (`long-read-assembly`,
+`qiita.processing` holds four kinds of row: an assembly run's (`long-read-assembly`,
 gated per sample by `qiita.assembly_sample`), an amplicon run's (gated by
-`qiita.amplicon_sample`), and a placement's (`workflow`
+`qiita.amplicon_sample`), a sylph profile's (`sylph-profile`, gated by
+`qiita.sylph_sample`), and a placement's (`workflow`
 `qiita_common.placement_constants.PLACEMENT_PROCESSING_WORKFLOW`), which has no
 per-sample gate. The tallies, the roster and the sample-status PATCH read and write
 `qiita.assembly_sample`. The run list leaves placements out, and the roster and the
@@ -62,6 +63,11 @@ from qiita_common.models import (
     ProcessingSummary,
 )
 
+from ..actions.reference import (
+    MalformedReferenceSetting,
+    NamedReferenceMissing,
+    hold_named_references,
+)
 from ..auth.guards import require_human, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..definition_similarity import EquivalenceRefused, refuse_deprecating_with_joining_equivalences
@@ -289,7 +295,8 @@ async def update_processing_status_route(
     re-supplying the replacement clears it.
 
     Deprecating is refused (409) while the run is a side of a joining output
-    equivalence, `same` or `similar` (`definition_similarity`).
+    equivalence, `same` or `similar` (`definition_similarity`). Returning it to active
+    is refused (409) when a reference its settings name has been deleted.
 
     system_admin only (`processing:lifecycle`).
     """
@@ -307,8 +314,14 @@ async def update_processing_status_route(
                 superseded_by=body.superseded_by,
                 principal_idx=caller.principal_idx,
             )
+            if body.status is ProcessingStatus.ACTIVE:
+                await hold_named_references(conn, json.loads(row["params"]))
     except ProcessingNotFound:
         raise HTTPException(status_code=404, detail=_MSG_PROCESSING_NOT_FOUND)
+    except NamedReferenceMissing as exc:
+        raise HTTPException(status_code=409, detail=f"{exc}; it cannot be set active") from exc
+    except MalformedReferenceSetting as exc:
+        raise HTTPException(status_code=409, detail=f"{exc}; it cannot be set active") from exc
     except EquivalenceRefused as exc:
         raise equivalence_refused_http(exc) from exc
     except asyncpg.ForeignKeyViolationError as exc:

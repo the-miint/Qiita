@@ -718,9 +718,9 @@ def sequences_diagnostics_sql(
     sequences_key: str = "feature",
 ) -> str:
     """One row for `check_sequences_diagnostics`, over a table's features (`table_key` in
-    `table`) and their sequence rows (`sequences_key` in `sequences`): the published
-    table and `FEATURE_SEQUENCE_TABLE` by default, or the same pair under internal keys
-    before the table is relabeled."""
+    `table`) and their sequence rows (`sequences_key` and `sequence` in `sequences`): the
+    published table and `FEATURE_SEQUENCE_TABLE` by default, or the same pair under
+    internal keys before the table is relabeled."""
     return (
         f"SELECT (SELECT count(DISTINCT {table_key}) FROM {table}) AS features, "
         f"(SELECT count(DISTINCT t.{table_key}) FROM {table} t "
@@ -728,16 +728,20 @@ def sequences_diagnostics_sql(
         f"  AS unsequenced_features, "
         f"(SELECT count(*) FROM (SELECT s.{sequences_key} FROM {sequences} s "
         f"  SEMI JOIN {table} t ON t.{table_key} = s.{sequences_key} "
-        f"  GROUP BY s.{sequences_key} HAVING count(*) > 1)) AS repeated_features"
+        f"  GROUP BY s.{sequences_key} HAVING count(*) > 1)) AS repeated_features, "
+        f"(SELECT count(DISTINCT s.{sequences_key}) FROM {sequences} s "
+        f"  SEMI JOIN {table} t ON t.{table_key} = s.{sequences_key} "
+        f"  WHERE s.sequence IS NULL OR s.sequence = '') AS empty_sequences"
     )
 
 
 def check_sequences_diagnostics(
-    *, features: int, unsequenced_features: int, repeated_features: int
+    *, features: int, unsequenced_features: int, repeated_features: int, empty_sequences: int
 ) -> SequencesClearance:
     """Refuse a sequences sidecar that does not describe the table beside it: a feature
-    with no sequence row, or one with two, which a reader joining on the handle would
-    double. Return the clearance `sequences_copy_sql` requires."""
+    with no sequence row, one with two, which a reader joining on the handle would
+    double, or one whose row holds no sequence, which would publish a feature with no
+    bytes and no md5. Return the clearance `sequences_copy_sql` requires."""
     if unsequenced_features:
         raise ValueError(
             f"{unsequenced_features} of the table's {features} features have no sequence "
@@ -747,5 +751,10 @@ def check_sequences_diagnostics(
         raise ValueError(
             f"{repeated_features} feature(s) carry more than one sequence row; the "
             f"sequences are read one row per feature."
+        )
+    if empty_sequences:
+        raise ValueError(
+            f"{empty_sequences} of the table's {features} features have a sequence row "
+            f"with no sequence, so neither the sequence nor its md5 could be published."
         )
     return SequencesClearance(rows=features)

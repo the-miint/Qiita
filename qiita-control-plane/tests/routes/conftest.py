@@ -16,38 +16,42 @@ import secrets
 import uuid
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
-from typing import NamedTuple, get_args
+from functools import partial
+from typing import Literal, NamedTuple, get_args
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_BIOSAMPLE_GLOBAL_FIELD_LIST,
+    URL_BIOSAMPLE_GLOBAL_FIELD_TERM,
     URL_BIOSAMPLE_STUDY_FIELD_BY_IDX,
     URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
     URL_BIOSAMPLE_STUDY_LIST,
     URL_PREP_SAMPLE_GLOBAL_FIELD_LIST,
+    URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     URL_PREP_SAMPLE_STUDY_FIELD_BY_IDX,
     URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
     URL_PREP_SAMPLE_STUDY_LIST,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
-from qiita_common.models import FieldDataType
+from qiita_common.models import FieldDataType, StudyRecordView
 from qiita_common.models.reference import Tier
 
-from qiita_control_plane.auth.guards import resource_not_found_detail
-from qiita_control_plane.repositories import UpdatableTable
+from qiita_control_plane.auth.guards import no_read_path_detail, resource_not_found_detail
 from qiita_control_plane.repositories._sample_helpers import EntityMetadataSpec, SampleEntityKind
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.block import MASK_SAMPLE_COMPLETED
+from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.repositories.mask_definition import mint_mask_definition
 from qiita_control_plane.repositories.prep_sample import set_prep_sample_retired
 from qiita_control_plane.repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 from qiita_control_plane.routes import _helpers as route_helpers
 from qiita_control_plane.testing.db_seeds import (
     disable_principal,
+    fetch_export_entity_id,
     retire_biosample,
     retire_biosample_to_study_link,
     retire_prep_sample_to_study_link,
@@ -422,6 +426,7 @@ class SampleFieldSurface(NamedTuple):
     global_created_key: str  # ctx cleanup bucket for created global rows
     global_field_table: str
     global_field_url: str  # the registry read; no path parameter
+    global_field_term_url: str  # one global field's terms, by {internal_name}
     read_scope: Scope  # what the registry read requires
     # Fixture name for a PAT client that lacks this entity's write scope. A
     # test requests both entities' fixtures and selects on this name, an async
@@ -451,6 +456,7 @@ BIOSAMPLE_FIELD_SURFACE = SampleFieldSurface(
     global_created_key="biosample_global_field",
     global_field_table="qiita.biosample_global_field",
     global_field_url=URL_BIOSAMPLE_GLOBAL_FIELD_LIST,
+    global_field_term_url=URL_BIOSAMPLE_GLOBAL_FIELD_TERM,
     read_scope=Scope.BIOSAMPLE_READ,
     no_write_scope_fixture="no_biosample_write_client",
     metadata_spec=BIOSAMPLE_METADATA_SPEC,
@@ -464,6 +470,7 @@ PREP_SAMPLE_FIELD_SURFACE = SampleFieldSurface(
     global_created_key="prep_sample_global_field",
     global_field_table="qiita.prep_sample_global_field",
     global_field_url=URL_PREP_SAMPLE_GLOBAL_FIELD_LIST,
+    global_field_term_url=URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     read_scope=Scope.PREP_SAMPLE_READ,
     no_write_scope_fixture="no_prep_sample_write_client",
     metadata_spec=PREP_SAMPLE_METADATA_SPEC,
@@ -1071,6 +1078,11 @@ class SampleStudyListSurface(NamedTuple):
     idx_param: str  # the path placeholder naming the sample
     metadata_spec: EntityMetadataSpec
     read_scope: Scope  # what the read requires
+    # The 403 detail for a regular user with no grant on any linked study, given
+    # the sample's idx.
+    regular_user_refusal: Callable[[int], str]
+    # Whether a retired sample answers 404 rather than its roster.
+    hides_retired_sample: bool
 
 
 BIOSAMPLE_STUDY_LIST_SURFACE = SampleStudyListSurface(
@@ -1078,12 +1090,18 @@ BIOSAMPLE_STUDY_LIST_SURFACE = SampleStudyListSurface(
     idx_param="biosample_idx",
     metadata_spec=BIOSAMPLE_METADATA_SPEC,
     read_scope=Scope.BIOSAMPLE_READ,
+    regular_user_refusal=partial(no_read_path_detail, BIOSAMPLE_METADATA_SPEC.entity_kind),
+    hides_retired_sample=True,
 )
 PREP_SAMPLE_STUDY_LIST_SURFACE = SampleStudyListSurface(
     url_template=URL_PREP_SAMPLE_STUDY_LIST,
     idx_param="prep_sample_idx",
     metadata_spec=PREP_SAMPLE_METADATA_SPEC,
     read_scope=Scope.PREP_SAMPLE_READ,
+    regular_user_refusal=lambda _sample_idx: (
+        f"requires system_role at least {str(SystemRole.WET_LAB_ADMIN)!r}"
+    ),
+    hides_retired_sample=False,
 )
 
 # How many studies each roster case links its sample to; the remaining cases
@@ -1138,13 +1156,25 @@ async def seed_sample_linked_to_studies(
     return sample_idx
 
 
-def _study_list_item(study_idx: int, *, bioproject=None, ena_study=None) -> dict:
-    """The StudyListItem dict that a study roster carries for one linked study."""
-    return {
-        "study_idx": study_idx,
-        "bioproject_accession": bioproject,
-        "ena_study_accession": ena_study,
+async def study_list_item(
+    pool, study_idx: int, record_view: StudyRecordView = StudyRecordView.FULL
+) -> dict:
+    """The study-list row that a study roster carries for one linked study at
+    `record_view`, read from the tables. A public-view row has no study_idx."""
+    row = await pool.fetchrow(
+        "SELECT title, bioproject_accession, ena_study_accession FROM qiita.study WHERE idx = $1",
+        study_idx,
+    )
+    item = {
+        "export_entity_id": await fetch_export_entity_id(
+            pool, kind=EntityKind.STUDY, entity_idx=study_idx
+        ),
+        **dict(row),
+        "record_view": record_view,
     }
+    if record_view is not StudyRecordView.PUBLIC:
+        item = {"study_idx": study_idx, **item}
+    return item
 
 
 async def assert_sample_study_list(
@@ -1179,7 +1209,6 @@ async def assert_sample_study_list(
         ctx, spec=spec, owner_idx=owner_idx, study_idxs=study_idxs
     )
     url = surface.url_template.format(**{surface.idx_param: sample_idx})
-    expected_studies = [_study_list_item(s) for s in sorted(study_idxs)]
 
     # Adjust the seeded state, and what the read should then return, per case.
     if case == "accessions":
@@ -1192,9 +1221,6 @@ async def assert_sample_study_list(
             f"PRJ-{study_idx}",
             f"ERP-{study_idx}",
         )
-        expected_studies = [
-            _study_list_item(study_idx, bioproject=f"PRJ-{study_idx}", ena_study=f"ERP-{study_idx}")
-        ]
     elif case == "retired_link":
         retired_study_idx = study_idxs[1]
         if spec.entity_kind == SampleEntityKind.PREP_SAMPLE:
@@ -1211,9 +1237,9 @@ async def assert_sample_study_list(
                 study_idx=retired_study_idx,
                 retired_by_idx=owner_idx,
             )
-        expected_studies = [_study_list_item(study_idxs[0])]
+        study_idxs = study_idxs[:1]
     elif case == "retired_sample":
-        # Retiring the sample itself does not hide its roster.
+        # Retiring the sample hides its roster where the surface says so.
         if spec.entity_kind == SampleEntityKind.PREP_SAMPLE:
             async with ctx["pool"].acquire() as conn:
                 await set_prep_sample_retired(
@@ -1249,18 +1275,21 @@ async def assert_sample_study_list(
         assert (resp.status_code, scope_refused) == (403, True), resp.text
         return
     refusals = {
-        "regular_user": (403, f"requires system_role at least {str(SystemRole.WET_LAB_ADMIN)!r}"),
+        "regular_user": (403, surface.regular_user_refusal(sample_idx)),
         "anonymous": (401, "authentication required"),
     }
+    if surface.hides_retired_sample:
+        refusals["retired_sample"] = (404, resource_not_found_detail(spec.entity_kind, sample_idx))
     if case in refusals:
         refused_status, refused_detail = refusals[case]
         assert (resp.status_code, resp.json()) == (refused_status, {"detail": refused_detail})
         return
+    expected_studies = [await study_list_item(ctx["pool"], s) for s in sorted(study_idxs)]
     expected = {
         "studies": expected_studies,
         "count": len(expected_studies),
         "truncated": False,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert (resp.status_code, resp.json()) == (200, expected)
 
@@ -1270,7 +1299,15 @@ async def assert_sample_study_list(
 # ---------------------------------------------------------------------------
 
 
-async def etag_for_row(pool, *, table: UpdatableTable, row_idx: int) -> str:
+UpdatedAtEtagTable = Literal[
+    "qiita.biosample",
+    "qiita.biosample_study_field",
+    "qiita.prep_sample_study_field",
+    "qiita.study",
+]
+
+
+async def etag_for_row(pool, *, table: UpdatedAtEtagTable, row_idx: int) -> str:
     """Build the quoted ISO-8601 ETag a PATCH route emits for a row whose
     ETag is its own updated_at.
 
@@ -1280,8 +1317,8 @@ async def etag_for_row(pool, *, table: UpdatableTable, row_idx: int) -> str:
     behavior; the on-the-wire wording matches the routes'.
     """
     # Python does not enforce Literal at runtime; the f-string below is raw SQL.
-    if table not in get_args(UpdatableTable):
-        raise ValueError(f"etag_for_row rejects non-updatable table: {table!r}")
+    if table not in get_args(UpdatedAtEtagTable):
+        raise ValueError(f"etag_for_row rejects table: {table!r}")
     updated_at = await pool.fetchval(f"SELECT updated_at FROM {table} WHERE idx = $1", row_idx)
     return f'"{updated_at.isoformat()}"'
 

@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
 from pydantic import ValidationError
-from qiita_common.models import BiosampleRef, StudyRef
+from qiita_common.models import EXPORT_ENTITY_ID, BiosampleRef, StudyRef
 from run_preflight import load_db_bytes
 from run_preflight.db import (
     SHEET_TYPE_AMPLICON,
@@ -47,8 +47,8 @@ if TYPE_CHECKING:
 
 # Library record fields whose ref field has another name
 _RECORD_FIELD_RENAMES = {
-    "biosample_export_entity_id": "export_entity_id",
-    "study_export_entity_id": "export_entity_id",
+    "biosample_export_entity_id": EXPORT_ENTITY_ID,
+    "study_export_entity_id": EXPORT_ENTITY_ID,
 }
 
 # Sheet types the PacBio path recognizes. `pacbio_absquant` is the absolute-

@@ -195,17 +195,29 @@ async def test_deleting_an_observed_feature_retires_its_handle_naming_the_featur
 
 
 @pytest.mark.db
-async def test_an_unknown_feature_idx_raises_incomplete_not_a_fk_error(postgres_pool):
+async def test_an_unknown_feature_idx_raises_incomplete_and_mints_nothing(postgres_pool):
     """A feature_idx absent from qiita.feature drops out of the mint's JOIN and comes back
-    as IncompleteMintError, not a raw foreign-key violation that names the schema."""
+    as IncompleteMintError, not a raw foreign-key violation that names the schema. The
+    refusal rolls the whole mint back: the known feature beside it gets no handle."""
     principal_idx = await seed_user_principal(
         postgres_pool, prefix="obsfeat-fk", suffix=str(uuid.uuid4())[:8]
     )
+    known = await seed_bare_feature(postgres_pool)
     try:
         with pytest.raises(IncompleteMintError) as exc:
             await mint_observed_features(
-                postgres_pool, feature_idx=[2**62], created_by_idx=principal_idx
+                postgres_pool, feature_idx=[known, 2**62], created_by_idx=principal_idx
             )
         assert exc.value.missing == {"genome_idx": [], "feature_idx": [2**62]}
+        assert (
+            await postgres_pool.fetchval(
+                "SELECT count(*) FROM qiita.exported_feature WHERE feature_idx = $1", known
+            )
+            == 0
+        )
     finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.exported_feature WHERE feature_idx = $1", known
+        )
+        await postgres_pool.execute("DELETE FROM qiita.feature WHERE feature_idx = $1", known)
         await delete_principal(postgres_pool, [principal_idx])

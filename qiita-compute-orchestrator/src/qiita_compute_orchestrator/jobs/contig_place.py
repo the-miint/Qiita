@@ -1,6 +1,7 @@
 """Native job: place every contig of every subject of an assembly run on its own, with
 krepp, on the build the ticket is fixed to (`_placement`), refusing unless the loaded
-krepp is the placer version the placement was minted for.
+krepp is the placer version the placement was minted for, and the build's JEST nulls
+were made by the JEST that placements run (JEST_VERSION).
 
 Reads the run's membership export (`export-assembly-membership`: feature_idx, kind,
 bin_id, genome_idx) and the run's contigs from the lake. A contig in one and not
@@ -15,8 +16,10 @@ Outputs:
   `feature_idx` then `place_krepp`'s columns.
 - `contig_status`: `contig_status.parquet`, one row per subject contig:
   `feature_idx`, `genome_idx`, `kind`, `bp`, `placed`, `n_candidates`.
-- `jest_inputs`: a directory with the build's `labelled.nwk` and `null.txt`, and
-  `settings.json` (the JEST alphas the placement was minted for), for the JEST image.
+- `jest_inputs`: a directory with the build's JEST files (`krepp_build.JEST_FILES`:
+  `labelled.nwk` and the two nulls), hard links to the build's master copy, and
+  `settings.json` (the JEST alphas the placement was minted for, and the nulls' trial
+  count from the build's manifest), for the JEST image.
 - `placement_info`: `placement_info.json`, what the later steps check and
   `placement_load` records in `placement_run` about this placement: the build, the
   minted settings the runner bound to this step (`_placement.CONTIG_PLACE_SETTINGS`), the
@@ -27,7 +30,9 @@ Outputs:
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -35,10 +40,11 @@ from pydantic import BaseModel
 from qiita_common.parquet import validate_parquet_path
 from qiita_common.placement_constants import (
     JEST_SETTINGS_FILE,
+    JEST_VERSION,
     MEMBERSHIP_FINGERPRINT_SQL,
 )
 
-from ..krepp_build import JEST_LABELLED_TREE, JEST_NULL
+from ..krepp_build import JEST_FILES, MANIFEST_JEST_NULL_TRIALS_KEY, MANIFEST_JEST_VERSION_KEY
 from ..miint import (
     PARQUET_OPTS_TRANSFER,
     apply_duckdb_settings,
@@ -46,7 +52,7 @@ from ..miint import (
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
-from ..node_cache import default_threads
+from ..node_cache import MANIFEST, default_threads
 from ._assembly_subjects import subject_contig_predicate
 from ._placement import (
     CANDIDATE_COLUMNS,
@@ -136,6 +142,23 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         inputs.placement_build_path,
         inputs.placement_build_sums_sha256,
     )
+    # Checked before placing: the jest_filter step runs JEST_VERSION on the build's
+    # nulls, and a null another JEST made, or a build whose manifest records no JEST
+    # version, would fail it, or be read under another JEST's rules, after the placement
+    # ran.
+    manifest = json.loads((build.folder / MANIFEST).read_text())
+    made_by = manifest.get(MANIFEST_JEST_VERSION_KEY)
+    if made_by != JEST_VERSION:
+        made = (
+            f"its {MANIFEST} records no JEST version ({MANIFEST_JEST_VERSION_KEY!r})"
+            if made_by is None
+            else f"its JEST nulls were made by JEST {made_by}"
+        )
+        raise RuntimeError(
+            f"build {build.reference_index_idx}: {made}, and placements run JEST"
+            f" {JEST_VERSION}; register a new build from it (from_build_label;"
+            " docs/runbooks/krepp-index.md) and activate it"
+        )
     batch_settings = place_krepp_batch_settings(inputs.batch_size, inputs.batch_bases)
     threads = default_threads()
     with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
@@ -200,10 +223,30 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     # A retry writes the directory again from the build.
     shutil.rmtree(jest_dir, ignore_errors=True)
     jest_dir.mkdir()
-    for rel in (JEST_LABELLED_TREE, JEST_NULL):
-        shutil.copyfile(build.folder / rel, jest_dir / Path(rel).name)
+    # Hard links, not copies, of the nulls (jest_nulls.sh has their size): a container
+    # step reads only paths under its inputs. They link to the master copy, not to a
+    # node's copy (PATH_NODE_LOCAL), because os.link needs one filesystem: PATH_DERIVED
+    # and PATH_SCRATCH are one (docs/architecture/storage.md), the node cache is not.
+    # JEST does not change the nulls that it reads (the image's %test, jest_smoke.py,
+    # checks it).
+    for rel in JEST_FILES:
+        try:
+            os.link(build.master / rel, jest_dir / Path(rel).name)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            raise RuntimeError(
+                f"cannot hard-link {build.master / rel} into {jest_dir}: PATH_DERIVED and"
+                " PATH_SCRATCH must be one filesystem (docs/architecture/storage.md)"
+            ) from exc
     (jest_dir / JEST_SETTINGS_FILE).write_text(
-        json.dumps({"pre_alpha": inputs.jest_pre_alpha, "post_alpha": inputs.jest_post_alpha})
+        json.dumps(
+            {
+                "pre_alpha": inputs.jest_pre_alpha,
+                "post_alpha": inputs.jest_post_alpha,
+                "trials": manifest[MANIFEST_JEST_NULL_TRIALS_KEY],
+            }
+        )
     )
     info = {
         "reference_index_idx": build.reference_index_idx,

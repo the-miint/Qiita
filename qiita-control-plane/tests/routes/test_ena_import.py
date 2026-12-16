@@ -13,6 +13,7 @@ import uuid
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.api_paths import URL_ENA_IMPORT_BATCH_BY_IDX, URL_ENA_IMPORT_BATCH_PREFIX
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.models import (
@@ -25,10 +26,7 @@ from qiita_common.models import (
 from qiita_common.models.ena_import import ENA_IMPORT_BATCH_LIST_MAX_LIMIT
 
 from qiita_control_plane.dispatch import build_dispatch_semaphore
-from qiita_control_plane.ena_import import (
-    DOWNLOAD_ENA_STUDY_ACTION_ID,
-    DOWNLOAD_ENA_STUDY_ACTION_VERSION,
-)
+from qiita_control_plane.ena_import import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 from qiita_control_plane.ena_import.batch import build_ena_import_study_semaphore
 from qiita_control_plane.testing.db_teardown import (
     resolve_ena_study_idxs,

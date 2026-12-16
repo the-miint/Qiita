@@ -19,12 +19,9 @@ from qiita_common.models import (
     UNIQUE_FIELD_KEY,
     BiosampleBulkImportRequest,
     BiosampleImportRequest,
-    BiosampleLookupByAccessionRequest,
-    BiosampleLookupByMatrixTubeIdRequest,
     BiosampleLookupRequest,
     FieldDataType,
     SequencingRunLookupByInstrumentRunIdRequest,
-    StudyLookupByAccessionRequest,
     StudyLookupRequest,
     TerminologyManifestFile,
 )
@@ -69,19 +66,6 @@ _LOOKUP_REQUEST_CAP_CASES = [
         "values",
         lambda i: f"{i + 1}",
     ),
-    (
-        StudyLookupByAccessionRequest,
-        {"accession_field": "bioproject_accession"},
-        "accessions",
-        lambda i: f"PRJ{i}",
-    ),
-    (
-        BiosampleLookupByAccessionRequest,
-        {"accession_field": "biosample_accession"},
-        "accessions",
-        lambda i: f"SAMN{i}",
-    ),
-    (BiosampleLookupByMatrixTubeIdRequest, {}, "matrix_tube_ids", lambda i: f"{i:010d}"),
     (SequencingRunLookupByInstrumentRunIdRequest, {}, "instrument_run_ids", lambda i: f"RUN{i}"),
 ]
 
@@ -825,145 +809,86 @@ def test_pool_read_metrics_fraction_recomputed_from_sums():
     assert empty.sample_count == 3
 
 
-def test_pool_completion_status_complete_flag():
-    """PoolCompletionStatus.complete is True only when the pool has samples and
-    every one is in a terminal-accounted state (COMPLETED or NO_DATA); a partial
-    pool and a zero-sample pool both read False (the latter is not vacuously
-    complete)."""
+def _pool_status(*, sample_count=3, demux_state="completed", **counts):
+    """A PoolCompletionStatus whose unnamed buckets are zero, except that the
+    residual of each stage (`ingest_completed`, `samples_completed`) absorbs
+    whatever the named buckets leave of `sample_count`, and `samples_processed`
+    defaults to every sample."""
     from qiita_common.models import PoolCompletionStatus
 
-    done = PoolCompletionStatus(
+    ingest = ("in_flight", "no_data", "cancelled", "failed", "not_submitted")
+    masking = ("invalidated", "in_flight", "no_data", "failed", "cancelled", "not_submitted")
+    fields = {f"ingest_{b}": counts.pop(f"ingest_{b}", 0) for b in ingest}
+    fields |= {f"samples_{b}": counts.pop(f"samples_{b}", 0) for b in masking}
+    fields["ingest_completed"] = sample_count - sum(fields[f"ingest_{b}"] for b in ingest)
+    fields["samples_completed"] = sample_count - sum(fields[f"samples_{b}"] for b in masking)
+    fields["samples_processed"] = counts.pop("samples_processed", sample_count)
+    assert not counts, counts
+    return PoolCompletionStatus(
         sequenced_pool_idx=1,
         sequencing_run_idx=1,
-        demux_state="completed",
-        sample_count=3,
-        samples_completed=3,
-        samples_invalidated=0,
-        samples_in_flight=0,
-        samples_no_data=0,
-        samples_cancelled=0,
-        samples_failed=0,
-        samples_not_submitted=0,
+        demux_state=demux_state,
+        sample_count=sample_count,
+        **fields,
     )
-    assert done.complete is True
 
-    # A plate of real data with empty wells: completed + no_data == sample_count
-    # still reaches complete (the whole point of the no_data outcome).
-    done_with_empty_wells = PoolCompletionStatus(
-        sequenced_pool_idx=1,
-        sequencing_run_idx=1,
-        demux_state="completed",
-        sample_count=3,
-        samples_completed=2,
-        samples_invalidated=0,
-        samples_in_flight=0,
-        samples_no_data=1,
-        samples_cancelled=0,
-        samples_failed=0,
-        samples_not_submitted=0,
-    )
-    assert done_with_empty_wells.complete is True
 
-    # A pool with a genuine failure is NOT complete (failed is not accounted).
-    with_failure = PoolCompletionStatus(
-        sequenced_pool_idx=1,
-        sequencing_run_idx=1,
-        demux_state="completed",
-        sample_count=3,
-        samples_completed=2,
-        samples_invalidated=0,
-        samples_in_flight=0,
-        samples_no_data=0,
-        samples_cancelled=0,
-        samples_failed=1,
-        samples_not_submitted=0,
-    )
-    assert with_failure.complete is False
+def test_pool_completion_status_complete_flag():
+    """`complete` is True only when the pool has samples and every one finished
+    host-masking (masked or NO_DATA); a partial pool and a zero-sample pool both
+    read False (the latter is not vacuously complete)."""
+    assert _pool_status().complete is True
+    # Empty wells still reach complete: the whole point of the no_data outcome.
+    assert _pool_status(samples_no_data=1).complete is True
+    assert _pool_status(samples_failed=1).complete is False
+    # A withdrawn run is neither usable nor still coming.
+    assert _pool_status(samples_invalidated=1).complete is False
+    assert _pool_status(samples_in_flight=1).complete is False
+    assert _pool_status(sample_count=0, samples_processed=0).complete is False
 
-    # A withdrawn run is neither usable nor still coming, so it holds `complete`
-    # False.
-    with_withdrawn = PoolCompletionStatus(
-        sequenced_pool_idx=1,
-        sequencing_run_idx=1,
-        demux_state="completed",
-        sample_count=3,
-        samples_completed=2,
-        samples_invalidated=1,
-        samples_in_flight=0,
-        samples_no_data=0,
-        samples_cancelled=0,
-        samples_failed=0,
-        samples_not_submitted=0,
-    )
-    assert with_withdrawn.complete is False
-    assert with_withdrawn.fully_processed is False
 
-    partial = PoolCompletionStatus(
-        sequenced_pool_idx=1,
-        sequencing_run_idx=1,
-        demux_state="completed",
-        sample_count=3,
-        samples_completed=2,
-        samples_invalidated=0,
-        samples_in_flight=1,
-        samples_no_data=0,
-        samples_cancelled=0,
-        samples_failed=0,
-        samples_not_submitted=0,
-    )
-    assert partial.complete is False
-
-    empty = PoolCompletionStatus(
-        sequenced_pool_idx=1,
-        sequencing_run_idx=1,
-        demux_state="completed",
-        sample_count=0,
-        samples_completed=0,
-        samples_invalidated=0,
-        samples_in_flight=0,
-        samples_no_data=0,
-        samples_cancelled=0,
-        samples_failed=0,
-        samples_not_submitted=0,
-    )
-    assert empty.complete is False
+def test_pool_completion_status_ingest_complete_flag():
+    """`ingest_complete` counts a sample found empty as ingested; anything still
+    running, failed, cancelled or never loaded holds it False."""
+    assert _pool_status().ingest_complete is True
+    assert _pool_status(ingest_no_data=1).ingest_complete is True
+    for bucket in ("in_flight", "failed", "cancelled", "not_submitted"):
+        assert _pool_status(**{f"ingest_{bucket}": 1}).ingest_complete is False, bucket
+    assert _pool_status(sample_count=0, samples_processed=0).ingest_complete is False
 
 
 def test_pool_completion_status_fully_processed_flag():
-    """fully_processed is the end-to-end flag: demux COMPLETED AND host-masking
-    `complete`. A failed/incomplete demux keeps it False even when every sample
-    is masked, and an incomplete mask keeps it False even when demux completed."""
+    """`fully_processed` asks for every sample ingested and processed to its last
+    expected stage. Demux is not required: a pool with no demux ticket (PacBio,
+    ENA) can finish."""
+    assert _pool_status().fully_processed is True
+    assert _pool_status(demux_state="not_applicable").fully_processed is True
+    # An amplicon sample is processed at ingest, so masking need not be complete.
+    amplicon = _pool_status(samples_not_submitted=3, samples_processed=3)
+    assert amplicon.complete is False
+    assert amplicon.fully_processed is True
+    assert _pool_status(samples_processed=2).fully_processed is False
+    assert _pool_status(ingest_failed=1).fully_processed is False
+    assert _pool_status(sample_count=0, samples_processed=0).fully_processed is False
+    # Nothing stored: ingest found every sample empty.
+    all_empty = _pool_status(ingest_no_data=3, samples_no_data=3)
+    assert all_empty.ingest_complete is True
+    assert all_empty.complete is True
+    assert all_empty.fully_processed is False
+    assert _pool_status(ingest_no_data=2, samples_no_data=2).fully_processed is True
+
+
+def test_pool_completion_status_refuses_buckets_that_do_not_partition():
     from qiita_common.models import PoolCompletionStatus
 
-    def _status(*, demux_state, samples_completed, sample_count=3):
-        return PoolCompletionStatus(
-            sequenced_pool_idx=1,
-            sequencing_run_idx=1,
-            demux_state=demux_state,
-            sample_count=sample_count,
-            samples_completed=samples_completed,
-            samples_invalidated=0,
-            samples_in_flight=sample_count - samples_completed,
-            samples_no_data=0,
-            samples_cancelled=0,
-            samples_failed=0,
-            samples_not_submitted=0,
-        )
-
-    # Demux done + all samples masked → fully processed.
-    both_done = _status(demux_state="completed", samples_completed=3)
-    assert both_done.complete is True
-    assert both_done.fully_processed is True
-
-    # Masking complete but demux failed → not fully processed.
-    demux_failed = _status(demux_state="failed", samples_completed=3)
-    assert demux_failed.complete is True
-    assert demux_failed.fully_processed is False
-
-    # Demux done but masking incomplete → not fully processed.
-    mask_partial = _status(demux_state="completed", samples_completed=2)
-    assert mask_partial.complete is False
-    assert mask_partial.fully_processed is False
+    good = _pool_status().model_dump(exclude={"ingest_complete", "complete", "fully_processed"})
+    for field, value in (
+        ("ingest_failed", 1),
+        ("samples_failed", 1),
+        ("samples_processed", 4),
+    ):
+        with pytest.raises(ValidationError):
+            PoolCompletionStatus(**(good | {field: value}))
 
 
 # --- read-mask count buckets --------------------------------------------------

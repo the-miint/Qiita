@@ -321,7 +321,7 @@ fi
 # The control-plane half of the deploy's ENA egress check; the compute-node half
 # is the compute-readiness probe row `ena-from-compute`. Why the deploy asks at
 # all, and what a green row does and does not prove, is stated once on
-# qiita_compute_orchestrator.ena_reachability_check.
+# qiita_compute_orchestrator.egress_reachability_check.
 #
 # HEAD the archive as the service user, with the unit's own environment sourced
 # so a proxy set there applies. No CP_ENV gate — a first deploy is the likeliest

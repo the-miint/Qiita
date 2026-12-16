@@ -21,7 +21,8 @@ _SAMPLES = [
     {"export_id": "QM1", "biosample": "QB1"},
     {"export_id": "QM2", "biosample": "QB2"},
 ]
-_PARAMETERS = {"trim": 150, "orient_primer": False}
+_REFERENCE = {"name": "silva", "version": "138"}
+_PARAMETERS = {"trim": 150, "orient_primer": False, "sortmerna_reference": _REFERENCE}
 
 
 def _body(values, features, taxonomy=None):
@@ -142,18 +143,26 @@ def test_an_amplicon_bundle_maps_each_handle_to_sequence_and_md5(monkeypatch, tm
 
 def test_parameters_are_sent_typed_and_recorded(monkeypatch, tmp_path):
     """`--parameter KEY=VALUE` reads VALUE as JSON where it parses (150, false) and as a
-    string otherwise; the manifest records the settings the table's runs share."""
+    string otherwise, a reference as its handle; the manifest records the settings the
+    table's runs share."""
     out, sent = _run(
         monkeypatch,
         tmp_path,
         _values([("QM1", "QF1", 5.0)]),
         _features([("QF1", "ACGT")]),
-        extra=["--parameter", "trim=150", "--parameter", "orient_primer=false"],
+        extra=[
+            "--parameter",
+            "trim=150",
+            "--parameter",
+            "orient_primer=false",
+            "--parameter",
+            f"sortmerna_reference={json.dumps(_REFERENCE)}",
+        ],
     )
     assert sent == [
         {
             "method": "amplicon",
-            "parameters": {"trim": 150, "orient_primer": False},
+            "parameters": _PARAMETERS,
             "study": {"value": "QS3"},
         }
     ]

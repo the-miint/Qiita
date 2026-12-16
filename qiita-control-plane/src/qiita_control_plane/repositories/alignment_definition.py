@@ -39,6 +39,7 @@ from qiita_common.models import (
 
 from . import gate_state_literal, require_transaction
 from .params_storage import assert_params_survive_storage
+from .sequenced_sample import ACTIVE_POOL_SAMPLE
 
 # The `alignment_sample` states, asserted against the Literal so a renamed member
 # fails at import rather than matching no rows. A consumer proceeds on `completed`
@@ -178,18 +179,14 @@ async def list_pool_prep_sample_idxs(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     sequenced_pool_idx: int,
 ) -> list[int]:
-    """The pool's non-retired, non-flagged sequenced samples, as prep_sample_idx.
-
-    Same sample set as the other pool rollups (`ps.retired IS NOT TRUE` and
-    `ss.ena_status IS NULL`), so a pool's alignments are counted over the same
+    """The pool's `ACTIVE_POOL_SAMPLE` sequenced samples, as prep_sample_idx: the
     population its completion and QC reports describe.
     """
     rows = await pool_or_conn.fetch(
         "SELECT ss.prep_sample_idx"
         "  FROM qiita.sequenced_sample ss"
         "  JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
-        " WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
-        "   AND ss.ena_status IS NULL"
+        f" WHERE ss.sequenced_pool_idx = $1 AND {ACTIVE_POOL_SAMPLE}"
         " ORDER BY ss.prep_sample_idx",
         sequenced_pool_idx,
     )

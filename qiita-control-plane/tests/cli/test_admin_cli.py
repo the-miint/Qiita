@@ -28,6 +28,7 @@ from qiita_common.models import (
     DeprecationRefusal,
 )
 
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.cli.admin._helpers import (
     EXIT_PRECONDITION_FAILED,
     open_admin_connection,
@@ -54,14 +55,14 @@ def _handler_recording_into(calls: list[str]):
 def test_read_token_from_env(monkeypatch):
     from qiita_control_plane.cli._common import read_token
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_test_token")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test_token")
     assert read_token() == "qk_test_token"
 
 
 def test_read_token_from_file(monkeypatch, tmp_path):
     from qiita_control_plane.cli._common import read_token
 
-    monkeypatch.delenv("QIITA_TOKEN", raising=False)
+    monkeypatch.delenv(QIITA_TOKEN_ENV, raising=False)
     f = tmp_path / "token"
     f.write_text("qk_from_file\n")
     assert read_token(token_file=f) == "qk_from_file"
@@ -70,9 +71,9 @@ def test_read_token_from_file(monkeypatch, tmp_path):
 def test_read_token_raises_with_actionable_message(monkeypatch, tmp_path):
     from qiita_control_plane.cli._common import read_token
 
-    monkeypatch.delenv("QIITA_TOKEN", raising=False)
+    monkeypatch.delenv(QIITA_TOKEN_ENV, raising=False)
     nonexistent = tmp_path / "nope"
-    with pytest.raises(RuntimeError, match="QIITA_TOKEN"):
+    with pytest.raises(RuntimeError, match=QIITA_TOKEN_ENV):
         read_token(token_file=nonexistent)
 
 
@@ -197,7 +198,7 @@ def test_principal_set_role_refuses_inactive_principal(monkeypatch, capsys, flag
 
     calls = []
     monkeypatch.setattr(_common.httpx, "request", _fake_lookup_then_patch(calls, **{flag: True}))
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     rc = cli.main(
         ["principal", "set-role", "--email", "x@example.com", "--role", "user", "--reason", "r"]
     )
@@ -239,7 +240,7 @@ def test_principal_set_role_unknown_email_does_not_patch(monkeypatch, capsys):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     rc = cli.main(
         [
             "principal",
@@ -299,14 +300,14 @@ def test_main_whoami_without_token(monkeypatch, tmp_path, capsys):
     """If QIITA_TOKEN is unset and no token file exists, whoami exits 1."""
     from qiita_control_plane.cli.admin import main
 
-    monkeypatch.delenv("QIITA_TOKEN", raising=False)
+    monkeypatch.delenv(QIITA_TOKEN_ENV, raising=False)
     monkeypatch.setattr(
         "qiita_control_plane.cli._common.TOKEN_FILE_DEFAULT",
         tmp_path / "absent",
     )
     rc = main(["whoami"])
     assert rc == 1
-    assert "QIITA_TOKEN" in capsys.readouterr().err
+    assert QIITA_TOKEN_ENV in capsys.readouterr().err
 
 
 # ----------------------------------------------------------------------------
@@ -582,7 +583,7 @@ def test_owner_biosample_id_study_export_writes_tsv(monkeypatch, tmp_path, capsy
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import admin as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     captured: dict = {}
     body = {
         "study_idx": 7,
@@ -634,7 +635,7 @@ def test_owner_biosample_id_pool_filter_writes_pathway_columns(monkeypatch, tmp_
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import admin as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     captured: dict = {}
     body = {
         "study_idx": 7,
@@ -683,7 +684,7 @@ def test_owner_biosample_id_missing_output_dir_fails_clean(monkeypatch, tmp_path
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import admin as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     called = {"http": False}
 
     def fake_request(*a, **k):
@@ -706,7 +707,7 @@ def test_owner_biosample_id_write_failure_preserves_existing_file(monkeypatch, t
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import admin as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     captured: dict = {}
     body = {
         "study_idx": 7,
@@ -746,7 +747,7 @@ def test_owner_biosample_id_unreachable_control_plane_is_one_line(monkeypatch, t
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import admin as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
 
     def unreachable(method, url, **kwargs):
         raise httpx.ConnectError("Connection refused", request=httpx.Request(method, url))
@@ -785,7 +786,7 @@ def test_ticket_cancel_posts_idxs_and_filter(monkeypatch, capsys):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import admin as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     captured: dict = {}
     resp_body = {
         "requested": 2,
@@ -891,7 +892,7 @@ def test_fanout_list_renders_each_cohort(monkeypatch, capsys):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import admin as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     captured: dict = {}
     body = {
         "cohorts": [
@@ -921,7 +922,7 @@ def test_fanout_set_patches_the_cap(monkeypatch, capsys):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import admin as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     captured: dict = {}
     body = {
         "released": [7011, 7012, 7013],
@@ -948,7 +949,7 @@ def test_fanout_set_clear_sends_an_explicit_null(monkeypatch):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import admin as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     captured: dict = {}
 
     def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
@@ -1019,7 +1020,7 @@ def _dispatch_cap_status(**overrides) -> dict:
 def _capture_dispatch_cap_request(monkeypatch, body: dict) -> dict:
     from qiita_control_plane.cli import _common
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     captured: dict = {}
 
     def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
@@ -1081,7 +1082,7 @@ def test_fanout_pump_posts_and_reports_fail_stop(monkeypatch, capsys):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import admin as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     captured: dict = {}
     body = {"released": [], "status": _fanout_status(fail_stopped=True, failed=1)}
 
@@ -1194,7 +1195,7 @@ def test_backfill_mask_adapter_hash_execute_reports_skipped_rows(monkeypatch, ca
 def _capture_alignment_call(monkeypatch, response_body, status=200):
     from qiita_control_plane.cli import _common
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_admin")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     captured: dict = {}
 
     def fake_request(method, url, headers=None, json=None, params=None, timeout=None):

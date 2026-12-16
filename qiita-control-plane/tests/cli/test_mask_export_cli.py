@@ -17,23 +17,14 @@ from qiita_common.models import (
     SampleResolutionReason,
     SampleResolutionState,
 )
+from qiita_common.testing.flight import DoGetStream
 
+from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.repositories.block import MASK_SAMPLE_INVALIDATED
 
 # ---------------------------------------------------------------------------
 # mask export (parquet path)
 # ---------------------------------------------------------------------------
-
-
-class _FakeFlightStream:
-    """Stands in for a pyarrow FlightStreamReader: .to_reader() yields a
-    streaming RecordBatchReader, exactly what the CLI feeds into DuckDB."""
-
-    def __init__(self, table):
-        self._table = table
-
-    def to_reader(self):
-        return self._table.to_reader()
 
 
 class _FakeFlightResult:
@@ -57,11 +48,17 @@ def _fake_flight_client_class(tables_by_prep, counts_by_prep=None):
     monkeypatched ticket endpoint encodes {"prep_sample_idx": N} as the ticket
     bytes, so the fake maps a DoGet back to its sample without real signing.
 
-    do_action serves the `count_doget` probe: it returns `{"count": N}` for the
-    ticket's prep, taking N from `counts_by_prep` when given (to simulate a
-    data-plane count that differs from what's on disk) else the queued table's
-    row count (the consistent "nothing changed" case)."""
+    The stream ends with the row count, and do_action serves the `count_doget`
+    probe with `{"count": N}`, both for the ticket's prep: N is from
+    `counts_by_prep` when given (a data plane whose rows differ from what's on
+    disk, or from what reached the client) else the queued table's row count (the
+    consistent "nothing changed" case)."""
     import json as _json
+
+    def _count(prep):
+        if counts_by_prep is not None and prep in counts_by_prep:
+            return counts_by_prep[prep]
+        return tables_by_prep[prep].num_rows
 
     class _FakeFlightClient:
         # Every constructed instance is recorded so a test can read back the
@@ -80,17 +77,13 @@ def _fake_flight_client_class(tables_by_prep, counts_by_prep=None):
             prep = _json.loads(bytes(ticket.ticket))["prep_sample_idx"]
             self.do_get_calls.append(prep)
             self.do_get_options.append(options)
-            return _FakeFlightStream(tables_by_prep[prep])
+            return DoGetStream(tables_by_prep[prep], sent=_count(prep))
 
         def do_action(self, action, options=None):
             assert action.type == "count_doget"
             prep = _json.loads(action.body.to_pybytes())["prep_sample_idx"]
             self.do_action_calls.append(prep)
-            if counts_by_prep is not None and prep in counts_by_prep:
-                count = counts_by_prep[prep]
-            else:
-                count = tables_by_prep[prep].num_rows
-            return [_FakeFlightResult(_json.dumps({"count": count}).encode())]
+            return [_FakeFlightResult(_json.dumps({"count": _count(prep)}).encode())]
 
         def close(self):
             pass
@@ -219,7 +212,7 @@ def test_mask_export_writes_parquet_per_sample(monkeypatch, tmp_path):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [
@@ -303,18 +296,14 @@ def _failing_then_serving_client(tables, failures_by_prep, exc_factory):
     base = _fake_flight_client_class(tables)
     remaining = dict(failures_by_prep)
 
-    class _Stream:
-        def __init__(self, table):
-            self._table = table
+    def _failing(table):
+        batches = table.to_batches(max_chunksize=1)
 
-        def to_reader(self):
-            batches = self._table.to_batches(max_chunksize=1)
+        def gen():
+            yield batches[0]
+            raise exc_factory()
 
-            def gen():
-                yield batches[0]
-                raise exc_factory()
-
-            return pa.RecordBatchReader.from_batches(self._table.schema, gen())
+        return DoGetStream(pa.RecordBatchReader.from_batches(table.schema, gen()))
 
     class _Client(base):
         def do_get(self, ticket, options=None):
@@ -322,7 +311,7 @@ def _failing_then_serving_client(tables, failures_by_prep, exc_factory):
             prep = self.do_get_calls[-1]
             if remaining.get(prep, 0) > 0:
                 remaining[prep] -= 1
-                return _Stream(stream._table)
+                return _failing(tables[prep])
             return stream
 
     return _Client
@@ -354,7 +343,7 @@ def _two_sample_export(monkeypatch, tickets):
 
     from qiita_control_plane.cli import _common
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [
@@ -497,7 +486,7 @@ def test_mask_export_empty_sample_parquet(monkeypatch, tmp_path):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
@@ -549,7 +538,7 @@ def test_mask_export_parquet_coalesces_row_groups(monkeypatch, tmp_path):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
@@ -600,7 +589,7 @@ def test_mask_export_fastq_realigns_flight_buffers(monkeypatch, tmp_path):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [
@@ -669,7 +658,7 @@ def _run_masked_export_capturing_options(monkeypatch, tmp_path, fmt, extra_argv)
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
@@ -751,7 +740,7 @@ def test_mask_export_aborts_on_null_accession(monkeypatch, tmp_path, capsys):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [
@@ -806,7 +795,7 @@ def test_mask_export_aborts_on_unsafe_accession(monkeypatch, tmp_path, capsys):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [
@@ -968,7 +957,7 @@ def test_mask_export_as_of_reaches_the_roster_and_each_ticket(monkeypatch, tmp_p
             ticket_as_of.append(kw["json"].get("as_of_event"))
         return served(method, url, **kw)
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     monkeypatch.setattr(_common.httpx, "request", recording)
     monkeypatch.setattr("pyarrow.flight.FlightClient", _fake_flight_client_class(_group_tables()))
     out_dir = tmp_path / "exp"
@@ -996,7 +985,7 @@ def test_mask_export_of_a_deprecated_mask_passes_the_flag_and_marks_the_read(
     from qiita_control_plane.cli import user as cli
     from qiita_control_plane.cli.user.mask_export import MANIFEST_NAME
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     roster = {
         "mask_idx": 3,
         "deprecated": True,
@@ -1040,7 +1029,7 @@ def test_mask_export_exports_each_processed_sample_from_its_mask(monkeypatch, tm
     from qiita_control_plane.cli import user as cli
     from qiita_control_plane.cli.user.mask_export import MANIFEST_NAME
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     tickets, recording = _ticket_masks(monkeypatch, _fake_masked_export_http(_GROUP_ROSTER))
     monkeypatch.setattr(_common.httpx, "request", recording)
     fake_cls = _fake_flight_client_class(_group_tables())
@@ -1091,7 +1080,7 @@ def test_mask_export_partial_without_the_flag_exits_1_and_keeps_its_files(
     from qiita_control_plane.cli import user as cli
     from qiita_control_plane.cli.user.mask_export import _read_export_manifest
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(_GROUP_ROSTER))
     monkeypatch.setattr("pyarrow.flight.FlightClient", _fake_flight_client_class(_group_tables()))
 
@@ -1115,7 +1104,7 @@ def test_mask_export_a_ticket_refused_partway_is_left_out(monkeypatch, tmp_path,
     from qiita_control_plane.cli import user as cli
     from qiita_control_plane.cli.user.mask_export import _read_export_manifest
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     roster = {**_GROUP_ROSTER, "samples": _GROUP_ROSTER["samples"][:2]}
     served = _fake_masked_export_http(roster)
     resolution = _public_resolution(
@@ -1153,7 +1142,7 @@ def test_mask_export_with_nothing_processed_writes_nothing(monkeypatch, tmp_path
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     roster = {**_GROUP_ROSTER, "samples": _GROUP_ROSTER["samples"][2:]}
     served = _fake_masked_export_http(roster)
     monkeypatch.setattr(_common.httpx, "request", served)
@@ -1175,7 +1164,7 @@ def test_mask_export_refused_roster_is_one_error(monkeypatch, tmp_path, capsys):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
 
     def refusing(method, url, **kw):
         return httpx.Response(
@@ -1197,7 +1186,7 @@ def test_mask_export_a_reply_without_decisions_is_one_error(monkeypatch, tmp_pat
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     served = _fake_masked_export_http({**_ONE_SAMPLE_ROSTER, "decisions": None})
     monkeypatch.setattr(_common.httpx, "request", served)
     out_dir = tmp_path / "exp"
@@ -1247,7 +1236,7 @@ def test_mask_export_refuses_a_file_recorded_under_another_mask(
     from qiita_control_plane.cli import user as cli
     from qiita_control_plane.cli.user.mask_export import MANIFEST_NAME
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     served = _fake_masked_export_http(_GROUP_ROSTER)
     monkeypatch.setattr(_common.httpx, "request", served)
     fake_cls = _fake_flight_client_class(_group_tables())
@@ -1278,7 +1267,7 @@ def test_mask_export_a_recorded_file_gone_from_disk_is_no_conflict(monkeypatch, 
     from qiita_control_plane.cli import user as cli
     from qiita_control_plane.cli.user.mask_export import MANIFEST_NAME
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(_GROUP_ROSTER))
     monkeypatch.setattr("pyarrow.flight.FlightClient", _fake_flight_client_class(_group_tables()))
     out_dir = tmp_path / "exp"
@@ -1298,7 +1287,7 @@ def test_mask_export_same_mask_keeps_the_count_rule(monkeypatch, tmp_path, capsy
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(_GROUP_ROSTER))
     tables = _group_tables()
     fake_cls = _fake_flight_client_class(tables)
@@ -1324,7 +1313,7 @@ def _patch_one_sample(monkeypatch):
 
     from qiita_control_plane.cli import _common
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     served = _fake_masked_export_http(_ONE_SAMPLE_ROSTER)
     monkeypatch.setattr(_common.httpx, "request", served)
     fake_cls = _fake_flight_client_class(
@@ -1412,7 +1401,7 @@ def test_mask_export_ignores_a_file_of_the_earlier_naming(monkeypatch, tmp_path,
     from qiita_control_plane.cli import user as cli
     from qiita_control_plane.cli.user.mask_export import _read_export_manifest
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(_ONE_SAMPLE_ROSTER))
     se = {
         "qual1": _qual([[40] * 4]),
@@ -1538,7 +1527,7 @@ def test_mask_export_refuses_an_unreadable_manifest(monkeypatch, tmp_path, capsy
     from qiita_control_plane.cli import user as cli
     from qiita_control_plane.cli.user.mask_export import MANIFEST_NAME
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(_GROUP_ROSTER))
     fake_cls = _fake_flight_client_class(_group_tables())
     monkeypatch.setattr("pyarrow.flight.FlightClient", fake_cls)
@@ -1559,7 +1548,7 @@ def test_mask_export_creates_missing_output_dir(monkeypatch, tmp_path):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
@@ -1601,7 +1590,7 @@ def test_mask_export_skips_unchanged_parquet(monkeypatch, tmp_path, capsys):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [
@@ -1653,7 +1642,7 @@ def test_mask_export_overwrites_changed_parquet(monkeypatch, tmp_path):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
@@ -1711,7 +1700,7 @@ def test_mask_export_unreachable_control_plane_is_one_line(
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
@@ -1793,7 +1782,7 @@ def _run_masked_export(
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
@@ -1961,7 +1950,7 @@ def test_mask_export_fastq_refuses_existing_file(monkeypatch, tmp_path, capsys, 
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [
@@ -2039,7 +2028,7 @@ def test_mask_export_data_plane_failure_is_an_error_not_a_traceback(
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
@@ -2055,18 +2044,14 @@ def test_mask_export_data_plane_failure_is_an_error_not_a_traceback(
         }
     )
 
-    class _CutStream:
-        def to_reader(self):
-            def batches():
-                yield from table.to_batches()
-                raise OSError("data plane stream cut")
-
-            return pa.RecordBatchReader.from_batches(table.schema, batches())
+    def batches():
+        yield from table.to_batches()
+        raise OSError("data plane stream cut")
 
     def do_get(self, ticket, options=None):
         if failure == "refused":
             raise flight.FlightUnavailableError("data plane unavailable")
-        return _CutStream()
+        return DoGetStream(pa.RecordBatchReader.from_batches(table.schema, batches()))
 
     fake_cls = _fake_flight_client_class({42: table})
     monkeypatch.setattr(fake_cls, "do_get", do_get)
@@ -2212,7 +2197,7 @@ def test_mask_export_leaves_no_file_when_the_stream_is_short(monkeypatch, tmp_pa
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     manifest = {
         "mask_idx": 3,
         "samples": [{"prep_sample_idx": 42, "biosample_accession": "SAMN_A"}],
@@ -2252,7 +2237,7 @@ def test_mask_export_leaves_no_file_when_the_stream_is_short(monkeypatch, tmp_pa
         ]
     )
     assert rc == 1
-    assert "delivered 2 rows, but the data plane counted 3" in capsys.readouterr().err
+    assert "delivered 2 rows, but the data plane sent 3" in capsys.readouterr().err
     assert [p.name for p in out_dir.iterdir() if "SAMN_A" in p.name] == []
 
 
@@ -2265,7 +2250,7 @@ def _patch_roster_params(monkeypatch, roster=_ONE_SAMPLE_ROSTER):
     """Serve `roster`, and return the list each roster GET's params are appended to."""
     from qiita_control_plane.cli import _common
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     served = _fake_masked_export_http(roster)
     params: list = []
 
@@ -2388,7 +2373,7 @@ def test_mask_export_a_stale_token_is_told_to_log_in_again(monkeypatch, tmp_path
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
-    monkeypatch.setenv("QIITA_TOKEN", "qk_user")
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     served = _fake_masked_export_http(_ONE_SAMPLE_ROSTER)
 
     def stale(method, url, **kw):

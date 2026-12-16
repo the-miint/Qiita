@@ -178,7 +178,6 @@ from ._processing import (
     _workflow_needs_processing,
 )
 from ._read_ingest import (
-    _REFERENCE_SEQUENCES_TABLE,
     BARCODE_MAP_BINDING,
     ENA_RUN_MAP_BINDING,
     READS_STAGING_ROOT_BINDING,
@@ -226,7 +225,6 @@ from ._reference import (
     SHARD_DIRECTORY_BINDING,
     SORTMERNA_REF_BINDING,
     ReferenceIndexNotBuilt,
-    _coerce_reference_idx,
     _do_get_reference_sequence_chunks,
     _resolve_host_filter_indexes,
     _resolve_host_filter_legacy,
@@ -335,7 +333,6 @@ __all__: list[str] = [
     "_bump_retry_and_requeue",
     "_ceiling_exhausted_failure",
     "_clear_transient_retry",
-    "_coerce_reference_idx",
     "_completed_progress_row",
     "_consume_upload_handles",
     "_current_resource_status",
@@ -418,7 +415,6 @@ __all__: list[str] = [
     "SHARD_FEATURES_BINDING",
     "SHARD_ID_BINDING",
     "SHARD_MAPPING_BINDING",
-    "_REFERENCE_SEQUENCES_TABLE",
     "_SHARD_ALIGNER",
     "_do_get_reference_sequences_roster",
     "_reconstruct_plan_shards_outputs",

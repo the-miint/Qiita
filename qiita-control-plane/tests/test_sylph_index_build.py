@@ -1,6 +1,5 @@
 """`runner._reference._stage_sylph_build_inputs`: what the `build-sylph-index` ticket
-stages before its step loop — the reference's genome map and the exclusion set — and
-the references it refuses."""
+stages before its step loop — the exclusion set — and the references it refuses."""
 
 from __future__ import annotations
 
@@ -9,11 +8,11 @@ import uuid
 import duckdb
 import pytest
 from qiita_common.backend_failure import BackendFailure, FailureKind
-from qiita_common.models import INDEX_TYPE_SYLPH, ReferenceStatus
+from qiita_common.models import GENOME_SUBSET, INDEX_TYPE_SYLPH, ReferenceStatus
 
 from qiita_control_plane.runner._reference import (
     SYLPH_EXCLUDED_FEATURE_BINDING,
-    SYLPH_GENOME_MAP_BINDING,
+    SYLPH_GENOME_BINDING,
     _stage_sylph_build_inputs,
 )
 
@@ -103,7 +102,7 @@ def _rows(path, columns: str) -> list[tuple]:
         return con.execute(f"SELECT {columns} FROM read_parquet('{path}') ORDER BY ALL").fetchall()
 
 
-async def test_stages_the_genome_map_and_the_exclusion_set(postgres_pool, reference, tmp_path):
+async def test_stages_the_exclusion_set(postgres_pool, reference, tmp_path):
     ref, features, genomes, principal_idx = reference
     # A feature block in this reference, and a genome block in the other one.
     await postgres_pool.execute(
@@ -121,13 +120,26 @@ async def test_stages_the_genome_map_and_the_exclusion_set(postgres_pool, refere
 
     bound = await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
 
-    # This reference's pairs only; the genome-less feature 3 has none.
-    assert _rows(bound[SYLPH_GENOME_MAP_BINDING], "feature_idx, genome_idx") == sorted(
-        [(features[0], genomes[0]), (features[1], genomes[0]), (features[2], genomes[1])]
-    )
+    assert list(bound) == [SYLPH_EXCLUDED_FEATURE_BINDING, SYLPH_GENOME_BINDING]
+    # Not a genome-subset derived reference: no rows, every genome of the map.
+    assert _rows(bound[SYLPH_GENOME_BINDING], "genome_idx") == []
     excluded = {r[0] for r in _rows(bound[SYLPH_EXCLUDED_FEATURE_BINDING], "feature_idx")}
     assert {features[1], features[4]} <= excluded
     assert not {features[0], features[2], features[3]} & excluded
+
+
+async def test_a_workspace_holding_only_the_exclusion_set_gets_the_genome_set(
+    postgres_pool, reference, tmp_path
+):
+    """Staging into a workspace that holds the exclusion set and no genome set writes
+    the genome set and leaves the exclusion set as it was."""
+    ref, *_ = reference
+    bound = await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
+    bound[SYLPH_GENOME_BINDING].unlink()
+    taken = bound[SYLPH_EXCLUDED_FEATURE_BINDING].read_bytes()
+    again = await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
+    assert again[SYLPH_GENOME_BINDING].exists()
+    assert again[SYLPH_EXCLUDED_FEATURE_BINDING].read_bytes() == taken
 
 
 async def test_an_unblocked_exclusion_is_not_staged(postgres_pool, reference, tmp_path):
@@ -195,6 +207,33 @@ async def test_a_reference_with_no_genome_map_is_refused(postgres_pool, referenc
     assert ei.value.kind == FailureKind.BAD_INPUT
 
 
+async def test_a_genome_subset_derivation_with_no_genome_is_refused(
+    postgres_pool, reference, tmp_path
+):
+    """An empty genome set means every genome of the map, so a genome-subset
+    derivation whose snapshot is empty is refused rather than built whole."""
+    ref, features, *_ = reference
+    source = await postgres_pool.fetchval(
+        "SELECT reference_idx FROM qiita.reference_membership WHERE feature_idx = $1",
+        features[4],
+    )
+    await postgres_pool.execute(
+        "INSERT INTO qiita.reference_derivation (reference_idx, source_reference_idx, method)"
+        " VALUES ($1, $2, $3)",
+        ref,
+        source,
+        GENOME_SUBSET,
+    )
+    try:
+        with pytest.raises(BackendFailure, match="no snapshotted genome") as ei:
+            await _stage_sylph_build_inputs(postgres_pool, ref, tmp_path / "ws")
+        assert ei.value.kind == FailureKind.BAD_INPUT
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.reference_derivation WHERE reference_idx = $1", ref
+        )
+
+
 @pytest.mark.parametrize(
     "status", [s.value for s in ReferenceStatus if s is not ReferenceStatus.ACTIVE]
 )
@@ -218,8 +257,9 @@ async def test_an_unknown_reference_is_refused(postgres_pool, tmp_path):
 
 
 async def test_register_index_records_a_sylph_row(postgres_pool, reference):
-    """The `reference_index.index_type` CHECK admits `sylph`, and
-    `_resolve_reference_index_path` reads the newest row back."""
+    """The `reference_index.index_type` CHECK admits `sylph`; a repeat registration
+    is the same row and another path a new one. The newest-row resolver refuses the
+    type: a sylph database's current one is its newest build ticket's."""
     from qiita_control_plane.actions.library import register_index
     from qiita_control_plane.runner._reference import _resolve_reference_index_path
 
@@ -230,9 +270,15 @@ async def test_register_index_records_a_sylph_row(postgres_pool, reference):
         again = await register_index(postgres_pool, ref, INDEX_TYPE_SYLPH, "/d/1.syl2db", params)
         await register_index(postgres_pool, ref, INDEX_TYPE_SYLPH, "/d/2.syl2db", params)
         assert first == again
-        assert await _resolve_reference_index_path(postgres_pool, ref, INDEX_TYPE_SYLPH) == (
-            "/d/2.syl2db"
+        paths = await postgres_pool.fetch(
+            "SELECT fs_path FROM qiita.reference_index"
+            " WHERE reference_idx = $1 AND index_type = $2 ORDER BY reference_index_idx",
+            ref,
+            INDEX_TYPE_SYLPH,
         )
+        assert [r["fs_path"] for r in paths] == ["/d/1.syl2db", "/d/2.syl2db"]
+        with pytest.raises(RuntimeError, match="sylph"):
+            await _resolve_reference_index_path(postgres_pool, ref, INDEX_TYPE_SYLPH)
     finally:
         await postgres_pool.execute(
             "DELETE FROM qiita.reference_index WHERE reference_idx = $1", ref

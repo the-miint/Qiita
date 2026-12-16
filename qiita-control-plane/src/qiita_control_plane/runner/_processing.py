@@ -7,7 +7,8 @@ A processing_idx is minted before the step loop (like mask_idx) from the run's
 canonical params — the workflow + version + the inputs and knobs that change the
 RESULT: for assembly the mask_idx that selects WHICH reads are assembled and the
 assembler; for amplicon the trim, sortmerna_reference_idx, and orient_primer (plus
-the primer only when orienting). Same params -> same processing_idx (idempotent
+the primer only when orienting); for a sylph profile the mask, the reference, its
+database row and the profile settings. Same params -> same processing_idx (idempotent
 re-run); different params -> a
 distinct id, so a re-run's bins never collide with a prior run's, and assembling a
 DIFFERENT mask's pass-set is a distinct identity rather than a false duplicate that
@@ -23,10 +24,21 @@ from qiita_common.actions import (
     PROCESSING_IDX_BINDING,
     action_threads_processing_idx,
 )
-from qiita_common.amplicon_constants import ORIENT_PRIMER_BINDING, TRIM_BINDING
+from qiita_common.amplicon_constants import (
+    ORIENT_PRIMER_BINDING,
+    SORTMERNA_REFERENCE_IDX_BINDING,
+    TRIM_BINDING,
+)
 from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.hashing import canonical_params_hash
+from qiita_common.sylph_constants import (
+    SYLPH_MASK_IDX_BINDING,
+    SYLPH_PROFILE_SETTINGS,
+    SYLPH_REFERENCE_IDX_BINDING,
+    SYLPH_REFERENCE_INDEX_IDX_BINDING,
+)
 
+from ..actions.reference import NamedReferenceMissing, hold_named_references
 from ..repositories.alignment_definition import list_pool_prep_sample_idxs
 from ..repositories.amplicon import (
     close_amplicon_samples,
@@ -68,6 +80,7 @@ def _build_processing_params(
     bound: dict[str, Any],
     *,
     assembler_default: str | None = None,
+    profiles_sylph: bool = False,
 ) -> dict[str, Any]:
     """The canonical params a processing_idx hashes — the SINGLE source of truth
     for the run's identity shape. RESULT-AFFECTING inputs only (non-result params
@@ -117,10 +130,21 @@ def _build_processing_params(
     if bound.get(TRIM_BINDING) is not None:
         orient = bool(bound.get(ORIENT_PRIMER_BINDING))
         candidates[TRIM_BINDING] = bound.get(TRIM_BINDING)
-        candidates["sortmerna_reference_idx"] = bound.get("sortmerna_reference_idx")
+        candidates[SORTMERNA_REFERENCE_IDX_BINDING] = bound.get(SORTMERNA_REFERENCE_IDX_BINDING)
         candidates[ORIENT_PRIMER_BINDING] = orient
         if orient:
             candidates["primer"] = bound.get("primer")
+    # sylph knobs, for a workflow that profiles with sylph (`profiles_sylph`, from
+    # `runner._sylph._workflow_profiles_sylph`) rather than whenever the keys are bound,
+    # since another workflow's action_context may carry them: the mask whose pass-set is
+    # profiled, the reference and the database row the sylph resolver bound (so a
+    # rebuilt database is a new run), and the profile settings the job passes
+    # (`SYLPH_PROFILE_SETTINGS`).
+    if profiles_sylph:
+        candidates[SYLPH_MASK_IDX_BINDING] = bound.get(SYLPH_MASK_IDX_BINDING)
+        candidates[SYLPH_REFERENCE_IDX_BINDING] = bound.get(SYLPH_REFERENCE_IDX_BINDING)
+        candidates[SYLPH_REFERENCE_INDEX_IDX_BINDING] = bound[SYLPH_REFERENCE_INDEX_IDX_BINDING]
+        candidates.update(SYLPH_PROFILE_SETTINGS)
     params: dict[str, Any] = {"workflow": action_id, "version": action_version}
     params.update({k: v for k, v in candidates.items() if v is not None})
     return params
@@ -133,6 +157,7 @@ async def _mint_processing_idx(
     action_version: str,
     bound: dict[str, Any],
     assembler_default: str | None = None,
+    profiles_sylph: bool = False,
     work_ticket_idx: int | None = None,
 ) -> dict[str, Any]:
     """Mint (or resolve) the processing_idx for this run's params and bind it.
@@ -157,7 +182,11 @@ async def _mint_processing_idx(
     mint through that write (the hold: `repositories.definition_hold`), and refuses a
     ticket that already records another processing (the refusal: `runner._record`)."""
     params = _build_processing_params(
-        action_id, action_version, bound, assembler_default=assembler_default
+        action_id,
+        action_version,
+        bound,
+        assembler_default=assembler_default,
+        profiles_sylph=profiles_sylph,
     )
     row = await _mint_processing_row(
         pool,
@@ -183,9 +212,11 @@ async def _mint_processing_row(
 ) -> asyncpg.Record:
     """Mint (or resolve) the qiita.processing row for `params` (`_mint_and_hold`), and
     with `work_ticket_idx` record it on the ticket in the same transaction, as
-    `_mint_processing_idx` says. A deprecated row is refused as bad submission input."""
+    `_mint_processing_idx` says. A deprecated row, or a reference that the params name and
+    that no longer exists, is refused as bad submission input."""
     try:
         async with pool.acquire() as conn, conn.transaction():
+            await hold_named_references(conn, params)
             row = await _mint_and_hold(conn, workflow=workflow, version=version, params=params)
             if work_ticket_idx is not None:
                 await record_minted(
@@ -202,6 +233,8 @@ async def _mint_processing_row(
         # run_workflow's catch-all and is recorded as UNKNOWN_PERMANENT, which tells
         # the operator nothing. Same shape as the mask twin in `_mask.py`.
         raise _submission_bad_input(exc.detail) from exc
+    except NamedReferenceMissing as exc:
+        raise _submission_bad_input(str(exc)) from exc
     return row
 
 

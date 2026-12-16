@@ -11,7 +11,13 @@ to wrap the call in a transaction.
 import json
 
 import asyncpg
-from qiita_common.models import LEGACY_IDX_RESERVED_CEILING, StudyLookupKey, StudyRecordView, Tier
+from qiita_common.models import (
+    EXPORT_ENTITY_ID,
+    LEGACY_IDX_RESERVED_CEILING,
+    StudyLookupKey,
+    StudyRecordView,
+    Tier,
+)
 
 from . import RowLock, require_transaction, row_lock_clause, update_row
 from .exported_entity import EntityKind, export_entity_id_lookup, export_entity_id_select
@@ -30,7 +36,7 @@ _STUDY_RETURNING_COLS = (
 _STUDY_LOOKUP_SQL: dict[StudyLookupKey, tuple[str, str]] = {
     "bioproject_accession": ("study.bioproject_accession", ""),
     "ena_study_accession": ("study.ena_study_accession", ""),
-    "export_entity_id": export_entity_id_lookup(EntityKind.STUDY),
+    EXPORT_ENTITY_ID: export_entity_id_lookup(EntityKind.STUDY),
 }
 
 
@@ -93,7 +99,7 @@ async def fetch_study_idx_by_either_ena_accession(
 
     For a caller that only has one accession of unknown kind -- e.g. a batch
     item's `ena_study_accession`, which validates as either a BioProject or a
-    secondary study accession (`qiita_common.ena_accession`) -- and does not
+    secondary study accession (`qiita_common.insdc_accession`) -- and does not
     yet know which column it would have landed in. Unlike
     `get_or_create_study_by_ena_accessions`, this never creates a row and does
     not require both accessions.

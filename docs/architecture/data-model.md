@@ -317,16 +317,17 @@ to a study the caller cannot read.
 
 A biosample's global record (`GET /api/v1/biosample/{idx}`) is readable by its
 owner, and through any one active link to a study whose data the caller may
-read.
+read. Its study list (`GET /api/v1/biosample/{idx}/study/list`) admits the same
+callers, and below the bypass role lists only the linked studies whose data the
+caller may read.
 
 ### What a tier reads of a study's own record
 
 This is the definition, and it supersedes, for the study's own record, the
 comment on `qiita.study` in the applied migration `20260501000006_study.sql`
 (an applied migration cannot be edited in place). It is enforced by
-`auth.guards.study_record_view`, which `GET /api/v1/study/{idx}` and the
-`GET /api/v1/study` listing both decide through; the listing's query repeats it
-for search (see `study_record_view`).
+`auth.guards.study_record_view`; the `GET /api/v1/study` listing's query
+repeats it for search (see `study_record_view`).
 
 A caller's tier on a study is their `qiita.study_access` row (`admin` for the
 study's owner, with or without a row), or `public` when they hold none. The
@@ -344,7 +345,8 @@ reach. The public view is what a reader outside the study sees of a public
 study: what describes it, without its internal idxs, notes, extra metadata or
 submission state. It also leaves out `updated_at`, which moves when a field it
 leaves out changes. Its `GET /api/v1/study` row carries neither `study_idx` nor
-`updated_at`; `export_entity_id` is the handle. Two places still return a
+`updated_at`, and its biosample study-list row carries no `study_idx`;
+`export_entity_id` is the handle. Two places still return a
 `study_idx` to such a caller: the listing's cursor, `next_after_study_idx`, and
 `POST /api/v1/study/lookup`.
 
@@ -377,6 +379,6 @@ Since DuckLake does not support explicit constraints (no unique constraints, no 
 - **At registration** *(planned)*: before `ducklake_add_data_files`, verify the Parquet file's `processed_prep_sample_idx` values are a subset of the expected set provided by the control plane, and that no value from the file already exists in the catalog for this `(prep_sample_idx, processing_idx)` combination.
 - **At service startup** *(planned)*: scan the DuckLake catalog to verify no `processed_prep_sample_idx` appears in multiple active files for the same `(prep_sample_idx, processing_idx)`. Violations logged as critical errors; affected combinations blocked from serving until reconciled.
 
-A *different* integrity rule, on a different set of tables, **is** enforced at registration today — the two are unrelated, and the one below is built. `feature_idx` is minted from the canonical sequence hash, so identical bytes carry one feature across every producer, and the writer of a staging Parquet (a native compute job) has no DuckLake access to anti-join against — two references sharing a sequence, or two assembly runs producing the same contig, each emit that feature's rows in full. `register_files` therefore **replaces** `reference_sequences`, `reference_sequence_chunks`, `assembled_sequence`, and `assembled_sequence_chunks` on `feature_idx`: the keys the incoming Parquet carries are deleted from the lake in the same transaction, ahead of every `ducklake_add_data_files`, so a second load converges rather than accumulating a copy whose only symptom is a `string_agg(chunk_data, '' ORDER BY chunk_index)` twice as long as `sequence_length_bp`. `amplicon_sequence` is replaced on `feature_idx` the same way. `assembly_membership` / `bin_quality`, `amplicon_membership` and the six `myloasm_*` provenance tables are replaced too, on the composite `(prep_sample_idx, processing_idx)` — a re-run resolving to the same `processing_idx` supersedes that prep_sample's rows for that run instead of leaving both runs under one identity. `REPLACE_KEY_TABLES` in `qiita-data-plane/src/flight_service/registration.rs` is the registry and carries the admission conditions — including why the newest load's strand wins. Writers of those tables are ordered by a Postgres advisory lock (`qiita-data-plane/src/lake_locks.rs` carries why and how), and a writer that loses a COMMIT anyway retries its own transaction rather than failing the ticket.
+A *different* integrity rule, on a different set of tables, **is** enforced at registration today — the two are unrelated, and the one below is built. `feature_idx` is minted from the canonical sequence hash, so identical bytes carry one feature across every producer, and the writer of a staging Parquet (a native compute job) has no DuckLake access to anti-join against — two references sharing a sequence, or two assembly runs producing the same contig, each emit that feature's rows in full. `register_files` therefore **replaces** `reference_sequences`, `reference_sequence_chunks`, `assembled_sequence`, and `assembled_sequence_chunks` on `feature_idx`: the keys the incoming Parquet carries are deleted from the lake in the same transaction, ahead of every `ducklake_add_data_files`, so a second load converges rather than accumulating a copy whose only symptom is a `string_agg(chunk_data, '' ORDER BY chunk_index)` twice as long as `sequence_length_bp`. `amplicon_sequence` is keyed on `feature_idx` too, but keeps the row it already holds (unless that row has no sequence) and adds only new features. `assembly_membership` / `bin_quality`, `amplicon_membership`, `sylph_profile` and the six `myloasm_*` provenance tables are replaced too, on the composite `(prep_sample_idx, processing_idx)` — a re-run resolving to the same `processing_idx` supersedes that prep_sample's rows for that run instead of leaving both runs under one identity. `REPLACE_KEY_TABLES` in `qiita-data-plane/src/flight_service/registration.rs` is the registry and carries the admission conditions — including why the newest load's strand wins; `KEEP_STORED_TABLE` beside it says why `amplicon_sequence` keeps the stored one. Writers of those tables are ordered by a Postgres advisory lock (`qiita-data-plane/src/lake_locks.rs` carries why and how), and a writer that loses a COMMIT anyway retries its own transaction rather than failing the ticket.
 
 `read` follows its own rule: `register_files` **replaces** the `read` rows a work ticket registered before for the prep_samples it registers again, in the same transaction, and leaves rows other tickets registered as they are. `register_files` carries why.

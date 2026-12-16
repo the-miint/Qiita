@@ -31,8 +31,7 @@ works without any of this — both targets bring up their own container on
 
 The Docker fixture ([`qiita-control-plane/tests/_postgres/docker-compose.yml`](../../qiita-control-plane/tests/_postgres/docker-compose.yml))
 and CI's macOS leg ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml))
-both run Postgres 17. Nothing in the codebase enforces a major version for
-host-mode local runs, but if the goal is to match CI, install `postgresql@17`
+both run Postgres 17. The control plane needs 16 or later. To match CI, install `postgresql@17`
 — version drift can surface in DuckLake's Postgres-extension behavior even
 when plain SQL works fine. (`make dev-setup` separately recommends
 `postgresql@17` for production-style local development.)

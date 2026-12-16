@@ -21,6 +21,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from qiita_common.actions import GOLAY_DEMUX_ACTION_ID, GOLAY_DEMUX_BARCODE_MAP_KEY
 from qiita_common.api_paths import PATH_WORK_TICKET_PREFIX
 from qiita_common.models import (
     Platform,
@@ -42,7 +43,6 @@ from .pool import _provision_run_pool_roster
 
 # Pinned to the workflow YAML the operator's deploy syncs into qiita.action; keep
 # in lockstep with workflows/golay-demux/1.0.0.yaml.
-_GOLAY_DEMUX_ACTION_ID = "golay-demux"
 _GOLAY_DEMUX_ACTION_VERSION = "1.0.0"
 
 
@@ -194,11 +194,11 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
             # dummy-sheet path.
             "bcl_input_dir": inspected.path,
             "amplicon": True,
-            "barcode_map": barcode_map,
+            GOLAY_DEMUX_BARCODE_MAP_KEY: barcode_map,
         }
 
         ticket_body = WorkTicketCreateRequest(
-            action_id=_GOLAY_DEMUX_ACTION_ID,
+            action_id=GOLAY_DEMUX_ACTION_ID,
             action_version=_GOLAY_DEMUX_ACTION_VERSION,
             scope_target={
                 "kind": ScopeTargetKind.SEQUENCED_POOL.value,

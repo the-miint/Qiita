@@ -588,6 +588,77 @@ fn a_lake_write_runs_ordered_on_one_thread_and_the_baseline_comes_back() {
     assert!(!ordered(&conn), "and the pool's unordered baseline");
 }
 
+/// A DELETE runs at the pool's threads, and the borrow is back on one ordered thread
+/// for the INSERT that follows it, whether the DELETE succeeded or not. Anything
+/// else is refused before it runs.
+#[test]
+fn a_writer_runs_a_delete_at_the_pool_threads_and_inserts_on_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pool = pool_without_catalog(1, tmp.path().to_path_buf());
+    let settings = |conn: &Connection| -> (i64, bool) {
+        conn.query_row(
+            "SELECT current_setting('threads'), current_setting('preserve_insertion_order')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read the settings")
+    };
+    let writer = pool.checkout_for_write().expect("checkout for write");
+    writer
+        .execute_batch(
+            "CREATE TABLE t AS SELECT range AS k FROM range(10);
+             CREATE MACRO pool_threads() AS current_setting('threads');",
+        )
+        .unwrap();
+    let deleted = writer
+        .delete_at_pool_threads(
+            "DELETE FROM t WHERE k < 3 AND pool_threads() = ?",
+            &[&i64::from(PoolSettings::TEST_THREADS)],
+        )
+        .expect("a DELETE");
+    assert_eq!(deleted, 3, "the DELETE ran at the pool's threads");
+    assert_eq!(
+        settings(&writer),
+        (1, true),
+        "the INSERT after it runs on one thread"
+    );
+
+    let failed = writer.delete_at_pool_threads("DELETE FROM missing", &[]);
+    assert!(failed.is_err());
+    assert_eq!(
+        settings(&writer),
+        (1, true),
+        "a failed DELETE returns to one thread too"
+    );
+
+    // Inside a transaction a failed DELETE aborts it, so the reset fails as well;
+    // the DELETE's own error still leads.
+    writer.execute_batch("BEGIN TRANSACTION").unwrap();
+    let aborted = writer
+        .delete_at_pool_threads("DELETE FROM t WHERE k = error('boom')::BIGINT", &[])
+        .unwrap_err();
+    assert!(
+        aborted.message().contains("boom")
+            && aborted.message().find("boom") < aborted.message().find("one thread"),
+        "{}",
+        aborted.message()
+    );
+    writer.execute_batch("ROLLBACK").unwrap();
+
+    let refused = writer
+        .delete_at_pool_threads("INSERT INTO t VALUES (99)", &[])
+        .unwrap_err();
+    assert!(
+        refused.message().contains("runs only a DELETE"),
+        "{}",
+        refused.message()
+    );
+    let rows: i64 = writer
+        .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 7, "the refused INSERT did not run");
+}
+
 /// What `LAKE_WRITE_SETTINGS` rests on, against the test catalog: a sorted
 /// source inserted into a lake table at several threads comes back out of order,
 /// and at the writer's settings it does not. When DuckLake keeps the order of a
@@ -650,4 +721,63 @@ fn a_parallel_insert_into_the_lake_loses_order_and_the_writer_keeps_it() {
         0,
         "a lake write must keep its source's order"
     );
+}
+
+/// What `delete_at_pool_threads` rests on, against the test catalog: a DELETE at
+/// several threads adds delete files and leaves the table's data files as they were,
+/// so the rows it keeps stay where they were written.
+#[test]
+#[cfg(feature = "integration")]
+#[serial_test::serial]
+fn a_lake_delete_at_several_threads_keeps_the_data_files() {
+    let connstr = crate::test_catalog::connstr();
+    let data_path = crate::test_catalog::data_path();
+    let conn = Connection::open_in_memory().expect("open");
+    crate::ducklake::connect_ducklake(&conn, &connstr, &data_path).expect("attach DuckLake");
+    let mut writer = LakeWriter::for_tests(conn);
+    writer.pool_threads = 8;
+    writer
+        .execute_batch(
+            "DROP TABLE IF EXISTS qiita_lake.delete_probe;
+             CREATE TABLE qiita_lake.delete_probe (k BIGINT, pad VARCHAR);
+             INSERT INTO qiita_lake.delete_probe
+                 SELECT range, md5(range::VARCHAR) FROM range(1000000) ORDER BY range;",
+        )
+        .expect("insert a sorted table");
+    let data_files = |conn: &Connection| -> Vec<String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT data_file FROM ducklake_list_files('qiita_lake', 'delete_probe')
+                 ORDER BY data_file",
+            )
+            .expect("prepare the file list");
+        stmt.query_map([], |row| row.get(0))
+            .expect("list the data files")
+            .collect::<Result<_, _>>()
+            .expect("read the data files")
+    };
+    let before = data_files(&writer);
+
+    let deleted = writer
+        .delete_at_pool_threads(
+            "DELETE FROM qiita_lake.delete_probe WHERE hash(k) % 7 = 0",
+            &[],
+        )
+        .expect("a DELETE at the pool's threads");
+    assert!(deleted > 100_000, "the DELETE removed {deleted} rows");
+
+    assert_eq!(
+        data_files(&writer),
+        before,
+        "the DELETE rewrote a data file"
+    );
+    let left: i64 = writer
+        .query_row("SELECT count(*) FROM qiita_lake.delete_probe", [], |row| {
+            row.get(0)
+        })
+        .expect("count the rows kept");
+    assert_eq!(left as usize, 1_000_000 - deleted);
+    writer
+        .execute_batch("DROP TABLE qiita_lake.delete_probe;")
+        .expect("drop the probe table");
 }

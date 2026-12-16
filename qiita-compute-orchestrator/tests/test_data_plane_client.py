@@ -31,8 +31,10 @@ from qiita_common.assembly_constants import (
     ASSEMBLED_SEQUENCE_TABLE,
 )
 from qiita_common.backend_failure import FailureKind
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.flight_stream import StreamRowCountMismatch
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
+from qiita_common.testing.flight import DoGetServer
 
 import qiita_compute_orchestrator.data_plane_client as dpc
 from qiita_compute_orchestrator import cp_retry
@@ -321,29 +323,37 @@ async def test_open_alignment_stream_composes_ticket_and_stream(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("opener", "table", "relation"),
+    ("opener", "table", "relation", "columns"),
     [
-        # Coverage needs every contig's length, including unaligned ones.
-        ("open_reference_sequences_stream", "reference_sequences", "reference_lengths"),
-        ("open_reference_taxonomy_stream", TAXONOMY_SOURCE_TABLE, "reference_taxonomy"),
+        # Coverage needs every contig's length, including unaligned ones; only the
+        # lengths are read, so the stream is projected to them.
+        (
+            "open_reference_sequences_stream",
+            REFERENCE_SEQUENCES_TABLE,
+            "reference_lengths",
+            ("feature_idx", "sequence_length_bp"),
+        ),
+        ("open_reference_taxonomy_stream", TAXONOMY_SOURCE_TABLE, "reference_taxonomy", None),
     ],
 )
 async def test_whole_reference_openers_mint_an_unscoped_ticket(
-    monkeypatch, opener, table, relation
+    monkeypatch, opener, table, relation, columns
 ):
     """Each whole-reference opener mints a ticket for its table with no feature_idx
-    scope and streams it under its relation name."""
+    scope, projected where it reads only some columns, and streams it under its
+    relation name."""
     captured: dict = {}
 
     @asynccontextmanager
     async def fake_make_cp_client():
         yield object()
 
-    async def fake_fetch(*, http, reference_idx, table, feature_idx):
+    async def fake_fetch(*, http, reference_idx, table, feature_idx, columns):
         captured["fetch"] = {
             "reference_idx": reference_idx,
             "table": table,
             "feature_idx": feature_idx,
+            "columns": columns,
         }
         return b"signed-ticket"
 
@@ -364,7 +374,12 @@ async def test_whole_reference_openers_mint_an_unscoped_ticket(
     async with getattr(dpc, opener)(object(), reference_idx=9) as rel:
         assert rel == relation
 
-    assert captured["fetch"] == {"reference_idx": 9, "table": table, "feature_idx": None}
+    assert captured["fetch"] == {
+        "reference_idx": 9,
+        "table": table,
+        "feature_idx": None,
+        "columns": columns,
+    }
     assert captured["ticket_bytes"] == b"signed-ticket"
 
 
@@ -678,53 +693,23 @@ async def test_open_read_masked_stream_mint_failure_never_opens_the_stream(monke
     assert opened == []
 
 
-class _CountingFlightServer:
-    """An in-process Flight server whose DoGet streams `rows` rows and whose
-    `count_doget` answers `counted`, so a test can give the two different answers."""
-
-    def __init__(self, *, rows: int, counted: int):
-        import pyarrow as pa  # noqa: PLC0415
-        import pyarrow.flight as flight  # noqa: PLC0415
-
-        table = pa.table({"sequence_idx": pa.array(range(rows), pa.int64())})
-        self.actions: list[tuple[str, bytes]] = []
-        outer = self
-
-        class _Server(flight.FlightServerBase):
-            def do_get(self, context, ticket):
-                return flight.RecordBatchStream(table)
-
-            def do_action(self, context, action):
-                outer.actions.append((action.type, action.body.to_pybytes()))
-                yield flight.Result(json.dumps({"count": counted}).encode())
-
-        self.server = _Server("grpc://127.0.0.1:0")
-        self.url = f"grpc://127.0.0.1:{self.server.port}"
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.server.shutdown()
-
-
-def test_open_doget_stream_counts_under_the_same_ticket_and_passes_a_whole_stream():
+def test_open_doget_stream_passes_a_whole_stream_without_a_second_query():
     import duckdb  # noqa: PLC0415
 
-    with _CountingFlightServer(rows=5000, counted=5000) as server, duckdb.connect() as conn:
+    with DoGetServer(rows=5000, sent=5000) as server, duckdb.connect() as conn:
         with dpc.open_doget_stream(
             conn, data_plane_url=server.url, ticket_bytes=b"signed", relation="r"
         ) as rel:
             assert conn.execute(f"SELECT count(*) FROM {rel}").fetchone() == (5000,)
-        assert server.actions == [("count_doget", b"signed")]
+        assert server.actions == []
 
 
-def test_open_doget_stream_refuses_a_stream_shorter_than_the_count():
+def test_open_doget_stream_refuses_a_stream_shorter_than_its_row_count():
     import duckdb  # noqa: PLC0415
 
-    with _CountingFlightServer(rows=4000, counted=5000) as server, duckdb.connect() as conn:
+    with DoGetServer(rows=4000, sent=5000) as server, duckdb.connect() as conn:
         with pytest.raises(
-            StreamRowCountMismatch, match="delivered 4000 rows, but the data plane counted 5000"
+            StreamRowCountMismatch, match="delivered 4000 rows, but the data plane sent 5000"
         ):
             with dpc.open_doget_stream(
                 conn, data_plane_url=server.url, ticket_bytes=b"signed", relation="r"

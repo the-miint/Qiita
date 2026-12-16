@@ -411,7 +411,7 @@ fn build_query_with_filter() {
         ],
     );
     let (sql, _) = build_query("reference_sequences", &filter, &[], &[]).unwrap();
-    assert!(sql.contains("feature_idx IN (1,2,3)"));
+    assert!(sql.contains("feature_idx BETWEEN 1 AND 3"), "got: {sql}");
 }
 
 #[test]
@@ -456,7 +456,7 @@ fn build_query_sequences_reference_idx_uses_join() {
         sql.contains("JOIN qiita_lake.reference_membership m ON t.feature_idx = m.feature_idx"),
         "expected JOIN for reference_sequences + reference_idx, got: {sql}"
     );
-    assert!(sql.contains("m.reference_idx IN (42)"));
+    assert!(sql.contains("m.reference_idx = 42"));
     assert!(sql.starts_with("SELECT t.* FROM"));
 }
 
@@ -483,14 +483,17 @@ fn build_query_chunks_reference_and_feature_idx_qualifies_columns() {
         sql.contains("JOIN qiita_lake.reference_membership m ON t.feature_idx = m.feature_idx"),
         "expected membership JOIN, got: {sql}"
     );
-    assert!(sql.contains("m.reference_idx IN (5)"), "got: {sql}");
+    assert!(sql.contains("m.reference_idx = 5"), "got: {sql}");
     assert!(
-        sql.contains("t.feature_idx IN (800001,800002)"),
+        sql.contains("t.feature_idx BETWEEN 800001 AND 800002"),
         "feature_idx must be qualified with the base alias under the JOIN, got: {sql}"
     );
-    // No unqualified `feature_idx IN` clause (the ambiguous form).
+    // No unqualified `feature_idx` clause (the ambiguous form).
+    let where_clause = sql.split(" WHERE ").nth(1).expect("a WHERE clause");
     assert!(
-        !sql.contains(" feature_idx IN ("),
+        !where_clause
+            .replace("t.feature_idx", "")
+            .contains("feature_idx"),
         "unqualified feature_idx clause is ambiguous under the JOIN, got: {sql}"
     );
 }
@@ -504,7 +507,7 @@ fn build_query_taxonomy_reference_idx_direct() {
     );
     let (sql, _) = build_query("reference_taxonomy", &filter, &[], &[]).unwrap();
     assert!(
-        sql.contains("reference_idx IN (42)"),
+        sql.contains("reference_idx = 42"),
         "expected direct filter, got: {sql}"
     );
     assert!(
@@ -609,15 +612,66 @@ fn block_members() -> Vec<auth::BlockReadMember> {
     ]
 }
 
-/// The coarse conjuncts come first, at the top level, so pruning never waits on
-/// the optimizer pushing the per-member OR down (`block_read_where_clause`).
+/// The coarse conjuncts come first, at the top level, so pruning never depends on
+/// the per-member residual (`block_read_where_clause`).
 #[test]
 fn block_read_where_clause_leads_with_the_coarse_conjuncts() {
     let clause = block_read_where_clause(&block_members());
     assert!(
-        clause.starts_with("prep_sample_idx IN (11,12) AND sequence_idx BETWEEN 100 AND 549 AND ("),
+        clause.starts_with(
+            "prep_sample_idx IN (11,12) AND sequence_idx BETWEEN 100 AND 549 AND EXISTS ("
+        ),
         "{clause}"
     );
+}
+
+/// Count the rows of `rows` (`(prep_sample_idx, sequence_idx)` pairs) that the
+/// clause for `members` selects, in an in-memory DuckDB.
+fn count_selected(rows: &str, members: &[auth::BlockReadMember]) -> i64 {
+    let conn = duckdb::Connection::open_in_memory().unwrap();
+    conn.execute_batch(&format!("CREATE TABLE r AS {rows}"))
+        .unwrap();
+    conn.query_row(
+        &format!(
+            "SELECT count(*) FROM r WHERE {}",
+            block_read_where_clause(members)
+        ),
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// The residual pairs each prep_sample with its own sub-range: a row of prep 11
+/// whose sequence_idx lies in prep 12's sub-range (and the reverse) passes both
+/// coarse conjuncts and must still be left out, as must each prep_sample's reads
+/// past its member's stop.
+#[test]
+fn block_read_where_clause_selects_exactly_each_members_sub_range() {
+    let rows = "SELECT 11::BIGINT AS prep_sample_idx, i AS sequence_idx FROM range(100, 211) t(i) \
+                UNION ALL SELECT 12, i FROM range(500, 561) t(i) \
+                UNION ALL SELECT 11, 520 UNION ALL SELECT 12, 150";
+    // 11: [100, 199] = 100 rows; 12: [500, 549] = 50 rows.
+    assert_eq!(count_selected(rows, &block_members()), 150);
+}
+
+/// A block's member count has no cap (the planner tiles by reads); see
+/// `block_read_where_clause` for why the residual is a `VALUES` list.
+#[test]
+fn block_read_where_clause_holds_a_block_of_many_members() {
+    let n: i64 = 5_000;
+    let members: Vec<auth::BlockReadMember> = (0..n)
+        .map(|i| auth::BlockReadMember {
+            prep_sample_idx: i,
+            sequence_idx_start: i * 10,
+            sequence_idx_stop: i * 10 + 4,
+        })
+        .collect();
+    let rows = format!(
+        "SELECT i // 10 AS prep_sample_idx, i AS sequence_idx FROM range(0, {}) t(i)",
+        n * 10
+    );
+    assert_eq!(count_selected(&rows, &members), n * 5);
 }
 
 #[test]
@@ -886,8 +940,11 @@ fn build_query_alignment_visible_gets_projection_and_scope() {
         ),
         "the view must get the ticket's signed columns, got: {sql}"
     );
-    assert!(sql.contains("alignment_idx IN (7)"), "got: {sql}");
-    assert!(sql.contains("prep_sample_idx IN (3,4)"), "got: {sql}");
+    assert!(sql.contains("alignment_idx = 7"), "got: {sql}");
+    assert!(
+        sql.contains("prep_sample_idx BETWEEN 3 AND 4"),
+        "got: {sql}"
+    );
     assert!(
         !sql.contains("JOIN"),
         "no membership JOIN for the view, got: {sql}"
@@ -1103,7 +1160,7 @@ fn build_query_amplicon_sequence_resolves_the_cohort_through_the_visible_view() 
         "SELECT feature_idx, sequence, sequence_length_bp FROM qiita_lake.amplicon_sequence \
          SEMI JOIN (\
          SELECT feature_idx FROM qiita_lake.amplicon_membership_visible \
-         WHERE processing_idx IN (7,8) AND prep_sample_idx IN (42,43)\
+         WHERE processing_idx BETWEEN 7 AND 8 AND prep_sample_idx BETWEEN 42 AND 43\
          ) USING (feature_idx)",
         "got: {sql}"
     );
@@ -1156,7 +1213,7 @@ fn build_query_amplicon_counts_select_the_cohort() {
     assert_eq!(
         sql,
         "SELECT * FROM qiita_lake.amplicon_membership_visible \
-         WHERE processing_idx IN (7,8) AND prep_sample_idx IN (42,43)",
+         WHERE processing_idx BETWEEN 7 AND 8 AND prep_sample_idx BETWEEN 42 AND 43",
         "got: {sql}"
     );
 }
@@ -1286,7 +1343,7 @@ fn build_query_bin_quality_scopes_the_run_on_its_own_columns() {
     assert_eq!(
         sql,
         "SELECT * FROM qiita_lake.bin_quality \
-         WHERE processing_idx = 7 AND prep_sample_idx IN (42, 43)",
+         WHERE processing_idx = 7 AND prep_sample_idx BETWEEN 42 AND 43",
         "got: {sql}"
     );
     assert!(
@@ -1666,15 +1723,31 @@ fn only_the_alignment_surface_requires_a_projection() {
 /// though the live one is stricter.
 #[test]
 fn projection_allowlist_matches_the_alignment_ddl() {
+    assert_allowlist_matches_ddl("alignment", ALIGNMENT_PROJECTION_COLUMNS);
+}
+
+/// `reference_sequences` takes a projection too, so its allowlist is checked against
+/// its DDL the same way.
+#[test]
+fn projection_allowlist_matches_the_reference_sequences_ddl() {
+    assert_allowlist_matches_ddl(
+        "reference_sequences",
+        REFERENCE_SEQUENCES_PROJECTION_COLUMNS,
+    );
+}
+
+/// The column names of `qiita_lake.<table>`'s `CREATE TABLE` in `ducklake.rs` equal
+/// `allowlist`.
+fn assert_allowlist_matches_ddl(table: &str, allowlist: &[&str]) {
     const DUCKLAKE_SRC: &str = include_str!("../ducklake.rs");
 
     let start = DUCKLAKE_SRC
-        .find("CREATE TABLE IF NOT EXISTS qiita_lake.alignment (")
-        .expect("the alignment DDL moved; this test reads it out of ducklake.rs");
+        .find(&format!("CREATE TABLE IF NOT EXISTS qiita_lake.{table} ("))
+        .unwrap_or_else(|| panic!("the {table} DDL moved; this test reads it out of ducklake.rs"));
     let tail = &DUCKLAKE_SRC[start..];
     let body = &tail[..tail
         .find(");")
-        .expect("unterminated alignment CREATE TABLE")];
+        .unwrap_or_else(|| panic!("unterminated {table} CREATE TABLE"))];
 
     let mut ddl_columns: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for line in body.lines().skip(1) {
@@ -1685,41 +1758,61 @@ fn projection_allowlist_matches_the_alignment_ddl() {
         ddl_columns.insert(line.split_whitespace().next().expect("non-empty line"));
     }
     assert!(
-        ddl_columns.len() > 5,
-        "parsed only {ddl_columns:?} out of the alignment DDL — the shape changed \
+        !ddl_columns.is_empty(),
+        "parsed only {ddl_columns:?} out of the {table} DDL — the shape changed \
          and this test is no longer reading it"
     );
 
-    let allowed: std::collections::BTreeSet<&str> =
-        ALIGNMENT_PROJECTION_COLUMNS.iter().copied().collect();
+    let allowed: std::collections::BTreeSet<&str> = allowlist.iter().copied().collect();
     assert_eq!(
         ddl_columns,
         allowed,
-        "the projection allowlist and the alignment DDL have drifted; \
+        "the projection allowlist and the {table} DDL have drifted; \
          only in the DDL: {:?}; only in the allowlist: {:?}",
         ddl_columns.difference(&allowed).collect::<Vec<_>>(),
         allowed.difference(&ddl_columns).collect::<Vec<_>>()
     );
 }
 
-/// The membership-JOIN arm of `build_query` hardcodes `SELECT t.*`, so a
-/// projection reaching it would be silently dropped and the stream would carry
-/// wider rows than the ticket signed.
-///
-/// Today nothing can: no joined table has an allowlist. That is an invariant,
-/// not a coincidence, and this is where it is enforced — adding an allowlist to
-/// a joined table fails here, at unit time, instead of at runtime behind a
-/// guard someone may have decided was dead code.
+/// A projection on a membership-JOIN table reaches the SELECT, qualified with the
+/// base alias under the JOIN, whichever arm the filter takes; with
+/// no list the joined arm still streams the base table's whole row and nothing of
+/// the membership table.
 #[test]
-fn no_membership_join_table_has_a_projection_allowlist() {
-    for table in MEMBERSHIP_JOIN_TABLES {
-        assert!(
-            projection_rule(table).is_none(),
-            "{table} takes the membership JOIN, whose SELECT t.* would silently \
-             drop a projection — teach build_query to qualify the columns with \
-             the base alias before giving it an allowlist"
-        );
-    }
+fn a_reference_sequences_projection_survives_the_membership_join() {
+    let lengths = columns(&["feature_idx", "sequence_length_bp"]);
+    let joined = filter_of(&[
+        ("reference_idx", vec![serde_json::json!(5)]),
+        (
+            "feature_idx",
+            vec![serde_json::json!(7), serde_json::json!(9)],
+        ),
+    ]);
+    let (sql, _) = build_query("reference_sequences", &joined, &[], &lengths).unwrap();
+    assert!(
+        sql.starts_with("SELECT t.feature_idx, t.sequence_length_bp FROM"),
+        "got: {sql}"
+    );
+    let (sql, _) = build_query("reference_sequences", &joined, &[], &[]).unwrap();
+    assert!(sql.starts_with("SELECT t.* FROM"), "got: {sql}");
+    let direct = filter_of(&[("feature_idx", vec![serde_json::json!(7)])]);
+    let (sql, _) = build_query("reference_sequences", &direct, &[], &lengths).unwrap();
+    assert!(
+        sql.starts_with("SELECT feature_idx, sequence_length_bp FROM"),
+        "got: {sql}"
+    );
+    let err = build_query(
+        "reference_sequences",
+        &joined,
+        &[],
+        &columns(&["chunk_data"]),
+    )
+    .expect_err("a column off the allowlist");
+    assert!(
+        err.message().contains("unknown projection column"),
+        "{}",
+        err.message()
+    );
 }
 
 #[test]
@@ -1768,7 +1861,7 @@ fn build_query_taxonomy_visible_scopes_by_reference_idx_direct() {
     assert_eq!(table, "qiita_lake.reference_taxonomy_visible");
     assert_eq!(
         sql,
-        "SELECT * FROM qiita_lake.reference_taxonomy_visible WHERE reference_idx IN (42)"
+        "SELECT * FROM qiita_lake.reference_taxonomy_visible WHERE reference_idx = 42"
     );
     assert!(
         !sql.contains("JOIN"),
@@ -2284,7 +2377,12 @@ fn files_read_for(conn: &Connection, query: &str) -> i64 {
     for line in plan.lines() {
         if let Some(idx) = line.find("Total Files Read:") {
             let tail = &line[idx + "Total Files Read:".len()..];
-            let n: String = tail.chars().filter(|c| c.is_ascii_digit()).collect();
+            // Only the leading number: a sibling plan box can share the line.
+            let n: String = tail
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
             if let Ok(v) = n.parse::<i64>() {
                 total += v;
             }
@@ -2302,11 +2400,12 @@ fn files_read_for(conn: &Connection, query: &str) -> i64 {
 /// of a per-prep_sample Parquet sorted by sequence_idx, small row groups). A fixed
 /// 4-file block (one a mid-file split member) is queried after seeding a
 /// SMALL then a LARGE set of disjoint filler files; `Total Files Read` must
-/// stay == the block's file count both times. Also confirms the shipped
-/// `IN + BETWEEN + OR` (V3) prunes exactly as well as `IN + BETWEEN` (V2) — the
-/// exactness residual does not defeat file pruning — and pins that the
-/// per-member `OR` alone (V1) prunes too, which `block_read_where_clause` says
-/// it does not rely on.
+/// stay == the block's file count both times. The members' prep_samples skip one
+/// whose file lies inside the block's `sequence_idx` span, and that file must not be
+/// read either (`block_read_where_clause` says why its list is literal). Also
+/// confirms the shipped selector (V3) prunes exactly as well as its coarse
+/// `IN + BETWEEN` pair alone (V2): the per-member residual does not defeat file
+/// pruning.
 #[test]
 #[serial_test::serial]
 #[cfg(feature = "integration")]
@@ -2330,24 +2429,26 @@ fn block_read_selector_prunes_and_scales() {
     std::fs::create_dir_all(&seed_dir).unwrap();
 
     // Fixed block: 4 prep_samples, each seeded as a whole 6000-read file. Member
-    // 970_002 is a SPLIT — its block sub-range is only the first 2000 reads.
+    // 970_003 is a SPLIT — its block sub-range is only the first 2000 reads.
+    // 970_002 is not a member; its file sits between the members' files.
     let bp: i64 = 970_000;
     let members: [(i64, i64, i64, i64); 4] = [
         // (prep, file_seq_start, member_start, member_stop)
         (bp, 6_000_000, 6_000_000, 6_005_999),
         (bp + 1, 6_020_000, 6_020_000, 6_025_999),
-        (bp + 2, 6_040_000, 6_040_000, 6_041_999), // split: file is [..,6_045_999]
-        (bp + 3, 6_060_000, 6_060_000, 6_065_999),
+        (bp + 3, 6_040_000, 6_040_000, 6_041_999), // split: file is [..,6_045_999]
+        (bp + 4, 6_060_000, 6_060_000, 6_065_999),
     ];
     for (prep, file_seq_start, _, _) in members {
         seed_one_read_file(&conn, &seed_dir, prep, file_seq_start, 6_000);
     }
+    seed_one_read_file(&conn, &seed_dir, bp + 2, 6_050_000, 6_000);
     let block_files = members.len() as i64;
     let expected_result: i64 = 6_000 + 6_000 + 2_000 + 6_000; // split trims 4000
 
     // V3 is built from the SAME production helper the export uses, so this
-    // test can't drift from the query the code actually emits. V1/V2 are
-    // hand-written comparison baselines (not production shapes).
+    // test can't drift from the query the code actually emits. V2 is a
+    // hand-written comparison baseline (not a production shape).
     let member_structs: Vec<auth::BlockReadMember> = members
         .iter()
         .map(|(p, _, s, e)| auth::BlockReadMember {
@@ -2356,15 +2457,9 @@ fn block_read_selector_prunes_and_scales() {
             sequence_idx_stop: *e,
         })
         .collect();
-    let in_list = "970000,970001,970002,970003";
+    let in_list = "970000,970001,970003,970004";
     let block_min = 6_000_000;
     let block_max = 6_065_999;
-    let member_or = members
-        .iter()
-        .map(|(p, _, s, e)| format!("(prep_sample_idx = {p} AND sequence_idx BETWEEN {s} AND {e})"))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    let v1 = format!("SELECT prep_sample_idx FROM qiita_lake.read WHERE ({member_or})");
     let v2 = format!(
         "SELECT prep_sample_idx FROM qiita_lake.read WHERE prep_sample_idx IN ({in_list}) AND sequence_idx BETWEEN {block_min} AND {block_max}"
     );
@@ -2404,9 +2499,8 @@ fn block_read_selector_prunes_and_scales() {
         .unwrap();
     let v3_large = files_read_for(&conn, &v3);
     let v2_large = files_read_for(&conn, &v2);
-    let v1_large = files_read_for(&conn, &v1);
     eprintln!(
-        "[1b] {files_large} prep_sample files total; files read V1={v1_large} V2={v2_large} V3={v3_large} (block = {block_files})"
+        "[1b] {files_large} prep_sample files total; files read V2={v2_large} V3={v3_large} (block = {block_files})"
     );
 
     // SCALE INVARIANCE: 5x more files, same block → same files read.
@@ -2422,18 +2516,8 @@ fn block_read_selector_prunes_and_scales() {
         v2_large, block_files,
         "V2 (IN+BETWEEN) prunes to block files"
     );
-    // A canary for the fact `block_read_where_clause`'s docstring records: DuckDB
-    // prunes on the per-member OR alone. V3 still prunes on its coarse conjuncts
-    // (the assertions above), so a failure here breaks no query.
-    assert_eq!(
-        v1_large, block_files,
-        "DuckDB no longer prunes on the per-member OR alone: correct the sentence in \
-         block_read_where_clause's docstring that says it does, and drop or invert \
-         this assertion"
-    );
-
     // Exactness: V3 returns the split-trimmed result; V2 over-selects the
-    // split member's tail (the OR residual is what trims it).
+    // split member's tail (the per-member residual is what trims it).
     let v3_rows: i64 = conn
         .query_row(&format!("SELECT count(*) FROM ({v3})"), [], |r| r.get(0))
         .unwrap();
@@ -2726,4 +2810,108 @@ fn build_query_reference_genome_map_serves_one_references_pairs() {
             "{why} must be refused"
         );
     }
+}
+
+// A ticket's value list becomes the predicate with the fewest literals for its shape:
+// one value an equality, a gap-free run a range, a run with few gaps the range less
+// them, and anything else an unnested array, sorted and deduplicated, never a literal
+// list with gaps.
+#[test]
+fn member_of_picks_the_predicate_for_the_list_shape() {
+    assert_eq!(member_of("feature_idx", &[42]), "feature_idx = 42");
+    assert_eq!(member_of("feature_idx", &[42, 42]), "feature_idx = 42");
+    assert_eq!(
+        member_of("t.feature_idx", &[5, 3, 4]),
+        "t.feature_idx BETWEEN 3 AND 5"
+    );
+    // One missing among four: at the one-in-five bound, so still a range.
+    assert_eq!(
+        member_of("feature_idx", &[5, 1, 2, 4]),
+        "feature_idx BETWEEN 1 AND 5 AND feature_idx NOT IN (3)"
+    );
+    // Only feature_idx takes the range less its gaps: elsewhere a gap value can be
+    // a file of its own, which the range would read.
+    assert_eq!(
+        member_of("prep_sample_idx", &[5, 1, 2, 4]),
+        "prep_sample_idx IN (SELECT unnest([1,2,4,5]::BIGINT[]))"
+    );
+    assert_eq!(
+        member_of("prep_sample_idx", &[2, 1, 3]),
+        "prep_sample_idx BETWEEN 1 AND 3"
+    );
+    // Two missing among four: past the bound, so unnested.
+    assert_eq!(
+        member_of("feature_idx", &[1, 2, 5, 6]),
+        "feature_idx IN (SELECT unnest([1,2,5,6]::BIGINT[]))"
+    );
+    assert_eq!(
+        member_of(
+            "feature_idx",
+            &[i64::MAX, i64::MAX - 4, i64::MAX - 3, i64::MAX - 1]
+        ),
+        format!(
+            "feature_idx BETWEEN {} AND {} AND feature_idx NOT IN ({})",
+            i64::MAX - 4,
+            i64::MAX,
+            i64::MAX - 2
+        )
+    );
+    assert_eq!(
+        member_of("feature_idx", &[9, 1, 5, 1]),
+        "feature_idx IN (SELECT unnest([1,5,9]::BIGINT[]))"
+    );
+    assert_eq!(
+        member_of("feature_idx", &[i64::MIN, i64::MAX]),
+        format!(
+            "feature_idx IN (SELECT unnest([{},{}]::BIGINT[]))",
+            i64::MIN,
+            i64::MAX
+        )
+    );
+}
+
+// The column is interpolated, so a name or alias outside the allowed sets panics.
+#[test]
+#[should_panic(expected = "not an allowed filter column")]
+fn member_of_refuses_an_unknown_alias() {
+    member_of("x.feature_idx", &[1]);
+}
+
+#[test]
+#[should_panic(expected = "not an allowed filter column")]
+fn member_of_refuses_an_unknown_column() {
+    member_of("t.sequence1", &[1]);
+}
+
+// Each form selects exactly the rows the literal list does.
+#[test]
+fn member_of_selects_what_a_literal_list_selects() {
+    let conn = duckdb::Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE t AS SELECT range AS feature_idx FROM range(100)")
+        .unwrap();
+    let values = [97, 3, 50, 3, 11, 12, 200];
+    let rows = |predicate: &str| -> Vec<i64> {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT feature_idx FROM t WHERE {predicate} ORDER BY 1"
+            ))
+            .unwrap();
+        stmt.query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows(&member_of("feature_idx", &values)),
+        rows("feature_idx IN (97, 3, 50, 3, 11, 12, 200)")
+    );
+    assert_eq!(
+        rows(&member_of("feature_idx", &[11, 12, 13])),
+        vec![11, 12, 13]
+    );
+    let few_gaps = [20, 21, 22, 24, 25, 26, 27, 28, 30];
+    assert_eq!(
+        rows(&member_of("feature_idx", &few_gaps)),
+        few_gaps.to_vec()
+    );
 }

@@ -22,7 +22,7 @@ Run `make dev-setup` for exact install commands. Required tools:
 
 - **uv** — Python dependency management (all Python components)
 - **Rust / cargo** — data plane build
-- **PostgreSQL** — local dev DB and DuckLake catalog (must be running before `make migrate`)
+- **PostgreSQL** 16 or later — local dev DB and DuckLake catalog (must be running before `make migrate`)
 - **apptainer** — workflow container builds (Linux only; skipped gracefully on macOS)
 - **dbmate** — database migrations (`make migrate`); auto-installed by the target
 - **grpcurl** — `make verify-health` only; auto-installed by the target

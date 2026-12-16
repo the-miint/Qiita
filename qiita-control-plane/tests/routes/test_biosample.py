@@ -24,8 +24,6 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD,
     URL_BIOSAMPLE_LIST_BY_STUDY,
     URL_BIOSAMPLE_LOOKUP,
-    URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-    URL_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID,
     URL_BIOSAMPLE_LOOKUP_BY_STUDY,
     URL_BIOSAMPLE_METADATA_BY_STUDY,
     URL_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
@@ -33,6 +31,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_RESOLVE_ROSTER,
     URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
     URL_BIOSAMPLE_STUDY_LINK,
+    URL_BIOSAMPLE_STUDY_LIST,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
@@ -50,6 +49,7 @@ from qiita_common.models import (
     BiosampleStudyLookupKey,
     FieldDataType,
     LookupReturnKey,
+    StudyRecordView,
     Tier,
     normalize_matrix_tube_id,
 )
@@ -57,7 +57,11 @@ from qiita_common.models.biosample import BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LE
 from run_preflight import InputSampleIdentifiers, InputSampleIdentity, load_db_bytes
 
 from qiita_control_plane import preflight_presubmit
-from qiita_control_plane.auth.guards import resource_not_owned_detail
+from qiita_control_plane.auth.guards import (
+    no_read_path_detail,
+    resource_not_found_detail,
+    resource_not_owned_detail,
+)
 from qiita_control_plane.repositories import _sample_helpers as sample_helpers
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.exported_entity import EntityKind
@@ -101,6 +105,7 @@ from .conftest import (
     BIOSAMPLE_FIELD_SURFACE,
     BIOSAMPLE_STUDY_LIST_SURFACE,
     OWNER_INELIGIBILITY_KINDS,
+    PUBLIC_DEFAULT_CASE,
     SAMPLE_STUDY_LIST_CASES,
     STUDY_FIELD_CREATE_AUTHZ_CASES,
     STUDY_FIELD_CREATE_CONFLICT_CASES,
@@ -124,6 +129,8 @@ from .conftest import (
     etag_for_row,
     post_study_field,
     resolve_ineligible_owner_idx,
+    seed_sample_linked_to_studies,
+    study_list_item,
 )
 
 pytestmark = pytest.mark.db
@@ -1532,7 +1539,7 @@ async def test_list_biosample_idxs_public_default_returns_payload(ctx):
         "idxs": [bs_idx],
         "count": 1,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
 
 
@@ -1557,7 +1564,7 @@ async def test_list_biosample_idxs_owner_returns_payload(ctx):
         "idxs": list(reversed(bs_idxs)),
         "count": 2,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert resp.json() == expected
 
@@ -1583,7 +1590,7 @@ async def test_list_biosample_idxs_viewer_access_returns_payload(ctx):
         "idxs": [],
         "count": 0,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert resp.json() == expected
 
@@ -1607,7 +1614,7 @@ async def test_list_biosample_idxs_wet_lab_admin_bypasses_access(ctx):
         "idxs": [bs_idx],
         "count": 1,
         "truncated": False,
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert resp.json() == expected
 
@@ -1625,7 +1632,7 @@ async def test_list_biosample_idxs_system_admin_bypasses_access(ctx):
         "idxs": [],
         "count": 0,
         "truncated": False,
-        "caller_system_role": "system_admin",
+        "caller_system_role": SystemRole.SYSTEM_ADMIN,
     }
     assert resp.json() == expected
 
@@ -1659,7 +1666,7 @@ async def test_list_biosample_idxs_excludes_retired_link_and_retired_biosample(c
         "idxs": [active_idx],
         "count": 1,
         "truncated": False,
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert resp.json() == expected
 
@@ -1726,7 +1733,7 @@ async def test_get_biosample_owner_returns_response(ctx):
         "retired_at": None,
         "retire_reason": None,
         "global_metadata": {},
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert rj == expected
 
@@ -1777,7 +1784,7 @@ async def test_get_biosample_via_study_access_returns_response(ctx):
         "retired_at": None,
         "retire_reason": None,
         "global_metadata": {},
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert rj == expected
 
@@ -1818,7 +1825,7 @@ async def test_get_biosample_wet_lab_admin_bypasses_access(ctx):
         "retired_at": None,
         "retire_reason": None,
         "global_metadata": {},
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert rj == expected
 
@@ -1857,7 +1864,7 @@ async def test_get_biosample_system_admin_bypasses_access(ctx):
         "retired_at": None,
         "retire_reason": None,
         "global_metadata": {},
-        "caller_system_role": "system_admin",
+        "caller_system_role": SystemRole.SYSTEM_ADMIN,
     }
     assert rj == expected
 
@@ -1937,7 +1944,7 @@ async def test_get_biosample_carries_missing_reason_marker(ctx):
                 "value": {"kind": "missing_reason", "idx": reason_idx, "name": reason_name},
             },
         },
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     # _post_biosample injects the enforced-required host_taxon_id; it is not what
     # this test is about, so drop it before the whole-response comparison.
@@ -2023,7 +2030,7 @@ async def test_get_biosample_carries_terminology_term(ctx):
                 },
             },
         },
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     rj["global_metadata"].pop(BIOSAMPLE_FIELD_HOST_TAXON_ID, None)
     assert rj == expected
@@ -2066,8 +2073,8 @@ async def test_get_biosample_no_access_403(ctx):
     ctx["created"]["biosample"].append(bs_idx)
 
     resp = await ctx["user"].get(URL_BIOSAMPLE_BY_IDX.format(biosample_idx=bs_idx))
-    assert resp.status_code == 403
-    assert "no read path" in resp.json()["detail"]
+    expected_detail = no_read_path_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, bs_idx)
+    assert (resp.status_code, resp.json()) == (403, {"detail": expected_detail})
 
 
 @pytest.mark.parametrize(
@@ -2244,9 +2251,9 @@ async def test_get_biosample_returns_only_global_metadata(ctx):
 @pytest.mark.parametrize("case", SAMPLE_STUDY_LIST_CASES)
 async def test_list_studies_for_biosample(ctx, case, no_biosample_read_client):
     """Tests the case where a caller reads a biosample's studies, for each
-    shared study-roster case: active links sorted with their accessions, retired
-    links left out, a retired biosample still listed, the missing-sample 404,
-    and the role, anonymous, and scope refusals.
+    shared study-roster case: active links sorted with their public IDs, titles and
+    accessions, retired links left out, the retired-biosample and missing-sample
+    404s, and the no-read-path, anonymous, and scope refusals.
     """
     await assert_sample_study_list(
         ctx,
@@ -2254,6 +2261,170 @@ async def test_list_studies_for_biosample(ctx, case, no_biosample_read_client):
         surface=BIOSAMPLE_STUDY_LIST_SURFACE,
         no_scope_client=no_biosample_read_client,
     )
+
+
+async def _seed_wet_biosample_in_studies(ctx, study_idxs: list[int]) -> int:
+    """Seed a biosample that the wet_lab_admin owns, linked to each study."""
+    biosample_idx = await seed_sample_linked_to_studies(
+        ctx,
+        spec=BIOSAMPLE_METADATA_SPEC,
+        owner_idx=ctx["wet_session"]["principal_idx"],
+        study_idxs=study_idxs,
+    )
+    return biosample_idx
+
+
+_READ_PATH_VIEW = {
+    "owner": StudyRecordView.FULL,
+    "viewer_grant": StudyRecordView.SUMMARY,
+    PUBLIC_DEFAULT_CASE: StudyRecordView.PUBLIC,
+}
+
+
+@pytest.mark.parametrize("read_path", list(_READ_PATH_VIEW))
+async def test_list_studies_for_biosample_lists_only_readable_studies(ctx, read_path):
+    """Tests the case where a regular user may read one of a biosample's two linked
+    studies, as its owner, through a grant or through a public default: 200
+    listing that study alone at its record view, and nothing of the other.
+    Through the public default it carries no study_idx key.
+    """
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    readable_idx = await _seed_study(
+        ctx,
+        owner_idx=ctx["user_session"]["principal_idx"] if read_path == "owner" else wet_idx,
+        suffix="roster-readable",
+        default_tier=Tier.PUBLIC if read_path == PUBLIC_DEFAULT_CASE else None,
+    )
+    hidden_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="roster-hidden")
+    if read_path == "viewer_grant":
+        await _grant_study_access(
+            ctx,
+            study_idx=readable_idx,
+            principal_idx=ctx["user_session"]["principal_idx"],
+            access_tier=Tier.VIEWER,
+            granted_by_idx=wet_idx,
+        )
+    biosample_idx = await _seed_wet_biosample_in_studies(ctx, [readable_idx, hidden_idx])
+
+    resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
+
+    expected = {
+        "studies": [await study_list_item(ctx["pool"], readable_idx, _READ_PATH_VIEW[read_path])],
+        "count": 1,
+        "truncated": False,
+        "caller_system_role": SystemRole.USER,
+    }
+    assert (resp.status_code, resp.json()) == (200, expected)
+
+
+async def test_list_studies_for_biosample_grant_and_public_default(ctx):
+    """Tests the case where a regular user reads one linked study through a
+    grant and another only through its public default: 200 listing both, the
+    granted one with its study_idx and the public one with no study_idx key.
+    """
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    granted_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="roster-granted")
+    public_idx = await _seed_study(
+        ctx, owner_idx=wet_idx, suffix="roster-public", default_tier=Tier.PUBLIC
+    )
+    await _grant_study_access(
+        ctx,
+        study_idx=granted_idx,
+        principal_idx=ctx["user_session"]["principal_idx"],
+        access_tier=Tier.VIEWER,
+        granted_by_idx=wet_idx,
+    )
+    biosample_idx = await _seed_wet_biosample_in_studies(ctx, [granted_idx, public_idx])
+
+    resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
+
+    expected = {
+        "studies": [
+            await study_list_item(ctx["pool"], granted_idx, StudyRecordView.SUMMARY),
+            await study_list_item(ctx["pool"], public_idx, StudyRecordView.PUBLIC),
+        ],
+        "count": 2,
+        "truncated": False,
+        "caller_system_role": SystemRole.USER,
+    }
+    assert (resp.status_code, resp.json()) == (200, expected)
+
+
+async def test_list_studies_for_biosample_owner_without_a_readable_study(ctx):
+    """Tests the case where the biosample's owner can read none of its linked
+    studies: owning it admits them, but no study through it, so 200 with an
+    empty list.
+    """
+    study_idx = await _seed_study(
+        ctx, owner_idx=ctx["wet_session"]["principal_idx"], suffix="roster-owner"
+    )
+    biosample_idx = await _seed_biosample_owned_by(ctx, "user")
+    await seed_biosample_to_study_link(
+        ctx["pool"],
+        biosample_idx=biosample_idx,
+        study_idx=study_idx,
+        created_by_idx=ctx["wet_session"]["principal_idx"],
+    )
+
+    resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
+
+    expected = {
+        "studies": [],
+        "count": 0,
+        "truncated": False,
+        "caller_system_role": SystemRole.USER,
+    }
+    assert (resp.status_code, resp.json()) == (200, expected)
+
+
+async def test_list_studies_for_biosample_retired_link_is_no_read_path(ctx):
+    """Tests the case where a regular user's only granted study has a retired link
+    to the biosample: no read path, so 403, not an empty list.
+    """
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="roster-retired-link")
+    other_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="roster-retired-other")
+    await _grant_study_access(
+        ctx,
+        study_idx=study_idx,
+        principal_idx=ctx["user_session"]["principal_idx"],
+        access_tier=Tier.VIEWER,
+        granted_by_idx=wet_idx,
+    )
+    biosample_idx = await _seed_wet_biosample_in_studies(ctx, [study_idx, other_idx])
+    await retire_biosample_to_study_link(
+        ctx["pool"], biosample_idx=biosample_idx, study_idx=study_idx, retired_by_idx=wet_idx
+    )
+
+    resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
+
+    expected_detail = no_read_path_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx)
+    assert (resp.status_code, resp.json()) == (403, {"detail": expected_detail})
+
+
+async def test_list_studies_for_biosample_retired_biosample_404(ctx):
+    """Tests the case where a regular user who can read the linked study asks for a
+    retired biosample's studies: 404, as GET /biosample/{idx} answers.
+    """
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="roster-retired-bs")
+    await _grant_study_access(
+        ctx,
+        study_idx=study_idx,
+        principal_idx=ctx["user_session"]["principal_idx"],
+        access_tier=Tier.VIEWER,
+        granted_by_idx=wet_idx,
+    )
+    biosample_idx = await _seed_wet_biosample_in_studies(ctx, [study_idx])
+    await retire_biosample(ctx["pool"], biosample_idx=biosample_idx, retired_by_idx=wet_idx)
+
+    resp = await ctx["user"].get(URL_BIOSAMPLE_STUDY_LIST.format(biosample_idx=biosample_idx))
+
+    expected = (
+        404,
+        {"detail": resource_not_found_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx)},
+    )
+    assert (resp.status_code, resp.json()) == expected
 
 
 # ===========================================================================
@@ -2361,7 +2532,7 @@ async def test_get_biosample_in_study_returns_global_and_local_metadata(ctx, own
                 "value": "OWNER-ID-1",
             }
         },
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert rj == expected
 
@@ -2412,7 +2583,7 @@ async def test_get_biosample_in_study_admin_tier_returns_response(ctx):
         "retire_reason": None,
         "global_metadata": {},
         "local_metadata": {},
-        "caller_system_role": "user",
+        "caller_system_role": SystemRole.USER,
     }
     assert rj == expected
 
@@ -2571,7 +2742,7 @@ async def test_patch_biosample_wet_lab_admin_happy_path(ctx):
         "retired_at": None,
         "retire_reason": None,
         "global_metadata": {},
-        "caller_system_role": "wet_lab_admin",
+        "caller_system_role": SystemRole.WET_LAB_ADMIN,
     }
     assert rj == expected
 
@@ -2934,15 +3105,8 @@ async def test_patch_biosample_unknown_metadata_checklist_name_422(ctx):
 
 
 # ---------------------------------------------------------------------------
-# POST /biosample/lookup-by-accession — bulk accession → idx resolver
+# POST /biosample/lookup — bulk natural-key → idx resolver
 # ---------------------------------------------------------------------------
-# Resolves an N-accession list in one round trip. Used by the bundled
-# qiita submit-bcl-convert flow to translate preflight biosample_accession
-# values into the biosample_idx the sequenced-sample composer requires.
-# The auth surface intentionally exposes only (accession, idx) pairs — no
-# row columns — so the route stays accessible to wet_lab_admin- callers
-# whose pool may span studies they do not have access to. Per-row access
-# enforcement still applies to GET /biosample/{idx}.
 
 
 async def _seed_biosample_with_accession(
@@ -2969,174 +3133,6 @@ async def _seed_biosample_with_accession(
     return idx
 
 
-async def test_lookup_by_accession_returns_resolved_map_and_missing_list(ctx):
-    # Three accessions: two seeded, one absent. Expect the resolved map to
-    # carry the two seeded mappings and `missing` to surface the absent one.
-    owner_idx = ctx["wet_session"]["principal_idx"]
-    acc_a = unique_accession("LOOKUP-A")
-    acc_b = unique_accession("LOOKUP-B")
-    acc_missing = unique_accession("LOOKUP-MISS")
-    bs_a = await _seed_biosample_with_accession(ctx, accession=acc_a, owner_idx=owner_idx)
-    bs_b = await _seed_biosample_with_accession(ctx, accession=acc_b, owner_idx=owner_idx)
-
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": [acc_a, acc_b, acc_missing]},
-    )
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert body == {
-        "resolved": {acc_a: bs_a, acc_b: bs_b},
-        "missing": [acc_missing],
-    }
-
-
-async def test_lookup_by_accession_resolves_by_ena_sample_accession_when_specified(ctx):
-    # accession_field selects the ena_sample_accession column: a biosample
-    # seeded with that column resolves under the selector, while one seeded
-    # only with biosample_accession does not and is reported missing.
-    owner_idx = ctx["wet_session"]["principal_idx"]
-    ena_acc = unique_accession("LOOKUP-ENA")
-    bs_acc = unique_accession("LOOKUP-BS-ONLY")
-    ena_bs = await _seed_biosample_with_accession(
-        ctx, accession=ena_acc, owner_idx=owner_idx, field="ena_sample_accession"
-    )
-    await _seed_biosample_with_accession(ctx, accession=bs_acc, owner_idx=owner_idx)
-
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": [ena_acc, bs_acc], "accession_field": "ena_sample_accession"},
-    )
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == {"resolved": {ena_acc: ena_bs}, "missing": [bs_acc]}
-
-
-async def test_lookup_by_accession_dedups_input_preserving_order(ctx):
-    # Repeated accessions are deduped before the fetch; the response shape
-    # carries each accession once, in input-order.
-    owner_idx = ctx["wet_session"]["principal_idx"]
-    acc = unique_accession("LOOKUP-DUP")
-    bs = await _seed_biosample_with_accession(ctx, accession=acc, owner_idx=owner_idx)
-    acc_miss = unique_accession("LOOKUP-DUP-MISS")
-
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": [acc_miss, acc, acc_miss, acc]},
-    )
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert body["resolved"] == {acc: bs}
-    # Input-order dedup: first occurrence wins.
-    assert body["missing"] == [acc_miss]
-
-
-async def test_lookup_by_accession_excludes_retired_biosamples(ctx):
-    # A retired row is not in `resolved` (the composer would refuse to FK
-    # a fresh prep_sample to it anyway), so it lands in `missing`.
-    owner_idx = ctx["wet_session"]["principal_idx"]
-    acc = unique_accession("LOOKUP-RETIRED")
-    bs = await _seed_biosample_with_accession(ctx, accession=acc, owner_idx=owner_idx)
-    await retire_biosample(ctx["pool"], biosample_idx=bs, retired_by_idx=owner_idx)
-
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": [acc]},
-    )
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == {"resolved": {}, "missing": [acc]}
-
-
-async def test_lookup_by_accession_regular_user_passes(ctx):
-    # The route has no per-row access predicate (see route docstring); a
-    # regular user with biosample:read can resolve idxs for biosamples
-    # they cannot otherwise read via GET /biosample/{idx}. This keeps the
-    # bcl-convert flow accessible to operators whose pool spans studies
-    # they are not a member of.
-    owner_idx = ctx["wet_session"]["principal_idx"]
-    acc = unique_accession("LOOKUP-USER")
-    bs = await _seed_biosample_with_accession(ctx, accession=acc, owner_idx=owner_idx)
-
-    resp = await ctx["user"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": [acc]},
-    )
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == {"resolved": {acc: bs}, "missing": []}
-
-
-async def test_lookup_by_accession_anonymous_401(ctx):
-    from qiita_control_plane.main import app
-
-    app.state.pool = ctx["pool"]
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
-        resp = await anon.post(
-            URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-            json={"accessions": ["SAMN00000001"]},
-        )
-    assert resp.status_code == 401
-
-
-async def test_lookup_by_accession_missing_scope_403(ctx, no_biosample_read_client):
-    resp = await no_biosample_read_client.post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": ["SAMN00000001"]},
-    )
-    assert resp.status_code == 403
-    assert "biosample:read" in resp.json()["detail"]
-
-
-async def test_lookup_by_accession_rejects_empty_list_422(ctx):
-    # Pydantic min_length=1 rejects [] before the SQL runs.
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": []},
-    )
-    assert resp.status_code == 422
-
-
-async def test_lookup_by_accession_rejects_empty_string_422(ctx):
-    # Empty accession strings would silently match the empty string in the
-    # column if accepted; the per-element min_length=1 keeps that out.
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": [""]},
-    )
-    assert resp.status_code == 422
-
-
-async def test_lookup_by_accession_rejects_extra_field_422(ctx):
-    # extra='forbid' on the request model rejects unknown fields rather
-    # than silently dropping them.
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": ["SAMN00000001"], "unknown": "x"},
-    )
-    assert resp.status_code == 422
-
-
-async def test_lookup_by_accession_rejects_invalid_accession_field_422(ctx):
-    # accession_field outside BiosampleAccessionField is rejected by the
-    # Literal at the wire boundary with 422 before any DB work runs;
-    # matrix_tube_id is a lookup key but not an accession column, so it is
-    # out of set here.
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-        json={"accessions": ["SAMN00000001"], "accession_field": "matrix_tube_id"},
-    )
-    assert resp.status_code == 422
-
-
-# ---------------------------------------------------------------------------
-# POST /biosample/lookup-by-matrix-tube-id — bulk matrix_tube_id → idx resolver
-# ---------------------------------------------------------------------------
-# Mirrors the accession variant; the auth surface, dedup/missing semantics,
-# and retired-row exclusion are shared with lookup_biosample_by_accession
-# via resolve_natural_keys in routes/_helpers.py. The tests below cover the
-# per-key wire surface (route exists, format validator fires on bad input).
-# The shared behavior (auth tiers, dedup, retired-row exclusion) is exercised
-# once on the accession surface above.
-
-
 async def _seed_biosample_with_matrix_tube_id(ctx, *, matrix_tube_id: str, owner_idx: int) -> int:
     """Seed a non-retired biosample carrying the given matrix_tube_id;
     track for cleanup and return its idx."""
@@ -3150,52 +3146,7 @@ async def _seed_biosample_with_matrix_tube_id(ctx, *, matrix_tube_id: str, owner
     return idx
 
 
-async def test_lookup_by_matrix_tube_id_returns_resolved_map_and_missing_list(ctx):
-    """Tests the case where the lookup body carries a mix of present and
-    absent matrix_tube_id values: the response resolves the hits and
-    surfaces the misses verbatim, with leading zeros preserved end-to-end.
-    """
-    owner_idx = ctx["wet_session"]["principal_idx"]
-    tube_a = unique_matrix_tube_id()
-    tube_b = unique_matrix_tube_id()
-    tube_missing = unique_matrix_tube_id()
-    bs_a = await _seed_biosample_with_matrix_tube_id(
-        ctx, matrix_tube_id=tube_a, owner_idx=owner_idx
-    )
-    bs_b = await _seed_biosample_with_matrix_tube_id(
-        ctx, matrix_tube_id=tube_b, owner_idx=owner_idx
-    )
-
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID,
-        json={"matrix_tube_ids": [tube_a, tube_b, tube_missing]},
-    )
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == {
-        "resolved": {tube_a: bs_a, tube_b: bs_b},
-        "missing": [tube_missing],
-    }
-
-
-async def test_lookup_by_matrix_tube_id_rejects_bad_format_422(ctx):
-    """Tests the case where any element of `matrix_tube_ids` violates the
-    digits-only format: the per-element validator on the request model
-    rejects the body at the wire boundary with 422.
-    """
-    resp = await ctx["wet"].post(
-        URL_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID,
-        json={"matrix_tube_ids": [unique_matrix_tube_id(), "abc"]},
-    )
-    assert resp.status_code == 422
-
-
-# ---------------------------------------------------------------------------
-# POST /biosample/lookup — bulk natural-key → idx resolver
-# ---------------------------------------------------------------------------
-
-
-# same-pattern-ok: per-entity twin of the POST /study/lookup tests; the overlap with the
-# deprecated lookup routes' tests ends when those routes are removed
+# same-pattern-ok: per-entity twin of the POST /study/lookup tests
 async def test_lookup_biosample_resolves_by_export_entity_id(ctx):
     """Tests the case where the body keys on export_entity_id: a biosample's
     minted id resolves to that same id (the default return_key), and an unknown
@@ -3211,7 +3162,7 @@ async def test_lookup_biosample_resolves_by_export_entity_id(ctx):
 
     resp = await ctx["wet"].post(
         URL_BIOSAMPLE_LOOKUP,
-        json={"key": "export_entity_id", "values": [export_id, unknown_id]},
+        json={"key": EXPORT_ENTITY_ID, "values": [export_id, unknown_id]},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"resolved": {export_id: export_id}, "missing": [unknown_id]}
@@ -3259,39 +3210,81 @@ async def test_lookup_biosample_resolves_by_matrix_tube_id_excluding_retired(ctx
     assert resp.json() == {"resolved": {live_tube: live_export_id}, "missing": [retired_tube]}
 
 
-# same-pattern-ok: per-entity twin of the POST /study/lookup tests; the overlap with the
-# deprecated lookup routes' tests ends when those routes are removed
+# same-pattern-ok: per-entity twin of the POST /study/lookup tests
 @pytest.mark.parametrize(
     "body",
     [
         {"values": ["SAMN00000001"]},
         {"key": "owner_idx", "values": ["SAMN00000001"]},
         {"key": "biosample_accession", "values": []},
+        {"key": "biosample_accession", "values": [""]},
         {"key": "matrix_tube_id", "values": ["abc"]},
         {"key": "biosample_accession", "values": ["SAMN00000001"], "return_key": "biosample_idx"},
+        {"key": "biosample_accession", "values": ["SAMN00000001"], "unknown": "x"},
     ],
-    ids=["key-absent", "key-invalid", "values-empty", "tube-malformed", "return-key-invalid"],
+    ids=[
+        "key-absent",
+        "key-invalid",
+        "values-empty",
+        "value-blank",
+        "tube-malformed",
+        "return-key-invalid",
+        "extra-field",
+    ],
 )
 async def test_lookup_biosample_rejects_bad_body_422(ctx, body):
     """Tests the case where the body omits `key`, names a key outside
-    BiosampleLookupKey, carries no values, carries a malformed tube id under
-    matrix_tube_id, or names a return_key outside LookupReturnKey: the request
-    model rejects it with 422 before any DB work runs."""
+    BiosampleLookupKey, carries no values or a blank one, carries a malformed
+    tube id under matrix_tube_id, names a return_key outside LookupReturnKey, or
+    carries an unknown field: the request model rejects it with 422 before any
+    DB work runs."""
     resp = await ctx["wet"].post(URL_BIOSAMPLE_LOOKUP, json=body)
     assert resp.status_code == 422
 
 
-# same-pattern-ok: per-entity twin of the POST /study/lookup tests; the overlap with the
-# deprecated lookup routes' tests ends when those routes are removed
+# same-pattern-ok: per-entity twin of the POST /study/lookup tests
 async def test_lookup_biosample_missing_scope_403(ctx, no_biosample_read_client):
     """Tests the case where the caller's PAT scope set excludes
     Scope.BIOSAMPLE_READ: require_scope raises 403 before any DB work."""
     resp = await no_biosample_read_client.post(
         URL_BIOSAMPLE_LOOKUP,
-        json={"key": "export_entity_id", "values": ["anything"]},
+        json={"key": EXPORT_ENTITY_ID, "values": ["anything"]},
     )
     assert resp.status_code == 403
     assert "biosample:read" in resp.json()["detail"]
+
+
+# same-pattern-ok: per-entity twin of the POST /study/lookup tests
+async def test_lookup_biosample_resolves_for_caller_without_access(ctx):
+    """Tests the case where a regular user who cannot read a wet-lab-admin-owned
+    biosample looks it up: the idx still resolves (see lookup_biosample for
+    why)."""
+    owner_idx = ctx["wet_session"]["principal_idx"]
+    acc = unique_accession("LOOKUP-USER")
+    biosample_idx = await _seed_biosample_with_accession(ctx, accession=acc, owner_idx=owner_idx)
+    get_resp = await ctx["user"].get(URL_BIOSAMPLE_BY_IDX.format(biosample_idx=biosample_idx))
+    assert get_resp.status_code == 403, get_resp.text
+
+    resp = await ctx["user"].post(
+        URL_BIOSAMPLE_LOOKUP,
+        json={"key": "biosample_accession", "values": [acc], "return_key": IDX_KEY},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"resolved": {acc: biosample_idx}, "missing": []}
+
+
+# same-pattern-ok: per-entity twin of the POST /study/lookup tests
+async def test_lookup_biosample_anonymous_401(ctx):
+    """Tests the case where the call carries no auth: require_human raises 401
+    before any DB work runs."""
+    from qiita_control_plane.main import app
+
+    app.state.pool = ctx["pool"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
+        resp = await anon.post(
+            URL_BIOSAMPLE_LOOKUP, json={"key": "export_entity_id", "values": ["anything"]}
+        )
+    assert resp.status_code == 401
 
 
 # ---------------------------------------------------------------------------
@@ -4331,7 +4324,9 @@ async def test_create_biosample_study_link_nonexistent_biosample(ctx, caller_key
     resp = await _post_study_link(ctx[caller_key], study_idx, missing_idx)
 
     assert resp.status_code == 404, resp.text
-    assert resp.json() == {"detail": f"biosample {missing_idx} not found"}
+    assert resp.json() == {
+        "detail": resource_not_found_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, missing_idx)
+    }
 
 
 @_BIOSAMPLE_STATE_CALLERS
@@ -4447,7 +4442,11 @@ async def test_create_biosample_study_link_unowned_retired_biosample(ctx):
 
     link_row = await _fetch_link_row(ctx["pool"], biosample_idx=biosample_idx, study_idx=study_idx)
     outcome = (resp.status_code, resp.json(), link_row)
-    assert outcome == (404, {"detail": f"biosample {biosample_idx} not found"}, None)
+    assert outcome == (
+        404,
+        {"detail": resource_not_found_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx)},
+        None,
+    )
 
 
 async def test_create_biosample_study_link_already_linked_active(ctx):

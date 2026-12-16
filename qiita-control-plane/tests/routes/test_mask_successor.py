@@ -31,8 +31,8 @@ from qiita_control_plane.repositories.mask_definition import (
     mint_mask_definition,
 )
 from qiita_control_plane.testing.db_seeds import (
+    delete_derived_reference_graph,
     delete_host_filter_profile,
-    delete_host_reference_graph,
     delete_reference_with_sequences,
     seed_biosample_with_sequenced_prep_sample,
     seed_host_filter_profile,
@@ -163,7 +163,7 @@ async def ctx(role_keyed_clients, tmp_path):
     await delete_idxs(pool, "sequenced_pool", pool_idx)
     await delete_idxs(pool, "sequencing_run", run_idx)
     await delete_host_filter_profile(pool, profile_idx)
-    await delete_host_reference_graph(pool, [old, new, rype_only, unrelated])
+    await delete_derived_reference_graph(pool, [old, new, rype_only, unrelated])
 
 
 async def _successor(c, mask_idx, client="admin", profile_idx=None, body=None):
