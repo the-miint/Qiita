@@ -114,6 +114,7 @@ from .owner_id import (
     _write_owner_biosample_id_tsv,
 )
 from .reference_feature_genome import add_feature_genome_parser
+from .reference_list import add_reference_list_parser
 from .role import (
     _VALID_ROLE_VALUES,
     _handle_principal_set_role,
@@ -398,6 +399,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_reference = sub.add_parser("reference", help="Reference maintenance operations")
     p_reference_sub = p_reference.add_subparsers(dest="reference_cmd", required=True)
+    add_reference_list_parser(p_reference_sub)
     add_admin_exclusion_subparsers(p_reference_sub)
     add_feature_genome_parser(p_reference_sub)
     add_admin_host_contig_flag_subparsers(p_reference_sub)

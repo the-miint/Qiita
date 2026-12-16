@@ -135,6 +135,7 @@ from ..repositories.reference_exclusion import (
     list_for_reference,
     remove_exclusion,
 )
+from ..repositories.reference_handle import reference_label
 from ..repositories.reference_index import (
     KreppBuildNotFound,
     KreppBuildTransitionRefused,
@@ -543,7 +544,10 @@ async def get_reference_genome_members(
     if not rows:
         raise HTTPException(
             status_code=404,
-            detail=f"No members for genome {genome_idx} in reference {reference_idx}",
+            detail=(
+                f"No members for genome {genome_idx} in reference"
+                f" {await reference_label(pool, reference_idx)}"
+            ),
         )
     return [ReferenceGenomeMember.model_validate(dict(r)) for r in rows]
 
@@ -589,7 +593,8 @@ async def get_reference_genome_map(
         raise HTTPException(
             status_code=413,
             detail=(
-                f"Genome map for reference {reference_idx} has {total} entries,"
+                f"Genome map for reference {await reference_label(pool, reference_idx)} has"
+                f" {total} entries,"
                 f" over the {GENOME_MAP_HARD_CAP} maximum this endpoint serves."
             ),
         )

@@ -52,6 +52,7 @@ from .error_responses import raises
 from .ingest_path import IngestPathError, named_host_paths, resolve_ingest_path
 from .repositories._sample_helpers import SampleEntityKind
 from .repositories.prep_sample import fetch_active_study_idxs_for_prep_sample
+from .repositories.reference_handle import reference_label
 from .repositories.reference_index import active_krepp_build
 
 _log = logging.getLogger(__name__)
@@ -669,8 +670,8 @@ async def _check_active_krepp_build(pool: asyncpg.Pool, reference_idx: int) -> N
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
                 "reason": (
-                    f"reference {reference_idx} has no active krepp build to place on"
-                    " (docs/runbooks/krepp-index.md)"
+                    f"reference {await reference_label(pool, reference_idx)} has no active"
+                    " krepp build to place on (docs/runbooks/krepp-index.md)"
                 ),
                 PLACEMENT_REFERENCE_IDX_BINDING: reference_idx,
             },

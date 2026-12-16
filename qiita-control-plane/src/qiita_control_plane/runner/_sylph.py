@@ -29,6 +29,7 @@ from qiita_common.sylph_constants import (
     SYLPH_REFERENCE_INDEX_IDX_BINDING,
 )
 
+from ..repositories.reference_handle import reference_label
 from ..repositories.sylph import close_sylph_sample_no_data, create_sylph_sample_pending
 from ..repositories.sylph_index import current_sylph_database
 from ._base import _log, _workflow_declares_action
@@ -92,8 +93,8 @@ async def _resolve_sylph_database(
         row = await current_sylph_database(pool, reference_idx)
         if row is None:
             raise _submission_bad_input(
-                f"reference {reference_idx} has no sylph database; build one with the"
-                " build-sylph-index workflow"
+                f"reference {await reference_label(pool, reference_idx)} has no sylph"
+                " database; build one with the build-sylph-index workflow"
             )
         if SYLPH_BUILD_TICKET_PARAM not in _params(row):
             raise RuntimeError(
@@ -122,8 +123,8 @@ async def _resolve_sylph_database(
         if row["reference_idx"] != reference_idx:
             raise _submission_bad_input(
                 f"the ticket is fixed to sylph database {fixed_reference_index_idx} of"
-                f" reference {row['reference_idx']}, but its context names reference"
-                f" {reference_idx}"
+                f" reference {await reference_label(pool, row['reference_idx'])}, but its"
+                f" context names reference {await reference_label(pool, reference_idx)}"
             )
     params = _params(row)
     k, c = params.get(SYLPH_PARAM_K), params.get(SYLPH_PARAM_C)

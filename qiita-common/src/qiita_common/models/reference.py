@@ -47,6 +47,14 @@ class ReferenceHandle(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=MAX_NAME_LENGTH)]
     version: Annotated[str, Field(min_length=1, max_length=MAX_VERSION_LENGTH)]
 
+    def label(self) -> str:
+        """`name version`, how a message names the reference."""
+        return f"{self.name} {self.version}"
+
+
+# How a message names a reference whose row is gone.
+DELETED_REFERENCE_LABEL = "(deleted reference)"
+
 
 class ReadMaskReason(StrEnum):
     """Why a read is kept or dropped by a read mask.

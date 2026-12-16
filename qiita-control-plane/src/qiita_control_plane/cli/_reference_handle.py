@@ -21,7 +21,7 @@ from typing import Any
 
 import httpx
 from qiita_common.api_paths import PATH_REFERENCE_BY_IDX, PATH_REFERENCE_PREFIX
-from qiita_common.models.reference import ReferenceHandle
+from qiita_common.models.reference import DELETED_REFERENCE_LABEL, ReferenceHandle
 
 from . import _common
 
@@ -31,7 +31,6 @@ _REFERENCE_DESTS: dict[str, str] = {}
 
 _IDX_SUFFIX = "_idx"
 _REFERENCE_IDX_KEY = "reference_idx"
-_DELETED_LABEL = "(deleted reference)"
 
 
 def reference_label(handle: Any) -> str:
@@ -39,8 +38,8 @@ def reference_label(handle: Any) -> str:
     `name` and `version` (a reference row, or a handle `public_body` wrote), or None
     for a deleted reference."""
     if handle is None:
-        return _DELETED_LABEL
-    return f"{handle['name']} {handle['version']}"
+        return DELETED_REFERENCE_LABEL
+    return ReferenceHandle(name=handle["name"], version=handle["version"]).label()
 
 
 def add_reference_argument(

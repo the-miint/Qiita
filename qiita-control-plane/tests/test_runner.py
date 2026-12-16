@@ -4801,6 +4801,11 @@ async def test_resolve_sortmerna_ref_non_active(postgres_pool, reference_idx, tm
     )
     assert "'pending'" in failure.reason
     assert "SortMeRNA" in failure.reason
+    name, version = await postgres_pool.fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    )
+    # amplicon is open to users, so the refusal names the reference as they do.
+    assert f"reference {name} {version} status is 'pending'" in failure.reason
 
 
 async def test_resolve_sortmerna_ref_wrong_kind(postgres_pool, reference_idx, tmp_path):

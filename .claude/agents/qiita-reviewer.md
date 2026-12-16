@@ -134,6 +134,7 @@ Only rules whose trigger appears in the diff can fire.
 | Inline SQL against another component's tables | R7 |
 | An `_idx` composed into anything that leaves the system (an external alias, an exported filename or column, a submission payload) | R7 |
 | A `qiita` (user CLI) flag, printed answer, message or file name that carries a reference: `cli/user/**`, a `add_user_*` registrar or a handler it wires in `cli/_*.py` | R7 |
+| A new or changed message naming a reference in a route, `runner/`, a planner, `actions/` or `jobs/` | R7 |
 | A `CAST` in a JOIN predicate or a projection, a producer `ORDER BY`, a new `DISTINCT`, an alias that renames nothing, `any_value`, a literal `IN (…)` list on a lake table, a repeated function call | R8 |
 | `IN (SELECT …)` / `NOT IN (SELECT …)`; a DELETE trimming a table the previous statement built; a temp table read once; a join predicate built by concatenation, a split or a parse | R8 |
 | A row → Pydantic-model shaper; a wire column order derived from tool output (`a.* EXCLUDE …`) | R8 |
@@ -312,7 +313,7 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - **A native `module:` step imports only declared dependencies** (`CLAUDE.md`, "Workflow runtimes"). A trust-boundary dependency is pinned directly, not inherited transitively.
 - **A component owns its schema.** Inline SQL against another component's tables means the owner is missing an accessor.
 - **An `_idx` does not leave the system** (`CLAUDE.md`, opaque identifiers). Ask whether `qiita.exported_identifier` (or, for a study or biosample, `qiita.exported_entity`) applies.
-- **The user CLI names a reference by name and version** (`CLAUDE.md`, opaque identifiers). A `qiita` flag taking a `reference_idx`, or a `qiita` answer, message or file name that shows one, is the finding: the flag is added with `add_reference_argument` (`cli/_reference_handle.py`), and an answer printed outside `run_http_subcommand` passes through `_common.rewrite_output`. `qiita-admin`, REST routes and ticket contexts keep `reference_idx`.
+- **The user CLI names a reference by name and version** (`CLAUDE.md`, opaque identifiers). A `qiita` flag taking a `reference_idx`, or a `qiita` answer, message or file name that shows one, is the finding: the flag is added with `add_reference_argument` (`cli/_reference_handle.py`), and an answer printed outside `run_http_subcommand` passes through `_common.rewrite_output`. A server message an ordinary user can read names it the same way (`repositories/reference_handle.py`): an error from a route the `user` role reaches, or a failure reason in a runner arm, action or job of a workflow whose `audience.human_roles` includes `user`. `qiita-admin`, REST paths and bodies, ticket contexts, and messages only admins and operators read keep `reference_idx`.
 - When `CLAUDE.md` or `docs/architecture/` declares a component contract, flag a violation even if it works.
 
 ### R8 — Query and model shaping

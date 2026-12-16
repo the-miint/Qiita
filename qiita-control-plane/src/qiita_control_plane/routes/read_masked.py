@@ -144,6 +144,7 @@ from ..repositories.mask_definition import (
     transition_mask_definition_status,
 )
 from ..repositories.reference_derivation import get_derivation
+from ..repositories.reference_handle import reference_label
 from ..repositories.syndna_read_count import (
     fetch_mask_syndna_references,
     fetch_syndna_export_roster,
@@ -559,6 +560,8 @@ async def get_syndna_read_count_route(
         reference_idx = syndna_reference_of_resolved(references, mask_by_sample)
         inserts = await fetch_syndna_inserts(conn, reference_idx)
         stored = await fetch_syndna_read_counts(conn, mask_by_sample)
+        # The refusal below names the reference to a caller who did not name it.
+        reference_name = await reference_label(conn, reference_idx)
 
     order = {r["feature_idx"]: i for i, r in enumerate(inserts)}
     counts: dict[int, list[int | None]] = {ps: [None] * len(inserts) for ps in mask_by_sample}
@@ -569,7 +572,7 @@ async def get_syndna_read_count_route(
                 status_code=409,
                 detail=(
                     f"stored counts for prep_sample {c['prep_sample_idx']} name feature"
-                    f" {c['feature_idx']}, which is not in SynDNA reference {reference_idx}"
+                    f" {c['feature_idx']}, which is not in SynDNA reference {reference_name}"
                 ),
             )
         counts[c["prep_sample_idx"]][position] = c["read_count"]

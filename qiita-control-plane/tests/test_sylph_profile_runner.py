@@ -295,6 +295,12 @@ async def test_refuses_a_reference_with_no_database(seeded):
         _resolve(seeded, await _seed_ticket(seeded), **{SYLPH_REFERENCE_IDX_BINDING: bare})
     )
     assert "has no sylph database" in reason
+    name, version = await seeded["pool"].fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", bare
+    )
+    # A user submits sylph-profile, so the refusal names the reference as they do.
+    assert f"reference {name} {version} has no sylph database" in reason
+    assert f"reference {bare} " not in reason
 
 
 async def test_refuses_a_reference_that_is_not_active(seeded):
