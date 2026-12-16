@@ -25,6 +25,7 @@ from qiita_common.api_paths import (
     URL_EXPORTED_IDENTIFIER,
 )
 from qiita_common.models import ReferenceGenomeMapTicketResponse
+from qiita_common.testing.flight import DoGetStream
 
 from qiita_control_plane.cli.user import feature_table as ftc
 from qiita_control_plane.miint import connect_with_miint
@@ -87,26 +88,14 @@ _MAP_TICKET = b"genome-map-ticket"
 
 
 class _MapFlightClient:
-    """Serves one genome map stream, and the `count_doget` it is checked against."""
+    """Serves one genome map stream."""
 
     def __init__(self, entries):
         self._table = genome_map_table(entries).select(["feature_idx", "genome_idx"])
 
     def do_get(self, ticket, *options):
         assert ticket.ticket == _MAP_TICKET
-        table = self._table
-
-        class _Stream:
-            def to_reader(self):
-                return table.to_reader()
-
-        return _Stream()
-
-    def do_action(self, action, *options):
-        import pyarrow.flight as flight
-
-        assert action.type == "count_doget"
-        return [flight.Result(json.dumps({"count": self._table.num_rows}).encode())]
+        return DoGetStream(self._table)
 
 
 def _checksum(entries) -> int:

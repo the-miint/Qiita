@@ -412,6 +412,218 @@ fn send_query_batches_emits_one_schema_batch_for_an_empty_result() {
     assert_eq!(names, ["a", "b"]);
 }
 
+// DuckDB's 2048-row chunks leave the producer joined into batches near the
+// encoder's split size, in row order, with no row lost or repeated.
+#[test]
+fn send_query_batches_coalesces_chunks_in_order() {
+    let (batches, result) =
+        drain_send_query_batches("SELECT i AS v, repeat('x', 100) AS pad FROM range(1000000) t(i)");
+    result.expect("the query succeeds");
+    let sizes: Vec<usize> = batches.iter().map(batch_bytes).collect();
+    assert!(
+        batches.len() < 1_000_000 / 2048 / 4,
+        "{} batches: the chunks were not coalesced",
+        batches.len()
+    );
+    assert!(
+        sizes.iter().all(|&s| s <= DOGET_BATCH_TARGET_BYTES),
+        "a coalesced batch went over the target, so the encoder splits it: {sizes:?}"
+    );
+    let values: Vec<i64> = batches
+        .iter()
+        .flat_map(|b| {
+            b.column(0)
+                .as_any()
+                .downcast_ref::<arrow_array::Int64Array>()
+                .unwrap()
+                .values()
+                .to_vec()
+        })
+        .collect();
+    assert_eq!(values, (0..1_000_000).collect::<Vec<i64>>());
+}
+
+// A chunk already over the target is sent as it is, not held or split.
+#[test]
+fn coalescer_passes_an_oversized_chunk_through_alone() {
+    let column = |n: usize, width: usize| {
+        RecordBatch::try_from_iter([(
+            "v",
+            Arc::new(arrow_array::StringArray::from(vec!["y".repeat(width); n]))
+                as arrow_array::ArrayRef,
+        )])
+        .unwrap()
+    };
+    let small = column(10, 10);
+    let big = column(2048, DOGET_BATCH_TARGET_BYTES / 1024);
+    let mut coalescer = Coalescer::new(small.schema());
+    assert!(coalescer.push(small).unwrap().is_empty());
+    let ready = coalescer.push(big).unwrap();
+    assert_eq!(
+        ready.iter().map(RecordBatch::num_rows).collect::<Vec<_>>(),
+        [10, 2048],
+        "the held rows go first, then the oversized chunk on its own"
+    );
+    assert!(coalescer.finish().unwrap().is_none());
+}
+
+/// The row count a DoGet stream ends with, read the way a client reads it: the
+/// `app_metadata` of the last message, an empty batch.
+async fn trailing_row_count(
+    items: Vec<Result<RecordBatch, FlightError>>,
+) -> (Vec<FlightData>, Option<Status>) {
+    let (tx, rx) = tokio::sync::mpsc::channel(items.len().max(1));
+    for item in items {
+        tx.send(item).await.unwrap();
+    }
+    drop(tx);
+    let mut messages = Vec::new();
+    let mut error = None;
+    let mut stream = Box::pin(encode_with_row_count(
+        ReceiverStream::new(rx),
+        IpcWriteOptions::default(),
+    ));
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(message) => messages.push(message),
+            Err(status) => {
+                error = Some(status);
+                break;
+            }
+        }
+    }
+    (messages, error)
+}
+
+fn int_batch(values: Vec<i64>) -> RecordBatch {
+    RecordBatch::try_from_iter([(
+        "v",
+        Arc::new(arrow_array::Int64Array::from(values)) as arrow_array::ArrayRef,
+    )])
+    .unwrap()
+}
+
+// A whole stream ends with an empty batch carrying the rows sent, which arrow-rs's
+// own decoder reads as one more (zero-row) batch.
+#[tokio::test]
+async fn a_whole_stream_ends_with_its_row_count() {
+    let (messages, error) = trailing_row_count(vec![
+        Ok(int_batch(vec![1, 2, 3])),
+        Ok(int_batch(vec![4, 5])),
+    ])
+    .await;
+    assert!(error.is_none());
+    let count: serde_json::Value =
+        serde_json::from_slice(&messages.last().expect("messages").app_metadata).unwrap();
+    assert_eq!(count, serde_json::json!({ DOGET_ROW_COUNT_KEY: 5 }));
+    assert!(
+        messages[..messages.len() - 1]
+            .iter()
+            .all(|m| m.app_metadata.is_empty()),
+        "only the last message carries the count"
+    );
+    let decoded: Vec<_> = FlightDataDecoder::new(stream::iter(messages.into_iter().map(Ok)))
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .map(|m| m.expect("every message decodes"))
+        .collect();
+    let rows: Vec<usize> = decoded
+        .iter()
+        .filter_map(|m| match &m.payload {
+            DecodedPayload::RecordBatch(b) => Some(b.num_rows()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, [3, 2, 0], "the count rides on a zero-row batch");
+}
+
+// A stream that failed ends with its error and no row count, so a client that
+// lost the error still sees a stream cut short.
+#[tokio::test]
+async fn a_failed_stream_sends_no_row_count() {
+    let (messages, error) = trailing_row_count(vec![
+        Ok(int_batch(vec![1, 2, 3])),
+        Err(FlightError::ExternalError(Box::new(std::io::Error::other(
+            "mid-stream boom",
+        )))),
+    ])
+    .await;
+    assert!(error
+        .expect("the error")
+        .message()
+        .contains("mid-stream boom"));
+    assert!(messages.iter().all(|m| m.app_metadata.is_empty()));
+}
+
+// A dictionary column goes out as its value type (the encoder hydrates it), and the
+// row count's empty batch must be built from that sent schema: one built from the
+// producer's schema needs a dictionary id the stream never registered.
+#[tokio::test]
+async fn a_dictionary_column_stream_ends_with_its_row_count() {
+    let (batches, result) = tokio::task::spawn_blocking(|| {
+        drain_send_query_batches("SELECT ('a'::ENUM('a','b')) AS e, i AS v FROM range(10) t(i)")
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    assert!(
+        matches!(
+            batches[0].schema().field(0).data_type(),
+            arrow_schema::DataType::Dictionary(_, _)
+        ),
+        "the producer must hand the encoder a dictionary column for this to test anything"
+    );
+    let (messages, error) = trailing_row_count(batches.into_iter().map(Ok).collect()).await;
+    assert!(error.is_none(), "{error:?}");
+    let count: serde_json::Value =
+        serde_json::from_slice(&messages.last().expect("messages").app_metadata).unwrap();
+    assert_eq!(count, serde_json::json!({ DOGET_ROW_COUNT_KEY: 10 }));
+    let decoded: Vec<_> = FlightDataDecoder::new(stream::iter(messages.into_iter().map(Ok)))
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .map(|m| m.expect("every message decodes"))
+        .collect();
+    let rows: usize = decoded
+        .iter()
+        .filter_map(|m| match &m.payload {
+            DecodedPayload::RecordBatch(b) => Some(b.num_rows()),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(rows, 10);
+}
+
+// Why the row count rides on an empty batch: arrow-rs's decoder refuses a message
+// with no IPC header, so a header-less trailer would fail every Rust client.
+#[tokio::test]
+async fn the_decoder_refuses_a_header_less_row_count_message() {
+    async fn decode(messages: Vec<FlightData>) -> Result<(), FlightError> {
+        let mut decoder = FlightDataDecoder::new(stream::iter(messages.into_iter().map(Ok)));
+        while let Some(item) = decoder.next().await {
+            item?;
+        }
+        Ok(())
+    }
+    let sent: Vec<FlightData> = FlightDataEncoderBuilder::new()
+        .build(stream::iter([Ok(int_batch(vec![1, 2, 3]))]))
+        .map(|m| m.unwrap())
+        .collect()
+        .await;
+    decode(sent.clone()).await.expect("schema and batch decode");
+    let mut with_bare_count = sent;
+    with_bare_count.push(FlightData {
+        app_metadata: serde_json::json!({ DOGET_ROW_COUNT_KEY: 3 })
+            .to_string()
+            .into(),
+        ..Default::default()
+    });
+    decode(with_bare_count)
+        .await
+        .expect_err("a header-less message must not decode");
+}
+
 // ------------------------------------------------------------------
 // DoGet IPC compression — the parser being right does not prove the encoder
 // honored it, so these drive the real `do_get` end to end and assert on
@@ -717,4 +929,30 @@ async fn count_masked_and_count_doget_part_on_a_pass_row_with_no_read() {
         counts.push(body["count"].as_i64().unwrap());
     }
     assert_eq!(counts, vec![3, 2], "count_masked, then count_doget");
+}
+
+// The encoder sends a batch whose `batch_bytes` is at the target as one message and
+// splits one just over it, so a coalesced batch goes out whole.
+#[tokio::test]
+async fn the_encoder_sends_a_batch_at_the_target_as_one_message() {
+    let messages = |rows: usize| async move {
+        let values: arrow_array::ArrayRef =
+            Arc::new(arrow_array::Int64Array::from(vec![0_i64; rows]));
+        let batch = RecordBatch::try_from_iter([("v", values)]).unwrap();
+        let bytes = batch_bytes(&batch);
+        let encoded: Vec<FlightData> = FlightDataEncoderBuilder::new()
+            .build(stream::iter([Ok(batch)]))
+            .map(|m| m.expect("encode"))
+            .collect()
+            .await;
+        // The first message is the schema.
+        (bytes, encoded.len() - 1)
+    };
+    let at_target = DOGET_BATCH_TARGET_BYTES / 8;
+    let (bytes, sent) = messages(at_target).await;
+    assert_eq!(bytes, DOGET_BATCH_TARGET_BYTES);
+    assert_eq!(sent, 1, "a batch at the target was split");
+    let (bytes, sent) = messages(at_target + 8).await;
+    assert!(bytes > DOGET_BATCH_TARGET_BYTES);
+    assert_eq!(sent, 2, "a batch over the target went out whole");
 }

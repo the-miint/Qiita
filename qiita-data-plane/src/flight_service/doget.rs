@@ -1,10 +1,18 @@
-//! DoGet streaming: the IPC body codec a client asks for, and the bounded
-//! producer that streams a DuckLake query's batches.
+//! DoGet streaming: the IPC body codec a client asks for, the bounded producer that
+//! streams a DuckLake query's batches coalesced to the Flight message size, and the
+//! row count a stream ends with.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use arrow_array::RecordBatch;
+use arrow_flight::encode::FlightDataEncoderBuilder;
 use arrow_flight::error::FlightError;
+use arrow_flight::FlightData;
+use arrow_ipc::writer::IpcWriteOptions;
 use arrow_ipc::CompressionType;
 use duckdb::Connection;
+use futures::stream::{self, Stream, StreamExt};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 
@@ -66,6 +74,84 @@ pub(super) fn requested_ipc_codec(
              {IPC_COMPRESSION_ZSTD:?} and {IPC_COMPRESSION_NONE:?}"
         ))),
     }
+}
+
+/// The key of the row count in the `app_metadata` of a DoGet's last message.
+///
+/// **Python twin:** `qiita_common.flight_constants.DOGET_ROW_COUNT_KEY`; how a client
+/// checks a stream against it is `qiita_common.flight_stream`.
+const DOGET_ROW_COUNT_KEY: &str = "row_count";
+
+/// Encode a DoGet's batches as Flight messages, then end the stream with an empty
+/// batch whose `app_metadata` carries the number of rows the batches held
+/// (`DOGET_ROW_COUNT_KEY`). A stream that failed sends no such message: its error
+/// ends it.
+///
+/// The count rides on an empty batch, not on a message with no IPC header, which
+/// arrow-rs's `FlightDataDecoder` refuses
+/// (`the_decoder_refuses_a_header_less_row_count_message`). A client that predates the
+/// count reads the empty batch as zero more rows.
+pub(super) fn encode_with_row_count(
+    batches: ReceiverStream<Result<RecordBatch, FlightError>>,
+    write_options: IpcWriteOptions,
+) -> impl Stream<Item = Result<FlightData, Status>> + Send + 'static {
+    let rows = Arc::new(AtomicU64::new(0));
+    let counted_rows = rows.clone();
+    let counted = batches.inspect(move |item| {
+        if let Ok(batch) = item {
+            counted_rows.fetch_add(batch.num_rows() as u64, Ordering::Relaxed);
+        }
+    });
+    let trailer_options = write_options.clone();
+    let encoder = FlightDataEncoderBuilder::new()
+        .with_options(write_options)
+        .build(counted);
+    // The encoder is held until it ends, so the trailer is built from the schema it
+    // sent (`known_schema`), in which a dictionary column is its value type: the
+    // producer's schema would need dictionary ids that the trailer never sends. A
+    // stream that succeeded sent at least one batch (an empty result sends its schema
+    // as one), so that schema is known. An error ends the stream, with no count.
+    stream::unfold(Some(encoder), move |state| {
+        let (rows, trailer_options) = (rows.clone(), trailer_options.clone());
+        async move {
+            let mut encoder = state?;
+            match encoder.next().await {
+                Some(Ok(message)) => Some((Ok(message), Some(encoder))),
+                Some(Err(e)) => {
+                    let status = Status::internal(format!("data plane stream error: {e}"));
+                    Some((Err(status), None))
+                }
+                None => {
+                    let schema = encoder.known_schema()?;
+                    let count =
+                        serde_json::json!({ DOGET_ROW_COUNT_KEY: rows.load(Ordering::Relaxed) });
+                    let trailer = row_count_message(&schema, &trailer_options, count.to_string());
+                    Some((trailer, None))
+                }
+            }
+        }
+    })
+}
+
+/// An empty batch of `schema` as a Flight message, encoded as the stream's batches are
+/// (`write_options`, which carry its codec), and carrying `app_metadata`.
+fn row_count_message(
+    schema: &arrow_schema::SchemaRef,
+    write_options: &IpcWriteOptions,
+    app_metadata: String,
+) -> Result<FlightData, Status> {
+    let empty = RecordBatch::new_empty(schema.clone());
+    let (_, encoded) = arrow_ipc::writer::IpcDataGenerator::default()
+        .encode(
+            &empty,
+            &mut arrow_ipc::writer::DictionaryTracker::new(false),
+            write_options,
+            &mut arrow_ipc::writer::IpcWriteContext::default(),
+        )
+        .map_err(|e| Status::internal(format!("failed to encode the row count: {e}")))?;
+    let mut message = FlightData::from(encoded);
+    message.app_metadata = app_metadata.into();
+    Ok(message)
 }
 
 /// Bounded depth of the DoGet batch channel. Backpressure: the blocking producer
@@ -163,6 +249,7 @@ fn send_query_batches(
         .map_err(|e| Status::internal(format!("query execution failed for {table}: {e}")))?
         .get_schema();
     let mut produced = false;
+    let mut coalescer = Coalescer::new(schema.clone());
     // Fetch with the fallible `step`: a DuckDB error is an outcome to report to the
     // client, not a bug.
     while let Some(chunk) = stmt.step().map_err(|e| {
@@ -174,16 +261,88 @@ fn send_query_batches(
         Status::internal(format!("query failed {when} for {table}: {e}"))
     })? {
         produced = true;
-        // Receiver dropped (client hung up) — stop early, don't error.
-        if tx.blocking_send(Ok(RecordBatch::from(chunk))).is_err() {
-            return Ok(());
+        for batch in coalescer.push(RecordBatch::from(chunk))? {
+            // Receiver dropped (client hung up) — stop early, don't error.
+            if tx.blocking_send(Ok(batch)).is_err() {
+                return Ok(());
+            }
         }
     }
-    if !produced {
+    if let Some(batch) = coalescer.finish()? {
+        let _ = tx.blocking_send(Ok(batch));
+    } else if !produced {
         // Preserve the schema for a zero-row result.
         let _ = tx.blocking_send(Ok(RecordBatch::new_empty(schema)));
     }
     Ok(())
+}
+
+/// The size a DoGet batch is coalesced up to: the size above which the Flight
+/// encoder splits a batch into several messages, so a coalesced batch goes out as
+/// one. DuckDB yields one 2048-row chunk per `step`, a few hundred KB of alignment
+/// rows. Measured on a 3M-row alignment stream from a release build to a Python client
+/// over loopback on one workstation (arrow-flight 60): one message per chunk, 1,465
+/// messages; coalesced, 147. With zstd, 494 ms per chunk and 378 ms coalesced;
+/// uncompressed, about the same.
+const DOGET_BATCH_TARGET_BYTES: usize = arrow_flight::encode::GRPC_TARGET_MAX_FLIGHT_SIZE_BYTES;
+
+/// A batch's size as the Flight encoder measures it when deciding to split: the sum of
+/// its columns' buffer sizes. The encoder splits a batch only above
+/// `DOGET_BATCH_TARGET_BYTES` (`the_encoder_sends_a_batch_at_the_target_as_one_message`).
+fn batch_bytes(batch: &RecordBatch) -> usize {
+    batch
+        .columns()
+        .iter()
+        .map(|column| column.get_buffer_memory_size())
+        .sum()
+}
+
+/// Joins consecutive DuckDB chunks, in order, into batches of up to
+/// `DOGET_BATCH_TARGET_BYTES`. A chunk at or over the target goes out on its own.
+struct Coalescer {
+    schema: arrow_schema::SchemaRef,
+    pending: Vec<RecordBatch>,
+    pending_bytes: usize,
+}
+
+impl Coalescer {
+    fn new(schema: arrow_schema::SchemaRef) -> Self {
+        Self {
+            schema,
+            pending: Vec::new(),
+            pending_bytes: 0,
+        }
+    }
+
+    /// Take `batch`, returning the batches now ready to send, oldest first.
+    fn push(&mut self, batch: RecordBatch) -> Result<Vec<RecordBatch>, Status> {
+        let bytes = batch_bytes(&batch);
+        let mut ready = Vec::new();
+        if self.pending_bytes + bytes > DOGET_BATCH_TARGET_BYTES {
+            ready.extend(self.finish()?);
+        }
+        self.pending.push(batch);
+        self.pending_bytes += bytes;
+        if self.pending_bytes >= DOGET_BATCH_TARGET_BYTES {
+            ready.extend(self.finish()?);
+        }
+        Ok(ready)
+    }
+
+    /// The batch still held, if any.
+    fn finish(&mut self) -> Result<Option<RecordBatch>, Status> {
+        self.pending_bytes = 0;
+        match self.pending.len() {
+            0 => Ok(None),
+            1 => Ok(self.pending.pop()),
+            _ => arrow_select::concat::concat_batches(
+                &self.schema,
+                &std::mem::take(&mut self.pending),
+            )
+            .map(Some)
+            .map_err(|e| Status::internal(format!("failed to coalesce DoGet batches: {e}"))),
+        }
+    }
 }
 
 #[cfg(test)]

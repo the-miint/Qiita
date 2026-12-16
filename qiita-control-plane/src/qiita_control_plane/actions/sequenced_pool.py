@@ -9,8 +9,7 @@ gating and the re-gate-inside-the-teardown-transaction contract.
 
 Two things this delete deliberately does NOT touch:
   * biosample rows — a biosample is a physical sample shared across studies and
-    not owned by any single prep, so the cascade stops at prep_sample (unlike
-    reference delete's orphan-feature GC, where features are reference-owned).
+    not owned by any single prep, so the cascade stops at prep_sample.
   * the parent sequencing_run — a run may hold other pools.
 """
 

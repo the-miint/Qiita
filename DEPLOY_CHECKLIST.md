@@ -19,7 +19,7 @@ _None yet._
 
 ### 2. One-time host setup
 
-_None yet._
+- [admin] (#1039) Confirm the control-plane database runs Postgres 16 or later: `SHOW server_version_num` must be ≥ `160000`. On an older server every `DELETE /reference/{reference_idx}` fails (`pg_input_is_valid` does not exist).
 
 ### 3. Migrations
 
@@ -42,6 +42,7 @@ _None yet._
   long-read-assembly 1.0.3 ticket started before bucket 5's activation fails at
   `contig_place` however long it runs: start the deploy with none running, and submit none
   until the new build is active. (#1047)
+- `[admin]` (#1076) **Every data plane runs this build before jobs resume.** Native jobs, the control plane and the CLIs now fail a DoGet stream that does not end with the data plane's row count, which a data plane on the previous build does not send. If `QIITA_DATA_PLANE_PEERS` in `/etc/qiita/data-plane.env` names other hosts, deploy this build to them in the same window, since `activate.sh` does not restart peers. A ticket that runs between the checkout update (step 1 of `make redeploy`) and the deploy's verify can fail the same way, in a native job or in the control plane, which `activate.sh` restarts before the data plane. In that window an `estimate_feature_table` job on this build can also get a 422 from the reference DoGet ticket route of a control plane still on the previous build, which refuses the request's new `columns` field. After the deploy verifies, list failed tickets with `qiita ticket list --state failed --all --limit 500`. The listing is newest ticket first, not ordered by `updated_at`, so if its `truncated` field is true, narrow it (`--action-id`, `--sequenced-pool-idx`) until it is not. Re-run each listed ticket whose `updated_at` falls between the pull and the verify with `qiita ticket run <work_ticket_idx>`. A `qiita` or `qiita-admin` installed after this merges fails against a deploy still on the previous build: its exports and builds fail on the missing row count, and `qiita feature-table` gets the same 422 from the reference ticket route. One installed before keeps working after the deploy (an old client reads the row-count batch as zero more rows).
 
 ### 5. Verify
 
@@ -112,13 +113,14 @@ _None yet._
 
 ### Notes (no host action)
 
+- (#1039) `DELETE /reference/{reference_idx}` answers `409`, even with `force`, for a reference that an active processing run's or read mask's settings name (an amplicon run's SortMeRNA reference, a mask's host reference), that a deprecated run with an unfinished ticket names, or that a mask of any status names as its SynDNA reference. Deprecating an active run or mask lifts its block; returning one to active, or a settings edit adding a deleted reference, is then refused (`409`). Such a reference was deletable before.
+- (#1039) `POST /feature-table` refuses (`409`) amplicon runs over different SortMeRNA references, which it used to merge; a client names one with the `sortmerna_reference` parameter (`{"name", "version"}`). The answer's `parameters` gains a `sortmerna_reference` key (a `{name, version}` object, or `null`), so a client that reads it as flat scalars needs updating.
 - (#1074) `build-sylph-index` 1.0.0's step takes a second staged input, `sylph_genome_path`
   (the genomes a genome-subset derived reference holds; no rows for any other reference),
   synced by the usual `qiita-admin actions sync`. A build of any other reference is unchanged,
   and a ticket dispatched before the deploy gets the file on its redrive.
 - (#1074) The rendered nginx config gives `POST /api/v1/reference/{idx}/derive-genome-subset`
   its own body limit, for a genome list larger than nginx's default.
-
 - (#1047) `contig_place` hard-links the active krepp build's JEST files from `PATH_DERIVED`
   into its ticket workspace under `PATH_SCRATCH` instead of copying them, so the two must be
   one filesystem (`os.link` fails otherwise). On the deploy host they are (both under
