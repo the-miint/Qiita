@@ -786,7 +786,7 @@ def parse_kv_pairs(
 def print_http_status_error(resp: httpx.Response) -> None:
     """Print a non-2xx response to stderr: a stale-scope 403 (flagged by the
     server via `STALE_TOKEN_SCOPE_HEADER`) gets a clean re-login prompt;
-    every other status echoes `http error N: body`.
+    every other status echoes `http error N: body` (`_error_body_text`).
     """
     if resp.status_code == 403 and resp.headers.get(STALE_TOKEN_SCOPE_HEADER):
         print(
@@ -796,7 +796,26 @@ def print_http_status_error(resp: httpx.Response) -> None:
             file=sys.stderr,
         )
         return
-    print(f"http error {resp.status_code}: {resp.text}", file=sys.stderr)
+    print(f"http error {resp.status_code}: {_error_body_text(resp)}", file=sys.stderr)
+
+
+def _error_body_text(resp: httpx.Response) -> str:
+    """The error body as `rewrite_output` returns it, re-serialized, when an output
+    rewriter is installed and the body is JSON; otherwise the body as sent. The token
+    is the one the failed request carried."""
+    if _output_rewriter is None:
+        return resp.text
+    try:
+        body = resp.json()
+        authorization = resp.request.headers.get("Authorization", "")
+    except ValueError, RuntimeError:
+        return resp.text
+    if not isinstance(body, dict | list) or not authorization.startswith(BEARER_PREFIX):
+        return resp.text
+    rewritten = rewrite_output(body, authorization.removeprefix(BEARER_PREFIX))
+    # The separators and ensure_ascii of FastAPI's JSONResponse, so an error the
+    # rewrite leaves alone prints as the server sent it.
+    return json.dumps(rewritten, separators=(",", ":"), ensure_ascii=False)
 
 
 def structured_detail_from[M: BaseModel](

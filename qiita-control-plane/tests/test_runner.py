@@ -4549,7 +4549,7 @@ async def test_resolve_host_filter_two_reference_unknown_rype_reference(postgres
             },
         )
     assert ei.value.kind == FailureKind.BAD_INPUT
-    assert "the reference given as host_rype_reference_idx does not exist" in ei.value.reason
+    assert "the reference given as host_rype_reference does not exist" in ei.value.reason
     assert "999999999" not in ei.value.reason
 
 
@@ -4693,6 +4693,34 @@ async def test_resolve_qc_adapters_writes_parquet(
             "ORDER BY feature_idx"
         ).fetchall()
     assert rows == [(7, "AGATGGGG"), (9, "CTGTCTC")]
+
+
+async def test_resolve_qc_adapters_fetch_failure_names_the_reference(
+    postgres_pool, reference_idx, tmp_path, monkeypatch
+):
+    """A DoGet failure's reason names the adapter reference by name and version: the
+    ticket is fastq-to-parquet's, a workflow the `user` role runs."""
+    from qiita_control_plane import runner
+
+    await _make_adapter_reference(postgres_pool, reference_idx)
+    name, version = await postgres_pool.fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    )
+
+    def fail(_url, _ticket):
+        raise RuntimeError("data plane down")
+
+    monkeypatch.setattr(runner, "_do_get_reference_sequence_chunks", fail)
+    with pytest.raises(BackendFailure) as ei:
+        await runner._resolve_qc_adapters(
+            postgres_pool,
+            default_adapter_reference_idx=reference_idx,
+            data_plane_url="grpc://unused",
+            signing_key=b"x" * 32,
+            workspace=tmp_path,
+        )
+    assert f"adapter sequences for reference {name} {version} from" in ei.value.reason
+    assert f"reference {reference_idx} " not in ei.value.reason
 
 
 async def test_resolve_qc_adapters_unconfigured(postgres_pool, tmp_path):
@@ -5478,7 +5506,7 @@ async def test_run_workflow_fails_ticket_on_host_filter_resolution_error(
         backend = FakeBackendClient()  # no step should run; resolution fails first
         # run_workflow marks the ticket FAILED AND re-raises (same as any
         # submission-stage failure), so assert both the raise and the row.
-        with pytest.raises(BackendFailure, match="host_reference_idx does not exist"):
+        with pytest.raises(BackendFailure, match="host_reference does not exist"):
             await _run(work_ticket_idx, postgres_pool, backend, tmp_path / "ws")
 
         row = await postgres_pool.fetchrow(
@@ -5491,7 +5519,7 @@ async def test_run_workflow_fails_ticket_on_host_filter_resolution_error(
         assert row["failure_type"] == "permanent"
         assert row["failure_stage"] == "submission"
         assert row["failure_step_name"] is None
-        assert "host_reference_idx does not exist" in row["failure_reason"]
+        assert "host_reference does not exist" in row["failure_reason"]
         # Resolution failed before the step loop — no step was dispatched.
         assert backend.calls == []
     finally:

@@ -28,7 +28,7 @@ from qiita_common.api_paths import (
 from qiita_common.chunking import canonical_sequence_hash_expr, oriented_sequence_hash_expr
 
 from . import _common
-from ._reference_handle import add_reference_argument
+from ._reference_handle import add_reference_argument, argument_label
 
 
 def _path(reference_idx: int, sub_path: str = PATH_REFERENCE_HOST_CONTIG_FLAG) -> str:
@@ -251,7 +251,7 @@ def _handle_list(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
         print(json.dumps(body, indent=2))
         if isinstance(body, list):
             print(
-                f"{len(body)} flag(s) on reference {' '.join(args.reference)}.",
+                f"{len(body)} flag(s) on reference {argument_label(args.reference)}.",
                 file=sys.stderr,
             )
 

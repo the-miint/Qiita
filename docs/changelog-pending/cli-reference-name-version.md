@@ -27,6 +27,9 @@
   names its files `<name>_<version>.<genome_idx>.{fasta.gz|parquet}`, with `%` and `_` in the
   name written `%25` and `%5F` so that two references never share a file name (on a
   case-insensitive filesystem, names differing only in case still do).
-  `ticket submit --context-json`, `--then-context-json` and `--scope-target-json` take a reference as
+  `ticket submit --context-json` and `--then-context-json` take a reference as
   `"<key>_reference": {"name": …, "version": …}`, the form `ticket status` prints, and send
-  `<key>_reference_idx`. `qiita-admin` and the REST routes keep `reference_idx`.
+  `<key>_reference_idx`; `--scope-target-json` takes
+  `{"kind": "reference", "reference": {"name": …, "version": …}}` and sends `reference_idx`.
+  An error body prints the same way, and a reference whose name cannot be looked up prints as
+  "(could not look up the reference's name)". `qiita-admin` and the REST routes keep `reference_idx`.

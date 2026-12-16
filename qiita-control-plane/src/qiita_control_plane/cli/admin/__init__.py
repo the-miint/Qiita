@@ -19,7 +19,8 @@ reaches the system and whether the auth model can gate it:
 mask-successor` are
 HTTP+PAT and by the rule could live in `qiita`; they stay here for operator
 discoverability (beside `set-system-role`, in set-role's case; the curation writes
-sit together), not because the split forces them.
+sit together), not because the split forces them. `reference list` is HTTP+PAT too,
+and is here because it prints the `reference_idx` that `qiita` does not.
 
 For the subcommand list and per-flag details, run `qiita-admin --help` (or
 `qiita-admin <subcommand> --help`) — the argparse help is the ground truth, so

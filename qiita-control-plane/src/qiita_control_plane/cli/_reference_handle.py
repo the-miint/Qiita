@@ -26,17 +26,35 @@ from . import _common
 _REFERENCE_DESTS: dict[str, str] = {}
 
 _IDX_SUFFIX = "_idx"
-_REFERENCE_DEST_SUFFIX = "reference"
+_REFERENCE_KEY = "reference"
 _REFERENCE_IDX_KEY = "reference_idx"
+
+# What `ReferenceHandles` gives for a reference whose name it could not look up:
+# the write or read that returned the idx has already happened, so a failed lookup
+# must not turn its answer into an error, and must not print the idx instead.
+LOOKUP_FAILED_LABEL = "(could not look up the reference's name)"
+
+
+def _names_a_reference(key: str) -> bool:
+    """Whether `key` is `reference` or ends in `_reference`."""
+    return key == _REFERENCE_KEY or key.endswith(f"_{_REFERENCE_KEY}")
 
 
 def reference_label(handle: Any) -> str:
     """`name version` of a reference, for a message: `handle` is a mapping with
-    `name` and `version` (a reference row, or a handle `public_body` wrote), or None
-    when no reference holds the idx."""
+    `name` and `version` (a reference row, or a handle `public_body` wrote), None
+    when no reference holds the idx, or `LOOKUP_FAILED_LABEL`."""
     if handle is None:
         return MISSING_REFERENCE_LABEL
+    if isinstance(handle, str):
+        return handle
     return ReferenceHandle(name=handle["name"], version=handle["version"]).label()
+
+
+def argument_label(pair: list[str]) -> str:
+    """`reference_label` of the `NAME VERSION` a reference flag was given."""
+    name, version = pair
+    return ReferenceHandle(name=name, version=version).label()
 
 
 def add_reference_argument(
@@ -52,7 +70,7 @@ def add_reference_argument(
     `dest` ends in `reference` (`host_rype_reference`); the handler reads the
     resolved id at `<dest>_idx`, which `resolve_reference_args` sets, and which is
     None when the flag was not given."""
-    if not dest.endswith(_REFERENCE_DEST_SUFFIX):
+    if not _names_a_reference(dest):
         raise ValueError(f"reference flag dest {dest!r} must end in 'reference'")
     parser.add_argument(
         flag,
@@ -134,7 +152,7 @@ def resolve_reference_args(args: argparse.Namespace, parser: argparse.ArgumentPa
         setattr(args, f"{dest}{_IDX_SUFFIX}", idx)
 
 
-_HANDLE_KEYS = frozenset({"name", "version"})
+_HANDLE_KEYS = frozenset(ReferenceHandle.model_fields)
 
 
 class ContextReferenceError(Exception):
@@ -157,7 +175,7 @@ def context_with_reference_idx(context: Any, lookup: Callable[[str, str], int | 
         return context
     out: dict[str, Any] = {}
     for key, value in context.items():
-        if not key.endswith(_REFERENCE_DEST_SUFFIX):
+        if not _names_a_reference(key):
             out[key] = context_with_reference_idx(value, lookup)
             continue
         idx_key = f"{key}{_IDX_SUFFIX}"
@@ -209,20 +227,22 @@ class ReferenceHandles:
     def __init__(self, base_url: str, token: str) -> None:
         self._base_url = base_url
         self._token = token
-        self._cache: dict[int, dict[str, str] | None] = {}
+        self._cache: dict[int, dict[str, str] | str | None] = {}
 
-    def handle(self, reference_idx: int) -> dict[str, str] | None:
-        """`{name, version}` of the reference, or None when it no longer exists
-        (deleting a reference deletes its row)."""
+    def handle(self, reference_idx: int) -> dict[str, str] | str | None:
+        """`{name, version}` of the reference, None when it no longer exists
+        (deleting a reference deletes its row), or `LOOKUP_FAILED_LABEL` when the
+        lookup itself failed."""
         if reference_idx not in self._cache:
             sub_path = PATH_REFERENCE_BY_IDX.format(reference_idx=reference_idx)
             path = f"{PATH_REFERENCE_PREFIX}{sub_path}"
             try:
                 row = _common.call("GET", self._base_url, self._token, path)
             except httpx.HTTPStatusError as exc:
-                if exc.response.status_code != httpx.codes.NOT_FOUND:
-                    raise
-                self._cache[reference_idx] = None
+                not_found = exc.response.status_code == httpx.codes.NOT_FOUND
+                self._cache[reference_idx] = None if not_found else LOOKUP_FAILED_LABEL
+            except httpx.RequestError:
+                self._cache[reference_idx] = LOOKUP_FAILED_LABEL
             else:
                 self._cache[reference_idx] = ReferenceHandle(
                     name=row["name"], version=row["version"]
@@ -236,7 +256,8 @@ class ReferenceHandles:
 
 def public_body(body: Any, handles: ReferenceHandles) -> Any:
     """`body` with every `*reference_idx` key replaced by a `*reference` key holding
-    `{name, version}` (None when no reference holds the idx), at any depth.
+    `{name, version}` (None when no reference holds the idx, `LOOKUP_FAILED_LABEL`
+    when its lookup failed), at any depth.
 
     A reference row itself (one that already carries `name` and `version` beside
     its `reference_idx`) only loses the key."""
@@ -247,9 +268,9 @@ def public_body(body: Any, handles: ReferenceHandles) -> Any:
     is_reference_row = "name" in body and "version" in body
     out: dict[str, Any] = {}
     for key, value in body.items():
-        if not key.endswith(_REFERENCE_IDX_KEY) or (
-            value is not None and not isinstance(value, int)
-        ):
+        if not (
+            key.endswith(_IDX_SUFFIX) and _names_a_reference(key.removesuffix(_IDX_SUFFIX))
+        ) or (value is not None and not isinstance(value, int)):
             out[key] = public_body(value, handles)
             continue
         if key == _REFERENCE_IDX_KEY and is_reference_row:

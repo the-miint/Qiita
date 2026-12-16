@@ -54,7 +54,8 @@ see [`getting-started.md`](getting-started.md).
 
 ## Submit amplicon (denoise)
 
-- _(TODO)_ context: `sortmerna_reference_idx` (named as above), `trim`. The pool's reads stream
+- _(TODO)_ context: `sortmerna_reference` (named as above; the action receives it as
+  `sortmerna_reference_idx`), `trim`. The pool's reads stream
   from the data plane at runtime (the runner
   stages nothing; the stream spills transiently to the job workspace). Writes
   `amplicon_membership` + the ASV sequence tables (reference-agnostic ASV counts).

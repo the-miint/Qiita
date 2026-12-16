@@ -323,3 +323,64 @@ def test_every_json_print_in_the_user_cli_passes_through_rewrite_output():
             unrewritten.append(f"{path.name}:{printed.lineno} in {func_name}")
     assert unrewritten == []
     assert seen_exempt == set(_UNREWRITTEN_JSON_PRINTS)
+
+
+def _by_idx_key(idx: int):
+    return (f"{_BASE}{URL_REFERENCE_BY_IDX.format(reference_idx=idx)}", frozenset())
+
+
+def test_a_failed_name_lookup_prints_a_placeholder_not_the_idx(monkeypatch):
+    """The answer is already the server's (a ticket was accepted, rows were read):
+    a failing name lookup neither turns it into an error nor prints the idx."""
+    _serve(monkeypatch, {_by_idx_key(22): (500, {"detail": "boom"})})
+    body = {"work_ticket_idx": 1, "action_context": {"placement_reference_idx": 22}}
+    public = _reference_handle.public_body(body, _reference_handle.ReferenceHandles(_BASE, "t"))
+    assert public == {
+        "work_ticket_idx": 1,
+        "action_context": {"placement_reference": _reference_handle.LOOKUP_FAILED_LABEL},
+    }
+
+
+def test_an_unreachable_name_lookup_prints_a_placeholder(monkeypatch):
+    def unreachable(method, url, **kwargs):
+        raise httpx.ConnectError("refused", request=httpx.Request(method, url))
+
+    monkeypatch.setattr(_common.httpx, "request", unreachable)
+    handles = _reference_handle.ReferenceHandles(_BASE, "t")
+    assert handles.label(22) == _reference_handle.LOOKUP_FAILED_LABEL
+
+
+def test_an_error_body_names_the_reference_by_name_and_version(monkeypatch, capsys):
+    """A refusal's JSON detail passes through the installed rewriter, with the token
+    the refused request carried."""
+    _serve(monkeypatch, {_by_idx_key(22): (200, _row(22, "WoL", "3"))})
+    seen_tokens = []
+
+    def rewriter(body, token):
+        seen_tokens.append(token)
+        return _reference_handle.public_body(body, _reference_handle.ReferenceHandles(_BASE, token))
+
+    monkeypatch.setattr(_common, "_output_rewriter", rewriter)
+    request = httpx.Request("POST", f"{_BASE}/x", headers=_common._auth_headers("qk_user"))
+    detail = {"detail": {"reason": "reference WoL 3 has no build", "placement_reference_idx": 22}}
+    _common.print_http_status_error(httpx.Response(422, json=detail, request=request))
+    err = capsys.readouterr().err
+    assert '"placement_reference":{"name":"WoL","version":"3"}' in err
+    assert "reference_idx" not in err and ":22" not in err
+    assert seen_tokens == ["qk_user"]
+
+
+def test_an_error_body_prints_as_sent_without_a_rewriter(capsys):
+    request = httpx.Request("POST", f"{_BASE}/x")
+    response = httpx.Response(422, json={"detail": {"reference_idx": 22}}, request=request)
+    _common.print_http_status_error(response)
+    assert capsys.readouterr().err == f"http error 422: {response.text}\n"
+
+
+@pytest.mark.parametrize("key", ["preference", "preference_idx", "referenced"])
+def test_a_key_that_only_ends_in_the_letters_is_not_a_reference(key):
+    """Only `reference`, `reference_idx` and keys ending `_reference` or
+    `_reference_idx` are translated."""
+    body = {key: 3}
+    assert _reference_handle.context_with_reference_idx(body, None) == body
+    assert _reference_handle.public_body(body, None) == body

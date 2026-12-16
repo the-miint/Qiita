@@ -186,7 +186,9 @@ async def _resolve_required_host_index(
     try:
         return Path(await _resolve_reference_index_path(pool, reference_idx, index_type))
     except ReferenceNotFound as exc:
-        raise _submission_bad_input(f"the reference given as {field} does not exist") from exc
+        raise _submission_bad_input(
+            f"the reference given as {field.removesuffix('_idx')} does not exist"
+        ) from exc
     except ValueError as exc:
         # Non-active reference OR ReferenceIndexNotBuilt (a ValueError subclass) —
         # both hard errors here (the reference was designated for this index).
@@ -346,7 +348,7 @@ async def _resolve_host_filter_legacy(
             )
         except ReferenceNotFound as exc:
             raise _submission_bad_input(
-                "the reference given as host_reference_idx does not exist"
+                "the reference given as host_reference does not exist"
             ) from exc
         except ReferenceIndexNotBuilt:
             # This index type wasn't built for the reference — skip its stage.
@@ -694,8 +696,8 @@ async def _resolve_qc_adapters(
         )
     except Exception as exc:
         raise _submission_dp_fetch_failure(
-            f"could not fetch adapter sequences for reference "
-            f"{default_adapter_reference_idx} from the data plane: "
+            "could not fetch adapter sequences for reference "
+            f"{await reference_label(pool, default_adapter_reference_idx)} from the data plane: "
             f"{type(exc).__name__}: {exc}",
             exc,
         ) from exc

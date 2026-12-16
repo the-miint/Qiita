@@ -58,7 +58,7 @@ from qiita_common.models import (
 
 from ...preflight import SHEET_TYPE_PACBIO_ABSQUANT, SampleRefs, sample_refs
 from .. import _common
-from .._reference_handle import ReferenceHandles, reference_label
+from .._reference_handle import ReferenceHandles, argument_label, reference_label
 from ._helpers import _inspect_run_folder, _load_preflight_conn, _read_preflight_blob
 
 # The bcl-convert version the bundled submission flow submits, pinned so it does
@@ -839,7 +839,7 @@ def _assert_pacbio_submission_coherent(
         )
     if not any(g["syndna_enabled"] for g in gates) and syndna_reference_idx is not None:
         _abort(
-            "--syndna-reference given but no sample in this pool carries SynDNA"
+            "--syndna-reference given but no prep_sample in this pool carries SynDNA"
             f" spike-ins (sheet_type is not {SHEET_TYPE_PACBIO_ABSQUANT!r})"
         )
 
@@ -981,7 +981,7 @@ def _handle_submit_host_filter_pool(
                 for s in samples
             }
             applied = (
-                f"host reference {' '.join(args.host_rype_reference)}"
+                f"host reference {argument_label(args.host_rype_reference)}"
                 if overriding
                 else "NO host filtering"
             )

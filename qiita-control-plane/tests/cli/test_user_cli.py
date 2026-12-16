@@ -6004,7 +6004,7 @@ def test_pacbio_submission_rejects_syndna_ref_on_a_non_absquant_pool(capsys):
             syndna_reference_idx=7,
         )
     assert exc.value.code == 1
-    assert "no sample in this pool carries SynDNA" in capsys.readouterr().err
+    assert "no prep_sample in this pool carries SynDNA" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
