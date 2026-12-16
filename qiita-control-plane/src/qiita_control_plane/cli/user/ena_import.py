@@ -24,7 +24,7 @@ from qiita_common.api_paths import (
     URL_ENA_IMPORT_BATCH_BY_IDX,
     URL_ENA_IMPORT_BATCH_PREFIX,
 )
-from qiita_common.ena_accession import InvalidEnaAccessionError, validate_import_accession
+from qiita_common.insdc_accession import InvalidInsdcAccessionError, validate_import_accession
 from qiita_common.models.ena_import import TERMINAL_BATCH_ITEM_STATES, BatchItemState
 
 from .. import _common, _watch
@@ -235,7 +235,7 @@ def _handle_submit_ena_import(args: argparse.Namespace, parser: argparse.Argumen
     for accession in accessions:
         try:
             validate_import_accession(accession)
-        except InvalidEnaAccessionError as exc:
+        except InvalidInsdcAccessionError as exc:
             parser.error(str(exc))
 
     try:

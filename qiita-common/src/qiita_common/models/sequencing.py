@@ -28,7 +28,7 @@ from qiita_common.auth_constants import (
     MAX_VERSION_LENGTH,
     SystemRole,
 )
-from qiita_common.ena_accession import validate_run_accession
+from qiita_common.insdc_accession import validate_run_accession
 from qiita_common.models._base import (
     MAX_NATURAL_KEY_LOOKUP_VALUES,
     AccessionText,
