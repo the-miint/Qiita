@@ -1696,9 +1696,8 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Ask the data plane to zstd-compress the DoGet stream: faster over a"
-            " slow link, slower over a fast one (the break-even is in"
-            " docs/architecture/flight.md, 'DoGet stream compression'). Output"
-            " files are identical either way."
+            " slow link, such as from off-site, and slower over a fast one, such as"
+            " on the deploy host. Output files are identical either way."
         ),
     )
     p_mask_export.add_argument(
