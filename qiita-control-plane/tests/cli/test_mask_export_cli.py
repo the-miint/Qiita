@@ -13,6 +13,7 @@ from qiita_common.api_paths import URL_READ_MASKED_EXPORT, URL_READ_MASKED_EXPOR
 from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER
 from qiita_common.models import (
     AS_OF_SCOPE,
+    DefinitionGroupRefusal,
     DefinitionKind,
     SampleResolutionReason,
     SampleResolutionState,
@@ -1119,7 +1120,9 @@ def test_mask_export_a_ticket_refused_partway_is_left_out(monkeypatch, tmp_path,
             and url.endswith(URL_READ_MASKED_EXPORT_TICKET)
             and served.pairs[kw["json"]["export_id"]][0] == 42
         ):
-            body = {"detail": {"reason": "incomplete", "resolution": resolution}}
+            body = {
+                "detail": {"reason": DefinitionGroupRefusal.INCOMPLETE, "resolution": resolution}
+            }
             return httpx.Response(409, json=body, request=httpx.Request(method, url))
         return served(method, url, **kw)
 
