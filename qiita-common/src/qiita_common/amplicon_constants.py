@@ -18,9 +18,13 @@ AMPLICON_MEMBERSHIP_VISIBLE_TABLE = "amplicon_membership_visible"
 # rather than in a separate chunk table — unlike a reference genome, which is chunked.
 AMPLICON_SEQUENCE_TABLE = "amplicon_sequence"
 
-# action_context keys of two amplicon knobs, which the processing params hash.
+# action_context keys of the amplicon knobs, which the processing params hash.
 TRIM_BINDING = "trim"
 ORIENT_PRIMER_BINDING = "orient_primer"
+# The loaded sequence_reference SortMeRNA filters against, by reference_idx.
+SORTMERNA_REFERENCE_IDX_BINDING = "sortmerna_reference_idx"
+# The `/feature-table` parameter naming that reference by its (name, version).
+SORTMERNA_REFERENCE_PARAMETER = "sortmerna_reference"
 
 # register-files names a staged table after its file stem.
 AMPLICON_MEMBERSHIP_BASENAME = f"{AMPLICON_MEMBERSHIP_TABLE}.parquet"

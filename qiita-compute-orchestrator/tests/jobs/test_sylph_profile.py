@@ -21,6 +21,7 @@ from qiita_common.backend_failure import StepNoData
 from qiita_common.duckdb_relation import registered
 from qiita_common.flight_stream import counted_reader
 from qiita_common.sylph_constants import SYLPH_PROFILE_BASENAME
+from qiita_common.testing.flight import DoGetStream
 
 from qiita_compute_orchestrator.jobs import sylph_profile
 from qiita_compute_orchestrator.jobs.sylph_profile import Inputs, execute
@@ -109,7 +110,7 @@ def _install_stream(monkeypatch, rows: list[tuple[int, str, str | None]], seen: 
         )
         with (
             counted_reader(
-                reader, expected_rows=len(rows), name=relation, require_drained=True
+                DoGetStream(reader, sent=len(rows)), name=relation, require_drained=True
             ) as counted,
             registered(conn, relation, counted),
         ):

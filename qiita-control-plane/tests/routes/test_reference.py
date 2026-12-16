@@ -575,6 +575,26 @@ async def test_doget_feature_idx_omitted_signs_whole_reference(doget_ctx):
     assert payload["filter"] == {"reference_idx": [ref]}
 
 
+async def test_doget_columns_sign_a_projection_where_the_table_takes_one(doget_ctx):
+    """`columns` ⇒ the ticket projects to them; a table that takes no projection, or a
+    column the table does not have, is refused (422) rather than signed."""
+    ref = await doget_ctx["seed_reference"]("active")
+    url = URL_REFERENCE_DOGET.format(reference_idx=ref)
+    resp = await doget_ctx["sa"].post(
+        url, json={"table": "reference_sequences", "columns": ["feature_idx", "sequence_length_bp"]}
+    )
+    assert resp.status_code == 201, resp.text
+    payload = _decode_ticket_payload(resp.json()["ticket"])
+    assert payload["columns"] == ["feature_idx", "sequence_length_bp"]
+    assert payload["filter"] == {"reference_idx": [ref]}
+    for body in (
+        {"table": "reference_sequence_chunks", "columns": ["feature_idx"]},
+        {"table": "reference_sequences", "columns": ["chunk_data"]},
+    ):
+        resp = await doget_ctx["sa"].post(url, json=body)
+        assert resp.status_code == 422, (body, resp.text)
+
+
 async def test_doget_indexing_reference_yields_ticket(doget_ctx):
     """A shard build streams mid-ingest: status 'indexing' now signs (was 409)."""
     ref = await doget_ctx["seed_reference"]("indexing")

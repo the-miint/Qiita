@@ -20,6 +20,7 @@ tonic-reflection = "0.14"
 arrow-flight = "60"
 arrow-array = "60"
 arrow-schema = "60"
+arrow-select = "60"
 # Direct only to turn on the `zstd` IPC body codec: `arrow-flight` pulls
 # `arrow-ipc` featureless, and without this feature a compressed stream fails
 # per batch inside arrow-ipc's `compress_zstd` ("zstd IPC compression requires

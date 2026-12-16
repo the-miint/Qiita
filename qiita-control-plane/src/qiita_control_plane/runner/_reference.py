@@ -9,6 +9,7 @@ from typing import Any
 
 import asyncpg
 import duckdb
+from qiita_common.amplicon_constants import SORTMERNA_REFERENCE_IDX_BINDING
 from qiita_common.flight_stream import read_all_counted
 from qiita_common.models import (
     GENOME_SUBSET,
@@ -715,8 +716,6 @@ async def _resolve_qc_adapters(
 # materializes its sequences to a FASTA and binds `sortmerna_ref`.
 
 SORTMERNA_REF_BINDING = "sortmerna_ref"
-# action_context key: the reference_idx to materialize.
-SORTMERNA_REFERENCE_IDX_KEY = "sortmerna_reference_idx"
 
 
 def _write_reference_fasta(
@@ -772,7 +771,7 @@ async def _resolve_sortmerna_ref(
     `sortmerna_reference_idx`, checks it's an ACTIVE `sequence_reference`, DoGets
     its chunks, and writes `<workspace>/sortmerna_ref.fasta`. re-run safe. every
     failure is a SUBMISSION BAD_INPUT, like `_resolve_qc_adapters`."""
-    reference_idx = action_context.get(SORTMERNA_REFERENCE_IDX_KEY)
+    reference_idx = action_context.get(SORTMERNA_REFERENCE_IDX_BINDING)
     if reference_idx is None:
         raise _submission_bad_input("amplicon requires sortmerna_reference_idx")
     kind = await _require_active_reference_for_submission(

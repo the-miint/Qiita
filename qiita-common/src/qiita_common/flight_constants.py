@@ -22,6 +22,15 @@ IPC_COMPRESSION_ZSTD = "zstd"
 # exists so a client can be unambiguous rather than relying on absence.
 IPC_COMPRESSION_NONE = "none"
 
+# The key of the row count in the `app_metadata` of a DoGet's last message, an empty
+# batch the data plane sends once every batch has gone out. **Rust twin:**
+# `DOGET_ROW_COUNT_KEY` in `qiita-data-plane/src/flight_service/doget.rs`.
+DOGET_ROW_COUNT_KEY = "row_count"
+
+# The DoGet ticket table of a reference's per-feature sequence rows. The data plane
+# names it in its own allowlists (`qiita-data-plane/src/flight_service/query.rs`).
+REFERENCE_SEQUENCES_TABLE = "reference_sequences"
+
 
 def ipc_compression_headers(compress: bool) -> list[tuple[bytes, bytes]]:
     """gRPC metadata asking the data plane to compress this DoGet's IPC body.

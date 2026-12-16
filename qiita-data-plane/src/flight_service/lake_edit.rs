@@ -304,9 +304,9 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
     // still annotates.
     //
     // These two claim sets MUST match the Postgres-side orphan computation in
-    // qiita_control_plane.actions.reference.delete_reference_cascade — the two
-    // stores GC the same features independently, so a change to one query must
-    // change the other or sequences/features desync across stores. That query
+    // qiita_control_plane.actions.reference.delete_reference_cascade, which
+    // releases the same features' genome links (and keeps their `qiita.feature`
+    // rows), so a change to one query must change the other. That query
     // carries one further term this filter omits (`qiita.assembly_membership`);
     // its comment holds the rationale for the asymmetry.
     let orphan_filter = "feature_idx IN (
@@ -355,8 +355,8 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
             // Annotation ROWS delete by reference_idx (they carry it directly), not by
             // the orphan filter — but they must go AFTER the sequence/chunk deletes
             // above, which read this table as one of the two claim sets in
-            // `orphan_filter`. The annotated FEATURES themselves are GC'd through that
-            // filter, like any other orphan.
+            // `orphan_filter`. The annotated features' sequence rows are purged through
+            // that filter, like any other orphan's.
             let annotations_deleted = exec(
                 "DELETE FROM qiita_lake.reference_annotation WHERE reference_idx = ?",
                 &[reference_idx],
@@ -1065,12 +1065,11 @@ fn delete_pool_reads(
 ///
 /// The WHERE clause is the SAME exact-by-construction footprint selector
 /// the `read_block` selector emits (`block_read_where_clause`), scoped further by
-/// `mask_idx = ?`: `mask_idx = {m} AND <the members' prep_samples> AND sequence_idx
-/// BETWEEN block_min AND block_max AND (per-member OR)`. The per-member OR
+/// `mask_idx = ?`: `mask_idx = {m} AND <block_read_where_clause>`. Its per-member
 /// residual makes it exact — a split member deletes ONLY its own sub-range, so a
 /// sibling block's rows for a shared prep_sample survive (independent of tiling
-/// order). The coarse `IN + BETWEEN` pair is a pushdown hint (see
-/// `block_read_where_clause`).
+/// order). The coarse pair (the members' prep_samples through `member_of`, and the
+/// block's `sequence_idx` span) is a pushdown hint (see `block_read_where_clause`).
 ///
 /// Mirrors `delete_pool_reads`: one DuckLake transaction
 /// (all-or-nothing, retriable — a failed call leaves the block's rows intact so a
@@ -1208,7 +1207,7 @@ fn delete_lake_rows(
 ///
 /// The alignment twin of `delete_read_mask_block`: same exact-by-construction
 /// footprint selector (`block_read_where_clause`) scoped further by
-/// `alignment_idx = ?`. The per-member OR residual makes it exact — a split member
+/// `alignment_idx = ?`. Its per-member residual makes it exact — a split member
 /// deletes ONLY its own sub-range, so a sibling block's rows for a shared prep_sample
 /// survive (independent of tiling order). The selector is on `(prep_sample_idx,
 /// sequence_idx)` and is feature_idx-agnostic, so it clears ALL of a read's
