@@ -619,7 +619,7 @@ fn block_read_where_clause_leads_with_the_coarse_conjuncts() {
     let clause = block_read_where_clause(&block_members());
     assert!(
         clause.starts_with(
-            "prep_sample_idx BETWEEN 11 AND 12 AND sequence_idx BETWEEN 100 AND 549 AND EXISTS ("
+            "prep_sample_idx IN (11,12) AND sequence_idx BETWEEN 100 AND 549 AND EXISTS ("
         ),
         "{clause}"
     );
@@ -2377,7 +2377,12 @@ fn files_read_for(conn: &Connection, query: &str) -> i64 {
     for line in plan.lines() {
         if let Some(idx) = line.find("Total Files Read:") {
             let tail = &line[idx + "Total Files Read:".len()..];
-            let n: String = tail.chars().filter(|c| c.is_ascii_digit()).collect();
+            // Only the leading number: a sibling plan box can share the line.
+            let n: String = tail
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
             if let Ok(v) = n.parse::<i64>() {
                 total += v;
             }
@@ -2395,7 +2400,9 @@ fn files_read_for(conn: &Connection, query: &str) -> i64 {
 /// of a per-prep_sample Parquet sorted by sequence_idx, small row groups). A fixed
 /// 4-file block (one a mid-file split member) is queried after seeding a
 /// SMALL then a LARGE set of disjoint filler files; `Total Files Read` must
-/// stay == the block's file count both times. Also confirms the shipped
+/// stay == the block's file count both times. The members' prep_samples skip one
+/// whose file lies inside the block's `sequence_idx` span, and that file must not be
+/// read either: under the `EXISTS` residual only a literal `IN` list prunes it. Also confirms the shipped
 /// selector (V3) prunes exactly as well as its coarse `IN + BETWEEN` pair alone
 /// (V2): the per-member residual does not defeat file pruning.
 #[test]
@@ -2421,18 +2428,20 @@ fn block_read_selector_prunes_and_scales() {
     std::fs::create_dir_all(&seed_dir).unwrap();
 
     // Fixed block: 4 prep_samples, each seeded as a whole 6000-read file. Member
-    // 970_002 is a SPLIT — its block sub-range is only the first 2000 reads.
+    // 970_003 is a SPLIT — its block sub-range is only the first 2000 reads.
+    // 970_002 is not a member; its file sits between the members' files.
     let bp: i64 = 970_000;
     let members: [(i64, i64, i64, i64); 4] = [
         // (prep, file_seq_start, member_start, member_stop)
         (bp, 6_000_000, 6_000_000, 6_005_999),
         (bp + 1, 6_020_000, 6_020_000, 6_025_999),
-        (bp + 2, 6_040_000, 6_040_000, 6_041_999), // split: file is [..,6_045_999]
-        (bp + 3, 6_060_000, 6_060_000, 6_065_999),
+        (bp + 3, 6_040_000, 6_040_000, 6_041_999), // split: file is [..,6_045_999]
+        (bp + 4, 6_060_000, 6_060_000, 6_065_999),
     ];
     for (prep, file_seq_start, _, _) in members {
         seed_one_read_file(&conn, &seed_dir, prep, file_seq_start, 6_000);
     }
+    seed_one_read_file(&conn, &seed_dir, bp + 2, 6_050_000, 6_000);
     let block_files = members.len() as i64;
     let expected_result: i64 = 6_000 + 6_000 + 2_000 + 6_000; // split trims 4000
 
@@ -2447,7 +2456,7 @@ fn block_read_selector_prunes_and_scales() {
             sequence_idx_stop: *e,
         })
         .collect();
-    let in_list = "970000,970001,970002,970003";
+    let in_list = "970000,970001,970003,970004";
     let block_min = 6_000_000;
     let block_max = 6_065_999;
     let v2 = format!(
@@ -2819,6 +2828,16 @@ fn member_of_picks_the_predicate_for_the_list_shape() {
         member_of("feature_idx", &[5, 1, 2, 4]),
         "feature_idx BETWEEN 1 AND 5 AND feature_idx NOT IN (3)"
     );
+    // Only feature_idx takes the range less its gaps: elsewhere a gap value can be
+    // a file of its own, which the range would read.
+    assert_eq!(
+        member_of("prep_sample_idx", &[5, 1, 2, 4]),
+        "prep_sample_idx IN (SELECT unnest([1,2,4,5]::BIGINT[]))"
+    );
+    assert_eq!(
+        member_of("prep_sample_idx", &[2, 1, 3]),
+        "prep_sample_idx BETWEEN 1 AND 3"
+    );
     // Two missing among four: past the bound, so unnested.
     assert_eq!(
         member_of("feature_idx", &[1, 2, 5, 6]),
@@ -2848,6 +2867,19 @@ fn member_of_picks_the_predicate_for_the_list_shape() {
             i64::MAX
         )
     );
+}
+
+// The column is interpolated, so a name or alias outside the allowed sets panics.
+#[test]
+#[should_panic(expected = "not an allowed filter column")]
+fn member_of_refuses_an_unknown_alias() {
+    member_of("x.feature_idx", &[1]);
+}
+
+#[test]
+#[should_panic(expected = "not an allowed filter column")]
+fn member_of_refuses_an_unknown_column() {
+    member_of("t.sequence1", &[1]);
 }
 
 // Each form selects exactly the rows the literal list does.

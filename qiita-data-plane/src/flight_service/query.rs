@@ -362,10 +362,9 @@ pub(super) const EXPORT_READ_COLUMNS: &str =
 /// its delete footprint cannot drift.
 ///
 /// Two coarse conjuncts drive pruning (both are top-level, so DuckDB pushes them
-/// to the scan, and a DELETE reads the same files as the SELECT): the members'
-/// prep_samples (`member_of`) prune DuckLake data files by their per-file
-/// `prep_sample_idx` stats, and `sequence_idx BETWEEN block_min AND block_max`
-/// bounds the row-group span. A third conjunct is the exact residual
+/// to the scan): `prep_sample_idx IN (...)` prunes DuckLake data files by their
+/// per-file `prep_sample_idx` stats, and `sequence_idx BETWEEN block_min AND
+/// block_max` bounds the row-group span. A third conjunct is the exact residual
 /// on the pruned rows: an `EXISTS` over the members as a `VALUES` list, true when
 /// the row's `prep_sample_idx` is a member's and its `sequence_idx` falls in that
 /// member's sub-range, so a split member never leaks a sibling block's rows
@@ -395,7 +394,11 @@ pub(super) const EXPORT_READ_COLUMNS: &str =
 /// `members` must be non-empty (caller guards); all integers are
 /// signature-verified i64s, safe to inline.
 pub(super) fn block_read_where_clause(members: &[auth::BlockReadMember]) -> String {
-    let preps = member_of("prep_sample_idx", &block_member_preps(members));
+    let in_list = block_member_preps(members)
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
     // Unwraps are safe: `members` is non-empty (caller guards).
     let block_min = members.iter().map(|m| m.sequence_idx_start).min().unwrap();
     let block_max = members.iter().map(|m| m.sequence_idx_stop).max().unwrap();
@@ -410,7 +413,7 @@ pub(super) fn block_read_where_clause(members: &[auth::BlockReadMember]) -> Stri
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "{preps} \
+        "prep_sample_idx IN ({in_list}) \
          AND sequence_idx BETWEEN {block_min} AND {block_max} \
          AND EXISTS (SELECT 1 FROM (VALUES {member_rows}) \
          AS block_member(member_prep_sample_idx, member_sequence_idx_start, member_sequence_idx_stop) \
@@ -773,25 +776,43 @@ pub(super) fn build_query(
     Ok((sql, full_table))
 }
 
+/// The table aliases `member_of`'s callers qualify a column with: the base table (`t`)
+/// and `reference_membership` (`m`) in `build_query`'s membership join.
+const MEMBER_OF_ALIASES: &[&str] = &["t", "m"];
+
 /// The predicate that `column` is one of `values` (non-empty, signature-verified).
 ///
 /// `column` is interpolated: it must be a fixed identifier, or one the caller checked
-/// against `ALLOWED_FILTER_COLUMNS`, optionally qualified by a table alias.
+/// against `ALLOWED_FILTER_COLUMNS`, optionally qualified by a caller's table alias
+/// (`MEMBER_OF_ALIASES`).
 ///
 /// The SQL text's literals dominate a long list's cost, so the predicate names as few
-/// as it can. One value is `=`; a gap-free run is a `BETWEEN`; a run lacking at most a
-/// fifth of the values between its ends is that `BETWEEN` less the ones it lacks;
-/// anything else is `IN (SELECT unnest([...]))`, which DuckDB plans as a semi join, not
-/// a literal `IN` list, which it plans as a MARK join above the scan. Measured on DuckDB
-/// 2.0.0 with a local Postgres catalog (Apple M4 Max), against a 200-file
-/// `reference_sequence_chunks`: 30,000 spread values read in 714 ms as a literal list
-/// and 293 ms unnested; 10,000 with 500 gaps in 102 ms unnested and 20 ms as the range
-/// less its gaps. Over 10,000- and 100,000-value spans, on that table and on taxonomy,
-/// each as a DuckLake table and as a native DuckDB table (8 cells per fraction), the range less its gaps was 1.2-4x faster
-/// in all 8 with a fifth of the span missing, and slower in 5 of 8 with half missing.
+/// as it can. One value is `=`; a gap-free run is a `BETWEEN`; on `feature_idx`, a run
+/// lacking at most a fifth of the values between its ends is that `BETWEEN` less the
+/// ones it lacks; anything else is `IN (SELECT unnest([...]))`, which DuckDB plans as a
+/// semi join, not a literal `IN` list, which it plans as a MARK join above the scan.
+/// Measured on DuckDB 2.0.0 with a local Postgres catalog (Apple M4 Max), against a
+/// 200-file `reference_sequence_chunks`: 30,000 spread values read in 714 ms as a
+/// literal list and 293 ms unnested; 10,000 with 500 gaps in 102 ms unnested and 20 ms
+/// as the range less its gaps. Over 10,000- and 100,000-value spans, on that table and
+/// on taxonomy, each as a DuckLake table and as a native DuckDB table (8 cells per
+/// fraction), the range less its gaps was 1.2-4x faster in all 8 with a fifth of the
+/// span missing, and slower in 5 of 8 with half missing.
+///
+/// The range less its gaps prunes DuckLake files by the range alone: a file holding
+/// only gap values is still read, where the unnested form skips it. On those
+/// `feature_idx`-clustered tables a gap usually shares its file with members. Every
+/// other column keys tables where a value has files of its own (`read`, `read_mask`
+/// and `alignment` by `prep_sample_idx`), so it takes the unnested form: with one file
+/// per `prep_sample_idx`, `{1,2,4,5}` read 5 files as the range less 3 and 4 unnested.
 pub(super) fn member_of(column: &str, values: &[i64]) -> String {
+    let (alias, bare) = match column.split_once('.') {
+        Some((alias, bare)) => (Some(alias), bare),
+        None => (None, column),
+    };
     assert!(
-        ALLOWED_FILTER_COLUMNS.contains(&column.rsplit('.').next().unwrap_or(column)),
+        ALLOWED_FILTER_COLUMNS.contains(&bare)
+            && alias.is_none_or(|alias| MEMBER_OF_ALIASES.contains(&alias)),
         "member_of interpolates {column:?}, which is not an allowed filter column"
     );
     let mut sorted = values.to_vec();
@@ -810,7 +831,7 @@ pub(super) fn member_of(column: &str, values: &[i64]) -> String {
         format!("{column} = {first}")
     } else if missing == 0 {
         format!("{column} BETWEEN {first} AND {last}")
-    } else if missing * 4 <= sorted.len() as i128 {
+    } else if bare == "feature_idx" && missing * 4 <= sorted.len() as i128 {
         let gaps: Vec<i64> = sorted
             .windows(2)
             .flat_map(|pair| pair[0] + 1..pair[1])

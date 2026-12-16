@@ -1068,8 +1068,8 @@ fn delete_pool_reads(
 /// `mask_idx = ?`: `mask_idx = {m} AND <block_read_where_clause>`. Its per-member
 /// residual makes it exact — a split member deletes ONLY its own sub-range, so a
 /// sibling block's rows for a shared prep_sample survive (independent of tiling
-/// order). The coarse pair (the members' prep_samples through `member_of`, and the
-/// block's `sequence_idx` span) is a pushdown hint (see `block_read_where_clause`).
+/// order). The coarse `IN + BETWEEN` pair is a pushdown hint (see
+/// `block_read_where_clause`).
 ///
 /// Mirrors `delete_pool_reads`: one DuckLake transaction
 /// (all-or-nothing, retriable — a failed call leaves the block's rows intact so a
