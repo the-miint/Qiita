@@ -10,10 +10,19 @@
   links to admits them, and a name that selects nothing the caller may read is reported
   as not found, whether it is unknown or unreadable. Two routes serve it:
   `GET /read-masked/export` returns the roster, naming each prep_sample by its `QM`, its
-  mask's `QP`, its `QB` and accession, and minting those handles on read.
+  mask's `QP`, its `QL`, and its biosample's `QB` and accession, and minting the `QM`
+  and `QP` on read. A roster read publishes them, so a mask that has been exported can
+  no longer have its settings edited.
   `POST /read-masked/export/ticket` signs a DoGet ticket for one `QM`, and answers 404
   for a `QM` the caller may not read, as for an unknown one. Messages name a prep_sample
-  by its `QB` and accession, never its idx.
+  as `QL<n> (QB<n>, <accession>)`, never by its idx.
+- **A public handle for every prep_sample, `QL<n>` (#TBD).** A biosample's `QB` cannot
+  tell its prep_samples apart. `qiita.exported_prep_sample` mints a `QL` when a
+  prep_sample is created, and the migration backfills one for each existing prep_sample.
+  Deleting a prep_sample retires its handle, which keeps the biosample's `QB` and
+  accession, so a published `QL` still says what it named. A soft-retired prep_sample
+  keeps its live handle. Only the masked-read export uses it so far; #1083 adopts it on
+  the other surfaces.
 - **The `read_masked:export` scope (#TBD),** on every human role and on no service
   account. A token minted before a role carried it is refused with the stale-token
   marker; log in again or mint a new token.
