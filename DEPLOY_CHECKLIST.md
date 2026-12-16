@@ -113,8 +113,9 @@ _None yet._
 - `[admin]` (#1077) **Only on a rollback past this deploy, not a step of it: remove the
   durable staged reads written as parts first.** The earlier code's retry skip, `golay_demux`
   rewrite and staged-read reap fail on a parts directory. With no read-storage or read-mask
-  ticket in flight, remove them as the SLURM job user (`qiita-job`), which wrote them; a mask
-  falls back to the lake for a removed copy:
+  ticket in flight, remove them as the SLURM job user (`qiita-job`), which wrote them, on a cluster
+  node that mounts `<scratch>` (`qiita-job` exists only on the cluster); a mask falls back
+  to the lake for a removed copy:
   ```bash
   sudo -u qiita-job find <scratch>/staging/reads -mindepth 2 -maxdepth 2 -type d -name 'read.parquet*' -exec rm -rf {} +
   ```
