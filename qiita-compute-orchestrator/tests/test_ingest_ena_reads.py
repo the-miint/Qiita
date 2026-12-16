@@ -2057,6 +2057,23 @@ def test_a_short_ena_copy_of_a_two_file_paired_run_is_refused(fake_mint, monkeyp
     assert fake_mint == []
 
 
+def test_enas_unpaired_copy_of_a_single_three_file_run_is_compared(
+    fake_mint, monkeypatch, tmp_path
+):
+    """Of a run the Portal does not call PAIRED, miint reads only the first FASTQ listed,
+    which can be the unpaired `<run>.fastq.gz` (DRR453835: one read of its five). That copy
+    has no pairs, so the third file does not excuse it from the count check."""
+    unpaired = [(1, "SRR001.2", "GG", [30] * 2, None, None)]
+    _Sources(ena={"SRR001": unpaired}, portal={"SRR001": (3, 18, "SINGLE", 3)}).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena")
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(inputs, tmp_path / "ws")
+
+    assert "read_count 3 and base_count 18" in exc.value.reason
+    assert fake_mint == []
+
+
 @pytest.mark.parametrize("layout", [None, "", "paired", "UNKNOWN", "SINGLE"])
 def test_a_run_with_pairs_stores_only_them_whatever_its_layout(
     fake_mint, monkeypatch, tmp_path, layout

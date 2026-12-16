@@ -6,8 +6,8 @@
   anything else whose copy had pairs. Now both sources store only the pairs, so they
   agree again for SRR and DRR runs, and the stored read count of a run with unpaired
   spots is below its Portal `read_count`. SRA's copy is still compared with the Portal's
-  counts on every spot. ENA's copy is compared too, unless the Portal lists a third
-  FASTQ for the run, whose unpaired spots ENA's copy never holds. A paired run whose SRA
+  counts on every spot. ENA's copy is compared too, unless it has pairs and the Portal
+  lists a third FASTQ for the run, whose unpaired spots ENA's pairs never include. A paired run whose SRA
   copy holds no pairs (an ERR run that NCBI renders unpaired, such as ERR10360961) is
   read from ENA. A run the Portal calls `PAIRED` that has no pairs at any source is now
   refused ("zero read pairs"), where it used to be stored single-end.

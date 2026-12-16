@@ -568,7 +568,8 @@ the batch status and, as a count per source, on the download ticket's digest row
 no reads for has only those checksums (`sra_checksums`), and one it reports a
 `read_count` but no `base_count` for (0 or none) is compared by its read count alone; a
 run read from ENA is checked against `fastq_md5` (below), and also against the Portal's
-counts when it reports them, unless it lists a third FASTQ for the run (below). The
+counts when it reports them, unless the copy has pairs and the Portal lists a third FASTQ
+for the run (below). The
 check applied is recorded beside the source (`download_integrity_check`). What each
 check covers and misses, including the read count ENA reports for some paired runs, is
 on `IntegrityCheck` and `_check_portal_counts`.
@@ -592,17 +593,16 @@ recorded, which read ENA only, and so left no record, is kept on ENA the same wa
 unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and
 `<run>.fastq.gz` with the spots that have one read. From SRA, miint returns every spot, an
 unpaired one with `sequence2` NULL; from ENA, `read_ena_sequences` reads only the `_1`/`_2`
-files. A run that has pairs stores only them, from either source, numbered from 1 in
-spot order (why: `_PAIRS_ONLY` in `jobs/ingest_ena_reads.py`). The pairs decide, not the
-Portal's `library_layout`: it calls some runs `SINGLE` whose FASTQs hold pairs and
-unpaired spots (SRR30783722; 85 of 20,000 Illumina `SINGLE` runs made public since
-2025-06-01 list three FASTQs, probed 2026-12-16). A run the Portal calls `PAIRED`, in any
-case, whose copy has no pairs falls back to the next source; with no pairs at any source
-it is refused ("zero read pairs"), where an earlier build stored it single-end. SRA's
-copy is compared with the Portal's `read_count` and `base_count` on every spot before
-the unpaired ones are dropped. ENA's copy is compared too, unless the Portal lists a
-third FASTQ for the run: ENA's copy never holds the unpaired spots that the Portal
-counts.
+files of a `PAIRED` run, and the first file listed of any other
+([`insdc_ena` docs](https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences)).
+A run that has pairs, whatever its Portal `library_layout`, stores only them, from either
+source, numbered from 1 in spot order (why: `_PAIRS_ONLY` in `jobs/ingest_ena_reads.py`).
+A run the Portal calls `PAIRED`, in any case, whose copy has no pairs falls back to the
+next source; with no pairs at any source it is refused ("zero read pairs"). SRA's copy is
+compared with the Portal's `read_count` and `base_count` on every spot before the
+unpaired ones are dropped. ENA's copy is compared too, unless it has pairs and the Portal
+lists a third FASTQ for the run: its pairs never include the unpaired spots that the
+Portal counts.
 
 | Run | Portal `read_count` | Pairs in SRA's copy (2026-12-13) | Pairs in ENA's `_1`/`_2` (2026-12-01) |
 |---|---|---|---|

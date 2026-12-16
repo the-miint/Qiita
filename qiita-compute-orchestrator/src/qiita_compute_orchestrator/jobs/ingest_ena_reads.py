@@ -165,8 +165,9 @@ _GZIP_TRUNCATED_MARKER = "gzip stream truncated before end marker"
 # SRA's `split_3` also returns its unpaired spots, with `sequence2` NULL, and the rest of
 # the system assumes a prep_sample is all single or all paired (a sharded alignment
 # refuses a mixed batch). The pairs decide, not the layout: the Portal calls some runs
-# SINGLE whose FASTQs hold pairs and unpaired spots (SRR30783722). Applied after the
-# Portal check, which counts every spot the source returned.
+# SINGLE whose FASTQs hold pairs and unpaired spots (SRR30783722; 85 of 20,000 Illumina
+# SINGLE runs made public since 2025-06-01 list three FASTQs, probed 2026-12-16).
+# Applied after the Portal check, which counts every spot the source returned.
 _PAIRS_ONLY = {
     "where_sql": "sequence2 IS NOT NULL",
     "local_index_sql": "row_number() OVER (ORDER BY sequence_index)",
@@ -754,11 +755,14 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         )
                     )
                     continue
-                # Not ENA's copy of a run whose Portal record lists a third FASTQ:
-                # `read_ena_sequences` reads only its `_1`/`_2` FASTQs, md5-checked, and
-                # not the unpaired spots that the Portal counts.
+                # Not ENA's pairs of a run whose Portal record lists a third FASTQ: of a
+                # PAIRED run, `read_ena_sequences` reads only the `_1`/`_2` FASTQs,
+                # md5-checked, and not the unpaired spots that the Portal counts. Of any
+                # other run it reads the first file listed, so a copy with no pairs is
+                # compared. See
+                # https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences
                 compared = False
-                if source is DownloadSource.SRA or portal.fastq_files <= 2:
+                if source is DownloadSource.SRA or not pairs_only or portal.fastq_files <= 2:
                     compared = _check_portal_counts(
                         source,
                         run_accession,
@@ -782,9 +786,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 continue
             drop_unpaired = pairs_only and spots > paired
             if source is DownloadSource.ENA:
-                # ENA's unpaired spots are never read (see above), so only the Portal shows
-                # them: a read_count above the pairs that isn't twice them, the read-count
-                # form that `_check_portal_counts` accepts.
+                # ENA's unpaired spots of a paired run are never read (see above), so only
+                # the Portal shows them: a read_count above the pairs that isn't twice them,
+                # the read-count form that `_check_portal_counts` accepts.
                 read_count = portal.read_count or 0
                 if pairs_only and read_count > paired and read_count != 2 * paired:
                     print(
