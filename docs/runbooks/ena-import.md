@@ -568,8 +568,8 @@ the batch status and, as a count per source, on the download ticket's digest row
 no reads for has only those checksums (`sra_checksums`), and one it reports a
 `read_count` but no `base_count` for (0 or none) is compared by its read count alone; a
 run read from ENA is checked against `fastq_md5` (below), and also against the Portal's
-counts when it reports them, unless the copy has pairs and the Portal lists a third FASTQ
-for the run (below). The check applied is recorded beside the
+counts when it reports them, unless the copy is one that `_fetch` in
+`jobs/ingest_ena_reads.py` does not compare. The check applied is recorded beside the
 source (`download_integrity_check`), or `fastq_md5_skipped` when miint read one of the
 run's FASTQs without checking its md5. What each
 check covers and misses, including the read count ENA reports for some paired runs, is

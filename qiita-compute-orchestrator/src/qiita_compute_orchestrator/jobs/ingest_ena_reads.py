@@ -778,11 +778,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         )
                     )
                     continue
-                # Compared unless this is ENA's pairs of a run whose Portal record lists a
-                # third FASTQ: of a PAIRED run, `read_ena_sequences` reads only the
-                # `_1`/`_2` FASTQs, md5-checked, and not the unpaired spots that the Portal
-                # counts. Of any other run it reads the first file listed, so a copy with
-                # no pairs is compared. See
+                # Not compared: ENA's pairs of a run whose Portal record lists a third
+                # FASTQ, as `read_ena_sequences` leaves out the unpaired spots that the
+                # Portal counts. A copy with no pairs is compared. Which files it reads:
                 # https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences
                 compared = False
                 if source is DownloadSource.SRA or not pairs_only or portal.fastq_files <= 2:

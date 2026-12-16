@@ -86,11 +86,11 @@ class IntegrityCheck(StrEnum):
     """The check a stored run's reads passed, or that one was skipped. The values are
     the CHECK on `qiita.sequenced_sample.download_integrity_check`.
 
-    - `fastq_md5`: from ENA, each FASTQ checked against ENA's `fastq_md5` by miint, and,
-      unless the copy has pairs and the Portal lists a third FASTQ for the run (its
-      unpaired spots, which miint does not read), the run's spot and base counts against
-      the Portal's `read_count` / `base_count` when it reports them. It does not record
-      whether counts were compared. A run stored before `fastq_md5_skipped` existed, or under a
+    - `fastq_md5`: from ENA, each FASTQ checked against ENA's `fastq_md5` by miint, and
+      the run's spot and base counts against the Portal's `read_count` / `base_count`
+      when it reports them and the copy is compared (`_fetch` in
+      `jobs/ingest_ena_reads.py` says which copy is not). It does not record whether
+      counts were compared. A run stored before `fastq_md5_skipped` existed, or under a
       miint build before duckdb-miint#536 (which added the warning that value is read
       from), has `fastq_md5` even if a FASTQ went unchecked.
     - `fastq_md5_skipped`: from ENA, as `fastq_md5`, except that miint read at least one
