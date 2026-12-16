@@ -45,6 +45,7 @@ from enum import StrEnum
 from operator import itemgetter
 
 import asyncpg
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.models import (
     NCBI_TAXONOMY_NAME,
     FieldDataType,
@@ -103,7 +104,7 @@ from .protocol_mapping import (
     UnsupportedEnaLibraryStrategyError,
     map_ena_run_to_prep_protocol_name,
 )
-from .submit import DOWNLOAD_ENA_STUDY_ACTION_ID, DOWNLOAD_ENA_STUDY_ACTION_VERSION
+from .submit import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 
 # The ENA default sample checklist (seeded by db/migrations). Every ENA-imported
 # biosample is bound to it -- resolved once per study import, not per run.

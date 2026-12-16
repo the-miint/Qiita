@@ -4543,8 +4543,8 @@ fn amplicon_sequence_payload(
 fn amplicon_sequences(conn: &Connection, features: &[i64]) -> Vec<(i64, Option<String>)> {
     conn.prepare(&format!(
         "SELECT feature_idx, sequence FROM qiita_lake.amplicon_sequence \
-         WHERE feature_idx IN ({}) ORDER BY ALL",
-        sql_i64_list(features)
+         WHERE {} ORDER BY ALL",
+        member_of("feature_idx", features)
     ))
     .unwrap()
     .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))

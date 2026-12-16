@@ -1016,3 +1016,39 @@ def test_as_flat_rejects_the_lookup_population():
     )
     with pytest.raises(AssertionError, match="lookup population"):
         br.as_flat()
+
+
+def test_ingest_registry_derives_its_id_sets():
+    """The per-sample ids and the demux ids are read off INGEST_ACTIONS, and the
+    ENA download, which reads live pool membership, is neither."""
+    from qiita_common.actions import (
+        BAM_TO_PARQUET_ACTION_ID,
+        BCL_CONVERT_ACTION_ID,
+        DOWNLOAD_ENA_STUDY_ACTION_ID,
+        FASTQ_TO_PARQUET_ACTION_ID,
+        GOLAY_DEMUX_ACTION_ID,
+        INGEST_ACTIONS,
+        PER_SAMPLE_INGEST_ACTION_IDS,
+        POOL_DEMUX_ACTION_IDS,
+    )
+
+    per_sample = {FASTQ_TO_PARQUET_ACTION_ID, BAM_TO_PARQUET_ACTION_ID}
+    assert set(PER_SAMPLE_INGEST_ACTION_IDS) == per_sample
+    assert set(POOL_DEMUX_ACTION_IDS) == {BCL_CONVERT_ACTION_ID, GOLAY_DEMUX_ACTION_ID}
+    by_id = {a.action_id: a for a in INGEST_ACTIONS}
+    assert len(by_id) == len(INGEST_ACTIONS)
+    assert by_id[DOWNLOAD_ENA_STUDY_ACTION_ID].proves_empty is False
+
+
+@pytest.mark.parametrize(
+    ("scope", "roster_key", "proves_empty", "match"),
+    [
+        ("per_sample", "sample_map", True, "per-sample ingest has no roster"),
+        ("pool", None, True, "without a roster cannot prove empty"),
+    ],
+)
+def test_ingest_action_refuses_an_inconsistent_row(scope, roster_key, proves_empty, match):
+    from qiita_common.actions import IngestAction, IngestScope
+
+    with pytest.raises(ValueError, match=match):
+        IngestAction("x", IngestScope(scope), roster_key, proves_empty=proves_empty)

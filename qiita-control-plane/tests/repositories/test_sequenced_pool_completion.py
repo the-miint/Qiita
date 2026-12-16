@@ -1,16 +1,16 @@
 """DB tests for fetch_sequenced_pool_completion — the compute-on-read pool
-prep-generation completion rollup.
+completion rollup — and fetch_sequenced_pool_demux_state.
 
-The repo function classifies each non-retired sequenced_sample into six
-mutually-exclusive buckets (completed / invalidated / in-flight / no-data /
-cancelled / failed / not-submitted) from two sources: the `qiita.mask_sample` gate decides
-completed and invalidated, work tickets supply the rest. Both span the
-per-sample and the block masking paths.
+The masking buckets come from two sources: the `qiita.mask_sample` gate decides
+completed and invalidated, work tickets supply the rest. Both span the per-sample
+and the block masking paths. The ingest buckets come from each sample's newest
+ingest record.
 
-Each test seeds one principal + one run + one pool + the masking actions, then
-attaches samples via `add_sample`, per-sample tickets via `add_ticket`, gate rows
-via `add_gate`, and block work via `add_block` (a block, its members, and its
-block-scoped ticket).
+Each test seeds one principal + one run + one pool + the masking and ingest
+actions, then attaches samples via `add_sample`, per-sample read-mask tickets via
+`add_ticket`, gate rows via `add_gate`, block work via `add_block` (a block, its
+members, and its block-scoped ticket), ingest tickets via `add_ingest` and reads
+via `add_range`.
 """
 
 import json
@@ -21,11 +21,18 @@ from datetime import UTC, datetime
 import pytest
 import pytest_asyncio
 from qiita_common.actions import (
+    BAM_TO_PARQUET_ACTION_ID,
     BCL_CONVERT_ACTION_ID,
+    BCL_CONVERT_SAMPLE_MAP_KEY,
     BLOCK_MASK_ACTION_ID,
+    DOWNLOAD_ENA_STUDY_ACTION_ID,
     FASTQ_TO_PARQUET_ACTION_ID,
+    GOLAY_DEMUX_ACTION_ID,
+    GOLAY_DEMUX_BARCODE_MAP_KEY,
     READ_MASK_ACTION_ID,
 )
+from qiita_common.models import PoolCompletionStatus
+from qiita_common.work_ticket_constants import ENA_RUN_ACCESSIONS_KEY
 
 from qiita_control_plane.repositories.sequencing_run import (
     fetch_sequenced_pool_completion,
@@ -53,8 +60,8 @@ async def _delete_work_tickets(pool, actions) -> None:
 
 @pytest_asyncio.fixture
 async def pool_ctx(pool_ctx, postgres_pool):
-    """Add the read-mask, read-mask-block, feature-to-profile and bcl-convert
-    actions to the shared pool fixture, plus the helpers built on them:
+    """Add the read-mask, read-mask-block, feature-to-profile, bcl-convert and
+    golay-demux actions to the shared pool fixture, plus the helpers built on them:
     `add_ticket(prep_sample_idx, state)` (a per-sample read-mask ticket),
     `add_gate(prep_sample_idx, mask_idx, state)` (a qiita.mask_sample gate row)
     and `add_block(prep_sample_idxs, state, ...)` (a block, its members, and its
@@ -96,6 +103,21 @@ async def pool_ctx(pool_ctx, postgres_pool):
         bcl_action_version,
         json.dumps({"service": False, "human_roles": ["user"]}),
     )
+    # Its amplicon twin, golay-demux, demultiplexes a pool the same way.
+    golay_action_id = GOLAY_DEMUX_ACTION_ID
+    golay_action_version = f"v-{uuid.uuid4()}"
+    await postgres_pool.execute(
+        "INSERT INTO qiita.action ("
+        "  action_id, version, target_kind, target_processing_kinds,"
+        "  scopes, audience, context_schema, steps,"
+        "  cpu_ceiling, mem_ceiling_gb, walltime_ceiling, success_status, failure_status"
+        ") VALUES ($1, $2, 'sequenced_pool'::qiita.scope_target_kind,"
+        "          ARRAY[]::qiita.processing_kind[], ARRAY['prep_sample:write']::text[],"
+        "          $3::jsonb, '{}'::jsonb, '[]'::jsonb, 1, 1, '1 minute', 'active', 'failed')",
+        golay_action_id,
+        golay_action_version,
+        json.dumps({"service": False, "human_roles": ["user"]}),
+    )
 
     # The block-scoped masking action. Its target_kind is 'block', and
     # target_processing_kinds must be empty for any non-prep_sample target_kind
@@ -129,11 +151,39 @@ async def pool_ctx(pool_ctx, postgres_pool):
         f2p_action_version,
         json.dumps({"service": False, "human_roles": ["user"]}),
     )
+    # The other ingest actions, so a sample's ingest records can be seeded.
+    ingest_versions = {
+        BCL_CONVERT_ACTION_ID: bcl_action_version,
+        GOLAY_DEMUX_ACTION_ID: golay_action_version,
+        FASTQ_TO_PARQUET_ACTION_ID: f2p_action_version,
+    }
+    for ingest_action_id, target_kind, kinds in (
+        (BAM_TO_PARQUET_ACTION_ID, "prep_sample", ["sequenced"]),
+        (DOWNLOAD_ENA_STUDY_ACTION_ID, "sequenced_pool", []),
+    ):
+        ingest_versions[ingest_action_id] = f"v-{uuid.uuid4()}"
+        await postgres_pool.execute(
+            "INSERT INTO qiita.action ("
+            "  action_id, version, target_kind, target_processing_kinds,"
+            "  scopes, audience, context_schema, steps,"
+            "  cpu_ceiling, mem_ceiling_gb, walltime_ceiling, success_status, failure_status"
+            ") VALUES ($1, $2, $3::qiita.scope_target_kind,"
+            "          $4::qiita.processing_kind[], ARRAY['prep_sample:write']::text[],"
+            "          $5::jsonb, '{}'::jsonb, '[]'::jsonb, 1, 1, '1 minute', 'active', 'failed')",
+            ingest_action_id,
+            ingest_versions[ingest_action_id],
+            target_kind,
+            kinds,
+            json.dumps({"service": False, "human_roles": ["user"]}),
+        )
     seeded_actions = (
         (action_id, action_version),
         (bcl_action_id, bcl_action_version),
+        (golay_action_id, golay_action_version),
         (block_action_id, block_action_version),
         (f2p_action_id, f2p_action_version),
+        (BAM_TO_PARQUET_ACTION_ID, ingest_versions[BAM_TO_PARQUET_ACTION_ID]),
+        (DOWNLOAD_ENA_STUDY_ACTION_ID, ingest_versions[DOWNLOAD_ENA_STUDY_ACTION_ID]),
     )
 
     masks: list[int] = []
@@ -285,8 +335,9 @@ async def pool_ctx(pool_ctx, postgres_pool):
             state,
         )
 
-    async def add_demux_ticket(state):
-        # The pool-scoped bcl-convert ticket (sequenced_pool scope target).
+    async def add_demux_ticket(state, *, golay=False):
+        # The pool-scoped demux ticket (sequenced_pool scope target): bcl-convert,
+        # or golay-demux for an amplicon pool.
         failed = state == "failed"
         await postgres_pool.execute(
             "INSERT INTO qiita.work_ticket"
@@ -296,8 +347,8 @@ async def pool_ctx(pool_ctx, postgres_pool):
             " VALUES ($1, $2, $3, 'sequenced_pool'::qiita.scope_target_kind, $4,"
             "         $5::qiita.work_ticket_state,"
             "         $6::qiita.failure_type, $7::qiita.work_ticket_failure_stage, $8)",
-            bcl_action_id,
-            bcl_action_version,
+            golay_action_id if golay else bcl_action_id,
+            golay_action_version if golay else bcl_action_version,
             owner_idx,
             pool_idx,
             state,
@@ -306,8 +357,69 @@ async def pool_ctx(pool_ctx, postgres_pool):
             "test failure" if failed else None,
         )
 
+    async def add_ingest(ingest_action_id, state, *, prep_sample_idx=None, roster=None, runs=None):
+        """An ingest ticket: per-sample when `prep_sample_idx` is given, otherwise
+        on the pool, carrying a bcl-convert / golay-demux `roster` of prep_sample_idxs
+        or a download-ena-study's optional `runs` narrowing."""
+        context = {}
+        if ingest_action_id == BCL_CONVERT_ACTION_ID:
+            context[BCL_CONVERT_SAMPLE_MAP_KEY] = [
+                {"prep_sample_idx": ps, "pool_item_id": f"item-{ps}"} for ps in roster
+            ]
+        elif ingest_action_id == GOLAY_DEMUX_ACTION_ID:
+            context[GOLAY_DEMUX_BARCODE_MAP_KEY] = [
+                {"prep_sample_idx": ps, "barcode": f"B{ps}", "barcodes_are_rc": False}
+                for ps in roster
+            ]
+        elif runs is not None:
+            context[ENA_RUN_ACCESSIONS_KEY] = runs
+        failed = state == "failed"
+        await postgres_pool.execute(
+            "INSERT INTO qiita.work_ticket"
+            "  (action_id, action_version, originator_principal_idx, scope_target_kind,"
+            "   prep_sample_idx, sequenced_pool_idx, state, action_context,"
+            "   failure_type, failure_stage, failure_reason)"
+            " VALUES ($1, $2, $3, $4::qiita.scope_target_kind, $5, $6,"
+            "         $7::qiita.work_ticket_state, $8::jsonb,"
+            "         $9::qiita.failure_type, $10::qiita.work_ticket_failure_stage, $11)",
+            ingest_action_id,
+            ingest_versions[ingest_action_id],
+            owner_idx,
+            "prep_sample" if prep_sample_idx else "sequenced_pool",
+            prep_sample_idx,
+            None if prep_sample_idx else pool_idx,
+            state,
+            json.dumps(context),
+            "permanent" if failed else None,
+            "finalize" if failed else None,
+            "test failure" if failed else None,
+        )
+
+    async def add_range(prep_sample_idx):
+        # A start far from anything else this worker seeds; ranges must not overlap.
+        start = 10**12 + secrets.randbelow(10**9) * 1000
+        await postgres_pool.execute(
+            "INSERT INTO qiita.sequence_range"
+            " (prep_sample_idx, sequence_idx_start, sequence_idx_stop, created_by_idx)"
+            " VALUES ($1, $2, $3, $4)",
+            prep_sample_idx,
+            start,
+            start + 9,
+            owner_idx,
+        )
+
+    async def fail_download(sequenced_sample_idx):
+        await postgres_pool.execute(
+            "UPDATE qiita.sequenced_sample SET download_failure_reason = 'test',"
+            " download_failure_type = 'permanent' WHERE idx = $1",
+            sequenced_sample_idx,
+        )
+
     pool_ctx.update(
         {
+            "add_ingest": add_ingest,
+            "add_range": add_range,
+            "fail_download": fail_download,
             "add_ticket": add_ticket,
             "add_demux_ticket": add_demux_ticket,
             "add_gate": add_gate,
@@ -798,12 +910,12 @@ async def test_every_sample_lands_in_exactly_one_bucket(pool_ctx):
 
 
 # ---------------------------------------------------------------------------
-# fetch_sequenced_pool_demux_state — the pool-scoped bcl-convert stage
+# fetch_sequenced_pool_demux_state — the pool-scoped demux stage
 # ---------------------------------------------------------------------------
 
 
 async def test_demux_state_not_submitted_without_ticket(pool_ctx):
-    """A pool with no bcl-convert ticket reads as not_submitted."""
+    """A pool with no demux ticket reads as not_submitted."""
     state = await fetch_sequenced_pool_demux_state(pool_ctx["pool"], pool_ctx["pool_idx"])
     assert state == "not_submitted"
 
@@ -827,6 +939,16 @@ async def test_demux_state_completed_wins_over_failed(pool_ctx):
     await pool_ctx["add_demux_ticket"]("completed")
     state = await fetch_sequenced_pool_demux_state(pool_ctx["pool"], pool_ctx["pool_idx"])
     assert state == "completed"
+
+
+async def test_demux_state_reads_an_amplicon_pools_golay_demux(pool_ctx):
+    """An amplicon pool is demultiplexed by golay-demux, not bcl-convert; its
+    tickets are the pool's demux stage all the same."""
+    pool, pool_idx = pool_ctx["pool"], pool_ctx["pool_idx"]
+    await pool_ctx["add_demux_ticket"]("processing", golay=True)
+    assert await fetch_sequenced_pool_demux_state(pool, pool_idx) == "in_flight"
+    await pool_ctx["add_demux_ticket"]("completed", golay=True)
+    assert await fetch_sequenced_pool_demux_state(pool, pool_idx) == "completed"
 
 
 # ---------------------------------------------------------------------------
@@ -929,3 +1051,236 @@ async def test_reference_scope_matches_real_build_mask_params_keys(pool_ctx):
         # mask_idx on work_ticket is ON DELETE SET NULL, so deleting the mask
         # clears the ticket's ref; the ticket itself is cleaned by the fixture.
         await db.execute("DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask_idx)
+
+
+# ---------------------------------------------------------------------------
+# ingest buckets, samples_processed and fully_processed, per platform
+# ---------------------------------------------------------------------------
+
+_INGEST_BUCKETS = ("completed", "in_flight", "no_data", "cancelled", "failed", "not_submitted")
+
+
+async def _status(ctx):
+    """The PoolCompletionStatus the route builds from the two reads."""
+    row = await fetch_sequenced_pool_completion(ctx["pool"], ctx["pool_idx"])
+    demux_state = await fetch_sequenced_pool_demux_state(ctx["pool"], ctx["pool_idx"])
+    return PoolCompletionStatus(
+        sequenced_pool_idx=ctx["pool_idx"],
+        sequencing_run_idx=ctx["run_idx"],
+        demux_state=demux_state,
+        **row,
+    )
+
+
+def _ingest(status):
+    """The non-zero ingest buckets."""
+    counts = {b: getattr(status, f"ingest_{b}") for b in _INGEST_BUCKETS}
+    return {b: n for b, n in counts.items() if n}
+
+
+@pytest_asyncio.fixture
+async def unknown_protocol(postgres_pool):
+    """A prep_protocol that DATA_TYPE_THRESHOLD_KINDS does not list. Requested
+    before `pool_ctx`, so it outlives the prep_samples that reference it."""
+    name = f"test_unknown_{secrets.token_hex(4)}"
+    await postgres_pool.execute(
+        "INSERT INTO qiita.prep_protocol (name, created_by_idx) VALUES ($1, 1)", name
+    )
+    yield name
+    await postgres_pool.execute("DELETE FROM qiita.prep_protocol WHERE name = $1", name)
+
+
+async def test_each_ingest_bucket(pool_ctx):
+    """One sample per ingest bucket, by the newest ingest record's precedence."""
+    add_sample, add_ingest, add_range = (
+        pool_ctx["add_sample"],
+        pool_ctx["add_ingest"],
+        pool_ctx["add_range"],
+    )
+    stored = (await add_sample()).prep_sample_idx
+    await add_range(stored)
+    reloading = (await add_sample()).prep_sample_idx
+    await add_range(reloading)
+    await add_ingest(BAM_TO_PARQUET_ACTION_ID, "processing", prep_sample_idx=reloading)
+    empty = (await add_sample()).prep_sample_idx
+    await add_ingest(BAM_TO_PARQUET_ACTION_ID, "no_data", prep_sample_idx=empty)
+    stopped = (await add_sample()).prep_sample_idx
+    await add_ingest(BAM_TO_PARQUET_ACTION_ID, "cancelled", prep_sample_idx=stopped)
+    broken = (await add_sample()).prep_sample_idx
+    await add_ingest(BAM_TO_PARQUET_ACTION_ID, "failed", prep_sample_idx=broken)
+    await add_sample()
+
+    status = await _status(pool_ctx)
+    assert _ingest(status) == {b: 1 for b in _INGEST_BUCKETS}
+    assert status.ingest_complete is False
+
+
+async def test_a_newer_failed_ena_download_overrides_an_older_no_data(pool_ctx):
+    """The download is a record, so a failed one newer than a per-sample no_data
+    leaves the sample failed rather than empty."""
+    run = f"SRR{secrets.randbelow(10**9):09d}"
+    ps = (await pool_ctx["add_sample"](ena_run_accession=run)).prep_sample_idx
+    await pool_ctx["add_ingest"](BAM_TO_PARQUET_ACTION_ID, "no_data", prep_sample_idx=ps)
+    assert _ingest(await _status(pool_ctx)) == {"no_data": 1}
+    await pool_ctx["add_ingest"](DOWNLOAD_ENA_STUDY_ACTION_ID, "failed", runs=[run])
+    assert _ingest(await _status(pool_ctx)) == {"failed": 1}
+
+
+async def test_illumina_shotgun_pool_done_after_demux_and_masking(pool_ctx):
+    """bcl-convert stores one well's reads and finds the other empty; the pool is
+    fully processed once both are masked (the empty one as no_data)."""
+    reads, blank = [(await pool_ctx["add_sample"]()).prep_sample_idx for _ in range(2)]
+    await pool_ctx["add_ingest"](BCL_CONVERT_ACTION_ID, "completed", roster=[reads, blank])
+    await pool_ctx["add_range"](reads)
+
+    ingested = await _status(pool_ctx)
+    assert ingested.demux_state == "completed"
+    assert _ingest(ingested) == {"completed": 1, "no_data": 1}
+    assert ingested.ingest_complete is True
+    assert ingested.samples_processed == 0
+    assert ingested.fully_processed is False
+
+    await pool_ctx["add_ticket"](reads, "completed")
+    await pool_ctx["add_ticket"](blank, "no_data")
+    masked = await _status(pool_ctx)
+    assert masked.samples_processed == 2
+    assert masked.fully_processed is True
+
+
+async def test_amplicon_pool_done_at_ingest(pool_ctx):
+    """An amplicon pool's completion stops at ingest, so a golay-demux that stores one
+    sequenced_sample and finds the other's barcode empty finishes the pool with no
+    masking at all."""
+    reads, blank = [
+        (await pool_ctx["add_sample"](protocol_name="short_read_amplicon")).prep_sample_idx
+        for _ in range(2)
+    ]
+    await pool_ctx["add_ingest"](GOLAY_DEMUX_ACTION_ID, "completed", roster=[reads, blank])
+    await pool_ctx["add_range"](reads)
+
+    status = await _status(pool_ctx)
+    assert status.demux_state == "completed"
+    assert _ingest(status) == {"completed": 1, "no_data": 1}
+    assert status.samples_not_submitted == 2
+    assert status.complete is False
+    assert status.samples_processed == 2
+    assert status.fully_processed is True
+
+
+async def test_an_amplicon_pool_with_nothing_stored_is_not_done(pool_ctx):
+    """A golay-demux in which no read matched any barcode finds every
+    sequenced_sample empty. Each is ingested and processed, but nothing was stored,
+    so the pool is not fully processed."""
+    samples = [
+        (await pool_ctx["add_sample"](protocol_name="short_read_amplicon")).prep_sample_idx
+        for _ in range(2)
+    ]
+    await pool_ctx["add_ingest"](GOLAY_DEMUX_ACTION_ID, "no_data", roster=samples)
+
+    status = await _status(pool_ctx)
+    assert status.demux_state == "no_data"
+    assert _ingest(status) == {"no_data": 2}
+    assert status.ingest_complete is True
+    assert status.samples_processed == 2
+    assert status.fully_processed is False
+
+
+async def test_an_illumina_pool_with_nothing_stored_is_not_done(pool_ctx):
+    """bcl-convert finds every well empty and each read-mask ends no_data: the
+    masking stage is complete, but with nothing stored the pool is not done."""
+    samples = [(await pool_ctx["add_sample"]()).prep_sample_idx for _ in range(2)]
+    await pool_ctx["add_ingest"](BCL_CONVERT_ACTION_ID, "no_data", roster=samples)
+    for ps in samples:
+        await pool_ctx["add_ticket"](ps, "no_data")
+
+    status = await _status(pool_ctx)
+    assert _ingest(status) == {"no_data": 2}
+    assert status.complete is True
+    assert status.samples_processed == 2
+    assert status.fully_processed is False
+
+
+async def test_pacbio_pool_done_after_bam_loads_and_masking(pool_ctx):
+    """A PacBio pool has no demux ticket: demux_state is not_applicable and does
+    not hold fully_processed back."""
+    samples = [
+        (await pool_ctx["add_sample"](protocol_name="long_read_metagenomics")).prep_sample_idx
+        for _ in range(2)
+    ]
+    for ps in samples:
+        await pool_ctx["add_ingest"](BAM_TO_PARQUET_ACTION_ID, "completed", prep_sample_idx=ps)
+        await pool_ctx["add_range"](ps)
+
+    loaded = await _status(pool_ctx)
+    assert loaded.demux_state == "not_applicable"
+    assert loaded.ingest_complete is True
+    assert loaded.fully_processed is False
+
+    for ps in samples:
+        await pool_ctx["add_ticket"](ps, "completed")
+    assert (await _status(pool_ctx)).fully_processed is True
+
+
+async def test_ena_pool_with_a_failed_run_download_is_not_done(pool_ctx):
+    """A run whose download failed is recorded on its sequenced_sample while the
+    ticket completes; it counts as failed ingest and keeps the pool from done."""
+    stored = await pool_ctx["add_sample"](ena_run_accession=f"SRR{secrets.randbelow(10**9):09d}")
+    lost = await pool_ctx["add_sample"](ena_run_accession=f"SRR{secrets.randbelow(10**9):09d}")
+    await pool_ctx["add_ingest"](DOWNLOAD_ENA_STUDY_ACTION_ID, "completed")
+    await pool_ctx["add_range"](stored.prep_sample_idx)
+    await pool_ctx["fail_download"](lost.sequenced_sample_idx)
+    await pool_ctx["add_ticket"](stored.prep_sample_idx, "completed")
+
+    status = await _status(pool_ctx)
+    assert status.demux_state == "not_applicable"
+    assert _ingest(status) == {"completed": 1, "failed": 1}
+    assert status.samples_processed == 1
+    assert status.fully_processed is False
+
+
+async def test_a_mixed_protocol_pool_takes_each_samples_own_last_stage(pool_ctx):
+    amplicon = (await pool_ctx["add_sample"](protocol_name="short_read_amplicon")).prep_sample_idx
+    shotgun = (await pool_ctx["add_sample"]()).prep_sample_idx
+    await pool_ctx["add_ingest"](BCL_CONVERT_ACTION_ID, "completed", roster=[amplicon, shotgun])
+    for ps in (amplicon, shotgun):
+        await pool_ctx["add_range"](ps)
+    assert (await _status(pool_ctx)).samples_processed == 1
+
+    await pool_ctx["add_ticket"](shotgun, "completed")
+    status = await _status(pool_ctx)
+    assert status.samples_processed == 2
+    assert status.fully_processed is True
+
+
+async def test_an_unknown_protocol_needs_masking(unknown_protocol, pool_ctx):
+    ps = (await pool_ctx["add_sample"](protocol_name=unknown_protocol)).prep_sample_idx
+    await pool_ctx["add_ingest"](BAM_TO_PARQUET_ACTION_ID, "completed", prep_sample_idx=ps)
+    await pool_ctx["add_range"](ps)
+    assert (await _status(pool_ctx)).samples_processed == 0
+
+    await pool_ctx["add_ticket"](ps, "completed")
+    assert (await _status(pool_ctx)).fully_processed is True
+
+
+async def test_demux_state_is_not_submitted_beside_a_cancelled_demux(pool_ctx):
+    """A pool whose only demux ticket was cancelled has a demux stage that did not
+    finish, so it reads not_submitted even when it holds other ingest records."""
+    ps = (await pool_ctx["add_sample"]()).prep_sample_idx
+    await pool_ctx["add_ingest"](BAM_TO_PARQUET_ACTION_ID, "completed", prep_sample_idx=ps)
+    assert (await _status(pool_ctx)).demux_state == "not_applicable"
+    await pool_ctx["add_demux_ticket"]("cancelled")
+    assert (await _status(pool_ctx)).demux_state == "not_submitted"
+
+
+async def test_demux_state_ignores_a_retired_samples_ingest(pool_ctx):
+    """Only the sequenced_samples the rollup counts can make a pool's demux stage
+    not_applicable."""
+    ps = (await pool_ctx["add_sample"](retired=True)).prep_sample_idx
+    await pool_ctx["add_ingest"](BAM_TO_PARQUET_ACTION_ID, "completed", prep_sample_idx=ps)
+    assert (await _status(pool_ctx)).demux_state == "not_submitted"
+
+
+async def test_demux_state_ignores_an_ena_flagged_samples_ingest(pool_ctx):
+    ps = (await pool_ctx["add_sample"](ena_status="suppressed")).prep_sample_idx
+    await pool_ctx["add_ingest"](BAM_TO_PARQUET_ACTION_ID, "completed", prep_sample_idx=ps)
+    assert (await _status(pool_ctx)).demux_state == "not_submitted"

@@ -20,9 +20,11 @@ from typing import Any
 
 import asyncpg
 from qiita_common.actions import (
-    BCL_CONVERT_ACTION_ID,
     BLOCK_MASK_ACTION_ID,
+    PER_SAMPLE_INGEST_ACTION_IDS,
     PER_SAMPLE_MASK_ACTION_IDS,
+    POOL_DEMUX_ACTION_IDS,
+    POOL_MEMBERSHIP_INGEST_ACTION_IDS,
     READ_MASK_ACTION_ID,
 )
 from qiita_common.models import (
@@ -30,9 +32,19 @@ from qiita_common.models import (
     Platform,
     WorkTicketState,
 )
+from qiita_common.qc_metrics import DATA_TYPE_THRESHOLD_KINDS, DataTypeThresholdKind
 
 from . import INT4_MASK, require_transaction
 from .block import MASK_SAMPLE_COMPLETED, MASK_SAMPLE_INVALIDATED, MASK_SAMPLE_PENDING
+from .sequenced_sample import ACTIVE_POOL_SAMPLE, newest_ingest_record_sql
+
+# Amplicon sequenced_samples are not expected to be host-masked (workflows/amplicon
+# denoises the raw reads), so completion stops at ingest for them.
+INGEST_ONLY_PREP_PROTOCOLS = frozenset(
+    name
+    for name, kind in DATA_TYPE_THRESHOLD_KINDS.items()
+    if kind is DataTypeThresholdKind.AMPLICON
+)
 
 
 class PayloadMismatch(Exception):
@@ -478,46 +490,43 @@ async def list_sequenced_pools(
 # non-aggregate metadata columns the pool caller also selects. No leading/trailing
 # comma so a caller splices it between its own SELECT list and FROM.
 #
-# Each aggregate carries `FILTER (WHERE ps.retired IS NOT TRUE AND ss.ena_status
-# IS NULL)` so a retired or ENA-flagged prep_sample contributes to no sum or
-# count. The SUMs cast `::bigint` (SUM of BIGINT is NUMERIC in Postgres) so
-# asyncpg hands back plain ints. The read-outcome breakdown partitions
-# sample_count — count(ss.idx) (not count(*)) so a zero-sample scope's
-# LEFT-JOIN'd all-NULL phantom row contributes 0 to every bucket; "processed"
-# = raw IS NOT NULL (the indicator samples_with_metrics counts), and among processed
-# the split keys on quality_filtered (COALESCE NULL->0 so a processed-but-null count
-# lands in zero_reads, keeping the three buckets summing to sample_count).
-_READ_METRIC_SCOPE = "ps.retired IS NOT TRUE AND ss.ena_status IS NULL"
-
+# Each aggregate carries `FILTER (WHERE ACTIVE_POOL_SAMPLE)`. The SUMs cast
+# `::bigint` (SUM of BIGINT is NUMERIC in Postgres) so asyncpg hands back plain ints.
+# The read-outcome breakdown partitions sample_count — count(ss.idx) (not count(*))
+# so a zero-sample scope's LEFT-JOIN'd all-NULL phantom row contributes 0 to every
+# bucket; "processed" = raw IS NOT NULL (the indicator samples_with_metrics counts),
+# and among processed the split keys on quality_filtered (COALESCE NULL->0 so a
+# processed-but-null count lands in zero_reads, keeping the three buckets summing to
+# sample_count).
 _READ_METRIC_AGGREGATE_COLUMNS = (
-    f" SUM(ss.raw_read_count_r1r2) FILTER (WHERE {_READ_METRIC_SCOPE})::bigint"
+    f" SUM(ss.raw_read_count_r1r2) FILTER (WHERE {ACTIVE_POOL_SAMPLE})::bigint"
     "   AS raw_read_count_r1r2,"
-    f" SUM(ss.biological_read_count_r1r2) FILTER (WHERE {_READ_METRIC_SCOPE})::bigint"
+    f" SUM(ss.biological_read_count_r1r2) FILTER (WHERE {ACTIVE_POOL_SAMPLE})::bigint"
     "   AS biological_read_count_r1r2,"
-    f" SUM(ss.quality_filtered_read_count_r1r2) FILTER (WHERE {_READ_METRIC_SCOPE})::bigint"
+    f" SUM(ss.quality_filtered_read_count_r1r2) FILTER (WHERE {ACTIVE_POOL_SAMPLE})::bigint"
     "   AS quality_filtered_read_count_r1r2,"
-    f" SUM(ss.spikein_read_count_r1r2) FILTER (WHERE {_READ_METRIC_SCOPE})::bigint"
+    f" SUM(ss.spikein_read_count_r1r2) FILTER (WHERE {ACTIVE_POOL_SAMPLE})::bigint"
     "   AS spikein_read_count_r1r2,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}) AS sample_count,"
-    f" count(ss.raw_read_count_r1r2) FILTER (WHERE {_READ_METRIC_SCOPE})"
+    f" count(ss.idx) FILTER (WHERE {ACTIVE_POOL_SAMPLE}) AS sample_count,"
+    f" count(ss.raw_read_count_r1r2) FILTER (WHERE {ACTIVE_POOL_SAMPLE})"
     "   AS samples_with_metrics,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {ACTIVE_POOL_SAMPLE}"
     "   AND ss.raw_read_count_r1r2 IS NULL) AS samples_unprocessed,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {ACTIVE_POOL_SAMPLE}"
     "   AND ss.raw_read_count_r1r2 IS NOT NULL"
     "   AND COALESCE(ss.quality_filtered_read_count_r1r2, 0) = 0) AS samples_zero_reads,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {ACTIVE_POOL_SAMPLE}"
     "   AND ss.raw_read_count_r1r2 IS NOT NULL"
     "   AND COALESCE(ss.quality_filtered_read_count_r1r2, 0) > 0) AS samples_with_reads,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {ACTIVE_POOL_SAMPLE}"
     "   AND bs.biosample_accession IS NOT NULL) AS samples_with_biosample_accession,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {ACTIVE_POOL_SAMPLE}"
     "   AND bs.ena_sample_accession IS NOT NULL) AS samples_with_ena_sample_accession,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {ACTIVE_POOL_SAMPLE}"
     "   AND ss.ena_experiment_accession IS NOT NULL) AS samples_with_ena_experiment_accession,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {ACTIVE_POOL_SAMPLE}"
     "   AND ss.ena_run_accession IS NOT NULL) AS samples_with_ena_run_accession,"
-    f" count(ss.idx) FILTER (WHERE {_READ_METRIC_SCOPE}"
+    f" count(ss.idx) FILTER (WHERE {ACTIVE_POOL_SAMPLE}"
     "   AND bs.biosample_accession IS NOT NULL AND bs.ena_sample_accession IS NOT NULL"
     "   AND ss.ena_experiment_accession IS NOT NULL AND ss.ena_run_accession IS NOT NULL)"
     "   AS samples_fully_submitted_to_ena"
@@ -587,15 +596,13 @@ async def fetch_sequenced_pool_sample_qc_reports(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     sequenced_pool_idx: int,
 ) -> list[asyncpg.Record]:
-    """Return one row per NON-retired sequenced_sample in the pool, carrying the
-    two persisted QC-report JSONBs (raw / filtered), the prep_sample_idx, and the
-    per-pool item id — the per-sample detail the merged pool QC report aggregates.
-
-    Excludes retired samples (`ps.retired IS NOT TRUE`) and ENA-flagged ones
-    (`ss.ena_status IS NULL`) to match the read-metric rollup's sample set, so
-    `sample_count` there and the length of this list agree on a fully-processed
-    pool. Ordered by prep_sample_idx for a stable response. Returns `[]` for a
-    pool with no (non-retired, non-flagged) samples; the caller still 404s a
+    """Return one row per `ACTIVE_POOL_SAMPLE` sequenced_sample in the pool,
+    carrying the two persisted QC-report JSONBs (raw / filtered), the
+    prep_sample_idx, and the per-pool item id — the per-sample detail the merged
+    pool QC report aggregates. The read-metric rollup counts the same set, so its
+    `sample_count` and the length of this list agree on a fully-processed pool.
+    Ordered by prep_sample_idx for a stable response. Returns `[]` for a pool with
+    none; the caller still 404s a
     missing pool via require_sequenced_pool_in_run + the rollup fetch. asyncpg
     returns JSONB as text, so the caller decodes each blob."""
     return await pool_or_conn.fetch(
@@ -603,8 +610,7 @@ async def fetch_sequenced_pool_sample_qc_reports(
         " ss.raw_qc_report, ss.filtered_qc_report"
         " FROM qiita.sequenced_sample ss"
         " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
-        " WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
-        "   AND ss.ena_status IS NULL"
+        f" WHERE ss.sequenced_pool_idx = $1 AND {ACTIVE_POOL_SAMPLE}"
         " ORDER BY ss.prep_sample_idx",
         sequenced_pool_idx,
     )
@@ -616,15 +622,18 @@ async def fetch_sequenced_pool_completion(
     *,
     reference_idx: int | None = None,
 ) -> asyncpg.Record:
-    """Return the pool's host-masking completion rollup: counts of its
-    non-retired sequenced_samples bucketed by masking outcome. Always returns one
-    row (aggregate over zero rows is a single all-zero row), so a zero-sample /
-    missing pool reads as all-zero counts — the caller still 404s a missing pool
-    via require_sequenced_pool_in_run. (The demux/bcl-convert stage is reported
-    separately by fetch_sequenced_pool_demux_state.)
+    """Return the pool's completion rollup: counts of its non-retired
+    sequenced_samples bucketed by ingest outcome and by masking outcome, and how
+    many closed their last expected stage. Always returns one row (aggregate over
+    zero rows is a single all-zero row), so a zero-sample / missing pool reads as
+    all-zero counts — the caller still 404s a missing pool via
+    require_sequenced_pool_in_run. (The demux stage is reported separately by
+    fetch_sequenced_pool_demux_state.)
 
     Per-sample classification mirrors qiita_common.models.PoolCompletionStatus,
-    which carries the bucket definitions and their precedence.
+    which carries the bucket definitions and their precedence. The ingest buckets
+    read each sample's newest ingest record (`newest_ingest_record_sql`); the rest
+    of this docstring is about the masking buckets.
 
     **Gate and tickets are resolved by anti-join, forked from
     `mask_definition._MASKED_SAMPLE_CTE`** — read that comment for why the gate
@@ -681,12 +690,11 @@ async def fetch_sequenced_pool_completion(
     same reason. A residual is used rather than a positive predicate so the
     buckets provably sum to `sample_count`.
 
-    Retired samples are excluded (`ps.retired IS NOT TRUE`), and ENA-flagged
-    ones (`ss.ena_status IS NULL`), to match the other pool rollups' sample
-    set. Action ids are matched bare, never pinned to a
-    version. The in-flight set is bound from NON_TERMINAL_WORK_TICKET_STATES; it
-    appears only inside a bool_or in the target list, never in a WHERE, so no
-    partial-index predicate depends on its spelling.
+    Counts the `ACTIVE_POOL_SAMPLE` sequenced_samples. Action ids are matched
+    bare, never pinned to a version. The in-flight set is bound from
+    NON_TERMINAL_WORK_TICKET_STATES; it appears only inside a bool_or in the
+    target list, never in a WHERE, so no partial-index predicate depends on its
+    spelling.
 
     `reference_idx` optionally scopes both sources to masks that used that host
     reference — as its rype OR its minimap2 reference, read from the mask's
@@ -694,6 +702,26 @@ async def fetch_sequenced_pool_completion(
     THIS reference?" instead of the reference-agnostic "masked at all?": a sample
     masked only against a DIFFERENT reference reads `not_submitted` here. None
     keeps the reference-agnostic behavior."""
+    args = [
+        sequenced_pool_idx,
+        list(PER_SAMPLE_MASK_ACTION_IDS),
+        BLOCK_MASK_ACTION_ID,
+        reference_idx,
+        list(NON_TERMINAL_WORK_TICKET_STATES),
+        WorkTicketState.NO_DATA.value,
+        WorkTicketState.FAILED.value,
+        MASK_SAMPLE_COMPLETED,
+        MASK_SAMPLE_INVALIDATED,
+        WorkTicketState.COMPLETED.value,
+        WorkTicketState.CANCELLED.value,
+        MASK_SAMPLE_PENDING,
+        list(INGEST_ONLY_PREP_PROTOCOLS),
+    ]
+    newest_ingest, newest_ingest_args = newest_ingest_record_sql(
+        "SELECT prep_sample_idx FROM pool_sample",
+        first_param=len(args) + 1,
+        current_work_ticket_idx=None,
+    )
     return await pool_or_conn.fetchrow(
         # The pool's active sample set, named once and reused to bound every CTE
         # below to this pool; without it the gate and ticket aggregates run over
@@ -706,10 +734,11 @@ async def fetch_sequenced_pool_completion(
         # (block_member_prep_sample_idx); mask_sample would want the twin. Not
         # added here — this fork's plan has not been measured.
         "WITH pool_sample AS ("
-        "  SELECT ss.prep_sample_idx FROM qiita.sequenced_sample ss"
+        "  SELECT ss.prep_sample_idx, ss.download_failure_reason, pp.name AS prep_protocol"
+        "  FROM qiita.sequenced_sample ss"
         "  JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
-        "  WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
-        "    AND ss.ena_status IS NULL"
+        "  JOIN qiita.prep_protocol pp ON pp.idx = ps.prep_protocol_idx"
+        f"  WHERE ss.sequenced_pool_idx = $1 AND {ACTIVE_POOL_SAMPLE}"
         "),"
         " ref_mask AS ("
         "  SELECT md.mask_idx FROM qiita.mask_definition md"
@@ -784,9 +813,44 @@ async def fetch_sequenced_pool_completion(
         "    has_inflight OR (has_gate_pending AND NOT has_no_data"
         "                     AND NOT has_cancelled AND NOT has_failed) AS outstanding"
         "  FROM sample_state"
+        "),"
+        f" newest_ingest AS ({newest_ingest}),"
+        # The ingest bucket per sequenced_sample, by PoolCompletionStatus's precedence.
+        " ingest_classified AS ("
+        "  SELECT ps.prep_sample_idx, ps.prep_protocol,"
+        "    CASE"
+        "      WHEN ni.state = ANY($5::qiita.work_ticket_state[]) THEN 'in_flight'"
+        "      WHEN EXISTS (SELECT 1 FROM qiita.sequence_range sr"
+        "                    WHERE sr.prep_sample_idx = ps.prep_sample_idx) THEN 'completed'"
+        "      WHEN ni.shows_empty THEN 'no_data'"
+        "      WHEN ni.state = $11::qiita.work_ticket_state THEN 'cancelled'"
+        "      WHEN ni.state = $7::qiita.work_ticket_state"
+        "           OR ps.download_failure_reason IS NOT NULL THEN 'failed'"
+        "      ELSE 'not_submitted'"
+        "    END AS ingest"
+        "  FROM pool_sample ps"
+        "  LEFT JOIN newest_ingest ni ON ni.prep_sample_idx = ps.prep_sample_idx"
+        "),"
+        # The stage each sequenced_sample's completion stops at: ingest for an
+        # INGEST_ONLY_PREP_PROTOCOLS protocol, masking for every other.
+        " staged AS ("
+        "  SELECT c.*, i.ingest,"
+        "    CASE WHEN i.prep_protocol = ANY($13::text[])"
+        "      THEN i.ingest IN ('completed', 'no_data')"
+        "      ELSE has_completed OR (NOT has_invalidated AND NOT outstanding AND has_no_data)"
+        "    END AS processed"
+        "  FROM classified c"
+        "  JOIN ingest_classified i ON i.prep_sample_idx = c.prep_sample_idx"
         ")"
         " SELECT"
         "   count(*) AS sample_count,"
+        "   count(*) FILTER (WHERE ingest = 'completed') AS ingest_completed,"
+        "   count(*) FILTER (WHERE ingest = 'in_flight') AS ingest_in_flight,"
+        "   count(*) FILTER (WHERE ingest = 'no_data') AS ingest_no_data,"
+        "   count(*) FILTER (WHERE ingest = 'cancelled') AS ingest_cancelled,"
+        "   count(*) FILTER (WHERE ingest = 'failed') AS ingest_failed,"
+        "   count(*) FILTER (WHERE ingest = 'not_submitted') AS ingest_not_submitted,"
+        "   count(*) FILTER (WHERE processed) AS samples_processed,"
         "   count(*) FILTER (WHERE has_completed) AS samples_completed,"
         "   count(*) FILTER (WHERE NOT has_completed AND has_invalidated)"
         "     AS samples_invalidated,"
@@ -805,19 +869,9 @@ async def fetch_sequenced_pool_completion(
         "     AND NOT outstanding AND NOT has_no_data AND NOT has_cancelled"
         "     AND NOT has_failed)"
         "     AS samples_not_submitted"
-        " FROM classified",
-        sequenced_pool_idx,
-        list(PER_SAMPLE_MASK_ACTION_IDS),
-        BLOCK_MASK_ACTION_ID,
-        reference_idx,
-        list(NON_TERMINAL_WORK_TICKET_STATES),
-        WorkTicketState.NO_DATA.value,
-        WorkTicketState.FAILED.value,
-        MASK_SAMPLE_COMPLETED,
-        MASK_SAMPLE_INVALIDATED,
-        WorkTicketState.COMPLETED.value,
-        WorkTicketState.CANCELLED.value,
-        MASK_SAMPLE_PENDING,
+        " FROM staged",
+        *args,
+        *newest_ingest_args,
     )
 
 
@@ -825,34 +879,44 @@ async def fetch_sequenced_pool_demux_state(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     sequenced_pool_idx: int,
 ) -> str:
-    """Return the pool's demux (bcl-convert) stage state, one of
-    'completed' / 'in_flight' / 'no_data' / 'failed' / 'not_submitted'.
+    """Return the pool's demux stage state, one of 'completed' / 'in_flight' /
+    'no_data' / 'failed' / 'not_submitted' / 'not_applicable'.
 
-    bcl-convert is sequenced_pool-scoped (one ticket per pool, occasionally more
-    if a force re-submit landed a second), so this folds every bcl-convert ticket
-    on the pool with bool_or aggregates and applies the same precedence the
-    per-sample read-mask rollup uses (completed > in_flight > no_data > failed),
-    falling back to 'not_submitted' when the pool has no bcl-convert ticket at
-    all. Matched on the bare BCL_CONVERT_ACTION_ID (version-agnostic — "did this
-    pool's demux finish?" holds regardless of which version produced it). The
-    in-flight set is bound from NON_TERMINAL_WORK_TICKET_STATES; it appears only
-    inside a bool_or in the target list, never in a WHERE, so no partial-index
-    predicate depends on its spelling."""
+    A demux ticket is one whose action is in `POOL_DEMUX_ACTION_IDS`, matched on
+    the bare id whatever its version. A pool has one, occasionally more if a force
+    re-submit landed a second, so this folds every such ticket on the pool with
+    bool_or aggregates and applies the same precedence the per-sample read-mask
+    rollup uses (completed > in_flight > no_data > failed). A pool with none is
+    'not_applicable' when it has another ingest record (a live-membership pool
+    ingest, or a per-sample ingest on a sequenced_sample that the completion rollup
+    counts) and 'not_submitted' otherwise. The in-flight set is bound from
+    NON_TERMINAL_WORK_TICKET_STATES; it appears only inside a bool_or in the target
+    list, never in a WHERE, so no partial-index predicate depends on its spelling."""
     row = await pool_or_conn.fetchrow(
         "SELECT"
         "  bool_or(state = $4::qiita.work_ticket_state) AS has_completed,"
         "  bool_or(state = ANY($3::qiita.work_ticket_state[])) AS has_in_flight,"
         "  bool_or(state = $5::qiita.work_ticket_state) AS has_no_data,"
         "  bool_or(state = $6::qiita.work_ticket_state) AS has_failed,"
-        "  count(*) AS ticket_count"
+        "  count(*) AS demux_ticket_count,"
+        "  EXISTS (SELECT 1 FROM qiita.work_ticket o"
+        "           WHERE o.sequenced_pool_idx = $1 AND o.action_id = ANY($7::text[]))"
+        "  OR EXISTS (SELECT 1 FROM qiita.sequenced_sample ss"
+        "              JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
+        "              JOIN qiita.work_ticket o ON o.prep_sample_idx = ss.prep_sample_idx"
+        f"             WHERE ss.sequenced_pool_idx = $1 AND {ACTIVE_POOL_SAMPLE}"
+        "               AND o.action_id = ANY($8::text[]))"
+        "    AS has_other_ingest"
         " FROM qiita.work_ticket"
-        " WHERE sequenced_pool_idx = $1 AND action_id = $2",
+        " WHERE sequenced_pool_idx = $1 AND action_id = ANY($2::text[])",
         sequenced_pool_idx,
-        BCL_CONVERT_ACTION_ID,
+        list(POOL_DEMUX_ACTION_IDS),
         list(NON_TERMINAL_WORK_TICKET_STATES),
         WorkTicketState.COMPLETED.value,
         WorkTicketState.NO_DATA.value,
         WorkTicketState.FAILED.value,
+        list(POOL_MEMBERSHIP_INGEST_ACTION_IDS),
+        list(PER_SAMPLE_INGEST_ACTION_IDS),
     )
     if row["has_completed"]:
         return "completed"
@@ -862,6 +926,8 @@ async def fetch_sequenced_pool_demux_state(
         return "no_data"
     if row["has_failed"]:
         return "failed"
+    if row["demux_ticket_count"] == 0 and row["has_other_ingest"]:
+        return "not_applicable"
     return "not_submitted"
 
 
@@ -893,8 +959,7 @@ async def fetch_sequenced_pool_sample_exceptions(
         " FROM qiita.sequenced_sample ss"
         " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         " JOIN qiita.biosample bs ON bs.idx = ps.biosample_idx"
-        " WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
-        "   AND ss.ena_status IS NULL"
+        f" WHERE ss.sequenced_pool_idx = $1 AND {ACTIVE_POOL_SAMPLE}"
         "   AND ("
         "     ss.raw_read_count_r1r2 IS NULL"
         "     OR COALESCE(ss.quality_filtered_read_count_r1r2, 0) = 0"
@@ -936,8 +1001,7 @@ async def fetch_sequenced_pool_read_mask_ticket_state_counts(
         " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         " JOIN qiita.work_ticket wt ON wt.prep_sample_idx = ss.prep_sample_idx"
         "   AND wt.action_id = $2"
-        " WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
-        "   AND ss.ena_status IS NULL"
+        f" WHERE ss.sequenced_pool_idx = $1 AND {ACTIVE_POOL_SAMPLE}"
         " GROUP BY wt.state",
         sequenced_pool_idx,
         READ_MASK_ACTION_ID,
@@ -967,8 +1031,7 @@ async def fetch_sequenced_pool_read_mask_coverage(
         "  )) AS samples_with_ticket"
         " FROM qiita.sequenced_sample ss"
         " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
-        " WHERE ss.sequenced_pool_idx = $1 AND ps.retired IS NOT TRUE"
-        "   AND ss.ena_status IS NULL",
+        f" WHERE ss.sequenced_pool_idx = $1 AND {ACTIVE_POOL_SAMPLE}",
         sequenced_pool_idx,
         READ_MASK_ACTION_ID,
     )

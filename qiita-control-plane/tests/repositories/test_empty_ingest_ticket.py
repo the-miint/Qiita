@@ -4,7 +4,8 @@ ingest that failed or has not finished. Only the newest ingest record counts.
 
 Each test seeds samples on the shared `pool_ctx` pool and attaches ingest tickets
 directly: per-sample (fastq-to-parquet, bam-to-parquet) by prep_sample, the pool
-ingest (bcl-convert) by sequenced_pool with a `sample_map` roster.
+ingests by sequenced_pool: bcl-convert and golay-demux with their rosters,
+download-ena-study with none.
 """
 
 import json
@@ -17,9 +18,13 @@ from qiita_common.actions import (
     BAM_TO_PARQUET_ACTION_ID,
     BCL_CONVERT_ACTION_ID,
     BCL_CONVERT_SAMPLE_MAP_KEY,
+    DOWNLOAD_ENA_STUDY_ACTION_ID,
     FASTQ_TO_PARQUET_ACTION_ID,
+    GOLAY_DEMUX_ACTION_ID,
+    GOLAY_DEMUX_BARCODE_MAP_KEY,
     READ_MASK_ACTION_ID,
 )
+from qiita_common.work_ticket_constants import ENA_RUN_ACCESSIONS_KEY
 
 from qiita_control_plane.repositories.sequenced_sample import fetch_empty_ingest_tickets
 from qiita_control_plane.testing.db_seeds import delete_action_if_created, seed_action_if_absent
@@ -29,8 +34,8 @@ pytestmark = pytest.mark.db
 
 @pytest_asyncio.fixture
 async def ingest_ctx(pool_ctx):
-    """`pool_ctx` plus throwaway-version action rows for the three ingests and
-    read-mask, and helpers to attach tickets and a read range to a sample."""
+    """`pool_ctx` plus throwaway-version action rows for the ingests and read-mask,
+    and helpers to attach tickets and a read range to a sample."""
     pg = pool_ctx["pool"]
     owner_idx = pool_ctx["owner_idx"]
     versions: dict[str, str] = {}
@@ -39,6 +44,8 @@ async def ingest_ctx(pool_ctx):
         (FASTQ_TO_PARQUET_ACTION_ID, "prep_sample"),
         (READ_MASK_ACTION_ID, "prep_sample"),
         (BCL_CONVERT_ACTION_ID, "sequenced_pool"),
+        (GOLAY_DEMUX_ACTION_ID, "sequenced_pool"),
+        (DOWNLOAD_ENA_STUDY_ACTION_ID, "sequenced_pool"),
     ):
         version = f"v-{uuid.uuid4()}"
         created = await seed_action_if_absent(
@@ -74,10 +81,7 @@ async def ingest_ctx(pool_ctx):
             *_failure(state),
         )
 
-    async def add_pool_ingest(state, roster, *, sequenced_pool_idx=None):
-        sample_map = [
-            {"prep_sample_idx": ps, "pool_item_id": f"item-{i}"} for i, ps in enumerate(roster)
-        ]
+    async def add_pool_ticket(action_id, state, action_context, sequenced_pool_idx):
         return await pg.fetchval(
             "INSERT INTO qiita.work_ticket"
             "  (action_id, action_version, originator_principal_idx,"
@@ -87,14 +91,40 @@ async def ingest_ctx(pool_ctx):
             "         $5::qiita.work_ticket_state, $6::jsonb, $7::qiita.failure_type,"
             "         $8::qiita.work_ticket_failure_stage, $9)"
             " RETURNING work_ticket_idx",
-            BCL_CONVERT_ACTION_ID,
-            versions[BCL_CONVERT_ACTION_ID][0],
+            action_id,
+            versions[action_id][0],
             owner_idx,
             sequenced_pool_idx or pool_ctx["pool_idx"],
             state,
-            json.dumps({BCL_CONVERT_SAMPLE_MAP_KEY: sample_map}),
+            json.dumps(action_context),
             *_failure(state),
         )
+
+    async def add_pool_ingest(state, roster, *, sequenced_pool_idx=None):
+        sample_map = [
+            {"prep_sample_idx": ps, "pool_item_id": f"item-{i}"} for i, ps in enumerate(roster)
+        ]
+        return await add_pool_ticket(
+            BCL_CONVERT_ACTION_ID,
+            state,
+            {BCL_CONVERT_SAMPLE_MAP_KEY: sample_map},
+            sequenced_pool_idx,
+        )
+
+    async def add_golay_demux(state, roster):
+        barcode_map = [
+            {"prep_sample_idx": ps, "barcode": f"ACGT{i:08d}", "barcodes_are_rc": False}
+            for i, ps in enumerate(roster)
+        ]
+        return await add_pool_ticket(
+            GOLAY_DEMUX_ACTION_ID, state, {GOLAY_DEMUX_BARCODE_MAP_KEY: barcode_map}, None
+        )
+
+    async def add_ena_download(state, *, ena_run_accessions=None):
+        action_context = {"ena_study_accession": "PRJEB00001"}
+        if ena_run_accessions is not None:
+            action_context[ENA_RUN_ACCESSIONS_KEY] = ena_run_accessions
+        return await add_pool_ticket(DOWNLOAD_ENA_STUDY_ACTION_ID, state, action_context, None)
 
     async def add_range(prep_sample_idx):
         # A start far from anything else this worker seeds; ranges must not overlap.
@@ -125,6 +155,8 @@ async def ingest_ctx(pool_ctx):
         **pool_ctx,
         "add_sample_ticket": add_sample_ticket,
         "add_pool_ingest": add_pool_ingest,
+        "add_golay_demux": add_golay_demux,
+        "add_ena_download": add_ena_download,
         "add_range": add_range,
         "other_pool": other_pool,
     }
@@ -296,3 +328,61 @@ async def test_answers_for_many_prep_samples_at_once(ingest_ctx):
     )
 
     assert found == {by_bam.prep_sample_idx: newer, by_pool.prep_sample_idx: pool_ingest}
+
+
+def _run_accession():
+    return f"SRR{secrets.randbelow(10**9):09d}"
+
+
+@pytest.mark.parametrize("state", ["completed", "no_data"])
+async def test_finished_golay_demux_listing_the_sample_is_proof(ingest_ctx, state):
+    """golay-demux skips a barcode no read matched, so a finished ticket whose
+    barcode_map lists the prep_sample and left it no range found it empty."""
+    s = await ingest_ctx["add_sample"]()
+    wt = await ingest_ctx["add_golay_demux"](state, [s.prep_sample_idx])
+    assert await _proof(ingest_ctx, s.prep_sample_idx) == wt
+
+
+async def test_golay_demux_whose_roster_omits_the_sample_is_not_proof(ingest_ctx):
+    s = await ingest_ctx["add_sample"]()
+    other = await ingest_ctx["add_sample"]()
+    await ingest_ctx["add_golay_demux"]("completed", [other.prep_sample_idx])
+    assert await _proof(ingest_ctx, s.prep_sample_idx) is None
+
+
+@pytest.mark.parametrize("state", ["completed", "no_data"])
+async def test_a_finished_ena_download_is_never_proof(ingest_ctx, state):
+    """A download reads live pool membership and fails a run with no reads, so it
+    cannot show a prep_sample empty."""
+    s = await ingest_ctx["add_sample"](ena_run_accession=_run_accession())
+    await ingest_ctx["add_ena_download"](state)
+    assert await _proof(ingest_ctx, s.prep_sample_idx) is None
+
+
+@pytest.mark.parametrize(
+    "newer", [BCL_CONVERT_ACTION_ID, GOLAY_DEMUX_ACTION_ID, DOWNLOAD_ENA_STUDY_ACTION_ID]
+)
+async def test_a_newer_failed_pool_ingest_of_each_kind_overrides_a_per_sample_no_data(
+    ingest_ctx, newer
+):
+    run = _run_accession()
+    s = await ingest_ctx["add_sample"](ena_run_accession=run)
+    await ingest_ctx["add_sample_ticket"](BAM_TO_PARQUET_ACTION_ID, s.prep_sample_idx, "no_data")
+    if newer == BCL_CONVERT_ACTION_ID:
+        await ingest_ctx["add_pool_ingest"]("failed", [s.prep_sample_idx])
+    elif newer == GOLAY_DEMUX_ACTION_ID:
+        await ingest_ctx["add_golay_demux"]("failed", [s.prep_sample_idx])
+    else:
+        await ingest_ctx["add_ena_download"]("failed", ena_run_accessions=[run])
+    assert await _proof(ingest_ctx, s.prep_sample_idx) is None
+
+
+async def test_an_ena_download_narrowed_to_other_runs_is_not_a_record(ingest_ctx):
+    """A download narrowed by `ena_run_accessions` reads only those runs, so a
+    failed one that omits the prep_sample's run leaves its older no_data standing."""
+    s = await ingest_ctx["add_sample"](ena_run_accession=_run_accession())
+    wt = await ingest_ctx["add_sample_ticket"](
+        BAM_TO_PARQUET_ACTION_ID, s.prep_sample_idx, "no_data"
+    )
+    await ingest_ctx["add_ena_download"]("failed", ena_run_accessions=[_run_accession()])
+    assert await _proof(ingest_ctx, s.prep_sample_idx) == wt

@@ -29,6 +29,7 @@ _None yet._
 - `20261216000000_add_qiita_sample_type_terms.sql`: adds terms to the `Qiita Sample Type`
   terminology and sets its version to `2026-12-14`; it aborts if one of the terms already
   exists or the version is not `2026-08-27`. Plain `make migrate`. (#1079)
+- `[operator]` (#1037) Run `make migrate` — adds `20261216120000_sequenced_sample_fastq_md5_skipped`: `download_integrity_check` may hold `fastq_md5_skipped` (ENA runs only); replaces two CHECKs, no row changes, no out-of-band setup.
 
 ### 4. Deploy
 
@@ -46,6 +47,7 @@ _None yet._
 
 ### 5. Verify
 
+- `[admin]` (#1037) The compute-readiness rows that verify-deploy prints (run by `sudo make redeploy`, or on its own as `sudo make verify-deploy QIITA_HOSTNAME=<fqdn>`) include `miint-ena-md5-skip-warning=ok`: the staged miint has duckdb-miint#536, whose md5-skip warning `ingest_ena_reads` reads to record a run `fastq_md5_skipped`. The staged build must also descend from duckdb-miint#556's merge commit `75fdf23f91` (a `PAIRED` run whose second FASTQ is empty is read as single-end, and its skipped md5 now warns); no readiness row checks that. Print the staged build: `sudo -u qiita-orch bash -c 'set -a; source /etc/qiita/compute-orchestrator.env; set +a; exec /opt/qiita/compute-orchestrator/.venv/bin/python -c "import duckdb; from qiita_common.duckdb_miint import miint_connect_config, miint_load_sql; c = duckdb.connect(config=miint_connect_config()); c.execute(miint_load_sql()); print(c.execute(\"SELECT miint_version()\").fetchone()[0])"'`, then, from any machine with `gh`, `gh api repos/the-miint/duckdb-miint/compare/75fdf23f91...<that sha> --jq .status` must print `ahead` or `identical` (the mirror build `e05509280f` prints `ahead`; `6f8c746c48` prints `behind`). If it prints `behind` or `diverged`, run the redeploy again with `FORCE_STAGE_MIINT=1` ([redeploy.md](docs/runbooks/redeploy.md)).
 - `[operator]` (#1047) **Register the new build, then activate it**
   (`docs/runbooks/krepp-index.md` §2–3). Registration now runs three steps: the checks, the
   `jest_nulls` step in the JEST image (two nulls; `jest_nulls.sh` has the time measured for this tree),
@@ -123,12 +125,14 @@ _None yet._
 
 - (#1039) `DELETE /reference/{reference_idx}` answers `409`, even with `force`, for a reference that an active processing run's or read mask's settings name (an amplicon run's SortMeRNA reference, a mask's host reference), that a deprecated run with an unfinished ticket names, or that a mask of any status names as its SynDNA reference. Deprecating an active run or mask lifts its block; returning one to active, or a settings edit adding a deleted reference, is then refused (`409`). Such a reference was deletable before.
 - (#1039) `POST /feature-table` refuses (`409`) amplicon runs over different SortMeRNA references, which it used to merge; a client names one with the `sortmerna_reference` parameter (`{"name", "version"}`). The answer's `parameters` gains a `sortmerna_reference` key (a `{name, version}` object, or `null`), so a client that reads it as flat scalars needs updating.
+- (#1070) `GET /sequencing-run/{R}/sequenced-pool/{P}/completion` (and `qiita pool-completion`) counts golay-demux tickets as the pool's demux, and adds ingest counts (`ingest_completed` / `_in_flight` / `_no_data` / `_cancelled` / `_failed` / `_not_submitted`), `ingest_complete` and `samples_processed`. `fully_processed` now means every sequenced_sample ingested and done with its last stage (ingest for an amplicon protocol, host-masking otherwise), no longer demux completed plus masking: it can now be `true` for PacBio, ENA, per-sample-loaded and amplicon pools, and is `false` for a pool where ingest found every sequenced_sample empty. An empty golay-demux barcode is now recorded as masked like an empty bcl-convert well (gate `completed`, zero read counts, a zero per SynDNA insert), and a block-mask plan takes it in, so an empty barcode with an unresolved host refuses the plan, and one with another decision or protocol gets a second mask. A newer ingest that has not finished (a force re-demux, a re-import or another ENA download) turns `fully_processed` off until it ends. A newer download-ena-study for the pool, in any state, voids an older per-sample `no_data`: that prep_sample's read-mask fails `bad_input` instead of ending `no_data`, unless it is an expected-empty control. `demux_state` gains `not_applicable` for a pool loaded without a demux ticket. The golay-demux 1.0.0 description changes in place at the deploy's action sync; no version bump.
 - (#1074) `build-sylph-index` 1.0.0's step takes a second staged input, `sylph_genome_path`
   (the genomes a genome-subset derived reference holds; no rows for any other reference),
   synced by the usual `qiita-admin actions sync`. A build of any other reference is unchanged,
   and a ticket dispatched before the deploy gets the file on its redrive.
 - (#1074) The rendered nginx config gives `POST /api/v1/reference/{idx}/derive-genome-subset`
   its own body limit, for a genome list larger than nginx's default.
+- (#1037) `download_integrity_check` (per run in `GET /ena-import-batch/{idx}`) has a new value, `fastq_md5_skipped`: a run from ENA with a FASTQ miint read without checking its md5, most often because ENA lists no `fastq_md5` for it. Such runs used to read `fastq_md5`; a client that treats that value as "md5-checked" should treat the new one as not. The job reads it from the warning duckdb-miint#536 added, so a staged miint before that build keeps recording `fastq_md5` for them.
 - (#1073) The ENA import stores only the pairs of a run that has them, so a run with
   unpaired spots stores fewer reads than its Portal `read_count`, and refuses a run the
   Portal calls `PAIRED` that has no pairs at any source. A FASTQ URL serving something

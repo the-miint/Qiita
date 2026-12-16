@@ -9,7 +9,7 @@ from typing import Any
 
 import asyncpg
 import duckdb
-from qiita_common.actions import BCL_CONVERT_SAMPLE_MAP_KEY
+from qiita_common.actions import BCL_CONVERT_SAMPLE_MAP_KEY, GOLAY_DEMUX_BARCODE_MAP_KEY
 from qiita_common.analytic import LENGTH_COLUMNS
 from qiita_common.api_paths import (
     compute_reads_staging_path,
@@ -61,7 +61,7 @@ _log = logging.getLogger(__name__)
 SAMPLE_MAP_BINDING = BCL_CONVERT_SAMPLE_MAP_KEY
 # golay-demux's per-sample barcode roster, materialized to a parquet like
 # `sample_map`. each entry carries its own barcodes_are_rc flag.
-BARCODE_MAP_BINDING = "barcode_map"
+BARCODE_MAP_BINDING = GOLAY_DEMUX_BARCODE_MAP_KEY
 STAGED_READS_BINDING = "reads"
 PREP_PROTOCOL_BINDING = "prep_protocol"
 # A workflow that consumes ready-for-consumption reads (assembly) declares

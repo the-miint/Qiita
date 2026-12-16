@@ -14,7 +14,7 @@ from pathlib import Path
 import duckdb
 import pytest
 from pydantic import ValidationError
-from qiita_common.ena_accession import InvalidEnaAccessionError
+from qiita_common.insdc_accession import InvalidInsdcAccessionError
 from qiita_common.models.ena import EnaRunRecord, EnaSampleAttributes, EnaStatus, EnaStudyHeader
 
 from qiita_control_plane.ena_import import miint_resolver
@@ -138,13 +138,13 @@ def test_resolve_study_header_zero_rows_is_not_found(monkeypatch):
 
 
 def test_resolve_study_header_rejects_non_study_accession(monkeypatch):
-    from qiita_common.ena_accession import InvalidEnaAccessionError
+    from qiita_common.insdc_accession import InvalidInsdcAccessionError
 
     from qiita_control_plane.ena_import.miint_resolver import MiintEnaResolver
 
     monkeypatch.setattr(_QUERY_STUDY, lambda accession: pytest.fail("must not query"))
 
-    with pytest.raises(InvalidEnaAccessionError):
+    with pytest.raises(InvalidInsdcAccessionError):
         MiintEnaResolver().resolve_study_header("SAMEA3610311")
 
 
@@ -398,13 +398,13 @@ def test_resolve_sample_attributes_zero_rows_returns_empty_list(monkeypatch):
 
 
 def test_resolve_runs_rejects_empty_accession(monkeypatch):
-    from qiita_common.ena_accession import InvalidEnaAccessionError
+    from qiita_common.insdc_accession import InvalidInsdcAccessionError
 
     from qiita_control_plane.ena_import.miint_resolver import MiintEnaResolver
 
     monkeypatch.setattr(_QUERY_RUNS, lambda accession: pytest.fail("must not query"))
 
-    with pytest.raises(InvalidEnaAccessionError):
+    with pytest.raises(InvalidInsdcAccessionError):
         MiintEnaResolver().resolve_ena_runs("")
 
 
@@ -464,13 +464,13 @@ def test_resolve_listed_runs_zero_rows_is_not_found(monkeypatch):
 
 @pytest.mark.parametrize("bad", ["PRJNA48739", "SAMN00199006", "nonsense"])
 def test_resolve_listed_runs_rejects_a_non_run_accession(monkeypatch, bad):
-    from qiita_common.ena_accession import InvalidEnaAccessionError
+    from qiita_common.insdc_accession import InvalidInsdcAccessionError
 
     from qiita_control_plane.ena_import.miint_resolver import MiintEnaResolver
 
     monkeypatch.setattr(_QUERY_RUNS, lambda accession: pytest.fail("must not query"))
 
-    with pytest.raises(InvalidEnaAccessionError):
+    with pytest.raises(InvalidInsdcAccessionError):
         MiintEnaResolver().resolve_runs(["SRR096342", bad])
 
 
@@ -686,13 +686,13 @@ def test_resolve_sample_attributes_for_samples_raises_any_other_http_error(monke
 
 
 def test_resolve_sample_attributes_for_samples_rejects_a_non_sample_accession(monkeypatch):
-    from qiita_common.ena_accession import InvalidEnaAccessionError
+    from qiita_common.insdc_accession import InvalidInsdcAccessionError
 
     from qiita_control_plane.ena_import.miint_resolver import MiintEnaResolver
 
     monkeypatch.setattr(_QUERY_ATTRS, lambda accession: pytest.fail("must not query"))
 
-    with pytest.raises(InvalidEnaAccessionError):
+    with pytest.raises(InvalidInsdcAccessionError):
         MiintEnaResolver().resolve_sample_attributes_for_samples(["SAMN1", "SRR1"])
 
 
@@ -744,7 +744,7 @@ async def test_call_with_ena_retry_recovers_from_an_outage(no_backoff, error):
         _http_error(404),
         duckdb.IOException("read_ena: could not resolve 'SRR1' to a study accession"),
         EnaAccessionNotFoundError("none"),
-        InvalidEnaAccessionError("bad"),
+        InvalidInsdcAccessionError("bad"),
     ],
 )
 async def test_call_with_ena_retry_raises_anything_else_on_the_first_attempt(no_backoff, error):

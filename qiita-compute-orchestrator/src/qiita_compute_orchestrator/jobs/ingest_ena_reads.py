@@ -14,11 +14,11 @@ encodings), damage, a transient error that outlasted httpfs's retries
 ENA Portal's (`_check_portal_counts`); `_is_sra_supply_error` says which raised errors
 those are, and a run the Portal has no record of is refused by both sources before
 either is read (`_no_portal_record`). Each stored run is listed in `run_outcomes` with
-its source and the check its reads passed (`IntegrityCheck`), kept beside its durable
-copy (`compute_read_source_path`) so a ticket retry that skips the run still reports it.
-Recorded before the run's read numbering is minted, it also keeps a retry of the ticket
-on the source the run's reads were numbered from (`_ReadSource`). A failed run's reason
-gives each source's answer.
+its source and the check that its reads passed or skipped (`IntegrityCheck`), kept
+beside its durable copy (`compute_read_source_path`) so a ticket retry that skips the
+run still reports it. Recorded before the run's read numbering is minted, it also keeps
+a retry of the ticket on the source the run's reads were numbered from (`_ReadSource`).
+A failed run's reason gives each source's answer.
 
 For every `(prep_sample_idx, ena_run_accession)` in the runner-staged
 `ena_run_map.parquet` roster, fetch that run's reads, mint a contiguous
@@ -50,7 +50,9 @@ Gotchas specific to the ENA source:
   (https://the-miint.github.io/duckdb-miint/insdc_ena/) and a single-run scan
   raises `duckdb.IOException` naming the md5 mismatch, which
   `_classify_ena_fetch_error` classifies retriable (a truncated transfer and a
-  bad digest are indistinguishable; `max_retries` bounds it per ticket).
+  bad digest are indistinguishable; `max_retries` bounds it per ticket). A file miint
+  reads without the check is stored, and the run recorded `fastq_md5_skipped`
+  (`_md5_skipped`).
 - One DuckDB connection per run, each its own in-memory database, so
   `apply_duckdb_settings` gives every concurrent run its own per-slot memory limit
   and threads, and each run gets its own DuckDB HTTP retry quota (see
@@ -80,12 +82,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.duckdb_miint import MIINT_ENA_PORTAL_URL_BASE_VAR
-from qiita_common.ena_accession import (
+from qiita_common.http_status import is_transient_error_text, is_transient_http_status
+from qiita_common.insdc_accession import (
     RUN_ACCESSION_FORM,
-    InvalidEnaAccessionError,
+    InvalidInsdcAccessionError,
     validate_run_accession,
 )
-from qiita_common.http_status import is_transient_error_text, is_transient_http_status
 from qiita_common.models import FailureType, WorkTicketFailureStage
 from qiita_common.models.ena_import import (
     DEFAULT_DOWNLOAD_SOURCES,
@@ -418,22 +420,42 @@ def _stage_run_reads(
     duckdb_tmp: Path,
     memory_gb: int,
     threads: int,
-) -> int:
+) -> bool:
     """Fetch one ENA run's reads into a transient intermediate Parquet at
-    `intermediate_path`, on a connection of its own (see module docstring). Returns the
-    row count. The explicit 6-column projection drops the `comment`/`*_accession`
-    columns the caller already knows from the roster/scope. Raises `duckdb.Error` on a
-    transport/format failure (caller classifies via `_classify_ena_fetch_error`)."""
+    `intermediate_path`, on a connection of its own (see module docstring). Returns
+    whether miint skipped the md5 check of any file it read (`_md5_skipped`). The
+    explicit 6-column projection drops the `comment`/`*_accession` columns the caller
+    already knows from the roster/scope. Raises `duckdb.Error` on a transport/format
+    failure (caller classifies via `_classify_ena_fetch_error`)."""
     intermediate = validate_parquet_path(intermediate_path)
     with open_miint_conn() as conn:
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
-        (count,) = conn.execute(
+        conn.execute(
             "COPY ( SELECT sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
             "FROM read_ena_sequences(?, download_method => ?) ) "
             f"TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
             [run_accession, download_method],
-        ).fetchone()
-    return int(count)
+        )
+        return _md5_skipped(conn, run_accession)
+
+
+# The text miint writes to `miint_warnings()` for each file of a run that
+# `read_ena_sequences` read without checking its md5, whatever the reason
+# (https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences,
+# `verify_md5`). The DuckDB settings that keep the row out of `miint_warnings()` are
+# listed at https://the-miint.github.io/duckdb-miint/utilities/#miint_warnings; the
+# job sets neither.
+_MD5_SKIPPED_WARNING = "read_ena_sequences: WARNING: md5 verification skipped for run '{run}'"
+
+
+def _md5_skipped(conn: duckdb.DuckDBPyConnection, run_accession: str) -> bool:
+    """Whether `read_ena_sequences` read a file of `run_accession` on `conn` without
+    checking its md5."""
+    (found,) = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM miint_warnings() WHERE starts_with(message, ?))",
+        [_MD5_SKIPPED_WARNING.format(run=run_accession)],
+    ).fetchone()
+    return bool(found)
 
 
 def _is_unavailable(exc: BaseException) -> bool:
@@ -624,7 +646,7 @@ def _is_scannable_run(accession: str) -> bool:
     scan takes the stored value, so a padded one is not scannable."""
     try:
         return validate_run_accession(accession) == accession
-    except InvalidEnaAccessionError:
+    except InvalidInsdcAccessionError:
         return False
 
 
@@ -720,6 +742,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             if portal is None:
                 failed.append((source, _refusal_failure(_no_portal_record(source, run_accession))))
                 continue
+            md5_skipped = False
             try:
                 if source is DownloadSource.SRA:
                     spots, paired, bases = await asyncio.to_thread(
@@ -731,7 +754,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         sra_threads,
                     )
                 else:
-                    await asyncio.to_thread(
+                    md5_skipped = await asyncio.to_thread(
                         _stage_run_reads,
                         run_accession,
                         inputs.download_method,
@@ -796,6 +819,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         f"(Portal read_count {read_count}); storing {paired} pairs from ENA",
                         file=sys.stderr,
                     )
+                if md5_skipped:
+                    return count, source, IntegrityCheck.FASTQ_MD5_SKIPPED, drop_unpaired
                 return count, source, IntegrityCheck.FASTQ_MD5, drop_unpaired
             if drop_unpaired:
                 print(
