@@ -354,7 +354,7 @@ async def list_mask_prep_samples_route(
         description="Only prep_samples on this sequenced_pool.",
     ),
 ) -> MaskPrepSampleListResponse:
-    """The samples masked under one mask, ascending by prep_sample_idx, each with
+    """The prep_samples masked under one mask, ascending by prep_sample_idx, each with
     its masking state. 404 if the mask does not exist.
 
     Reads the `mask_sample` gate row where one exists, and the prep_sample's own
@@ -965,7 +965,7 @@ async def create_read_masked_doget_ticket(
     Both identifiers are required and positive (Pydantic gt=0), and the signer
     checks it again (`sign_read_masked`).
 
-    Completion gate (contract: see `fetch_mask_sample_state`): the sample must be
+    Completion gate (contract: see `fetch_mask_sample_state`): the prep_sample must be
     'completed' under this `mask_idx`, else 409 — a 'pending' row (a covering block
     still in flight) or NO row (absence is not exempt) both mean the read_masked
     pass-set would be absent or partial, and a pull would silently truncate. This
@@ -981,7 +981,7 @@ async def create_read_masked_doget_ticket(
             status_code=409,
             detail={
                 "reason": (
-                    "the sample is not masked-complete under this mask_idx "
+                    "the prep_sample is not masked-complete under this mask_idx "
                     f"(mask_sample.state={mask_state!r}). Either no read-mask has "
                     "completed for this (prep_sample, mask_idx), a covering block is "
                     "still in flight, or the run was withdrawn as untrustworthy "
