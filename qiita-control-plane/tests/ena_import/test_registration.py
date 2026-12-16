@@ -10,6 +10,7 @@ principals.
 """
 
 import json
+import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -1405,6 +1406,29 @@ async def test_a_run_accession_still_names_one_sequenced_sample(reg):
             second.run_accession,
         )
     assert excinfo.value.constraint_name == "sequenced_sample_ena_run_accession_unique"
+
+
+async def test_a_run_refused_for_another_biosamples_experiment_names_only_the_accession(reg):
+    """ENA ties an experiment to one sample, so a run whose experiment another
+    sample's run already holds fails. Its failure_reason is served to the import's
+    caller, so it names the experiment accession and carries no internal biosample
+    idx, neither the holder's nor the failed run's own, whose row was rolled back."""
+    study_accession = unique_ena_accession("PRJNA")
+    header = _study_header(study_accession=study_accession)
+    first, second = _multi_lane_experiment(study_accession=study_accession, lanes=2)
+    second = second.model_copy(update={"sample_accession": unique_accession("SAMN")})
+
+    result = await _register(reg, study_header=header, ena_runs=[first, second])
+
+    # Whichever run registers first holds the experiment; the other is refused.
+    assert sorted(o.status for o in result.ena_runs) == sorted(
+        [EnaRunRegistrationStatus.REGISTERED, EnaRunRegistrationStatus.FAILED]
+    )
+    (refused,) = [o for o in result.ena_runs if o.status == EnaRunRegistrationStatus.FAILED]
+    accession = first.experiment_accession
+    assert accession in refused.failure_reason
+    # Every number in the reason is the accession's own: no idx of either biosample.
+    assert not re.search(r"\d", refused.failure_reason.replace(accession, ""))
 
 
 async def test_library_fields_land_as_study_local_prep_sample_metadata(reg):

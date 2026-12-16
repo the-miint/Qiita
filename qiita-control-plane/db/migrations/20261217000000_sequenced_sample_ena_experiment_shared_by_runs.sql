@@ -55,6 +55,9 @@ COMMENT ON COLUMN qiita.sequenced_sample.ena_experiment_accession IS
 -- cannot drop a claim this transaction is about to rely on. The loop retries when
 -- a release deleted the row between the INSERT and the SELECT. FOR SHARE on the
 -- prep_sample keeps its biosample_idx from changing under the claim until commit.
+--
+-- The message names the accession and no biosample: it reaches the caller (an ENA
+-- import's failure_reason quotes it), and a biosample idx is internal.
 CREATE FUNCTION qiita.sequenced_sample_ena_experiment_accession_one_biosample()
 RETURNS trigger AS $$
 DECLARE
@@ -85,14 +88,10 @@ BEGIN
   END LOOP;
 
   IF claimed_biosample_idx <> this_biosample_idx THEN
-    RAISE EXCEPTION 'ena_experiment_accession % is already held by a sequenced_sample of biosample %',
-        NEW.ena_experiment_accession, claimed_biosample_idx
+    RAISE EXCEPTION 'ena_experiment_accession % is already held by a sequenced_sample of another biosample',
+        NEW.ena_experiment_accession
       USING ERRCODE = 'unique_violation',
-            CONSTRAINT = 'sequenced_sample_ena_experiment_accession_one_biosample',
-            DETAIL = format(
-              'ena_experiment_accession=%s, biosample_idx=%s, other_biosample_idx=%s',
-              NEW.ena_experiment_accession, this_biosample_idx, claimed_biosample_idx
-            );
+            CONSTRAINT = 'sequenced_sample_ena_experiment_accession_one_biosample';
   END IF;
   RETURN NEW;
 END;
