@@ -1,7 +1,7 @@
 """DB test for the migration that lets the runs of one ENA experiment share its
 accession.
 
-The migration (db/migrations/20261215000000_sequenced_sample_ena_experiment_shared_by_runs.sql)
+The migration (db/migrations/20261217000000_sequenced_sample_ena_experiment_shared_by_runs.sql)
 replaces UNIQUE (ena_experiment_accession) on qiita.sequenced_sample with a
 claim per accession in qiita.ena_experiment, kept by triggers, that lets the
 accession repeat only within one biosample. Its down step restores UNIQUE, so it
@@ -40,7 +40,7 @@ from qiita_control_plane.testing.unique_names import unique_accession
 
 pytestmark = pytest.mark.db
 
-_MIGRATION = MIGRATIONS_DIR / "20261215000000_sequenced_sample_ena_experiment_shared_by_runs.sql"
+_MIGRATION = MIGRATIONS_DIR / "20261217000000_sequenced_sample_ena_experiment_shared_by_runs.sql"
 _UNIQUE = "sequenced_sample_ena_experiment_accession_unique"
 _ONE_BIOSAMPLE = "sequenced_sample_ena_experiment_accession_one_biosample"
 
