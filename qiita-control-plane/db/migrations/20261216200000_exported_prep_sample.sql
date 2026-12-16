@@ -3,7 +3,7 @@
 -- =============================================================================
 -- EXPORTED PREP_SAMPLE (the public handle for one prep_sample)
 -- =============================================================================
--- Mints the name a prep_sample is referred to by outside Qiita: 'QL<n>', where
+-- Mints the name that a prep_sample is referred to by outside Qiita: 'QL<n>', where
 -- <n> is this table's own idx, never the prep_sample's (CLAUDE.md, opaque
 -- identifiers). A biosample's 'QB<n>' cannot tell two prep_samples of one
 -- biosample apart, and a 'QM<n>' (exported_identifier) exists only for a
@@ -11,8 +11,7 @@
 --
 -- Not an exported_entity kind: that table admits only entities that nothing
 -- hard-deletes, and a prep_sample is deleted with its sequenced pool. So this
--- table keeps the retire-on-delete shape of exported_identifier
--- (20261116000002_exported_identifier_prep_sample_delete.sql): the FK is
+-- table keeps the retire-on-delete shape of exported_identifier: the FK is
 -- ON DELETE SET NULL, a BEFORE DELETE trigger on prep_sample writes the deleted
 -- prep_sample's biosample accession and 'QB<n>' onto the row, and
 -- retire_detached_exported_prep_sample retires the row when the FK action nulls
@@ -48,6 +47,12 @@ CREATE TABLE qiita.exported_prep_sample (
 
     CONSTRAINT exported_prep_sample_live_names_prep_sample
         CHECK (retired OR prep_sample_idx IS NOT NULL),
+
+    -- A retired row says which biosample its prep_sample was of. Every biosample
+    -- has a QB (exported_entity's mint trigger), so the describe trigger always
+    -- finds one.
+    CONSTRAINT exported_prep_sample_retired_names_biosample
+        CHECK (NOT retired OR named_biosample_export_entity_id IS NOT NULL),
 
     CONSTRAINT exported_prep_sample_retirement_consistent CHECK (
         (retired = false AND retired_at IS NULL AND retire_reason IS NULL)
@@ -173,7 +178,7 @@ CREATE TRIGGER exported_prep_sample_retire_detached
 -- =============================================================================
 
 INSERT INTO qiita.exported_prep_sample (prep_sample_idx, created_by_idx)
-SELECT idx, created_by_idx FROM qiita.prep_sample ORDER BY idx;
+SELECT idx, created_by_idx FROM qiita.prep_sample;
 
 -- Fail the migration, and so roll all of it back, if any prep_sample was left
 -- without a live handle.

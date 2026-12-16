@@ -23,7 +23,7 @@ _None yet._
 
 ### 3. Migrations
 
-- `[operator]` (#feat/user-masked-read-export) Run `make migrate` — adds `20261214000000_exported_prep_sample`: the `QL<n>` prep_sample handle table and its mint trigger, plus a backfill of one row per existing prep_sample in the same transaction. Inserts into `prep_sample` wait until it commits, and it rolls back whole if any prep_sample is left without a handle. No out-of-band setup.
+- `[operator]` (#feat/user-masked-read-export) Run `make migrate` — adds `20261216200000_exported_prep_sample`: the `QL<n>` prep_sample handle table and its mint trigger, plus a backfill of one row per existing prep_sample in the same transaction. Inserts into `prep_sample` wait until it commits, and it rolls back whole if any prep_sample is left without a handle. No out-of-band setup.
 - `20261214120000_reference_derivation_genome_subset.sql`: `reference_derivation.method` admits
   `genome_subset`, and `qiita.reference_derivation_to_genome` holds a genome-subset derivation's
   genomes. Plain `make migrate`. (#1074)

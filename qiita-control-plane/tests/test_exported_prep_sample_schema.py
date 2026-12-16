@@ -16,6 +16,7 @@ import uuid
 
 import asyncpg
 import pytest
+from qiita_common.models import PREP_SAMPLE_EXPORT_PREFIX
 
 from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
@@ -69,7 +70,7 @@ async def test_a_new_prep_sample_gets_exactly_one_live_ql(postgres_pool, probe):
     assert len(rows) == 1
     row = rows[0]
     assert not row["retired"]
-    assert row["export_prep_sample_id"] == f"QL{row['idx']}"
+    assert row["export_prep_sample_id"] == f"{PREP_SAMPLE_EXPORT_PREFIX}{row['idx']}"
     assert row["created_by_idx"] == probe["principal_idx"]
 
 
@@ -105,30 +106,24 @@ async def test_deleting_the_prep_sample_retires_the_ql_and_keeps_what_it_named(
         probe["biosample_idx"],
     )
     assert entity is not None
-    try:
-        await postgres_pool.execute(
-            "DELETE FROM qiita.sequenced_sample WHERE prep_sample_idx = $1",
-            probe["prep_sample_idx"],
-        )
-        await postgres_pool.execute(
-            "DELETE FROM qiita.prep_sample WHERE idx = $1", probe["prep_sample_idx"]
-        )
+    await postgres_pool.execute(
+        "DELETE FROM qiita.sequenced_sample WHERE prep_sample_idx = $1",
+        probe["prep_sample_idx"],
+    )
+    await postgres_pool.execute(
+        "DELETE FROM qiita.prep_sample WHERE idx = $1", probe["prep_sample_idx"]
+    )
 
-        row = await postgres_pool.fetchrow(
-            "SELECT * FROM qiita.exported_prep_sample WHERE idx = $1", minted["idx"]
-        )
-        assert row["export_prep_sample_id"] == minted["export_prep_sample_id"]
-        assert row["retired"] and row["retired_at"] is not None
-        assert row["prep_sample_idx"] is None
-        assert (row["named_biosample_accession"], row["named_biosample_export_entity_id"]) == (
-            probe["accession"],
-            entity,
-        )
-    finally:
-        # The retired row's prep_sample_idx is NULL, so the prep_sample-keyed sweep cannot reach it.
-        await postgres_pool.execute(
-            "DELETE FROM qiita.exported_prep_sample WHERE idx = $1", minted["idx"]
-        )
+    row = await postgres_pool.fetchrow(
+        "SELECT * FROM qiita.exported_prep_sample WHERE idx = $1", minted["idx"]
+    )
+    assert row["export_prep_sample_id"] == minted["export_prep_sample_id"]
+    assert row["retired"] and row["retired_at"] is not None
+    assert row["prep_sample_idx"] is None
+    assert (row["named_biosample_accession"], row["named_biosample_export_entity_id"]) == (
+        probe["accession"],
+        entity,
+    )
 
 
 async def test_a_live_row_names_a_prep_sample(postgres_pool, probe):

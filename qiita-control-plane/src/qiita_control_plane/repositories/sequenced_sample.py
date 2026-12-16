@@ -629,19 +629,20 @@ async def fetch_named_prep_samples(
     limit: int | None,
 ) -> list[asyncpg.Record]:
     """The sequenced prep_samples (`ACTIVE_POOL_SAMPLE`) that match every filter
-    given, None matching all: linked to `study_idx` by a live link, of one of
-    `biosample_idxs`, and on a pool of `sequencing_run_idx`. A sequenced_sample on no
+    given; a filter left as None matches every prep_sample. The filters: linked to
+    `study_idx` by a live link, of one of `biosample_idxs`, and on a pool of
+    `sequencing_run_idx`. A sequenced_sample on no
     pool is on no run, so only the run filter excludes it.
 
     Each row carries `prep_sample_idx` and the public names: `biosample_accession`,
-    `biosample_export_entity_id` (`QB`) and `prep_sample_export_id` (the live `QL`).
-    Ordered by prep_sample_idx, a stable order: one selection reads its rows in the
-    same order every time, and `limit` (None reads every row) drops the same tail.
+    `biosample_export_entity_id` (`QB`) and `export_prep_sample_id` (the live `QL`).
+    Ordered by prep_sample_idx: the stable order that `MaskedReadExportRoster`
+    states. `limit` None reads every row.
     """
     rows = await pool_or_conn.fetch(
         "SELECT ps.idx AS prep_sample_idx, bs.biosample_accession,"
         "       ee.export_entity_id AS biosample_export_entity_id,"
-        "       eps.export_prep_sample_id AS prep_sample_export_id"
+        "       eps.export_prep_sample_id"
         "  FROM qiita.sequenced_sample ss"
         "  JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         "  JOIN qiita.biosample bs ON bs.idx = ps.biosample_idx"

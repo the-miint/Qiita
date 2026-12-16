@@ -139,7 +139,7 @@ def _handle(prefix: str) -> StringConstraints:
 
 StudyExportEntityId = Annotated[str, _handle(STUDY_EXPORT_PREFIX)]
 BiosampleExportEntityId = Annotated[str, _handle(BIOSAMPLE_EXPORT_PREFIX)]
-PrepSampleExportId = Annotated[str, _handle(PREP_SAMPLE_EXPORT_PREFIX)]
+ExportPrepSampleId = Annotated[str, _handle(PREP_SAMPLE_EXPORT_PREFIX)]
 ExportId = Annotated[str, _handle(EXPORT_ID_PREFIX)]
 ExportProcessingId = Annotated[str, _handle(EXPORT_PROCESSING_PREFIX)]
 

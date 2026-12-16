@@ -48,7 +48,12 @@ from ..deps import TxConnFactory, get_db_pool, get_flight_signing_key, get_snaps
 from ..error_responses import error_responses
 from ..repositories import IncompleteMintError
 from ..repositories.biosample import fetch_biosample_idxs_by_natural_key, fetch_biosamples_by_idxs
-from ..repositories.block import MASK_SAMPLE_COMPLETED, fetch_mask_sample_state
+from ..repositories.block import (
+    MASK_SAMPLE_COMPLETED,
+    MASK_SAMPLE_INVALIDATED,
+    MASK_SAMPLE_PENDING,
+    fetch_mask_sample_state,
+)
 from ..repositories.exported_identifier import (
     MaskSampleNotCompleteError,
     fetch_live_mask_export_pair,
@@ -351,6 +356,28 @@ async def get_masked_read_export_roster(
     )
 
 
+def _not_completed_reason(export_id: str, mask_idx: int, mask_state: str | None) -> str:
+    """The 409 text for a `QM` whose `mask_sample` gate is not `completed`, one
+    sentence per state the gate can hold; an unknown state is a defect, not a
+    refusal."""
+    if mask_state is None:
+        return (
+            f"{export_id} has no masked reads under mask {mask_idx}: its prep_sample has"
+            " not been masked under it."
+        )
+    if mask_state == MASK_SAMPLE_PENDING:
+        return (
+            f"{export_id}'s masking under mask {mask_idx} has not finished; export it"
+            " again once it has."
+        )
+    if mask_state == MASK_SAMPLE_INVALIDATED:
+        return (
+            f"{export_id}'s masking under mask {mask_idx} was withdrawn as untrustworthy,"
+            " so its reads are not exported under that mask."
+        )
+    raise RuntimeError(f"mask_sample state {mask_state!r} has no export refusal")
+
+
 @read_masked_export_router.post(
     PATH_READ_MASKED_EXPORT_TICKET, status_code=201, responses=error_responses(404, 409, 422)
 )
@@ -400,15 +427,7 @@ async def create_masked_read_export_ticket(
             raise HTTPException(
                 status_code=409,
                 detail={
-                    "reason": (
-                        f"{body.export_id} has no masked reads under mask {mask_idx}: no run"
-                        " of the mask has covered its prep_sample."
-                        if mask_state is None
-                        else f"{body.export_id} is not masked-complete under mask {mask_idx}"
-                        f" (state {mask_state!r}): its masking run is still going, or"
-                        " was withdrawn as untrustworthy ('invalidated'). Its masked reads"
-                        " would be partial or unfit. A withdrawn run is not retryable."
-                    ),
+                    "reason": _not_completed_reason(body.export_id, mask_idx, mask_state),
                     "export_id": body.export_id,
                     "mask_idx": mask_idx,
                     "mask_state": mask_state,

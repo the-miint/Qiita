@@ -282,6 +282,22 @@ async def assert_entity_graph_swept(
             raise EntityGraphNotSweptError(table, column, surviving)
 
 
+async def _delete_detached_prep_sample_handles(pool: _Executor, biosample_idxs: list[int]) -> None:
+    """Delete the retired `QL` rows of prep_samples deleted outside the sweep (a
+    pool delete, a cascade) that were of these biosamples. Such a row has no
+    prep_sample_idx left to sweep by; it names its biosample by the `QB`
+    (`named_biosample_export_entity_id`), so it runs before the tier that deletes
+    `exported_entity`."""
+    await pool.execute(
+        "DELETE FROM qiita.exported_prep_sample eps"
+        "  USING qiita.exported_entity ee"
+        " WHERE eps.prep_sample_idx IS NULL"
+        "   AND ee.biosample_idx = ANY($1::bigint[])"
+        "   AND eps.named_biosample_export_entity_id = ee.export_entity_id",
+        biosample_idxs,
+    )
+
+
 async def teardown_entity_graph(
     pool: _Executor,
     *,
@@ -307,6 +323,7 @@ async def teardown_entity_graph(
     # Resolved up front: the tier that deletes qiita.genome runs below, and the
     # genome-keyed tables cannot be matched once it has.
     idxs[GENOME_OF_PREP_SAMPLE] = await _fetch_genome_idxs(pool, idxs[PREP_SAMPLE])
+    await _delete_detached_prep_sample_handles(pool, idxs[BIOSAMPLE])
     for tier in SWEEP_TIERS:
         for table, keys in tier:
             await _sweep_table(pool, table, keys, idxs)
@@ -326,20 +343,10 @@ async def delete_principal(pool: asyncpg.Pool, principal_idxs: int | Iterable[in
 
     Runs last in a teardown: every table the caller created referencing a
     principal must already be gone, since those references are RESTRICT.
-
-    One kind of row no caller records goes here too: the `QL` handle of a
-    prep_sample deleted outside the sweep (a pool delete, a cascade). It outlives
-    its prep_sample, retired and detached, still attributed to the principal that
-    created the prep_sample, so nothing the sweep is given reaches it.
     """
     named = _as_idx_list(principal_idxs)
     if not named:
         return
-    await pool.execute(
-        "DELETE FROM qiita.exported_prep_sample"
-        " WHERE created_by_idx = ANY($1::bigint[]) AND prep_sample_idx IS NULL",
-        named,
-    )
     await pool.execute("DELETE FROM qiita.user WHERE principal_idx = ANY($1::bigint[])", named)
     await delete_idxs(pool, "principal", named)
 

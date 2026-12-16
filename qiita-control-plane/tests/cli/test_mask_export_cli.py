@@ -158,7 +158,7 @@ def _fake_masked_export_http(manifest):
             ps, SampleResolutionState.PROCESSED, manifest["mask_idx"]
         )
         names = {
-            "prep_sample_export_id": _prep_sample_handle(ps),
+            "export_prep_sample_id": _prep_sample_handle(ps),
             "biosample_export_entity_id": _biosample_handle(ps),
             "biosample_accession": s["biosample_accession"],
         }
@@ -1050,12 +1050,14 @@ def test_mask_export_exports_each_processed_sample_from_its_mask(monkeypatch, tm
         "files": {
             "SAMN_A.QM542.parquet": {
                 "export_id": _sample_handle(42),
+                "export_prep_sample_id": _prep_sample_handle(42),
                 "biosample_accession": "SAMN_A",
                 "export_processing_id": _mask_handle(3),
                 "decisions": ROSTER_DECISIONS,
             },
             "SAMN_B.QM543.parquet": {
                 "export_id": _sample_handle(43),
+                "export_prep_sample_id": _prep_sample_handle(43),
                 "biosample_accession": "SAMN_B",
                 "export_processing_id": _mask_handle(12),
                 "decisions": ROSTER_DECISIONS,
@@ -1379,6 +1381,7 @@ def test_mask_export_adopt_rewrites_an_unrecorded_file_and_records_it(
     assert files == {
         "SAMN_A.QM542.parquet": {
             "export_id": _sample_handle(42),
+            "export_prep_sample_id": _prep_sample_handle(42),
             "biosample_accession": "SAMN_A",
             "export_processing_id": _mask_handle(3),
             "decisions": ROSTER_DECISIONS,
@@ -1442,7 +1445,13 @@ def test_mask_export_adopted_file_of_a_refused_sample_is_listed(monkeypatch, tmp
 
     def refusing(method, url, **kw):
         if method == "POST" and url.endswith(URL_READ_MASKED_EXPORT_TICKET):
-            body = {"detail": {"reason": "x", "mask_idx": 3, "mask_state": MASK_SAMPLE_INVALIDATED}}
+            body = {
+                "detail": {
+                    "reason": "QM542's masking under mask 3 was withdrawn as untrustworthy",
+                    "mask_idx": 3,
+                    "mask_state": MASK_SAMPLE_INVALIDATED,
+                }
+            }
             return httpx.Response(409, json=body, request=httpx.Request(method, url))
         return served(method, url, **kw)
 
@@ -1455,8 +1464,8 @@ def test_mask_export_adopted_file_of_a_refused_sample_is_listed(monkeypatch, tmp
     err = capsys.readouterr().err
     assert "left 1 unrecorded export file(s) in place" in err and "SAMN_A.QM542.parquet" in err
     assert (
-        f"QL642 (QB742, SAMN_A): refused, not masked-complete under mask 3"
-        f" ({MASK_SAMPLE_INVALIDATED})"
+        "QL642 (QB742, SAMN_A): refused: QM542's masking under mask 3 was withdrawn"
+        " as untrustworthy"
     ) in err
     assert "mask_sample" not in err
 

@@ -302,13 +302,14 @@ def _parquet_row_count(path: Path) -> int:
 
 # The output directory's record of which prep_sample and which mask each exported file
 # holds, by public handle: `{"files": {<file name>: {"export_id": "QM…",
-# "biosample_accession": …, "export_processing_id": "QP…", "decisions": {…}}}}`, where
-# `decisions` is the roster's `DecisionProvenance` (the output-equivalence verdicts the run grouped
-# the masks under), plus `"deprecated": true`
-# on a file exported from a deprecated mask under --include-deprecated. Each prep_sample's entries
-# are merged in after its files are committed, or after its parquet is found up to date,
-# under a lock (`_record_in_export_manifest`). The overwrite check reads it: a file it names under
-# another mask's handle is never overwritten.
+# "export_prep_sample_id": "QL…", "biosample_accession": …, "export_processing_id": "QP…",
+# "decisions": {…}}}}`, where `decisions` is the roster's `DecisionProvenance` (the
+# output-equivalence verdicts that the export grouped the masks under), plus
+# `"deprecated": true` on a file exported from a deprecated mask under --include-deprecated.
+# Each prep_sample's entries are merged in after its files are committed, or after its
+# parquet is found up to date, under a lock (`_record_in_export_manifest`). The overwrite
+# check reads it: an export that would write a file it names under another mask's handle
+# is refused.
 MANIFEST_NAME = "masked-read-export.manifest.json"
 
 
@@ -387,7 +388,7 @@ def _sample_name(
 ) -> str:
     """A prep_sample as the run's messages name it: its `QL`, then its biosample's
     `QB` and, when it has one and `with_accession`, the biosample accession."""
-    ql, qb = sample.prep_sample_export_id, sample.biosample_export_entity_id
+    ql, qb = sample.export_prep_sample_id, sample.biosample_export_entity_id
     if not with_accession or sample.biosample_accession is None:
         return f"{ql} ({qb})"
     return f"{ql} ({qb}, {sample.biosample_accession})"
@@ -414,10 +415,7 @@ def _refusal_line(name: str, response: httpx.Response) -> str:
         else:
             return f"{resolution.describe(name)}; refused: {detail.get('reason')}"
     if isinstance(detail, dict) and "mask_state" in detail:
-        mask_idx, state = detail.get("mask_idx"), detail["mask_state"]
-        if state is None:
-            return f"{name}: refused, no masked reads under mask {mask_idx}"
-        return f"{name}: refused, not masked-complete under mask {mask_idx} ({state})"
+        return f"{name}: refused: {detail.get('reason')}"
     return f"{name}: refused: {str(detail)[:200]}"
 
 
@@ -775,6 +773,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
                 skipped += 1
             entry = {
                 "export_id": s.export_id,
+                "export_prep_sample_id": s.export_prep_sample_id,
                 "biosample_accession": s.biosample_accession,
                 "export_processing_id": s.export_processing_id,
                 **({"deprecated": True} if deprecated else {}),

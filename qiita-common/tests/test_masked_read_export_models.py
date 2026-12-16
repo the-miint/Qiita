@@ -9,11 +9,11 @@ import pytest
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from qiita_common.models import (
+    ExportPrepSampleId,
     MaskedReadExportLeftOut,
     MaskedReadExportRoster,
     MaskedReadExportRosterSample,
     MaskedReadExportTicketRequest,
-    PrepSampleExportId,
     SampleResolutionReason,
     SampleResolutionState,
 )
@@ -70,7 +70,7 @@ def test_the_roster_carries_no_study_data_idx():
     assert not _field_names(MaskedReadExportRoster) & _STUDY_DATA_IDX_FIELDS
 
 
-_PREP_SAMPLE_HANDLE = TypeAdapter(PrepSampleExportId)
+_PREP_SAMPLE_HANDLE = TypeAdapter(ExportPrepSampleId)
 
 
 def test_a_prep_sample_handle_is_a_ql():
@@ -89,20 +89,20 @@ def test_a_roster_entry_names_its_prep_sample_by_its_ql():
     sample = MaskedReadExportRosterSample(
         export_id="QM1",
         export_processing_id="QP2",
-        prep_sample_export_id="QL3",
+        export_prep_sample_id="QL3",
         biosample_export_entity_id="QB4",
         biosample_accession="SAMN_A",
     )
     left_out = MaskedReadExportLeftOut(
-        prep_sample_export_id="QL5",
+        export_prep_sample_id="QL5",
         biosample_export_entity_id="QB4",
         biosample_accession="SAMN_A",
         state=SampleResolutionState.NOT_PROCESSED,
         reason=SampleResolutionReason.NO_RUN,
     )
-    assert (sample.prep_sample_export_id, left_out.prep_sample_export_id) == ("QL3", "QL5")
+    assert (sample.export_prep_sample_id, left_out.export_prep_sample_id) == ("QL3", "QL5")
 
 
 @pytest.mark.parametrize("model", [MaskedReadExportRosterSample, MaskedReadExportLeftOut])
 def test_a_roster_entry_requires_a_ql(model):
-    assert model.model_fields["prep_sample_export_id"].is_required()
+    assert model.model_fields["export_prep_sample_id"].is_required()

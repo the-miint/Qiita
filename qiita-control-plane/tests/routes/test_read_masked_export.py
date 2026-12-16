@@ -24,6 +24,7 @@ from qiita_common.api_paths import URL_READ_MASKED_EXPORT, URL_READ_MASKED_EXPOR
 from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER, Scope
 from qiita_common.models import (
     JOINING_VERDICTS,
+    PREP_SAMPLE_EXPORT_PREFIX,
     DefinitionGroupRefusal,
     DefinitionKind,
     MaskDefinitionStatus,
@@ -361,7 +362,7 @@ async def test_a_viewer_reads_a_studys_processed_samples_by_public_handles(ctx, 
     left_out = _by_qb(body["left_out"])
     assert set(left_out) == _qbs(world, "unmasked")
     assert left_out[world["unmasked"]["qb"]] == {
-        "prep_sample_export_id": await _live_ql(
+        "export_prep_sample_id": await _live_ql(
             ctx["pool"], prep_sample_idx=world["unmasked"]["prep_sample_idx"]
         ),
         "biosample_export_entity_id": world["unmasked"]["qb"],
@@ -548,8 +549,8 @@ async def test_each_entry_names_its_prep_sample_by_its_ql(ctx, world):
     assert set(entries) == _qbs(world, "done", "second", "elsewhere", "unmasked")
     for name in ("done", "second", "elsewhere", "unmasked"):
         ql = await _live_ql(ctx["pool"], prep_sample_idx=world[name]["prep_sample_idx"])
-        assert ql is not None and ql.startswith("QL"), name
-        assert entries[world[name]["qb"]]["prep_sample_export_id"] == ql, name
+        assert ql is not None and ql.startswith(PREP_SAMPLE_EXPORT_PREFIX), name
+        assert entries[world[name]["qb"]]["export_prep_sample_id"] == ql, name
 
 
 async def test_an_unpooled_sample_in_a_named_study_is_listed(ctx, world):
@@ -844,41 +845,44 @@ async def test_a_retired_qm_is_404(ctx, world, role):
     assert resp.status_code == 404, resp.text
 
 
-async def test_a_sample_not_masked_complete_is_409(ctx, world):
+@pytest.mark.parametrize(
+    ("gate", "says"),
+    [
+        (None, "has not been masked"),
+        (MASK_SAMPLE_PENDING, "export it again once"),
+        (MASK_SAMPLE_INVALIDATED, "withdrawn"),
+    ],
+)
+async def test_a_qm_whose_gate_is_not_completed_is_409_saying_which(ctx, world, gate, says):
     """The completion gate is checked per ticket: a `QM` minted while the gate was
-    complete does not outlive a gate that is no longer complete."""
-    qm = await _mint_qm(
-        ctx, mask_idx=world["mask"], prep_sample_idx=world["done"]["prep_sample_idx"]
-    )
-    await ctx["pool"].execute(
-        "UPDATE qiita.mask_sample SET state = $3 WHERE mask_idx = $1 AND prep_sample_idx = $2",
-        world["mask"],
-        world["done"]["prep_sample_idx"],
-        MASK_SAMPLE_PENDING,
-    )
-    resp = await _ticket(ctx["user"], qm)
-    assert resp.status_code == 409, resp.text
-    assert "mask_sample" not in resp.text
-    assert "covering block" not in resp.text
+    complete does not outlive one that no longer is. Each state gets the one reading
+    that applies to it, in the caller's words."""
+    ps = world["done"]["prep_sample_idx"]
+    qm = await _mint_qm(ctx, mask_idx=world["mask"], prep_sample_idx=ps)
+    if gate is None:
+        await ctx["pool"].execute(
+            "DELETE FROM qiita.mask_sample WHERE mask_idx = $1 AND prep_sample_idx = $2",
+            world["mask"],
+            ps,
+        )
+    elif gate == MASK_SAMPLE_INVALIDATED:
+        await _withdraw_gate(ctx, mask_idx=world["mask"], prep_sample_idx=ps)
+    else:
+        await ctx["pool"].execute(
+            "UPDATE qiita.mask_sample SET state = $3 WHERE mask_idx = $1 AND prep_sample_idx = $2",
+            world["mask"],
+            ps,
+            gate,
+        )
 
-
-async def test_a_qm_whose_gate_row_is_gone_is_409(ctx, world):
-    """No gate row means not masked-complete under the mask: a `QM` that outlives
-    its gate row gets no ticket."""
-    qm = await _mint_qm(
-        ctx, mask_idx=world["mask"], prep_sample_idx=world["done"]["prep_sample_idx"]
-    )
-    await ctx["pool"].execute(
-        "DELETE FROM qiita.mask_sample WHERE mask_idx = $1 AND prep_sample_idx = $2",
-        world["mask"],
-        world["done"]["prep_sample_idx"],
-    )
     resp = await _ticket(ctx["user"], qm)
+
     assert resp.status_code == 409, resp.text
-    reason = resp.json()["detail"]["reason"]
-    assert "mask_sample" not in reason
-    assert "covering block" not in reason
-    assert "None" not in reason  # the no-row case is named, not printed as a state
+    detail = resp.json()["detail"]
+    assert detail["mask_state"] == gate
+    assert says in detail["reason"]
+    for insider in ("mask_sample", "covering block", "covered", "masked-complete", "None"):
+        assert insider not in detail["reason"], insider
 
 
 @pytest.mark.parametrize(

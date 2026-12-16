@@ -34,12 +34,12 @@ from qiita_common.models._base import (
     AccessionText,
     BiosampleExportEntityId,
     ExportId,
+    ExportPrepSampleId,
     ExportProcessingId,
     MetadataRequestModel,
     NonBlankText,
     PatchRequestModel,
     PrepSampleCohort,
-    PrepSampleExportId,
     ReadCounts,
     check_withdrawal_reason,
 )
@@ -1855,7 +1855,7 @@ class ExportedProcessingResponse(BaseModel):
 class MaskedReadExportRosterSample(BaseModel):
     """One processed prep_sample in a masked-read export roster, named by public
     handles only: its `QM` under the mask it resolved to (`export_id`), that mask's
-    `QP` (`export_processing_id`), its own `QL` (`prep_sample_export_id`), and its
+    `QP` (`export_processing_id`), its own `QL` (`export_prep_sample_id`), and its
     biosample's `QB` and accession.
 
     `biosample_accession` is None until the biosample is submitted to NCBI; the
@@ -1864,17 +1864,18 @@ class MaskedReadExportRosterSample(BaseModel):
 
     export_id: ExportId
     export_processing_id: ExportProcessingId
-    prep_sample_export_id: PrepSampleExportId
+    export_prep_sample_id: ExportPrepSampleId
     biosample_export_entity_id: BiosampleExportEntityId
     biosample_accession: str | None
 
 
 class MaskedReadExportLeftOut(BaseModel):
-    """A prep_sample the roster selected and will not export, because it is
+    """A prep_sample that the roster selected and will not export, because it is
     `incomplete` or `not_processed` across the mask's group. Named by its `QL` and
-    its biosample's `QB`: it has no `QM`, since a `QM` names a processed sample."""
+    its biosample's `QB`: it has no `QM`, since a `QM` names a processed
+    prep_sample."""
 
-    prep_sample_export_id: PrepSampleExportId
+    export_prep_sample_id: ExportPrepSampleId
     biosample_export_entity_id: BiosampleExportEntityId
     biosample_accession: str | None
     state: SampleResolutionState
@@ -1886,7 +1887,9 @@ class MaskedReadExportRoster(BaseModel):
     select and that the caller may read, each resolved across the group of masks
     that `mask_idx` belongs to (`group`, ascending).
 
-    A processed prep_sample is in `samples`, the rest in `left_out`. A name that
+    A processed prep_sample is in `samples`, the rest in `left_out`. Each list keeps
+    one stable order, so an unchanged selection is listed, and exported, in the same
+    order on every read. A name that
     selects nothing the caller may read, because it is unknown or because the caller
     cannot read it, is in `missing`, as given; the two are not told apart. The
     caller then mints a DoGet ticket per `samples[].export_id`
@@ -1910,7 +1913,7 @@ class MaskedReadExportRoster(BaseModel):
 
 class MaskedReadExportTicketRequest(BaseModel):
     """Body for POST /read-masked/export/ticket: a DoGet ticket on `read_masked` for
-    the processed sample a mask-kind `QM` names, which is one
+    the processed prep_sample that a mask-kind `QM` names, which is one
     `(prep_sample_idx, mask_idx)` pair. An idx in the body is refused (extra fields
     are forbidden): the handle is the only way to name the pair."""
 
