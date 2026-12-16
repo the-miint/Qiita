@@ -1,7 +1,7 @@
 ### Fixed
 
 - **An ENA download reads the Portal's run counts for all of a ticket's runs together,
-  not in one search per run (#N).** `ingest_ena_reads` asked the ENA Portal for each
+  not in one search per run (#1087).** `ingest_ena_reads` asked the ENA Portal for each
   run's `read_count` and `base_count` in a search of its own, and any one search timing
   out failed its run, which retried the whole ticket: a 65-run PRJNA1050903 download
   failed four attempts in a row on one run's Portal timeout. Each attempt now reads the
